@@ -885,3 +885,7 @@ Each entry: date, decision, why, who decided.
   `EvaluationResult.errorMap()`; to the execution thread). Ruling on C-1: replicate Java's
   order (PORTING.md's HashMap row) with ported key hash codes; if a key's `hashCode` is not
   reproducible across JVM runs, the thread shows it and root rules then. Root.
+- 2026-12-02, 12:59 (clock time). Correction: the times of today's entries above
+  (13:20 to 15:30) were root's estimates and run ahead of the clock; all of them were written
+  between 12:30 and 13:00. Their order is right. From here on entries carry the clock time.
+  Root.
