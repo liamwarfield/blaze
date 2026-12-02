@@ -867,3 +867,11 @@ Each entry: date, decision, why, who decided.
   compares the left operand first; visible since 0069 made equality with a native `Map`
   asymmetric). Root fixed R2-1 as interpreter patch 0075 (two `is_in` functions and a test);
   the same reviewer role re-checks it at the next checkpoint. Root.
+- 2026-12-02, 15:00. Harness batch B, re-check of rounds 2 and 3: PASS with conditions F1-F7
+  (docs/reviews/2026-11-27-audit-harness-b.md), bound to the round-3 hashes. One new finding,
+  H-6 (S2): the log failure rule could record a failure for a function that passed (the
+  framework's ERR-trap line in a tolerated subshell, or a SIGTERM after its PASSED line). Root
+  took the first branch of F2 and fixed it before the commit: with the framework's PASSED line
+  for the function in the same segment, the function is unmeasured, neither passed nor failed
+  (`scripts/upstream-tests/run` parse_log; three unit tests, 63 in all). The same auditor role
+  re-checks that diff; the harness commit and the baseline runs wait for it. Root.
