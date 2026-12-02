@@ -260,18 +260,15 @@ pub(crate) fn run_build(
             remote.as_ref(),
         ));
     }
-    // MetricsModule.beforeCommand: the MetricsCollector exists for every command; with a BEP
-    // transport it is the BEP support's, otherwise this one's.
-    // Java: com/google/devtools/build/lib/metrics/MetricsModule.java:78 MetricsModule.beforeCommand
-    let metrics_only = bep
-        .is_none()
-        .then(|| crate::commands::bep::MetricsOnlyCommandSupport::before_command(env));
+    // The command's MetricsCollector, installed by MetricsModule.beforeCommand.
+    let metrics: Option<Arc<crate::commands::bep::MetricsCommandSupport>> =
+        env.get_metrics().cloned();
     let result = run_build_with_bep(
         env,
         options,
         run_tests,
         bep.as_ref(),
-        metrics_only.as_deref(),
+        metrics.as_deref(),
         remote.as_ref(),
         run,
     );
@@ -307,9 +304,9 @@ pub(crate) fn run_build(
     //   Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:672 BuildEventServiceModule.afterCommand
     // So the remote module's afterCommand (with its afterCommandTask) runs first and the wait for
     // the BEP transports second, as here.
-    if let Some(bep) = &bep {
+    if let Some(metrics) = &metrics {
         // Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:802 CommandEnvironment.precompleteCommand
-        bep.command_precomplete();
+        metrics.command_precomplete();
     }
     let mut module_exit_code: Option<DetailedExitCode> = None;
     // RemoteModule.afterCommand and its BlockWaitingModule task (reports its own error).
@@ -366,7 +363,7 @@ fn run_build_with_bep(
     options: &OptionsParsingResult,
     run_tests: bool,
     bep: Option<&Arc<BepCommandSupport>>,
-    metrics_only: Option<&crate::commands::bep::MetricsOnlyCommandSupport>,
+    metrics: Option<&crate::commands::bep::MetricsCommandSupport>,
     remote: Option<&Arc<build_remote::RemoteSupport>>,
     run: Option<RunBuild<'_>>,
 ) -> BlazeCommandResult {
@@ -906,14 +903,14 @@ fn run_build_with_bep(
         Some((validator, _, _)) => build_tool.with_target_validator(*validator),
         None => build_tool,
     };
-    // The build event stream's loading and analysis posting points.
+    // The build event stream's loading and analysis posting points, and the MetricsCollector's
+    // analysis events.
+    let command_hooks = crate::commands::bep::CommandBuildEventHooks {
+        bep: bep.map(|b| b.as_ref()),
+        metrics,
+    };
     let event_hooks: Option<&dyn blaze_sky_top::build_tool::BuildEventHooks> =
-        match (bep, metrics_only) {
-            (Some(bep), _) => Some(bep.as_ref()),
-            // Without a transport, the MetricsCollector's analysis hook.
-            (None, Some(metrics_only)) => Some(metrics_only),
-            (None, None) => None,
-        };
+        (bep.is_some() || metrics.is_some()).then_some(&command_hooks as _);
     // OutputFilteringModule.targetParsingComplete, a subscriber of the TargetParsingCompleteEvent
     // posted after the target patterns are evaluated.
     let output_filtering_hooks = auto_output_filter.map(|(auto, slot)| OutputFilteringHooks {
@@ -1090,6 +1087,17 @@ fn run_build_with_bep(
     {
         bep.add_execution_log(name, path);
     }
+    // ExecutionTool.unconditionalExecutionPhaseFinalizations, as the MetricsCollector receives
+    // it (posted whenever the build's ExecutionTool exists, before stopRequest).
+    if let Some(metrics) = metrics
+        && collector.executor_initialized()
+    {
+        metrics.unconditional_execution_phase_finalizations(
+            skyframe_executor
+                .get_execution()
+                .map(|e| &*e.prepared.executor),
+        );
+    }
     // The BuildCompleteEvent's BEP subscribers (BuildSummaryStatsModule's tool logs, the UI's
     // progress bar while the transports are open, the streamer), then the BuildToolLogs event.
     if let Some(bep) = bep {
@@ -1097,9 +1105,6 @@ fn run_build_with_bep(
             &mut build_result,
             &to_util_detailed_exit_code(&detailed_exit_code),
             &collector,
-            skyframe_executor
-                .get_execution()
-                .map(|e| &*e.prepared.executor),
         );
     }
     // RunCommand.exec after BuildTool.processRequest returned; the modules' afterCommand below
@@ -1125,8 +1130,8 @@ fn run_build_with_bep(
     // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:759 BlazeRuntime.afterCommand
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1196 SkyframeExecutor.notifyCommandComplete
     let graph_stats = skyframe_executor.get_evaluator().post_logging_stats();
-    if let Some(bep) = bep {
-        bep.skyframe_graph_stats(&graph_stats);
+    if let Some(metrics) = metrics {
+        metrics.skyframe_graph_stats(&graph_stats);
     }
     // SandboxModule.afterCommand.
     if let Some(execution) = skyframe_executor.get_execution() {
@@ -1256,12 +1261,18 @@ pub(crate) fn stop_request_without_execution(
         0,
         collector,
     ));
+    // ExecutionTool.unconditionalExecutionPhaseFinalizations, when an ExecutionTool exists. No
+    // execution state: the action executor's metrics consumers are not reached.
+    if let Some(metrics) = env.get_metrics()
+        && collector.executor_initialized()
+    {
+        metrics.unconditional_execution_phase_finalizations(None);
+    }
     // The BuildCompleteEvent's BEP subscribers, then the BuildToolLogs event.
     if let Some(bep) = env.get_bep() {
         let detailed_exit_code = to_runtime_detailed_exit_code(detailed_exit_code.clone());
         result.set_detailed_exit_code(Arc::new(detailed_exit_code.clone()));
-        // No execution state: the action executor's metrics consumers are not reached.
-        bep.build_complete(&mut result, &detailed_exit_code, collector, None);
+        bep.build_complete(&mut result, &detailed_exit_code, collector);
     }
 }
 

@@ -90,14 +90,14 @@ pub(crate) struct AfterCommand<'a>(pub &'a SkyframeExecutor);
 // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1196 SkyframeExecutor.notifyCommandComplete
 pub(crate) struct PostGraphStatsAfterCommand<'a>(
     pub &'a SkyframeExecutor,
-    pub Option<Arc<crate::commands::bep::BepCommandSupport>>,
+    pub Option<Arc<crate::commands::bep::MetricsCommandSupport>>,
 );
 
 impl Drop for PostGraphStatsAfterCommand<'_> {
     fn drop(&mut self) {
         let graph_stats = self.0.get_evaluator().post_logging_stats();
-        if let Some(bep) = &self.1 {
-            bep.skyframe_graph_stats(&graph_stats);
+        if let Some(metrics) = &self.1 {
+            metrics.skyframe_graph_stats(&graph_stats);
         }
     }
 }
@@ -382,7 +382,7 @@ impl QueryCommand {
         };
         let _after_command = AfterCommand(&skyframe_executor);
         let _post_graph_stats =
-            PostGraphStatsAfterCommand(&skyframe_executor, env.get_bep().cloned());
+            PostGraphStatsAfterCommand(&skyframe_executor, env.get_metrics().cloned());
         let reporter = reporter(env);
         let query_options: QueryOptions = options.get_options().expect("QueryOptions");
         let keep_going = options

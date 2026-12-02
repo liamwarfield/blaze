@@ -1000,17 +1000,17 @@ impl BlazeCommandDispatcher {
             .get_blaze_workspace()
             .get_incremental_state()
             .notify_command_complete();
-        // The event's subscriber is the MetricsCollector of the command's build event stream.
-        if let (Some(graph_stats), Some(bep)) = (graph_stats, env.get_bep()) {
-            bep.skyframe_graph_stats(&graph_stats);
+        // The event's subscriber is the command's MetricsCollector (MetricsModule.beforeCommand).
+        if let (Some(graph_stats), Some(metrics)) = (graph_stats, env.get_metrics()) {
+            metrics.skyframe_graph_stats(&graph_stats);
         }
         // Ensure deterministic ordering of doing the metrics upload before everything else that
         // happens when BuildCompleteEvent is posted.
         // env.getEventBus().post(new CommandPrecompleteEvent()): its only subscriber with an
-        // effect is the MetricsCollector, which lives with the BEP.
+        // effect is the MetricsCollector, which posts the BuildMetricsEvent.
         // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:750 BlazeRuntime.afterCommand
-        if let Some(bep) = env.get_bep() {
-            bep.command_precomplete();
+        if let Some(metrics) = env.get_metrics() {
+            metrics.command_precomplete();
         }
         // RemoteModule.afterCommand, for every command: the repository helpers and the overlay
         // file system of the remote repo contents cache.

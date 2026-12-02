@@ -56,17 +56,25 @@ fn worker_command() -> (PathBuf, PathBuf) {
 /// stopped (and its directory deleted) when dropped, also when the test fails or panics. The unit
 /// runs in the agents' slice and ends by itself after `RuntimeMaxSec`, so one that outlives a
 /// killed test process (no drop) does not stay.
+///
+/// The test functions of this binary run in parallel threads but their fixtures are serialized;
+/// the worker takes [`ONE_WORKER`] first, so only one worker (a JVM of up to 8 GiB) is alive at a
+/// time. The lock is a field, so it is released after `drop` has stopped the unit.
 struct Worker {
     unit: String,
     dir: PathBuf,
     port: u16,
+    _one_worker: parking_lot::MutexGuard<'static, ()>,
 }
+
+static ONE_WORKER: Mutex<()> = Mutex::new(());
 
 /// The longest a worker may run (one test function runs its case for eight combinations).
 const WORKER_RUNTIME_MAX_SEC: u32 = 900;
 
 impl Worker {
     fn start() -> Worker {
+        let one_worker = ONE_WORKER.lock();
         let port = TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
@@ -88,7 +96,12 @@ impl Worker {
         ))
         .unwrap();
         // The guard exists before the unit does, so a failed start is cleaned up too.
-        let worker = Worker { unit, dir, port };
+        let worker = Worker {
+            unit,
+            dir,
+            port,
+            _one_worker: one_worker,
+        };
         let (java, jar) = worker_command();
         let d = |p: &str| worker.dir.join(p).display().to_string();
         let status = Command::new("systemd-run")

@@ -99,6 +99,10 @@ pub struct CommandEnvironment {
     /// events. PORT: Java's commands reach the streamer through the event bus only; the posting
     /// sites that are not subscribers in Blaze (the dispatcher, `run_build`) reach it here.
     bep: Option<Arc<crate::commands::bep::BepCommandSupport>>,
+    /// The command's `MetricsCollector`, installed by `MetricsModule.beforeCommand`
+    /// (`crate::bazel_modules::MetricsModule`). PORT: Java's collector is reached through the
+    /// event bus only; the posting sites that are not bus events in Blaze reach it here.
+    metrics: Option<Arc<crate::commands::bep::MetricsCommandSupport>>,
     shutdown_reason: Option<String>,
     /// `SequencedSkyframeExecutor.trackIncrementalState`, set by
     /// [`CommandEnvironment::decide_keep_incremental_state`].
@@ -371,6 +375,7 @@ impl CommandEnvironment {
             ui_event_handler: None,
             ui_event_subscriber: None,
             bep: None,
+            metrics: None,
             shutdown_reason: None,
             // SequencedSkyframeExecutor.trackIncrementalState is true until
             // decideKeepIncrementalState.
@@ -850,6 +855,19 @@ impl CommandEnvironment {
     /// was requested, or the command does not stream build events).
     pub(crate) fn get_bep(&self) -> Option<&Arc<crate::commands::bep::BepCommandSupport>> {
         self.bep.as_ref()
+    }
+
+    /// The command's `MetricsCollector`, set by `MetricsModule.beforeCommand`.
+    pub(crate) fn set_metrics(
+        &mut self,
+        metrics: Option<Arc<crate::commands::bep::MetricsCommandSupport>>,
+    ) {
+        self.metrics = metrics;
+    }
+
+    /// The command's `MetricsCollector` (`None` before `MetricsModule.beforeCommand`).
+    pub(crate) fn get_metrics(&self) -> Option<&Arc<crate::commands::bep::MetricsCommandSupport>> {
+        self.metrics.as_ref()
     }
 
     /// Returns the module environment, which modules use to request an abrupt exit of this

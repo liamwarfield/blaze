@@ -196,7 +196,6 @@ impl CompletedTargetFacts {
 /// The state the subscriber and the command share.
 struct Shared {
     streamer: BepStreamer,
-    metrics: Arc<MetricsCollector>,
     /// The completion facts of each top-level configured target, by (label, configuration
     /// checksum).
     targets: Mutex<IndexMap<(Label, Option<String>), CompletedTargetFacts>>,
@@ -209,12 +208,8 @@ struct Shared {
     expand_filesets: bool,
     /// `BuildEventStreamOptions.publishAllActions`.
     publish_all_actions: bool,
-    clock: Arc<dyn Clock>,
     /// `CommandEnvironment.buildInfoPosted` (set by its `gotBuildInfo` subscription).
     build_info_posted: AtomicBool,
-    /// The `executionTimer` of `BuildTool.buildTargetsWithMergedAnalysisExecution` (a
-    /// `Stopwatch`): `Some(start)` while running.
-    execution_timer: Mutex<Option<Instant>>,
     /// `failedPatterns` of `TargetPatternPhaseFunction.compute`, in the order they failed.
     failed_target_patterns: Mutex<Vec<String>>,
 }
@@ -249,99 +244,9 @@ impl EventBus for BepSubscriber {
             ));
             return;
         }
-        // The MetricsCollector's subscriptions.
-        if let Some(e) = downcast_event::<ActionCompletionEvent>(&event) {
-            // Java: com/google/devtools/build/lib/metrics/MetricsCollector.java:240 MetricsCollector.onActionComplete
-            // `getRelativeActionStartTimeNanos()` is a BlazeClock.nanoTime() reading.
-            let now = Instant::now();
-            let start_nanos = shared.clock.nano_time()
-                - now
-                    .saturating_duration_since(e.related_time_start)
-                    .as_nanos() as i64;
-            shared
-                .metrics
-                .on_action_complete(&e.action.get_mnemonic(), start_nanos);
-            return;
-        }
-        if let Some(e) = downcast_event::<ActionResultReceivedEvent>(&event) {
-            // Java: com/google/devtools/build/lib/metrics/MetricsCollector.java:251 MetricsCollector.actionResultReceived
-            shared
-                .metrics
-                .action_result_received(&e.action.get_mnemonic(), &e.action_result);
-            return;
-        }
-        if let Some(e) = downcast_event::<
-            blaze_exec::dynamic::dynamic_spawn_strategy::DynamicExecutionFinishedEvent,
-        >(&event)
-        {
-            // Java: com/google/devtools/build/lib/metrics/MetricsCollector.java:277 MetricsCollector.onDynamicExecutionFinishedEvent
-            shared.metrics.on_dynamic_execution_finished_event(
-                &e.mnemonic,
-                &e.local_branch_name,
-                &e.remote_branch_name,
-                match e.winner_branch_type {
-                    blaze_exec::exec::spawn_strategy_registry::DynamicMode::Local => {
-                        blaze_bep::metrics::metrics_collector::DynamicMode::Local
-                    }
-                    blaze_exec::exec::spawn_strategy_registry::DynamicMode::Remote => {
-                        blaze_bep::metrics::metrics_collector::DynamicMode::Remote
-                    }
-                },
-            );
-            return;
-        }
-        if let Some(e) = downcast_event::<PostableActionCacheStats>(&event) {
-            // Java: com/google/devtools/build/lib/metrics/MetricsCollector.java:326 MetricsCollector.logActionCacheStatistics
-            shared.metrics.log_action_cache_statistics(e);
-            return;
-        }
-        if let Some(e) =
-            downcast_event::<blaze_bep::metrics::criticalpath::CriticalPathEvent>(&event)
-        {
-            // Java: com/google/devtools/build/lib/metrics/MetricsCollector.java:318 MetricsCollector.onCriticalPath
-            shared
-                .metrics
-                .on_critical_path(e.get_critical_path().get_aggregated_elapsed_time());
-            return;
-        }
-        if let Some(e) = downcast_event::<SomeExecutionStartedEvent>(&event) {
-            // Java: com/google/devtools/build/lib/metrics/MetricsCollector.java:221 MetricsCollector.onSomeExecutionStarted
-            // Profiler.getProfileElapsedTime() never returns null; Duration.toMillis truncates.
-            shared.metrics.on_some_execution_started(
-                e.counted_in_execution_time,
-                Some(blaze_util::profiler::Profiler::get_profile_elapsed_time_nanos() / 1_000_000),
-            );
-            // ExecutionProgressReceiverSetup.setupExecutionProgressReceiver: the build's
-            // executionTimer (BuildTool.buildTargetsWithMergedAnalysisExecution) starts with the
-            // first execution activity counted in execution time.
-            // PORT: the timer belongs to the BEP support, its only reader here (through the
-            // ExecutionPhaseCompleteEvent the MetricsCollector receives).
-            // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:1073 ExecutionTool.ExecutionProgressReceiverSetup.setupExecutionProgressReceiver
-            if e.counted_in_execution_time {
-                let mut timer = shared.execution_timer.lock();
-                if timer.is_none() {
-                    *timer = Some(Instant::now());
-                }
-            }
-            return;
-        }
-        if let Some(e) = downcast_event::<
-            blaze_sky_top::skyframe_build_view::AnalysisPhaseCompleteStatsEvent,
-        >(&event)
-        {
-            // The merged phase's analysisFinishedCallback: AnalysisPhaseCompleteEvent and
-            // AnalysisGraphStatsEvent (the path without it logs them in `analysis_complete`).
-            // Java: com/google/devtools/build/lib/metrics/MetricsCollector.java:164 MetricsCollector.onAnalysisPhaseComplete
-            log_analysis_metrics(
-                &shared.metrics,
-                Some(&e.stats),
-                e.build_graph_metrics.as_ref(),
-            );
-            return;
-        }
+        // The MetricsCollector's subscriptions are the command's `MetricsCommandSupport`'s
+        // (MetricsModule.beforeCommand registers it for every command).
         if let Some(e) = downcast_event::<TopLevelTargetPendingExecutionEvent>(&event) {
-            // Java: com/google/devtools/build/lib/metrics/MetricsCollector.java:213 MetricsCollector.handleExecutionPhaseStart
-            shared.metrics.handle_execution_phase_start();
             if let Some(publisher) = &shared.target_summary_publisher {
                 publisher.populate_target(&shared.summary_target(&e.label), e.is_test);
             }
@@ -973,8 +878,6 @@ pub struct BepCommandSupport {
     ui_debug_all_events: bool,
     /// `getOutputListener()`: the command's stdout and stderr for the progress events.
     output_listener: OutErr,
-    /// Whether `CommandPrecompleteEvent` was handled (see [`BepCommandSupport::command_precomplete`]).
-    precompleted: AtomicBool,
     /// Whether afterCommand ran (see [`BepCommandSupport::after_command`]).
     after_command_done: AtomicBool,
     /// What `BuildStartingEvent.create(env, request)` reads from the command environment, for
@@ -1919,38 +1822,17 @@ impl BepCommandSupport {
             ))))
         });
 
-        // MetricsModule.beforeCommand: MetricsCollector.installInEnv(env, numAnalyses,
-        // numBuilds), with the module's counters (they live as long as the server). A command
-        // without a BEP transport gets its collector from `MetricsOnlyCommandSupport`.
-        // Java: com/google/devtools/build/lib/metrics/MetricsModule.java:78 MetricsModule.beforeCommand
-        let clock: Arc<dyn Clock> = Arc::new(JavaClock);
-        let metrics_options: Option<MetricsModuleOptions> = parsing_result.get_options();
-        let (num_analyses, num_builds) = crate::bazel_modules::MetricsModule::counters();
-        let metrics = Arc::new(MetricsCollector::install_in_env(
-            metrics_options.as_ref(),
-            clock.clone(),
-            num_analyses,
-            num_builds,
-        ));
-        // MetricsCollector.<init>: WorkerProcessMetricsCollector.instance().setClock(env.getClock()).
-        // Java: com/google/devtools/build/lib/metrics/MetricsCollector.java:133 MetricsCollector.<init>
-        blaze_exec::worker::worker_process_metrics::WorkerProcessMetricsCollector::instance()
-            .set_clock(clock.clone());
-
         let shared = Arc::new(Shared {
             streamer,
-            metrics,
             targets: Mutex::new(IndexMap::new()),
             announce_target_summary: bep_options.publish_target_summary,
             target_summary_publisher,
             expand_filesets: bep_options.expand_filesets,
             publish_all_actions: bes_stream_options.publish_all_actions,
-            clock,
             build_info_posted: AtomicBool::new(false),
-            execution_timer: Mutex::new(None),
             failed_target_patterns: Mutex::new(Vec::new()),
         });
-        // cmdEnv.getEventBus().register(streamer) (and the MetricsCollector's registration).
+        // cmdEnv.getEventBus().register(streamer)
         env.get_event_bus().register(Arc::new(BepSubscriber {
             shared: shared.clone(),
         }));
@@ -1981,7 +1863,6 @@ impl BepCommandSupport {
                 .map(|test_keep_going| !(keep_going && test_keep_going)),
             uploader_factory_map,
             output_listener,
-            precompleted: AtomicBool::new(false),
             after_command_done: AtomicBool::new(false),
             build_starting_context: Mutex::new(BuildStartingData {
                 uuid: env.get_command_id().to_string(),
@@ -2358,23 +2239,6 @@ impl BepCommandSupport {
             test_suite_expansions,
         )));
     }
-
-    /// `AnalysisPhaseStartedEvent`, `AnalysisPhaseCompleteEvent` and `AnalysisGraphStatsEvent`
-    /// as the `MetricsCollector` receives them.
-    // Java: com/google/devtools/build/lib/analysis/BuildView.java:253 BuildView.update
-    // Java: com/google/devtools/build/lib/buildtool/AnalysisPhaseRunner.java:431 AnalysisPhaseRunner.execute
-    ///
-    /// `analysis_phase_completed`: whether the analysis posted `AnalysisPhaseCompleteEvent` (and
-    /// `AnalysisGraphStatsEvent`); with merged analysis and execution not when there was no
-    /// top-level key (`blaze_sky_top::analysis_phase_runner::analysis_phase_complete_event_posted`).
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:911 SkyframeBuildView.analysisFinishedCallback
-    fn analysis_metrics(&self, analysis_result: &AnalysisResult, analysis_phase_completed: bool) {
-        log_analysis_metrics(
-            &self.shared.metrics,
-            analysis_phase_completed.then(|| analysis_result.get_analysis_phase_complete_stats()),
-            analysis_result.get_build_graph_metrics(),
-        );
-    }
 }
 
 /// `AnalysisPhaseStartedEvent`, `AnalysisPhaseCompleteEvent` (`stats`: `None` when it was not
@@ -2581,13 +2445,7 @@ impl BepCommandSupport {
         build_result: &mut BuildResult,
         detailed_exit_code: &blaze_util::DetailedExitCode,
         collector: &ExecutionEventCollector,
-        action_executor: Option<&blaze_sky_exec::skyframe_action_executor::SkyframeActionExecutor>,
     ) {
-        // ExecutionTool.unconditionalExecutionPhaseFinalizations, as the MetricsCollector receives
-        // it (posted whenever the build's ExecutionTool exists, before stopRequest).
-        if collector.executor_initialized() {
-            self.unconditional_execution_phase_finalizations(action_executor);
-        }
         // Java: com/google/devtools/build/lib/runtime/BuildSummaryStatsModule.java:154 BuildSummaryStatsModule.buildComplete
         let elapsed_seconds = build_result.get_elapsed_seconds();
         build_result
@@ -2694,123 +2552,6 @@ impl BepCommandSupport {
         self.post(Arc::new(blaze_bep::bep_module::BuildEventPost(Arc::new(
             build_tool_logs_event(collection),
         ))));
-    }
-
-    /// `ExecutionTool.unconditionalExecutionPhaseFinalizations` from the `MetricsCollector`'s
-    /// side: the `ExecutionFinishedEvent` (`onExecutionComplete`, the artifact metrics) and, when
-    /// some execution activity started the timer, the `ExecutionPhaseCompleteEvent`
-    /// (`handleExecutionPhaseComplete`).
-    ///
-    /// PORT: called from `build_complete` (right after the point Java posts the events: the
-    /// ExecutionTool's finalizations precede `BuildTool.stopRequest`, and nothing between them
-    /// reads the metrics). The `ExecutionFinishedEvent`'s artifact counts are those of the
-    /// action executor's `FilesMetricConsumer`s (`SkyframeExecutor.createExecutionFinishedEvent`;
-    /// see `blaze_sky_exec::metadata_consumer_for_metrics`); without an executor (no execution
-    /// state) nothing was counted and the consumers would hold zeros.
-    // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:592 ExecutionTool.unconditionalExecutionPhaseFinalizations
-    fn unconditional_execution_phase_finalizations(
-        &self,
-        action_executor: Option<&blaze_sky_exec::skyframe_action_executor::SkyframeActionExecutor>,
-    ) {
-        // env.getEventBus().post(skyframeExecutor.createExecutionFinishedEvent())
-        // Java: com/google/devtools/build/lib/metrics/MetricsCollector.java:267 MetricsCollector.onExecutionComplete
-        // The event is this call with the four artifact counts (its other subscriber,
-        // BuildSummaryStatsModule.executionPhaseFinish, is blaze_buildtool's ExecutionTool).
-        // PORT: skipped, read by no subscriber at the pin: ExecutionFinishedEvent.builderWithDefaults Builder.setOutputDirtyFiles Builder.setOutputDirtyFileExecPathSample Builder.setOutputModifiedFilesDuringPreviousBuild Builder.setSourceDiffCheckingDuration Builder.setNumSourceFilesCheckedBecauseOfMissingDiffs Builder.setOutputTreeDiffCheckingDuration
-        // Java: com/google/devtools/build/lib/skyframe/ExecutionFinishedEvent.java:38 ExecutionFinishedEvent.<init>
-        // Java: com/google/devtools/build/lib/skyframe/ExecutionFinishedEvent.java:64 ExecutionFinishedEvent.builder
-        // Java: com/google/devtools/build/lib/skyframe/ExecutionFinishedEvent.java:85 ExecutionFinishedEvent.Builder.setSourceArtifactsRead
-        // Java: com/google/devtools/build/lib/skyframe/ExecutionFinishedEvent.java:87 ExecutionFinishedEvent.Builder.setOutputArtifactsSeen
-        // Java: com/google/devtools/build/lib/skyframe/ExecutionFinishedEvent.java:89 ExecutionFinishedEvent.Builder.setOutputArtifactsFromActionCache
-        // Java: com/google/devtools/build/lib/skyframe/ExecutionFinishedEvent.java:91 ExecutionFinishedEvent.Builder.setTopLevelArtifacts
-        // Java: com/google/devtools/build/lib/skyframe/ExecutionFinishedEvent.java:93 ExecutionFinishedEvent.Builder.build
-        let metrics = action_executor
-            .map(|e| {
-                e.artifact_metrics()
-                    .to_execution_finished_metrics_and_reset()
-            })
-            .unwrap_or_default();
-        self.shared.metrics.on_execution_complete(
-            &blaze_bep::metrics::metrics_collector::ExecutionFinishedInfo {
-                source_artifacts_read: metrics.source_artifacts_read,
-                output_artifacts_seen: metrics.output_artifacts_seen,
-                output_artifacts_from_action_cache: metrics.output_artifacts_from_action_cache,
-                top_level_artifacts: metrics.top_level_artifacts,
-            },
-        );
-        if let Some(start) = self.shared.execution_timer.lock().take() {
-            // new ExecutionPhaseCompleteEvent(executionTimer.stop().elapsed().toMillis()): the
-            // event is this call with its time.
-            // Java: com/google/devtools/build/lib/buildtool/buildevent/ExecutionPhaseCompleteEvent.java:28 ExecutionPhaseCompleteEvent.<init>
-            // Java: com/google/devtools/build/lib/buildtool/buildevent/ExecutionPhaseCompleteEvent.java:32 ExecutionPhaseCompleteEvent.getTimeInMs
-            // Java: com/google/devtools/build/lib/metrics/MetricsCollector.java:233 MetricsCollector.handleExecutionPhaseComplete
-            self.shared
-                .metrics
-                .handle_execution_phase_complete(start.elapsed().as_millis() as i64);
-        }
-    }
-
-    /// `env.precompleteCommand`: `MetricsCollector.onCommandPrecompleteEvent` posts the
-    /// `BuildMetricsEvent`.
-    // Java: com/google/devtools/build/lib/metrics/MetricsCollector.java:313 MetricsCollector.onCommandPrecompleteEvent
-    pub fn command_precomplete(&self) {
-        // PORT: `run_build` precompletes before its remote module's afterCommand (Java's order:
-        // precompleteCommand, then the modules' afterCommand); the dispatcher's call for the
-        // other commands is then a no-op.
-        if self.precompleted.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        // createBuildMetrics: WorkerProcessMetricsCollector.instance().collectMetrics().
-        let worker_process_metrics =
-            blaze_exec::worker::worker_process_metrics::WorkerProcessMetricsCollector::instance()
-                .collect_metrics();
-        // Java: com/google/devtools/build/lib/profiler/Profiler.java:420 Profiler.getProfileElapsedTime
-        // Duration.toMillis() of a non-negative duration truncates.
-        let profile_elapsed_time_ms =
-            blaze_util::profiler::Profiler::get_profile_elapsed_time_nanos() / 1_000_000;
-        // Java: com/google/devtools/build/lib/profiler/Profiler.java:433 Profiler.getServerProcessCpuTime
-        let server_process_cpu_time_ms =
-            blaze_util::profiler::Profiler::get_server_process_cpu_time_nanos() / 1_000_000;
-        let event = self
-            .shared
-            .metrics
-            .on_command_precomplete_event(BuildMetricsFinishInputs {
-            worker_process_metrics: worker_process_metrics
-                .iter()
-                .map(|wpm| WorkerProcessMetricsInfo::of(wpm))
-                .collect(),
-            worker_metrics: worker_process_metrics
-                .iter()
-                .map(|wpm| wpm.to_proto())
-                .collect(),
-            // PORT: env.getPendingException() is always null when a command precompletes in
-            // Blaze: the pending exception is thrown before the command returns.
-            has_pending_exception: false,
-            // getSkyframeStats is asked for only with --experimental_record_skyframe_metrics.
-            skyframe_stats: &|| -> Option<SkyframeStats> {
-                blaze_util::unported!("SkyframeExecutor.getSkyframeStats")
-            },
-            // PORT: remote analysis caching is not ported (no cache hits, misses or stores).
-            remote_analysis_caching: RemoteAnalysisCachingFacts::default(),
-            // MemoryProfiler's heap at FINISH (D15: resident memory after malloc_trim). PORT:
-            // the PostGCMemoryUseRecorder figures stay absent: they come from the JVM's GC
-            // notifications, and Blaze has no garbage collector.
-            // Java: com/google/devtools/build/lib/metrics/MetricsCollector.java:508 MetricsCollector.createMemoryMetrics
-            memory: JvmMemoryFacts {
-                heap_used_memory_at_finish:
-                    blaze_util::profiler::memory_profiler::MemoryProfiler::instance()
-                        .get_heap_used_memory_at_finish(),
-                ..JvmMemoryFacts::default()
-            },
-            // Profiler.getProfileElapsedTime() and getServerProcessCpuTime() never return
-            // null.
-            profile_elapsed_time_ms: Some(profile_elapsed_time_ms),
-            server_process_cpu_time_ms: Some(server_process_cpu_time_ms),
-            network_metrics:
-                blaze_util::profiler::network_metrics_collector::NetworkMetricsCollector::instance()
-                    .collect_metrics(),
-        });
-        self.post(Arc::new(event));
     }
 
     /// `BuildEventServiceModule.closeBepTransports`: the transports that may not be slow, and
@@ -3048,8 +2789,8 @@ impl BuildEventHooks for BepCommandSupport {
         ));
     }
 
-    /// The analysis metrics (`AnalysisPhaseRunner`) and a `TargetConfiguredEvent` per top-level
-    /// target (`SkyframeExecutor.configureTargets`).
+    /// A `TargetConfiguredEvent` per top-level target (`SkyframeExecutor.configureTargets`); the
+    /// analysis metrics are the `MetricsCommandSupport`'s hook.
     fn analysis_complete(
         &self,
         request: &BuildRequest,
@@ -3057,17 +2798,6 @@ impl BuildEventHooks for BepCommandSupport {
         _target_pattern_phase_value: &TargetPatternPhaseValue,
         analysis_result: &AnalysisResult,
     ) {
-        // With merged analysis and execution the metrics arrive with the
-        // AnalysisPhaseCompleteStatsEvent of analysisFinishedCallback.
-        if !request.with_merged_analysis_and_execution_source_of_truth() {
-            self.analysis_metrics(
-                analysis_result,
-                blaze_sky_top::analysis_phase_runner::analysis_phase_complete_event_posted(
-                    request,
-                    analysis_result,
-                ),
-            );
-        }
         self.post_targets_configured(
             skyframe_executor,
             analysis_result,
@@ -3300,23 +3030,6 @@ mod tests {
     }
 }
 
-impl BepCommandSupport {
-    /// `SkyframeGraphStatsEvent` as the command's `MetricsCollector` receives it
-    /// (`onSkyframeGraphStats`). Java posts it from `SkyframeExecutor.notifyCommandComplete` in
-    /// `BlazeRuntime.afterCommand`, right before `buildtool.CommandPrecompleteEvent`, the event
-    /// whose subscriber builds the `BuildMetricsEvent`; the build driver hands it here before
-    /// [`BepCommandSupport::command_precomplete`].
-    // Java: com/google/devtools/build/lib/metrics/MetricsCollector.java:299 MetricsCollector.onSkyframeGraphStats
-    pub fn skyframe_graph_stats(
-        &self,
-        event: &blaze_skyframe::evaluation_stats::SkyframeGraphStatsEvent,
-    ) {
-        self.shared
-            .metrics
-            .on_skyframe_graph_stats(&skyframe_graph_stats_info(event));
-    }
-}
-
 /// The event's statistics in Java's order: `ImmutableMap.toImmutableMap` over the entries of a
 /// `ConcurrentHashMultiset` whose backing map is `new ConcurrentHashMap<>(availableProcessors(),
 /// 0.75f)` (`InMemoryMemoizingEvaluator.ProgressReceiver.createMultiset`), keyed by
@@ -3353,81 +3066,433 @@ fn skyframe_graph_stats_info(
     }
 }
 
-/// `MetricsModule.beforeCommand` for a command that has no build event transport: Java installs
-/// the `MetricsCollector` for every command (`MetricsCollector.installInEnv`), so the command
-/// still counts its analysis and build in the server's cumulative metrics, although no
-/// `BuildMetricsEvent` reaches a stream.
+/// The command's `MetricsCollector`, installed by `MetricsModule.beforeCommand` for every
+/// command (`MetricsCollector.installInEnv(env, numAnalyses, numBuilds)`, with the module's
+/// counters). It subscribes to the command's event bus, and at `CommandPrecompleteEvent` posts
+/// the `BuildMetricsEvent` on that bus, whether or not a build event transport listens.
 ///
-/// PORT: with a transport the collector is part of [`BepCommandSupport`]; without one this holds
-/// it, and the build driver gives it the analysis hook ([`BuildEventHooks::analysis_complete`],
-/// where Blaze delivers `AnalysisPhaseStartedEvent`) while its subscriber receives the bus
-/// events that change the counters.
-// Java: com/google/devtools/build/lib/metrics/MetricsModule.java:78 MetricsModule.beforeCommand
-pub struct MetricsOnlyCommandSupport {
-    metrics: Arc<MetricsCollector>,
+/// PORT: the events Java posts on the bus and Blaze delivers as calls reach the collector
+/// through this type: the analysis events (the build tool's [`BuildEventHooks::analysis_complete`]
+/// and the `AnalysisPhaseCompleteStatsEvent` of the merged phase), `ExecutionFinishedEvent` and
+/// `ExecutionPhaseCompleteEvent`
+/// ([`MetricsCommandSupport::unconditional_execution_phase_finalizations`]),
+/// `SkyframeGraphStatsEvent` ([`MetricsCommandSupport::skyframe_graph_stats`]) and
+/// `CommandPrecompleteEvent` ([`MetricsCommandSupport::command_precomplete`]).
+// Java: com/google/devtools/build/lib/metrics/MetricsCollector.java:95 MetricsCollector
+pub struct MetricsCommandSupport {
+    shared: Arc<MetricsShared>,
+    /// `env.getEventBus()`: where the `BuildMetricsEvent` is posted.
+    event_bus: Arc<CommandEventBus>,
+    /// Whether `CommandPrecompleteEvent` was handled (see
+    /// [`MetricsCommandSupport::command_precomplete`]).
+    precompleted: AtomicBool,
 }
 
-impl MetricsOnlyCommandSupport {
-    // Java: com/google/devtools/build/lib/metrics/MetricsCollector.java:139 MetricsCollector.installInEnv
-    pub fn before_command(env: &CommandEnvironment) -> Arc<MetricsOnlyCommandSupport> {
+/// What the support and its bus subscriber share.
+struct MetricsShared {
+    metrics: MetricsCollector,
+    /// `env.getClock()` (`BlazeClock`).
+    clock: Arc<dyn Clock>,
+    /// The `executionTimer` of `BuildTool.buildTargetsWithMergedAnalysisExecution` (a
+    /// `Stopwatch`): `Some(start)` while running.
+    /// PORT: the timer's only reader is the `ExecutionPhaseCompleteEvent` the collector
+    /// receives, so it lives with the collector.
+    execution_timer: Mutex<Option<Instant>>,
+}
+
+impl MetricsCommandSupport {
+    /// `MetricsModule.beforeCommand`: `MetricsCollector.installInEnv(env, numAnalyses,
+    /// numBuilds)`.
+    // Java: com/google/devtools/build/lib/metrics/MetricsModule.java:78 MetricsModule.beforeCommand
+    // Java: com/google/devtools/build/lib/metrics/MetricsCollector.java:138 MetricsCollector.installInEnv
+    // Java: com/google/devtools/build/lib/metrics/MetricsCollector.java:124 MetricsCollector.<init>
+    pub(crate) fn install_in_env(
+        env: &CommandEnvironment,
+        num_analyses: Arc<std::sync::atomic::AtomicI32>,
+        num_builds: Arc<std::sync::atomic::AtomicI32>,
+    ) -> Arc<MetricsCommandSupport> {
         let clock: Arc<dyn Clock> = Arc::new(JavaClock);
+        // Options options = env.getOptions().getOptions(Options.class) (nullable).
         let metrics_options: Option<MetricsModuleOptions> = env.get_options().get_options();
-        let (num_analyses, num_builds) = crate::bazel_modules::MetricsModule::counters();
-        let metrics = Arc::new(MetricsCollector::install_in_env(
+        let metrics = MetricsCollector::install_in_env(
             metrics_options.as_ref(),
             clock.clone(),
             num_analyses,
             num_builds,
-        ));
-        // MetricsCollector.<init>: WorkerProcessMetricsCollector.instance().setClock(env.getClock()).
-        // Java: com/google/devtools/build/lib/metrics/MetricsCollector.java:133 MetricsCollector.<init>
+        );
+        let shared = Arc::new(MetricsShared {
+            metrics,
+            clock: clock.clone(),
+            execution_timer: Mutex::new(None),
+        });
+        // env.getEventBus().register(this)
+        env.get_event_bus().register(Arc::new(MetricsSubscriber {
+            shared: shared.clone(),
+        }));
+        // WorkerProcessMetricsCollector.instance().setClock(env.getClock())
         blaze_exec::worker::worker_process_metrics::WorkerProcessMetricsCollector::instance()
             .set_clock(clock);
-        // env.getEventBus().register(this)
-        env.get_event_bus()
-            .register(Arc::new(MetricsOnlySubscriber {
-                metrics: metrics.clone(),
-            }));
-        Arc::new(MetricsOnlyCommandSupport { metrics })
+        Arc::new(MetricsCommandSupport {
+            shared,
+            event_bus: env.get_event_bus().clone(),
+            precompleted: AtomicBool::new(false),
+        })
+    }
+
+    /// `ExecutionTool.unconditionalExecutionPhaseFinalizations` from the `MetricsCollector`'s
+    /// side: the `ExecutionFinishedEvent` (`onExecutionComplete`, the artifact metrics) and, when
+    /// some execution activity started the timer, the `ExecutionPhaseCompleteEvent`
+    /// (`handleExecutionPhaseComplete`).
+    ///
+    /// PORT: called by the build driver where the build's `ExecutionTool` exists, right before
+    /// `BuildTool.stopRequest` (the ExecutionTool's finalizations precede it, and nothing
+    /// between them reads the metrics). The `ExecutionFinishedEvent`'s artifact counts are those
+    /// of the action executor's `FilesMetricConsumer`s
+    /// (`SkyframeExecutor.createExecutionFinishedEvent`; see
+    /// `blaze_sky_exec::metadata_consumer_for_metrics`); without an executor (no execution
+    /// state) nothing was counted and the consumers would hold zeros.
+    // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:592 ExecutionTool.unconditionalExecutionPhaseFinalizations
+    pub fn unconditional_execution_phase_finalizations(
+        &self,
+        action_executor: Option<&blaze_sky_exec::skyframe_action_executor::SkyframeActionExecutor>,
+    ) {
+        // env.getEventBus().post(skyframeExecutor.createExecutionFinishedEvent())
+        // Java: com/google/devtools/build/lib/metrics/MetricsCollector.java:267 MetricsCollector.onExecutionComplete
+        // The event is this call with the four artifact counts (its other subscriber,
+        // BuildSummaryStatsModule.executionPhaseFinish, is blaze_buildtool's ExecutionTool).
+        // PORT: skipped, read by no subscriber at the pin: ExecutionFinishedEvent.builderWithDefaults Builder.setOutputDirtyFiles Builder.setOutputDirtyFileExecPathSample Builder.setOutputModifiedFilesDuringPreviousBuild Builder.setSourceDiffCheckingDuration Builder.setNumSourceFilesCheckedBecauseOfMissingDiffs Builder.setOutputTreeDiffCheckingDuration
+        // Java: com/google/devtools/build/lib/skyframe/ExecutionFinishedEvent.java:38 ExecutionFinishedEvent.<init>
+        // Java: com/google/devtools/build/lib/skyframe/ExecutionFinishedEvent.java:64 ExecutionFinishedEvent.builder
+        // Java: com/google/devtools/build/lib/skyframe/ExecutionFinishedEvent.java:85 ExecutionFinishedEvent.Builder.setSourceArtifactsRead
+        // Java: com/google/devtools/build/lib/skyframe/ExecutionFinishedEvent.java:87 ExecutionFinishedEvent.Builder.setOutputArtifactsSeen
+        // Java: com/google/devtools/build/lib/skyframe/ExecutionFinishedEvent.java:89 ExecutionFinishedEvent.Builder.setOutputArtifactsFromActionCache
+        // Java: com/google/devtools/build/lib/skyframe/ExecutionFinishedEvent.java:91 ExecutionFinishedEvent.Builder.setTopLevelArtifacts
+        // Java: com/google/devtools/build/lib/skyframe/ExecutionFinishedEvent.java:93 ExecutionFinishedEvent.Builder.build
+        let metrics = action_executor
+            .map(|e| {
+                e.artifact_metrics()
+                    .to_execution_finished_metrics_and_reset()
+            })
+            .unwrap_or_default();
+        self.shared.metrics.on_execution_complete(
+            &blaze_bep::metrics::metrics_collector::ExecutionFinishedInfo {
+                source_artifacts_read: metrics.source_artifacts_read,
+                output_artifacts_seen: metrics.output_artifacts_seen,
+                output_artifacts_from_action_cache: metrics.output_artifacts_from_action_cache,
+                top_level_artifacts: metrics.top_level_artifacts,
+            },
+        );
+        if let Some(start) = self.shared.execution_timer.lock().take() {
+            // new ExecutionPhaseCompleteEvent(executionTimer.stop().elapsed().toMillis()): the
+            // event is this call with its time.
+            // Java: com/google/devtools/build/lib/buildtool/buildevent/ExecutionPhaseCompleteEvent.java:28 ExecutionPhaseCompleteEvent.<init>
+            // Java: com/google/devtools/build/lib/buildtool/buildevent/ExecutionPhaseCompleteEvent.java:32 ExecutionPhaseCompleteEvent.getTimeInMs
+            // Java: com/google/devtools/build/lib/metrics/MetricsCollector.java:233 MetricsCollector.handleExecutionPhaseComplete
+            self.shared
+                .metrics
+                .handle_execution_phase_complete(start.elapsed().as_millis() as i64);
+        }
+    }
+
+    /// `SkyframeGraphStatsEvent` as the command's `MetricsCollector` receives it
+    /// (`onSkyframeGraphStats`). Java posts it from `SkyframeExecutor.notifyCommandComplete` in
+    /// `BlazeRuntime.afterCommand`, right before `buildtool.CommandPrecompleteEvent`, the event
+    /// whose subscriber builds the `BuildMetricsEvent`; the build driver hands it here before
+    /// [`MetricsCommandSupport::command_precomplete`].
+    // Java: com/google/devtools/build/lib/metrics/MetricsCollector.java:299 MetricsCollector.onSkyframeGraphStats
+    pub fn skyframe_graph_stats(
+        &self,
+        event: &blaze_skyframe::evaluation_stats::SkyframeGraphStatsEvent,
+    ) {
+        self.shared
+            .metrics
+            .on_skyframe_graph_stats(&skyframe_graph_stats_info(event));
+    }
+
+    /// `env.precompleteCommand`: `MetricsCollector.onCommandPrecompleteEvent` posts the
+    /// `BuildMetricsEvent` on the command's event bus.
+    // Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:802 CommandEnvironment.precompleteCommand
+    // Java: com/google/devtools/build/lib/metrics/MetricsCollector.java:313 MetricsCollector.onCommandPrecompleteEvent
+    pub fn command_precomplete(&self) {
+        // PORT: `run_build` precompletes before its remote module's afterCommand (Java's order:
+        // precompleteCommand, then the modules' afterCommand); the dispatcher's call for the
+        // other commands is then a no-op.
+        if self.precompleted.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        // createBuildMetrics: WorkerProcessMetricsCollector.instance().collectMetrics().
+        let worker_process_metrics =
+            blaze_exec::worker::worker_process_metrics::WorkerProcessMetricsCollector::instance()
+                .collect_metrics();
+        // Java: com/google/devtools/build/lib/profiler/Profiler.java:420 Profiler.getProfileElapsedTime
+        // Duration.toMillis() of a non-negative duration truncates.
+        let profile_elapsed_time_ms =
+            blaze_util::profiler::Profiler::get_profile_elapsed_time_nanos() / 1_000_000;
+        // Java: com/google/devtools/build/lib/profiler/Profiler.java:433 Profiler.getServerProcessCpuTime
+        let server_process_cpu_time_ms =
+            blaze_util::profiler::Profiler::get_server_process_cpu_time_nanos() / 1_000_000;
+        let event = self
+            .shared
+            .metrics
+            .on_command_precomplete_event(BuildMetricsFinishInputs {
+            worker_process_metrics: worker_process_metrics
+                .iter()
+                .map(|wpm| WorkerProcessMetricsInfo::of(wpm))
+                .collect(),
+            worker_metrics: worker_process_metrics
+                .iter()
+                .map(|wpm| wpm.to_proto())
+                .collect(),
+            // PORT: env.getPendingException() is always null when a command precompletes in
+            // Blaze: the pending exception is thrown before the command returns.
+            has_pending_exception: false,
+            // getSkyframeStats is asked for only with --experimental_record_skyframe_metrics.
+            skyframe_stats: &|| -> Option<SkyframeStats> {
+                blaze_util::unported!("SkyframeExecutor.getSkyframeStats")
+            },
+            // PORT: remote analysis caching is not ported (no cache hits, misses or stores).
+            remote_analysis_caching: RemoteAnalysisCachingFacts::default(),
+            // MemoryProfiler's heap at FINISH (D15: resident memory after malloc_trim). PORT:
+            // the PostGCMemoryUseRecorder figures stay absent: they come from the JVM's GC
+            // notifications, and Blaze has no garbage collector.
+            // Java: com/google/devtools/build/lib/metrics/MetricsCollector.java:508 MetricsCollector.createMemoryMetrics
+            memory: JvmMemoryFacts {
+                heap_used_memory_at_finish:
+                    blaze_util::profiler::memory_profiler::MemoryProfiler::instance()
+                        .get_heap_used_memory_at_finish(),
+                ..JvmMemoryFacts::default()
+            },
+            // Profiler.getProfileElapsedTime() and getServerProcessCpuTime() never return
+            // null.
+            profile_elapsed_time_ms: Some(profile_elapsed_time_ms),
+            server_process_cpu_time_ms: Some(server_process_cpu_time_ms),
+            network_metrics:
+                blaze_util::profiler::network_metrics_collector::NetworkMetricsCollector::instance()
+                    .collect_metrics(),
+        });
+        // env.getEventBus().post(new BuildMetricsEvent(createBuildMetrics()))
+        self.event_bus.post(Arc::new(event));
     }
 }
 
-impl BuildEventHooks for MetricsOnlyCommandSupport {
-    // Java: com/google/devtools/build/lib/metrics/MetricsCollector.java:145 MetricsCollector.logAnalysisStartingEvent
+impl BuildEventHooks for MetricsCommandSupport {
+    /// `AnalysisPhaseStartedEvent`, `AnalysisPhaseCompleteEvent` and `AnalysisGraphStatsEvent`
+    /// as the `MetricsCollector` receives them, on the path without merged analysis and
+    /// execution (with it they arrive with the `AnalysisPhaseCompleteStatsEvent` of
+    /// `analysisFinishedCallback`, see [`MetricsSubscriber`]).
+    ///
+    /// Whether the analysis posted `AnalysisPhaseCompleteEvent` (and `AnalysisGraphStatsEvent`):
+    /// `blaze_sky_top::analysis_phase_runner::analysis_phase_complete_event_posted`.
+    // Java: com/google/devtools/build/lib/analysis/BuildView.java:253 BuildView.update
+    // Java: com/google/devtools/build/lib/buildtool/AnalysisPhaseRunner.java:431 AnalysisPhaseRunner.execute
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:911 SkyframeBuildView.analysisFinishedCallback
     fn analysis_complete(
         &self,
         request: &BuildRequest,
         _skyframe_executor: &SkyframeExecutor,
         _target_pattern_phase_value: &TargetPatternPhaseValue,
-        _analysis_result: &AnalysisResult,
+        analysis_result: &AnalysisResult,
     ) {
-        // With merged analysis and execution: the subscriber, at the
-        // AnalysisPhaseCompleteStatsEvent.
         if !request.with_merged_analysis_and_execution_source_of_truth() {
-            self.metrics.log_analysis_starting_event();
+            let analysis_phase_completed =
+                blaze_sky_top::analysis_phase_runner::analysis_phase_complete_event_posted(
+                    request,
+                    analysis_result,
+                );
+            log_analysis_metrics(
+                &self.shared.metrics,
+                analysis_phase_completed
+                    .then(|| analysis_result.get_analysis_phase_complete_stats()),
+                analysis_result.get_build_graph_metrics(),
+            );
         }
     }
 }
 
-/// The `MetricsCollector`'s subscriptions that change the cumulative counters (the others only
-/// feed the `BuildMetricsEvent`, which no transport receives).
-struct MetricsOnlySubscriber {
-    metrics: Arc<MetricsCollector>,
+/// The `MetricsCollector`'s `@Subscribe` methods for the events other crates post on the
+/// command's event bus.
+struct MetricsSubscriber {
+    shared: Arc<MetricsShared>,
 }
 
-impl EventBus for MetricsOnlySubscriber {
+impl EventBus for MetricsSubscriber {
     fn post(&self, event: Arc<dyn Postable>) {
-        if downcast_event::<blaze_sky_top::skyframe_build_view::AnalysisPhaseCompleteStatsEvent>(
-            &event,
-        )
-        .is_some()
+        let shared = &self.shared;
+        if let Some(e) = downcast_event::<ActionCompletionEvent>(&event) {
+            // Java: com/google/devtools/build/lib/metrics/MetricsCollector.java:240 MetricsCollector.onActionComplete
+            // `getRelativeActionStartTimeNanos()` is a BlazeClock.nanoTime() reading.
+            let now = Instant::now();
+            let start_nanos = shared.clock.nano_time()
+                - now
+                    .saturating_duration_since(e.related_time_start)
+                    .as_nanos() as i64;
+            shared
+                .metrics
+                .on_action_complete(&e.action.get_mnemonic(), start_nanos);
+            return;
+        }
+        if let Some(e) = downcast_event::<ActionResultReceivedEvent>(&event) {
+            // Java: com/google/devtools/build/lib/metrics/MetricsCollector.java:251 MetricsCollector.actionResultReceived
+            shared
+                .metrics
+                .action_result_received(&e.action.get_mnemonic(), &e.action_result);
+            return;
+        }
+        if let Some(e) = downcast_event::<
+            blaze_exec::dynamic::dynamic_spawn_strategy::DynamicExecutionFinishedEvent,
+        >(&event)
         {
-            // Java: com/google/devtools/build/lib/metrics/MetricsCollector.java:145 MetricsCollector.logAnalysisStartingEvent
-            self.metrics.log_analysis_starting_event();
+            // Java: com/google/devtools/build/lib/metrics/MetricsCollector.java:277 MetricsCollector.onDynamicExecutionFinishedEvent
+            shared.metrics.on_dynamic_execution_finished_event(
+                &e.mnemonic,
+                &e.local_branch_name,
+                &e.remote_branch_name,
+                match e.winner_branch_type {
+                    blaze_exec::exec::spawn_strategy_registry::DynamicMode::Local => {
+                        blaze_bep::metrics::metrics_collector::DynamicMode::Local
+                    }
+                    blaze_exec::exec::spawn_strategy_registry::DynamicMode::Remote => {
+                        blaze_bep::metrics::metrics_collector::DynamicMode::Remote
+                    }
+                },
+            );
+            return;
+        }
+        if let Some(e) = downcast_event::<PostableActionCacheStats>(&event) {
+            // Java: com/google/devtools/build/lib/metrics/MetricsCollector.java:326 MetricsCollector.logActionCacheStatistics
+            shared.metrics.log_action_cache_statistics(e);
+            return;
+        }
+        if let Some(e) =
+            downcast_event::<blaze_bep::metrics::criticalpath::CriticalPathEvent>(&event)
+        {
+            // Java: com/google/devtools/build/lib/metrics/MetricsCollector.java:318 MetricsCollector.onCriticalPath
+            shared
+                .metrics
+                .on_critical_path(e.get_critical_path().get_aggregated_elapsed_time());
+            return;
+        }
+        if let Some(e) = downcast_event::<SomeExecutionStartedEvent>(&event) {
+            // Java: com/google/devtools/build/lib/metrics/MetricsCollector.java:221 MetricsCollector.onSomeExecutionStarted
+            // Profiler.getProfileElapsedTime() never returns null; Duration.toMillis truncates.
+            shared.metrics.on_some_execution_started(
+                e.counted_in_execution_time,
+                Some(blaze_util::profiler::Profiler::get_profile_elapsed_time_nanos() / 1_000_000),
+            );
+            // ExecutionProgressReceiverSetup.setupExecutionProgressReceiver: the build's
+            // executionTimer (BuildTool.buildTargetsWithMergedAnalysisExecution) starts with the
+            // first execution activity counted in execution time.
+            // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:1073 ExecutionTool.ExecutionProgressReceiverSetup.setupExecutionProgressReceiver
+            if e.counted_in_execution_time {
+                let mut timer = shared.execution_timer.lock();
+                if timer.is_none() {
+                    *timer = Some(Instant::now());
+                }
+            }
+            return;
+        }
+        if let Some(e) = downcast_event::<
+            blaze_sky_top::skyframe_build_view::AnalysisPhaseCompleteStatsEvent,
+        >(&event)
+        {
+            // The merged phase's analysisFinishedCallback: AnalysisPhaseCompleteEvent and
+            // AnalysisGraphStatsEvent (the path without it logs them in `analysis_complete`).
+            // Java: com/google/devtools/build/lib/metrics/MetricsCollector.java:164 MetricsCollector.onAnalysisPhaseComplete
+            log_analysis_metrics(
+                &shared.metrics,
+                Some(&e.stats),
+                e.build_graph_metrics.as_ref(),
+            );
+            return;
         }
         if downcast_event::<TopLevelTargetPendingExecutionEvent>(&event).is_some() {
             // Java: com/google/devtools/build/lib/metrics/MetricsCollector.java:213 MetricsCollector.handleExecutionPhaseStart
-            self.metrics.handle_execution_phase_start();
+            shared.metrics.handle_execution_phase_start();
+        }
+    }
+}
+
+/// The build hooks of a command: the build event stream's (if any) and the
+/// `MetricsCollector`'s, which Java's event bus reaches both of.
+pub(crate) struct CommandBuildEventHooks<'a> {
+    pub(crate) bep: Option<&'a BepCommandSupport>,
+    pub(crate) metrics: Option<&'a MetricsCommandSupport>,
+}
+
+impl BuildEventHooks for CommandBuildEventHooks<'_> {
+    fn build_starting(&self, request: &BuildRequest) {
+        if let Some(bep) = self.bep {
+            BuildEventHooks::build_starting(bep, request);
+        }
+    }
+
+    fn target_patterns_evaluated(
+        &self,
+        request: &BuildRequest,
+        skyframe_executor: &SkyframeExecutor,
+        target_pattern_phase_value: &TargetPatternPhaseValue,
+    ) {
+        if let Some(bep) = self.bep {
+            BuildEventHooks::target_patterns_evaluated(
+                bep,
+                request,
+                skyframe_executor,
+                target_pattern_phase_value,
+            );
+        }
+    }
+
+    fn project_evaluated(&self, project_flags_applied: bool) {
+        if let Some(bep) = self.bep {
+            BuildEventHooks::project_evaluated(bep, project_flags_applied);
+        }
+    }
+
+    fn ensure_build_info_posted(&self) {
+        if let Some(bep) = self.bep {
+            BuildEventHooks::ensure_build_info_posted(bep);
+        }
+    }
+
+    fn no_analyze(&self) {
+        if let Some(bep) = self.bep {
+            BuildEventHooks::no_analyze(bep);
+        }
+    }
+
+    fn no_execution(&self) {
+        if let Some(bep) = self.bep {
+            BuildEventHooks::no_execution(bep);
+        }
+    }
+
+    fn analysis_complete(
+        &self,
+        request: &BuildRequest,
+        skyframe_executor: &SkyframeExecutor,
+        target_pattern_phase_value: &TargetPatternPhaseValue,
+        analysis_result: &AnalysisResult,
+    ) {
+        // AnalysisPhaseCompleteEvent reaches the MetricsCollector (registered in
+        // MetricsModule.beforeCommand) and the streamer's posting points; neither reads what the
+        // other changes.
+        if let Some(metrics) = self.metrics {
+            BuildEventHooks::analysis_complete(
+                metrics,
+                request,
+                skyframe_executor,
+                target_pattern_phase_value,
+                analysis_result,
+            );
+        }
+        if let Some(bep) = self.bep {
+            BuildEventHooks::analysis_complete(
+                bep,
+                request,
+                skyframe_executor,
+                target_pattern_phase_value,
+                analysis_result,
+            );
         }
     }
 }

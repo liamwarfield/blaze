@@ -56,7 +56,7 @@ impl BlazeCommand for CqueryCommand {
         let _after_command = AfterCommand(&skyframe_executor);
         let _post_graph_stats = crate::commands::query::PostGraphStatsAfterCommand(
             &skyframe_executor,
-            env.get_bep().cloned(),
+            env.get_metrics().cloned(),
         );
         // new ExecutionTool(env, request) (see `construct_execution_tool`).
         // BuildSummaryStatsModule's state for this request: executorInit when the ExecutionTool
@@ -68,12 +68,16 @@ impl BlazeCommand for CqueryCommand {
             bep.set_build_request_options(options);
         }
         // The build event stream's posting points (BuildTool's events).
+        // The MetricsCollector (MetricsModule.beforeCommand) receives the analysis events too.
         let bep = env.get_bep().cloned();
+        let metrics = env.get_metrics().cloned();
+        let command_hooks = crate::commands::bep::CommandBuildEventHooks {
+            bep: bep.as_deref(),
+            metrics: metrics.as_deref(),
+        };
         let build_event_hooks = crate::commands::cquery::PostAnalysisBuildEventHooks {
             ui_event_handler: env.get_ui_event_handler().cloned(),
-            bep: bep
-                .as_deref()
-                .map(|b| b as &dyn blaze_sky_top::build_tool::BuildEventHooks),
+            bep: Some(&command_hooks as &dyn blaze_sky_top::build_tool::BuildEventHooks),
         };
         // BuildTool.buildTargets: the project file's options go through the command's parser
         // (as for `build`, crate::commands::build).

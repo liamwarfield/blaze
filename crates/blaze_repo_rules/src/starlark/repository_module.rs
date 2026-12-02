@@ -343,19 +343,18 @@ fn get_repo_rule(
         // The .bzl defining the rule was loaded already (the rule value exists).
         Err(e) => panic!("internal error: reloading {}: {e}", data.bzl_file_label),
     };
-    // The defining module was loaded above, so its heap is in the build arena's keep-alive.
+    // The defining module was loaded above (its `BzlLoadValue` is a dependency of the caller).
     let _ = defining_bzl;
-    // PORT: keep-alive. The handle does not own the defining module's heap: the `RepoRule` is
-    // cached in `data`, which the exported `repository_rule` value on that same heap holds, so an
-    // owning handle would make the heap own itself and it would never be freed (with the
-    // persistent server's release of the build arena, every module defining a repository rule
-    // and everything it references stayed alive after every command). The heap is kept by
-    // BZL_LOAD in the build arena (`blaze_util::build_arena`, decision D7), which outlives every
-    // holder of the `RepoRule`: the repository functions' values in the command's evaluators
-    // (each holds a lease) and the exported value itself.
+    // PORT: the handle does not own the defining module's heap: the `RepoRule` is cached in
+    // `data`, which the exported `repository_rule` value on that same heap holds, so an owning
+    // handle would make the heap own itself and it would never be freed. The holders of the
+    // `RepoRule` own the heap instead (decision D7, amended 2026-11-26): a `RepoDefinition` owns
+    // the heap of the module the rule was looked up in (`RepoDefinition::module_heap`, which
+    // references the defining module through its loads), a module extension runner holds the
+    // `BzlLoadValue`, and the exported value lives on the heap itself.
     // SAFETY: `implementation` is reachable from the defining module's frozen heap (it is a
-    // field of the exported `repository_rule` value, frozen with that module), which the build
-    // arena keeps alive for as long as the `RepoRule` can be reached (see above).
+    // field of the exported `repository_rule` value, frozen with that module), which every
+    // holder of the `RepoRule` keeps alive (see above).
     let impl_ = unsafe {
         OwnedFrozenValue::new(starlark::values::FrozenHeapRef::default(), implementation)
     };

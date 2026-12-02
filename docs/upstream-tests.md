@@ -171,7 +171,9 @@ First full run of Bazel's own shell and Python integration tests (237 targets) a
   the contents they serve through fifos and hung. Now every test action runs through
   `--run_under=~/.cache/blaze/upstream-tests/run-under/repository-cache`, which gives it a
   private reflink copy (btrfs; 0.05 s warm for 701 entries, no data copied) of the outer
-  cache's downloads, with an empty repo contents cache. It runs the test by the same path and
+  cache's downloads, with an empty repo contents cache. The run's snapshot of those
+  downloads is read-only; each copy is made writable as it is created (`cp
+  --no-preserve=mode`, no extra cost). It runs the test by the same path and
   arguments `test-setup.sh` uses, as its own child (so the test's parent, process group leader
   and `SHLVL` differ), traps the timeout's SIGTERM so the test's own handler finishes as
   without it, and deletes the copy afterwards. Nothing a test writes reaches another shard,
@@ -403,10 +405,17 @@ Status after harness batch B (2026-11-27, `docs/reviews/2026-11-27-harness-batch
    are read from test.log with `"source": "log"`, only from the framework's own lines at
    function boundaries: the outer `** <fn> ****` start lines (outside `-- Test log:` dumps,
    and in the order unittest.bash runs that shard), the coloured `PASSED: <fn>` line closing
-   the function's segment, and absltest's `[ RUN ]`/`[ OK ]`. Any `FAILED` or `terminated`
-   line for a name wins; anything ambiguous is left unmeasured, never passed. Only names the
-   target's sources define count. At `8ecc520` this moved 3 names (suite) and 2 names (server
-   mode) from absent to lost, all failures.
+   the function's segment, and absltest's `[ RUN ]`/`[ OK ]`. Any `FAILED` line for a name
+   wins; anything ambiguous is left unmeasured, never passed. Only names the target's sources
+   define count. By root's ruling (2026-11-27), the framework's `<fn> FAILED: terminated by
+   signal` line in a function's own segment (outside dumps) records that function as failed,
+   cause `timeout`: it was running when the timeout killed the shard, so it ran and did not
+   pass. A `fail()` line there records a failure too. Functions of that shard that never
+   started stay unmeasured. At `8ecc520` the XML-writer rule moved 3 names (suite) and 2
+   (server mode) from absent to lost. The timeout rule moves 2 more in suite mode and 10 in
+   server mode (8 of them in the baseline's pass list; the other 2 are the deferred-download
+   functions, on its flaky list), and 2 in each oracle baseline label (the same two flaky
+   functions). No name moves into or out of a pass list.
 3. **unittest.bash's XML writer overflows.** When one function's log is very large, the perl
    writer fails with `Argument list too long` and the suite stops. This is an upstream flaw,
    and the oracle hits it too, so the suite count keeps those functions unmeasured. At

@@ -121,7 +121,7 @@ pub fn bazel_modules() -> Vec<Arc<dyn BlazeModule>> {
         // we mitigate the risk that objects are still held onto by the other modules.
         Arc::new(PostGCMemoryUseRecorderPostGCMemoryUseRecorderModule),
         Arc::new(PostGCMemoryUseRecorderGcAfterBuildModule),
-        Arc::new(MetricsModule),
+        Arc::new(MetricsModule::default()),
     ]
 }
 
@@ -2045,41 +2045,31 @@ impl BlazeModule for PostGCMemoryUseRecorderGcAfterBuildModule {
     }
 }
 
-/// A blaze module that installs metrics instrumentation and posts the `BuildMetricsEvent`
-/// (`postsBuildMetricsEvent` is true).
-/// PORT: beforeCommand (`MetricsCollector.installInEnv`) is ported with the BEP of build and
-/// test (`crate::commands::bep::BepCommandSupport::before_command`).
+/// A blaze module that installs metrics instrumentations and issues a `BuildMetricsEvent` at
+/// the end of the build (`postsBuildMetricsEvent` is true).
 // Java: com/google/devtools/build/lib/metrics/MetricsModule.java:29 MetricsModule
-pub struct MetricsModule;
-
-impl MetricsModule {
-    /// The module's `numAnalyses` and `numBuilds` (`AtomicInteger`s that live as long as the
-    /// module, that is the server), handed to each command's `MetricsCollector`.
-    /// PORT: the module object is not reachable from the command's BEP support, which installs
-    /// the collector; the counters are the process's, and there is one runtime (one
-    /// `MetricsModule`) per server process.
+#[derive(Default)]
+pub struct MetricsModule {
     // Java: com/google/devtools/build/lib/metrics/MetricsModule.java:60 MetricsModule.numAnalyses
-    pub(crate) fn counters() -> (
-        Arc<std::sync::atomic::AtomicI32>,
-        Arc<std::sync::atomic::AtomicI32>,
-    ) {
-        static COUNTERS: std::sync::OnceLock<(
-            Arc<std::sync::atomic::AtomicI32>,
-            Arc<std::sync::atomic::AtomicI32>,
-        )> = std::sync::OnceLock::new();
-        let (num_analyses, num_builds) = COUNTERS.get_or_init(|| {
-            (
-                Arc::new(std::sync::atomic::AtomicI32::new(0)),
-                Arc::new(std::sync::atomic::AtomicI32::new(0)),
-            )
-        });
-        (num_analyses.clone(), num_builds.clone())
-    }
+    num_analyses: Arc<std::sync::atomic::AtomicI32>,
+    // Java: com/google/devtools/build/lib/metrics/MetricsModule.java:61 MetricsModule.numBuilds
+    num_builds: Arc<std::sync::atomic::AtomicI32>,
 }
 
 impl BlazeModule for MetricsModule {
     fn name(&self) -> &'static str {
         "MetricsModule"
+    }
+
+    // Java: com/google/devtools/build/lib/metrics/MetricsModule.java:77 MetricsModule.beforeCommand
+    fn before_command(&self, env: &mut CommandEnvironment) -> Result<(), AbruptExitException> {
+        let metrics = crate::commands::bep::MetricsCommandSupport::install_in_env(
+            env,
+            self.num_analyses.clone(),
+            self.num_builds.clone(),
+        );
+        env.set_metrics(Some(metrics));
+        Ok(())
     }
 
     // Java: com/google/devtools/build/lib/metrics/MetricsModule.java:64 MetricsModule.getCommonCommandOptions

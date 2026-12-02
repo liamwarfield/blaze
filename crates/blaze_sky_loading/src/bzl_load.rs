@@ -774,9 +774,9 @@ pub fn check_load_visibilities(
 // ---------------------------------------------------------------------------------------------
 // Execution
 
-/// Keeps the frozen heaps of `@_builtins` and bzlmod .bzl modules alive as long as the build
-/// arena: rule classes and other values hold `FrozenValue` handles into them (DESIGN.md).
-/// Modules loaded for BUILD files are not kept here (see the push site). PORT: keep-alive, in
+/// Keeps the frozen heaps of `@_builtins` .bzl modules alive as long as the build arena: rule
+/// classes and other values hold `FrozenValue` handles into them (DESIGN.md). Other modules are
+/// not kept here (see the push site). PORT: keep-alive, in
 /// the build arena
 /// (`blaze_util::build_arena`, decision D7): released only by the server, after a command has
 /// ended and no evaluator is left; elsewhere it lives for the process.
@@ -1680,11 +1680,13 @@ impl BzlLoadFunction {
         }
         let module = module.expect("no error");
         // PORT: keep-alive for the modules whose values leave them by paths that do not own the
-        // heap: `@_builtins` (native rule classes; loaded once per semantics) and the bzlmod
-        // loads (repository rules and module extensions). A module loaded for BUILD files is
-        // owned by its value and by the packages and analysis heaps that use it (decision D7,
-        // amended 2026-11-26: `PackageDeclarations::get_module_heaps`).
-        if !matches!(key, BzlLoadKey::ForBuild { .. }) {
+        // heap: `@_builtins` (native rule classes; loaded once per semantics). Other modules are
+        // owned by their values and by what uses them (decision D7, amended 2026-11-26): a module
+        // loaded for BUILD files by packages and analysis heaps
+        // (`PackageDeclarations::get_module_heaps`), a bzlmod module by the repository
+        // definitions (`RepoDefinition::module_heap`) and module extension runners
+        // (`RegularRunnableExtension`, `InnateRunnableExtension` hold the `BzlLoadValue`).
+        if key.is_builtins() {
             blaze_util::build_arena::slot::<KeepAlive>()
                 .0
                 .lock()
