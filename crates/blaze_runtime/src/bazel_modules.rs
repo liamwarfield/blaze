@@ -547,6 +547,17 @@ impl BlazeModule for BazelRepositoryModule {
         Ok(())
     }
 
+    /// The repository functions and the repo contents cache path are set up with the command's
+    /// executor (see the type's doc).
+    // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:214 BazelRepositoryModule.workspaceInit
+    fn workspace_init(
+        &self,
+        _directories: &crate::directories::BlazeDirectories,
+        builder: &mut crate::workspace::WorkspaceBuilder,
+    ) {
+        builder.allow_external_repositories(true);
+    }
+
     // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:781 BazelRepositoryModule.getCommonCommandOptions
     fn get_common_command_options(&self) -> Vec<OptionsClassRef> {
         vec![RepositoryOptions::class()]

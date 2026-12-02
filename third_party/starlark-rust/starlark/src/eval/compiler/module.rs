@@ -145,6 +145,39 @@ impl<'v> Compiler<'v, '_, '_, '_> {
         )
     }
 
+    /// BLAZE PATCH 0070: runs a statement mark for the top-level statement at `span` (a `load`,
+    /// which runs outside the bytecode), in a frame as a regular top-level statement.
+    fn eval_statement_mark( // BLAZE PATCH 0070
+        &mut self, // BLAZE PATCH 0070
+        span: crate::codemap::Span, // BLAZE PATCH 0070
+        local_names: FrozenAnyArray<FrozenStringValue>, // BLAZE PATCH 0070
+    ) -> Result<(), EvalException> { // BLAZE PATCH 0070
+        let span = crate::eval::runtime::frame_span::FrameSpan::new( // BLAZE PATCH 0070
+            crate::eval::runtime::frozen_file_span::FrozenFileSpan::new(self.codemap, span), // BLAZE PATCH 0070
+        ); // BLAZE PATCH 0070
+        let stmt = crate::eval::compiler::stmt::StmtsCompiled::one( // BLAZE PATCH 0070
+            crate::eval::compiler::span::IrSpanned { // BLAZE PATCH 0070
+                span, // BLAZE PATCH 0070
+                node: crate::eval::compiler::stmt::StmtCompiled::DebugMark, // BLAZE PATCH 0070
+            }, // BLAZE PATCH 0070
+        ); // BLAZE PATCH 0070
+        let bc = stmt.as_bc( // BLAZE PATCH 0070
+            &self.compile_context(false), // BLAZE PATCH 0070
+            local_names, // BLAZE PATCH 0070
+            0, // BLAZE PATCH 0070
+            self.eval.module_env.frozen_heap(), // BLAZE PATCH 0070
+        ); // BLAZE PATCH 0070
+        let local_count = local_names.len().try_into().unwrap(); // BLAZE PATCH 0070
+        alloca_frame( // BLAZE PATCH 0070
+            self.eval, // BLAZE PATCH 0070
+            local_count, // BLAZE PATCH 0070
+            bc.max_stack_size, // BLAZE PATCH 0070
+            bc.max_loop_depth, // BLAZE PATCH 0070
+            |eval| eval.eval_bc(const_frozen_string!("module").to_value(), &bc), // BLAZE PATCH 0070
+        )?; // BLAZE PATCH 0070
+        Ok(()) // BLAZE PATCH 0070
+    } // BLAZE PATCH 0070
+
     #[allow(clippy::mut_mut)] // Another false positive.
     fn eval_top_level_stmt(
         &mut self,
@@ -169,8 +202,13 @@ impl<'v> Compiler<'v, '_, '_, '_> {
                 self.populate_types_in_stmt(stmt)?;
             }
 
+            let stmt_span = stmt.span; // BLAZE PATCH 0070
             match &mut stmt.node {
                 StmtP::Load(load) => {
+                    // BLAZE PATCH 0070: Java calls the debugger before a `load` statement too.
+                    if self.eval.java_statement_marks() { // BLAZE PATCH 0070
+                        self.eval_statement_mark(stmt_span, local_names)?; // BLAZE PATCH 0070
+                    } // BLAZE PATCH 0070
                     self.eval_load(Spanned {
                         node: load,
                         span: stmt.span,

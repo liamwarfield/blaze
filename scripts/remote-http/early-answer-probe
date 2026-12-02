@@ -18,7 +18,7 @@
 #   $EARLY_PROBE_BASE/<side-name>/{ws,ur,log} (default ~/.cache/blaze/work/remote-9/early-probe)
 # Writes log/<mode>.out (the build's output, with the elapsed seconds) and log/<mode>.server.log
 # (the server's request log). The server is shut down and the output base expunged at the end.
-# Runs under systemd-run --user --collect --wait -p MemoryMax=12G -p MemorySwapMax=0, Blaze with
+# Runs under systemd-run --user --collect --wait -p MemoryMax=6G -p MemorySwapMax=0, Blaze with
 # BLAZE_SERVER_MODE=daemon, startup --max_idle_secs=60, --jobs=4.
 set -uo pipefail
 if [[ $# -lt 3 || "$1" == "help" ]]; then
@@ -33,7 +33,7 @@ BASE="${EARLY_PROBE_BASE:-$CACHE/work/remote-9/early-probe}/$SIDE"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 if [[ "${EARLY_PROBE_IN_UNIT:-}" != "1" ]]; then
   mkdir -p "$BASE"
-  exec systemd-run --user --collect --wait --quiet --pipe -p MemoryMax=12G -p MemorySwapMax=0 \
+  exec systemd-run --user --collect --wait --quiet --pipe -p MemoryMax=6G -p MemorySwapMax=0 \
     --setenv=HOME="$HOME" --setenv=PATH=/usr/bin:/bin --setenv=EARLY_PROBE_IN_UNIT=1 \
     --setenv=BLAZE_SERVER_MODE=daemon --setenv=EARLY_PROBE_BASE="${EARLY_PROBE_BASE:-$CACHE/work/remote-9/early-probe}" --setenv=BIG_SIZE="${BIG_SIZE:-67108864}" "$(realpath "$0")" "$@"
 fi

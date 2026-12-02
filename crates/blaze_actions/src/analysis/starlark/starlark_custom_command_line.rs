@@ -272,7 +272,7 @@ impl CommandLineItem for ArgValue {
 /// the decimal form for ints, `"None"` for None, and Java's `"true"`/`"false"` for bools. Strings
 /// are themselves, `File`s are `Artifact.toString` (`File:[...]...`), labels their canonical form.
 /// Floats use Java's `%g`-style `StarlarkFloat.toString`, which is not ported.
-pub(crate) fn java_to_string(v: Value) -> String {
+pub fn java_to_string(v: Value) -> String {
     if let Some(s) = v.unpack_str() {
         return s.to_owned();
     }

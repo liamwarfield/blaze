@@ -21,6 +21,7 @@
 pub mod attr_values;
 pub mod bzl_load;
 pub mod bzlmod;
+pub mod debug_print;
 pub mod env_handle;
 pub mod external_repos;
 pub mod precomputed;

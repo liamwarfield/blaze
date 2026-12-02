@@ -276,8 +276,9 @@ impl<'a> ConfiguredAspectBuilder<'a> {
 
         let provider_map = self.providers.build();
 
-        // PORT: StarlarkApiProvider.init (legacy struct-field providers of native rules) has no
-        // ported instances.
+        // Initialize every StarlarkApiProvider: no class extends StarlarkApiProvider at the
+        // pin, so no provider is one.
+        // PORT: skipped, no subclass at the pin: StarlarkApiProvider.init, StarlarkApiProvider.getInfo
 
         if actions.is_empty() && provider_map.get_provider_count() == 0 {
             // Java: BasicConfiguredAspect.EMPTY

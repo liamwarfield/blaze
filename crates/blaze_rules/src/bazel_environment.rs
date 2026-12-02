@@ -69,6 +69,14 @@ pub fn registrations() -> RuleClassProviderRegistrations {
         "apple_common".to_owned(),
         EnvEntry::plain(crate::apple::apple_common_value()),
     );
+    // ANDROID_RULES' `android_common`: the analysis object, under the loading entry's guard.
+    // Java: com/google/devtools/build/lib/bazel/rules/BazelRuleClassProvider.java:278 BazelRuleClassProvider.ANDROID_RULES
+    if let Some(entry) = registrations
+        .registered_bzl_toplevels
+        .get_mut("android_common")
+    {
+        entry.value = crate::android::android_common_value();
+    }
     let overrides = env_from_registration(&analysis_bzl_overrides);
     for (name, entry) in overrides {
         if registrations.registered_bzl_toplevels.contains_key(&name) {

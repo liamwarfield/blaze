@@ -603,7 +603,7 @@ fn register_action(
 /// the command line parts, with a copy of each `Args` as it is now kept alive for the build
 /// after freezing.
 // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkActionFactory.java:695 StarlarkActionFactory.buildCommandLine
-fn build_command_line<'v>(
+pub(crate) fn build_command_line<'v>(
     arguments_list: &[Value<'v>],
     eval: &Evaluator<'v, '_, '_>,
 ) -> starlark::Result<Vec<CommandLinePart>> {
@@ -2106,14 +2106,377 @@ fn actions_methods(builder: &mut MethodsBuilder) {
         transform_build_info_file(f, transform_func, template, output_file_name, false, eval)
     }
 
-    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkActionFactory.java:1138 StarlarkActionFactory.mapDirectory
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkActionFactory.java:1108 StarlarkActionFactory.mapDirectory
     fn map_directory<'v>(
         this: Value<'v>,
-        #[starlark(kwargs)] kwargs: Value<'v>,
+        #[starlark(require = named)] input_directories: Value<'v>,
+        #[starlark(require = named)] additional_inputs: Option<Value<'v>>,
+        #[starlark(require = named)] output_directories: Value<'v>,
+        #[starlark(require = named)] tools: Value<'v>,
+        #[starlark(require = named)] additional_params: Option<Value<'v>>,
+        #[starlark(require = named, default = starlark::values::none::NoneType)]
+        execution_requirements: Value<'v>,
+        #[starlark(require = named, default = starlark::values::none::NoneType)] exec_group: Value<
+            'v,
+        >,
+        #[starlark(require = named, default = starlark::values::none::NoneType)] toolchain: Value<
+            'v,
+        >,
+        #[starlark(require = named, default = false)] use_default_shell_env: Value<'v>,
+        #[starlark(require = named, default = starlark::values::none::NoneType)] env: Value<'v>,
+        #[starlark(require = named, default = starlark::values::none::NoneType)] mnemonic: Value<
+            'v,
+        >,
+        #[starlark(require = named, default = starlark::values::none::NoneType)]
+        resource_set: Value<'v>,
+        #[starlark(require = named)] implementation: Value<'v>,
+        eval: &mut Evaluator<'v, '_, '_>,
     ) -> starlark::Result<starlark::values::none::NoneType> {
-        let _ = (this, kwargs);
-        blaze_util::unported!("StarlarkActionFactory.mapDirectory")
+        map_directory_impl(
+            this,
+            MapDirectoryArgs {
+                input_directories,
+                additional_inputs,
+                output_directories,
+                tools,
+                additional_params,
+                execution_requirements,
+                exec_group,
+                toolchain,
+                use_default_shell_env,
+                env,
+                mnemonic,
+                resource_set,
+                implementation,
+            },
+            eval,
+        )
     }
+}
+
+/// The arguments of `ctx.actions.map_directory`.
+struct MapDirectoryArgs<'v> {
+    input_directories: Value<'v>,
+    additional_inputs: Option<Value<'v>>,
+    output_directories: Value<'v>,
+    tools: Value<'v>,
+    additional_params: Option<Value<'v>>,
+    execution_requirements: Value<'v>,
+    exec_group: Value<'v>,
+    toolchain: Value<'v>,
+    use_default_shell_env: Value<'v>,
+    env: Value<'v>,
+    mnemonic: Value<'v>,
+    resource_set: Value<'v>,
+    implementation: Value<'v>,
+}
+
+/// `Dict.cast(x, String.class, valueType, what)`: `want_value` is
+/// `Starlark.classType(valueType)` and `accepts` the `isAssignableFrom` test.
+// Java: net/starlark/java/eval/Dict.java:659 Dict.cast
+fn dict_cast_string_values<'v>(
+    x: Value<'v>,
+    what: &str,
+    want_value: &str,
+    accepts: &dyn Fn(Value<'v>) -> bool,
+) -> starlark::Result<IndexMap<String, Value<'v>>> {
+    let Some(dict) = DictRef::from_value(x) else {
+        return Err(errorf(format!(
+            "got {} for '{what}', want dict",
+            x.get_type()
+        )));
+    };
+    let mut result = IndexMap::new();
+    for (k, v) in dict.iter() {
+        match k.unpack_str() {
+            Some(key) if accepts(v) => {
+                result.insert(key.to_owned(), v);
+            }
+            _ => {
+                // TODO(adonovan): change message to "found <K2, V2> entry", without suggesting
+                // that the entire dict is <K2, V2>.
+                return Err(errorf(format!(
+                    "got dict<{}, {}> for '{what}', want dict<string, {want_value}>",
+                    k.get_type(),
+                    v.get_type()
+                )));
+            }
+        }
+    }
+    Ok(result)
+}
+
+/// A copy of a `Dict.cast` result as a new dict on `heap` (Java `Dict.immutableCopyOf`, frozen
+/// with the rule's module).
+fn dict_copy<'v>(heap: Heap<'v>, dict: &IndexMap<String, Value<'v>>) -> Value<'v> {
+    heap.alloc(starlark::values::dict::AllocDict(
+        dict.iter()
+            .map(|(k, v)| (heap.alloc(k.as_str()), *v))
+            .collect::<Vec<_>>(),
+    ))
+}
+
+// Java: com/google/devtools/build/lib/analysis/starlark/StarlarkActionFactory.java:1108 StarlarkActionFactory.mapDirectory
+fn map_directory_impl<'v>(
+    this: Value<'v>,
+    args: MapDirectoryArgs<'v>,
+    eval: &mut Evaluator<'v, '_, '_>,
+) -> starlark::Result<starlark::values::none::NoneType> {
+    let heap = eval.heap();
+    let additional_inputs = args
+        .additional_inputs
+        .unwrap_or_else(|| heap.alloc(starlark::values::dict::AllocDict::EMPTY));
+    let additional_params = args
+        .additional_params
+        .unwrap_or_else(|| heap.alloc(starlark::values::dict::AllocDict::EMPTY));
+    // The interpreter's @Param checks, in declaration order.
+    let method = "map_directory";
+    for (name, v) in [
+        ("input_directories", args.input_directories),
+        ("additional_inputs", additional_inputs),
+        ("output_directories", args.output_directories),
+        ("tools", args.tools),
+        ("additional_params", additional_params),
+    ] {
+        if DictRef::from_value(v).is_none() {
+            return Err(param_type_error(method, name, v, "dict"));
+        }
+    }
+    if !is_dict_or_none(args.execution_requirements) {
+        return Err(param_type_error(
+            method,
+            "execution_requirements",
+            args.execution_requirements,
+            "dict or NoneType",
+        ));
+    }
+    if !(args.exec_group.is_none() || args.exec_group.unpack_str().is_some()) {
+        return Err(param_type_error(
+            method,
+            "exec_group",
+            args.exec_group,
+            "string or NoneType",
+        ));
+    }
+    let toolchain = toolchain_param(method, Some(args.toolchain))?.filter(|t| !t.is_none());
+    let use_default_shell_env =
+        check_bool_param(method, "use_default_shell_env", args.use_default_shell_env)?;
+    if !is_dict_or_none(args.env) {
+        return Err(param_type_error(
+            method,
+            "env",
+            args.env,
+            "dict or NoneType",
+        ));
+    }
+    if !(args.mnemonic.is_none() || args.mnemonic.unpack_str().is_some()) {
+        return Err(param_type_error(
+            method,
+            "mnemonic",
+            args.mnemonic,
+            "string or NoneType",
+        ));
+    }
+    if !(is_starlark_callable(args.resource_set) || is_dict_or_none(args.resource_set)) {
+        return Err(param_type_error(
+            method,
+            "resource_set",
+            args.resource_set,
+            "callable, dict, or NoneType",
+        ));
+    }
+    if args.implementation.get_type() != "function"
+        || blaze_starlark::defining_module::module_file_of_function(args.implementation).is_none()
+    {
+        return Err(param_type_error(
+            method,
+            "implementation",
+            args.implementation,
+            "function",
+        ));
+    }
+
+    let f = factory(this, "actions.map_directory")?;
+    let handle = f.context.handle;
+    if !handle.borrow().get_configuration().allow_map_directory() {
+        return Err(errorf(
+            "actions.map_directory() is an experimental API and is subjected to change. Please \
+             set the flag --experimental_allow_map_directory to enable it.",
+        ));
+    }
+    f.context.check_mutable("actions.map_directory")?;
+
+    if DictRef::from_value(args.input_directories)
+        .expect("checked")
+        .len()
+        < 1
+    {
+        return Err(errorf(
+            "actions.map_directory() requires at least one input.",
+        ));
+    }
+    if DictRef::from_value(args.output_directories)
+        .expect("checked")
+        .len()
+        < 1
+    {
+        return Err(errorf(
+            "actions.map_directory() requires at least one output.",
+        ));
+    }
+
+    let mnemonic = get_mnemonic(
+        &handle.borrow(),
+        args.mnemonic.unpack_str(),
+        "ExpandedTemplateAction",
+    );
+    let configuration = handle.borrow().get_spawn_action_configuration();
+    let execution_info = {
+        let rc = handle.borrow();
+        let allow = f
+            .context
+            .get_starlark_semantics()
+            .incompatible_allow_tags_propagation;
+        let filtered =
+            get_filtered_execution_info(Some(args.execution_requirements), rc.get_rule(), allow)?;
+        configuration.modified_execution_info(&filtered.into_iter().collect(), &mnemonic)
+    };
+
+    let env = if args.env.is_none() {
+        IndexMap::new()
+    } else {
+        dict_cast_string_string(args.env, "env")?
+    };
+    let action_env =
+        blaze_actions::analysis::actions::spawn_action::SpawnAction::create_action_environment(
+            &*configuration,
+            use_default_shell_env,
+            &env,
+        );
+
+    validate_is_top_level_starlark_function(args.implementation, eval)?;
+
+    let exec_group = determine_exec_group(
+        &handle.borrow(),
+        args.exec_group.unpack_str(),
+        toolchain,
+        eval,
+    )?;
+
+    let mut spawn_action_builder = SpawnActionBuilder::new();
+    let mut resource_set_callback = None;
+    if !args.resource_set.is_none() {
+        if DictRef::from_value(args.resource_set).is_some() {
+            spawn_action_builder.set_resources(parse_resource_set_from_dict(args.resource_set)?);
+        } else {
+            // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkActionFactory.java:1065 StarlarkActionFactory.validateResourceSetBuilder
+            if !is_starlark_callable(args.resource_set) {
+                return Err(errorf(format!(
+                    "resource_set should be a Starlark-callable function, but got {} instead",
+                    args.resource_set.get_type()
+                )));
+            }
+            if blaze_starlark::defining_module::module_file_of_function(args.resource_set).is_some()
+            {
+                validate_is_top_level_starlark_function(args.resource_set, eval)?;
+            }
+            // StarlarkActionResourceSetBuilder.create((StarlarkCallable) resourceSetUnchecked,
+            // mnemonic, getSemantics()): built once the module is frozen.
+            resource_set_callback = Some((
+                keep_alive_push(eval, args.resource_set)?,
+                mnemonic.clone(),
+                handle.borrow().get_starlark_semantics().clone(),
+            ));
+        }
+    }
+    set_mnemonic(&mut spawn_action_builder, &mnemonic)?;
+    spawn_action_builder
+        .set_action_environment(action_env.clone())
+        .set_execution_info(execution_info.clone())
+        .set_output_paths_mode(configuration.get_output_paths_mode());
+
+    let is_special =
+        |v: Value<'v>| artifact_from_value(v).is_some_and(|a| a.is_special_artifact_instance());
+    let any = |_: Value<'v>| true;
+    let input_directories = dict_cast_string_values(
+        args.input_directories,
+        crate::actions::starlark_map_action_template::INPUT_DIRECTORIES_KEY,
+        "File",
+        &is_special,
+    )?;
+    let additional_inputs_dict = dict_cast_string_values(
+        additional_inputs,
+        crate::actions::starlark_map_action_template::ADDITIONAL_INPUTS_KEY,
+        "unknown",
+        &any,
+    )?;
+    let output_directories = dict_cast_string_values(
+        args.output_directories,
+        crate::actions::starlark_map_action_template::OUTPUT_DIRECTORIES_KEY,
+        "File",
+        &is_special,
+    )?;
+    let tools_dict = dict_cast_string_values(
+        args.tools,
+        crate::actions::starlark_map_action_template::TOOLS_KEY,
+        "unknown",
+        &any,
+    )?;
+    let additional_params_dict = dict_cast_string_values(
+        additional_params,
+        crate::actions::starlark_map_action_template::ADDITIONAL_PARAMS_KEY,
+        "unknown",
+        &any,
+    )?;
+
+    // implementation.getName(); BazelModuleContext.of(implementation.getModule())
+    let implementation_name =
+        starlark::eval::DefModule::def_name(args.implementation).unwrap_or_default();
+    let bzl_transitive_digest = BazelModuleContext::of_function(args.implementation, eval)
+        .map(|c| c.bzl_transitive_digest.clone())
+        .unwrap_or_else(|| {
+            blaze_util::unported!(
+                "BazelModuleContext.of",
+                "a map_directory implementation without a module context"
+            )
+        });
+    let parts =
+        crate::actions::starlark_map_action_template::StarlarkMapActionTemplateParts::validate(
+            &input_directories,
+            &additional_inputs_dict,
+            &output_directories,
+            &tools_dict,
+            &additional_params_dict,
+            spawn_action_builder,
+            execution_info,
+            configuration.get_output_paths_mode(),
+            action_env,
+            mnemonic,
+            implementation_name,
+            bzl_transitive_digest,
+            handle.borrow().get_starlark_semantics().clone(),
+        )?;
+    // registerAction(template): the dictionaries (Dict.immutableCopyOf) and the implementation
+    // are kept with the module.
+    let dicts = [
+        keep_alive_push(eval, dict_copy(heap, &additional_inputs_dict))?,
+        keep_alive_push(eval, dict_copy(heap, &output_directories))?,
+        keep_alive_push(eval, dict_copy(heap, &tools_dict))?,
+        keep_alive_push(eval, dict_copy(heap, &additional_params_dict))?,
+    ];
+    let implementation = keep_alive_push(eval, args.implementation)?;
+    register_action(
+        f,
+        PendingAction::MapDirectory {
+            parts: Box::new(parts),
+            exec_group,
+            dicts,
+            implementation,
+            resource_set_callback,
+        },
+        eval,
+    )?;
+    Ok(starlark::values::none::NoneType)
 }
 
 // -------------------------------------------------------------------------------------------
@@ -2330,6 +2693,51 @@ pub(crate) fn finish_pending_actions(
                 keep_alive,
                 translation_callback,
             )),
+            PendingAction::MapDirectory {
+                mut parts,
+                exec_group,
+                dicts,
+                implementation,
+                resource_set_callback,
+            } => {
+                if let Some((index, mnemonic, semantics)) = resource_set_callback {
+                    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkActionFactory.java:916 StarlarkActionFactory.StarlarkActionResourceSetBuilder.create
+                    parts.spawn_action_builder.set_resources_builder(Arc::new(
+                        StarlarkActionResourceSetBuilder {
+                            fn_: FrozenAnalysisKeepAlive::get_owned(keep_alive, index),
+                            mnemonic,
+                            semantics,
+                        },
+                    ));
+                }
+                // getRuleContext().getActionOwner(execGroup); getMainRepoMappingSupplier().get()
+                let owner = rule_context
+                    .get_action_owner_for(&exec_group)
+                    .expect("NullPointerException: no action owner for the exec group");
+                let repo_mapping = rule_context
+                    .get_analysis_environment()
+                    .get_main_repo_mapping()
+                    .expect("main repository mapping")
+                    .clone();
+                let [
+                    additional_inputs,
+                    output_directories,
+                    tools,
+                    additional_params,
+                ] = dicts.map(|i| FrozenAnalysisKeepAlive::get_owned(keep_alive, i));
+                Arc::new(
+                    crate::actions::starlark_map_action_template::StarlarkMapActionTemplate::new(
+                        owner,
+                        *parts,
+                        additional_inputs,
+                        output_directories,
+                        tools,
+                        additional_params,
+                        FrozenAnalysisKeepAlive::get_owned(keep_alive, implementation),
+                        repo_mapping,
+                    ),
+                )
+            }
         };
         rule_context.register_action(action);
     }

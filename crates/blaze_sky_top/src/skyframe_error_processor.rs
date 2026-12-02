@@ -1,12 +1,17 @@
-//! Port of `skyframe/SkyframeErrorProcessor.java` (`processAnalysisErrors` and the helpers it
-//! reaches) and of `analysis/ViewCreationFailedException.java`.
+//! Port of `skyframe/SkyframeErrorProcessor.java` and of
+//! `analysis/ViewCreationFailedException.java`: `processErrors` without the execution phase
+//! (`process_analysis_errors`, the path without merged analysis and execution) and with it
+//! (`process_errors_with_execution`, Skymeld: the `BuildDriverKey`s, the completion keys,
+//! `TopLevelConflictException`, the effective error key), and the execution-phase helpers
+//! (`rethrow`, the execution exit codes, `isExecutionCycle`).
 //!
-//! PORT: only the analysis half (`includeExecutionPhase == false`) is ported. Execution errors
-//! (`processExecutionErrors`, `processResult`, `rethrow`) belong to the execution phase. The
-//! Skymeld keys (`BuildDriverKey`, the completion keys) and `TopLevelConflictException` do not
-//! exist in Blaze's analysis graph and reach `unported!` if they ever appear.
+//! PORT: `processResult` of the evaluation that builds the artifacts without merged analysis and
+//! execution (`SkyframeBuilder.buildArtifacts`) is the build command's `process_execution_errors`
+//! (blaze_runtime `commands/build.rs`), which calls `rethrow` here.
 
 use std::sync::Arc;
+
+use crate::java_result_map_order::TopLevelArtifactContextFlags;
 
 use blaze_analysis::aspect_key_creator::{
     ASPECT, AspectKey, TOP_LEVEL_ASPECTS, TopLevelAspectsKey,
@@ -410,7 +415,7 @@ pub fn process_analysis_errors(
     keep_going: bool,
 ) -> Result<ErrorProcessingResult, ViewCreationFailedException> {
     process_errors(
-        result.error_map(),
+        &error_map_in_java_order(result.error_map(), None),
         cycles_reporter,
         event_handler,
         keep_going,
@@ -444,13 +449,66 @@ pub fn process_errors_with_execution(
     cycles_reporter: &CyclesReporter,
     event_handler: &Arc<dyn ExtendedEventHandler>,
     keep_going: bool,
+    top_level_artifact_context_flags: &TopLevelArtifactContextFlags,
 ) -> Result<ErrorProcessingResult, ProcessErrorsException> {
     process_errors_impl(
-        result.error_map(),
+        &error_map_in_java_order(result.error_map(), Some(top_level_artifact_context_flags)),
         cycles_reporter,
         event_handler,
         keep_going,
     )
+}
+
+/// `result.errorMap().entrySet()` in the iteration order of Java's `HashMap`: the
+/// `EvaluationResult.Builder` of the `ParallelEvaluator` fills a `new HashMap<>()` in root order,
+/// and `AbstractInMemoryMemoizingEvaluator.evaluate` copies it with `mergeFrom` (`putAll` into a
+/// new `HashMap`), as for the values ([`crate::java_result_map_order`]). `error_map` is in root
+/// order. `top_level_artifact_context_flags` is `None` for an evaluation without
+/// `BuildDriverKey`s.
+///
+/// PORT: java-hash-order. The keys whose Java `hashCode()` is ported are the
+/// `ConfiguredTargetKey`s and the `BuildDriverKey`s of configured targets. The others come after
+/// them, in root order: an `AspectKey` or `TopLevelAspectsKey` of a Starlark aspect hashes its
+/// `StarlarkAspectClass` (`hashObjects(extensionKey, exportedName)`), whose `BzlLoadValue.Key`
+/// mixes in the identity hash code of its class (`hashObjects(getClass(), getLabel())`), which
+/// differs from one Bazel server to the next (review 2026-12-02 small ports, C-1; ruling asked).
+// Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:320 SkyframeErrorProcessor.processErrors
+// Java: com/google/devtools/build/skyframe/EvaluationResult.java:197 EvaluationResult.Builder.mergeFrom
+pub fn error_map_in_java_order(
+    error_map: &[(SkyKey, ErrorInfo)],
+    top_level_artifact_context_flags: Option<&TopLevelArtifactContextFlags>,
+) -> Vec<(SkyKey, ErrorInfo)> {
+    let hash_code = |key: &SkyKey| -> Option<i32> {
+        if let Some(ct_key) = key.downcast::<ConfiguredTargetKey>() {
+            return Some(crate::java_result_map_order::configured_target_key_hash_code(
+                ct_key,
+            ));
+        }
+        if let Some(driver_key) = key.downcast::<blaze_sky_exec::keys::BuildDriverKey>() {
+            return crate::java_result_map_order::build_driver_key_hash_code(
+                driver_key,
+                top_level_artifact_context_flags
+                    .expect("the flags of an evaluation of BuildDriverKeys"),
+            );
+        }
+        None
+    };
+    let entries: Vec<(usize, Option<i32>)> = error_map
+        .iter()
+        .enumerate()
+        .map(|(index, (key, _))| (index, hash_code(key)))
+        .collect();
+    let mut ordered: Vec<(SkyKey, ErrorInfo)> =
+        crate::java_result_map_order::evaluation_result_values_order(entries.clone())
+            .into_iter()
+            .map(|index| error_map[index].clone())
+            .collect();
+    for (index, hash) in entries {
+        if hash.is_none() {
+            ordered.push(error_map[index].clone());
+        }
+    }
+    ordered
 }
 
 /// Process errors encountered during analysis/execution.

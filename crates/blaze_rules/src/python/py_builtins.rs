@@ -563,6 +563,7 @@ fn py_builtins_methods(builder: &mut MethodsBuilder) {
 
 // -------------------------------------------------------------------------------------------
 // PyCommon (the extra action pseudo action)
+// PORT: skipped, the private constructor of a static-only class: PyCommon.<init>
 
 // Java: com/google/devtools/build/lib/rules/python/PyCommon.java:91 PyCommon.PyPseudoAction.ACTION_UUID
 const PY_PSEUDO_ACTION_UUID: &str = "8d720129-bc1a-481f-8c4c-dbe11dcef319";
@@ -610,6 +611,8 @@ fn make_py_extra_action_pseudo_action(
     let mut inputs = blaze_collect::NestedSetBuilder::stable_order();
     inputs.add_all(sources.iter().cloned());
     inputs.add_transitive(dependencies);
+    // new PyPseudoAction(...): a PseudoAction with the PyPseudoAction UUID.
+    // Java: com/google/devtools/build/lib/rules/python/PyCommon.java:93 PyCommon.PyPseudoAction.<init>
     PseudoAction::new(
         PY_PSEUDO_ACTION_UUID,
         owner,

@@ -2320,3 +2320,140 @@ mod connection_pool_tests {
         ));
     }
 }
+
+#[cfg(test)]
+mod tls_read_tests {
+    //! Review 2026-11-19 round 9, S3, at the record layer: after an answer that came before the
+    //! body was written, the client still holds records it could not send; the response must be
+    //! read without writing them first (Netty's `SslHandler` decodes inbound records
+    //! independently of its pending writes). `StreamOwned::read` would write them first.
+    use super::*;
+    use tokio_rustls::rustls::pki_types::pem::PemObject;
+    use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
+    use tokio_rustls::rustls::{ServerConfig, ServerConnection};
+
+    fn mtls_file(name: &str) -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/testdata/mtls")
+            .join(name)
+    }
+
+    /// A socket that delivers the server's records and fails every write, as a write to a
+    /// server that reads nothing does once the buffers are full.
+    struct NonReadingServer {
+        inbound: io::Cursor<Vec<u8>>,
+        writes: usize,
+    }
+
+    impl Read for NonReadingServer {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.inbound.read(buf)
+        }
+    }
+
+    impl Write for NonReadingServer {
+        fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+            self.writes += 1;
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the server reads nothing",
+            ))
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A client connection after the handshake that holds unsent records, and the server's
+    /// encrypted answer.
+    fn client_with_unsent_records_and_answer(answer: &[u8]) -> (ClientConnection, Vec<u8>) {
+        let certs: Vec<CertificateDer<'static>> =
+            CertificateDer::pem_file_iter(mtls_file("server.crt"))
+                .unwrap()
+                .map(|c| c.unwrap())
+                .collect();
+        let key = PrivateKeyDer::from_pem_file(mtls_file("server.key")).unwrap();
+        let server_config = Arc::new(
+            ServerConfig::builder()
+                .with_no_client_auth()
+                .with_single_cert(certs, key)
+                .unwrap(),
+        );
+        let mut options = blaze_optdefs::misc::auth_and_tls_options::AuthAndTLSOptions::default();
+        options.tls_certificate = Some(mtls_file("ca.crt").to_str().unwrap().to_string());
+        let client_config = Arc::new(
+            crate::authandtls::google_auth_utils::http_cache_tls_config("localhost", &options)
+                .unwrap(),
+        );
+        let mut client = client_connection(&client_config, "localhost").unwrap();
+        let mut server = ServerConnection::new(server_config).unwrap();
+        // The handshake, in memory.
+        while client.is_handshaking() || server.is_handshaking() {
+            let mut to_server = Vec::new();
+            while client.wants_write() {
+                client.write_tls(&mut to_server).unwrap();
+            }
+            if !to_server.is_empty() {
+                server.read_tls(&mut &to_server[..]).unwrap();
+                server.process_new_packets().unwrap();
+            }
+            let mut to_client = Vec::new();
+            while server.wants_write() {
+                server.write_tls(&mut to_client).unwrap();
+            }
+            if !to_client.is_empty() {
+                client.read_tls(&mut &to_client[..]).unwrap();
+                client.process_new_packets().unwrap();
+            }
+        }
+        // Body the client could not send.
+        client.writer().write_all(&[7u8; 4096]).unwrap();
+        assert!(client.wants_write());
+        // The server's early answer.
+        server.writer().write_all(answer).unwrap();
+        let mut records = Vec::new();
+        while server.wants_write() {
+            server.write_tls(&mut records).unwrap();
+        }
+        (client, records)
+    }
+
+    #[test]
+    fn tls_read_reads_the_answer_without_writing_unsent_records() {
+        let answer = b"HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\n\r\n";
+        let (client, records) = client_with_unsent_records_and_answer(answer);
+        let mut stream = StreamOwned::new(
+            client,
+            NonReadingServer {
+                inbound: io::Cursor::new(records),
+                writes: 0,
+            },
+        );
+        let mut buf = [0u8; 256];
+        let n = tls_read(&mut stream, &mut buf).unwrap();
+        assert_eq!(&buf[..n], &answer[..]);
+        assert_eq!(stream.sock.writes, 0);
+        assert!(
+            stream.conn.wants_write(),
+            "the unsent records are still there"
+        );
+    }
+
+    /// What the fix avoids: `StreamOwned::read` writes the unsent records first, and fails.
+    #[test]
+    fn stream_owned_read_writes_unsent_records_first() {
+        let answer = b"HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\n\r\n";
+        let (client, records) = client_with_unsent_records_and_answer(answer);
+        let mut stream = StreamOwned::new(
+            client,
+            NonReadingServer {
+                inbound: io::Cursor::new(records),
+                writes: 0,
+            },
+        );
+        let mut buf = [0u8; 256];
+        let result = stream.read(&mut buf);
+        assert!(stream.sock.writes > 0);
+        assert!(result.is_err(), "{result:?}");
+    }
+}

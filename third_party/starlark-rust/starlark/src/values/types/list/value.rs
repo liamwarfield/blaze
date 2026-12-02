@@ -516,8 +516,11 @@ where
     }
 
     fn is_in(&self, other: Value<'v>) -> crate::Result<bool> {
+        // BLAZE PATCH 0075: Java compares the left operand of `in` first
+        // (MutableStarlarkList.contains, ImmutableStarlarkList.contains: `o.equals(elem)`);
+        // the order shows when equality is asymmetric (a dict and a native `Map`, patch 0069).
         for x in self.0.content().iter() {
-            if x.equals(other)? {
+            if other.equals(*x)? {
                 return Ok(true);
             }
         }

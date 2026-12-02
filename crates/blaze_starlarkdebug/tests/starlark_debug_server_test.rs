@@ -775,7 +775,6 @@ fn test_list_frames_with_uninitialized_cell_request() {
 }
 
 #[test]
-#[ignore = "starlark-rust compiles `pass` to no instruction, so no statement hook runs on it and a breakpoint on a `pass` line never pauses (Java pauses there); the ruling of 2026-11-26 excludes an interpreter patch"]
 fn test_list_frames_with_initialized_cell_request() {
     let mut f = Fixture::set_up_server_and_client();
     f.send_start_debugging_request();
@@ -1051,7 +1050,6 @@ fn test_evaluate_request_throwing_exception() {
 
 // b/143713658
 #[test]
-#[ignore = "starlark-rust compiles `pass` to no instruction, so no statement hook runs on it and a breakpoint on a `pass` line never pauses (Java pauses there); the ruling of 2026-11-26 excludes an interpreter patch"]
 fn test_evaluate_request_resolves_globals_and_locals() {
     let mut f = Fixture::set_up_server_and_client();
     f.send_start_debugging_request();
@@ -1108,9 +1106,6 @@ fn test_step_into_function() {
         .client
         .wait_for_event(has_thread_paused, timeout())
         .unwrap();
-
-    eprintln!("DEBUG-INTO {:?}", paused_thread(&event));
-    eprintln!("DEBUG-INTO frames {:?}", f.list_frames(thread_id));
     // check we're paused inside the function
     assert_eq!(f.list_frames(thread_id).frame.len(), 2);
 

@@ -134,7 +134,8 @@ pub enum UseAllRepos {
 }
 
 impl UseAllRepos {
-    fn name(self) -> &'static str {
+    // Java: Enum.name
+    pub(crate) fn name(self) -> &'static str {
         match self {
             UseAllRepos::No => "NO",
             UseAllRepos::Regular => "REGULAR",

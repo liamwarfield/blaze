@@ -710,6 +710,7 @@ fn main() -> ExitCode {
         remote: Default::default(),
         // No runtime modules in the replay tool.
         module_spawn_strategy_registrations: Vec::new(),
+        module_action_context_registrations: Vec::new(),
     };
     let ws_for_status = workspace.clone();
     let prepared = match prepare_for_execution(&config, reporter.clone(), None, &|contexts, env| {

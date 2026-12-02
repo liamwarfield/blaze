@@ -318,8 +318,14 @@ pub fn update_with_execution(
     // PORT: the analysis timer runs over BuildView.update (Java starts it just before).
     let timer = std::time::Instant::now();
     let label_to_target_map = construct_label_to_target_map(skyframe_executor, loading_result);
-    // PORT: AnalysisPhaseStartedEvent is not posted: Blaze has no port of the event; its Java
-    // subscribers are the UI's progress state and the metrics collector's analysis timer.
+    // eventBus.post(new AnalysisPhaseStartedEvent(labelToTargetMap.values())): its subscriber is
+    // the MetricsCollector (numAnalyses), on both paths.
+    // Java: com/google/devtools/build/lib/analysis/BuildView.java:253 BuildView.update
+    event_handler.post(Arc::new(
+        blaze_analysis::analysis_phase_started_event::AnalysisPhaseStartedEvent::new(
+            label_to_target_map.values().cloned(),
+        ),
+    ));
 
     // Configuration creation.
     // TODO(gregce): Consider dropping this phase and passing on-the-fly target / exec configs as
@@ -332,7 +338,15 @@ pub fn update_with_execution(
         .map_err(BuildViewError::InvalidConfiguration)?;
     skyframe_executor
         .set_baseline_configuration(target_options, event_handler.clone())
-        .map_err(BuildViewError::InvalidConfiguration)?;
+        .map_err(|e| match e {
+            crate::skyframe_executor::AdjustForExecError::InvalidConfiguration(e) => {
+                BuildViewError::InvalidConfiguration(e)
+            }
+            // InterruptedException out of setBaselineConfiguration.
+            crate::skyframe_executor::AdjustForExecError::Interrupted => {
+                BuildViewError::Interrupted
+            }
+        })?;
     let top_level_config = skyframe_executor
         .create_configuration(
             event_handler.clone(),
@@ -348,7 +362,7 @@ pub fn update_with_execution(
     }
     // PORT: getTopLevelConfigurationTrimmedOfTestOptions only feeds TopLevelConfigRequestedEvent
     // (the `config` command's collector) and remote analysis caching, neither ported.
-    // MakeEnvironmentEvent is not posted (no port of the event).
+    // MakeEnvironmentEvent is not posted: no module subscribes to it (blaze_analysis lib.rs).
     // eventBus.post(topLevelConfig.toBuildEvent()): the build event stream converts it.
     // Java: com/google/devtools/build/lib/analysis/BuildView.java:350 BuildView.update
     event_handler.post(Arc::new(TopLevelConfigurationEvent {

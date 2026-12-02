@@ -145,16 +145,20 @@ where
         self.get_field_names().map(str::to_owned).collect()
     }
 
-    // Java: com/google/devtools/build/lib/packages/StructImpl.java:97 StructImpl.equals
+    // Java: com/google/devtools/build/lib/packages/StructImpl.java:98 StructImpl.equals
     fn equals(&self, other: Value<'v>) -> starlark::Result<bool> {
         let Some(other) = ToolchainInfo::from_value(other) else {
             return Ok(false);
         };
+        // getFieldNames().equals(other.getFieldNames()): set equality, then the values by name.
         if self.values.len() != other.values.len() {
             return Ok(false);
         }
-        for ((ka, va), (kb, vb)) in self.values.iter().zip(other.values.iter()) {
-            if ka != kb || !va.to_value().equals(*vb)? {
+        for (ka, va) in self.values.iter() {
+            let Some((_, vb)) = other.values.iter().find(|(kb, _)| kb == ka) else {
+                return Ok(false);
+            };
+            if !va.to_value().equals(vb.to_value())? {
                 return Ok(false);
             }
         }

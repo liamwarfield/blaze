@@ -480,23 +480,28 @@ impl BuildDriverFunction {
             // Java: com/google/devtools/build/lib/skyframe/BuildDriverFunction.java:615 BuildDriverFunction.requestConfiguredTargetExecution
             self.post_test_analyzed(key, &configured_target, env, /* is_skipped= */ false);
         }
+        // ConfiguredTargetKey.fromConfiguredTarget(configuredTarget): the target's own key
+        // (`unwrapIfMerged().getLookupKey()`), which carries the configuration after an incoming
+        // rule transition where the driver key carries the one before it.
+        // Java: com/google/devtools/build/lib/skyframe/ConfiguredTargetKey.java:236 ConfiguredTargetKey.fromConfiguredTarget
+        let configured_target_key = configured_target.get_lookup_key();
         let completion_key: SkyKey = match test_type {
             TestType::NOT_TEST => SkyKey::new(TargetCompletionKey {
-                action_lookup_key: key.action_lookup_key.clone(),
+                action_lookup_key: configured_target_key.clone(),
                 output_groups: key.output_groups.clone(),
                 will_test: false,
             }),
             // Only run non-exclusive tests here. Exclusive tests need to be run sequentially
             // later.
             TestType::PARALLEL => SkyKey::new(TestCompletionKey {
-                configured_target_key: key.action_lookup_key.clone(),
+                configured_target_key: configured_target_key.clone(),
                 output_groups: key.output_groups.clone(),
                 exclusive_testing: false,
             }),
             // Exclusive tests will be run with sequential Skyframe evaluations afterwards.
             TestType::EXCLUSIVE | TestType::EXCLUSIVE_IF_LOCAL => {
                 SkyKey::new(TargetCompletionKey {
-                    action_lookup_key: key.action_lookup_key.clone(),
+                    action_lookup_key: configured_target_key.clone(),
                     output_groups: key.output_groups.clone(),
                     will_test: true,
                 })

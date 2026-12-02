@@ -12,7 +12,6 @@ pub mod label_and_configuration_output_formatter_callback;
 pub mod proto_output_formatter_callback;
 pub mod starlark_output_formatter_callback;
 pub mod transitions_output_formatter_callback;
-pub mod unported_output_formatter_callbacks;
 
 use std::sync::Arc;
 

@@ -7,7 +7,7 @@ use blaze_cmdline::Label;
 use blaze_packages::starlark_defs::builtin_providers::BuiltinProviderId;
 use starlark::any::ProvidesStaticType;
 use starlark::starlark_simple_value;
-use starlark::values::{Demand, NoSerialize, StarlarkValue, starlark_value};
+use starlark::values::{Demand, NoSerialize, StarlarkValue, Value, ValueLike, starlark_value};
 
 use crate::configured_target::ConfiguredTarget;
 use crate::info::InfoProviderKey;
@@ -124,8 +124,9 @@ impl IncompatiblePlatformProvider {
 }
 
 impl fmt::Display for IncompatiblePlatformProvider {
-    // PORT: Java's record `toString` is not reachable from Starlark output (`repr` of a
-    // NativeInfo without fields); print the provider name.
+    // `Info.repr` (the record implements `Info`): `<instance of provider ` and the printable
+    // name. The record's own `toString` is not used by Starlark.
+    // Java: com/google/devtools/build/lib/packages/Info.java:66 Info.repr
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "<instance of provider {}>", Self::STARLARK_NAME)
     }
@@ -133,6 +134,43 @@ impl fmt::Display for IncompatiblePlatformProvider {
 
 #[starlark_value(type = "IncompatiblePlatformProvider")]
 impl<'v> StarlarkValue<'v> for IncompatiblePlatformProvider {
+    /// The record's `equals`: `Objects.equals` of each component (a configured target compares
+    /// by identity, a `ConstraintValueInfo` by its label).
+    // Java: com/google/devtools/build/lib/analysis/IncompatiblePlatformProvider.java:47 IncompatiblePlatformProvider (record equals)
+    fn equals(&self, other: Value<'v>) -> starlark::Result<bool> {
+        let Some(o) = other.downcast_ref::<IncompatiblePlatformProvider>() else {
+            return Ok(false);
+        };
+        let targets = |t: &Option<Vec<ConfiguredTarget>>| {
+            t.as_ref()
+                .map(|t| t.iter().map(|ct| ct.identity()).collect::<Vec<usize>>())
+        };
+        Ok(self.target_platform == o.target_platform
+            && targets(&self.targets_responsible_for_incompatibility)
+                == targets(&o.targets_responsible_for_incompatibility)
+            && self.constraints_responsible_for_incompatibility
+                == o.constraints_responsible_for_incompatibility
+            && self.config_settings_responsible_for_incompatibility
+                == o.config_settings_responsible_for_incompatibility)
+    }
+
+    /// `isImmutable()` is true, so the provider is hashable: the record's `hashCode` over its
+    /// components.
+    // Java: com/google/devtools/build/lib/analysis/IncompatiblePlatformProvider.java:135 IncompatiblePlatformProvider.isImmutable
+    fn write_hash(&self, hasher: &mut starlark_map::StarlarkHasher) -> starlark::Result<()> {
+        use std::hash::Hash;
+        self.target_platform.hash(hasher);
+        self.targets_responsible_for_incompatibility
+            .as_ref()
+            .map(|t| t.iter().map(|ct| ct.identity()).collect::<Vec<usize>>())
+            .hash(hasher);
+        self.constraints_responsible_for_incompatibility
+            .hash(hasher);
+        self.config_settings_responsible_for_incompatibility
+            .hash(hasher);
+        Ok(())
+    }
+
     fn provide(&'v self, demand: &mut Demand<'_, 'v>) {
         demand.provide_value(InfoProviderKey(INCOMPATIBLE_PLATFORM_PROVIDER.key()));
     }

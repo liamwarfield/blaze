@@ -418,13 +418,9 @@ pub fn py_builtins() -> PyBuiltinsLoading {
 // Java: com/google/devtools/build/lib/rules/android/AndroidStarlarkCommon.java:52 AndroidStarlarkCommon
 const ANDROID_COMMON_METHODS: &[&str] = &["resource_source_directory", "create_dex_merger_actions"];
 
-// Calling either method fails loudly (`StubObject::invoke` is `unported!`); they are reached only
-// from rules_android. `AndroidCommon` is used only by them.
-// PORT: unported (StubObject): AndroidStarlarkCommon.getSourceDirectoryRelativePathFromResource, AndroidStarlarkCommon.createDexMergerActions
-// PORT: unported (StubObject): AndroidStarlarkCommon.createTemplatedMergerActions, AndroidStarlarkCommon.isNone, AndroidStarlarkCommon.fromNoneable
-// PORT: unported (StubObject): AndroidCommon.findResourceDir, AndroidCommon.getSourceDirectoryRelativePathFromResource, AndroidCommon.trimTo
-// PORT: unported (StubObject): AndroidCommon.getAndroidConfig, AndroidCommon.normalizeDexopts, AndroidCommon.mergerDexopts
-// PORT: unported (StubObject): AndroidCommon.FlagMatcher.<init>, AndroidCommon.FlagMatcher.apply, AndroidCommon.FlagConverter.apply
+// The analysis environment (`blaze_rules::bazel_environment::registrations`) binds the ported
+// object (`blaze_rules::android`); this stand-in only serves environments built without the rule
+// implementations (loading-only tests and tools), where a call fails loudly.
 // No Java code at the pin uses these classes (no caller, no implementor):
 // PORT: skipped, no caller at the pin: CompilationSupport.<init>, CompilationSupport.getCustomModuleMap
 // PORT: skipped, no implementor at the pin: ObjcProviderApi.strictIncludeForStarlark, ObjcProviderApi.j2objcLibrary

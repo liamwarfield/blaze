@@ -82,6 +82,11 @@ impl NonRegistryOverride {
         NonRegistryOverride { repo_spec: None }
     }
 
+    /// `repoSpec()` as the record's `toString` reads it (`null` for the `bazel_tools` override).
+    pub(crate) fn repo_spec_or_null(&self) -> Option<&RepoSpec> {
+        self.repo_spec.as_ref()
+    }
+
     // Java: com/google/devtools/build/lib/bazel/bzlmod/NonRegistryOverride.java:51 NonRegistryOverride.repoSpec
     pub fn repo_spec(&self) -> &RepoSpec {
         self.repo_spec

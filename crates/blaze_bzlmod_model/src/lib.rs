@@ -22,6 +22,7 @@ pub mod facts;
 pub mod gson;
 pub mod index_registry;
 pub mod java_hash;
+pub mod java_to_string;
 pub mod java_uri;
 pub mod lockfile;
 pub mod module;

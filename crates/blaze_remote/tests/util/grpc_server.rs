@@ -236,6 +236,37 @@ fn serve(
     )
 }
 
+/// Starts an in-process server for `services` on the Unix domain socket `path` and returns the
+/// handle that stops it.
+#[allow(dead_code)]
+pub fn start_unix_server(services: ServiceRegistry, path: &std::path::Path) -> ShutdownHandle {
+    let _ = std::fs::remove_file(path);
+    let listener =
+        std::os::unix::net::UnixListener::bind(path).expect("fake server: cannot bind the socket");
+    listener
+        .set_nonblocking(true)
+        .expect("fake server: cannot make the listener non-blocking");
+    let (signal, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = blaze_remote::runtime::runtime().spawn(async move {
+        let listener = tokio::net::UnixListener::from_std(listener)
+            .expect("fake server: cannot register the listener");
+        tonic::transport::Server::builder()
+            .serve_with_incoming_shutdown(
+                services,
+                tokio_stream::wrappers::UnixListenerStream::new(listener),
+                async move {
+                    let _ = stopped.await;
+                },
+            )
+            .await
+            .expect("fake server failed");
+    });
+    ShutdownHandle {
+        signal: Some(signal),
+        server: Some(server),
+    }
+}
+
 /// Starts an in-process server for `services` on `127.0.0.1:0` and returns its address and the
 /// handle that stops it.
 pub fn start_server(services: ServiceRegistry) -> (SocketAddr, ShutdownHandle) {

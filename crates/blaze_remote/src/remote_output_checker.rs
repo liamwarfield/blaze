@@ -709,7 +709,7 @@ fn source_artifact_owner_is_null_or_in_main_repository(action_input: &dyn Action
             Some(owner) => owner.get_repository().is_main(),
         },
         None => blaze_util::unported!(
-            "RemoteOutputChecker.mayBeRemote (missing hook: Artifact.getOwner() on blaze_exec::actions::Artifact)"
+            "RemoteOutputChecker.mayBeRemote (an artifact input that is not a blaze_actions::Artifact: only test doubles and the replay tools; unreachable in a build)"
         ),
     }
 }

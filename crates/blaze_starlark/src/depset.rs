@@ -298,41 +298,96 @@ impl<'v, V: ValueLike<'v>> DepsetGen<V> {
             DepsetChildren::Leaf(v) => Ok(vec![v.to_value()]),
             _ => {
                 let (id, array) = self.array().expect("array");
-                // Java: NestedSet.expand / walk (iterative, same visiting order).
-                let mut members: SmallSet<Value<'v>> = SmallSet::new();
-                let mut sets: HashSet<usize> = HashSet::new();
-                sets.insert(id);
-                let mut stack: Vec<(Vec<ChildRef<'v>>, usize)> = vec![(array, 0)];
-                while let Some(top) = stack.last_mut() {
-                    if top.1 == top.0.len() {
-                        stack.pop();
-                        continue;
-                    }
-                    let child = top.0[top.1];
-                    top.1 += 1;
-                    match child {
-                        ChildRef::Array(d) => {
-                            let d = Depset::from_value(d).expect("depset child");
-                            if let Some((id, a)) = d.array()
-                                && sets.insert(id)
-                            {
-                                stack.push((a, 0));
-                            }
-                        }
-                        ChildRef::Leaf(e) => {
-                            members.insert_hashed(e.get_hashed()?);
-                        }
-                    }
-                }
-                let mut list: Vec<Value<'v>> = members.into_iter().collect();
-                if self.order == Order::LINK_ORDER {
-                    list.reverse();
-                }
-                Ok(list)
+                array_to_list(id, array, self.order)
             }
         }
     }
 
+    /// Java `Depset.getDebugAttributes`: the order's Starlark name, the direct elements
+    /// (`NestedSet.getLeaves`) and the depsets whose arrays are the transitive members
+    /// (`NestedSet.getNonLeaves`, each Java's `new NestedSet<>(getOrder(), depth, array)`; see
+    /// [`nested_set_of_array_to_list`]).
+    // Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:331 Depset.getDebugAttributes
+    // Java: com/google/devtools/build/lib/collect/nestedset/NestedSet.java:713 NestedSet.getLeaves
+    // Java: com/google/devtools/build/lib/collect/nestedset/NestedSet.java:693 NestedSet.getNonLeaves
+    pub fn debug_attributes(&self) -> (&'static str, Vec<Value<'v>>, Vec<Value<'v>>) {
+        let order = self.order.get_starlark_name();
+        match &self.children {
+            // EMPTY_CHILDREN is an empty array.
+            DepsetChildren::Empty => (order, Vec::new(), Vec::new()),
+            // A singleton: `ImmutableList.of(children)`, and no non-leaves.
+            DepsetChildren::Leaf(v) => (order, vec![v.to_value()], Vec::new()),
+            _ => {
+                let (_, array) = self.array().expect("array");
+                let mut leaves = Vec::new();
+                let mut non_leaves = Vec::new();
+                for child in array {
+                    match child {
+                        ChildRef::Leaf(v) => leaves.push(v),
+                        ChildRef::Array(d) => non_leaves.push(d),
+                    }
+                }
+                (order, leaves, non_leaves)
+            }
+        }
+    }
+}
+
+/// `NestedSet.toList` of the set Java's `getNonLeaves` makes of a nested array: the elements of
+/// the array `owner` (a depset node owning or sharing it) in the traversal of `order` (the
+/// parent's order, not the owner's).
+// Java: com/google/devtools/build/lib/collect/nestedset/NestedSet.java:693 NestedSet.getNonLeaves
+pub fn nested_set_of_array_to_list<'v>(
+    owner: Value<'v>,
+    order: Order,
+) -> starlark::Result<Vec<Value<'v>>> {
+    match Depset::from_value(owner).and_then(|d| d.array()) {
+        Some((id, array)) => array_to_list(id, array, order),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// The unique elements of the array `id` in the traversal of `order` (Java `NestedSet.toList`).
+// Java: com/google/devtools/build/lib/collect/nestedset/NestedSet.java NestedSet.toList
+fn array_to_list<'v>(
+    id: usize,
+    array: Vec<ChildRef<'v>>,
+    order: Order,
+) -> starlark::Result<Vec<Value<'v>>> {
+    // Java: NestedSet.expand / walk (iterative, same visiting order).
+    let mut members: SmallSet<Value<'v>> = SmallSet::new();
+    let mut sets: HashSet<usize> = HashSet::new();
+    sets.insert(id);
+    let mut stack: Vec<(Vec<ChildRef<'v>>, usize)> = vec![(array, 0)];
+    while let Some(top) = stack.last_mut() {
+        if top.1 == top.0.len() {
+            stack.pop();
+            continue;
+        }
+        let child = top.0[top.1];
+        top.1 += 1;
+        match child {
+            ChildRef::Array(d) => {
+                let d = Depset::from_value(d).expect("depset child");
+                if let Some((id, a)) = d.array()
+                    && sets.insert(id)
+                {
+                    stack.push((a, 0));
+                }
+            }
+            ChildRef::Leaf(e) => {
+                members.insert_hashed(e.get_hashed()?);
+            }
+        }
+    }
+    let mut list: Vec<Value<'v>> = members.into_iter().collect();
+    if order == Order::LINK_ORDER {
+        list.reverse();
+    }
+    Ok(list)
+}
+
+impl<'v, V: ValueLike<'v>> DepsetGen<V> {
     /// Rebuilds this depset as a `blaze_collect::NestedSet<E>` with the same structure (so the
     /// same `to_list` order), converting each element with `f`. Shared sub-depsets are converted
     /// once per call.
@@ -785,7 +840,6 @@ fn sequence<'v>(x: Value<'v>, what: &str) -> starlark::Result<Vec<Value<'v>>> {
 // PORT: skipped, a depset's element type is its elements' Starlark type name here; the typed views are checked by their users ("got a depset of ..."): Depset.getSet, Depset.toList, Depset.cast, Depset.noneableCast
 // PORT: skipped, a depset's element type is its elements' Starlark type name here; the typed views are checked by their users ("got a depset of ..."): Depset.getElementClass, Depset.canBeCastTo
 // PORT: skipped, the element type is a &'static str (string equality) (ElementType.equals, hashCode): Depset.equals, Depset.hashCode
-// PORT: skipped, debugger-only (no Starlark debugger in Blaze): Depset.getDebugAttributes
 pub fn register_depset(builder: &mut GlobalsBuilder) {
     /// Java: Depset.java DepsetLibrary.depset and Depset.depset
     // Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:571 Depset.DepsetLibrary.depset

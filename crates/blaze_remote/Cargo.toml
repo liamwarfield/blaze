@@ -56,7 +56,8 @@ hyper-util = { workspace = true, features = ["client-legacy"] }
 tokio-rustls = { version = "0.26.1", default-features = false, features = ["logging", "tls12", "ring"] }
 webpki-roots = "1.0.10"
 # The HTTP cache's non-blocking connect (`Bootstrap.connect`), started when a channel is
-# acquired (already in the lock file, through tokio's dependencies).
+# acquired, and SO_KEEPALIVE on gRPC connections (already in the lock file, through tokio's
+# dependencies).
 socket2 = "0.6"
 
 [build-dependencies]

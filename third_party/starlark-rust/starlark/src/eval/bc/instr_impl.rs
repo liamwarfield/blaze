@@ -1804,6 +1804,25 @@ impl<A: BcCallArgs<Symbol>> InstrNoFlowImpl for InstrCallMaybeKnownMethodImpl<A>
     }
 }
 
+/// BLAZE PATCH 0070: a no-op that carries a source statement's mark (Java's debugger is called
+/// before every statement, also one that compiles to nothing).
+pub(crate) struct InstrDebugMarkImpl; // BLAZE PATCH 0070
+
+pub(crate) type InstrDebugMark = InstrNoFlow<InstrDebugMarkImpl>; // BLAZE PATCH 0070
+
+impl InstrNoFlowImpl for InstrDebugMarkImpl { // BLAZE PATCH 0070
+    type Arg = (); // BLAZE PATCH 0070
+
+    fn run_with_args<'v>( // BLAZE PATCH 0070
+        _eval: &mut Evaluator<'v, '_, '_>, // BLAZE PATCH 0070
+        _frame: BcFramePtr<'v>, // BLAZE PATCH 0070
+        _ip: BcPtrAddr, // BLAZE PATCH 0070
+        (): &(), // BLAZE PATCH 0070
+    ) -> crate::Result<()> { // BLAZE PATCH 0070
+        Ok(()) // BLAZE PATCH 0070
+    } // BLAZE PATCH 0070
+} // BLAZE PATCH 0070
+
 pub(crate) struct InstrPossibleGcImpl;
 
 pub(crate) type InstrPossibleGc = InstrNoFlow<InstrPossibleGcImpl>;

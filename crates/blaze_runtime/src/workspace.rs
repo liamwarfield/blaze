@@ -19,20 +19,36 @@ use crate::directories::BlazeDirectories;
 // with the repository functions of `blaze_repo_rules::setup` and the workspace status of
 // `blaze_actions`), keeping only its graph between commands:
 // PORT: skipped, executor built per command: WorkspaceBuilder.build, WorkspaceBuilder.setSkyframeExecutorFactory
-// PORT: skipped, executor built per command: WorkspaceBuilder.setWorkspaceStatusActionFactory
 // PORT: skipped, executor built per command: WorkspaceBuilder.setSyscallCache, WorkspaceBuilder.getSyscallCacheInitialCapacity
 // PORT: skipped, executor built per command: WorkspaceBuilder.addSkyFunction, WorkspaceBuilder.addSkyFunctions
-// PORT: skipped, executor built per command: WorkspaceBuilder.allowExternalRepositories
 // PORT: skipped, executor built per command: WorkspaceBuilder.setRepoContentsCachePathSupplier
 // PORT: skipped, executor built per command: WorkspaceBuilder.setSkyKeyStateReceiver
 // PORT: skipped, memory instrumentation: WorkspaceBuilder.setAllocationTracker
 // PORT: skipped, remote analysis caching (out of scope): WorkspaceBuilder.setAnalysisCodecRegistrySupplier
 // PORT: skipped, remote analysis caching (out of scope): WorkspaceBuilder.setRemoteAnalysisCachingServicesSupplier
 // Java: com/google/devtools/build/lib/runtime/WorkspaceBuilder.java:48 WorkspaceBuilder
-#[derive(Default)]
 pub struct WorkspaceBuilder {
     diff_awareness_factories:
         Vec<std::sync::Arc<dyn blaze_sky_loading::diff_awareness::DiffAwarenessFactory>>,
+    allow_external_repositories: bool,
+    /// Java `workspaceStatusActionFactory`. PORT: `None` is the factory of
+    /// `BazelWorkspaceStatusModule` (made where it is used, blaze_analysis `analysis_services`).
+    workspace_status_action_factory: Option<
+        std::sync::Arc<
+            dyn blaze_actions::analysis::workspace_status_action::WorkspaceStatusActionFactory,
+        >,
+    >,
+}
+
+impl Default for WorkspaceBuilder {
+    fn default() -> WorkspaceBuilder {
+        WorkspaceBuilder {
+            diff_awareness_factories: Vec::new(),
+            // The field's default in Java (WorkspaceBuilder.java line 65).
+            allow_external_repositories: true,
+            workspace_status_action_factory: None,
+        }
+    }
 }
 
 impl WorkspaceBuilder {
@@ -46,6 +62,30 @@ impl WorkspaceBuilder {
         factory: std::sync::Arc<dyn blaze_sky_loading::diff_awareness::DiffAwarenessFactory>,
     ) -> &mut Self {
         self.diff_awareness_factories.push(factory);
+        self
+    }
+
+    /// Whether the workspace's Skyframe tracks what external repositories need: the transitive
+    /// packages of configured targets and aspects (for `RepoMappingManifestAction`), the execroot
+    /// symlinks of external repositories, and the check of their files for changes.
+    // Java: com/google/devtools/build/lib/runtime/WorkspaceBuilder.java:224 WorkspaceBuilder.allowExternalRepositories
+    pub fn allow_external_repositories(&mut self, allow_external_repositories: bool) -> &mut Self {
+        self.allow_external_repositories = allow_external_repositories;
+        self
+    }
+
+    // Java: com/google/devtools/build/lib/runtime/WorkspaceBuilder.java:168 WorkspaceBuilder.setWorkspaceStatusActionFactory
+    pub fn set_workspace_status_action_factory(
+        &mut self,
+        workspace_status_action_factory: std::sync::Arc<
+            dyn blaze_actions::analysis::workspace_status_action::WorkspaceStatusActionFactory,
+        >,
+    ) -> &mut Self {
+        blaze_util::check_state!(
+            self.workspace_status_action_factory.is_none(),
+            "At most one workspace status action factory supported."
+        );
+        self.workspace_status_action_factory = Some(workspace_status_action_factory);
         self
     }
 }
@@ -71,6 +111,13 @@ pub struct BlazeWorkspace {
     /// Java `skyframeExecutor`: what of it outlives a command (the kept graph and its sync
     /// state, see `blaze_sky_top::incremental`).
     incremental_state: std::sync::Arc<blaze_sky_top::incremental::SkyframeIncrementalState>,
+    /// Java `workspaceStatusActionFactory` (handed to the server's Skyframe executor); `None`
+    /// is `BazelWorkspaceStatusModule`'s, see [`WorkspaceBuilder`].
+    workspace_status_action_factory: Option<
+        std::sync::Arc<
+            dyn blaze_actions::analysis::workspace_status_action::WorkspaceStatusActionFactory,
+        >,
+    >,
 }
 
 impl BlazeWorkspace {
@@ -79,8 +126,10 @@ impl BlazeWorkspace {
 
     // Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:156 BlazeWorkspace.<init>
     pub fn new(directories: BlazeDirectories, builder: WorkspaceBuilder) -> Self {
+        let allow_external_repositories = builder.allow_external_repositories;
         let ws = BlazeWorkspace {
             directories,
+            workspace_status_action_factory: builder.workspace_status_action_factory,
             // PORT: Blaze-only (decision D6): `BLAZE_INCREMENTAL` of the server's environment.
             incremental_state: std::sync::Arc::new(
                 blaze_sky_top::incremental::SkyframeIncrementalState::new(
@@ -89,6 +138,10 @@ impl BlazeWorkspace {
                 ),
             ),
         };
+        // The server's SkyframeExecutor gets it at its construction (SkyframeExecutorFactory);
+        // here the state that outlives commands holds it for each command's executor.
+        ws.incremental_state
+            .set_allow_external_repositories(allow_external_repositories);
         if ws.directories.in_workspace() {
             ws.write_output_base_readme_file();
             ws.write_do_not_build_here_files();
@@ -96,6 +149,18 @@ impl BlazeWorkspace {
         // PORT: outputBaseFilesystemTypeName (FileSystemUtils.getFileSystem) is only used for
         // logging and BEP; not ported.
         ws
+    }
+
+    /// The workspace status action factory a module set (`None`: Bazel's).
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1491 SkyframeExecutor.createWorkspaceStatusAction
+    pub fn get_workspace_status_action_factory(
+        &self,
+    ) -> Option<
+        &std::sync::Arc<
+            dyn blaze_actions::analysis::workspace_status_action::WorkspaceStatusActionFactory,
+        >,
+    > {
+        self.workspace_status_action_factory.as_ref()
     }
 
     // Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:200 BlazeWorkspace.getDirectories
@@ -132,6 +197,11 @@ impl BlazeWorkspace {
     // Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:274 BlazeWorkspace.getActionCacheTmpDirectory
     fn get_action_cache_tmp_directory(&self) -> Path {
         self.get_output_base().get_child("action_cache.tmp")
+    }
+
+    // Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:465 BlazeWorkspace.doesAllowExternalRepositories
+    pub fn does_allow_external_repositories(&self) -> bool {
+        self.incremental_state.allow_external_repositories()
     }
 
     /// The Skyframe state that outlives a command.

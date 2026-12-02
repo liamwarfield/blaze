@@ -54,7 +54,6 @@ use blaze_optdefs::misc::sandbox_options::SandboxOptions;
 use blaze_options::Options;
 use blaze_protos::failure_details::{self, FailureDetail, failure_detail::Category};
 use blaze_sky_analysis::top_level_status_events::TopLevelTargetAnalyzedEvent;
-use blaze_sky_exec::build_driver_function::TopLevelSkyValue;
 use blaze_sky_exec::events::TestAnalyzedEvent;
 use blaze_sky_exec::keys::{
     AspectCompletionKey, BuildDriverKey, TargetCompletionKey, TestCompletionKey, TestType,
@@ -204,8 +203,13 @@ pub(crate) struct RunBuild<'a> {
 
 /// `BuildTool.PostBuildCallback.process(successfulTargets)`: `None` on success.
 // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:1215 BuildTool.PostBuildCallback
-pub(crate) type PostBuildCallback<'a> =
-    Box<dyn FnOnce(PostBuildContext<'_>) -> Option<FailureDetail> + 'a>;
+pub(crate) type PostBuildCallback<'a> = Box<
+    dyn FnOnce(PostBuildContext<'_>) -> Result<Option<FailureDetail>, PostBuildInterrupted> + 'a,
+>;
+
+/// `PostBuildCallback.process` threw `InterruptedException`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PostBuildInterrupted;
 
 /// What a [`PostBuildCallback`] sees: the command's environment, `result.getSuccessfulTargets()`
 /// (`None` when the execution phase was not attempted) and `env.getSkyframeExecutor()`.
@@ -582,6 +586,23 @@ fn run_build_with_bep(
                         module.register_spawn_strategies(builder, exec_env)
                     },
                 ) as blaze_exec::exec::executor_setup::ModuleSpawnStrategyRegistration
+            })
+            .collect(),
+        // ExecutionTool: module.registerActionContexts(actionContextRegistryBuilder, env,
+        // request) for each module.
+        // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:151 ExecutionTool.<init>
+        module_action_context_registrations: env
+            .get_runtime()
+            .get_blaze_modules()
+            .iter()
+            .map(|module| {
+                let module = module.clone();
+                Arc::new(
+                    move |register: &mut dyn FnMut(std::any::TypeId, blaze_exec::actions::action_execution::ActionContextRef),
+                          exec_env: &blaze_exec::exec::exec_command_environment::ExecCommandEnvironment| {
+                        module.register_action_contexts(register, exec_env)
+                    },
+                ) as blaze_exec::exec::executor_setup::ModuleActionContextRegistration
             })
             .collect(),
     };
@@ -970,7 +991,8 @@ fn run_build_with_bep(
             file_system: Some(env.get_output_base().get_file_system().clone()),
         },
     );
-    let detailed_exit_code = to_runtime_detailed_exit_code(build_tool.process_request(&request));
+    let mut detailed_exit_code =
+        to_runtime_detailed_exit_code(build_tool.process_request(&request));
     // The project file's flags were parsed into the command's options parser
     // (BuildTool.buildTargets); RunCommand reads that parser after the build.
     // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:352 BuildTool.buildTargets
@@ -1026,12 +1048,28 @@ fn run_build_with_bep(
                 .map(|view| crate::commands::run::configured_target_of(&analyzed_targets, view))
                 .collect()
         });
-        if let Some(failure_detail) = post_build_callback(PostBuildContext {
+        match post_build_callback(PostBuildContext {
             env: &mut *env,
             successful_targets,
             skyframe_executor: &skyframe_executor,
         }) {
-            build_result.set_post_build_callback_failure_detail(failure_detail);
+            Ok(Some(failure_detail)) => {
+                build_result.set_post_build_callback_failure_detail(failure_detail);
+            }
+            Ok(None) => {}
+            // catch (InterruptedException e): detailedExitCode =
+            // InterruptedFailureDetails.detailedExitCode("post build callback interrupted").
+            // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:915 BuildTool.processRequest
+            // Java: com/google/devtools/build/lib/util/InterruptedFailureDetails.java:30 InterruptedFailureDetails.detailedExitCode
+            Err(PostBuildInterrupted) => {
+                use blaze_protos::failure_details::{self, failure_detail::Category};
+                detailed_exit_code = crate::exit_code::DetailedExitCode::of(FailureDetail {
+                    message: "post build callback interrupted".to_string(),
+                    category: Some(Category::Interrupted(failure_details::Interrupted {
+                        code: failure_details::interrupted::Code::Interrupted as i32,
+                    })),
+                });
+            }
         }
     }
     build_result.set_detailed_exit_code(Arc::new(to_util_detailed_exit_code(&detailed_exit_code)));
@@ -1681,72 +1719,24 @@ impl BuildRequestView for RuntimeBuildRequestView {
     }
 }
 
-/// Whether a top-level target was built, as `BuildResultListener.getBuiltTargets()` records it
-/// from the `TopLevelTargetBuiltEvent`s of `ExecutionProgressReceiver.evaluated`: its
-/// `TARGET_COMPLETION` node succeeded, or its `BUILD_DRIVER` node succeeded with a value that is
-/// not skipped.
-///
-/// PORT: the evaluator has no `EvaluationProgressReceiver`; the same facts are read from the
-/// graph after the evaluation.
-// Java: com/google/devtools/build/lib/buildtool/ExecutionProgressReceiver.java:95 ExecutionProgressReceiver.evaluated
-fn top_level_target_built(
-    evaluator: &blaze_skyframe::Evaluator,
-    evaluation: &blaze_skyframe::EvaluationResult,
-    key: &BuildDriverKey,
-) -> bool {
-    // BuildDriverFunction requests the target's completion with `willTest` set for a test.
-    let target_completion_key = blaze_skyframe::SkyKey::new(TargetCompletionKey {
-        action_lookup_key: key.action_lookup_key.clone(),
-        output_groups: key.output_groups.clone(),
-        will_test: key.test_type != TestType::NOT_TEST,
-    });
-    if evaluator
-        .get_existing_value(&target_completion_key)
-        .is_some()
-    {
-        return true;
-    }
-    evaluation.get(key).is_some_and(|value| !value.skipped)
-}
-
-/// Whether a top-level aspect was built, as `BuildResultListener.getBuiltAspects()` records it
-/// from the `AspectBuiltEvent`s of `ExecutionProgressReceiver.evaluated`: its
-/// `ASPECT_COMPLETION` node succeeded, or a `BUILD_DRIVER` node of a top-level aspect driver
-/// succeeded (not skipped) with a `TopLevelAspectsValue` that holds the aspect.
-///
-/// PORT: the evaluator has no `EvaluationProgressReceiver`; the same facts are read from the
-/// graph after the evaluation.
-// Java: com/google/devtools/build/lib/buildtool/ExecutionProgressReceiver.java:121 ExecutionProgressReceiver.evaluated
-fn top_level_aspect_built(
-    evaluator: &blaze_skyframe::Evaluator,
-    evaluation: &blaze_skyframe::EvaluationResult,
-    keys_to_execute: &[BuildDriverKey],
-    aspect_key: &ActionLookupKeyRef,
-) -> bool {
-    for key in keys_to_execute {
-        if !key.is_top_level_aspect_driver() {
-            continue;
-        }
-        // BuildDriverFunction requests the AspectCompletionKey with the driver's output groups.
-        let aspect_completion_key = blaze_skyframe::SkyKey::new(AspectCompletionKey::create(
-            aspect_key.clone(),
-            key.output_groups.clone(),
-        ));
-        if evaluator
-            .get_existing_value(&aspect_completion_key)
-            .is_some()
-        {
-            return true;
-        }
-        if let Some(value) = evaluation.get(key)
-            && !value.skipped
-            && let TopLevelSkyValue::TopLevelAspects(aspects) = &value.top_level_sky_value
-            && aspects.iter().any(|a| a.get_aspect_key() == *aspect_key)
-        {
-            return true;
+/// Computes the result of the build: the successful (up-to-date) targets, in the order of
+/// `configured_targets` (`views` are their views, in the same order).
+// Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:876 ExecutionTool.determineSuccessfulTargets
+fn determine_successful_targets(
+    configured_targets: &[ConfiguredTarget],
+    views: &[ConfiguredTargetRef],
+    built_targets: &indexmap::IndexSet<ActionLookupKeyRef>,
+) -> Vec<ConfiguredTargetRef> {
+    // Maintain the ordering by copying builtTargets into an ImmutableSet.Builder in the same
+    // iteration order as configuredTargets.
+    let mut successful_targets: Vec<ConfiguredTargetRef> = Vec::new();
+    for (target, view) in configured_targets.iter().zip(views.iter()) {
+        // ConfiguredTargetKey.fromConfiguredTarget(target)
+        if built_targets.contains(target.unwrap_if_merged().get_lookup_key()) {
+            successful_targets.push(view.clone());
         }
     }
-    false
+    successful_targets
 }
 
 /// What `BuildResultPrinter.filterTargetsToPrint` reads from the `OutputFileConfiguredTarget`
@@ -1905,8 +1895,8 @@ impl RuntimeExecutionPhase {
                 format!("{}-", self.product_name),
                 ignored_paths,
                 self.sibling_repository_layout,
-                // runtime.getWorkspace().doesAllowExternalRepositories(): true in Bazel.
-                true,
+                // runtime.getWorkspace().doesAllowExternalRepositories()
+                skyframe_executor.does_allow_external_repositories(),
                 Some(skyframe_executor.get_root_for_done_package()),
             );
         self.event_bus.register(incremental_package_roots.clone());
@@ -2032,8 +2022,14 @@ impl RuntimeExecutionPhase {
             .store(true, std::sync::atomic::Ordering::SeqCst);
         // Run exclusive tests sequentially.
         for key in exclusive_tests_to_run {
+            // TestCompletionValue.keys: ConfiguredTargetKey.fromConfiguredTarget(ct).
             let test_completion_key = TestCompletionKey {
-                configured_target_key: key.action_lookup_key.clone(),
+                configured_target_key:
+                    blaze_sky_top::execution_seam::completion_configured_target_key(
+                        skyframe_executor.get_evaluator(),
+                        key,
+                    )
+                    .expect("an exclusive test to run was analyzed"),
                 output_groups: key.output_groups.clone(),
                 exclusive_testing: true,
             };
@@ -2758,25 +2754,13 @@ impl ExecutionPhase for RuntimeExecutionPhase {
             configured_target_views(analysis_result.get_targets_to_test().unwrap_or(&[]));
         let skipped_targets =
             configured_target_views(&self.build_result_listener.get_skipped_targets());
-        // Maintain the ordering by copying builtTargets in the same iteration order as
-        // configuredTargets.
-        // PORT: Java's builtTargets holds ConfiguredTargetKeys; a top-level target's
-        // BuildDriverKey is found by the label it was requested under, as
-        // `execution_seam::build_driver_keys` pairs them (there is a key for every top-level
-        // label, also for the ones whose analysis failed with --keep_going).
-        // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:877 ExecutionTool.determineSuccessfulTargets
-        let mut successful_targets: Vec<ConfiguredTargetRef> = Vec::new();
-        for (target, view) in analyzed_targets.iter().zip(views.iter()) {
-            let top_level_label = target.get_original_label();
-            let built = keys_to_execute.iter().any(|key| {
-                !key.is_top_level_aspect_driver()
-                    && key.action_lookup_key.get_label().as_ref() == Some(&top_level_label)
-                    && top_level_target_built(skyframe_executor.get_evaluator(), &evaluation, key)
-            });
-            if built {
-                successful_targets.push(view.clone());
-            }
-        }
+        // determineSuccessfulTargets(buildResultListener.getAnalyzedTargets(),
+        // buildResultListener.getBuiltTargets())
+        let successful_targets = determine_successful_targets(
+            &analyzed_targets,
+            &views,
+            &self.build_result_listener.get_built_targets(),
+        );
         {
             let mut build_result = self.build_result.borrow_mut();
             // result::setBuildConfiguration, result.setConvenienceSymlinks
@@ -2791,18 +2775,12 @@ impl ExecutionPhase for RuntimeExecutionPhase {
             // AspectAnalyzedEvents of BuildView.update), which are the keys of
             // AnalysisResult.getAspectsMap().
             // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:890 ExecutionTool.determineSuccessfulAspects
+            let built_aspects = self.build_result_listener.get_built_aspects();
             let successful_aspects: indexmap::IndexSet<ActionLookupKeyRef> = analysis_result
                 .get_aspects_map()
                 .keys()
                 .map(|aspect_key| ActionLookupKeyRef::new(aspect_key.clone()))
-                .filter(|aspect_key| {
-                    top_level_aspect_built(
-                        skyframe_executor.get_evaluator(),
-                        &evaluation,
-                        &keys_to_execute,
-                        aspect_key,
-                    )
-                })
+                .filter(|aspect_key| built_aspects.contains(aspect_key))
                 .collect();
             build_result.set_successful_aspects(Some(successful_aspects));
             build_result.set_skipped_targets(Some(skipped_targets.clone()));
@@ -2820,6 +2798,16 @@ impl ExecutionPhase for RuntimeExecutionPhase {
                 );
         }
         let _ = &self.collector;
+        // Finalize the output service last if required, so that if we do throw an exception, we
+        // know that all the other code has already run.
+        // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:575 ExecutionTool.nonCatastrophicFinalizations
+        let is_build_successful = self
+            .build_result
+            .borrow()
+            .get_successful_targets()
+            .map_or(0, |targets| targets.len())
+            == analyzed_targets.len();
+        blaze_buildtool::buildtool::execution_tool::finalize_build(is_build_successful);
 
         if let Some(execution_error) = execution_error {
             return Err(execution_error);
@@ -2864,6 +2852,12 @@ impl ExecutionPhase for RuntimeExecutionPhase {
             skymeld_analysis_overlap_percentage: self
                 .build_request_options
                 .skymeld_analysis_overlap_percentage,
+            top_level_artifact_context_flags:
+                blaze_sky_top::java_result_map_order::TopLevelArtifactContextFlags {
+                    run_tests_exclusively: self.execution_options.test_strategy == "exclusive",
+                    expand_filesets: self.expand_filesets,
+                    for_run_command: self.is_run_command,
+                },
             tracks_state_for_incrementality: self.tracks_state_for_incrementality,
         }
     }
@@ -2990,37 +2984,21 @@ impl ExecutionPhase for RuntimeExecutionPhase {
 
         // "Show results"
         self.results_shown.set(true);
-        let top_level_keys = self.build_result_listener.get_top_level_keys();
         // determineSuccessfulTargets(analyzedTargets, builtTargets): maintain the ordering.
-        // PORT: Java's builtTargets holds ConfiguredTargetKeys; a top-level target's
-        // BuildDriverKey is found by the label it was requested under.
-        // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:877 ExecutionTool.determineSuccessfulTargets
-        let mut successful_targets: Vec<ConfiguredTargetRef> = Vec::new();
-        for (target, view) in analyzed_targets.iter().zip(views.iter()) {
-            let top_level_label = target.get_original_label();
-            let built = top_level_keys.iter().any(|key| {
-                !key.is_top_level_aspect_driver()
-                    && key.action_lookup_key.get_label().as_ref() == Some(&top_level_label)
-                    && top_level_target_built_in_graph(skyframe_executor.get_evaluator(), key)
-            });
-            if built {
-                successful_targets.push(view.clone());
-            }
-        }
+        let successful_targets = determine_successful_targets(
+            &analyzed_targets,
+            &views,
+            &self.build_result_listener.get_built_targets(),
+        );
         let analyzed_aspects = self.build_result_listener.get_analyzed_aspects();
         // determineSuccessfulAspects(analyzedAspects.keySet(), builtAspects): maintain the
         // ordering.
         // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:890 ExecutionTool.determineSuccessfulAspects
+        let built_aspects = self.build_result_listener.get_built_aspects();
         let successful_aspects: indexmap::IndexSet<ActionLookupKeyRef> = analyzed_aspects
             .keys()
             .map(|aspect_key| ActionLookupKeyRef::new(aspect_key.clone()))
-            .filter(|aspect_key| {
-                top_level_aspect_built_in_graph(
-                    skyframe_executor.get_evaluator(),
-                    &top_level_keys,
-                    aspect_key,
-                )
-            })
+            .filter(|aspect_key| built_aspects.contains(aspect_key))
             .collect();
         let skipped_targets =
             configured_target_views(&self.build_result_listener.get_skipped_targets());
@@ -3039,9 +3017,16 @@ impl ExecutionPhase for RuntimeExecutionPhase {
                 &configured_aspect_views(&analyzed_aspects),
                 &generating_rule_lookup,
             );
-        // PORT: skipped, the output service's finalizeBuild: informedOutputServiceToStartTheBuild
-        // is false without an output service that is told of the build (no remote output
-        // service ported: --experimental_remote_output_service fails loudly).
+        // Finalize the output service last if required, so that if we do throw an exception, we
+        // know that all the other code has already run.
+        // informedOutputServiceToStartTheBuild: set by prepareForExecution (`start_build`), which
+        // every executing build ran.
+        // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:575 ExecutionTool.nonCatastrophicFinalizations
+        let is_build_successful = build_result
+            .get_successful_targets()
+            .map_or(0, |targets| targets.len())
+            == analyzed_targets.len();
+        blaze_buildtool::buildtool::execution_tool::finalize_build(is_build_successful);
     }
 }
 
@@ -3124,85 +3109,6 @@ impl blaze_events::EventBus for TopLevelTargetAnalysisWatcher {
     }
 }
 
-/// Whether a top-level target was built, as `BuildResultListener.getBuiltTargets()` records it
-/// from the `TopLevelTargetBuiltEvent`s of `ExecutionProgressReceiver.evaluated`: its
-/// `TARGET_COMPLETION` node succeeded, or its `BUILD_DRIVER` node succeeded with a value that is
-/// not skipped.
-///
-/// PORT: the evaluator has no `EvaluationProgressReceiver`; the same facts are read from the
-/// graph after the evaluation. A merged build's key carries no test type (the function resolves
-/// it), so both `TargetCompletionKey`s it may have requested are read.
-// Java: com/google/devtools/build/lib/buildtool/ExecutionProgressReceiver.java:95 ExecutionProgressReceiver.evaluated
-fn top_level_target_built_in_graph(
-    evaluator: &blaze_skyframe::Evaluator,
-    key: &BuildDriverKey,
-) -> bool {
-    for will_test in [false, true] {
-        let target_completion_key = blaze_skyframe::SkyKey::new(TargetCompletionKey {
-            action_lookup_key: key.action_lookup_key.clone(),
-            output_groups: key.output_groups.clone(),
-            will_test,
-        });
-        if evaluator
-            .get_existing_value(&target_completion_key)
-            .is_some()
-        {
-            return true;
-        }
-    }
-    evaluator
-        .get_existing_value(&blaze_skyframe::SkyKey::new(key.clone()))
-        .and_then(|value| {
-            value
-                .downcast::<blaze_sky_exec::build_driver_function::BuildDriverValue>()
-                .ok()
-        })
-        .is_some_and(|value| !value.skipped)
-}
-
-/// Whether a top-level aspect was built, as `BuildResultListener.getBuiltAspects()` records it
-/// from the `AspectBuiltEvent`s of `ExecutionProgressReceiver.evaluated` (see
-/// [`top_level_target_built_in_graph`]).
-// Java: com/google/devtools/build/lib/buildtool/ExecutionProgressReceiver.java:121 ExecutionProgressReceiver.evaluated
-fn top_level_aspect_built_in_graph(
-    evaluator: &blaze_skyframe::Evaluator,
-    top_level_keys: &[BuildDriverKey],
-    aspect_key: &ActionLookupKeyRef,
-) -> bool {
-    for key in top_level_keys {
-        if !key.is_top_level_aspect_driver() {
-            continue;
-        }
-        // BuildDriverFunction requests the AspectCompletionKey with the driver's output groups.
-        let aspect_completion_key = blaze_skyframe::SkyKey::new(AspectCompletionKey::create(
-            aspect_key.clone(),
-            key.output_groups.clone(),
-        ));
-        if evaluator
-            .get_existing_value(&aspect_completion_key)
-            .is_some()
-        {
-            return true;
-        }
-        if let Some(value) = evaluator
-            .get_existing_value(&blaze_skyframe::SkyKey::new(key.clone()))
-            .and_then(|value| {
-                value
-                    .downcast::<blaze_sky_exec::build_driver_function::BuildDriverValue>()
-                    .ok()
-            })
-            && !value.skipped
-            && let TopLevelSkyValue::TopLevelAspects(aspects) = &value.top_level_sky_value
-            && aspects
-                .iter()
-                .any(|aspect| &aspect.get_aspect_key() == aspect_key)
-        {
-            return true;
-        }
-    }
-    false
-}
-
 /// The callbacks of `SkyframeBuildView.analyzeAndExecuteTargets` (and `BuildView.update`) on a
 /// build with merged analysis and execution.
 impl blaze_sky_top::skyframe_build_view::SkymeldExecutionHooks for RuntimeExecutionPhase {
@@ -3247,14 +3153,14 @@ impl blaze_sky_top::skyframe_build_view::SkymeldExecutionHooks for RuntimeExecut
     /// The exclusive tests whose analysis succeeded i.e. those that can be run.
     ///
     /// PORT: java-hash-order. `evaluationResult.values()` iterates the HashMap of the result
-    /// (crate::commands::exclusive_test_order).
+    /// (blaze_sky_top::java_result_map_order).
     // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:1103 SkyframeBuildView.getExclusiveTests
     fn get_exclusive_tests(
         &self,
         main_evaluation_result: &blaze_skyframe::EvaluationResult,
         root_keys: &[BuildDriverKey],
     ) -> Vec<BuildDriverKey> {
-        let flags = super::exclusive_test_order::TopLevelArtifactContextFlags {
+        let flags = blaze_sky_top::java_result_map_order::TopLevelArtifactContextFlags {
             run_tests_exclusively: self.execution_options.test_strategy == "exclusive",
             expand_filesets: self.expand_filesets,
             for_run_command: self.is_run_command,
@@ -3292,7 +3198,8 @@ impl blaze_sky_top::skyframe_build_view::SkymeldExecutionHooks for RuntimeExecut
                 // In error: not a value of the result.
                 continue;
             };
-            let hash_code = super::exclusive_test_order::build_driver_key_hash_code(key, &flags);
+            let hash_code =
+                blaze_sky_top::java_result_map_order::build_driver_key_hash_code(key, &flags);
             result_entries.push((index, hash_code));
             if is_exclusive {
                 assert!(
@@ -3305,7 +3212,7 @@ impl blaze_sky_top::skyframe_build_view::SkymeldExecutionHooks for RuntimeExecut
         for index in other_entries {
             result_entries.push((index, None));
         }
-        super::exclusive_test_order::evaluation_result_values_order(result_entries)
+        blaze_sky_top::java_result_map_order::evaluation_result_values_order(result_entries)
             .into_iter()
             .filter_map(|index| {
                 exclusive

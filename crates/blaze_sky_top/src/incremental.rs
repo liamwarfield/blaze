@@ -271,6 +271,10 @@ pub struct SkyframeIncrementalState {
     inner: Mutex<Inner>,
     /// Java `diffAwarenessManager` and `ignoredPaths` (`--watchfs`).
     diff_awareness: Mutex<DiffAwarenessSync>,
+    /// `SkyframeExecutor.allowExternalRepositories`, from the workspace's builder
+    /// (`WorkspaceBuilder.allowExternalRepositories`; true in Bazel, `BazelRepositoryModule`).
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:512 SkyframeExecutor.allowExternalRepositories
+    allow_external_repositories: std::sync::atomic::AtomicBool,
 }
 
 /// The diff awareness of the server's package path entries.
@@ -326,6 +330,10 @@ struct Inner {
     handed_out: Option<std::sync::Weak<Evaluator>>,
     /// `SkyframeExecutor.pkgLocator`: the package locator of the last sync.
     last_pkg_locator: Option<PathPackageLocator>,
+    /// `SkyframeBuildView.largestTopLevelKeySetCheckedForConflicts` and
+    /// `foundActionConflictInLatestCheck`: Java's build view keeps them for the server's
+    /// lifetime (`SkyframeBuildView.reset` leaves them).
+    conflict_checking_state: crate::skyframe_build_view::ConflictCheckingState,
 }
 
 impl ExecutorHandle {
@@ -371,6 +379,22 @@ pub struct ExecutorHandle {
 }
 
 impl SkyframeIncrementalState {
+    /// Set once, by the workspace (Java passes it to the executor's constructor).
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:755 SkyframeExecutor.<init>
+    pub fn set_allow_external_repositories(&self, allow_external_repositories: bool) {
+        self.allow_external_repositories.store(
+            allow_external_repositories,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+
+    /// `SkyframeExecutor.allowExternalRepositories`.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1284 SkyframeExecutor.shouldStoreTransitivePackagesInLoadingAndAnalysis
+    pub fn allow_external_repositories(&self) -> bool {
+        self.allow_external_repositories
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// `diff_awareness_factories`: the workspace's (Java `WorkspaceBuilder.addDiffAwarenessFactory`,
     /// `BazelDiffAwarenessModule.workspaceInit`).
     pub fn new(
@@ -379,6 +403,7 @@ impl SkyframeIncrementalState {
     ) -> SkyframeIncrementalState {
         SkyframeIncrementalState {
             mode,
+            allow_external_repositories: std::sync::atomic::AtomicBool::new(true),
             external_files_knowledge: Arc::default(),
             diff_awareness: Mutex::new(DiffAwarenessSync {
                 manager: DiffAwarenessManager::new(diff_awareness_factories),
@@ -403,6 +428,7 @@ impl SkyframeIncrementalState {
                 last_execution_salt: None,
                 handed_out: None,
                 last_pkg_locator: None,
+                conflict_checking_state: Default::default(),
             }),
         }
     }
@@ -1273,9 +1299,8 @@ impl SkyframeIncrementalState {
             .options
             .get_options::<RepositoryOptions>()
             .is_some_and(|o| o.check_external_repository_files);
-        // SkyframeExecutor.allowExternalRepositories: true for Bazel
-        // (BazelRepositoryModule / SequencedSkyframeExecutorFactory).
-        let allow_external_repositories = true;
+        // SkyframeExecutor.allowExternalRepositories (true in Bazel: BazelRepositoryModule).
+        let allow_external_repositories = state.allow_external_repositories();
 
         let external_files_helper = Arc::new(ExternalFilesHelper::create_with_knowledge(
             inputs.pkg_locator.clone(),
@@ -1588,6 +1613,24 @@ impl ExecutorHandle {
     /// The server state this handle belongs to.
     pub fn state(&self) -> &Arc<SkyframeIncrementalState> {
         &self.command.state
+    }
+
+    /// The build view's conflict-checking fields kept by the server.
+    pub fn conflict_checking_state(&self) -> crate::skyframe_build_view::ConflictCheckingState {
+        self.command
+            .state
+            .inner
+            .lock()
+            .conflict_checking_state
+            .clone()
+    }
+
+    /// Updates the build view's conflict-checking fields kept by the server.
+    pub fn update_conflict_checking_state(
+        &self,
+        update: impl FnOnce(&mut crate::skyframe_build_view::ConflictCheckingState),
+    ) {
+        update(&mut self.command.state.inner.lock().conflict_checking_state);
     }
 }
 

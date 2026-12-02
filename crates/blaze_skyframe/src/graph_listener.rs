@@ -60,12 +60,16 @@ pub enum Order {
     After,
 }
 
-/// Java: `QueryableGraph.Reason`, the reasons the evaluator gives the graph; only the one the
-/// emitted `GET_BATCH` event carries.
+/// Java: `QueryableGraph.Reason`, the reasons the evaluator gives the graph; only the ones the
+/// emitted `GET_BATCH` events carry.
 // Java: com/google/devtools/build/skyframe/QueryableGraph.java:163 QueryableGraph.Reason
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Reason {
     PreOrPostEvaluation,
+    /// The previously requested deps a function's environment reads first (`batchPrefetch`).
+    Prefetch,
+    /// The nodes of a rewind graph, which the evaluator marks dirty.
+    Rewinding,
 }
 
 /// A pair of [`DirtyType`] and a bit saying whether the dirtying was successful, emitted to the

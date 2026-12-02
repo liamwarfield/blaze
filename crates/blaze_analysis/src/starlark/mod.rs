@@ -145,7 +145,7 @@ pub mod starlark_runfiles;
 pub mod starlark_subrule;
 pub mod starlark_toolchain_context;
 pub mod thread_payload;
-mod util;
+pub(crate) mod util;
 
 #[cfg(test)]
 mod java_tests;

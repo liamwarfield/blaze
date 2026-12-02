@@ -94,13 +94,20 @@ pub struct PlatformValue {
 pub struct OpaquePlatformInfo(
     pub std::sync::Arc<dyn std::any::Any + Send + Sync>,
     fn(&(dyn std::any::Any + Send + Sync), &(dyn std::any::Any + Send + Sync)) -> bool,
+    /// `toString()` (`Starlark.repr` of the `PlatformInfo`), for `dump --skyframe=value`.
+    fn(&(dyn std::any::Any + Send + Sync)) -> String,
 );
 
 impl OpaquePlatformInfo {
     /// Wraps `platform_info`, keeping its `PartialEq` (Java's `PlatformInfo.equals`).
-    pub fn new<T: PartialEq + Send + Sync + 'static>(
+    pub fn new<T: PartialEq + fmt::Display + Send + Sync + 'static>(
         platform_info: std::sync::Arc<T>,
     ) -> OpaquePlatformInfo {
+        fn to_string<T: fmt::Display + 'static>(a: &(dyn std::any::Any + Send + Sync)) -> String {
+            a.downcast_ref::<T>()
+                .expect("the wrapped PlatformInfo")
+                .to_string()
+        }
         fn equals<T: PartialEq + 'static>(
             a: &(dyn std::any::Any + Send + Sync),
             b: &(dyn std::any::Any + Send + Sync),
@@ -110,7 +117,13 @@ impl OpaquePlatformInfo {
                 _ => false,
             }
         }
-        OpaquePlatformInfo(platform_info, equals::<T>)
+        OpaquePlatformInfo(platform_info, equals::<T>, to_string::<T>)
+    }
+
+    /// `PlatformInfo.toString()`.
+    // Java: com/google/devtools/build/lib/analysis/platform/PlatformInfo.java:160 PlatformInfo.repr
+    pub fn java_to_string(&self) -> String {
+        (self.2)(&*self.0)
     }
 
     /// Java `PlatformInfo.equals`.

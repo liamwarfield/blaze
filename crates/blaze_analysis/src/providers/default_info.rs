@@ -274,8 +274,10 @@ impl<'v, V: ValueLike<'v>> DefaultInfoGen<V> {
 }
 
 impl<'v, V: ValueLike<'v>> fmt::Display for DefaultInfoGen<V> {
-    // Java: StructImpl.repr: the provider name and the fields in sorted order.
-    // Java: com/google/devtools/build/lib/packages/StructImpl.java:269 StructImpl.repr
+    // `toString()` is `Starlark.repr(this)`: NativeInfo.repr, `struct(` and the legacy fields in
+    // sorted order (the same text as `collect_repr`).
+    // Java: com/google/devtools/build/lib/packages/NativeInfo.java:125 NativeInfo.repr
+    // Java: com/google/devtools/build/lib/packages/NativeInfo.java:140 NativeInfo.toString
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let runfiles_repr = |r: Option<Runfiles>| match r {
             Some(_) => {
@@ -293,7 +295,7 @@ impl<'v, V: ValueLike<'v>> fmt::Display for DefaultInfoGen<V> {
         };
         write!(
             f,
-            "DefaultInfo(data_runfiles = {}, default_runfiles = {}, files = {}, files_to_run = {})",
+            "struct(data_runfiles = {}, default_runfiles = {}, files = {}, files_to_run = {})",
             runfiles_repr(self.get_data_runfiles()),
             runfiles_repr(self.get_default_runfiles()),
             files,

@@ -34,7 +34,8 @@ pub use blaze_sky_loading::project_function::{
 };
 
 /// Thrown when project data can't be read.
-// Java: com/google/devtools/build/lib/analysis/Project.java:80 Project.ProjectResolutionException
+// Java: com/google/devtools/build/lib/analysis/ProjectResolutionException.java:18 ProjectResolutionException
+// Java: com/google/devtools/build/lib/analysis/ProjectResolutionException.java:20 ProjectResolutionException.<init>
 #[derive(Clone, Debug, thiserror::Error)]
 #[error("{0}")]
 pub struct ProjectResolutionException(pub String);

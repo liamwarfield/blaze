@@ -103,7 +103,7 @@ impl RemoteHooks {
                 injector.inject_remote_file(path, digest, size, expiration_time, in_memory_output)
             }
             None => blaze_util::unported!(
-                "RemoteExecutionService.downloadOutputs (missing hook: action.getSpawnExecutionContext().getActionFileSystem() as RemoteActionFileSystem, then remoteActionFileSystem.injectRemoteFile(path, digest, size, expirationTime, inMemoryOutput); RemoteHooks.remote_output_injector is not set)"
+                "RemoteExecutionService.downloadOutputs (no RemoteActionFileSystem and no remote output injector: RemoteModule::before_command sets the injector whenever a cache is enabled, and outputs are only downloaded with one; unreachable in a build)"
             ),
         }
     }

@@ -71,6 +71,14 @@ pub struct AnalysisServices {
     /// The workspace status artifacts (Java `WorkspaceStatusValue`, computed once per build by
     /// `WorkspaceStatusFunction`); see [`AnalysisServices::get_workspace_status_artifacts`].
     pub workspace_status: std::sync::OnceLock<WorkspaceStatusArtifacts>,
+    /// The workspace's `WorkspaceStatusAction.Factory` (`WorkspaceBuilder
+    /// .setWorkspaceStatusActionFactory`), set by the runtime when a module set one; unset is
+    /// `BazelWorkspaceStatusModule`'s `BazelStatusActionFactory`.
+    pub workspace_status_action_factory: std::sync::OnceLock<
+        Arc<dyn blaze_actions::analysis::workspace_status_action::WorkspaceStatusActionFactory>,
+    >,
+    /// The action the factory of [`AnalysisServices::workspace_status_action_factory`] made.
+    pub workspace_status_action: std::sync::OnceLock<blaze_actions::ActionRef>,
     /// What `BazelStatusActionFactory` passes to the `BazelWorkspaceStatusAction`: the client's
     /// user name (`StandardSystemProperty.USER_NAME`) and `NetUtil.getCachedShortHostName()`.
     pub workspace_status_user_name: String,
@@ -151,6 +159,13 @@ impl AnalysisServices {
     // Java: com/google/devtools/build/lib/skyframe/WorkspaceStatusFunction.java:38 WorkspaceStatusFunction.compute
     pub fn compute_workspace_status_value(&self) -> WorkspaceStatusValue {
         let artifacts = self.get_workspace_status_artifacts();
+        if let Some(action) = self.workspace_status_action.get() {
+            return WorkspaceStatusValue {
+                actions: vec![action.clone()],
+                stable_artifact: artifacts.stable_artifact.clone(),
+                volatile_artifact: artifacts.volatile_artifact.clone(),
+            };
+        }
         // Java: com/google/devtools/build/lib/bazel/BazelWorkspaceStatusModule.java:278 BazelStatusActionFactory.createWorkspaceStatusAction
         let action: blaze_actions::ActionRef = Arc::new(
             blaze_actions::bazel::bazel_workspace_status_module::BazelWorkspaceStatusAction::new(
@@ -190,6 +205,59 @@ impl AnalysisServices {
                     blaze_actions::analysis::workspace_status_action::BUILD_INFO_KEY,
                 ))
             };
+            let generating_action_key = ActionLookupData::create(
+                ActionLookupKeyRef::new(
+                    blaze_actions::analysis::workspace_status_action::BUILD_INFO_KEY,
+                ),
+                0,
+            );
+            if let Some(factory) = self.workspace_status_action_factory.get() {
+                // workspaceStatusActionFactory.createWorkspaceStatusAction(new
+                // WorkspaceStatusAction.Environment() { createStableArtifact,
+                // createVolatileArtifact }).
+                struct Environment<'a> {
+                    services: &'a AnalysisServices,
+                    root: &'a ArtifactRoot,
+                    owner: &'a dyn Fn() -> ArtifactOwner,
+                }
+                impl blaze_actions::analysis::workspace_status_action::WorkspaceStatusActionEnvironment
+                    for Environment<'_>
+                {
+                    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1500 SkyframeExecutor.createWorkspaceStatusAction
+                    fn create_stable_artifact(&self, name: &str) -> blaze_actions::Artifact {
+                        self.services.artifact_factory.get_derived_artifact(
+                            &PathFragment::create(name),
+                            self.root,
+                            (self.owner)(),
+                        )
+                    }
+
+                    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1506 SkyframeExecutor.createWorkspaceStatusAction
+                    fn create_volatile_artifact(&self, name: &str) -> blaze_actions::Artifact {
+                        self.services.artifact_factory.get_constant_metadata_artifact(
+                            &PathFragment::create(name),
+                            self.root,
+                            (self.owner)(),
+                        )
+                    }
+                }
+                let action = factory.create_workspace_status_action(&Environment {
+                    services: self,
+                    root: &root,
+                    owner: &owner,
+                });
+                let stable_artifact = action.get_stable_status();
+                let volatile_artifact = action.get_volatile_status();
+                for output in [&stable_artifact, &volatile_artifact] {
+                    output.set_generating_action_key(generating_action_key.clone());
+                }
+                let action: blaze_actions::ActionRef = action;
+                let _ = self.workspace_status_action.set(action);
+                return WorkspaceStatusArtifacts {
+                    stable_artifact,
+                    volatile_artifact,
+                };
+            }
             // Java: com/google/devtools/build/lib/bazel/BazelWorkspaceStatusModule.java:278 BazelStatusActionFactory.createWorkspaceStatusAction
             let stable_artifact = self.artifact_factory.get_derived_artifact(
                 &PathFragment::create("stable-status.txt"),
@@ -200,12 +268,6 @@ impl AnalysisServices {
                 &PathFragment::create("volatile-status.txt"),
                 &root,
                 owner(),
-            );
-            let generating_action_key = ActionLookupData::create(
-                ActionLookupKeyRef::new(
-                    blaze_actions::analysis::workspace_status_action::BUILD_INFO_KEY,
-                ),
-                0,
             );
             for output in [&stable_artifact, &volatile_artifact] {
                 output.set_generating_action_key(generating_action_key.clone());

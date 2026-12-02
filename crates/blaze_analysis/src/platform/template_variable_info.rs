@@ -118,6 +118,14 @@ impl<'v> StarlarkValue<'v> for TemplateVariableInfo {
         Ok(false)
     }
 
+    /// `System.identityHashCode(this)`: hashable (a NativeInfo is immutable), by identity.
+    // Java: com/google/devtools/build/lib/analysis/TemplateVariableInfo.java:74 TemplateVariableInfo.hashCode
+    fn write_hash(&self, hasher: &mut starlark_map::StarlarkHasher) -> starlark::Result<()> {
+        use std::hash::Hash;
+        (self as *const Self as usize).hash(hasher);
+        Ok(())
+    }
+
     fn provide(&'v self, demand: &mut Demand<'_, 'v>) {
         demand.provide_value(InfoProviderKey(TEMPLATE_VARIABLE_INFO.key()));
         demand.provide_value(StructureMarker { native_info: true });

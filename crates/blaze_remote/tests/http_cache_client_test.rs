@@ -1326,46 +1326,12 @@ fn downloads_proceed_together(kind: ServerKind) {
 }
 both_servers!(downloads_proceed_together);
 
-/// Review 2026-11-19 round 9, S3: over TLS, an answer that arrives while the client still holds
-/// unsent records is read at once (`tls_read` decrypts what has arrived without first flushing
-/// those records, as Netty's `SslHandler` decodes inbound records independently of its pending
-/// writes). The server reads the head, then nothing, and answers after half a second: by then
-/// the socket buffers are full (the body is larger than they grow) and rustls holds records it
-/// could not send. Before the fix the
-/// read first blocked in a write to the server that does not read, until the server closed the
-/// connection (5 s), and the status was lost.
+/// An answer before the body is read, over TLS: the status is reported. (Whether the client
+/// still holds unsent records then depends on the socket buffers; the read without flushing them
+/// is checked at the record layer, `http_cache_client::tls_read_tests`.)
 #[test]
 fn upload_answered_before_body_reports_the_status_over_tls() {
-    let server = TestServer::start_with_early(
-        ServerKind::Tls,
-        ok_handler(),
-        Some(large_put_answered_early(|_| {
-            std::thread::sleep(Duration::from_millis(500));
-            Some(Answer::Respond(response(
-                "403 Forbidden",
-                &[("content-length", "0")],
-                b"",
-            )))
-        })),
-    );
-    let blob_store = create_http_blob_store(&server, 10, true, Vec::new(), None, None);
-    // More than the loopback socket buffers take (`tcp_rmem` grows to 32 MiB here).
-    let data = bytes::Bytes::from(vec![7u8; 96 * 1024 * 1024]);
-    let start = std::time::Instant::now();
-    let e = get_from_future(blob_store.upload_bytes(
-        &context(),
-        &digest_util().compute(&data),
-        data,
-        false,
-    ))
-    .unwrap_err();
-    assert!(
-        start.elapsed() < Duration::from_secs(4),
-        "{:?}",
-        start.elapsed()
-    );
-    let http_exception = errors::downcast_ref::<HttpException>(&e).expect("an HttpException");
-    assert_eq!(http_exception.status, 403);
+    upload_answered_before_body_reports_the_status(ServerKind::Tls);
 }
 
 /// The TLS test server itself: a plain upload and download over TLS.

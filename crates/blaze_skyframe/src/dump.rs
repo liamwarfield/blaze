@@ -84,6 +84,104 @@ fn register_skyframe_values() {
             v.value().unwrap_or("null")
         )
     });
+    // `"<BuildVariable " + value + ">"`, with the wrapped value's own `toString`.
+    // Java: com/google/devtools/build/lib/skyframe/PrecomputedValue.java:136 PrecomputedValue.toString
+    register_to_string::<crate::precomputed::PrecomputedValue>(|v| {
+        let inner: &(dyn Any + Send + Sync) = v.get().as_ref();
+        let prints = PRECOMPUTED_TO_STRINGS.read();
+        let Some(to_string) = prints.get(&inner.type_id()) else {
+            blaze_util::unported!(
+                "PrecomputedValue.toString",
+                "the Java toString of a precomputed value of a type without a printer"
+            )
+        };
+        format!("<BuildVariable {}>", to_string(inner))
+    });
+    // The value types several crates' variables share: `Boolean`, `String` (and `UUID`), `List`
+    // and `ImmutableSet` of strings, `Map<String, String>` with null values, `ImmutableMap<String,
+    // ImmutableSet<String>>`, `Optional<Path>` and `Instant`.
+    register_precomputed_to_string::<bool>(|b| b.to_string());
+    register_precomputed_to_string::<String>(|s| s.clone());
+    register_precomputed_to_string::<Vec<String>>(|l| format!("[{}]", l.join(", ")));
+    register_precomputed_to_string::<indexmap::IndexSet<String>>(|l| {
+        format!("[{}]", l.iter().cloned().collect::<Vec<_>>().join(", "))
+    });
+    register_precomputed_to_string::<indexmap::IndexMap<String, Option<String>>>(|m| {
+        let entries: Vec<String> = m
+            .iter()
+            .map(|(k, v)| format!("{k}={}", v.as_deref().unwrap_or("null")))
+            .collect();
+        format!("{{{}}}", entries.join(", "))
+    });
+    register_precomputed_to_string::<indexmap::IndexMap<String, indexmap::IndexSet<String>>>(|m| {
+        let entries: Vec<String> = m
+            .iter()
+            .map(|(k, v)| format!("{k}=[{}]", v.iter().cloned().collect::<Vec<_>>().join(", ")))
+            .collect();
+        format!("{{{}}}", entries.join(", "))
+    });
+    register_precomputed_to_string::<Option<std::path::PathBuf>>(|p| match p {
+        Some(p) => format!("Optional[{}]", p.display()),
+        None => "Optional.empty".to_owned(),
+    });
+    register_precomputed_to_string::<std::time::SystemTime>(java_instant_to_string);
+}
+
+/// The wrapped value's `toString` for [`crate::precomputed::PrecomputedValue`], by its type.
+type PrecomputedToStringFn = Box<dyn Fn(&(dyn Any + Send + Sync)) -> String + Send + Sync>;
+
+static PRECOMPUTED_TO_STRINGS: LazyLock<RwLock<HashMap<TypeId, PrecomputedToStringFn>>> =
+    LazyLock::new(|| RwLock::new(HashMap::new()));
+
+/// Registers `to_string` as the Java `toString()` of a value of type `T` injected as a
+/// precomputed variable (printed inside `<BuildVariable ...>`). One Rust type stands for one Java
+/// type wherever it is injected.
+pub fn register_precomputed_to_string<T: Any + Send + Sync>(to_string: fn(&T) -> String) {
+    PRECOMPUTED_TO_STRINGS.write().insert(
+        TypeId::of::<T>(),
+        Box::new(move |v| to_string(v.downcast_ref::<T>().expect("registered by TypeId"))),
+    );
+}
+
+/// `Instant.toString()` (`DateTimeFormatter.ISO_INSTANT`): `yyyy-MM-ddTHH:mm:ss`, then the
+/// nanoseconds as 0, 3, 6 or 9 digits, as needed, and `Z`.
+// Java (JDK): java/time/format/DateTimeFormatter.java DateTimeFormatter.ISO_INSTANT
+fn java_instant_to_string(t: &std::time::SystemTime) -> String {
+    let Ok(d) = t.duration_since(std::time::UNIX_EPOCH) else {
+        blaze_util::unported!("Instant.toString", "an instant before 1970");
+    };
+    let secs = d.as_secs() as i64;
+    let nanos = d.subsec_nanos();
+    let days = secs.div_euclid(86_400);
+    let sod = secs.rem_euclid(86_400);
+    // Days to the proleptic Gregorian date (Howard Hinnant's civil_from_days).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + if month <= 2 { 1 } else { 0 };
+    if year > 9999 {
+        blaze_util::unported!("Instant.toString", "a year after 9999 ({year})");
+    }
+    let fraction = if nanos == 0 {
+        String::new()
+    } else if nanos % 1_000_000 == 0 {
+        format!(".{:03}", nanos / 1_000_000)
+    } else if nanos % 1_000 == 0 {
+        format!(".{:06}", nanos / 1_000)
+    } else {
+        format!(".{nanos:09}")
+    };
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}{fraction}Z",
+        sod / 3600,
+        (sod / 60) % 60,
+        sod % 60
+    )
 }
 
 /// `SkyKey.getCanonicalName()`: `functionName() + ":" + argument()`.
@@ -375,6 +473,26 @@ mod tests {
             dump_values(&ev, &|name| name.starts_with("NONE:")),
             "",
             "no node selected"
+        );
+    }
+
+    // Expectation: the oracle's `last_registry_invalidation` (`2026-11-27T08:25:00.995Z`) and
+    // `Instant.toString`'s digit groups.
+    #[test]
+    fn instants_print_as_java_iso_instant() {
+        let t = |s: u64, n: u32| std::time::UNIX_EPOCH + std::time::Duration::new(s, n);
+        assert_eq!(
+            java_instant_to_string(&t(1_795_768_300, 995_000_000)),
+            "2026-11-27T08:31:40.995Z"
+        );
+        assert_eq!(java_instant_to_string(&t(0, 0)), "1970-01-01T00:00:00Z");
+        assert_eq!(
+            java_instant_to_string(&t(0, 1_000)),
+            "1970-01-01T00:00:00.000001Z"
+        );
+        assert_eq!(
+            java_instant_to_string(&t(0, 1)),
+            "1970-01-01T00:00:00.000000001Z"
         );
     }
 

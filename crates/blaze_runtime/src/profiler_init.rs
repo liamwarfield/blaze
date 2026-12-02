@@ -396,6 +396,17 @@ pub fn init_profiler(
                 );
             worker_process_metrics_collector.set_clock(Arc::new(blaze_events::JavaClock));
 
+            // env.getLocalResourceManager() is the command's new resource manager and
+            // env.getSkyframeExecutor().getEvaluator().getInMemoryGraph() the server's graph:
+            // here the graph kept from the last command; the command's own are bound when it
+            // creates them (see CollectLocalResourceUsage).
+            crate::collect_local_resource_usage::set_command_resource_manager(None);
+            crate::collect_local_resource_usage::set_skyframe_graph(
+                env.get_blaze_workspace()
+                    .get_incremental_state()
+                    .kept_evaluator()
+                    .map(|evaluator| evaluator.in_memory_graph_handle()),
+            );
             let clock: Arc<dyn blaze_util::profiler::Clock> = Arc::new(ProfilerClock);
             profiler.start(
                 profiled_tasks,
@@ -413,8 +424,6 @@ pub fn init_profiler(
                 command_options.always_profile_slow_operations,
                 Arc::new(CollectLocalResourceUsage::new(
                     worker_process_metrics_collector,
-                    // env.getLocalResourceManager(): see CollectLocalResourceUsage.
-                    None,
                     command_options.collect_worker_data_in_profiler,
                     command_options.collect_load_average_in_profiler,
                     command_options.collect_system_network_usage,

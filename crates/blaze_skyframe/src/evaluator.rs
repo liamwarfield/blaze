@@ -546,6 +546,12 @@ impl EvaluatorBuilder {
 }
 
 impl Evaluator {
+    /// `getInMemoryGraph()`, as a handle that outlives this evaluator's ownership of the graph.
+    // Java: com/google/devtools/build/skyframe/InMemoryMemoizingEvaluator.java:196 InMemoryMemoizingEvaluator.getInMemoryGraph
+    pub fn in_memory_graph_handle(&self) -> crate::in_memory_graph::InMemoryGraphHandle {
+        self.graph.handle()
+    }
+
     /// Number of functions computed so far.
     /// `postLoggingStats(eventHandler)`: the `SkyframeGraphStatsEvent` (graph size and the
     /// evaluation statistics since the last call, which resets them). Returned instead of
@@ -1306,14 +1312,15 @@ impl<'e> Run<'e> {
             .cloned()
             .collect();
         // Java: graph.getBatch(null, Reason.PRE_OR_POST_EVALUATION, skyKeySet)
-        #[cfg(test)]
-        for key in &roots {
-            self.ev.graph.listeners_for_testing.notify(
-                key,
-                crate::graph_listener::EventType::GetBatch,
-                crate::graph_listener::Order::Before,
-                Context::Reason(crate::graph_listener::Reason::PreOrPostEvaluation),
-            );
+        if self.ev.graph.listeners_for_testing.is_installed() {
+            for key in &roots {
+                self.ev.graph.listeners_for_testing.notify(
+                    key,
+                    crate::graph_listener::EventType::GetBatch,
+                    crate::graph_listener::Order::Before,
+                    Context::Reason(crate::graph_listener::Reason::PreOrPostEvaluation),
+                );
+            }
         }
         let done_before_evaluation: Vec<Option<Arc<DoneEntry>>> =
             roots.iter().map(|k| self.ev.committed_entry(k)).collect();
@@ -1631,29 +1638,35 @@ impl<'e> Run<'e> {
             }
             _ => self.ev.graph.create_if_absent(key),
         };
-        // Test hook: the event of the call below (Java's NotifyingNodeEntry).
-        #[cfg(test)]
-        let (listened_call, listened_context) = match requester {
-            Some(r) if r.old_deps.contains(key) => (
-                crate::graph_listener::EventType::CheckIfDone,
-                Context::Key(r.key.clone()),
-            ),
-            Some(r) => (
-                crate::graph_listener::EventType::AddReverseDep,
-                Context::Key(r.key.clone()),
-            ),
-            None => (
-                crate::graph_listener::EventType::AddReverseDep,
-                Context::Null,
-            ),
-        };
-        #[cfg(test)]
-        self.ev.graph.listeners_for_testing.notify(
-            key,
-            listened_call,
-            crate::graph_listener::Order::Before,
-            listened_context.clone(),
-        );
+        // The event of the call below for the graph listener of tests (Java's
+        // NotifyingNodeEntry), computed only when one is installed.
+        let listened =
+            self.ev
+                .graph
+                .listeners_for_testing
+                .is_installed()
+                .then(|| match requester {
+                    Some(r) if r.old_deps.contains(key) => (
+                        crate::graph_listener::EventType::CheckIfDone,
+                        Context::Key(r.key.clone()),
+                    ),
+                    Some(r) => (
+                        crate::graph_listener::EventType::AddReverseDep,
+                        Context::Key(r.key.clone()),
+                    ),
+                    None => (
+                        crate::graph_listener::EventType::AddReverseDep,
+                        Context::Null,
+                    ),
+                });
+        if let Some((listened_call, listened_context)) = &listened {
+            self.ev.graph.listeners_for_testing.notify(
+                key,
+                *listened_call,
+                crate::graph_listener::Order::Before,
+                listened_context.clone(),
+            );
+        }
         let mut state = node.lock();
         let dependency_state = match requester {
             None => state.entry.add_reverse_dep_and_check_if_done(None),
@@ -1664,21 +1677,21 @@ impl<'e> Run<'e> {
                 .entry
                 .add_reverse_dep_and_check_if_done(Some(r.key.clone())),
         };
-        // Test hook: the AFTER event, once the node's lock is released.
-        #[cfg(test)]
+        // The AFTER event for the graph listener of tests, once the node's lock is released.
         let notify_after = || {
-            self.ev.graph.listeners_for_testing.notify(
-                key,
-                listened_call,
-                crate::graph_listener::Order::After,
-                listened_context.clone(),
-            )
+            if let Some((listened_call, listened_context)) = &listened {
+                self.ev.graph.listeners_for_testing.notify(
+                    key,
+                    *listened_call,
+                    crate::graph_listener::Order::After,
+                    listened_context.clone(),
+                )
+            }
         };
         match dependency_state {
             DependencyState::Done => {
                 let snapshot = state.snapshot.clone().expect("done entry has a snapshot");
                 drop(state);
-                #[cfg(test)]
                 notify_after();
                 if let Some(r) = requester {
                     notify_graph_listener!(
@@ -1714,7 +1727,6 @@ impl<'e> Run<'e> {
                 // its error bubbles up to (`rdeps_to_bubble_up_to` below).
                 state.cycle_rdeps.clear();
                 drop(state);
-                #[cfg(test)]
                 notify_after();
                 self.enqueue_evaluation(key);
                 let entry = if DEPTH.with(Cell::get) >= self.ctx.max_inline_depth {
@@ -1730,7 +1742,6 @@ impl<'e> Run<'e> {
             DependencyState::AlreadyEvaluating => {
                 if let Some(outcome) = state.outcome.clone() {
                     drop(state);
-                    #[cfg(test)]
                     notify_after();
                     // It ended in this evaluation without finishing.
                     return Requested {
@@ -1745,7 +1756,6 @@ impl<'e> Run<'e> {
                     state.entry
                 );
                 drop(state);
-                #[cfg(test)]
                 notify_after();
                 Requested {
                     entry: self.wait_for(key, &node, requester.map(|r| r.key)),
@@ -2083,14 +2093,29 @@ impl<'e> Run<'e> {
                     Inconsistency::ParentForceRebuildOfChild,
                 );
 
+            // getBatch(key, Reason.REWINDING, childrenToRestart): Java's notifying graph of tests
+            // tells its listener GET_BATCH for every key first; then the in-memory graph creates
+            // the children it lacks (createIfAbsentBatch, unnotified), e.g. the key of an action
+            // template, which no function requests but the rewind graph names as the generating
+            // action of its tree artifact. Marking a new entry dirty is a no-op.
+            // Java: src/test/java/com/google/devtools/build/skyframe/NotifyingHelper.java:106 NotifyingHelper.NotifyingProcessableGraph.getBatch
             for child_to_restart in &children_to_restart {
-                // getBatch(key, Reason.REWINDING, childrenToRestart): for rewinding the in-memory
-                // graph creates the children it lacks (createIfAbsentBatch), e.g. the key of an
-                // action template, which no function requests but the rewind graph names as the
-                // generating action of its tree artifact. Marking a new entry dirty is a no-op.
-                // Java: com/google/devtools/build/skyframe/InMemoryGraphImpl.java:155 InMemoryGraphImpl.getBatch
+                notify_graph_listener!(
+                    self.ev.graph,
+                    child_to_restart,
+                    GetBatch,
+                    Before,
+                    Context::Reason(crate::graph_listener::Reason::Rewinding)
+                );
+            }
+            // Java: com/google/devtools/build/skyframe/InMemoryGraphImpl.java:155 InMemoryGraphImpl.getBatch
+            let children: Vec<Arc<Node>> = children_to_restart
+                .iter()
+                .map(|k| self.ev.graph.create_if_absent_unnotified(k))
+                .collect();
+            for (child_to_restart, child_entry) in children_to_restart.iter().zip(children) {
                 let child_entry = check_not_null!(
-                    Some(self.ev.graph.create_if_absent(child_to_restart)),
+                    Some(child_entry),
                     "Missing child for rewinding: {:?} (parent={:?})",
                     child_to_restart,
                     key
@@ -2521,19 +2546,21 @@ impl<'e> Run<'e> {
         // Deps found undone, with what registering the node with them answered.
         let mut undone: Vec<(&PendingDep, DependencyState)> = Vec::new();
         for dep in pending.iter() {
-            #[cfg(test)]
-            let listened_call = if requester.old_deps.contains(&dep.key) {
-                crate::graph_listener::EventType::CheckIfDone
-            } else {
-                crate::graph_listener::EventType::AddReverseDep
-            };
-            #[cfg(test)]
-            self.ev.graph.listeners_for_testing.notify(
-                &dep.key,
-                listened_call,
-                crate::graph_listener::Order::Before,
-                Context::Key(requester.key.clone()),
-            );
+            let listened_call = self.ev.graph.listeners_for_testing.is_installed().then(|| {
+                if requester.old_deps.contains(&dep.key) {
+                    crate::graph_listener::EventType::CheckIfDone
+                } else {
+                    crate::graph_listener::EventType::AddReverseDep
+                }
+            });
+            if let Some(listened_call) = listened_call {
+                self.ev.graph.listeners_for_testing.notify(
+                    &dep.key,
+                    listened_call,
+                    crate::graph_listener::Order::Before,
+                    Context::Key(requester.key.clone()),
+                );
+            }
             let mut dep_state = dep.node.lock();
             let tri_state = if requester.old_deps.contains(&dep.key) {
                 dep_state
@@ -2545,6 +2572,16 @@ impl<'e> Run<'e> {
                     .add_reverse_dep_and_check_if_done(Some(requester.key.clone()))
             };
             if tri_state != DependencyState::Done {
+                if tri_state == DependencyState::NeedsScheduling {
+                    // PORT: blocking engine. The registration made this thread the one to
+                    // evaluate the dep (Java enqueues it at once): claim it under the lock that
+                    // answered, as `eval_dep` does, so that a thread requesting it before
+                    // `eval_undone_dep` below runs waits for it instead of finding it evaluating
+                    // without an owner.
+                    dep_state.owner = Some(std::thread::current().id());
+                    dep_state.outcome = None;
+                    dep_state.cycle_rdeps.clear();
+                }
                 drop(dep_state);
                 // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:1115 AbstractParallelEvaluator.maybeHandleUndoneDepForDoneEntry
                 // The dep may have transitioned from done to dirty (rewound) between when the
@@ -2559,35 +2596,38 @@ impl<'e> Run<'e> {
                     );
                 versions.push(None);
                 undone.push((dep, tri_state));
-                #[cfg(test)]
+                if let Some(listened_call) = listened_call {
+                    self.ev.graph.listeners_for_testing.notify(
+                        &dep.key,
+                        listened_call,
+                        crate::graph_listener::Order::After,
+                        Context::Key(requester.key.clone()),
+                    );
+                }
+                continue;
+            }
+            versions.push(Some(dep_state.entry.get_version()));
+            drop(dep_state);
+            if let Some(listened_call) = listened_call {
                 self.ev.graph.listeners_for_testing.notify(
                     &dep.key,
                     listened_call,
                     crate::graph_listener::Order::After,
                     Context::Key(requester.key.clone()),
                 );
-                continue;
             }
-            versions.push(Some(dep_state.entry.get_version()));
-            drop(dep_state);
-            #[cfg(test)]
-            self.ev.graph.listeners_for_testing.notify(
-                &dep.key,
-                listened_call,
-                crate::graph_listener::Order::After,
-                Context::Key(requester.key.clone()),
-            );
         }
         let mut self_signalled = false;
-        #[cfg(test)]
-        for dep in pending.iter() {
-            notify_graph_listener!(
-                self.ev.graph,
-                requester.key,
-                Signal,
-                Before,
-                Context::Key(dep.key.clone())
-            );
+        if self.ev.graph.listeners_for_testing.is_installed() {
+            for dep in pending.iter() {
+                notify_graph_listener!(
+                    self.ev.graph,
+                    requester.key,
+                    Signal,
+                    Before,
+                    Context::Key(dep.key.clone())
+                );
+            }
         }
         {
             let mut state = requester.node.lock();
@@ -2597,15 +2637,16 @@ impl<'e> Run<'e> {
                 }
             }
         }
-        #[cfg(test)]
-        for dep in pending.iter() {
-            notify_graph_listener!(
-                self.ev.graph,
-                requester.key,
-                Signal,
-                After,
-                Context::Key(dep.key.clone())
-            );
+        if self.ev.graph.listeners_for_testing.is_installed() {
+            for dep in pending.iter() {
+                notify_graph_listener!(
+                    self.ev.graph,
+                    requester.key,
+                    Signal,
+                    After,
+                    Context::Key(dep.key.clone())
+                );
+            }
         }
         if !undone.is_empty() {
             // Java: DEP_NOT_DONE. The node is not committed; a dep that needs scheduling is
@@ -2946,19 +2987,21 @@ impl<'e> Run<'e> {
                 node.lock()
                     .entry
                     .add_singleton_temporary_direct_dep(child_error_key.clone());
-                #[cfg(test)]
-                let listened_call = if st.old_deps.contains(&child_error_key) {
-                    crate::graph_listener::EventType::CheckIfDone
-                } else {
-                    crate::graph_listener::EventType::AddReverseDep
-                };
-                #[cfg(test)]
-                self.ev.graph.listeners_for_testing.notify(
-                    &child_error_key,
-                    listened_call,
-                    crate::graph_listener::Order::Before,
-                    Context::Key(key.clone()),
-                );
+                let listened_call = self.ev.graph.listeners_for_testing.is_installed().then(|| {
+                    if st.old_deps.contains(&child_error_key) {
+                        crate::graph_listener::EventType::CheckIfDone
+                    } else {
+                        crate::graph_listener::EventType::AddReverseDep
+                    }
+                });
+                if let Some(listened_call) = listened_call {
+                    self.ev.graph.listeners_for_testing.notify(
+                        &child_error_key,
+                        listened_call,
+                        crate::graph_listener::Order::Before,
+                        Context::Key(key.clone()),
+                    );
+                }
                 let child_error_state = {
                     let mut state = child_error_entry.lock();
                     if st.old_deps.contains(&child_error_key) {
@@ -2969,13 +3012,14 @@ impl<'e> Run<'e> {
                             .add_reverse_dep_and_check_if_done(Some(key.clone()))
                     }
                 };
-                #[cfg(test)]
-                self.ev.graph.listeners_for_testing.notify(
-                    &child_error_key,
-                    listened_call,
-                    crate::graph_listener::Order::After,
-                    Context::Key(key.clone()),
-                );
+                if let Some(listened_call) = listened_call {
+                    self.ev.graph.listeners_for_testing.notify(
+                        &child_error_key,
+                        listened_call,
+                        crate::graph_listener::Order::After,
+                        Context::Key(key.clone()),
+                    );
+                }
                 if child_error_state != DependencyState::Done {
                     // The child in error may have transitioned from done to dirty between when
                     // this node discovered the error and now. Java notifies the graph
@@ -3073,19 +3117,21 @@ impl<'e> Run<'e> {
                 "Null error value? {:?}",
                 sky_key
             );
-            #[cfg(test)]
-            let listened_call = if old_deps.contains(&*ERROR_TRANSIENCE_KEY) {
-                crate::graph_listener::EventType::CheckIfDone
-            } else {
-                crate::graph_listener::EventType::AddReverseDep
-            };
-            #[cfg(test)]
-            self.ev.graph.listeners_for_testing.notify(
-                &ERROR_TRANSIENCE_KEY,
-                listened_call,
-                crate::graph_listener::Order::Before,
-                Context::Key(sky_key.clone()),
-            );
+            let listened_call = self.ev.graph.listeners_for_testing.is_installed().then(|| {
+                if old_deps.contains(&*ERROR_TRANSIENCE_KEY) {
+                    crate::graph_listener::EventType::CheckIfDone
+                } else {
+                    crate::graph_listener::EventType::AddReverseDep
+                }
+            });
+            if let Some(listened_call) = listened_call {
+                self.ev.graph.listeners_for_testing.notify(
+                    &ERROR_TRANSIENCE_KEY,
+                    listened_call,
+                    crate::graph_listener::Order::Before,
+                    Context::Key(sky_key.clone()),
+                );
+            }
             let tri_state = {
                 let mut state = error_transience_node.lock();
                 if old_deps.contains(&*ERROR_TRANSIENCE_KEY) {
@@ -3098,13 +3144,14 @@ impl<'e> Run<'e> {
                         .add_reverse_dep_and_check_if_done(Some(sky_key.clone()))
                 }
             };
-            #[cfg(test)]
-            self.ev.graph.listeners_for_testing.notify(
-                &ERROR_TRANSIENCE_KEY,
-                listened_call,
-                crate::graph_listener::Order::After,
-                Context::Key(sky_key.clone()),
-            );
+            if let Some(listened_call) = listened_call {
+                self.ev.graph.listeners_for_testing.notify(
+                    &ERROR_TRANSIENCE_KEY,
+                    listened_call,
+                    crate::graph_listener::Order::After,
+                    Context::Key(sky_key.clone()),
+                );
+            }
             check_state!(
                 tri_state == DependencyState::Done,
                 "{:?} {:?} {:?}",

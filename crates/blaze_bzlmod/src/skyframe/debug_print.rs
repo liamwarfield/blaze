@@ -1,0 +1,157 @@
+//! `SkyValue.debugPrint` (the Java `toString` that `blaze dump --skyframe=value` prints) of the
+//! bzlmod values whose Java text is deterministic. See `blaze_skyframe::dump::dump_values`.
+//!
+//! Not deterministic in Java (left to fail loudly): `BAZEL_DEP_GRAPH` and
+//! `BAZEL_MODULE_RESOLUTION` (their `Module`s print an `IndexRegistry`'s identity hash code) and
+//! the `MODULE_FILE` value of a module from a registry (`InterimModule.registry`, the same).
+
+use std::sync::Once;
+
+use blaze_bzlmod_model::java_to_string::{
+    bazel_lock_file_value, facts, interim_module, java_list, java_map, java_optional,
+    module_override, repo_spec, with_factors,
+};
+use blaze_bzlmod_model::lockfile::BazelLockFileValue;
+use blaze_bzlmod_model::module::ModuleOverride;
+use blaze_bzlmod_model::resolution::LockfileMode;
+use blaze_bzlmod_model::resolution::{BazelCompatibilityMode, CheckDirectDepsMode};
+use blaze_skyframe::dump::{register_precomputed_to_string, register_to_string};
+use blaze_vfs::PathFragment;
+use indexmap::IndexMap;
+
+use super::keys::{ModuleFileValue, RepoSpecValue, SingleExtensionValue};
+
+/// Registers the bzlmod values' `debugPrint` (once per process).
+pub fn register_debug_prints() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        register_to_string::<RepoSpecValue>(repo_spec_value_to_string);
+        register_to_string::<SingleExtensionValue>(single_extension_value_to_string);
+        register_to_string::<BazelLockFileValue>(bazel_lock_file_value);
+        register_to_string::<ModuleFileValue>(module_file_value_to_string);
+        // The values of this crate's precomputed variables (`<BuildVariable ...>`).
+        // Java: java/lang/Enum.java Enum.toString
+        register_precomputed_to_string::<LockfileMode>(|m| {
+            match m {
+                LockfileMode::Off => "OFF",
+                LockfileMode::Update => "UPDATE",
+                LockfileMode::Refresh => "REFRESH",
+                LockfileMode::Error => "ERROR",
+            }
+            .to_owned()
+        });
+        // The enum constants' names (`Enum.toString`).
+        register_precomputed_to_string::<CheckDirectDepsMode>(|m| {
+            match m {
+                CheckDirectDepsMode::Off => "OFF",
+                CheckDirectDepsMode::Warning => "WARNING",
+                CheckDirectDepsMode::Error => "ERROR",
+            }
+            .to_owned()
+        });
+        register_precomputed_to_string::<BazelCompatibilityMode>(|m| {
+            match m {
+                BazelCompatibilityMode::Error => "ERROR",
+                BazelCompatibilityMode::Warning => "WARNING",
+                BazelCompatibilityMode::Off => "OFF",
+            }
+            .to_owned()
+        });
+        register_precomputed_to_string::<IndexMap<String, ModuleOverride>>(|m| {
+            java_map(m.iter().map(|(k, o)| (k.clone(), module_override(o))))
+        });
+        // `ImmutableMap<String, PathFragment>` (INJECTED_REPOSITORIES; REPOSITORY_OVERRIDES of
+        // blaze_repo_rules has the same Java and Rust types).
+        register_precomputed_to_string::<IndexMap<String, PathFragment>>(|m| {
+            java_map(m.iter().map(|(k, p)| (k.clone(), p.to_string())))
+        });
+    });
+}
+
+/// A record: `RepoSpecValue[repoSpec=.., registryFileHashes={..}]`.
+// Java: com/google/devtools/build/lib/bazel/bzlmod/RepoSpecValue.java:28 RepoSpecValue
+fn repo_spec_value_to_string(v: &RepoSpecValue) -> String {
+    format!(
+        "RepoSpecValue[repoSpec={}, registryFileHashes={}]",
+        repo_spec(&v.repo_spec),
+        java_map(
+            v.registry_file_hashes
+                .iter()
+                .map(|(k, c)| (k.clone(), java_optional(c.as_ref().map(|c| c.to_string()))))
+        )
+    )
+}
+
+/// A record: `SingleExtensionValue[generatedRepoSpecs={..}, canonicalRepoNameToInternalNames={..},
+/// lockFileInfo=Optional.., fixup=Optional.., facts=.., factsVersion=..]` (the value of both
+/// SINGLE_EXTENSION and SINGLE_EXTENSION_EVAL).
+// Java: com/google/devtools/build/lib/bazel/bzlmod/SingleExtensionValue.java:48 SingleExtensionValue
+fn single_extension_value_to_string(v: &SingleExtensionValue) -> String {
+    if v.fixup.is_some() {
+        // RootModuleFileFixup prints its Event warning (Event.toString), not ported.
+        blaze_util::unported!(
+            "RootModuleFileFixup.toString",
+            "the use_repo fixup of a module extension"
+        );
+    }
+    format!(
+        "SingleExtensionValue[generatedRepoSpecs={}, canonicalRepoNameToInternalNames={}, \
+         lockFileInfo={}, fixup=Optional.empty, facts={}, factsVersion={}]",
+        java_map(
+            v.generated_repo_specs
+                .iter()
+                .map(|(k, s)| (k.clone(), repo_spec(s)))
+        ),
+        java_map(
+            v.canonical_repo_name_to_internal_names
+                .iter()
+                .map(|(k, n)| (k.to_string(), n.clone()))
+        ),
+        java_optional(v.lock_file_info.as_ref().map(with_factors)),
+        facts(&v.facts),
+        v.facts_version
+    )
+}
+
+/// `RootModuleFileValue[module=.., overrides={..}, nonRegistryOverrideCanonicalRepoToModuleName={..},
+/// nonRegistryOverrideModuleToRepoName={..}, moduleFilePaths=[..]]`; a non-root module's value
+/// prints its registry's identity hash code (see the module docs).
+// Java: com/google/devtools/build/lib/bazel/bzlmod/ModuleFileValue.java:68 ModuleFileValue.RootModuleFileValue
+fn module_file_value_to_string(v: &ModuleFileValue) -> String {
+    match v {
+        ModuleFileValue::Root(r) => format!(
+            "RootModuleFileValue[module={}, overrides={}, \
+             nonRegistryOverrideCanonicalRepoToModuleName={}, \
+             nonRegistryOverrideModuleToRepoName={}, moduleFilePaths={}]",
+            interim_module(&r.module),
+            java_map(
+                r.overrides
+                    .iter()
+                    .map(|(k, o)| (k.clone(), module_override(o)))
+            ),
+            java_map(
+                r.non_registry_override_canonical_repo_to_module_name
+                    .iter()
+                    .map(|(k, n)| (k.to_string(), n.clone()))
+            ),
+            java_map(
+                r.non_registry_override_module_to_repo_name
+                    .iter()
+                    .map(|(k, n)| (k.clone(), n.clone()))
+            ),
+            java_list(r.module_file_paths.iter().map(|p| p.to_string()))
+        ),
+        // A record: `NonRootModuleFileValue[module=.., registryFileHashes={..}]`; a module from a
+        // registry prints the registry's identity hash code (`interim_module` fails loudly).
+        // Java: com/google/devtools/build/lib/bazel/bzlmod/ModuleFileValue.java:50 ModuleFileValue.NonRootModuleFileValue
+        ModuleFileValue::NonRoot(n) => format!(
+            "NonRootModuleFileValue[module={}, registryFileHashes={}]",
+            interim_module(&n.module),
+            java_map(
+                n.registry_file_hashes
+                    .iter()
+                    .map(|(k, c)| (k.clone(), java_optional(c.as_ref().map(|c| c.to_string()))))
+            )
+        ),
+    }
+}

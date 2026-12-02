@@ -68,8 +68,8 @@ pub use action_input::{
     ActionInput, ActionInputRef, Artifact, BasicActionInput, HierarchicalPath, InputMapping,
 };
 pub use action_template::{
-    ActionTemplate, ActionTemplateError, action_template_expansion_key, as_action_template,
-    register_action_template, set_action_template_expansion_key_factory,
+    ActionConflictPayload, ActionTemplate, ActionTemplateError, action_template_expansion_key,
+    as_action_template, register_action_template, set_action_template_expansion_key_factory,
 };
 pub use exec_exception::{
     EnvironmentalExecException, ExecException, LostArtifacts, LostInputsExecException,

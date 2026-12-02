@@ -16,7 +16,7 @@ use blaze_sky_exec::keys::BuildDriverKey;
 /// `String.hashCode()` of an internal string (one char per UTF-16 unit; internal strings hold
 /// only chars `<= U+00FF`).
 // Java: java/lang/String.java String.hashCode
-pub(crate) fn string_hash_code(s: &str) -> i32 {
+pub fn string_hash_code(s: &str) -> i32 {
     let mut h: i32 = 0;
     for c in s.chars() {
         let mut units = [0u16; 2];
@@ -64,7 +64,7 @@ fn package_identifier_hash_code(package_identifier: &PackageIdentifier) -> i32 {
 
 /// `Label.hashCode()`: `hashCode(name, packageIdentifier)`.
 // Java: com/google/devtools/build/lib/cmdline/Label.java:642 Label.hashCode
-pub(crate) fn label_hash_code(label: &Label) -> i32 {
+pub fn label_hash_code(label: &Label) -> i32 {
     let result = 31i32.wrapping_add(string_hash_code(label.get_name()));
     31i32
         .wrapping_mul(result)
@@ -76,7 +76,7 @@ pub(crate) fn label_hash_code(label: &Label) -> i32 {
 /// `options.hashCode()`, `31 + checksum().hashCode()`.
 // Java: com/google/devtools/build/lib/skyframe/ConfiguredTargetKey.java:320 ConfiguredTargetKey.computeHashCode
 // Java: com/google/devtools/build/lib/analysis/config/BuildOptions.java:284 BuildOptions.hashCode
-fn configured_target_key_hash_code(key: &ConfiguredTargetKey) -> i32 {
+pub fn configured_target_key_hash_code(key: &ConfiguredTargetKey) -> i32 {
     let configuration_key_hash = key.get_configuration_key().map_or(0, |c| {
         31i32.wrapping_add(string_hash_code(c.get_options_checksum()))
     });
@@ -94,13 +94,14 @@ fn configured_target_key_hash_code(key: &ConfiguredTargetKey) -> i32 {
 
 /// The components of the `TopLevelArtifactContext` record of the build's `BuildDriverKey`s that
 /// Blaze's key does not carry.
-pub(crate) struct TopLevelArtifactContextFlags {
+#[derive(Clone, Debug)]
+pub struct TopLevelArtifactContextFlags {
     /// `runTestsExclusively()`: `--test_strategy=exclusive`.
-    pub(crate) run_tests_exclusively: bool,
+    pub run_tests_exclusively: bool,
     /// `expandFilesets()`: `--experimental_build_event_expand_filesets`.
-    pub(crate) expand_filesets: bool,
+    pub expand_filesets: bool,
     /// `forRunCommand()`.
-    pub(crate) for_run_command: bool,
+    pub for_run_command: bool,
 }
 
 /// The record's `hashCode()` (`ObjectMethods`: `31 * result + hash(component)` from 0, in
@@ -126,7 +127,7 @@ fn top_level_artifact_context_hash_code(
 /// `BuildDriverKey.hashCode()` of the key of a configured target, or `None` for another kind of
 /// action lookup key.
 // Java: com/google/devtools/build/lib/skyframe/BuildDriverKey.java:133 BuildDriverKey.hashCode
-pub(crate) fn build_driver_key_hash_code(
+pub fn build_driver_key_hash_code(
     key: &BuildDriverKey,
     flags: &TopLevelArtifactContextFlags,
 ) -> Option<i32> {
@@ -291,7 +292,7 @@ impl HashMapReplay {
 /// returned, which that does not change.
 // Java: com/google/devtools/build/skyframe/AbstractInMemoryMemoizingEvaluator.java:184 AbstractInMemoryMemoizingEvaluator.evaluate
 // Java: com/google/devtools/build/skyframe/EvaluationResult.java:197 EvaluationResult.Builder.mergeFrom
-pub(crate) fn evaluation_result_values_order(
+pub fn evaluation_result_values_order(
     entries: impl IntoIterator<Item = (usize, Option<i32>)>,
 ) -> Vec<usize> {
     let entries: Vec<(usize, Option<i32>)> = entries.into_iter().collect();

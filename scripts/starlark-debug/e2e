@@ -10,21 +10,31 @@ import time
 
 USAGE = """\
 usage: scripts/starlark-debug/e2e [--blaze <binary>] [--side oracle|blaze|both]
+                                  [--scenario basic|review] [--work <dir>]
        scripts/starlark-debug/e2e help
 
-Writes the probe workspace to ~/.cache/blaze/work/ea-7/dbg-ws (MODULE.bazel, pkg/BUILD,
-pkg/defs.bzl), then for each side runs
+Writes the probe workspace of the scenario to <work>/dbg-ws (MODULE.bazel, pkg/BUILD,
+pkg/defs.bzl, and pkg/other.bzl for "review"; <work> defaults to ~/.cache/blaze/work/ea-7),
+then for each side runs
 
   <binary> --max_idle_secs=60 --output_base=<side's output base> build --jobs=4
       --experimental_skylark_debug --experimental_skylark_debug_server_port=<free port>
       //pkg:t
 
-with scripts/starlark-debug/client playing the scenario against its debug server, then
-`shutdown`. The transcripts go to ~/.cache/blaze/work/ea-7/dbg-<side>.txt (the client's output,
-then the build's exit code); with both sides the script prints a unified diff and exits 1 when
-they differ. The oracle is ~/.cache/blaze/oracle/bazel-9.3.2-linux-x86_64; Blaze defaults to
-target/debug/blaze. Output bases: ~/.cache/blaze/work/ea-7/dbg-ob-<side> (the oracle's under
---output_user_root=~/.cache/blaze/oracle-out/ur, which holds its install base).
+with scripts/starlark-debug/client playing the scenario against its debug server (see
+`scripts/starlark-debug/client help`), then `shutdown`. The transcripts go to
+<work>/dbg-<scenario>-<side>.txt ("basic": <work>/dbg-<side>.txt), the client's output, then the
+build's exit code; the build's stderr beside them (.stderr). With both sides the script prints a
+unified diff and exits 1 when they differ. The oracle is
+~/.cache/blaze/oracle/bazel-9.3.2-linux-x86_64; Blaze defaults to target/debug/blaze. Output
+bases: <work>/dbg-ob-<side> (the oracle's under --output_user_root=~/.cache/blaze/oracle-out/ur,
+which holds its install base).
+
+Scenario "review" covers review 2026-12-02-debugger-materializers: pauses on a load, a module
+docstring, a function docstring and pass (D-2), a built-in frame on the stack (D-1), the
+children of a depset (D-3), a dict entry (D-4) and a struct with a function field (D-7),
+evaluation errors and a conditional breakpoint error (D-5), an evaluated assignment seen by
+later frames (D-8).
 
 Run it inside `systemd-run --user --collect --wait -p MemoryMax=12G -p MemorySwapMax=0`
 (AGENTS.md).
@@ -33,10 +43,35 @@ Run it inside `systemd-run --user --collect --wait -p MemoryMax=12G -p MemorySwa
 HOME = os.path.expanduser("~")
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 WORK = f"{HOME}/.cache/blaze/work/ea-7"
-WS = f"{WORK}/dbg-ws"
 ORACLE = f"{HOME}/.cache/blaze/oracle/bazel-9.3.2-linux-x86_64"
 REPO_CACHE = f"{HOME}/.cache/blaze/repo-cache"
 CLIENT = os.path.join(REPO, "scripts/starlark-debug/client")
+
+REVIEW_FILES = {
+    "MODULE.bazel": "",
+    "pkg/other.bzl": "K = 7\n",
+    "pkg/defs.bzl": """\
+\"\"\"Module doc.\"\"\"
+load(":other.bzl", "K")
+
+def helper(name):
+    \"\"\"Doc.\"\"\"
+    pass
+    d = {"a": 1}
+    s = depset(["x"], transitive = [depset(["y"])])
+    st = struct(f = len, g = 2)
+    s2 = depset(["x"], transitive = [depset(["y", "z"]), depset(["w", "v"])], order = "postorder")
+    return sorted([2, 1], key = keyfn)
+
+def keyfn(v):
+    return v
+""",
+    "pkg/BUILD": """\
+load(":defs.bzl", "helper")
+x = helper("a")
+filegroup(name = "t")
+""",
+}
 
 FILES = {
     "MODULE.bazel": "",
@@ -72,19 +107,20 @@ def free_port():
         return s.getsockname()[1]
 
 
-def write_workspace():
-    if os.path.exists(WS):
-        shutil.rmtree(WS)
-    for rel, content in FILES.items():
-        path = os.path.join(WS, rel)
+def write_workspace(ws, files):
+    if os.path.exists(ws):
+        shutil.rmtree(ws)
+    for rel, content in files.items():
+        path = os.path.join(ws, rel)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w") as f:
             f.write(content)
 
 
-def run_side(side, binary):
+def run_side(side, binary, work, scenario):
+    ws = f"{work}/dbg-ws"
     startup = [binary, "--nohome_rc", "--nosystem_rc", "--max_idle_secs=60",
-               f"--output_base={WORK}/dbg-ob-{side}"]
+               f"--output_base={work}/dbg-ob-{side}"]
     if side == "oracle":
         startup.insert(1, f"--output_user_root={HOME}/.cache/blaze/oracle-out/ur")
     env = {"HOME": HOME, "PATH": "/usr/bin:/bin", "USER": os.environ.get("USER", "")}
@@ -93,24 +129,31 @@ def run_side(side, binary):
         startup + ["build", "--jobs=4", f"--repository_cache={REPO_CACHE}", "--color=no",
                    "--curses=no", "--experimental_skylark_debug",
                    f"--experimental_skylark_debug_server_port={port}", "//pkg:t"],
-        cwd=WS, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    client = subprocess.run([sys.executable, CLIENT, str(port), WS, "--timeout", "180"],
+        cwd=ws, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    client = subprocess.run([sys.executable, CLIENT, str(port), ws, "--timeout", "180",
+                             "--scenario", scenario],
                             capture_output=True, text=True, timeout=600)
     try:
         out, err = build.communicate(timeout=300)
     except subprocess.TimeoutExpired:
         build.kill()
         out, err = build.communicate()
-    subprocess.run(startup + ["shutdown"], cwd=WS, env=env, capture_output=True, timeout=120)
+    subprocess.run(startup + ["shutdown"], cwd=ws, env=env, capture_output=True, timeout=120)
     transcript = client.stdout
     if client.returncode != 0:
         transcript += f"(client exit {client.returncode})\n{client.stderr}"
     transcript += f"build exit code: {build.returncode}\n"
-    with open(f"{WORK}/dbg-{side}.txt", "w") as f:
+    with open(transcript_path(work, scenario, side), "w") as f:
         f.write(transcript)
-    with open(f"{WORK}/dbg-{side}.stderr", "wb") as f:
+    with open(transcript_path(work, scenario, side)[:-4] + ".stderr", "wb") as f:
         f.write(err)
     return transcript
+
+
+def transcript_path(work, scenario, side):
+    if scenario == "basic":
+        return f"{work}/dbg-{side}.txt"
+    return f"{work}/dbg-{scenario}-{side}.txt"
 
 
 def main(argv):
@@ -118,6 +161,7 @@ def main(argv):
         print(USAGE)
         return 0
     blaze, sides = os.path.join(REPO, "target/debug/blaze"), "both"
+    scenario, work = "basic", WORK
     args = list(argv)
     while args:
         a = args.pop(0)
@@ -125,16 +169,20 @@ def main(argv):
             blaze = args.pop(0)
         elif a == "--side" and args:
             sides = args.pop(0)
+        elif a == "--scenario" and args and args[0] in ("basic", "review"):
+            scenario = args.pop(0)
+        elif a == "--work" and args:
+            work = os.path.abspath(args.pop(0))
         else:
             print(USAGE)
             return 2
-    os.makedirs(WORK, exist_ok=True)
-    write_workspace()
+    os.makedirs(work, exist_ok=True)
+    write_workspace(f"{work}/dbg-ws", REVIEW_FILES if scenario == "review" else FILES)
     results = {}
     for side, binary in (("oracle", ORACLE), ("blaze", blaze)):
         if sides in (side, "both"):
-            results[side] = run_side(side, binary)
-            print(f"{side}: {WORK}/dbg-{side}.txt")
+            results[side] = run_side(side, binary, work, scenario)
+            print(f"{side}: {transcript_path(work, scenario, side)}")
     if len(results) == 2:
         if results["oracle"] == results["blaze"]:
             print("transcripts equal")

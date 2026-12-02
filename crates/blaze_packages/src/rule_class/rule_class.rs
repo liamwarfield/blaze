@@ -649,12 +649,8 @@ impl RuleClass {
                                 .get_allowed_values()
                                 .expect("allowed values of a checked attribute");
                             let value = attr_of_aspect.get_default_value(None);
-                            let Some(value) = value else {
-                                blaze_util::unported!(
-                                    "RuleClass.checkAspectAllowedValues of a null value"
-                                )
-                            };
-                            if !allowed_values.apply(&value) {
+                            // A null value fails apply() (`ImmutableSet.contains(null)` is false).
+                            if !value.as_ref().is_some_and(|v| allowed_values.apply(v)) {
                                 if RawAttributeMapper::of(rule)
                                     .is_configurable(attr_of_aspect.get_name())
                                 {
@@ -676,7 +672,11 @@ impl RuleClass {
                                             "{}: invalid value in '{}' attribute: {}",
                                             rule.get_label(),
                                             attr_of_aspect.get_name(),
-                                            allowed_values.get_error_reason(&value)
+                                            match &value {
+                                                Some(v) => allowed_values.get_error_reason(v),
+                                                None => allowed_values
+                                                    .get_error_reason_of_java_string("null"),
+                                            }
                                         ),
                                         event_handler,
                                     );

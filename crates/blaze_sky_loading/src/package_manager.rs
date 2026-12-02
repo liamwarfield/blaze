@@ -513,10 +513,18 @@ impl PatternLookup {
     }
 }
 
-// Java: com/google/devtools/build/lib/skyframe/SkyframeTargetPatternEvaluator.java:221 SkyframeTargetPatternEvaluator.createPatternParsingError
+// Java: com/google/devtools/build/lib/skyframe/SkyframeTargetPatternEvaluator.java:234 SkyframeTargetPatternEvaluator.createPatternParsingError
 fn create_pattern_parsing_error(e: &TargetParsingException, pattern: &str) -> Event {
-    // PORT: Java attaches the DetailedExitCode as an event property.
+    // .withProperty(DetailedExitCode.class, e.getDetailedExitCode()): the query engine's port of
+    // DetailedExitCode, the property type the error-sensing handlers of query read.
+    let detailed_exit_code = blaze_query_engine::DetailedExitCode::of(
+        e.get_detailed_exit_code()
+            .get_failure_detail()
+            .expect("TargetParsingException.getDetailedExitCode() has a failure detail")
+            .clone(),
+    );
     Event::error(format!("Skipping '{}': {}", pattern, e.get_message()))
+        .with_property(Some(detailed_exit_code))
 }
 
 // Java: com/google/devtools/build/lib/skyframe/SkyframeTargetPatternEvaluator.java:209 SkyframeTargetPatternEvaluator.isSimple

@@ -44,6 +44,7 @@
 //! - [`precomputed`] holds local copies of `PrecomputedValue` and `ClientEnvironmentFunction`.
 
 pub mod config;
+pub mod debug_print;
 pub mod dep_graph_function;
 pub mod extension_placeholder;
 pub mod keys;
@@ -120,6 +121,7 @@ pub fn register_bzlmod_functions(
     builder: EvaluatorBuilder,
     config: Arc<BzlmodConfig>,
 ) -> EvaluatorBuilder {
+    debug_print::register_debug_prints();
     let mut builder = builder;
     builder = precomputed::STARLARK_SEMANTICS.set(builder, config.starlark_semantics.clone());
     builder = precomputed::INJECTED_REPOSITORIES.set(builder, config.injected_repositories.clone());

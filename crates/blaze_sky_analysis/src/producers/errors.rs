@@ -887,7 +887,9 @@ pub enum DependencyError {
     DependencyOptionsParsing(String),
     DependencyTransition(TransitionException),
     Materializer(String),
-    /// `InvalidVisibilityDependencyException(label)`.
+    /// `InvalidVisibilityDependencyException(label)` (its `label()`).
+    // Java: com/google/devtools/build/lib/analysis/InvalidVisibilityDependencyException.java:24 InvalidVisibilityDependencyException.<init>
+    // Java: com/google/devtools/build/lib/analysis/InvalidVisibilityDependencyException.java:29 InvalidVisibilityDependencyException.label
     InvalidVisibility(Label),
     AspectEvaluation(DependencyEvaluationException),
     AspectCreation(AspectCreationException),

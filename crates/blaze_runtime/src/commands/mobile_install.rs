@@ -27,7 +27,9 @@ use blaze_vfs::Path;
 
 use crate::command::{BlazeCommand, BlazeCommandResult, CommandAnnotation};
 use crate::command_environment::CommandEnvironment;
-use crate::commands::build::{PostBuildContext, RunBuild, RunBuildOutcome, run_build};
+use crate::commands::build::{
+    PostBuildContext, PostBuildInterrupted, RunBuild, RunBuildOutcome, run_build,
+};
 use crate::commands::fetch::NoTargetValidator;
 use crate::options_result::OptionsParsingResult;
 
@@ -139,7 +141,7 @@ fn do_mobile_install(
     options: &OptionsParsingResult,
     run_target_args: &[String],
     deployer_request_ref: &RefCell<Option<ExecRequest>>,
-) -> Option<FailureDetail> {
+) -> Result<Option<FailureDetail>, PostBuildInterrupted> {
     let PostBuildContext {
         env,
         successful_targets,
@@ -147,15 +149,15 @@ fn do_mobile_install(
     } = context;
     let Some(successful_targets) = successful_targets else {
         env.get_reporter().handle(&Event::warn(NO_TARGET_MESSAGE));
-        return None;
+        return Ok(None);
     };
     if successful_targets.len() != 1 {
         env.get_reporter()
             .handle(&Event::error(SINGLE_TARGET_MESSAGE));
-        return Some(create_failure_result(
+        return Ok(Some(create_failure_result(
             SINGLE_TARGET_MESSAGE,
             Code::MultipleTargetsSpecified,
-        ));
+        )));
     }
     let target_to_run = &successful_targets[0];
     let mobile_install_options: MobileInstallCommandOptions = options
@@ -174,7 +176,10 @@ fn do_mobile_install(
         )
     {
         env.get_reporter().handle(&Event::error(message.clone()));
-        return Some(create_failure_result(&message, Code::TargetTypeInvalid));
+        return Ok(Some(create_failure_result(
+            &message,
+            Code::TargetTypeInvalid,
+        )));
     }
 
     let mut cmd_line: Vec<String> = Vec::new();
@@ -250,7 +255,7 @@ fn do_mobile_install(
     if mobile_install_options.run_in_client {
         *deployer_request_ref.borrow_mut() =
             Some(create_exec_request(env, &working_dir, &cmd_line));
-        None
+        Ok(None)
     } else {
         execute_as_child(env, &working_dir, &cmd_line)
     }
@@ -280,7 +285,7 @@ fn execute_as_child(
     env: &CommandEnvironment,
     working_dir: &Path,
     cmd_line: &[String],
-) -> Option<FailureDetail> {
+) -> Result<Option<FailureDetail>, PostBuildInterrupted> {
     let mut builder = CommandBuilder::new(env.get_client_env());
     builder
         .add_args(cmd_line)
@@ -303,7 +308,7 @@ fn execute_as_child(
     // only if the program exits with exit code 0. If it ends with any other code, we have to
     // catch BadExitStatusException.
     match command.execute_streaming(std_out, std_err) {
-        Ok(_) => None,
+        Ok(_) => Ok(None),
         Err(CommandExecutionError::Command(blaze_shell::CommandException::BadExitStatus(e))) => {
             let message = format!(
                 "Non-zero return code '{}' from command: {}",
@@ -311,17 +316,18 @@ fn execute_as_child(
                 e.get_message()
             );
             env.get_reporter().handle(&Event::error(message.clone()));
-            Some(create_failure_result(&message, Code::NonZeroExit))
+            Ok(Some(create_failure_result(&message, Code::NonZeroExit)))
         }
         Err(CommandExecutionError::Command(e)) => {
             let message = format!("Error running program: {}", e.get_message());
             env.get_reporter().handle(&Event::error(message.clone()));
-            Some(create_failure_result(&message, Code::ErrorRunningProgram))
+            Ok(Some(create_failure_result(
+                &message,
+                Code::ErrorRunningProgram,
+            )))
         }
-        // `throws InterruptedException`: doMobileInstall's caller reports the interruption.
-        Err(CommandExecutionError::Interrupted(_)) => {
-            blaze_util::unported!("MobileInstallCommand.executeAsChild (interrupted)")
-        }
+        // `throws InterruptedException`, through doMobileInstall to BuildTool.processRequest.
+        Err(CommandExecutionError::Interrupted(_)) => Err(PostBuildInterrupted),
     }
 }
 

@@ -142,8 +142,9 @@ impl RuleConfiguredTarget {
             "{}",
             action_lookup_key
         );
-        // PORT: StarlarkApiProvider.init (legacy struct-field providers of native rules) has no
-        // ported instances.
+        // Initialize every StarlarkApiProvider: no class extends StarlarkApiProvider at the
+        // pin, so no provider is one.
+        // PORT: skipped, no subclass at the pin: StarlarkApiProvider.init, StarlarkApiProvider.getInfo
         RuleConfiguredTarget {
             base: base_of(action_lookup_key, visibility),
             implicit_deps,
@@ -276,7 +277,7 @@ impl RuleConfiguredTarget {
 
 /// Returns the implicit dependencies of a rule (attribute values not explicitly specified, the
 /// target platform and resolved toolchains), minus the explicit ones.
-// Java: com/google/devtools/build/lib/analysis/Util.java:63 Util.findImplicitDeps
+// Java: com/google/devtools/build/lib/analysis/Util.java:82 Util.findImplicitDeps
 pub fn find_implicit_deps(rule_context: &RuleContext) -> IndexSet<ConfiguredTargetKey> {
     let mut maybe_implicit_deps: IndexSet<ConfiguredTargetKey> = IndexSet::new();
     let mut explicit_deps: IndexSet<ConfiguredTargetKey> = IndexSet::new();
@@ -289,7 +290,7 @@ pub fn find_implicit_deps(rule_context: &RuleContext) -> IndexSet<ConfiguredTarg
             } else {
                 &mut maybe_implicit_deps
             };
-            // Java: Util.addLabelsAndConfigs.
+            // Java: com/google/devtools/build/lib/analysis/Util.java:135 Util.addLabelsAndConfigs
             for dep in attr_values {
                 set.insert(
                     ConfiguredTargetKey::builder()

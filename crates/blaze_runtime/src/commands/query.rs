@@ -251,11 +251,32 @@ fn create_skyframe_executor_internal(
     };
     let created = SkyframeExecutor::create(inputs);
     if let Ok(skyframe_executor) = &created {
+        // The workspace's WorkspaceStatusAction.Factory (WorkspaceBuilder
+        // .setWorkspaceStatusActionFactory), which the server's executor holds.
+        if let (Some(factory), Some(services)) = (
+            env.get_blaze_workspace()
+                .get_workspace_status_action_factory(),
+            skyframe_executor.get_analysis_services(),
+        ) {
+            let _ = services
+                .workspace_status_action_factory
+                .set(factory.clone());
+        }
         // The command thread's interrupt reaches the evaluations of this executor (Java: the
         // thread that calls `evaluate` is interrupted).
         crate::interrupt::register_interrupt_flag(
             &skyframe_executor.get_evaluator().interrupt_flag(),
         );
+        // The graph and the resource manager the profiler's collectors read
+        // (CollectLocalResourceUsage: `getInMemoryGraph()`, `env.getLocalResourceManager()`).
+        crate::collect_local_resource_usage::set_skyframe_graph(Some(
+            skyframe_executor.get_evaluator().in_memory_graph_handle(),
+        ));
+        if let Some(execution) = skyframe_executor.get_execution() {
+            crate::collect_local_resource_usage::set_command_resource_manager(Some(
+                execution.prepared.resource_manager.clone(),
+            ));
+        }
     }
     created.map_err(|e| {
         env.get_reporter().handle(&Event::error(e.to_string()));
@@ -270,6 +291,16 @@ fn create_skyframe_executor_internal(
                             ) as i32,
                     },
                 )),
+            },
+            // BuildTool.processRequest's `catch (InterruptedException e)`: "build interrupted",
+            // InterruptedFailureDetails.detailedExitCode(message) (the error event is the
+            // reporter's line above).
+            // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:943 BuildTool.processRequest
+            SkyframeExecutorCreationError::Interrupted => FailureDetail {
+                message: "build interrupted".to_string(),
+                category: Some(Category::Interrupted(failure_details::Interrupted {
+                    code: failure_details::interrupted::Code::Interrupted as i32,
+                })),
             },
             SkyframeExecutorCreationError::InvalidConfiguration(e) => {
                 let detailed =

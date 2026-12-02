@@ -43,11 +43,12 @@ pub struct RepoDefinition {
     pub attr_values: AttributeValues,
     pub name: String,
     pub original_name: Option<String>,
-    /// PORT: Blaze-only (decision D7, amended 2026-11-26). The frozen heap of the .bzl module the
-    /// repository rule was looked up in (it references the rule's defining module through its
-    /// loads): the rule's implementation and attribute values live there without owning it
-    /// (the `RepoRule` is cached on that heap), so the definition owns it for the fetch.
-    pub module_heap: starlark::values::FrozenHeapRef,
+    /// PORT: Blaze-only (decision D7, amended 2026-11-26). The frozen heaps of the .bzl module
+    /// the repository rule was looked up in (it references the rule's defining module through
+    /// its loads) and of the `@_builtins` values it was evaluated with: the rule's implementation
+    /// and attribute values live there without owning them (the `RepoRule` is cached on the
+    /// module's heap), so the definition owns them for the fetch.
+    pub owned_heaps: Vec<starlark::values::FrozenHeapRef>,
 }
 
 impl RepoDefinition {

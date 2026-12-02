@@ -22,6 +22,7 @@
 
 // Lead-owned contract files.
 pub mod actions;
+pub mod analysis_phase_started_event;
 pub mod analysis_services;
 pub mod base_target_prerequisites_supplier;
 pub mod configured_rule_class_provider;
@@ -62,3 +63,17 @@ pub mod rule;
 pub mod starlark;
 pub mod test;
 pub mod toolchains;
+
+// Classes of `lib/analysis` with no caller or subscriber at the pin:
+// `TestProgress` is constructed by no Bazel code (its `BuildEventIdUtil.testProgressId` is reached
+// only through it).
+// PORT: skipped, no caller at the pin: TestProgress.<init>, TestProgress.getEventId, TestProgress.getChildrenEvents, TestProgress.asStreamProto
+// PORT: skipped, no caller at the pin: TestProgress.hashCode, TestProgress.equals, TestProgress.toString, TestProgress.asTestResult
+// `StarlarkErrorReporter` is used by no Bazel code (only named in a comment of
+// `EventHandlingErrorReporter`).
+// PORT: skipped, no caller at the pin: StarlarkErrorReporter.from, StarlarkErrorReporter.<init>, StarlarkErrorReporter.close, StarlarkErrorReporter.ruleWarning
+// PORT: skipped, no caller at the pin: StarlarkErrorReporter.ruleError, StarlarkErrorReporter.attributeWarning, StarlarkErrorReporter.attributeError, StarlarkErrorReporter.hasErrors
+// `BuildView.update` posts `MakeEnvironmentEvent` and `SkyframeExecutor.clearAnalysisCache`
+// posts `AnalysisCacheClearEvent`; no module of Bazel subscribes to either.
+// PORT: skipped, no subscriber at the pin: MakeEnvironmentEvent.<init>, MakeEnvironmentEvent.getMakeEnvMap
+// PORT: skipped, no subscriber at the pin: AnalysisCacheClearEvent.<init>, AnalysisCacheClearEvent.getClearTime

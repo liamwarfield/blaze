@@ -73,11 +73,21 @@ pub struct ConfiguredTargetFunction {
 /// Registers `CONFIGURED_TARGET` (and `STARLARK_BUILD_SETTINGS_DETAILS`, which only the
 /// configured target producers request).
 pub fn register(builder: EvaluatorBuilder, services: Arc<AnalysisServices>) -> EvaluatorBuilder {
+    // `allowExternalRepositories`, true in Bazel (BazelRepositoryModule).
+    register_with_store_transitive_packages(builder, services, true)
+}
+
+/// [`register`] with `SkyframeExecutor.shouldStoreTransitivePackagesInLoadingAndAnalysis()`
+/// (the workspace's `allowExternalRepositories`).
+pub fn register_with_store_transitive_packages(
+    builder: EvaluatorBuilder,
+    services: Arc<AnalysisServices>,
+    store_transitive_packages: bool,
+) -> EvaluatorBuilder {
     let function = ConfiguredTargetFunction {
         services,
         // Java: SkyframeExecutor.shouldStoreTransitivePackagesInLoadingAndAnalysis()
-        // (`allowExternalRepositories`, true in Bazel).
-        store_transitive_packages: true,
+        store_transitive_packages,
     };
     let builder = builder.function(
         blaze_analysis::configured_target_key::CONFIGURED_TARGET,

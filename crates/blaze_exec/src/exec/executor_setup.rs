@@ -222,6 +222,17 @@ pub type ModuleSpawnStrategyRegistration = Arc<
         + Sync,
 >;
 
+/// A module's `BlazeModule.registerActionContexts`, as the runtime hands it to the execution tool:
+/// it registers each context with `register(identifying type, context)`.
+// Java: com/google/devtools/build/lib/runtime/BlazeModule.java:314 BlazeModule.registerActionContexts
+pub type ModuleActionContextRegistration = Arc<
+    dyn Fn(
+            &mut dyn FnMut(std::any::TypeId, crate::actions::action_execution::ActionContextRef),
+            &ExecCommandEnvironment,
+        ) + Send
+        + Sync,
+>;
+
 /// [`build_spawn_strategy_registry_with_policy`] with the `registerSpawnStrategies` of the
 /// runtime's other modules (`module_registrations`, in module order), which Java's
 /// `ExecutionTool` calls after Bazel's built-in modules (they come first in the module list).

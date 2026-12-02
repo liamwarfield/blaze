@@ -141,6 +141,11 @@ impl ActionTemplateExpansionFunction {
                     ActionExecutionException::already_reported(e),
                 ));
             }
+            // Java: com/google/devtools/build/lib/skyframe/ActionTemplateExpansionFunction.java:124 ActionTemplateExpansionFunction.compute
+            Err(ExpansionError::ActionConflict(e)) => {
+                e.report_to(env.listener());
+                return Err(action_template_expansion_function_exception(e));
+            }
             Err(ExpansionError::Interrupted) => return Err(ComputeError::Interrupted(Interrupted)),
         }
 
@@ -183,6 +188,7 @@ fn get_action_template(actions: &[ActionRef], key: &ActionTemplateExpansionKey) 
 
 enum ExpansionError {
     ActionExecution(ActionExecutionException),
+    ActionConflict(ActionConflictException),
     Interrupted,
 }
 
@@ -190,6 +196,11 @@ impl From<ActionTemplateError> for ExpansionError {
     fn from(e: ActionTemplateError) -> Self {
         match e {
             ActionTemplateError::ActionExecution(e) => ExpansionError::ActionExecution(e),
+            ActionTemplateError::ActionConflict(e) => ExpansionError::ActionConflict(
+                e.0.downcast_ref::<ActionConflictException>()
+                    .expect("ClassCastException: ActionConflictException")
+                    .clone(),
+            ),
             ActionTemplateError::Interrupted => ExpansionError::Interrupted,
         }
     }

@@ -143,6 +143,10 @@ pub struct PlatformMappingValue {
     platforms_to_flags: IndexMap<Label, Arc<ParsedFlagsValue>>,
     /// `ImmutableMap<ParsedFlagsValue, Label>` (insertion order, unique keys).
     flags_to_platforms: Vec<(Arc<ParsedFlagsValue>, Label)>,
+    /// Whether `optionsClasses` is the function's set (a mapping file was read) rather than
+    /// `ImmutableSet.of()` (no file). Java's `equals` compares the set; the classes themselves
+    /// are the rule class provider's, the same in every value of a server.
+    has_options_classes: bool,
 }
 
 impl PlatformMappingValue {
@@ -156,11 +160,18 @@ impl PlatformMappingValue {
         PlatformMappingValue {
             platforms_to_flags,
             flags_to_platforms,
+            has_options_classes: true,
         }
     }
 
+    /// The value without a mapping file: `new PlatformMappingValue(ImmutableMap.of(),
+    /// ImmutableMap.of(), ImmutableSet.of())`.
+    // Java: com/google/devtools/build/lib/skyframe/config/PlatformMappingFunction.java:135 PlatformMappingFunction.compute
     pub fn empty() -> Self {
-        Self::new(IndexMap::new(), Vec::new())
+        PlatformMappingValue {
+            has_options_classes: false,
+            ..Self::new(IndexMap::new(), Vec::new())
+        }
     }
 
     // Java: com/google/devtools/build/lib/skyframe/config/PlatformMappingValue.java:102 PlatformMappingValue.map
@@ -1515,9 +1526,7 @@ pub fn register_configuration_functions(builder: EvaluatorBuilder) -> EvaluatorB
 }
 
 /// `SkyValue.debugPrint` of the configuration values whose Java text is deterministic (see
-/// `blaze_skyframe::dump::dump_values`). Not registered: `PLATFORM_MAPPING` (Java prints its
-/// `optionsClasses`, which the value here does not keep) and `PLATFORM` (the record prints
-/// `PlatformInfo`, not ported).
+/// `blaze_skyframe::dump::dump_values`).
 fn register_debug_prints() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
@@ -1539,6 +1548,46 @@ fn register_debug_prints() {
         // Java: com/google/devtools/build/lib/analysis/config/transitions/BaselineOptionsValue.java:50 BaselineOptionsValue
         blaze_skyframe::dump::register_to_string::<Arc<BuildOptions>>(|o| {
             format!("BaselineOptionsValue[toOptions={o:?}]")
+        });
+        // BASELINE_CONFIGURATION and BASELINE_EXEC_CONFIGURATION: `BuildOptions.toString`.
+        // Java: com/google/devtools/build/lib/analysis/config/BuildOptions.java:215 BuildOptions.toString
+        blaze_skyframe::dump::register_precomputed_to_string::<Arc<BuildOptions>>(|o| {
+            format!("{o:?}")
+        });
+        // Java: com/google/devtools/build/lib/skyframe/config/PlatformMappingValue.java:180 PlatformMappingValue.toString
+        blaze_skyframe::dump::register_to_string::<PlatformMappingValue>(|v| {
+            if v.has_options_classes {
+                // The ParsedFlagsValue texts and the options classes (`Class.toString`, in the
+                // rule class provider's order) are not ported.
+                blaze_util::unported!(
+                    "PlatformMappingValue.toString",
+                    "a platform mapping read from a file"
+                );
+            }
+            "PlatformMappingValue{flagsToPlatforms={}, platformsToFlags={}, optionsClasses=[]}"
+                .to_owned()
+        });
+        // A record: `PlatformValue[platformInfo=..., parsedFlags=Optional...]`.
+        // Java: com/google/devtools/build/lib/analysis/platform/PlatformValue.java:35 PlatformValue
+        blaze_skyframe::dump::register_to_string::<crate::platform::PlatformValue>(|v| {
+            let Some(platform_info) = &v.platform_info else {
+                blaze_util::unported!(
+                    "PlatformValue.toString",
+                    "a platform value recorded without its PlatformInfo ({})",
+                    v.label
+                )
+            };
+            if v.has_parsed_flags {
+                blaze_util::unported!(
+                    "ParsedFlagsValue.toString",
+                    "the parsed flags of platform {}",
+                    v.label
+                );
+            }
+            format!(
+                "PlatformValue[platformInfo={}, parsedFlags=Optional.empty]",
+                platform_info.java_to_string()
+            )
         });
         // Java: com/google/devtools/build/lib/skyframe/config/BuildConfigurationKeyValue.java:121 BuildConfigurationKeyValue.toString
         blaze_skyframe::dump::register_to_string::<BuildConfigurationKey>(|k| {

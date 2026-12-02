@@ -136,9 +136,12 @@ pub struct JavaPluginInfoValue(#[allocative(skip)] pub JavaPluginInfo);
 starlark_simple_value!(JavaPluginInfoValue);
 
 impl fmt::Display for JavaPluginInfoValue {
-    // Java: StructImpl.repr: the provider's printable name and its fields.
+    // `toString()` is `Starlark.repr(this)`: NativeInfo.repr over the legacy fields.
+    // Java: com/google/devtools/build/lib/packages/NativeInfo.java:140 NativeInfo.toString
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}(...)", java_plugin_info::PROVIDER_NAME)
+        let mut s = String::new();
+        blaze_analysis::info::native_info_collect_repr(self, &mut s);
+        f.write_str(&s)
     }
 }
 
@@ -183,6 +186,38 @@ impl<'v> StarlarkValue<'v> for JavaPluginInfoValue {
         ]
     }
 
+    /// `AutoValue_JavaPluginInfo.equals`: the same `plugins`, `apiGeneratingPlugins` and
+    /// `providerType` (a `JavaPluginData` compares its nested sets by identity).
+    // Java: com/google/devtools/build/lib/rules/java/JavaPluginInfo.java:47 JavaPluginInfo (@AutoValue equals)
+    fn equals(&self, other: Value<'v>) -> starlark::Result<bool> {
+        Ok(other
+            .downcast_ref::<JavaPluginInfoValue>()
+            .is_some_and(|o| {
+                o.0.plugins() == self.0.plugins()
+                    && o.0.api_generating_plugins() == self.0.api_generating_plugins()
+                    && o.0.get_provider() == self.0.get_provider()
+            }))
+    }
+
+    /// `AutoValue_JavaPluginInfo.hashCode` over the same three properties; hashable (a
+    /// NativeInfo is immutable).
+    // Java: com/google/devtools/build/lib/rules/java/JavaPluginInfo.java:47 JavaPluginInfo (@AutoValue hashCode)
+    fn write_hash(&self, hasher: &mut starlark_map::StarlarkHasher) -> starlark::Result<()> {
+        use std::hash::Hash;
+        for data in [self.0.plugins(), self.0.api_generating_plugins()] {
+            data.processor_classes().hash(hasher);
+            data.processor_classpath().hash(hasher);
+            data.data().hash(hasher);
+        }
+        self.0.get_provider().hash(hasher);
+        Ok(())
+    }
+
+    // Java: com/google/devtools/build/lib/packages/NativeInfo.java:125 NativeInfo.repr
+    fn collect_repr(&self, collector: &mut String) {
+        blaze_analysis::info::native_info_collect_repr(self, collector)
+    }
+
     fn provide(&'v self, demand: &mut Demand<'_, 'v>) {
         // Java: getProvider() is the provider type it was created with (PROVIDER or
         // RULES_JAVA_PROVIDER).
@@ -200,8 +235,13 @@ pub struct JavaPluginDataValue(#[allocative(skip)] pub JavaPluginData);
 starlark_simple_value!(JavaPluginDataValue);
 
 impl fmt::Display for JavaPluginDataValue {
+    /// `StarlarkValue.repr` (the AutoValue class does not override it): `<unknown object ` and
+    /// the class name.
+    // Java: net/starlark/java/eval/StarlarkValue.java:50 StarlarkValue.repr
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("struct(...)")
+        f.write_str(
+            "<unknown object com.google.devtools.build.lib.rules.java.AutoValue_JavaPluginInfo_JavaPluginData>",
+        )
     }
 }
 

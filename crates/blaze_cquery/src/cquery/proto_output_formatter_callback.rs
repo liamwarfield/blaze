@@ -557,6 +557,8 @@ impl OutputFormatterCallback<CqueryNode> for ProtoOutputFormatterCallback<'_> {
 #[cfg(test)]
 mod tests {
     // Java: src/test/java/com/google/devtools/build/lib/query2/cquery/ProtoOutputFormatterCallbackTest.java
+    // testConfigurationCPU, configuredRuleInputsFromAspects, aliasOutput and outputOnAliasDep
+    // are ported in crates/blaze_query_testing/tests/proto_output_formatter_callback_test.rs.
 
     #[test]
     #[ignore = "native MockRule (MockRule.define) through useRuleClassProvider; Blaze rule class providers have no native test rules"]
@@ -567,15 +569,11 @@ mod tests {
     fn test_configurations() {}
 
     #[test]
-    #[ignore = "not ported yet: the body decodes the AnalysisProtosV2 output of the callback; the harness is blaze_query_testing (ConfiguredTargetQueryHelper port)"]
-    fn test_configuration_cpu() {}
-
-    #[test]
-    #[ignore = "not ported yet: the body decodes the AnalysisProtosV2 output of the callback; the harness is blaze_query_testing (ConfiguredTargetQueryHelper port)"]
+    #[ignore = "native MockRule (MockRule.define) through useRuleClassProvider; Blaze rule class providers have no native test rules (getSimpleRule)"]
     fn test_alias() {}
 
     #[test]
-    #[ignore = "not ported yet: the body decodes the AnalysisProtosV2 output of the callback; the harness is blaze_query_testing (ConfiguredTargetQueryHelper port)"]
+    #[ignore = "native MockRule (MockRule.define) through useRuleClassProvider; Blaze rule class providers have no native test rules (getSimpleRule; config_setting values {'foo'} also needs DummyTestFragment)"]
     fn test_alias_with_select() {}
 
     #[test]
@@ -594,9 +592,4 @@ mod tests {
         assert_eq!(OutputType::TEXT.format_name(), "textproto");
         assert_eq!(OutputType::JSON.format_name(), "jsonproto");
     }
-
-    // Java: src/test/java/com/google/devtools/build/lib/query2/cquery/ProtoOutputFormatterCallbackTest.java:425 ProtoOutputFormatterCallbackTest.configuredRuleInputsFromAspects
-    #[test]
-    #[ignore = "not ported yet: the body decodes the AnalysisProtosV2 output of the callback; the harness is blaze_query_testing (ConfiguredTargetQueryHelper port)"]
-    fn configured_rule_inputs_from_aspects() {}
 }

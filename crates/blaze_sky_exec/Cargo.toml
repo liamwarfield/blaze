@@ -34,5 +34,9 @@ blaze_starlark = { path = "../blaze_starlark" }
 # The in-process multi-command fixture of RewindingTest (a dev-dependency cycle through
 # blaze_runtime; integration tests link one copy of this crate).
 blaze_buildtool_testing = { path = "../blaze_buildtool_testing" }
+# RewindingTest's own module (workspaceInit) and the TargetConfiguredEvent of the merged analysis
+# and execution path.
+blaze_runtime = { path = "../blaze_runtime" }
+blaze_sky_top = { path = "../blaze_sky_top" }
 tempfile.workspace = true
 serde_json.workspace = true

@@ -75,7 +75,7 @@ impl RewindPlanResult {
 }
 
 /// What was lost: `LostType`.
-// Java: com/google/devtools/build/lib/skyframe/rewinding/ActionRewindStrategy.java:283 ActionRewindStrategy.LostType
+// Java: com/google/devtools/build/lib/skyframe/rewinding/ActionRewindStrategy.java:294 ActionRewindStrategy.LostType
 #[derive(Clone, Copy)]
 enum LostType {
     Input,
@@ -204,7 +204,7 @@ impl ActionRewindStrategy {
     ///
     /// Fails with an [`ActionRewindException`] if rewinding is disabled, or if any lost outputs
     /// have been seen by `failed_key` as lost before too many times.
-    // Java: com/google/devtools/build/lib/skyframe/rewinding/ActionRewindStrategy.java:153 ActionRewindStrategy.prepareRewindPlanForLostTopLevelOutputs
+    // Java: com/google/devtools/build/lib/skyframe/rewinding/ActionRewindStrategy.java:155 ActionRewindStrategy.prepareRewindPlanForLostTopLevelOutputs
     #[allow(clippy::too_many_arguments)]
     pub fn prepare_rewind_plan_for_lost_top_level_outputs(
         &self,
@@ -292,7 +292,7 @@ impl ActionRewindStrategy {
         Ok(Ok(rewind_plan_result))
     }
 
-    // Java: com/google/devtools/build/lib/skyframe/rewinding/ActionRewindStrategy.java:530 ActionRewindStrategy.checkIfTopLevelOutputLostTooManyTimes
+    // Java: com/google/devtools/build/lib/skyframe/rewinding/ActionRewindStrategy.java:525 ActionRewindStrategy.checkIfTopLevelOutputLostTooManyTimes
     fn check_if_top_level_output_lost_too_many_times(
         &self,
         failed_key: &SkyKey,

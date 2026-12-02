@@ -24,11 +24,16 @@ fn errorf(msg: String) -> starlark::Error {
 
 /// One dependency to be materialized: Java `Either<ConfiguredTarget, DormantDependency>`.
 ///
-/// PORT: the configured target is kept by its label (`ConfiguredTarget.getLabel()`), the only
-/// thing its reader (`DependencyProducer.evaluateMaterializerTargets`) uses.
+/// PORT: the configured target is kept by what is read of it: its label
+/// (`DependencyProducer.evaluateMaterializerTargets`) and its configuration checksum (with the
+/// label, `AbstractConfiguredTarget.toString`, which `Either.toString` prints).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MaterializedDep {
-    ConfiguredTarget(Label),
+    ConfiguredTarget {
+        label: Label,
+        /// `getConfigurationChecksum()` (null without a configuration).
+        configuration_checksum: Option<String>,
+    },
     Dormant(DormantDependency),
 }
 
@@ -36,9 +41,97 @@ impl MaterializedDep {
     /// `dependency.map(ConfiguredTarget::getLabel, DormantDependency::getLabel)`.
     pub fn label(&self) -> &Label {
         match self {
-            MaterializedDep::ConfiguredTarget(l) => l,
+            MaterializedDep::ConfiguredTarget { label, .. } => label,
             MaterializedDep::Dormant(d) => d.get_label(),
         }
+    }
+}
+
+impl fmt::Display for MaterializedDep {
+    /// `Either.toString`: `LeftEither` prints "left injection of " and the configured target
+    /// (`AbstractConfiguredTarget.toString`), `RightEither` "right injection of " and the dormant
+    /// dependency (`DormantDependency.toString`).
+    // Java: com/google/devtools/build/lib/util/Either.java:98 Either.LeftEither.toString
+    // Java: com/google/devtools/build/lib/util/Either.java:134 Either.RightEither.toString
+    // Java: com/google/devtools/build/lib/analysis/configuredtargets/AbstractConfiguredTarget.java:111 AbstractConfiguredTarget.toString
+    // Java: com/google/devtools/build/lib/analysis/DormantDependency.java:62 DormantDependency.toString
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            MaterializedDep::ConfiguredTarget {
+                label,
+                configuration_checksum,
+            } => write!(
+                f,
+                "left injection of ConfiguredTarget({label}, {})",
+                configuration_checksum.as_deref().unwrap_or("null")
+            ),
+            MaterializedDep::Dormant(d) => {
+                write!(
+                    f,
+                    "right injection of <dormant dependency {}>",
+                    d.get_label()
+                )
+            }
+        }
+    }
+}
+
+/// An element of `MaterializedDepsInfo.deps` as Starlark sees it: the Java `Either` object
+/// itself (`Starlark.fromJava` copies the list without converting its elements). It is not a
+/// Starlark value in Java; what Starlark can do with it is print it (`Printer.repr` of a
+/// non-Starlark value is its `toString()`), compare it (`Object.equals`) and name its type
+/// (`Starlark.type`: the class's simple name, `LeftEither` or `RightEither`).
+macro_rules! either_value {
+    ($name:ident, $type_name:literal) => {
+        #[derive(Clone, Debug, ProvidesStaticType, NoSerialize, Allocative)]
+        pub struct $name {
+            #[allocative(skip)]
+            dep: MaterializedDep,
+        }
+
+        starlark_simple_value!($name);
+
+        impl fmt::Display for $name {
+            // Java: net/starlark/java/eval/Printer.java:216 Printer.repr
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                fmt::Display::fmt(&self.dep, f)
+            }
+        }
+
+        // Java: net/starlark/java/eval/Starlark.java:415 Starlark.classType (getSimpleName)
+        #[starlark_value(type = $type_name)]
+        impl<'v> StarlarkValue<'v> for $name {
+            // Either.equals: the same side and an equal value.
+            fn equals(&self, other: Value<'v>) -> starlark::Result<bool> {
+                Ok(other
+                    .downcast_ref::<$name>()
+                    .is_some_and(|o| o.dep == self.dep))
+            }
+
+            // Either.hashCode (Objects.hashCode of the value), reached when the info is hashed
+            // (NativeInfo.hashCode over its legacy fields).
+            fn write_hash(
+                &self,
+                hasher: &mut starlark_map::StarlarkHasher,
+            ) -> starlark::Result<()> {
+                use std::hash::Hash;
+                self.dep.label().hash(hasher);
+                Ok(())
+            }
+        }
+    };
+}
+
+// Java: com/google/devtools/build/lib/util/Either.java:67 Either.LeftEither
+either_value!(LeftEither, "LeftEither");
+// Java: com/google/devtools/build/lib/util/Either.java:103 Either.RightEither
+either_value!(RightEither, "RightEither");
+
+/// `Either.ofLeft` / `Either.ofRight` as the Starlark value of one dependency.
+fn alloc_either<'v>(dep: &MaterializedDep, heap: Heap<'v>) -> Value<'v> {
+    match dep {
+        MaterializedDep::ConfiguredTarget { .. } => heap.alloc(LeftEither { dep: dep.clone() }),
+        MaterializedDep::Dormant(_) => heap.alloc(RightEither { dep: dep.clone() }),
     }
 }
 
@@ -68,10 +161,12 @@ impl MaterializedDepsInfo {
 }
 
 impl fmt::Display for MaterializedDepsInfo {
-    // Java: com/google/devtools/build/lib/packages/NativeInfo.java NativeInfo.repr: the `deps`
-    // field's value is a list of Java `Either` objects.
-    fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        blaze_util::unported!("MaterializedDepsInfo.repr (a list of Either objects)")
+    // Java: com/google/devtools/build/lib/packages/NativeInfo.java:125 NativeInfo.repr: the
+    // `deps` field's value is a list of Java `Either` objects, each printed by its `toString()`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut s = String::new();
+        crate::info::native_info_collect_repr(self, &mut s);
+        f.write_str(&s)
     }
 }
 
@@ -79,10 +174,14 @@ impl fmt::Display for MaterializedDepsInfo {
 #[starlark_value(type = "MaterializedDepsInfo")]
 impl<'v> StarlarkValue<'v> for MaterializedDepsInfo {
     // Java: com/google/devtools/build/lib/starlarkbuildapi/MaterializedDepsInfoApi.java:43 MaterializedDepsInfoApi.getDeps
-    fn get_attr(&self, attribute: &str, _heap: Heap<'v>) -> Option<Value<'v>> {
+    fn get_attr(&self, attribute: &str, heap: Heap<'v>) -> Option<Value<'v>> {
         match attribute {
-            // Starlark.fromJava of an ImmutableList of Java `Either` objects.
-            "deps" => blaze_util::unported!("MaterializedDepsInfo.getDeps from Starlark"),
+            // Starlark.fromJava(getDeps(), mutability): StarlarkList.copyOf of the Java `Either`
+            // objects (a new mutable list per read).
+            // Java: net/starlark/java/eval/Starlark.java:213 Starlark.fromJava
+            "deps" => Some(heap.alloc(starlark::values::list::AllocList(
+                self.deps.iter().map(|dep| alloc_either(dep, heap)),
+            ))),
             _ => None,
         }
     }
@@ -130,12 +229,14 @@ pub fn materialized_deps_info_constructor<'v>(
             "MaterializedDepsInfo() missing 1 required positional argument: deps".to_owned(),
         ));
     };
-    // @ParamType(type = Sequence.class)
+    // @ParamType(type = Sequence.class): list, tuple or range.
     let items: Vec<Value<'v>> =
         if let Some(l) = starlark::values::list::ListRef::from_value(dependencies) {
             l.iter().collect()
         } else if let Some(t) = starlark::values::tuple::TupleRef::from_value(dependencies) {
             t.iter().collect()
+        } else if dependencies.get_type() == "range" {
+            dependencies.iterate(eval.heap())?.collect()
         } else {
             return Err(errorf(format!(
                 "in call to MaterializedDepsInfo(), parameter 'deps' got value of type '{}', want \
@@ -148,9 +249,10 @@ pub fn materialized_deps_info_constructor<'v>(
         // Note that materializer rules can depend only on dependency_resolution_rule or dormant
         // dependencies, so the ConfiguredTargets here should be dependency_resolution_rules.
         if let Some(configured_target) = StarlarkTarget::configured_target_of(dependency) {
-            deps.push(MaterializedDep::ConfiguredTarget(
-                configured_target.get_label(),
-            ));
+            deps.push(MaterializedDep::ConfiguredTarget {
+                label: configured_target.get_label(),
+                configuration_checksum: configured_target.get_configuration_checksum(),
+            });
         } else if let Some(dormant) = DormantDependency::of(dependency) {
             deps.push(MaterializedDep::Dormant(dormant.clone()));
         } else {

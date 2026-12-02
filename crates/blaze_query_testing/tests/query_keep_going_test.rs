@@ -99,7 +99,6 @@ fn test_attr_operator_on_name() {
 }
 
 #[test]
-#[ignore = "blaze_sky_loading package_manager.rs create_pattern_parsing_error drops the DetailedExitCode event property of SkyframeTargetPatternEvaluator.createPatternParsingError, so the keep-going QueryEvalResult has Query.BUILD_FILE_ERROR instead of the pattern error detail"]
 fn test_bad_target_literals() {
     common::abstract_query_tests::test_bad_target_literals(&mut AbstractQueryTest::new(
         Suite::KeepGoing,
@@ -168,7 +167,6 @@ fn test_buildfiles_with_duplicates() {
 }
 
 #[test]
-#[ignore = "blaze_sky_loading package_manager.rs create_pattern_parsing_error drops the DetailedExitCode event property of SkyframeTargetPatternEvaluator.createPatternParsingError, so the keep-going QueryEvalResult has Query.BUILD_FILE_ERROR instead of the pattern error detail"]
 fn test_cycle_in_starlark() {
     common::abstract_query_tests::test_cycle_in_starlark(&mut AbstractQueryTest::new(
         Suite::KeepGoing,
@@ -447,7 +445,6 @@ fn test_query_time_loading_of_targets_below_package_happy_path() {
 }
 
 #[test]
-#[ignore = "blaze_sky_loading package_manager.rs create_pattern_parsing_error drops the DetailedExitCode event property of SkyframeTargetPatternEvaluator.createPatternParsingError, so the keep-going QueryEvalResult has Query.BUILD_FILE_ERROR instead of the pattern error detail"]
 fn test_query_time_loading_targets_below_missing_package() {
     common::abstract_query_tests::test_query_time_loading_targets_below_missing_package(
         &mut AbstractQueryTest::new(Suite::KeepGoing),
@@ -648,7 +645,6 @@ fn test_subdir_symlink_cycle() {
 }
 
 #[test]
-#[ignore = "blaze_sky_loading package_manager.rs create_pattern_parsing_error drops the DetailedExitCode event property of SkyframeTargetPatternEvaluator.createPatternParsingError, so the keep-going QueryEvalResult has Query.BUILD_FILE_ERROR instead of the pattern error detail"]
 fn test_target_literal_with_missing_targets() {
     common::abstract_query_tests::test_target_literal_with_missing_targets(
         &mut AbstractQueryTest::new(Suite::KeepGoing),

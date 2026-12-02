@@ -225,7 +225,6 @@ fn graph(m: &BuildMetrics) -> BuildGraphMetrics {
 
 // Java: src/test/java/com/google/devtools/build/lib/metrics/MetricsCollectorTest.java:107 MetricsCollectorTest.testActionsCreated
 #[test]
-#[ignore = "blaze_runtime posts no BuildMetricsEvent for a build without a build event transport (MetricsOnlyCommandSupport; Java's MetricsCollector posts it for every build): S2, reported"]
 fn test_actions_created() {
     let mut f = Fixture::new();
     f.build_target(&["//foo:foo"]).expect("build");
@@ -241,7 +240,6 @@ fn test_actions_created() {
 
 // Java: src/test/java/com/google/devtools/build/lib/metrics/MetricsCollectorTest.java:114 MetricsCollectorTest.testActionsCreatedIsZeroOnSecondBuild
 #[test]
-#[ignore = "blaze_runtime posts no BuildMetricsEvent for a build without a build event transport (MetricsOnlyCommandSupport; Java's MetricsCollector posts it for every build): S2, reported"]
 fn test_actions_created_is_zero_on_second_build() {
     let mut f = Fixture::new();
     f.build_target(&["//foo:foo"]).expect("build");
@@ -258,7 +256,6 @@ fn test_actions_created_is_zero_on_second_build() {
 
 // Java: src/test/java/com/google/devtools/build/lib/metrics/MetricsCollectorTest.java:122 MetricsCollectorTest.testActionsExecuted
 #[test]
-#[ignore = "blaze_runtime posts no BuildMetricsEvent for a build without a build event transport (MetricsOnlyCommandSupport; Java's MetricsCollector posts it for every build): S2, reported"]
 fn test_actions_executed() {
     let mut f = Fixture::new();
     f.build_target(&["//foo:foo"]).expect("build");
@@ -274,7 +271,6 @@ fn test_actions_executed() {
 
 // Java: src/test/java/com/google/devtools/build/lib/metrics/MetricsCollectorTest.java:129 MetricsCollectorTest.testActionsExecutedIsZeroOnSecondBuild
 #[test]
-#[ignore = "blaze_runtime posts no BuildMetricsEvent for a build without a build event transport (MetricsOnlyCommandSupport; Java's MetricsCollector posts it for every build): S2, reported; also: the real BazelWorkspaceStatusAction runs where Java's test runtime has DummyBuildInfoAction (it runs again on the second build)"]
 fn test_actions_executed_is_zero_on_second_build() {
     let mut f = Fixture::new();
     f.build_target(&["//foo:foo"]).expect("build");
@@ -291,7 +287,6 @@ fn test_actions_executed_is_zero_on_second_build() {
 
 // Java: src/test/java/com/google/devtools/build/lib/metrics/MetricsCollectorTest.java:137 MetricsCollectorTest.testActionsCreatedForIndividualMnemonics
 #[test]
-#[ignore = "blaze_runtime posts no BuildMetricsEvent for a build without a build event transport (MetricsOnlyCommandSupport; Java's MetricsCollector posts it for every build): S2, reported"]
 fn test_actions_created_for_individual_mnemonics() {
     let mut f = Fixture::new();
     f.t.write(
@@ -338,7 +333,6 @@ fn test_actions_created_for_individual_mnemonics() {
 
 // Java: src/test/java/com/google/devtools/build/lib/metrics/MetricsCollectorTest.java:182 MetricsCollectorTest.testAspectActionsCreatedNotOverCountedForAlias
 #[test]
-#[ignore = "blaze_runtime posts no BuildMetricsEvent for a build without a build event transport (MetricsOnlyCommandSupport; Java's MetricsCollector posts it for every build): S2, reported"]
 fn test_aspect_actions_created_not_over_counted_for_alias() {
     let mut f = Fixture::new();
     f.t.write(
@@ -391,7 +385,6 @@ fn test_aspect_actions_created_not_over_counted_for_alias() {
 
 // Java: src/test/java/com/google/devtools/build/lib/metrics/MetricsCollectorTest.java:230 MetricsCollectorTest.buildGraphAndArtifactMetrics
 #[test]
-#[ignore = "blaze_runtime posts no BuildMetricsEvent for a build without a build event transport (MetricsOnlyCommandSupport; Java's MetricsCollector posts it for every build): S2, reported; also: the real BazelWorkspaceStatusAction runs where Java's test runtime has DummyBuildInfoAction (its outputs count as artifacts)"]
 fn build_graph_and_artifact_metrics() {
     let mut f = Fixture::new();
     f.t.write(
@@ -680,7 +673,6 @@ fn build_graph_and_artifact_metrics() {
 
 // Java: src/test/java/com/google/devtools/build/lib/metrics/MetricsCollectorTest.java:506 MetricsCollectorTest.treeArtifactAndTopLevelMetrics
 #[test]
-#[ignore = "blaze_runtime posts no BuildMetricsEvent for a build without a build event transport (MetricsOnlyCommandSupport; Java's MetricsCollector posts it for every build): S2, reported; also: the real BazelWorkspaceStatusAction runs where Java's test runtime has DummyBuildInfoAction (its outputs count as artifacts)"]
 fn tree_artifact_and_top_level_metrics() {
     let mut f = Fixture::new();
     f.t.write(
@@ -739,7 +731,6 @@ fn tree_artifact_and_top_level_metrics() {
 
 // Java: src/test/java/com/google/devtools/build/lib/metrics/MetricsCollectorTest.java:566 MetricsCollectorTest.testTargetCounts
 #[test]
-#[ignore = "blaze_runtime posts no BuildMetricsEvent for a build without a build event transport (MetricsOnlyCommandSupport; Java's MetricsCollector posts it for every build): S2, reported"]
 fn test_target_counts() {
     let mut f = Fixture::new();
     f.build_target(&["//foo:foo"]).expect("build");
@@ -750,7 +741,6 @@ fn test_target_counts() {
 
 // Java: src/test/java/com/google/devtools/build/lib/metrics/MetricsCollectorTest.java:575 MetricsCollectorTest.testTargetsCountsAreZeroOnSecondBuild
 #[test]
-#[ignore = "blaze_runtime posts no BuildMetricsEvent for a build without a build event transport (MetricsOnlyCommandSupport; Java's MetricsCollector posts it for every build): S2, reported"]
 fn test_targets_counts_are_zero_on_second_build() {
     let mut f = Fixture::new();
     f.build_target(&["//foo:foo"]).expect("build");
@@ -762,7 +752,6 @@ fn test_targets_counts_are_zero_on_second_build() {
 
 // Java: src/test/java/com/google/devtools/build/lib/metrics/MetricsCollectorTest.java:584 MetricsCollectorTest.aspectLoadedMetric
 #[test]
-#[ignore = "blaze_runtime posts no BuildMetricsEvent for a build without a build event transport (MetricsOnlyCommandSupport; Java's MetricsCollector posts it for every build): S2, reported"]
 fn aspect_loaded_metric() {
     let mut f = Fixture::new();
     f.t.write(
@@ -849,7 +838,6 @@ fn aspect_loaded_metric() {
 
 // Java: src/test/java/com/google/devtools/build/lib/metrics/MetricsCollectorTest.java:655 MetricsCollectorTest.testPackagesLoaded
 #[test]
-#[ignore = "blaze_runtime posts no BuildMetricsEvent for a build without a build event transport (MetricsOnlyCommandSupport; Java's MetricsCollector posts it for every build): S2, reported"]
 fn test_packages_loaded() {
     let mut f = Fixture::new();
     f.build_target(&["//foo:foo"]).expect("build");
@@ -864,7 +852,6 @@ fn test_packages_loaded() {
 
 // Java: src/test/java/com/google/devtools/build/lib/metrics/MetricsCollectorTest.java:662 MetricsCollectorTest.testPackagesLoadedIsZeroOnSecondBuild
 #[test]
-#[ignore = "blaze_runtime posts no BuildMetricsEvent for a build without a build event transport (MetricsOnlyCommandSupport; Java's MetricsCollector posts it for every build): S2, reported"]
 fn test_packages_loaded_is_zero_on_second_build() {
     let mut f = Fixture::new();
     f.build_target(&["//foo:foo"]).expect("build");
@@ -880,7 +867,6 @@ fn test_packages_loaded_is_zero_on_second_build() {
 
 // Java: src/test/java/com/google/devtools/build/lib/metrics/MetricsCollectorTest.java:670 MetricsCollectorTest.testAnalysisTimeInMs
 #[test]
-#[ignore = "blaze_runtime posts no BuildMetricsEvent for a build without a build event transport (MetricsOnlyCommandSupport; Java's MetricsCollector posts it for every build): S2, reported"]
 fn test_analysis_time_in_ms() {
     let mut f = Fixture::new();
     f.build_target(&["//foo:foo"]).expect("build");
@@ -895,7 +881,6 @@ fn test_analysis_time_in_ms() {
 
 // Java: src/test/java/com/google/devtools/build/lib/metrics/MetricsCollectorTest.java:677 MetricsCollectorTest.testExecutionTimeInMs
 #[test]
-#[ignore = "blaze_runtime posts no BuildMetricsEvent for a build without a build event transport (MetricsOnlyCommandSupport; Java's MetricsCollector posts it for every build): S2, reported"]
 fn test_execution_time_in_ms() {
     let mut f = Fixture::new();
     f.build_target(&["//foo:foo"]).expect("build");
@@ -910,7 +895,6 @@ fn test_execution_time_in_ms() {
 
 // Java: src/test/java/com/google/devtools/build/lib/metrics/MetricsCollectorTest.java:684 MetricsCollectorTest.testActionsExecutionStartTimeInMs
 #[test]
-#[ignore = "blaze_runtime posts no BuildMetricsEvent for a build without a build event transport (MetricsOnlyCommandSupport; Java's MetricsCollector posts it for every build): S2, reported"]
 fn test_actions_execution_start_time_in_ms() {
     let mut f = Fixture::new();
     f.build_target(&["//foo:foo"]).expect("build");
@@ -922,7 +906,6 @@ fn test_actions_execution_start_time_in_ms() {
 
 // Java: src/test/java/com/google/devtools/build/lib/metrics/MetricsCollectorTest.java:694 MetricsCollectorTest.testUsedHeapSizePostBuild
 #[test]
-#[ignore = "blaze_runtime posts no BuildMetricsEvent for a build without a build event transport (MetricsOnlyCommandSupport; Java's MetricsCollector posts it for every build): S2, reported"]
 fn test_used_heap_size_post_build() {
     let mut f = Fixture::new();
     f.t.add_options(&["--memory_profile=/dev/null"]);
@@ -943,7 +926,6 @@ fn test_used_heap_size_post_build() {
 
 // Java: src/test/java/com/google/devtools/build/lib/metrics/MetricsCollectorTest.java:709 MetricsCollectorTest.testUsedHeapSizePostBuildCollectionOffByDefault
 #[test]
-#[ignore = "blaze_runtime posts no BuildMetricsEvent for a build without a build event transport (MetricsOnlyCommandSupport; Java's MetricsCollector posts it for every build): S2, reported"]
 fn test_used_heap_size_post_build_collection_off_by_default() {
     let mut f = Fixture::new();
     f.build_target(&["//foo:foo"]).expect("build");
@@ -955,7 +937,6 @@ fn test_used_heap_size_post_build_collection_off_by_default() {
 
 // Java: src/test/java/com/google/devtools/build/lib/metrics/MetricsCollectorTest.java:718 MetricsCollectorTest.testWallTimePostBuild
 #[test]
-#[ignore = "blaze_runtime posts no BuildMetricsEvent for a build without a build event transport (MetricsOnlyCommandSupport; Java's MetricsCollector posts it for every build): S2, reported"]
 fn test_wall_time_post_build() {
     let mut f = Fixture::new();
     f.build_target(&["//foo:foo"]).expect("build");
@@ -970,7 +951,6 @@ fn test_wall_time_post_build() {
 
 // Java: src/test/java/com/google/devtools/build/lib/metrics/MetricsCollectorTest.java:725 MetricsCollectorTest.cumulativeMetrics
 #[test]
-#[ignore = "blaze_runtime posts no BuildMetricsEvent for a build without a build event transport (MetricsOnlyCommandSupport; Java's MetricsCollector posts it for every build): S2, reported; also: MetricsModule's counters are a process global in Blaze (a module field in Java), so earlier fixtures of the test process count"]
 fn cumulative_metrics() {
     let mut f = Fixture::new();
     let cumulative = |num_analyses, num_builds| {
@@ -1025,7 +1005,6 @@ fn cumulative_metrics() {
 
 // Java: src/test/java/com/google/devtools/build/lib/metrics/MetricsCollectorTest.java:772 MetricsCollectorTest.testActionData
 #[test]
-#[ignore = "blaze_runtime posts no BuildMetricsEvent for a build without a build event transport (MetricsOnlyCommandSupport; Java's MetricsCollector posts it for every build): S2, reported; also: the real BazelWorkspaceStatusAction runs where Java's test runtime has DummyBuildInfoAction"]
 fn test_action_data() {
     let mut f = Fixture::new();
     f.t.write(
@@ -1070,7 +1049,6 @@ fn test_action_data() {
 
 // Java: src/test/java/com/google/devtools/build/lib/metrics/MetricsCollectorTest.java:814 MetricsCollectorTest.skymeldNullIncrementalBuild_buildGraphMetricsNotCollected
 #[test]
-#[ignore = "blaze_runtime posts no BuildMetricsEvent for a build without a build event transport (MetricsOnlyCommandSupport; Java's MetricsCollector posts it for every build): S2, reported"]
 fn skymeld_null_incremental_build_build_graph_metrics_not_collected() {
     let mut f = Fixture::new();
     f.t.write(

@@ -7,7 +7,7 @@ use blaze_vfs::PathFragment;
 /// artifacts produced from the source file appearing in multiple rules.
 ///
 /// For example "//pkg:target" -> "pkg/&lt;fragment&gt;/target.
-// Java: com/google/devtools/build/lib/analysis/AnalysisUtils.java:124 AnalysisUtils.getUniqueDirectory
+// Java: com/google/devtools/build/lib/analysis/AnalysisUtils.java:147 AnalysisUtils.getUniqueDirectory
 pub fn get_unique_directory(
     label: &Label,
     fragment: &PathFragment,

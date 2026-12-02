@@ -7,12 +7,15 @@ import time
 
 USAGE = """\
 usage: scripts/starlark-debug/client <port> <workspace> [--timeout <seconds>]
+                                     [--scenario basic|review]
        scripts/starlark-debug/client help
 
 Connects to the debug server of a build started with
   --experimental_skylark_debug --experimental_skylark_debug_server_port=<port>
-on 127.0.0.1:<port> (retrying for up to the timeout, default 120 s), and plays the scenario
-of the probe workspace written by scripts/starlark-debug/e2e:
+on 127.0.0.1:<port> (retrying for up to the timeout, default 120 s), and plays a scenario of
+the probe workspace written by scripts/starlark-debug/e2e for the same scenario.
+
+Scenario "basic" (the default):
 
   - breakpoints at <workspace>/pkg/BUILD:3 and <workspace>/pkg/defs.bzl:3, then
     StartDebugging;
@@ -20,6 +23,18 @@ of the probe workspace written by scripts/starlark-debug/e2e:
     evaluate "vals[1]" and "name" (a local: an error), step OUT, list frames, continue;
   - at the defs.bzl breakpoint (the rule implementation): list frames, get the children of the
     local "items", step OVER, list frames, continue;
+  - then reads events until the server closes the connection.
+
+Scenario "review" (the cases of review 2026-12-02-debugger-materializers, D-1 to D-8):
+  - breakpoints at BUILD:1 (a load), BUILD:2, defs.bzl:1 (the module docstring), defs.bzl:2
+    (a load), defs.bzl:6 (pass), defs.bzl:7 with the condition "1 // 0" (an error), and
+    defs.bzl:11 (the call of sorted), then StartDebugging;
+  - at BUILD:2: step INTO (helper's docstring), then OVER;
+  - at defs.bzl:11: list frames; the children of the locals d (and of its entry), s, st, s2
+    (and of its directs and transitives); evaluate "K" (a load binding: an error), "1 // 0",
+    "name" (a local: an error), "y = 3"; step INTO (keyfn, called by the builtin sorted);
+  - there: list frames, evaluate "y" and "1 // 0", continue;
+  - at every other pause: continue;
   - then reads events until the server closes the connection.
 
 Prints a transcript on stdout: one line per request and per event, with the workspace path
@@ -249,14 +264,19 @@ class Session:
         self.out(f"< Evaluate: {self.value(one(r, 1, b''))[0]}")
 
     def get_children(self, raw_tid, value_id, label):
+        """Prints the children; returns their value ids by label."""
         ev = self.request(107, [(1, raw_tid), (2, value_id)],
                           f"GetChildren {self.tid(raw_tid)} {label}")
         if ev is None or self.response_error(ev):
-            return
+            return {}
         kids = dec_msg(one(ev, 107, b"")).get(1, [])
         self.out(f"< GetChildren: {len(kids)}")
+        ids = {}
         for k in kids:
-            self.out(f"    {self.value(k)[0]}")
+            line, vid = self.value(k)
+            self.out(f"    {line}")
+            ids.setdefault(text(dec_msg(k), 1), vid)
+        return ids
 
     def resume(self, raw_tid, stepping):
         ev = self.request(102, [(1, raw_tid), (2, STEPPING[stepping])],
@@ -284,18 +304,94 @@ def connect(port, timeout):
             time.sleep(0.2)
 
 
+def breakpoint(path, line, condition=None):
+    """A Breakpoint message: location (path, line) and an optional condition."""
+    fields = [(1, [(1, path), (2, line)])]
+    if condition:
+        fields.append((2, condition))
+    return (1, fields)
+
+
+def review(s, workspace):
+    """The scenario "review" (see the usage)."""
+    build, defs = f"{workspace}/pkg/BUILD", f"{workspace}/pkg/defs.bzl"
+    ev = s.request(101, [breakpoint(build, 1), breakpoint(build, 2), breakpoint(defs, 1),
+                         breakpoint(defs, 2), breakpoint(defs, 6),
+                         breakpoint(defs, 7, "1 // 0"), breakpoint(defs, 11)],
+                   "SetBreakpoints BUILD:1,2 defs.bzl:1,2,6,7(1 // 0),11")
+    s.response_error(ev)
+    ev = s.request(105, [], "StartDebugging")
+    s.response_error(ev)
+    state = None
+    while True:
+        ev = s.next_unnumbered()
+        if ev is None:
+            break
+        if "_thread" not in ev:
+            continue
+        t = ev["_thread"]
+        th = dec_msg(one(dec_msg(one(ev, 1001)), 1, b""))
+        at = s.loc(one(th, 4))
+        if at.startswith(build + ":2:"):
+            s.resume(t, "INTO")
+            state = "into-helper"
+        elif state == "into-helper":
+            s.resume(t, "OVER")
+            state = None
+        elif at.startswith(defs + ":11:"):
+            ids = s.list_frames(t)
+            if ids.get("d"):
+                kids = s.get_children(t, ids["d"], "d")
+                if kids.get("[0]"):
+                    s.get_children(t, kids["[0]"], "d[0]")
+            for name in ("s", "st"):
+                if ids.get(name):
+                    s.get_children(t, ids[name], name)
+            if ids.get("s2"):
+                kids = s.get_children(t, ids["s2"], "s2")
+                for name in ("directs", "transitives"):
+                    if kids.get(name):
+                        s.get_children(t, kids[name], f"s2.{name}")
+            for statement in ("K", "1 // 0", "name", "y = 3"):
+                s.evaluate(t, statement)
+            s.resume(t, "INTO")
+            state = "into-keyfn"
+        elif state == "into-keyfn":
+            s.list_frames(t)
+            s.evaluate(t, "y")
+            s.evaluate(t, "1 // 0")
+            s.resume(t, "NONE")
+            state = None
+        else:
+            s.resume(t, "NONE")
+    s.out("< (connection closed)")
+    return 0
+
+
 def main(argv):
     if not argv or argv[0] in ("help", "--help"):
         print(USAGE)
         return 0
-    if len(argv) not in (2, 4):
+    if len(argv) < 2:
         print(USAGE)
         return 2
     port, workspace = int(argv[0]), argv[1].rstrip("/")
-    timeout = float(argv[3]) if len(argv) == 4 and argv[2] == "--timeout" else 120.0
+    timeout, scenario = 120.0, "basic"
+    rest = list(argv[2:])
+    while rest:
+        a = rest.pop(0)
+        if a == "--timeout" and rest:
+            timeout = float(rest.pop(0))
+        elif a == "--scenario" and rest and rest[0] in ("basic", "review"):
+            scenario = rest.pop(0)
+        else:
+            print(USAGE)
+            return 2
     sock = connect(port, timeout)
     sock.settimeout(300)
     s = Session(sock, workspace)
+    if scenario == "review":
+        return review(s, workspace)
     build, defs = f"{workspace}/pkg/BUILD", f"{workspace}/pkg/defs.bzl"
     ev = s.request(101, [(1, [(1, [(1, build), (2, 3)])]), (1, [(1, [(1, defs), (2, 3)])])],
                    "SetBreakpoints <WS>/pkg/BUILD:3 <WS>/pkg/defs.bzl:3")

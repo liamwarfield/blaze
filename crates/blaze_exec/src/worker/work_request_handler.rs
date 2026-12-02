@@ -8,9 +8,10 @@
 //! PORT: the two garbage-collection schedulers (`CpuTimeBasedGcScheduler`, `IdleGcScheduler`)
 //! call `System.gc()`, which has no Rust counterpart; their builder settings are kept and have
 //! no effect.
-// PORT: skipped, JVM-only (System.gc): WorkRequestHandler.IdleGcScheduler, WorkRequestHandler.CpuTimeBasedGcScheduler
-// PORT: skipped, JVM-only (System.gc): IdleGcScheduler.start, IdleGcScheduler.markActivity, IdleGcScheduler.maybeDoGc, IdleGcScheduler.stop
-// PORT: skipped, JVM-only (System.gc): CpuTimeBasedGcScheduler.getCpuTime, CpuTimeBasedGcScheduler.maybePerformGc
+// PORT: skipped, JVM-only (System.gc): WorkRequestHandler.IdleGcScheduler.<init>, WorkRequestHandler.IdleGcScheduler.start
+// PORT: skipped, JVM-only (System.gc): WorkRequestHandler.IdleGcScheduler.markActivity, WorkRequestHandler.IdleGcScheduler.maybeDoGc
+// PORT: skipped, JVM-only (System.gc): WorkRequestHandler.IdleGcScheduler.stop, WorkRequestHandler.CpuTimeBasedGcScheduler.<init>
+// PORT: skipped, JVM-only (System.gc): WorkRequestHandler.CpuTimeBasedGcScheduler.getCpuTime, WorkRequestHandler.CpuTimeBasedGcScheduler.maybePerformGc
 
 use std::collections::HashMap;
 use std::fmt::Write as _;

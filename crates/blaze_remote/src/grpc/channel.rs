@@ -1144,6 +1144,21 @@ fn classify_transport_error(status: &tonic::Status, host: &str) -> Option<Transp
             // The connector's error: hyper-util's `ConnectError` for the TCP connection (with
             // the OS error as its source), or the `io::Error` of the TLS handshake.
             let connector_error = e.source()?;
+            if let Some(UnixConnectError(unix)) = connector_error.downcast_ref::<UnixConnectError>()
+            {
+                let java = unix
+                    .get_ref()
+                    .and_then(|r| r.downcast_ref::<crate::common::errors::JavaException>())
+                    .cloned()
+                    .unwrap_or_else(|| crate::common::errors::JavaException {
+                        class_name: "io.netty.channel.AbstractChannel$AnnotatedConnectException",
+                        message: unix.to_string(),
+                    });
+                return Some(TransportThrowable::Connect(io::Error::new(
+                    unix.kind(),
+                    java,
+                )));
+            }
             if connector_error.downcast_ref::<io::Error>().is_some() {
                 // A TLS handshake failure. A fatal alert from the server reaches Netty's
                 // `SslHandler` as a `DecoderException` caused by an `SSLException` (oracle:
@@ -1563,6 +1578,62 @@ pub struct LifecycleConnector {
     http: hyper_util::client::legacy::connect::HttpConnector,
     tls: Option<ConnectorTls>,
     lifecycle: Arc<TransportLifecycle>,
+    /// The Unix domain socket the connections go to instead of the endpoint's address
+    /// (`NettyChannelBuilder.forAddress(new DomainSocketAddress(path))`).
+    unix_socket: Option<std::path::PathBuf>,
+    /// `withOption(ChannelOption.SO_KEEPALIVE, true)` on every TCP connection, whatever the
+    /// idle time (`TCP_KEEPIDLE` is left at the system default when none is set).
+    so_keepalive: bool,
+}
+
+/// A connect to a Unix domain socket that failed. epoll's `Socket.connect` fails at once with
+/// `Errors.newConnectException0("connect", errno)`: a socket file that does not exist
+/// (`ENOENT`) is a `FileNotFoundException` without a message, which
+/// `AbstractUnsafe.annotateConnectException` leaves as it is (the oracle: "Failed to query
+/// remote execution capabilities: null"); any other errno is a `ConnectException`
+/// `connect(..) failed: <strerror>`, annotated with the remote address, whose `toString()` is the
+/// path (`AnnotatedConnectException`).
+// Java: io/netty/channel/unix/Errors.java Errors.newConnectException0
+// Java: io/netty/channel/AbstractChannel.java AbstractChannel.AbstractUnsafe.annotateConnectException
+#[derive(Debug)]
+pub struct UnixConnectError(pub io::Error);
+
+impl std::fmt::Display for UnixConnectError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.0, f)
+    }
+}
+
+impl std::error::Error for UnixConnectError {}
+
+fn unix_connect_error(e: &io::Error, path: &std::path::Path) -> UnixConnectError {
+    if e.raw_os_error() == Some(libc::ENOENT) {
+        // new FileNotFoundException(): getMessage() is null.
+        return UnixConnectError(io::Error::new(
+            e.kind(),
+            crate::common::errors::JavaException {
+                class_name: "java.io.FileNotFoundException",
+                message: "null".to_string(),
+            },
+        ));
+    }
+    let strerror = match e.raw_os_error() {
+        Some(code) => {
+            let text = io::Error::from_raw_os_error(code).to_string();
+            match text.rfind(" (os error ") {
+                Some(i) => text[..i].to_string(),
+                None => text,
+            }
+        }
+        None => e.to_string(),
+    };
+    UnixConnectError(io::Error::new(
+        e.kind(),
+        crate::common::errors::JavaException {
+            class_name: "io.netty.channel.AbstractChannel$AnnotatedConnectException",
+            message: format!("connect(..) failed: {strerror}: {}", path.display()),
+        },
+    ))
 }
 
 impl LifecycleConnector {
@@ -1576,8 +1647,61 @@ impl LifecycleConnector {
             http,
             tls,
             lifecycle,
+            unix_socket: None,
+            so_keepalive: false,
         }
     }
+
+    /// Turns `SO_KEEPALIVE` on for every TCP connection.
+    // Java: com/google/devtools/build/lib/authandtls/GoogleAuthUtils.java:108 GoogleAuthUtils.newChannel
+    pub fn with_so_keepalive(mut self) -> LifecycleConnector {
+        self.so_keepalive = true;
+        self
+    }
+
+    /// The connections go to the Unix domain socket `path`.
+    // Java: com/google/devtools/build/lib/authandtls/GoogleAuthUtils.java:224 GoogleAuthUtils.newUnixNettyChannelBuilder
+    pub fn with_unix_socket(mut self, path: std::path::PathBuf) -> LifecycleConnector {
+        self.unix_socket = Some(path);
+        self
+    }
+}
+
+/// The established connection of a [`LifecycleConnector`], with its TLS, recorded.
+async fn lifecycle_io<I>(
+    stream: I,
+    tls: Option<ConnectorTls>,
+    lifecycle: Arc<TransportLifecycle>,
+) -> Result<LifecycleIo, Box<dyn std::error::Error + Send + Sync>>
+where
+    I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static,
+{
+    let connection = Arc::new(ConnectionLifecycle::default());
+    let raw = DroppingRefusedWrites {
+        inner: stream,
+        connection: connection.clone(),
+        refused: false,
+    };
+    let io: Box<dyn ConnectionIo> = match tls {
+        None => Box::new(raw),
+        Some(tls) => {
+            let stream = tokio_rustls::TlsConnector::from(tls.config)
+                .connect(tls.server_name, raw)
+                .await?;
+            let (_, session) = stream.get_ref();
+            if session.alpn_protocol() != Some(b"h2") {
+                return Err(H2NotNegotiated.into());
+            }
+            Box::new(stream)
+        }
+    };
+    // The connection exists once it is established (`NettyClientHandler` is created for a
+    // connected channel).
+    lifecycle.adopt(connection.clone());
+    Ok(hyper_util::rt::TokioIo::new(RecordingReads {
+        inner: io,
+        connection,
+    }))
 }
 
 impl tower::Service<http::Uri> for LifecycleConnector {
@@ -1589,41 +1713,31 @@ impl tower::Service<http::Uri> for LifecycleConnector {
         &mut self,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Result<(), Self::Error>> {
+        if self.unix_socket.is_some() {
+            return std::task::Poll::Ready(Ok(()));
+        }
         tower::Service::<http::Uri>::poll_ready(&mut self.http, cx).map_err(Into::into)
     }
 
     fn call(&mut self, uri: http::Uri) -> Self::Future {
-        let connect = tower::Service::call(&mut self.http, uri);
         let tls = self.tls.clone();
         let lifecycle = self.lifecycle.clone();
+        if let Some(path) = self.unix_socket.clone() {
+            return Box::pin(async move {
+                let unix = tokio::net::UnixStream::connect(&path)
+                    .await
+                    .map_err(|e| unix_connect_error(&e, &path))?;
+                lifecycle_io(unix, tls, lifecycle).await
+            });
+        }
+        let connect = tower::Service::call(&mut self.http, uri);
+        let so_keepalive = self.so_keepalive;
         Box::pin(async move {
             let tcp = connect.await?.into_inner();
-            let connection = Arc::new(ConnectionLifecycle::default());
-            let raw = DroppingRefusedWrites {
-                inner: tcp,
-                connection: connection.clone(),
-                refused: false,
-            };
-            let io: Box<dyn ConnectionIo> = match tls {
-                None => Box::new(raw),
-                Some(tls) => {
-                    let stream = tokio_rustls::TlsConnector::from(tls.config)
-                        .connect(tls.server_name, raw)
-                        .await?;
-                    let (_, session) = stream.get_ref();
-                    if session.alpn_protocol() != Some(b"h2") {
-                        return Err(H2NotNegotiated.into());
-                    }
-                    Box::new(stream)
-                }
-            };
-            // The connection exists once it is established (`NettyClientHandler` is created
-            // for a connected channel).
-            lifecycle.adopt(connection.clone());
-            Ok(hyper_util::rt::TokioIo::new(RecordingReads {
-                inner: io,
-                connection,
-            }))
+            if so_keepalive {
+                socket2::SockRef::from(&tcp).set_keepalive(true)?;
+            }
+            lifecycle_io(tcp, tls, lifecycle).await
         })
     }
 }

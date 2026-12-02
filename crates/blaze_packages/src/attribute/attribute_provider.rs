@@ -468,14 +468,14 @@ impl AttributeProvider {
             let values = AggregatingAttributeMapper::of(rule_or_macro_instance)
                 .visit_attribute(attribute.get_name(), attribute.get_type());
             for value in values {
-                // PORT: a Java null value fails apply() of a set of non-null values.
+                // A Java null value fails apply() of a set of non-null values
+                // (`ImmutableSet.contains(null)` is false).
                 let ok = value.as_ref().is_some_and(|v| allowed_values.apply(v));
                 if !ok {
                     let reason = match &value {
                         Some(v) => allowed_values.get_error_reason(v),
-                        None => blaze_util::unported!(
-                            "AttributeProvider.checkAllowedValues of a null value"
-                        ),
+                        // allowedValues.apply(null) is false (no allowed value is null).
+                        None => allowed_values.get_error_reason_of_java_string("null"),
                     };
                     let message = format!(
                         "{}: invalid value in '{}' attribute: {}",

@@ -88,6 +88,10 @@ pub(crate) enum AssignModifyLhs {
 #[derive(Clone, Debug, StarlarkPagable)]
 pub(crate) enum StmtCompiled {
     PossibleGc,
+    /// BLAZE PATCH 0070: the start of a source statement for Java's debugger (a no-op
+    /// instruction carrying the statement mark), compiled only with
+    /// `Evaluator::before_each_statement`.
+    DebugMark, // BLAZE PATCH 0070
     Return(IrSpanned<ExprCompiled>),
     Expr(IrSpanned<ExprCompiled>),
     Assign(
@@ -112,6 +116,8 @@ pub(crate) enum StmtCompiled {
 pub(crate) struct StmtCompileContext {
     /// Current function has return type.
     pub(crate) has_return_type: bool,
+    /// BLAZE PATCH 0070: only `DebugMark` statements carry statement marks.
+    pub(crate) java_statements: bool, // BLAZE PATCH 0070
 }
 
 pub(crate) struct OptimizeOnFreezeContext<'v, 'a> {
@@ -173,7 +179,10 @@ impl IrSpanned<StmtCompiled> {
                 let body = body.optimize(ctx);
                 StmtsCompiled::for_stmt(span, var, over, body)
             }
-            s @ (StmtCompiled::PossibleGc | StmtCompiled::Break | StmtCompiled::Continue) => {
+            s @ (StmtCompiled::PossibleGc
+            | StmtCompiled::DebugMark // BLAZE PATCH 0070
+            | StmtCompiled::Break
+            | StmtCompiled::Continue) => {
                 StmtsCompiled::one(IrSpanned {
                     span,
                     node: s.clone(),
@@ -684,7 +693,10 @@ pub(crate) fn add_assign<'v>(
 
 impl Compiler<'_, '_, '_, '_> {
     pub(crate) fn compile_context(&self, has_return_type: bool) -> StmtCompileContext {
-        StmtCompileContext { has_return_type }
+        StmtCompileContext {
+            has_return_type,
+            java_statements: self.eval.java_statement_marks(), // BLAZE PATCH 0070
+        }
     }
 
     pub(crate) fn stmt(
@@ -696,7 +708,7 @@ impl Compiler<'_, '_, '_, '_> {
         let is_statements = matches!(&stmt.node, StmtP::Statements(_));
         let res = self.stmt_direct(stmt, allow_gc)?;
         // No point inserting a GC point around statements, since they will contain inner statements we can do
-        if allow_gc && !is_statements {
+        let res = if allow_gc && !is_statements { // BLAZE PATCH 0070
             // We could do this more efficiently by fusing the possible_gc
             // into the inner closure, but no real need - we insert allow_gc fairly rarely
             let mut with_gc = StmtsCompiled::one(IrSpanned {
@@ -704,10 +716,22 @@ impl Compiler<'_, '_, '_, '_> {
                 node: StmtCompiled::PossibleGc,
             });
             with_gc.extend(res);
-            Ok(with_gc)
+            with_gc // BLAZE PATCH 0070
         } else {
-            Ok(res)
-        }
+            res // BLAZE PATCH 0070
+        }; // BLAZE PATCH 0070
+        // BLAZE PATCH 0070: Java `Eval.exec` calls the debugger before every statement, at its
+        // start, whatever the statement compiles to (nothing for `pass`, a docstring or the
+        // untaken branch of a constant `if`).
+        if self.eval.java_statement_marks() && !is_statements { // BLAZE PATCH 0070
+            let mut marked = StmtsCompiled::one(IrSpanned { // BLAZE PATCH 0070
+                span, // BLAZE PATCH 0070
+                node: StmtCompiled::DebugMark, // BLAZE PATCH 0070
+            }); // BLAZE PATCH 0070
+            marked.extend(res); // BLAZE PATCH 0070
+            return Ok(marked); // BLAZE PATCH 0070
+        } // BLAZE PATCH 0070
+        Ok(res)
     }
 
     pub(crate) fn module_top_level_stmt(

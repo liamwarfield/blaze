@@ -289,6 +289,7 @@ pub(crate) fn construct_execution_tool(
         remote: Default::default(),
         // Java's cquery makes no ExecutionTool, so no module's registerSpawnStrategies runs.
         module_spawn_strategy_registrations: Vec::new(),
+        module_action_context_registrations: Vec::new(),
     };
     let prepared = match prepare_for_execution_with_action_cache(
         &config,

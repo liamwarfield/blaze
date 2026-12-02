@@ -8,8 +8,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use blaze_actions::ActionLookupData;
 use blaze_events::{EventBus, Postable};
-use blaze_sky_exec::events::{SomeExecutionStartedEvent, downcast_event};
-use blaze_sky_exec::keys::ActionExecutionKey;
+use blaze_sky_exec::build_driver_function::{BuildDriverValue, TopLevelSkyValue};
+use blaze_sky_exec::events::{
+    AspectBuiltEvent, SomeExecutionStartedEvent, TopLevelTargetBuiltEvent, downcast_event,
+};
+use blaze_sky_exec::keys::{
+    ActionExecutionKey, AspectCompletionKey, BuildDriverKey, TargetCompletionKey,
+};
 use blaze_skyframe::{ErrorInfo, EvaluationProgressReceiver, EvaluationState, GroupedDeps};
 use blaze_skyframe::{Key, SkyKey, SkyValue};
 use parking_lot::Mutex;
@@ -35,26 +40,28 @@ fn format_grouped(n: usize) -> String {
 /// accurate set of successfully run actions and built artifacts, even if the build is
 /// interrupted.
 ///
-/// PORT: the `TopLevelTargetBuiltEvent` / `AspectBuiltEvent` posts of `evaluated` are read from
-/// the graph after the evaluation by the build command (blaze_runtime `commands/build.rs`,
-/// `top_level_target_built` and `top_level_aspect_built`), which predates this receiver; they are
-/// not posted here a second time. `changePruned`'s `ActionChangePrunedEvent` needs change pruning
-/// of action nodes, which a command-per-process build never does.
+/// PORT: `changePruned`'s `ActionChangePrunedEvent` needs change pruning of action nodes, which
+/// a command-per-process build never does.
 // Java: com/google/devtools/build/lib/buildtool/ExecutionProgressReceiver.java:54 ExecutionProgressReceiver
 pub struct ExecutionProgressReceiver {
     enqueued_actions: Mutex<HashSet<ActionLookupData>>,
     completed_actions: Mutex<HashSet<ActionLookupData>>,
     /// Number of exclusive tests. To be accounted for in progress messages.
     exclusive_tests_count: i32,
+    event_bus: Arc<dyn EventBus>,
 }
 
 impl ExecutionProgressReceiver {
     // Java: com/google/devtools/build/lib/buildtool/ExecutionProgressReceiver.java:77 ExecutionProgressReceiver.<init>
-    pub fn new(exclusive_tests_count: i32) -> ExecutionProgressReceiver {
+    pub fn new(
+        exclusive_tests_count: i32,
+        event_bus: Arc<dyn EventBus>,
+    ) -> ExecutionProgressReceiver {
         ExecutionProgressReceiver {
             enqueued_actions: Mutex::new(HashSet::new()),
             completed_actions: Mutex::new(HashSet::new()),
             exclusive_tests_count,
+            event_bus,
         }
     }
 
@@ -143,19 +150,73 @@ impl EvaluationProgressReceiver for ExecutionProgressReceiver {
     fn evaluated(
         &self,
         sky_key: &SkyKey,
-        _state: EvaluationState,
-        _new_value: Option<&SkyValue>,
+        state: EvaluationState,
+        new_value: Option<&SkyValue>,
         _new_error: Option<&ErrorInfo>,
         _direct_deps: Option<&GroupedDeps>,
     ) {
-        if sky_key.function_name() == ActionExecutionKey::FUNCTION
-            && let Some(key) = sky_key.downcast::<ActionExecutionKey>()
-        {
-            // Remember all completed actions, even those in error, regardless of having been
-            // cached or really executed.
-            self.action_completed(&key.0);
+        let type_ = sky_key.function_name();
+        if type_ == ActionExecutionKey::FUNCTION {
+            if let Some(key) = sky_key.downcast::<ActionExecutionKey>() {
+                // Remember all completed actions, even those in error, regardless of having been
+                // cached or really executed.
+                self.action_completed(&key.0);
+            }
+            return;
         }
-        // PORT: TARGET_COMPLETION, ASPECT_COMPLETION and BUILD_DRIVER: see the type's comment.
+
+        if !state.succeeded() {
+            return;
+        }
+
+        if type_ == TargetCompletionKey::FUNCTION {
+            let key = sky_key
+                .downcast::<TargetCompletionKey>()
+                .expect("TARGET_COMPLETION key");
+            self.event_bus.post(Arc::new(TopLevelTargetBuiltEvent {
+                configured_target_key: key.action_lookup_key.clone(),
+            }));
+            return;
+        }
+
+        if type_ == AspectCompletionKey::FUNCTION {
+            let key = sky_key
+                .downcast::<AspectCompletionKey>()
+                .expect("ASPECT_COMPLETION key");
+            self.event_bus.post(Arc::new(AspectBuiltEvent {
+                aspect_key: key.action_lookup_key.clone(),
+            }));
+            return;
+        }
+
+        if type_ == BuildDriverKey::FUNCTION {
+            // BuildDriverKeys are re-evaluated every build.
+            let build_driver_value = new_value
+                .cloned()
+                .unwrap_or_else(|| panic!("NullPointerException: value of {sky_key:?}"))
+                .downcast::<BuildDriverValue>()
+                .unwrap_or_else(|_| panic!("ClassCastException: value of {sky_key:?}"));
+
+            if build_driver_value.skipped {
+                return;
+            }
+
+            match &build_driver_value.top_level_sky_value {
+                TopLevelSkyValue::TopLevelAspects(aspects) => {
+                    for aspect in aspects {
+                        self.event_bus.post(Arc::new(AspectBuiltEvent {
+                            aspect_key: aspect.get_aspect_key(),
+                        }));
+                    }
+                }
+                // ConfiguredTargetKey.fromConfiguredTarget(...getConfiguredTarget())
+                TopLevelSkyValue::ConfiguredTarget(configured_target) => {
+                    self.event_bus.post(Arc::new(TopLevelTargetBuiltEvent {
+                        configured_target_key: configured_target.get_lookup_key(),
+                    }));
+                }
+            }
+        }
     }
 }
 
@@ -320,6 +381,7 @@ impl ExecutionProgressReceiverSetup {
             // TODO(leba): count test actions
             let execution_progress_receiver = Arc::new(ExecutionProgressReceiver::new(
                 self.exclusive_tests_count.load(Ordering::SeqCst),
+                self.event_bus.clone(),
             ));
             self.event_bus
                 .post(Arc::new(ExecutionProgressReceiverAvailableEvent::new(
@@ -348,7 +410,11 @@ mod tests {
         assert_eq!(format_grouped(999), "999");
         assert_eq!(format_grouped(1000), "1,000");
         assert_eq!(format_grouped(1234567), "1,234,567");
-        let receiver = ExecutionProgressReceiver::new(0);
+        struct NoBus;
+        impl EventBus for NoBus {
+            fn post(&self, _event: Arc<dyn Postable>) {}
+        }
+        let receiver = ExecutionProgressReceiver::new(0, Arc::new(NoBus));
         assert_eq!(receiver.get_progress_string(), "[0 / 0]");
         assert!(!receiver.has_actions_in_flight());
     }

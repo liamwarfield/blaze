@@ -419,12 +419,18 @@ impl AspectData {
                     .get_allowed_values()
                     .expect("allowed values of a checked attribute");
                 let value = casted_parameter_value.to_attr_value();
-                if !allowed_values.apply(&value) {
+                if !value.as_ref().is_some_and(|v| allowed_values.apply(v)) {
                     return Err(EvalException::new(format!(
                         "{}: invalid value in '{}' attribute: {}",
                         self.exported_name(),
                         parameter_name,
-                        allowed_values.get_error_reason(&value)
+                        match &value {
+                            Some(v) => allowed_values.get_error_reason(v),
+                            // castedParameterValue.toString(): the StarlarkInt's digits.
+                            None => allowed_values.get_error_reason_of_java_string(
+                                &casted_parameter_value.to_string()
+                            ),
+                        }
                     )));
                 }
             }
@@ -473,18 +479,14 @@ enum CastedParameter {
 }
 
 impl CastedParameter {
-    fn to_attr_value(&self) -> AttrValue {
+    /// The value as an attribute value, or `None` for a `StarlarkInt` beyond 32 bits (which no
+    /// attribute value is: `attr.int(values = ...)` converts each allowed value through
+    /// `Type.INTEGER`, which rejects them, and `StarlarkInt.equals` compares numerically).
+    fn to_attr_value(&self) -> Option<AttrValue> {
         match self {
-            CastedParameter::String(s) => AttrValue::String(s.clone()),
-            CastedParameter::Int(i) => match i32::try_from(*i) {
-                Ok(i) => AttrValue::Int(i),
-                Err(_) => blaze_util::unported!(
-                    "StarlarkDefinedAspect.extractTopLevelParameters",
-                    "allowed values check of an integer beyond 32 bits: {}",
-                    i
-                ),
-            },
-            CastedParameter::Bool(b) => AttrValue::Bool(*b),
+            CastedParameter::String(s) => Some(AttrValue::String(s.clone())),
+            CastedParameter::Int(i) => i32::try_from(*i).ok().map(AttrValue::Int),
+            CastedParameter::Bool(b) => Some(AttrValue::Bool(*b)),
         }
     }
 }

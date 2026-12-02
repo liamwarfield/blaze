@@ -355,6 +355,28 @@ impl SkyframeAnalysisSeam {
 }
 
 /// The `AspectKey` inside an `ActionLookupKeyRef`, `None` for other key kinds.
+/// `ConfiguredTargetKey.fromConfiguredTarget(configuredTarget)` for the configured target a
+/// top-level `BuildDriverKey` analyzed: the key of its completion nodes
+/// (`TargetCompletionValue.keys`, `TestCompletionValue.keys`), which carries the configuration
+/// after an incoming rule transition. `None` when the target has no value in the graph (its
+/// analysis failed or did not run, so no completion node was requested for it).
+// Java: com/google/devtools/build/lib/skyframe/ConfiguredTargetKey.java:236 ConfiguredTargetKey.fromConfiguredTarget
+pub fn completion_configured_target_key(
+    evaluator: &blaze_skyframe::Evaluator,
+    build_driver_key: &BuildDriverKey,
+) -> Option<ActionLookupKeyRef> {
+    let value = evaluator
+        .get_existing_value(&action_lookup_sky_key(&build_driver_key.action_lookup_key))?;
+    let value = value.downcast::<ConfiguredTargetValue>().ok()?;
+    Some(
+        value
+            .get_configured_target()
+            .unwrap_if_merged()
+            .get_lookup_key()
+            .clone(),
+    )
+}
+
 pub fn as_aspect_key(key: &ActionLookupKeyRef) -> Option<&AspectKey> {
     key.as_any().downcast_ref::<AspectKey>()
 }

@@ -7,7 +7,9 @@
 //! a command with the flag on installs the hook before it compiles anything
 //! ([`install_hook`]), and a kept graph holding code compiled without it is discarded when the
 //! flag turns on or off (`StarlarkDebuggerModule`, blaze_runtime). With no debugger set nothing
-//! is installed, so evaluation pays nothing.
+//! is installed, so evaluation pays nothing. The hook is starlark patch 0070
+//! (`Evaluator::before_each_statement`): one call before every statement, of every kind (`load`,
+//! `pass` and docstrings included), at the statement's start.
 
 use starlark::codemap::FileSpanRef;
 use starlark::environment::{FrozenModule, Globals};
@@ -73,23 +75,82 @@ pub fn debugger() -> Option<Arc<dyn Debugger>> {
 /// was created): code compiled with the hook can outlive its command in a kept graph, and must
 /// not call a closed server of an earlier command.
 ///
-/// starlark-rust compiles each top-level statement as a `PossibleGc` statement with the span of
-/// the statement, followed by the statement itself: the hook is called twice, one call right
-/// after the other, with the same span. Java calls the debugger once per statement, so the
-/// second call is not passed on. (A top-level statement starts at column 1, and no statement
-/// runs twice in a row with the same span at the top level: a loop body is indented.)
+/// The hook also keeps, for its evaluator, the globals the debugger's statements gave to the
+/// frozen modules of other files ([`module_overlay`]).
 struct Hook {
-    /// The span of the last call, when it was a top-level statement's first call.
-    last_top_level: Option<(String, u32, u32)>,
     /// The evaluator executes a module's top level (its call stack starts with the module's
     /// frame), not a function called from Rust.
     executes_module: bool,
+    state: HookState,
+}
+
+/// What a debugger's statements bound in modules this evaluator does not execute, by file.
+///
+/// Java executes a debugger statement in the module of the innermost Starlark function
+/// (`Module.ofInnermostEnclosingStarlarkFunction`) and its assignments become that module's
+/// globals, which later frames show. A function of another file belongs to a frozen module here,
+/// which cannot change: its globals after a statement are kept in the hook of the evaluator
+/// that ran it, for the rest of that evaluation.
+///
+/// The values belong to the evaluator's heap (or are frozen); their lifetime is erased while
+/// they are stored. They are only read back while the same evaluator is paused (the hook is
+/// dropped with its evaluator), and garbage collection is off once a statement has been
+/// evaluated (starlark patch 0072).
+#[derive(Default)]
+struct HookState {
+    overlay: Vec<(String, Vec<(String, starlark::values::Value<'static>)>)>,
 }
 
 thread_local! {
     // Whether the evaluator whose hook is running on this thread executes a module (read by
     // `frames` while the debugger has the thread paused).
     static EXECUTES_MODULE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    // The state of the hook running on this thread (null outside a hook call).
+    static HOOK_STATE: std::cell::Cell<*mut HookState> = const { std::cell::Cell::new(std::ptr::null_mut()) };
+}
+
+/// The globals the debugger's statements left in the frozen module of `file`, in binding order,
+/// for the evaluator paused on this thread (`None`: none were evaluated there).
+pub fn module_overlay<'v>(file: &str) -> Option<Vec<(String, starlark::values::Value<'v>)>> {
+    let state = HOOK_STATE.with(|s| s.get());
+    if state.is_null() {
+        return None;
+    }
+    // SAFETY: the pointer is set by `Hook::call` for the duration of the debugger's call on this
+    // thread, while `Hook` is borrowed mutably by that call only.
+    let state = unsafe { &*state };
+    state
+        .overlay
+        .iter()
+        .find(|(f, _)| f == file)
+        // SAFETY: see `HookState`; the values were stored by this evaluator ('v).
+        .map(|(_, globals)| unsafe {
+            std::mem::transmute::<
+                Vec<(String, starlark::values::Value<'static>)>,
+                Vec<(String, starlark::values::Value<'v>)>,
+            >(globals.clone())
+        })
+}
+
+/// Records the globals of `file`'s frozen module after a debugger statement (see
+/// [`module_overlay`]).
+pub fn set_module_overlay<'v>(file: &str, globals: Vec<(String, starlark::values::Value<'v>)>) {
+    let state = HOOK_STATE.with(|s| s.get());
+    if state.is_null() {
+        return;
+    }
+    // SAFETY: as in `module_overlay`; the lifetime is erased while stored (see `HookState`).
+    let state = unsafe { &mut *state };
+    let globals = unsafe {
+        std::mem::transmute::<
+            Vec<(String, starlark::values::Value<'v>)>,
+            Vec<(String, starlark::values::Value<'static>)>,
+        >(globals)
+    };
+    match state.overlay.iter_mut().find(|(f, _)| f == file) {
+        Some((_, g)) => *g = globals,
+        None => state.overlay.push((file.to_owned(), globals)),
+    }
 }
 
 impl<'e> BeforeStmtFuncDyn<'e> for Hook {
@@ -105,23 +166,20 @@ impl<'e> BeforeStmtFuncDyn<'e> for Hook {
             return Ok(());
         }
         let location = DebugLocation::of(span);
-        let key = (
-            span.filename().to_owned(),
-            span.span.begin().get(),
-            span.span.end().get(),
-        );
-        let top_level =
-            self.executes_module && location.column == 1 && eval.call_stack_count() <= 1;
-        if top_level && self.last_top_level.as_ref() == Some(&key) {
-            // The statement after its `PossibleGc`.
-            self.last_top_level = None;
-            return Ok(());
-        }
-        self.last_top_level = if top_level { Some(key) } else { None };
         if let Some(dbg) = debugger() {
-            let outer = EXECUTES_MODULE.with(|m| m.replace(self.executes_module));
+            // Restores the thread-locals also when the debugger's call unwinds.
+            struct Restore(bool, *mut HookState);
+            impl Drop for Restore {
+                fn drop(&mut self) {
+                    HOOK_STATE.with(|s| s.set(self.1));
+                    EXECUTES_MODULE.with(|m| m.set(self.0));
+                }
+            }
+            let _restore = Restore(
+                EXECUTES_MODULE.with(|m| m.replace(self.executes_module)),
+                HOOK_STATE.with(|s| s.replace(&mut self.state)),
+            );
             dbg.before(eval, &location);
-            EXECUTES_MODULE.with(|m| m.set(outer));
         }
         Ok(())
     }
@@ -142,9 +200,9 @@ pub fn install_hook_for_call(eval: &mut Evaluator<'_, '_, '_>) {
 
 fn install(eval: &mut Evaluator<'_, '_, '_>, executes_module: bool) {
     if debugger().is_some() {
-        eval.before_stmt_for_dap(BeforeStmtFunc::Dyn(Box::new(Hook {
-            last_top_level: None,
+        eval.before_each_statement(BeforeStmtFunc::Dyn(Box::new(Hook {
             executes_module,
+            state: HookState::default(),
         })));
     }
 }
@@ -342,11 +400,23 @@ impl crate::syntax::java::resolver::ResolverModule for DebugResolverModule {
 pub struct DebugFrame {
     /// `getFunction().getName()` (`<toplevel>` for the file's top level).
     pub function_name: String,
-    /// `getLocation()`: the statement running in the frame.
+    /// `getLocation()`: the statement running in the frame (for a Starlark function), the call it
+    /// is making (for its callers), or the callable's own location (a native callable: Java
+    /// `StarlarkThread.push` sets `fn.getLocation()`, `<builtin>:0:0` for a builtin).
     pub location: Option<DebugLocation>,
-    /// The index for [`Evaluator::local_variables_at_frame`] (`None`: the top level, which has
-    /// no locals).
-    pub frame_index: Option<usize>,
+    pub kind: DebugFrameKind,
+}
+
+/// What a frame runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DebugFrameKind {
+    /// The top level of the module being executed (Java's toplevel `StarlarkFunction`).
+    TopLevel,
+    /// A `def` or `lambda` (a `StarlarkFunction`): `call_index` is its entry in
+    /// [`frame_locals`] (and in starlark-rust's call stack, innermost first).
+    Starlark { call_index: usize },
+    /// A native callable: no locals, no module.
+    Native,
 }
 
 /// `StarlarkThread.TOP_LEVEL`.
@@ -357,17 +427,38 @@ pub const TOP_LEVEL: &str = "<toplevel>";
 // Java: net/starlark/java/eval/StarlarkThread.java:525 StarlarkThread.getDebugCallStack
 pub fn frames(eval: &Evaluator<'_, '_, '_>, current: &DebugLocation) -> Vec<DebugFrame> {
     let stack = eval.call_stack().into_frames();
+    // Which entries are Starlark functions (starlark patch 0071); natives have no locals.
+    let locals = eval.locals_of_call_stack_frames();
+    let aligned = locals.len() == stack.len();
     let mut next = Some(current.clone());
     let mut result = Vec::with_capacity(stack.len() + 1);
     for (i, frame) in stack.iter().rev().enumerate() {
-        result.push(DebugFrame {
-            function_name: frame.name.clone(),
-            location: next,
-            frame_index: Some(i),
-        });
+        let native = aligned && locals[i].is_none();
+        if native {
+            // Java: net/starlark/java/eval/StarlarkThread.java:295 StarlarkThread.push
+            let at = match &frame.callable_location {
+                Some(l) => crate::error::Location::bazel_position(l),
+                None => crate::error::Location::builtin(),
+            };
+            result.push(DebugFrame {
+                function_name: frame.name.clone(),
+                location: Some(DebugLocation {
+                    file: at.file,
+                    line: at.line as i32,
+                    column: at.column as i32,
+                }),
+                kind: DebugFrameKind::Native,
+            });
+        } else {
+            result.push(DebugFrame {
+                function_name: frame.name.clone(),
+                location: next,
+                kind: DebugFrameKind::Starlark { call_index: i },
+            });
+        }
         // A frame's recorded location is that of the call it made: where its caller is, at
         // the call's `(` (Java `CallExpression.getLparenLocation`, the frame's location while
-        // the call runs).
+        // the call runs). A native caller passes none.
         next = frame.location.as_ref().map(|l| {
             let at = crate::error::Location::bazel_position(l);
             DebugLocation {
@@ -385,8 +476,20 @@ pub fn frames(eval: &Evaluator<'_, '_, '_>, current: &DebugLocation) -> Vec<Debu
         result.push(DebugFrame {
             function_name: TOP_LEVEL.to_owned(),
             location: next,
-            frame_index: None,
+            kind: DebugFrameKind::TopLevel,
         });
     }
     result
+}
+
+/// The locals of each entry of `eval`'s call stack, innermost first (`None` for a native
+/// callable), indexed by [`DebugFrameKind::Starlark`]'s `call_index`.
+// Java: net/starlark/java/eval/StarlarkThread.java:203 StarlarkThread.Frame.getLocals
+pub fn frame_locals<'v>(
+    eval: &Evaluator<'v, '_, '_>,
+) -> Vec<Option<Vec<(String, starlark::values::Value<'v>)>>> {
+    eval.locals_of_call_stack_frames()
+        .into_iter()
+        .map(|l| l.map(|m| m.into_iter().collect()))
+        .collect()
 }

@@ -499,7 +499,6 @@ struct ToolSignature {
 
 impl ToolSignature {
     // Java: com/google/devtools/build/lib/remote/RemoteExecutionService.java:2180 RemoteExecutionService.ToolSignature.<init>
-    #[allow(dead_code)]
     fn new(key: String, tool_inputs: HashSet<PathFragment>) -> ToolSignature {
         ToolSignature { key, tool_inputs }
     }
@@ -1222,17 +1221,11 @@ impl RemoteExecutionService {
                 let execution_os = get_os_from_constraints_or_host(execution_platform);
                 // Java: com/google/devtools/build/lib/vfs/OsPathPolicy.java:66 OsPathPolicy.of
                 // (`os == OS.WINDOWS ? WindowsOsPathPolicy.INSTANCE : UnixOsPathPolicy.INSTANCE`).
-                if execution_os == OS::Windows {
-                    // blaze_vfs has no WindowsOsPathPolicy (it turns '/' into '\'; the oracle
-                    // sends `tools\run.sh` for `tools/run.sh`, scripts/remote/platform-probe
-                    // case os-windows).
-                    blaze_util::unported!(format!(
-                        "WindowsOsPathPolicy.postProcessPathStringForExecution (Windows execution \
-                         platform {})",
-                        execution_platform.label
-                    ));
-                }
-                arg = UnixOsPathPolicy.post_process_path_string_for_execution(&arg);
+                arg = if execution_os == OS::Windows {
+                    windows_post_process_path_string_for_execution(&arg)
+                } else {
+                    UnixOsPathPolicy.post_process_path_string_for_execution(&arg)
+                };
             }
             command
                 .arguments
@@ -1610,24 +1603,42 @@ impl RemoteExecutionService {
     // Java: com/google/devtools/build/lib/remote/RemoteExecutionService.java:593 RemoteExecutionService.computePersistentWorkerSignature
     fn compute_persistent_worker_signature(
         &self,
-        _spawn: &dyn Spawn,
-        _context: &dyn SpawnExecutionContext,
+        spawn: &dyn Spawn,
+        context: &dyn SpawnExecutionContext,
     ) -> Result<ToolSignature, SpawnCacheError> {
-        // Java:
-        //   WorkerParser workerParser =
-        //       new WorkerParser(
-        //           execRoot, Options.getDefaults(WorkerOptions.class), LocalEnvProvider.NOOP, null);
-        //   WorkerKey workerKey = workerParser.compute(spawn, context).getWorkerKey();
-        //   Fingerprint fingerprint = new Fingerprint();
-        //   // getWorkerFilesCombinedHash always uses SHA-256, so the hash is always 32 bytes.
-        //   fingerprint.addBytes(workerKey.getWorkerFilesCombinedHash().asBytes());
-        //   fingerprint.addStrings(workerKey.getArgs());
-        //   fingerprint.addStringMap(workerKey.getEnv());
-        //   return new ToolSignature(
-        //       fingerprint.hexDigestAndReset(), workerKey.getWorkerFilesWithDigests().keySet());
-        blaze_util::unported!(
-            "RemoteExecutionService.computePersistentWorkerSignature (WorkerParser)"
-        )
+        let worker_parser = blaze_exec::worker::worker_parser::WorkerParser::new(
+            self.exec_root.clone(),
+            Arc::new(blaze_options::Options::<
+                blaze_optdefs::misc::worker_options::WorkerOptions,
+            >::get_defaults()),
+            Arc::new(blaze_exec::exec::local::local_env_provider::NoopLocalEnvProvider),
+            None,
+        );
+        let worker_config = worker_parser.compute(spawn, context).map_err(|e| match e {
+            blaze_exec::worker::worker_parser::WorkerParserError::Exec(e) => {
+                SpawnCacheError::Exec(e)
+            }
+            blaze_exec::worker::worker_parser::WorkerParserError::Io(e) => SpawnCacheError::Io(e),
+        })?;
+        let worker_key = worker_config.get_worker_key();
+        let mut fingerprint = blaze_util::Fingerprint::new();
+        // getWorkerFilesCombinedHash always uses SHA-256, so the hash is always 32 bytes.
+        fingerprint.add_bytes(worker_key.get_worker_files_combined_hash());
+        fingerprint.add_strings(worker_key.get_args());
+        fingerprint.add_string_map(
+            worker_key
+                .get_env()
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str())),
+        );
+        Ok(ToolSignature::new(
+            fingerprint.hex_digest_and_reset(),
+            worker_key
+                .get_worker_files_with_digests()
+                .keys()
+                .cloned()
+                .collect(),
+        ))
     }
 
     /// Lookup the remote cache for the given [`RemoteAction`]. `None` if not found.
@@ -2296,5 +2307,35 @@ mod semaphore_tests {
         // The interrupted waiter gave up its place: a later acquire gets the released permit.
         semaphore.release();
         semaphore.acquire().unwrap();
+    }
+}
+
+/// `WindowsOsPathPolicy.INSTANCE.postProcessPathStringForExecution(callablePathString)`.
+///
+/// PORT: `blaze_vfs` has no `WindowsOsPathPolicy` (Blaze runs on Linux); this is the one method
+/// a remote Windows execution platform needs.
+// Java: com/google/devtools/build/lib/vfs/WindowsOsPathPolicy.java:202 WindowsOsPathPolicy.postProcessPathStringForExecution
+fn windows_post_process_path_string_for_execution(callable_path_string: &str) -> String {
+    // On Windows, .bat scripts (and possibly others) cannot be executed with forward slashes in
+    // the path. Since backslashes are the standard path separator on Windows, we replace all
+    // forward slashes with backslashes instead of trying to enumerate these special cases.
+    callable_path_string.replace('/', "\\")
+}
+
+#[cfg(test)]
+mod windows_os_path_policy_tests {
+    /// `WindowsOsPathPolicy.postProcessPathStringForExecution`: every '/' becomes '\\' (the
+    /// oracle sends `tools\\run.sh` for `tools/run.sh` to a Windows execution platform,
+    /// `scripts/remote/platform-probe` case os-windows).
+    #[test]
+    fn windows_policy_turns_slashes_into_backslashes() {
+        assert_eq!(
+            super::windows_post_process_path_string_for_execution("tools/run.sh"),
+            "tools\\run.sh"
+        );
+        assert_eq!(
+            super::windows_post_process_path_string_for_execution("C:/a/b.bat"),
+            "C:\\a\\b.bat"
+        );
     }
 }

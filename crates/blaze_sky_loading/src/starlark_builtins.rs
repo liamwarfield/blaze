@@ -83,6 +83,30 @@ impl StarlarkBuiltinsValue {
         }
     }
 
+    /// The frozen heaps the builtins' values live on (the owners of the environments' entries,
+    /// once each).
+    ///
+    /// PORT: Blaze-only (decision D7, amended 2026-11-26): the users of builtins values (packages,
+    /// .bzl modules, repository definitions) own these heaps, as Java's collector keeps the
+    /// objects.
+    pub fn heaps(&self) -> Vec<starlark::values::FrozenHeapRef> {
+        let mut heaps: Vec<starlark::values::FrozenHeapRef> = Vec::new();
+        for env in [
+            &self.predeclared_for_build_bzl,
+            &self.predeclared_for_module_bzl,
+            &self.predeclared_for_build,
+            &self.exported_to_java,
+        ] {
+            for entry in env.values() {
+                let owner = entry.value.owner();
+                if !heaps.iter().any(|h| h == owner) {
+                    heaps.push(owner.clone());
+                }
+            }
+        }
+        heaps
+    }
+
     /// Constructs a placeholder builtins value to be used when builtins injection is disabled, or
     /// for use within builtins evaluation itself. The placeholder simply wraps the
     /// StarlarkSemantics object.

@@ -152,6 +152,10 @@ pub trait PredicateWithMessage: fmt::Debug + Send + Sync {
 
     fn get_error_reason(&self, value: &AttrValue) -> String;
 
+    /// `getErrorReason(value)` of a value this crate has no `AttrValue` for, given its Java
+    /// `toString()` (`"null"` for null, the digits of a `StarlarkInt` beyond 32 bits).
+    fn get_error_reason_of_java_string(&self, value_to_string: &str) -> String;
+
     /// `this instanceof Attribute.AllowedValueSet`.
     fn allowed_value_set(&self) -> Option<&AllowedValueSet> {
         None
@@ -212,6 +216,16 @@ impl PredicateWithMessage for AllowedValueSet {
             "has to be one of {} instead of '{}'",
             join_english_list_single_quoted(&allowed),
             java_to_string(value)
+        )
+    }
+
+    // Java: com/google/devtools/build/lib/packages/Attribute.java:236 Attribute.AllowedValueSet.getErrorReason
+    fn get_error_reason_of_java_string(&self, value_to_string: &str) -> String {
+        let allowed: Vec<String> = self.allowed_values.iter().map(java_to_string).collect();
+        format!(
+            "has to be one of {} instead of '{}'",
+            join_english_list_single_quoted(&allowed),
+            value_to_string
         )
     }
 }

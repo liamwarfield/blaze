@@ -250,9 +250,43 @@ const SHARDS: usize = 64;
 /// PORT: Java's `ConcurrentHashMap` is a fixed set of locked shards; `EdgelessInMemoryGraphImpl`
 /// is the same type with `keep_edges == false` (it differs only in `newNodeEntry`). Key interning
 /// (`SkyKeyInterner`, `usePooledInterning`) is a memory optimization and is not ported.
+/// A weak reference to an evaluator's graph, for readers that sample it while other code
+/// evaluates (Java code that holds the `InMemoryGraph` itself, as the profiler's
+/// `SkyframeCountsCollector` does).
+///
+/// PORT: Java's graph object lives as long as the server's evaluator; Blaze's graph moves from
+/// one evaluator to the next, so the handle refers to the node map, and a graph that was dropped
+/// reads as empty.
+#[derive(Clone)]
+pub struct InMemoryGraphHandle {
+    shards: std::sync::Weak<Vec<Mutex<HashMap<SkyKey, Arc<Node>>>>>,
+}
+
+impl InMemoryGraphHandle {
+    /// `getAllNodeEntries()`, each node as its key and `isDone()`.
+    // Java: com/google/devtools/build/skyframe/InMemoryGraphImpl.java:261 InMemoryGraphImpl.getAllNodeEntries
+    pub fn for_each_node_entry(&self, mut consumer: impl FnMut(&SkyKey, bool)) {
+        let Some(shards) = self.shards.upgrade() else {
+            return;
+        };
+        for shard in shards.iter() {
+            let nodes: Vec<(SkyKey, Arc<Node>)> = shard
+                .lock()
+                .iter()
+                .map(|(k, n)| (k.clone(), n.clone()))
+                .collect();
+            for (key, node) in nodes {
+                let done = node.lock().entry.is_done();
+                consumer(&key, done);
+            }
+        }
+    }
+}
+
 // Java: com/google/devtools/build/skyframe/InMemoryGraphImpl.java:55 InMemoryGraphImpl
 pub(crate) struct InMemoryGraphImpl {
-    shards: Vec<Mutex<HashMap<SkyKey, Arc<Node>>>>,
+    /// Shared with the [`InMemoryGraphHandle`]s of this graph (weakly).
+    shards: Arc<Vec<Mutex<HashMap<SkyKey, Arc<Node>>>>>,
     hasher: std::collections::hash_map::RandomState,
     keep_edges: bool,
     /// Test hook: Java's `NotifyingHelper` graph transformers (`graph_listener`); a new graph
@@ -265,10 +299,18 @@ impl InMemoryGraphImpl {
     // Java: com/google/devtools/build/skyframe/InMemoryGraph.java:39 InMemoryGraph.createEdgeless
     pub(crate) fn new(keep_edges: bool) -> Self {
         InMemoryGraphImpl {
-            shards: (0..SHARDS).map(|_| Mutex::new(HashMap::new())).collect(),
+            shards: Arc::new((0..SHARDS).map(|_| Mutex::new(HashMap::new())).collect()),
             hasher: Default::default(),
             keep_edges,
             listeners_for_testing: Default::default(),
+        }
+    }
+
+    /// A handle on this graph that stays valid while the graph is handed from one evaluator to
+    /// the next ([`crate::EvaluatorBuilder::build_reusing`]) and does not keep it alive.
+    pub(crate) fn handle(&self) -> InMemoryGraphHandle {
+        InMemoryGraphHandle {
+            shards: Arc::downgrade(&self.shards),
         }
     }
 
@@ -304,6 +346,14 @@ impl InMemoryGraphImpl {
             Before,
             crate::graph_listener::Context::Null
         );
+        self.create_if_absent_unnotified(sky_key)
+    }
+
+    /// `createIfAbsent` as the in-memory graph calls it on itself (`getBatch` with
+    /// `Reason.REWINDING` calls its own `createIfAbsentBatch`): the graph listener of tests is not
+    /// told (Java's notifying graph wraps only the evaluator's calls).
+    // Java: com/google/devtools/build/skyframe/InMemoryGraphImpl.java:217 InMemoryGraphImpl.createIfAbsent
+    pub(crate) fn create_if_absent_unnotified(&self, sky_key: &SkyKey) -> Arc<Node> {
         let mut shard = self.shard(sky_key).lock();
         if let Some(node) = shard.get(sky_key) {
             return node.clone();

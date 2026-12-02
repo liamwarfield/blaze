@@ -229,6 +229,11 @@ impl<K: JavaHashCode + Eq, V> JavaConcurrentHashMap<K, V> {
         self.find(key).is_some()
     }
 
+    /// The value of `key`, to replace in place (Java `put` of a present key keeps the node).
+    pub fn get_mut(&mut self, key: &K) -> Option<&mut V> {
+        self.find(key).map(|(i, j)| &mut self.table[i].nodes[j].val)
+    }
+
     /// Java `putIfAbsent`: returns false (and keeps the old value) if the key is present.
     pub fn put_if_absent(&mut self, key: K, value: V) -> bool {
         self.put_val(key, value, true)

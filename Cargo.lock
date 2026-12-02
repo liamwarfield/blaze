@@ -392,6 +392,7 @@ name = "blaze_buildtool_testing"
 version = "0.1.0"
 dependencies = [
  "blaze_actions",
+ "blaze_collect",
  "blaze_events",
  "blaze_exec",
  "blaze_protos",
@@ -401,6 +402,7 @@ dependencies = [
  "blaze_sky_exec",
  "blaze_sky_top",
  "blaze_skyframe",
+ "blaze_util",
  "indexmap",
  "parking_lot",
  "serde_json",
@@ -742,6 +744,7 @@ dependencies = [
  "blaze_vfs",
  "indexmap",
  "parking_lot",
+ "prost",
 ]
 
 [[package]]
@@ -842,6 +845,7 @@ dependencies = [
  "blaze_options",
  "blaze_packages",
  "blaze_protos",
+ "blaze_query_engine",
  "blaze_repo_fetch",
  "blaze_shell",
  "blaze_sky_loading",
@@ -1048,8 +1052,10 @@ dependencies = [
  "blaze_options",
  "blaze_packages",
  "blaze_protos",
+ "blaze_runtime",
  "blaze_shell",
  "blaze_sky_loading",
+ "blaze_sky_top",
  "blaze_skyframe",
  "blaze_starlark",
  "blaze_util",
@@ -1173,6 +1179,10 @@ dependencies = [
 name = "blaze_starlarkdebug"
 version = "0.1.0"
 dependencies = [
+ "allocative",
+ "anyhow",
+ "blaze_actions",
+ "blaze_collect",
  "blaze_events",
  "blaze_protos",
  "blaze_starlark",

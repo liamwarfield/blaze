@@ -81,7 +81,13 @@ impl DebugServerTransport {
                 Some(request)
             }
             // parseDelimitedFrom returns null at the end of the stream.
-            Ok(None) => None,
+            Ok(None) => {
+                if self.verbose_logging {
+                    self.event_handler
+                        .handle(&Event::debug("Received debug client request:\nnull"));
+                }
+                None
+            }
             Err(e) => {
                 self.handle_parsing_error(&e);
                 None
@@ -121,7 +127,12 @@ impl DebugServerTransport {
     // Java: com/google/devtools/build/lib/starlarkdebug/server/DebugServerTransport.java:126 DebugServerTransport.close
     pub fn close(&self) -> io::Result<()> {
         self.closed.store(true, Ordering::SeqCst);
-        self.client_socket.shutdown(std::net::Shutdown::Both)
+        // `Socket.close()`: the socket is closed also when the peer has gone (shutting down a
+        // socket that is no longer connected is no failure of the close).
+        match self.client_socket.shutdown(std::net::Shutdown::Both) {
+            Err(e) if e.kind() == io::ErrorKind::NotConnected => Ok(()),
+            r => r,
+        }
     }
 
     // Java: com/google/devtools/build/lib/starlarkdebug/server/DebugServerTransport.java:131 DebugServerTransport.isClosed

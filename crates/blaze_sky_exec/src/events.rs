@@ -232,11 +232,21 @@ pub struct TestAnalyzedEvent {
 }
 
 /// Posted when a top-level target was built (Skymeld).
-// Java: com/google/devtools/build/lib/skyframe/TopLevelStatusEvents.java:120 TopLevelStatusEvents.TopLevelTargetBuiltEvent
+// Java: com/google/devtools/build/lib/skyframe/TopLevelStatusEvents.java:171 TopLevelStatusEvents.TopLevelTargetBuiltEvent
 // Java: com/google/devtools/build/lib/skyframe/TopLevelStatusEvents.java:174 TopLevelStatusEvents.TopLevelTargetBuiltEvent.create
 #[derive(Clone, Debug)]
 pub struct TopLevelTargetBuiltEvent {
-    pub label: Label,
+    /// `configuredTargetKey()`.
+    pub configured_target_key: ActionLookupKeyRef,
+}
+
+/// Posted when a top-level aspect was built.
+// Java: com/google/devtools/build/lib/skyframe/TopLevelStatusEvents.java:228 TopLevelStatusEvents.AspectBuiltEvent
+// Java: com/google/devtools/build/lib/skyframe/TopLevelStatusEvents.java:231 TopLevelStatusEvents.AspectBuiltEvent.create
+#[derive(Clone, Debug)]
+pub struct AspectBuiltEvent {
+    /// `aspectKey()`.
+    pub aspect_key: ActionLookupKeyRef,
 }
 
 /// Notifies that an in-flight action is running input discovery.
@@ -417,6 +427,7 @@ impl Postable for AspectCompleteEvent {
 }
 impl Postable for TopLevelTargetPendingExecutionEvent {}
 impl Postable for TopLevelTargetBuiltEvent {}
+impl Postable for AspectBuiltEvent {}
 impl Postable for TopLevelTargetReadyForSymlinkPlanting {}
 impl Postable for TestAnalyzedEvent {}
 

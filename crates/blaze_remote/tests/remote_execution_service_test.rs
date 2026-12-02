@@ -302,6 +302,30 @@ struct SpawnBuilder {
     inputs: Vec<ActionInputRef>,
     outputs: Vec<ActionInputRef>,
     tools: Vec<ActionInputRef>,
+    path_mapper: PathMapper,
+}
+
+/// `execPath -> PathFragment.create(execPath.getPathString().replaceAll("config/", ""))`, the
+/// path mapper of the path-mapping tests.
+struct StripConfigPathMapper;
+
+impl blaze_actions::actions::path_mapper::PathMapper for StripConfigPathMapper {
+    fn map(&self, exec_path: &PathFragment) -> PathFragment {
+        PathFragment::create(&exec_path.get_path_string().replace("config/", ""))
+    }
+}
+
+/// `path -> PathFragment.create("mapped_" + path)`.
+struct PrefixMappedPathMapper;
+
+impl blaze_actions::actions::path_mapper::PathMapper for PrefixMappedPathMapper {
+    fn map(&self, exec_path: &PathFragment) -> PathFragment {
+        PathFragment::create(&format!("mapped_{}", exec_path.get_path_string()))
+    }
+}
+
+fn strip_config_path_mapper() -> PathMapper {
+    PathMapper::Mapped(Arc::new(StripConfigPathMapper))
 }
 
 impl SpawnBuilder {
@@ -313,7 +337,14 @@ impl SpawnBuilder {
             inputs: Vec::new(),
             outputs: Vec::new(),
             tools: Vec::new(),
+            path_mapper: PathMapper::NOOP,
         }
+    }
+
+    // Java: com/google/devtools/build/lib/exec/util/SpawnBuilder.java SpawnBuilder.setPathMapper
+    fn with_path_mapper(mut self, path_mapper: PathMapper) -> SpawnBuilder {
+        self.path_mapper = path_mapper;
+        self
     }
 
     fn with_output(mut self, output: ActionInputRef) -> SpawnBuilder {
@@ -366,7 +397,7 @@ impl SpawnBuilder {
             outputs.into_iter().collect(),
             /* mandatoryOutputs= */ None,
             Arc::new(ResourceSet::zero()),
-            PathMapper::NOOP,
+            self.path_mapper,
         ))
     }
 }
@@ -384,6 +415,40 @@ struct TestCacheClient {
     /// `doReturn(Futures.immediateFailedFuture(new IOException(message))).when(cache)
     /// .uploadActionResult(any(), any(), any())`.
     upload_action_result_failure: Mutex<Option<String>>,
+    /// `doAnswer(inv -> { uploadBlobCalled.countDown(); return future; })
+    /// .when(cache.remoteCacheClient).uploadBlobImpl(any(), any(), any())`: an upload that never
+    /// completes; dropping it is the future's cancellation.
+    hanging_uploads: Mutex<Option<Arc<HangingUpload>>>,
+}
+
+/// The `SettableFuture` of an upload that is never set, with the latches of the test.
+#[derive(Default)]
+struct HangingUpload {
+    called: (std::sync::Mutex<bool>, std::sync::Condvar),
+    cancelled: (std::sync::Mutex<bool>, std::sync::Condvar),
+}
+
+impl HangingUpload {
+    fn signal(latch: &(std::sync::Mutex<bool>, std::sync::Condvar)) {
+        *latch.0.lock().unwrap() = true;
+        latch.1.notify_all();
+    }
+
+    fn await_latch(latch: &(std::sync::Mutex<bool>, std::sync::Condvar)) {
+        let mut set = latch.0.lock().unwrap();
+        while !*set {
+            set = latch.1.wait(set).unwrap();
+        }
+    }
+}
+
+/// Signals the upload's cancellation when the pending upload is dropped.
+struct CancelledOnDrop(Arc<HangingUpload>);
+
+impl Drop for CancelledOnDrop {
+    fn drop(&mut self) {
+        HangingUpload::signal(&self.0.cancelled);
+    }
 }
 
 #[async_trait]
@@ -454,6 +519,12 @@ impl RemoteCacheClient for TestCacheClient {
         digest: &Digest,
         blob: &dyn Blob,
     ) -> io::Result<()> {
+        let hanging = self.hanging_uploads.lock().clone();
+        if let Some(hanging) = hanging {
+            HangingUpload::signal(&hanging.called);
+            let _cancelled = CancelledOnDrop(hanging);
+            futures::future::pending::<()>().await;
+        }
         self.inner.upload_blob_impl(context, digest, blob).await
     }
 
@@ -735,6 +806,7 @@ impl Fixture {
             // `doReturn(remoteExecutorCapabilities).when(cache).getRemoteServerCapabilities()`
             server_capabilities: Mutex::new(remote_executor_capabilities()),
             upload_action_result_failure: Mutex::new(None),
+            hanging_uploads: Mutex::new(None),
         });
         let cache = Arc::new(RemoteExecutionCache::new(
             cache_client.clone(),
@@ -3721,7 +3793,6 @@ fn download_outputs_missing_mandatory_outputs_report_error() {
 
 // Java: com/google/devtools/build/lib/remote/RemoteExecutionServiceTest.java:2217 RemoteExecutionServiceTest.downloadOutputs_pathUnmapped
 #[test]
-#[ignore = "needs a path mapper: blaze_exec's PathMapper has only PathMapper.NOOP and RemotePathResolver.createMapped is unported"]
 fn download_outputs_path_unmapped() {
     // Test that the output of a remote action with path mapping applied is downloaded into the
     // correct unmapped local path.
@@ -3747,10 +3818,8 @@ fn download_outputs_path_unmapped() {
         ],
         ..Default::default()
     };
-    // PORT: Java's spawn has `.setPathMapper(execPath ->
-    // PathFragment.create(execPath.getPathString().replaceAll("config/", "")))`; blaze_exec's
-    // `PathMapper` cannot express it.
     let spawn = SpawnBuilder::new(&["unused"])
+        .with_path_mapper(strip_config_path_mapper())
         .with_output(input(&output1))
         .with_output(input(&output2))
         .build();
@@ -4122,7 +4191,7 @@ fn upload_outputs_background_executor_rejects_runs_completion_callback() {
 
 // Java: com/google/devtools/build/lib/remote/RemoteExecutionServiceTest.java:2548 RemoteExecutionServiceTest.outputUploadTask_backgroundExecutorRejects_awaitsConcurrentCompletion
 #[test]
-#[ignore = "needs RemoteExecutionService.OutputUploadTask with requestCancellation/awaitCompletion: the port's OutputUploadTask is private and has no cancellation (no RemoteRewoundActionSynchronizer)"]
+#[ignore = "needs an OutputUploadTask that exists before start(): the port builds the cancellable upload inside OutputUploadTask::start (it needs the spawn's borrows), so a task cannot be cancelled or awaited before it starts"]
 fn output_upload_task_background_executor_rejects_awaits_concurrent_completion() {
     // Java builds `service.new OutputUploadTask(action, spawnResult, false, callback)`, cancels it
     // from one thread (the callback blocks), shuts the background executor down and checks that
@@ -4141,7 +4210,7 @@ fn output_upload_task_background_executor_rejects_awaits_concurrent_completion()
 
 // Java: com/google/devtools/build/lib/remote/RemoteExecutionServiceTest.java:2597 RemoteExecutionServiceTest.outputUploadTask_completes_unregistersItself
 #[test]
-#[ignore = "needs RemoteRewoundActionSynchronizer and RemoteOutputService (not ported: no output service, no rewinding)"]
+#[ignore = "needs a RemoteExecutionService with a RemoteRewoundActionSynchronizer set from a test (Java mocks RemoteOutputService.getRewoundActionSynchronizer); register/unregister itself is tested in remote_rewound_action_synchronizer::tests"]
 fn output_upload_task_completes_unregisters_itself() {
     // Java registers the task with a RemoteRewoundActionSynchronizer through a mocked
     // RemoteOutputService and checks that the completed upload unregisters itself
@@ -4151,7 +4220,7 @@ fn output_upload_task_completes_unregisters_itself() {
 
 // Java: com/google/devtools/build/lib/remote/RemoteExecutionServiceTest.java:2654 RemoteExecutionServiceTest.outputUploadTask_cancelBeforeStart_runsCompletionCallbackOnce
 #[test]
-#[ignore = "needs RemoteExecutionService.OutputUploadTask with requestCancellation/awaitCompletion: the port's OutputUploadTask is private and has no cancellation (no RemoteRewoundActionSynchronizer)"]
+#[ignore = "needs an OutputUploadTask that exists before start(): the port builds the cancellable upload inside OutputUploadTask::start (it needs the spawn's borrows), so a task cannot be cancelled or awaited before it starts"]
 fn output_upload_task_cancel_before_start_runs_completion_callback_once() {
     // Java: task.requestCancellation(); task.awaitCompletion(); (twice), then shuts the
     // background executor down, expects `task.start()` to throw RejectedExecutionException and
@@ -4314,7 +4383,6 @@ fn upload_inputs_if_not_present_deduplicate_find_missing_blob_calls() {
 
 // Java: com/google/devtools/build/lib/remote/RemoteExecutionServiceTest.java:2798 RemoteExecutionServiceTest.uploadInputsIfNotPresent_sameInputs_interruptOne_keepOthers
 #[test]
-#[ignore = "needs thread interruption: runtime::get_from_future does not observe Thread.interrupt (Blaze has no thread interruption)"]
 fn upload_inputs_if_not_present_same_inputs_interrupt_one_keep_others() {
     let task_count = 100;
     let f = Fixture::set_up();
@@ -4361,12 +4429,44 @@ fn upload_inputs_if_not_present_same_inputs_interrupt_one_keep_others() {
 
 // Java: com/google/devtools/build/lib/remote/RemoteExecutionServiceTest.java:2839 RemoteExecutionServiceTest.uploadInputsIfNotPresent_interrupted_requestCancelled
 #[test]
-#[ignore = "needs thread interruption of a blocked runtime::get_from_future and a cache client whose uploadBlobImpl returns a settable future (Mockito doAnswer)"]
 fn upload_inputs_if_not_present_interrupted_request_cancelled() {
-    // Java stubs `cache.remoteCacheClient.uploadBlobImpl` to return a SettableFuture, starts
-    // `uploadInputsIfNotPresent` on a thread, interrupts the thread once the upload started and
-    // checks that the upload future was cancelled.
-    blaze_util::unported!("Thread.interrupt of a thread blocked in Utils.getFromFuture");
+    let f = Fixture::set_up();
+    let hanging = Arc::new(HangingUpload::default());
+    *f.cache_client.hanging_uploads.lock() = Some(hanging.clone());
+    let input = from_path("inputs/foo");
+    f.fake_file_cache
+        .create_scratch_input(&input, "input-foo")
+        .unwrap();
+    let service = f.new_remote_execution_service();
+    let spawn = new_spawn_with_inputs(
+        IndexMap::new(),
+        IndexSet::new(),
+        NestedSetBuilder::create(Order::STABLE_ORDER, [input]),
+    );
+    let context = f.new_spawn_execution_context(&spawn);
+    let action = service.build_remote_action(&*spawn, &context).unwrap();
+
+    let interrupted = std::thread::scope(|s| {
+        let (thread_interrupt_sender, thread_interrupt) = std::sync::mpsc::channel();
+        let (service, action) = (&service, &action);
+        let thread = s.spawn(move || {
+            let _ = thread_interrupt_sender
+                .send(blaze_shell::thread_interrupt::ThreadInterrupt::current());
+            match service.upload_inputs_if_not_present(&action, /* force= */ false) {
+                Err(SpawnCacheError::Exec(blaze_exec::actions::ExecException::Interrupted)) => true,
+                Err(SpawnCacheError::Io(e)) => errors::is_interrupted(&e),
+                _ => false,
+            }
+        });
+        let thread_interrupt = thread_interrupt.recv().unwrap();
+        // uploadBlobCalled.await(); thread.interrupt();
+        HangingUpload::await_latch(&hanging.called);
+        thread_interrupt.interrupt();
+        thread.join().unwrap()
+    });
+    // interrupted.await(); futureDone.await(); assertThat(future.isCancelled()).isTrue();
+    assert!(interrupted);
+    HangingUpload::await_latch(&hanging.cancelled);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -4375,12 +4475,11 @@ fn upload_inputs_if_not_present_interrupted_request_cancelled() {
 
 // Java: com/google/devtools/build/lib/remote/RemoteExecutionServiceTest.java:2884 RemoteExecutionServiceTest.buildRemoteActionForRemotePersistentWorkers
 #[test]
-#[ignore = "subject unported: RemoteExecutionService.computePersistentWorkerSignature (WorkerParser); the enablePathMapping=true cases also need a path mapper"]
 fn build_remote_action_for_remote_persistent_workers() {
     // `@TestParameter boolean enablePathMapping, @TestParameter boolean siblingRepositoryLayout`.
-    // PORT: only enablePathMapping=false can be built (blaze_exec's PathMapper is NOOP only).
-    for sibling_repository_layout in [false, true] {
-        let enable_path_mapping = false;
+    for (enable_path_mapping, sibling_repository_layout) in
+        [(false, false), (false, true), (true, false), (true, true)]
+    {
         let mut f = Fixture::set_up();
         let input_artifact = create_artifact_str(&f.artifact_root, "input");
         f.fake_file_cache
@@ -4405,6 +4504,11 @@ fn build_remote_action_for_remote_persistent_workers() {
             .add_runfiles_tree(&input(&runfiles_artifact), runfiles_tree);
 
         let spawn = SpawnBuilder::new(&["@flagfile"])
+            .with_path_mapper(if enable_path_mapping {
+                PathMapper::Mapped(Arc::new(PrefixMappedPathMapper))
+            } else {
+                PathMapper::NOOP
+            })
             .with_execution_info(execution_requirements::SUPPORTS_WORKERS, "1")
             .with_inputs([
                 input(&input_artifact),
@@ -4627,7 +4731,6 @@ fn build_remote_action_with_scrubbing() {
 
 // Java: com/google/devtools/build/lib/remote/RemoteExecutionServiceTest.java:3082 RemoteExecutionServiceTest.buildRemoteActionWithPathMapping
 #[test]
-#[ignore = "needs a path mapper: blaze_exec's PathMapper has only PathMapper.NOOP and RemotePathResolver.createMapped is unported"]
 fn build_remote_action_with_path_mapping() {
     let mut f = Fixture::set_up();
     let mapped_input = create_artifact_str(&f.artifact_root, "bin/config/input1");
@@ -4640,10 +4743,8 @@ fn build_remote_action_with_path_mapping() {
         .unwrap();
     let output_dir =
         create_tree_artifact_with_generating_action_str(&f.artifact_root, "bin/config/output_dir");
-    // PORT: Java's `.setPathMapper(execPath ->
-    // PathFragment.create(execPath.getPathString().replaceAll("config/", "")))` cannot be
-    // expressed with blaze_exec's `PathMapper`.
     let spawn = SpawnBuilder::new(&["unused"])
+        .with_path_mapper(strip_config_path_mapper())
         .with_inputs([input(&mapped_input), input(&unmapped_input)])
         .with_output(from_path("outputs/bin/config/dir/output1"))
         .with_output(from_path("outputs/bin/other_dir/output2"))
@@ -4801,13 +4902,7 @@ fn build_remote_action_executable_path_conforms_to_platform_linux() {
 }
 
 // Java: com/google/devtools/build/lib/remote/RemoteExecutionServiceTest.java:3136 RemoteExecutionServiceTest.buildRemoteAction_executablePathConformsToPlatform[WINDOWS]
-// Java expects "path\\to\\pkg\\script.bat"; blaze_vfs has no WindowsOsPathPolicy, so Blaze
-// fails loudly instead of sending another Command.
 #[test]
-#[should_panic(
-    expected = "blaze: not ported yet: WindowsOsPathPolicy.postProcessPathStringForExecution \
-                (Windows execution platform //dummy:platform)"
-)]
 fn build_remote_action_executable_path_conforms_to_platform_windows() {
     executable_path_conforms_to_platform(
         Some("@platforms//os:windows"),

@@ -20,6 +20,7 @@
     clippy::if_same_then_else
 )]
 
+pub mod android;
 pub mod apple;
 pub mod bazel_environment;
 pub mod build_info;

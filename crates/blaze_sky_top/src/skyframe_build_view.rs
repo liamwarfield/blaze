@@ -241,12 +241,11 @@ pub fn configure_targets(
     let mut inter_target_conflicts = ActionConflicts::new();
     let mut build_graph_metrics = None;
     // newKeys = ImmutableSet.<ActionLookupKey>builder().addAll(ctKeys).addAll(aspectKeys)
-    let new_keys_count = ct_and_aspect_keys.iter().collect::<IndexSet<_>>().len();
-    if should_check_for_conflicts(
-        check_for_action_conflicts,
-        new_keys_count,
-        skyframe_executor.get_evaluator(),
-    ) {
+    let new_keys: IndexSet<ActionLookupKeyRef> = ct_and_aspect_keys.iter().cloned().collect();
+    if should_check_for_conflicts(check_for_action_conflicts, &new_keys, skyframe_executor) {
+        skyframe_executor.update_conflict_checking_state(|state| {
+            state.largest_top_level_key_set_checked_for_conflicts = new_keys.clone();
+        });
         // This operation is somewhat expensive, so we only do it if the graph might have changed
         // in some way -- either we analyzed a new target or we invalidated an old one or are
         // building targets together that haven't been built before.
@@ -269,6 +268,9 @@ pub fn configure_targets(
         // the metrics travel in the result to their one subscriber (the metrics collector).
         build_graph_metrics = Some(metrics);
         inter_target_conflicts = conflicts_and_stats.conflicts().clone();
+        skyframe_executor
+            .get_progress_receiver()
+            .clear_some_action_lookup_value_evaluated();
     }
 
     // Intra-target conflict would mean an error in evaluationResult.
@@ -310,6 +312,9 @@ pub fn configure_targets(
         action_conflicts.put(action, exception.clone());
     }
     let found_action_conflict_in_latest_check = !action_conflicts.is_empty();
+    skyframe_executor.update_conflict_checking_state(|state| {
+        state.found_action_conflict_in_latest_check = found_action_conflict_in_latest_check;
+    });
     let mut cts_with_action_conflicts: Vec<ConfiguredTarget> = Vec::new();
     let mut no_keep_going_exception_due_to_conflict: Option<ViewCreationFailedException> = None;
     // Sometimes there are action conflicts, but the actions aren't actually required to run by
@@ -520,19 +525,81 @@ fn make_artifact_conflict_analysis_failed_cause(
     }
 }
 
-/// `shouldCheckForConflicts`: a build request checks unless it opted out (cquery).
+/// The fields of `SkyframeBuildView` that decide whether the next build checks for action
+/// conflicts. Java's build view lives as long as the server; Blaze keeps them in the server's
+/// incremental state ([`SkyframeExecutor::conflict_checking_state`]).
+// Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:170 SkyframeBuildView.largestTopLevelKeySetCheckedForConflicts
+// Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:172 SkyframeBuildView.foundActionConflictInLatestCheck
+#[derive(Clone, Default, Debug)]
+pub struct ConflictCheckingState {
+    pub largest_top_level_key_set_checked_for_conflicts: IndexSet<ActionLookupKeyRef>,
+    pub found_action_conflict_in_latest_check: bool,
+}
+
+/// Whether `ActionLookupValueProgressReceiver.evaluated` sets `someActionLookupValueEvaluated`
+/// for a successfully evaluated, changed node of an `ActionLookupKey`: the value is an
+/// `ActionLookupValue`, owned by the node (not a delegating configured-target node) and not the
+/// aspect of an alias target.
+// Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:1481 ActionLookupValueProgressReceiver.evaluated
+pub(crate) fn evaluated_action_lookup_value(key: &SkyKey, value: &SkyValue) -> bool {
+    if let Some(ct_key) = key.downcast::<ConfiguredTargetKey>() {
+        let value = value
+            .clone()
+            .downcast::<ConfiguredTargetValue>()
+            .unwrap_or_else(|_| panic!("CONFIGURED_TARGET value of {:?}", key));
+        if ct_key.get_configuration_key().cloned()
+            != value.get_configured_target().get_configuration_key()
+        {
+            // The node entry performs delegation and doesn't own the value. Skips it to avoid
+            // overcounting.
+            return false;
+        }
+    }
+    if key.function_name() == ASPECT {
+        let value = value
+            .clone()
+            .downcast::<AspectValue>()
+            .unwrap_or_else(|_| panic!("ASPECT value of {:?}", key));
+        if AspectValue::is_for_alias_target(&value) {
+            // Created actions will be counted from {@link AspectValue} on the original target.
+            return false;
+        }
+    }
+    // newValue instanceof ActionLookupValue
+    action_lookup_value_actions(key, value).is_some()
+}
+
+/// `shouldCheckForConflicts(specifiedValueInRequest, newKeys)`.
 ///
-/// PORT: Java's `someActionLookupValueEvaluated` is set by the progress receiver; the command's
-/// evaluator is fresh, so it is true iff the graph holds a rule configured target.
-/// `dirtiedActionLookupKeys` and `foundActionConflictInLatestCheck` are empty / false in a fresh
-/// process, and `largestTopLevelKeySetCheckedForConflicts` is the empty set, so its
-/// `containsAll(newKeys)` is false for any non-empty `newKeys` (analysis review R2-7: e.g.
-/// `build //pkg:a.txt` of a source file still runs the traversal and reports graph metrics).
+/// PORT: `someActionLookupValueEvaluated` and `dirtiedActionLookupKeys` are kept by the
+/// command's progress receiver (`SkyframeProgressReceiver`), which is created with the command's
+/// executor: the invalidation and evaluation of this build report to it. Without a receiver (a
+/// command that neither executes nor keeps its graph) both read as false and empty, as in a
+/// fresh build view.
 // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:1254 SkyframeBuildView.shouldCheckForConflicts
 fn should_check_for_conflicts(
     specified_value_in_request: bool,
-    new_keys_count: usize,
-    evaluator: &Evaluator,
+    new_keys: &IndexSet<ActionLookupKeyRef>,
+    skyframe_executor: &SkyframeExecutor,
+) -> bool {
+    let progress_receiver = skyframe_executor.get_progress_receiver();
+    should_check_for_conflicts_with(
+        specified_value_in_request,
+        new_keys,
+        progress_receiver.some_action_lookup_value_evaluated(),
+        progress_receiver.has_dirtied_action_lookup_keys(),
+        &skyframe_executor.conflict_checking_state(),
+    )
+}
+
+/// The body of `shouldCheckForConflicts` over the build view's fields.
+// Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:1254 SkyframeBuildView.shouldCheckForConflicts
+fn should_check_for_conflicts_with(
+    specified_value_in_request: bool,
+    new_keys: &IndexSet<ActionLookupKeyRef>,
+    some_action_lookup_value_evaluated: bool,
+    has_dirtied_action_lookup_keys: bool,
+    state: &ConflictCheckingState,
 ) -> bool {
     if !specified_value_in_request {
         // A build request by default enables action conflict checking, except for some cases e.g.
@@ -540,36 +607,56 @@ fn should_check_for_conflicts(
         return false;
     }
 
-    // A top-level target was added and may introduce a conflict, or a top-level target was
-    // recomputed and may introduce or resolve a conflict.
-    let some_action_lookup_value_evaluated =
-        evaluator.get_all_keys_for_testing().iter().any(|key| {
-            if key.function_name() == ASPECT {
-                // An AspectValue is an ActionLookupValue, except for an alias target's.
-                return evaluator
-                    .get_existing_value(key)
-                    .and_then(|v| v.downcast::<AspectValue>().ok())
-                    .is_some_and(|v| !AspectValue::is_for_alias_target(&v));
-            }
-            if key.function_name() == TOP_LEVEL_ASPECTS {
-                return evaluator.get_existing_value(key).is_some();
-            }
-            key.downcast::<ConfiguredTargetKey>().is_some()
-                && evaluator
-                    .get_existing_value(key)
-                    .and_then(|v| v.downcast::<ConfiguredTargetValue>().ok())
-                    .is_some_and(|v| matches!(v.get_configured_target(), ConfiguredTarget::Rule(_)))
-        });
     if some_action_lookup_value_evaluated {
+        // A top-level target was added and may introduce a conflict, or a top-level target was
+        // recomputed and may introduce or resolve a conflict.
         return true;
     }
 
-    // Java: !largestTopLevelKeySetCheckedForConflicts.containsAll(newKeys), with the empty set
-    // of a fresh process.
-    if new_keys_count > 0 {
+    if has_dirtied_action_lookup_keys {
+        // No target was (re)computed but at least one was dirtied.
+        // Example: (//:x //foo:y) are built, and in conflict (//:x creates foo/C and //foo:y
+        // creates C). Then y is removed from foo/BUILD and only //:x is built, so //foo:y is
+        // dirtied but not recomputed, and no other nodes are recomputed (and none are deleted).
+        // Still we must do the conflict checking because previously there was a conflict but now
+        // there isn't.
         return true;
     }
 
+    if state.found_action_conflict_in_latest_check {
+        // Example sequence:
+        // 1.  Build (x y z), and there is a conflict. We store (x y z) as the largest checked key
+        //     set, and record the fact that there were bad actions.
+        // 2.  Null-build (x z), so we don't evaluate or dirty anything, but because we know there
+        //     was some conflict last time but don't know exactly which targets conflicted, it
+        //     could have been (x z), so we now check again. The value of
+        //     foundActionConflictInLatestCheck would then be updated for the next build, based on
+        //     the result of this check.
+        return true;
+    }
+
+    if !new_keys.is_subset(&state.largest_top_level_key_set_checked_for_conflicts) {
+        // Example sequence:
+        // 1.  Build (x y z), and there is a conflict. We store (x y z) as the largest checked key
+        //     set, and record the fact that there were bad actions.
+        // 2.  Null-build (x z), so we don't evaluate or dirty anything, but we check again for
+        //     conflict because foundActionConflictInLatestCheck is true, and store (x z) as the
+        //     largest checked key set.
+        // 3.  Null-build (y z), so again we don't evaluate or dirty anything, and the previous
+        //     build had no conflicts, so no other condition is true. But because (y z) is not a
+        //     subset of (x z) and we only keep the most recent largest checked key set, we don't
+        //     know if (y z) are conflict free, so we check.
+        return true;
+    }
+
+    // We believe the conditions above are correct in the sense that we always check for
+    // conflicts when we have to. But they are incomplete, so we sometimes check for conflicts
+    // even if we wouldn't have to. (See the Java for the examples.)
+    //
+    // Case when we DON'T need to re-check:
+    // - a configured target is deleted. Deletion can only resolve conflicts, not introduce any,
+    //   and if the previous build had a conflict then foundActionConflictInLatestCheck would be
+    //   true, and if the previous build had no conflict then deleting a CT won't change that.
     false
 }
 
@@ -1010,6 +1097,9 @@ pub struct MergedAnalysisAndExecutionArgs<'a> {
     pub build_driver_key_test_context: crate::execution_seam::BuildDriverKeyTestContext,
     /// `request.getBuildOptions().skymeldAnalysisOverlapPercentage`.
     pub skymeld_analysis_overlap_percentage: i32,
+    /// The components of the build's `TopLevelArtifactContext` that `BuildDriverKey.hashCode`
+    /// reads besides the output groups (the error map's Java order).
+    pub top_level_artifact_context_flags: crate::java_result_map_order::TopLevelArtifactContextFlags,
     /// `skyframeExecutor.tracksStateForIncrementality()` (the command's
     /// `decideKeepIncrementalState`).
     pub tracks_state_for_incrementality: bool,
@@ -1122,19 +1212,6 @@ fn evaluate_build_driver_keys(
     skyframe_executor.get_evaluator().evaluate(&roots, &ctx)
 }
 
-/// `shouldCheckForConflicts(checkForActionConflicts, newKeys)` of `analyzeAndExecuteTargets`.
-fn should_check_for_conflicts_skymeld(
-    skyframe_executor: &SkyframeExecutor,
-    check_for_action_conflicts: bool,
-    new_keys_count: usize,
-) -> bool {
-    should_check_for_conflicts(
-        check_for_action_conflicts,
-        new_keys_count,
-        skyframe_executor.get_evaluator(),
-    )
-}
-
 /// Performs analysis & execution of the CTs and aspects with Skyframe.
 ///
 /// In case of error: --nokeep_going will eventually throw a ViewCreationFailedException, whereas
@@ -1166,7 +1243,7 @@ pub fn analyze_and_execute_targets(
     let top_level_artifact_context = &args.top_level_artifact_context_output_groups;
 
     // ImmutableSet<ActionLookupKey> newKeys = ctKeys ∪ topLevelAspectsKeys
-    let new_keys_count = ct_keys
+    let new_keys: IndexSet<ActionLookupKeyRef> = ct_keys
         .iter()
         .map(|k| ActionLookupKeyRef::new(k.clone()))
         .chain(
@@ -1174,8 +1251,7 @@ pub fn analyze_and_execute_targets(
                 .iter()
                 .map(|k| ActionLookupKeyRef::new(k.clone())),
         )
-        .collect::<IndexSet<_>>()
-        .len();
+        .collect();
 
     let workspace_status_artifacts =
         skyframe_executor.get_workspace_status_artifacts(event_handler.clone())?;
@@ -1229,13 +1305,6 @@ pub fn analyze_and_execute_targets(
         .collect::<IndexSet<_>>()
         .into_iter()
         .collect();
-    args.build_result_listener.set_top_level_keys(
-        build_driver_ct_keys
-            .iter()
-            .chain(&build_driver_aspect_keys)
-            .cloned()
-            .collect(),
-    );
     let mut detailed_exit_codes: Vec<Option<blaze_util::DetailedExitCode>> = Vec::new();
     // Sets.union(buildDriverCTKeys, buildDriverAspectKeys)
     let top_level_keys: std::collections::HashSet<BuildDriverKey> = build_driver_ct_keys
@@ -1244,20 +1313,16 @@ pub fn analyze_and_execute_targets(
         .cloned()
         .collect();
 
-    let should_check_for_conflicts = should_check_for_conflicts_skymeld(
-        skyframe_executor,
-        check_for_action_conflicts,
-        new_keys_count,
-    );
-    let conflict_checking_mode = if should_check_for_conflicts {
-        if args.tracks_state_for_incrementality {
-            ConflictCheckingMode::WITH_TRAVERSAL
+    let conflict_checking_mode =
+        if should_check_for_conflicts(check_for_action_conflicts, &new_keys, skyframe_executor) {
+            if args.tracks_state_for_incrementality {
+                ConflictCheckingMode::WITH_TRAVERSAL
+            } else {
+                ConflictCheckingMode::UPON_CONFIGURED_OBJECT_CREATION
+            }
         } else {
-            ConflictCheckingMode::UPON_CONFIGURED_OBJECT_CREATION
-        }
-    } else {
-        ConflictCheckingMode::NONE
-    };
+            ConflictCheckingMode::NONE
+        };
     execution_seam::set_conflict_checking_mode_in_this_build(conflict_checking_mode);
 
     // The execution tasks wait for the go-ahead of the watcher (MultiThreadPoolsQuiescingExecutor
@@ -1337,8 +1402,17 @@ pub fn analyze_and_execute_targets(
             execution_seam::clear_incremental_artifact_conflict_finding_states();
             blaze_sky_exec::build_driver_function::BuildDriverFunction::reset_states();
             execution_seam::set_test_type_resolver(None);
-            // PORT: skipped, largestTopLevelKeySetCheckedForConflicts and
-            // someActionLookupValueEvaluated: `should_check_for_conflicts` reads the graph.
+            // These attributes affect whether conflict checking will be done during the next
+            // build.
+            if should_check_for_conflicts(check_for_action_conflicts, &new_keys, skyframe_executor)
+            {
+                skyframe_executor.update_conflict_checking_state(|state| {
+                    state.largest_top_level_key_set_checked_for_conflicts = new_keys.clone();
+                });
+            }
+            skyframe_executor
+                .get_progress_receiver()
+                .clear_some_action_lookup_value_evaluated();
             evaluated?
         };
 
@@ -1362,7 +1436,11 @@ pub fn analyze_and_execute_targets(
             // /* exclusiveTesting= */ true)
             for key in &exclusive_tests_to_run {
                 let test_completion_key = blaze_sky_exec::keys::TestCompletionKey {
-                    configured_target_key: key.action_lookup_key.clone(),
+                    configured_target_key: execution_seam::completion_configured_target_key(
+                        skyframe_executor.get_evaluator(),
+                        key,
+                    )
+                    .expect("an exclusive test to run was analyzed"),
                     output_groups: key.output_groups.clone(),
                     exclusive_testing: true,
                 };
@@ -1381,6 +1459,7 @@ pub fn analyze_and_execute_targets(
                             skyframe_executor.get_cycles_reporter(),
                             &event_handler,
                             keep_going,
+                            &args.top_level_artifact_context_flags,
                         )?
                         .execution_detailed_exit_code()
                         .cloned(),
@@ -1415,6 +1494,7 @@ pub fn analyze_and_execute_targets(
                         skyframe_executor.get_cycles_reporter(),
                         &event_handler,
                         keep_going,
+                        &args.top_level_artifact_context_flags,
                     )?
                     .execution_detailed_exit_code()
                     .cloned(),
@@ -1482,6 +1562,7 @@ pub fn analyze_and_execute_targets(
         skyframe_executor.get_cycles_reporter(),
         &event_handler,
         keep_going,
+        &args.top_level_artifact_context_flags,
     )?;
     detailed_exit_codes.push(
         error_processing_result
@@ -1491,6 +1572,9 @@ pub fn analyze_and_execute_targets(
 
     let found_action_conflict_in_latest_check =
         !error_processing_result.action_conflicts().is_empty();
+    skyframe_executor.update_conflict_checking_state(|state| {
+        state.found_action_conflict_in_latest_check = found_action_conflict_in_latest_check;
+    });
     let top_level_action_conflict_report = if found_action_conflict_in_latest_check {
         Some(handle_action_conflicts(
             skyframe_executor,
@@ -1564,9 +1648,16 @@ impl blaze_events::Postable for AnalysisPhaseCompleteStatsEvent {}
 /// PORT: `AnalysisGraphStatsEvent` and the counters of `AnalysisPhaseCompleteEvent` reach their
 /// one subscriber (the metrics collector) through the analysis result
 /// (`build_graph_metrics`, `analysis_phase_complete_stats`); the `AnalysisPhaseCompleteEvent`
-/// itself (the UI's) is posted here. `shouldDiscardAnalysisCache` (`clearAnalysisCache`: a heap
-/// optimization) is the incremental module's, at the end of the command
-/// (crate::incremental); `clearSyscallCache` and `enableAnalysis(false)` have no port.
+/// itself (the UI's) is posted here.
+///
+/// PORT: `if (shouldDiscardAnalysisCache) clearAnalysisCache(...)`: the observable effects of
+/// `clearAnalysisCache` (`skyframeAnalysisWasDiscarded` and `lastAnalysisDiscarded`, which make
+/// the next build print "--discard_analysis_cache was used in the previous build, discarding
+/// analysis cache." and analyse again) are set when the command gives its graph back
+/// (`SkyframeIncrementalState::put_back`, crate::incremental); with one graph per command there
+/// is no next build on the graph. The values themselves are not cleared mid-build: that is
+/// Java's heap optimization (DiscardType `ANALYSIS_REFS_ONLY` / `ALL`), and the next command
+/// deletes the same nodes. `clearSyscallCache` and `enableAnalysis(false)` have no port.
 // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:910 SkyframeBuildView.analysisFinishedCallback
 #[allow(clippy::too_many_arguments)]
 fn analysis_finished_callback(
@@ -1929,18 +2020,101 @@ fn get_successful_aspect_map(
 
 #[cfg(test)]
 mod should_check_for_conflicts_tests {
-    use super::should_check_for_conflicts;
+    use super::{ConflictCheckingState, should_check_for_conflicts_with};
+    use blaze_actions::ActionLookupKeyRef;
+    use indexmap::IndexSet;
+
+    fn keys(labels: &[&str]) -> IndexSet<ActionLookupKeyRef> {
+        labels
+            .iter()
+            .map(|l| {
+                ActionLookupKeyRef::new(
+                    blaze_analysis::configured_target_key::ConfiguredTargetKey::builder()
+                        .set_label(blaze_cmdline::Label::parse_canonical(l).unwrap())
+                        .build(),
+                )
+            })
+            .collect()
+    }
 
     // Java SkyframeBuildView.shouldCheckForConflicts on a fresh SkyframeBuildView (empty
-    // largestTopLevelKeySetCheckedForConflicts, nothing dirtied, no earlier conflict) and a graph
-    // without rule configured targets (e.g. `build //pkg:a.txt` of a source file): true for any
+    // largestTopLevelKeySetCheckedForConflicts, nothing dirtied, no earlier conflict) and no
+    // action lookup value evaluated (e.g. `build //pkg:a.txt` of a source file): true for any
     // non-empty key set, false for none or when the request opts out (analysis review R2-7).
     #[test]
     fn fresh_view_checks_any_non_empty_key_set() {
-        let evaluator = blaze_skyframe::EvaluatorBuilder::new().build();
-        assert!(should_check_for_conflicts(true, 1, &evaluator));
-        assert!(!should_check_for_conflicts(true, 0, &evaluator));
-        assert!(!should_check_for_conflicts(false, 1, &evaluator));
+        let fresh = ConflictCheckingState::default();
+        assert!(should_check_for_conflicts_with(
+            true,
+            &keys(&["//:x"]),
+            false,
+            false,
+            &fresh
+        ));
+        assert!(!should_check_for_conflicts_with(
+            true,
+            &keys(&[]),
+            false,
+            false,
+            &fresh
+        ));
+        assert!(!should_check_for_conflicts_with(
+            false,
+            &keys(&["//:x"]),
+            true,
+            true,
+            &fresh
+        ));
+    }
+
+    // The example sequences of the Java comments: after (x y z) was checked without a conflict,
+    // a null build of (x z) does not check, (x w) does; an evaluated or dirtied action lookup
+    // value or a conflict found in the latest check always checks.
+    #[test]
+    fn kept_view_checks_only_when_needed() {
+        let checked = ConflictCheckingState {
+            largest_top_level_key_set_checked_for_conflicts: keys(&["//:x", "//:y", "//:z"]),
+            found_action_conflict_in_latest_check: false,
+        };
+        assert!(!should_check_for_conflicts_with(
+            true,
+            &keys(&["//:x", "//:z"]),
+            false,
+            false,
+            &checked
+        ));
+        assert!(should_check_for_conflicts_with(
+            true,
+            &keys(&["//:x", "//:w"]),
+            false,
+            false,
+            &checked
+        ));
+        assert!(should_check_for_conflicts_with(
+            true,
+            &keys(&["//:x"]),
+            true,
+            false,
+            &checked
+        ));
+        assert!(should_check_for_conflicts_with(
+            true,
+            &keys(&["//:x"]),
+            false,
+            true,
+            &checked
+        ));
+        let conflicted = ConflictCheckingState {
+            found_action_conflict_in_latest_check: true,
+            ..checked
+        };
+        assert!(should_check_for_conflicts_with(
+            true,
+            &keys(&["//:x"]),
+            false,
+            false,
+            &conflicted
+        ));
     }
 }
 

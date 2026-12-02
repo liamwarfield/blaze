@@ -73,12 +73,11 @@ impl ByteStreamUploader {
         digest_function: digest_function::Value,
     ) -> ByteStreamUploader {
         let opened_file_permits = if maximum_open_files != -1 {
-            if maximum_open_files < 0 {
-                blaze_util::unported!(
-                    "ByteStreamUploader.<init> (java.util.concurrent.Semaphore with a negative number of permits)"
-                );
-            }
-            Some(Semaphore::new(maximum_open_files as usize))
+            // `new Semaphore(maximumOpenFiles)`. A negative count (-2 and below) never grants
+            // an `acquire()`: permits come back only through the `release()` of an upload that
+            // acquired one, so it behaves as a semaphore of none (every file upload waits, as in
+            // Java).
+            Some(Semaphore::new(maximum_open_files.max(0) as usize))
         } else {
             None
         };

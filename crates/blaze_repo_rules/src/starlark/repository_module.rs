@@ -349,8 +349,8 @@ fn get_repo_rule(
     // `data`, which the exported `repository_rule` value on that same heap holds, so an owning
     // handle would make the heap own itself and it would never be freed. The holders of the
     // `RepoRule` own the heap instead (decision D7, amended 2026-11-26): a `RepoDefinition` owns
-    // the heap of the module the rule was looked up in (`RepoDefinition::module_heap`, which
-    // references the defining module through its loads), a module extension runner holds the
+    // the heap of the module the rule was looked up in (`RepoDefinition::owned_heaps`, which
+    // reference the defining module through its loads), a module extension runner holds the
     // `BzlLoadValue`, and the exported value lives on the heap itself.
     // SAFETY: `implementation` is reachable from the defining module's frozen heap (it is a
     // field of the exported `repository_rule` value, frozen with that module), which every

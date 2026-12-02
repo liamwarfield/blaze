@@ -9,12 +9,12 @@
 //!
 //! | call | Java |
 //! |---|---|
-//! | [`BepCommandSupport::before_command`] | `BuildEventServiceModule.beforeCommand`, `MetricsModule.beforeCommand`, `CommandEnvironment.beforeCommand` (`BuildMetadataEvent`, `GotOptionsEvent`) and `BlazeCommandDispatcher.execExclusively` (the command-line events) |
+//! | [`BepCommandSupport::before_command`] | `BuildEventServiceModule.beforeCommand`, `CommandEnvironment.beforeCommand` (`BuildMetadataEvent`, `GotOptionsEvent`) and `BlazeCommandDispatcher.execExclusively` (the command-line events) |
 //! | [`BepCommandSupport::build_starting`] | `BuildTool.buildTargets` (`BuildStartingEvent`) |
-//! | [`BepCommandSupport::analysis_complete`] | `TargetPatternPhaseFunction` (`TargetParsingCompleteEvent`), `BuildTool.buildTargets` (`ExecRootEvent`, `ReleaseReplaceableBuildEvent`), `AnalysisPhaseRunner` (`AnalysisPhaseStartedEvent`, `AnalysisPhaseCompleteEvent`, `AnalysisGraphStatsEvent`), `BuildView.update` (top-level configuration), `SkyframeExecutor.configureTargets` (`TargetConfiguredEvent`) |
+//! | [`BepCommandSupport::analysis_complete`] | `TargetPatternPhaseFunction` (`TargetParsingCompleteEvent`), `BuildTool.buildTargets` (`ExecRootEvent`, `ReleaseReplaceableBuildEvent`), `BuildView.update` (top-level configuration), `SkyframeExecutor.configureTargets` (`TargetConfiguredEvent`) |
 //! | [`BepCommandSupport::convenience_symlinks_identified`] | `ExecutionTool.handleConvenienceSymlinks` |
 //! | [`BepCommandSupport::build_complete`] | `BuildTool.stopRequest` (`BuildCompleteEvent`, `BuildToolLogs`), `BuildSummaryStatsModule.buildComplete` (tool log values), `UiEventHandler.buildComplete` (the progress bar while the BEP transports are open) |
-//! | [`BepCommandSupport::command_precomplete`] | `MetricsCollector.onCommandPrecompleteEvent` (`BuildMetricsEvent`) |
+//! | [`MetricsCommandSupport::command_precomplete`] | `MetricsCollector.onCommandPrecompleteEvent` (`BuildMetricsEvent`) |
 //! | [`BepCommandSupport::after_command`] | `BuildEventServiceModule.afterCommand` |
 //!
 //! Events posted during the command by other crates reach the streamer through the subscriber
@@ -2241,9 +2241,9 @@ impl BepCommandSupport {
     }
 }
 
-/// `AnalysisPhaseStartedEvent`, `AnalysisPhaseCompleteEvent` (`stats`: `None` when it was not
-/// posted) and `AnalysisGraphStatsEvent` as the `MetricsCollector` receives them.
-// Java: com/google/devtools/build/lib/metrics/MetricsCollector.java:145 MetricsCollector.logAnalysisStartingEvent
+/// `AnalysisPhaseCompleteEvent` (`stats`: `None` when it was not posted) and
+/// `AnalysisGraphStatsEvent` as the `MetricsCollector` receives them. (`AnalysisPhaseStartedEvent`
+/// is a bus event posted by `BuildView.update`, see [`MetricsSubscriber`].)
 fn log_analysis_metrics(
     metrics: &MetricsCollector,
     stats: Option<&blaze_sky_top::build_view::AnalysisPhaseCompleteStats>,
@@ -2251,7 +2251,6 @@ fn log_analysis_metrics(
         &blaze_protos::build_event_stream::build_metrics::BuildGraphMetrics,
     >,
 ) {
-    metrics.log_analysis_starting_event();
     let Some(stats) = stats else {
         return;
     };
@@ -3276,8 +3275,8 @@ impl MetricsCommandSupport {
 }
 
 impl BuildEventHooks for MetricsCommandSupport {
-    /// `AnalysisPhaseStartedEvent`, `AnalysisPhaseCompleteEvent` and `AnalysisGraphStatsEvent`
-    /// as the `MetricsCollector` receives them, on the path without merged analysis and
+    /// `AnalysisPhaseCompleteEvent` and `AnalysisGraphStatsEvent` as the `MetricsCollector`
+    /// receives them, on the path without merged analysis and
     /// execution (with it they arrive with the `AnalysisPhaseCompleteStatsEvent` of
     /// `analysisFinishedCallback`, see [`MetricsSubscriber`]).
     ///
@@ -3318,6 +3317,15 @@ struct MetricsSubscriber {
 impl EventBus for MetricsSubscriber {
     fn post(&self, event: Arc<dyn Postable>) {
         let shared = &self.shared;
+        if downcast_event::<
+            blaze_analysis::analysis_phase_started_event::AnalysisPhaseStartedEvent,
+        >(&event)
+        .is_some()
+        {
+            // Java: com/google/devtools/build/lib/metrics/MetricsCollector.java:145 MetricsCollector.logAnalysisStartingEvent
+            shared.metrics.log_analysis_starting_event();
+            return;
+        }
         if let Some(e) = downcast_event::<ActionCompletionEvent>(&event) {
             // Java: com/google/devtools/build/lib/metrics/MetricsCollector.java:240 MetricsCollector.onActionComplete
             // `getRelativeActionStartTimeNanos()` is a BlazeClock.nanoTime() reading.

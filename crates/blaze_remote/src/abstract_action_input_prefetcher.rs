@@ -558,7 +558,7 @@ fn blaze_artifact(input: &dyn ActionInput) -> Option<&BlazeArtifact> {
     match input.as_any().downcast_ref::<BlazeArtifact>() {
         Some(artifact) => Some(artifact),
         None => blaze_util::unported!(
-            "AbstractActionInputPrefetcher (missing hook: Artifact.getPath() / instanceof TreeFileArtifact on blaze_exec::actions::Artifact; the input is not a blaze_actions::Artifact)"
+            "AbstractActionInputPrefetcher (an artifact input that is not a blaze_actions::Artifact: only test doubles and the replay tools; unreachable in a build)"
         ),
     }
 }

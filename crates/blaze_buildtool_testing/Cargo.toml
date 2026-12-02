@@ -17,6 +17,8 @@ blaze_actions = { path = "../blaze_actions" }
 blaze_exec = { path = "../blaze_exec" }
 blaze_sky_exec = { path = "../blaze_sky_exec" }
 blaze_shell = { path = "../blaze_shell" }
+blaze_collect = { path = "../blaze_collect" }
+blaze_util = { path = "../blaze_util" }
 indexmap.workspace = true
 parking_lot.workspace = true
 tempfile.workspace = true

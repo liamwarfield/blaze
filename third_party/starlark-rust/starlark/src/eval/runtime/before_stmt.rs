@@ -29,6 +29,9 @@ pub(crate) struct BeforeStmt<'a, 'e: 'a> {
     /// even if no `before_stmt` functions are registered.
     /// This is needed when compiling dependencies of a file to be profiled.
     pub(crate) instrument: bool,
+    /// BLAZE PATCH 0070: compile one statement mark before every source statement (Java
+    /// `Eval.exec` calls the debugger before each statement), and no other marks.
+    pub(crate) java_statements: bool, // BLAZE PATCH 0070
 }
 
 /// This is used by DAP, and it is not public API.

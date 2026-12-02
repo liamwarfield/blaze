@@ -113,6 +113,10 @@ pub struct ExecutionToolConfig {
     /// in module order (none in the `blaze` binary; a test's modules).
     // Java: com/google/devtools/build/lib/runtime/BlazeModule.java:329 BlazeModule.registerSpawnStrategies
     pub module_spawn_strategy_registrations: Vec<ModuleSpawnStrategyRegistration>,
+    /// The `registerActionContexts` of the runtime's other modules, in module order (after
+    /// Bazel's built-in modules, whose contexts the execution tool registers itself).
+    pub module_action_context_registrations:
+        Vec<blaze_exec::exec::executor_setup::ModuleActionContextRegistration>,
 }
 
 /// `BuildSummaryStatsModule` + the `UiStateTracker` counters, as an event-bus subscriber.
@@ -389,6 +393,8 @@ pub struct PreparedExecution {
     /// `--nouse_action_cache`.
     pub action_cache: Option<Arc<dyn ActionCache>>,
     pub action_cache_checker: Arc<ActionCacheChecker>,
+    /// The command's resource manager (`CommandEnvironment.getLocalResourceManager`).
+    pub resource_manager: Arc<ResourceManager>,
     /// The `AbruptExitException` of `SpawnStrategyRegistry.Builder.build` (an unknown or
     /// unsandboxed strategy in `--spawn_strategy`, `--strategy`, `--strategy_regexp`, ...),
     /// which Java's `ExecutionTool.<init>` throws. The executor then has no spawn strategy
@@ -665,6 +671,15 @@ pub fn prepare_for_execution_with_action_cache(
             contexts.register_raw(type_id, ctx);
         }
     }
+    // The other modules' registerActionContexts, after RemoteModule's (module order); the last
+    // context registered for a type wins.
+    // Java: com/google/devtools/build/lib/exec/ModuleActionContextRegistry.java:66 ModuleActionContextRegistry.getContext
+    for registration in &config.module_action_context_registrations {
+        registration(
+            &mut |type_id, ctx| contexts.register_raw(type_id, ctx),
+            &env,
+        );
+    }
     register_contexts(&mut contexts, &env);
     let mut executor = SkyframeActionExecutor::new(SkyframeActionExecutorConfig {
         exec_root: config.exec_root.clone(),
@@ -708,12 +723,14 @@ pub fn prepare_for_execution_with_action_cache(
         executor = executor.with_archived_artifacts_mnemonics_filter(filter.clone());
     }
     let executor = Arc::new(executor);
+    let resource_manager = env.resource_manager.clone();
     Ok(PreparedExecution {
         executor,
         sandbox_module,
         spawn_log_context,
         action_cache,
         action_cache_checker,
+        resource_manager,
         spawn_strategy_registry_error,
     })
 }
@@ -764,6 +781,15 @@ fn start_build(config: &ExecutionToolConfig) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// `outputService.finalizeBuild(buildSuccessful)` of the command's output service (see
+/// [`start_build`]): both `RemoteOutputService` and `LocalOutputService` leave it empty
+/// (`BazelOutputService`, the only one that acts, fails at setup: `RemoteModule.setup`).
+// Java: com/google/devtools/build/lib/remote/RemoteOutputService.java:158 RemoteOutputService.finalizeBuild
+// Java: com/google/devtools/build/lib/vfs/LocalOutputService.java:89 LocalOutputService.finalizeBuild
+pub fn finalize_build(_build_successful: bool) {
+    // Intentionally left empty.
 }
 
 /// Creates the directory for the actions' stdout/stderr files, deleting an existing one.

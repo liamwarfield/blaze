@@ -208,12 +208,11 @@ impl AnalysisTestResultInfo {
 }
 
 impl fmt::Display for AnalysisTestResultInfo {
-    // Java: StarlarkValue.repr default (Info without repr override).
+    /// `Info.repr` (the class implements `Info`, not `NativeInfo`): `<instance of provider ` +
+    /// `getProvider().getPrintableName()` + `>`.
+    // Java: com/google/devtools/build/lib/packages/Info.java:66 Info.repr
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "<unknown object com.google.devtools.build.lib.analysis.test.AnalysisTestResultInfo>"
-        )
+        write!(f, "<instance of provider AnalysisTestResultInfo>")
     }
 }
 

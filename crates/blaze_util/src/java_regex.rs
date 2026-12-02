@@ -41,9 +41,12 @@
 //!   quantifier choices in Java's order and hands the parts without lookaround to the `regex`
 //!   crate. A lookbehind whose maximum length JDK 25's `TreeInfo` cannot bound (its `int`
 //!   arithmetic included: `(ab)+` overflows, a repeated non-deterministic group is a `Loop`) is
-//!   Java's syntax error; one whose minimum and maximum lengths differ is `unported!` (Java tries
-//!   each start between them, fancy-regex has fixed-width lookbehind only), and so is a
-//!   lookbehind on an input with a supplementary char (Java steps back by UTF-16 units). A
+//!   Java's syntax error. One whose minimum and maximum lengths differ is one fixed-width
+//!   lookbehind per length (Java's `Behind` tries each start between them; see
+//!   `emit_variable_lookbehind`); with more than 1000 lengths (`(?<=a+)`, whose maximum is
+//!   `MAX_REPS`) the pattern is translated for each input length, as no start lies before the
+//!   input. A lookbehind whose body matches more than BMP literals and zero-width assertions
+//!   is `unported!` on an input with a supplementary char (Java steps back by UTF-16 units). A
 //!   quantified lookaround is the assertion once (minimum 1 or more) or nothing (minimum 0), as
 //!   Java's `Curly` stops after a zero-length iteration. [`translate`] and [`compile`] (the
 //!   `regex` crate) refuse lookaround loudly.
@@ -72,7 +75,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, Mutex};
 
 use regex::Regex;
 
@@ -219,6 +222,9 @@ impl Pattern {
             Err(Fail::Syntax(e)) => return Err(e.get_message()),
             Err(Fail::Unported(what)) => unported(pattern, &what),
         };
+        if translation.unported.is_none() && translation.has_wide_lookbehind() {
+            return Ok(Pattern::compile_per_input(pattern, flags, translation));
+        }
         let find_source = translation
             .emit(Mode::Find)
             .unwrap_or_else(|what| unported(pattern, &what));
@@ -242,6 +248,36 @@ impl Pattern {
         })
     }
 
+    /// A pattern with a lookbehind of more than [`MAX_LOOKBEHIND_WIDTHS`] lengths (`(?<=a+)`:
+    /// `TreeInfo` gives a greedy `+` the maximum `MAX_REPS`): Java tries each start back to the
+    /// beginning of the input, so the translation is made for the input's length
+    /// ([`Engine::PerInput`]).
+    fn compile_per_input(pattern: &str, flags: i32, translation: Translation) -> Pattern {
+        let find_span = find_span_issue(&translation.root);
+        let guards = translation.guards;
+        // The constructs that are `unported!` under `matches()` do not depend on the length.
+        let matches_issue = translation.emit_capped(Mode::Matches, 0).err();
+        let translation = Arc::new(translation);
+        let engine = |mode| {
+            Engine::PerInput(Arc::new(PerInput {
+                translation: translation.clone(),
+                mode,
+                engines: Mutex::new(HashMap::new()),
+            }))
+        };
+        Pattern {
+            pattern: pattern.to_string(),
+            flags,
+            find: engine(Mode::Find),
+            matches: match matches_issue {
+                None => Ok(engine(Mode::Matches)),
+                Some(what) => Err(what),
+            },
+            find_span,
+            guards,
+        }
+    }
+
     /// `pattern()`.
     pub fn pattern(&self) -> &str {
         &self.pattern
@@ -262,7 +298,9 @@ impl Pattern {
     pub fn regex(&self) -> &Regex {
         match &self.find {
             Engine::Regex(regex) => regex,
-            Engine::Fancy(_) => unported(&self.pattern, "lookaround through regex::Regex"),
+            Engine::Fancy(_) | Engine::PerInput(_) => {
+                unported(&self.pattern, "lookaround through regex::Regex")
+            }
         }
     }
 
@@ -302,6 +340,40 @@ enum Engine {
     /// A pattern with lookaround: `fancy-regex` runs it by backtracking (Java's order) and
     /// hands the parts without lookaround to the `regex` crate.
     Fancy(fancy_regex::Regex),
+    /// A `Fancy` pattern translated for each input length (see [`Pattern::compile_per_input`]).
+    PerInput(Arc<PerInput>),
+}
+
+/// The translations of a pattern for the input lengths seen so far.
+struct PerInput {
+    translation: Arc<Translation>,
+    mode: Mode,
+    /// By input length in chars.
+    engines: Mutex<HashMap<i32, fancy_regex::Regex>>,
+}
+
+impl PerInput {
+    fn engine(&self, pattern: &str, input: &str) -> fancy_regex::Regex {
+        let cap = i32::try_from(input.chars().count()).unwrap_or(i32::MAX);
+        if let Some(regex) = self.engines.lock().unwrap().get(&cap) {
+            return regex.clone();
+        }
+        let source = self
+            .translation
+            .emit_capped(self.mode, cap)
+            .unwrap_or_else(|what| unported(pattern, &what));
+        let source = match self.mode {
+            Mode::Find => source,
+            Mode::Matches => format!(r"\A(?:{source})\z"),
+        };
+        let regex = match Engine::new(pattern, &source, true) {
+            Ok(Engine::Fancy(regex)) => regex,
+            Ok(_) => unreachable!("a lookaround pattern compiles with fancy-regex"),
+            Err(e) => unported(pattern, &format!("lookaround: {e}")),
+        };
+        self.engines.lock().unwrap().insert(cap, regex.clone());
+        regex
+    }
 }
 
 impl Engine {
@@ -337,6 +409,10 @@ impl Engine {
             Engine::Fancy(regex) => regex
                 .is_match(input)
                 .unwrap_or_else(|e| unported(pattern, &format!("lookaround: {e}"))),
+            Engine::PerInput(per_input) => per_input
+                .engine(pattern, input)
+                .is_match(input)
+                .unwrap_or_else(|e| unported(pattern, &format!("lookaround: {e}"))),
         }
     }
 
@@ -344,6 +420,11 @@ impl Engine {
         match self {
             Engine::Regex(regex) => regex.find(input).map(|m| (m.start(), m.end())),
             Engine::Fancy(regex) => regex
+                .find(input)
+                .unwrap_or_else(|e| unported(pattern, &format!("lookaround: {e}")))
+                .map(|m| (m.start(), m.end())),
+            Engine::PerInput(per_input) => per_input
+                .engine(pattern, input)
                 .find(input)
                 .unwrap_or_else(|e| unported(pattern, &format!("lookaround: {e}")))
                 .map(|m| (m.start(), m.end())),
@@ -376,8 +457,12 @@ struct Guards {
     multiline_caret: bool,
     /// `\b` or `\B`.
     bound: bool,
-    /// A lookbehind: Java's `Behind` steps back by UTF-16 units (`BehindS`, for a pattern with
-    /// a supplementary char, by code points), fancy-regex by chars.
+    /// A lookbehind (`Behind`, not `BehindS`) whose body can match something other than BMP
+    /// literals: Java's `Behind` steps back by UTF-16 units (`BehindS`, chosen when the pattern
+    /// has a supplementary char from the lookbehind on, by code points), fancy-regex by chars. On a body of BMP literals and zero-width assertions they
+    /// agree on every input: a BMP literal matches one UTF-16 unit that is one char, so a start
+    /// `i - w` from which such a body matches up to `i` is `w` chars back as well, and a start
+    /// inside a surrogate pair matches no literal ([`bmp_literals_only`]).
     lookbehind: bool,
 }
 
@@ -483,6 +568,9 @@ enum GroupKind {
     Look {
         behind: bool,
         negative: bool,
+        /// A lookbehind's `TreeInfo` lengths of its body (`rmin`, `rmax` of `Behind`); `(0, 0)`
+        /// for a lookahead.
+        lengths: (i32, i32),
     },
 }
 
@@ -511,13 +599,94 @@ impl Translation {
 
     /// The crate's syntax, or the `unported!` construct.
     fn emit(&self, mode: Mode) -> Result<String, String> {
+        self.emit_capped(mode, i32::MAX)
+    }
+
+    /// [`Translation::emit`] with the lookbehinds of variable length tried up to `cap` chars
+    /// back (an input of `cap` chars has no start further back).
+    fn emit_capped(&self, mode: Mode, cap: i32) -> Result<String, String> {
         if let Some(what) = &self.unported {
             return Err(what.clone());
         }
         let mut out = String::new();
-        emit(&self.root, mode == Mode::Find, &mut out)?;
+        emit_with(&self.root, mode == Mode::Find, true, cap, &mut out)?;
         Ok(out)
     }
+
+    /// Whether a lookbehind of variable length has more than [`MAX_LOOKBEHIND_WIDTHS`] lengths:
+    /// the pattern is then compiled for each input length ([`Engine::PerInput`]).
+    fn has_wide_lookbehind(&self) -> bool {
+        fn wide(node: &Node) -> bool {
+            match node {
+                Node::Raw(_) | Node::Slice(..) => false,
+                Node::Concat(items) | Node::Alt(items) => items.iter().any(wide),
+                Node::Group {
+                    kind:
+                        GroupKind::Look {
+                            behind: true,
+                            lengths: (rmin, rmax),
+                            ..
+                        },
+                    body,
+                } => {
+                    i64::from(*rmax) - i64::from(*rmin) >= i64::from(MAX_LOOKBEHIND_WIDTHS)
+                        || wide(body)
+                }
+                Node::Group { body, .. } | Node::Repeat { body, .. } => wide(body),
+            }
+        }
+        wide(&self.root)
+    }
+}
+
+/// A lookbehind whose body is from `rmin` to `rmax` chars long. Java's `Behind` tries the starts
+/// `j` from `i - rmin` down to `max(i - rmax, from)` and holds when the body matches from `j`
+/// and ends at `i` (`LookBehindEndNode`); `NotBehind` holds when it matches from none.
+/// fancy-regex steps back by a fixed width, so each width `w` is one lookbehind of width `w`,
+/// `(?<=(?=X\k<r>\z)[\s\S]{w})`, where `r` holds the input from `i` on (captured just before):
+/// the body followed by the rest of the input from `i` is the input from `j` exactly when the
+/// body ends at `i`. The body's own groups are not captured (they are not visible, and the body
+/// is repeated). Which start holds first is not visible either: a lookbehind is atomic in both
+/// engines, and its captures are not exposed.
+fn emit_variable_lookbehind(
+    body: &Node,
+    negative: bool,
+    rmin: i32,
+    rmax: i32,
+    cap: i32,
+    out: &mut String,
+) -> Result<(), String> {
+    if i64::from(rmax) - i64::from(rmin) >= i64::from(MAX_LOOKBEHIND_WIDTHS) {
+        return Err(format!(
+            "lookbehind of more than {MAX_LOOKBEHIND_WIDTHS} lengths ({rmin}..{rmax})"
+        ));
+    }
+    if rmax < rmin {
+        // No start to try (the input is shorter than the body): Behind fails, NotBehind holds.
+        if !negative {
+            out.push_str("(?!)");
+        }
+        return Ok(());
+    }
+    // A name no other group of this translation has: its offset in the output.
+    let rest = format!("blaze_lookbehind_rest_{}", out.len());
+    out.push_str(&format!(r"(?=(?P<{rest}>[\s\S]*))"));
+    if !negative {
+        out.push_str("(?:");
+    }
+    for (k, w) in (rmin..=rmax).enumerate() {
+        if k > 0 && !negative {
+            out.push('|');
+        }
+        out.push_str(if negative { "(?<!" } else { "(?<=" });
+        out.push_str("(?=");
+        emit_with(body, false, false, cap, out)?;
+        out.push_str(&format!(r"\k<{rest}>\z)[\s\S]{{{w}}})"));
+    }
+    if !negative {
+        out.push(')');
+    }
+    Ok(())
 }
 
 /// Whether `node` can match the empty string, and if so whether that is its last choice (every
@@ -900,9 +1069,56 @@ fn find_span_issue(node: &Node) -> Option<String> {
     }
 }
 
+/// `Behind`'s widths above which a lookbehind of variable length is `unported!` (its
+/// translation has one lookbehind per width).
+const MAX_LOOKBEHIND_WIDTHS: i32 = 1000;
+
+/// Whether every leaf of `node` (lookarounds included) is a BMP literal char (with its
+/// case-insensitive forms) or a zero-width assertion (see [`Guards::lookbehind`]).
+fn bmp_literals_only(node: &Node) -> bool {
+    fn bmp_literal_text(s: &str) -> bool {
+        let mut rest = s;
+        while !rest.is_empty() {
+            if let Some(r) = rest.strip_prefix('[').or_else(|| rest.strip_prefix(']')) {
+                rest = r;
+                continue;
+            }
+            let Some(r) = rest.strip_prefix(r"\x{") else {
+                return false;
+            };
+            let Some(end) = r.find('}') else {
+                return false;
+            };
+            match u32::from_str_radix(&r[..end], 16) {
+                Ok(c) if c <= 0xFFFF && !is_surrogate(c) => rest = &r[end + 1..],
+                _ => return false,
+            }
+        }
+        true
+    }
+    match node {
+        Node::Raw(s) => s.is_empty() || is_zero_width_assertion(s) || bmp_literal_text(s),
+        Node::Slice(s, _) => bmp_literal_text(s),
+        Node::Concat(items) | Node::Alt(items) => items.iter().all(bmp_literals_only),
+        Node::Group { body, .. } | Node::Repeat { body, .. } => bmp_literals_only(body),
+    }
+}
+
 /// Writes `node`. `tail`: nothing can follow `node` in a match (it ends the pattern through
 /// the ends of unquantified groups and alternatives, and the pattern is used with `find()`).
-fn emit(node: &Node, tail: bool, out: &mut String) -> Result<(), String> {
+///
+/// Without `captures`, groups are written as non-capturing (a lookbehind body that
+/// the translation repeats: its groups are not visible, and a name may be defined once).
+/// `cap`: see [`Translation::emit_capped`].
+fn emit_with(
+    node: &Node,
+    tail: bool,
+    captures: bool,
+    cap: i32,
+    out: &mut String,
+) -> Result<(), String> {
+    let emit =
+        |node: &Node, tail: bool, out: &mut String| emit_with(node, tail, captures, cap, out);
     match node {
         Node::Raw(s) | Node::Slice(s, _) => out.push_str(s),
         Node::Concat(items) => {
@@ -922,6 +1138,7 @@ fn emit(node: &Node, tail: bool, out: &mut String) -> Result<(), String> {
         }
         Node::Group { kind, body } => {
             match kind {
+                GroupKind::Capturing | GroupKind::Named(_) if !captures => out.push_str("(?:"),
                 GroupKind::Capturing => out.push('('),
                 GroupKind::Named(name) => {
                     out.push_str("(?P<");
@@ -936,9 +1153,22 @@ fn emit(node: &Node, tail: bool, out: &mut String) -> Result<(), String> {
                     // The first way the group matches ends the match, as in Java.
                     out.push_str("(?:");
                 }
+                // Behind / NotBehind of variable length: `rmin` < `rmax`.
+                // Java: java/util/regex/Pattern.java Pattern.Behind.match
+                // Java: java/util/regex/Pattern.java Pattern.NotBehind.match
+                GroupKind::Look {
+                    behind: true,
+                    negative,
+                    lengths: (rmin, rmax),
+                } if rmin != rmax => {
+                    emit_variable_lookbehind(body, *negative, *rmin, (*rmax).min(cap), cap, out)?;
+                    return Ok(());
+                }
                 // fancy-regex syntax (see `Translation::lookaround`). The body's match is not
                 // the end of the pattern's match.
-                GroupKind::Look { behind, negative } => {
+                GroupKind::Look {
+                    behind, negative, ..
+                } => {
                     out.push_str(match (behind, negative) {
                         (false, false) => "(?=",
                         (false, true) => "(?!",
@@ -2268,6 +2498,7 @@ impl Parser {
                     kind = GroupKind::Look {
                         behind: false,
                         negative: c == ch('!'),
+                        lengths: (0, 0),
                     };
                 }
                 '>' => {
@@ -2292,6 +2523,7 @@ impl Parser {
                         body = self.expr()?;
                         kind = GroupKind::Named(name);
                     } else {
+                        let start = self.cursor;
                         body = self.expr()?;
                         // TreeInfo: the body's maximum length must be bounded.
                         let mut info = TreeInfo::new();
@@ -2301,20 +2533,35 @@ impl Parser {
                                 "Look-behind group does not have an obvious maximum length",
                             ));
                         }
-                        if info.min_length != info.max_length {
-                            // Java tries each start from `i - minLength` down to
-                            // `i - maxLength` (with these lengths as computed, overflow
-                            // included); fancy-regex has fixed-width lookbehind only.
+                        // Behind tries each start from `i - minLength` down to
+                        // `i - maxLength` (see `emit_with`). A minimum that overflowed to a negative
+                        // `int` makes Java start after `i`.
+                        if info.min_length < 0 {
                             self.mark_unported(format!(
-                                "lookbehind of variable length ({}..{})",
+                                "lookbehind whose minimum length overflows ({})",
+                                info.min_length
+                            ));
+                        } else if info.max_length < info.min_length {
+                            // Java tries no start.
+                            self.mark_unported(format!(
+                                "lookbehind whose maximum length overflows ({}..{})",
                                 info.min_length, info.max_length
                             ));
                         }
                         self.lookaround = true;
-                        self.guards.lookbehind = true;
+                        // findSupplementary(start, patternLength): with a supplementary char
+                        // from here to the end of the pattern, the lookbehind is BehindS
+                        // (NotBehindS), which steps back by code points as fancy-regex does.
+                        let has_supplementary = self.temp[start..self.pattern_length]
+                            .iter()
+                            .any(|&c| c > 0xFFFF || is_surrogate(c));
+                        if !has_supplementary && !bmp_literals_only(&body) {
+                            self.guards.lookbehind = true;
+                        }
                         kind = GroupKind::Look {
                             behind: true,
                             negative: c == ch('!'),
+                            lengths: (info.min_length, info.max_length),
                         };
                     }
                 }

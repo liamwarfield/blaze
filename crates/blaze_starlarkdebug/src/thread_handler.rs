@@ -18,7 +18,7 @@ use blaze_protos::starlark_debugging::{
     Breakpoint, Error as ErrorProto, Frame, PauseReason, PausedThread, Stepping as SteppingProto,
     Value as ValueProto, breakpoint::Condition,
 };
-use blaze_starlark::debug::{self, DebugLocation, ReadyToPause};
+use blaze_starlark::debug::{self, DebugFrameKind, DebugLocation, ReadyToPause};
 use blaze_starlark::file_kind::FileKind;
 use parking_lot::{Mutex, RwLock};
 use starlark::eval::Evaluator;
@@ -33,6 +33,22 @@ use crate::transport::DebugServerTransport;
 // Java: com/google/devtools/build/lib/starlarkdebug/server/DebugRequestException.java:21 DebugRequestException
 #[derive(Debug, Clone)]
 pub struct DebugRequestException(pub String);
+
+/// What a resume request can fail with: a request error, or Java's
+/// `IllegalArgumentException("Unsupported stepping type")` of an unknown stepping value, which
+/// is no `DebugRequestException` and ends the client listener (`StarlarkDebugServer`).
+#[derive(Debug, Clone)]
+pub enum ResumeError {
+    Request(DebugRequestException),
+    // Java: com/google/devtools/build/lib/starlarkdebug/server/DebugEventHelper.java:185 DebugEventHelper.convertSteppingEnum
+    UnsupportedStepping,
+}
+
+impl From<DebugRequestException> for ResumeError {
+    fn from(e: DebugRequestException) -> ResumeError {
+        ResumeError::Request(e)
+    }
+}
 
 /// What the client asks of a paused thread.
 enum Command {
@@ -78,6 +94,11 @@ struct Threads {
     paused_threads: HashMap<i64, PausedThreadState>,
     // Java: com/google/devtools/build/lib/starlarkdebug/server/ThreadHandler.java:101 ThreadHandler.steppingThreads
     stepping_threads: HashMap<i64, ReadyToPause>,
+    /// Threads taken out of `paused_threads` without being released: Java's
+    /// `resumePausedThread` removes the thread before `Debug.stepControl` throws for an unknown
+    /// stepping value, and its semaphore is never released (the thread stays blocked). Keeping
+    /// the channel keeps the thread waiting.
+    unreleased: Vec<mpsc::Sender<Command>>,
 }
 
 /// Handles all thread-related operations of the debug server.
@@ -197,7 +218,7 @@ impl ThreadHandler {
         let ids: Vec<i64> = threads.paused_threads.keys().copied().collect();
         for id in ids {
             // continue-all doesn't support stepping.
-            Self::resume_paused_thread(&mut threads, id, SteppingProto::None);
+            let _ = Self::resume_paused_thread(&mut threads, id, Some(SteppingProto::None));
         }
         threads.stepping_threads.clear();
     }
@@ -205,11 +226,13 @@ impl ThreadHandler {
     /// Unpauses the given thread if it is currently paused. Also unsets {@link
     /// #pauseAllThreads}.
     // Java: com/google/devtools/build/lib/starlarkdebug/server/ThreadHandler.java:184 ThreadHandler.resumeThread
+    ///
+    /// `stepping` is `None` for a value the proto enum does not know (Java `UNRECOGNIZED`).
     pub fn resume_thread(
         &self,
         thread_id: i64,
-        stepping: SteppingProto,
-    ) -> Result<(), DebugRequestException> {
+        stepping: Option<SteppingProto>,
+    ) -> Result<(), ResumeError> {
         // once the user has requested any thread be resumed, don't continue pausing future threads
         self.set_state(DebuggerState::Running);
         let mut threads = self.threads.lock();
@@ -220,24 +243,32 @@ impl ThreadHandler {
         if !threads.paused_threads.contains_key(&thread_id) {
             return Err(DebugRequestException(format!(
                 "Unknown thread {thread_id}: cannot resume."
-            )));
+            ))
+            .into());
         }
-        Self::resume_paused_thread(&mut threads, thread_id, stepping);
-        Ok(())
+        Self::resume_paused_thread(&mut threads, thread_id, stepping)
     }
 
     /// Unpauses a currently-paused thread.
     // Java: com/google/devtools/build/lib/starlarkdebug/server/ThreadHandler.java:204 ThreadHandler.resumePausedThread
-    fn resume_paused_thread(threads: &mut Threads, thread_id: i64, stepping: SteppingProto) {
+    fn resume_paused_thread(
+        threads: &mut Threads,
+        thread_id: i64,
+        stepping: Option<SteppingProto>,
+    ) -> Result<(), ResumeError> {
         let Some(thread) = threads.paused_threads.remove(&thread_id) else {
-            return;
+            return Ok(());
         };
-        if let Some(ready_to_pause) =
-            debug::step_control(thread.depth, event_helper::convert_stepping_enum(stepping))
-        {
+        let Some(stepping) = stepping.map(event_helper::convert_stepping_enum) else {
+            // convertSteppingEnum throws before the semaphore is released.
+            threads.unreleased.push(thread.commands);
+            return Err(ResumeError::UnsupportedStepping);
+        };
+        if let Some(ready_to_pause) = debug::step_control(thread.depth, stepping) {
             threads.stepping_threads.insert(thread_id, ready_to_pause);
         }
         let _ = thread.commands.send(Command::Resume);
+        Ok(())
     }
 
     /// Handles a paused thread's frame, evaluation and children requests.
@@ -336,6 +367,17 @@ impl ThreadHandler {
                 commands,
             },
         );
+        // A failure while this thread answers a request (an unported value) unwinds out of the
+        // pause: the thread is no longer paused.
+        struct Unpause<'h>(&'h ThreadHandler, i64);
+        impl Drop for Unpause<'_> {
+            fn drop(&mut self) {
+                if std::thread::panicking() {
+                    self.0.threads.lock().paused_threads.remove(&self.1);
+                }
+            }
+        }
+        let _unpause = Unpause(self, thread_id);
         // Java: com/google/devtools/build/lib/starlarkdebug/server/ThreadHandler.java:411 ThreadHandler.getPausedThreadProto
         let thread_proto = PausedThread {
             id: thread_id,
@@ -441,15 +483,28 @@ fn list_frames_of<'v>(
     object_map: &mut ThreadObjectMap<'v>,
 ) -> Vec<Frame> {
     let frames = debug::frames(eval, current);
+    let mut locals_by_call = debug::frame_locals(eval);
     let live_file = live_file_of(&frames);
     let mut result = Vec::with_capacity(frames.len());
     for frame in &frames {
-        let locals: Vec<(String, Value<'v>)> = match frame.frame_index {
-            Some(i) => eval.local_variables_at_frame(i).into_iter().collect(),
-            None => Vec::new(),
+        // Java: com/google/devtools/build/lib/starlarkdebug/server/DebugEventHelper.java:144 DebugEventHelper.getScopes
+        let (locals, module_vars) = match frame.kind {
+            // Frame.getLocals of a non-StarlarkFunction is empty, and it has no module.
+            DebugFrameKind::Native => (Vec::new(), Vec::new()),
+            // The toplevel function's locals are comprehension bindings only, out of scope
+            // between statements.
+            DebugFrameKind::TopLevel | DebugFrameKind::Starlark { .. } => {
+                let locals = match frame.kind {
+                    DebugFrameKind::Starlark { call_index } => locals_by_call
+                        .get_mut(call_index)
+                        .and_then(Option::take)
+                        .unwrap_or_default(),
+                    _ => Vec::new(),
+                };
+                let file = frame.location.as_ref().map(|l| l.file.as_str());
+                (locals, module_globals(eval, file, live_file.as_deref()))
+            }
         };
-        let file = frame.location.as_ref().map(|l| l.file.as_str());
-        let module_vars = module_globals(eval, file, live_file.as_deref());
         result.push(event_helper::get_frame_proto(
             object_map,
             &frame.function_name,
@@ -466,7 +521,7 @@ fn list_frames_of<'v>(
 fn live_file_of(frames: &[debug::DebugFrame]) -> Option<String> {
     frames
         .last()
-        .filter(|f| f.frame_index.is_none())
+        .filter(|f| f.kind == DebugFrameKind::TopLevel)
         .and_then(|f| f.location.as_ref())
         .map(|l| l.file.clone())
 }
@@ -474,7 +529,8 @@ fn live_file_of(frames: &[debug::DebugFrame]) -> Option<String> {
 /// `((StarlarkFunction) frame.getFunction()).getModule().getGlobals()`: the bindings of the
 /// module the frame's code belongs to (private ones included; names a `load` binds file-locally
 /// excluded), in binding order; the module being executed when that is the file at the bottom
-/// of the stack, else the frozen module recorded for the file.
+/// of the stack, else the frozen module recorded for the file, with what the debugger's
+/// statements bound in it ([`debug::module_overlay`]).
 // Java: net/starlark/java/eval/Module.java:216 Module.getGlobals
 fn module_globals<'v>(
     eval: &mut Evaluator<'v, '_, '_>,
@@ -504,7 +560,7 @@ fn module_globals<'v>(
             } else {
                 // PORT: a live module exposes only its public values; a private one (`_x`, or a
                 // BUILD file's load binding) is read by evaluating its name in the module
-                // (`Evaluator::eval_statements`), as a debugger statement is.
+                // (starlark patch 0072), as a debugger statement is.
                 private_value(eval, &name)
             };
             if let Some(value) = value {
@@ -512,6 +568,9 @@ fn module_globals<'v>(
             }
         }
         return result;
+    }
+    if let Some(globals) = debug::module_overlay(file) {
+        return globals;
     }
     match debug::module_of_file(file) {
         Some(frozen) => frozen
@@ -529,50 +588,125 @@ fn module_globals<'v>(
     }
 }
 
-/// The value of the live module's private binding `name` (`None` when it has none yet).
-fn private_value<'v>(eval: &mut Evaluator<'v, '_, '_>, name: &str) -> Option<Value<'v>> {
-    let ast = AstModule::parse("<debug eval>", name.to_owned(), &FileKind::Bzl.dialect()).ok()?;
-    eval.eval_statements(ast).ok()
+/// Marks this thread as servicing a client request while it lives (Java
+/// `servicingEvalRequest`): the debugger's own statements never pause.
+struct Servicing(bool);
+
+impl Servicing {
+    fn start() -> Servicing {
+        Servicing(SERVICING_EVAL_REQUEST.with(|s| s.replace(true)))
+    }
 }
 
-/// Evaluates `content` in the module of the innermost Starlark function (its globals; the
-/// frame's locals are not visible, as `Starlark.execFile` of a new file in that module).
+impl Drop for Servicing {
+    fn drop(&mut self) {
+        SERVICING_EVAL_REQUEST.with(|s| s.set(self.0));
+    }
+}
+
+/// The value of the live module's private binding `name` (`None` when it has none yet).
+fn private_value<'v>(eval: &mut Evaluator<'v, '_, '_>, name: &str) -> Option<Value<'v>> {
+    let _servicing = Servicing::start();
+    let ast = AstModule::parse("<debug eval>", name.to_owned(), &FileKind::Bzl.dialect()).ok()?;
+    eval.eval_statements_in_module(ast, None)
+        .ok()
+        .map(|(v, _)| v)
+}
+
+/// Evaluates `content` as a new file in the module of the innermost Starlark function: it sees
+/// that module's globals and predeclared names, not the frame's locals, and its assignments
+/// become globals of that module (starlark patch 0072).
 ///
 /// The statement is first parsed and resolved by Java's front end against that module's
 /// globals and predeclared names, which gives Java's errors (`name 'x' is not defined` for a
-/// name that is only a local of the frame).
-///
-/// PORT: starlark-rust then evaluates the statement in the paused frame
-/// (`Evaluator::eval_statements`), where the frame's locals are visible too: a local that
-/// shadows a global is read as the local (Java reads the global).
+/// name that is only a local of the frame). An evaluation error is Java's
+/// `EvalException.getMessageWithStack()`: the paused thread's frames, then those of the
+/// statement (its top level is `<toplevel>` of `<debug eval>`).
 // Java: com/google/devtools/build/lib/starlarkdebug/server/ThreadHandler.java:307 ThreadHandler.doEvaluate
 fn do_evaluate<'v>(
     eval: &mut Evaluator<'v, '_, '_>,
     current: &DebugLocation,
     content: &str,
 ) -> Result<Value<'v>, String> {
-    struct Servicing;
-    impl Drop for Servicing {
-        fn drop(&mut self) {
-            SERVICING_EVAL_REQUEST.with(|s| s.set(false));
-        }
-    }
-    SERVICING_EVAL_REQUEST.with(|s| s.set(true));
-    let _servicing = Servicing;
+    let _servicing = Servicing::start();
     // TODO(adonovan): opt: don't parse and resolve the expression every time we hit a breakpoint
     // (!).
     let frames = debug::frames(eval, current);
     let live_file = live_file_of(&frames);
     // TODO(adonovan): the module or call frame should be a parameter to doEvaluate.
     // Module.ofInnermostEnclosingStarlarkFunction(thread): the module of the paused statement.
-    let globals: Vec<String> = module_globals(eval, Some(&current.file), live_file.as_deref())
-        .into_iter()
-        .map(|(n, _)| n)
-        .collect();
+    let globals = module_globals(eval, Some(&current.file), live_file.as_deref());
+    let names: Vec<String> = globals.iter().map(|(n, _)| n.clone()).collect();
     let predeclared = debug::predeclared_of_file(&current.file);
-    debug::check_statement(content, &globals, predeclared.as_ref())?;
+    debug::check_statement(content, &names, predeclared.as_ref())?;
     let ast = AstModule::parse("<debug eval>", content.to_owned(), &FileKind::Bzl.dialect())
         .map_err(|e| blaze_starlark::error::EvalError::from_starlark(&e).message)?;
-    eval.eval_statements(ast)
-        .map_err(|e| blaze_starlark::error::EvalError::from_starlark(&e).message_with_stack())
+    // The call-stack entries of the paused thread (the bottom one, its top level or the call
+    // from Rust, aside).
+    let paused_entries = eval.call_stack_count().saturating_sub(1);
+    let live = Some(current.file.as_str()) == live_file.as_deref();
+    let result = if live {
+        eval.eval_statements_in_module(ast, None)
+    } else {
+        eval.eval_statements_in_module(ast, Some(globals.as_slice()))
+    };
+    match result {
+        Ok((value, after)) => {
+            if !live {
+                debug::set_module_overlay(&current.file, after);
+            }
+            Ok(value)
+        }
+        Err(e) => Err(message_with_stack(&e, &frames, paused_entries)),
+    }
+}
+
+/// Java `EvalException.getMessageWithStack()` of an error raised by a debugger statement: the
+/// stack is the paused thread's frames (outermost first, each at its current location) and then
+/// the frames of the statement, whose top level is `<toplevel>` (Java runs it as a file).
+// Java: net/starlark/java/eval/EvalException.java:201 EvalException.formatCallStack
+fn message_with_stack(
+    e: &starlark::Error,
+    paused: &[debug::DebugFrame],
+    paused_entries: usize,
+) -> String {
+    let mut error = blaze_starlark::error::EvalError::from_starlark(e);
+    if error.kind != blaze_starlark::error::EvalErrorKind::Eval
+        && error.kind != blaze_starlark::error::EvalErrorKind::StackOverflow
+    {
+        return error.message_with_stack();
+    }
+    // `EvalError::from_starlark` makes one entry per call-stack frame but the first when that
+    // one has no call site (a call from Rust, or the statement's own top level when the thread
+    // paused at a file's top level), plus one for the innermost callee. Those of the paused
+    // thread's entries come first; the next one is the statement's top level.
+    let frames = &e.call_stack().frames;
+    let skipped_first = frames.first().is_some_and(|f| f.location.is_none());
+    let own = (paused_entries + 1).saturating_sub(usize::from(skipped_first));
+    if own > error.callstack.len() {
+        return error.message_with_stack();
+    }
+    let mut callstack: Vec<blaze_starlark::error::StackEntry> = paused
+        .iter()
+        .rev()
+        .map(|f| blaze_starlark::error::StackEntry {
+            name: f.function_name.clone(),
+            location: f
+                .location
+                .as_ref()
+                .map(|l| blaze_starlark::error::Location {
+                    file: l.file.clone(),
+                    line: l.line as usize,
+                    column: l.column as usize,
+                }),
+            source_line: None,
+        })
+        .collect();
+    let mut statement = error.callstack.split_off(own);
+    if let Some(first) = statement.first_mut() {
+        first.name = debug::TOP_LEVEL.to_owned();
+    }
+    callstack.extend(statement);
+    error.callstack = callstack;
+    error.message_with_stack()
 }

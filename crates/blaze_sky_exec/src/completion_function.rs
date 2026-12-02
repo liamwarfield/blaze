@@ -857,6 +857,13 @@ fn compute_completion(
     let full_input_map = important_output_handler.as_ref().map(|_| {
         crate::skyframe_action_executor::ActionInputMetadata::new(skyframe_action_executor)
     });
+    // informImportantOutputHandler's metadata provider: `inputMap` when the handler
+    // `requiresHiddenOutputMetadata()`, else `ctx.getImportantInputMap()` (the important
+    // artifacts only); the map above holds what that provider reads.
+    // Java: com/google/devtools/build/lib/skyframe/CompletionFunction.java:402 CompletionFunction.informImportantOutputHandler
+    let handler_requires_hidden_output_metadata = important_output_handler
+        .as_ref()
+        .is_some_and(|handler| handler.requires_hidden_output_metadata());
     let mut runfiles_tree_artifacts: Vec<blaze_exec::actions::ActionInputRef> = Vec::new();
 
     let mut first_action_execution_exception: Option<ActionExecutionException> = None;
@@ -899,7 +906,10 @@ fn compute_completion(
                 // ActionInputMapHelper.addToMap(inputMap, input, artifactValue, currentConsumer):
                 // the full input map is not kept; its metrics are.
                 accumulate_metrics(input, &input_value, &current_consumer);
-                if let Some(full_input_map) = &full_input_map {
+                let important = all_artifacts_are_important || important_artifacts.contains(input);
+                if let Some(full_input_map) = &full_input_map
+                    && (handler_requires_hidden_output_metadata || important)
+                {
                     add_to_full_input_map(
                         full_input_map,
                         &mut runfiles_tree_artifacts,
@@ -907,7 +917,7 @@ fn compute_completion(
                         &input_value,
                     );
                 }
-                if all_artifacts_are_important || important_artifacts.contains(input) {
+                if important {
                     add_to_map(&mut important_input_map, input, &input_value);
                 }
             }
@@ -1333,9 +1343,9 @@ fn inform_important_output_handler(
     built_artifacts: &mut HashSet<Artifact>,
 ) -> Result<Option<crate::rewinding::action_rewind_strategy::RewindPlanResult>, InformFailure> {
     use blaze_exec::exec::action_execution_context::ImportantOutputError;
-    // The only handler (the remote module's) requires the hidden output metadata: the full
-    // input map, `new ActionInputMetadataProvider(inputMap)`.
-    blaze_util::check_state!(handler.requires_hidden_output_metadata());
+    // `new ActionInputMetadataProvider(requiresHiddenOutputMetadata() ? inputMap :
+    // ctx.getImportantInputMap())`: `full_input_map` holds the important inputs only when the
+    // handler does not require the hidden output metadata (see the caller).
     let label = completor.key_label();
     let important: Vec<blaze_exec::actions::ActionInputRef> = important_artifacts
         .iter()

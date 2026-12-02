@@ -1082,6 +1082,12 @@ pub trait BzlFileLoader {
         for_builtins: bool,
     ) -> Result<Option<FrozenModule>, String>;
 
+    /// Whether the `Err` of the last [`BzlFileLoader::get_value`] was Java's
+    /// `InterruptedException` (the loader throws it out of `loadStarlarkExecTransition`).
+    fn interrupted(&self) -> bool {
+        false
+    }
+
     /// `transition instanceof StarlarkDefinedConfigTransition` for a global of a file loaded
     /// with `keyForBuild`: such a file's `transition()` objects are the loading phase's
     /// (`blaze_config`), which this crate cannot name, so the loader converts them. `None` when
@@ -1198,6 +1204,28 @@ pub fn load_starlark_exec_transition_with_loader(
             &user_ref,
             &format!("{} is not a Starlark transition", symbol),
         )),
+    }
+}
+
+/// How [`load_starlark_exec_transition_with_interruptible_loader`] fails:
+/// `StarlarkExecTransitionLoadingException` or `InterruptedException`.
+#[derive(Debug)]
+pub enum ExecTransitionLoadError {
+    Loading(StarlarkExecTransitionLoadingException),
+    Interrupted,
+}
+
+/// [`load_starlark_exec_transition_with_loader`] with a loader that can be interrupted
+/// (`loadStarlarkExecTransition` `throws InterruptedException`).
+// Java: com/google/devtools/build/lib/analysis/config/StarlarkExecTransitionLoader.java:78 StarlarkExecTransitionLoader.loadStarlarkExecTransition
+pub fn load_starlark_exec_transition_with_interruptible_loader(
+    options: Option<&crate::build_options::BuildOptions>,
+    bzl_file_loader: &dyn BzlFileLoader,
+) -> Result<Option<Option<Arc<StarlarkDefinedConfigTransition>>>, ExecTransitionLoadError> {
+    match load_starlark_exec_transition_with_loader(options, bzl_file_loader) {
+        Ok(v) => Ok(v),
+        Err(_) if bzl_file_loader.interrupted() => Err(ExecTransitionLoadError::Interrupted),
+        Err(e) => Err(ExecTransitionLoadError::Loading(e)),
     }
 }
 

@@ -176,6 +176,26 @@ pub trait BlazeModule: Send + Sync {
         None
     }
 
+    /// Registers any action contexts this module provides with the execution phase. They will be
+    /// available for [`ActionContext.getContext`] calls; the last context registered for a type
+    /// is the one actions get.
+    ///
+    /// PORT: Java's `ModuleActionContextRegistry.Builder.register(identifyingType, context)` is
+    /// `register(TypeId::of::<identifying type>(), context)` here (the executor's type-erased
+    /// registry); Java passes the `CommandEnvironment` and the `BuildRequest`, the execution tool
+    /// hands the command's execution environment. Bazel's own modules register theirs in the
+    /// execution tool, not through this method.
+    // Java: com/google/devtools/build/lib/runtime/BlazeModule.java:314 BlazeModule.registerActionContexts
+    fn register_action_contexts(
+        &self,
+        _register: &mut dyn FnMut(
+            std::any::TypeId,
+            blaze_exec::actions::action_execution::ActionContextRef,
+        ),
+        _env: &blaze_exec::exec::exec_command_environment::ExecCommandEnvironment,
+    ) {
+    }
+
     /// Registers any spawn strategies this module provides with the execution phase. Invoked
     /// before actions are executed, after Bazel's built-in modules registered theirs.
     ///

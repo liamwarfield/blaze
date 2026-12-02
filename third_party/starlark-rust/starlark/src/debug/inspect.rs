@@ -49,6 +49,58 @@ impl<'v> Evaluator<'v, '_, '_> {
         }
         inspect_frame_variables(self, frame_index).unwrap_or_else(|| inspect_module_variables(self))
     }
+
+    /// BLAZE PATCH 0071: the locals of every entry of the call stack, innermost first, as Java's
+    /// `Debug.Frame.getLocals` (net/starlark/java/eval/StarlarkThread.java:203): `Some` (the
+    /// assigned local slots by name) for a `def` or `lambda` frame, `None` for a native
+    /// callable's frame, which has no locals. The bottom entry (the module's top level, or the
+    /// call from Rust) is left out, as in [`Evaluator::call_stack`]. Only a `def` or `lambda`
+    /// allocates a frame of slots, so native entries do not count when the frames are matched
+    /// with the call stack (`local_variables_at_frame` counts them).
+    pub fn locals_of_call_stack_frames(&self) -> Vec<Option<SmallMap<String, Value<'v>>>> { // BLAZE PATCH 0071
+        let count = self.call_stack.count(); // BLAZE PATCH 0071
+        let mut frame = self.current_frame; // BLAZE PATCH 0071
+        let mut callers = self.frame_stack.len(); // BLAZE PATCH 0071
+        let mut res = Vec::with_capacity(count); // BLAZE PATCH 0071
+        for n in 0..count.saturating_sub(1) { // BLAZE PATCH 0071
+            let Some(function) = self.call_stack.top_nth_function_opt(n) else { // BLAZE PATCH 0071
+                break; // BLAZE PATCH 0071
+            }; // BLAZE PATCH 0071
+            let Some(names) = to_scope_names_by_local_slot_id(function) else { // BLAZE PATCH 0071
+                res.push(None); // BLAZE PATCH 0071
+                continue; // BLAZE PATCH 0071
+            }; // BLAZE PATCH 0071
+            let mut locals = SmallMap::with_capacity(names.len()); // BLAZE PATCH 0071
+            if frame.is_inititalized() { // BLAZE PATCH 0071
+                for (slot, name) in names.iter().enumerate() { // BLAZE PATCH 0071
+                    let v = frame.get_slot_slow(LocalSlotIdCapturedOrNot(slot as u32)); // BLAZE PATCH 0071
+                    // A local captured by a nested function holds a cell (Java: `Cell.x`).
+                    let v = match v { // BLAZE PATCH 0071
+                        Some(c) // BLAZE PATCH 0071
+                            if c.downcast_ref::<crate::values::layout::value_captured::ValueCaptured>().is_some() // BLAZE PATCH 0071
+                                || c.downcast_ref::<crate::values::layout::value_captured::FrozenValueCaptured>().is_some() => // BLAZE PATCH 0071
+                        { // BLAZE PATCH 0071
+                            crate::values::layout::value_captured::value_captured_get(c) // BLAZE PATCH 0071
+                        } // BLAZE PATCH 0071
+                        v => v, // BLAZE PATCH 0071
+                    }; // BLAZE PATCH 0071
+                    if let Some(v) = v { // BLAZE PATCH 0071
+                        locals.insert(name.as_str().to_owned(), v); // BLAZE PATCH 0071
+                    } // BLAZE PATCH 0071
+                } // BLAZE PATCH 0071
+            } // BLAZE PATCH 0071
+            res.push(Some(locals)); // BLAZE PATCH 0071
+            // The caller's frame (`alloca_frame` pushed it when this function was entered).
+            match callers.checked_sub(1) { // BLAZE PATCH 0071
+                Some(c) => { // BLAZE PATCH 0071
+                    callers = c; // BLAZE PATCH 0071
+                    frame = self.frame_stack[c]; // BLAZE PATCH 0071
+                } // BLAZE PATCH 0071
+                None => frame = crate::eval::bc::frame::BcFramePtr::null(), // BLAZE PATCH 0071
+            } // BLAZE PATCH 0071
+        } // BLAZE PATCH 0071
+        res // BLAZE PATCH 0071
+    } // BLAZE PATCH 0071
 }
 
 fn inspect_local_variables<'v>(

@@ -15,7 +15,7 @@ use blaze_starlark::debug::{DebugLocation, Debugger};
 use starlark::eval::Evaluator;
 
 use crate::event_helper;
-use crate::thread_handler::{DebugRequestException, ThreadHandler};
+use crate::thread_handler::{DebugRequestException, ResumeError, ThreadHandler};
 use crate::transport::DebugServerTransport;
 
 /// Callbacks at the debugging lifecycle's steps.
@@ -104,8 +104,18 @@ impl StarlarkDebugServer {
                     let Some(request) = server.transport.read_client_request() else {
                         break;
                     };
-                    if let Some(response) = server.handle_client_request(&request) {
-                        server.transport.post_event(&response);
+                    match server.handle_client_request(&request) {
+                        Ok(Some(response)) => server.transport.post_event(&response),
+                        Ok(None) => {}
+                        Err(thrown) => {
+                            // catch (Throwable e)
+                            if !server.transport.is_closed() {
+                                server.event_handler.handle(&Event::error(format!(
+                                    "Debug server listener thread died: {thrown}"
+                                )));
+                            }
+                            break;
+                        }
                     }
                 }
                 server.event_handler.handle(&Event::info(
@@ -123,18 +133,27 @@ impl StarlarkDebugServer {
             self.event_handler
                 .handle(&Event::debug("Closing debug server"));
         }
-        if let Err(e) = self.transport.close() {
-            self.event_handler.handle(&Event::error(format!(
+        match self.transport.close() {
+            Ok(()) => self.callback.on_close(),
+            // PORT: Java appends `Throwables.getStackTraceAsString(e)`; the error's text stands
+            // for it.
+            Err(e) => self.event_handler.handle(&Event::error(format!(
                 "Error shutting down the debug server: {e}"
-            )));
+            ))),
         }
-        self.callback.on_close();
+        // ensure no threads are left paused, otherwise the build command will never complete
         self.thread_handler.resume_all_threads();
     }
 
     /// Handles a request from the client, and returns the response, where relevant.
     // Java: com/google/devtools/build/lib/starlarkdebug/server/StarlarkDebugServer.java:164 StarlarkDebugServer.handleClientRequest
-    pub fn handle_client_request(&self, request: &DebugRequest) -> Option<DebugEvent> {
+    ///
+    /// `Err` is a Java exception other than `DebugRequestException` (its `Throwable.toString()`),
+    /// which ends the client listener.
+    pub fn handle_client_request(
+        &self,
+        request: &DebugRequest,
+    ) -> Result<Option<DebugEvent>, String> {
         let sequence_number = request.sequence_number;
         let result = match &request.payload {
             Some(Payload::StartDebugging(_)) => {
@@ -143,12 +162,18 @@ impl StarlarkDebugServer {
                 self.thread_handler.resume_all_threads();
                 Ok(event_helper::start_debugging_response(sequence_number))
             }
-            Some(Payload::ListFrames(r)) => self.list_frames(sequence_number, r),
+            Some(Payload::ListFrames(r)) => {
+                self.list_frames(sequence_number, r).map_err(Into::into)
+            }
             Some(Payload::SetBreakpoints(r)) => Ok(self.set_breakpoints(sequence_number, r)),
             Some(Payload::ContinueExecution(r)) => self.continue_execution(sequence_number, r),
-            Some(Payload::PauseThread(r)) => self.pause_thread(sequence_number, r),
-            Some(Payload::Evaluate(r)) => self.evaluate(sequence_number, r),
-            Some(Payload::GetChildren(r)) => self.get_children(sequence_number, r),
+            Some(Payload::PauseThread(r)) => {
+                self.pause_thread(sequence_number, r).map_err(Into::into)
+            }
+            Some(Payload::Evaluate(r)) => self.evaluate(sequence_number, r).map_err(Into::into),
+            Some(Payload::GetChildren(r)) => {
+                self.get_children(sequence_number, r).map_err(Into::into)
+            }
             None => {
                 // DebugEventHelper.error(sequenceNumber, "No request payload found") is built
                 // and dropped; the unhandled-type error follows.
@@ -158,7 +183,17 @@ impl StarlarkDebugServer {
                 ))
             }
         };
-        Some(result.unwrap_or_else(|e| event_helper::error_with(sequence_number, &e.0)))
+        match result {
+            Ok(event) => Ok(Some(event)),
+            Err(ResumeError::Request(e)) => {
+                Ok(Some(event_helper::error_with(sequence_number, &e.0)))
+            }
+            // PORT: Java's listener prints `Throwables.getStackTraceAsString(e)`, whose first line
+            // is `Throwable.toString()`; the Java frames that follow have no counterpart.
+            Err(ResumeError::UnsupportedStepping) => {
+                Err("java.lang.IllegalArgumentException: Unsupported stepping type".to_owned())
+            }
+        }
     }
 
     // Java: com/google/devtools/build/lib/starlarkdebug/server/StarlarkDebugServer.java:196 StarlarkDebugServer.listFrames
@@ -209,13 +244,14 @@ impl StarlarkDebugServer {
         &self,
         sequence_number: i64,
         request: &ContinueExecutionRequest,
-    ) -> Result<DebugEvent, DebugRequestException> {
+    ) -> Result<DebugEvent, ResumeError> {
         let thread_id = request.thread_id;
         if thread_id == 0 {
             self.thread_handler.resume_all_threads();
             return Ok(event_helper::continue_execution_response(sequence_number));
         }
-        let stepping = SteppingProto::try_from(request.stepping).unwrap_or(SteppingProto::None);
+        // An enum value the proto does not know is `UNRECOGNIZED`.
+        let stepping = SteppingProto::try_from(request.stepping).ok();
         self.thread_handler.resume_thread(thread_id, stepping)?;
         Ok(event_helper::continue_execution_response(sequence_number))
     }

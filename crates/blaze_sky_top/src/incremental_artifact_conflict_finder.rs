@@ -10,6 +10,8 @@
 //! check waits for) and the rerun after a conflict are Java's.
 
 use std::collections::{HashMap, HashSet};
+
+use blaze_query_engine::java_concurrent_hash_map::JavaConcurrentHashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -50,7 +52,10 @@ impl Latch {
 
 /// A node of the path trie: a directory (the segments below it) or the artifact at a path.
 enum TrieNode {
-    Dir(HashMap<String, TrieNode>),
+    /// PORT: java-hash-order. Java's `ConcurrentHashMap<String, Object>`: the first value of a
+    /// directory node names the existing artifact of a prefix conflict
+    /// (`getOwningArtifactFromTrie`), so its iteration order reaches the error message.
+    Dir(JavaConcurrentHashMap<String, TrieNode>),
     Leaf(Artifact),
 }
 
@@ -65,7 +70,7 @@ pub struct IncrementalArtifactConflictFinder {
     /// `threadSafeMutableActionGraph`: a `MapBasedActionGraph`'s map.
     generating_action_map: Mutex<HashMap<OwnerlessArtifactWrapper, ActionRef>>,
     /// `pathFragmentTrieRoot`.
-    path_fragment_trie_root: Mutex<HashMap<String, TrieNode>>,
+    path_fragment_trie_root: Mutex<JavaConcurrentHashMap<String, TrieNode>>,
     walkable_graph: Arc<dyn WalkableGraph>,
     conflict_found: AtomicBool,
     global_visited: Mutex<Arc<Mutex<HashSet<SkyKey>>>>,
@@ -83,7 +88,7 @@ impl IncrementalArtifactConflictFinder {
         IncrementalArtifactConflictFinder {
             action_key_context,
             generating_action_map: Mutex::new(HashMap::new()),
-            path_fragment_trie_root: Mutex::new(HashMap::new()),
+            path_fragment_trie_root: Mutex::new(JavaConcurrentHashMap::new()),
             walkable_graph,
             conflict_found: AtomicBool::new(false),
             global_visited: Mutex::new(Arc::new(Mutex::new(HashSet::new()))),
@@ -255,18 +260,23 @@ impl IncrementalArtifactConflictFinder {
             .map(|s| s.to_string())
             .collect();
         let mut root = self.path_fragment_trie_root.lock();
-        let mut existing_non_leaf_node: &mut HashMap<String, TrieNode> = &mut root;
+        let mut existing_non_leaf_node: &mut JavaConcurrentHashMap<String, TrieNode> = &mut root;
         for (i, new_segment) in segments.iter().enumerate() {
             let is_final_segment_of_new_path = i + 1 == segments.len();
-            let matching_child_node = existing_non_leaf_node
-                .entry(new_segment.clone())
-                .or_insert_with(|| {
+            // existingNonLeafNode.computeIfAbsent(newSegment, ...)
+            if !existing_non_leaf_node.contains_key(new_segment) {
+                existing_non_leaf_node.put_if_absent(
+                    new_segment.clone(),
                     if is_final_segment_of_new_path {
                         TrieNode::Leaf(new_artifact.clone())
                     } else {
-                        TrieNode::Dir(HashMap::new())
-                    }
-                });
+                        TrieNode::Dir(JavaConcurrentHashMap::new())
+                    },
+                );
+            }
+            let matching_child_node = existing_non_leaf_node
+                .get_mut(new_segment)
+                .expect("computeIfAbsent maps the segment");
             let new_path_is_prefix_of_existing =
                 !matches!(matching_child_node, TrieNode::Leaf(_)) && is_final_segment_of_new_path;
             let existing_path_is_prefix_of_new =

@@ -91,9 +91,27 @@ pub struct SpawnResult {
     in_memory_contents: Option<Vec<u8>>,
     remote: bool,
     digest: Option<Digest>,
+    /// A `DelegateSpawnResult` whose `getInMemoryOutput(output)` answers for the output with
+    /// this exec path string only (see [`SpawnResult::delegate_with_in_memory_output`]).
+    in_memory_output_override: Option<(String, Option<Vec<u8>>)>,
 }
 
 impl SpawnResult {
+    /// `new SpawnResult.DelegateSpawnResult(this) { getInMemoryOutput(output) { return
+    /// output.getExecPathString().equals(path) ? content : null; } }` (the reuse of a duplicate
+    /// action's outputs): every other getter answers as this result does.
+    // Java: com/google/devtools/build/lib/remote/RemoteExecutionService.java:1689 RemoteExecutionService.waitForAndReuseOutputs
+    pub fn delegate_with_in_memory_output(
+        &self,
+        path: String,
+        content: Option<Vec<u8>>,
+    ) -> SpawnResult {
+        SpawnResult {
+            in_memory_output_override: Some((path, content)),
+            ..self.clone()
+        }
+    }
+
     /// `new SpawnResult.DelegateSpawnResult(this) { getRunnerName() { return runnerName; }
     /// getMetrics() { return metrics; } }`: every other getter answers as this result does.
     // Java: com/google/devtools/build/lib/actions/SpawnResult.java:482 SpawnResult.DelegateSpawnResult
@@ -254,6 +272,13 @@ impl SpawnResult {
     // Java: com/google/devtools/build/lib/actions/SpawnResult.java:263 SpawnResult.getInMemoryOutput
     // Java: com/google/devtools/build/lib/actions/SpawnResult.java:458 SpawnResult.SimpleSpawnResult.getInMemoryOutput
     pub fn get_in_memory_output(&self, output: &ActionInputRef) -> Option<&[u8]> {
+        if let Some((path, content)) = &self.in_memory_output_override {
+            return if output.get_exec_path_string() == *path {
+                content.as_deref()
+            } else {
+                None
+            };
+        }
         match &self.in_memory_output_file {
             Some(f) if f == output => self.in_memory_contents.as_deref(),
             _ => None,
@@ -411,6 +436,7 @@ impl SpawnResultBuilder {
             in_memory_contents: self.in_memory_contents.clone(),
             remote: self.remote,
             digest: self.digest.clone(),
+            in_memory_output_override: None,
         }
     }
 
@@ -531,5 +557,49 @@ impl SpawnResultBuilder {
             self.set_memory_in_kb(ru.get_maximum_resident_set_size());
         }
         Ok(self)
+    }
+}
+
+#[cfg(test)]
+mod delegate_in_memory_output_tests {
+    use super::*;
+    use crate::actions::action_input::BasicActionInput;
+
+    /// `RemoteExecutionService.waitForAndReuseOutputs`' `DelegateSpawnResult`: the in-memory
+    /// output is answered for the output with the given exec path string (any kind of input),
+    /// and every other getter as the delegate.
+    #[test]
+    fn delegate_with_in_memory_output_answers_by_exec_path() {
+        let previous = SpawnResultBuilder::new()
+            .set_status(Status::Success)
+            .set_runner_name("remote")
+            .set_in_memory_output(
+                ActionInputRef::new(BasicActionInput::from_path("out/old.d")),
+                b"old".to_vec(),
+            )
+            .build();
+        let delegate =
+            previous.delegate_with_in_memory_output("out/new.d".to_string(), Some(b"new".to_vec()));
+        assert_eq!(
+            delegate.get_in_memory_output(&ActionInputRef::new(BasicActionInput::from_path(
+                "out/new.d"
+            ))),
+            Some(&b"new"[..])
+        );
+        assert_eq!(
+            delegate.get_in_memory_output(&ActionInputRef::new(BasicActionInput::from_path(
+                "out/old.d"
+            ))),
+            None
+        );
+        assert_eq!(delegate.get_runner_name(), "remote");
+        assert_eq!(delegate.exit_code(), 0);
+        let none = previous.delegate_with_in_memory_output("out/new.d".to_string(), None);
+        assert_eq!(
+            none.get_in_memory_output(&ActionInputRef::new(BasicActionInput::from_path(
+                "out/new.d"
+            ))),
+            None
+        );
     }
 }

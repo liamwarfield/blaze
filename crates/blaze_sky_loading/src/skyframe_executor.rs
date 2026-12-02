@@ -498,7 +498,7 @@ pub fn inject_loading_precomputed(
         repository_overrides,
         package_function::default_visibility(),
         package_function::config_setting_visibility_policy(true, false),
-        crate::precomputed::LazyMacroExpansionPackages::Set(HashSet::new()),
+        crate::precomputed::LazyMacroExpansionPackages::Set(indexmap::IndexSet::new()),
     )
 }
 
@@ -532,7 +532,9 @@ pub fn inject_loading_precomputed_with_package_options(
     let lazy_macro_expansion_packages = match &package_options.lazy_macro_expansion_packages {
         LazyMacroExpansionPackages::Set(ids) => {
             crate::precomputed::LazyMacroExpansionPackages::Set(
-                ids.iter().map(|p| p.0.clone()).collect::<HashSet<_>>(),
+                ids.iter()
+                    .map(|p| p.0.clone())
+                    .collect::<indexmap::IndexSet<_>>(),
             )
         }
         LazyMacroExpansionPackages::All => crate::precomputed::LazyMacroExpansionPackages::All,

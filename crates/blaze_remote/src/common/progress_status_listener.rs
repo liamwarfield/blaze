@@ -3,9 +3,6 @@
 
 use std::sync::Arc;
 
-use blaze_events::ExtendedEventHandler;
-use blaze_exec::actions::ActionExecutionMetadata;
-
 /// The `SpawnRunner` is making some progress.
 ///
 /// PORT: `blaze_exec::exec::ProgressStatus` has no variant for this event and `blaze_exec` has no
@@ -47,17 +44,7 @@ impl SpawnProgressEvent {
         self.finished
     }
 
-    /// `postTo(eventHandler, action)`: posts an `ActionProgressEvent`.
-    // Java: com/google/devtools/build/lib/exec/SpawnProgressEvent.java:44 SpawnProgressEvent.postTo
-    pub fn post_to(
-        &self,
-        _event_handler: &dyn ExtendedEventHandler,
-        _action: &dyn ActionExecutionMetadata,
-    ) {
-        blaze_util::unported!(
-            "SpawnProgressEvent.postTo (missing hook: ActionProgressEvent in blaze_exec)"
-        )
-    }
+    // PORT: skipped, progress is posted by SpawnExecutionContext.report (blaze_exec AbstractSpawnStrategy, ActionExecutionContext::post_progress posts the ActionProgressEvent) and nothing calls postTo on this copy: SpawnProgressEvent.postTo
 }
 
 /// An interface that is used to receive `ProgressStatus` updates during spawn execution.

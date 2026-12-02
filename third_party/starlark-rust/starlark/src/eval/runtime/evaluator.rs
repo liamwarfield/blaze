@@ -525,6 +525,25 @@ impl<'v, 'a, 'e: 'a> Evaluator<'v, 'a, 'e> {
         self.before_stmt(f)
     }
 
+    /// BLAZE PATCH 0070: installs `f` to be called before every statement of code compiled
+    /// afterwards, once per statement as Java's `Eval.exec` calls its debugger
+    /// (net/starlark/java/eval/Eval.java:287): every statement kind, including `load`, `pass`,
+    /// expression statements without effect (docstrings) and the statements under a constant
+    /// `if` condition, each at its start; the rest of a statement after a call returns is
+    /// reported as `continued`. Statements are compiled differently only while such a function
+    /// is installed (no inlining of function bodies; one no-op instruction per statement).
+    pub fn before_each_statement(&mut self, f: BeforeStmtFunc<'a, 'e>) { // BLAZE PATCH 0070
+        self.eval_instrumentation.change(|v| { // BLAZE PATCH 0070
+            v.before_stmt.before_stmt.push(f); // BLAZE PATCH 0070
+            v.before_stmt.java_statements = true; // BLAZE PATCH 0070
+        }) // BLAZE PATCH 0070
+    } // BLAZE PATCH 0070
+
+    /// BLAZE PATCH 0070: whether statements are compiled with Java's statement marks.
+    pub(crate) fn java_statement_marks(&self) -> bool { // BLAZE PATCH 0070
+        self.eval_instrumentation.before_stmt.java_statements // BLAZE PATCH 0070
+    } // BLAZE PATCH 0070
+
     /// Set the handler invoked when `print` function is used.
     pub fn set_print_handler(&mut self, handler: &'a (dyn PrintHandler + 'a)) {
         self.print_handler = handler;

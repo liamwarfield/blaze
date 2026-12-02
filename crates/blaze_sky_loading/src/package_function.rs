@@ -528,10 +528,10 @@ enum Packageoid {
 // PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.makePreinjectedDiff
 // PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.close
 // PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.loadPackage
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: LoadingContext.loadPackages
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: LoadingContext.loadModules
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: LoadingContext.getRepositoryMapping
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: LoadingContext.starlarkModuleLoadingExceptionFromErrorInfo
+// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.LoadingContext.loadPackages
+// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.LoadingContext.loadModules
+// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.LoadingContext.getRepositoryMapping
+// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.LoadingContext.starlarkModuleLoadingExceptionFromErrorInfo
 // PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.makeLoadingContext
 // PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.getRuleClassProvider
 // PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.exceptionFromErrorInfo
@@ -547,35 +547,37 @@ enum Packageoid {
 // PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: BazelPackageLoader.getActionOnIOExceptionReadingBuildFile
 // PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: BazelPackageLoader.shouldUseRepoDotBazel
 // PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: PackageLoader.loadPackage
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: StarlarkModuleLoadingException.getFailureDetail
+// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: PackageLoader.StarlarkModuleLoadingException.getFailureDetail
 // PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: PackageLoader.makeLoadingContext
 // PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: PackageLoader.close
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: Result.getLoadedValues
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: Result.getEvents
+// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: PackageLoader.Result.getLoadedValues
+// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: PackageLoader.Result.getEvents
 // PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.<init>
 // PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.Builder.<init>
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: Builder.setRuleClassProvider
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: Builder.setStarlarkSemantics
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: Builder.useDefaultStarlarkSemantics
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: Builder.setLazyMacroExpansionPackages
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: Builder.setCommonReporter
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: Builder.addExtraSkyFunctions
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: Builder.addExtraPrecomputedValues
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: Builder.setNonSkyframeGlobbingThreads
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: Builder.setSkyframeThreads
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: Builder.setCpuBoundSemaphoreTokenCount
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: Builder.setExternalFileAction
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: Builder.validate
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: Builder.build
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: Builder.buildImpl
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: Builder.getDefaultRuleClassProvider
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: LoadingContext.<init>
+// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.Builder.setRuleClassProvider
+// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.Builder.setStarlarkSemantics
+// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.Builder.useDefaultStarlarkSemantics
+// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.Builder.setLazyMacroExpansionPackages
+// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.Builder.setCommonReporter
+// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.Builder.addExtraSkyFunctions
+// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.Builder.addExtraPrecomputedValues
+// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.Builder.setNonSkyframeGlobbingThreads
+// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.Builder.setSkyframeThreads
+// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.Builder.setCpuBoundSemaphoreTokenCount
+// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.Builder.setExternalFileAction
+// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.Builder.validate
+// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.Builder.build
+// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.Builder.buildImpl
+// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.Builder.getDefaultRuleClassProvider
+// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.LoadingContext.<init>
 // PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: BazelPackageLoader.<init>
 // PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: BazelPackageLoader.Builder.<init>
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: Builder.createRuleClassProvider
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: Builder.enableFetchForTesting
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: StarlarkModuleLoadingException.<init>
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: Result.<init>
+// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: BazelPackageLoader.Builder.createRuleClassProvider
+// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: BazelPackageLoader.Builder.enableFetchForTesting
+// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: BazelPackageLoader.Builder.buildImpl
+// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: BazelPackageLoader.Builder.getDefaultRuleClassProvider
+// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: PackageLoader.StarlarkModuleLoadingException.<init>
+// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: PackageLoader.Result.<init>
 // PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: PackageLoader.LoadingContext.loadPackages
 // PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: PackageLoader.LoadingContext.loadModules
 // PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: PackageLoader.LoadingContext.getRepositoryMapping
@@ -1401,7 +1403,8 @@ impl PackageFunction {
                     load_map
                         .modules()
                         .chain(prelude_bindings.iter())
-                        .map(|m| m.frozen_heap().clone()),
+                        .map(|m| m.frozen_heap().clone())
+                        .chain(starlark_builtins_value.heaps()),
                 );
                 pkg_builder = self.execute_build_file(
                     pkg_builder,

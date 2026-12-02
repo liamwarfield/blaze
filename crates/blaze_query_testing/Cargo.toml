@@ -25,3 +25,6 @@ blaze_skyframe = { path = "../blaze_skyframe" }
 blaze_vfs = { path = "../blaze_vfs" }
 indexmap.workspace = true
 parking_lot.workspace = true
+
+[dev-dependencies]
+prost.workspace = true

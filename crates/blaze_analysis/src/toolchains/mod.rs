@@ -8,6 +8,7 @@
 
 pub mod aspect_base_target_resolved_toolchain_context;
 pub mod exec_group_collection;
+pub mod dump_values;
 pub mod no_matching_platform_data;
 pub mod resolved_toolchain_context;
 pub mod toolchain_collection;

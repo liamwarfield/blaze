@@ -22,12 +22,25 @@ use super::action_execution::ActionExecutionException;
 /// What `generateActionsForInputArtifacts` throws: `ActionExecutionException` or
 /// `InterruptedException`.
 ///
-/// PORT: Java's signature also declares `ActionConflictException` (a `blaze_analysis` type); no
-/// ported template throws it (`CppCompileActionTemplate` does not).
+/// PORT: Java's signature also declares `ActionConflictException`, a `blaze_analysis` type this
+/// crate cannot name: [`ActionTemplateError::ActionConflict`] carries it type-erased
+/// (`StarlarkMapActionTemplate` throws it; `ActionTemplateExpansionFunction` downcasts it).
 #[derive(Clone, Debug)]
 pub enum ActionTemplateError {
     ActionExecution(ActionExecutionException),
+    /// `ActionConflictException` (blaze_analysis' `rule::action_conflict_exception`).
+    ActionConflict(ActionConflictPayload),
     Interrupted,
+}
+
+/// A type-erased `ActionConflictException` (see [`ActionTemplateError`]).
+#[derive(Clone)]
+pub struct ActionConflictPayload(pub std::sync::Arc<dyn Any + Send + Sync>);
+
+impl std::fmt::Debug for ActionConflictPayload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ActionConflictException")
+    }
 }
 
 impl From<ActionExecutionException> for ActionTemplateError {

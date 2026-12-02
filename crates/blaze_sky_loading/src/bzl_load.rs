@@ -247,6 +247,10 @@ pub struct BzlLoadValue {
     recorded_repo_mappings: Vec<(RepositoryName, String, RepositoryName)>,
     /// The module's context (Java: the Module's client data).
     module_context: Arc<BazelModuleContext>,
+    /// PORT: Blaze-only (decision D7, amended 2026-11-26): the heaps of the `@_builtins` values
+    /// the module was evaluated with (`StarlarkBuiltinsValue::heaps`); the module's values may
+    /// point into them without owning them.
+    builtins_heaps: Vec<starlark::values::FrozenHeapRef>,
 }
 
 impl fmt::Debug for BzlLoadValue {
@@ -268,6 +272,7 @@ impl BzlLoadValue {
         bzl_visibility: BzlVisibility,
         recorded_repo_mappings: Vec<(RepositoryName, String, RepositoryName)>,
         module_context: Arc<BazelModuleContext>,
+        builtins_heaps: Vec<starlark::values::FrozenHeapRef>,
     ) -> Self {
         BzlLoadValue {
             module,
@@ -275,7 +280,16 @@ impl BzlLoadValue {
             bzl_visibility,
             recorded_repo_mappings,
             module_context,
+            builtins_heaps,
         }
+    }
+
+    /// The heaps a holder of the module's values must own: the module's own and those of the
+    /// `@_builtins` values it was evaluated with (PORT: Blaze-only, decision D7).
+    pub fn get_owned_heaps(&self) -> Vec<starlark::values::FrozenHeapRef> {
+        let mut heaps = vec![self.module.frozen_heap().clone()];
+        heaps.extend(self.builtins_heaps.iter().cloned());
+        heaps
     }
 
     /// Returns the .bzl module.
@@ -773,24 +787,6 @@ pub fn check_load_visibilities(
 
 // ---------------------------------------------------------------------------------------------
 // Execution
-
-/// Keeps the frozen heaps of `@_builtins` .bzl modules alive as long as the build arena: rule
-/// classes and other values hold `FrozenValue` handles into them (DESIGN.md). Other modules are
-/// not kept here (see the push site). PORT: keep-alive, in
-/// the build arena
-/// (`blaze_util::build_arena`, decision D7): released only by the server, after a command has
-/// ended and no evaluator is left; elsewhere it lives for the process.
-#[derive(Default)]
-struct KeepAlive(Mutex<Vec<FrozenModule>>);
-
-impl blaze_util::build_arena::ArenaSlot for KeepAlive {
-    const RELEASE_ORDER: blaze_util::build_arena::ReleaseOrder =
-        blaze_util::build_arena::ReleaseOrder::Heaps;
-
-    fn held_count(&self) -> usize {
-        self.0.lock().len()
-    }
-}
 
 /// Frozen .bzl heaps kept for the life of the build arena because a value leaves them by a path
 /// that does not own the heap (the top-level aspects of `--aspects`, whose `StarlarkCallable`s
@@ -1411,6 +1407,7 @@ impl BzlLoadFunction {
             bzl_visibility,
             repo_mapping_recorder.recorded_entries(),
             bazel_module_context,
+            builtins.heaps(),
         ))))
     }
 
@@ -1679,19 +1676,12 @@ impl BzlLoadFunction {
             return Err(execution_failed(label));
         }
         let module = module.expect("no error");
-        // PORT: keep-alive for the modules whose values leave them by paths that do not own the
-        // heap: `@_builtins` (native rule classes; loaded once per semantics). Other modules are
-        // owned by their values and by what uses them (decision D7, amended 2026-11-26): a module
-        // loaded for BUILD files by packages and analysis heaps
-        // (`PackageDeclarations::get_module_heaps`), a bzlmod module by the repository
-        // definitions (`RepoDefinition::module_heap`) and module extension runners
-        // (`RegularRunnableExtension`, `InnateRunnableExtension` hold the `BzlLoadValue`).
-        if key.is_builtins() {
-            blaze_util::build_arena::slot::<KeepAlive>()
-                .0
-                .lock()
-                .push(module.clone());
-        }
+        // PORT: no keep-alive (decision D7, amended 2026-11-26): the module is owned by its
+        // value and by what uses it: packages and analysis heaps
+        // (`PackageDeclarations::get_module_heaps`), repository definitions
+        // (`RepoDefinition::owned_heaps`), module extension runners (which hold the
+        // `BzlLoadValue`); `@_builtins` modules by the `StarlarkBuiltinsValue` entries and the
+        // users of builtins values (`BzlLoadValue::get_owned_heaps`, the packages).
         let context = thread_context
             .take_payload::<BzlInitThreadContext>()
             .expect("the .bzl thread context");

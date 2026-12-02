@@ -1003,9 +1003,11 @@ fn build_event_artifact_uploader_without_grpc_cache_is_local() {
     );
 }
 
+/// `executorInit` without `--rewind_lost_inputs`: no warning; the `RemoteLeaseExtension` is
+/// created by the build command once the evaluator and the action cache exist
+/// (`blaze_runtime` `build_remote.rs` `install_lease_extension`).
 #[test]
-#[should_panic(expected = "not ported yet: RemoteLeaseExtension")]
-fn remote_cache_lease_extension_fails_loudly() {
+fn remote_cache_lease_extension_without_rewinding_does_not_warn() {
     let env = TestEnv::new();
     let disk_cache_dir = env.root.get_relative_str("disk_cache");
     let remote_options = parse_remote_options(&[
@@ -1016,6 +1018,12 @@ fn remote_cache_lease_extension_fails_loudly() {
     create_action_input_fetcher(&mut remote_module);
     // RemoteModule.executorInit, without --rewind_lost_inputs.
     remote_module.executor_init(env.reporter.as_ref(), false);
+    assert!(
+        env.reporter
+            .get_events()
+            .iter()
+            .all(|e| e.get_kind() != blaze_events::EventKind::Warning)
+    );
 }
 
 /// The end of `setup`: `actionInputFetcher = createActionInputFetcher(combinedCache)` (the

@@ -164,6 +164,21 @@ pub(crate) enum PendingAction {
         /// The translation function's index in the keep-alive list.
         translation_callback: usize,
     },
+    /// `ctx.actions.map_directory` (Java `registerAction(new StarlarkMapActionTemplate(...))`):
+    /// the validated parts, and the keep-alive indices of the copies of `additional_inputs`,
+    /// `output_directories`, `tools` and `additional_params` and of the implementation.
+    MapDirectory {
+        parts: Box<crate::actions::starlark_map_action_template::StarlarkMapActionTemplateParts>,
+        exec_group: String,
+        dicts: [usize; 4],
+        implementation: usize,
+        /// As for [`PendingAction::Spawn`].
+        resource_set_callback: Option<(
+            usize,
+            String,
+            std::sync::Arc<blaze_starlark::StarlarkSemantics>,
+        )>,
+    },
 }
 
 impl fmt::Debug for PendingAction {
@@ -183,6 +198,9 @@ impl fmt::Debug for PendingAction {
                 translation_callback,
                 ..
             } => write!(f, "BuildInfoFileWrite({translation_callback})"),
+            PendingAction::MapDirectory { implementation, .. } => {
+                write!(f, "MapDirectory({implementation})")
+            }
         }
     }
 }

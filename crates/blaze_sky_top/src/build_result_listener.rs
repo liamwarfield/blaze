@@ -20,15 +20,10 @@ use crate::execution_seam::SkyframeConfiguredTargetView;
 /// WARNING: For consistency, the getter methods should only be used after the execution phase is
 /// finished.
 ///
-/// PORT: the built targets and aspects (`TopLevelTargetBuiltEvent`, `AspectBuiltEvent`) are read
-/// from the evaluation by the build command (`top_level_target_built`, `top_level_aspect_built`
-/// in blaze_runtime commands/build.rs); their part of the class is not here.
-///
 /// PORT: java-hash-order. Java's sets are `ConcurrentHashMap.newKeySet()` over identity hash
 /// codes, so the order of the result lines of several targets changes from run to run; here it is
 /// the order of the events.
 // Java: com/google/devtools/build/lib/skyframe/BuildResultListener.java:42 BuildResultListener
-// PORT: skipped, read from the evaluation (see above): BuildResultListener.addBuiltTarget BuildResultListener.addBuiltAspect BuildResultListener.getBuiltTargets BuildResultListener.getBuiltAspects
 #[derive(Default)]
 pub struct BuildResultListener {
     // Also includes test targets.
@@ -37,9 +32,9 @@ pub struct BuildResultListener {
     analyzed_aspects: Mutex<IndexMap<AspectKey, Arc<AspectValue>>>,
     // Also includes test targets.
     skipped_targets: Mutex<Vec<ConfiguredTarget>>,
-    /// PORT: not in Java's class. The `BuildDriverKey`s of the merged evaluation, from which
-    /// the build command reads the built targets and aspects in the graph (see the type).
-    top_level_keys: Mutex<Vec<blaze_sky_exec::keys::BuildDriverKey>>,
+    // Also includes test targets.
+    built_targets: Mutex<indexmap::IndexSet<blaze_actions::ActionLookupKeyRef>>,
+    built_aspects: Mutex<indexmap::IndexSet<blaze_actions::ActionLookupKeyRef>>,
 }
 
 impl BuildResultListener {
@@ -103,14 +98,26 @@ impl BuildResultListener {
         self.analyzed_aspects.lock().clone()
     }
 
-    /// See the field.
-    pub fn set_top_level_keys(&self, keys: Vec<blaze_sky_exec::keys::BuildDriverKey>) {
-        *self.top_level_keys.lock() = keys;
+    // Java: com/google/devtools/build/lib/skyframe/BuildResultListener.java:79 BuildResultListener.addBuiltTarget
+    pub fn add_built_target(&self, event: &blaze_sky_exec::events::TopLevelTargetBuiltEvent) {
+        self.built_targets
+            .lock()
+            .insert(event.configured_target_key.clone());
     }
 
-    /// See the field.
-    pub fn get_top_level_keys(&self) -> Vec<blaze_sky_exec::keys::BuildDriverKey> {
-        self.top_level_keys.lock().clone()
+    // Java: com/google/devtools/build/lib/skyframe/BuildResultListener.java:85 BuildResultListener.addBuiltAspect
+    pub fn add_built_aspect(&self, event: &blaze_sky_exec::events::AspectBuiltEvent) {
+        self.built_aspects.lock().insert(event.aspect_key.clone());
+    }
+
+    // Java: com/google/devtools/build/lib/skyframe/BuildResultListener.java:105 BuildResultListener.getBuiltTargets
+    pub fn get_built_targets(&self) -> indexmap::IndexSet<blaze_actions::ActionLookupKeyRef> {
+        self.built_targets.lock().clone()
+    }
+
+    // Java: com/google/devtools/build/lib/skyframe/BuildResultListener.java:109 BuildResultListener.getBuiltAspects
+    pub fn get_built_aspects(&self) -> indexmap::IndexSet<blaze_actions::ActionLookupKeyRef> {
+        self.built_aspects.lock().clone()
     }
 
     // Java: com/google/devtools/build/lib/skyframe/BuildResultListener.java:101 BuildResultListener.getSkippedTargets
@@ -130,6 +137,14 @@ impl blaze_events::EventBus for BuildResultListener {
             self.add_analyzed_aspect(event);
         } else if let Some(event) = downcast_event::<TopLevelTargetSkippedEvent>(&event) {
             self.add_skipped_target(event);
+        } else if let Some(event) =
+            downcast_event::<blaze_sky_exec::events::TopLevelTargetBuiltEvent>(&event)
+        {
+            self.add_built_target(event);
+        } else if let Some(event) =
+            downcast_event::<blaze_sky_exec::events::AspectBuiltEvent>(&event)
+        {
+            self.add_built_aspect(event);
         }
     }
 }

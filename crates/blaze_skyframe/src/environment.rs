@@ -204,6 +204,22 @@ impl<'a> Environment<'a> {
         if self.previously_requested_deps.is_empty() {
             return Ok(());
         }
+        // getBatch(skyKey, Reason.PREFETCH, keysToPrefetch): Java's notifying graph of tests tells
+        // its listener GET_BATCH for every key (the in-memory graph's prefetchDeps excludes none).
+        // Java: src/test/java/com/google/devtools/build/skyframe/NotifyingHelper.java:106 NotifyingHelper.NotifyingProcessableGraph.getBatch
+        if self.run.ev.graph.listeners_for_testing.is_installed() {
+            for dep_key in self
+                .previously_requested_deps
+                .get_all_elements_as_iterable()
+            {
+                self.run.ev.graph.listeners_for_testing.notify(
+                    dep_key,
+                    crate::graph_listener::EventType::GetBatch,
+                    crate::graph_listener::Order::Before,
+                    crate::graph_listener::Context::Reason(crate::graph_listener::Reason::Prefetch),
+                );
+            }
+        }
         let mut requested = self.st.requested.lock();
         let mut missing_requested_deps: Vec<SkyKey> = vec![];
         for dep_key in self

@@ -154,10 +154,12 @@ impl AqueryProcessor {
                     .handle(&blaze_events::Event::error(message.clone()));
                 get_failure_result(&message, action_query::Code::OutputFailure)
             }
-            Err(ActionGraphDumpError::Interrupted) => blaze_util::unported!(
-                "AqueryProcessor.dumpActionGraphFromSkyframe",
-                "InterruptedException in SequencedSkyframeExecutor.dumpSkyframeState                  (IllegalStateException: No interruption in sequenced evaluation)"
-            ),
+            // dumpSkyframeState catches the InterruptedException of a value's dump and rethrows
+            // it unchecked; nothing above catches it (the command crashes).
+            // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:656 SequencedSkyframeExecutor.dumpSkyframeState
+            Err(ActionGraphDumpError::Interrupted) => {
+                panic!("IllegalStateException: No interruption in sequenced evaluation")
+            }
         }
     }
 

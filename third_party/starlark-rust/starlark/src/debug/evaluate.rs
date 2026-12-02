@@ -15,8 +15,10 @@
  * limitations under the License.
  */
 
+use crate::collections::Hashed; // BLAZE PATCH 0072
 use crate::collections::SmallMap;
 use crate::debug::inspect::to_scope_names_by_local_slot_id;
+use crate::environment::slots::ModuleSlotId; // BLAZE PATCH 0072
 use crate::eval::Evaluator;
 use crate::eval::runtime::slots::LocalSlotIdCapturedOrNot;
 use crate::syntax::AstModule;
@@ -101,6 +103,75 @@ impl<'v> Evaluator<'v, '_, '_> {
 
         res
     }
+
+    /// BLAZE PATCH 0072: Java's `Starlark.execFile` of a debugger statement in the module of the
+    /// innermost Starlark function (net/starlark/java/eval/Module.java:121
+    /// `Module.ofInnermostEnclosingStarlarkFunction`, used by Bazel's
+    /// `ThreadHandler.doEvaluate`): the statements see that module's globals and its predeclared
+    /// names (the innermost function's `Globals`), not the paused frame's locals, and what they
+    /// assign is a global of that module.
+    ///
+    /// `module_globals` is `None` when that module is the one this evaluator executes: the
+    /// statements run in it and their assignments stay. Otherwise it gives that module's
+    /// globals (a frozen module's, as the caller keeps them): they are bound in this evaluator's
+    /// module while the statements run, and the module is put back afterwards; the result's
+    /// second part is then the given module's globals after the statements, in binding order
+    /// (the given ones, then those the statements added).
+    ///
+    /// Garbage collection is off for the rest of this evaluation, as in `eval_statements`.
+    pub fn eval_statements_in_module( // BLAZE PATCH 0072
+        &mut self, // BLAZE PATCH 0072
+        statements: AstModule, // BLAZE PATCH 0072
+        module_globals: Option<&[(String, Value<'v>)]>, // BLAZE PATCH 0072
+    ) -> crate::Result<(Value<'v>, Vec<(String, Value<'v>)>)> { // BLAZE PATCH 0072
+        self.disable_gc(); // BLAZE PATCH 0072
+        let globals = self.top_frame_def_info_for_debugger()?.globals; // BLAZE PATCH 0072
+        let Some(module_globals) = module_globals else { // BLAZE PATCH 0072
+            return Ok((self.eval_module(statements, &globals)?, Vec::new())); // BLAZE PATCH 0072
+        }; // BLAZE PATCH 0072
+        // The module as it was: its names in binding order, with their values.
+        let original: Vec<(FrozenStringValue, ModuleSlotId, Option<Value<'v>>)> = self // BLAZE PATCH 0072
+            .module_env // BLAZE PATCH 0072
+            .mutable_names() // BLAZE PATCH 0072
+            .all_names_and_slots() // BLAZE PATCH 0072
+            .into_iter() // BLAZE PATCH 0072
+            .map(|(name, slot)| (name, slot, self.module_env.slots().get_slot(slot))) // BLAZE PATCH 0072
+            .collect(); // BLAZE PATCH 0072
+        for (name, value) in module_globals { // BLAZE PATCH 0072
+            self.module_env.set(name, *value); // BLAZE PATCH 0072
+        } // BLAZE PATCH 0072
+        let res = self.eval_module(statements, &globals); // BLAZE PATCH 0072
+        // The given module's globals after the statements.
+        let names = self.module_env.mutable_names().all_names_and_slots(); // BLAZE PATCH 0072
+        let mut after: Vec<(String, Value<'v>)> = Vec::new(); // BLAZE PATCH 0072
+        for (name, _) in module_globals { // BLAZE PATCH 0072
+            if let Some(value) = self.module_env.get_any_visibility(Hashed::new(name)).map(|(v, _)| v) { // BLAZE PATCH 0072
+                after.push((name.clone(), value)); // BLAZE PATCH 0072
+            } // BLAZE PATCH 0072
+        } // BLAZE PATCH 0072
+        for (name, slot) in &names[original.len()..] { // BLAZE PATCH 0072
+            if module_globals.iter().any(|(n, _)| n == name.as_str()) { // BLAZE PATCH 0072
+                continue; // BLAZE PATCH 0072
+            } // BLAZE PATCH 0072
+            if let Some(value) = self.module_env.slots().get_slot(*slot) { // BLAZE PATCH 0072
+                after.push((name.as_str().to_owned(), value)); // BLAZE PATCH 0072
+            } // BLAZE PATCH 0072
+        } // BLAZE PATCH 0072
+        // Put the module back: the names added since are removed from the end (so that slot
+        // numbers stay those of the names), and every slot gets its old value.
+        for (name, slot) in names[original.len()..].iter().rev() { // BLAZE PATCH 0072
+            self.module_env.mutable_names().hide_name(name.as_str()); // BLAZE PATCH 0072
+            if let Some(v) = self.module_env.slots().get_slots_mut().get_mut(slot.0 as usize) { // BLAZE PATCH 0072
+                *v = None; // BLAZE PATCH 0072
+            } // BLAZE PATCH 0072
+        } // BLAZE PATCH 0072
+        for (_, slot, value) in &original { // BLAZE PATCH 0072
+            if let Some(v) = self.module_env.slots().get_slots_mut().get_mut(slot.0 as usize) { // BLAZE PATCH 0072
+                *v = *value; // BLAZE PATCH 0072
+            } // BLAZE PATCH 0072
+        } // BLAZE PATCH 0072
+        Ok((res?, after)) // BLAZE PATCH 0072
+    } // BLAZE PATCH 0072
 }
 
 #[cfg(test)]

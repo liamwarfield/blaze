@@ -6,6 +6,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use allocative::Allocative;
+use blaze_analysis::aspect_key_creator::AspectKey;
 use blaze_analysis::configured_target::ConfiguredTarget;
 use blaze_analysis::configuredtargets::{
     get_default_info, target_from_starlark, target_to_starlark,
@@ -39,8 +41,10 @@ use blaze_starlark::loader::LoadMap;
 use blaze_starlark::thread::{Phase, StarlarkEvents, ThreadContext};
 use blaze_starlark::{EvalError, Location, StarlarkSemantics};
 use indexmap::IndexMap;
+use starlark::any::ProvidesStaticType;
 use starlark::environment::{Globals, GlobalsBuilder, Module};
 use starlark::eval::Evaluator;
+use starlark::values::NoSerialize;
 use starlark::values::dict::AllocDict;
 use starlark::values::{Heap, OwnedFrozenValue, Value, ValueLike};
 use starlark_derive::starlark_module;
@@ -654,12 +658,12 @@ impl OutputFormatterCallback<CqueryNode> for StarlarkOutputFormatterCallback<'_>
         }
         let configurations = Rc::new(configurations);
         for target in partial_result {
-            let CqueryNode::ConfiguredTarget(ct) = target else {
-                blaze_util::unported!(
-                    "StarlarkOutputFormatterCallback.processOutput",
-                    "an aspect node ({}) as the format function's argument",
-                    target.get_label()
-                );
+            // Java passes the CqueryNode itself: a ConfiguredTarget (a StarlarkValue), or an
+            // AspectKey (with --experimental_explicit_aspects), a plain Java object that Starlark
+            // handles as a foreign value (see AspectKeyValue).
+            let ct = match target {
+                CqueryNode::ConfiguredTarget(ct) => Some(ct),
+                CqueryNode::AspectKey(_) => None,
             };
             // PORT: Java calls the format function on a thread limited to 500,000 computation
             // steps (thread.setMaxExecutionSteps(500_000L)); starlark-rust does not count Java's
@@ -689,7 +693,13 @@ impl OutputFormatterCallback<CqueryNode> for StarlarkOutputFormatterCallback<'_>
             // Invoke formatFn with `target` argument.
             let result = with_evaluator(&ctx, None, &EvalOptions::default(), |module, eval| {
                 let f = frozen_into(module, &self.format_fn);
-                let arg = target_to_starlark(ct, module.heap(), &semantics);
+                let arg = match (ct, target) {
+                    (Some(ct), _) => target_to_starlark(ct, module.heap(), &semantics),
+                    (None, CqueryNode::AspectKey(key)) => {
+                        aspect_key_to_starlark(key, module.heap())
+                    }
+                    (None, CqueryNode::ConfiguredTarget(_)) => unreachable!(),
+                };
                 let res = eval
                     .eval_function(f, &[arg], &[])
                     .map_err(|e| EvalError::from_starlark(&e))?;
@@ -728,3 +738,70 @@ impl OutputFormatterCallback<CqueryNode> for StarlarkOutputFormatterCallback<'_>
         &self.base.io_exception
     }
 }
+
+/// An `AspectKey` cquery node as the argument of the format function.
+///
+/// Java passes the `AspectKey` object itself to `Starlark.positionalOnlyCall`. It is not a
+/// `StarlarkValue`, so Starlark treats it as a foreign value: `type()` is the class's simple name
+/// (`Starlark.classType`: `SimpleAspectKey` or `AspectKeyWithBaseAspects`), `str()`/`repr()` its
+/// `toString()`, `dir()` is empty, a field access fails with "'<type>' value has no field or
+/// method '<name>'", and `==` is `AspectKey.equals` (oracle: `cquery --experimental_explicit_aspects
+/// --output=starlark`, 2026-12-02). Starlark-rust types have static names, so the two classes are
+/// two value types.
+///
+/// `bool()` and other truth tests crash as in Java (`Starlark.truth` throws the unchecked
+/// `InvalidStarlarkValueException`).
+fn aspect_key_to_starlark<'v>(key: &AspectKey, heap: Heap<'v>) -> Value<'v> {
+    if key.get_base_keys().is_empty() {
+        heap.alloc_simple(SimpleAspectKeyValue(key.clone()))
+    } else {
+        heap.alloc_simple(AspectKeyWithBaseAspectsValue(key.clone()))
+    }
+}
+
+macro_rules! aspect_key_value {
+    ($name:ident, $type_name:literal) => {
+        #[derive(Clone, ProvidesStaticType, NoSerialize, Allocative)]
+        struct $name(#[allocative(skip)] AspectKey);
+
+        starlark::starlark_simple_value!($name);
+
+        impl std::fmt::Debug for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, "{}", self.0)
+            }
+        }
+
+        // Java: com/google/devtools/build/lib/skyframe/AspectKeyCreator.java:236 AspectKeyCreator.AspectKey.toString
+        impl std::fmt::Display for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, "{}", self.0)
+            }
+        }
+
+        #[starlark::values::starlark_value(type = $type_name)]
+        impl<'v> starlark::values::StarlarkValue<'v> for $name {
+            // Java: com/google/devtools/build/lib/skyframe/AspectKeyCreator.java:101 AspectKeyCreator.AspectKey.equals
+            fn equals(&self, other: Value<'v>) -> starlark::Result<bool> {
+                Ok(match other.downcast_ref::<$name>() {
+                    Some(o) => o.0 == self.0,
+                    None => false,
+                })
+            }
+
+            // Starlark.truth of a value that is no StarlarkValue: the unchecked exception
+            // crashes the command.
+            // Java: net/starlark/java/eval/Starlark.java:244 Starlark.truth
+            fn to_bool(&self) -> bool {
+                panic!(
+                    "InvalidStarlarkValueException: invalid Starlark value: class \
+                     com.google.devtools.build.lib.skyframe.AspectKeyCreator${}",
+                    $type_name
+                )
+            }
+        }
+    };
+}
+
+aspect_key_value!(SimpleAspectKeyValue, "SimpleAspectKey");
+aspect_key_value!(AspectKeyWithBaseAspectsValue, "AspectKeyWithBaseAspects");

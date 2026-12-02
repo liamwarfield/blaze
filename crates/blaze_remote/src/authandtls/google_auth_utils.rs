@@ -134,10 +134,15 @@ pub fn new_channel(
     let target_url = convert_target_scheme(target);
     // PORT: `.negotiationType(isTlsEnabled(target) ? TLS : PLAINTEXT)` is the scheme of the
     // endpoint URI (see the module comment), so it is decided where the builder is created.
-    let mut builder = new_netty_channel_builder(&target_url, proxy, is_tls_enabled(target))?;
+    let (mut builder, unix_socket) =
+        new_netty_channel_builder(&target_url, proxy, is_tls_enabled(target))?;
     // The authority of the target, before the endpoint is rewritten for the channel's own TLS
-    // (below).
-    let target_authority = builder.uri().authority().map(|a| a.as_str().to_string());
+    // (below). A channel to a Unix domain socket target has the socket's path as its authority
+    // (`NettyChannelBuilder.getAuthorityFromAddress`: `DomainSocketAddress.toString()`).
+    let target_authority = match &unix_socket {
+        Some(path) if proxy.unwrap_or("").is_empty() => Some(path.display().to_string()),
+        _ => builder.uri().authority().map(|a| a.as_str().to_string()),
+    };
     if ssl_context.is_some() {
         builder = endpoint_for_own_tls(builder, &target_url)?;
     }
@@ -169,6 +174,7 @@ pub fn new_channel(
         }
     }
     let is_unix_socket_channel = target_url.starts_with("unix:") || !proxy.unwrap_or("").is_empty();
+    let mut so_keepalive_default_idle = false;
     if options.grpc_tcp_keepalive && !is_unix_socket_channel {
         // builder.withOption(ChannelOption.SO_KEEPALIVE, true);
         let idle_seconds = options.grpc_tcp_keepalive_time.as_secs();
@@ -179,11 +185,10 @@ pub fn new_channel(
                 &target_url,
             )?)));
         } else {
-            // PORT: Java turns SO_KEEPALIVE on and leaves TCP_KEEPIDLE at the system default;
-            // tonic can only enable SO_KEEPALIVE together with an idle time.
-            blaze_util::unported!(
-                "GoogleAuthUtils.newChannel (SO_KEEPALIVE with the system default TCP_KEEPIDLE: --grpc_tcp_keepalive_time=0)"
-            );
+            // SO_KEEPALIVE with TCP_KEEPIDLE left at the system default: tonic can only enable
+            // SO_KEEPALIVE together with an idle time, so the channel's connector sets it on
+            // each connection (`LifecycleConnector::with_so_keepalive`).
+            so_keepalive_default_idle = true;
         }
         let interval_seconds = options.grpc_tcp_keepalive_interval.as_secs();
         if interval_seconds > 0 {
@@ -342,8 +347,14 @@ pub fn new_channel(
         None => {
             let lifecycle = TransportLifecycle::new();
             transport_lifecycle = Some(lifecycle.clone());
-            let connector =
+            let mut connector =
                 LifecycleConnector::new(http_connector(&builder), connector_tls, lifecycle);
+            if let Some(path) = unix_socket {
+                connector = connector.with_unix_socket(path);
+            }
+            if so_keepalive_default_idle {
+                connector = connector.with_so_keepalive();
+            }
             Arc::new(move || {
                 let _guard = crate::runtime::runtime().enter();
                 builder
@@ -773,24 +784,36 @@ fn create_ssl_context(
     Ok(ssl_context_builder)
 }
 
+/// `NettyChannelBuilder.forAddress(new DomainSocketAddress(path))`: the socket's path; the
+/// connections go there ([`LifecycleConnector::with_unix_socket`]).
 // Java: com/google/devtools/build/lib/authandtls/GoogleAuthUtils.java:224 GoogleAuthUtils.newUnixNettyChannelBuilder
-fn new_unix_netty_channel_builder(_target: &str) -> io::Result<Endpoint> {
-    blaze_util::unported!(
-        "GoogleAuthUtils.newUnixNettyChannelBuilder (unix domain socket channels: unix: targets and --remote_proxy=unix:...)"
-    )
+fn new_unix_netty_channel_builder(target: &str) -> std::path::PathBuf {
+    // new DomainSocketAddress(target.replaceFirst("^unix:", "")). Epoll is available on Linux,
+    // so "Unix domain sockets are unsupported on this platform" is never thrown.
+    std::path::PathBuf::from(target.strip_prefix("unix:").unwrap_or(target))
 }
 
 /// The channel builder of a target.
 ///
 /// * `tls`: the `NegotiationType` Java sets on the builder afterwards (see [`new_channel`]).
 // Java: com/google/devtools/build/lib/authandtls/GoogleAuthUtils.java:238 GoogleAuthUtils.newNettyChannelBuilder
+///
+/// Returns the endpoint and, for a channel to a Unix domain socket, the socket's path. Such an
+/// endpoint's URI carries no address: for a `unix:` target it is `http://localhost` (the
+/// channel's authority, the socket's path, is set by the caller; it cannot be an HTTP/2
+/// `:authority`, which is `localhost` on the wire: PORT), behind `--remote_proxy` it is the
+/// target (`overrideAuthority(targetUrl)`).
 fn new_netty_channel_builder(
     target_url: &str,
     proxy: Option<&str>,
     tls: bool,
-) -> io::Result<Endpoint> {
+) -> io::Result<(Endpoint, Option<std::path::PathBuf>)> {
+    let scheme = if tls { "https" } else { "http" };
     if target_url.starts_with("unix:") {
-        return new_unix_netty_channel_builder(target_url);
+        let path = new_unix_netty_channel_builder(target_url);
+        let endpoint = Endpoint::from_shared(format!("{scheme}://localhost"))
+            .map_err(|e| failed_to_connect(target_url, error_chain(&e)))?;
+        return Ok((endpoint, Some(path)));
     }
 
     let proxy = proxy.unwrap_or("");
@@ -800,15 +823,30 @@ fn new_netty_channel_builder(
         // authority is the target and the default port is 443 for TLS and 80 for plaintext
         // (`GrpcUtil.DEFAULT_PORT_SSL`/`DEFAULT_PORT_PLAINTEXT`), which are the default ports of
         // `https` and `http`. One connection is made (crate::grpc::channel: no round robin).
-        if target_url.starts_with("dns:") {
-            blaze_util::unported!(
-                "GoogleAuthUtils.newNettyChannelBuilder (NettyChannelBuilder.forTarget with a name resolver scheme)",
-                "{}",
-                target_url
-            );
-        }
-        let scheme = if tls { "https" } else { "http" };
-        return Endpoint::from_shared(format!("{scheme}://{target_url}"))
+        let name = match target_url.strip_prefix("dns:") {
+            // `dns:[//<dns server>]/<host>[:<port>]`: grpc-java's `DnsNameResolverProvider`
+            // takes the path without its '/' as the name; the authority (a DNS server) is not
+            // used (`DnsNameResolver`'s constructor drops it). The name's host and port are
+            // connected to, the port defaulting as above.
+            // Java: io/grpc/internal/DnsNameResolverProvider.java DnsNameResolverProvider.newNameResolver
+            Some(_) => {
+                let path = blaze_repo_fetch::uri::JavaUri::create(target_url)
+                    .ok()
+                    .and_then(|uri| uri.get_path())
+                    .unwrap_or_default();
+                match path.strip_prefix('/') {
+                    Some(name) => name.to_string(),
+                    None => blaze_util::unported!(
+                        "DnsNameResolverProvider.newNameResolver (IllegalArgumentException: the path component of the target must start with '/')",
+                        "{}",
+                        target_url
+                    ),
+                }
+            }
+            None => target_url.to_string(),
+        };
+        return Endpoint::from_shared(format!("{scheme}://{name}"))
+            .map(|endpoint| (endpoint, None))
             .map_err(|e| failed_to_connect(target_url, error_chain(&e)));
     }
 
@@ -817,7 +855,10 @@ fn new_netty_channel_builder(
     }
 
     // return newUnixNettyChannelBuilder(proxy).overrideAuthority(targetUrl);
-    new_unix_netty_channel_builder(proxy)
+    let path = new_unix_netty_channel_builder(proxy);
+    let endpoint = Endpoint::from_shared(format!("{scheme}://{target_url}"))
+        .map_err(|e| failed_to_connect(target_url, error_chain(&e)))?;
+    Ok((endpoint, Some(path)))
 }
 
 /// `MoreCallCredentials.from(creds)`: [`Credentials`] as gRPC call credentials.
@@ -969,15 +1010,38 @@ pub fn new_credentials(
 /// Fails in case the credentials can't be constructed.
 // Java: com/google/devtools/build/lib/authandtls/GoogleAuthUtils.java:335 GoogleAuthUtils.newGoogleCredentials
 fn new_google_credentials(options: &AuthAndTLSOptions) -> io::Result<Option<Arc<dyn Credentials>>> {
-    if options.google_credentials.is_some() {
+    if let Some(google_credentials) = &options.google_credentials {
         // Credentials from file
+        // try (InputStream authFile = new FileInputStream(options.googleCredentials))
+        if let Err(e) = std::fs::File::open(google_credentials) {
+            // FileNotFoundException: "<path> (<reason>)".
+            let reason = match e.raw_os_error() {
+                Some(code) => {
+                    let text = io::Error::from_raw_os_error(code).to_string();
+                    match text.rfind(" (os error ") {
+                        Some(i) => text[..i].to_string(),
+                        None => text,
+                    }
+                }
+                None => e.to_string(),
+            };
+            return Err(io_exception(format!(
+                "Could not open auth credentials file '{google_credentials}': \
+                 {google_credentials} ({reason})"
+            )));
+        }
+        // newGoogleCredentialsFromFile(authFile, options.googleAuthScopes):
+        // GoogleCredentials.fromStream and the token exchange of google-auth-library.
         blaze_util::unported!(
-            "GoogleAuthUtils.newGoogleCredentials (--google_default_credentials/--google_credentials)"
+            "GoogleAuthUtils.newGoogleCredentialsFromFile (GoogleCredentials.fromStream: google-auth-library's credential types and token exchange)",
+            "--google_credentials={}",
+            google_credentials
         );
     } else if options.use_google_default_credentials {
         // Google Application Default Credentials
         blaze_util::unported!(
-            "GoogleAuthUtils.newGoogleCredentials (--google_default_credentials/--google_credentials)"
+            "GoogleAuthUtils.newGoogleCredentialsFromFile (GoogleCredentials.getApplicationDefault: google-auth-library's credential types and token exchange)",
+            "--google_default_credentials"
         );
     }
     Ok(None)

@@ -462,6 +462,11 @@ fn scalar_to_string(value: &AttrValue) -> String {
             blaze_packages::types::TriState::Auto => "AUTO",
         }
         .to_owned(),
+        // Not reached: the XML output prints only public attributes, whose possible values are
+        // data (PossibleAttributeValues resolves selects and computed defaults); late-bound and
+        // materializer defaults belong to private attributes (oracle and Blaze print the same
+        // `query --output=xml --xml:default_values` of cc_binary, cc_library, genrule,
+        // filegroup and a Starlark rule with a late-bound default, 2026-12-02).
         other => blaze_util::unported!(
             "XmlOutputFormatter.createValueElement",
             "toString of {other:?}"
@@ -677,10 +682,8 @@ fn escape_attribute_value(value: &str, out: &mut String) {
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
-            '\u{0}' => blaze_util::unported!(
-                "ToStream.writeAttrString",
-                "a NUL char in an XML attribute value"
-            ),
+            // NUL is written like the other control characters, as a numeric character
+            // reference (oracle: a genrule cmd "a\0b\001c" prints value="a&#0;b&#1;c").
             c if (c as u32) < 0x20 => {
                 out.push_str("&#");
                 out.push_str(&(c as u32).to_string());
@@ -694,6 +697,15 @@ fn escape_attribute_value(value: &str, out: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Oracle: `query //n:nul --output=xml` on genrule(name = "nul", outs = ["n"],
+    // cmd = "a\0b\001c") prints `value="a&#0;b&#1;c"`.
+    #[test]
+    fn nul_attribute_escape_matches_the_oracle() {
+        let mut out = String::new();
+        escape_attribute_value("a\u{0}b\u{1}c", &mut out);
+        assert_eq!(out, "a&#0;b&#1;c");
+    }
 
     // Expected bytes from the oracle (`query //pkg:g --output=xml` on a genrule whose cmd is
     // "echo 'a<b>&\"c' \n\t\001\177 x é € \r end").

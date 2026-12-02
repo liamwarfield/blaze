@@ -113,6 +113,7 @@ pub fn register_repo_rules_functions(
     builder: EvaluatorBuilder,
     services: Arc<RepoServices>,
 ) -> EvaluatorBuilder {
+    crate::debug_print::register_debug_prints();
     let s = services.clone();
     let builder = builder.typed_function::<RepoDefinitionKey, _>(move |key, env| {
         crate::repository::repo_definition_function::compute(&s, key, env)

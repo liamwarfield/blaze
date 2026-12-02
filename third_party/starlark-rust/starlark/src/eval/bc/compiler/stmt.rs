@@ -19,6 +19,7 @@ use crate::eval::bc::bytecode::Bc;
 use crate::eval::bc::compiler::if_compiler::write_if_else;
 use crate::eval::bc::compiler::if_compiler::write_if_then;
 use crate::eval::bc::instr_impl::InstrCheckType;
+use crate::eval::bc::instr_impl::InstrDebugMark; // BLAZE PATCH 0070
 use crate::eval::bc::instr_impl::InstrPossibleGc;
 use crate::eval::bc::instr_impl::InstrReturn;
 use crate::eval::bc::instr_impl::InstrReturnCheckType;
@@ -90,6 +91,7 @@ impl StmtCompiled {
     pub(crate) fn mark_definitely_assigned_after(&self, bc: &mut BcWriter) {
         match self {
             StmtCompiled::PossibleGc => {}
+            StmtCompiled::DebugMark => {} // BLAZE PATCH 0070
             StmtCompiled::Return(e) => {
                 // `e` is definitely assigned after `return` statement,
                 // but no code is executed after `return`, so marking would be useless.
@@ -139,7 +141,10 @@ impl StmtCompiled {
 
 impl IrSpanned<StmtCompiled> {
     fn write_bc(&self, compiler: &StmtCompileContext, bc: &mut BcWriter) {
-        bc.mark_before_stmt(self.span);
+        // BLAZE PATCH 0070: with Java's statement marks, only the source statements' marks.
+        if !compiler.java_statements || matches!(self.node, StmtCompiled::DebugMark) { // BLAZE PATCH 0070
+            bc.mark_before_stmt(self.span);
+        } // BLAZE PATCH 0070
         self.write_bc_inner(compiler, bc);
         self.mark_definitely_assigned_after(bc);
     }
@@ -211,6 +216,7 @@ impl IrSpanned<StmtCompiled> {
         let span = self.span;
         match &self.node {
             StmtCompiled::PossibleGc => bc.write_instr::<InstrPossibleGc>(span, ()),
+            StmtCompiled::DebugMark => bc.write_instr::<InstrDebugMark>(span, ()), // BLAZE PATCH 0070
             StmtCompiled::Return(expr) => Self::write_return(span, expr, compiler, bc),
             StmtCompiled::Expr(expr) => {
                 expr.write_bc_for_effect(bc);

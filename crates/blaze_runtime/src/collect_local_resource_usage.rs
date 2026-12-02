@@ -39,6 +39,33 @@ impl ResourceEstimator for blaze_exec::actions::resource_manager::ResourceManage
     }
 }
 
+/// `env.getLocalResourceManager()` of the running command, once its execution is set up.
+///
+/// PORT: Java's `CommandEnvironment` gets a new `ResourceManager` when the command starts
+/// (`BlazeWorkspace.initCommand`), before the profiler; Blaze creates it with the command's
+/// execution setup (`ExecutionTool`'s environment), after the profiler started. Until then the
+/// collector reads the estimation of an unused resource manager, which is what Java's reports
+/// before execution: no CPU and no memory.
+static COMMAND_RESOURCE_MANAGER: Mutex<Option<Arc<dyn ResourceEstimator>>> = Mutex::new(None);
+
+/// `env.getSkyframeExecutor().getEvaluator().getInMemoryGraph()`.
+///
+/// PORT: Java's server evaluator owns one graph for the server's life; Blaze's command builds its
+/// evaluator over the graph kept from the last command (or a new one), after the profiler
+/// started, so the graph is bound twice: the kept graph when the profiler starts, the command's
+/// when its evaluator is built ([`set_skyframe_graph`]).
+static SKYFRAME_GRAPH: Mutex<Option<blaze_skyframe::InMemoryGraphHandle>> = Mutex::new(None);
+
+/// Binds the command's resource manager (`None` at the start of a command).
+pub fn set_command_resource_manager(resource_manager: Option<Arc<dyn ResourceEstimator>>) {
+    *COMMAND_RESOURCE_MANAGER.lock() = resource_manager;
+}
+
+/// Binds the server's Skyframe graph (`None` when there is none).
+pub fn set_skyframe_graph(graph: Option<blaze_skyframe::InMemoryGraphHandle>) {
+    *SKYFRAME_GRAPH.lock() = graph;
+}
+
 /// The state guarded by `synchronized (CollectLocalResourceUsage.this)`.
 struct State {
     collectors: Vec<Box<dyn CounterSeriesCollector>>,
@@ -56,7 +83,6 @@ struct State {
 // Java: com/google/devtools/build/lib/profiler/CollectLocalResourceUsage.java:58 CollectLocalResourceUsage
 pub struct CollectLocalResourceUsage {
     worker_process_metrics_collector: &'static WorkerProcessMetricsCollector,
-    resource_estimator: Option<Arc<dyn ResourceEstimator>>,
     collect_worker_data_in_profiler: bool,
     collect_load_average: bool,
     collect_system_network_usage: bool,
@@ -71,14 +97,13 @@ pub struct CollectLocalResourceUsage {
 }
 
 impl CollectLocalResourceUsage {
-    /// PORT: Java's `BugReporter` is only used by the JVM heap collector (skipped). The Skyframe
-    /// graph (`--experimental_collect_skyframe_counts_in_profiler`) and the resource estimator are
-    /// `None` when the caller has none (see `start`).
+    /// PORT: Java's `BugReporter` is only used by the JVM heap collector (skipped). The resource
+    /// estimator and the Skyframe graph are the command's, bound when the command creates them
+    /// ([`set_command_resource_manager`], [`set_skyframe_graph`]).
     // Java: com/google/devtools/build/lib/profiler/CollectLocalResourceUsage.java:92 CollectLocalResourceUsage.<init>
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         worker_process_metrics_collector: &'static WorkerProcessMetricsCollector,
-        resource_estimator: Option<Arc<dyn ResourceEstimator>>,
         collect_worker_data_in_profiler: bool,
         collect_load_average: bool,
         collect_system_network_usage: bool,
@@ -87,18 +112,10 @@ impl CollectLocalResourceUsage {
         collect_skyframe_counts: bool,
         clock: Arc<dyn Clock>,
     ) -> Self {
-        if collect_skyframe_counts {
-            // Preconditions.checkState(!collectSkyframeCounts || graph != null, ...) holds in
-            // Java (the runtime passes the evaluator's graph); Blaze's evaluator has no
-            // InMemoryGraph that outlives an evaluation.
-            blaze_util::unported!(
-                "CollectLocalResourceUsage.SkyframeCountsCollector",
-                "--experimental_collect_skyframe_counts_in_profiler needs InMemoryGraph"
-            );
-        }
+        // Preconditions.checkState(!collectSkyframeCounts || graph != null, ...): the graph is
+        // always there (see SKYFRAME_GRAPH).
         CollectLocalResourceUsage {
             worker_process_metrics_collector,
-            resource_estimator,
             collect_worker_data_in_profiler,
             collect_load_average,
             collect_system_network_usage,
@@ -146,16 +163,7 @@ impl CollectLocalResourceUsage {
             collectors.push(Box::new(SystemNetworkUsageCollector));
         }
         if self.collect_resource_manager_estimation {
-            match &self.resource_estimator {
-                Some(e) => collectors.push(Box::new(ResourceManagerEstimationCollector {
-                    resource_estimator: e.clone(),
-                })),
-                None => blaze_util::unported!(
-                    "CommandEnvironment.getLocalResourceManager",
-                    "--experimental_collect_resource_estimation: Blaze creates the resource \
-                     manager in the execution phase, after the profiler starts"
-                ),
-            }
+            collectors.push(Box::new(ResourceManagerEstimationCollector));
         }
         // The pressure stall indicators are only available on Linux.
         if self.collect_pressure_stall_indicators {
@@ -163,7 +171,7 @@ impl CollectLocalResourceUsage {
         }
 
         if self.collect_skyframe_counts {
-            blaze_util::unported!("CollectLocalResourceUsage.SkyframeCountsCollector");
+            collectors.push(Box::new(SkyframeCountsCollector));
         }
 
         collectors
@@ -631,15 +639,20 @@ impl CounterSeriesCollector for SystemNetworkUsageCollector {
 }
 
 // Java: com/google/devtools/build/lib/profiler/CollectLocalResourceUsage.java:488 CollectLocalResourceUsage.ResourceManagerEstimationCollector
-struct ResourceManagerEstimationCollector {
-    resource_estimator: Arc<dyn ResourceEstimator>,
-}
+struct ResourceManagerEstimationCollector;
 
 impl CounterSeriesCollector for ResourceManagerEstimationCollector {
     // Java: com/google/devtools/build/lib/profiler/CollectLocalResourceUsage.java:505 CollectLocalResourceUsage.ResourceManagerEstimationCollector.collect
     fn collect(&mut self, _delta_nanos: f64, consumer: &mut dyn FnMut(&CounterSeriesTask, f64)) {
-        let estimated_cpu_usage = self.resource_estimator.get_used_cpu();
-        let estimated_memory_usage_in_mb = self.resource_estimator.get_used_memory_in_mb();
+        // An unused resource manager's estimation (see COMMAND_RESOURCE_MANAGER).
+        let (estimated_cpu_usage, estimated_memory_usage_in_mb) =
+            match COMMAND_RESOURCE_MANAGER.lock().clone() {
+                Some(resource_estimator) => (
+                    resource_estimator.get_used_cpu(),
+                    resource_estimator.get_used_memory_in_mb(),
+                ),
+                None => (0.0, 0.0),
+            };
         consumer(
             &CounterSeriesTask::new(
                 "CPU usage estimation",
@@ -656,6 +669,65 @@ impl CounterSeriesCollector for ResourceManagerEstimationCollector {
             ),
             estimated_memory_usage_in_mb,
         );
+    }
+}
+
+/// The functions whose node counts are collected, with their (total, done) counter series, in
+/// `SKYFUNCTION_PROFILER_TASKS`'s order.
+// Java: com/google/devtools/build/lib/profiler/CollectLocalResourceUsage.java:561 CollectLocalResourceUsage.SkyframeCountsCollector.SKYFUNCTION_PROFILER_TASKS
+const SKYFUNCTION_PROFILER_TASKS: [(&str, &str, &str); 7] = [
+    ("PACKAGE", "package (total)", "package (done)"),
+    ("BZL_LOAD", "bzl_load (total)", "bzl_load (done)"),
+    ("GLOB", "glob (total)", "glob (done)"),
+    ("GLOBS", "globs (total)", "globs (done)"),
+    (
+        "CONFIGURED_TARGET",
+        "configured target (total)",
+        "configured target (done)",
+    ),
+    ("ASPECT", "aspect (total)", "aspect (done)"),
+    (
+        "ACTION_EXECUTION",
+        "action execution (total)",
+        "action execution (done)",
+    ),
+];
+
+/// The number of nodes (and done nodes) of a few functions in the Skyframe graph.
+// Java: com/google/devtools/build/lib/profiler/CollectLocalResourceUsage.java:557 CollectLocalResourceUsage.SkyframeCountsCollector
+struct SkyframeCountsCollector;
+
+impl CounterSeriesCollector for SkyframeCountsCollector {
+    // Java: com/google/devtools/build/lib/profiler/CollectLocalResourceUsage.java:620 CollectLocalResourceUsage.SkyframeCountsCollector.collect
+    fn collect(&mut self, _delta_nanos: f64, consumer: &mut dyn FnMut(&CounterSeriesTask, f64)) {
+        let mut skykey_done_counter = [0u64; SKYFUNCTION_PROFILER_TASKS.len()];
+        let mut skykey_counter = [0u64; SKYFUNCTION_PROFILER_TASKS.len()];
+        let graph = SKYFRAME_GRAPH.lock().clone();
+        if let Some(graph) = graph {
+            graph.for_each_node_entry(|key, done| {
+                let name = key.function_name().0;
+                if let Some(i) = SKYFUNCTION_PROFILER_TASKS
+                    .iter()
+                    .position(|(n, _, _)| *n == name)
+                {
+                    skykey_counter[i] += 1;
+                    if done {
+                        skykey_done_counter[i] += 1;
+                    }
+                }
+            });
+        }
+        for (i, (function_name, total, done)) in SKYFUNCTION_PROFILER_TASKS.iter().enumerate() {
+            let lane = format!("SkyFunction ({function_name})");
+            consumer(
+                &CounterSeriesTask::new(lane.clone(), *total, None),
+                skykey_counter[i] as f64,
+            );
+            consumer(
+                &CounterSeriesTask::new(lane, *done, None),
+                skykey_done_counter[i] as f64,
+            );
+        }
     }
 }
 

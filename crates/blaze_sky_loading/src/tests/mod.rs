@@ -6,6 +6,7 @@ mod containing_package_lookup_function_test;
 mod diff_awareness_manager_test;
 mod environment_group_test;
 mod eval_macro_function_test;
+mod existing_rule_view_oracle_test;
 mod exports_files_test;
 mod file_contents_proxy_test;
 mod file_function_test;

@@ -467,16 +467,46 @@ public class JavaRegexRows {
     t("(?<=(ab)+)x", "ababx");
     t("(?<=(?:a|bc)+)x", "abcx");
     t("(?<=xa+?)y", "xay");
-    // Lookbehind of variable length: not ported (fancy-regex has fixed-length lookbehind).
-    loud("(?<=a+)b", "aab");
-    loud("(?<=a*)b", "b");
-    loud("(?<=a|bc)x", "bcx");
-    loud("(?<=a{1,3})b", "aaab");
-    loud("(?<=.*)x", "abx");
-    loud("(?<=a+b*)x", "aabx");
-    loud("(?<!a+)b", "aab");
-    // Lookbehind on an input with a supplementary char (Java steps back by UTF-16 units).
+    // Lookbehind of variable length: one fixed-length lookbehind per length; more than 1000
+    // lengths (a greedy + or * has the maximum MAX_REPS): translated for the input's length.
+    t("(?<=a+)b", "aab");
+    t("(?<=a+)b", "xaaaaab");
+    t("(?<=a+)b", "b ab");
+    t("(?<=a*)b", "b");
+    t("(?<=a|bc)x", "bcx");
+    t("(?<=a{1,3})b", "aaab");
+    t("(?<=a{2,4})b", "ab aab aaaaab");
+    t("(?<=.*)x", "abx");
+    t("(?<=a+b*)x", "aabx");
+    t("(?<!a+)b", "aab");
+    t("(?<!a+)b", "aab b");
+    t("(?<!ab|c)x", "abx cx dx");
+    t("(?<=abc|abcd)x", "x");
+    t("(?<=abc|abcd)x", "bcdx abcdx");
+    t("(?<=\\d{1,3})x", "1234x");
+    t("(?<=(?<=x)a+)b", "yaab xaab");
+    t("(?<=(?<n>a)|bc)x", "bcx");
+    t("(?<=(a)|(bc))x", "ax");
+    t("a+(?<=b|aa)", "aaa");
+    t("(?<=^|/)javatests/", "foo/javatests/bar");
+    t("(?<=^|/)javatests/", "javatests/x");
+    t("(?<=^|/)javatests/", "xjavatests/");
+    t("(?<!\\\\),", "a\\,b,c");
+    t("(?<=\\n\\})(?=\\{\\n)", "a\n}{\nb");
+    // Lookbehind on an input with a supplementary char (Java steps back by UTF-16 units): exact
+    // for a body of BMP literals and zero-width assertions, not ported otherwise.
+    t("(?<!\\\\),", "\uD83D\uDE00,x\\,y");
+    t("(?<=^|/)javatests/", "\uD83D\uDE00/javatests/");
+    t("(?<=\\n\\})(?=\\{\\n)", "\uD83D\uDE00\n}{\n");
+    t("(?i)(?<=ab)c", "\uD83D\uDE00ABc");
+    t("(?<=ab|\uD83D\uDE00c)x", "\uD83D\uDE00abx");
+    t("(?<=.)x\uD83D\uDE00?", "a\uD83D\uDE00x");
+    t("(?<=..)x\uD83D\uDE00?", "a\uD83D\uDE00x");
+    loud("(?<=.)x", "a\uD83D\uDE00");
     loud("(?<=.)x", "\uD83D\uDE00x");
+    loud("(?<=..)x", "a\uD83D\uDE00x");
+    loud("(?<=[a-c])x", "\uD83D\uDE00bx");
+    loud("(?<=a+)b", "\uD83D\uDE00ab");
     // Not ported: backreferences, \G, \X, \b{g}, \N{..}.
     loud("(a)\\1", "aa");
     loud("\\1", "x");

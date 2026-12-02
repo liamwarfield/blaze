@@ -259,10 +259,10 @@ impl OutputGroupInfo {
 }
 
 impl fmt::Display for OutputGroupInfo {
-    // Java: StructImpl.repr: `OutputGroupInfo(name = depset([...]), ...)` in field order.
-    // Java: com/google/devtools/build/lib/packages/StructImpl.java:269 StructImpl.repr
+    // StructImpl.repr: `struct(name = depset([...]), ...)`, the field names sorted.
+    // Java: com/google/devtools/build/lib/packages/StructImpl.java:139 StructImpl.repr
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "OutputGroupInfo(")?;
+        write!(f, "struct(")?;
         let mut names: Vec<&String> = self.groups.keys().collect();
         names.sort();
         for (i, name) in names.iter().enumerate() {
@@ -315,25 +315,48 @@ impl<'v> StarlarkValue<'v> for OutputGroupInfo {
         self.groups()
     }
 
-    /// Java: `Object.equals` (identity) except for `EmptyFiles` (every group empty), whose
-    /// instances are equal when their group-name sets are (`ImmutableSet.equals`).
-    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:394 OutputGroupInfo.EmptyFiles.equals
+    /// `StructImpl.equals` (an `OutputGroupInfo` of the same provider with the same field names
+    /// and equal values, `getValue` giving each group's depset), which `EmptyFiles` overrides
+    /// with the equality of its group-name sets: the same answer, since every value of an
+    /// `EmptyFiles` is the empty depset.
+    // Java: com/google/devtools/build/lib/packages/StructImpl.java:98 StructImpl.equals
+    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:395 OutputGroupInfo.EmptyFiles.equals
     fn equals(&self, other: Value<'v>) -> starlark::Result<bool> {
         // Identical values are equal before this is called (starlark-rust compares pointers).
         let Some(other) = other.downcast_ref::<OutputGroupInfo>() else {
             return Ok(false);
         };
-        Ok(self.is_empty_files()
-            && other.is_empty_files()
-            && self.groups.len() == other.groups.len()
-            && self.groups.keys().all(|k| other.groups.contains_key(k)))
+        if self.is_empty_files() || other.is_empty_files() {
+            return Ok(self.is_empty_files()
+                && other.is_empty_files()
+                && self.groups.len() == other.groups.len()
+                && self.groups.keys().all(|k| other.groups.contains_key(k)));
+        }
+        // this.getFieldNames().equals(other.getFieldNames()): set equality.
+        if self.groups.len() != other.groups.len()
+            || !self.groups.keys().all(|k| other.groups.contains_key(k))
+        {
+            return Ok(false);
+        }
+        for name in self.groups.keys() {
+            // Objects.equal(getValueOrNull(field), other.getValueOrNull(field)): Depset.equals,
+            // the identity of the groups' nested sets.
+            let a = self.get_value(name, None).expect("group present");
+            let b = other.get_value(name, None).expect("group present");
+            if !a.equals(b)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// `isImmutable()` is true, so an `OutputGroupInfo` is hashable: `EmptyFiles.hashCode` is the
-    /// group-name set's hash (order-independent); the other representations hash by identity,
-    /// which equality then decides (a constant hash is valid for those).
+    /// group-name set's hash (order-independent); the other representations use
+    /// `StructImpl.hashCode`, the sorted field names and their values (each group's depset,
+    /// hashed by the identity of its nested set).
     // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:316 OutputGroupInfo.isImmutable
-    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:405 OutputGroupInfo.EmptyFiles.hashCode
+    // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:406 OutputGroupInfo.EmptyFiles.hashCode
+    // Java: com/google/devtools/build/lib/packages/StructImpl.java:122 StructImpl.hashCode
     fn write_hash(&self, hasher: &mut starlark_map::StarlarkHasher) -> starlark::Result<()> {
         use std::hash::{Hash, Hasher};
         if self.is_empty_files() {
@@ -345,6 +368,15 @@ impl<'v> StarlarkValue<'v> for OutputGroupInfo {
                 sum = sum.wrapping_add(h.finish());
             }
             sum.hash(hasher);
+            return Ok(());
+        }
+        let mut names: Vec<&String> = self.groups.keys().collect();
+        names.sort();
+        for name in names {
+            name.hash(hasher);
+            self.get_value(name, None)
+                .expect("group present")
+                .write_hash(hasher)?;
         }
         Ok(())
     }

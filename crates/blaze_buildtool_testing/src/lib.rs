@@ -33,6 +33,8 @@
 //!   exit code files, the crash handling); fixtures of one test binary are serialized.
 
 pub mod action_event_recorder;
+pub mod build_info;
+pub mod lost_important_output_handler_module;
 pub mod spawn_controller;
 
 use std::path::{Path, PathBuf};
@@ -182,6 +184,8 @@ impl BuildIntegrationTestCase {
         let collector = Arc::new(EventCollector::default());
         let hooks: Arc<Mutex<Vec<BeforeCommandHook>>> = Arc::new(Mutex::new(Vec::new()));
         let mut modules = blaze_runtime::bazel_modules::bazel_modules();
+        // Java: getRuntimeBuilder().addBlazeModule(getBuildInfoModule()).
+        modules.push(Arc::new(build_info::BuildInfoModule));
         modules.extend(extra_modules);
         modules.push(Arc::new(TestModule {
             collector: collector.clone(),

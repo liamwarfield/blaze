@@ -308,7 +308,7 @@ fn create_repo_definition_from_spec(
     let repo_rule_id = repo_spec
         .repo_rule_id()
         .expect("NullPointerException: RepoSpec.repoRuleId");
-    let Some((repo_rule, module_heap)) = load_repo_rule(repo_rule_id, env)? else {
+    let Some((repo_rule, owned_heaps)) = load_repo_rule(repo_rule_id, env)? else {
         return Ok(None);
     };
 
@@ -347,7 +347,7 @@ fn create_repo_definition_from_spec(
                 attr_values: type_checked_repo_spec.attributes().clone(),
                 name: repository_name.get_name().to_owned(),
                 original_name,
-                module_heap,
+                owned_heaps,
             };
             Ok(Some(RepoDefinitionValue::Found(Arc::new(repo_definition))))
         }
@@ -357,12 +357,12 @@ fn create_repo_definition_from_spec(
 
 // Java: com/google/devtools/build/lib/bazel/repository/RepoDefinitionFunction.java:278 RepoDefinitionFunction.loadRepoRule
 ///
-/// PORT: also returns the heap of the module the rule was looked up in (see
-/// `RepoDefinition::module_heap`).
+/// PORT: also returns the heaps a holder of the rule must own (see
+/// `RepoDefinition::owned_heaps`).
 fn load_repo_rule(
     repo_rule_id: &RepoRuleId,
     env: &mut Environment<'_>,
-) -> Result<Option<(Arc<RepoRule>, starlark::values::FrozenHeapRef)>, ComputeError> {
+) -> Result<Option<(Arc<RepoRule>, Vec<starlark::values::FrozenHeapRef>)>, ComputeError> {
     let bootstrap = BOOTSTRAP_REPO_RULES.contains(repo_rule_id);
     let bzl_file_label = repo_rule_id
         .bzl_file_label()
@@ -396,7 +396,10 @@ fn load_repo_rule(
     };
     match repo_rule_from_global(&object, env)? {
         None => Ok(None),
-        Some(Some(repo_rule)) => Ok(Some((repo_rule, object.owner().clone()))),
+        Some(Some(repo_rule)) => {
+            // `object` lives on the module's heap; the builtins heaps come with the value.
+            Ok(Some((repo_rule, bzl_load_value.get_owned_heaps())))
+        }
         Some(None) => Err(repo_definition_function_exception(
             ExternalDepsException::with_message(
                 ExternalDepsCode::ExtensionEvalError,

@@ -229,6 +229,7 @@ pub use evaluator::{
 pub use event_filter::EventFilter;
 pub use function_hermeticity::FunctionHermeticity;
 pub use grouped_deps::GroupedDeps;
+pub use in_memory_graph::InMemoryGraphHandle;
 pub use node_entry::DirtyType;
 pub use progress::{
     CompoundEvaluationProgressReceiver, CompoundEvaluationProgressReceiverBase,

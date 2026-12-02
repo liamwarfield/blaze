@@ -11,6 +11,9 @@ publish = false
 
 [dependencies]
 blaze_starlark = { path = "../blaze_starlark" }
+# `Object.toString()` of a Starlark value (NestedSet.toString of a depset's nested arrays).
+blaze_actions = { path = "../blaze_actions" }
+blaze_collect = { path = "../blaze_collect" }
 blaze_protos = { path = "../blaze_protos" }
 blaze_events = { path = "../blaze_events" }
 blaze_util = { path = "../blaze_util" }
@@ -18,3 +21,8 @@ starlark.workspace = true
 starlark_syntax.workspace = true
 prost.workspace = true
 parking_lot.workspace = true
+
+[dev-dependencies]
+# The Starlark values defined by DebuggerSerializationTest's port.
+allocative.workspace = true
+anyhow.workspace = true

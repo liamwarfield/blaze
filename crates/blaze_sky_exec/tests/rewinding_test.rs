@@ -26,6 +26,7 @@ use std::sync::Arc;
 
 use blaze_buildtool_testing::BuildIntegrationTestCase;
 use blaze_buildtool_testing::action_event_recorder::ActionEventRecorder;
+use blaze_buildtool_testing::lost_important_output_handler_module::LostImportantOutputHandlerModule;
 use blaze_buildtool_testing::spawn_controller::{
     ControllableActionStrategyModule, ExecResult, SpawnController,
 };
@@ -200,17 +201,17 @@ impl RewindingTest {
         let spawn_controller = SpawnController::new();
         let recorder = ActionEventRecorder::new();
         // PORT: RemoteModule, BlockWaitingModule, IncludeScanningModule and CredentialModule are
-        // among Bazel's modules here; the lost-outputs module (top-level output rewinding) is not
-        // ported yet; external repositories stay enabled: Java's anonymous module turns them off
-        // in workspaceInit (WorkspaceBuilder.allowExternalRepositories(false)) to keep
-        // RepoMappingManifestAction out of the action graph, and Blaze has no such switch yet.
-        // The runfiles cases whose rewound keys count that action are ignored for it.
-        let mut test_case = BuildIntegrationTestCase::new_with_modules(vec![Arc::new(
-            ControllableActionStrategyModule::new(
+        // among Bazel's modules here.
+        // RewindingTestsHelper.createLostOutputsModule(): new LostImportantOutputHandlerModule(this::toHex)
+        let lost_outputs_module = Arc::new(LostImportantOutputHandlerModule::new(Arc::new(to_hex)));
+        let mut test_case = BuildIntegrationTestCase::new_with_modules(vec![
+            Arc::new(ControllableActionStrategyModule::new(
                 spawn_controller.clone(),
                 &["remote", "standalone"],
-            ),
-        )]);
+            )),
+            lost_outputs_module.clone(),
+            Arc::new(NoExternalRepositoriesModule),
+        ]);
         test_case.add_options(&[
             "--enable_runfiles",
             "--spawn_strategy=remote",
@@ -227,13 +228,78 @@ impl RewindingTest {
             &format!("--experimental_merged_skyframe_analysis_execution={skymeld}"),
         ]);
         test_case.register_subscriber(recorder.clone());
+        test_case.register_subscriber(Arc::new(OnTargetAnalyzed {
+            skymeld,
+            output_base: test_case.get_output_base().to_path_buf(),
+        }));
         RewindingTest {
             test_case,
             helper: RewindingTestsHelper {
                 spawn_controller,
                 recorder,
+                lost_outputs_module,
             },
         }
+    }
+}
+
+/// The anonymous module of Java's `getRuntimeBuilder`: disables external repositories so that
+/// the executable rules register no `RepoMappingManifestAction`, which preserves the action graph
+/// structure between Blaze and Bazel, which is important for this test's assertions.
+///
+/// As a result, external repositories are not symlinked under the execroot with Skymeld enabled;
+/// see [`OnTargetAnalyzed`] for the symlink made by hand.
+struct NoExternalRepositoriesModule;
+
+impl blaze_runtime::module::BlazeModule for NoExternalRepositoriesModule {
+    fn name(&self) -> &'static str {
+        "RewindingTest$1"
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:79 RewindingTest.getRuntimeBuilder
+    fn workspace_init(
+        &self,
+        _directories: &blaze_runtime::directories::BlazeDirectories,
+        builder: &mut blaze_runtime::workspace::WorkspaceBuilder,
+    ) {
+        builder.allow_external_repositories(false);
+    }
+}
+
+/// `@Subscribe onTargetAnalyzed(TargetConfiguredEvent)`: with Skymeld, the symlink of
+/// `external/bazel_tools` under the execroot, which `TopLevelTargetReadyForSymlinkPlanting` makes
+/// when external repositories are allowed.
+///
+/// PORT: the event is Blaze's `TopLevelTargetConfiguredEvent` (the `TargetConfiguredEvent` that
+/// `BuildDriverFunction.announceTopLevelConfiguredTargetAnalyzed` posts, whose class lives in
+/// blaze_bep).
+struct OnTargetAnalyzed {
+    skymeld: bool,
+    output_base: PathBuf,
+}
+
+impl blaze_events::EventBus for OnTargetAnalyzed {
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:124 RewindingTest.onTargetAnalyzed
+    fn post(&self, event: Arc<dyn blaze_events::Postable>) {
+        if !self.skymeld
+            || blaze_sky_exec::events::downcast_event::<
+                blaze_sky_top::build_view::TopLevelTargetConfiguredEvent,
+            >(&event)
+            .is_none()
+        {
+            return;
+        }
+        // FileSystemUtils.ensureSymbolicLink(
+        //     directories.getExecRoot(TestConstants.WORKSPACE_NAME).getRelative("external/bazel_tools"),
+        //     getOutputBase().getRelative("external/bazel_tools"))
+        let link = self.output_base.join("execroot/_main/external/bazel_tools");
+        let target = self.output_base.join("external/bazel_tools");
+        if std::fs::read_link(&link).is_ok_and(|existing| existing == target) {
+            return;
+        }
+        let _ = std::fs::remove_file(&link);
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
     }
 }
 
@@ -244,6 +310,8 @@ impl RewindingTest {
 struct RewindingTestsHelper {
     spawn_controller: Arc<SpawnController>,
     recorder: Arc<ActionEventRecorder>,
+    #[allow(dead_code)] // the lost top-level output cases are not ported yet
+    lost_outputs_module: Arc<LostImportantOutputHandlerModule>,
 }
 
 /// A file digest as a hex string with its size (`hash/size`).
@@ -1316,7 +1384,7 @@ fn lost_input_with_rewinding_disabled() {
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:165 RewindingTest.buildingParentFoundUndoneChildNotToleratedWithoutRewinding
 #[test]
-#[ignore = "needs testCase.setCustomBugReporterAndReinitialize (a BugReporter mock) and a GET_BATCH event with Reason.PREFETCH, which Blaze's graph does not emit"]
+#[ignore = "needs testCase.setCustomBugReporterAndReinitialize (a BugReporter mock), and its listener acts on the GET_BATCH(PREFETCH) of //foo:dep when //foo:top restarts; Blaze's blocking evaluator does not restart a function that finds an undone dep (it waits), so that prefetch never happens"]
 fn building_parent_found_undone_child_not_tolerated_without_rewinding() {}
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:170 RewindingTest.dependentActionsReevaluated
@@ -1900,7 +1968,7 @@ fn nondeterministic_action_rewound() {
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:234 RewindingTest.parallelTrackSharedActionsRewound
 #[test]
-#[ignore = "its listener orders the shared actions on ADD_EXTERNAL_DEP events, which blaze_skyframe does not emit (graph_listener module docs)"]
+#[ignore = "its listener orders the shared actions on ADD_EXTERNAL_DEP events; Blaze's blocking evaluator has no external deps (Java's Environment.dependOnFuture, with which a shared action waits for the other execution and restarts; here it waits on its thread), so the event never happens"]
 fn parallel_track_shared_actions_rewound() {}
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:239 RewindingTest.treeFileArtifactRewound
@@ -2208,7 +2276,6 @@ fn action_template_expansion_rewound_sibling_actions_re_execute_concurrently() {
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:268 RewindingTest.generatedRunfilesRewound_allFilesLost
 #[test]
-#[ignore = "Java's RewindingTest turns external repositories off (workspaceInit: WorkspaceBuilder.allowExternalRepositories(false)) so the executable rule registers no RepoMappingManifestAction; Blaze has no such switch (allowExternalRepositories is fixed to true in ConfiguredTargetFunction and AspectFunction registration and in blaze_sky_top incremental.rs), so the tool has 5 actions as in the oracle and the rewound keys are one more than the Java assertions expect"]
 fn generated_runfiles_rewound_all_files_lost() {
     let worker = Worker::start();
     for_each_parameter_combination(&worker, |t| {
@@ -2221,7 +2288,6 @@ fn generated_runfiles_rewound_all_files_lost() {
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:273 RewindingTest.generatedRunfilesRewound_oneFileLost
 #[test]
-#[ignore = "Java's RewindingTest turns external repositories off (workspaceInit: WorkspaceBuilder.allowExternalRepositories(false)) so the executable rule registers no RepoMappingManifestAction; Blaze has no such switch (allowExternalRepositories is fixed to true in ConfiguredTargetFunction and AspectFunction registration and in blaze_sky_top incremental.rs), so the tool has 5 actions as in the oracle and the rewound keys are one more than the Java assertions expect"]
 fn generated_runfiles_rewound_one_file_lost() {
     let worker = Worker::start();
     for_each_parameter_combination(&worker, |t| {
@@ -2232,7 +2298,6 @@ fn generated_runfiles_rewound_one_file_lost() {
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:278 RewindingTest.dupeDirectAndRunfilesDependencyRewound
 #[test]
-#[ignore = "Java's RewindingTest turns external repositories off (workspaceInit: WorkspaceBuilder.allowExternalRepositories(false)) so the executable rule registers no RepoMappingManifestAction; Blaze has no such switch (allowExternalRepositories is fixed to true in ConfiguredTargetFunction and AspectFunction registration and in blaze_sky_top incremental.rs), so the tool has 5 actions as in the oracle and the rewound keys are one more than the Java assertions expect"]
 fn dupe_direct_and_runfiles_dependency_rewound() {
     let worker = Worker::start();
     for_each_parameter_combination(&worker, |t| {
@@ -2410,7 +2475,6 @@ fn dupe_direct_and_runfiles_dependency_rewound() {
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:283 RewindingTest.treeInRunfilesRewound
 #[test]
-#[ignore = "Java's RewindingTest turns external repositories off (workspaceInit: WorkspaceBuilder.allowExternalRepositories(false)) so the executable rule registers no RepoMappingManifestAction; Blaze has no such switch (allowExternalRepositories is fixed to true in ConfiguredTargetFunction and AspectFunction registration and in blaze_sky_top incremental.rs), so the tool has 5 actions as in the oracle and the rewound keys are one more than the Java assertions expect"]
 fn tree_in_runfiles_rewound() {
     let worker = Worker::start();
     for_each_parameter_combination(&worker, |t| {
@@ -2666,12 +2730,136 @@ fn generated_transitive_header_rewound_lost_in_action_execution() {}
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:317 RewindingTest.doneToDirtyDepForNodeInError
 #[test]
-#[ignore = "its listener waits on ADD_REVERSE_DEP events, which blaze_skyframe emits only in its own unit tests (cfg(test) blocks in evaluator.rs)"]
-fn done_to_dirty_dep_for_node_in_error() {}
+fn done_to_dirty_dep_for_node_in_error() {
+    let worker = Worker::start();
+    for_each_parameter_combination(&worker, |t| {
+        // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTestsHelper.java:2933 RewindingTestsHelper.runDoneToDirtyDepForNodeInError
+        // Regression test for b/242179728: a failing action depends on another action which is
+        // rewound between the time that the action fails and the dep is looked up for
+        // signaling. In order: //foo:dep executes and produces dep.out1 and dep.out2;
+        // //foo:fail, which depends on dep.out1, executes and fails (not a lost input);
+        // //foo:other, which depends on dep.out2, observes a lost input and //foo:dep is
+        // rewound; //foo:fail looks up //foo:dep for RDEP_ADDITION and observes it dirty.
+        ensure_minimum_jobs(&mut t.test_case, 2);
+        t.test_case.write(
+            "foo/BUILD",
+            &[
+                "genrule(",
+                "    name = \"other\",",
+                "    srcs = [\":dep.out2\"],",
+                "    outs = [\"other.out\"],",
+                "    cmd = \"cp $< $@\",",
+                ")",
+                "",
+                "genrule(",
+                "    name = \"fail\",",
+                "    srcs = [\":dep.out1\"],",
+                "    outs = [\"fail.out\"],",
+                "    cmd = \"false\",",
+                ")",
+                "",
+                "genrule(",
+                "    name = \"dep\",",
+                "    outs = [",
+                "        \"dep.out1\",",
+                "        \"dep.out2\",",
+                "    ],",
+                "    cmd = \"touch $(OUTS)\",",
+                ")",
+            ],
+        );
+        let dep_done = Arc::new(CountDownLatch::new(1));
+        let fail_executing = Arc::new(CountDownLatch::new(1));
+        let dep_rewound = Arc::new(CountDownLatch::new(1));
+        let fail_executing_shim = fail_executing.clone();
+        t.helper
+            .add_spawn_shim("Executing genrule //foo:fail", move |_spawn, _context| {
+                fail_executing_shim.count_down();
+                ExecResult::delegate()
+            });
+        t.helper
+            .add_spawn_shim("Executing genrule //foo:other", |spawn, context| {
+                create_lost_inputs_exec_exception_named(spawn, context, &["dep.out2"])
+            });
+        let (dep_done_l, dep_rewound_l) = (dep_done.clone(), dep_rewound.clone());
+        t.test_case.inject_listener_at_start_of_next_build(Arc::new(
+            move |key: &SkyKey, event_type: EventType, order: Order, context: &Context| {
+                if is_action_execution_key(key, "//foo:fail")
+                    && event_type == EventType::CreateIfAbsent
+                {
+                    dep_done_l.await_();
+                } else if is_action_execution_key(key, "//foo:dep")
+                    && event_type == EventType::SetValue
+                    && order == Order::After
+                {
+                    dep_done_l.count_down();
+                } else if is_action_execution_key(key, "//foo:dep")
+                    && event_type == EventType::AddReverseDep
+                    && order == Order::Before
+                    && matches!(context, Context::Key(k) if is_action_execution_key(k, "//foo:fail"))
+                {
+                    dep_rewound_l.await_();
+                } else if is_action_execution_key(key, "//foo:dep")
+                    && event_type == EventType::MarkDirty
+                    && order == Order::After
+                {
+                    dep_rewound_l.count_down();
+                }
+            },
+        ));
+
+        // assertThrows(BuildFailedException.class, () -> testCase.buildTarget("//foo:all"))
+        let result = t.test_case.build_target(&["//foo:all"]);
+        assert!(!result.is_success(), "the build succeeded");
+        assert_contains_error(&t.test_case, "Executing genrule //foo:fail failed");
+    });
+}
+
+/// `isActionExecutionKey(key, label)`: an action key of the target `label`.
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTestsHelper.java:3613 RewindingTestsHelper.isActionExecutionKey
+fn is_action_execution_key(key: &SkyKey, label: &str) -> bool {
+    key.downcast::<ActionExecutionKey>().is_some_and(|k| {
+        k.0.get_label()
+            .is_some_and(|l| l.get_canonical_form() == label)
+    })
+}
+
+/// `java.util.concurrent.CountDownLatch`.
+struct CountDownLatch {
+    count: Mutex<usize>,
+    zero: parking_lot::Condvar,
+}
+
+impl CountDownLatch {
+    fn new(count: usize) -> CountDownLatch {
+        CountDownLatch {
+            count: Mutex::new(count),
+            zero: parking_lot::Condvar::new(),
+        }
+    }
+
+    fn count_down(&self) {
+        let mut count = self.count.lock();
+        if *count > 0 {
+            *count -= 1;
+            if *count == 0 {
+                self.zero.notify_all();
+            }
+        }
+    }
+
+    /// `await()`.
+    fn await_(&self) {
+        let mut count = self.count.lock();
+        while *count > 0 {
+            self.zero.wait(&mut count);
+        }
+    }
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:322 RewindingTest.flakyActionFailsAfterRewind_raceWithIndirectConsumer_undoneDuringInputChecking
 #[test]
-#[ignore = "its listener waits on GET_BATCH events with Reason.PREFETCH, which blaze_skyframe does not emit (only PRE_OR_POST_EVALUATION)"]
+#[ignore = "its listener waits on the GET_BATCH(PREFETCH) of the ArtifactNestedSetKey when :top2 restarts after finding it undone; Blaze's blocking evaluator does not restart a function that finds an undone dep (it waits), so that prefetch never happens and the listener's latch would never open"]
 fn flaky_action_fails_after_rewind_race_with_indirect_consumer_undone_during_input_checking() {}
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:328 RewindingTest.discoveredCppModuleLost
@@ -2717,35 +2905,35 @@ fn multiple_lost_inputs_with_same_digest_rewound_together() {
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:339 RewindingTest.lostTopLevelOutputWithRewindingDisabled
 #[test]
-#[ignore = "needs LostImportantOutputHandlerModule (lost top-level outputs reported by the important-output handler), not ported onto the fixture"]
+#[ignore = "the case's helpers are not ported yet (recordTargetCompleteEvents / recordAspectCompleteEvents, listenForNoCompletionEventsBeforeRewinding, assertOutputsReported, getExecPath, assertTreeArtifactRewound); LostImportantOutputHandlerModule and the registerActionContexts hook are"]
 fn lost_top_level_output_with_rewinding_disabled() {}
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:344 RewindingTest.topLevelOutputRewound_regularFile
 #[test]
-#[ignore = "needs LostImportantOutputHandlerModule (lost top-level outputs reported by the important-output handler), not ported onto the fixture"]
+#[ignore = "the case's helpers are not ported yet (recordTargetCompleteEvents / recordAspectCompleteEvents, listenForNoCompletionEventsBeforeRewinding, assertOutputsReported, getExecPath, assertTreeArtifactRewound); LostImportantOutputHandlerModule and the registerActionContexts hook are"]
 fn top_level_output_rewound_regular_file() {}
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:349 RewindingTest.topLevelOutputRewound_aspectOwned
 #[test]
-#[ignore = "needs LostImportantOutputHandlerModule (lost top-level outputs reported by the important-output handler), not ported onto the fixture"]
+#[ignore = "the case's helpers are not ported yet (recordTargetCompleteEvents / recordAspectCompleteEvents, listenForNoCompletionEventsBeforeRewinding, assertOutputsReported, getExecPath, assertTreeArtifactRewound); LostImportantOutputHandlerModule and the registerActionContexts hook are"]
 fn top_level_output_rewound_aspect_owned() {}
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:354 RewindingTest.topLevelOutputRewound_fileInTreeArtifact
 #[test]
-#[ignore = "needs LostImportantOutputHandlerModule (lost top-level outputs reported by the important-output handler), not ported onto the fixture"]
+#[ignore = "the case's helpers are not ported yet (recordTargetCompleteEvents / recordAspectCompleteEvents, listenForNoCompletionEventsBeforeRewinding, assertOutputsReported, getExecPath, assertTreeArtifactRewound); LostImportantOutputHandlerModule and the registerActionContexts hook are"]
 fn top_level_output_rewound_file_in_tree_artifact() {}
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:359 RewindingTest.topLevelOutputRewound_partiallyBuiltTarget_regularFile
 #[test]
-#[ignore = "needs LostImportantOutputHandlerModule (lost top-level outputs reported by the important-output handler), not ported onto the fixture"]
+#[ignore = "the case's helpers are not ported yet (recordTargetCompleteEvents / recordAspectCompleteEvents, listenForNoCompletionEventsBeforeRewinding, assertOutputsReported, getExecPath, assertTreeArtifactRewound); LostImportantOutputHandlerModule and the registerActionContexts hook are"]
 fn top_level_output_rewound_partially_built_target_regular_file() {}
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:364 RewindingTest.topLevelOutputRewound_partiallyBuiltTarget_fileInTreeArtifact
 #[test]
-#[ignore = "needs LostImportantOutputHandlerModule (lost top-level outputs reported by the important-output handler), not ported onto the fixture"]
+#[ignore = "the case's helpers are not ported yet (recordTargetCompleteEvents / recordAspectCompleteEvents, listenForNoCompletionEventsBeforeRewinding, assertOutputsReported, getExecPath, assertTreeArtifactRewound); LostImportantOutputHandlerModule and the registerActionContexts hook are"]
 fn top_level_output_rewound_partially_built_target_file_in_tree_artifact() {}
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:369 RewindingTest.topLevelOutputRewound_ineffectiveRewinding
 #[test]
-#[ignore = "needs LostImportantOutputHandlerModule (lost top-level outputs reported by the important-output handler), not ported onto the fixture"]
+#[ignore = "the case's helpers are not ported yet (recordTargetCompleteEvents / recordAspectCompleteEvents, listenForNoCompletionEventsBeforeRewinding, assertOutputsReported, getExecPath, assertTreeArtifactRewound); LostImportantOutputHandlerModule and the registerActionContexts hook are"]
 fn top_level_output_rewound_ineffective_rewinding() {}

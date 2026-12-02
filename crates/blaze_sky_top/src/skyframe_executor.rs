@@ -136,6 +136,10 @@ pub enum SkyframeExecutorCreationError {
     /// `ExecutionTool.<init>` / `prepareForExecution` failed (an `AbruptExitException`).
     #[error("{0}")]
     Execution(String),
+    /// `setBaselineConfiguration` was interrupted while it loaded the exec transition's .bzl file
+    /// (Java's `InterruptedException`).
+    #[error("build interrupted")]
+    Interrupted,
 }
 
 /// The configuration-related state (Java: the precomputed baseline values).
@@ -272,6 +276,13 @@ impl SkyframeExecutor {
         let arena_lease = blaze_util::build_arena::lease();
         let options = &inputs.options;
         let incremental = inputs.incremental.clone();
+        // SkyframeExecutor.allowExternalRepositories: the workspace's, which the state that
+        // outlives commands holds. Only test harnesses create an executor without that state;
+        // they get WorkspaceBuilder's default (true).
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1284 SkyframeExecutor.shouldStoreTransitivePackagesInLoadingAndAnalysis
+        let store_transitive_packages = incremental
+            .as_ref()
+            .is_none_or(|i| i.state.allow_external_repositories());
         if let Some(incremental) = &incremental {
             incremental.state.strip_kept_graph();
         }
@@ -481,6 +492,8 @@ impl SkyframeExecutor {
                 main_repo_mapping: parking_lot::RwLock::new(None),
                 keep_going: inputs.keep_going,
                 workspace_status: std::sync::OnceLock::new(),
+                workspace_status_action_factory: std::sync::OnceLock::new(),
+                workspace_status_action: std::sync::OnceLock::new(),
                 // Java: StandardSystemProperty.USER_NAME (the server's user.name) and
                 // NetUtil.getCachedShortHostName().
                 workspace_status_user_name: blaze_exec::exec::test_policy::get_user_name(),
@@ -525,6 +538,9 @@ impl SkyframeExecutor {
                 file_lookup: Arc::new(FileValueFromSkyframe),
             });
             builder = register_configuration_functions(builder).client(client.clone());
+            // `dump --skyframe=value` printers of the analysis values.
+            blaze_analysis::toolchains::dump_values::register_debug_prints();
+            blaze_sky_analysis::toolchains::dump_values::register_debug_prints();
             // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1537 SkyframeExecutor.setBaselineConfiguration
             builder = blaze_build_config::skyframe::BASELINE_CONFIGURATION
                 .set(builder, client.baseline_configuration.get());
@@ -552,17 +568,27 @@ impl SkyframeExecutor {
                 services.clone(),
             );
             builder =
-                blaze_sky_analysis::configured_target_function::register(builder, services.clone());
+                blaze_sky_analysis::configured_target_function::register_with_store_transitive_packages(
+                    builder,
+                    services.clone(),
+                    store_transitive_packages,
+                );
             // cquery --output=transitions (CqueryTransitionResolver; see the module).
             builder =
                 blaze_sky_analysis::cquery_transition_resolver::register(builder, services.clone());
             // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:858 SkyframeExecutor.skyFunctions
             // (ASPECT, TOP_LEVEL_ASPECTS, LOAD_ASPECTS, in Java's order).
-            builder = blaze_sky_analysis::aspect_function::register(builder, services.clone());
-            builder = blaze_sky_analysis::toplevel_starlark_aspect_function::register(
+            builder = blaze_sky_analysis::aspect_function::register_with_store_transitive_packages(
                 builder,
                 services.clone(),
+                store_transitive_packages,
             );
+            builder =
+                blaze_sky_analysis::toplevel_starlark_aspect_function::register_with_store_transitive_packages(
+                    builder,
+                    services.clone(),
+                    store_transitive_packages,
+                );
             builder = blaze_sky_analysis::load_aspects_function::register(builder);
             // Java: GenQueryPackageProviderFactory.GENQUERY_SCOPE (BazelRulesModule's
             // getSkyFunctions).
@@ -681,7 +707,12 @@ impl SkyframeExecutor {
                 &state.client.starlark_semantics,
                 inputs.reporter.clone(),
             )
-            .map_err(SkyframeExecutorCreationError::InvalidConfiguration)?;
+            .map_err(|e| match e {
+                AdjustForExecError::InvalidConfiguration(e) => {
+                    SkyframeExecutorCreationError::InvalidConfiguration(e)
+                }
+                AdjustForExecError::Interrupted => SkyframeExecutorCreationError::Interrupted,
+            })?;
             let baseline_exec = Arc::new(baseline_exec);
             blaze_build_config::skyframe::BASELINE_EXEC_CONFIGURATION
                 .set_on(&evaluator, baseline_exec.clone());
@@ -806,6 +837,17 @@ impl SkyframeExecutor {
                 "no Starlark exec transition (native exec transition is not in Bazel 9)"
             ),
         }
+    }
+
+    /// The workspace's `allowExternalRepositories` (Java reads it from
+    /// `runtime.getWorkspace().doesAllowExternalRepositories()`, the value its SkyframeExecutor
+    /// also holds); WorkspaceBuilder's default (true) for an executor of a test harness without
+    /// the workspace's state.
+    // Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:465 BlazeWorkspace.doesAllowExternalRepositories
+    pub fn does_allow_external_repositories(&self) -> bool {
+        self.incremental
+            .as_ref()
+            .is_none_or(|handle| handle.state().allow_external_repositories())
     }
 
     /// The prepared execution phase of a command that executes actions.
@@ -1582,7 +1624,7 @@ impl SkyframeExecutor {
         &self,
         target_options: &BuildOptions,
         event_handler: Arc<dyn ExtendedEventHandler>,
-    ) -> Result<(), InvalidConfigurationException> {
+    ) -> Result<(), AdjustForExecError> {
         let state = self.configuration_state();
         if *state.client.baseline_configuration.get() == *target_options {
             return Ok(());
@@ -1603,6 +1645,27 @@ impl SkyframeExecutor {
         state.client.baseline_configuration.set(baseline);
         state.client.baseline_exec_configuration.set(baseline_exec);
         Ok(())
+    }
+
+    /// `SkyframeBuildView`'s `largestTopLevelKeySetCheckedForConflicts` and
+    /// `foundActionConflictInLatestCheck`: the server's, or a fresh build view's for an executor
+    /// whose graph is its own (one build per graph).
+    pub fn conflict_checking_state(&self) -> crate::skyframe_build_view::ConflictCheckingState {
+        match &self.incremental {
+            Some(handle) => handle.conflict_checking_state(),
+            None => Default::default(),
+        }
+    }
+
+    /// Updates the fields of [`Self::conflict_checking_state`]; without a server they are
+    /// dropped with the executor (no later build reads them).
+    pub fn update_conflict_checking_state(
+        &self,
+        update: impl FnOnce(&mut crate::skyframe_build_view::ConflictCheckingState),
+    ) {
+        if let Some(handle) = &self.incremental {
+            handle.update_conflict_checking_state(update);
+        }
     }
 
     /// The analysis-cache decision of `BuildView.update` for a server that keeps its graph:
@@ -2232,6 +2295,13 @@ fn exec_config_needs_bzl_load(options: &BuildOptions) -> bool {
     }
 }
 
+/// How `adjustForExec` fails: `InvalidConfigurationException` or `InterruptedException`.
+#[derive(Debug)]
+pub enum AdjustForExecError {
+    InvalidConfiguration(InvalidConfigurationException),
+    Interrupted,
+}
+
 /// `SkyframeExecutor.adjustForExec` with the exec transition's .bzl loaded through the evaluator
 /// (`getStarlarkExecTransition`'s BzlFileLoader).
 // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2168 SkyframeExecutor.getStarlarkExecTransition
@@ -2240,11 +2310,14 @@ fn adjust_for_exec_with_evaluator(
     build_options: &BuildOptions,
     semantics: &Arc<StarlarkSemantics>,
     event_handler: Arc<dyn ExtendedEventHandler>,
-) -> Result<BuildOptions, InvalidConfigurationException> {
+) -> Result<BuildOptions, AdjustForExecError> {
     struct EvaluatorLoader<'a> {
         evaluator: &'a Arc<blaze_skyframe::Evaluator>,
         semantics: &'a Arc<StarlarkSemantics>,
         event_handler: Arc<dyn ExtendedEventHandler>,
+        /// The evaluation of the .bzl file was interrupted (Java's `evaluate` throws
+        /// `InterruptedException`).
+        interrupted: std::cell::Cell<bool>,
     }
     impl blaze_build_config::starlark_transition::BzlFileLoader for EvaluatorLoader<'_> {
         fn convert_transition(
@@ -2282,16 +2355,10 @@ fn adjust_for_exec_with_evaluator(
                 event_handler: self.event_handler.clone(),
                 ..blaze_skyframe::EvaluationContext::default()
             };
-            let result = self
-                .evaluator
-                .evaluate(&[SkyKey::new(key.clone())], &ctx)
-                .unwrap_or_else(|_| {
-                    blaze_util::unported!(
-                        "SkyframeExecutor.getStarlarkExecTransition",
-                        "interrupted while loading {}",
-                        bzl_file
-                    )
-                });
+            let Ok(result) = self.evaluator.evaluate(&[SkyKey::new(key.clone())], &ctx) else {
+                self.interrupted.set(true);
+                return Err(String::new());
+            };
             if let Some(value) = result.get(&key) {
                 return Ok(Some(value.get_module().clone()));
             }
@@ -2306,19 +2373,32 @@ fn adjust_for_exec_with_evaluator(
                 ),
             }
         }
+        fn interrupted(&self) -> bool {
+            self.interrupted.get()
+        }
     }
     let loader = EvaluatorLoader {
         evaluator,
         semantics,
         event_handler: event_handler.clone(),
+        interrupted: std::cell::Cell::new(false),
     };
+    use blaze_build_config::starlark_transition::ExecTransitionLoadError;
     let exec_transition =
-        blaze_build_config::starlark_transition::load_starlark_exec_transition_with_loader(
+        match blaze_build_config::starlark_transition::load_starlark_exec_transition_with_interruptible_loader(
             Some(build_options),
             &loader,
-        )
-        .map_err(|e| InvalidConfigurationException::new(e.0))?
-        .expect("evaluated, not missing");
+        ) {
+            Ok(t) => t.expect("evaluated, not missing"),
+            Err(ExecTransitionLoadError::Loading(e)) => {
+                return Err(AdjustForExecError::InvalidConfiguration(
+                    InvalidConfigurationException::new(e.0),
+                ));
+            }
+            Err(ExecTransitionLoadError::Interrupted) => {
+                return Err(AdjustForExecError::Interrupted);
+            }
+        };
     let host_platform = build_options
         .get::<blaze_optdefs::fragment::platform_options::PlatformOptions>()
         .map(|p| p.host_platform.0.clone());

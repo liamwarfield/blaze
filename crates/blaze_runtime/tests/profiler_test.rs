@@ -78,7 +78,6 @@ impl Fixture {
     fn collector(&self) -> Arc<CollectLocalResourceUsage> {
         Arc::new(CollectLocalResourceUsage::new(
             blaze_exec::worker::worker_process_metrics::WorkerProcessMetricsCollector::instance(),
-            None,
             false,
             false,
             false,

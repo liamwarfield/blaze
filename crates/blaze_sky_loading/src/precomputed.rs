@@ -79,8 +79,9 @@ pub static LAZY_MACRO_EXPANSION_PACKAGES: Precomputed<LazyMacroExpansionPackages
 pub enum LazyMacroExpansionPackages {
     /// Java `LazyMacroExpansionPackages.ALL`.
     All,
-    /// Java `LazyMacroExpansionPackagesSet`.
-    Set(std::collections::HashSet<blaze_cmdline::PackageIdentifier>),
+    /// Java `LazyMacroExpansionPackagesSet` (an `ImmutableSet`: insertion order, equality
+    /// regardless of order).
+    Set(indexmap::IndexSet<blaze_cmdline::PackageIdentifier>),
 }
 
 impl LazyMacroExpansionPackages {

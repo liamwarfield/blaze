@@ -191,8 +191,10 @@ where
     }
 
     fn is_in(&self, other: Value<'v>) -> crate::Result<bool> {
+        // BLAZE PATCH 0075: Java compares the left operand of `in` first
+        // (RegularTuple.contains, SingletonTuple.contains: `o.equals(elem)`).
         for x in self.content() {
-            if x.equals(other)? {
+            if other.equals(x.to_value())? {
                 return Ok(true);
             }
         }

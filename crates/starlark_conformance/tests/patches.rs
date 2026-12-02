@@ -2998,3 +2998,307 @@ r = repr((
         .join()
         .unwrap();
 }
+
+/// Patch 0075: `x in list` and `x in tuple` compare `x.equals(elem)`, the left operand first
+/// (Java `MutableStarlarkList.contains`, `RegularTuple.contains`). With patch 0069's asymmetric
+/// equality a native `Map` is not in a list holding an equal dict, but the dict is in a list
+/// holding the map (review 2026-11-26-patches-fixture round 2, R2-1; the oracle prints
+/// `False True False True` for the `existing_rule` view).
+#[test]
+fn patch_0075_in_compares_left_operand_first() {
+    std::thread::Builder::new()
+        .stack_size(1 << 30)
+        .spawn(|| {
+            let globals = dialect::bazel_universe();
+            let program = r#"
+d = dict(m)
+r = repr((
+    m in [d],
+    d in [m],
+    m in (d,),
+    d in (m,),
+    m in (1, d),
+    d in (1, m),
+    m in [m],
+    d in [d],
+    1 in [1.0],
+))
+"#;
+            let ast =
+                AstModule::parse("t.bzl", program.to_owned(), &dialect::bzl_dialect()).unwrap();
+            Module::with_temp_heap(|module| {
+                module.set("m", module.heap().alloc(java_map::JavaMap));
+                let mut e = Evaluator::new(&module);
+                e.eval_module(ast, &globals).unwrap();
+                assert_eq!(
+                    module.get("r").unwrap().unpack_str().unwrap(),
+                    "(False, True, False, True, False, True, True, True, True)"
+                );
+            });
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// Patch 0070: with `Evaluator::before_each_statement`, the hook runs once before every
+/// statement, at its start, as Java's `Eval.exec` calls its debugger (Eval.java:287): a module
+/// docstring, a `load`, a `def`, a function's docstring, `pass`, a constant `if` and the
+/// statement under it, a `for` over an empty list, an expression statement without effect, and
+/// `return`. Continued statements (after a call returns) are reported as such.
+#[test]
+fn patch_0070_hook_before_every_statement() {
+    std::thread::Builder::new()
+        .stack_size(1 << 30)
+        .spawn(|| {
+            use starlark::codemap::FileSpanRef;
+            use starlark::eval::BeforeStmtFunc;
+            use starlark::eval::ReturnFileLoader;
+            let globals = dialect::bazel_universe();
+            let other = Module::with_temp_heap(|module| {
+                module.set("K", module.heap().alloc(7));
+                module.freeze()
+            })
+            .unwrap();
+            let program = r#""""Module doc."""
+load(":other.bzl", "K")
+
+def helper(name):
+    """Doc."""
+    pass
+    if True:
+        x = 1
+    elif K:
+        pass
+    for i in []:
+        pass
+    [name, name]
+    return x
+
+helper("a")
+"#;
+            let ast =
+                AstModule::parse("t.bzl", program.to_owned(), &dialect::bzl_dialect()).unwrap();
+            let calls = std::cell::RefCell::new(Vec::<(usize, usize, bool)>::new());
+            let hook = |span: FileSpanRef, continued: bool, _: &mut Evaluator<'_, '_, '_>| {
+                let at = span.resolve_span().begin;
+                calls
+                    .borrow_mut()
+                    .push((at.line + 1, at.column + 1, continued));
+            };
+            let modules = std::collections::HashMap::from([(":other.bzl", &other)]);
+            let loader = ReturnFileLoader { modules: &modules };
+            Module::with_temp_heap(|module| {
+                let mut e = Evaluator::new(&module);
+                e.set_loader(&loader);
+                e.before_each_statement(BeforeStmtFunc::Fn(&hook));
+                e.eval_module(ast, &globals).unwrap();
+            });
+            let statements: Vec<(usize, usize)> = calls
+                .borrow()
+                .iter()
+                .filter(|(_, _, continued)| !continued)
+                .map(|&(l, c, _)| (l, c))
+                .collect();
+            assert_eq!(
+                statements,
+                [
+                    (1, 1),
+                    (2, 1),
+                    (4, 1),
+                    (16, 1),
+                    (5, 5),
+                    (6, 5),
+                    (7, 5),
+                    (8, 9),
+                    (11, 5),
+                    (13, 5),
+                    (14, 5),
+                ]
+            );
+            // The rest of `helper("a")` after the call returns.
+            assert!(
+                calls
+                    .borrow()
+                    .iter()
+                    .any(|&(l, _, continued)| l == 16 && continued)
+            );
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+mod frames_probe {
+    use starlark::environment::GlobalsBuilder;
+    use starlark::eval::Evaluator;
+    use starlark::starlark_module;
+    use starlark::values::none::NoneType;
+
+    thread_local! {
+        pub static SEEN: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// `frames()` records the locals of each call-stack entry (patch 0071), innermost first;
+    /// `debug_eval(code)` and `debug_eval_in(code)` run patch 0072 (the latter with the module
+    /// globals `k = 7` and `m = 1`).
+    #[starlark_module]
+    pub fn globals(builder: &mut GlobalsBuilder) {
+        fn frames<'v>(eval: &mut Evaluator<'v, '_, '_>) -> anyhow::Result<NoneType> {
+            let entries: Vec<String> = eval
+                .locals_of_call_stack_frames()
+                .into_iter()
+                .map(|l| match l {
+                    None => "native".to_owned(),
+                    Some(m) => m
+                        .iter()
+                        .map(|(k, v)| format!("{k}={}", v.to_repr()))
+                        .collect::<Vec<_>>()
+                        .join(","),
+                })
+                .collect();
+            SEEN.with(|s| s.borrow_mut().push(entries.join(" | ")));
+            Ok(NoneType)
+        }
+
+        fn debug_eval<'v>(
+            code: &str,
+            eval: &mut Evaluator<'v, '_, '_>,
+        ) -> anyhow::Result<starlark::values::Value<'v>> {
+            let ast = starlark::syntax::AstModule::parse(
+                "<debug eval>",
+                code.to_owned(),
+                &starlark_conformance::dialect::bzl_dialect(),
+            )
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+            Ok(match eval.eval_statements_in_module(ast, None) {
+                Ok((v, _)) => v,
+                Err(e) => eval.heap().alloc(format!(
+                    "error: {}",
+                    starlark_conformance::harness::bare_message(&e)
+                )),
+            })
+        }
+
+        fn debug_eval_in<'v>(
+            code: &str,
+            eval: &mut Evaluator<'v, '_, '_>,
+        ) -> anyhow::Result<starlark::values::Value<'v>> {
+            let ast = starlark::syntax::AstModule::parse(
+                "<debug eval>",
+                code.to_owned(),
+                &starlark_conformance::dialect::bzl_dialect(),
+            )
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+            let globals = vec![
+                ("k".to_owned(), eval.heap().alloc(7)),
+                ("m".to_owned(), eval.heap().alloc(1)),
+            ];
+            let (v, after) = eval
+                .eval_statements_in_module(ast, Some(&globals))
+                .map_err(|e| {
+                    anyhow::anyhow!("{}", starlark_conformance::harness::bare_message(&e))
+                })?;
+            let after: Vec<String> = after
+                .iter()
+                .map(|(k, v)| format!("{k}={}", v.to_repr()))
+                .collect();
+            Ok(eval
+                .heap()
+                .alloc(format!("{} | {}", v.to_repr(), after.join(","))))
+        }
+    }
+}
+
+/// Patch 0071: the locals of each call-stack entry, innermost first, with native entries
+/// (`sorted`, the probe itself) as `None`: a native between two functions does not shift the
+/// frames (`local_variables_at_frame` panicked or read the wrong frame there).
+#[test]
+fn patch_0071_locals_of_call_stack_frames() {
+    std::thread::Builder::new()
+        .stack_size(1 << 30)
+        .spawn(|| {
+            let (mut builder, _, _) = dialect::bazel_universe_builder();
+            frames_probe::globals(&mut builder);
+            let globals = builder.build();
+            let program = r#"
+def keyfn(v):
+    w = v + 10
+    frames()
+    return v
+
+def helper(name):
+    d = {"a": 1}
+    return sorted([2, 1], key = keyfn)
+
+helper("a")
+"#;
+            let ast =
+                AstModule::parse("t.bzl", program.to_owned(), &dialect::bzl_dialect()).unwrap();
+            Module::with_temp_heap(|module| {
+                let mut e = Evaluator::new(&module);
+                e.eval_module(ast, &globals).unwrap();
+            });
+            let seen = frames_probe::SEEN.with(|s| s.borrow().clone());
+            assert_eq!(
+                seen,
+                [
+                    r#"native | v=2,w=12 | native | name="a",d={"a": 1}"#,
+                    r#"native | v=1,w=11 | native | name="a",d={"a": 1}"#,
+                ]
+            );
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// Patch 0072: a debugger statement runs in the module of the innermost Starlark function
+/// (Java `Starlark.execFile` in `Module.ofInnermostEnclosingStarlarkFunction`): the frame's
+/// locals are not visible, an assignment in the executing module stays, and with another
+/// module's globals the assignment is reported and the executing module is left as it was.
+#[test]
+fn patch_0072_eval_statements_in_module() {
+    std::thread::Builder::new()
+        .stack_size(1 << 30)
+        .spawn(|| {
+            let (mut builder, _, _) = dialect::bazel_universe_builder();
+            frames_probe::globals(&mut builder);
+            let globals = builder.build();
+            let program = r#"
+g = 10
+
+def f(a):
+    b = 1
+    return (
+        debug_eval("g + 1"),
+        debug_eval("b"),
+        debug_eval("y = 3"),
+        debug_eval_in("k + m"),
+        debug_eval_in("z = k * 2\nm = 5"),
+    )
+
+r = f(0)
+"#;
+            let ast =
+                AstModule::parse("t.bzl", program.to_owned(), &dialect::bzl_dialect()).unwrap();
+            Module::with_temp_heap(|module| {
+                let mut e = Evaluator::new(&module);
+                e.eval_module(ast, &globals).unwrap();
+                let r = module.get("r").unwrap().to_repr();
+                assert!(r.starts_with("(11, \"error: "), "{r}");
+                assert!(
+                    r.ends_with(", None, \"8 | k=7,m=1\", \"None | k=7,m=5,z=14\")"),
+                    "{r}"
+                );
+                assert_eq!(module.get("y").unwrap().to_repr(), "3");
+                assert_eq!(module.get("g").unwrap().to_repr(), "10");
+                // The names bound for `debug_eval_in` are gone again.
+                assert!(module.get("z").is_none());
+                assert!(module.get("k").is_none());
+            });
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

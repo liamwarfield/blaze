@@ -9,4 +9,7 @@ pub mod starlark_map_action_template;
 /// Idempotent.
 pub fn register_action_templates() {
     blaze_exec::actions::register_action_template::<spawn_action_template::SpawnActionTemplate>();
+    blaze_exec::actions::register_action_template::<
+        starlark_map_action_template::StarlarkMapActionTemplate,
+    >();
 }
