@@ -19,6 +19,8 @@ export CARGO_BUILD_JOBS="$jobs"
 lockdir="$HOME/.cache/blaze/locks"; mkdir -p "$lockdir"
 exec 8>"$lockdir/cargo-slot-1" 9>"$lockdir/cargo-slot-2"
 suite_gate() {
+  # Root only: BLAZE_SUITE_GATE=off for a run root itself starts before a measurement begins.
+  [[ "${BLAZE_SUITE_GATE:-}" == off ]] && return 0
   local told=0
   while systemctl --user is-active --quiet root-suite-5f68157 2>/dev/null; do
     if [[ $told == 0 ]]; then echo "cargo-capped: waiting for root's suite run (unit root-suite-5f68157) to end" >&2; told=1; fi

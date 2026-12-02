@@ -907,3 +907,11 @@ Each entry: date, decision, why, who decided.
   scripts `~/.cache/blaze/work/root-runs/{baseline-driver,suite-one}.sh`): each run waits until
   no Cargo unit is left in the slice, runs `--fresh`, then `compare check --baseline`; 25
   minutes lie between the runs for the implementers to compile. Root.
+- 2026-12-02, 13:05. Root's error: `scripts/cargo-capped` was rewritten in place while
+  several calls were queued in it, and bash read the rest of the changed file at its old
+  offset; root's own queued run ended with "line 25: unexpected EOF" and the agents' queued
+  runs of that minute may have ended the same way (a retry is clean). Scripts that may be
+  running are from now on replaced by rename, never rewritten in place. A root-only override
+  `BLAZE_SUITE_GATE=off` exists for a run root starts before a measurement begins. Interpreter
+  patch 0075 (review finding R2-1) is tested: `test -p starlark_conformance --test patches`,
+  67 passed, 0 failed. Root.
