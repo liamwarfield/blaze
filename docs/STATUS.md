@@ -146,6 +146,7 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 | Interpreter patches 0066-0068 | 1 (at 8ecc520) | STOP: P1-1, P1-2 (patch 0068: `dict == view`, `json.encode` of a view) |
 | Multi-command test fixture, ConfigCommandTest, DumpCommandTest, `dump` over a kept graph | 1 (at 8ecc520) | PASS |
 | Materializers (dormant dependencies) | 1 (at bdc0ea3) | PASS; open items M-1 to M-4 |
+| Skymeld (merged analysis and execution) | 1 (at bdc0ea3) | STOP: S1-1 (`numAnalyses` counted at the wrong event) |
 | Starlark debugger | 1 (at bdc0ea3) | STOP: D-1 to D-5 (frames of built-ins, pauses on every statement kind, depset children, entry rendering, tracebacks) |
 
 Open items the reviewers left as non-blocking are listed at the end of each report.

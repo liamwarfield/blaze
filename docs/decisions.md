@@ -847,3 +847,14 @@ Each entry: date, decision, why, who decided.
   rule that every evaluator of a command with `--experimental_skylark_debug` installs the hook
   before compiling stays. A new implementer (Opus) has the debugger findings. Started: the
   re-check of patch 0069 and of WebAssembly (W-1, W-2) at `0e909d4` (Fable). Root.
+- 2026-12-02, 13:45. First review of Skymeld at `bdc0ea3` (docs/reviews/2026-12-02-skymeld.md):
+  STOP on S1-1 (`numAnalyses` counted when every top-level key concludes instead of at
+  AnalysisPhaseStartedEvent; failing builds lose the count). The core (BuildDriverFunction,
+  analyzeAndExecuteTargets, error processing with the execution phase, conflict finder, watcher,
+  the `finally` block) reads equal to the Java and console output matched in every probed case.
+  S1-1 goes to the analysis thread (it is moving the metrics code); S2-1 (a server always checks
+  conflicts), S2-2 (random HashMap order names the artifact of a prefix conflict), the two
+  unported integration test classes (46 tests), the two silent skips and the three open items go
+  to the execution thread. Ruling: a PORT note that silently does nothing on a reachable path
+  (`--discard_analysis_cache`, the output service's `finalizeBuild`) is not allowed; port it or
+  call `unported!`. Root.
