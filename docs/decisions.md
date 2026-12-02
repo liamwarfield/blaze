@@ -875,3 +875,13 @@ Each entry: date, decision, why, who decided.
   for the function in the same segment, the function is unmeasured, neither passed nor failed
   (`scripts/upstream-tests/run` parse_log; three unit tests, 63 in all). The same auditor role
   re-checks that diff; the harness commit and the baseline runs wait for it. Root.
+- 2026-12-02, 15:30. Review of the small ports of checkpoint 47 at `0e909d4`
+  (docs/reviews/2026-12-02-small-ports-47.md): `mobile-install` PASS, `dump --skyframe=value`
+  and `summary` PASS, request log masking and cache-hit listing order PASS; native providers
+  STOP (P-1 OutputGroupInfo equality, P-2 its repr, P-3 TemplateVariableInfo unhashable, P-4
+  DefaultInfo's Display in the duplicate-key error; to the analysis thread, with a pass over
+  every native info class); cycle reporters STOP (C-1: with `-k` and several failing targets
+  the cycles follow the command line where Java follows the HashMap order of
+  `EvaluationResult.errorMap()`; to the execution thread). Ruling on C-1: replicate Java's
+  order (PORTING.md's HashMap row) with ported key hash codes; if a key's `hashCode` is not
+  reproducible across JVM runs, the thread shows it and root rules then. Root.

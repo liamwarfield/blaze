@@ -146,6 +146,9 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 | Interpreter patches 0066-0069 | 2 (at 0e909d4) | STOP: R2-1 (`x in list` operand order; fixed by root as patch 0075, re-check owed) |
 | Multi-command test fixture, ConfigCommandTest, DumpCommandTest, `dump` over a kept graph | 1 (at 8ecc520) | PASS |
 | Materializers (dormant dependencies) | 1 (at bdc0ea3) | PASS; open items M-1 to M-4 |
+| `mobile-install`; `dump --skyframe=value` and `summary`; request log masking; cache-hit listing order | 1 (at 0e909d4) | PASS |
+| Native providers (equality, hash, repr) | 1 (at 0e909d4) | STOP: P-1 to P-4 |
+| Cycle reporters | 1 (at 0e909d4) | STOP: C-1 (order of cycles with `-k`) |
 | Skymeld (merged analysis and execution) | 1 (at bdc0ea3) | STOP: S1-1 (`numAnalyses` counted at the wrong event) |
 | Starlark debugger | 1 (at bdc0ea3) | STOP: D-1 to D-5 (frames of built-ins, pauses on every statement kind, depset children, entry rendering, tracebacks) |
 
