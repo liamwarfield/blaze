@@ -915,3 +915,17 @@ Each entry: date, decision, why, who decided.
   `BLAZE_SUITE_GATE=off` exists for a run root starts before a measurement begins. Interpreter
   patch 0075 (review finding R2-1) is tested: `test -p starlark_conformance --test patches`,
   67 passed, 0 failed. Root.
+- 2026-12-02, 15:30. Oracle baseline runs under the committed harness (`e7273db`):
+  `oracle-9.3.2-iso-r1` (13:05 to 13:55, 2,976 s): targets 228 pass, 8 fail, 1 timeout;
+  functions 2,913 pass; `high +0`, `oom_kill +0`; `compare check --baseline` exit 0.
+  `oracle-9.3.2-iso-r2` (14:40 to 15:27, 2,845 s): targets 228 pass, 9 fail; functions 2,894
+  pass; `high +0`, `oom_kill +0`; check exit 0. The first start of r1 (13:03:43) was stopped
+  by root after ten seconds to lengthen the quiet-wait; its job unit ended by itself at
+  13:05:40 and the run began again `--fresh` at 13:05:55. Run 3 follows. The debugger fixer
+  reports D-1 to D-11 fixed (interpreter patches 0070-0072, transcripts of the review scenario
+  byte-identical to the oracle's); rulings on its leftovers: the JVM stack trace of two server
+  messages is not reproduced (first line exact, declared deviation); the other four leftovers
+  are differences to fix. Checkpoint 49 is being built in the gap between runs. Root.
+- 2026-12-02, 15:36. Checkpoint 49 is `a3071cd` (code commit `db05062`): check and
+  `cargo build -p blaze` from a clean snapshot worktree rc 0, binary `blaze-a3071cd` (sha256
+  497ae405…), reuse-check ok, pushed on the first attempt. Referee guard started on it. Root.
