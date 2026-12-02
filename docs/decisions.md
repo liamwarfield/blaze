@@ -900,3 +900,10 @@ Each entry: date, decision, why, who decided.
   with causes, then `8ecc520` once per mode as the bridge and the newest checkpoint. The
   implementers pause Cargo, blaze and bazel while the unit `root-suite-5f68157` is active.
   Root.
+- 2026-12-02, 13:03. `scripts/cargo-capped` now waits while the unit
+  `root-suite-5f68157` is active (before and after it takes its slot), so a queued Cargo run
+  cannot start inside a measurement run; the agents' own gate for blaze and bazel stays. The
+  three oracle runs for the new baseline are started (driver unit `root-baseline-driver`,
+  scripts `~/.cache/blaze/work/root-runs/{baseline-driver,suite-one}.sh`): each run waits until
+  no Cargo unit is left in the slice, runs `--fresh`, then `compare check --baseline`; 25
+  minutes lie between the runs for the implementers to compile. Root.

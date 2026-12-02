@@ -5,6 +5,8 @@
 #   once on the machine (two lock files under ~/.cache/blaze/locks); a third waits.
 # Cargo's own target-dir lock serializes concurrent builds in one checkout.
 # Each call re-applies scripts/cpu-cap (two cores stay free for the rest of the machine).
+# While root's measurement run is active (user unit root-suite-5f68157) no Cargo starts: the
+# call waits here, before and after it takes its slot, and goes on when the unit ends.
 set -euo pipefail
 if [[ "${1:-}" == "help" || "${1:-}" == "--help" ]]; then sed -n '2,9p' "$0"; exit 0; fi
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -16,7 +18,16 @@ export CARGO_BUILD_JOBS="$jobs"
 # Two slots for the whole machine: take the first free one, else wait for slot 1.
 lockdir="$HOME/.cache/blaze/locks"; mkdir -p "$lockdir"
 exec 8>"$lockdir/cargo-slot-1" 9>"$lockdir/cargo-slot-2"
+suite_gate() {
+  local told=0
+  while systemctl --user is-active --quiet root-suite-5f68157 2>/dev/null; do
+    if [[ $told == 0 ]]; then echo "cargo-capped: waiting for root's suite run (unit root-suite-5f68157) to end" >&2; told=1; fi
+    sleep 20
+  done
+}
+suite_gate
 if flock -n 8; then exec 9>&-; elif flock -n 9; then exec 8>&-; else exec 9>&-; flock 8; fi
+suite_gate
 exec systemd-run --user --collect --quiet --pipe --wait --same-dir \
   -p MemoryMax="$mem" -p MemorySwapMax=0 \
   --setenv=CARGO_BUILD_JOBS="$jobs" --setenv=PATH="$PATH" --setenv=HOME="$HOME" \
