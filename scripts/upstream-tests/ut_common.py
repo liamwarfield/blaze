@@ -4,8 +4,11 @@ Layout (all outside the repo):
   ~/.cache/blaze/work/upstream-src            writable copy of the pinned source, patched (see PATCH)
   ~/.cache/blaze/upstream-tests/outer-root     output_user_root of the outer (harness) Bazel
   ~/.cache/blaze/upstream-tests/repo-cache     repository cache of the outer Bazel (prepare fills it)
-  ~/.cache/blaze/upstream-tests/test-repo-cache  the tests' REPOSITORY_CACHE: downloads hardlinked
-                                               from repo-cache, contents/ emptied before each run
+  ~/.cache/blaze/upstream-tests/test-repo-caches/<stamp>/  per run: prepared/ (a reflink
+                                               snapshot of repo-cache's downloads) and actions/
+                                               (one private REPOSITORY_CACHE per test action, made
+                                               by the --run_under wrapper; see TEST_CACHE_DOC)
+  ~/.cache/blaze/upstream-tests/run-under/repository-cache  that wrapper (rewritten per run)
   ~/.cache/blaze/upstream-tests/install-bases  shared inner install bases, one per binary sha256
   ~/.cache/blaze/upstream-tests/manifest.json  the test targets (written by `prepare`)
   ~/.cache/blaze/upstream-tests/locks/        outer.lock (+ outer.holder.json), label-<label>.lock,
@@ -43,7 +46,11 @@ STATE = os.path.join(HOME, ".cache/blaze/upstream-tests")
 SRC = os.path.join(HOME, ".cache/blaze/work/upstream-src")
 OUTER_ROOT = os.path.join(STATE, "outer-root")
 REPO_CACHE = os.path.join(STATE, "repo-cache")
-TEST_REPO_CACHE = os.path.join(STATE, "test-repo-cache")
+TEST_CACHES = os.path.join(STATE, "test-repo-caches")
+RUN_UNDER = os.path.join(STATE, "run-under", "repository-cache")
+# The agents' slice (scripts/cpu-cap) and the slice of their systemd-run jobs.
+AGENTS_SLICE = "app-t3code-agents.slice"
+JOBS_SLICE = "app-t3code-agents-jobs.slice"
 INSTALL_BASES = os.path.join(STATE, "install-bases")
 MANIFEST = os.path.join(STATE, "manifest.json")
 RESULTS = os.path.join(HOME, ".cache/blaze/upstream-test-results")
@@ -226,27 +233,194 @@ def common_flags(jobs=DEFAULT_JOBS):
     ]
 
 
-def reset_test_repo_cache():
-    """The tests' repository cache: every download the outer cache has (hardlinked, as upstream
-    CI's prepared cache), and an empty repo contents cache, so runs start alike and the contents
-    cache (several GB per run) does not grow without bound. Call it holding outer_lock: the
-    running tests of another run write into this cache."""
-    contents = os.path.join(TEST_REPO_CACHE, "contents")
-    if os.path.exists(contents):
-        # Move it aside first, so a failure part-way never leaves a half-emptied cache in place.
-        trash = contents + ".old-%d" % os.getpid()
-        os.rename(contents, trash)
-        subprocess.run(["chmod", "-R", "u+w", trash], check=False)
-        subprocess.run(["rm", "-rf", trash], check=True)
-    for old in os.listdir(TEST_REPO_CACHE) if os.path.isdir(TEST_REPO_CACHE) else []:
-        if old.startswith("contents.old-"):  # left by a reset that failed
-            subprocess.run(["chmod", "-R", "u+w", os.path.join(TEST_REPO_CACHE, old)], check=False)
-            subprocess.run(["rm", "-rf", os.path.join(TEST_REPO_CACHE, old)], check=False)
-    cas = os.path.join(TEST_REPO_CACHE, "content_addressable")
-    os.makedirs(cas, exist_ok=True)
+TEST_CACHE_DOC = """\
+The tests' repository cache. Upstream CI (.bazelrc config ci-linux) passes the outer build's own
+--repository_cache to the tests as REPOSITORY_CACHE (testenv.sh and test_base.py write it into
+the inner bazelrc), so a test starts with every download the outer build made and writes into
+the same directory. That directory lives only as long as the CI job; here the cache outlives
+runs, and an entry a test wrote (for example the APPLE/BANANA/DEFERRED contents that
+external_integration_test's deferred-download functions serve through fifos) turns a later
+download into a cache hit, so the request the test waits for never comes and the shard hangs.
+
+So each test action gets its own copy: the outer `bazel test` runs every test through
+--run_under=<STATE>/run-under/repository-cache, a wrapper that makes
+test-repo-caches/<stamp>/actions/<random>/content_addressable as a reflink copy (btrfs: no data
+is copied; 0.05 s for the 701 entries, warm) of the run's snapshot of the outer cache's downloads
+(test-repo-caches/<stamp>/prepared, itself a reflink copy of repo-cache/content_addressable
+taken under the outer lock and then made read-only; the action's copy is made writable as it
+is created, with `cp --no-preserve=mode`), sets REPOSITORY_CACHE to it, runs the test by the
+same absolute path and arguments test-setup.sh would use, and deletes the copy when the test returns. The
+test is then the wrapper's child, not test-setup.sh's: its parent, its process group leader and
+SHLVL differ (no test at the pin reads them). On a timeout the wrapper traps the signal and
+waits, so the test's own SIGTERM handling (unittest.bash's log dump and `terminated by signal`
+line) runs to its end as without the wrapper. The repo contents cache (<cache>/contents) starts
+empty in every copy, as before. Nothing a test writes reaches another test action (another
+shard, target or run), and the outer cache is never written by a test. Copies left by tests
+that were SIGKILLed are deleted at the run's end, and by the next run.
+Every wrapper call appends one line (target, shard, copy) to test-repo-caches/<stamp>/
+actions.log, which `run` copies into the results directory and checks against the BEP's test
+attempts. A failure of the wrapper prints a line starting with REPO_CACHE_WRAPPER_ERROR and
+fails the test; `run` counts such lines.
+"""
+
+RUN_UNDER_SCRIPT = """\
+#!/bin/bash
+{mark}
+# --run_under wrapper of scripts/upstream-tests/run (see TEST_CACHE_DOC in ut_common.py).
+# Written for run {stamp}. Gives this test action a private REPOSITORY_CACHE.
+# On a timeout test-setup.sh sends SIGTERM to this process group, waits for its child (this
+# wrapper), then sends SIGKILL. The test gets the signal itself (same group); the wrapper
+# outlives it (a trap only defers it while the test runs in the foreground), so the test's own
+# handler finishes as without the wrapper, then the wrapper deletes the copy and passes the
+# test's exit code on. Trapped signals return to their defaults in the test.
+trap : TERM INT HUP QUIT
+prepared={prepared}
+actions={actions}
+d=$(mktemp -d "$actions/a.XXXXXXXX") || {{ echo "REPO_CACHE_WRAPPER_ERROR: mktemp in $actions failed" >&2; exit 1; }}
+# The snapshot is read-only; --no-preserve=mode makes this copy writable as it is created
+# (directories 755, files 644 under umask 022), at no extra cost.
+if ! cp -a --no-preserve=mode --reflink=always "$prepared/content_addressable" "$d/content_addressable"; then
+  echo "REPO_CACHE_WRAPPER_ERROR: reflink copy of $prepared failed" >&2
+  rm -rf "$d"
+  exit 1
+fi
+echo "${{TEST_TARGET:-?}} ${{TEST_SHARD_INDEX:--}} $d" >> {log}
+export REPOSITORY_CACHE="$d"
+# test-setup.sh resolves the test the same way (its rlocation): absolute as is, else
+# $TEST_SRCDIR/$TEST_WORKSPACE/<runfiles path>.
+exe="${{1#./}}"
+shift
+case "$exe" in
+  /*) ;;
+  *) [[ -e "$TEST_SRCDIR/$TEST_WORKSPACE/$exe" ]] && exe="$TEST_SRCDIR/$TEST_WORKSPACE/$exe" ;;
+esac
+"$exe" "$@"
+rc=$?
+chmod -R u+w "$d" 2>/dev/null
+rm -rf "$d"
+exit $rc
+"""
+
+
+def test_cache_paths(stamp):
+    """(run directory, prepared snapshot, actions directory, actions log) of one run."""
+    run_dir = os.path.join(TEST_CACHES, stamp)
+    return (run_dir, os.path.join(run_dir, "prepared"), os.path.join(run_dir, "actions"),
+            os.path.join(run_dir, "actions.log"))
+
+
+def _rmtree(path, check=True):
+    """Deletes path; with check=False a failure returns False instead of raising."""
+    subprocess.run(["chmod", "-R", "u+w", path], check=False, stderr=subprocess.DEVNULL)
+    r = subprocess.run(["rm", "-rf", path], check=check)
+    return r.returncode == 0
+
+
+def remove_test_caches(stamp=None, check=True):
+    """Deletes one run's test-repo-caches/<stamp> (or, with None, every one: call it holding
+    outer_lock, when no run is in flight). Returns (action copies still there, whether every
+    deletion succeeded); with check=False a failed deletion does not raise."""
+    left, ok = 0, True
+    names = [stamp] if stamp else (os.listdir(TEST_CACHES) if os.path.isdir(TEST_CACHES) else [])
+    for name in names:
+        run_dir, _, actions, _ = test_cache_paths(name)
+        if not os.path.isdir(run_dir):
+            continue
+        if os.path.isdir(actions):
+            left += len(os.listdir(actions))
+        ok = _rmtree(run_dir, check) and ok
+    return left, ok
+
+
+def setup_test_cache(stamp):
+    """Makes the run's prepared snapshot and writes the --run_under wrapper. Call it holding
+    outer_lock. Returns a description for the run record; exits if the snapshot cannot be made
+    as a reflink copy (the per-action copies need it)."""
+    remove_test_caches()  # leftovers of a run that was killed
+    run_dir, prepared, actions, log = test_cache_paths(stamp)
+    os.makedirs(actions)
     src = os.path.join(REPO_CACHE, "content_addressable")
-    if os.path.isdir(src):
-        subprocess.run(["cp", "-a", "-l", "-n", src + "/.", cas + "/"], check=True)
+    os.makedirs(prepared)
+    r = subprocess.run(["cp", "-a", "--reflink=always", src, os.path.join(prepared,
+                                                                          "content_addressable")])
+    if r.returncode != 0:
+        _rmtree(run_dir)
+        sys.exit("refused: cannot make a reflink copy of %s under %s (the per-action test "
+                 "repository caches need a file system with reflinks)" % (src, TEST_CACHES))
+    entries = sorted(os.listdir(os.path.join(prepared, "content_addressable", "sha256")))
+    # Read-only from here on (once per run, about 0.01 s), so no test can add, change or delete
+    # a prepared entry through the writable sandbox path; each action's copy is writable.
+    subprocess.run(["chmod", "-R", "a-w", prepared], check=True)
+    open(log, "w").close()
+    os.makedirs(os.path.dirname(RUN_UNDER), exist_ok=True)
+    text = RUN_UNDER_SCRIPT.format(mark=PATCH_MARK, stamp=stamp, prepared=prepared,
+                                   actions=actions, log=log)
+    tmp = RUN_UNDER + ".tmp-%d" % os.getpid()
+    with open(tmp, "w") as f:
+        f.write(text)
+    os.chmod(tmp, 0o755)
+    os.rename(tmp, RUN_UNDER)
+    return {"mode": "per-action reflink copy", "prepared_entries": len(entries),
+            "prepared_names_sha256": hashlib.sha256("\n".join(entries).encode()).hexdigest(),
+            "wrapper_sha256": sha256_file(RUN_UNDER)}
+
+
+def test_cache_flags():
+    """Outer flags for the tests' repository cache (see TEST_CACHE_DOC)."""
+    return ["--run_under=" + RUN_UNDER, "--sandbox_writable_path=" + TEST_CACHES]
+
+
+# --- memory note --------------------------------------------------------------------------------
+
+def _slice_cgroup(slice_name):
+    try:
+        cg = subprocess.run(["systemctl", "--user", "show", "-p", "ControlGroup", "--value",
+                             slice_name], capture_output=True, text=True, timeout=30).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return "/sys/fs/cgroup" + cg if cg else None
+
+
+def slice_memory_events(slice_name=AGENTS_SLICE, local=False):
+    """{counter: value} of the slice's memory.events (the slice and every cgroup below it), or
+    with local=True of memory.events.local (the slice itself); None if unreadable."""
+    cg = _slice_cgroup(slice_name)
+    try:
+        out = {}
+        for line in open(os.path.join(cg, "memory.events.local" if local else "memory.events")):
+            k, _, v = line.partition(" ")
+            out[k] = int(v)
+        return out
+    except (OSError, TypeError, ValueError):
+        return None
+
+
+def slice_units(slice_name=JOBS_SLICE):
+    """[{unit, description, since, memory_current}] of the populated units in the slice."""
+    cg = _slice_cgroup(slice_name)
+    out = []
+    if not cg or not os.path.isdir(cg):
+        return out
+    for name in sorted(os.listdir(cg)):
+        path = os.path.join(cg, name)
+        if not os.path.isdir(path) or not name.endswith((".service", ".scope", ".slice")):
+            continue
+        try:
+            if "populated 1" not in open(os.path.join(path, "cgroup.events")).read():
+                continue
+            mem = int(open(os.path.join(path, "memory.current")).read())
+        except (OSError, ValueError):
+            mem = None
+        try:
+            show = subprocess.run(["systemctl", "--user", "show", "-p", "Description", "-p",
+                                   "ActiveEnterTimestamp", name], capture_output=True, text=True,
+                                  timeout=30).stdout
+        except (OSError, subprocess.SubprocessError):
+            show = ""
+        props = dict(l.split("=", 1) for l in show.splitlines() if "=" in l)
+        out.append({"unit": name, "description": props.get("Description", "")[:300],
+                    "since": props.get("ActiveEnterTimestamp", ""), "memory_current": mem})
+    return out
 
 
 def _holder(path):

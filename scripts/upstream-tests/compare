@@ -13,6 +13,7 @@ RESULTS = u.RESULTS
 
 USAGE = """\
 usage: scripts/upstream-tests/compare <base> <new> [--only targets|functions] [--all]
+       scripts/upstream-tests/compare check <label|results.json> ... [--baseline]
        scripts/upstream-tests/compare help
 
 <base> and <new> are labels under ~/.cache/blaze/upstream-test-results/ or paths to a
@@ -35,6 +36,24 @@ The header names each side's mode (suite, filtered, per-function; see `run help`
 the manifest's default-selection targets it ran, and whether any of its runs was incomplete.
 Only a suite-mode result that ran every target is a full-run total; anything else is printed
 as PARTIAL, and its absent names were not measured.
+
+When <new> has `run rerun-unmeasured` results (results.json "rerun"), one more line follows the
+totals, never added to them: of the functions that pass in <base> and are absent in <new>'s
+suite run, how many were rerun alone and how many of those pass (and the RERUN names). A
+rerun function's status is its first attempt's.
+
+check: for each label, whether its results may stand behind a figure or a baseline (conditions
+C2 and C3 of docs/reviews/2026-11-27-audit-harness-b.md):
+  C2  no function with source "log" and status pass; each one is listed with the log lines
+      that made it a pass.
+  C3  exactly one run record, complete, outer exit 0 or 3, no OOM kill in the run's unit, no
+      --test-timeout, the
+      tests' repository cache per action with 0 wrapper errors and as many wrapper calls as
+      test attempts, and the run's scripts_sha256 equal to the scripts committed at HEAD
+      (`git show HEAD:scripts/upstream-tests/<file>`).
+  --baseline also requires the run's memory note to show `high +0` and `oom_kill +0` for the
+      agents' slice (question 6 of that audit).
+Exit 0 when every label meets them, 1 otherwise.
 """
 
 
@@ -68,7 +87,8 @@ def load(arg):
     d = json.load(open(path))
     if "results" in d:
         line, targets = describe(d, path)
-        return d["results"], set(d.get("flaky", [])), set(), path, line, targets
+        return d["results"], set(d.get("flaky", [])), set(), path, line, targets, \
+            d.get("rerun") or {}
     if "passing" in d:  # committed summary
         fns = d["passing"]["functions"]
         if isinstance(fns, dict):
@@ -76,16 +96,94 @@ def load(arg):
         res = {n: "pass" for n in d["passing"]["targets"] + fns}
         flaky = set(d.get("flaky", {}).get("targets", []) + d.get("flaky", {}).get("functions", []))
         ignored = set(d.get("vacuous", {})) | set(d.get("excluded", {}))
-        return res, flaky, ignored, path, describe(d, path)[0], {}
+        return res, flaky, ignored, path, describe(d, path)[0], {}, {}
     sys.exit("unrecognised results file: " + path)
 
 
+def committed_sha256(name):
+    """sha256 of scripts/upstream-tests/<name> as committed at HEAD, or None."""
+    import hashlib
+    import subprocess
+    r = subprocess.run(["git", "-C", u.REPO, "show", "HEAD:scripts/upstream-tests/" + name],
+                       capture_output=True)
+    return hashlib.sha256(r.stdout).hexdigest() if r.returncode == 0 else None
+
+
+def log_pass_lines(results_dir, f, fn):
+    """The lines of a function's log that name it with PASSED or OK (for C2's listing)."""
+    try:
+        lines = open(os.path.join(results_dir, f.get("log") or ""), "rb").read().decode(
+            "utf-8", "replace").splitlines()
+    except (OSError, IsADirectoryError):
+        return ["(log unreadable)"]
+    return ["%d: %s" % (i + 1, l.strip()[:160]) for i, l in enumerate(lines)
+            if fn in l and ("PASSED" in l or "OK ]" in l)][:5]
+
+
+def check(argv):
+    baseline = "--baseline" in argv
+    labels = [a for a in argv if not a.startswith("--")]
+    if not labels:
+        sys.exit("usage: compare check <label|results.json> ... [--baseline]")
+    committed = {n: committed_sha256(n) for n in ("run", "ut_common.py")}
+    bad_any = False
+    for arg in labels:
+        path = arg if os.path.exists(arg) else os.path.join(RESULTS, arg, "results.json")
+        d = json.load(open(path))
+        results_dir = os.path.dirname(path)
+        problems = []
+        log_passes = sorted(k for k, f in d.get("functions", {}).items()
+                            if f.get("source") == "log" and f.get("status") == "pass")
+        c2 = not log_passes
+        runs = d.get("runs", [])
+        if len(runs) != 1:
+            problems.append("%d run records (C3 needs exactly one)" % len(runs))
+        for r in runs:
+            rc = r.get("repo_cache") or {}
+            mem = (r.get("slice_memory") or {}).get("delta")
+            checks = [
+                (r.get("complete") is True, "complete is %s" % r.get("complete")),
+                (r.get("outer_exit") in (0, 3), "outer_exit %s" % r.get("outer_exit")),
+                (r.get("oom_kills") == 0, "oom_kills %s" % r.get("oom_kills")),
+                (not r.get("test_timeout"), "--test-timeout %s" % r.get("test_timeout")),
+                (rc.get("mode") == "per-action reflink copy",
+                 "tests' repository cache %s" % (rc.get("mode") or "not recorded (shared)")),
+                (rc.get("wrapper_errors") == 0, "wrapper_errors %s" % rc.get("wrapper_errors")),
+                (rc.get("wrapper_calls") is not None and
+                 rc.get("wrapper_calls") == rc.get("test_attempts"),
+                 "wrapper_calls %s, test_attempts %s" % (rc.get("wrapper_calls"),
+                                                         rc.get("test_attempts"))),
+                (r.get("scripts_sha256") == committed,
+                 "scripts_sha256 %s, committed %s" % (
+                     {k: (v or "")[:12] for k, v in (r.get("scripts_sha256") or {}).items()},
+                     {k: (v or "")[:12] for k, v in committed.items()})),
+            ]
+            if baseline:
+                checks.append((bool(mem) and mem.get("high") == 0 and mem.get("oom_kill") == 0,
+                               "agents' slice memory delta %s" % mem))
+            problems += ["run %s: %s" % (r.get("stamp"), why) for ok, why in checks if not ok]
+        c3 = not problems
+        print("%s: C2 %s, C3 %s%s" % (arg, "ok" if c2 else "NOT MET", "ok" if c3 else "NOT MET",
+                                      " (with --baseline)" if baseline else ""))
+        for k in log_passes:
+            fn = k.split("#", 1)[1]
+            print("  C2 log pass %s" % k)
+            for line in log_pass_lines(results_dir, d["functions"][k], fn):
+                print("      " + line)
+        for p in problems:
+            print("  C3 " + p)
+        bad_any = bad_any or not (c2 and c3)
+    return 1 if bad_any else 0
+
+
 def main(argv):
-    if len(argv) < 2 or argv[0] in ("help", "--help", "-h"):
+    if len(argv) < 2 and argv[:1] != ["check"] or argv[:1] in (["help"], ["--help"], ["-h"]):
         print(USAGE)
         return 0
-    base, flaky, ignored, bpath, bline, _ = load(argv[0])
-    new, _, _, npath, nline, ntargets = load(argv[1])
+    if argv[0] == "check":
+        return check(argv[1:])
+    base, flaky, ignored, bpath, bline, _, _ = load(argv[0])
+    new, _, _, npath, nline, ntargets, rerun = load(argv[1])
     only = argv[argv.index("--only") + 1] if "--only" in argv else None
     limit = None if "--all" in argv else 50
 
@@ -130,12 +228,28 @@ def main(argv):
             return sum(1 for x in xs if ("#" in (x[0] if isinstance(x, tuple) else x)) == isf)
         print("%-9s retained %d  lost %d  absent %d  new %d  flaky-in-base %d" % (
             kind, n(retained), n(lost), n(absent), n(added), n(flaky_seen)))
+    reruns = []
+    if rerun and only != "targets":
+        fns = rerun.get("functions", {})
+        reruns = [(n, fns[n]["status"]) for n in absent if "#" in n and n in fns]
+        runs = rerun.get("runs", [])
+        multi = sum(1 for n, _ in reruns if len(fns[n].get("attempts") or []) > 1)
+        print("rerun     run alone (one invocation per function, sharding off, after unittest.bash's"
+              " XML writer\n          overflow stopped their shard; not how upstream runs them; not"
+              " in the totals\n          above): %d of the %d absent functions that were rerun pass"
+              " (%d absent not rerun;\n          %d rerun more than once, status of the first"
+              " attempt; runs %s)" % (
+                  sum(1 for _, st in reruns if st == "pass"), len(reruns),
+                  sum(1 for n in absent if "#" in n) - len(reruns), multi,
+                  ", ".join(r["stamp"] for r in runs) or "-"))
     for name, st in lost[:limit]:
         print("  LOST   %s -> %s" % (name, st))
     for name in absent[:limit]:
         print("  ABSENT %s" % name)
     for name in added[:limit]:
         print("  NEW    %s" % name)
+    for name, st in reruns[:limit]:
+        print("  RERUN  %s -> %s" % (name, st))
     return 1 if lost or absent else 0
 
 

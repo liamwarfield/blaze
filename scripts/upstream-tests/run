@@ -24,6 +24,9 @@ USAGE = """\
 usage: scripts/upstream-tests/run --binary <path> --label <name> [selection] [options]
        scripts/upstream-tests/run list [selection]     print the selected test targets
        scripts/upstream-tests/run reparse --label <name>   re-read copied test.xml/test.log files
+       scripts/upstream-tests/run rerun-unmeasured --label <name> --binary <path> [...]
+                                  rerun the functions an XML writer overflow left unmeasured
+                                  (`run rerun-unmeasured help`)
        scripts/upstream-tests/run help
 
 Runs upstream's sh_test/py_test targets under src/test/shell and src/test/py/bazel (pinned
@@ -35,22 +38,26 @@ src/test/shell/bin/bazel and test_base.py run) is a copy of <binary>, supplied t
 --repo_env=BLAZE_UNDER_TEST. Everything else in the test runfiles is upstream's own build. Tests
 run through `bazel test`, so test-setup.sh, TEST_TMPDIR, sharding, timeouts, XML_OUTPUT_FILE and
 the sandbox are Bazel's own. Test environment follows upstream CI (.bazelrc config ci-linux):
-TEST_INSTALL_BASE (shared, per binary sha256), REPOSITORY_CACHE (the downloads prepare
-fetched for //src:test_repos and the build; repo contents cache emptied at the start of each
-run), REMOTE_NETWORK_ADDRESS=bazel.build:80, --sandbox_default_allow_network=false
-(tests tagged requires-network keep network), plus PATH. --nocache_test_results and
---flaky_test_attempts=1, so every run executes every test once.
+TEST_INSTALL_BASE (shared, per binary sha256), REPOSITORY_CACHE, REMOTE_NETWORK_ADDRESS=
+bazel.build:80, --sandbox_default_allow_network=false (tests tagged requires-network keep
+network), plus PATH. REPOSITORY_CACHE: upstream CI hands the tests the outer build's own
+repository cache (the downloads of the build and //src:test_repos, which `prepare` fetched),
+writable, for one CI job. Here every test action gets a private reflink copy of those downloads
+with an empty repo contents cache, made by the --run_under wrapper
+~/.cache/blaze/upstream-tests/run-under/repository-cache and deleted when the test returns, so
+nothing a test writes reaches another shard, target or run (TEST_CACHE_DOC in ut_common.py).
+--nocache_test_results and --flaky_test_attempts=1, so every run executes every test once.
 
 Concurrency: runs execute ONE AT A TIME. All runs share one outer Bazel server (one output base
-under ~/.cache/blaze/upstream-tests/outer-root), the tests' repository cache (emptied at the
-start of each run), the install bases and bazel-testlogs, so a run holds the exclusive lock
+under ~/.cache/blaze/upstream-tests/outer-root), the outer repository cache and the run-under
+wrapper, the install bases and bazel-testlogs, so a run holds the exclusive lock
 ~/.cache/blaze/upstream-tests/locks/outer.lock from before it touches any of them until its logs
 are copied out. A second run (and `prepare`) prints who holds the lock (label, pid, start time)
 and waits; it never fails and never resets anything while another run is in flight. A label's
 results directory has its own lock (taken first; `reparse` takes only that one). Short runs in
 parallel would need a second outer output root (about 7 GB, plus a rebuild of the test
-runfiles there), a private repo contents cache per run (several GB each) and a second 14G memory
-budget; the harness does not do that.
+runfiles there), a wrapper per run and a second 14G memory budget; the harness does not do
+that.
 
 Selection (combined with AND; default: every non-excluded test in the manifest):
   --suite shell|py           one suite
@@ -86,6 +93,9 @@ Modes (results.json "mode"; one label holds one mode, a run of another mode into
 Options:
   --test-jobs N              tests run at once (default %d); --jobs N build jobs (default %d)
   --memory-max SIZE          systemd MemoryMax for the whole job (default %s)
+  --test-timeout SECONDS     pass --test_timeout=SECONDS (diagnostic: e.g. to see a timeout
+                             through the harness; such a run is never a figure, and
+                             `compare check` rejects it)
   --fresh                    drop earlier results for this label (default: merge, per target in
                              suite mode, per function otherwise)
   --dry-run                  print the outer command (and the per-function plan) and exit; it
@@ -103,10 +113,20 @@ Output: ~/.cache/blaze/upstream-test-results/<label>/
   logs/<package>/<target>[/shard_K_of_N]/test.log, test.xml       copied from bazel-testlogs
   logs/<package>/<target>/{filter,fn}-<name>/...                  filtered and per-function runs
   outer-<timestamp>.log, bep-<timestamp>.json (per-function: bep-<timestamp>/<k>.json)
+  memory-events-<timestamp>.txt    memory.events of the run's own systemd unit
+  memory-slice-<timestamp>.json    memory.events of the agents' slice at the start and the end,
+                                   and the other units active in the jobs slice at the start;
+                                   the final line prints the difference (high, max, oom_kill)
+  repo-cache-actions-<timestamp>.log   one line per test action that got a private cache
 Function names are <label>#<function> (shell: unittest.bash function; py: Class.method).
 A function record has "source": "xml-sanitized" when its test.xml was only readable after
-removing characters XML 1.0 forbids (terminal escape codes), or "log" when it came from the
-test.log's PASSED/FAILED lines because the XML still did not parse.
+removing characters XML 1.0 forbids (terminal escape codes), or "log" when the test.xml lacks
+it and the shard's test.log reports it: the framework's start line for the function, then its
+PASSED/FAILED line (absltest: [ RUN ] then [ OK ]/[ FAILED ]), for a function the target's
+sources define; a FAILED line wins. That covers a test.xml that does not parse, unittest.bash's
+XML writer overflowing on the failing function, and a shard killed by its timeout (Bazel then
+writes the XML; the functions that finished before are in the log).
+results.json "rerun" holds `rerun-unmeasured` results apart from "functions" and "results".
 """ % (u.DEFAULT_TEST_JOBS, u.DEFAULT_JOBS, u.MEMORY_MAX)
 
 STATUS_MAP = {
@@ -157,6 +177,25 @@ def select(manifest, a):
     return out
 
 
+def test_flags(jobs, test_jobs, staged, install_base):
+    """The outer `bazel test` flags of every mode."""
+    return u.common_flags(jobs) + [
+        "--repo_env=BLAZE_UNDER_TEST=" + staged,
+        "--keep_going",
+        "--build_tests_only",
+        "--nocache_test_results",
+        "--flaky_test_attempts=1",
+        "--local_test_jobs=%d" % test_jobs,
+        "--test_env=TEST_INSTALL_BASE=" + install_base,
+        "--test_env=REMOTE_NETWORK_ADDRESS=bazel.build:80",
+        "--sandbox_writable_path=" + os.path.dirname(install_base),
+    ] + u.test_cache_flags() + [
+        "--sandbox_default_allow_network=false",
+        "--test_summary=terse",
+        "--test_output=summary",
+    ]
+
+
 def binary_paths(sha):
     """(staged binary, install base) for a binary sha256; nothing is created."""
     # The client locks "<install_base>.lock" next to the install base, so the sandbox-writable
@@ -200,9 +239,29 @@ def duration_s(tr):
 # Characters XML 1.0 does not allow (section 2.2), e.g. the ESC of terminal colour codes.
 XML_FORBIDDEN = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-# unittest.bash: "PASSED: test_x" / "FAILED: test_x" (coloured); absltest: "[       OK ] C.t".
-LOG_SH = re.compile(r"^(PASSED|FAILED): (test_\w+)\s*$")
+# unittest.bash prints, per function: a date line, the start line `** <fn> ****` (__pad, 80
+# columns, no colour), the function's output, a blank line, then its own result line in colour
+# (`\e[0;32mPASSED\e[0m: <fn>` or `\e[0;31mFAILED\e[0m: <fn>`) and a blank line; after the
+# last function `** <passed> / <total> tests passed. ****`. A failing function's output may hold
+# `-- Test log: ---` dumps (__show_log), closed by a line of dashes, and `<fn> FAILED: <why>`
+# lines (fail(), `terminated by signal`). absltest prints `[ RUN      ] C.t` before a test and
+# `[       OK ] C.t` / `[  FAILED  ] C.t` / `[  SKIPPED ] C.t` after it, then a line of dashes and
+# `Ran N tests`.
+LOG_SH_START = re.compile(r"^\*\* (test_\w+) \*+\s*$")
+LOG_SH_PASS = re.compile(r"^\x1b\[0;32mPASSED\x1b\[0m: (test_\w+)$")  # raw line, with colour
+LOG_SH_FAILED = re.compile(r"^FAILED: (test_\w+)\s*$")  # colour removed
+LOG_SH_FN_FAILED = re.compile(r"^(test_\w+) FAILED[: ]")
+LOG_SH_SUMMARY = re.compile(r"^\*\* \d+ / \d+ tests passed\. \*+\s*$")
+LOG_DUMP_START = re.compile(r"^-- Test log: -+\s*$")
+LOG_DASHES = re.compile(r"^-{20,}\s*$")
+LOG_DATE = re.compile(r"^[A-Z][a-z]{2} [A-Z][a-z]{2} [ \d]\d \d\d:\d\d:\d\d ")
+LOG_PY_START = re.compile(r"^\[ RUN\s*\] (\w+\.\w+)\s*$")
 LOG_PY = re.compile(r"^\[\s*(OK|FAILED|SKIPPED)\s*\] (\w+\.\w+)\s*$")
+LOG_PY_SUMMARY_FAIL = re.compile(r"^(?:FAIL|ERROR): (\w+) \(([\w.]+)\)\s*$")
+LOG_PY_END = re.compile(r"^(?:-{20,}|Ran \d+ tests? in )")
+# unittest.bash's XML writer (perl with the whole report as one argument) overflowing: the
+# suite stops there, and the shard's later functions never run.
+XML_OVERFLOW = re.compile(r"unittest\.bash: line \d+: \S*perl: Argument list too long")
 
 
 def _testcases(root):
@@ -232,46 +291,191 @@ def _testcases(root):
     return out
 
 
-def parse_log(path):
-    """[(name, status, None, None)] from a test.log's per-function result lines."""
-    out = {}
+def parse_log(path, allowed, order=None):
+    """[(name, status, None, message)] from a test.log, or None when the file cannot be read.
+
+    Only the framework's own lines at function boundaries count, so that no line a function
+    prints (a dumped log, a nested run, its own echo) can make a pass:
+    - Names must be in `allowed` (the functions the target's sources define; None or empty:
+      nothing counts).
+    - Shell: an outer start line is `** <fn> ****` outside a `-- Test log:` dump. With `order`
+      (the functions unittest.bash runs in this shard, in order), the outer start lines of
+      known functions must be exactly its first functions; otherwise the structure is
+      ambiguous and nothing passes. A name with more than one outer start line never passes.
+      Every start line outside a dump, of any name, ends the segment before it.
+    - Fail: a `FAILED: <fn>` line (unittest.bash's result line, with or without colour)
+      anywhere in the log (dumps included), for a name that started here (with `order`: a name
+      of this shard). It always wins over any PASSED.
+    - Fail with a cause (root's ruling, 2026-11-27): the framework's `<fn> FAILED: ...` line
+      for the function, outside dumps and inside that function's own segment. unittest.bash
+      prints it after the dump in fail() and in __test_terminated; the message is kept, and
+      `terminated by signal` (the function was running when the timeout killed the shard) is
+      cause "timeout". The function ran and did not pass, so it counts as lost. Functions of
+      the shard that never started stay unmeasured. Such a line anywhere else (in a dump, in
+      another function's segment) records nothing but still forbids a pass for the name. With
+      the framework's coloured `PASSED: <fn>` line for the function in the same segment
+      (audit H-6: the function printed the line and passed, or was signalled after it passed)
+      it records nothing either: the function is unmeasured, neither passed nor failed.
+    - Pass: exactly one coloured `PASSED: <fn>` line (unittest.bash's own, raw bytes) in the
+      function's segment (from its start line to the next outer start line or the summary
+      line), outside dumps, after a blank line, and only blank or date lines after it in the
+      segment. Anything else: no result (unmeasured), never a pass.
+    - absltest: `[ RUN ] C.t` starts a segment (it ends at the next `[ RUN ]` of a known name,
+      a line of dashes or `Ran N tests`); `[ FAILED ] C.t` or `FAIL:/ERROR: t (…C.t)` anywhere
+      is a fail; a pass (or skip) is exactly one `[ OK ] C.t` (`[ SKIPPED ]`) line in the
+      segment with only blank lines after it, for a name started once."""
     try:
-        lines = open(path, "rb").read().decode("utf-8", "replace").splitlines()
+        raw = open(path, "rb").read().decode("utf-8", "replace").splitlines()
     except OSError:
         return None
-    for line in lines:
-        line = ANSI.sub("", line)
-        m = LOG_SH.match(line)
-        if m:
-            out[m.group(2)] = "pass" if m.group(1) == "PASSED" else "fail"
+    if not allowed:
+        return []
+    clean = [ANSI.sub("", line) for line in raw]
+    out = {}
+    # Shell.
+    in_dump, dump = [], False
+    for line in clean:
+        if dump and LOG_DASHES.match(line):
+            in_dump.append(True)
+            dump = False
             continue
+        if not dump and LOG_DUMP_START.match(line):
+            dump = True
+        in_dump.append(dump)
+    starts, bounds = [], []  # start lines of known functions; every start line ends a segment
+    for i, line in enumerate(clean):
+        m = LOG_SH_START.match(line)
+        if m and not in_dump[i]:
+            bounds.append(i)
+            if m.group(1) in allowed:
+                starts.append((i, m.group(1)))
+    names = [n for _, n in starts]
+    ordered = order is None or names == list(order[:len(names)])
+    mine = set(order) if order is not None else set(names)
+    started = set(names) & mine
+    veto, msgs = set(), {}
+    for line in clean:
+        m = LOG_SH_FAILED.match(line)
+        if m and m.group(1) in started:
+            out[m.group(1)] = "fail"
+        m = LOG_SH_FN_FAILED.match(line)
+        if m and m.group(1) in started:
+            veto.add(m.group(1))
+    summary = [i for i, line in enumerate(clean) if not in_dump[i] and LOG_SH_SUMMARY.match(line)]
+    for i, n in starts:
+        end = min([len(clean)] + [x for x in bounds + summary if x > i])
+        if n in started and n not in out:
+            # Audit H-6: a function may print such a line and still pass (unittest.bash's
+            # ERR-trap line in a tolerated subshell; a SIGTERM after its PASSED line). With
+            # the framework's PASSED line for it in the segment the function is unmeasured
+            # (the veto above already forbids the pass), not failed.
+            passed = any(m and m.group(1) == n for m in (
+                LOG_SH_PASS.match(raw[j].rstrip("\r")) for j in range(i + 1, end)))
+            for j in range(i + 1, end):
+                m = LOG_SH_FN_FAILED.match(clean[j])
+                if m and not in_dump[j] and m.group(1) == n and not passed:
+                    out[n] = "fail"
+                    line = clean[j].strip()
+                    msgs[n] = ("timeout: " if "terminated by signal" in line else "") + line[:300]
+                    break
+        if n in out or n in veto or not ordered or names.count(n) != 1:
+            continue
+        passes = []
+        for j in range(i + 1, end):
+            m = LOG_SH_PASS.match(raw[j].rstrip("\r"))
+            if m and not in_dump[j] and m.group(1) == n:
+                passes.append(j)
+        if len(passes) != 1 or clean[passes[0] - 1].strip():
+            continue
+        if any(clean[x].strip() and not LOG_DATE.match(clean[x])
+               for x in range(passes[0] + 1, end)):
+            continue
+        out[n] = "pass"
+    # absltest.
+    pstarts = [(i, m.group(1)) for i, m in ((i, LOG_PY_START.match(l)) for i, l in
+                                            enumerate(clean)) if m and m.group(1) in allowed]
+    pnames = [n for _, n in pstarts]
+    for line in clean:
         m = LOG_PY.match(line)
+        if m and m.group(1) == "FAILED" and m.group(2) in pnames:
+            out[m.group(2)] = "fail"
+        m = LOG_PY_SUMMARY_FAIL.match(line)
         if m:
-            out[m.group(2)] = {"OK": "pass", "FAILED": "fail", "SKIPPED": "skip"}[m.group(1)]
-    return [(n, st, None, None) for n, st in out.items()]
+            parts = m.group(2).split(".")
+            cls = parts[-2] if len(parts) > 1 and parts[-1] == m.group(1) else parts[-1]
+            if cls + "." + m.group(1) in pnames:
+                out[cls + "." + m.group(1)] = "fail"
+    for k, (i, n) in enumerate(pstarts):
+        if n in out or pnames.count(n) != 1:
+            continue
+        end = pstarts[k + 1][0] if k + 1 < len(pstarts) else len(clean)
+        end = next((x for x in range(i + 1, end) if LOG_PY_END.match(clean[x])), end)
+        res = [(j, m.group(1)) for j, m in ((j, LOG_PY.match(clean[j])) for j in range(i + 1, end))
+               if m and m.group(2) == n]
+        if len(res) != 1 or any(clean[x].strip() for x in range(res[0][0] + 1, end)):
+            continue
+        out[n] = {"OK": "pass", "SKIPPED": "skip"}.get(res[0][1], "fail")
+    return [(n, st, None, msgs.get(n)) for n, st in out.items()]
 
 
-def parse_xml(path, log=None):
-    """([(name, status, seconds, message)], source) from a JUnit XML written by unittest.bash or
-    absltest. source is "xml", "xml-sanitized" (parsed after removing characters XML 1.0
-    forbids), "log" (the XML did not parse even then; read from `log`), or None (nothing)."""
+def parse_xml(path):
+    """([(name, status, seconds, message)], source, finished) from a JUnit XML written by
+    unittest.bash or absltest. source is "xml", "xml-sanitized" (parsed after removing
+    characters XML 1.0 forbids), or None (missing, or not readable even then). finished: every
+    <testsuite> carries the `tests` count, which unittest.bash adds only when the suite ends
+    (__finish_test_report) and absltest writes with the whole file at exit."""
+    if not path:
+        return None, None, False
+    root, source = None, None
     try:
-        return _testcases(ET.parse(path).getroot()), "xml"
+        root, source = ET.parse(path).getroot(), "xml"
     except OSError:
-        return None, None
+        return None, None, False
     except ET.ParseError:
-        pass
-    try:
-        text = open(path, "rb").read().decode("utf-8", "replace")
-        return _testcases(ET.fromstring(XML_FORBIDDEN.sub("", text).encode("utf-8"))), \
-            "xml-sanitized"
-    except (ET.ParseError, OSError, ValueError):
-        pass
-    if log:
-        found = parse_log(log)
-        if found is not None:
-            return found, "log"
-    return None, None
+        try:
+            text = open(path, "rb").read().decode("utf-8", "replace")
+            root = ET.fromstring(XML_FORBIDDEN.sub("", text).encode("utf-8"))
+            source = "xml-sanitized"
+        except (ET.ParseError, OSError, ValueError):
+            return None, None, False
+    suites = list(root.iter("testsuite"))
+    finished = bool(suites) and all(x.get("tests") is not None for x in suites)
+    return _testcases(root), source, finished
+
+
+def shard_results(xml, log, allowed, order=None):
+    """[(name, status, seconds, message, source)] of one shard: the test.xml's test cases, plus,
+    when the XML is not a finished report of the test framework, every function the test.log
+    reports (parse_log, with `order`) that the XML does not have, with source "log". Unfinished
+    means: missing, not parseable, unittest.bash's own report cut short (its XML writer
+    overflowed, or the test was killed: no `tests` count), or Bazel's stand-in written for a
+    test that wrote none (its one test case is named after the target, not a function). A
+    finished report is complete, and the log adds nothing to it."""
+    found, source, finished = parse_xml(xml)
+    out = [(n, st, secs, msg, source) for n, st, secs, msg in found or []]
+    if finished and allowed and found and not any(n in allowed for n, *_ in found):
+        finished = False  # Bazel's stand-in XML
+    if finished or not log:
+        return out
+    have = {n for n, *_ in out}
+    for n, st, secs, msg in parse_log(log, allowed, order) or []:
+        if n not in have:
+            out.append((n, st, secs, msg, "log"))
+    return out
+
+
+def shard_order(allowed, sh, filt=None):
+    """The shell functions unittest.bash runs in one shard, in order: every `test_*` function
+    in `declare -F` order (sorted), kept by the --test_filter globs (`:`-separated, matched as
+    bash globs), dealt out with awk "NR % N == INDEX". None without `allowed`."""
+    if not allowed:
+        return None
+    names = sorted(n for n in allowed if n.startswith("test_"))
+    if filt:
+        globs = filt.split(":")
+        names = [n for n in names if any(fnmatch.fnmatchcase(n, g) for g in globs)]
+    n = shards_of(sh)
+    return names if n == 1 else [f for k, f in enumerate(names, 1) if k % n == sh["shard"] - 1]
 
 
 def read_bep(bep_path):
@@ -350,15 +554,18 @@ def collect(bep_path, results_dir, label_set, subdir=None):
     return targets, complete
 
 
-def shard_functions(label, shards, results_dir):
-    """{label#fn: record} from the copied test.xml (or test.log) of one invocation's shards."""
+def shard_functions(label, shards, results_dir, allowed=None, filt=None):
+    """{label#fn: record} from the copied test.xml and test.log of one invocation's shards
+    (shard_results; `allowed`: the function names the target's sources define; `filt`: the
+    invocation's --test_filter)."""
     mine = {}
     for sh in shards:
-        if not sh.get("xml"):
+        if not sh.get("xml") and not sh.get("log"):
             continue
         log = os.path.join(results_dir, sh["log"]) if sh.get("log") else None
-        found, source = parse_xml(os.path.join(results_dir, sh["xml"]), log)
-        for fn, st, secs, msg in found or []:
+        xml = os.path.join(results_dir, sh["xml"]) if sh.get("xml") else None
+        for fn, st, secs, msg, source in shard_results(xml, log, allowed,
+                                                       shard_order(allowed, sh, filt)):
             key = label + "#" + fn
             if key in mine and mine[key]["status"] == "fail":
                 continue
@@ -367,6 +574,8 @@ def shard_functions(label, shards, results_dir):
                 mine[key]["message"] = msg
             if source != "xml":
                 mine[key]["source"] = source
+            if source == "log" and msg and msg.startswith("timeout: "):
+                mine[key]["cause"] = "timeout"
     # When the test wrote no XML (e.g. it exited before unittest.bash/absltest ran anything, as
     # the macOS-only files do on Linux), Bazel's generate-xml.sh writes one testcase named after
     # the target. That is not a function.
@@ -385,13 +594,23 @@ def _read(results_dir, rel):
         return ""
 
 
+def allowed_names(label, rec):
+    """The function names the target's sources define (source_functions), for the log
+    fallback; None when the record does not name its sources."""
+    if not rec.get("srcs"):
+        return None
+    return set(source_functions({"label": label, "srcs": rec["srcs"]}))
+
+
 def target_functions(label, rec, results_dir, functions):
     """Adds the per-function results of one target: from its shards (suite mode) or from its
     invocations in run order (filtered and per-function modes; a later one wins)."""
+    allowed = allowed_names(label, rec)
     if "invocations" in rec:
         mine = {}
         for inv in sorted(rec["invocations"], key=lambda i: (i["run"], i.get("k", 0))):
-            got = shard_functions(label, inv["shards"], results_dir)
+            got = shard_functions(label, inv["shards"], results_dir, allowed,
+                                  inv.get("filter"))
             fn = inv.get("function")
             if fn is not None:
                 key = label + "#" + fn
@@ -410,7 +629,7 @@ def target_functions(label, rec, results_dir, functions):
                         got[key]["message"] = inv["error"][:300]
             mine.update(got)
     else:
-        mine = shard_functions(label, rec["shards"], results_dir)
+        mine = shard_functions(label, rec["shards"], results_dir, allowed)
     rec["functions"] = {"pass": 0, "fail": 0, "skip": 0}
     for f in mine.values():
         rec["functions"][f["status"] if f["status"] in ("pass", "fail", "skip") else "fail"] += 1
@@ -456,9 +675,20 @@ def status_counts(d):
 
 
 def write_json(path, d):
+    """Replaces `path` atomically and durably: a crash or power loss leaves the old file or
+    the new one, never a truncated one (the 2026-11-27 04:00 restart left a 0-byte
+    results.json when the file was renamed before its data reached the disk)."""
     tmp = path + ".tmp-%d" % os.getpid()
-    json.dump(d, open(tmp, "w"), indent=1)
+    with open(tmp, "w") as f:
+        json.dump(d, f, indent=1)
+        f.flush()
+        os.fsync(f.fileno())
     os.rename(tmp, path)
+    fd = os.open(os.path.dirname(path) or ".", os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def reparse(argv):
@@ -489,10 +719,19 @@ def reparse(argv):
         d["mode"] = mode
         d["functions"] = dict(sorted(functions.items()))
         d["results"] = flat_results(d["targets"], d["functions"], mode)
+        if d.get("rerun"):
+            rerun_functions(d["rerun"], results_dir)
+        now = datetime.datetime.now().strftime("%Y%m%dT%H%M%S")
+        backup = "results.json.before-reparse-%s" % now
+        shutil.copyfile(path, os.path.join(results_dir, backup))
+        changed = sorted(n for n in set(before) | set(d["results"])
+                         if before.get(n) != d["results"].get(n))
+        d.setdefault("reparsed", []).append({"time": now, "previous": backup,
+                                             "names_changed": len(changed),
+                                             "scripts_sha256": scripts_sha256()})
         write_json(path, d)
     bt, bf = status_counts({"results": before})
     at, af = status_counts(d)
-    changed = sorted(n for n in set(before) | set(d["results"]) if before.get(n) != d["results"].get(n))
     print("reparsed %d targets, %d functions (mode %s) -> %s" % (
         len(d["targets"]), len(functions), mode, path))
     print("  targets   before %s\n            after  %s" % (dict(sorted(bt.items())), dict(sorted(at.items()))))
@@ -556,7 +795,8 @@ def inner(argv):
         rc = subprocess.call(cmd)
         worst = max(worst, rc)
         targets, complete = collect(bep, plan["results_dir"], [item["label"]],
-                                    subdir="fn-" + slug(item["function"]))
+                                    subdir=plan.get("subdir_prefix", "") + "fn-" +
+                                    slug(item["function"]))
         rec = targets[item["label"]]
         rec.pop("functions", None)
         rec.update({"label": item["label"], "function": item["function"],
@@ -569,6 +809,371 @@ def inner(argv):
     return worst  # the highest outer exit code of the invocations
 
 
+# --- run notes: tests' repository cache, memory of the agents' slice -----------------------------
+
+def scripts_sha256():
+    here = os.path.dirname(os.path.abspath(__file__))
+    return {n: u.sha256_file(os.path.join(here, n)) for n in ("run", "ut_common.py")}
+
+
+def finish_test_cache(results_dir, stamp):
+    """Copies the run's wrapper log into the results directory and deletes the run's test
+    repository caches (prepared snapshot and the copies of killed tests)."""
+    _, _, _, log = u.test_cache_paths(stamp)
+    dest = os.path.join(results_dir, "repo-cache-actions-%s.log" % stamp)
+    calls = 0
+    if os.path.exists(log):
+        shutil.copyfile(log, dest)
+        calls = sum(1 for line in open(dest) if line.strip())
+    out = {"wrapper_calls": calls, "actions_log": os.path.relpath(dest, results_dir)}
+    try:
+        out["left_behind"], ok = u.remove_test_caches(stamp, check=False)
+    except OSError as e:
+        out["left_behind"], ok = None, False
+        print("warning: %s" % e, file=sys.stderr)
+    if not ok:
+        out["cleanup_failed"] = u.test_cache_paths(stamp)[0]
+        print("warning: could not delete %s (the next run deletes it)" % out["cleanup_failed"],
+              file=sys.stderr)
+    return out
+
+
+WRAPPER_ERROR = "REPO_CACHE_WRAPPER_ERROR"
+
+
+def wrapper_errors(results_dir, shard_lists):
+    """How many copied test.logs report a failure of the --run_under wrapper."""
+    return sum(1 for shards in shard_lists for sh in shards
+               if WRAPPER_ERROR in _read(results_dir, sh.get("log")))
+
+
+def print_test_cache_note(rc):
+    if not rc:
+        return
+    line = "  tests' repository cache: %s of %d prepared downloads; %d wrapper calls for %s" \
+        " test attempts" % (rc.get("mode"), rc.get("prepared_entries", 0),
+                            rc.get("wrapper_calls", 0), rc.get("test_attempts", "?"))
+    if rc.get("left_behind"):
+        line += "; %d copies left by SIGKILLed tests (deleted)" % rc["left_behind"]
+    print(line)
+    if rc.get("wrapper_errors"):
+        print("warning: %d test logs report %s; those tests did not run" % (
+            rc["wrapper_errors"], WRAPPER_ERROR))
+    if isinstance(rc.get("test_attempts"), int) and rc.get("wrapper_calls", 0) < rc["test_attempts"]:
+        print("warning: fewer wrapper calls than test attempts; some tests did not get a private"
+              " repository cache (or were killed before it was made)")
+
+
+def memory_note_start(results_dir, stamp):
+    """Writes memory-slice-<stamp>.json: the agents' slice memory.events now, and the other
+    units running in the jobs slice (a disturbed run is told from a clean one by these)."""
+    note = {"slice": u.AGENTS_SLICE, "start_time": datetime.datetime.now().isoformat(
+        timespec="seconds"), "start": u.slice_memory_events(),
+        "start_local": u.slice_memory_events(local=True),
+        "jobs_slice": u.JOBS_SLICE, "jobs_slice_units_at_start": u.slice_units()}
+    write_json(os.path.join(results_dir, "memory-slice-%s.json" % stamp), note)
+    units = note["jobs_slice_units_at_start"]
+    print("  %d other units active in %s at start%s" % (
+        len(units), u.JOBS_SLICE, ":" if units else ""), flush=True)
+    for x in units:
+        print("    %s (since %s, memory %s): %s" % (x["unit"], x["since"] or "?", x[
+            "memory_current"], x["description"][:120]), flush=True)
+    return note
+
+
+def memory_note_end(results_dir, stamp, note):
+    """Completes memory-slice-<stamp>.json; returns the summary kept in the run record."""
+    note["end_time"] = datetime.datetime.now().isoformat(timespec="seconds")
+    note["end"] = u.slice_memory_events()
+    note["end_local"] = u.slice_memory_events(local=True)
+
+    def diff(a, b):
+        return {k: b.get(k, 0) - a.get(k, 0) for k in ("high", "max", "oom_kill")} \
+            if a and b else None
+    delta = diff(note.get("start"), note.get("end"))
+    delta_local = diff(note.get("start_local"), note.get("end_local"))
+    note["delta"], note["delta_local"] = delta, delta_local
+    note["meaning"] = ("memory.events counts the slice and every cgroup below it (other agents'"
+                       " units and this run's own unit included); memory.events.local counts"
+                       " the slice itself. `high` (the slice over its MemoryHigh, which"
+                       " throttles every process in it) is the disturbance signal; `max` and"
+                       " `oom_kill` in `delta` mostly come from units at their own MemoryMax.")
+    write_json(os.path.join(results_dir, "memory-slice-%s.json" % stamp), note)
+    return {"slice": u.AGENTS_SLICE, "delta": delta, "delta_local": delta_local,
+            "jobs_slice_units_at_start": [x["unit"] for x in note["jobs_slice_units_at_start"]],
+            "file": "memory-slice-%s.json" % stamp}
+
+
+def memory_note_text(mem):
+    """`high` is the signal (the agents' slice over its MemoryHigh); `max` and `oom_kill` count
+    the whole subtree (other agents' units at their own MemoryMax, this run's unit)."""
+    if not mem or not mem.get("delta"):
+        return "agents' slice memory.events unavailable"
+    d, dl = mem["delta"], mem.get("delta_local") or {}
+    return "agents' slice over MemoryHigh: high +%d (slice itself +%s); subtree incl. other" \
+        " units: max +%d oom_kill +%d; %d other units in the jobs slice at start" % (
+            d["high"], dl.get("high", "?"), d["max"], d["oom_kill"],
+            len(mem["jobs_slice_units_at_start"]))
+
+
+# --- rerun of functions a suite run did not measure ---------------------------------------------
+
+def shards_of(sh):
+    """The shard count of a suite-mode shard record (from its log path), 1 if not sharded."""
+    m = re.search(r"/shard_\d+_of_(\d+)/", sh.get("log") or sh.get("xml") or "")
+    return int(m.group(1)) if m else 1
+
+
+def unmeasured_functions(label, rec, test, results_dir, functions):
+    """([function], [note]) of one suite-mode target: the functions that never ran because
+    unittest.bash's XML writer overflowed in their shard and the suite stopped there.
+
+    A shard's functions are computed as unittest.bash computes them: every `test_*` function
+    in `declare -F` order (sorted by name), dealt out with awk "NR % N == INDEX". The functions
+    are the ones the target's sources define (source_functions); the computation is checked
+    against the shard's log (its `** <fn> ****` start lines must be exactly the first functions
+    of the computed list, in order), and a target where it does not hold is skipped with a
+    note."""
+    names, notes = [], []
+    if "invocations" in rec:
+        return names, notes
+    for sh in rec.get("shards", []):
+        text = _read(results_dir, sh.get("log"))
+        if not XML_OVERFLOW.search(text):
+            continue
+        where = "%s shard %s" % (label, sh["shard"])
+        if test.get("suite") != "shell":
+            notes.append("%s: XML writer overflow in a non-shell test; skipped" % where)
+            continue
+        allf = sorted(f for f in source_functions(test) if f.startswith("test_"))
+        sl = shard_order(set(allf), sh)
+        ran = []
+        for line in text.splitlines():
+            m = LOG_SH_START.match(ANSI.sub("", line))
+            if m:
+                ran.append(m.group(1))
+        if ran != sl[:len(ran)]:
+            notes.append("%s: the log's functions %s are not the first of the computed shard %s;"
+                         " skipped" % (where, ran[:5], sl[:5]))
+            continue
+        rest = [f for f in sl[len(ran):] if label + "#" + f not in functions]
+        if rest:
+            names += rest
+            notes.append("%s: XML writer overflow after %s; %d of %d functions never ran" % (
+                where, ran[-1] if ran else "?", len(rest), len(sl)))
+    return names, notes
+
+
+def drop_rerun_targets(rerun, labels):
+    for label in labels:
+        rerun.get("targets", {}).pop(label, None)
+    rerun["functions"] = {k: v for k, v in rerun.get("functions", {}).items()
+                          if k.split("#", 1)[0] not in labels}
+
+
+def rerun_functions(rerun, results_dir, labels=None):
+    """Re-derives rerun["functions"] for `labels` (default all) from the rerun invocations.
+    Every attempt is kept; a function's status is its FIRST attempt's, so rerunning cannot turn
+    a failure into a pass. "attempts" lists every attempt's run stamp and status in order."""
+    labels = list(rerun.get("targets", {})) if labels is None else labels
+    keep = {k: v for k, v in rerun.get("functions", {}).items()
+            if k.split("#", 1)[0] not in labels}
+    for label in labels:
+        rec = rerun["targets"][label]
+        by_fn = {}
+        for inv in sorted(rec["invocations"], key=lambda i: (i["run"], i.get("k", 0))):
+            by_fn.setdefault(inv["function"], []).append(inv)
+        for fn, invs in sorted(by_fn.items()):
+            key = label + "#" + fn
+            attempts = []
+            for inv in invs:
+                got = {}
+                target_functions(label, dict(rec, invocations=[inv]), results_dir, got)
+                if key in got:
+                    attempts.append((inv["run"], got[key]))
+            if not attempts:
+                continue
+            first = dict(attempts[0][1])
+            first["attempts"] = [{"run": r, "status": f["status"]} for r, f in attempts]
+            keep[key] = first
+    rerun["functions"] = dict(sorted(keep.items()))
+
+
+RERUN_USAGE = """\
+usage: scripts/upstream-tests/run rerun-unmeasured --label <suite label> --binary <path>
+                                  [--target LABEL_GLOB ...] [--memory-max SIZE] [--jobs N]
+                                  [--dry-run]
+
+Runs, one by one, exactly the functions a suite-mode run of <label> did not measure because
+unittest.bash's XML writer overflowed ("Argument list too long") and stopped the suite in their
+shard (see unmeasured_functions). Each runs as its own unmodified `bazel test
+--test_filter=<fn> --test_sharding_strategy=disabled` (unittest.bash reads the filter from
+TESTBRIDGE_TEST_ONLY), all in one outer job, as in per-function mode. <binary> must be the
+label's binary (same sha256).
+
+The results go to results.json "rerun" ({"runs", "targets", "functions"}), never into
+"functions" or "results": the label's suite figures do not change, and `compare` prints the
+rerun on its own line. A function rerun again keeps every attempt; its status stays the first
+attempt's ("attempts" lists them all). A later suite run of a target drops that target's
+rerun results. Logs:
+logs/<package>/<target>/rerun-<stamp>/fn-<name>/.
+"""
+
+
+def rerun_main(argv):
+    if not argv or argv[0] in ("help", "--help", "-h"):
+        print(RERUN_USAGE)
+        return 0
+    p = argparse.ArgumentParser(add_help=False)
+    p.add_argument("--label", required=True)
+    p.add_argument("--binary", required=True)
+    p.add_argument("--target", action="append")
+    p.add_argument("--jobs", type=int, default=u.DEFAULT_JOBS)
+    p.add_argument("--memory-max", default=u.MEMORY_MAX)
+    p.add_argument("--dry-run", action="store_true")
+    a = p.parse_args(argv)
+    results_dir = os.path.join(u.RESULTS, a.label)
+    path = os.path.join(results_dir, "results.json")
+    if not os.path.exists(path):
+        sys.exit("no results for label %s (%s)" % (a.label, path))
+    binary = os.path.abspath(a.binary)
+    if not os.access(binary, os.X_OK):
+        sys.exit("not an executable: " + binary)
+    sha = u.sha256_file(binary)
+    by_label = {t["label"]: t for t in u.load_manifest()["tests"]}
+
+    def plan_of(d):
+        if label_mode(d) != "suite":
+            sys.exit("refused: label %s holds %s-mode results; rerun-unmeasured needs a suite"
+                     " run" % (a.label, label_mode(d)))
+        if d.get("binary_sha256") != sha:
+            sys.exit("refused: label %s came from another binary (sha256 %s); this binary is %s"
+                     % (a.label, (d.get("binary_sha256") or "?")[:16], sha[:16]))
+        items, notes = [], []
+        for label, rec in sorted(d["targets"].items()):
+            if a.target and not any(fnmatch.fnmatchcase(label, g) for g in a.target):
+                continue
+            if label not in by_label:
+                continue
+            names, nn = unmeasured_functions(label, rec, by_label[label], results_dir,
+                                             d.get("functions", {}))
+            notes += nn
+            for n in names:
+                items.append({"k": len(items), "label": label, "function": n})
+        return items, notes
+
+    if a.dry_run:
+        items, notes = plan_of(json.load(open(path)))
+        for n in notes:
+            print("  " + n)
+        print("rerun plan: %d functions" % len(items))
+        for it in items:
+            print("  %s#%s" % (it["label"], it["function"]))
+        print("(dry run: nothing written)")
+        return 0
+    u.register_client()
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    try:
+        with u.label_lock(a.label, "rerun-unmeasured"):
+            return locked_rerun(a, argv, path, results_dir, binary, sha, by_label, plan_of)
+    finally:
+        u.unregister_client()
+
+
+def locked_rerun(a, argv, path, results_dir, binary, sha, by_label, plan_of):
+    d = json.load(open(path))
+    items, notes = plan_of(d)
+    for n in notes:
+        print("  " + n)
+    if not items:
+        print("nothing to rerun: no function of %s went unmeasured after an XML writer overflow"
+              % a.label)
+        return 0
+    with u.outer_lock("rerun-unmeasured", a.label, {"binary_sha256": sha, "mode": "rerun",
+                                                    "functions": len(items)}):
+        u.wait_for_unlocked_runs()
+        u.ensure_dirs()
+        u.apply_patch()
+        staged, install_base = stage_binary(binary, sha)
+        flags = test_flags(a.jobs, u.DEFAULT_TEST_JOBS, staged, install_base)
+        while True:
+            stamp = datetime.datetime.now().strftime("%Y%m%dT%H%M%S")
+            if not any(os.path.exists(os.path.join(results_dir, x % stamp)) for x in (
+                    "bep-%s.json", "bep-%s", "outer-%s.log")):
+                break
+            time.sleep(1)
+        outer_log = os.path.join(results_dir, "outer-%s.log" % stamp)
+        events = os.path.join(results_dir, "memory-events-%s.txt" % stamp)
+        plan = {"items": items, "flags": flags, "results_dir": results_dir, "stamp": stamp,
+                "bep_dir": os.path.join(results_dir, "bep-%s" % stamp),
+                "out": os.path.join(results_dir, "rerun-%s.jsonl" % stamp),
+                "subdir_prefix": "rerun-%s/" % stamp}
+        plan_path = os.path.join(results_dir, "rerun-plan-%s.json" % stamp)
+        json.dump(plan, open(plan_path, "w"), indent=1)
+        cmd = u.outer_job([], outer_log, memory_max=a.memory_max, events_file=events,
+                          command=[sys.executable, os.path.abspath(__file__), "_inner",
+                                   plan_path])
+        repo_cache = u.setup_test_cache(stamp)
+        note = memory_note_start(results_dir, stamp)
+        print("rerunning %d unmeasured functions of %s against %s (sha256 %s)" % (
+            len(items), a.label, binary, sha[:16]), flush=True)
+        print("  outer log: %s" % outer_log, flush=True)
+        t0 = time.time()
+        try:
+            rc = subprocess.call(cmd)
+        finally:
+            wall = time.time() - t0
+            mem = memory_note_end(results_dir, stamp, note)
+            repo_cache.update(finish_test_cache(results_dir, stamp))
+        invs = [json.loads(l) for l in open(plan["out"]) if l.strip()] \
+            if os.path.exists(plan["out"]) else []
+    done = {i["k"] for i in invs}
+    missing = [it for it in items if it["k"] not in done]
+    complete = not missing and all(i["complete"] for i in invs)
+    for it in missing:
+        invs.append({"label": it["label"], "function": it["function"], "filter": it["function"],
+                     "k": it["k"], "run": stamp, "status": "not_run", "bazel_status": None,
+                     "duration_s": None, "shards": [], "complete": False,
+                     "error": "the invocation did not run (the job ended before it)"})
+    repo_cache["test_attempts"] = sum(len(i["shards"]) for i in invs)
+    repo_cache["wrapper_errors"] = wrapper_errors(results_dir, [i["shards"] for i in invs])
+    # Still under the label lock: only the "rerun" section of results.json changes.
+    rerun = d.get("rerun") or {"runs": [], "targets": {}, "functions": {}}
+    touched = []
+    for inv in invs:
+        label = inv.pop("label")
+        t = by_label[label]
+        rec = rerun["targets"].setdefault(label, {k: t[k] for k in ("suite", "srcs", "size",
+                                                                    "tags")})
+        rec.setdefault("invocations", [])
+        rec["invocations"].append(inv)  # every attempt is kept (rerun_functions)
+        rec["of_suite_run"] = d["targets"][label].get("run")
+        if label not in touched:
+            touched.append(label)
+    rerun_functions(rerun, results_dir, touched)
+    rerun["runs"].append({"stamp": stamp, "functions": len(items), "targets": touched,
+                          "wall_s": round(wall, 1), "outer_exit": rc, "complete": complete,
+                          "selection": argv, "binary": binary, "binary_sha256": sha,
+                          "repo_cache": repo_cache, "slice_memory": mem,
+                          "scripts_sha256": scripts_sha256()})
+    d["rerun"] = rerun
+    write_json(path, d)
+    planned = {it["label"] + "#" + it["function"] for it in items}
+    mine = {k: v for k, v in rerun["functions"].items() if k in planned}
+    fc = {}
+    for f in mine.values():
+        fc[f["status"]] = fc.get(f["status"], 0) + 1
+    print("rerun done in %.0fs (outer exit %d): %d functions %s; %s" % (
+        wall, rc, len(mine), fc, memory_note_text(mem)))
+    print("  results: %s (\"rerun\"; the suite figures are unchanged)" % path)
+    print_test_cache_note(repo_cache)
+    if not complete:
+        print("error: the outer job did not finish all invocations (%d never ran)" % len(missing),
+              file=sys.stderr)
+        return 2
+    return 0
+
+
 # --- main ------------------------------------------------------------------------------------
 
 def main(argv):
@@ -577,6 +1182,8 @@ def main(argv):
         return 0
     if argv[0] == "reparse":
         return reparse(argv[1:])
+    if argv[0] == "rerun-unmeasured":
+        return rerun_main(argv[1:])
     if argv[0] == "_inner":
         return inner(argv[1:])
     list_only = argv[0] == "list"
@@ -610,6 +1217,7 @@ def run_main(argv, list_only):
     p.add_argument("--test-jobs", type=int, default=u.DEFAULT_TEST_JOBS)
     p.add_argument("--jobs", type=int, default=u.DEFAULT_JOBS)
     p.add_argument("--memory-max", default=u.MEMORY_MAX)
+    p.add_argument("--test-timeout", type=int)
     p.add_argument("--fresh", action="store_true")
     p.add_argument("--dry-run", action="store_true")
     a = p.parse_args(argv)
@@ -652,22 +1260,9 @@ def run_main(argv, list_only):
     sha = u.sha256_file(binary)
     staged, install_base = binary_paths(sha)
     results_dir = os.path.join(u.RESULTS, a.label)
-    flags = u.common_flags(a.jobs) + [
-        "--repo_env=BLAZE_UNDER_TEST=" + staged,
-        "--keep_going",
-        "--build_tests_only",
-        "--nocache_test_results",
-        "--flaky_test_attempts=1",
-        "--local_test_jobs=%d" % a.test_jobs,
-        "--test_env=TEST_INSTALL_BASE=" + install_base,
-        "--test_env=REPOSITORY_CACHE=" + u.TEST_REPO_CACHE,
-        "--test_env=REMOTE_NETWORK_ADDRESS=bazel.build:80",
-        "--sandbox_writable_path=" + os.path.dirname(install_base),
-        "--sandbox_writable_path=" + u.TEST_REPO_CACHE,
-        "--sandbox_default_allow_network=false",
-        "--test_summary=terse",
-        "--test_output=summary",
-    ]
+    flags = test_flags(a.jobs, a.test_jobs, staged, install_base)
+    if a.test_timeout:
+        flags.append("--test_timeout=%d" % a.test_timeout)
     if a.dry_run:
         stamp = "<timestamp>"
         if a.per_function:
@@ -710,15 +1305,17 @@ def locked_run(a, argv, sel, manifest, mode, plan_items, binary, sha, flags, res
         u.ensure_dirs()
         u.apply_patch()
         staged, install_base = stage_binary(binary, sha)
-        if a.fresh and os.path.exists(results_dir):
-            shutil.rmtree(results_dir)
-        os.makedirs(results_dir, exist_ok=True)
         while True:
             stamp = datetime.datetime.now().strftime("%Y%m%dT%H%M%S")
-            if not any(os.path.exists(os.path.join(results_dir, x % stamp)) for x in (
+            if a.fresh or not any(os.path.exists(os.path.join(results_dir, x % stamp)) for x in (
                     "bep-%s.json", "bep-%s", "outer-%s.log")):
                 break
             time.sleep(1)
+        # Before --fresh deletes anything: this refuses a file system without reflinks.
+        repo_cache = u.setup_test_cache(stamp)
+        if a.fresh and os.path.exists(results_dir):
+            shutil.rmtree(results_dir)
+        os.makedirs(results_dir, exist_ok=True)
         outer_log = os.path.join(results_dir, "outer-%s.log" % stamp)
         events = os.path.join(results_dir, "memory-events-%s.txt" % stamp)
         tfile = os.path.join(results_dir, "targets-%s.txt" % stamp)
@@ -740,13 +1337,17 @@ def locked_run(a, argv, sel, manifest, mode, plan_items, binary, sha, flags, res
                 f.append("--test_filter=" + a.test_filter)
             cmd = u.outer_job(["test"] + f, outer_log, memory_max=a.memory_max, events_file=events)
             what = "%d targets" % len(sel)
-        u.reset_test_repo_cache()
+        note = memory_note_start(results_dir, stamp)
         print("running %s against %s (sha256 %s) as %s, mode %s" % (what, binary, sha[:16],
                                                                      a.label, mode), flush=True)
         print("  outer log: %s" % outer_log, flush=True)
         t0 = time.time()
-        rc = subprocess.call(cmd)
-        wall = time.time() - t0
+        try:
+            rc = subprocess.call(cmd)
+        finally:
+            wall = time.time() - t0
+            mem = memory_note_end(results_dir, stamp, note)
+            repo_cache.update(finish_test_cache(results_dir, stamp))
         labels = [t["label"] for t in sel]
         if a.per_function:
             invs = []
@@ -759,6 +1360,9 @@ def locked_run(a, argv, sel, manifest, mode, plan_items, binary, sha, flags, res
             new_targets, complete = collect(bep, results_dir, labels,
                                             subdir=("filter-" + slug(a.test_filter))
                                             if a.test_filter else None)
+        shard_lists = [r["shards"] for r in (invs if a.per_function else new_targets.values())]
+        repo_cache["test_attempts"] = sum(len(x) for x in shard_lists)
+        repo_cache["wrapper_errors"] = wrapper_errors(results_dir, shard_lists)
     # The outer lock is released: everything below reads only this label's results directory.
     by_label = {t["label"]: t for t in manifest["tests"]}
     meta = lambda label: {k: by_label[label][k] for k in ("suite", "srcs", "size", "tags")}
@@ -771,6 +1375,7 @@ def locked_run(a, argv, sel, manifest, mode, plan_items, binary, sha, flags, res
                            if not (r["status"] == "not_run" and l in all_targets)}
         elif mode == "filtered":
             new_targets = {l: r for l, r in new_targets.items() if r["status"] != "not_run"}
+    rerun = old.get("rerun")
     if mode == "suite":
         for label, rec in new_targets.items():
             rec.update(meta(label))
@@ -779,6 +1384,10 @@ def locked_run(a, argv, sel, manifest, mode, plan_items, binary, sha, flags, res
                          if k.split("#", 1)[0] not in new_targets}
         all_targets.update(new_targets)
         touched = new_targets
+        if rerun:
+            # A rerun belongs to the suite run it completed; a new suite run of a target
+            # replaces it.
+            drop_rerun_targets(rerun, new_targets)
     else:
         if mode == "filtered":
             invs = []
@@ -827,7 +1436,9 @@ def locked_run(a, argv, sel, manifest, mode, plan_items, binary, sha, flags, res
                  "invocations": len(plan_items) if a.per_function else 1,
                  "wall_s": round(wall, 1), "outer_exit": rc, "complete": complete,
                  "oom_kills": oom_kills, "test_jobs": a.test_jobs, "memory_max": a.memory_max,
-                 "selection": argv, "binary": binary, "binary_sha256": sha})
+                 "selection": argv, "binary": binary, "binary_sha256": sha,
+                 "repo_cache": repo_cache, "slice_memory": mem,
+                 "scripts_sha256": scripts_sha256(), "test_timeout": a.test_timeout})
     out = {
         "label": a.label,
         "pin": u.PIN_VERSION,
@@ -839,6 +1450,8 @@ def locked_run(a, argv, sel, manifest, mode, plan_items, binary, sha, flags, res
         "targets": dict(sorted(all_targets.items())),
         "functions": dict(sorted(all_functions.items())),
     }
+    if rerun and rerun.get("functions"):
+        out["rerun"] = rerun
     out["results"] = flat_results(out["targets"], out["functions"], mode)
     write_json(os.path.join(results_dir, "results.json"), out)
     c = {}
@@ -851,9 +1464,11 @@ def locked_run(a, argv, sel, manifest, mode, plan_items, binary, sha, flags, res
     for f in functions.values():
         if f.get("source"):
             srcs[f["source"]] = srcs.get(f["source"], 0) + 1
-    print("done in %.0fs (outer exit %d, mode %s): targets %s; functions %s%s" % (
-        wall, rc, mode, c, fc, ("; function sources %s" % srcs) if srcs else ""))
+    print("done in %.0fs (outer exit %d, mode %s): targets %s; functions %s%s; %s" % (
+        wall, rc, mode, c, fc, ("; function sources %s" % srcs) if srcs else "",
+        memory_note_text(mem)))
     print("  results: %s" % os.path.join(results_dir, "results.json"))
+    print_test_cache_note(repo_cache)
     if not complete:
         print("error: the outer Bazel did not finish (no BEP last message%s); this run is"
               " recorded with \"complete\": false and its unreported targets as not_run" % (

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Prepare the upstream integration tests. See `prepare help`."""
 
+import datetime
 import json
 import os
 import signal
@@ -14,6 +15,8 @@ import ut_common as u  # noqa: E402
 
 USAGE = """\
 usage: scripts/upstream-tests/prepare [--jobs N] [--skip-build] [--force-copy]
+       scripts/upstream-tests/prepare clean-cache
+       scripts/upstream-tests/prepare clean-cache --apply <list>
        scripts/upstream-tests/prepare help
 
 One-time setup for scripts/upstream-tests/run. Uses the pinned oracle as the outer Bazel.
@@ -25,10 +28,23 @@ One-time setup for scripts/upstream-tests/run. Uses the pinned oracle as the out
   2. Queries tests(//src/test/shell/... + //src/test/py/bazel/...) and writes the manifest
      ~/.cache/blaze/upstream-tests/manifest.json (label, kind, size, tags, shard_count, srcs,
      flaky, excluded reason).
-  3. Builds every test target and //src:test_repos (fills the tests' repository cache
-     ~/.cache/blaze/upstream-tests/repo-cache, as upstream CI does) with the oracle as the binary
-     under test. Runs under systemd-run with MemoryMax=14G. Log: ~/.cache/blaze/upstream-tests/
-     prepare-build.log.
+  3. Builds every test target and //src:test_repos (fills the outer repository cache
+     ~/.cache/blaze/upstream-tests/repo-cache, as upstream CI does; `run` gives every test action
+     a private copy of its downloads, see TEST_CACHE_DOC in ut_common.py) with the oracle as the
+     binary under test. Runs under systemd-run with MemoryMax=14G. Log:
+     ~/.cache/blaze/upstream-tests/prepare-build.log.
+
+clean-cache: finds the downloads in repo-cache that the outer build does not use (tests wrote
+them there before the tests had a cache of their own). It analyses the same targets as step 3
+(`build --nobuild --keep_going`, build-targets.txt) with the oracle in a fresh output root and a
+reflink copy of repo-cache/content_addressable whose files are all dated 1970: Bazel touches a
+cache entry on every hit, so the entries still dated 1970 afterwards were not used. Also lists
+the obsolete shared tests' cache ~/.cache/blaze/upstream-tests/test-repo-cache (every entry a
+test wrote there, and its repo contents cache). Writes the lists to
+~/.cache/blaze/upstream-tests/clean-cache-<stamp>.txt and deletes nothing; the fresh output
+root and the copy are deleted at the end. `--apply <list>` deletes exactly the repo-cache
+entries such a list names as not used, and test-repo-cache, and appends what it deleted to the
+list. Both hold the outer lock.
 
 Takes the same lock as `run` (~/.cache/blaze/upstream-tests/locks/outer.lock): it waits for a
 running test run to finish, and runs wait for it.
@@ -80,10 +96,134 @@ def write_manifest(jsonl):
     return m
 
 
+def _rm(path):
+    subprocess.run(["chmod", "-R", "u+w", path], check=False, stderr=subprocess.DEVNULL)
+    subprocess.run(["rm", "-rf", path], check=True)
+
+
+def apply_clean_list(report):
+    """Deletes the repo-cache entries a clean-cache list names as not used, and the obsolete
+    test-repo-cache. Call holding the outer lock."""
+    cas = os.path.join(u.REPO_CACHE, "content_addressable", "sha256")
+    section, unused = None, []
+    for line in open(report):
+        if line.startswith("## "):
+            section = line
+            continue
+        if section and section.startswith("## repo-cache entries not used") and line.strip():
+            unused.append(line.split()[0])
+    deleted = 0
+    for h in unused:
+        if len(h) == 64 and all(c in "0123456789abcdef" for c in h) and \
+                os.path.isdir(os.path.join(cas, h)):
+            _rm(os.path.join(cas, h))
+            deleted += 1
+    test_cache = os.path.join(u.STATE, "test-repo-cache")
+    had = os.path.isdir(test_cache)
+    if had:
+        _rm(test_cache)
+    with open(report, "a") as f:
+        f.write("\n## applied %s: deleted %d of the %d listed repo-cache entries%s\n" % (
+            datetime.datetime.now().isoformat(timespec="seconds"), deleted, len(unused),
+            ", and " + test_cache if had else ""))
+    print("  deleted %d of the %d listed repo-cache entries%s" % (
+        deleted, len(unused), ", and " + test_cache if had else ""))
+    return 0
+
+
+def clean_cache(argv):
+    """See USAGE (clean-cache). Call holding the outer lock."""
+    if argv[:1] == ["--apply"]:
+        if len(argv) != 2:
+            sys.exit("usage: prepare clean-cache --apply <list>")
+        return apply_clean_list(argv[1])
+    stamp = datetime.datetime.now().strftime("%Y%m%dT%H%M%S")
+    work = os.path.join(u.STATE, "clean-cache-" + stamp)
+    copy = os.path.join(work, "cache")
+    root = os.path.join(work, "root")
+    report = os.path.join(u.STATE, "clean-cache-%s.txt" % stamp)
+    cas = os.path.join(u.REPO_CACHE, "content_addressable", "sha256")
+    os.makedirs(copy)
+    subprocess.run(["cp", "-a", "--reflink=always", os.path.dirname(cas),
+                    os.path.join(copy, "content_addressable")], check=True)
+    ccas = os.path.join(copy, "content_addressable", "sha256")
+    entries = sorted(os.listdir(ccas))
+    for h in entries:
+        for f in os.listdir(os.path.join(ccas, h)):
+            os.utime(os.path.join(ccas, h, f), (1, 1))
+    oracle = [u.ORACLE, "--output_user_root=" + root, "--max_idle_secs=60"] + u.OUTER_JVM
+    tfile = os.path.join(u.STATE, "build-targets.txt")
+    build = oracle + ["build", "--nobuild", "--keep_going", "--target_pattern_file=" + tfile] + \
+        u.common_flags() + ["--repository_cache=" + copy,
+                            "--repo_env=BLAZE_UNDER_TEST=" + u.ORACLE]
+    script = '"$@"; rc=$?; %s shutdown; exit $rc' % " ".join(oracle)
+    log = os.path.join(u.STATE, "clean-cache-%s.log" % stamp)
+    t0 = time.time()
+    rc = subprocess.call(u.outer_job([], log, command=["bash", "-c", script, "_"] + build))
+    print("  analysis: exit %d in %.0fs (log %s)" % (rc, time.time() - t0, log))
+    if rc not in (0, 1):  # 1: some targets failed to analyse (keep_going); still a full pass
+        _rm(work)
+        sys.exit("clean-cache: the analysis did not finish (exit %d); nothing deleted" % rc)
+    used, unused = [], []
+    for h in sorted(os.listdir(ccas)):
+        times = [os.stat(os.path.join(ccas, h, f)).st_mtime for f in os.listdir(os.path.join(ccas, h))]
+        (used if any(t > 1 for t in times) else unused).append(h)
+    fetched = sorted(set(os.listdir(ccas)) - set(entries))
+    unused = [h for h in unused if h in entries]
+
+    def birth(path):
+        r = subprocess.run(["stat", "-c", "%w", path], capture_output=True, text=True)
+        return r.stdout.strip()[:19]
+
+    def size(path):
+        f = os.path.join(path, "file")
+        return os.path.getsize(f) if os.path.exists(f) else 0
+
+    test_cache = os.path.join(u.STATE, "test-repo-cache")
+    tcas = os.path.join(test_cache, "content_addressable", "sha256")
+    tentries = sorted(os.listdir(tcas)) if os.path.isdir(tcas) else []
+    with open(report, "w") as f:
+        f.write("# prepare clean-cache %s (listed only; `prepare clean-cache --apply <this file>`"
+                " deletes)\n" % stamp)
+        f.write("# repo-cache entries %d; used by the outer analysis %d; not used %d; fetched now"
+                " (missing from repo-cache) %d\n" % (len(entries), len(used) - len(fetched),
+                                                      len(unused), len(fetched)))
+        f.write("# test-repo-cache (obsolete shared tests' cache) entries %d, in repo-cache %d, "
+                "written by tests %d; contents/ %s\n" % (
+                    len(tentries), len(set(tentries) & set(entries)),
+                    len(set(tentries) - set(entries)),
+                    "present" if os.path.isdir(os.path.join(test_cache, "contents")) else "absent"))
+        f.write("\n## repo-cache entries not used by the outer build (sha256, birth, bytes)\n")
+        for h in unused:
+            f.write("%s %s %d\n" % (h, birth(os.path.join(cas, h)), size(os.path.join(cas, h))))
+        f.write("\n## fetched now, missing from repo-cache (sha256)\n")
+        for h in fetched:
+            f.write(h + "\n")
+        f.write("\n## test-repo-cache entries not in repo-cache (sha256, birth, bytes)\n")
+        for h in sorted(set(tentries) - set(entries)):
+            f.write("%s %s %d\n" % (h, birth(os.path.join(tcas, h)), size(os.path.join(tcas, h))))
+    _rm(work)
+    print("  repo-cache: %d entries, %d not used by the outer build; test-repo-cache: %d entries"
+          " (%d not in repo-cache); %d fetched now" % (
+              len(entries), len(unused), len(tentries), len(set(tentries) - set(entries)),
+              len(fetched)))
+    print("  list: %s" % report)
+    return 0
+
+
 def main(argv):
     if argv and argv[0] in ("help", "--help", "-h"):
         print(USAGE)
         return 0
+    if argv and argv[0] == "clean-cache":
+        u.register_client()
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+        try:
+            with u.outer_lock("prepare clean-cache"):
+                u.wait_for_unlocked_runs()
+                return clean_cache(argv[1:])
+        finally:
+            u.unregister_client()
     jobs = u.DEFAULT_JOBS
     if "--jobs" in argv:
         jobs = int(argv[argv.index("--jobs") + 1])

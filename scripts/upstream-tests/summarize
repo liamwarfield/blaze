@@ -27,7 +27,12 @@ Categories come from scripts/upstream-tests/categories.py (per-target overrides 
 log patterns over the failing shards' test.log).
 --mark-flaky also writes the flaky names into every run's results.json, which `compare` honours.
 Refuses runs that are not full suite-mode runs (filtered or per-function mode, a target of the
-default selection not run, or an incomplete run).
+default selection not run, or an incomplete run), and runs measured under different harnesses
+(scripts' sha256 or tests' repository cache mode differ between the given runs).
+The pass, flaky and fail lists come from the given runs only; nothing (no earlier flaky list,
+no results.json "flaky" key, no rerun result) is carried over. The summary records each run's
+scripts' sha256 and tests' repository cache mode under "harness". Check every run with
+`scripts/upstream-tests/compare check --baseline <labels>` first.
 """
 
 
@@ -101,6 +106,14 @@ def main(argv):
         bad = [x["stamp"] for x in r.get("runs", []) if x.get("complete") is False]
         if bad:
             sys.exit("refused: %s has incomplete runs %s" % (p, bad))
+    harness = [{"label": r["label"], "runs": [
+        {"stamp": x.get("stamp"), "scripts_sha256": x.get("scripts_sha256"),
+         "repo_cache": (x.get("repo_cache") or {}).get("mode") or "shared (not recorded)"}
+        for x in r.get("runs", [])]} for r in R]
+    kinds = {json.dumps([x["scripts_sha256"], x["repo_cache"]], sort_keys=True)
+             for h in harness for x in h["runs"]}
+    if len(kinds) != 1:
+        sys.exit("refused: the runs were measured under different harnesses: %s" % sorted(kinds))
 
     flaky_t, flaky_f = [], []
     pass_t, pass_f = [], {}
@@ -170,7 +183,9 @@ def main(argv):
         "pin": u.PIN_VERSION,
         "binary_sha256": R[0]["binary_sha256"],
         "scope": u.SCOPE,
-        "rule": "pass = passed in every run; flaky = passed in some runs; fail = passed in none",
+        "rule": "pass = passed in every run; flaky = passed in some runs; fail = passed in none"
+                "; computed from these runs only",
+        "harness": harness,
         "runs": runs,
         "counts": {"shell": suite_counts("shell"), "py": suite_counts("py")},
         "failure_categories": dict(sorted(by_cat.items(), key=lambda kv: -kv[1]["targets"])),

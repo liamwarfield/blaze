@@ -13,16 +13,27 @@ to reach.
   of the binary under test, named by `--repo_env=BLAZE_UNDER_TEST` through the repository rule
   `@blaze_under_test` (`ut_common.py`). Everything else in the test runfiles is upstream's own
   build. Because the outer Bazel runs the tests itself, `test-setup.sh`, `TEST_TMPDIR`, sharding,
-  timeouts, `XML_OUTPUT_FILE` and the sandbox all behave exactly as upstream's CI has them; the
-  harness reimplements none of this. A hand-built runfiles tree with a symlink swap would have
+  timeouts, `XML_OUTPUT_FILE` and the sandbox all behave as upstream's CI has them; the
+  harness reimplements none of this. Its one addition is the `--run_under` wrapper that gives
+  each test action its own repository cache (see Environment). A hand-built runfiles tree with a symlink swap would have
   to copy all of that environment.
   Running a script binary that prints a marker made every inner `bazel` call print the marker.
   Switching back to the oracle restored the passes.
 - **Environment** follows `.bazelrc` `ci-linux`. The oracle builds `//src:test_repos` into its
-  repository cache once, as CI does. Tests get `REPOSITORY_CACHE`: those downloads, hardlinked,
-  with an empty repo contents cache at the start of each run. They also get `TEST_INSTALL_BASE`
-  (shared per binary sha256), `REMOTE_NETWORK_ADDRESS=bazel.build:80`, `PATH`, and
-  `--sandbox_default_allow_network=false`. Tests tagged `requires-network` keep the network.
+  repository cache once, as CI does (`prepare`). Tests get `REPOSITORY_CACHE`. On CI that is
+  the outer build's own cache, writable, for one CI job. Here (since harness batch B,
+  2026-11-27) every test action gets a private reflink copy of the outer cache's downloads with
+  an empty repo contents cache (the run's snapshot is read-only, each copy writable), made by
+  the `--run_under` wrapper
+  `~/.cache/blaze/upstream-tests/run-under/repository-cache` and deleted when the test returns.
+  Nothing a test writes reaches another shard, target or run (`TEST_CACHE_DOC` in
+  `ut_common.py`). Before that, tests shared one writable cache across runs; it had kept
+  1,479 test downloads in the outer cache since 2026-11-18, which `prepare clean-cache`
+  found and removed (the outer build uses the other 701, exactly what `prepare` downloaded).
+  The baseline `oracle-9.3.2.json` below was recorded under that shared cache. Tests also get
+  `TEST_INSTALL_BASE` (shared per binary sha256), `REMOTE_NETWORK_ADDRESS=bazel.build:80`,
+  `PATH`, and `--sandbox_default_allow_network=false`. Tests tagged `requires-network` keep the
+  network.
   Every run uses `--nocache_test_results --flaky_test_attempts=1`, so each test runs exactly
   once.
 - **Resources.** Each run is one systemd unit: `MemoryMax=14G`, `MemorySwapMax=0`,
@@ -30,9 +41,8 @@ to reach.
   raises `oom_score_adj` on every process except the outer Bazel. If the unit hits its memory
   cap, the kernel kills one test's inner Bazel rather than the whole run. `results.json` records
   the run's `oom_kill` count.
-- **One run at a time.** Every run shares one outer Bazel server and output base, the tests'
-  repository cache (its contents cache is emptied at the start of each run), the install bases
-  and `bazel-testlogs`. `run` (and `prepare`) therefore hold an exclusive lock,
+- **One run at a time.** Every run shares one outer Bazel server and output base, the outer
+  repository cache and the `--run_under` wrapper, the install bases and `bazel-testlogs`. `run` (and `prepare`) therefore hold an exclusive lock,
   `~/.cache/blaze/upstream-tests/locks/outer.lock`, from before they touch any of it until the
   logs are copied out. A second run prints the holder (label, pid, start time) and waits. Each
   label's results directory has its own lock. Before it resets anything, a run also waits for
@@ -53,9 +63,17 @@ to reach.
   event then carries only a `failureDetail`, since proto3 leaves `success: false` out.
   `compare` counts its oracle-passing functions as lost, with reason
   `build_fail (target did not build)`. A test.xml that is not well-formed (terminal escape codes
-  in failure text) is parsed again with the characters XML 1.0 forbids removed. If that also
-  fails, the functions are read from the test.log `PASSED:`/`FAILED:` lines. Such functions
-  carry `source: xml-sanitized` or `source: log`. `run reparse --label` applies the same rules
+  in failure text) is parsed again with the characters XML 1.0 forbids removed
+  (`source: xml-sanitized`). When the XML is not the framework's finished report (it does not
+  parse, unittest.bash's XML writer overflowed, the test was killed, or Bazel wrote a stand-in),
+  functions it lacks are read from test.log (`source: log`), only from the framework's own
+  lines at function boundaries; a `FAILED` line for a name always wins, and anything
+  ambiguous is left unmeasured, never passed (`parse_log` in `run`). A function that was
+  running when a timeout killed its shard (unittest.bash's `<fn> FAILED: terminated by
+  signal` in its own segment) is failed with `cause: timeout`; functions that never started
+  stay unmeasured. Functions an XML
+  writer overflow left unmeasured can be rerun alone with `run rerun-unmeasured`; those
+  results stay in results.json `rerun` and never enter a total. `run reparse --label` applies the same rules
   to existing results. A run whose outer Bazel did not finish (no BEP last message) is recorded
   with `complete: false` and exits 2, and it never overwrites an earlier result with `not_run`.
 - **Selection.** `tests(//src/test/shell/... + //src/test/py/bazel/...)` gives 251 targets
@@ -129,7 +147,14 @@ scripts/upstream-tests/run --binary <blaze> --label blaze-<rev> --file 'bazel_qu
 scripts/upstream-tests/run --binary <blaze> --label blaze-<rev> --tag requires-network --shard 1/4
 scripts/upstream-tests/run --binary <blaze> --label blaze-<rev>-fn --file 'build_event_stream_test.sh' --per-function
 scripts/upstream-tests/compare corpus/upstream-tests/oracle-9.3.2.json blaze-<rev>
+scripts/upstream-tests/compare check blaze-<rev>      # may this label stand behind a figure?
 ```
+
+A new baseline (`oracle-9.3.2-v2.json`): three full oracle runs, each `--fresh` into its own
+label, each passing `compare check --baseline <label>`, then
+`scripts/upstream-tests/summarize <r1> <r2> <r3> --out corpus/upstream-tests/oracle-9.3.2-v2.json`.
+`summarize` computes pass and flaky lists from those runs only and records the scripts'
+sha256 and the cache mode; it refuses runs measured under different harnesses.
 
 `run help` lists the selection flags: `--suite`, `--file`, `--target`, `--targets-file`, `--tag`,
 `--exclude-tag`, `--shard I/N` and `--test-filter`. Results go to
