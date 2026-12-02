@@ -212,3 +212,171 @@ covers the first pass). Java keeps the state machine and calls it once. Observab
 D-1, D-3, D-4, D-5 (and D-7) fixed with the probe's transcript equal to `oracle.txt` for those
 parts; D-6 ported; for D-2 either the interpreter reports the missing statements, or the user
 rules that the gap stays, in `docs/decisions.md`.
+
+# Round 2 (debugger, at a3071cd)
+
+Date 2026-12-02. Reviewer (Fable 5.2, read-only). Commit: `a3071cd` (code `db05062`), read with
+`git show a3071cd:<path>` where the tree had moved. Binary: `~/.cache/blaze/work/root-runs/blaze-a3071cd`.
+
+**Verdict: STOP at `a3071cd`.** Blocking: R2-1, R2-2, R2-3 (three new S1, found by the probe in
+the code of patches 0070 and 0071 and the frame listing). D-1 to D-5 are closed.
+
+## What I checked
+
+- Read: the diff `0e909d4..a3071cd` of `third_party/starlark-rust` (patches 0070-0072, all of
+  it), `eval/compiler/stmt.rs` and `def.rs::function_body` at the commit, the lambda case of
+  `expr.rs`, `blaze_starlark/src/debug.rs` (hook, frames, `check_statement`),
+  `thread_handler.rs:420-760` (frames, globals, evaluate, traceback), the diff of `server.rs`.
+  Java: `Eval.exec` and `execFor` (Eval.java:130-160, 287-323), `StarlarkThread.Frame.getLocals`
+  (:203-232), `Resolver` (lambda body :848, load binding :1170), `ReturnStatement.make` (:34),
+  `Module.ofInnermostEnclosingStarlarkFunction` (:121), `ThreadHandler.doEvaluate` (:307-320).
+- Probe (my own; not the fixer's scenario): `~/.cache/blaze/work/review-debugger-2/` holds `ws/`,
+  `probe.py`, `client.py` (the client of the commit), `oracle.txt`, `blaze.txt` (482 and 485
+  lines) and the stderr files. One workspace, one output base per side, `--jobs=4`,
+  `--max_idle_secs=60`, `shutdown` after each side, run while `root-suite-5f68157` was
+  inactive; the four output roots are deleted. Breakpoints at `defs.bzl:1`, `BUILD:1`,
+  `defs.bzl:7` (condition `1 // 0`) and in a rule implementation; every pause in `pkg/` is
+  resumed with INTO, so the transcript is the statement-by-statement trace: module docstring,
+  `load`, `def`, function docstring, `pass`, `if True`/`elif`/`else`, a taken `elif`, `for` over
+  `[]`, a `for` with `continue` and `break`, a multi-line lambda, `a; b` on one line, a nested
+  `def` with a captured variable, a comprehension, `sorted(key = f)`, a one-expression function,
+  a rule implementation (a thread with no top-level frame). Frames are listed at eight places;
+  13 statements are evaluated in `helper`, more in `keyfn`, `f2`, `_impl` and at both top levels.
+- Result: 41 pauses on each side, the same sequence, reasons and locations except R2-1. Every
+  other difference of the two transcripts is listed below. Build exit code 0 on both sides;
+  stderr equal except progress lines.
+
+Not read: `def_inline.rs` (what upstream inlines), the bytecode loop that fires the marks
+(`evaluator.rs:1284`, round 1 found it unchanged), the nine install sites of the hook and whether
+every Java `StarlarkThread` has one (probed: `.bzl` top level, BUILD, macro call, rule
+implementation; not probed: aspects, repository rules, module extensions, MODULE.bazel,
+transitions, builtins `.bzl`), `serialization.rs`, `depset.rs`, `transport.rs`, the three new test
+files line by line, the conformance tests of the patches. No probe of OVER/OUT, pause requests,
+an unknown stepping value, or a failing close.
+
+## D-1 to D-5
+
+- D-1 closed: `keyfn` under `sorted` lists 4 frames, `sorted at <builtin>:0:0` with no scopes,
+  equal; no panic; a traceback through the built-in frame is equal.
+- D-2 closed for every statement kind in the probe (list above); see R2-1 for the lambda body.
+- D-3 closed: `order`, `directs: List`, `transitives: List` equal.
+- D-4 closed: `[0]: UnmodifiableEntry = "a": 1`, children `key`, `value` equal.
+- D-5 closed: the condition error at `defs.bzl:7` (`CONDITIONAL_BREAKPOINT_ERROR`) and five
+  evaluate tracebacks (function, built-in between, `.bzl` top level) equal.
+- D-6: both test classes are in the commit (11 serialization tests, 2 ignored with a reason; 2
+  transport tests); not read line by line.
+- D-7 closed: `f: builtin_function_or_method = <built-in function len>` and `g`, equal.
+- D-8 closed for one thread (see 0072 below); across threads it is leftover K-1.
+- D-9: `server.rs` passes the unknown value on and ends the listener with Java's first line;
+  read, not probed.
+- D-10: `on_close` only after a successful close; read, not probed.
+- D-11: the scenario exists; my probe is independent of it and agrees on its cases.
+
+## The three interpreter patches
+
+**0070.** Java announces every statement `Eval.exec` runs (Eval.java:287-292): all ten kinds,
+the statements of `if`, `for` and function bodies each time they run, at
+`Statement.getStartLocation()`. Comprehension clauses are not statements and are not announced
+(Eval.java:878); a lambda body is one (a synthesized `return`). The patch marks in
+`Compiler::stmt`, which every nested statement passes (`stmt_if`, `stmt_if_else`, `For`,
+`Statements`, `function_body`), so marks survive constant folding and are dropped only with code
+that Java does not run either (after `return`, the untaken constant branch, the body of a `for`
+over an empty literal). The probe's trace is equal on all of it, once per statement. One
+location is wrong: R2-1.
+With no hook: `stmt()` returns what it returned (the patch only restructures the tail),
+`write_bc` marks as before (`!java_statements` is true), `load` takes no new branch, no
+`DebugMark` is ever made. I found no branch taken without the hook. The new enum variants
+(`StmtCompiled::DebugMark` in the middle, opcode before `End`) change no behaviour (S4: a
+`StarlarkPagable` enum got a variant in the middle; harmless unless compiled statements are
+stored across binaries).
+Inlining off: with the hook a one-expression function pushes a frame where upstream would
+inline it. That is Java's behaviour (the probe pauses in `f2` with frame `f2`, as the oracle).
+It can change observable behaviour only against the same build without the debugger: call-stack
+depth (starlark-rust's stack limit) and frames in a traceback through such a function. I did not
+read `def_inline.rs`, so I cannot say whether the inlined form drops a traceback frame without
+the debugger; that would be a finding against the flag-off interpreter, not against this patch.
+
+**0071.** Against `Debug.getCallStack`/`Frame.getLocals`: native entries get no locals and the
+slot frames are matched with `def`/`lambda` entries only; the walk is right for
+`def -> native -> def` (probe) and for a function called from Rust (no top-level frame, probe
+`_impl`). Cells are read through. Two deviations: R2-2 (free variables listed as locals) and
+leftover K-2.
+
+**0072.** Java runs the statement with `Starlark.execFile(input, FileOptions.DEFAULT, module,
+thread)` in the module of the innermost Starlark function (ThreadHandler.java:307-320). Visible:
+that module's globals, predeclared and universal names. Not visible: the frame's locals,
+parameters, captured variables, and names a `.bzl` binds with `load`. The oracle confirms it:
+`name`, `q`, `v`, `ctx`, `K` all give `name '…' is not defined`. So the fixer's "locals are not
+visible" is what Java does at the pin. An assignment becomes a global of that module, for every
+thread (the oracle shows `y` and `g` in `_impl`'s global scope on the analysis thread).
+`FileOptions.DEFAULT` rules apply (`for` at top level and a rebinding in one statement are
+errors, equal). The patch does this for the evaluator that ran the statement; the restore of the
+executing module (names removed from the end, all slots put back) reads right. Deviation:
+leftover K-1.
+
+## Findings
+
+### S1 (blocking)
+
+**R2-1. A lambda body is announced at the `lambda` keyword, not at the body.** Input
+(`defs.bzl:26-27`, then `f(1)`):
+```
+    f = lambda v: (
+        v)
+```
+Oracle: `STEPPING at defs.bzl:27:9`, frame `lambda at defs.bzl:27:9`. Blaze: `26:9` for both. A
+breakpoint on line 27 never hits in Blaze, and one on line 26 hits a second time inside the call;
+for a one-line lambda the column is wrong. Java: `Resolver.java:848`
+(`ReturnStatement.make(expr.getBody())`), `ReturnStatement.java:35` (start offset is the body's),
+`Eval.java:290`. Rust: `third_party/starlark-rust/starlark/src/eval/compiler/expr.rs:1238-1243`
+(the synthesized `return` gets the whole lambda's span), marked by `eval/compiler/stmt.rs:728`.
+The mark of a lambda's body must be at the body expression; the span used for errors need not
+change.
+
+**R2-2. A nested function's captured variables are listed as its locals.** Input: `def inner(z):
+return z + q` inside `helper` (`q` is `helper`'s). Paused at `defs.bzl:30`, frame `inner`:
+oracle `z: int = 1`; Blaze `z: int = 1`, `q: int = 5`. Java: `StarlarkThread.java:203-232`
+(`getLocals` walks `rfn.getLocals()`; free variables are in `fn.getFreeVar`, Eval.java:206-212,
+808, and are not locals). Rust: `third_party/starlark-rust/starlark/src/debug/inspect.rs:75`
+(patch 0071 lists every named slot of the frame, the slots holding the parent's cells included).
+
+**R2-3. The top-level frame of a `.bzl` file has no local scope.** Input: `defs.bzl` line 2
+`load(":other.bzl", "K")`, paused at `defs.bzl:37:1`. Oracle: `frame <toplevel>` with `scope
+local` / `K: int = 1`, then the global scope. Blaze: the global scope only. Java:
+`Resolver.java:1170` (a `load` binding of a file whose loads do not bind globally is a local of
+the top-level function), `StarlarkThread.java:203`, `DebugEventHelper.java:144`. Rust:
+`crates/blaze_starlarkdebug/src/thread_handler.rs:494-502` (`TopLevel` gets `Vec::new()`; the
+comment "comprehension bindings only" is wrong for a `.bzl`). The names are already known
+(`debug::load_bound_of_file`) and are rightly kept out of the globals and of evaluation. Every
+pause at the top level of a `.bzl` with a `load`, and every stack whose bottom is one, shows it.
+
+### S1 (not blocking the debugger; belongs to the Java front-end port)
+
+**R2-4. Error count of a syntax error.** `Evaluate "y +"`: oracle `syntax error at 'newline':
+expected expression (+ 1 more)`, Blaze without `(+ 1 more)`. `debug.rs::check_statement` formats
+right (`z = 1\nz = 2` gives `'z' redeclared at top level (+ 1 more)` on both sides); the parser
+port (`blaze_starlark::syntax::java::parse_file`) reports one error where Java's reports two.
+
+### Known leftovers (ruling of 2026-12-02 in docs/decisions.md; not blocking)
+
+- K-1, a global bound in another file's frozen module: confirmed. After `y = 4` and `def g()…`
+  evaluated in `helper`, the oracle's `_impl` frame on the analysis thread lists `y` and `g` and
+  `Evaluate y` gives 4; Blaze gives `name 'y' is not defined`. Same cause: such a function prints
+  as `<function g>`, Java `<function g from //pkg:defs.bzl>` (5 places in the transcript).
+- K-2, comprehension variables in locals: confirmed, and it shows in an ordinary session (`e:
+  int = 3` in `helper`'s locals after `w = [e for e in [3] if e]`, 5 listings). The re-check
+  covers it (patch 0073 is in the working tree, not in this commit).
+- K-3, a float in a NestedSet description; K-4, one ignored integration test; the JVM stack
+  trace of two server messages (declared deviation): not probed.
+
+### S3, S4
+
+- S3: `test_simple_array`, `test_nested_array` ignored with a reason (no Java array in Blaze).
+- S4: see 0070 (enum variant in the middle of a pagable enum).
+
+## What a re-check needs
+
+R2-1 to R2-3 fixed, with `probe.py` of `review-debugger-2` giving transcripts equal to
+`oracle.txt` except K-1 (or equal there too once it is fixed). The fixer's e2e scenario should
+gain a multi-line lambda, a nested `def` with a captured variable, a frame listing at a `.bzl`
+top level after a `load`, and a rule implementation.

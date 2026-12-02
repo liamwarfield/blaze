@@ -1,13 +1,17 @@
 # Status
 
-Updated 2026-12-02, 12:40 (root). **Running again on the user's word** (goal: complete the
+Updated 2026-12-02, 15:45 (root). **Running again on the user's word** (goal: complete the
 port). Numbers cite their evidence; history is in `git log` and `docs/decisions.md`.
 
 ## Where things stand
 
-- `main`: checkpoint 48 (`0e909d4`, the tree at the pause; builds from a clean snapshot
-  worktree, pushed, binary `~/.cache/blaze/work/root-runs/blaze-0e909d4`, sha256 435f2934…,
-  `scripts/incremental/reuse-check` ok). Checkpoint 47 is `49b5618`.
+- `main`: checkpoint 49 (`a3071cd`, builds from a clean snapshot worktree, pushed, binary
+  `~/.cache/blaze/work/root-runs/blaze-a3071cd`, sha256 497ae405…, reuse-check ok). Checkpoint
+  48 is `0e909d4`. Harness batch B is committed (`e7273db`, audited PASS).
+- New oracle baseline: runs `oracle-9.3.2-iso-r1` and `-r2` done (each passes
+  `compare check --baseline`); run 3 follows, then `summarize` and the diff against the old
+  baseline (driver unit `root-baseline-driver`, log
+  `~/.cache/blaze/work/root-runs/baseline-driver.log`).
 - Running since 12:30: the eight implementer threads of the table under "Running" (assignments
   of 2026-12-02 in `docs/decisions.md`), and three Fable agents: the re-check of harness batch
   B rounds 2 and 3, the first review of Skymeld, the first review of the debugger and
@@ -150,7 +154,7 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 | Native providers (equality, hash, repr) | 1 (at 0e909d4) | STOP: P-1 to P-4 |
 | Cycle reporters | 1 (at 0e909d4) | STOP: C-1 (order of cycles with `-k`) |
 | Skymeld (merged analysis and execution) | 1 (at bdc0ea3) | STOP: S1-1 (`numAnalyses` counted at the wrong event) |
-| Starlark debugger | 1 (at bdc0ea3) | STOP: D-1 to D-5 (frames of built-ins, pauses on every statement kind, depset children, entry rendering, tracebacks) |
+| Starlark debugger | 2 (at a3071cd) | STOP: R2-1 (lambda body pause), R2-2 (captured variables as locals), R2-3 (`load` bindings of a .bzl top level); D-1 to D-5 closed |
 
 Open items the reviewers left as non-blocking are listed at the end of each report.
 

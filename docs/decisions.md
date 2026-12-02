@@ -929,3 +929,12 @@ Each entry: date, decision, why, who decided.
 - 2026-12-02, 15:36. Checkpoint 49 is `a3071cd` (code commit `db05062`): check and
   `cargo build -p blaze` from a clean snapshot worktree rc 0, binary `blaze-a3071cd` (sha256
   497ae405…), reuse-check ok, pushed on the first attempt. Referee guard started on it. Root.
+- 2026-12-02, 15:43. Debugger review round 2 at `a3071cd`: STOP. D-1 to D-5 closed
+  against the oracle; with no hook installed no branch changes compilation; patch 0072's
+  "locals are not visible to an evaluated statement" is what Java does at the pin. New blocking
+  findings: R2-1 (a lambda body pauses at the `lambda` keyword), R2-2 (captured variables
+  listed as a nested function's locals), R2-3 (no local scope with the `load` bindings in a
+  .bzl file's `<toplevel>` frame); not blocking: R2-4 (a syntax error of Evaluate lacks Java's
+  "(+ 1 more)"). All to the debugger fixer, with one question root added: whether the path
+  without a debugger drops a traceback frame for an inlined function (Java always pushes one).
+  Root.
