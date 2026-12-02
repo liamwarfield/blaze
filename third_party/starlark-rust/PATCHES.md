@@ -78,6 +78,10 @@ by adding.
 | 0067 | applied | a function's `repr` names its module's extra value also while that module executes (`<function f from //pkg:file.bzl>`) |
 | 0068 | applied | native values Java implements as a `Map` (`StarlarkValue::java_map_entries`; Bazel's `existing_rule` views) in `dict(m)`, `d.update(m)`, `f(**m)`, `\|`, `\|=` and the set methods |
 | 0069 | applied | `dict == m` for such a `Map` compares entries (Java `Dict.equals`, `AbstractMap.equals`); public `dict::java_map_entries` for Blaze's other `Map` readers (`json.encode`, attribute conversion) |
+| 0070 | applied | the per-statement hook of Java's debugger (`Evaluator::before_each_statement`): one call before every statement of every kind (`load`, `pass`, docstrings, constant `if`, empty `for`), at its start; no inlining while it is installed |
+| 0071 | applied | the locals of every call-stack entry for a debugger (`Evaluator::locals_of_call_stack_frames`; native entries have none and own no frame) |
+| 0072 | applied | a debugger statement in the module of the innermost Starlark function (`Evaluator::eval_statements_in_module`, Java `Starlark.execFile`): no locals, assignments are that module's globals |
+| 0075 | applied | `x in list` and `x in tuple` compare `x.equals(elem)`, the left operand first (Java `MutableStarlarkList.contains`, `RegularTuple.contains`); visible with patch 0069's asymmetric equality |
 
 Conformance (Bazel ScriptTest, `starlark_conformance run`; strict = Java ScriptTest semantics,
 resilient = aborted chunks re-run statement by statement):
@@ -1281,5 +1285,77 @@ and users read them).
 - Fix: `dict/value.rs`: `DictGen::equals` compares with a value that has `java_map_entries`
   (`java_map_equals`: the map's entries are made on a temporary heap, since `equals` has none;
   only lifetimes are cast); public `values::dict::java_map_entries`.
-- Test: `patch_0069_dict_equals_java_map`; oracle: interp cases q32-q34 (server-4 run record).
+- Test: `patch_0069_dict_equals_java_map`; oracle: cases q32-q34 in
+  `crates/blaze_sky_loading/src/tests/existing_rule_view_oracle_test.rs` (expected output
+  recorded on the oracle).
 
+
+## 0075 — `in` on a list or tuple compares the left operand first
+
+(Numbers 0070-0074 are reserved for the debugger's statement hook; this patch was written
+before them.)
+
+- Gap (review 2026-11-26-patches-fixture round 2, R2-1): Java's `contains` of a list or tuple
+  is `o.equals(elem)` (net/starlark/java/eval/MutableStarlarkList.java:98,
+  ImmutableStarlarkList.java:95, RegularTuple.java:70, SingletonTuple.java:57), the left operand
+  of `in` first. starlark-rust compared `elem.equals(o)`. Since patch 0069 equality between a
+  dict and a native `Map` is asymmetric, so `native.existing_rule("x") in [dict(...)]` was True
+  where Bazel gives False, and the reverse False where Bazel gives True.
+- Fix: `list/value.rs` and `tuple/value.rs`, `is_in`: `other.equals(elem)`.
+- Test: `patch_0075_in_compares_left_operand_first`; oracle: case q75 in
+  `crates/blaze_sky_loading/src/tests/existing_rule_view_oracle_test.rs`
+  (`False True False True`, recorded on the oracle 2026-12-02).
+
+## 0070 — the debugger's hook before every statement
+
+- Gap (review 2026-12-02-debugger-materializers D-2): Java's `Eval.exec`
+  (net/starlark/java/eval/Eval.java:287) sets the frame's location to the statement's start and
+  calls the debugger before every statement: assignments, expression statements, flow
+  statements (`pass`, `break`, `continue`), `for`, `def`, `if`, `load`, `return`, type aliases
+  and var statements. starlark-rust marks only the statements it compiles to bytecode: `pass`,
+  expression statements without effect (docstrings), the untaken branch of a constant `if`, a
+  `for` over an empty literal compile to nothing, a mark with nothing written after it is lost to
+  the next one, top-level `load` runs outside the bytecode, a top-level statement is marked twice
+  (its `PossibleGc`), and a one-expression function body can be inlined at its call sites (no
+  frame, no statement). A breakpoint on a `load` line, a docstring or `pass` never paused, and
+  stepping into a documented function stopped at its second statement.
+- Fix: `Evaluator::before_each_statement(f)` installs `f` and sets
+  `BeforeStmt::java_statements` (`eval/runtime/before_stmt.rs`, `eval/runtime/evaluator.rs`).
+  While it is set, `Compiler::stmt` (`eval/compiler/stmt.rs`) puts a `StmtCompiled::DebugMark`
+  at the start of every source statement (blocks excepted), which writes the no-op instruction
+  `InstrDebugMark` (`eval/bc/instr_impl.rs`, opcode `DebugMark` in `eval/bc/opcode.rs`), and
+  `StmtCompileContext::java_statements` makes `write_bc` (`eval/bc/compiler/stmt.rs`) mark only
+  those; a top-level `load` runs a compiled mark first (`eval/compiler/module.rs`
+  `eval_statement_mark`). A function body then never starts with `return`, so it is not inlined.
+  Without the hook nothing changes: no mark, no instruction, same inlining.
+- Test: `patch_0070_hook_before_every_statement`.
+
+## 0071 — the locals of every call-stack entry
+
+- Gap (review 2026-12-02-debugger-materializers D-1): Java's `Debug.getCallStack` gives every
+  frame, native ones included, each with its own locals (`StarlarkThread.Frame.getLocals`,
+  net/starlark/java/eval/StarlarkThread.java:203; none for a native callable).
+  starlark-rust's `local_variables_at_frame(i)` counts native call-stack entries as frames of
+  slots, which they are not (only a `def` or `lambda` call allocates one): with `sorted(key = f)`
+  on the stack it read the wrong frame, and a debugger listing frames panicked (`slot.0 <
+  self.frame().local_count`).
+- Fix: `Evaluator::locals_of_call_stack_frames()` (`debug/inspect.rs`) walks the call stack from
+  the innermost entry and the frames of slots together, moving to the caller's frame only past
+  a `def` or `lambda` entry; native entries give `None`.
+- Test: `patch_0071_locals_of_call_stack_frames`.
+
+## 0072 — a debugger statement in a module's globals
+
+- Gap (review 2026-12-02-debugger-materializers D-8): Bazel's debugger runs a statement with
+  `Starlark.execFile` in `Module.ofInnermostEnclosingStarlarkFunction(thread)`
+  (ThreadHandler.java:307): the frame's locals are not visible, and an assignment becomes a
+  global of that module. starlark-rust's `eval_statements` copies the frame's locals and the
+  frozen module's globals into the executing module and takes new names out again afterwards
+  (with `hide_name`, which also breaks the slot numbering of names added later).
+- Fix: `Evaluator::eval_statements_in_module(statements, module_globals)` (`debug/evaluate.rs`):
+  with `None` the statements run in the executing module (no locals; assignments stay); with
+  another module's globals they are bound while the statements run, the executing module is put
+  back afterwards (names added since removed from the end, every slot restored), and the given
+  module's globals after the statements are returned. GC stays off for the rest of the
+  evaluation, as with `eval_statements`.
+- Test: `patch_0072_eval_statements_in_module`.

@@ -2688,3 +2688,157 @@ running every HTTP channel on two shared threads in Netty's order, which changes
 design rather than the port of `HttpCacheClient`. I leave that to the reviewer and root as an
 open question: J1 as asked (order) is ready for re-check, and the outcome rate is DECLARED with
 this analysis.
+
+## Item 2: the gRPC connection pool end to end
+
+`scripts/remote/pool-probe <oracle|BINARY> <side> <max-concurrency> [max-connections]`:
+Bazel's remote worker behind `scripts/remote/reset-peer` used as a plain forwarding proxy that
+logs each connection; one genrule with eight 2 MiB outputs of distinct content, so that the eight
+uploads run together; `--remote_cache=grpc://…:<proxy> --remote_max_concurrency_per_connection=N
+[--remote_max_connections=M] --jobs=4`. Fresh worker per run. `blaze-9a` against the oracle
+(raw `~/.cache/blaze/work/remote-9/pool-probe.txt`):
+
+| `--remote_max_concurrency_per_connection` / `--remote_max_connections` | Oracle | Blaze |
+|---|---|---|
+| 2 / default (two runs) | 5, 5 connections, exit 0 | 5, 5, exit 0 |
+| 1 / default | 10 | 10 |
+| 100 (default) / default | 1 | 1 |
+| 2 / 2 | 2 | 2 |
+
+EQUAL in every configuration. The code is `grpc/connection_pool.rs` (`TokenBucket`,
+`SharedConnectionFactory`, `DynamicConnectionPool`) of round 9, unchanged since.
+
+## Item 3: `RemoteLeaseExtension` (ported)
+
+`--experimental_remote_cache_lease_extension` used to stop at `unported!`. Now:
+
+- `crates/blaze_remote/src/remote_lease_extension.rs` ports the whole class:
+  `start`/`stop`, `extendLeases`, `doExtendLeases`, `collectRemoteFiles`,
+  `isRemoteMetadataWithTtl`, `extendLeaseForAction`, `getActionCacheToken` (with
+  `ActionCacheUtils.getCacheEntryWithKey`), `buildDigest`, and `ActionCacheToken` with its
+  `extendOutputFile`/`extendOutputTreeFile`.
+  - `newSingleThreadScheduledExecutor` is a small `ScheduledExecutor`: one thread named
+    `lease-extension-0`, tasks run when due, and `shutdownNow` drops the pending tasks,
+    interrupts the running one and joins the thread.
+  - The evaluator is read through `LeaseExtensionGraph` (`memoizingEvaluator.getValues()` and
+    `getActionFromSkyKey`), because `ActionExecutionValue` lives above this crate.
+- `lease_service.rs`: the `LeaseExtension` interface. The extension slot can be set after the
+  service is created (`set_lease_extension`): Blaze creates the `SkyframeExecutor` and loads the
+  action cache after `executorInit`. The extension is set before execution, and
+  `finalizeAction`/`finalizeExecution` start and stop it as in Java.
+- `RemoteOutputService.finalizeAction` now also calls `leaseService.finalizeAction()`
+  (`build_remote.rs` `RemoteOutputServiceFinalizer`). Before, only the fetcher's was called.
+
+Changes outside my crates, each additive and in one region:
+
+- **`blaze_exec` `file_artifact_value.rs`.** `RemoteFile.expiration_time_millis` is now
+  `NotInEquality<ExpirationTime>`, one cell shared by the clones of a value, as Java's one
+  object is shared. Added `get_expiration_time` and `set_expiration_time` (`FileArtifactValue.java`
+  :210, :218, :857, :862, :1053, :1058). The setter does nothing for a plain
+  `RemoteFileArtifactValue`.
+  - The field is not hashed (no `Hash`) and not compared (`NotInEquality`).
+  - Serialization reads the current time, as Java's does. `CompactPersistentActionCache.put`
+    encodes on `put`, as in Java, so later changes do not reach a stored entry.
+  - The three readers now call `.get()`: `metadata_digest_utils.rs` (2) and
+    `remote_output_checker.rs` (1).
+- **`blaze_sky_top` `execution_seam.rs`.** New `get_existing_action_lookup_value`:
+  `getExistingValue(actionLookupKey)` as an `ActionLookupValue` outside an evaluation, with the
+  arms of `SkyframeAnalysisSeam::get_action_lookup_value`.
+- **`blaze_runtime` `build_remote.rs`.**
+  - `LeaseExtensionInit`, recorded at Blaze's `executorInit` (`before_command`). Java hands over
+    `getPersistentActionCache()`, which is null until a command has loaded it; Blaze records
+    whether it was loaded (`PERSISTENT_ACTION_CACHE_LOADED`) at that moment.
+  - `EvaluatorLeaseGraph` over the evaluator.
+  - `install_lease_extension`, called from `build.rs` at both `prepareForExecution` points
+    (merged and not merged analysis and execution).
+- **PORT (declared).**
+  - The graph holds the evaluator weakly. The kept graph must have no other holder after the
+    command (`incremental.rs` `check_kept_graph_unshared`); a strong reference crashed the server
+    after the build. The extension is stopped in `finalizeExecution`, before that check.
+  - Java iterates `getValues()` in `ConcurrentHashMap` order. Blaze iterates its own map, which
+    decides only the order of the per-action `FindMissingBlobs` calls.
+  - The `logger.atWarning` of a failed extension is java.log only; not ported.
+
+Tests:
+
+- `tests/remote_lease_extension_test.rs` (4). Java has no unit test of the class; its only test
+  is `BuildWithoutTheBytesIntegrationTest.leaseExtension`, which is not ported in the tree. The
+  four check:
+  - the expiration of an output still in the cache moves to now + TTL, in the Skyframe value
+    and in the stored action cache entry;
+  - an output missing from the cache keeps its expiration;
+  - outputs without a TTL are not looked up;
+  - tree files are extended in the entry's tree;
+  - `setExpirationTime` is seen by every clone and ignored by a plain value.
+- `remote_lease_extension::scheduled_executor_tests` (3): order, `shutdownNow` drops and
+  rejects, `shutdownNow` interrupts a running `getFromFuture`.
+
+Probe `scripts/remote/lease-probe` (the Java test's scenario). Bazel's remote worker; `//:foo`
+writes `out/foo.txt`, and `//:foobar` sleeps 2 s, then reads it. The test's options plus
+`--norewind_lost_inputs --experimental_remote_cache_ttl=1s
+--experimental_remote_cache_lease_extension --remote_grpc_log`. The probe counts the
+`FindMissingBlobs` calls whose request metadata has the action id `lease-extension`. Three runs
+per side; binary `blaze-9b`, sha256 `a3716ff6d3470af2` (raw `lease-oracle.txt`,
+`lease-blaze.txt`):
+
+| | Oracle | Blaze |
+|---|---|---|
+| exit, processes | 0, `3 processes: 1 internal, 2 remote.` (×3) | same (×3) |
+| lease `FindMissingBlobs` calls | 2, 2, 2 (+0.0 s, +1.0 s) | 3, 2, 3 (+0.0 s, +1.0 s, +2.0 s) |
+| digests asked / reported missing | `out/foo.txt` (3 bytes) / none | same |
+
+Same digests, same answers, the same one-second spacing (TTL 1 s). The number of calls is how
+many TTL periods fit between the first finalized action and the end of execution. That interval
+is longer in Blaze by up to a second (the remote execution and the download around foobar's 2 s
+sleep take longer). Timing, not a difference in the extension. The extension starts at the first finalized action,
+as in Java (in Blaze that is the workspace status action; I did not check which one it is in
+the oracle).
+
+## Item 4: a test for the TLS early-answer read
+
+- **The test server.** `tests/http_cache_client_test.rs` has a TLS server: `ServerKind::Tls`,
+  rustls over TCP, with the `testdata/mtls` server certificate for `localhost`. The client
+  trusts that CA through `http_cache_tls_config` (`--tls_certificate`). Two new tests:
+  `test_upload_over_tls`, and `upload_answered_before_body_reports_the_status_over_tls` (403
+  before the body is read; the status is reported, under 5 s).
+- **The end-to-end test does not reach the case.** I checked the end-to-end test against the
+  old read (`StreamOwned::read`) with a 96 MiB body and a server that answers after 500 ms: it
+  passed. Whether the client still holds unsent records at the moment of the answer depends on
+  the socket buffers, so the end-to-end test does not reproduce the case.
+- **The check is at the record layer** (`http/http_cache_client.rs`, `mod tls_read_tests`). The
+  client and server rustls connections shake hands in memory; the client holds unsent body
+  records (`wants_write()`); the socket delivers the server's encrypted answer and fails every
+  write.
+  - `tls_read_reads_the_answer_without_writing_unsent_records`: `tls_read` returns the answer,
+    makes no write, and the records are still pending.
+  - `stream_owned_read_writes_unsent_records_first`: the old read writes first and fails with
+    the write's error. This is the failure the fix removes, shown on the same input.
+
+## Item 5: the rest of `remote-execution-and-caching`
+
+The map (`docs/coverage/java-map.tsv`) is from checkpoint 39; I checked each file against the
+tree. Of the 14 `unported!` sites in `blaze_remote` at the pause:
+
+| Site | Now |
+|---|---|
+| `GoogleAuthUtils.newUnixNettyChannelBuilder` (`unix:` targets, `--remote_proxy=unix:`) | PORTED: `LifecycleConnector::with_unix_socket` (`grpc/channel.rs`), the channel's authority is the socket path (`NettyChannelBuilder.getAuthorityFromAddress`: `DomainSocketAddress.toString()`, read from the oracle's jar) or, behind the proxy, the target (`overrideAuthority`); a socket file that does not exist is Netty's `FileNotFoundException` without a message (`Errors.newConnectException0` for `ENOENT`, not annotated: the oracle prints "Failed to query remote execution capabilities: null"), any other connect error `AnnotatedConnectException` `connect(..) failed: <reason>: <path>`. PORT: the HTTP/2 `:authority` on the wire is `localhost` for a `unix:` target (a path cannot be an `http` authority); the channel's authority is the path |
+| `newNettyChannelBuilder` with a `dns:` target | PORTED: `DnsNameResolverProvider`/`DnsNameResolver` (from the jar): the name is the path without '/', the DNS server in the authority is not used |
+| `newChannel`, `--grpc_tcp_keepalive_time=0` | PORTED: `SO_KEEPALIVE` on each connection with the system idle time (`LifecycleConnector::with_so_keepalive`, socket2) |
+| `ByteStreamUploader.<init>` with a negative open-file limit | PORTED: `new Semaphore(n<0)` never grants; a semaphore of 0 behaves the same |
+| `RemoteExecutionService.waitForAndReuseOutputs` (`DelegateSpawnResult` with an in-memory output) | PORTED: `SpawnResult::delegate_with_in_memory_output` (blaze_exec, additive), answered by exec path string |
+| `RemoteExecutionService.computePersistentWorkerSignature` | PORTED with `blaze_exec`'s `WorkerParser` |
+| `WindowsOsPathPolicy.postProcessPathStringForExecution` (Windows execution platform) | PORTED in place (one method) |
+| `SpawnProgressEvent.postTo` | PORT: skipped, no caller (progress goes through `SpawnExecutionContext.report`) |
+| `GoogleAuthUtils.newGoogleCredentials` | PARTLY: the file is opened as Java does (`Could not open auth credentials file '<f>': <f> (<reason>)`); `GoogleCredentials.fromStream`/`getApplicationDefault` (google-auth-library) stays `unported!` |
+| `RemoteModule.setup` with `--experimental_remote_output_service` (`BazelOutputService`, 822 lines, with `BazelOutputServiceTest`) | `unported!`, OPEN: it is an `OutputService` (`startBuild`, `finalizeBuild`, `finalizeAction`, `getBatchStatter`, `clean`, xattrs, the output path symlink) and needs Blaze's output-service plumbing in `blaze_buildtool`/`blaze_sky_exec`; not started |
+| `RemoteOutputChecker.mayBeRemote`, `AbstractActionInputPrefetcher` (artifact input that is not a `blaze_actions::Artifact`), `RemoteHooks.inject_remote_file` (no injector) | `unported!` kept, reason now states they are unreachable in a build (test doubles and replay tools only; the injector is always set with a cache) |
+
+Tests (new or enabled):
+- `tests/grpc_channel_targets_test.rs` (5): `unix_socket_target`, `unix_socket_proxy`, `unix_socket_missing`, `unix_socket_refused`, `dns_target` (with `util::grpc_server::start_unix_server`).
+- `remote_execution_service::windows_os_path_policy_tests` (1); `blaze_exec` `spawn_result::delegate_in_memory_output_tests` (1).
+- `tests/remote_execution_service_test.rs`: enabled `build_remote_action_for_remote_persistent_workers` (all four `enablePathMapping` x `siblingRepositoryLayout` cases), `build_remote_action_with_path_mapping` and `download_outputs_path_unmapped` (blaze_exec's `PathMapper::Mapped` and `RemotePathResolver.createMapped` exist now), `upload_inputs_if_not_present_same_inputs_interrupt_one_keep_others` and `upload_inputs_if_not_present_interrupted_request_cancelled` (thread interruption exists now; a hanging upload stands for Java's `SettableFuture`), and `build_remote_action_executable_path_conforms_to_platform_windows` (it expected the `unported!`). Three stay ignored with corrected reasons: the two `OutputUploadTask` cancellation tests need a task that exists before `start()` (the port builds the cancellable upload in `start`), and `outputUploadTask_completes_unregistersItself` needs a service with a synchronizer set from a test.
+- `remote_module_test`: `remote_cache_lease_extension_fails_loudly` (asserted the old `unported!`) is now `remote_cache_lease_extension_without_rewinding_does_not_warn`.
+
+Oracle probes:
+- `scripts/remote/targets-probe` (new; upstream's `uds_proxy.py` in front of Bazel's worker; one genrule built twice per case): cases `unix`, `proxy`, `dns`, `dns-server`, `keepalive0` give exit 0 and a remote cache hit on the second build on both sides; `gcreds-missing` gives exit 2 and the same two ERROR lines on both sides; `missing` gives exit 34 and "Failed to query remote execution capabilities: null" on both sides. The whole probe output is identical on both sides (paths normalised; `blaze-9e`, sha256 `66be988b138976e3`). Raw: `~/.cache/blaze/work/remote-9/targets-{oracle,blaze}.txt`.
+- `scripts/remote/platform-probe` case `os-windows` (`BLAZE_REMOTE_WORK`/`BLAZE_REMOTE_UR` under `work/remote-9`): equal (exit 34, argv0 `tools\run.sh`, the same worker error).

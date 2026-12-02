@@ -149,10 +149,31 @@ both sides the same:
 nomem: rc=-1 out="" err="Error executing f: Cannot invoke \"com.dylibso.chicory.runtime.Memory.write(int, byte[])\" because \"memory\" is null"
 ```
 
-## W-6 (S3): open
+## W-6 (S3): done (round 2)
 
-The `WorkspaceRuleEvent` log events for `load_wasm` / `execute_wasm`, the profiler tasks, and
-interrupting a call before its timeout are still not ported (marked `PORT:` in both methods).
+- The workspace rules log is ported: `crates/blaze_repo_rules/src/workspace_rule_event.rs`
+  (`WorkspaceRuleEvent` and its 16 factories), the events posted at all 16 call sites of
+  `repository_ctx` / `module_ctx` (`base_external_context.rs`, `repository_context.rs`; the
+  `os` field through the thread's listener, `thread.rs` `post`), the proto
+  (`crates/blaze_protos/proto/.../bazel/debug/workspace_log.proto`), and `WorkspaceRuleModule`
+  (`crates/blaze_runtime/src/bazel_modules.rs`: opens the log in `beforeCommand`, writes each
+  event, closes in `afterCommand`, with Java's two failure codes).
+- Profiler: `WASM_LOAD` ("load <path>", "parse") and `WASM_EXEC` ("execute <fn>",
+  "initialize", "copy input", "execute", "copy output") spans in `wasm.rs`.
+- Interrupt: the call's fuel loop looks at the command thread's interrupt with the deadline and
+  ends with Java's `InterruptedException` (`ExecuteError::Interrupted`, the evaluation aborts as
+  interrupted).
+
+Probe (`~/.cache/blaze/work/sweep-2/wl-probe.sh`, one repository rule calling file, read,
+which, execute, os, symlink, template, delete, rename, patch, extract, a `file://` download,
+download_and_extract, load_wasm and execute_wasm, with
+`--experimental_workspace_rules_log_file`): the two logs have the same 17 events field by field
+(decoded with `wl-decode.py`); the only difference is the value of the environment variable `_`
+(the client binary's path) inside the execute event. A log path in a missing directory gives the
+same two errors (`/nonexistent/dir/x.log (No such file or directory)`, `Error initializing
+workspace rule log file.`) and exit code 2 on both sides.
+
+Not probed: the profiler spans and the interrupt (no oracle comparison).
 
 ## D-1 (S2): fast digest I/O error
 
@@ -165,10 +186,15 @@ the file. Not probed (needs a file system whose fast digest fails).
 `crates/blaze_runtime/src/bazel_modules.rs:393`: the comment now says the Unix file system uses
 the hash function of `--digest_function` and `--unix_digest_hash_attribute_name`.
 
-## E-1 (S3): not changed
+## E-1 (S3): done (round 2)
 
-`attribute_info_extractor.rs:63, 84` still calls `unported!` for a native computed or late-bound
-default without a recorded Java class name.
+Every native rule's computed default records its Java class name, and no native late-bound
+default is of the `Other` kind, so the two `unported!` calls in `attribute_info_extractor.rs`
+are no longer reached by a native rule (their messages now say so).
+`RuleInfoExtractorTest.allNativeRulesAreSupported` is no longer ignored and passes. Probe
+(`e1-probe.sh`: `starlark_doc_extract` of symbolic macros inheriting the attributes of
+`native.genrule`, `native.config_setting` and `native.filegroup`): the textproto (481 lines) is
+equal on both sides.
 
 ## Tests
 
