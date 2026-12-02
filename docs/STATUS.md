@@ -1,46 +1,42 @@
 # Status
 
-Updated 2026-11-27, 11:30 (root). **Winding down on the user's word (quota nearly used up).**
-Implementers were told to stop at a compiling point and write `STATE.md` in their work
-directory; the harness re-check (Fable) was cancelled. Numbers cite their evidence; history is
-in `git log` and `docs/decisions.md`.
+Updated 2026-12-02, 12:40 (root). **Running again on the user's word** (goal: complete the
+port). Numbers cite their evidence; history is in `git log` and `docs/decisions.md`.
 
-## Where things stand at the pause
+## Where things stand
 
-- `main` is at checkpoint 47 (`49b5618`, builds from a clean checkout, pushed) plus documents and referee batch 4. Later edits are in the
-  working tree only, plus a local snapshot branch `wip/pause-2026-11-27` (not pushed, not
-  verified to build).
-- Checkpoint 47 went out at 11:25. The snapshot job (`~/.cache/blaze/work/root-runs/checkpoint2.sh`)
-  was running at the pause; if it finished, `git log` shows "Checkpoint 47" and
-  `~/.cache/blaze/work/root-runs/blaze-<commit>` exists; if not, run it again first.
-- Committed: referee batch 4 (PASS with conditions K1-K4;
-  files and hashes in `docs/reviews/2026-11-27-audit-referee-4.md`; new base
+- `main`: checkpoint 48 (`0e909d4`, the tree at the pause; builds from a clean snapshot
+  worktree, pushed, binary `~/.cache/blaze/work/root-runs/blaze-0e909d4`, sha256 435f2934…,
+  `scripts/incremental/reuse-check` ok). Checkpoint 47 is `49b5618`.
+- Running since 12:30: the eight implementer threads of the table under "Running" (assignments
+  of 2026-12-02 in `docs/decisions.md`), and three Fable agents: the re-check of harness batch
+  B rounds 2 and 3, the first review of Skymeld, the first review of the debugger and
+  materializers (both reviews bound to `bdc0ea3`).
+- After the harness commit: three oracle runs for `corpus/upstream-tests/oracle-9.3.2-v2.json`,
+  then `8ecc520` once per mode as the bridge, then the newest checkpoint in both modes, all on a
+  quiet machine (implementers pause while the unit `root-suite-5f68157` is active).
+- Reviews owed after the first three: incremental builds round 3 (on the D7 table), rewinding
+  round 4 (IS-2 test, IS-3), patches round 2 (0069), WebAssembly round 2, remote round 10 (on
+  the round-10 response).
+- Committed: referee batch 4 (PASS with conditions K1-K4; files and hashes in
+  `docs/reviews/2026-11-27-audit-referee-4.md`; base
   `corpus/scores/blaze-ef66f55e904e.referee4.json`).
-- Waiting for its auditor: harness batch B rounds 2 and 3 (first audit PASS with conditions;
-  the re-check was cancelled at the pause; task text in the root thread). After its commit:
-  three oracle runs for `corpus/upstream-tests/oracle-9.3.2-v2.json`, then `8ecc520` once per
-  mode as the bridge, then the newest checkpoint in both modes, all on a quiet machine.
-- Reviews owed at the next checkpoint: Skymeld (first; notes in
-  `docs/reviews/2026-11-27-skymeld-notes.md`), debugger and materializers (first; notes in
-  `docs/reviews/2026-11-27-debugger-materializer-notes.md`), incremental builds round 3,
-  rewinding round 4 (IS-2, IS-3), patches round 2 (0069), WebAssembly round 2, remote round 10
-  when J1's connection order is ported.
-- Threads to resume with a message ("continue from your STATE.md"): Incremental builds (D7
-  heap handles first), Execution 2, Remote 2, Query, Rewinding and configuration, Sweep,
-  Server 2, Analysis 2, Harness batch B (finished round 3; nothing to resume).
-- The keeper runs as the user unit `blaze-keeper` (stops by itself after eight hours;
-  `systemctl --user stop blaze-keeper` ends it now).
+- The keeper runs as the user unit `blaze-keeper` (stops by itself after eight hours; restart
+  it with the line under "To resume after a pause").
 
 ## To resume after a pause
 
-1. `scripts/cpu-cap apply` (CPU and memory limits are runtime settings), then the keeper loop
+1. `scripts/cpu-cap apply` (CPU and memory limits are runtime settings), then the keeper:
+   `systemd-run --user --collect --unit=blaze-keeper --slice=app-t3code-agents-jobs.slice -p RuntimeMaxSec=28800 -p MemoryMax=1G bash ~/.cache/blaze/work/root-runs/keeper.sh`
    (`scripts/reap-idle-servers` every three minutes, `scripts/clean-target` below 90 GB).
-2. Each implementer continues in its own thread with a message ("continue where you stopped;
-   first check your files"); the threads are listed under "Running".
-3. A checkpoint: `~/.cache/blaze/work/root-runs/checkpoint.sh "<subject>"` (tree compiles,
-   protected paths staged out, clean-checkout check, exact binary from a worktree,
-   `scripts/incremental/reuse-check`; it pushes only when the clean-checkout check passes).
-   Then the reviews owed.
+2. Each implementer continues in its own thread with a message ("continue from your
+   STATE.md"; the notes are `~/.cache/blaze/work/<dir>/STATE.md`); the threads are listed under
+   "Running".
+3. A checkpoint: `~/.cache/blaze/work/root-runs/checkpoint2.sh "<subject>"` (snapshot of the
+   tree into a worktree, protected paths put back to HEAD there, check and build of that
+   commit, `main` moved and pushed only when the check passes, then
+   `scripts/incremental/reuse-check`). Do not commit on `main` while it runs. Then the reviews
+   owed.
 
 ## State
 
@@ -72,29 +68,33 @@ in `git log` and `docs/decisions.md`.
 - **Coverage map after checkpoint 39** (`docs/coverage/README.md`): about 86k ± 15k lines of
   needed Java not ported or not marked, 13k of them out of scope. To be regenerated.
 
-## Running (Opus implementers, one thread each)
+## Running (Opus implementers, one thread each; assignments of 2026-12-02)
 
 | Thread | Doing now | Then |
 | --- | --- | --- |
-| Incremental builds (I3) | randomized test (25 seeds, unit `i3-fuzz`); round-2 findings reported fixed | final report, then review round 3; remote sequences against the oracle; lifting the fail-safe |
-| Execution, Skymeld | the server hang of `8ecc520` (stacks, cause, fix) | conflict checking without incrementality tracking (`discard_graph_edges_test`); rest of Skymeld |
-| Remote | pruning its work directories; interrupt timing, connection pool, lease extension | the remote cluster of the map |
-| Query | `LtoBackendActionTemplate`, query test harnesses, query shell tests | C++ rules cluster |
-| Metrics, analysis | Starlark debugger (with review item Q4-1), dormant dependencies, `map_directory` | metrics-collector tests on the fixture; analysis-core cluster |
-| Rewinding, configuration | review round 3 items (IS-2 test, IS-3); two test hooks; 37 RewindingTest cases | clusters `concurrency`, `vfs-and-hashing`, `base-libraries` |
-| Server, packages | patch 0068 findings (P1-1, P1-2, P1-3) | cycle reporters, packages-and-loading cluster, skyframe-engine cluster |
-| Sweep | `mobile-install`; the 14 missing edges of `dump --skyframe=summary` | remaining `unported!` table |
+| Incremental builds (I3) | D7 measurements (heap handles per owner, stages 1-4), soak | group 3 and lifting the fail-safe; cluster `incremental-evaluation` |
+| Execution 2 | report of items 1-4; Skymeld overlap percentage below 100; the extra package without incrementality tracking | clusters `execution-and-action-graph`, `sandboxing-and-local-exec`, `include-scanning` |
+| Remote 2 | TLS early-answer check; round-10 response (ordered pool, lease extension) | cluster `remote-execution-and-caching` |
+| Query | query test harness run; ProtoOutputFormatterCallbackTest | PreciseAspectResolver; clusters of the native rules (Android/Apple/ObjC/proto, C++, Java, Python, native aspects) |
+| Rewinding, configuration | RewindingTest run; IS-3; listener events as Java's | clusters `configuration-and-transitions`, `action-rewinding`, `concurrency`, `base-libraries`, `vfs-and-hashing` |
+| Sweep | report of items 1-3 (regex lookaround, workspace rules log); value printers | the `unported!` table; cluster `profiler-and-metrics` behind flags |
+| Server 2 | report (java.log, worker request handler); `android_common`; LocalHostCapacity | cluster `workers`; `unported!` sites of packages, repositories, engine, commands |
+| Analysis 2 | build-metrics event for every command (22 tests) | `ctx.actions.map_directory`; two provider printing differences; cluster `analysis-core` |
 
 ## Next, in this order
 
-1. A checkpoint with the Skymeld conflict-checking port, then a suite run in both modes with
-   nothing else heavy on the machine (the server-mode run of `8ecc520` was disturbed). Best measured so far: server mode at `38cd662`, 2,803 of 2,878.
-2. Re-reviews owed: remote round 9 (running), rewinding round 4 (IS-2, IS-3), patches round 2
-   (0068), incremental builds round 3 (when its implementer reports); first reviews of Skymeld,
-   `mobile-install`, hash functions as they land.
-3. The server as the default: after the incremental review passes, plus referee finding C1.
-4. The next extractor change of the referee (A5-A8, C1, C2), with one renormalisation, and a
-   harness batch (functions left unmeasured after an output overflow rerun one by one).
+1. Checkpoint 48 (running), then the harness batch commit once its re-check passes, the new
+   oracle baseline (three runs) and suite runs of `8ecc520` (bridge) and the newest checkpoint
+   in both modes on a quiet machine. Best measured so far: server mode at `38cd662`, 2,803 of
+   2,878 (old baseline).
+2. Reviews: Skymeld, debugger and materializers (running); then incremental builds round 3,
+   rewinding round 4, patches round 2, WebAssembly round 2, remote round 10; then first
+   reviews of what the clusters bring (`mobile-install`, cycle reporters, native-provider
+   equality, lease extension, workspace rules log, worker request handler, java.log).
+3. The server as the default: after the incremental review passes and the D7 memory figures
+   hold in a 300-round soak; then a daemon recording with zero failing items.
+4. The next referee change with D1, D2, D3 (audit condition K4); a referee guard at each
+   checkpoint against `blaze-ef66f55e904e.referee4`.
 5. A new accepted commit when every area has a PASS: clean-checkout score in daemon mode
    including workerd, test gate with name maps, auditor approval, baseline move.
 6. Process rules: at most three Fable agents; implementers under the CPU, memory and Cargo-slot

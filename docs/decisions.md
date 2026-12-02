@@ -805,3 +805,34 @@ Each entry: date, decision, why, who decided.
   without a closing message; check its files first). Local snapshot of the whole tree at the
   pause: branch `wip/pause-2026-11-27`. Not done: harness commit, new oracle baseline, suite
   runs at checkpoint 47, the reviews owed (list in docs/STATUS.md). Root.
+- 2026-12-02, 12:30. Resumed on the user's word (a new goal, "complete the port", five days
+  after the pause). Limits re-applied (`scripts/cpu-cap apply`), keeper restarted
+  (`blaze-keeper`), the paused tree compiles (`check --workspace --all-targets`, rc 0). Remote 2
+  had left a `STATE.md` after all (lease extension, ordered pool, pool probe done; TLS
+  early-answer check half done). Checkpoint 48 is a snapshot of the tree at the pause; its
+  subject lists the work since `8e10c3a`, most of which checkpoint 47 already holds (the delta
+  against 47 is 18 files under `crates/`). Eight implementer threads resumed from their notes,
+  each with the rest of its list and the clusters of the coverage map that are still open:
+  incremental builds (D7 measurements, group 3, cluster `incremental-evaluation`); execution
+  (clusters `execution-and-action-graph`, `sandboxing-and-local-exec`, `include-scanning`);
+  remote (round-10 response, cluster `remote-execution-and-caching`); query (PreciseAspectResolver,
+  the native-rule clusters); rewinding and configuration (clusters
+  `configuration-and-transitions`, `action-rewinding`, `concurrency`, `base-libraries`,
+  `vfs-and-hashing`); sweep (the `unported!` table, cluster `profiler-and-metrics` behind
+  flags); server (cluster `workers`, the `unported!` sites of packages, repositories, engine,
+  commands); analysis (metrics event, `map_directory`, cluster `analysis-core`).
+  Rulings given with the resume: (1) Skymeld's overlap percentage below 100 is ported as Java
+  has it (stallable completion keys, the go-ahead by concluded-key count); accepting the flag
+  while running full overlap is not allowed, since it is observable on failing builds. (2) The
+  extra package under `--notrack_incremental_state` when a genrule's srcs fail (6/9 against
+  5/8) is a defect to fix, by the execution thread, also outside its crates. (3) The standalone
+  package loader stays skipped: no caller in the binary (its shell test runs a Java tester).
+  (4) The CREATE_IF_ABSENT listener event where Java emits GET_BATCH is to be ported as Java's
+  unless Java evidence shows it cannot be observed. (5) Variable-width lookbehind in
+  `java_regex.rs` is ported or shown unreachable from the JDK source. Three Fable agents
+  started: the re-check of harness batch B rounds 2 and 3 (the cancelled one again), the first
+  review of Skymeld (high effort) and of the debugger and materializers, both bound to
+  `bdc0ea3`. Root.
+- 2026-12-02, 12:50. Checkpoint 48 is `0e909d4`: check and `cargo build -p blaze` from a clean
+  snapshot worktree rc 0, binary `blaze-0e909d4` (sha256 435f2934…), reuse-check ok, pushed on
+  the first attempt. Root.
