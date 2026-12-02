@@ -124,6 +124,14 @@
 > waits forever on its fifo (`external_integration_test` shards 1 and 15). Server mode at
 > `8ecc520` is measured again, undisturbed, at the next checkpoint; until then the best root
 > measurement in server mode stays `38cd662` with 2,803.
+>
+> **Reparse with the committed harness** (2026-12-02, harness commit `e7273db`, audit condition
+> F3): both labels were read again from their copied XML and log files. One process per
+> command: 2,715 retained, 153 lost, 10 absent (unchanged; 2 names moved from unmeasured to
+> failed by timeout, both on the old flaky list). Server mode: 2,779 retained, 57 lost, 42
+> absent (before the two reparses 49 lost, 50 absent; 10 names moved). No pass set changed. A
+> function that was running when a timeout killed its shard now counts as failed, so the split
+> between lost and absent is comparable only between labels read by the same parser.
 
 
 First full run of Bazel's own shell and Python integration tests (237 targets) against Blaze,

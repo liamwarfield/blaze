@@ -889,3 +889,14 @@ Each entry: date, decision, why, who decided.
   (13:20 to 15:30) were root's estimates and run ahead of the clock; all of them were written
   between 12:30 and 13:00. Their order is right. From here on entries carry the clock time.
   Root.
+- 2026-12-02, 13:01. Harness batch B committed (`e7273db`): the auditor's re-check of
+  the H-6 fix is PASS (diff confirmed against the audited bytes; reparse of four labels gives
+  the audited names; 63 unit tests), final hash table in
+  docs/reviews/2026-11-27-audit-harness-b.md. F3 done: root's labels `blaze-8ecc520` and
+  `blaze-8ecc520-daemon` reparsed with the committed parser: 2,715 / 153 / 10 and
+  2,779 / 57 / 42 (retained / lost / absent), no pass set changed. Next, by F4: three full
+  oracle runs (`oracle-9.3.2-iso-r1` to `-r3`), `compare check --baseline` on each,
+  `summarize` into `corpus/upstream-tests/oracle-9.3.2-v2.json`, the diff of the pass lists
+  with causes, then `8ecc520` once per mode as the bridge and the newest checkpoint. The
+  implementers pause Cargo, blaze and bazel while the unit `root-suite-5f68157` is active.
+  Root.
