@@ -836,3 +836,14 @@ Each entry: date, decision, why, who decided.
 - 2026-12-02, 12:50. Checkpoint 48 is `0e909d4`: check and `cargo build -p blaze` from a clean
   snapshot worktree rc 0, binary `blaze-0e909d4` (sha256 435f2934…), reuse-check ok, pushed on
   the first attempt. Root.
+- 2026-12-02, 13:20. First review of the debugger and materializers at `bdc0ea3`
+  (docs/reviews/2026-12-02-debugger-materializers.md): materializers PASS (open items M-1 to
+  M-4 to the analysis thread); debugger STOP on D-1 (ListFrames with a built-in frame panics),
+  D-2 (no pause on `load`, expression statements, `pass`), D-3 (depset children), D-4 (guessed
+  entry strings), D-5 (tracebacks of evaluate errors). Ruling: root's ruling of 2026-11-26 "no
+  interpreter patch for the debugger" is withdrawn for D-2; Java calls the debugger before every
+  statement, so the vendored interpreter gets a patch that fires the per-statement hook before
+  every statement kind (patch numbers 0070-0074 reserved, no cost with no hook installed). The
+  rule that every evaluator of a command with `--experimental_skylark_debug` installs the hook
+  before compiling stays. A new implementer (Opus) has the debugger findings. Started: the
+  re-check of patch 0069 and of WebAssembly (W-1, W-2) at `0e909d4` (Fable). Root.
