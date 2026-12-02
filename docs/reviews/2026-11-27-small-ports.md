@@ -212,3 +212,40 @@ checksums and the Starlark surface agree where probed).
 3. `starlark_doc_extract`: PASS.
 4. `--proto:rule_classes`, Android and J2ObjC fragments, feature flags: PASS.
 5. Auto output filter and glob interrupt: PASS.
+
+# Round 2 (at 0e909d4)
+
+Re-check of item 2 (WebAssembly in repository rules). Read at the commit:
+`crates/blaze_repo_rules/src/starlark/wasm.rs` (`new_wasm_module`, `check_header`,
+`get_mem_limits`, `execute`, `run`, `export`, `apply`, `call`, `memory_section`,
+`with_memory_export`, `with_memory_limits`), `Cargo.toml:19`, `Cargo.lock` (wasmi), the context
+types in `starlark/context.rs:224-271`; against `StarlarkWasmModule.java:58-296`.
+
+Probe (suite inactive): the first round's workspace with the fixer's four added cases, copied to
+`~/.cache/blaze/work/review-patches-wasm-2/ws`, run on the oracle and on
+`~/.cache/blaze/work/root-runs/blaze-0e909d4` (the response's numbers came from another tree);
+outputs `res-oracle.txt`, `res-blaze.txt` there. The only wasm lines that differ are the four
+engine texts the ruling of 2026-11-26 allows (`trap`, `badout`, `growneg`, `allocneg`).
+
+- **W-1 closed.** wasmi is built without `wat` (`Cargo.toml:19`, no `wat` under wasmi in
+  `Cargo.lock`); `check_header` (`wasm.rs:349-380`) runs before the engine. `bad`, `wat`,
+  `badver`: same error text and exit code on both sides (`... magic header not detected, found:
+  [40, 109, 111, 100] expected: [0, 97, 115, 109]`, `... unknown binary version, found: [2, 0,
+  0, 0] ...`).
+- **W-2 closed.** `get_mem_limits` (`wasm.rs:411-436`) is `StarlarkWasmModule.java:245-271` line
+  for line; `with_memory_limits` (`wasm.rs:925-975`) replaces memory 0's limits with the
+  computed pair for each execution (`wasm.rs:532-533`), the store limiter is gone. `max2`
+  (`rc=1`), `mem3` (`rc=3`), `mem3lim1`, `mem3lim0` (`rc=1`), `growneg`: same on both sides.
+- W-3 closed (`wrongsig`, `notfn`, `allocate`, `allocnotfn`, `allocwrongsig` equal). Left, S3:
+  `apply` calls `unported!` for a parameter or result that is not i32/i64 (`wasm.rs:694, 717`);
+  the text for a function without results (`wasm.rs:621`) is derived, not probed.
+- W-4 closed (`negt`, `zerot`: `Error executing echo: timed out` on both sides).
+- W-5 closed for `repository_ctx` (`dir`, `flagoff-dir`, `flagoff` equal, the error at column
+  12 without `Error in execute_wasm`); `module_ctx` uses the same mechanism, not probed. The
+  second context type is accepted by root.
+- W-6: not reviewed (open at this commit, in work).
+- W-7 closed (`nomem` text equal).
+
+No new finding.
+
+**Verdict, item 2: PASS**, bound to 0e909d4 (W-6 stays open as S3).

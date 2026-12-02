@@ -156,3 +156,64 @@ Open items, not blocking:
 One workspace per side, a `.bzl` macro called after a `filegroup(name = "x", srcs = [])`:
 `r = native.existing_rule("x")`, then `print(dict(r) == r, r == dict(r))` and
 `print(json.encode(r))`; compare the oracle with `blaze-8ecc520`.
+
+# Round 2 (at 0e909d4)
+
+Reviewer re-check of Part 1 (patch 0068, fixed by patch 0069 and Blaze-side callers). Read at
+the commit: `git diff 8ecc520 0e909d4 -- third_party/starlark-rust crates/starlark_conformance`,
+`blaze_starlark/src/json.rs:107-160`, `blaze_packages/src/types/type_.rs:386-398, 920-960,
+1042-1062`, the two views in `blaze_packages/src/build/starlark_native_module.rs:405-640`;
+against `Dict.java:209`, `AbstractMap.equals`, `Json.java:171-196`, `Type.java:565-600`,
+`StarlarkNativeModule.java:147-500`, `MutableStarlarkList.java:98`, `RegularTuple.java:70`.
+
+Probe (suite inactive), oracle and `~/.cache/blaze/work/root-runs/blaze-0e909d4`, one workspace:
+`~/.cache/blaze/work/review-patches-wasm-2/ws/p1`, `p2`; outputs `res-oracle.txt`,
+`res-blaze.txt` in that directory. Both servers shut down.
+
+## Closed
+
+- **P1-1 closed for `==`/`!=`.** `DictGen::equals` (`dict/value.rs:672-680`, generic over frozen
+  and unfrozen dicts) compares size and each own key's value with the map's, as
+  `AbstractMap.equals`; the views keep identity equality. Oracle and Blaze agree on
+  `d == r, r == d, d != r, [d] == [r], [r] == [d], (d,) == (r,), {"a": d} == {"a": r},
+  {"a": r} == {"a": d}` (`True False False True False True True False`), on the nested view
+  (`dict(rs) == rs` is False on both sides: `ExistingRulesView.get` makes a new view per call,
+  `StarlarkNativeModule.java:479`; `{"x": d} == rs` True), on a frozen dict (`FROZEN_ONE == r`
+  False, `FROZEN_EMPTY == existing_rules()` of an empty package True) and on `[d].index(r)` (0).
+- **P1-2 closed.** `json.encode(r)`, `json.encode([rs])` (nested view), `json.encode_indent({"k":
+  r})` and `json.encode` of an empty view are byte-equal on both sides.
+- **P1-3 closed.** `attr.string_dict` and `attr.string_list` set from a view give the same values
+  on both sides (`{}`, `()`, `("z", "y")`).
+- S4 (`JavaMap` type name): closed. `creation_module_extra`: left, cost only.
+- Other readers: a parameter Java types as `Dict` (`select`, `proto.encode_text`) rejects a view
+  on both sides by type; iteration, `len`, `type` ("Map") agree. No further reader found that a
+  view can reach during package loading. `instrumented_files_info.rs:767` not counted.
+
+## Finding
+
+**R2-1 (S1, blocking). `view in [dict]` and `dict in [view]` are swapped.**
+- Rust: `third_party/starlark-rust/starlark/src/values/types/list/value.rs:518-520` and
+  `tuple/value.rs:193-195` (`is_in`): `x.equals(other)`, element first.
+- Java: `Sequence.java:57` `containsKey` is `contains(key)`; `MutableStarlarkList.java:98-104`,
+  `ImmutableStarlarkList.java:95`, `RegularTuple.java:70-77`, `SingletonTuple.java:57-62`:
+  `o.equals(elem)`, the left operand of `in` first.
+- Equality was symmetric before 0069, so the order did not show. With `Dict.equals(Map)` true
+  and the view's `equals` identity it does. 0069 made `d in [r]` no better and `r in [d]` wrong.
+- Input (macro in a BUILD file after `filegroup(name = "x", ...)`):
+  `r = native.existing_rule("x"); d = dict(r);
+  print(r in [d], d in [r], r in (d,), d in (r,), r in [1, d], d in (1, r))`.
+  Oracle: `False True False True False True`. Blaze 0e909d4: `True False True False True False`.
+  Also `rs = native.existing_rules()` in an empty package: `rs in [{}], {} in [rs]`: oracle
+  `False True`, Blaze `True False`.
+- Fix: in both `is_in`, compare `other.equals(x)` (pointer equality first, as now), marked as a
+  patch; add the six expressions to `patch_0069_dict_equals_java_map` and an oracle case.
+  `list.index` and `list.remove` already have Java's order (`elems[i].equals(x)`,
+  `StarlarkList.java:358, 420`), leave them.
+
+S4: PATCHES.md row 0069 cites oracle cases (q32-q34) that live only in a run directory outside
+the tree.
+
+## Verdict
+
+**Part 1: STOP**, bound to 0e909d4. Blocking: R2-1. P1-1 (for `==`), P1-2 and P1-3 are closed;
+the re-check after the fix needs only the two `is_in` functions, the test and the oracle case.

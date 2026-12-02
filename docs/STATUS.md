@@ -62,9 +62,9 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 
   Failures of the last runs by family: `~/.cache/blaze/work/root-runs/8ecc520-failures/by-family.tsv`
   (one process) and `8ecc520-daemon-failures/by-family.tsv` (server mode).
-- **Referee guard** at checkpoint 46 (labels `guard-8ecc520`, `guardd-8ecc520`, the commit's own
-  binary): one process 13,852 matching of 13,858, regressed 0; daemon 13,858 of 13,860,
-  regressed 0.
+- **Referee guard** at checkpoint 48 (labels `guard-0e909d4`, `guardd-0e909d4`, the commit's own
+  binary, against `blaze-ef66f55e904e.referee4`): one process 13,852 matching of 13,858,
+  regressed 0; daemon 13,858 of 13,860, regressed 0.
 - **Coverage map after checkpoint 39** (`docs/coverage/README.md`): about 86k ± 15k lines of
   needed Java not ported or not marked, 13k of them out of scope. To be regenerated.
 
@@ -142,8 +142,8 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 | Query formatters, genquery, SkyQuery | 4 (at 8ecc520) | PASS |
 | Action rewinding, include scanning, `testing.analysis_test` | 3 (at 8ecc520) | STOP: IS-2 (order of used header modules; one line changed by root, re-check owed) |
 | Hash functions; `starlark_doc_extract`; `--proto:rule_classes`, Android and J2ObjC fragments, feature flags; auto output filter | 1 (at 8ecc520) | PASS |
-| WebAssembly in repository rules | 1 (at 8ecc520) | STOP: W-1 (text-format modules accepted), W-2 (memory limits) |
-| Interpreter patches 0066-0068 | 1 (at 8ecc520) | STOP: P1-1, P1-2 (patch 0068: `dict == view`, `json.encode` of a view) |
+| WebAssembly in repository rules | 2 (at 0e909d4) | PASS (W-6, the workspace rules log, open as S3) |
+| Interpreter patches 0066-0069 | 2 (at 0e909d4) | STOP: R2-1 (`x in list` operand order; fixed by root as patch 0075, re-check owed) |
 | Multi-command test fixture, ConfigCommandTest, DumpCommandTest, `dump` over a kept graph | 1 (at 8ecc520) | PASS |
 | Materializers (dormant dependencies) | 1 (at bdc0ea3) | PASS; open items M-1 to M-4 |
 | Skymeld (merged analysis and execution) | 1 (at bdc0ea3) | STOP: S1-1 (`numAnalyses` counted at the wrong event) |

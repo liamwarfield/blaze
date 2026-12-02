@@ -858,3 +858,12 @@ Each entry: date, decision, why, who decided.
   to the execution thread. Ruling: a PORT note that silently does nothing on a reachable path
   (`--discard_analysis_cache`, the output service's `finalizeBuild`) is not allowed; port it or
   call `unported!`. Root.
+- 2026-12-02, 14:20. Referee guard at checkpoint 48 (`0e909d4`, the commit's own binary, labels
+  `guard-0e909d4` and `guardd-0e909d4`, against `blaze-ef66f55e904e.referee4`): one process
+  13,852 matching of 13,858 (58 allowed), regressed 0; daemon 13,858 of 13,860 (56 allowed),
+  regressed 0; K2 holds (0 "final shutdown is not checked" notes in either score). Re-check of
+  patch 0069 and WebAssembly at `0e909d4`: WebAssembly PASS (W-1 to W-5, W-7 closed; W-6 open,
+  S3); patches STOP on one new finding, R2-1 (`x in list` compared `elem.equals(x)`; Java
+  compares the left operand first; visible since 0069 made equality with a native `Map`
+  asymmetric). Root fixed R2-1 as interpreter patch 0075 (two `is_in` functions and a test);
+  the same reviewer role re-checks it at the next checkpoint. Root.
