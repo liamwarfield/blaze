@@ -1166,3 +1166,12 @@ Each entry: date, decision, why, who decided.
   scan in `info`. Tag attributes in MODULE.bazel keep any Starlark value until the tag's
   type check, and aspect integer parameters from the command line keep any size, both equal
   to the oracle on seven cases. Root.
+- 2026-12-03, 15:57. The query thread reports: the HashMap port orders keys of
+  different classes with equal hashes by class name as Java does; four more key hash codes
+  ported and checked against values computed with Bazel's own classes on the oracle's JDK;
+  the loading-only fixture mode (33 query tests un-ignored: graphless 121 passed, keep-going
+  176 passed); the syscall cache family ported with Java's users and clear points (open: the
+  output checker's and execution's digests, the repository context). Ruling: Skyfocus, left
+  out by the plan of 2026-11-19, is ported after all (as action rewinding was); until the
+  port lands its flags must fail loudly when set. The debugger fixer reports R3-1 fixed (the
+  reviewer's probe byte-identical to the oracle's). Root.
