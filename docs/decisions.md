@@ -993,3 +993,12 @@ Each entry: date, decision, why, who decided.
   (`blaze-9266a37-daemon`) and with one process per command (`blaze-9266a37`); the first
   starts 25 minutes after the agents' restart and 25 minutes lie between runs. Each is
   compared with v2 only and must pass `compare check`. Root.
+- 2026-12-03, 10:55. java.log after the review of checkpoints 48-49: the server thread
+  reports L-1, L-2 and most of L-3 done; in a session of five commands Blaze writes no kind of
+  record the oracle does not, and 16 kinds the oracle writes are still missing (assigned).
+  Rulings: the JVM's garbage-collector records and JVM thread numbers are declared deviations
+  (no JVM; the oracle's thread numbers differ between runs of the same session); a Blaze-only
+  warning goes to the server's stderr, not to java.log. Starlark step counting
+  (`--max_computation_steps`, the step counts in package metrics) is assigned to the
+  implementer of the statement hook as an interpreter patch; the server thread wires the flag
+  and records when it lands. Root.
