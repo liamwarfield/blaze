@@ -1101,3 +1101,12 @@ Each entry: date, decision, why, who decided.
   rewinding thread emptied `blaze_skyframe/src/evaluator.rs` by a script error for some
   minutes and restored it; root compared the file with the checkpoint job's snapshot taken
   just before (`7ef37fd`): identical. Root.
+- 2026-12-03, 15:25. Checkpoint 51 is `ebfc600` (code commit `6b60537`, 305 files):
+  the eighth snapshot built (check and `cargo build -p blaze` rc 0), binary `blaze-ebfc600`
+  (sha256 84033fe7…), reuse-check ok, pushed. It holds the EV-1 fix, S1-1, the native
+  provider fixes, `map_directory`, the debugger round-2 fixes and patches 0073 and 0074. Two
+  script accidents by agents in the same half hour (an evaluator source file emptied, restored
+  identical to the snapshot before it; a remote source file grown to 75 MB by one insertion
+  made 512 times, repaired from the snapshot of two minutes before; neither is in the
+  checkpoint): agents' scripted edits now go through a temporary file and a rename, and the
+  checkpoint job refuses a snapshot with an empty source file or one over 8 MB. Root.
