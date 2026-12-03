@@ -81,6 +81,7 @@ by adding.
 | 0070 | applied | the per-statement hook of Java's debugger (`Evaluator::before_each_statement`): one call before every statement of every kind (`load`, `pass`, docstrings, constant `if`, empty `for`), at its start; no inlining while it is installed |
 | 0071 | applied | the locals of every call-stack entry for a debugger (`Evaluator::locals_of_call_stack_frames`; native entries have none and own no frame) |
 | 0072 | applied | a debugger statement in the module of the innermost Starlark function (`Evaluator::eval_statements_in_module`, Java `Starlark.execFile`): no locals, assignments are that module's globals |
+| 0073 | applied | a frame's locals for a debugger as Java's `getLocals`: comprehension variables only in their comprehension's scope, no free variables, a shadowing comprehension variable at the shadowed place; the module top level's locals (`Evaluator::locals_of_module_top_level`) |
 | 0075 | applied | `x in list` and `x in tuple` compare `x.equals(elem)`, the left operand first (Java `MutableStarlarkList.contains`, `RegularTuple.contains`); visible with patch 0069's asymmetric equality |
 
 Conformance (Bazel ScriptTest, `starlark_conformance run`; strict = Java ScriptTest semantics,
@@ -1359,3 +1360,24 @@ before them.)
   module's globals after the statements are returned. GC stays off for the rest of the
   evaluation, as with `eval_statements`.
 - Test: `patch_0072_eval_statements_in_module`.
+
+## 0073 — comprehension and free variables in a frame's locals
+
+- Gap (follow-up of review 2026-12-02-debugger-materializers): Java's `Debug.Frame.getLocals`
+  (net/starlark/java/eval/StarlarkThread.java:203) leaves out a comprehension variable unless
+  the frame's location is in the comprehension's lexical scope (`Resolver.ComprehensionBinding
+  .inScope`, Resolver.java:168: in the comprehension, not in its first iterable), shows of two
+  locals with one name the last one, at the first one's place (`buildKeepingLast`), and has no
+  free variables (a nested function's references to its parent's locals are `freevars`, not
+  locals). The toplevel function's locals are the module's comprehension variables. Patch 0071
+  showed every assigned slot: comprehension variables after their comprehension, slots copied
+  from the parent, and nothing for the top level (oracle: scenario "followup" of
+  scripts/starlark-debug/e2e).
+- Fix: the resolver records each comprehension variable's slot with the comprehension's span and
+  its first iterable's (`ScopeNames::comprehension_slots`, `eval/compiler/scope.rs`), kept in
+  `DefInfo::comprehension_slots` (`eval/compiler/def.rs` `ComprehensionSlot`, registered in
+  `values/types/any_array.rs`; the module's in `eval.rs`). `debug/inspect.rs`: a frame's position
+  is where it called the next frame (the innermost frame stands at a statement's start, never in
+  a comprehension); slots copied from the parent are left out; `locals_of_module_top_level`
+  gives the top level's locals while a module executes.
+- Test: `patch_0073_comprehension_and_free_variables_in_locals`.
