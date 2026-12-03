@@ -178,6 +178,20 @@
 > `bazel_coverage_cc_released_test_gcc#test_cc_test_gcov_multiple_headers_instrument_test_target`.
 > `build_event_stream_test` stays flaky (r2: `test_glob_filesystem_operation_cost` failed and
 > its failure log overflowed the test framework's XML writer; 21 functions of that shard).
+>
+> **The bridge between the two baselines** (2026-12-03; the binary of `8ecc520`, checkpoint 46,
+> once per mode under the committed harness, compared with `oracle-9.3.2-v2.json`; both runs
+> pass `compare check`, `high +0`, `oom_kill +0`, nothing else building):
+>
+> | Mode | First baseline, old harness (reparsed) | New baseline, new harness |
+> | --- | --- | --- |
+> | One process per command | `blaze-8ecc520`: 169 of 211 targets, 2,715 of 2,878 functions (153 lost, 10 absent) | `blaze-8ecc520-iso` (12:55 to 13:41, 2,742 s): 170 of 213 targets, 2,727 of 2,891 functions (154 lost, 10 absent) |
+> | Server mode | `blaze-8ecc520-daemon`: 190 of 211, 2,779 of 2,878 (57 lost, 42 absent; a disturbed run) | `blaze-8ecc520-iso-daemon` (11:12 to 11:59, 2,796 s): 199 of 213, 2,837 of 2,891 (47 lost, 7 absent) |
+>
+> The same binary; the two columns differ by the harness (a private repository cache per test
+> action), the baseline (13 more functions, 2 more targets) and, in server mode, by the
+> disturbance of the old run. Figures of labels before 2026-12-02 belong to the left column
+> and are not put in one series with later ones.
 
 
 First full run of Bazel's own shell and Python integration tests (237 targets) against Blaze,

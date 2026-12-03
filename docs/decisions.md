@@ -1002,3 +1002,46 @@ Each entry: date, decision, why, who decided.
   (`--max_computation_steps`, the step counts in package metrics) is assigned to the
   implementer of the statement hook as an interpreter patch; the server thread wires the flag
   and records when it lands. Root.
+- 2026-12-03, 13:42. The bridge is measured (`8ecc520` under the committed harness,
+  against v2; both runs pass `compare check`, `high +0`, `oom_kill +0`): server mode
+  `blaze-8ecc520-iso-daemon` 199 of 213 targets and 2,837 of 2,891 functions (47 lost, 7
+  absent); one process per command `blaze-8ecc520-iso` 170 of 213 and 2,727 of 2,891 (154
+  lost, 10 absent). Beside the old pairs (190 / 2,779 of 211 / 2,878 disturbed; 169 / 2,715)
+  in docs/upstream-tests.md. Checkpoint 50's two runs follow; checkpoint 51 is being built in
+  the gap. Root.
+- 2026-12-03, 13:47. The sweep thread reports: value printers (48 values of 13
+  functions equal to the oracle's), two interrupt paths, Skyframe counts and resource
+  estimation in the profile, streamed log uploads to a file transport, variable-width
+  lookbehind for Bazel's own patterns, the regex review findings X-1 to X-3, the wasm profiler
+  spans equal to the oracle's; census 367 sites (0 reachable by an ordinary build, 161 by a
+  flag or rare input, 199 not reachable, 7 test code). Ruling: an `unported!` panic in server
+  mode ends the server through the port of Java's crash path (exit 37), as Java does for an
+  unexpected RuntimeException; accepted. The sweep thread goes on with ExecutionGraphModule
+  (it may extend `SpawnExecutedEvent` in blaze_exec with Java's fields) and its 107 remaining
+  flag-or-rare-input sites, each to be ported unless the oracle cannot show the input on this
+  host. Root.
+- 2026-12-03, 13:52. Coverage map regenerated on the working tree (scratch copy in
+  `~/.cache/blaze/work/root-runs/map-1203`; docs/coverage is updated at the next quiet
+  checkpoint): needed and not ported, without remote analysis caching, about 10.3k lines by
+  estimate (16.6k on 2026-11-27): incremental evaluation 4.3k (of it SkyframeExecutor and
+  SequencedSkyframeExecutor about 2.6k), analysis core 1.9k, remote 1.6k, profiler and
+  metrics 0.7k, execution 0.7k, include scanning 0.3k, repositories 0.2k, the rest under
+  0.2k each. The query thread finished its list (query aspects through the ported aspect
+  definitions, equal to the oracle in three aspect modes; Java's HashMap tree bins ported
+  once in blaze_util for twelve sites; the keep-going failure detail; two java.log records)
+  and gets the syscall cache family, Skyfocus, the loading-only test fixture mode and the two
+  loud limits of the HashMap port. The state-machine library and node-entry interfaces of
+  the engine go to the rewinding thread. Root.
+- 2026-12-03, 14:07. Checkpoint 51 did not land: four snapshots in a row did not build
+  (each time one test target of one agent in mid-edit: `blaze_packages`
+  conversion_exception.rs, `blaze_sky_exec` output_checker.rs twice, `blaze_cquery`
+  java_order_test.rs). Nothing was pushed. The job now takes up to eight snapshots a minute
+  apart and prints the real location of the first error; the next try is in the gap after
+  the server-mode run of checkpoint 50. The remote thread reports its cluster done for this
+  round (profiler tasks equal to the oracle's; unmarked methods 190 to 24; blaze_remote 926
+  passed, 0 failed, 44 ignored) and goes on with the remaining differences (flushOutputs in
+  `run`, the generating action of top-level downloads, Merkle-tree in-flight deduplication,
+  BazelOutputService, the google-auth token exchange against a local fake endpoint). Disk:
+  73 GB free; the two finished coverage output roots (`work/coverage/out-drv-b`, `out-drv-o`,
+  36 GB) are added to the list waiting on the user, beside `oracle-out/ur-remote` and
+  `work/remote`. Root.

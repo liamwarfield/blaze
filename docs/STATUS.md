@@ -66,6 +66,14 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
   | `8ecc520` | `blaze-8ecc520` | 169 | 2,715 (9 lost against `b216603`: one `unported!` of the Skymeld port; assigned) |
   | `8ecc520`, server mode (opt-in) | `blaze-8ecc520-daemon` | 190 | 2,779 (disturbed run: 7 targets timed out while another heavy job ran beside it; not reproduced; to be measured again) |
 
+  New baseline (`oracle-9.3.2-v2.json`: 213 targets, 2,891 functions; harness `e7273db`; not one
+  series with the table above):
+
+  | Code | Label | Targets | Functions |
+  | --- | --- | ---: | ---: |
+  | `8ecc520` (bridge) | `blaze-8ecc520-iso` | 170 | 2,727 |
+  | `8ecc520`, server mode (bridge) | `blaze-8ecc520-iso-daemon` | 199 | 2,837 |
+
   Failures of the last runs by family: `~/.cache/blaze/work/root-runs/8ecc520-failures/by-family.tsv`
   (one process) and `8ecc520-daemon-failures/by-family.tsv` (server mode).
 - **Referee guard** at checkpoint 48 (labels `guard-0e909d4`, `guardd-0e909d4`, the commit's own
