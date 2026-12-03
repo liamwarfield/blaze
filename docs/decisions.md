@@ -1122,3 +1122,14 @@ Each entry: date, decision, why, who decided.
   `genrule-setup.sh` package. Three reviews started at checkpoint 51 (`ebfc600`). Execution 3
   goes on with the kept-graph node states (its two failing tests and three observations of
   other threads of the same kind), the BEP order, and the leftovers of its clusters. Root.
+- 2026-12-03, 15:38. Review at `ebfc600` (docs/reviews/2026-12-03-map-directory-metrics.md;
+  small-ports-47 "Round 2, item 1"): `ctx.actions.map_directory` PASS (26 cases equal to the
+  oracle except three non-blocking: a mutable `input_directories` dict, two `unported!`
+  paths); materializers PASS (M-1 to M-4; the oracle really crashes on a non-empty
+  `MaterializedDepsInfo.deps`, and Blaze's crash is the same exception); native providers
+  round 2 STOP on P-6 (`print()` of FilesToRunProvider, runfiles and Args: Java overrides
+  `debugPrint` for all three) and P-8 (the runtime class name in a `repr`), with P-1 to P-5
+  closed; the build-metrics event STOP on MT-1 (`actionsCreated` is cumulative per server in
+  Bazel), MT-2 (timing metrics missing for cquery and aquery), MT-3 (empty sub-messages in
+  `artifactMetrics`). All to the analysis thread. The debugger fixer reports K-1 as ruled
+  and patches 0080 and 0081. Root.

@@ -167,9 +167,11 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 | Interpreter patches 0066-0069, 0075 | 3 (at a3071cd) | PASS |
 | Workspace rules log; regex lookaround; server-mode java.log; RemoteLeaseExtension | 1 (at a3071cd) | PASS (open: X-1 to X-3, L-1 to L-3, R-1) |
 | Multi-command test fixture, ConfigCommandTest, DumpCommandTest, `dump` over a kept graph | 1 (at 8ecc520) | PASS |
-| Materializers (dormant dependencies) | 1 (at bdc0ea3) | PASS; open items M-1 to M-4 |
+| Materializers (dormant dependencies) | 2 (at ebfc600) | PASS |
 | `mobile-install`; `dump --skyframe=value` and `summary`; request log masking; cache-hit listing order | 1 (at 0e909d4) | PASS |
-| Native providers (equality, hash, repr) | 1 (at 0e909d4) | STOP: P-1 to P-4 |
+| Native providers (equality, hash, repr) | 2 (at ebfc600) | STOP: P-6 (`debugPrint` overrides), P-8 (runtime class name); P-1 to P-5 closed |
+| `ctx.actions.map_directory` | 1 (at ebfc600) | PASS (open: MD-1 to MD-3) |
+| Build-metrics event for every command | 1 (at ebfc600) | STOP: MT-1, MT-2, MT-3 |
 | Cycle reporters | 1 (at 0e909d4) | STOP: C-1 (order of cycles with `-k`) |
 | Skymeld (merged analysis and execution) | 1 (at bdc0ea3) | STOP: S1-1 (`numAnalyses` counted at the wrong event) |
 | Starlark debugger | 2 (at a3071cd) | STOP: R2-1 (lambda body pause), R2-2 (captured variables as locals), R2-3 (`load` bindings of a .bzl top level); D-1 to D-5 closed |
