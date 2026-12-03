@@ -93,6 +93,7 @@ impl ZstdOutputStreamNoFinalizer {
 /// PORT: Java's `PipedInputStream`/`PipedOutputStream` pair is the queue `pis`; `close()`
 /// (ZstdCompressingInputStream.java:98) is dropping the stream, which drops the wrapped reader.
 // Java: com/google/devtools/build/lib/remote/zstd/ZstdCompressingInputStream.java:27 ZstdCompressingInputStream
+// PORT: skipped, dropping the stream frees the encoder and the input; the frame end that `zos.close()` would write is never read: ZstdCompressingInputStream.close
 pub struct ZstdCompressingInputStream<R: Read> {
     in_: R,
     pis: VecDeque<u8>,
@@ -217,6 +218,7 @@ impl<R: Read> ZstdCompressingInputStream<R> {
 impl<R: Read> Read for ZstdCompressingInputStream<R> {
     /// [`ZstdCompressingInputStream::read_bytes`] with Rust's convention for the end of the
     /// stream (`Ok(0)`).
+    // Java: com/google/devtools/build/lib/remote/zstd/ZstdCompressingInputStream.java:78 ZstdCompressingInputStream.read
     fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
         Ok(max(0, self.read_bytes(b)?) as usize)
     }

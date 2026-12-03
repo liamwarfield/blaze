@@ -431,12 +431,31 @@ public class JavaRegexRows {
     t("(?:(?>a)|(?>a/b))", "xa/b");
     t("(?:(?>^c)|(?>_test$)|(?>a/b))", "foo_test");
     t("(?:(?>^c)|(?>_test$)|(?>a/b))", "abc");
-    loud("(?>a*)a", "aaa");
-    loud("a*+a", "aaa");
-    loud("(?>a)+", "aa");
-    loud("(?:(?>a)b)", "ab");
-    loud("(?>ab|a)c", "abc");
-    loud("a++b", "aab");
+    // Followed by more of the pattern: fancy-regex's atomic groups.
+    t("(?>a*)a", "aaa");
+    t("a*+a", "aaa");
+    t("(?>a)+", "aa");
+    t("(?:(?>a)b)", "ab");
+    t("(?>ab|a)c", "abc");
+    t("(?>a|ab)c", "abc");
+    t("(?>a|ab)c", "ac abc");
+    t("a++b", "aab");
+    t("x(?:a|b)?+b", "xab");
+    t("x(?:a|b)?+b", "xb");
+    t("a{1,2}+a", "aaa");
+    t("a{1,2}+a", "aaaa");
+    t("(?>a+|b)*c", "aabac");
+    t("(?:a|ab)++c", "ababc");
+    t("a*?+b", "aab");
+    // \b and \B with a lookaround (the backtracking engine).
+    t("\\bfoo(?=_)", "a foo_ foox");
+    t("\\Bfoo(?=_)", "xfoo_ foo_");
+    t("(?<=\\b)x", "ax x");
+    t("x\\b(?!y)", "xy x x");
+    t("(?i)\\bFOO(?=_)", "a foo_");
+    t("\\b(?<=a{1,2})", "aa b");
+    t("(?U)\\bé(?=x)", "a éx");
+    t("\\bé(?=x)", "a éx");
     // Lookahead; lookbehind of a fixed length (TreeInfo minLength == maxLength).
     t("(?!Genrule).*", "Genrule");
     t("(?!Genrule).*", "CppCompile");
@@ -507,17 +526,39 @@ public class JavaRegexRows {
     loud("(?<=..)x", "a\uD83D\uDE00x");
     loud("(?<=[a-c])x", "\uD83D\uDE00bx");
     t("(?<=a+)b", "\uD83D\uDE00ab");
-    // Not ported: backreferences, \G, \X, \b{g}, \N{..}.
-    loud("(a)\\1", "aa");
-    loud("\\1", "x");
-    loud("(?<n>a)\\k<n>", "aa");
+    // Backreferences (the backtracking engine); case-insensitive ones are not ported.
+    t("(a)\\1", "aa");
+    t("\\1", "x");
+    t("(?<n>a)\\k<n>", "aa");
+    t("(a|b)\\1", "abba");
+    t("(a)?b\\1", "b");
+    t("(a*)b\\1", "aabaa");
+    t("(a*)b\\1", "aaba");
+    t("(\\w+) \\1", "hello hello world");
+    t("\\1(a)", "aa");
+    t("(a)|\\1b", "b");
+    t("((a)|b)+\\2", "aba");
+    t("((a)|b)+\\2", "abb");
+    t("(?<x>ab)c\\k<x>", "abcab");
+    t("(a)(?=\\1)", "aa");
+    t("(?<=(a))\\1", "aa");
+    t("(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)\\10", "abcdefghijj");
+    t("(a)\\10", "aa0");
+    t("(a)(?>\\1+)a", "aaaa");
+    loud("(?i)(a)\\1", "aA");
+    loud("(?<=(a)|bc)\\1", "aa");
+    // Not ported: \X, \b{g}, \N{..}.
     t("\\k<n>", "a");
     t("\\kn", "a");
     t("a(?=b)", "ab");
     t("a(?!b)", "ac");
     t("(?<=a)b", "ab");
     t("(?<!a)b", "cb");
-    loud("\\G", "a");
+    t("\\G", "a");
+    t("\\Ga", "aa");
+    t("\\Gb", "ab");
+    t("a\\G", "a");
+    t("\\G(?:a)+", "aaa");
     loud("\\X", "a");
     loud("\\b{g}", "a");
     loud("\\N{LATIN SMALL LETTER A}", "a");

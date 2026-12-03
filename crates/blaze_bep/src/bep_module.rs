@@ -182,6 +182,9 @@ impl BuildEvent for BuildEventPost {
     fn remote_uploads(&self) -> Vec<Option<String>> {
         self.0.remote_uploads()
     }
+    fn remote_upload_failure(&self) -> Option<String> {
+        self.0.remote_upload_failure()
+    }
     fn posted_after(&self) -> Option<Vec<blaze_protos::build_event_stream::BuildEventId>> {
         self.0.posted_after()
     }

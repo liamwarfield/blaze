@@ -63,6 +63,7 @@ impl DigestUtil {
     // overload, DigestUtil.java:136), its only caller; `hashCodeToString(HashCode)`
     // (DigestUtil.java:186) has no counterpart, the hashes are bytes here (`build_digest_from_bytes`
     // encodes them in lower-case hexadecimal).
+    // PORT: skipped, the hashes are bytes, hex-encoded by `build_digest_from_bytes`: DigestUtil.hashCodeToString
 
     /// Computes a digest for a file.
     ///
@@ -253,8 +254,10 @@ impl<W: Write> DigestOutputStream<W> {
     }
 }
 
+// PORT: skipped, `out.close()`: a Rust writer is closed by dropping it (`into_inner` hands it back): DigestOutputStream.close
 impl<W: Write> Write for DigestOutputStream<W> {
     // Java: com/google/devtools/build/lib/remote/util/DigestOutputStream.java:49 DigestOutputStream.write
+    // Java: com/google/devtools/build/lib/remote/util/DigestOutputStream.java:55 DigestOutputStream.write
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         // size += len; hasher.putBytes(bytes, off, len); out.write(bytes, off, len): the bytes
         // count and are hashed even when the write to the wrapped stream fails.

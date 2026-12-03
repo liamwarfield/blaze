@@ -217,6 +217,10 @@ pub struct EvaluationContext {
     /// PORT: Blaze only. A key that would be computed deeper than this many inline frames on one
     /// thread is computed on a fresh thread.
     pub max_inline_depth: usize,
+    /// Java: the evaluation's executor has a separate pool for execution tasks (merged analysis
+    /// and execution), whose stallable keys wait for the go-ahead (see
+    /// [`crate::stall_gate`]). `None`: nothing stalls.
+    pub stall_gate: Option<Arc<crate::stall_gate::StallGate>>,
 }
 
 impl Default for EvaluationContext {
@@ -232,6 +236,7 @@ impl Default for EvaluationContext {
             thread_stack_size: 256 << 20,
             max_threads: 512,
             max_inline_depth: 32,
+            stall_gate: None,
         }
     }
 }
@@ -246,6 +251,7 @@ impl fmt::Debug for EvaluationContext {
             .field("thread_stack_size", &self.thread_stack_size)
             .field("max_threads", &self.max_threads)
             .field("max_inline_depth", &self.max_inline_depth)
+            .field("stall_gate", &self.stall_gate.as_ref().map(|g| g.state()))
             .finish_non_exhaustive()
     }
 }
@@ -1001,6 +1007,18 @@ impl Evaluator {
             .collect()
     }
 
+    /// `getInMemoryGraph().getIfPresent(key).getLifecycleState()`, `None` when the graph has no
+    /// node for `key`.
+    // Java: com/google/devtools/build/skyframe/NodeEntry.java:484 NodeEntry.getLifecycleState
+    pub fn get_lifecycle_state_for_testing(
+        &self,
+        key: &SkyKey,
+    ) -> Option<crate::node_entry::LifecycleState> {
+        self.graph
+            .get_if_present(key)
+            .map(|n| n.lock().entry.get_lifecycle_state())
+    }
+
     // Java: com/google/devtools/build/skyframe/AbstractInMemoryMemoizingEvaluator.java:281 AbstractInMemoryMemoizingEvaluator.getExistingErrorForTesting
     pub fn get_existing_error_for_testing(&self, key: &SkyKey) -> Option<ErrorInfo> {
         self.committed_entry(key)
@@ -1238,6 +1256,8 @@ pub(crate) struct Run<'e> {
     jobs_stopped: AtomicBool,
     /// The in-flight work was interrupted because the evaluation was interrupted.
     interrupt_delivered: AtomicBool,
+    /// The roots no worker has taken yet (and whether each was done before the evaluation).
+    root_queue: Mutex<VecDeque<(SkyKey, bool)>>,
     /// Root workers still running, for the evaluating thread to wait on.
     running_root_workers: Mutex<usize>,
     root_workers_done: Condvar,
@@ -1290,6 +1310,7 @@ impl<'e> Run<'e> {
             saw_interrupt: AtomicBool::new(false),
             jobs_stopped: AtomicBool::new(false),
             interrupt_delivered: AtomicBool::new(false),
+            root_queue: Mutex::new(VecDeque::new()),
             running_root_workers: Mutex::new(0),
             root_workers_done: Condvar::new(),
             undone_deps_of_committed: Mutex::new(vec![]),
@@ -1532,13 +1553,11 @@ impl<'e> Run<'e> {
     fn evaluate_roots(&self, roots: &[SkyKey], done_before_evaluation: &[Option<Arc<DoneEntry>>]) {
         let workers = roots.len().min(self.parallelism()).max(1);
         self.ev.force_reserve_threads(workers);
-        let queue = Mutex::new(
-            roots
-                .iter()
-                .cloned()
-                .zip(done_before_evaluation.iter().map(Option::is_some))
-                .collect::<VecDeque<_>>(),
-        );
+        *self.root_queue.lock() = roots
+            .iter()
+            .cloned()
+            .zip(done_before_evaluation.iter().map(Option::is_some))
+            .collect::<VecDeque<_>>();
         /// Counts a root worker as finished however it ends.
         struct RootWorker<'a, 'e>(&'a Run<'e>);
         impl Drop for RootWorker<'_, '_> {
@@ -1553,23 +1572,11 @@ impl<'e> Run<'e> {
         std::thread::scope(|scope| {
             let mut handles = vec![];
             for _ in 0..workers {
-                let queue = &queue;
                 *self.running_root_workers.lock() += 1;
                 let spawned = self.spawn(scope, move || {
                     let _done = RootWorker(self);
                     self.permits.acquire();
-                    loop {
-                        let Some((k, done_before)) = queue.lock().pop_front() else {
-                            break;
-                        };
-                        let r = self.eval_dep(&k, None);
-                        // Scheduling above starts concurrent evaluation, so a key that is a
-                        // dependency of an earlier key may have become done while this loop was
-                        // running. Avoid reporting it twice.
-                        if r.was_done && r.entry.is_done() && done_before {
-                            self.inform_progress_receiver_that_value_is_done(&k, &r.entry);
-                        }
-                    }
+                    self.drain_root_queue();
                     self.ev.unregister_thread();
                     self.permits.release();
                 });
@@ -1611,6 +1618,92 @@ impl<'e> Run<'e> {
             }
         });
         self.ev.release_threads(workers);
+    }
+
+    /// Evaluates the roots no worker has taken yet, one after the other, on this thread (which
+    /// holds a permit).
+    fn drain_root_queue(&self) {
+        loop {
+            let Some((k, done_before)) = self.root_queue.lock().pop_front() else {
+                break;
+            };
+            let r = self.eval_dep(&k, None);
+            // Scheduling above starts concurrent evaluation, so a key that is a dependency of
+            // an earlier key may have become done while this loop was running. Avoid reporting
+            // it twice.
+            if r.was_done && r.entry.is_done() && done_before {
+                self.inform_progress_receiver_that_value_is_done(&k, &r.entry);
+            }
+            if let Some(gate) = &self.ctx.stall_gate {
+                gate.root_evaluation_finished(&k);
+            }
+        }
+    }
+
+    /// Java: a stallable key's runnable waits in `queuedPendingGoAhead` until the go-ahead.
+    /// Called by the thread that claimed `key`, before it computes it; returns whether it may
+    /// compute it (false: the gate let it go without the go-ahead, or the evaluation stops).
+    ///
+    /// PORT: blocking engine (see [`crate::stall_gate`]). The thread gives back its permit while
+    /// it waits, and when roots are left that no worker has taken, it hands them to a new
+    /// thread first: the analysis of the other roots, whose conclusion gives the go-ahead, must
+    /// not wait for this thread. That thread is joined after this key is computed.
+    // Java: com/google/devtools/build/lib/concurrent/MultiExecutorQueueVisitor.java:101 MultiExecutorQueueVisitor.execute
+    fn stall_until_go_ahead<T>(
+        &self,
+        gate: &crate::stall_gate::StallGate,
+        compute: impl FnOnce(bool) -> T,
+    ) -> T {
+        use crate::stall_gate::StallGateState;
+        if gate.state() == StallGateState::Open {
+            return compute(true);
+        }
+        self.permits.release();
+        let roots_left = !self.root_queue.lock().is_empty();
+        if roots_left {
+            self.ev.force_reserve_threads(1);
+        }
+        let result = std::thread::scope(|scope| {
+            let drainer = if roots_left {
+                match self.spawn(scope, || {
+                    self.permits.acquire();
+                    self.drain_root_queue();
+                    self.ev.unregister_thread();
+                    self.permits.release();
+                }) {
+                    Ok(h) => Some(h),
+                    // The roots stay queued for the root workers: no thread is lost, only the
+                    // overlap (as when Java's pools are full).
+                    Err(_) => None,
+                }
+            } else {
+                None
+            };
+            let state = loop {
+                let state = gate.wait(IN_FLIGHT_INTERRUPT_POLL);
+                if state != StallGateState::Closed
+                    || self.aborting.load(Ordering::SeqCst)
+                    || self.ev.interrupted.load(Ordering::SeqCst)
+                {
+                    break state;
+                }
+            };
+            self.permits.acquire();
+            let result = compute(state == StallGateState::Open);
+            if let Some(h) = drainer {
+                // Give back the permit while the roots' thread finishes.
+                self.permits.release();
+                if let Err(p) = h.join() {
+                    resume_unwind(p);
+                }
+                self.permits.acquire();
+            }
+            result
+        });
+        if roots_left {
+            self.ev.release_threads(1);
+        }
+        result
     }
 
     /// Computes or waits for `key` on the current thread (which holds a permit), and tells
@@ -1740,6 +1833,20 @@ impl<'e> Run<'e> {
                 }
             }
             DependencyState::AlreadyEvaluating => {
+                if self.take_unstarted_claim(&mut state) {
+                    drop(state);
+                    notify_after();
+                    self.enqueue_evaluation(key);
+                    let entry = if DEPTH.with(Cell::get) >= self.ctx.max_inline_depth {
+                        self.compute_on_fresh_thread(key, &node)
+                    } else {
+                        self.compute_claimed(key, &node)
+                    };
+                    return Requested {
+                        entry,
+                        was_done: false,
+                    };
+                }
                 if let Some(outcome) = state.outcome.clone() {
                     drop(state);
                     notify_after();
@@ -1828,10 +1935,34 @@ impl<'e> Run<'e> {
         // Java: WrappedRunnable.run: addJob, then blockNewActions, so that a thread racing to
         // interrupt the in-flight work either finds this job or this job sees the abort.
         let job = self.ev.add_job();
-        let outcome: Arc<DoneEntry> = if self.ev.interrupted.load(Ordering::SeqCst) {
+        let compute = |may_compute: bool| -> Arc<DoneEntry> {
+            self.compute_claimed_now(key, node, may_compute)
+        };
+        let outcome: Arc<DoneEntry> = match &self.ctx.stall_gate {
+            Some(gate) if key.is_stallable() => self.stall_until_go_ahead(gate, compute),
+            _ => compute(true),
+        };
+        drop(job);
+        if let Some(s) = self.ev.waits.lock().stacks.get_mut(&me) {
+            s.pop();
+        }
+        node.publish_outcome(outcome.clone());
+        outcome
+    }
+
+    /// The computation of a key this thread claimed: `may_compute` false is a stallable key
+    /// that the stall gate let go without the go-ahead (Java: its queued runnable never runs; the
+    /// node stays in flight, as with an aborted evaluation).
+    fn compute_claimed_now(
+        &self,
+        key: &SkyKey,
+        node: &Arc<Node>,
+        may_compute: bool,
+    ) -> Arc<DoneEntry> {
+        if self.ev.interrupted.load(Ordering::SeqCst) {
             self.saw_interrupt.store(true, Ordering::SeqCst);
             Arc::new(DoneEntry::undone(DoneKind::Interrupted))
-        } else if self.aborting.load(Ordering::SeqCst) {
+        } else if self.aborting.load(Ordering::SeqCst) || !may_compute {
             // Java: no new evaluations start once the visitor prevents them.
             Arc::new(DoneEntry::undone(DoneKind::Aborted))
         } else {
@@ -1862,13 +1993,7 @@ impl<'e> Run<'e> {
                     Arc::new(DoneEntry::undone(DoneKind::Aborted))
                 }
             }
-        };
-        drop(job);
-        if let Some(s) = self.ev.waits.lock().stacks.get_mut(&me) {
-            s.pop();
         }
-        node.publish_outcome(outcome.clone());
-        outcome
     }
 
     fn function_for(&self, key: &SkyKey, node: &Node) -> Arc<dyn SkyFunction> {
@@ -2574,13 +2699,16 @@ impl<'e> Run<'e> {
             if tri_state != DependencyState::Done {
                 if tri_state == DependencyState::NeedsScheduling {
                     // PORT: blocking engine. The registration made this thread the one to
-                    // evaluate the dep (Java enqueues it at once): claim it under the lock that
-                    // answered, as `eval_dep` does, so that a thread requesting it before
-                    // `eval_undone_dep` below runs waits for it instead of finding it evaluating
-                    // without an owner.
+                    // schedule the dep (Java enqueues it at once and waits for nothing): claim it
+                    // under the lock that answered, as `eval_dep` does, and mark the claim
+                    // unstarted, so that whoever needs the dep before `eval_undone_dep` below
+                    // runs for it (this thread, while it evaluates an earlier undone dep, or
+                    // another one) evaluates it (`take_unstarted_claim`) instead of waiting on a
+                    // claim that no thread is evaluating.
                     dep_state.owner = Some(std::thread::current().id());
                     dep_state.outcome = None;
                     dep_state.cycle_rdeps.clear();
+                    dep_state.claimed_not_started = true;
                 }
                 drop(dep_state);
                 // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:1115 AbstractParallelEvaluator.maybeHandleUndoneDepForDoneEntry
@@ -2663,6 +2791,28 @@ impl<'e> Run<'e> {
         self_signalled
     }
 
+    /// Takes the claim of a node that `register_done_deps` claimed and that nobody has started to
+    /// evaluate (`NodeState::claimed_not_started`): the calling thread becomes its owner and must
+    /// evaluate it. `false` if the node is no such claim (its owner is evaluating it, or it has an
+    /// outcome).
+    ///
+    /// PORT: blocking engine. Java enqueues a dep that needs scheduling at once
+    /// (`maybeHandleUndoneDepForDoneEntry`, AbstractParallelEvaluator.java:1130) and no thread
+    /// waits for the evaluation of another; here the first thread that needs the dep evaluates
+    /// it, so that no thread blocks on a claim no thread evaluates (the claiming thread itself
+    /// included, when an earlier undone dep needs it), and every awaited node has an owner whose
+    /// stack holds it, as `wait_for`'s cycle detection needs.
+    fn take_unstarted_claim(&self, state: &mut crate::in_memory_graph::NodeState) -> bool {
+        if !state.claimed_not_started {
+            return false;
+        }
+        state.claimed_not_started = false;
+        state.owner = Some(std::thread::current().id());
+        state.outcome = None;
+        state.cycle_rdeps.clear();
+        true
+    }
+
     /// Evaluates or waits for `key`, which the node `requester` was just registered with and
     /// which answered `dependency_state` (`NEEDS_SCHEDULING` or `ALREADY_EVALUATING`): the
     /// steps of [`Run::eval_dep`] after the registration.
@@ -2676,10 +2826,11 @@ impl<'e> Run<'e> {
     ) -> Arc<DoneEntry> {
         let mut state = node.lock();
         match dependency_state {
-            DependencyState::NeedsScheduling => {
-                state.owner = Some(std::thread::current().id());
-                state.outcome = None;
-                state.cycle_rdeps.clear();
+            // `register_done_deps` claimed a dep that needs scheduling and left the claim
+            // unstarted. If it still is, this thread evaluates the dep now; if a thread that needed
+            // it took it meanwhile (this thread re-entrantly, or another one), the dep is being
+            // evaluated or has an outcome, and this thread waits for it like any requester.
+            DependencyState::NeedsScheduling if self.take_unstarted_claim(&mut state) => {
                 drop(state);
                 // Java: evaluatorContext.getVisitor().enqueueEvaluation(depKey, null).
                 self.enqueue_evaluation(key);
@@ -2689,7 +2840,19 @@ impl<'e> Run<'e> {
                     self.compute_claimed(key, node)
                 }
             }
-            DependencyState::AlreadyEvaluating => {
+            DependencyState::NeedsScheduling | DependencyState::AlreadyEvaluating => {
+                if dependency_state == DependencyState::AlreadyEvaluating
+                    && self.take_unstarted_claim(&mut state)
+                {
+                    // Another node's `register_done_deps` claimed it and has not started it.
+                    drop(state);
+                    self.enqueue_evaluation(key);
+                    return if DEPTH.with(Cell::get) >= self.ctx.max_inline_depth {
+                        self.compute_on_fresh_thread(key, node)
+                    } else {
+                        self.compute_claimed(key, node)
+                    };
+                }
                 if let Some(outcome) = state.outcome.clone() {
                     return outcome;
                 }
@@ -2872,6 +3035,17 @@ impl<'e> Run<'e> {
                     // This is not the first error encountered, so we ignore it so that we can
                     // terminate with the first error.
                     return Arc::new(DoneEntry::undone(DoneKind::Aborted));
+                } else {
+                    // PORT: the record's exception is the SkyFunctionException's cause (Blaze's
+                    // exception carries no Java subclass name, which Java prints first, e.g.
+                    // `...RepositoryFunctionException: <cause>`), without the stack frames.
+                    // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:522 AbstractParallelEvaluator.Evaluate.run
+                    blaze_util::server_logger::warning(
+                        "com.google.devtools.build.skyframe.AbstractParallelEvaluator$Evaluate",
+                        "run",
+                        &format!("Aborting evaluation while evaluating {:?}", key),
+                        Some(&builder_exception.cause.to_string()),
+                    );
                 }
             }
             self.undone_deps_of_committed.lock().extend(taken_back);

@@ -377,11 +377,11 @@ pub fn register_config_global_library(builder: &mut GlobalsBuilder) {
 pub struct ConvertedTransition<'v> {
     pub factory: TransitionFactory,
     pub pending: Vec<PendingValue<'v>>,
-    /// Java `StarlarkAttributeTransitionProvider` / `StarlarkRuleTransitionProvider` of an
-    /// analysis-test transition.
-    pub is_for_analysis_testing: bool,
-    /// The factory is (or contains) a Starlark-defined transition.
-    pub is_starlark_defined: bool,
+    /// The Starlark-defined transitions of the factory in `visit` order (one for a plain
+    /// Starlark transition, one per Starlark element of a composition), each with whether it is
+    /// an analysis-test transition (Java `StarlarkAttributeTransitionProvider` /
+    /// `StarlarkRuleTransitionProvider` and `isForAnalysisTesting()`).
+    pub starlark_transitions_for_analysis_testing: Vec<bool>,
 }
 
 /// The Starlark-defined transition `v`, if it is one.
@@ -419,8 +419,7 @@ fn starlark_factory<'v>(
             is_split,
         },
         pending: vec![pending],
-        is_for_analysis_testing: for_testing,
-        is_starlark_defined: true,
+        starlark_transitions_for_analysis_testing: vec![for_testing],
     })
 }
 
@@ -428,8 +427,7 @@ fn native_factory<'v>(factory: TransitionFactory) -> ConvertedTransition<'v> {
     ConvertedTransition {
         factory,
         pending: Vec::new(),
-        is_for_analysis_testing: false,
-        is_starlark_defined: false,
+        starlark_transitions_for_analysis_testing: Vec::new(),
     }
 }
 
@@ -513,7 +511,18 @@ pub fn convert_cfg<'v>(
     if let Some(c) = starlark_factory(trans, true, eval) {
         return Ok(c);
     }
-    // PORT: ComposedConfigurationTransition values are not created by any ported builtin.
+    if let Some(composition) =
+        blaze_config::composed_configuration_transition::ComposedConfigurationTransition::from_value(
+            trans,
+        )
+    {
+        return fold(
+            composition.get_elements(),
+            composition.get_location(),
+            &|element| convert_cfg(eval, element),
+            "it contains a native transition that can only be used as a rule transition",
+        );
+    }
     if let Some((factory, transition_type)) = native_transition_value(trans)
         && transition_type.is_compatible_with(TransitionType::Attribute)
     {
@@ -526,6 +535,56 @@ pub fn convert_cfg<'v>(
         "cfg must be either 'target', 'exec' or a starlark defined transition defined by the \
          exec() or transition() functions.",
     ))
+}
+
+/// Folds a composition's elements into a single transition factory by converting each with
+/// `converter` and combining them with `ComposingTransitionFactory.of`.
+/// `incompatible_element_message` is the error suffix used when an element can't be converted
+/// in this context (e.g. a native attribute-only transition used as a rule `cfg`).
+// Java: com/google/devtools/build/lib/analysis/starlark/ComposedTransitionMaterializer.java:47 ComposedTransitionMaterializer.fold
+// Java: com/google/devtools/build/lib/analysis/starlark/ComposedTransitionMaterializer.java:37 ComposedTransitionMaterializer.ElementConverter.convert
+// PORT: skipped, private constructor of a static-only class: ComposedTransitionMaterializer.<init>
+fn fold<'v>(
+    elements: Vec<Value<'v>>,
+    location: &blaze_starlark::Location,
+    converter: &dyn Fn(Value<'v>) -> starlark::Result<ConvertedTransition<'v>>,
+    incompatible_element_message: &str,
+) -> starlark::Result<ConvertedTransition<'v>> {
+    let mut result: Option<ConvertedTransition<'v>> = None;
+    for element in elements {
+        let factory = match converter(element) {
+            Ok(factory) => factory,
+            Err(_) => {
+                return Err(errorf(format!(
+                    "invalid composed transition for `cfg`: {incompatible_element_message} \
+                     (composed at {location})"
+                )));
+            }
+        };
+        result = Some(match result {
+            None => factory,
+            Some(previous) => {
+                let composed = match TransitionFactory::compose(previous.factory, factory.factory) {
+                    Ok(composed) => composed,
+                    Err(e) => {
+                        return Err(errorf(format!(
+                            "invalid composed transition for `cfg`: {e} (composed at {location})"
+                        )));
+                    }
+                };
+                let mut pending = previous.pending;
+                pending.extend(factory.pending);
+                let mut starlark_transitions = previous.starlark_transitions_for_analysis_testing;
+                starlark_transitions.extend(factory.starlark_transitions_for_analysis_testing);
+                ConvertedTransition {
+                    factory: composed,
+                    pending,
+                    starlark_transitions_for_analysis_testing: starlark_transitions,
+                }
+            }
+        });
+    }
+    Ok(result.expect("a composition has at least two elements"))
 }
 
 /// Java `StarlarkRuleClassFunctions.convertConfig`.
@@ -541,6 +600,19 @@ pub fn convert_config<'v>(
     // StarlarkRuleTransitionProvider is a patch (non-split) transition.
     if let Some(c) = starlark_factory(cfg, false, eval) {
         return Ok(c);
+    }
+    if let Some(composition) =
+        blaze_config::composed_configuration_transition::ComposedConfigurationTransition::from_value(
+            cfg,
+        )
+    {
+        return fold(
+            composition.get_elements(),
+            composition.get_location(),
+            &|element| convert_config(eval, element),
+            "it contains a native transition that can only be used as an attribute transition, \
+             such as the exec transition",
+        );
     }
     if let Some((factory, transition_type)) = native_transition_value(cfg)
         && transition_type.is_compatible_with(TransitionType::Rule)

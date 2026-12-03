@@ -57,6 +57,8 @@ pub struct StarlarkBuildSettingsDetailsValue {
 
 impl StarlarkBuildSettingsDetailsValue {
     // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkBuildSettingsDetailsValue.java:72 StarlarkBuildSettingsDetailsValue.EMPTY
+    // `create(...)` is the struct literal (the four fields copied as given).
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkBuildSettingsDetailsValue.java:75 StarlarkBuildSettingsDetailsValue.create
     pub fn empty() -> StarlarkBuildSettingsDetailsValue {
         StarlarkBuildSettingsDetailsValue::default()
     }
@@ -72,6 +74,7 @@ pub struct StarlarkBuildSettingsDetailsKey {
 
 impl StarlarkBuildSettingsDetailsKey {
     // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkBuildSettingsDetailsValue.java:87 StarlarkBuildSettingsDetailsValue.key
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkBuildSettingsDetailsValue.java:106 StarlarkBuildSettingsDetailsValue.Key.create
     pub fn key(build_settings: &IndexSet<Label>) -> StarlarkBuildSettingsDetailsKey {
         StarlarkBuildSettingsDetailsKey {
             build_settings: build_settings.iter().cloned().collect(),
@@ -100,6 +103,7 @@ impl fmt::Debug for StarlarkBuildSettingsDetailsKey {
 
 impl Key for StarlarkBuildSettingsDetailsKey {
     type Value = StarlarkBuildSettingsDetailsValue;
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkBuildSettingsDetailsValue.java:101 StarlarkBuildSettingsDetailsValue.Key.functionName
     const FUNCTION: SkyFunctionName = STARLARK_BUILD_SETTINGS_DETAILS;
     // Java: com/google/devtools/build/lib/skyframe/SkyFunctions.java:117 SkyFunctions.STARLARK_BUILD_SETTINGS_DETAILS (createHermetic)
     const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Hermetic;
@@ -135,9 +139,12 @@ pub fn attr_value_to_starlark_option(value: &AttrValue) -> StarlarkOptionValue {
         AttrValue::LabelList(l) => {
             StarlarkOptionValue::list(l.iter().cloned().map(StarlarkOptionValue::Label).collect())
         }
+        // Unreachable: a build setting's value is of a build setting type, all above
+        // (StarlarkConfig: int, bool, string (a list with allow_multiple), string_list,
+        // string_set; LabelBuildSettings: a nodep label).
         other => blaze_util::unported!(
             "StarlarkBuildSettingsDetailsFunction.compute",
-            "build setting default {:?}",
+            "build setting default {:?} (unreachable: not a build setting type)",
             other
         ),
     }
@@ -646,9 +653,11 @@ struct CacheValue {
 
 impl blaze_util::build_arena::ArenaSlot for StarlarkTransitionCache {
     // Its keys name transition definitions by the address of an `Arc` the arena's
-    // `ConvertedTransitions` memo keeps.
+    // `ConvertedTransitions` memo keeps, which lasts one command: so does this cache (an address
+    // of an earlier command may name another transition).
     const RELEASE_ORDER: blaze_util::build_arena::ReleaseOrder =
         blaze_util::build_arena::ReleaseOrder::State;
+    const PER_COMMAND: bool = true;
 }
 
 impl StarlarkTransitionCache {

@@ -8,6 +8,10 @@ use std::sync::Arc;
 
 use blaze_util::fingerprint::Fingerprint;
 use blaze_util::io::timestamp_granularity_monitor::TimestampGranularityMonitor;
+use blaze_vfs::DirentType;
+use blaze_vfs::syscall_cache::{
+    DirentTypeWithSkip, SyscallCache, XattrProvider, status_to_dirent_type,
+};
 use blaze_vfs::{FileStatus, PathFragment, RootedPath, StatMetadata, Symlinks};
 
 use crate::io::IOException;
@@ -247,46 +251,69 @@ impl FileStateValue {
     // Java: com/google/devtools/build/lib/actions/FileStateValue.java:73 FileStateValue.NONEXISTENT_FILE_STATE_NODE
     pub const NONEXISTENT_FILE_STATE_NODE: FileStateValue = FileStateValue::Nonexistent;
 
-    /// Creates the state of `rooted_path` from the file system, without a syscall cache
-    /// (Java `SyscallCache.NO_CACHE`, which skips `getType` and stats).
-    ///
-    /// PORT: the `SyscallCache` parameter is not ported; Blaze always stats (Java's
-    /// `DefaultSyscallCache` only caches the same answers). Java's `tsgm` is null here (see
-    /// [`FileStateValue::create_with_tsgm`]).
+    /// `FileStateValue.create(rootedPath, SyscallCache.NO_CACHE, null)`.
     // Java: com/google/devtools/build/lib/actions/FileStateValue.java:78 FileStateValue.create
     pub fn create(rooted_path: &RootedPath) -> Result<FileStateValue, IOException> {
         Self::create_with_tsgm(rooted_path, None)
     }
 
-    /// [`FileStateValue::create`] with Java's `TimestampGranularityMonitor` argument: a regular
-    /// file without a digest notifies the monitor of its change time.
+    /// `FileStateValue.create(rootedPath, SyscallCache.NO_CACHE, tsgm)`: a regular file without
+    /// a digest notifies the monitor of its change time.
     // Java: com/google/devtools/build/lib/actions/FileStateValue.java:78 FileStateValue.create
     pub fn create_with_tsgm(
         rooted_path: &RootedPath,
         tsgm: Option<&TimestampGranularityMonitor>,
     ) -> Result<FileStateValue, IOException> {
+        Self::create_with_syscall_cache(rooted_path, &blaze_vfs::syscall_cache::NoCache, tsgm)
+    }
+
+    /// `FileStateValue.create(rootedPath, syscallCache, tsgm)`.
+    // Java: com/google/devtools/build/lib/actions/FileStateValue.java:78 FileStateValue.create
+    pub fn create_with_syscall_cache(
+        rooted_path: &RootedPath,
+        syscall_cache: &dyn SyscallCache,
+        tsgm: Option<&TimestampGranularityMonitor>,
+    ) -> Result<FileStateValue, IOException> {
         let path = rooted_path.as_path();
-        // NO_CACHE.getType returns FILESYSTEM_OP_SKIPPED.
-        let stat = path
-            .stat_if_found(Symlinks::Nofollow)
+        let type_with_skip = syscall_cache
+            .get_type(&path, Symlinks::Nofollow)
             .map_err(|e| IOException::from_io(&e))?;
-        let Some(stat) = stat else {
+        let mut stat: Option<FileStatus> = None;
+        let dirent_type = match type_with_skip {
+            Some(DirentTypeWithSkip::FilesystemOpSkipped) => {
+                stat = syscall_cache
+                    .stat_if_found(&path, Symlinks::Nofollow)
+                    .map_err(|e| IOException::from_io(&e))?;
+                status_to_dirent_type(stat.as_ref())
+            }
+            Some(t) => Some(t.get_type()),
+            None => None,
+        };
+        let Some(dirent_type) = dirent_type else {
             return Ok(FileStateValue::NONEXISTENT_FILE_STATE_NODE);
         };
-        // Java: SyscallCache.statusToDirentType
-        if stat.is_file() {
-            Self::create_with_stat_no_follow_and_tsgm(rooted_path, &stat, tsgm)
-        } else if stat.is_directory() {
-            Ok(FileStateValue::DIRECTORY_FILE_STATE_NODE)
-        } else if stat.is_symbolic_link() {
-            Ok(FileStateValue::Symlink {
+        match dirent_type {
+            DirentType::Directory => Ok(FileStateValue::DIRECTORY_FILE_STATE_NODE),
+            DirentType::Symlink => Ok(FileStateValue::Symlink {
                 symlink_target: path
                     .read_symbolic_link_unchecked()
                     .map_err(|e| IOException::from_io(&e))?,
-            })
-        } else {
-            // UNKNOWN
-            Self::create_with_stat_no_follow_and_tsgm(rooted_path, &stat, tsgm)
+            }),
+            DirentType::File | DirentType::Unknown => {
+                if stat.is_none() {
+                    stat = syscall_cache
+                        .stat_if_found(&path, Symlinks::Nofollow)
+                        .map_err(|e| IOException::from_io(&e))?;
+                }
+                let Some(stat) = stat else {
+                    return Err(IOException::inconsistent_filesystem(format!(
+                        "File {} found in directory, but stat failed",
+                        rooted_path
+                    )));
+                };
+                // FileStatusWithDigestAdapter.maybeAdapt(stat): no digest.
+                Self::create_with_stat_no_follow_xattr(rooted_path, &stat, syscall_cache, tsgm)
+            }
         }
     }
 
@@ -298,11 +325,28 @@ impl FileStateValue {
         Self::create_with_stat_no_follow_and_tsgm(rooted_path, stat_no_follow, None)
     }
 
-    /// [`FileStateValue::create_with_stat_no_follow`] with Java's `tsgm` argument.
+    /// [`FileStateValue::create_with_stat_no_follow`] with Java's `tsgm` argument (and the
+    /// path's own fast digest, `SyscallCache.NO_CACHE` as the `XattrProvider`).
     // Java: com/google/devtools/build/lib/actions/FileStateValue.java:114 FileStateValue.createWithStatNoFollow
     pub fn create_with_stat_no_follow_and_tsgm(
         rooted_path: &RootedPath,
         stat_no_follow: &FileStatus,
+        tsgm: Option<&TimestampGranularityMonitor>,
+    ) -> Result<FileStateValue, IOException> {
+        Self::create_with_stat_no_follow_xattr(
+            rooted_path,
+            stat_no_follow,
+            &blaze_vfs::syscall_cache::NoCache,
+            tsgm,
+        )
+    }
+
+    /// `createWithStatNoFollow(rootedPath, statNoFollow, xattrProvider, tsgm)`.
+    // Java: com/google/devtools/build/lib/actions/FileStateValue.java:114 FileStateValue.createWithStatNoFollow
+    pub fn create_with_stat_no_follow_xattr(
+        rooted_path: &RootedPath,
+        stat_no_follow: &FileStatus,
+        xattr_provider: &dyn XattrProvider,
         tsgm: Option<&TimestampGranularityMonitor>,
     ) -> Result<FileStateValue, IOException> {
         let path = rooted_path.as_path();
@@ -316,7 +360,12 @@ impl FileStateValue {
                     contents_proxy: FileContentsProxy::create(stat_no_follow),
                 })
             } else {
-                Self::create_regular_file_state_value_from_path(&path, stat_no_follow, tsgm)
+                Self::create_regular_file_state_value_from_path(
+                    &path,
+                    stat_no_follow,
+                    xattr_provider,
+                    tsgm,
+                )
             };
         } else if stat_no_follow.is_directory() {
             return Ok(FileStateValue::DIRECTORY_FILE_STATE_NODE);
@@ -343,6 +392,7 @@ impl FileStateValue {
     fn create_regular_file_state_value_from_path(
         path: &blaze_vfs::Path,
         stat: &FileStatus,
+        xattr_provider: &dyn XattrProvider,
         tsgm: Option<&TimestampGranularityMonitor>,
     ) -> Result<FileStateValue, IOException> {
         blaze_util::check_state!(stat.is_file(), "{}", path);
@@ -356,7 +406,7 @@ impl FileStateValue {
                 FileStateMetadata::new(metadata),
             ));
         }
-        match Self::try_get_digest(path) {
+        match Self::try_get_digest(path, xattr_provider) {
             Ok(None) => {
                 // Note that TimestampGranularityMonitor#notifyDependenceOnFileTime is a
                 // thread-safe method.
@@ -387,10 +437,13 @@ impl FileStateValue {
     }
 
     // Java: com/google/devtools/build/lib/actions/FileStateValue.java:189 FileStateValue.tryGetDigest
-    fn try_get_digest(path: &blaze_vfs::Path) -> std::io::Result<Option<Vec<u8>>> {
+    fn try_get_digest(
+        path: &blaze_vfs::Path,
+        xattr_provider: &dyn XattrProvider,
+    ) -> std::io::Result<Option<Vec<u8>>> {
         // A plain FileStatus has no digest (FileStatusWithDigestAdapter.getDigest() is null), so
-        // ask the file system for a fast digest.
-        match path.get_fast_digest() {
+        // ask the XattrProvider for a fast digest.
+        match xattr_provider.get_fast_digest(path) {
             Ok(d) => Ok(d),
             Err(ioe) => {
                 if !path.is_readable()? {

@@ -188,6 +188,7 @@ type PendingDownload<'b> = BoxFuture<'b, (DigestKey, io::Result<Vec<u8>>)>;
 /// the session (an error, or the caller giving up) drops the downloads still in flight, which is
 /// `cancelAllDownloads()` in the `finally` block.
 // Java: com/google/devtools/build/lib/remote/ChunkedBlobDownloader.java:141 ChunkedBlobDownloader.DownloadSession
+// Java: com/google/devtools/build/lib/remote/ChunkedBlobDownloader.java:231 ChunkedBlobDownloader.DownloadSession.cancelAllDownloads
 struct DownloadSession<'b, 'c> {
     combined_cache: &'b dyn ChunkSource,
     context: &'b RemoteActionExecutionContext<'c>,
@@ -221,6 +222,7 @@ impl<'b, 'c> DownloadSession<'b, 'c> {
             }
             let chunk_digest = &self.chunk_digests[self.next_to_start];
             if let Some(existing) = self.active_downloads.get_mut(&key(chunk_digest)) {
+                // Java: com/google/devtools/build/lib/remote/ChunkedBlobDownloader.java:118 ChunkedBlobDownloader.PendingDownload.addChunkIndex
                 existing.push(self.next_to_start);
                 self.next_to_start += 1;
                 continue;
@@ -236,6 +238,13 @@ impl<'b, 'c> DownloadSession<'b, 'c> {
         let combined_cache = self.combined_cache;
         let context = self.context;
         let digest_key = key(chunk_digest);
+        // `new PendingDownload(chunkDigest, future, chunkIndex)`: the digest and the future are
+        // the pushed task, the chunk indices the entry of `active_downloads`; `digest()`,
+        // `future()` and `chunkIndices()` are their reads in `process_completed_download`.
+        // Java: com/google/devtools/build/lib/remote/ChunkedBlobDownloader.java:112 ChunkedBlobDownloader.PendingDownload.<init>
+        // Java: com/google/devtools/build/lib/remote/ChunkedBlobDownloader.java:122 ChunkedBlobDownloader.PendingDownload.digest
+        // Java: com/google/devtools/build/lib/remote/ChunkedBlobDownloader.java:126 ChunkedBlobDownloader.PendingDownload.future
+        // Java: com/google/devtools/build/lib/remote/ChunkedBlobDownloader.java:130 ChunkedBlobDownloader.PendingDownload.chunkIndices
         self.active_downloads
             .insert(digest_key.clone(), vec![chunk_index]);
         self.downloads.push(Box::pin(async move {

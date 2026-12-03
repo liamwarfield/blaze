@@ -24,6 +24,7 @@ use blaze_exec::util::FileOutErr;
 use blaze_protos::JavaMessage;
 use blaze_protos::failure_details::remote_execution;
 use blaze_repo_fetch::fs_utils;
+use blaze_util::profiler::Profiler;
 use blaze_util::string_encoding::{internal_to_unicode, unicode_to_internal};
 use blaze_vfs::{DirentType, Path, PathFragment, Symlinks};
 use futures::future::LocalBoxFuture;
@@ -232,11 +233,13 @@ impl SymlinkMetadata {
     }
 
     /// `path()`.
+    // Java: com/google/devtools/build/lib/remote/RemoteExecutionService.java:986 RemoteExecutionService.ActionResultMetadata.SymlinkMetadata.path
     pub fn path(&self) -> &Path {
         &self.path
     }
 
     /// `target()`.
+    // Java: com/google/devtools/build/lib/remote/RemoteExecutionService.java:990 RemoteExecutionService.ActionResultMetadata.SymlinkMetadata.target
     pub fn target(&self) -> &PathFragment {
         &self.target
     }
@@ -269,21 +272,25 @@ impl FileMetadata {
     }
 
     /// `path()`.
+    // Java: com/google/devtools/build/lib/remote/RemoteExecutionService.java:1008 RemoteExecutionService.ActionResultMetadata.FileMetadata.path
     pub fn path(&self) -> &Path {
         &self.path
     }
 
     /// `digest()`.
+    // Java: com/google/devtools/build/lib/remote/RemoteExecutionService.java:1012 RemoteExecutionService.ActionResultMetadata.FileMetadata.digest
     pub fn digest(&self) -> &Digest {
         &self.digest
     }
 
     /// `isExecutable()`.
+    // Java: com/google/devtools/build/lib/remote/RemoteExecutionService.java:1016 RemoteExecutionService.ActionResultMetadata.FileMetadata.isExecutable
     pub fn is_executable(&self) -> bool {
         self.is_executable
     }
 
     /// `content()`.
+    // Java: com/google/devtools/build/lib/remote/RemoteExecutionService.java:1020 RemoteExecutionService.ActionResultMetadata.FileMetadata.content
     pub fn content(&self) -> &bytes::Bytes {
         &self.contents
     }
@@ -304,11 +311,13 @@ impl DirectoryMetadata {
     }
 
     /// `files()`.
+    // Java: com/google/devtools/build/lib/remote/RemoteExecutionService.java:1035 RemoteExecutionService.ActionResultMetadata.DirectoryMetadata.files
     pub fn files(&self) -> &[FileMetadata] {
         &self.files
     }
 
     /// `symlinks()`.
+    // Java: com/google/devtools/build/lib/remote/RemoteExecutionService.java:1039 RemoteExecutionService.ActionResultMetadata.DirectoryMetadata.symlinks
     pub fn symlinks(&self) -> &[SymlinkMetadata] {
         &self.symlinks
     }
@@ -1457,8 +1466,11 @@ impl RemoteExecutionService {
         }
 
         let downloads = downloads_builder;
-        // PORT: skipped, profiling ("Remote.download").
-        if let Err(mut e) = wait_for_bulk_transfer(downloads) {
+        let downloaded = {
+            let _c = Profiler::instance().profile_info("Remote.download");
+            wait_for_bulk_transfer(downloads)
+        };
+        if let Err(mut e) = downloaded {
             // TODO(bazel-team): Consider adding better case-by-case exception handling instead of
             // just rethrowing
             self.capture_corrupted_outputs(&mut e);

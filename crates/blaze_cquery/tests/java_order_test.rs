@@ -153,18 +153,25 @@ impl Fixture {
     // Java: com/google/devtools/build/lib/query2/PostAnalysisQueryEnvironment.java:287 PostAnalysisQueryEnvironment.getFwdDeps
     fn get_fwd_deps(&self, targets: &[usize], processors: i32) -> Vec<usize> {
         let hash_code = |id: &usize| self.hash_codes[*id];
+        // Every key of the graph is a ConfiguredTargetKey (one Java class).
+        let class_name = |_: &usize| -> &'static str {
+            "com.google.devtools.build.lib.skyframe.ConfiguredTargetKey"
+        };
         // Map<SkyKey, T> targetsByKey = Maps.newHashMapWithExpectedSize(Iterables.size(targets));
-        let targets_by_key = targets_by_key_order(targets.len(), targets.to_vec(), &hash_code);
+        let targets_by_key =
+            targets_by_key_order(targets.len(), targets.to_vec(), &hash_code, &class_name);
         // graph.getDirectDeps(targetsByKey.keySet())
         let direct_deps_of_keys = delegating_walkable_graph_map_order(
             targets_by_key.into_iter().map(|k| (k, ())).collect(),
             &hash_code,
+            &class_name,
         );
         // targetifyValues(targetsByKey, ...): `new HashMap<>()` filled in that order.
         let direct_deps = java_hash_map_key_order(
             16,
             direct_deps_of_keys.into_iter().map(|(k, ())| k).collect(),
             &hash_code,
+            &class_name,
         );
         let mut result = Self::create_thread_safe_mutable_set(processors);
         for key in direct_deps {

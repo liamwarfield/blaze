@@ -203,10 +203,19 @@ impl CallListener for LoggingForwardingCall {
         self.entry_builder.end_time = Some(LoggingInterceptor::get_current_timestamp(&*self.clock));
         self.entry_builder.status = Some(make_status_proto(status));
         self.entry_builder.details = Some(self.handler.get_details());
-        // e.g. the log file is already closed.
-        // PORT: skipped, logging (`logger.atWarning().withCause(e).log("Unable to write RPC log
-        // entry for %s", entryBuilder.build())` goes to the Java log).
-        let _ = self.rpc_log_file.write(&self.entry_builder);
+        if let Err(e) = self.rpc_log_file.write(&self.entry_builder) {
+            // e.g. the log file is already closed.
+            // `e.toString()` is the cause (`IllegalStateException` has no message here).
+            blaze_util::server_logger::warning(
+                "com.google.devtools.build.lib.remote.logging.LoggingInterceptor$LoggingForwardingCall$1",
+                "onClose",
+                &format!(
+                    "Unable to write RPC log entry for {}",
+                    blaze_protos::text_format::printer().print_to_string(&self.entry_builder)
+                ),
+                Some(&e.to_string()),
+            );
+        }
     }
 }
 

@@ -114,6 +114,9 @@ pub struct ActionContexts {
     pub spawn_log_context: Option<Arc<dyn SpawnLogContext>>,
     pub spawn_cache: Option<Arc<dyn SpawnCache>>,
     contexts: HashMap<TypeId, ActionContextRef>,
+    /// Java's `ModuleActionContextRegistry.Builder.register` calls, in registration order: the
+    /// identifying type's `Class.toString()` and the context's `getClass().getSimpleName()`.
+    java_registrations: Vec<(String, String)>,
 }
 
 impl ActionContexts {
@@ -122,10 +125,40 @@ impl ActionContexts {
     // Java: com/google/devtools/build/lib/exec/ModuleActionContextRegistry.java:133 ModuleActionContextRegistry.Builder.register
     // (A later registration of a type replaces the earlier one: the last registered context wins,
     // as `ModuleActionContextRegistry.Builder.build` picks it for an empty restriction.)
-    // PORT: skipped, ModuleActionContextRegistry.logActionContexts: java.log logging.
     pub fn register<T: Send + Sync + 'static>(&mut self, context: Arc<T>) {
         self.contexts
             .insert(TypeId::of::<T>(), context as ActionContextRef);
+    }
+
+    /// Records the Java names of a registration (`register(identifyingType, context)`), for
+    /// [`ActionContexts::log_action_contexts`]: `identifying_type` is the type's
+    /// `Class.toString()` ("interface com...FileWriteActionContext"), `context` the context's
+    /// simple class name.
+    pub fn note_java_registration(&mut self, identifying_type: &str, context: &str) {
+        self.java_registrations
+            .push((identifying_type.to_owned(), context.to_owned()));
+    }
+
+    /// Writes the registry to the server log: one record per identifying type, with the context
+    /// registered last for it (`ModuleActionContextRegistry.Builder.build`; Bazel sets no
+    /// restriction of these types by default).
+    ///
+    /// PORT: Java iterates a `ClassToInstanceMap` built from a `HashMap` keyed by `Class` objects,
+    /// whose hash is the identity hash: the order of the records differs between oracle runs of
+    /// the same session. Blaze writes them in the order of each type's first registration.
+    // Java: com/google/devtools/build/lib/exec/ModuleActionContextRegistry.java:84 ModuleActionContextRegistry.logActionContexts
+    pub fn log_action_contexts(&self) {
+        let mut last: indexmap::IndexMap<&str, &str> = indexmap::IndexMap::new();
+        for (identifying_type, context) in &self.java_registrations {
+            last.insert(identifying_type, context);
+        }
+        for (identifying_type, context) in last {
+            blaze_util::server_logger::info(
+                "com.google.devtools.build.lib.exec.ModuleActionContextRegistry",
+                "logActionContexts",
+                &format!("IdentifyingTypeToContext: \"{identifying_type}\" = [{context}]"),
+            );
+        }
     }
 
     /// Registers a context under an explicit `TypeId` (for crates that hand out
@@ -224,6 +257,7 @@ pub enum ExecutionFailure {
 /// An `ActionExecutionException` thrown when an action fails to execute because one or more of
 /// its inputs was lost. In some cases, Bazel may know how to fix this on its own.
 // Java: com/google/devtools/build/lib/actions/LostInputsActionExecutionException.java:31 LostInputsActionExecutionException
+// PORT: skipped, public fields set and read directly: LostInputsActionExecutionException.getPrimaryOutputPath, LostInputsActionExecutionException.setPrimaryOutputPath, LostInputsActionExecutionException.getFileOutErr, LostInputsActionExecutionException.setFileOutErr, LostInputsActionExecutionException.setPrimaryAction, LostInputsActionExecutionException.isActionStartedEventAlreadyEmitted, LostInputsActionExecutionException.setActionStartedEventAlreadyEmitted, LostInputsActionExecutionException.isFromInputDiscovery, LostInputsActionExecutionException.setFromInputDiscovery
 #[derive(Clone, Debug)]
 pub struct LostInputsActionExecutionException {
     /// The exception, whose `get_lost_inputs()` is set.
@@ -550,9 +584,11 @@ fn artifacts_equal_without_owner(collection1: &[Artifact], collection2: &[Artifa
 // Java: com/google/devtools/build/lib/actions/CachedActionEvent.java:47 CachedActionEvent.getAction
 // Java: com/google/devtools/build/lib/actions/CachedActionEvent.java:55 CachedActionEvent.getNanoTimeStart
 // Java: com/google/devtools/build/lib/actions/CachedActionEvent.java:59 CachedActionEvent.getNanoTimeFinish
-// PORT: skipped, read only by the critical path's input metadata and the execution graph (see above): CachedActionEvent.getInputMetadataProvider
 pub struct CachedActionEvent {
     pub action: ActionRef,
+    /// `getInputMetadataProvider()`.
+    // Java: com/google/devtools/build/lib/actions/CachedActionEvent.java:51 CachedActionEvent.getInputMetadataProvider
+    pub input_metadata_provider: Option<Arc<dyn InputMetadataProvider>>,
     pub nano_time_start: Instant,
     pub nano_time_finish: Instant,
 }
@@ -756,6 +792,20 @@ impl SkyframeActionExecutor {
                 format!("{} {}", progress_supplier.get_progress_string(), message)
             }
         }
+    }
+
+    /// The runtime's `BugReporter`, which `ActionRewindStrategy` reports through (Java passes
+    /// it to the executor's constructor, which creates the strategy with it).
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:274 SkyframeActionExecutor.<init>
+    pub fn with_bug_reporter(
+        mut self,
+        bug_reporter: Arc<dyn blaze_util::bug_report::BugReporter>,
+    ) -> SkyframeActionExecutor {
+        self.action_rewind_strategy =
+            crate::rewinding::action_rewind_strategy::ActionRewindStrategy::with_bug_reporter(
+                bug_reporter,
+            );
+        self
     }
 
     /// Sets the action cache checker and the salt of this build (the `actionCacheChecker` and
@@ -1610,15 +1660,21 @@ impl SkyframeActionExecutor {
         match wait_for_shared_result(&cell) {
             // sharedActionCallback.actionCompleted(), once the primary action's value is
             // there (not when it failed: `state.get()` throws first).
-            // PORT: env.getListener().post(new SharedActionEvent(result, transformed)) is not
-            // posted: its only subscriber, ExecutionGraphModule, stops with unported!
-            // (--experimental_enable_execution_graph_log).
             // Java: com/google/devtools/build/lib/skyframe/ActionExecutionState.java:86 ActionExecutionState.getResultOrDependOnFuture
             Ok(Some(result)) => match {
                 self.shared_action_completed(action_lookup_data);
                 result.transform_for_shared_action(action.as_ref())
             } {
-                Ok(transformed) => Ok(Some(transformed)),
+                Ok(transformed) => {
+                    // env.getListener().post(new SharedActionEvent(result, transformed)).
+                    // Java: com/google/devtools/build/lib/skyframe/ActionExecutionState.java:139 ActionExecutionState.getResultOrDependOnFuture
+                    env.listener()
+                        .post(Arc::new(crate::events::SharedActionEvent {
+                            executed: result.clone(),
+                            transformed: transformed.clone(),
+                        }));
+                    Ok(Some(transformed))
+                }
                 Err(e) => panic!(
                     "IllegalStateException: Cannot share {:?} and {:?}: {}",
                     owner, action_lookup_data, e
@@ -1741,6 +1797,7 @@ impl SkyframeActionExecutor {
                         action.get_mnemonic()
                     ));
                 };
+                // Java: com/google/devtools/build/lib/remote/RemoteOutputService.java:85 RemoteOutputService.actionFileSystemType
                 // actionFileSystemType(): the remote output service answers REMOTE_FILE_SYSTEM when
                 // it gives actions a file system (RemoteOutputService.java:86), and an output service
                 // without one DISABLED; the action's output metadata store holds that file system.
@@ -1823,6 +1880,7 @@ impl SkyframeActionExecutor {
                     related_time_start: action_start_time,
                     finish_time: Instant::now(),
                     action: action.clone(),
+                    input_metadata_provider: Some(input_metadata.clone()),
                     action_lookup_data: action_lookup_data.clone(),
                 }));
             }
@@ -2444,7 +2502,7 @@ impl SkyframeActionExecutor {
         &self,
         event_handler: &dyn ExtendedEventHandler,
         action: &ActionRef,
-        input_metadata_provider: &ActionInputMetadata,
+        input_metadata_provider: &Arc<ActionInputMetadata>,
         output_metadata_store: &ActionOutputMetadataStore,
         action_start_time: Instant,
         resolved_cache_artifacts: Option<&[Artifact]>,
@@ -2518,6 +2576,7 @@ impl SkyframeActionExecutor {
             if !event_posted {
                 event_handler.post(Arc::new(CachedActionEvent {
                     action: action.clone(),
+                    input_metadata_provider: Some(input_metadata_provider.clone()),
                     nano_time_start: action_start_time,
                     nano_time_finish: Instant::now(),
                 }));
@@ -3756,6 +3815,22 @@ pub(crate) fn file_artifact_value_for_output_check(
     file_artifact_value_from_artifact(artifact, None, tsgm).map(|v| v.file_artifact_value)
 }
 
+/// `tryGetDigest(path, stat, xattrProvider)`: the stat carries no digest here, so the file
+/// system's fast digest (an extended attribute under `--unix_digest_hash_attribute_name`), or
+/// `None` when it has none or the file is not readable.
+// Java: com/google/devtools/build/lib/actions/FileStateValue.java:189 FileStateValue.tryGetDigest
+fn try_get_digest(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    match path.get_fast_digest() {
+        Ok(digest) => Ok(digest),
+        Err(ioe) => {
+            if !path.is_readable()? {
+                return Ok(None);
+            }
+            Err(ioe)
+        }
+    }
+}
+
 // Java: com/google/devtools/build/lib/skyframe/ActionOutputMetadataStore.java:566 ActionOutputMetadataStore.fileArtifactValueFromStat
 fn file_artifact_value_from_stat(
     path: &Path,
@@ -3782,12 +3857,35 @@ fn file_artifact_value_from_stat(
     // fileStateValue.getContentsProxy(), stat.getSize()).
     // Java: com/google/devtools/build/lib/actions/FileStateValue.java:114 FileStateValue.createWithStatNoFollow
     if stat.is_file() {
-        // A special file (SpecialFileStateValue.fromStat) and a regular file without a fast
-        // digest (RegularFileStateValueWithContentsProxy: the stat carries no digest, and
-        // `xattrProvider.getFastDigest` is null for a file system without digest xattrs) both
-        // have no digest and the contents proxy of the stat.
+        // We use digests only if a fast digest lookup is available from the filesystem. If not,
+        // we fall back to mtime-based digests. A special file (SpecialFileStateValue.fromStat)
+        // has no digest.
         // Java: com/google/devtools/build/lib/actions/FileStateValue.java:147 FileStateValue.createRegularFileStateValueFromPath
-        // (and SpecialFileStateValue.fromStat): tsgm.notifyDependenceOnFileTime.
+        if !stat.is_special_file()
+            && let Some(digest) = try_get_digest(path).map_err(|e| {
+                // InconsistentFilesystemException
+                let error_message = format!("error '{e}'");
+                std::io::Error::other(format!(
+                    "'stat' said {path} is a file but then we later encountered {error_message} \
+                     which indicates that {path} is no longer a file. Did you delete it during \
+                     the build?"
+                ))
+            })?
+        {
+            // We are careful here to avoid putting the value ID into FileMetadata if we already
+            // have a digest. Arbitrary filesystems may do weird things with the value ID; a
+            // digest is more robust.
+            // (RegularFileStateValueWithDigest: no contents proxy.)
+            return Ok(FileArtifactValue::create_for_normal_file(
+                Some(digest),
+                None,
+                stat.get_size(),
+            ));
+        }
+        // A regular file without a fast digest (RegularFileStateValueWithContentsProxy) and a
+        // special file both have no digest and the contents proxy of the stat.
+        // Note that TimestampGranularityMonitor#notifyDependenceOnFileTime is a thread-safe
+        // method.
         if let Some(tsgm) = tsgm {
             tsgm.notify_dependence_on_file_time(stat.get_last_change_time());
         }
@@ -4893,6 +4991,9 @@ impl ActionExecutionContext for ActionExecutionContextImpl<'_> {
     // Java: com/google/devtools/build/lib/actions/ActionExecutionContext.java:354 ActionExecutionContext.getInputMetadataProvider
     fn get_input_metadata_provider(&self) -> &dyn InputMetadataProvider {
         &*self.input_metadata
+    }
+    fn get_shared_input_metadata_provider(&self) -> Option<Arc<dyn InputMetadataProvider>> {
+        Some(self.input_metadata.clone())
     }
     // Java: com/google/devtools/build/lib/actions/ActionExecutionContext.java:509 ActionExecutionContext.getFileOutErr
     fn get_file_out_err(&self) -> &FileOutErr {

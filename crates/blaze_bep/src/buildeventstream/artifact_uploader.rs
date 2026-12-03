@@ -221,11 +221,10 @@ pub trait BuildEventArtifactUploader: Send + Sync {
         self.upload(local_file_map)
     }
 
-    // The remote uploads of an event are plain values (`BuildEvent::remote_uploads`), so there
-    // is nothing to wait for.
+    // The remote uploads of an event are plain values (`BuildEvent::remote_uploads`, and the
+    // failed one `BuildEvent::remote_upload_failure`), so there is nothing to wait for; the file
+    // transport fails the event on a failed one, as `Futures.allAsList` does.
     // PORT: skipped, remote uploads are resolved values: BuildEventArtifactUploader.waitForRemoteUploads
-    // `--experimental_stream_log_file_uploads` (the only user of streamed uploads) fails loudly
-    // where it is read (crate blaze_runtime, profiler_init.rs).
 
     /// `ReferenceCounted.retain()`.
     // Java: io/netty/util/ReferenceCounted.java ReferenceCounted.retain

@@ -362,6 +362,15 @@ impl<'v, V: ValueLike<'v>> StarlarkValue<'v> for StarlarkDefinedConfigTransition
 where
     Self: ProvidesStaticType<'v>,
 {
+    // ConfigurationTransitionApi: `and_then`.
+    fn get_methods() -> Option<&'static starlark::environment::Methods> {
+        Some(crate::composed_configuration_transition::transition_api_methods_static())
+    }
+
+    fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
+        demand.provide_value(crate::composed_configuration_transition::TransitionApiMarker);
+    }
+
     // Java: com/google/devtools/build/lib/analysis/config/StarlarkDefinedConfigTransition.java:738 RegularTransition.equals
     // Java: com/google/devtools/build/lib/analysis/config/StarlarkDefinedConfigTransition.java:360 AnalysisTestTransition.equals
     fn equals(&self, other: Value<'v>) -> starlark::Result<bool> {

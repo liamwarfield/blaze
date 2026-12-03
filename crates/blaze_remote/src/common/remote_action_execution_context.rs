@@ -38,16 +38,19 @@ impl CachePolicy {
     }
 
     /// `allowAnyCache()`.
+    // Java: com/google/devtools/build/lib/remote/common/RemoteActionExecutionContext.java:49 RemoteActionExecutionContext.CachePolicy.allowAnyCache
     pub fn allow_any_cache(self) -> bool {
         self != CachePolicy::NoCache
     }
 
     /// `allowRemoteCache()`.
+    // Java: com/google/devtools/build/lib/remote/common/RemoteActionExecutionContext.java:53 RemoteActionExecutionContext.CachePolicy.allowRemoteCache
     pub fn allow_remote_cache(self) -> bool {
         self == CachePolicy::RemoteCacheOnly || self == CachePolicy::AnyCache
     }
 
     /// `allowDiskCache()`.
+    // Java: com/google/devtools/build/lib/remote/common/RemoteActionExecutionContext.java:57 RemoteActionExecutionContext.CachePolicy.allowDiskCache
     pub fn allow_disk_cache(self) -> bool {
         self == CachePolicy::DiskCacheOnly || self == CachePolicy::AnyCache
     }
@@ -110,23 +113,27 @@ impl<'a> RemoteActionExecutionContext<'a> {
 
     /// Returns the `Spawn` of the `RemoteAction` being executed, or `None` if it has no
     /// associated `Spawn`.
+    // Java: com/google/devtools/build/lib/remote/common/RemoteActionExecutionContext.java:130 RemoteActionExecutionContext.getSpawn
     pub fn get_spawn(&self) -> Option<&'a dyn Spawn> {
         self.spawn
     }
 
     /// Returns the `SpawnExecutionContext` of the `RemoteAction` being executed, or `None` if it
     /// has no associated `Spawn`.
+    // Java: com/google/devtools/build/lib/remote/common/RemoteActionExecutionContext.java:139 RemoteActionExecutionContext.getSpawnExecutionContext
     pub fn get_spawn_execution_context(&self) -> Option<&'a dyn SpawnExecutionContext> {
         self.spawn_execution_context
     }
 
     /// Returns the `RequestMetadata` for the action being executed.
+    // Java: com/google/devtools/build/lib/remote/common/RemoteActionExecutionContext.java:145 RemoteActionExecutionContext.getRequestMetadata
     pub fn get_request_metadata(&self) -> &RequestMetadata {
         &self.request_metadata
     }
 
     /// Returns the `NetworkTime` instance used to measure the network time during the action
     /// execution.
+    // Java: com/google/devtools/build/lib/remote/common/RemoteActionExecutionContext.java:153 RemoteActionExecutionContext.getNetworkTime
     pub fn get_network_time(&self) -> &Arc<NetworkTime> {
         &self.network_time
     }
@@ -138,11 +145,13 @@ impl<'a> RemoteActionExecutionContext<'a> {
     }
 
     /// `getWriteCachePolicy()`.
+    // Java: com/google/devtools/build/lib/remote/common/RemoteActionExecutionContext.java:167 RemoteActionExecutionContext.getWriteCachePolicy
     pub fn get_write_cache_policy(&self) -> CachePolicy {
         self.write_cache_policy
     }
 
     /// `getReadCachePolicy()`.
+    // Java: com/google/devtools/build/lib/remote/common/RemoteActionExecutionContext.java:171 RemoteActionExecutionContext.getReadCachePolicy
     pub fn get_read_cache_policy(&self) -> CachePolicy {
         self.read_cache_policy
     }

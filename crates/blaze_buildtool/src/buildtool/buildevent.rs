@@ -72,27 +72,72 @@ impl ConfigurationPhaseStartedEvent {
 /// This event is fired after the analysis phase is complete.
 ///
 /// PORT: Java's event carries the top-level targets, the evaluated node and action counts, the
-/// analysis time and the package manager statistics; their subscribers (metrics, the build
-/// event stream's build metrics) are not ported, and the UI reads none of them. The counts the
-/// command reads come from `AnalysisResult` (`get_analysis_phase_complete_stats`).
+/// analysis time and the package manager statistics. Here it carries the original labels of the
+/// top-level targets (what its readers take from the configured targets) and the time; the
+/// counts the command reads come from `AnalysisResult` (`get_analysis_phase_complete_stats`).
 // Java: com/google/devtools/build/lib/analysis/AnalysisPhaseCompleteEvent.java:28 AnalysisPhaseCompleteEvent
 pub struct AnalysisPhaseCompleteEvent {
-    top_level_target_count: usize,
+    top_level_target_original_labels: Vec<Label>,
+    time_in_ms: i64,
 }
 
 impl AnalysisPhaseCompleteEvent {
     // Java: com/google/devtools/build/lib/analysis/AnalysisPhaseCompleteEvent.java:38 AnalysisPhaseCompleteEvent.<init>
-    pub fn new(top_level_target_count: usize) -> AnalysisPhaseCompleteEvent {
+    pub fn new(
+        top_level_target_original_labels: Vec<Label>,
+        time_in_ms: i64,
+    ) -> AnalysisPhaseCompleteEvent {
         AnalysisPhaseCompleteEvent {
-            top_level_target_count,
+            top_level_target_original_labels,
+            time_in_ms,
         }
+    }
+
+    /// `getTopLevelTargets()`, as the targets' `getOriginalLabel()`: the set of active
+    /// topLevelTargets remaining, which is a subset of the topLevelTargets we attempted to
+    /// analyze.
+    // Java: com/google/devtools/build/lib/analysis/AnalysisPhaseCompleteEvent.java:59 AnalysisPhaseCompleteEvent.getTopLevelTargets
+    pub fn get_top_level_target_original_labels(&self) -> &[Label] {
+        &self.top_level_target_original_labels
     }
 
     /// `getTopLevelTargets().size()`.
     pub fn get_top_level_target_count(&self) -> usize {
-        self.top_level_target_count
+        self.top_level_target_original_labels.len()
+    }
+
+    // Java: com/google/devtools/build/lib/analysis/AnalysisPhaseCompleteEvent.java:68 AnalysisPhaseCompleteEvent.getTimeInMs
+    pub fn get_time_in_ms(&self) -> i64 {
+        self.time_in_ms
     }
 }
+
+/// This event is fired from `ExecutionTool` to indicate that the execution phase of the build is
+/// starting (the path without merged analysis and execution).
+///
+/// PORT: Java carries the remaining active targets; here their labels (`getTargets()` has no
+/// reader in Bazel).
+// Java: com/google/devtools/build/lib/buildtool/buildevent/ExecutionStartingEvent.java:24 ExecutionStartingEvent
+#[derive(Debug)]
+pub struct ExecutionStartingEvent {
+    targets: Vec<Label>,
+}
+
+impl ExecutionStartingEvent {
+    /// Construct the event with a set of targets (remaining active targets).
+    // Java: com/google/devtools/build/lib/buildtool/buildevent/ExecutionStartingEvent.java:31 ExecutionStartingEvent.<init>
+    pub fn new(targets: Vec<Label>) -> ExecutionStartingEvent {
+        ExecutionStartingEvent { targets }
+    }
+
+    /// The set of active targets remaining, which is a subset of the targets in the user request.
+    // Java: com/google/devtools/build/lib/buildtool/buildevent/ExecutionStartingEvent.java:39 ExecutionStartingEvent.getTargets
+    pub fn get_targets(&self) -> &[Label] {
+        &self.targets
+    }
+}
+
+impl Postable for ExecutionStartingEvent {}
 
 /// Event that is raised when the test filtering phase is complete.
 ///

@@ -6,6 +6,7 @@
 //! `ActionExecutionValue`. Java shards the values over a fixed thread pool; here the actions are
 //! checked by a scoped pool of at most `num_threads` threads, in no particular order, and the
 //! result is sorted by the order of the scanned map's iteration. The check is not interruptible.
+// PORT: skipped, the remote output service has no `BatchStat` either (null), see below: RemoteOutputService.getBatchStatter
 //! Bazel's local output service has no `BatchStat` (`getBatchStatter()` returns null), so
 //! `batchStatJob` is not ported; `outputStatJob` is.
 
@@ -47,9 +48,19 @@ pub fn get_dirty_action_values(
     num_threads: usize,
 ) -> Vec<SkyKey> {
     if modified_output_files.is_nothing_modified() {
-        // Java: logger.atInfo "Not checking for dirty actions since nothing was modified".
+        blaze_util::server_logger::info(
+            "com.google.devtools.build.lib.skyframe.FilesystemValueChecker",
+            "getDirtyActionValues",
+            "Not checking for dirty actions since nothing was modified",
+        );
         return Vec::new();
     }
+
+    blaze_util::server_logger::info(
+        "com.google.devtools.build.lib.skyframe.FilesystemValueChecker",
+        "getDirtyActionValues",
+        "Accumulating dirty actions and batching them into shards",
+    );
 
     let action_keys: Vec<(&SkyKey, &SkyValue)> = values_map
         .iter()
@@ -102,12 +113,37 @@ pub fn get_dirty_action_values(
         }
     });
     let dirty_keys = dirty_keys.into_inner().unwrap();
-    action_keys
+    let result: Vec<SkyKey> = action_keys
         .into_iter()
         .map(|(k, _)| k)
         .filter(|k| dirty_keys.contains(*k))
         .cloned()
-        .collect()
+        .collect();
+    if result.is_empty() {
+        blaze_util::server_logger::info(
+            "com.google.devtools.build.lib.skyframe.FilesystemValueChecker",
+            "getDirtyActionValues",
+            "Completed output file stat checks, no modified outputs found",
+        );
+    } else {
+        // PORT: java-hash-order. Java's dirtyKeys is a concurrent hash set (the first ten in its
+        // iteration order); these are the first ten of the scan order.
+        blaze_util::server_logger::info(
+            "com.google.devtools.build.lib.skyframe.FilesystemValueChecker",
+            "getDirtyActionValues",
+            &format!(
+                "Completed output file stat checks, {} actions' outputs changed, first few: [{}]",
+                result.len(),
+                result
+                    .iter()
+                    .take(10)
+                    .map(|k| format!("{k:?}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        );
+    }
+    result
 }
 
 /// The exec paths of the files present now under a tree artifact's directory, against the local
@@ -338,9 +374,8 @@ mod tests {
     //! Java injects the values into an evaluator and reads `evaluator.getValues()`; here the map
     //! is built directly (the evaluation has no function to run).
     //!
-    //! Not ported yet: the tree artifact tests (`getDirtyActionValues_*TreeDirectory*`,
-    //! `*TreeFile*`, `*ArchivedFile*`, `*everythingModified*`, `*ModifiedFileSet*`,
-    //! `*nothingModified*`) and the remote metadata tests other than the materialization one.
+    //! Not ported yet: the archived tree artifact tests (`*ArchivedFile*`, `*WithArchivedFile*`)
+    //! and the remote metadata tests other than the materialization one.
 
     use std::any::Any;
     use std::fmt;
@@ -350,6 +385,7 @@ mod tests {
     use blaze_actions::actions::action_lookup::ActionLookupKey;
     use blaze_actions::{ActionLookupData, ActionLookupKeyRef, ArtifactRoot, RootType};
     use blaze_cmdline::Label;
+    use blaze_exec::actions::ActionInputRef;
     use blaze_exec::actions::action_cache_checker::{TrustAll, TrustLocalOnly};
     use blaze_exec::actions::file_artifact_value::FileContentsProxy;
     use blaze_util::profiler::Clock;
@@ -420,9 +456,30 @@ mod tests {
     }
 
     impl Fixture {
+        /// PORT: Java's `MockFileSystem` is an `InMemoryFileSystem`, whose files have a fast
+        /// digest (`InMemoryFileInfo.getFastDigest`), so the dirty check compares digests; on the
+        /// Unix file system of a temporary directory the fast digest is the file's digest (a
+        /// hook of `blaze_vfs::testing`). Without it the check falls back to the contents proxy,
+        /// whose millisecond mtime does not change when a test rewrites a file of the same size
+        /// within the same millisecond (`testDirtyActions`).
+        // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:218 MockFileSystem
         fn new() -> Fixture {
             let dir = tempfile::tempdir().unwrap();
-            let fs = UnixFileSystem::create(DigestHashFunction::Sha256);
+            let unix = UnixFileSystem::create(DigestHashFunction::Sha256);
+            let digests = unix.clone();
+            let fs = blaze_vfs::testing::FaultInjectingFileSystem::new(
+                unix,
+                blaze_vfs::testing::Hooks {
+                    get_fast_digest: Some(Box::new(move |path| {
+                        Some(
+                            digests
+                                .get_digest(&blaze_vfs::PathFragment::create(path))
+                                .map(Some),
+                        )
+                    })),
+                    ..Default::default()
+                },
+            ) as blaze_vfs::FileSystemRef;
             let root = fs.get_path(dir.path().to_str().unwrap());
             Fixture {
                 _dir: dir,
@@ -670,6 +727,491 @@ mod tests {
             )
             .is_empty()
         );
+    }
+
+    /// Records the artifacts reported as modified (Java's `modifiedOutputsCaptor`).
+    #[derive(Default)]
+    struct Receiver(std::sync::Mutex<Vec<Artifact>>);
+
+    impl ModifiedOutputsReceiver for Receiver {
+        fn report_modified_output_file(&self, _: i64, artifact: &Artifact) {
+            self.0.lock().unwrap().push(artifact.clone());
+        }
+    }
+
+    impl Receiver {
+        /// The reported exec paths, sorted (Truth's `containsExactly` ignores order).
+        fn reported(&self) -> Vec<String> {
+            let mut v: Vec<String> = self
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|a| a.get_exec_path().get_path_string().to_string())
+                .collect();
+            v.sort();
+            v
+        }
+    }
+
+    fn paths(artifacts: &[&Artifact]) -> Vec<String> {
+        let mut v: Vec<String> = artifacts
+            .iter()
+            .map(|a| a.get_exec_path().get_path_string().to_string())
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// Java's `ModifiedSetReporting`.
+    #[derive(Clone, Copy, Debug)]
+    enum ModifiedSetReporting {
+        EverythingModified,
+        EverythingDeleted,
+        SinglePath,
+    }
+
+    const MODIFIED_SET_REPORTINGS: [ModifiedSetReporting; 3] = [
+        ModifiedSetReporting::EverythingModified,
+        ModifiedSetReporting::EverythingDeleted,
+        ModifiedSetReporting::SinglePath,
+    ];
+
+    impl ModifiedSetReporting {
+        // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:868 FilesystemValueCheckerTest.ModifiedSetReporting.getModifiedFileSet
+        fn get_modified_file_set(self, path: &PathFragment) -> ModifiedFileSet {
+            match self {
+                ModifiedSetReporting::EverythingModified => ModifiedFileSet::EVERYTHING_MODIFIED,
+                ModifiedSetReporting::EverythingDeleted => ModifiedFileSet::EVERYTHING_DELETED,
+                ModifiedSetReporting::SinglePath => {
+                    ModifiedFileSet::builder().modify(path.clone()).build()
+                }
+            }
+        }
+    }
+
+    impl Fixture {
+        // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:161 FilesystemValueCheckerTest.createTreeArtifact
+        fn create_tree_artifact(&self, rel_path: &str) -> Artifact {
+            let _ = self.root.get_child("bin").create_directory();
+            let root = ArtifactRoot::as_derived_root(&self.root, RootType::OUTPUT, &["bin"]);
+            let exec_path = root.get_exec_path().get_relative_str(rel_path);
+            // ActionsTestUtil.createTreeArtifactWithGeneratingAction
+            let tree = Artifact::create_special_artifact(
+                root,
+                exec_path,
+                self.action_lookup_key.clone(),
+                blaze_actions::actions::artifact::SpecialArtifactType::TREE,
+            );
+            tree.set_generating_action_key(ActionLookupData::create(
+                self.action_lookup_key.clone(),
+                0,
+            ));
+            tree
+        }
+    }
+
+    /// `TreeFileArtifact.createTreeOutput(tree, path)` with `contents` written (Java
+    /// `FileSystemUtils.writeIsoLatin1`).
+    fn tree_file(tree: &Artifact, rel: &str, contents: &str) -> Artifact {
+        let file = Artifact::create_tree_output_str(tree, rel);
+        let path = file.get_path();
+        path.get_parent_directory()
+            .unwrap()
+            .create_directory_and_parents()
+            .unwrap();
+        write(&path, contents);
+        file
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:199 FilesystemValueCheckerTest.createMetadataFromFileSystem
+    fn metadata_from_file_system(artifact: &Artifact) -> FileArtifactValue {
+        let no_digest =
+            crate::skyframe_action_executor::file_artifact_value_for_output_check(artifact, None)
+                .unwrap();
+        FileArtifactValue::create_for_normal_file(
+            Some(artifact.get_path().get_digest().unwrap()),
+            no_digest.get_contents_proxy(),
+            no_digest.get_size(),
+        )
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:178 FilesystemValueCheckerTest.actionValueWithTreeArtifacts
+    fn action_value_with_tree_artifacts(contents: &[&Artifact]) -> SkyValue {
+        // TreeArtifactValue.newMultiBuilder(): one value per parent tree.
+        let mut trees: IndexMap<Artifact, Vec<(ActionInputRef, FileArtifactValue)>> =
+            IndexMap::new();
+        for output in contents {
+            let parent = output.get_parent().expect("a tree file artifact").clone();
+            trees.entry(parent).or_default().push((
+                blaze_exec::actions::action_adapters::artifact_input(output),
+                metadata_from_file_system(output),
+            ));
+        }
+        let tree_artifact_data = trees
+            .into_iter()
+            .map(|(tree, children)| {
+                (
+                    tree,
+                    Arc::new(TreeArtifactValue::build(children, None, None)),
+                )
+            })
+            .collect();
+        Arc::new(ActionExecutionValue::create(
+            IndexMap::new(),
+            tree_artifact_data,
+            None,
+        ))
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:1368 FilesystemValueCheckerTest.actionValueWithTreeArtifact
+    fn action_value_with_empty_tree(tree: &Artifact) -> SkyValue {
+        let mut tree_artifact_data = IndexMap::new();
+        // TreeArtifactValue.empty()
+        tree_artifact_data.insert(
+            tree.clone(),
+            Arc::new(TreeArtifactValue::build(Vec::new(), None, None)),
+        );
+        Arc::new(ActionExecutionValue::create(
+            IndexMap::new(),
+            tree_artifact_data,
+            None,
+        ))
+    }
+
+    fn dirty_with(
+        values: &HashMap<SkyKey, SkyValue>,
+        modified: &ModifiedFileSet,
+        receiver: &Receiver,
+    ) -> Vec<SkyKey> {
+        get_dirty_action_values(
+            values,
+            modified,
+            &TrustLocalOnly,
+            receiver,
+            None,
+            FSVC_THREADS_FOR_TEST,
+        )
+    }
+
+    fn sorted_keys(keys: Vec<SkyKey>) -> Vec<String> {
+        let mut v: Vec<String> = keys.iter().map(|k| format!("{k:?}")).collect();
+        v.sort();
+        v
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:903 FilesystemValueCheckerTest.getDirtyActionValues_touchedTreeDirectory_returnsEmptyDiff
+    #[test]
+    fn get_dirty_action_values_touched_tree_directory_returns_empty_diff() {
+        for touched_tree_path in ["", "subdir"] {
+            for modified_set in MODIFIED_SET_REPORTINGS {
+                let t = Fixture::new();
+                let tree = t.create_tree_artifact("tree");
+                let tree_file = tree_file(&tree, "subdir/file", "text");
+                let action_key = t.action_key(0);
+                let mut values: HashMap<SkyKey, SkyValue> = HashMap::new();
+                values.insert(action_key, action_value_with_tree_artifacts(&[&tree_file]));
+                // FileSystemUtils.touchFile
+                let touched = if touched_tree_path.is_empty() {
+                    tree.get_path()
+                } else {
+                    tree.get_path().get_relative_str(touched_tree_path)
+                };
+                touched.set_last_modified_time(-1).unwrap();
+                let receiver = Receiver::default();
+                let dirty = dirty_with(
+                    &values,
+                    &modified_set.get_modified_file_set(tree.get_exec_path()),
+                    &receiver,
+                );
+                assert!(dirty.is_empty(), "{touched_tree_path:?} {modified_set:?}");
+                assert!(receiver.reported().is_empty());
+            }
+        }
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:934 FilesystemValueCheckerTest.getDirtyActionValues_deleteEmptyTreeDirectory_returnsTreeKey
+    #[test]
+    fn get_dirty_action_values_delete_empty_tree_directory_returns_tree_key() {
+        for modified_set in MODIFIED_SET_REPORTINGS {
+            let t = Fixture::new();
+            let tree = t.create_tree_artifact("tree");
+            tree.get_path().create_directory_and_parents().unwrap();
+            let action_key = t.action_key(0);
+            let mut values: HashMap<SkyKey, SkyValue> = HashMap::new();
+            values.insert(action_key.clone(), action_value_with_empty_tree(&tree));
+            assert!(tree.get_path().delete().unwrap());
+            let receiver = Receiver::default();
+            let dirty = dirty_with(
+                &values,
+                &modified_set.get_modified_file_set(tree.get_exec_path()),
+                &receiver,
+            );
+            assert_eq!(dirty, vec![action_key], "{modified_set:?}");
+            assert_eq!(receiver.reported(), paths(&[&tree]));
+        }
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:962 FilesystemValueCheckerTest.getDirtyActionValues_treeDirectoryReplacedWithSymlink_returnsTreeKey
+    #[test]
+    fn get_dirty_action_values_tree_directory_replaced_with_symlink_returns_tree_key() {
+        let t = Fixture::new();
+        let tree = t.create_tree_artifact("tree");
+        tree.get_path().create_directory_and_parents().unwrap();
+        let action_key = t.action_key(0);
+        let mut values: HashMap<SkyKey, SkyValue> = HashMap::new();
+        values.insert(action_key.clone(), action_value_with_empty_tree(&tree));
+        let dummy_empty_dir = t.root.get_child("bin").get_child("dir");
+        dummy_empty_dir.create_directory_and_parents().unwrap();
+        assert!(tree.get_path().delete().unwrap());
+        tree.get_path()
+            .create_symbolic_link(&dummy_empty_dir)
+            .unwrap();
+        let receiver = Receiver::default();
+        let dirty = dirty_with(&values, &ModifiedFileSet::EVERYTHING_MODIFIED, &receiver);
+        assert_eq!(dirty, vec![action_key]);
+        assert_eq!(receiver.reported(), paths(&[&tree]));
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:993 FilesystemValueCheckerTest.getDirtyActionValues_modifiedTreeFile_returnsTreeKey
+    #[test]
+    fn get_dirty_action_values_modified_tree_file_returns_tree_key() {
+        for modified_set in MODIFIED_SET_REPORTINGS {
+            let t = Fixture::new();
+            let tree = t.create_tree_artifact("tree");
+            let tree_file = tree_file(&tree, "file", "text");
+            let action_key = t.action_key(0);
+            let mut values: HashMap<SkyKey, SkyValue> = HashMap::new();
+            values.insert(
+                action_key.clone(),
+                action_value_with_tree_artifacts(&[&tree_file]),
+            );
+            write(&tree_file.get_path(), "other text");
+            let receiver = Receiver::default();
+            let dirty = dirty_with(
+                &values,
+                &modified_set.get_modified_file_set(tree_file.get_exec_path()),
+                &receiver,
+            );
+            assert_eq!(dirty, vec![action_key], "{modified_set:?}");
+            assert_eq!(receiver.reported(), paths(&[&tree_file]));
+        }
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:1022 FilesystemValueCheckerTest.getDirtyActionValues_addedTreeFile_returnsTreeKey
+    #[test]
+    fn get_dirty_action_values_added_tree_file_returns_tree_key() {
+        for modified_set in MODIFIED_SET_REPORTINGS {
+            let t = Fixture::new();
+            let tree = t.create_tree_artifact("tree");
+            let tree_file = tree_file(&tree, "file1", "");
+            let action_key = t.action_key(0);
+            let mut values: HashMap<SkyKey, SkyValue> = HashMap::new();
+            values.insert(
+                action_key.clone(),
+                action_value_with_tree_artifacts(&[&tree_file]),
+            );
+            let new_file = self::tree_file(&tree, "file2", "");
+            let receiver = Receiver::default();
+            let dirty = dirty_with(
+                &values,
+                &modified_set.get_modified_file_set(new_file.get_exec_path()),
+                &receiver,
+            );
+            assert_eq!(dirty, vec![action_key], "{modified_set:?}");
+            assert_eq!(receiver.reported(), paths(&[&tree]));
+        }
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:1052 FilesystemValueCheckerTest.getDirtyActionValues_addedTreeFileToEmptyTree_returnsTreeKey
+    #[test]
+    fn get_dirty_action_values_added_tree_file_to_empty_tree_returns_tree_key() {
+        for modified_set in MODIFIED_SET_REPORTINGS {
+            let t = Fixture::new();
+            let tree = t.create_tree_artifact("tree");
+            tree.get_path().create_directory_and_parents().unwrap();
+            let action_key = t.action_key(0);
+            let mut values: HashMap<SkyKey, SkyValue> = HashMap::new();
+            values.insert(action_key.clone(), action_value_with_empty_tree(&tree));
+            let new_file = tree_file(&tree, "file", "");
+            let receiver = Receiver::default();
+            let dirty = dirty_with(
+                &values,
+                &modified_set.get_modified_file_set(new_file.get_exec_path()),
+                &receiver,
+            );
+            assert_eq!(dirty, vec![action_key], "{modified_set:?}");
+            assert_eq!(receiver.reported(), paths(&[&tree]));
+        }
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:1081 FilesystemValueCheckerTest.getDirtyActionValues_deletedTreeFile_returnsTreeKey
+    #[test]
+    fn get_dirty_action_values_deleted_tree_file_returns_tree_key() {
+        for modified_set in MODIFIED_SET_REPORTINGS {
+            let t = Fixture::new();
+            let tree = t.create_tree_artifact("tree");
+            let tree_file = tree_file(&tree, "file", "");
+            let action_key = t.action_key(0);
+            let mut values: HashMap<SkyKey, SkyValue> = HashMap::new();
+            values.insert(
+                action_key.clone(),
+                action_value_with_tree_artifacts(&[&tree_file]),
+            );
+            assert!(tree_file.get_path().delete().unwrap());
+            let receiver = Receiver::default();
+            let dirty = dirty_with(
+                &values,
+                &modified_set.get_modified_file_set(tree_file.get_exec_path()),
+                &receiver,
+            );
+            assert_eq!(dirty, vec![action_key], "{modified_set:?}");
+            assert_eq!(receiver.reported(), paths(&[&tree_file, &tree]));
+        }
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:1110 FilesystemValueCheckerTest.getDirtyActionValues_everythingModified_returnsAllKeys
+    #[test]
+    fn get_dirty_action_values_everything_modified_returns_all_keys() {
+        let t = Fixture::new();
+        let tree1 = t.create_tree_artifact("tree1");
+        let tree1_file = tree_file(&tree1, "file", "text");
+        let tree2 = t.create_tree_artifact("tree2");
+        let tree2_file = tree_file(&tree2, "file", "");
+        let (action_key1, action_key2) = (t.action_key(0), t.action_key(1));
+        let mut values: HashMap<SkyKey, SkyValue> = HashMap::new();
+        values.insert(
+            action_key1.clone(),
+            action_value_with_tree_artifacts(&[&tree1_file]),
+        );
+        values.insert(
+            action_key2.clone(),
+            action_value_with_tree_artifacts(&[&tree2_file]),
+        );
+        write(&tree1_file.get_path(), "new text");
+        assert!(tree2_file.get_path().delete().unwrap());
+        let receiver = Receiver::default();
+        let dirty = dirty_with(&values, &ModifiedFileSet::EVERYTHING_MODIFIED, &receiver);
+        assert_eq!(
+            sorted_keys(dirty),
+            sorted_keys(vec![action_key1, action_key2])
+        );
+        assert_eq!(
+            receiver.reported(),
+            paths(&[&tree1_file, &tree2, &tree2_file])
+        );
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:1147 FilesystemValueCheckerTest.getDirtyActionValues_changedFileNotInModifiedSet_returnsKeysFromSetOnly
+    #[test]
+    fn get_dirty_action_values_changed_file_not_in_modified_set_returns_keys_from_set_only() {
+        for report_first in [false, true] {
+            let t = Fixture::new();
+            let tree1 = t.create_tree_artifact("tree1");
+            let tree1_file = tree_file(&tree1, "file", "text");
+            let tree2 = t.create_tree_artifact("tree2");
+            let tree2_file = tree_file(&tree2, "file", "");
+            let (action_key1, action_key2) = (t.action_key(0), t.action_key(1));
+            let mut values: HashMap<SkyKey, SkyValue> = HashMap::new();
+            values.insert(
+                action_key1.clone(),
+                action_value_with_tree_artifacts(&[&tree1_file]),
+            );
+            values.insert(
+                action_key2.clone(),
+                action_value_with_tree_artifacts(&[&tree2_file]),
+            );
+            write(&tree1_file.get_path(), "new text");
+            assert!(tree2_file.get_path().delete().unwrap());
+            let reported_file = if report_first {
+                &tree1_file
+            } else {
+                &tree2_file
+            };
+            let receiver = Receiver::default();
+            let dirty = dirty_with(
+                &values,
+                &ModifiedFileSet::builder()
+                    .modify(reported_file.get_exec_path().clone())
+                    .build(),
+                &receiver,
+            );
+            assert_eq!(
+                dirty,
+                vec![if report_first {
+                    action_key1
+                } else {
+                    action_key2
+                }]
+            );
+            if report_first {
+                assert_eq!(receiver.reported(), paths(&[&tree1_file]));
+            } else {
+                assert_eq!(receiver.reported(), paths(&[&tree2_file, &tree2]));
+            }
+        }
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:1189 FilesystemValueCheckerTest.getDirtyActionValues_middleFileSkippedInModifiedFileSet_returnsKeysFromSetOnly
+    #[test]
+    fn get_dirty_action_values_middle_file_skipped_in_modified_file_set_returns_keys_from_set_only()
+    {
+        let t = Fixture::new();
+        let tree_a = t.create_tree_artifact("a_tree");
+        let tree_a_file = tree_file(&tree_a, "file", "");
+        let tree_b = t.create_tree_artifact("b_tree");
+        let tree_b_file = tree_file(&tree_b, "file", "");
+        let tree_c = t.create_tree_artifact("c_tree");
+        let tree_c_file = tree_file(&tree_c, "file", "");
+        let (k1, k2, k3) = (t.action_key(0), t.action_key(1), t.action_key(2));
+        let mut values: HashMap<SkyKey, SkyValue> = HashMap::new();
+        values.insert(
+            k1.clone(),
+            action_value_with_tree_artifacts(&[&tree_a_file]),
+        );
+        values.insert(
+            k2.clone(),
+            action_value_with_tree_artifacts(&[&tree_b_file]),
+        );
+        values.insert(
+            k3.clone(),
+            action_value_with_tree_artifacts(&[&tree_c_file]),
+        );
+        assert!(tree_a_file.get_path().delete().unwrap());
+        assert!(tree_b_file.get_path().delete().unwrap());
+        assert!(tree_c_file.get_path().delete().unwrap());
+        let receiver = Receiver::default();
+        let dirty = dirty_with(
+            &values,
+            &ModifiedFileSet::builder()
+                .modify(tree_a_file.get_exec_path().clone())
+                .modify(tree_c_file.get_exec_path().clone())
+                .build(),
+            &receiver,
+        );
+        assert_eq!(sorted_keys(dirty), sorted_keys(vec![k1, k3]));
+        assert_eq!(
+            receiver.reported(),
+            paths(&[&tree_a_file, &tree_a, &tree_c_file, &tree_c])
+        );
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:1238 FilesystemValueCheckerTest.getDirtyActionValues_nothingModified_returnsEmptyDiff
+    #[test]
+    fn get_dirty_action_values_nothing_modified_returns_empty_diff() {
+        let t = Fixture::new();
+        let tree = t.create_tree_artifact("tree");
+        let tree_file = tree_file(&tree, "file", "");
+        let mut values: HashMap<SkyKey, SkyValue> = HashMap::new();
+        values.insert(
+            t.action_key(0),
+            action_value_with_tree_artifacts(&[&tree_file]),
+        );
+        assert!(tree_file.get_path().delete().unwrap());
+        let receiver = Receiver::default();
+        let dirty = dirty_with(&values, &ModifiedFileSet::nothing_modified(), &receiver);
+        assert!(dirty.is_empty());
+        assert!(receiver.reported().is_empty());
     }
 
     fn sha2_digest(data: &[u8]) -> Vec<u8> {

@@ -120,6 +120,7 @@ pub(crate) enum BcOpcode {
     ArrayIndex2,
     PossibleGc,
     DebugMark, // BLAZE PATCH 0070
+    Steps, // BLAZE PATCH 0074
     End,
 }
 

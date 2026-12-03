@@ -394,7 +394,8 @@ pub enum TestCaseKind {
 /// The evaluator and the configurations of the current state.
 struct ExecutorState {
     executor: SkyframeExecutor,
-    target_config: Arc<BuildConfigurationValue>,
+    /// `None` in loading-only mode ([`BuildViewTestCase::use_loading_only_mode`]).
+    target_config: Option<Arc<BuildConfigurationValue>>,
     /// `None` for [`TestCaseKind::Configuration`], which creates exec configurations on request.
     exec_config: Option<Arc<BuildConfigurationValue>>,
     /// The options the configurations were created from (`AnalysisTestCase.buildOptions`).
@@ -452,6 +453,8 @@ pub struct BuildViewTestCase {
     /// `AnalysisTestCase.defaultFlags()` (overridable, e.g. `WithKeepGoing`).
     default_flags: FlagBuilder,
     state: Option<ExecutorState>,
+    /// See [`Self::use_loading_only_mode`].
+    loading_only: bool,
     /// `AnalysisTestCase.analysisResult`.
     analysis_result: Option<AnalysisResult>,
 }
@@ -536,6 +539,7 @@ impl BuildViewTestCase {
                 .with(Flag::CpuK8)
                 .with(Flag::ProductSpecificFlags),
             state: None,
+            loading_only: false,
             analysis_result: None,
         };
         // useConfiguration()
@@ -917,6 +921,22 @@ impl BuildViewTestCase {
         self.invalidate_packages();
     }
 
+    /// Loading-only mode: the executor is built without configurations, as Java's
+    /// `SkyframeQueryHelper` builds its `SkyframeExecutor` (it loads packages and evaluates
+    /// target patterns, and never creates a `BuildConfigurationValue`). A workspace without
+    /// `@platforms//host` (`AbstractQueryTest.useReducedSetOfRules`) loads in this mode, where
+    /// creating the target configuration would fail. [`Self::get_target_configuration`] and the
+    /// analysis methods fail in this mode.
+    ///
+    /// PORT: Java's query helper is not a `BuildViewTestCase`; Blaze's query helper
+    /// (blaze_query_testing) is built on this harness, and this mode is the part of it Java's
+    /// helper has.
+    // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/SkyframeQueryHelper.java:86 SkyframeQueryHelper.setUp
+    pub fn use_loading_only_mode(&mut self) {
+        self.loading_only = true;
+        self.invalidate_executor();
+    }
+
     fn invalidate_executor(&mut self) {
         if let Some(state) = self.state.take() {
             state.executor.after_command();
@@ -1176,6 +1196,17 @@ impl BuildViewTestCase {
             executor.after_command();
             executor = self.new_executor(&options, &build_options);
         }
+        if self.loading_only {
+            self.state = Some(ExecutorState {
+                executor,
+                target_config: None,
+                exec_config: None,
+                build_options,
+                options,
+            });
+            self.check_fail_fast();
+            return Ok(());
+        }
         // Java: createConfiguration.
         let target_config =
             executor.create_configuration(self.event_handler(), build_options.clone(), false)?;
@@ -1197,7 +1228,7 @@ impl BuildViewTestCase {
         };
         self.state = Some(ExecutorState {
             executor,
-            target_config,
+            target_config: Some(target_config),
             exec_config,
             build_options,
             options,
@@ -1219,7 +1250,10 @@ impl BuildViewTestCase {
     /// `getTargetConfiguration()`.
     // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:1924 BuildViewTestCase.getTargetConfiguration
     pub fn get_target_configuration(&mut self) -> Arc<BuildConfigurationValue> {
-        self.state().target_config.clone()
+        self.state()
+            .target_config
+            .clone()
+            .expect("the target configuration (none in loading-only mode)")
     }
 
     /// `getExecConfiguration()`.
@@ -1943,7 +1977,12 @@ impl BuildViewTestCase {
             report_incompatible_targets: true,
             include_execution_phase: false,
         };
-        let build_options = state.target_config.get_options().clone();
+        let build_options = state
+            .target_config
+            .as_ref()
+            .expect("the target configuration (none in loading-only mode)")
+            .get_options()
+            .clone();
         // Java passes AnalysisTestUtil.TOP_LEVEL_ARTIFACT_CONTEXT (output groups
         // OutputGroupInfo.DEFAULT_GROUPS) to BuildView.update as `topLevelOptions`.
         // PORT: Blaze's BuildView.update reads it from the executor (see

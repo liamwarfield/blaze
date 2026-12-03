@@ -458,7 +458,8 @@ pub struct LogFileEntry {
 #[derive(Debug, Default)]
 pub struct BuildToolLogCollection {
     direct_values: Vec<(String, Vec<u8>)>,
-    future_uris: Vec<(String, String)>,
+    /// `Ok(uri)`, or `Err(toString of the exception)` for a future that failed.
+    future_uris: Vec<(String, Result<String, String>)>,
     local_files: Vec<LogFileEntry>,
     frozen: bool,
 }
@@ -489,7 +490,18 @@ impl BuildToolLogCollection {
     // Java: com/google/devtools/build/lib/buildtool/BuildResult.java:320 BuildToolLogCollection.addUri
     pub fn add_uri(&mut self, name: &str, uri: &str) -> &mut Self {
         check_state!(!self.frozen);
-        self.future_uris.push((name.to_string(), uri.to_string()));
+        self.future_uris
+            .push((name.to_string(), Ok(uri.to_string())));
+        self
+    }
+
+    /// `addUriFuture(name, uriFuture)` of a future that failed with an `IOException` whose
+    /// message is `failure` (`EMPTY_UPLOAD.uriFuture()`: `No available uploader`).
+    // Java: com/google/devtools/build/lib/buildtool/BuildResult.java:327 BuildToolLogCollection.addUriFuture
+    pub fn add_failed_uri_future(&mut self, name: &str, failure: &str) -> &mut Self {
+        check_state!(!self.frozen);
+        self.future_uris
+            .push((name.to_string(), Err(failure.to_string())));
         self
     }
 
@@ -532,8 +544,8 @@ impl BuildToolLogCollection {
         &self.direct_values
     }
 
-    /// The URIs (name, uri) in insertion order.
-    pub fn get_uris(&self) -> &[(String, String)] {
+    /// The URIs (name, uri or failure) in insertion order.
+    pub fn get_uris(&self) -> &[(String, Result<String, String>)] {
         &self.future_uris
     }
 

@@ -189,6 +189,7 @@ impl ImportantOutputHandler for MockImportantOutputHandler {
         false
     }
 
+    // PORT: skipped, no caller at the pin (the mock's other handler methods): LostImportantOutputHandlerModule.MockImportantOutputHandler.processRunfilesAndGetLostArtifacts, LostImportantOutputHandlerModule.MockImportantOutputHandler.processTestOutputs, LostImportantOutputHandlerModule.MockImportantOutputHandler.processWorkspaceStatusOutputs, LostImportantOutputHandlerModule.MockImportantOutputHandler.processTooLargeStdoutErr
     /// PORT: Blaze's `processOutputsAndGetLostArtifacts` also passes the runfiles trees of the
     /// metadata provider (the remote handler reads them); Java's mock sees only the important
     /// outputs. (`processRunfilesAndGetLostArtifacts`, `processTestOutputs`,

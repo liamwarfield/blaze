@@ -1718,6 +1718,7 @@ fn cleanup_values(
         .map(|c| c.expect("slot after first_index"))
         .collect();
     // Java: ConfiguredTargetAndData.SPLIT_DEP_ORDERING
+    // Java: com/google/devtools/build/lib/skyframe/ConfiguredTargetAndData.java:348 ConfiguredTargetAndData.SplitDependencyComparator.compare
     result.sort_by(|o1, o2| {
         let first = o1.get_configuration().expect("split configuration");
         let second = o2.get_configuration().expect("split configuration");

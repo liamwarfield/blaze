@@ -55,6 +55,7 @@ impl Converter for AutoCpuConverter {
     fn convert(&self, input: Option<&str>, _: Option<&ConversionContext>) -> ConvResult {
         Ok(Some(Value::new(self.convert_cpu(non_null(input))?)))
     }
+    // Java: com/google/devtools/build/lib/analysis/config/AutoCpuConverter.java:68 AutoCpuConverter.getTypeDescription
     fn get_type_description(&self) -> String {
         "a string".into()
     }

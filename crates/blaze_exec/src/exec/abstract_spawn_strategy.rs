@@ -187,6 +187,9 @@ impl AbstractSpawnStrategy {
                             spawn_result.clone(),
                             start_time,
                             spawn_identifier,
+                        )
+                        .with_input_metadata_provider(
+                            action_execution_context.get_shared_input_metadata_provider(),
                         ),
                     ));
                     if cache_handle.will_store() {

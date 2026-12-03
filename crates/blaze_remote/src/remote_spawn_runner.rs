@@ -1,8 +1,6 @@
 //! Port of `lib/remote/RemoteSpawnRunner.java`: a client for the remote execution service.
 //!
 //! PORT notes for the whole file:
-//! - Profiling (`Profiler`, `profileAccounting`, `logProfileTask`) is skipped (PORTING.md:
-//!   profiling).
 //! - `catch (CredentialHelperException e)` is `utils::credential_helper_exception_of(&e)` on the
 //!   `IOException` (Java `instanceof`: the error itself, not a cause).
 //! - `SpawnRunner::exec` has no `IOException` channel: an `IOException` that Java's `exec` throws
@@ -35,6 +33,7 @@ use blaze_protos::JavaMessage;
 use blaze_protos::failure_details::{self, FailureDetail, failure_detail};
 use blaze_protos::google::protobuf::{Any, Timestamp};
 use blaze_util::ExitCode;
+use blaze_util::profiler::{Profiler, ProfilerTask};
 use blaze_vfs::Path;
 use prost::Message as _;
 
@@ -384,18 +383,21 @@ impl RemoteSpawnRunner {
         // setParseTime(totalTime.elapsed())
         spawn_metrics.parse_time_in_ms = to_ms(total_time.elapsed());
 
-        // PORT: skipped, profiling (`Profiler prof = Profiler.instance()`).
+        let prof = Profiler::instance();
         let lookup: Result<Option<SpawnResult>, SpawnCacheError> = 'try_: {
             context.report(spawn_checking_cache_event());
 
             // Try to lookup the action in the action cache.
-            let cached_result: Option<RemoteActionResult> = if accept_cached_result {
-                match self.remote_execution_service.lookup_cache(&action) {
-                    Ok(cached_result) => cached_result,
-                    Err(e) => break 'try_ Err(e.into()),
+            let cached_result: Option<RemoteActionResult> = {
+                let _c = prof.profile(ProfilerTask::REMOTE_CACHE_CHECK, "check cache hit");
+                if accept_cached_result {
+                    match self.remote_execution_service.lookup_cache(&action) {
+                        Ok(cached_result) => cached_result,
+                        Err(e) => break 'try_ Err(e.into()),
+                    }
+                } else {
+                    None
                 }
-            } else {
-                None
             };
 
             if let Some(cached_result) = cached_result {
@@ -497,8 +499,8 @@ impl RemoteSpawnRunner {
             self.retrier.execute(|| -> io::Result<SpawnResult> {
                 threw_status_runtime_exception.store(false, Ordering::SeqCst);
                 // Upload the command and all the inputs into the remote cache.
-                // PORT: skipped, profiling (`prof.profile(UPLOAD_TIME, "upload missing inputs")`).
                 {
+                    let _c = prof.profile(ProfilerTask::UPLOAD_TIME, "upload missing inputs");
                     let network_time_start = action.get_network_time().get_duration();
                     let upload_time = Stopwatch::create_started();
                     // Upon retry, we force upload inputs
@@ -541,13 +543,17 @@ impl RemoteSpawnRunner {
                 context.report(spawn_scheduling_event());
 
                 let reporter = ExecutingStatusReporter::new(context);
-                // PORT: skipped, profiling (`clampTimeNanos`, `prof.profile(REMOTE_EXECUTION,
-                // "execute remotely")`).
-                let result: RemoteActionResult = self.remote_execution_service.execute_remotely(
-                    &action,
-                    use_cached_result.load(Ordering::SeqCst),
-                    &reporter,
-                )?;
+                // See comment in log_profile_task.
+                let clamp_time_nanos: i64;
+                let result: RemoteActionResult = {
+                    let _c = prof.profile(ProfilerTask::REMOTE_EXECUTION, "execute remotely");
+                    clamp_time_nanos = Profiler::nano_time_maybe();
+                    self.remote_execution_service.execute_remotely(
+                        &action,
+                        use_cached_result.load(Ordering::SeqCst),
+                        &reporter,
+                    )?
+                };
                 // In case of replies from server contains metadata, but none of them has EXECUTING
                 // status.
                 // It's already late at this stage, but we should at least report once.
@@ -586,20 +592,21 @@ impl RemoteSpawnRunner {
                     result.success(),
                 );
 
-                // PORT: skipped, profiling (`profileAccounting(clampTimeNanos,
-                // result.getExecutionMetadata())`).
+                profile_accounting(clamp_time_nanos, &result.get_execution_metadata());
                 Self::spawn_metrics_accounting(
                     &mut spawn_metrics,
                     &result.get_execution_metadata(),
                 );
 
-                // PORT: skipped, profiling (`prof.profile(REMOTE_DOWNLOAD, "download server logs")`).
-                self.maybe_download_server_logs(
-                    &action,
-                    result
-                        .get_response()
-                        .expect("the result of executeRemotely has a response"),
-                )?;
+                {
+                    let _c = prof.profile(ProfilerTask::REMOTE_DOWNLOAD, "download server logs");
+                    self.maybe_download_server_logs(
+                        &action,
+                        result
+                            .get_response()
+                            .expect("the result of executeRemotely has a response"),
+                    )?;
+                }
 
                 match self.download_and_finalize_spawn_result(
                     &action,
@@ -722,10 +729,12 @@ impl RemoteSpawnRunner {
         let network_time_start = network_time();
         let mut fetch_time = Stopwatch::create_started();
 
-        // PORT: skipped, profiling (`profile(REMOTE_DOWNLOAD, "download outputs")`).
-        let in_memory_output = self
-            .remote_execution_service
-            .download_outputs(action, result)?;
+        let in_memory_output = {
+            let _c =
+                Profiler::instance().profile(ProfilerTask::REMOTE_DOWNLOAD, "download outputs");
+            self.remote_execution_service
+                .download_outputs(action, result)?
+        };
 
         fetch_time.stop();
         total_time.stop();
@@ -1106,4 +1115,109 @@ impl SpawnRunner for RemoteSpawnRunner {
     fn get_name(&self) -> String {
         "remote".to_string()
     }
+}
+
+// Java: com/google/devtools/build/lib/remote/RemoteSpawnRunner.java:359 RemoteSpawnRunner.profileAccounting
+fn profile_accounting(clamp_time_nanos: i64, executed_action_metadata: &ExecutedActionMetadata) {
+    let converter = blaze_events::blaze_clock::create_millis_since_epoch_to_nanos_converter(
+        &*blaze_events::blaze_clock::instance(),
+    );
+    let m = executed_action_metadata;
+    let spans = [
+        (
+            &m.queued_timestamp,
+            &m.worker_start_timestamp,
+            ProfilerTask::REMOTE_QUEUE,
+            "queue",
+        ),
+        (
+            &m.worker_start_timestamp,
+            &m.input_fetch_start_timestamp,
+            ProfilerTask::REMOTE_SETUP,
+            "pre-fetch",
+        ),
+        (
+            &m.input_fetch_start_timestamp,
+            &m.input_fetch_completed_timestamp,
+            ProfilerTask::FETCH,
+            "fetch",
+        ),
+        (
+            &m.input_fetch_completed_timestamp,
+            &m.execution_start_timestamp,
+            ProfilerTask::REMOTE_SETUP,
+            "pre-execute",
+        ),
+        (
+            &m.execution_start_timestamp,
+            &m.execution_completed_timestamp,
+            ProfilerTask::REMOTE_PROCESS_TIME,
+            "execute",
+        ),
+        (
+            &m.execution_completed_timestamp,
+            &m.output_upload_start_timestamp,
+            ProfilerTask::REMOTE_SETUP,
+            "pre-upload",
+        ),
+        (
+            &m.output_upload_start_timestamp,
+            &m.output_upload_completed_timestamp,
+            ProfilerTask::UPLOAD_TIME,
+            "upload",
+        ),
+    ];
+    let seconds_and_nanos =
+        |t: &Option<blaze_protos::google::protobuf::Timestamp>| t.as_ref().map(seconds_nanos);
+    for (start, end, type_, description) in spans {
+        log_profile_task(
+            &converter,
+            seconds_and_nanos(start),
+            seconds_and_nanos(end),
+            clamp_time_nanos,
+            type_,
+            description,
+        );
+    }
+}
+
+/// The seconds and nanos of a `Timestamp`.
+fn seconds_nanos(t: &blaze_protos::google::protobuf::Timestamp) -> (i64, i32) {
+    (t.seconds, t.nanos)
+}
+
+/// `Timestamps.toMillis(timestamp)` (an unset field is the default `Timestamp`, 0).
+fn timestamp_to_millis(timestamp: Option<(i64, i32)>) -> i64 {
+    let (seconds, nanos) = timestamp.unwrap_or((0, 0));
+    seconds
+        .checked_mul(1000)
+        .and_then(|millis| millis.checked_add(i64::from(nanos) / 1_000_000))
+        .expect("ArithmeticException: overflow")
+}
+
+// Java: com/google/devtools/build/lib/remote/RemoteSpawnRunner.java:415 RemoteSpawnRunner.logProfileTask
+fn log_profile_task(
+    converter: &dyn Fn(i64) -> i64,
+    start: Option<(i64, i32)>,
+    end: Option<(i64, i32)>,
+    clamp_time_nanos: i64,
+    type_: ProfilerTask,
+    description: &str,
+) {
+    // If the remote execution request is deduped against an earlier request for the same action,
+    // the start and end times may predate the start of the execution on our side. To avoid
+    // confusion, clamp them so that they nest inside the parent profile span.
+    let start_time_nanos = converter(timestamp_to_millis(start));
+    let end_time_nanos = converter(timestamp_to_millis(end));
+    if end_time_nanos <= clamp_time_nanos {
+        // Span lies entirely outside the parent.
+        return;
+    }
+    let start_time_nanos = start_time_nanos.max(clamp_time_nanos);
+    Profiler::instance().log_simple_task_start_stop(
+        start_time_nanos,
+        end_time_nanos,
+        type_,
+        description,
+    );
 }

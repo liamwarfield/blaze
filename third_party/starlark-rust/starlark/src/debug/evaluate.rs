@@ -124,6 +124,19 @@ impl<'v> Evaluator<'v, '_, '_> {
         statements: AstModule, // BLAZE PATCH 0072
         module_globals: Option<&[(String, Value<'v>)]>, // BLAZE PATCH 0072
     ) -> crate::Result<(Value<'v>, Vec<(String, Value<'v>)>)> { // BLAZE PATCH 0072
+        self.eval_statements_in_module_with_extra(statements, module_globals, None) // BLAZE PATCH 0072
+    } // BLAZE PATCH 0072
+
+    /// BLAZE PATCH 0072: [`Evaluator::eval_statements_in_module`] with another module's globals
+    /// and its extra value (Java: its client data), which is the executing module's extra value
+    /// while the statements run: a function they define belongs to that module (patch 0067,
+    /// Java `StarlarkFunction.repr`, `<function f from CLIENT_DATA>`).
+    pub fn eval_statements_in_module_with_extra( // BLAZE PATCH 0072
+        &mut self, // BLAZE PATCH 0072
+        statements: AstModule, // BLAZE PATCH 0072
+        module_globals: Option<&[(String, Value<'v>)]>, // BLAZE PATCH 0072
+        module_extra: Option<Value<'v>>, // BLAZE PATCH 0072
+    ) -> crate::Result<(Value<'v>, Vec<(String, Value<'v>)>)> { // BLAZE PATCH 0072
         self.disable_gc(); // BLAZE PATCH 0072
         let globals = self.top_frame_def_info_for_debugger()?.globals; // BLAZE PATCH 0072
         let Some(module_globals) = module_globals else { // BLAZE PATCH 0072
@@ -140,7 +153,11 @@ impl<'v> Evaluator<'v, '_, '_> {
         for (name, value) in module_globals { // BLAZE PATCH 0072
             self.module_env.set(name, *value); // BLAZE PATCH 0072
         } // BLAZE PATCH 0072
+        let executing_extra = module_extra.map(|e| self.module_env.replace_extra_value(Some(e))); // BLAZE PATCH 0072
         let res = self.eval_module(statements, &globals); // BLAZE PATCH 0072
+        if let Some(extra) = executing_extra { // BLAZE PATCH 0072
+            self.module_env.replace_extra_value(extra); // BLAZE PATCH 0072
+        } // BLAZE PATCH 0072
         // The given module's globals after the statements.
         let names = self.module_env.mutable_names().all_names_and_slots(); // BLAZE PATCH 0072
         let mut after: Vec<(String, Value<'v>)> = Vec::new(); // BLAZE PATCH 0072

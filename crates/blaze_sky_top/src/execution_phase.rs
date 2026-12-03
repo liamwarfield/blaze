@@ -117,6 +117,29 @@ pub fn prepare_execution(
         {
             contexts.register_raw(type_id, ctx);
         }
+        // The Java names of those registrations (ExecutionTool's SpawnStrategyResolver and
+        // SymlinkTreeStrategy, StandaloneModule's FileWriteStrategy and
+        // LocalTemplateExpansionStrategy), for ModuleActionContextRegistry.logActionContexts.
+        for (identifying_type, context) in [
+            (
+                "class com.google.devtools.build.lib.exec.SpawnStrategyResolver",
+                "SpawnStrategyResolver",
+            ),
+            (
+                "interface com.google.devtools.build.lib.analysis.actions.FileWriteActionContext",
+                "FileWriteStrategy",
+            ),
+            (
+                "interface com.google.devtools.build.lib.analysis.actions.TemplateExpansionContext",
+                "LocalTemplateExpansionStrategy",
+            ),
+            (
+                "interface com.google.devtools.build.lib.analysis.actions.SymlinkTreeActionContext",
+                "SymlinkTreeStrategy",
+            ),
+        ] {
+            contexts.note_java_registration(identifying_type, context);
+        }
         // Java: com/google/devtools/build/lib/bazel/BazelWorkspaceStatusModule.java BazelWorkspaceStatusModule.registerActionContexts
         use blaze_exec::analysis::actions::bazel_workspace_status_module as ws;
         let status: Arc<dyn ws::WorkspaceStatusActionContext> =
@@ -130,6 +153,10 @@ pub fn prepare_execution(
             ));
         let (type_id, ctx) = ws::workspace_status_context_entry(status);
         contexts.register_raw(type_id, ctx);
+        contexts.note_java_registration(
+            "interface com.google.devtools.build.lib.analysis.WorkspaceStatusAction$Context",
+            "BazelWorkspaceStatusActionContext",
+        );
         // Java: CppIncludeExtractionContext / CppIncludeScanningContext (BazelRulesModule).
         for (type_id, ctx) in blaze_rules::executable_actions::executable_action_contexts(
             artifact_factory.clone(),
@@ -142,6 +169,26 @@ pub fn prepare_execution(
                 .get_relative_str(&format!("{}-out", services.directories.product_name)),
         ) {
             contexts.register_raw(type_id, ctx);
+        }
+        // BazelRulesModule's CppIncludeExtractionContextImpl, IncludeScanningModule's
+        // CppIncludeScanningContextImpl, BazelRulesModule's JavaCompileActionContext.
+        // PORT: IncludeScanningModule's SwigIncludeScanningContextImpl is not registered (no rule
+        // of Bazel's creates a swig action), so its record is missing.
+        for (identifying_type, context) in [
+            (
+                "interface com.google.devtools.build.lib.rules.cpp.CppIncludeExtractionContext",
+                "CppIncludeExtractionContextImpl",
+            ),
+            (
+                "interface com.google.devtools.build.lib.rules.cpp.CppIncludeScanningContext",
+                "CppIncludeScanningContextImpl",
+            ),
+            (
+                "class com.google.devtools.build.lib.rules.java.JavaCompileActionContext",
+                "JavaCompileActionContext",
+            ),
+        ] {
+            contexts.note_java_registration(identifying_type, context);
         }
         if let Err(e) = (setup.register_contexts)(contexts, env) {
             *registration_error.lock() = Some(e);

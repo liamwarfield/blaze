@@ -362,12 +362,29 @@ const ROWS: &[(&str, i32, &str, Expectation, bool)] = &[
     ("(?:(?>a)|(?>a/b))", 0, "xa/b", Ok((Some((1, 2)), false)), false),
     ("(?:(?>^c)|(?>_test$)|(?>a/b))", 0, "foo_test", Ok((Some((3, 8)), false)), false),
     ("(?:(?>^c)|(?>_test$)|(?>a/b))", 0, "abc", Ok((None, false)), false),
-    ("(?>a*)a", 0, "aaa", Ok((None, false)), true),
-    ("a*+a", 0, "aaa", Ok((None, false)), true),
-    ("(?>a)+", 0, "aa", Ok((Some((0, 2)), true)), true),
-    ("(?:(?>a)b)", 0, "ab", Ok((Some((0, 2)), true)), true),
-    ("(?>ab|a)c", 0, "abc", Ok((Some((0, 3)), true)), true),
-    ("a++b", 0, "aab", Ok((Some((0, 3)), true)), true),
+    ("(?>a*)a", 0, "aaa", Ok((None, false)), false),
+    ("a*+a", 0, "aaa", Ok((None, false)), false),
+    ("(?>a)+", 0, "aa", Ok((Some((0, 2)), true)), false),
+    ("(?:(?>a)b)", 0, "ab", Ok((Some((0, 2)), true)), false),
+    ("(?>ab|a)c", 0, "abc", Ok((Some((0, 3)), true)), false),
+    ("(?>a|ab)c", 0, "abc", Ok((None, false)), false),
+    ("(?>a|ab)c", 0, "ac abc", Ok((Some((0, 2)), false)), false),
+    ("a++b", 0, "aab", Ok((Some((0, 3)), true)), false),
+    ("x(?:a|b)?+b", 0, "xab", Ok((Some((0, 3)), true)), false),
+    ("x(?:a|b)?+b", 0, "xb", Ok((None, false)), false),
+    ("a{1,2}+a", 0, "aaa", Ok((Some((0, 3)), true)), false),
+    ("a{1,2}+a", 0, "aaaa", Ok((Some((0, 3)), false)), false),
+    ("(?>a+|b)*c", 0, "aabac", Ok((Some((0, 5)), true)), false),
+    ("(?:a|ab)++c", 0, "ababc", Ok((None, false)), false),
+    ("a*?+b", 0, "aab", Err("Dangling meta character '+' near index 3\u{a}a*?+b\u{a}   ^"), false),
+    ("\\bfoo(?=_)", 0, "a foo_ foox", Ok((Some((2, 5)), false)), false),
+    ("\\Bfoo(?=_)", 0, "xfoo_ foo_", Ok((Some((1, 4)), false)), false),
+    ("(?<=\\b)x", 0, "ax x", Ok((Some((3, 4)), false)), false),
+    ("x\\b(?!y)", 0, "xy x x", Ok((Some((3, 4)), false)), false),
+    ("(?i)\\bFOO(?=_)", 0, "a foo_", Ok((Some((2, 5)), false)), false),
+    ("\\b(?<=a{1,2})", 0, "aa b", Ok((Some((2, 2)), false)), false),
+    ("(?U)\\b\u{e9}(?=x)", 0, "a \u{e9}x", Ok((Some((2, 3)), false)), false),
+    ("\\b\u{e9}(?=x)", 0, "a \u{e9}x", Ok((None, false)), false),
     ("(?!Genrule).*", 0, "Genrule", Ok((Some((1, 7)), false)), false),
     ("(?!Genrule).*", 0, "CppCompile", Ok((Some((0, 10)), true)), false),
     ("(?!CppCompile).*", 0, "CppCompile", Ok((Some((1, 10)), false)), false),
@@ -431,16 +448,37 @@ const ROWS: &[(&str, i32, &str, Expectation, bool)] = &[
     ("(?<=..)x", 0, "a\u{1f600}x", Ok((None, false)), true),
     ("(?<=[a-c])x", 0, "\u{1f600}bx", Ok((Some((2, 3)), false)), true),
     ("(?<=a+)b", 0, "\u{1f600}ab", Ok((Some((2, 3)), false)), false),
-    ("(a)\\1", 0, "aa", Ok((Some((0, 2)), true)), true),
-    ("\\1", 0, "x", Ok((None, false)), true),
-    ("(?<n>a)\\k<n>", 0, "aa", Ok((Some((0, 2)), true)), true),
+    ("(a)\\1", 0, "aa", Ok((Some((0, 2)), true)), false),
+    ("\\1", 0, "x", Ok((None, false)), false),
+    ("(?<n>a)\\k<n>", 0, "aa", Ok((Some((0, 2)), true)), false),
+    ("(a|b)\\1", 0, "abba", Ok((Some((1, 3)), false)), false),
+    ("(a)?b\\1", 0, "b", Ok((None, false)), false),
+    ("(a*)b\\1", 0, "aabaa", Ok((Some((0, 5)), true)), false),
+    ("(a*)b\\1", 0, "aaba", Ok((Some((1, 4)), false)), false),
+    ("(\\w+) \\1", 0, "hello hello world", Ok((Some((0, 11)), false)), false),
+    ("\\1(a)", 0, "aa", Ok((None, false)), false),
+    ("(a)|\\1b", 0, "b", Ok((None, false)), false),
+    ("((a)|b)+\\2", 0, "aba", Ok((Some((0, 3)), true)), false),
+    ("((a)|b)+\\2", 0, "abb", Ok((None, false)), false),
+    ("(?<x>ab)c\\k<x>", 0, "abcab", Ok((Some((0, 5)), true)), false),
+    ("(a)(?=\\1)", 0, "aa", Ok((Some((0, 1)), false)), false),
+    ("(?<=(a))\\1", 0, "aa", Ok((Some((1, 2)), false)), false),
+    ("(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)\\10", 0, "abcdefghijj", Ok((Some((0, 11)), true)), false),
+    ("(a)\\10", 0, "aa0", Ok((Some((0, 3)), true)), false),
+    ("(a)(?>\\1+)a", 0, "aaaa", Ok((None, false)), false),
+    ("(?i)(a)\\1", 0, "aA", Ok((Some((0, 2)), true)), true),
+    ("(?<=(a)|bc)\\1", 0, "aa", Ok((Some((1, 2)), false)), true),
     ("\\k<n>", 0, "a", Err("named capturing group <n> does not exist near index 4\u{a}\\k<n>\u{a}    ^"), false),
     ("\\kn", 0, "a", Err("\\k is not followed by '<' for named capturing group near index 2\u{a}\\kn\u{a}  ^"), false),
     ("a(?=b)", 0, "ab", Ok((Some((0, 1)), false)), false),
     ("a(?!b)", 0, "ac", Ok((Some((0, 1)), false)), false),
     ("(?<=a)b", 0, "ab", Ok((Some((1, 2)), false)), false),
     ("(?<!a)b", 0, "cb", Ok((Some((1, 2)), false)), false),
-    ("\\G", 0, "a", Ok((Some((0, 0)), false)), true),
+    ("\\G", 0, "a", Ok((Some((0, 0)), false)), false),
+    ("\\Ga", 0, "aa", Ok((Some((0, 1)), false)), false),
+    ("\\Gb", 0, "ab", Ok((None, false)), false),
+    ("a\\G", 0, "a", Ok((None, false)), false),
+    ("\\G(?:a)+", 0, "aaa", Ok((Some((0, 3)), true)), false),
     ("\\X", 0, "a", Ok((Some((0, 1)), true)), true),
     ("\\b{g}", 0, "a", Ok((Some((0, 0)), false)), true),
     ("\\N{LATIN SMALL LETTER A}", 0, "a", Ok((Some((0, 1)), true)), true),
@@ -476,17 +514,9 @@ fn panic_text(e: Box<dyn std::any::Any + Send>) -> String {
 
 /// Patterns whose atomic group or possessive quantifier ends the pattern: translated for
 /// `find()`, `unported!` under `matches()` (which needs the end of the input after them).
-const LOUD_UNDER_MATCHES: &[&str] = &[
-    "a*+",
-    "ba++",
-    "x(?:a|b)?+",
-    "a{1,2}+",
-    "(?>a*)",
-    "(?>a|ab)",
-    "(?:(?>a)|(?>a/b))",
-    "(?:(?>^c)|(?>_test$)|(?>a/b))",
-    "(?:(?>-/javatests[/:])|(?>-/test/java[/:]))",
-];
+// Atomic groups and possessive quantifiers at the end of the pattern run on fancy-regex under
+// `matches()` (review 2026-12-02, X-3): none is loud any more.
+const LOUD_UNDER_MATCHES: &[&str] = &[];
 
 /// Runs one row: `Ok(Ok((find, matches)))` (`matches` is `None` when it failed loudly),
 /// `Ok(Err(syntax error))`, or `Err(panic text)`.
@@ -575,7 +605,21 @@ fn translate_and_compile_agree_with_pattern_find() {
         {
             continue;
         }
-        let regex = java_regex::compile(pattern, flags).unwrap();
+        // Backreferences, `\G`, and atomic groups or possessive quantifiers followed by more of
+        // the pattern also need fancy-regex: `translate` refuses them loudly.
+        let backtracking = ["\\1", "\\2", "\\k<", "\\G", "(?>", "*+", "++", "?+", "}+"]
+            .iter()
+            .any(|l| pattern.contains(l));
+        let regex = match catch_unwind(|| java_regex::compile(pattern, flags)) {
+            Ok(regex) => regex.unwrap(),
+            Err(e) => {
+                let text = panic_text(e);
+                if backtracking && text.contains("not ported yet") {
+                    continue;
+                }
+                panic!("{pattern:?}: {text}");
+            }
+        };
         let got = regex
             .find(input)
             .map(|m| (char_index(input, m.start()), char_index(input, m.end())));
@@ -658,11 +702,14 @@ fn nullable_repetitions_follow_java_or_are_loud() {
                     failures.push(format!("{pattern:?} on {input:?}: find panic {text}"));
                 }
                 loud_find += 1;
-                let crate_span = compiled
-                    .regex()
-                    .find(input)
-                    .map(|m| (char_index(input, m.start()), char_index(input, m.end())));
-                if crate_span == find {
+                // The regex crate's span (a pattern on fancy-regex has none).
+                let crate_span = catch_unwind(AssertUnwindSafe(|| {
+                    compiled
+                        .regex()
+                        .find(input)
+                        .map(|m| (char_index(input, m.start()), char_index(input, m.end())))
+                }));
+                if crate_span.is_ok_and(|span| span == find) {
                     loud_find_equal += 1;
                 }
             }

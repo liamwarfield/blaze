@@ -722,14 +722,28 @@ impl AliasConfiguredTarget {
     /// PORT: the overrides print `Object.toString()` (`<class>@<identity hash>`) of providers
     /// that have no `toString`; the identity hash of a Java object is assigned per run, Blaze's
     /// stands for it with a hash of the provider's address. `RequiredConfigFragmentsProvider`
-    /// (an override only with `--include_config_fragments_provider`) fails loudly.
+    /// (an override only with `--include_config_fragments_provider`) prints its own `toString`.
     // Java: com/google/devtools/build/lib/rules/AliasConfiguredTarget.java:252 AliasConfiguredTarget.toString
     pub fn to_string_java(&self, label: &Label, configuration_checksum: Option<&str>) -> String {
         let mut overrides = Vec::new();
         for (_key, instance) in self.overrides.entries() {
+            // Not reached: Alias and LateBoundAlias only override with native providers
+            // (AliasConfiguredTarget.createWithOverrides, LateBoundAlias.create).
             let ProviderInstance::Native(provider) = instance else {
                 blaze_util::unported!("AliasConfiguredTarget.toString (an Info override)");
             };
+            // RequiredConfigFragmentsProvider (with --include_config_fragments_provider) overrides
+            // toString.
+            // Java: com/google/devtools/build/lib/analysis/RequiredConfigFragmentsProvider.java:68 RequiredConfigFragmentsProvider.toString
+            if let Some(fragments) = provider
+                .as_any()
+                .downcast_ref::<crate::providers::required_config_fragments_provider::RequiredConfigFragmentsProvider>()
+            {
+                overrides.push(format!(
+                    "class com.google.devtools.build.lib.analysis.RequiredConfigFragmentsProvider={fragments:?}"
+                ));
+                continue;
+            }
             // Class.toString() of the key, and the value's toString().
             let (key, value_class) = match provider.java_class_name() {
                 "AliasProvider" => (
@@ -1264,6 +1278,10 @@ pub fn get_visibility_provider(ct: &ConfiguredTarget) -> VisibilityProvider {
         ConfiguredTarget::Rule(r) => r.is_created_in_symbolic_macro(),
         ConfiguredTarget::InputFile(t) => t.is_created_in_symbolic_macro(),
         ConfiguredTarget::OutputFile(t) => t.is_created_in_symbolic_macro(),
+        // Package groups are always public, so the answer is irrelevant; environment_group is not
+        // allowed in symbolic macros.
+        // Java: com/google/devtools/build/lib/analysis/configuredtargets/PackageGroupConfiguredTarget.java:67 PackageGroupConfiguredTarget.isCreatedInSymbolicMacro
+        // Java: com/google/devtools/build/lib/analysis/configuredtargets/EnvironmentGroupConfiguredTarget.java:51 EnvironmentGroupConfiguredTarget.isCreatedInSymbolicMacro
         _ => false,
     };
     let visibility = ct
@@ -1276,6 +1294,12 @@ pub fn get_visibility_provider(ct: &ConfiguredTarget) -> VisibilityProvider {
 /// Java `get(Provider.Key)`: `DefaultInfo` is built from the target's native providers; other
 /// infos come from the provider map (an alias forwards to its actual target).
 // Java: com/google/devtools/build/lib/analysis/configuredtargets/AbstractConfiguredTarget.java:209 AbstractConfiguredTarget.get
+// ProviderCollection's `get(BuiltinProvider)`, `get(StarlarkProviderWrapper)` and
+// `get(StarlarkProviderIdentifier)` are `get(provider.getKey())`, this function with the key.
+// Java: com/google/devtools/build/lib/analysis/ProviderCollection.java:57 ProviderCollection.get
+// Java: com/google/devtools/build/lib/analysis/ProviderCollection.java:71 ProviderCollection.get
+// Java: com/google/devtools/build/lib/analysis/ProviderCollection.java:84 ProviderCollection.get
+// Java: com/google/devtools/build/lib/analysis/configuredtargets/RuleConfiguredTarget.java:265 RuleConfiguredTarget.rawGetStarlarkProvider
 pub fn get_info(ct: &ConfiguredTarget, key: &ProviderKey) -> Option<OwnedFrozenValue> {
     if let ConfiguredTarget::Alias(a) = ct {
         // Java: AliasConfiguredTarget.get(Provider.Key) -> actual.get(providerKey).
@@ -1287,6 +1311,10 @@ pub fn get_info(ct: &ConfiguredTarget, key: &ProviderKey) -> Option<OwnedFrozenV
     if let ConfiguredTarget::Merged(m) = ct {
         return m.raw_get_starlark_provider(key);
     }
+    // The provider map: a package group holds its PackageSpecificationProvider, an environment
+    // group nothing.
+    // Java: com/google/devtools/build/lib/analysis/configuredtargets/PackageGroupConfiguredTarget.java:73 PackageGroupConfiguredTarget.rawGetStarlarkProvider
+    // Java: com/google/devtools/build/lib/analysis/configuredtargets/EnvironmentGroupConfiguredTarget.java:39 EnvironmentGroupConfiguredTarget.rawGetStarlarkProvider
     ct.providers().get(key).cloned()
 }
 
@@ -1320,6 +1348,9 @@ pub fn get_legacy(ct: &ConfiguredTarget, key: &str) -> Option<OwnedFrozenValue> 
     match ct {
         ConfiguredTarget::Alias(a) => get_legacy(&a.actual, key),
         ConfiguredTarget::Merged(m) => m.raw_get_starlark_provider_legacy(key),
+        // Package and environment groups have no legacy keys.
+        // Java: com/google/devtools/build/lib/analysis/configuredtargets/PackageGroupConfiguredTarget.java:82 PackageGroupConfiguredTarget.rawGetStarlarkProvider
+        // Java: com/google/devtools/build/lib/analysis/configuredtargets/EnvironmentGroupConfiguredTarget.java:45 EnvironmentGroupConfiguredTarget.rawGetStarlarkProvider
         _ => ct.providers().get_legacy(key).cloned(),
     }
 }

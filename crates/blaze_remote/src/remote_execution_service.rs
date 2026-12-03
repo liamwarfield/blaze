@@ -29,6 +29,7 @@ use blaze_optdefs::misc::remote_options::{ConcurrentChangesCheckLevel, RemoteOpt
 use blaze_protos::JavaMessage;
 use blaze_protos::tools::protos::{CacheSalt, cache_salt};
 use blaze_shell::util::os::OS;
+use blaze_util::profiler::{Profiler, ProfilerTask};
 use blaze_util::string_encoding::{internal_to_unicode, unicode_to_internal};
 use blaze_vfs::os_path_policy::{OsPathPolicy, UnixOsPathPolicy};
 use blaze_vfs::{Path, PathFragment, Symlinks};
@@ -524,8 +525,7 @@ impl std::fmt::Debug for RemoteActionResult {
     }
 }
 
-// PORT: `hashCode` (`Objects.hash(actionResult, executeResponse)`) has no port: the generated
-// messages are not `Hash`.
+// PORT: skipped, the generated messages are not `Hash` and no map keys a RemoteActionResult: RemoteExecutionService.RemoteActionResult.hashCode
 // Java: com/google/devtools/build/lib/remote/RemoteExecutionService.java:753 RemoteExecutionService.RemoteActionResult.equals
 impl PartialEq for RemoteActionResult {
     fn eq(&self, that: &RemoteActionResult) -> bool {
@@ -609,7 +609,7 @@ impl RemoteActionResult {
         if let Some(metadata) = self.metadata.get() {
             return Ok(metadata);
         }
-        // PORT: skipped, profiling ("Remote.parseActionResultMetadata").
+        let _c = Profiler::instance().profile_info("Remote.parseActionResultMetadata");
         let metadata = RemoteExecutionService::parse_action_result_metadata(
             combined_cache,
             digest_util,
@@ -968,6 +968,10 @@ impl<'t, 'a> OutputUploadTask<'t, 'a> {
         // Register before starting the upload so that it can't unregister itself before it has
         // been registered.
         let mut unregister_handle: Box<dyn FnOnce() + Send> = Box::new(|| {});
+        // `getRewoundActionSynchronizer()`: the output service sets it through
+        // `set_rewound_action_synchronizer` when it is a `RemoteOutputService` with a
+        // `RemoteRewoundActionSynchronizer`.
+        // Java: com/google/devtools/build/lib/remote/RemoteExecutionService.java:1799 RemoteExecutionService.getRewoundActionSynchronizer
         if let (Some(synchronizer), Some(spawn_owner)) = (
             service.rewound_action_synchronizer.get(),
             self.action
@@ -1353,12 +1357,12 @@ impl RemoteExecutionService {
     }
 
     // Java: com/google/devtools/build/lib/remote/RemoteExecutionService.java:421 RemoteExecutionService.maybeAcquireRemoteActionBuildingSemaphore
-    fn maybe_acquire_remote_action_building_semaphore(&self) -> io::Result<()> {
+    fn maybe_acquire_remote_action_building_semaphore(&self, task: ProfilerTask) -> io::Result<()> {
         if !self.remote_options.throttle_remote_action_building {
             return Ok(());
         }
 
-        // PORT: skipped, profiling ("acquiring semaphore").
+        let _c = Profiler::instance().profile(task, "acquiring semaphore");
         self.remote_action_building_semaphore.acquire()
     }
 
@@ -1486,7 +1490,7 @@ impl RemoteExecutionService {
         context: &'a dyn SpawnExecutionContext,
         blob_policy: BlobPolicy,
     ) -> Result<RemoteAction<'a>, SpawnCacheError> {
-        self.maybe_acquire_remote_action_building_semaphore()?;
+        self.maybe_acquire_remote_action_building_semaphore(ProfilerTask::REMOTE_SETUP)?;
         let _finally = RemoteActionBuildingSemaphoreRelease(self);
 
         // Create a remote path resolver that is aware of the spawn's path mapper, which rewrites
@@ -1762,7 +1766,7 @@ impl RemoteExecutionService {
         action: &RemoteAction<'_>,
         spawn_result: &SpawnResult,
     ) -> Result<UploadManifest, SpawnCacheError> {
-        // PORT: skipped, profiling ("build upload manifest").
+        let _c = Profiler::instance().profile_info("build upload manifest");
         let mut output_files: Vec<Path> = Vec::new();
         // Check that all mandatory outputs are created.
         for output_file in action.get_spawn().get_output_files() {
@@ -1844,10 +1848,11 @@ impl RemoteExecutionService {
             "shouldn't upload outputs of failed local action"
         );
 
-        // PORT: skipped, profiling ("checkForConcurrentModifications").
-        if let Err(e) =
+        let checked = {
+            let _c = Profiler::instance().profile_info("checkForConcurrentModifications");
             self.check_for_concurrent_modifications(action, concurrent_changes_check_level)
-        {
+        };
+        if let Err(e) = checked {
             self.report(Event::warn(format!(
                 "{}: Skipping uploading outputs because of concurrent modifications with --guard_against_concurrent_changes enabled: {}",
                 match action.get_spawn().get_target_label() {
@@ -1887,8 +1892,8 @@ impl RemoteExecutionService {
         force: bool,
         on_upload_complete: Box<dyn FnOnce() + Send>,
     ) -> Result<(), SpawnCacheError> {
-        // PORT: skipped, profiling ("upload outputs").
         let upload = || -> Result<(), SpawnCacheError> {
+            let _c = Profiler::instance().profile(ProfilerTask::UPLOAD_TIME, "upload outputs");
             let manifest: UploadManifest = self.build_upload_manifest(action, spawn_result)?;
             let _unused = manifest.upload(
                 action.get_remote_action_execution_context(),
@@ -2007,7 +2012,7 @@ impl RemoteExecutionService {
         // concurrency. This prevents memory exhaustion. We assume that
         // ensureInputsPresent() provides enough parallelism to saturate the
         // network connection.
-        self.maybe_acquire_remote_action_building_semaphore()?;
+        self.maybe_acquire_remote_action_building_semaphore(ProfilerTask::UPLOAD_TIME)?;
         let _finally = RemoteActionBuildingSemaphoreRelease(self);
 
         let recomputed_merkle_tree: MerkleTreeUploadable;

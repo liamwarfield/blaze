@@ -550,8 +550,12 @@ impl ResourceManager {
     pub fn set_available_resources(&self, resources: ResourceSet) {
         let mut st = self.state.lock();
         ResourceManager::reset_resource_usage_locked(&mut st);
+        blaze_util::server_logger::info(
+            "com.google.devtools.build.lib.actions.ResourceManager",
+            "setAvailableResources",
+            &format!("Set available resources: {}", resources),
+        );
         st.available_resources = Some(resources);
-        // PORT: skipped, tracing (Java log).
     }
 
     /// `availableResources` (`@VisibleForTesting public`).

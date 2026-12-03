@@ -5,11 +5,8 @@
 //! `HashMap<ModuleKey, YankedVersionsValue.Key>` into an `ImmutableMap`, whose order becomes the
 //! order of `selectedYankedVersions` in `MODULE.bazel.lock`. This module reproduces OpenJDK's
 //! order for a map that only receives distinct keys (no removals): buckets in index order, and
-//! within a bucket insertion order, which `HashMap.resize` keeps when it splits a bucket. Tree
-//! bins (a ninth key in one bucket of a table of 64 or more slots) reorder a bucket and are not
-//! modelled; reaching one fails loudly.
-
-use blaze_util::unported;
+//! within a bucket insertion order, which `HashMap.resize` keeps when it splits a bucket, and the
+//! tree bins of `blaze_util::java_hash_map`.
 
 /// Java `String.hashCode()`: `s[0]*31^(n-1) + ... + s[n-1]` over UTF-16 code units, wrapping.
 // Java: java.base/java/lang/String.java String.hashCode
@@ -21,59 +18,13 @@ pub fn java_string_hash_code(s: &str) -> i32 {
     h
 }
 
-/// Java `HashMap.hash`: `h ^ (h >>> 16)`.
-// Java: java.base/java/util/HashMap.java HashMap.hash
-fn spread(h: i32) -> u32 {
-    let h = h as u32;
-    h ^ (h >> 16)
-}
-
-/// `HashMap.TREEIFY_THRESHOLD`.
-const TREEIFY_THRESHOLD: usize = 8;
-/// `HashMap.MIN_TREEIFY_CAPACITY`.
-const MIN_TREEIFY_CAPACITY: usize = 64;
-
-// Java: java.base/java/util/HashMap.java HashMap.resize
-fn resize<K>(table: &mut Vec<Vec<(u32, K)>>) {
-    let new_cap = table.len() * 2;
-    let mut new_table: Vec<Vec<(u32, K)>> = (0..new_cap).map(|_| Vec::new()).collect();
-    for bin in table.drain(..) {
-        // Each bin is split into a "lo" and a "hi" list, preserving relative order.
-        for (h, k) in bin {
-            new_table[(h as usize) & (new_cap - 1)].push((h, k));
-        }
-    }
-    *table = new_table;
-}
-
 /// Returns the keys in the order a `new HashMap<>()` iterates them after receiving them with
-/// `put` in the given order. Each item is `(key.hashCode(), key)`; the keys must be distinct.
+/// `put` in the given order. Each item is `(key.hashCode(), key)`; the keys must be distinct and
+/// of one class that is not `Comparable` (`ModuleKey` is a record). The shared port of `HashMap`
+/// (`blaze_util::java_hash_map`) models tree bins.
 // Java: java.base/java/util/HashMap.java HashMap.putVal, HashMap.HashIterator
 pub fn java_hash_map_order<K>(keys: impl IntoIterator<Item = (i32, K)>) -> Vec<K> {
-    // DEFAULT_INITIAL_CAPACITY, DEFAULT_LOAD_FACTOR
-    let mut table: Vec<Vec<(u32, K)>> = (0..16).map(|_| Vec::new()).collect();
-    let mut size = 0usize;
-    for (hash_code, key) in keys {
-        let h = spread(hash_code);
-        let idx = (h as usize) & (table.len() - 1);
-        table[idx].push((h, key));
-        // putVal: `if (binCount >= TREEIFY_THRESHOLD - 1) treeifyBin(tab, hash)`, that is when
-        // the bin already held 8 nodes.
-        if table[idx].len() > TREEIFY_THRESHOLD {
-            if table.len() < MIN_TREEIFY_CAPACITY {
-                // treeifyBin resizes instead of treeifying a small table.
-                resize(&mut table);
-            } else {
-                unported!("HashMap.treeifyBin", "iteration order of a tree bin");
-            }
-        }
-        size += 1;
-        // `if (++size > threshold) resize()`
-        if size > table.len() / 4 * 3 {
-            resize(&mut table);
-        }
-    }
-    table.into_iter().flatten().map(|(_, k)| k).collect()
+    blaze_util::java_hash_map::java_hash_map_order_distinct(keys)
 }
 
 #[cfg(test)]

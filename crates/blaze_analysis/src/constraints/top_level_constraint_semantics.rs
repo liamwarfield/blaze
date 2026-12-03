@@ -135,6 +135,7 @@ pub struct TargetLookupException {
 // Java: com/google/devtools/build/lib/analysis/constraints/TopLevelConstraintSemantics.java:633 TopLevelConstraintSemantics.TargetLookup
 pub trait TargetLookup {
     /// `None` if the implementation involves a Skyframe lookup and the value is missing.
+    // Java: com/google/devtools/build/lib/analysis/constraints/TopLevelConstraintSemantics.java:635 TopLevelConstraintSemantics.TargetLookup.getTarget
     fn get_target(
         &self,
         label: &Label,
@@ -166,6 +167,11 @@ impl TargetCompatibilityCheckException {
     // Java: com/google/devtools/build/lib/analysis/constraints/TopLevelConstraintSemantics.java:584 TopLevelConstraintSemantics.TargetCompatibilityCheckException.getFailureDetail
     pub fn get_failure_detail(&self) -> &FailureDetail {
         &self.failure_detail
+    }
+
+    // Java: com/google/devtools/build/lib/analysis/constraints/TopLevelConstraintSemantics.java:625 TopLevelConstraintSemantics.TargetCompatibilityCheckException.getDetailedExitCode
+    pub fn get_detailed_exit_code(&self) -> blaze_util::DetailedExitCode {
+        blaze_util::DetailedExitCode::of(self.failure_detail.clone())
     }
 }
 

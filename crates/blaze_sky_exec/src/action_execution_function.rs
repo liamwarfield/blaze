@@ -672,6 +672,7 @@ impl ActionExecutionFunction {
                     related_time_start: action_start_time,
                     finish_time: Instant::now(),
                     action: action.clone(),
+                    input_metadata_provider: Some(state.input_artifact_data.clone()),
                     action_lookup_data: action_lookup_data.clone(),
                 }));
             }
@@ -2089,7 +2090,13 @@ mod timestamp_builder_tests {
                     containing_package_root_lookup: None,
                     output_checker: remote.output_checker.clone(),
                 })
-                .with_lost_inputs_policy(remote.lost_inputs_policy.clone()),
+                .with_lost_inputs_policy(remote.lost_inputs_policy.clone())
+                .with_bug_reporter(
+                    remote
+                        .bug_reporter
+                        .clone()
+                        .unwrap_or_else(blaze_util::bug_report::default_instance),
+                ),
             );
             let mut builder = EvaluatorBuilder::new();
             // SequencedSkyframeExecutor.getGraphInconsistencyReceiverForCommand (as
@@ -2167,6 +2174,9 @@ mod timestamp_builder_tests {
         file_write: Option<Arc<dyn FileWriteActionContext>>,
         /// `rewindingEnabled` / `invocationRetriesEnabled` and the `LostInputsEvent` handler.
         lost_inputs_policy: Option<blaze_exec::exec::executor_setup::LostInputsPolicy>,
+        /// The runtime's `BugReporter` (`None`: `BugReporter.defaultInstance()`, which panics in
+        /// a test).
+        bug_reporter: Option<Arc<dyn blaze_util::bug_report::BugReporter>>,
         /// Registers the loading functions (FILE, DIRECTORY_LISTING, PACKAGE_LOOKUP, ...) with
         /// the exec root as the workspace: a source directory input needs them
         /// (RecursiveFilesystemTraversalFunction).
@@ -2388,6 +2398,7 @@ mod timestamp_builder_tests {
             // metadata is injected into the action file system, which the output metadata
             // store consults before the local file system.
             let first = RemoteSetup {
+                bug_reporter: None,
                 output_checker: output_checker.clone(),
                 tree: Some(Arc::new(RemoteOutputTree::new())),
                 file_write: Some(Arc::new(InjectingFileWrite)),
@@ -2401,6 +2412,7 @@ mod timestamp_builder_tests {
 
             // Build 2, a new command: an empty remote output tree.
             let second = RemoteSetup {
+                bug_reporter: None,
                 output_checker: output_checker.clone(),
                 tree: Some(Arc::new(RemoteOutputTree::new())),
                 file_write: Some(Arc::new(InjectingFileWrite)),
@@ -2454,6 +2466,7 @@ mod timestamp_builder_tests {
             local,
         });
         let remote = RemoteSetup {
+            bug_reporter: None,
             output_checker: Some(Arc::new(TrustAll) as Arc<dyn OutputChecker>),
             tree: Some(Arc::new(RemoteOutputTree::new())),
             file_write: Some(forging),
@@ -2500,6 +2513,7 @@ mod timestamp_builder_tests {
             let seen: Arc<parking_lot::Mutex<Vec<String>>> = Arc::default();
             let seen_in_handler = seen.clone();
             let remote = RemoteSetup {
+                bug_reporter: None,
                 output_checker: None,
                 tree: Some(Arc::new(RemoteOutputTree::new())),
                 file_write: Some(Arc::new(LosingFileWrite {
@@ -2708,6 +2722,9 @@ mod timestamp_builder_tests {
         let (actions, modmap, out, _read_content, mut remote) =
             discovery_fixture(&f, prefetcher, Some(rewinding_policy(seen.clone())));
         let writes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        // Java's test records the strategy's bug report (recordBugReportsAndReinitialize).
+        let bug_reports = Arc::new(RecordingBugReporter::default());
+        remote.bug_reporter = Some(bug_reports.clone());
         remote.file_write = Some(Arc::new(CountingFileWrite {
             counted: modmap.clone(),
             writes: writes.clone(),
@@ -2736,6 +2753,25 @@ mod timestamp_builder_tests {
             crate::rewinding::action_rewind_strategy::MAX_REPEATED_LOST_INPUTS + 1
         );
         assert!(seen.lock().is_empty());
+        let reports = bug_reports.0.lock().clone();
+        assert_eq!(reports.len(), 1, "{reports:?}");
+        assert!(
+            reports[0].contains("lost input too many times (#"),
+            "{reports:?}"
+        );
+    }
+
+    /// Records the bug reports (Java's `BuildIntegrationTestCase.RecordingBugReporter`).
+    #[derive(Default)]
+    struct RecordingBugReporter(parking_lot::Mutex<Vec<String>>);
+
+    impl blaze_util::bug_report::BugReporter for RecordingBugReporter {
+        fn send_bug_report(&self, exception: &str) {
+            self.0.lock().push(exception.to_owned());
+        }
+        fn send_non_fatal_bug_report(&self, exception: &str) {
+            self.0.lock().push(exception.to_owned());
+        }
     }
 
     /// An input-discovering action whose discovery reads one input in process, as
@@ -2901,6 +2937,7 @@ mod timestamp_builder_tests {
         );
         let actions = f.register_actions(vec![write_action(f, &modmap, "a.pcm\n"), discovering]);
         let remote = RemoteSetup {
+            bug_reporter: None,
             output_checker: None,
             tree: Some(Arc::new(RemoteOutputTree::new())),
             file_write: Some(Arc::new(InjectingFileWrite)),
@@ -3162,6 +3199,7 @@ mod timestamp_builder_tests {
             &cache,
             &link,
             &RemoteSetup {
+                bug_reporter: None,
                 loading: true,
                 prefetcher: None,
                 ..RemoteSetup::default()

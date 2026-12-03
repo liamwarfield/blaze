@@ -586,56 +586,46 @@ fn check_valid<'v>(x: &JavaObject, heap: starlark::values::Heap<'v>) -> Option<V
 }
 
 /// Converts a Starlark value returned by a transition function to the Java object Bazel sees.
-pub fn to_java_object(v: Value) -> Result<JavaObject, String> {
+pub fn to_java_object(v: Value) -> JavaObject {
     if v.is_none() {
-        return Ok(JavaObject::Null);
+        return JavaObject::Null;
     }
     if let Some(b) = v.unpack_bool() {
-        return Ok(JavaObject::Bool(b));
+        return JavaObject::Bool(b);
     }
     if let Some(i) = v.unpack_i32() {
-        return Ok(JavaObject::Int(i as i64));
+        return JavaObject::Int(i as i64);
     }
     if let Some(s) = v.unpack_str() {
-        return Ok(JavaObject::Str(s.to_string()));
+        return JavaObject::Str(s.to_string());
     }
     if let Some(l) = v.downcast_ref::<LabelValue>() {
-        return Ok(JavaObject::Label(l.0.clone()));
+        return JavaObject::Label(l.0.clone());
     }
     if let Some(o) = v.downcast_ref::<JavaObjectValue>() {
-        return Ok(JavaObject::StarlarkValue(o.0.clone()));
+        return JavaObject::StarlarkValue(o.0.clone());
     }
     if let Some(list) = ListRef::from_value(v) {
-        return Ok(JavaObject::StarlarkList(
-            list.iter().map(to_java_object).collect::<Result<_, _>>()?,
-        ));
+        return JavaObject::StarlarkList(list.iter().map(to_java_object).collect());
     }
     if let Some(tuple) = TupleRef::from_value(v) {
-        return Ok(JavaObject::Tuple(
-            tuple
-                .content()
-                .iter()
-                .map(|e| to_java_object(*e))
-                .collect::<Result<_, _>>()?,
-        ));
+        return JavaObject::Tuple(tuple.content().iter().map(|e| to_java_object(*e)).collect());
     }
     if let Some(dict) = DictRef::from_value(v) {
         let mut entries = Vec::new();
         for (k, val) in dict.iter() {
-            entries.push((to_java_object(k)?, to_java_object(val)?));
+            entries.push((to_java_object(k), to_java_object(val)));
         }
-        return Ok(JavaObject::Map(entries));
+        return JavaObject::Map(entries);
     }
     if let Some(set) = starlark::values::set::SetRef::from_value(v) {
-        return Ok(JavaObject::Set(
-            set.iter().map(to_java_object).collect::<Result<_, _>>()?,
-        ));
+        return JavaObject::Set(set.iter().map(to_java_object).collect());
     }
     // Any other Starlark value: Java keeps the object.
-    Ok(JavaObject::StarlarkObject {
+    JavaObject::StarlarkObject {
         repr: v.to_repr(),
         type_name: v.get_type().to_string(),
-    })
+    }
 }
 
 // -------------------------------------------------------------------------------------------
@@ -1052,6 +1042,7 @@ fn exec_builtins_bzl(
     })
 }
 
+// PORT: skipped, a static utility class (private constructor; module items here): StarlarkExecTransitionLoader.<init>
 // Java: com/google/devtools/build/lib/analysis/config/StarlarkExecTransitionLoader.java:38 StarlarkExecTransitionLoader.StarlarkExecTransitionLoadingException
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
@@ -1076,6 +1067,7 @@ impl StarlarkExecTransitionLoadingException {
 /// `BzlLoadFailedException.getMessage()`.
 // Java: com/google/devtools/build/lib/analysis/config/StarlarkExecTransitionLoader.java:55 StarlarkExecTransitionLoader.BzlFileLoader
 pub trait BzlFileLoader {
+    // Java: com/google/devtools/build/lib/analysis/config/StarlarkExecTransitionLoader.java:60 StarlarkExecTransitionLoader.BzlFileLoader.getValue
     fn get_value(
         &self,
         bzl_file: &Label,
@@ -1264,6 +1256,7 @@ pub fn load_builtins_bzl(
     .map_err(|e| e.to_string())
 }
 
+// PORT: skipped, the record is the (label, symbol) pair returned below (both non-null by type): StarlarkExecTransitionLoader.TransitionReference.<init>
 // Java: com/google/devtools/build/lib/analysis/config/StarlarkExecTransitionLoader.java:154 TransitionReference.create
 /// Returns a structured form of a user-specified Starlark transition reference
 /// (`//pkg:file.bzl%symbol`).
@@ -1792,13 +1785,6 @@ impl StarlarkDefinedConfigTransition {
                 );
                 None
             }
-            ExtractedResult::Unconvertible(t) => {
-                blaze_util::unported!(
-                    "StarlarkDefinedConfigTransition.evaluate",
-                    "transition function returned a value of type {}",
-                    t
-                )
-            }
         }
     }
 
@@ -1809,20 +1795,16 @@ impl StarlarkDefinedConfigTransition {
         if let Some(dict) = DictRef::from_value(res) {
             let mut entries = Vec::new();
             for (k, v) in dict.iter() {
-                match (to_java_object(k), to_java_object(v)) {
-                    (Ok(k), Ok(v)) => entries.push((k, v)),
-                    (Err(t), _) | (_, Err(t)) => return ExtractedResult::Unconvertible(t),
-                }
+                entries.push((to_java_object(k), to_java_object(v)));
             }
             return ExtractedResult::Dict(entries);
         }
         if ListRef::from_value(res).is_some() || TupleRef::from_value(res).is_some() {
             return match to_java_object(res) {
-                Ok(JavaObject::StarlarkList(items)) | Ok(JavaObject::Tuple(items)) => {
+                JavaObject::StarlarkList(items) | JavaObject::Tuple(items) => {
                     ExtractedResult::List(items)
                 }
-                Ok(_) => unreachable!(),
-                Err(t) => ExtractedResult::Unconvertible(t),
+                _ => unreachable!(),
             };
         }
         ExtractedResult::Other(res.get_type().to_string())
@@ -1946,7 +1928,6 @@ enum ExtractedResult {
     Dict(Vec<(JavaObject, JavaObject)>),
     List(Vec<JavaObject>),
     Other(String),
-    Unconvertible(String),
 }
 
 /// `value.getClass()` for the unreadable-setting error.

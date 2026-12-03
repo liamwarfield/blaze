@@ -159,6 +159,7 @@ impl Converter for RunUnderConverter {
             self.convert_run_under(non_null(input), ctx)?,
         )))
     }
+    // Java: com/google/devtools/build/lib/analysis/config/RunUnderConverter.java:60 RunUnderConverter.getTypeDescription
     fn get_type_description(&self) -> String {
         "a prefix in front of command".into()
     }

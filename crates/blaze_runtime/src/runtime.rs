@@ -47,6 +47,8 @@ fn default_startup_options() -> Vec<OptionsClassRef> {
 /// The runtime of a Blaze server: modules, commands, info items and the workspace.
 // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:162 BlazeRuntime
 pub struct BlazeRuntime {
+    /// `bugReporter` (`BugReporter.defaultInstance()` unless a test replaces it).
+    bug_reporter: parking_lot::RwLock<Arc<dyn blaze_util::bug_report::BugReporter>>,
     file_system: FileSystemRef,
     blaze_modules: Vec<Arc<dyn BlazeModule>>,
     command_map: IndexMap<String, Arc<dyn BlazeCommand>>,
@@ -119,6 +121,23 @@ impl BlazeRuntime {
     // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:570 BlazeRuntime.getInfoItems
     pub fn get_info_items(&self) -> &IndexMap<String, Arc<dyn InfoItem>> {
         &self.info_items
+    }
+
+    // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:858 BlazeRuntime.getBugReporter
+    pub fn get_bug_reporter(&self) -> Arc<dyn blaze_util::bug_report::BugReporter> {
+        self.bug_reporter.read().clone()
+    }
+
+    /// Replaces the runtime's `BugReporter` for the commands that follow.
+    ///
+    /// PORT: Java's tests build a new runtime with the reporter
+    /// (`BuildIntegrationTestCase.setCustomBugReporterAndReinitialize`); the fixture here keeps its
+    /// runtime, so the reporter is set on it.
+    pub fn set_bug_reporter_for_testing(
+        &self,
+        bug_reporter: Arc<dyn blaze_util::bug_report::BugReporter>,
+    ) {
+        *self.bug_reporter.write() = bug_reporter;
     }
 
     // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:574 BlazeRuntime.getBlazeModules
@@ -1076,6 +1095,9 @@ impl BlazeRuntime {
         // (StarlarkBaseExternalContext's `instanceof RemoteExternalOverlayFileSystem`).
         // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:1383 BlazeRuntime.newRuntime
         // Java: com/google/devtools/build/lib/remote/RemoteModule.java:219 RemoteModule.getFileSystemForBuildArtifacts
+        // RemoteModule.globalInit: `outputBase` and `useRemoteRepoContentsCache` from the
+        // startup options.
+        // Java: com/google/devtools/build/lib/remote/RemoteModule.java:210 RemoteModule.globalInit
         let use_remote_repo_contents_cache = options
             .get_options::<blaze_optdefs::misc::remote_startup_options::RemoteStartupOptions>()
             .is_some_and(|o| o.use_remote_repo_contents_cache);
@@ -1209,6 +1231,7 @@ impl BlazeRuntime {
         // PORT: blazeStartup, rule classes, package factory, project files and query helpers
         // are not ported.
         let mut runtime = BlazeRuntime {
+            bug_reporter: parking_lot::RwLock::new(blaze_util::bug_report::default_instance()),
             file_system: fs,
             blaze_modules,
             command_map: IndexMap::new(),

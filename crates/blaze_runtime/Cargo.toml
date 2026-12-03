@@ -49,6 +49,7 @@ blaze_repo_fetch = { path = "../blaze_repo_fetch" }
 # `info build-language` (frozen builtins values, the BuildLanguage message).
 starlark.workspace = true
 prost.workspace = true
+zstd.workspace = true
 indexmap.workspace = true
 parking_lot.workspace = true
 libc.workspace = true

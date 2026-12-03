@@ -6,6 +6,7 @@
 //! (`getDirtyActionValues`); that part needs `ActionExecutionValue` and lives in blaze_sky_exec
 //! (`output_checker`), above this crate.
 
+use blaze_vfs::syscall_cache::SyscallCache;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -26,8 +27,7 @@ use crate::sky_functions;
 /// Given a [`SkyKey`] and the previous [`SkyValue`] it had, returns whether this value is up to
 /// date.
 ///
-/// PORT: the `SyscallCache` parameter is not ported (Blaze always asks the file system, Java's
-/// `NO_CACHE`); `getMaxTransitiveSourceVersionForNewValue` and the old max transitive source
+/// PORT: `getMaxTransitiveSourceVersionForNewValue` and the old max transitive source
 /// version of `check` are not ported (max transitive source versions are not ported,
 /// docs/skyframe-incremental.md section 6).
 // Java: com/google/devtools/build/lib/skyframe/SkyValueDirtinessChecker.java:31 SkyValueDirtinessChecker
@@ -42,6 +42,7 @@ pub trait SkyValueDirtinessChecker: Send + Sync {
     fn create_new_value(
         &self,
         key: &SkyKey,
+        syscall_cache: &dyn SyscallCache,
         tsgm: Option<&TimestampGranularityMonitor>,
     ) -> Result<SkyValue, IOException>;
 
@@ -51,9 +52,10 @@ pub trait SkyValueDirtinessChecker: Send + Sync {
         &self,
         key: &SkyKey,
         old_value: Option<&SkyValue>,
+        syscall_cache: &dyn SyscallCache,
         tsgm: Option<&TimestampGranularityMonitor>,
     ) -> Result<DirtyResult, IOException> {
-        let new_value = self.create_new_value(key, tsgm)?;
+        let new_value = self.create_new_value(key, syscall_cache, tsgm)?;
         Ok(if values_equal(key, Some(&new_value), old_value) {
             DirtyResult::not_dirty()
         } else {
@@ -142,11 +144,13 @@ impl SkyValueDirtinessChecker for FileDirtinessChecker {
     fn create_new_value(
         &self,
         key: &SkyKey,
+        syscall_cache: &dyn SyscallCache,
         tsgm: Option<&TimestampGranularityMonitor>,
     ) -> Result<SkyValue, IOException> {
         let rooted_path = &key.downcast::<FileStateKey>().expect("FileStateKey").0;
-        Ok(Arc::new(FileStateValue::create_with_tsgm(
+        Ok(Arc::new(FileStateValue::create_with_syscall_cache(
             rooted_path,
+            syscall_cache,
             tsgm,
         )?))
     }
@@ -166,16 +170,15 @@ impl SkyValueDirtinessChecker for DirectoryDirtinessChecker {
     fn create_new_value(
         &self,
         key: &SkyKey,
+        syscall_cache: &dyn SyscallCache,
         _tsgm: Option<&TimestampGranularityMonitor>,
     ) -> Result<SkyValue, IOException> {
         let rooted_path = &key
             .downcast::<DirectoryListingStateKey>()
             .expect("DirectoryListingStateKey")
             .0;
-        // syscallCache.readdir(rootedPath.asPath()): NOFOLLOW, as DirectoryListingStateFunction.
-        let dirents = rooted_path
-            .as_path()
-            .readdir(Symlinks::Nofollow)
+        let dirents = syscall_cache
+            .readdir(&rooted_path.as_path())
             .map_err(|e| IOException::from_io(&e))?;
         Ok(Arc::new(DirectoryListingStateValue::create(dirents)))
     }
@@ -224,9 +227,10 @@ impl SkyValueDirtinessChecker for MissingDiffDirtinessChecker {
     fn create_new_value(
         &self,
         key: &SkyKey,
+        syscall_cache: &dyn SyscallCache,
         tsgm: Option<&TimestampGranularityMonitor>,
     ) -> Result<SkyValue, IOException> {
-        self.checker.create_new_value(key, tsgm)
+        self.checker.create_new_value(key, syscall_cache, tsgm)
     }
 }
 
@@ -289,6 +293,7 @@ impl SkyValueDirtinessChecker for ExternalDirtinessChecker {
     fn create_new_value(
         &self,
         _key: &SkyKey,
+        syscall_cache: &dyn SyscallCache,
         _tsgm: Option<&TimestampGranularityMonitor>,
     ) -> Result<SkyValue, IOException> {
         panic!("UnsupportedOperationException")
@@ -299,6 +304,7 @@ impl SkyValueDirtinessChecker for ExternalDirtinessChecker {
         &self,
         sky_key: &SkyKey,
         old_value: Option<&SkyValue>,
+        syscall_cache: &dyn SyscallCache,
         tsgm: Option<&TimestampGranularityMonitor>,
     ) -> Result<DirtyResult, IOException> {
         let rooted_path = rooted_path_of(sky_key);
@@ -306,8 +312,15 @@ impl SkyValueDirtinessChecker for ExternalDirtinessChecker {
             .external_files_helper
             .get_and_note_file_type(rooted_path);
         let cacheable = Self::is_cacheable_type(file_type);
-        // PORT: `cacheable ? syscallCache : SyscallCache.NO_CACHE`: Blaze has no syscall cache.
-        let new_value = self.checker.create_new_value(sky_key, tsgm)?;
+        let new_value = self.checker.create_new_value(
+            sky_key,
+            if cacheable {
+                syscall_cache
+            } else {
+                &blaze_vfs::syscall_cache::NoCache
+            },
+            tsgm,
+        )?;
         if values_equal(sky_key, Some(&new_value), old_value) {
             return Ok(DirtyResult::not_dirty());
         }
@@ -385,11 +398,12 @@ impl SkyValueDirtinessChecker for UnionDirtinessChecker {
     fn create_new_value(
         &self,
         key: &SkyKey,
+        syscall_cache: &dyn SyscallCache,
         tsgm: Option<&TimestampGranularityMonitor>,
     ) -> Result<SkyValue, IOException> {
         self.get_checker(key)
             .unwrap_or_else(|| panic!("NullPointerException: {:?}", key))
-            .create_new_value(key, tsgm)
+            .create_new_value(key, syscall_cache, tsgm)
     }
 
     // Java: com/google/devtools/build/lib/skyframe/DirtinessCheckerUtils.java:230 UnionDirtinessChecker.check
@@ -397,11 +411,12 @@ impl SkyValueDirtinessChecker for UnionDirtinessChecker {
         &self,
         key: &SkyKey,
         old_value: Option<&SkyValue>,
+        syscall_cache: &dyn SyscallCache,
         tsgm: Option<&TimestampGranularityMonitor>,
     ) -> Result<DirtyResult, IOException> {
         self.get_checker(key)
             .unwrap_or_else(|| panic!("NullPointerException: {:?}", key))
-            .check(key, old_value, tsgm)
+            .check(key, old_value, syscall_cache, tsgm)
     }
 }
 
@@ -426,21 +441,32 @@ impl ValueFetcher<'_> {
 /// A helper class to find dirty values by accessing the filesystem directly (contrast with
 /// `DiffAwareness`).
 ///
-/// PORT: the `SyscallCache` and the `XattrProviderOverrider` are not ported (Blaze asks the file
-/// system directly; Bazel's only override is the remote output service's, which Blaze rejects).
+/// PORT: the `XattrProviderOverrider` is not ported (Bazel's only override is the remote output
+/// service's, which Blaze rejects; the syscall cache is the `XattrProvider`).
 /// Java's fixed thread pool of `numThreads` is a scoped pool of at most that many threads; the
 /// check is not interruptible (Java's `ExecutorUtil.interruptibleShutdown`).
 // Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:86 FilesystemValueChecker
 pub struct FilesystemValueChecker {
     tsgm: Option<Arc<TimestampGranularityMonitor>>,
+    syscall_cache: Arc<dyn SyscallCache>,
     num_threads: usize,
 }
 
 impl FilesystemValueChecker {
-    // Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:107 FilesystemValueChecker.<init>
+    /// With `SyscallCache.NO_CACHE`.
     pub fn new(tsgm: Option<Arc<TimestampGranularityMonitor>>, num_threads: usize) -> Self {
+        Self::with_syscall_cache(tsgm, blaze_vfs::syscall_cache::no_cache(), num_threads)
+    }
+
+    // Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:107 FilesystemValueChecker.<init>
+    pub fn with_syscall_cache(
+        tsgm: Option<Arc<TimestampGranularityMonitor>>,
+        syscall_cache: Arc<dyn SyscallCache>,
+        num_threads: usize,
+    ) -> Self {
         FilesystemValueChecker {
             tsgm,
+            syscall_cache,
             num_threads: num_threads.max(1),
         }
     }
@@ -489,6 +515,8 @@ impl FilesystemValueChecker {
     ) -> ImmutableBatchDirtyResult {
         let num_keys_checked = AtomicUsize::new(0);
         let batch_result = MutableBatchDirtyResult::default();
+        // AutoProfiler.create(elapsedTimeReceiver): the receiver runs when the try block ends.
+        let start = std::time::Instant::now();
         let mut applicable: Vec<&SkyKey> = Vec::new();
         for key in keys {
             if !checker.applies(key) {
@@ -520,7 +548,12 @@ impl FilesystemValueChecker {
                         // requested during an evaluation, we'll attempt to evaluate it - the error
                         // may turn out to be permanent or transient.
                         let result = checker
-                            .check(key, value.as_ref(), self.tsgm.as_deref())
+                            .check(
+                                key,
+                                value.as_ref(),
+                                &*self.syscall_cache,
+                                self.tsgm.as_deref(),
+                            )
                             .unwrap_or_else(|_| DirtyResult::dirty());
                         if result.is_dirty() {
                             batch_result.add(
@@ -533,6 +566,19 @@ impl FilesystemValueChecker {
                 });
             }
         });
+        let elapsed_time_nanos = start.elapsed().as_nanos();
+        if elapsed_time_nanos > 0 {
+            blaze_util::server_logger::info(
+                "com.google.devtools.build.lib.skyframe.FilesystemValueChecker",
+                "lambda$getDirtyValues$0",
+                &format!(
+                    "Spent {} nanoseconds checking {} filesystem nodes ({} scanned)",
+                    elapsed_time_nanos,
+                    num_keys_checked.load(Ordering::SeqCst),
+                    keys.len()
+                ),
+            );
+        }
         batch_result.to_immutable(num_keys_checked.load(Ordering::SeqCst), keys)
     }
 }

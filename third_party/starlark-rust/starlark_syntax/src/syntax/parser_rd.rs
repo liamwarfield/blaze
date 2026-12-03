@@ -1056,6 +1056,15 @@ impl<'a, I: Iterator<Item = Lexeme>> ParserRd<'a, I> {
             Ok(Expr::Slice(Box::new(expr), None, stop, step).ast(l, r))
         } else {
             let first = self.parse_test()?;
+            // BLAZE PATCH 0080: Java parses the key with `parseExpr` (Parser.java:819): `x[a, b]`
+            // indexes with the tuple `(a, b)` (a tuple without parentheses, no trailing comma),
+            // also as a slice's start. Type expressions keep `dict[K, V]`.
+            let first = if !self.in_type_expr && self.peek() == Some(&Token::Comma) { // BLAZE PATCH 0080
+                let first_l = first.span.begin().get() as usize; // BLAZE PATCH 0080
+                self.parse_test_list_tail(first_l, first, false)? // BLAZE PATCH 0080
+            } else { // BLAZE PATCH 0080
+                first // BLAZE PATCH 0080
+            }; // BLAZE PATCH 0080
             match self.peek() {
                 Some(Token::Colon) => {
                     // Slice: [start:...]

@@ -195,6 +195,12 @@ pub struct Evaluator<'v, 'a, 'e> {
     pub(crate) forbid_recursion: bool,
     /// BLAZE PATCH 0034: Java `StarlarkSemantics.INTERNAL_BAZEL_ONLY_UTF_8_BYTE_STRINGS`.
     pub(crate) utf8_byte_strings: bool, // BLAZE PATCH 0034
+    /// BLAZE PATCH 0074: compile code with Java's computation steps.
+    pub(crate) computation_steps_compiled: bool, // BLAZE PATCH 0074
+    /// BLAZE PATCH 0074: Java `StarlarkThread.steps`.
+    pub(crate) executed_steps: u64, // BLAZE PATCH 0074
+    /// BLAZE PATCH 0074: Java `StarlarkThread.stepLimit`.
+    pub(crate) max_execution_steps: u64, // BLAZE PATCH 0074
     /// Max size of heap memory in bytes
     pub(crate) max_heap_size: Option<usize>,
     /// Max number of ticks to execute
@@ -308,6 +314,9 @@ impl<'v, 'a, 'e: 'a> Evaluator<'v, 'a, 'e> {
             // BLAZE PATCH 0034: Bazel's default (BuildLanguageOptions.java:801
             // --internal_starlark_utf_8_byte_strings, default true).
             utf8_byte_strings: true, // BLAZE PATCH 0034
+            computation_steps_compiled: false, // BLAZE PATCH 0074
+            executed_steps: 0, // BLAZE PATCH 0074
+            max_execution_steps: u64::MAX, // BLAZE PATCH 0074
             max_heap_size: None,
             max_tick_count: None,
             frame_stack: Vec::with_capacity(DEFAULT_STACK_SIZE),
@@ -1060,6 +1069,57 @@ impl<'v, 'a, 'e: 'a> Evaluator<'v, 'a, 'e> {
     pub fn set_utf8_byte_strings(&mut self, utf8_byte_strings: bool) { // BLAZE PATCH 0034
         self.utf8_byte_strings = utf8_byte_strings; // BLAZE PATCH 0034
     } // BLAZE PATCH 0034
+
+    /// BLAZE PATCH 0074: Java's computation steps (`StarlarkThread.steps`): code compiled by
+    /// this evaluator from now on counts, while it runs on any evaluator, one step per statement
+    /// executed and one per expression evaluated, as Java's `Eval.exec` and `Eval.eval` do
+    /// (net/starlark/java/eval/Eval.java:295, :547). Without it nothing is counted and code is
+    /// compiled as before; with it the compile-time shortcuts that skip evaluating an
+    /// expression (constant folding, inlining of `type(x) ==` bodies, dropped expression
+    /// statements) do not apply, so the count is Java's.
+    pub fn enable_computation_steps(&mut self) { // BLAZE PATCH 0074
+        self.computation_steps_compiled = true; // BLAZE PATCH 0074
+    } // BLAZE PATCH 0074
+
+    /// BLAZE PATCH 0074: whether code is compiled with computation steps.
+    pub(crate) fn computation_steps_compiled(&self) -> bool { // BLAZE PATCH 0074
+        self.computation_steps_compiled // BLAZE PATCH 0074
+    } // BLAZE PATCH 0074
+
+    /// BLAZE PATCH 0074: Java `StarlarkThread.getExecutedSteps`: the steps executed on this
+    /// evaluator (by code compiled with [`Evaluator::enable_computation_steps`]).
+    pub fn executed_steps(&self) -> u64 { // BLAZE PATCH 0074
+        self.executed_steps // BLAZE PATCH 0074
+    } // BLAZE PATCH 0074
+
+    /// BLAZE PATCH 0074: Java `StarlarkThread.incrementExecutedSteps`.
+    pub fn increment_executed_steps(&mut self, delta: u64) { // BLAZE PATCH 0074
+        self.executed_steps = self.executed_steps.saturating_add(delta); // BLAZE PATCH 0074
+    } // BLAZE PATCH 0074
+
+    /// BLAZE PATCH 0074: Java `StarlarkThread.setMaxExecutionSteps`: when the step count reaches
+    /// `steps`, the evaluation fails with "Starlark computation cancelled: too many steps".
+    pub fn set_max_execution_steps(&mut self, steps: u64) { // BLAZE PATCH 0074
+        self.max_execution_steps = steps; // BLAZE PATCH 0074
+    } // BLAZE PATCH 0074
+
+    /// BLAZE PATCH 0074: Java `StarlarkThread.getMaxExecutionSteps` (`u64::MAX`: none).
+    pub fn max_execution_steps(&self) -> u64 { // BLAZE PATCH 0074
+        self.max_execution_steps // BLAZE PATCH 0074
+    } // BLAZE PATCH 0074
+
+    /// BLAZE PATCH 0074: counts `steps` steps one at a time, as Java's `++steps >= stepLimit`.
+    pub(crate) fn count_computation_steps(&mut self, steps: u32) -> crate::Result<()> { // BLAZE PATCH 0074
+        for _ in 0..steps { // BLAZE PATCH 0074
+            self.executed_steps += 1; // BLAZE PATCH 0074
+            if self.executed_steps >= self.max_execution_steps { // BLAZE PATCH 0074
+                return Err(crate::Error::new_other(anyhow::anyhow!( // BLAZE PATCH 0074
+                    "Starlark computation cancelled: too many steps" // BLAZE PATCH 0074
+                ))); // BLAZE PATCH 0074
+            } // BLAZE PATCH 0074
+        } // BLAZE PATCH 0074
+        Ok(()) // BLAZE PATCH 0074
+    } // BLAZE PATCH 0074
 
     /// BLAZE PATCH 0034: see [`Evaluator::set_utf8_byte_strings`].
     pub fn utf8_byte_strings(&self) -> bool { // BLAZE PATCH 0034

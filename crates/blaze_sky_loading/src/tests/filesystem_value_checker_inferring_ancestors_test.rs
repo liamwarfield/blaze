@@ -208,6 +208,8 @@ struct Fixture {
     root: Root,
     untracked_root: Root,
     evaluator: Evaluator,
+    /// `syscallCache = DefaultSyscallCache.newBuilder().build()`.
+    syscall_cache: blaze_vfs::syscall_cache::DefaultSyscallCache,
 }
 
 impl Fixture {
@@ -232,6 +234,7 @@ impl Fixture {
             throw_on_stat,
             root,
             evaluator: EvaluatorBuilder::new().build(),
+            syscall_cache: blaze_vfs::syscall_cache::DefaultSyscallCache::new(),
         }
     }
 
@@ -309,6 +312,7 @@ impl Fixture {
             modified_keys
                 .iter()
                 .map(|k| k.downcast::<FileStateKey>().unwrap().clone()),
+            &self.syscall_cache,
             &FileDirtinessChecker,
         )
     }
@@ -326,6 +330,7 @@ impl Drop for Fixture {
         if !std::thread::panicking() {
             assert!(self.throw_on_stat.lock().is_none());
         }
+        blaze_vfs::syscall_cache::SyscallCache::clear(&self.syscall_cache);
     }
 }
 

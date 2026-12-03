@@ -74,6 +74,18 @@ const NOT_RECORDING: &[(&str, &str, &str)] = &[
         "a type check (Java instanceof Dict)",
     ),
     (
+        "blaze_analysis/src/starlark/starlark_action_factory.rs",
+        "map_directory_impl",
+        "the @ParamType checks (Java instanceof Dict) and Dict.size of map_directory's arguments; \
+         their entries are read by dict_cast_string_values, which records",
+    ),
+    (
+        "blaze_analysis/src/test/instrumented_files_info.rs",
+        "instrumented_files_info",
+        "the @ParamType check of coverage_environment (Java instanceof Dict, which a view is not); \
+         the entries are read by dict_cast_string_string, which records",
+    ),
+    (
         "blaze_starlarkdocextract/src/label_renderer.rs",
         "repr_with",
         "documentation extraction of loaded .bzl values",

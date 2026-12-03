@@ -368,8 +368,9 @@ fn param_proxy(method: &str, param: &str, value: Value) -> anyhow::Result<ProxyR
 /// A Starlark value as stored in `AttributeValues` (Java keeps the Starlark object itself).
 // PORT: Java stores the kwargs `Dict` itself; the model crate stores plain data, so values are
 // copied, once the module file that passed them has been executed (see
-// `defer_attribute_values`). Values of kinds `AttributeValue` cannot hold (floats, structs,
-// functions, ...) are not ported.
+// `defer_attribute_values`). A value of any other kind (a float, a range, a function, an int
+// beyond 64 bits, ...) is kept as its repr and type name (`AttributeValue::Other`), which is
+// what the tag's type check shows of it when it rejects it.
 // Java: com/google/devtools/build/lib/bazel/bzlmod/AttributeValues.java:34 AttributeValues.create
 fn to_attribute_value(v: Value) -> AttributeValue {
     if v.is_none() {
@@ -379,7 +380,7 @@ fn to_attribute_value(v: Value) -> AttributeValue {
     } else if v.get_type() == "int" {
         match i64::unpack_value(v) {
             Ok(Some(i)) => AttributeValue::Int(i),
-            _ => blaze_util::unported!("AttributeValues.create", "int {} beyond 64 bits", v),
+            _ => other_attribute_value(v),
         }
     } else if let Some(s) = v.unpack_str() {
         AttributeValue::String(s.to_owned())
@@ -396,11 +397,15 @@ fn to_attribute_value(v: Value) -> AttributeValue {
                 .collect(),
         )
     } else {
-        blaze_util::unported!(
-            "AttributeValues.create",
-            "attribute value of type {}",
-            v.get_type()
-        )
+        other_attribute_value(v)
+    }
+}
+
+/// [`AttributeValue::Other`]: `Starlark.repr` and `Starlark.type` of the value.
+fn other_attribute_value(v: Value) -> AttributeValue {
+    AttributeValue::Other {
+        repr: v.to_repr(),
+        type_name: v.get_type().to_owned(),
     }
 }
 

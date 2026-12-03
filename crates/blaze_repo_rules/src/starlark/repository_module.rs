@@ -679,6 +679,29 @@ pub fn register_repository_module(builder: &mut GlobalsBuilder) {
         }))
     }
 
+    /// When --incompatible_use_cc_configure_from_rules_cc is set to true, Bazel will fail the
+    /// build. Please see https://github.com/bazelbuild/bazel/issues/10134 for details and
+    /// migration instructions.
+    // Java: com/google/devtools/build/lib/bazel/repository/starlark/StarlarkRepositoryModule.java:196 StarlarkRepositoryModule.failWithIncompatibleUseCcConfigureFromRulesCc
+    #[allow(non_snake_case)]
+    fn __do_not_use_fail_with_incompatible_use_cc_configure_from_rules_cc<'v>(
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> starlark::Result<starlark::values::none::NoneType> {
+        if blaze_starlark::ThreadContext::get(eval)?
+            .semantics
+            .incompatible_use_cc_configure_from_rules_cc
+        {
+            return Err(eval_error(
+                "Incompatible flag --incompatible_use_cc_configure_from_rules_cc has been \
+                 flipped. Please use cc_configure and related logic from \
+                 https://github.com/bazelbuild/rules_cc. See \
+                 https://github.com/bazelbuild/bazel/issues/10134 for details and migration \
+                 instructions.",
+            ));
+        }
+        Ok(starlark::values::none::NoneType)
+    }
+
     // Java: com/google/devtools/build/lib/bazel/repository/starlark/StarlarkRepositoryModule.java:240 StarlarkRepositoryModule.tagClass
     fn tag_class<'v>(
         #[starlark(default = NoneOr::None)] attrs: NoneOr<Value<'v>>,

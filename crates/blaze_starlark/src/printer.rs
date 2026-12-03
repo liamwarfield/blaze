@@ -30,10 +30,19 @@ pub fn quote(s: &str) -> String {
     out
 }
 
+/// Provided (`StarlarkValue::provide`) by Blaze values whose Java class overrides
+/// `StarlarkValue.debugPrint`: the function that prints such a value for [`debug_print`].
+#[derive(Clone, Copy, starlark::any::ProvidesStaticType)]
+pub struct DebugPrintFn(pub fn(Value) -> String);
+
 /// Java `Printer.debugPrint(x, thread)`: what `print()` and `fail()` show for an argument.
 /// Labels use their display form under the main repo mapping; everything else is `str(x)`.
 // Java: net/starlark/java/eval/Printer.java debugPrint; cmdline/Label.java:726 Label.debugPrint
 pub fn debug_print(x: Value, ctx: Option<&ThreadContext>) -> String {
+    // A value whose Java class overrides `debugPrint` (e.g. `RuleConfiguredTarget`).
+    if let Some(f) = x.request_value::<DebugPrintFn>() {
+        return (f.0)(x);
+    }
     if let Some(l) = x.downcast_ref::<LabelValue>() {
         return l
             .label()

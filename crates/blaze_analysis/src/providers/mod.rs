@@ -16,8 +16,8 @@ pub mod starlark_runfiles;
 pub mod visibility;
 
 use blaze_packages::starlark_defs::builtin_providers::{
-    BuiltinConstructor, BuiltinProvider, BuiltinProviderData, DEFAULT_INFO,
-    MATERIALIZED_DEPS_INFO, OUTPUT_GROUP_INFO, RUN_ENVIRONMENT_INFO,
+    BuiltinConstructor, BuiltinProvider, BuiltinProviderData, DEFAULT_INFO, MATERIALIZED_DEPS_INFO,
+    OUTPUT_GROUP_INFO, RUN_ENVIRONMENT_INFO,
 };
 use starlark::environment::GlobalsBuilder;
 

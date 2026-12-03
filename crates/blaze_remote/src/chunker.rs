@@ -14,6 +14,9 @@ static DEFAULT_CHUNK_SIZE: AtomicI32 = AtomicI32::new(1024 * 16);
 
 /// A piece of a byte[] blob.
 // Java: com/google/devtools/build/lib/remote/Chunker.java:65 Chunker.Chunk
+// The derived `PartialEq` and `Hash` compare and hash `offset` and `data`, as Java's do:
+// Java: com/google/devtools/build/lib/remote/Chunker.java:83 Chunker.Chunk.equals
+// Java: com/google/devtools/build/lib/remote/Chunker.java:94 Chunker.Chunk.hashCode
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Chunk {
     offset: i64,

@@ -335,6 +335,7 @@ fn main() {
         SkyframePackageLocator {
             pkg_locator: config.pkg_locator.clone(),
             deleted_packages: config.deleted_packages.clone(),
+            syscall_cache: config.syscall_cache.clone(),
         },
     ));
 

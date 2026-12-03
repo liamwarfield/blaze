@@ -97,7 +97,9 @@ impl ChunkingConfig {
     // Java: com/google/devtools/build/lib/remote/chunking/ChunkingConfig.java:50 ChunkingConfig.newChunker
     pub fn new_chunker(&self, digest_util: DigestUtil) -> Box<dyn ContentDefinedChunker> {
         match self {
+            // Java: com/google/devtools/build/lib/remote/chunking/FastCdcChunkingConfig.java:44 FastCdcChunkingConfig.newChunker
             ChunkingConfig::FastCdc(c) => Box::new(FastCdcChunker::from_config(c, digest_util)),
+            // Java: com/google/devtools/build/lib/remote/chunking/RepMaxCdcChunkingConfig.java:47 RepMaxCdcChunkingConfig.newChunker
             ChunkingConfig::RepMaxCdc(c) => Box::new(RepMaxCdcChunker::from_config(c, digest_util)),
         }
     }

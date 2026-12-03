@@ -364,7 +364,14 @@ fn check_uses_syscall_cache_and_returns_new_value() {
     wait_for_timestamp_granularity();
     f.file("foo", "bb");
     let checker = MissingDiffDirtinessChecker::new([f.pkg_root.clone()].into_iter().collect());
-    let dirty = checker.check(&key, old_value.as_ref(), None).unwrap();
+    let dirty = checker
+        .check(
+            &key,
+            old_value.as_ref(),
+            &blaze_vfs::syscall_cache::NoCache,
+            None,
+        )
+        .unwrap();
     assert!(dirty.is_dirty());
     assert!(dirty.get_new_value().is_some());
 }
@@ -409,7 +416,14 @@ fn skips_syscall_cache_for_repo_file_and_doesnt_return_new_value() {
     ));
     let checker = ExternalDirtinessChecker::new(helper, vec![FileType::ExternalRepo]);
     assert!(checker.applies(&key));
-    let dirty = checker.check(&key, Some(&old_value), None).unwrap();
+    let dirty = checker
+        .check(
+            &key,
+            Some(&old_value),
+            &blaze_vfs::syscall_cache::NoCache,
+            None,
+        )
+        .unwrap();
     assert!(dirty.is_dirty());
     assert!(dirty.get_new_value().is_none());
     // The repository is recorded as modified externally.

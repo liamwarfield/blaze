@@ -229,7 +229,19 @@ impl DiffAwarenessManager {
         };
         let state = &mut self.current_diff_awareness_states[index];
         let baseline_view = state.baseline_view.clone();
-        // PORT: logger.atInfo() "About to compute diff between ..." is not ported.
+        blaze_util::server_logger::info(
+            "com.google.devtools.build.lib.skyframe.DiffAwarenessManager",
+            "getDiff",
+            &format!(
+                "About to compute diff between {} and {} for {}",
+                baseline_view
+                    .as_ref()
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "null".to_owned()),
+                new_view,
+                path_entry
+            ),
+        );
         let diff = {
             let _c = blaze_util::profiler::Profiler::instance().profile(
                 blaze_util::profiler::ProfilerTask::INFO,
@@ -271,7 +283,16 @@ impl DiffAwarenessManager {
         if let Some(i) = self.index_of(path_entry, ignored_paths) {
             self.current_diff_awareness_states.remove(i);
         }
-        // PORT: logger.atInfo() "Broken diff awareness for ..." is not ported.
+        // PORT: the record's exception is the exception's message line (no stack frames).
+        blaze_util::server_logger::info_with_cause(
+            "com.google.devtools.build.lib.skyframe.DiffAwarenessManager",
+            "handleBrokenDiffAwareness",
+            &format!("Broken diff awareness for {}", path_entry),
+            &format!(
+                "com.google.devtools.build.lib.skyframe.BrokenDiffAwarenessException: {}",
+                e.get_message()
+            ),
+        );
         event_handler.handle(&Event::warn(format!(
             "{}... temporarily falling back to manually checking files for changes",
             e.get_message()
@@ -294,7 +315,15 @@ impl DiffAwarenessManager {
             if let Some(new_diff_awareness) =
                 factory.maybe_create(path_entry, ignored_paths, options)
             {
-                // PORT: logger.atInfo() "Using %s DiffAwareness strategy for %s" is not ported.
+                blaze_util::server_logger::info(
+                    "com.google.devtools.build.lib.skyframe.DiffAwarenessManager",
+                    "maybeGetDiffAwarenessState",
+                    &format!(
+                        "Using {} DiffAwareness strategy for {}",
+                        new_diff_awareness.name(),
+                        path_entry
+                    ),
+                );
                 self.current_diff_awareness_states.push(DiffAwarenessState {
                     root: path_entry.clone(),
                     ignored_paths: ignored_paths.clone(),

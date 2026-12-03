@@ -114,8 +114,25 @@ pub type PrerequisitePackageFunction = Arc<
 /// action (`WorkspaceStatusFunction`), requested by analysis when a rule reads the workspace
 /// status artifacts (`CachingAnalysisEnvironment.getWorkspaceStatusValue`).
 // Java: com/google/devtools/build/lib/skyframe/WorkspaceStatusValue.java:55 WorkspaceStatusValue.BuildInfoKey
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct WorkspaceStatusKey;
+
+/// `BuildInfoKey` has no `toString`: Java prints `Object.toString()`, the class name, `@` and the
+/// object's identity hash code in hex, which differs from one server to the next.
+///
+/// PORT: the class name is Java's; the hex digits are this process's own (the address of a
+/// static), as root ruled for the fallback cycle text (review of 2026-12-02 small ports, C-2).
+// Java: java/lang/Object.java Object.toString
+impl std::fmt::Debug for WorkspaceStatusKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        static IDENTITY: u8 = 0;
+        let identity_hash = (std::ptr::addr_of!(IDENTITY) as usize as u32) & 0x7fff_ffff;
+        write!(
+            f,
+            "com.google.devtools.build.lib.skyframe.WorkspaceStatusValue$BuildInfoKey@{identity_hash:x}"
+        )
+    }
+}
 
 impl blaze_skyframe::Key for WorkspaceStatusKey {
     type Value = WorkspaceStatusValue;

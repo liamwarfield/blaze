@@ -341,6 +341,13 @@ pub fn attribute_values_to_gson_json(attr_values: &AttributeValues) -> String {
                 }
                 w.end_object();
             }
+            // A repo definition's values are type-checked native values
+            // (Attribute.valueToStarlark), or the StarlarkLateBoundDefault of a
+            // `configuration_field` default, which Gson serializes reflectively (its Java fields).
+            AttributeValue::Other { repr, type_name } => blaze_util::unported!(
+                "DigestWriter.computePredeclaredInputHash",
+                "Gson reflective serialization of the {type_name} value {repr}"
+            ),
         }
     }
     let mut w = JsonWriter::new(false);

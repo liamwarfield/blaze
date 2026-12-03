@@ -136,6 +136,8 @@ impl<W: Write> SizeLimitingOutputStream<'_, W> {
 
 impl<W: Write> Write for SizeLimitingOutputStream<'_, W> {
     // Java: com/google/devtools/build/lib/remote/GrpcCacheClient.java:106 GrpcCacheClient.SizeLimitingOutputStream.write
+    // Rust's one `write` is every overload of Java's:
+    // Java: com/google/devtools/build/lib/remote/GrpcCacheClient.java:90 GrpcCacheClient.SizeLimitingOutputStream.write
     fn write(&mut self, b: &[u8]) -> io::Result<usize> {
         let mut out = self.out.lock();
         Self::check_size(&out, self.digest, b.len())?;
@@ -175,9 +177,15 @@ impl<W: Write> ReadOut<'_, W> {
 
     // Java: com/google/devtools/build/lib/remote/GrpcCacheClient.java:615 GrpcCacheClient.requestRead (releaseOut)
     fn release_out(&mut self) {
-        if let ReadOut::Zstd(out) = self {
-            // Java logs "failed to cleanly close output stream" at WARNING on failure.
-            let _ = out.close_shallow();
+        if let ReadOut::Zstd(out) = self
+            && let Err(e) = out.close_shallow()
+        {
+            errors::log_warning(
+                "com.google.devtools.build.lib.remote.GrpcCacheClient$1",
+                "releaseOut",
+                "failed to cleanly close output stream",
+                &e,
+            );
         }
     }
 }
@@ -634,7 +642,17 @@ impl GrpcCacheClient {
             // If the file was fully downloaded, it doesn't matter if there was an
             // error at
             // the end of the stream.
-            // Java logs "ignoring error because file was fully received" at INFO.
+            // logger.atInfo().withCause(t).log("ignoring error because file was fully received")
+            blaze_util::server_logger::log(
+                blaze_util::server_logger::Level::Info,
+                "com.google.devtools.build.lib.remote.GrpcCacheClient$1",
+                "onError",
+                "ignoring error because file was fully received",
+                Some(&format!(
+                    "io.grpc.StatusRuntimeException: {}",
+                    StatusRuntimeException::format_throwable_message(&t)
+                )),
+            );
             return GrpcCacheClient::on_completed(digest, raw_out, out);
         }
         out.release_out();
@@ -676,7 +694,8 @@ impl GrpcCacheClient {
     ///
     /// PORT: Java closes the chunker in a listener of the upload future. The uploader takes the
     /// chunker by value here, so it is dropped (which closes its input) when the upload is over,
-    /// whatever its outcome.
+    /// whatever its outcome. Closing cannot fail here (a dropped file handle reports nothing), so
+    /// Java's warning "failed to close chunker uploading %s/%d" has no occasion.
     // Java: com/google/devtools/build/lib/remote/GrpcCacheClient.java:660 GrpcCacheClient.uploadChunker
     pub async fn upload_chunker(
         &self,

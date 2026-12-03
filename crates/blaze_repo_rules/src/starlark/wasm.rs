@@ -572,22 +572,23 @@ fn run(
         1,
         deadline,
     )?;
-    // memory.write(inputPtr, input) on a null memory: the NullPointerException's (helpful)
-    // message.
-    let Some(memory) = memory else {
-        return Err(RunError(
-            "Cannot invoke \"com.dylibso.chicory.runtime.Memory.write(int, byte[])\" because \
-             \"memory\" is null"
-                .to_owned(),
-        )
-        .into());
-    };
-    {
+    let memory = {
         let _c = Profiler::instance().profile(ProfilerTask::WASM_EXEC, "copy input");
+        // memory.write(inputPtr, input) on a null memory, inside the "copy input" span: the
+        // NullPointerException's (helpful) message.
+        let Some(memory) = memory else {
+            return Err(RunError(
+                "Cannot invoke \"com.dylibso.chicory.runtime.Memory.write(int, byte[])\" because \
+                 \"memory\" is null"
+                    .to_owned(),
+            )
+            .into());
+        };
         memory
             .write(&mut store, input_ptr as u32 as usize, input)
             .map_err(|e| RunError(e.to_string()))?;
-    }
+        memory
+    };
 
     // struct { output_ptr_ptr: **u8, output_len_ptr: *u32 }
     let params_ptr = alloc(&mut store, &data.alloc_fn_name, &alloc_fn, 8, 4, deadline)?;

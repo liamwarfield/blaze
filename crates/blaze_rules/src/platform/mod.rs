@@ -20,6 +20,7 @@ mod tests;
 
 /// Registers the factories under the names `blaze_packages::native_rules` gives the rule
 /// classes (`RuleClass::get_configured_target_factory()`).
+// PORT: skipped, the rule sets are registered by the rule class provider in order (a singleton with no state here; requires() lists the sets registered before it: CoreRules): PlatformRules.<init>, PlatformRules.requires
 // Java: com/google/devtools/build/lib/rules/platform/PlatformRules.java:34 PlatformRules.init
 pub fn register(builder: &mut ConfiguredRuleClassProviderBuilder) {
     builder

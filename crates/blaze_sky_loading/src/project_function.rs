@@ -40,7 +40,7 @@ pub const PROJECT_FILES_LOOKUP: SkyFunctionName = SkyFunctionName("PROJECT_FILES
 pub const PROJECT: SkyFunctionName = SkyFunctionName("PROJECT");
 
 /// The key of a `ProjectFilesLookupValue`: a package.
-// Java: com/google/devtools/build/lib/skyframe/ProjectFilesLookupValue.java:77 ProjectFilesLookupValue.Key
+// Java: com/google/devtools/build/lib/skyframe/ProjectFilesLookupValue.java:95 ProjectFilesLookupValue.Key
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct ProjectFilesLookupKey(pub PackageIdentifier);
 
@@ -61,7 +61,7 @@ impl fmt::Debug for ProjectFilesLookupKey {
 impl Key for ProjectFilesLookupKey {
     type Value = ProjectFilesLookupValue;
     const FUNCTION: SkyFunctionName = PROJECT_FILES_LOOKUP;
-    // Java: com/google/devtools/build/lib/skyframe/SkyFunctions.java:46 SkyFunctions.PROJECT_FILES_LOOKUP (createHermetic)
+    // Java: com/google/devtools/build/lib/skyframe/SkyFunctions.java:45 SkyFunctions.PROJECT_FILES_LOOKUP (createHermetic)
     const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Hermetic;
     /// Java: the list of project files.
     // Java: com/google/devtools/build/lib/skyframe/ProjectFilesLookupValue.java:78 ProjectFilesLookupValue.equals
@@ -72,7 +72,7 @@ impl Key for ProjectFilesLookupKey {
 
 /// The project files of a package: every `PROJECT.scl` in the package and in the packages above
 /// it.
-// Java: com/google/devtools/build/lib/skyframe/ProjectFilesLookupValue.java:33 ProjectFilesLookupValue
+// Java: com/google/devtools/build/lib/skyframe/ProjectFilesLookupValue.java:34 ProjectFilesLookupValue
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectFilesLookupValue {
     project_files: Vec<Label>,
@@ -90,7 +90,7 @@ impl ProjectFilesLookupValue {
 }
 
 /// A project file exists but isn't a file.
-// Java: com/google/devtools/build/lib/skyframe/ProjectFilesLookupFunction.java:118 ProjectFilesLookupFunction.UnexpectedProjectFileTypeException
+// Java: com/google/devtools/build/lib/skyframe/ProjectFilesLookupFunction.java:116 ProjectFilesLookupFunction.UnexpectedProjectFileTypeException
 #[derive(Clone, Debug, thiserror::Error)]
 #[error("{0}")]
 pub struct UnexpectedProjectFileTypeException(pub String);
@@ -101,7 +101,7 @@ pub struct UnexpectedProjectFileTypeException(pub String);
 /// `SkyKeyComputeState`, to go on where it stopped after a restart. A dependency request blocks
 /// here, so the loop runs through; a second run (error bubbling) starts again from the key's
 /// package and asks for the same dependencies.
-// Java: com/google/devtools/build/lib/skyframe/ProjectFilesLookupFunction.java:46 ProjectFilesLookupFunction.compute
+// Java: com/google/devtools/build/lib/skyframe/ProjectFilesLookupFunction.java:47 ProjectFilesLookupFunction.compute
 fn project_files_lookup_function(
     key: &ProjectFilesLookupKey,
     env: &mut Environment<'_>,
@@ -152,6 +152,7 @@ fn project_files_lookup_function(
             match env.get_value_or_throw::<FileKey, IOException>(file_sky_key)? {
                 Ok(v) => v,
                 // ProjectFilesLookupException(IOException)
+                // Java: com/google/devtools/build/lib/skyframe/ProjectFilesLookupFunction.java:124 ProjectFilesLookupFunction.ProjectFilesLookupException.<init>
                 Err(e) => return Err(SkyFunctionException::persistent(e).into()),
             };
         let Some(file_value) = file_value else {
@@ -161,6 +162,7 @@ fn project_files_lookup_function(
             project_files.push(project_file_label);
         } else if file_value.exists() {
             // ProjectFilesLookupException(UnexpectedProjectFileTypeException)
+            // Java: com/google/devtools/build/lib/skyframe/ProjectFilesLookupFunction.java:128 ProjectFilesLookupFunction.ProjectFilesLookupException.<init>
             return Err(
                 SkyFunctionException::persistent(UnexpectedProjectFileTypeException(format!(
                     "{} isn't a file",

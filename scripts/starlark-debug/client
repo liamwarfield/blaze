@@ -7,7 +7,7 @@ import time
 
 USAGE = """\
 usage: scripts/starlark-debug/client <port> <workspace> [--timeout <seconds>]
-                                     [--scenario basic|review|followup]
+                                     [--scenario basic|review|followup|round2]
        scripts/starlark-debug/client help
 
 Connects to the debug server of a build started with
@@ -45,6 +45,16 @@ binds in another file's module, seen by later code, later threads and a later lo
     after the frames get the children of the local "fl" (a depset of floats) and of its
     transitives; then continue;
   - then reads events until the server closes the connection.
+
+Scenario "round2" (the probe of review round 2, ~/.cache/blaze/work/review-debugger-2/probe.py:
+a statement-by-statement trace; multi-line lambda, nested def with a captured variable, frames
+at a .bzl top level after a load, a rule implementation):
+  - breakpoints at BUILD:1, defs.bzl:1, defs.bzl:7 (condition "1 // 0") and defs.bzl:40;
+  - every pause outside pkg/ is continued; every pause in pkg/ is resumed with INTO; at the
+    first pause at a location: defs.bzl:32 lists frames, children of d, d[0], s, st, w, and
+    evaluates 13 statements; defs.bzl:35 and :37 list frames and evaluate "1 // 0", "y", "v";
+    defs.bzl:26, :27, :28, :30 list frames; defs.bzl:41 lists frames, children of x, evaluates
+    six statements; BUILD:3 lists frames and evaluates "x", "y", "helper".
 
 Prints a transcript on stdout: one line per request and per event, with the workspace path
 replaced by <WS>, thread ids by T1, T2, ... in order of appearance, thread names and value ids
@@ -407,6 +417,65 @@ def followup(s, workspace):
     return 0
 
 
+def round2(s, workspace):
+    """The scenario "round2" (see the usage); the loop of the reviewer's probe."""
+    B, D = f"{workspace}/pkg/BUILD", f"{workspace}/pkg/defs.bzl"
+    s.response_error(s.request(101, [breakpoint(B, 1), breakpoint(D, 1),
+                                     breakpoint(D, 7, "1 // 0"), breakpoint(D, 40)],
+                               "SetBreakpoints"))
+    s.response_error(s.request(105, [], "StartDebugging"))
+    seen = set()
+    for _ in range(300):
+        ev = s.next_unnumbered()
+        if ev is None:
+            break
+        if "_thread" not in ev:
+            continue
+        t = ev["_thread"]
+        th = dec_msg(one(dec_msg(one(ev, 1001)), 1, b""))
+        loc = s.loc(one(th, 4))
+        if not loc.startswith(workspace + "/pkg/"):
+            s.resume(t, "NONE")
+            continue
+        key = loc[len(workspace):]
+        first = key not in seen
+        seen.add(key)
+        if first and loc.startswith(D + ":32:"):
+            ids = s.list_frames(t)
+            if ids.get("d"):
+                k = s.get_children(t, ids["d"], "d")
+                if k.get("[0]"):
+                    s.get_children(t, k["[0]"], "d[0]")
+            for name in ("s", "st", "w"):
+                if ids.get(name):
+                    s.get_children(t, ids[name], name)
+            for st in ("K", "1 // 0", "name", "q", "y = 3", "y = 4\ny", "for i in [1]: pass",
+                       "y +", "helper", "[n for n in [1, 2]]", "def g(): return y\ng()", "len",
+                       "z = 1\nz = 2"):
+                s.evaluate(t, st)
+        elif first and (loc.startswith(D + ":35:") or loc.startswith(D + ":37:")):
+            s.list_frames(t)
+            s.evaluate(t, "1 // 0")
+            s.evaluate(t, "y")
+            s.evaluate(t, "v")
+        elif first and any(loc.startswith(f"{D}:{n}:") for n in (30, 26, 27, 28)):
+            s.list_frames(t)
+        elif first and loc.startswith(D + ":41:"):
+            ids = s.list_frames(t)
+            if ids.get("x"):
+                s.get_children(t, ids["x"], "x")
+            for st in ("K", "ctx", "y", "_impl", "u = 9", "u"):
+                s.evaluate(t, st)
+        elif first and loc.startswith(B + ":3:"):
+            s.list_frames(t)
+            s.evaluate(t, "x")
+            s.evaluate(t, "y")
+            s.evaluate(t, "helper")
+        s.resume(t, "INTO")
+    s.out("< (end)")
+    return 0
+
+
 def main(argv):
     if not argv or argv[0] in ("help", "--help"):
         print(USAGE)
@@ -421,7 +490,7 @@ def main(argv):
         a = rest.pop(0)
         if a == "--timeout" and rest:
             timeout = float(rest.pop(0))
-        elif a == "--scenario" and rest and rest[0] in ("basic", "review", "followup"):
+        elif a == "--scenario" and rest and rest[0] in ("basic", "review", "followup", "round2"):
             scenario = rest.pop(0)
         else:
             print(USAGE)
@@ -433,6 +502,8 @@ def main(argv):
         return review(s, workspace)
     if scenario == "followup":
         return followup(s, workspace)
+    if scenario == "round2":
+        return round2(s, workspace)
     build, defs = f"{workspace}/pkg/BUILD", f"{workspace}/pkg/defs.bzl"
     ev = s.request(101, [(1, [(1, [(1, build), (2, 3)])]), (1, [(1, [(1, defs), (2, 3)])])],
                    "SetBreakpoints <WS>/pkg/BUILD:3 <WS>/pkg/defs.bzl:3")

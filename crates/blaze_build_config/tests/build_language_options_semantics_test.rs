@@ -133,16 +133,23 @@ fn options_without_a_semantics_key() {
 
 // Analysis review R2-2: keys whose Java readers are not ported fail loudly when set to a
 // non-default value instead of being accepted and ignored.
+// The two keys below were loud until their Java readers were ported (2026-12-02); they are
+// accepted now. The readers' behaviour is tested with the Java tests of the flags and the
+// oracle's output: blaze_buildtool_testing/tests/source_directory_integration_test.rs
+// (RecursiveFilesystemTraversalFunction, SourceDirectoryIntegrationTest
+// crossingExternalRepoPackageBoundary_*) and starlark_repository_integration_test.rs
+// (StarlarkRepositoryModule.failWithIncompatibleUseCcConfigureFromRulesCc).
 #[test]
-#[should_panic(expected = "--incompatible_check_external_repo_source_dir_package_boundary=true")]
-fn unread_key_check_external_repo_source_dir_package_boundary_is_loud() {
-    semantics_of(&["--incompatible_check_external_repo_source_dir_package_boundary"]);
+fn key_check_external_repo_source_dir_package_boundary_is_read() {
+    let semantics =
+        semantics_of(&["--incompatible_check_external_repo_source_dir_package_boundary"]);
+    assert!(semantics.incompatible_check_external_repo_source_dir_package_boundary);
 }
 
 #[test]
-#[should_panic(expected = "--incompatible_use_cc_configure_from_rules_cc=true")]
-fn unread_key_use_cc_configure_from_rules_cc_is_loud() {
-    semantics_of(&["--incompatible_use_cc_configure_from_rules_cc"]);
+fn key_use_cc_configure_from_rules_cc_is_read() {
+    let semantics = semantics_of(&["--incompatible_use_cc_configure_from_rules_cc"]);
+    assert!(semantics.incompatible_use_cc_configure_from_rules_cc);
 }
 
 // Byte-strings review 2026-11-20 S2-1: the key's Java readers (StringModule.java:326-334,

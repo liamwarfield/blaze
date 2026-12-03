@@ -29,6 +29,7 @@ use blaze_exec::actions::{
     FileStateType, InputMetadataProvider, OutputChecker, VirtualActionInput,
 };
 use blaze_repo_fetch::fs_utils;
+use blaze_util::profiler::{Profiler, ProfilerTask};
 use blaze_vfs::{FileSymlinkLoopException, Path, PathFragment, Symlinks};
 use indexmap::{IndexMap, IndexSet};
 use parking_lot::{Mutex, RwLock};
@@ -159,6 +160,7 @@ pub fn prefetch_files_blocking(
 // Java: com/google/devtools/build/lib/remote/AbstractActionInputPrefetcher.java:109 AbstractActionInputPrefetcher.MetadataSupplier
 pub trait MetadataSupplier: Send + Sync {
     /// `getMetadata(actionInput)`.
+    // Java: com/google/devtools/build/lib/remote/AbstractActionInputPrefetcher.java:110 AbstractActionInputPrefetcher.MetadataSupplier.getMetadata
     fn get_metadata(&self, action_input: &ActionInputRef) -> io::Result<Option<FileArtifactValue>>;
 }
 
@@ -696,9 +698,17 @@ impl Drop for TempPathGuard {
 
 // Java: com/google/devtools/build/lib/remote/AbstractActionInputPrefetcher.java:784 AbstractActionInputPrefetcher.deletePartialDownload
 fn delete_partial_download(path: &Path) {
-    // PORT: skipped, logging (a failure is logged as a warning: "Failed to delete output file
-    // after incomplete download: %s").
-    let _ = path.delete();
+    if let Err(e) = path.delete() {
+        crate::common::errors::log_warning(
+            "com.google.devtools.build.lib.remote.AbstractActionInputPrefetcher",
+            "deletePartialDownload",
+            &format!(
+                "Failed to delete output file after incomplete download: {}",
+                path.get_path_string()
+            ),
+            &e,
+        );
+    }
 }
 
 /// `SetMultimap<Path, Path> directoriesByTreeRoot` of one `prefetchFiles` call.
@@ -782,20 +792,31 @@ impl<'t> dyn AbstractActionInputPrefetcher + 't {
         let directories_by_tree_root: DirectoriesByTreeRoot = Mutex::new(IndexMap::new());
 
         // Using plain futures to avoid RxJava overheads.
-        // PORT: skipped, profiling (`compose prefetches`, `mergeBulkTransfer`).
-        let transfers = files.iter().map(|file| {
-            prefetch_file(
-                self,
-                action,
-                &directories_by_tree_root,
-                metadata_supplier,
-                file,
-                priority,
-                reason,
-            )
-        });
+        // PORT: `prefetch_file` is an `async fn`, so the two tasks only compose futures; the
+        // synchronous part of Java's `prefetchFile` runs when `mergedTransfer` is awaited.
+        let transfers: Vec<_> = {
+            let _s = Profiler::instance().profile_info("compose prefetches");
+            files
+                .iter()
+                .map(|file| {
+                    prefetch_file(
+                        self,
+                        action,
+                        &directories_by_tree_root,
+                        metadata_supplier,
+                        file,
+                        priority,
+                        reason,
+                    )
+                })
+                .collect()
+        };
 
-        merge_bulk_transfer(transfers).await?;
+        let merged_transfer = {
+            let _s = Profiler::instance().profile_info("mergeBulkTransfer");
+            merge_bulk_transfer(transfers)
+        };
+        merged_transfer.await?;
 
         // Match the directory output permissions set by SkyframeActionExecutor#checkOutputs.
         let directories_by_tree_root = directories_by_tree_root.into_inner();
@@ -917,19 +938,22 @@ impl<'t> dyn AbstractActionInputPrefetcher + 't {
         }
 
         if !outputs_to_download.is_empty() {
-            // PORT: skipped, profiling (`ProfilerTask.REMOTE_DOWNLOAD`, "Download outputs").
             let metadata_supplier = |input: &ActionInputRef| {
                 output_metadata_store
                     .get_output_metadata(input)
                     .map_err(io_or_interrupted)
             };
-            let result = get_from_future(self.prefetch_files_interruptibly(
-                Some(action),
-                &outputs_to_download,
-                &metadata_supplier,
-                Priority::HIGH,
-                Reason::OUTPUTS,
-            ));
+            let result = {
+                let _s =
+                    Profiler::instance().profile(ProfilerTask::REMOTE_DOWNLOAD, "Download outputs");
+                get_from_future(self.prefetch_files_interruptibly(
+                    Some(action),
+                    &outputs_to_download,
+                    &metadata_supplier,
+                    Priority::HIGH,
+                    Reason::OUTPUTS,
+                ))
+            };
             if let Err(e) = result {
                 let Some(bulk_transfer_exception) =
                     errors::downcast_ref::<BulkTransferException>(&e)
@@ -1280,6 +1304,9 @@ async fn download_file_no_check_rx(
         if !should_download_file(&task_final_path, &metadata)? {
             return Ok::<(), io::Error>(());
         }
+        // usingTempPath(task): the task (`TaskWithTempPath.run`) is the code below, with the
+        // guard's `already_deleted` as its `alreadyDeleted`.
+        // Java: com/google/devtools/build/lib/remote/AbstractActionInputPrefetcher.java:761 AbstractActionInputPrefetcher.TaskWithTempPath.run
         let mut temp_path = TempPathGuard {
             temp_path: base.temp_path_generator.generate_temp_path(),
             already_deleted: false,

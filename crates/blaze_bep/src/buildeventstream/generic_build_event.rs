@@ -279,6 +279,9 @@ impl BuildEvent for LastBuildEvent {
     fn remote_uploads(&self) -> Vec<Option<String>> {
         self.event.remote_uploads()
     }
+    fn remote_upload_failure(&self) -> Option<String> {
+        self.event.remote_upload_failure()
+    }
     // Java: com/google/devtools/build/lib/buildeventstream/LastBuildEvent.java:50 LastBuildEvent.asStreamProto
     fn as_stream_proto(
         &self,

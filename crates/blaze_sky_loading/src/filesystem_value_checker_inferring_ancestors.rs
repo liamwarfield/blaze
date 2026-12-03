@@ -5,8 +5,9 @@
 //! PORT: Java processes the leaves on a thread pool of `nThreads`; the result does not depend on
 //! the order (every update is a set union, and a directory is visited only after all of its
 //! reported children), so the port visits them one after the other. Max transitive source
-//! versions are not ported (docs/skyframe-incremental.md section 6), nor is the `SyscallCache`.
+//! versions are not ported (docs/skyframe-incremental.md section 6).
 
+use blaze_vfs::syscall_cache::SyscallCache;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -113,6 +114,7 @@ enum Parent {
 
 struct Checker<'a> {
     tsgm: Option<&'a TimestampGranularityMonitor>,
+    syscall_cache: &'a dyn SyscallCache,
     evaluator: &'a Evaluator,
     node_states: HashMap<RootedPath, NodeVisitState>,
     sentinel: NodeVisitState,
@@ -129,11 +131,13 @@ pub fn get_diff_with_inferred_ancestors(
     tsgm: Option<&TimestampGranularityMonitor>,
     evaluator: &Evaluator,
     modified_keys: impl IntoIterator<Item = FileStateKey>,
+    syscall_cache: &dyn SyscallCache,
     sky_value_dirtiness_checker: &dyn SkyValueDirtinessChecker,
 ) -> Result<InferredDiff, StatFailedException> {
     let (node_states, order) = make_node_visit_states(modified_keys);
     Checker {
         tsgm,
+        syscall_cache,
         evaluator,
         node_states,
         sentinel: NodeVisitState::new(false),
@@ -348,7 +352,7 @@ impl Checker<'_> {
         let old_value: SkyValue = old_fsv.clone();
         let dirty_result = self
             .sky_value_dirtiness_checker
-            .check(key, Some(&old_value), self.tsgm)
+            .check(key, Some(&old_value), self.syscall_cache, self.tsgm)
             .map_err(|cause| StatFailedException {
                 message: format!(
                     "Failed to check dirtiness of {}",
@@ -433,7 +437,7 @@ impl Checker<'_> {
     ) -> Result<Arc<FileStateValue>, StatFailedException> {
         let new_value = self
             .sky_value_dirtiness_checker
-            .create_new_value(key, self.tsgm)
+            .create_new_value(key, self.syscall_cache, self.tsgm)
             .map_err(|cause| StatFailedException {
                 message: format!(
                     "Failed to create file state value for unknown path {}",

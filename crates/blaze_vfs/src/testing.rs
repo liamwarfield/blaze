@@ -33,8 +33,11 @@ pub struct Hooks {
     pub readdir: Option<PathFollowHook<io::Result<Vec<Dirent>>>>,
     /// `get_input_stream(path)`.
     pub get_input_stream: Option<PathHook<io::Result<Box<dyn Read + Send>>>>,
-    /// `get_digest(path)` (not the fast digest, which Java's tests do not override).
+    /// `get_digest(path)`.
     pub get_digest: Option<PathHook<io::Result<Vec<u8>>>>,
+    /// `get_fast_digest(path)`: the role of `InMemoryFileSystem`, whose files have a fast digest
+    /// (`InMemoryFileInfo.getFastDigest`), in the Java tests that rely on it.
+    pub get_fast_digest: Option<PathHook<io::Result<Option<Vec<u8>>>>>,
     /// `read_symbolic_link(path)`, also asked by `read_symbolic_link_unchecked` and
     /// `resolve_one_link`.
     pub read_symbolic_link: Option<PathHook<io::Result<PathFragment>>>,
@@ -129,6 +132,14 @@ impl FileSystem for FaultInjectingFileSystem {
     }
 
     fn get_fast_digest(&self, path: &PathFragment) -> io::Result<Option<Vec<u8>>> {
+        if let Some(r) = self
+            .hooks
+            .get_fast_digest
+            .as_ref()
+            .and_then(|h| h(path.get_path_string()))
+        {
+            return r;
+        }
         self.delegate.get_fast_digest(path)
     }
 

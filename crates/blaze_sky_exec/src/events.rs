@@ -7,7 +7,6 @@
 // PORT: skipped, no class of Bazel 9.3.2 posts or subscribes to it: InjectedActionExecutionEvent.<init> InjectedActionExecutionEvent.getAction
 // PORT: skipped, posted with no subscriber in Bazel: ChangedFilesMessage.<init> ChangedFilesMessage.create BaselineClDiffEvent.<init> BaselineClDiffEvent.getBaselineClDiff WorkspaceInfoFromDiff.getEvaluatingVersion WorkspaceInfoFromDiff.getSnapshot
 // PORT: skipped, posted with no subscriber in Bazel (Google-internal consumers): SourceDirectoryEvent.<init> SourceDirectoryEvent.create ActionInputCollectedEvent.<init> ActionInputCollectedEvent.create
-// PORT: skipped, its only subscriber, ExecutionGraphModule, stops with unported! (--experimental_enable_execution_graph_log): SharedActionEvent.<init> SharedActionEvent.getExecuted SharedActionEvent.getTransformed
 // PORT: skipped, no user at the pin: SingleSourcePackageRoots.<init> SingleSourcePackageRoots.getPackageRootsMap SingleSourcePackageRoots.getPackageRootLookup
 // PORT: skipped, key interning: InternerWithPresenceCheck.intern InternerWithPresenceCheck.getCanonical
 // PORT: skipped, no PRECOMPUTED function is registered: an unset precomputed value fails in the evaluator, as Java's compute throws IllegalStateException (blaze_skyframe precomputed): PrecomputedFunction.compute
@@ -50,6 +49,10 @@ pub struct ActionCompletionEvent {
     pub related_time_start: Instant,
     pub finish_time: Instant,
     pub action: ActionRef,
+    /// `getInputMetadataProvider()`.
+    // Java: com/google/devtools/build/lib/actions/ActionCompletionEvent.java:49 ActionCompletionEvent.getInputMetadataProvider
+    pub input_metadata_provider:
+        Option<std::sync::Arc<dyn blaze_exec::actions::InputMetadataProvider>>,
     pub action_lookup_data: ActionLookupData,
 }
 
@@ -436,3 +439,18 @@ pub fn downcast_event<T: 'static>(event: &Arc<dyn Postable>) -> Option<&T> {
     let any: &dyn std::any::Any = &**event;
     any.downcast_ref::<T>()
 }
+
+/// An event that is fired when a shared action's value is the transformed value of the action
+/// that executed (its owner's artifacts re-keyed).
+// Java: com/google/devtools/build/lib/actions/SharedActionEvent.java:23 SharedActionEvent
+// Java: com/google/devtools/build/lib/actions/SharedActionEvent.java:28 SharedActionEvent.<init>
+// Java: com/google/devtools/build/lib/actions/SharedActionEvent.java:34 SharedActionEvent.getExecuted
+// Java: com/google/devtools/build/lib/actions/SharedActionEvent.java:42 SharedActionEvent.getTransformed
+// (the getters are the public fields)
+#[derive(Clone, Debug)]
+pub struct SharedActionEvent {
+    pub executed: crate::action_execution_value::ActionExecutionValue,
+    pub transformed: crate::action_execution_value::ActionExecutionValue,
+}
+
+impl Postable for SharedActionEvent {}

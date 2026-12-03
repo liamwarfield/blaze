@@ -5,9 +5,9 @@ use std::sync::Arc;
 use blaze_cmdline::Label;
 use blaze_events::ExtendedEventHandler;
 use blaze_optdefs::command::aspect_resolver::AspectResolverMode;
+use blaze_packages::aspect::Aspect;
 use blaze_packages::attribute::Attribute;
 use blaze_packages::attribute::dependency_filter::DependencyFilter;
-use blaze_packages::rule_class::AspectDetails;
 use blaze_packages::target::Target;
 use blaze_query_engine::InterruptedException;
 use indexmap::{IndexMap, IndexSet};
@@ -22,7 +22,7 @@ use crate::query::aspectresolvers::precise_aspect_resolver::PreciseAspectResolve
 pub type AttributeLabels = IndexMap<String, (Attribute, IndexSet<Label>)>;
 
 /// Java `ImmutableMap<Aspect, ImmutableMultimap<Attribute, Label>>`, in insertion order.
-pub type AspectDependencies = Vec<(AspectDetails, AttributeLabels)>;
+pub type AspectDependencies = Vec<(Aspect, AttributeLabels)>;
 
 /// Utility class that determines additional dependencies of a target from its aspects.
 // Java: com/google/devtools/build/lib/query2/query/aspectresolvers/AspectResolver.java:32 AspectResolver

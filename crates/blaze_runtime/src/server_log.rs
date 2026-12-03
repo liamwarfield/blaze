@@ -457,10 +457,14 @@ impl SimpleLogHandler {
     ///
     /// PORT: the record is formatted by the caller ([`single_line_format`] for the server log).
     // Java: com/google/devtools/build/lib/util/SimpleLogHandler.java:423 SimpleLogHandler.publish
-    pub fn publish(&mut self, level: i32, formatted: &str) {
+    ///
+    /// `Err` is the message of the `NullPointerException` Java's `publish` throws when the log
+    /// file could not be opened and a rotate limit is set (`closeIfByteCountAtleast` reads the
+    /// count of the null stream; the exception is not an `IOException`, so it leaves `publish`).
+    pub fn publish(&mut self, level: i32, formatted: &str) -> Result<(), String> {
         if !self.is_loggable(level) {
             // Silently ignore null or filtered records, matching FileHandler behavior.
-            return;
+            return Ok(());
         }
         self.open_output_if_needed();
         if let Err(e) = self.output_write(formatted) {
@@ -470,9 +474,19 @@ impl SimpleLogHandler {
         }
 
         if self.rotate_limit_bytes > 0 {
+            if self.output.is_none() {
+                // Output.closeIfByteCountAtleast: `stream.getCount()` of a null stream (the JDK's
+                // helpful NullPointerException message).
+                return Err(
+                    "Cannot invoke \"com.google.common.io.CountingOutputStream.getCount()\" \
+                     because \"this.stream\" is null"
+                        .to_owned(),
+                );
+            }
             self.output_close_if_byte_count_atleast(self.rotate_limit_bytes);
             self.open_output_if_needed();
         }
+        Ok(())
     }
 
     /// Flushes the current log file.
@@ -1264,8 +1278,22 @@ pub fn log_with_cause(
         cause,
     );
     let mut handler = SERVER_LOG_HANDLER.lock();
-    if let Some(handler) = handler.as_mut() {
-        handler.publish(level_int_value(level), &record);
+    if let Some(handler) = handler.as_mut()
+        && let Err(npe) = handler.publish(level_int_value(level), &record)
+    {
+        // Flogger's AbstractLogger.write catches the RuntimeException of the backend and calls
+        // SimpleLoggerBackend.handleError, which logs an error record (SimpleLogRecord.error: at
+        // least WARNING, the exception attached) through the same handler. With the log still
+        // unopened, that publish throws the same exception, which write prints to stderr.
+        handler.open_output_if_needed();
+        if handler.get_current_log_file_path().is_some() {
+            // The error record's message is "LOGGING ERROR: " + the exception's message + '\n' +
+            // Flogger's description of the log site and arguments (AbstractLogRecord.safeAppend).
+            blaze_util::unported!("AbstractLogRecord.safeAppend");
+        }
+        eprintln!("logging error: {npe}");
+        // e.printStackTrace(System.err), without the frames.
+        eprintln!("java.lang.NullPointerException: {npe}");
     }
 }
 
@@ -1619,7 +1647,7 @@ mod tests {
             .set_prefix(&format!("{}/hello", tmp.path().display()))
             .build();
         // TrivialFormatter: the message and a newline.
-        handler.publish(SEVERE, "Hello world\n"); // To open the log file.
+        handler.publish(SEVERE, "Hello world\n").unwrap(); // To open the log file.
         let log_path = handler.get_current_log_file_path().unwrap();
         handler.close();
         assert_eq!(std::fs::read_to_string(log_path).unwrap(), "Hello world\n");
@@ -1638,7 +1666,7 @@ mod tests {
             .set_prefix(&format!("{}/info", tmp.path().display()))
             .set_log_level(blaze_options::converters::LogLevel::INFO)
             .build();
-        handler.publish(INFO, "Hello\n");
+        handler.publish(INFO, "Hello\n").unwrap();
         let log_path = handler.get_current_log_file_path();
         handler.close();
         assert!(std::fs::metadata(log_path.unwrap()).unwrap().len() > 0);
@@ -1651,7 +1679,7 @@ mod tests {
             .set_prefix(&format!("{}/info", tmp.path().display()))
             .set_log_level(blaze_options::converters::LogLevel::INFO)
             .build();
-        handler.publish(WARNING, "Hello\n");
+        handler.publish(WARNING, "Hello\n").unwrap();
         let log_path = handler.get_current_log_file_path();
         handler.close();
         assert!(std::fs::metadata(log_path.unwrap()).unwrap().len() > 0);
@@ -1664,7 +1692,7 @@ mod tests {
             .set_prefix(&format!("{}/info", tmp.path().display()))
             .set_log_level(blaze_options::converters::LogLevel::INFO)
             .build();
-        handler.publish(FINE, "Hello\n");
+        handler.publish(FINE, "Hello\n").unwrap();
         let log_path = handler.get_current_log_file_path();
         handler.close();
         assert!(log_path.is_none());
@@ -1676,7 +1704,7 @@ mod tests {
         let mut handler = SimpleLogHandler::builder()
             .set_prefix(&format!("{}/all", tmp.path().display()))
             .build();
-        handler.publish(FINEST, "Hello\n");
+        handler.publish(FINEST, "Hello\n").unwrap();
         let log_path = handler.get_current_log_file_path();
         handler.close();
         assert!(std::fs::metadata(log_path.unwrap()).unwrap().len() > 0);
@@ -1692,13 +1720,13 @@ mod tests {
             .set_clock_for_testing(1_514_808_000)
             .build();
         let symlink_path = handler.get_symbolic_link_path().cloned();
-        handler.publish(SEVERE, "1234567\n"); // 8 bytes including "\n"
+        handler.publish(SEVERE, "1234567\n").unwrap(); // 8 bytes including "\n"
         let first_log_path = handler.get_current_log_file_path().unwrap();
         // Ensure the next file has a different name.
         handler.clock = Some(1_514_808_001);
-        handler.publish(SEVERE, "1234567\n"); // 8 bytes including "\n"
+        handler.publish(SEVERE, "1234567\n").unwrap(); // 8 bytes including "\n"
         let second_log_path = handler.get_current_log_file_path().unwrap();
-        handler.publish(SEVERE, "1234567\n"); // 8 bytes including "\n"
+        handler.publish(SEVERE, "1234567\n").unwrap(); // 8 bytes including "\n"
         handler.close();
 
         let symlink_path = symlink_path.unwrap();
@@ -1729,7 +1757,7 @@ mod tests {
             .set_extension("log")
             .set_clock_for_testing(1_441_120_674)
             .build();
-        handler.publish(SEVERE, "New logs\n");
+        handler.publish(SEVERE, "New logs\n").unwrap();
         assert_eq!(handler.get_current_log_file_path().unwrap(), log_path);
         handler.close();
         assert_eq!(
@@ -1777,7 +1805,7 @@ mod tests {
             .set_clock_for_testing(1_514_808_000)
             .build();
         // Print 8 bytes into the log file. Opening the log file triggers deletion of old logs.
-        handler.publish(SEVERE, "1234567\n"); // 8 bytes including "\n"
+        handler.publish(SEVERE, "1234567\n").unwrap(); // 8 bytes including "\n"
 
         // We expect handler to delete all but 32 = 40 - 8 bytes worth of old log files.
         assert!(non_log.exists());
@@ -1788,7 +1816,7 @@ mod tests {
         assert!(kept_then_deleted.exists());
         assert!(kept.exists());
 
-        handler.publish(SEVERE, "1234567\n"); // 8 bytes including "\n"
+        handler.publish(SEVERE, "1234567\n").unwrap(); // 8 bytes including "\n"
         let current_log_path = handler.get_current_log_file_path().unwrap();
         handler.close();
 
@@ -1818,6 +1846,34 @@ mod tests {
     #[test]
     #[ignore = "JVM-only: Thread.interrupted() around the handler's I/O"]
     fn publish_handles_interrupt() {}
+
+    /// Review 2026-12-02 S4: with the file unopenable, Java's `publish` throws from the rotation
+    /// step when a rotate limit is set, and goes on without one.
+    #[test]
+    fn publish_of_an_unopenable_log_with_a_rotate_limit_throws() {
+        let tmp = tempfile::tempdir().unwrap();
+        let not_a_dir = tmp.path().join("file");
+        std::fs::write(&not_a_dir, "").unwrap();
+        let prefix = format!("{}/hello", not_a_dir.display());
+        let mut rotating = SimpleLogHandler::builder()
+            .set_prefix(&prefix)
+            .set_rotate_limit_bytes(16)
+            .set_create_symlink(false)
+            .build();
+        assert_eq!(
+            rotating.publish(SEVERE, "x\n"),
+            Err(
+                "Cannot invoke \"com.google.common.io.CountingOutputStream.getCount()\" because \
+                 \"this.stream\" is null"
+                    .to_owned()
+            )
+        );
+        let mut plain = SimpleLogHandler::builder()
+            .set_prefix(&prefix)
+            .set_create_symlink(false)
+            .build();
+        assert_eq!(plain.publish(SEVERE, "x\n"), Ok(()));
+    }
 
     #[test]
     fn load_properties_reads_the_clients_javalog_properties() {

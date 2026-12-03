@@ -3,6 +3,7 @@
 
 use blaze_cmdline::Label;
 
+// PORT: skipped, a static utility class (private constructor; module items here): PlatformConstants.<init>
 // Java: com/google/devtools/build/lib/analysis/platform/PlatformConstants.java:23 PlatformConstants.INTERNAL_PLATFORM
 pub fn internal_platform() -> Label {
     Label::parse_canonical_unchecked("@bazel_tools//tools:internal_platform")

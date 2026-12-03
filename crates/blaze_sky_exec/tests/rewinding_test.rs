@@ -24,6 +24,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
 
+use blaze_actions::Artifact;
 use blaze_buildtool_testing::BuildIntegrationTestCase;
 use blaze_buildtool_testing::action_event_recorder::ActionEventRecorder;
 use blaze_buildtool_testing::lost_important_output_handler_module::LostImportantOutputHandlerModule;
@@ -31,6 +32,7 @@ use blaze_buildtool_testing::spawn_controller::{
     ControllableActionStrategyModule, ExecResult, SpawnController,
 };
 use blaze_events::EventKind;
+use blaze_exec::actions::file_artifact_value::FileArtifactValue;
 use blaze_exec::actions::{ActionInputRef, LostArtifacts, LostInputsExecException, Spawn};
 use blaze_exec::exec::action_execution_context::ActionExecutionContext;
 use blaze_sky_exec::keys::{ActionExecutionKey, ArtifactNestedSetKey};
@@ -170,6 +172,8 @@ impl Drop for Worker {
 struct RewindingTest {
     test_case: BuildIntegrationTestCase,
     helper: RewindingTestsHelper,
+    /// `keepGoing()`: the `--keep_going` of this instance.
+    keep_going: bool,
 }
 
 /// Runs `case` for every combination of Java's three `@TestParameter`s, each on a new fixture.
@@ -231,9 +235,11 @@ impl RewindingTest {
         test_case.register_subscriber(Arc::new(OnTargetAnalyzed {
             skymeld,
             output_base: test_case.get_output_base().to_path_buf(),
+            synchronized: Mutex::new(()),
         }));
         RewindingTest {
             test_case,
+            keep_going,
             helper: RewindingTestsHelper {
                 spawn_controller,
                 recorder,
@@ -276,6 +282,9 @@ impl blaze_runtime::module::BlazeModule for NoExternalRepositoriesModule {
 struct OnTargetAnalyzed {
     skymeld: bool,
     output_base: PathBuf,
+    /// Guava's `EventBus` calls a `@Subscribe` method without `@AllowConcurrentEvents` for one
+    /// event at a time (`SynchronizedSubscriber`); the targets are analyzed in parallel.
+    synchronized: Mutex<()>,
 }
 
 impl blaze_events::EventBus for OnTargetAnalyzed {
@@ -289,6 +298,7 @@ impl blaze_events::EventBus for OnTargetAnalyzed {
         {
             return;
         }
+        let _synchronized = self.synchronized.lock();
         // FileSystemUtils.ensureSymbolicLink(
         //     directories.getExecRoot(TestConstants.WORKSPACE_NAME).getRelative("external/bazel_tools"),
         //     getOutputBase().getRelative("external/bazel_tools"))
@@ -310,7 +320,6 @@ impl blaze_events::EventBus for OnTargetAnalyzed {
 struct RewindingTestsHelper {
     spawn_controller: Arc<SpawnController>,
     recorder: Arc<ActionEventRecorder>,
-    #[allow(dead_code)] // the lost top-level output cases are not ported yet
     lost_outputs_module: Arc<LostImportantOutputHandlerModule>,
 }
 
@@ -1384,7 +1393,7 @@ fn lost_input_with_rewinding_disabled() {
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:165 RewindingTest.buildingParentFoundUndoneChildNotToleratedWithoutRewinding
 #[test]
-#[ignore = "needs testCase.setCustomBugReporterAndReinitialize (a BugReporter mock), and its listener acts on the GET_BATCH(PREFETCH) of //foo:dep when //foo:top restarts; Blaze's blocking evaluator does not restart a function that finds an undone dep (it waits), so that prefetch never happens"]
+#[ignore = "its listener acts on the GET_BATCH(PREFETCH) of //foo:dep when //foo:top restarts, then verifies the BugReporter mock's handleCrash; Blaze's blocking evaluator does not restart a function that finds an undone dep (it waits), so that prefetch never happens (the custom bug reporter itself is ported: set_custom_bug_reporter_and_reinitialize)"]
 fn building_parent_found_undone_child_not_tolerated_without_rewinding() {}
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:170 RewindingTest.dependentActionsReevaluated
@@ -1585,8 +1594,101 @@ fn multiple_lost_inputs_for_rewind_plan() {
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:190 RewindingTest.ineffectiveRewindingResultsInLostInputTooManyTimes
 #[test]
-#[ignore = "asserts the bug report of ActionRewindStrategy (bugReporter.sendBugReport, not ported in blaze_sky_exec) through testCase.recordBugReportsAndReinitialize, which the fixture lacks"]
-fn ineffective_rewinding_results_in_lost_input_too_many_times() {}
+fn ineffective_rewinding_results_in_lost_input_too_many_times() {
+    use blaze_sky_exec::rewinding::action_rewind_strategy::MAX_REPEATED_LOST_INPUTS;
+    let worker = Worker::start();
+    for_each_parameter_combination(&worker, |t| {
+        // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTestsHelper.java:634 RewindingTestsHelper.runIneffectiveRewindingResultsInLostInputTooManyTimes
+        // Two genrules; the several execution attempts of rule2 fail, saying that the file
+        // produced by rule1 is missing. The last time rule2 fails because of the same lost input,
+        // rewinding is not attempted, and the build fails with LOST_INPUT_TOO_MANY_TIMES.
+        write_two_genrule_package(&t.test_case);
+
+        // Store a reference to the input so that we can match the exception message.
+        let intermediate: Arc<Mutex<Option<String>>> = Arc::default();
+        for _ in 0..=MAX_REPEATED_LOST_INPUTS {
+            let intermediate = intermediate.clone();
+            t.helper
+                .add_spawn_shim("Executing genrule //test:rule2", move |spawn, _context| {
+                    let input = get_input_with_name(spawn, "intermediate.txt");
+                    // The message's `lostInput: %s` is `Artifact.toString()` of the input.
+                    *intermediate.lock() = Some(
+                        blaze_exec::actions::action_adapters::as_blaze_artifact(&input)
+                            .map(|a| a.to_string())
+                            .unwrap_or_else(|| format!("{input:?}")),
+                    );
+                    let mut lost = LostArtifacts::default();
+                    lost.by_digest
+                        .entry("fakedigest/10".to_owned())
+                        .or_default()
+                        .insert(input);
+                    ExecResult::of_exception(LostInputsExecException::create(lost))
+                });
+        }
+
+        let bug_reporter = t.test_case.record_bug_reports_and_reinitialize();
+        let rewound_keys = t.helper.collect_ordered_rewound_keys(&t.test_case);
+        let result = t.test_case.build_target(&["//test:rule2"]);
+        assert!(!result.is_success(), "the build succeeded");
+        let failure_detail = result
+            .get_failure_detail()
+            .cloned()
+            .expect("failure detail");
+        match &failure_detail.category {
+            Some(blaze_protos::failure_details::failure_detail::Category::ActionRewinding(r)) => {
+                assert_eq!(
+                    r.code(),
+                    blaze_protos::failure_details::action_rewinding::Code::LostInputTooManyTimes
+                );
+            }
+            other => panic!("not an ActionRewinding failure: {other:?}"),
+        }
+
+        let error_detail = format!(
+            "lost input too many times (#{}) for the same action. lostInput: {}, lostInput \
+             digest: fakedigest/10, failedAction: action 'Executing genrule //test:rule2'",
+            MAX_REPEATED_LOST_INPUTS + 1,
+            intermediate.lock().clone().expect("rule2 ran")
+        );
+        assert!(
+            failure_detail.message.contains(&error_detail),
+            "{:?} does not contain {error_detail:?}",
+            failure_detail.message
+        );
+        let exceptions = bug_reporter.get_exceptions();
+        assert_eq!(exceptions.len(), 1, "{exceptions:?}");
+        assert!(exceptions[0].contains(&error_detail), "{exceptions:?}");
+
+        let expected: Vec<&str> = (0..=MAX_REPEATED_LOST_INPUTS)
+            .flat_map(|_| {
+                [
+                    "Executing genrule //test:rule1",
+                    "Executing genrule //test:rule2",
+                ]
+            })
+            .collect();
+        assert_contains_exactly_in_order(&t.helper.get_executed_spawn_descriptions(), &expected);
+
+        t.helper.recorder.assert_events_with_result_received(
+            /* run_once= */ &[],
+            /* completed_rewound= */ &["Executing genrule //test:rule1"],
+            /* failed_rewound= */ &[],
+            /* expect_result_received_for_failed_rewound= */ false,
+            /* action_rewinding_post_lost_input_counts= */
+            &[MAX_REPEATED_LOST_INPUTS + 1],
+        );
+
+        let rewound_keys = rewound_keys.lock().clone();
+        assert_only_actions_rewound(&rewound_keys);
+        assert_eq!(
+            rewound_artifact_owner_labels(&rewound_keys)
+                .iter()
+                .filter(|l| *l == "//test:rule1")
+                .count(),
+            MAX_REPEATED_LOST_INPUTS
+        );
+    });
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:196 RewindingTest.interruptedDuringRewindStopsNormally
 #[test]
@@ -1639,7 +1741,7 @@ fn interrupted_during_rewind_stops_normally() {
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:202 RewindingTest.failureDuringRewindStopsNormally
 #[test]
-#[ignore = "asserts BuildFailedException.getMessage() (null with --keep_going), which the fixture's command result does not carry, and the output of //test:rule2 through getExistingConfiguredTarget, which the fixture lacks"]
+#[ignore = "asserts BuildFailedException.getMessage() (null with --keep_going, the failing action's error otherwise); Blaze's build command keeps that exception as BuildToolError::BuildFailed { message } inside the command and the fixture's command result carries only the exit code and the FailureDetail (blaze_runtime command result, not this fixture's crate)"]
 fn failure_during_rewind_stops_normally() {}
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:219 RewindingTest.intermediateActionRewound
@@ -2903,37 +3005,797 @@ fn multiple_lost_inputs_with_same_digest_rewound_together() {
     });
 }
 
+/// `getExecPath(rootRelativePath)`: `rootRelativePath` (`bin/...`) under the output directory of
+/// the target configuration, as an exec path.
+///
+/// PORT: the fixture has no `getTargetConfigurationFromLastBuildResult`; the output directory is
+/// the parent of `info bazel-bin` (the target configuration's bin directory, computed by the
+/// command from the same options), relative to the exec root. Java runs a null build when no
+/// build ran yet (and clears the recorder); `info` builds nothing.
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTestsHelper.java:3693 RewindingTestsHelper.getExecPath
+fn get_exec_path(test_case: &mut BuildIntegrationTestCase, root_relative_path: &str) -> String {
+    let result = test_case.run_command("info", &["bazel-bin"]);
+    assert!(
+        result.is_success(),
+        "info bazel-bin: {:?}",
+        result.get_failure_detail()
+    );
+    let bazel_bin = test_case.out_err().out_as_latin1().trim().to_owned();
+    let exec_root = test_case
+        .get_output_base()
+        .join("execroot/_main")
+        .display()
+        .to_string();
+    let output_directory = bazel_bin
+        .strip_prefix(&format!("{exec_root}/"))
+        .and_then(|p| p.strip_suffix("/bin"))
+        .unwrap_or_else(|| panic!("bazel-bin {bazel_bin:?} is not under {exec_root:?}"));
+    format!("{output_directory}/{root_relative_path}")
+}
+
+/// The completion events recorded by [`record_target_complete_events`] /
+/// [`record_aspect_complete_events`], by label (canonical form).
+type CompleteEvents<E> = Arc<Mutex<indexmap::IndexMap<String, E>>>;
+
+/// A subscriber recording the events of type `E` by label, failing on a duplicate.
+struct CompleteEventRecorder<E> {
+    events: CompleteEvents<E>,
+    label: fn(&E) -> String,
+    kind: &'static str,
+}
+
+impl<E: Clone + Send + Sync + 'static> blaze_events::EventBus for CompleteEventRecorder<E> {
+    fn post(&self, event: Arc<dyn blaze_events::Postable>) {
+        if let Some(e) = blaze_sky_exec::events::downcast_event::<E>(&event) {
+            let label = (self.label)(e);
+            let prev = self.events.lock().insert(label.clone(), e.clone());
+            assert!(
+                prev.is_none(),
+                "IllegalStateException: Duplicate {} for {label}",
+                self.kind
+            );
+        }
+    }
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTestsHelper.java:3654 RewindingTestsHelper.recordTargetCompleteEvents
+fn record_target_complete_events(
+    test_case: &BuildIntegrationTestCase,
+) -> CompleteEvents<blaze_sky_exec::events::TargetCompleteEvent> {
+    let events: CompleteEvents<blaze_sky_exec::events::TargetCompleteEvent> = Arc::default();
+    test_case.register_subscriber(Arc::new(CompleteEventRecorder {
+        events: events.clone(),
+        label: |e: &blaze_sky_exec::events::TargetCompleteEvent| e.label.get_canonical_form(),
+        kind: "TargetCompleteEvent",
+    }));
+    events
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTestsHelper.java:3670 RewindingTestsHelper.recordAspectCompleteEvents
+fn record_aspect_complete_events(
+    test_case: &BuildIntegrationTestCase,
+) -> CompleteEvents<blaze_sky_exec::events::AspectCompleteEvent> {
+    let events: CompleteEvents<blaze_sky_exec::events::AspectCompleteEvent> = Arc::default();
+    test_case.register_subscriber(Arc::new(CompleteEventRecorder {
+        events: events.clone(),
+        label: |e: &blaze_sky_exec::events::AspectCompleteEvent| e.label.get_canonical_form(),
+        kind: "AspectCompleteEvent",
+    }));
+    events
+}
+
+/// Completion events for lost outputs should not be emitted until after rewinding completes.
+/// Otherwise, stale artifact URIs may be published to the BEP.
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTestsHelper.java:3574 RewindingTestsHelper.listenForNoCompletionEventsBeforeRewinding
+fn listen_for_no_completion_events_before_rewinding<E: Send + Sync + 'static>(
+    test_case: &BuildIntegrationTestCase,
+    lost_label: &'static str,
+    events: &CompleteEvents<E>,
+) {
+    let events = events.clone();
+    test_case.inject_listener_at_start_of_next_build(Arc::new(
+        move |key: &SkyKey, event_type: EventType, _order: Order, _context: &Context| {
+            if event_type == EventType::MarkDirty
+                || (is_action_execution_key(key, lost_label) && event_type == EventType::SetValue)
+            {
+                assert!(
+                    events.lock().is_empty(),
+                    "completion event before rewinding"
+                );
+            }
+        },
+    ));
+}
+
+/// The parts of a completion event that `assertOutputsReported` reads.
+trait EventReportingArtifacts {
+    fn artifacts_by_output_group(
+        &self,
+    ) -> &[(String, blaze_sky_exec::events::ArtifactsInOutputGroup)];
+    fn important_input_map(&self) -> &[(Artifact, FileArtifactValue)];
+    #[allow(clippy::type_complexity)]
+    fn important_tree_artifacts(
+        &self,
+    ) -> &[(
+        Artifact,
+        FileArtifactValue,
+        Vec<(Artifact, FileArtifactValue)>,
+    )];
+}
+
+macro_rules! event_reporting_artifacts {
+    ($t:ty) => {
+        impl EventReportingArtifacts for $t {
+            fn artifacts_by_output_group(
+                &self,
+            ) -> &[(String, blaze_sky_exec::events::ArtifactsInOutputGroup)] {
+                &self.artifacts_by_output_group
+            }
+            fn important_input_map(&self) -> &[(Artifact, FileArtifactValue)] {
+                &self.important_input_map
+            }
+            fn important_tree_artifacts(
+                &self,
+            ) -> &[(
+                Artifact,
+                FileArtifactValue,
+                Vec<(Artifact, FileArtifactValue)>,
+            )] {
+                &self.important_tree_artifacts
+            }
+        }
+    };
+}
+event_reporting_artifacts!(blaze_sky_exec::events::TargetCompleteEvent);
+event_reporting_artifacts!(blaze_sky_exec::events::AspectCompleteEvent);
+
+/// `event.reportedArtifacts(OutputGroupFileModes.DEFAULT)` (every important output group:
+/// `TargetCompleteEvent.toReportedArtifacts`) visited by the event's `CompletionContext` (built
+/// from its important input map, as the build event stream builds it), compared with the exec
+/// paths of `expected_root_relative_paths`.
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTestsHelper.java:3587 RewindingTestsHelper.assertOutputsReported
+fn assert_outputs_reported(
+    test_case: &mut BuildIntegrationTestCase,
+    event: &dyn EventReportingArtifacts,
+    expected_root_relative_paths: &[&str],
+) {
+    use blaze_bep::events::completion_context::{
+        ArtifactReceiver, CompletionContext, ImportantInputMap,
+    };
+    let mut important_input_map = ImportantInputMap::new();
+    for (artifact, metadata) in event.important_input_map() {
+        important_input_map.put(artifact.clone(), metadata.clone());
+    }
+    for (tree, metadata, children) in event.important_tree_artifacts() {
+        important_input_map.put_tree_artifact(tree.clone(), metadata.clone(), children.clone());
+    }
+    let completion_context = CompletionContext::new(important_input_map, false);
+    struct ExecPaths(Vec<String>);
+    impl ArtifactReceiver for ExecPaths {
+        fn accept(&mut self, artifact: &Artifact, _metadata: &FileArtifactValue) {
+            self.0.push(artifact.get_exec_path_string().to_owned());
+        }
+        fn accept_fileset_mapping(&mut self, fileset: &Artifact) {
+            panic!("no fileset in Bazel: {fileset}");
+        }
+    }
+    let mut exec_paths = ExecPaths(Vec::new());
+    for (_, group) in event.artifacts_by_output_group() {
+        if group.important {
+            completion_context.visit_artifacts(group.artifacts.to_list().iter(), &mut exec_paths);
+        }
+    }
+    let expected_exec_paths: Vec<String> = expected_root_relative_paths
+        .iter()
+        .map(|path| get_exec_path(test_case, path))
+        .collect();
+    let expected: Vec<&str> = expected_exec_paths.iter().map(String::as_str).collect();
+    assert_contains_exactly(&exec_paths.0, &expected);
+}
+
+/// The rewound keys are the action generating the lost tree, then the tree artifact.
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTestsHelper.java:311 RewindingTestsHelper.assertTreeArtifactRewound
+fn assert_tree_artifact_rewound(rewound_keys: &[SkyKey], lost_tree: &str) {
+    assert_eq!(rewound_keys.len(), 2, "{rewound_keys:?}");
+    let tree_artifact = rewound_keys[1]
+        .downcast::<blaze_sky_exec::keys::ArtifactKey>()
+        .unwrap_or_else(|| panic!("{:?} is not an artifact key", rewound_keys[1]));
+    assert!(tree_artifact.0.is_tree_artifact());
+    assert_eq!(tree_artifact.0.get_root_relative_path_string(), lost_tree);
+    let generating_action = rewound_keys[0]
+        .downcast::<ActionExecutionKey>()
+        .unwrap_or_else(|| panic!("{:?} is not an action key", rewound_keys[0]));
+    assert_eq!(
+        &generating_action.0,
+        tree_artifact.0.get_generating_action_key()
+    );
+}
+
+/// `ImmutableMultiset.copyOf(list).count(element)`.
+fn count_of(list: &[String], element: &str) -> usize {
+    list.iter().filter(|e| *e == element).count()
+}
+
+/// Truth's `containsNoDuplicates()`.
+fn assert_contains_no_duplicates(list: &[String]) {
+    let mut seen = std::collections::HashSet::new();
+    for e in list {
+        assert!(seen.insert(e), "duplicate {e:?} in {list:?}");
+    }
+}
+
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:339 RewindingTest.lostTopLevelOutputWithRewindingDisabled
 #[test]
-#[ignore = "the case's helpers are not ported yet (recordTargetCompleteEvents / recordAspectCompleteEvents, listenForNoCompletionEventsBeforeRewinding, assertOutputsReported, getExecPath, assertTreeArtifactRewound); LostImportantOutputHandlerModule and the registerActionContexts hook are"]
-fn lost_top_level_output_with_rewinding_disabled() {}
+fn lost_top_level_output_with_rewinding_disabled() {
+    let worker = Worker::start();
+    for_each_parameter_combination(&worker, |t| {
+        // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTestsHelper.java:3211 RewindingTestsHelper.runLostTopLevelOutputWithRewindingDisabled
+        t.test_case.write(
+            "foo/BUILD",
+            &["genrule(name = 'gen', outs = ['gen.out'], cmd = 'echo lost > $@')"],
+        );
+        t.test_case.add_options(&["--norewind_lost_inputs"]);
+        let lost = get_exec_path(&mut t.test_case, "bin/foo/gen.out");
+        t.helper.lost_outputs_module.add_lost_output(&lost);
+
+        // assertThrows(BuildFailedException.class, () -> testCase.buildTarget("//foo:gen"))
+        let result = t.test_case.build_target(&["//foo:gen"]);
+        assert!(!result.is_success(), "the build succeeded");
+        let failure_detail = result.get_failure_detail().cloned();
+        t.helper
+            .lost_outputs_module
+            .verify_all_lost_outputs_consumed();
+        match failure_detail.and_then(|d| d.category) {
+            Some(blaze_protos::failure_details::failure_detail::Category::ActionRewinding(r)) => {
+                assert_eq!(
+                    r.code(),
+                    blaze_protos::failure_details::action_rewinding::Code::LostOutputRewindingDisabled
+                );
+            }
+            other => panic!("not an ActionRewinding failure: {other:?}"),
+        }
+        assert_contains_error(
+            &t.test_case,
+            "//foo:gen: Unexpected lost outputs (pass --rewind_lost_inputs to enable recovery): foo/gen.out",
+        );
+    });
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:344 RewindingTest.topLevelOutputRewound_regularFile
 #[test]
-#[ignore = "the case's helpers are not ported yet (recordTargetCompleteEvents / recordAspectCompleteEvents, listenForNoCompletionEventsBeforeRewinding, assertOutputsReported, getExecPath, assertTreeArtifactRewound); LostImportantOutputHandlerModule and the registerActionContexts hook are"]
-fn top_level_output_rewound_regular_file() {}
+fn top_level_output_rewound_regular_file() {
+    let worker = Worker::start();
+    for_each_parameter_combination(&worker, |t| {
+        // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTestsHelper.java:3226 RewindingTestsHelper.runTopLevelOutputRewound_regularFile
+        t.test_case.write(
+            "foo/defs.bzl",
+            &[
+                "def _lost_and_found_impl(ctx):",
+                "    lost = ctx.actions.declare_file(\"lost.out\")",
+                "    found = ctx.actions.declare_file(\"found.out\")",
+                "    ctx.actions.run_shell(outputs = [lost], command = \"echo lost > %s\" % lost.path)",
+                "    ctx.actions.run_shell(outputs = [found], command = \"echo found > %s\" % found.path)",
+                "    return DefaultInfo(files = depset([lost, found]))",
+                "",
+                "lost_and_found = rule(implementation = _lost_and_found_impl)",
+            ],
+        );
+        t.test_case.write(
+            "foo/BUILD",
+            &[
+                "load(\":defs.bzl\", \"lost_and_found\")",
+                "",
+                "lost_and_found(name = \"lost_and_found\")",
+            ],
+        );
+        let lost = get_exec_path(&mut t.test_case, "bin/foo/lost.out");
+        t.helper.lost_outputs_module.add_lost_output(&lost);
+        let rewound_keys = t.helper.collect_ordered_rewound_keys(&t.test_case);
+        let target_complete_events = record_target_complete_events(&t.test_case);
+        listen_for_no_completion_events_before_rewinding(
+            &t.test_case,
+            "//foo:lost_and_found",
+            &target_complete_events,
+        );
+
+        let result = t.test_case.build_target(&["//foo:lost_and_found"]);
+        assert!(
+            result.is_success(),
+            "build failed: {:?}",
+            result.get_failure_detail()
+        );
+
+        t.helper
+            .lost_outputs_module
+            .verify_all_lost_outputs_consumed();
+        let rewound_keys = rewound_keys.lock().clone();
+        assert_eq!(rewound_keys.len(), 1, "{rewound_keys:?}");
+        assert_contains_exactly(
+            &rewound_artifact_owner_labels(&rewound_keys),
+            &["//foo:lost_and_found"],
+        );
+        let spawns = t.helper.get_executed_spawn_descriptions();
+        assert_eq!(count_of(&spawns, "Action foo/lost.out"), 2, "{spawns:?}");
+        assert_eq!(count_of(&spawns, "Action foo/found.out"), 1, "{spawns:?}");
+        let events = target_complete_events.lock().clone();
+        assert_eq!(
+            events.keys().collect::<Vec<_>>(),
+            vec!["//foo:lost_and_found"]
+        );
+        assert_outputs_reported(
+            &mut t.test_case,
+            &events["//foo:lost_and_found"],
+            &["bin/foo/lost.out", "bin/foo/found.out"],
+        );
+        t.helper
+            .recorder
+            .assert_total_lost_output_counts_from_stats(&[1]);
+    });
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:349 RewindingTest.topLevelOutputRewound_aspectOwned
 #[test]
-#[ignore = "the case's helpers are not ported yet (recordTargetCompleteEvents / recordAspectCompleteEvents, listenForNoCompletionEventsBeforeRewinding, assertOutputsReported, getExecPath, assertTreeArtifactRewound); LostImportantOutputHandlerModule and the registerActionContexts hook are"]
-fn top_level_output_rewound_aspect_owned() {}
+fn top_level_output_rewound_aspect_owned() {
+    let worker = Worker::start();
+    for_each_parameter_combination(&worker, |t| {
+        // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTestsHelper.java:3267 RewindingTestsHelper.runTopLevelOutputRewound_aspectOwned
+        t.test_case.write(
+            "foo/defs.bzl",
+            &[
+                "def _lost_and_found_aspect_impl(target, ctx):",
+                "    lost = ctx.actions.declare_file(\"lost.out\")",
+                "    found = ctx.actions.declare_file(\"found.out\")",
+                "    ctx.actions.run_shell(outputs = [lost], command = \"echo lost > %s\" % lost.path)",
+                "    ctx.actions.run_shell(outputs = [found], command = \"echo found > %s\" % found.path)",
+                "    return [OutputGroupInfo(default = depset([lost, found]))]",
+                "",
+                "lost_and_found_aspect = aspect(implementation = _lost_and_found_aspect_impl)",
+            ],
+        );
+        t.test_case.write("foo/BUILD", &["filegroup(name = 'lib')"]);
+        let lost = get_exec_path(&mut t.test_case, "bin/foo/lost.out");
+        t.helper.lost_outputs_module.add_lost_output(&lost);
+        let rewound_keys = t.helper.collect_ordered_rewound_keys(&t.test_case);
+        let aspect_complete_events = record_aspect_complete_events(&t.test_case);
+        listen_for_no_completion_events_before_rewinding(
+            &t.test_case,
+            "//foo:lib",
+            &aspect_complete_events,
+        );
+
+        t.test_case
+            .add_options(&["--aspects=foo/defs.bzl%lost_and_found_aspect"]);
+        let result = t.test_case.build_target(&["//foo:lib"]);
+        assert!(
+            result.is_success(),
+            "build failed: {:?}",
+            result.get_failure_detail()
+        );
+
+        t.helper
+            .lost_outputs_module
+            .verify_all_lost_outputs_consumed();
+        let rewound_keys = rewound_keys.lock().clone();
+        assert_eq!(rewound_keys.len(), 1, "{rewound_keys:?}");
+        assert_contains_exactly(
+            &rewound_artifact_owner_labels(&rewound_keys),
+            &["//foo:lib"],
+        );
+        let action_key = rewound_keys[0]
+            .downcast::<ActionExecutionKey>()
+            .expect("an action key");
+        // isInstanceOf(AspectKey.class): the key of the ASPECT function.
+        assert!(
+            action_key.0.get_action_lookup_key().0.function_name() == "ASPECT",
+            "not an AspectKey: {:?}",
+            action_key.0
+        );
+        let spawns = t.helper.get_executed_spawn_descriptions();
+        assert_eq!(count_of(&spawns, "Action foo/lost.out"), 2, "{spawns:?}");
+        assert_eq!(count_of(&spawns, "Action foo/found.out"), 1, "{spawns:?}");
+        let events = aspect_complete_events.lock().clone();
+        assert_eq!(events.keys().collect::<Vec<_>>(), vec!["//foo:lib"]);
+        assert_outputs_reported(
+            &mut t.test_case,
+            &events["//foo:lib"],
+            &["bin/foo/lost.out", "bin/foo/found.out"],
+        );
+        t.helper
+            .recorder
+            .assert_total_lost_output_counts_from_stats(&[1]);
+    });
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:354 RewindingTest.topLevelOutputRewound_fileInTreeArtifact
 #[test]
-#[ignore = "the case's helpers are not ported yet (recordTargetCompleteEvents / recordAspectCompleteEvents, listenForNoCompletionEventsBeforeRewinding, assertOutputsReported, getExecPath, assertTreeArtifactRewound); LostImportantOutputHandlerModule and the registerActionContexts hook are"]
-fn top_level_output_rewound_file_in_tree_artifact() {}
+fn top_level_output_rewound_file_in_tree_artifact() {
+    let worker = Worker::start();
+    for_each_parameter_combination(&worker, |t| {
+        // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTestsHelper.java:3305 RewindingTestsHelper.runTopLevelOutputRewound_fileInTreeArtifact
+        t.test_case.write(
+            "foo/defs.bzl",
+            &[
+                "def _lost_and_found_trees_impl(ctx):",
+                "    lost_tree = ctx.actions.declare_directory(\"lost_tree\")",
+                "    found_tree = ctx.actions.declare_directory(\"found_tree\")",
+                "    ctx.actions.run_shell(",
+                "        outputs = [lost_tree],",
+                "        command = \"echo lost > %s/lost_file\" % lost_tree.path,",
+                "    )",
+                "    ctx.actions.run_shell(",
+                "        outputs = [found_tree],",
+                "        command = \"echo found > %s/found_file\" % found_tree.path,",
+                "    )",
+                "    return DefaultInfo(files = depset([lost_tree, found_tree]))",
+                "",
+                "lost_and_found_trees = rule(implementation = _lost_and_found_trees_impl)",
+            ],
+        );
+        t.test_case.write(
+            "foo/BUILD",
+            &[
+                "load(\":defs.bzl\", \"lost_and_found_trees\")",
+                "",
+                "lost_and_found_trees(name = \"lost_and_found_trees\")",
+            ],
+        );
+        let lost = get_exec_path(&mut t.test_case, "bin/foo/lost_tree/lost_file");
+        t.helper.lost_outputs_module.add_lost_output(&lost);
+        let rewound_keys = t.helper.collect_ordered_rewound_keys(&t.test_case);
+        let target_complete_events = record_target_complete_events(&t.test_case);
+        listen_for_no_completion_events_before_rewinding(
+            &t.test_case,
+            "//foo:lost_and_found_trees",
+            &target_complete_events,
+        );
+
+        let result = t.test_case.build_target(&["//foo:lost_and_found_trees"]);
+        assert!(
+            result.is_success(),
+            "build failed: {:?}",
+            result.get_failure_detail()
+        );
+
+        t.helper
+            .lost_outputs_module
+            .verify_all_lost_outputs_consumed();
+        assert_tree_artifact_rewound(&rewound_keys.lock().clone(), "foo/lost_tree");
+        let spawns = t.helper.get_executed_spawn_descriptions();
+        assert_eq!(count_of(&spawns, "Action foo/lost_tree"), 2, "{spawns:?}");
+        assert_eq!(count_of(&spawns, "Action foo/found_tree"), 1, "{spawns:?}");
+        let events = target_complete_events.lock().clone();
+        assert_eq!(
+            events.keys().collect::<Vec<_>>(),
+            vec!["//foo:lost_and_found_trees"]
+        );
+        assert_outputs_reported(
+            &mut t.test_case,
+            &events["//foo:lost_and_found_trees"],
+            &[
+                "bin/foo/lost_tree/lost_file",
+                "bin/foo/found_tree/found_file",
+            ],
+        );
+        t.helper
+            .recorder
+            .assert_total_lost_output_counts_from_stats(&[1]);
+    });
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:359 RewindingTest.topLevelOutputRewound_partiallyBuiltTarget_regularFile
 #[test]
-#[ignore = "the case's helpers are not ported yet (recordTargetCompleteEvents / recordAspectCompleteEvents, listenForNoCompletionEventsBeforeRewinding, assertOutputsReported, getExecPath, assertTreeArtifactRewound); LostImportantOutputHandlerModule and the registerActionContexts hook are"]
-fn top_level_output_rewound_partially_built_target_regular_file() {}
+fn top_level_output_rewound_partially_built_target_regular_file() {
+    let worker = Worker::start();
+    for_each_parameter_combination(&worker, |t| {
+        // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTestsHelper.java:3353 RewindingTestsHelper.runTopLevelOutputRewound_partiallyBuiltTarget_regularFile
+        t.test_case.write(
+            "foo/defs.bzl",
+            &[
+                "def _lost_found_and_failed_impl(ctx):",
+                "    lost = ctx.actions.declare_file(\"lost.out\")",
+                "    found = ctx.actions.declare_file(\"found.out\")",
+                "    failed = ctx.actions.declare_file(\"failed.out\")",
+                "    ctx.actions.run_shell(",
+                "        outputs = [lost, found],",
+                "        command = \"echo lost > %s && echo found > %s\" % (lost.path, found.path),",
+                "    )",
+                "    ctx.actions.run_shell(outputs = [failed], inputs = [found], command = \"false\")",
+                "    return DefaultInfo(files = depset([lost, found, failed]))",
+                "",
+                "lost_found_and_failed = rule(implementation = _lost_found_and_failed_impl)",
+            ],
+        );
+        t.test_case.write(
+            "foo/BUILD",
+            &[
+                "load(\":defs.bzl\", \"lost_found_and_failed\")",
+                "",
+                "lost_found_and_failed(name = \"lost_found_and_failed\")",
+            ],
+        );
+        let lost = get_exec_path(&mut t.test_case, "bin/foo/lost.out");
+        t.helper.lost_outputs_module.add_lost_output(&lost);
+        let rewound_keys = t.helper.collect_ordered_rewound_keys(&t.test_case);
+        let target_complete_events = record_target_complete_events(&t.test_case);
+        listen_for_no_completion_events_before_rewinding(
+            &t.test_case,
+            "//foo:lost_found_and_failed",
+            &target_complete_events,
+        );
+
+        // assertThrows(BuildFailedException.class, ...)
+        let result = t.test_case.build_target(&["//foo:lost_found_and_failed"]);
+        assert!(!result.is_success(), "the build succeeded");
+
+        t.helper
+            .lost_outputs_module
+            .verify_all_lost_outputs_consumed();
+        let events = target_complete_events.lock().clone();
+        assert_eq!(
+            events.keys().collect::<Vec<_>>(),
+            vec!["//foo:lost_found_and_failed"]
+        );
+        let event = &events["//foo:lost_found_and_failed"];
+        assert!(event.failed);
+
+        let rewound_keys = rewound_keys.lock().clone();
+        let spawns = t.helper.get_executed_spawn_descriptions();
+        if t.keep_going {
+            assert_eq!(rewound_keys.len(), 1, "{rewound_keys:?}");
+            assert_contains_exactly(
+                &rewound_artifact_owner_labels(&rewound_keys),
+                &["//foo:lost_found_and_failed"],
+            );
+            assert_eq!(count_of(&spawns, "Action foo/lost.out"), 2, "{spawns:?}");
+            assert_eq!(count_of(&spawns, "Action foo/failed.out"), 1, "{spawns:?}");
+            // The event is failed but still reports the built artifacts, including the one that
+            // was lost.
+            assert_outputs_reported(
+                &mut t.test_case,
+                event,
+                &["bin/foo/lost.out", "bin/foo/found.out"],
+            );
+        } else {
+            assert!(rewound_keys.is_empty(), "{rewound_keys:?}");
+            assert_contains_no_duplicates(&spawns);
+            // The event does not report the lost artifact because with --nokeep_going, we have
+            // no opportunity to rewind after an error is observed.
+            assert_outputs_reported(&mut t.test_case, event, &["bin/foo/found.out"]);
+        }
+        t.helper
+            .recorder
+            .assert_total_lost_output_counts_from_stats(&[1]);
+    });
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:364 RewindingTest.topLevelOutputRewound_partiallyBuiltTarget_fileInTreeArtifact
 #[test]
-#[ignore = "the case's helpers are not ported yet (recordTargetCompleteEvents / recordAspectCompleteEvents, listenForNoCompletionEventsBeforeRewinding, assertOutputsReported, getExecPath, assertTreeArtifactRewound); LostImportantOutputHandlerModule and the registerActionContexts hook are"]
-fn top_level_output_rewound_partially_built_target_file_in_tree_artifact() {}
+fn top_level_output_rewound_partially_built_target_file_in_tree_artifact() {
+    let worker = Worker::start();
+    for_each_parameter_combination(&worker, |t| {
+        // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTestsHelper.java:3412 RewindingTestsHelper.runTopLevelOutputRewound_partiallyBuiltTarget_fileInTreeArtifact
+        ensure_minimum_jobs(&mut t.test_case, 2);
+        t.test_case.write(
+            "foo/defs.bzl",
+            &[
+                "def _lost_tree_found_and_failed_impl(ctx):",
+                "    lost_tree = ctx.actions.declare_directory(\"lost_tree\")",
+                "    found = ctx.actions.declare_file(\"found.out\")",
+                "    failed = ctx.actions.declare_file(\"failed.out\")",
+                "    ctx.actions.run_shell(",
+                "        outputs = [lost_tree, found],",
+                "        command = \"echo lost > $1/lost_file && echo found > $2\",",
+                "        arguments = [lost_tree.path, found.path],",
+                "    )",
+                "    ctx.actions.run_shell(outputs = [failed], inputs = [found], command = \"false\")",
+                "    return DefaultInfo(files = depset([lost_tree, found, failed]))",
+                "",
+                "lost_tree_found_and_failed = rule(implementation = _lost_tree_found_and_failed_impl)",
+            ],
+        );
+        t.test_case.write(
+            "foo/BUILD",
+            &[
+                "load(\":defs.bzl\", \"lost_tree_found_and_failed\")",
+                "",
+                "lost_tree_found_and_failed(name = \"lost_tree_found_and_failed\")",
+            ],
+        );
+        let lost = get_exec_path(&mut t.test_case, "bin/foo/lost_tree/lost_file");
+        t.helper.lost_outputs_module.add_lost_output(&lost);
+        let rewound_keys = t.helper.collect_ordered_rewound_keys(&t.test_case);
+        let target_complete_events = record_target_complete_events(&t.test_case);
+        listen_for_no_completion_events_before_rewinding(
+            &t.test_case,
+            "//foo:lost_tree_found_and_failed",
+            &target_complete_events,
+        );
+
+        if !t.keep_going {
+            // Block the failing action on the completion of the TreeArtifactValue (produced by
+            // ArtifactFunction). Otherwise, the build may be aborted without considering it as
+            // built, meaning it won't be observed to be lost.
+            let tree_artifact_done = Arc::new(CountDownLatch::new(1));
+            let done = tree_artifact_done.clone();
+            t.test_case.inject_listener_at_start_of_next_build(Arc::new(
+                move |key: &SkyKey, event_type: EventType, order: Order, _context: &Context| {
+                    if key
+                        .downcast::<blaze_sky_exec::keys::ArtifactKey>()
+                        .is_some_and(|artifact| artifact.0.is_tree_artifact())
+                        && event_type == EventType::SetValue
+                        && order == Order::After
+                    {
+                        done.count_down();
+                    }
+                },
+            ));
+            t.helper
+                .add_spawn_shim("Action foo/failed.out", move |_spawn, _context| {
+                    tree_artifact_done.await_();
+                    ExecResult::delegate()
+                });
+        }
+
+        // assertThrows(BuildFailedException.class, ...)
+        let result = t
+            .test_case
+            .build_target(&["//foo:lost_tree_found_and_failed"]);
+        assert!(!result.is_success(), "the build succeeded");
+
+        t.helper
+            .lost_outputs_module
+            .verify_all_lost_outputs_consumed();
+        let events = target_complete_events.lock().clone();
+        assert_eq!(
+            events.keys().collect::<Vec<_>>(),
+            vec!["//foo:lost_tree_found_and_failed"]
+        );
+        let event = &events["//foo:lost_tree_found_and_failed"];
+        assert!(event.failed);
+
+        let rewound_keys = rewound_keys.lock().clone();
+        let spawns = t.helper.get_executed_spawn_descriptions();
+        if t.keep_going {
+            assert_tree_artifact_rewound(&rewound_keys, "foo/lost_tree");
+            assert_eq!(count_of(&spawns, "Action foo/lost_tree"), 2, "{spawns:?}");
+            assert_eq!(count_of(&spawns, "Action foo/failed.out"), 1, "{spawns:?}");
+            // The event is failed but still reports the built artifacts, including the one that
+            // was lost.
+            assert_outputs_reported(
+                &mut t.test_case,
+                event,
+                &["bin/foo/lost_tree/lost_file", "bin/foo/found.out"],
+            );
+        } else {
+            assert!(rewound_keys.is_empty(), "{rewound_keys:?}");
+            assert_contains_no_duplicates(&spawns);
+            // The event does not report the lost artifact because with --nokeep_going, we have
+            // no opportunity to rewind after an error is observed.
+            assert_outputs_reported(&mut t.test_case, event, &["bin/foo/found.out"]);
+        }
+        t.helper
+            .recorder
+            .assert_total_lost_output_counts_from_stats(&[1]);
+    });
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:369 RewindingTest.topLevelOutputRewound_ineffectiveRewinding
 #[test]
-#[ignore = "the case's helpers are not ported yet (recordTargetCompleteEvents / recordAspectCompleteEvents, listenForNoCompletionEventsBeforeRewinding, assertOutputsReported, getExecPath, assertTreeArtifactRewound); LostImportantOutputHandlerModule and the registerActionContexts hook are"]
-fn top_level_output_rewound_ineffective_rewinding() {}
+fn top_level_output_rewound_ineffective_rewinding() {
+    use blaze_sky_exec::rewinding::action_rewind_strategy::MAX_REPEATED_LOST_INPUTS;
+    let worker = Worker::start();
+    for_each_parameter_combination(&worker, |t| {
+        // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTestsHelper.java:3494 RewindingTestsHelper.runTopLevelOutputRewound_ineffectiveRewinding
+        t.test_case.write(
+            "foo/defs.bzl",
+            &[
+                "def _lost_and_found_impl(ctx):",
+                "    lost = ctx.actions.declare_file(\"lost.out\")",
+                "    found = ctx.actions.declare_file(\"found.out\")",
+                "    ctx.actions.run_shell(outputs = [lost], command = \"echo lost > %s\" % lost.path)",
+                "    ctx.actions.run_shell(outputs = [found], command = \"echo found > %s\" % found.path)",
+                "    return DefaultInfo(files = depset([lost, found]))",
+                "",
+                "lost_and_found = rule(implementation = _lost_and_found_impl)",
+            ],
+        );
+        t.test_case.write(
+            "foo/BUILD",
+            &[
+                "load(\":defs.bzl\", \"lost_and_found\")",
+                "",
+                "lost_and_found(name = \"lost_and_found\")",
+            ],
+        );
+        let output_exec_path = get_exec_path(&mut t.test_case, "bin/foo/lost.out");
+        let bug_reporter = t.test_case.record_bug_reports_and_reinitialize();
+        let rewound_keys = t.helper.collect_ordered_rewound_keys(&t.test_case);
+        let target_complete_events = record_target_complete_events(&t.test_case);
+        listen_for_no_completion_events_before_rewinding(
+            &t.test_case,
+            "//foo:lost_and_found",
+            &target_complete_events,
+        );
+
+        for _ in 0..=MAX_REPEATED_LOST_INPUTS {
+            let lost_outputs_module = t.helper.lost_outputs_module.clone();
+            let output_exec_path = output_exec_path.clone();
+            t.helper
+                .add_spawn_shim("Action foo/lost.out", move |_spawn, _context| {
+                    lost_outputs_module.add_lost_output(&output_exec_path);
+                    ExecResult::delegate()
+                });
+        }
+
+        // assertThrows(BuildFailedException.class, ...)
+        let result = t.test_case.build_target(&["//foo:lost_and_found"]);
+        assert!(!result.is_success(), "the build succeeded");
+        let failure_detail = result
+            .get_failure_detail()
+            .cloned()
+            .expect("failure detail");
+        match &failure_detail.category {
+            Some(blaze_protos::failure_details::failure_detail::Category::ActionRewinding(r)) => {
+                assert_eq!(
+                    r.code(),
+                    blaze_protos::failure_details::action_rewinding::Code::LostOutputTooManyTimes
+                );
+            }
+            other => panic!("not an ActionRewinding failure: {other:?}"),
+        }
+
+        let rewound_keys = rewound_keys.lock().clone();
+        assert_only_actions_rewound(&rewound_keys);
+        let expected_labels: Vec<&str> = vec!["//foo:lost_and_found"; MAX_REPEATED_LOST_INPUTS];
+        assert_contains_exactly(
+            &rewound_artifact_owner_labels(&rewound_keys),
+            &expected_labels,
+        );
+        let spawns = t.helper.get_executed_spawn_descriptions();
+        assert_eq!(
+            count_of(&spawns, "Action foo/lost.out"),
+            MAX_REPEATED_LOST_INPUTS + 1,
+            "{spawns:?}"
+        );
+
+        // PORT: Java reads the digest from the rewound action's value in the server's graph
+        // (getExistingValue(rewoundKeys.get(0)).getAllFileValues()); Blaze keeps no graph with
+        // --notrack_incremental_state, so the digest is the SHA-256 (the default digest function)
+        // of the output's content, "lost\n", with its size.
+        let lost_content = b"lost\n";
+        let digest = format!(
+            "{}/{}",
+            hex::encode(blaze_vfs::DigestHashFunction::Sha256.hash_bytes(lost_content)),
+            lost_content.len()
+        );
+        let expected_error = format!(
+            "Lost output foo/lost.out (digest {digest}), and rewinding was ineffective after {} \
+             attempts.",
+            MAX_REPEATED_LOST_INPUTS
+        );
+        assert_contains_error(&t.test_case, &expected_error);
+        assert!(
+            failure_detail.message.contains(&expected_error),
+            "{:?} does not contain {expected_error:?}",
+            failure_detail.message
+        );
+        let exceptions = bug_reporter.get_exceptions();
+        assert_eq!(exceptions.len(), 1, "{exceptions:?}");
+        assert!(exceptions[0].contains(&expected_error), "{exceptions:?}");
+
+        // TargetCompleteEvent is failed and reports only the found output and not the lost
+        // output.
+        let events = target_complete_events.lock().clone();
+        assert_eq!(
+            events.keys().collect::<Vec<_>>(),
+            vec!["//foo:lost_and_found"]
+        );
+        let event = &events["//foo:lost_and_found"];
+        assert!(event.failed);
+        assert_outputs_reported(&mut t.test_case, event, &["bin/foo/found.out"]);
+
+        t.helper
+            .recorder
+            .assert_total_lost_output_counts_from_stats(&[MAX_REPEATED_LOST_INPUTS + 1]);
+    });
+}

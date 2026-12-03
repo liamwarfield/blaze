@@ -275,6 +275,10 @@ pub struct SkyframeIncrementalState {
     /// (`WorkspaceBuilder.allowExternalRepositories`; true in Bazel, `BazelRepositoryModule`).
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:512 SkyframeExecutor.allowExternalRepositories
     allow_external_repositories: std::sync::atomic::AtomicBool,
+    /// The server's `SyscallCache` (`WorkspaceBuilder`: a `DefaultSyscallCache`; each executor
+    /// wraps it in a `SingleFileSystemSyscallCache` of the server's file system).
+    // Java: com/google/devtools/build/lib/runtime/WorkspaceBuilder.java:107 WorkspaceBuilder.build
+    syscall_cache: Arc<blaze_vfs::syscall_cache::DefaultSyscallCache>,
 }
 
 /// The diff awareness of the server's package path entries.
@@ -405,6 +409,7 @@ impl SkyframeIncrementalState {
             mode,
             allow_external_repositories: std::sync::atomic::AtomicBool::new(true),
             external_files_knowledge: Arc::default(),
+            syscall_cache: Arc::new(blaze_vfs::syscall_cache::DefaultSyscallCache::new()),
             diff_awareness: Mutex::new(DiffAwarenessSync {
                 manager: DiffAwarenessManager::new(diff_awareness_factories),
                 ignored_paths: IgnoredSubdirectories::empty(),
@@ -440,6 +445,11 @@ impl SkyframeIncrementalState {
     /// The knowledge the loading functions' `ExternalFilesHelper` notes into.
     pub fn external_files_knowledge(&self) -> Arc<ExternalFilesKnowledgeState> {
         self.external_files_knowledge.clone()
+    }
+
+    /// The server's `SyscallCache` (see the field).
+    pub fn syscall_cache(&self) -> Arc<blaze_vfs::syscall_cache::DefaultSyscallCache> {
+        self.syscall_cache.clone()
     }
 
     /// Drops the functions (and the services and execution state they hold) of the executor that
@@ -550,6 +560,8 @@ impl SkyframeIncrementalState {
     pub fn notify_command_complete(
         &self,
     ) -> Option<blaze_skyframe::evaluation_stats::SkyframeGraphStatsEvent> {
+        // finally { ... clearSyscallCache(); ... }
+        blaze_vfs::syscall_cache::SyscallCache::clear(&*self.syscall_cache);
         let inner = self.inner.lock();
         inner
             .kept
@@ -1070,6 +1082,7 @@ impl SkyframeIncrementalState {
                 _maybe_modified_time: i64,
                 _artifact: &blaze_actions::Artifact,
             ) {
+                MODIFIED_FILES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }
         }
         let dirty = blaze_sky_exec::output_checker::get_dirty_action_values(
@@ -1084,6 +1097,15 @@ impl SkyframeIncrementalState {
             fsvc_threads(inputs.options),
         );
         evaluator.invalidate(dirty);
+        // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:512 SequencedSkyframeExecutor.detectModifiedOutputFiles
+        blaze_util::server_logger::info(
+            "com.google.devtools.build.lib.skyframe.SequencedSkyframeExecutor",
+            "detectModifiedOutputFiles",
+            &format!(
+                "Found {} modified files from last build",
+                MODIFIED_FILES.load(std::sync::atomic::Ordering::SeqCst)
+            ),
+        );
     }
 
     /// `handleDiffs`: the diff awareness of each package path entry (`--watchfs`: the files it
@@ -1097,6 +1119,8 @@ impl SkyframeIncrementalState {
         evaluator: Evaluator,
         inputs: &SyncInputs<'_>,
     ) -> Option<Evaluator> {
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3778 SkyframeExecutor.handleDiffs
+        MODIFIED_FILES.store(0, std::sync::atomic::Ordering::SeqCst);
         let ctx = EvaluationContext {
             keep_going: false,
             parallelism: crate::skyframe_executor::DEFAULT_THREAD_COUNT,
@@ -1138,6 +1162,7 @@ impl SkyframeIncrementalState {
                 );
                 let diff = match Self::get_diff(
                     &command.tsgm,
+                    &*state.syscall_cache,
                     modified_file_set,
                     path_entry,
                     &evaluator,
@@ -1154,6 +1179,7 @@ impl SkyframeIncrementalState {
                 // handleChangedFiles(ImmutableList.of(pathEntry), diff, 0)
                 Self::handle_changed_files(
                     &evaluator,
+                    std::slice::from_ref(path_entry),
                     diff.values_to_invalidate,
                     diff.values_to_inject,
                 );
@@ -1235,6 +1261,7 @@ impl SkyframeIncrementalState {
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1640 SkyframeExecutor.getDiff
     fn get_diff(
         tsgm: &Arc<TimestampGranularityMonitor>,
+        syscall_cache: &dyn blaze_vfs::syscall_cache::SyscallCache,
         modified_file_set: &ModifiedFileSet,
         path_entry: &Root,
         evaluator: &Evaluator,
@@ -1261,6 +1288,7 @@ impl SkyframeIncrementalState {
             Some(tsgm),
             evaluator,
             dirty_file_state_sky_keys,
+            syscall_cache,
             &FileDirtinessChecker,
         )
     }
@@ -1268,14 +1296,80 @@ impl SkyframeIncrementalState {
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4121 SkyframeExecutor.handleChangedFiles
     fn handle_changed_files(
         evaluator: &Evaluator,
+        diff_package_roots_under_which_to_check: &[Root],
         keys_to_be_changed_later_in_this_build: impl IntoIterator<Item = SkyKey>,
         changed_keys_with_new_values: impl IntoIterator<Item = (SkyKey, SkyValue)>,
     ) {
-        // PORT: logDiffInfo (logging) and the modified-files counter are not ported.
+        let keys_to_be_changed_later_in_this_build: Vec<SkyKey> =
+            keys_to_be_changed_later_in_this_build.into_iter().collect();
+        let changed_keys_with_new_values: Vec<(SkyKey, SkyValue)> =
+            changed_keys_with_new_values.into_iter().collect();
+        Self::log_diff_info(
+            diff_package_roots_under_which_to_check,
+            &keys_to_be_changed_later_in_this_build,
+            keys_to_be_changed_later_in_this_build.len(),
+            &changed_keys_with_new_values,
+        );
+        // modifiedFiles.addAndGet(getNumberOfModifiedFiles(...) of both key sets): FILE_STATE keys.
+        // PORT: the rest of Java's counters (sources checked, incremental build monitor) are not
+        // ported.
+        let modified = keys_to_be_changed_later_in_this_build
+            .iter()
+            .chain(changed_keys_with_new_values.iter().map(|(k, _)| k))
+            .filter(|k| k.function_name() == <FileStateKey as blaze_skyframe::Key>::FUNCTION)
+            .count();
+        MODIFIED_FILES.fetch_add(modified as i32, std::sync::atomic::Ordering::SeqCst);
         evaluator.invalidate(keys_to_be_changed_later_in_this_build);
         for (key, value) in changed_keys_with_new_values {
             evaluator.inject_dyn(key, value);
         }
+    }
+
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4228 SkyframeExecutor.MAX_NUMBER_OF_CHANGED_KEYS_TO_LOG
+    const MAX_NUMBER_OF_CHANGED_KEYS_TO_LOG: usize = 10;
+
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4230 SkyframeExecutor.logDiffInfo
+    fn log_diff_info(
+        path_entries: &[Root],
+        changed_without_new_value: &[SkyKey],
+        num_without_new_values: usize,
+        changed_with_new_value: &[(SkyKey, SkyValue)],
+    ) {
+        let num_modified = changed_with_new_value.len() + num_without_new_values;
+        let mut result = format!(
+            "DiffAwareness found {num_modified} modified source files and directory listings"
+        );
+        if !path_entries.is_empty() {
+            result.push_str(" for ");
+            result.push_str(
+                &path_entries
+                    .iter()
+                    .map(|r| r.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            );
+        }
+
+        if num_modified > 0 {
+            // SkyKey.toString() is the key's Debug form.
+            let trimmed: Vec<String> = changed_without_new_value
+                .iter()
+                .chain(changed_with_new_value.iter().map(|(k, _)| k))
+                .take(Self::MAX_NUMBER_OF_CHANGED_KEYS_TO_LOG)
+                .map(|k| format!("{k:?}"))
+                .collect();
+            result.push_str(": ");
+            result.push_str(&trimmed.join(", "));
+            if num_modified > Self::MAX_NUMBER_OF_CHANGED_KEYS_TO_LOG {
+                result.push_str(", ...");
+            }
+        }
+
+        blaze_util::server_logger::info(
+            "com.google.devtools.build.lib.skyframe.SkyframeExecutor",
+            "logDiffInfo",
+            &result,
+        );
     }
 
     /// Finds and invalidates changed files under path entries whose corresponding diff awareness
@@ -1341,8 +1435,11 @@ impl SkyframeIncrementalState {
                 return None;
             }
 
-            let fsvc = FilesystemValueChecker::new(
+            // The server's syscall cache (all paths here are of the server's file system, so the
+            // executor's SingleFileSystemSyscallCache would delegate every call to it).
+            let fsvc = FilesystemValueChecker::with_syscall_cache(
                 Some(command.tsgm.clone()),
+                state.syscall_cache.clone(),
                 fsvc_threads(inputs.options),
             );
             // getDiffPackageRootsUnderWhichToCheck
@@ -1351,6 +1448,12 @@ impl SkyframeIncrementalState {
                     .iter()
                     .map(|(root, _)| root.clone())
                     .collect();
+            // PORT: Java's HashSet<Root> iterates in hash order (logDiffInfo); Blaze has one
+            // package path entry per server, where the orders agree.
+            let diff_package_roots_for_log: Vec<Root> = diff_package_roots_under_which_to_check
+                .iter()
+                .cloned()
+                .collect();
             let mut dirtiness_checkers: Vec<Arc<dyn SkyValueDirtinessChecker>> = Vec::new();
             if !diff_package_roots_under_which_to_check.is_empty() {
                 dirtiness_checkers.push(Arc::new(MissingDiffDirtinessChecker::new(
@@ -1408,6 +1511,7 @@ impl SkyframeIncrementalState {
             }
             Self::handle_changed_files(
                 &evaluator,
+                &diff_package_roots_for_log,
                 batch_dirty_result
                     .changed_keys_without_new_values()
                     .iter()
@@ -1437,8 +1541,11 @@ impl SkyframeIncrementalState {
                     external_files_knowledge.external_other_files_seen.len()
                 ),
             );
-            let fsvc = FilesystemValueChecker::new(
+            // The server's syscall cache (all paths here are of the server's file system, so the
+            // executor's SingleFileSystemSyscallCache would delegate every call to it).
+            let fsvc = FilesystemValueChecker::with_syscall_cache(
                 Some(command.tsgm.clone()),
+                state.syscall_cache.clone(),
                 fsvc_threads(inputs.options),
             );
             let mut external_dirty_nodes = std::collections::HashMap::new();
@@ -1461,6 +1568,7 @@ impl SkyframeIncrementalState {
             );
             Self::handle_changed_files(
                 &evaluator,
+                &[],
                 batch_dirty_result
                     .changed_keys_without_new_values()
                     .iter()
@@ -1882,3 +1990,11 @@ fn describe_configuration_difference(
         ))
     }
 }
+
+/// `SkyframeExecutor.modifiedFiles`: the files of the current command's diffs and the modified
+/// output files.
+///
+/// PORT: Java's field belongs to the server's one SkyframeExecutor; Blaze's incremental state is
+/// also one per server, so the counter is process-wide.
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:505 SkyframeExecutor.modifiedFiles
+static MODIFIED_FILES: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);

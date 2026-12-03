@@ -4,7 +4,7 @@
 //! message of `cgroups_info.proto` (kept as a plain struct: nothing outside Google reads it).
 //!
 //! Paths are `java.nio.file.Path`s / `java.io.File`s of the cgroup file system: platform paths.
-//! The logging is skipped (`logger.atInfo()` goes to the server's java.log, not the console).
+//! The `logger.atInfo()` records go to the server's java.log (`blaze_util::server_logger`).
 
 pub mod controller;
 
@@ -280,8 +280,16 @@ impl VirtualCgroup {
             ));
             Ok(instance)
         })();
-        // Failed to create root cgroup (logged).
-        result.unwrap_or_else(|_| VirtualCgroup::null())
+        result.unwrap_or_else(|e| {
+            // PORT: the cause is the I/O error's text (Java prints the IOException's trace).
+            blaze_util::server_logger::info_with_cause(
+                "com.google.devtools.build.lib.sandbox.cgroups.VirtualCgroup",
+                "createInstance",
+                "Failed to create root cgroup",
+                &format!("java.io.IOException: {e}"),
+            );
+            VirtualCgroup::null()
+        })
     }
 
     // Java: com/google/devtools/build/lib/sandbox/cgroups/VirtualCgroup.java:91 VirtualCgroup.deleteInstance
@@ -339,10 +347,21 @@ impl VirtualCgroup {
                     continue;
                 };
                 let mut cgroup = resolve_hierarchy(&m.path, &h.path);
-                // Found cgroup v2 (logged).
+                blaze_util::server_logger::info(
+                    "com.google.devtools.build.lib.sandbox.cgroups.VirtualCgroup",
+                    "createRoot",
+                    &format!("Found cgroup v2 at {}", cgroup.display()),
+                );
                 if cgroup != m.path {
-                    // Due to the no internal processes rule, the parent is used instead.
                     cgroup = cgroup.parent().map(Path::to_path_buf).unwrap_or(cgroup);
+                    blaze_util::server_logger::info(
+                        "com.google.devtools.build.lib.sandbox.cgroups.VirtualCgroup",
+                        "createRoot",
+                        &format!(
+                            "Due to the no internal processes rule, using cgroup {} instead.",
+                            cgroup.display()
+                        ),
+                    );
                 }
                 let is_cgroup_writable = access(&cgroup, libc::W_OK);
                 cgroups_info.cgroup_controllers.push(CgroupControllerInfo {
@@ -351,7 +370,11 @@ impl VirtualCgroup {
                     version: CgroupControllerVersion::V2,
                 });
                 if !is_cgroup_writable {
-                    // Found non-writable cgroup v2 (logged).
+                    blaze_util::server_logger::info(
+                        "com.google.devtools.build.lib.sandbox.cgroups.VirtualCgroup",
+                        "createRoot",
+                        &format!("Found non-writable cgroup v2 at {}", cgroup.display()),
+                    );
                     continue;
                 }
                 paths.insert(cgroup.clone());

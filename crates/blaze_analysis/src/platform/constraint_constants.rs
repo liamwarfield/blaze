@@ -10,6 +10,7 @@ use crate::platform::constraint_setting_info::ConstraintSettingInfo;
 use crate::platform::constraint_value_info::ConstraintValueInfo;
 use crate::platform::platform_info::PlatformInfo;
 
+// PORT: skipped, a static utility class (private constructor; module items here): ConstraintConstants.<init>
 // Java: com/google/devtools/build/lib/analysis/constraints/ConstraintConstants.java:28 ConstraintConstants.ENVIRONMENT_RULE
 pub const ENVIRONMENT_RULE: &str = "environment";
 

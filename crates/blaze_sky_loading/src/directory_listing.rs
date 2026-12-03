@@ -4,6 +4,7 @@
 //! DirectoryListingStateValue,DirectoryListingFunction,DirectoryListingValue,DirectoryListingKey,
 //! CompactSortedDirents,Dirents}.java.
 
+use blaze_vfs::syscall_cache::{SyscallCache, no_cache};
 use std::fmt;
 use std::sync::Arc;
 
@@ -13,7 +14,7 @@ use blaze_skyframe::{
 use blaze_vfs::{Dirent, RootedPath, Symlinks};
 
 use crate::file::FileKey;
-use crate::file_state::{ExternalFilesHelper, NonexistentImmutableExternalFileException};
+use crate::file_state::{ExternalFilesHelper, FileType, NonexistentImmutableExternalFileException};
 use crate::io::IOException;
 use crate::sky_functions;
 
@@ -123,18 +124,26 @@ impl Key for DirectoryListingStateKey {
 ///
 /// Merely calls `DirectoryListingStateValue.create`, but also has special handling for
 /// directories outside the package roots (see [`ExternalFilesHelper`]).
-///
-/// PORT: the `SyscallCache` is not ported; directories are always read.
 // Java: com/google/devtools/build/lib/skyframe/DirectoryListingStateFunction.java:34 DirectoryListingStateFunction
 pub struct DirectoryListingStateFunction {
     external_files_helper: Arc<ExternalFilesHelper>,
+    syscall_cache: Arc<dyn SyscallCache>,
 }
 
 impl DirectoryListingStateFunction {
-    // Java: com/google/devtools/build/lib/skyframe/DirectoryListingStateFunction.java:45 DirectoryListingStateFunction.<init>
+    /// With `SyscallCache.NO_CACHE`.
     pub fn new(external_files_helper: Arc<ExternalFilesHelper>) -> Self {
+        Self::with_syscall_cache(external_files_helper, no_cache())
+    }
+
+    // Java: com/google/devtools/build/lib/skyframe/DirectoryListingStateFunction.java:45 DirectoryListingStateFunction.<init>
+    pub fn with_syscall_cache(
+        external_files_helper: Arc<ExternalFilesHelper>,
+        syscall_cache: Arc<dyn SyscallCache>,
+    ) -> Self {
         DirectoryListingStateFunction {
             external_files_helper,
+            syscall_cache,
         }
     }
 
@@ -145,23 +154,29 @@ impl DirectoryListingStateFunction {
         env: &mut Environment<'_>,
     ) -> Result<Option<DirectoryListingStateValue>, ComputeError> {
         let dir_rooted_path = &sky_key.0;
-        match self
+        let file_type = match self
             .external_files_helper
             .maybe_handle_external_file(dir_rooted_path, env)?
         {
-            Ok(_file_type) => {}
+            Ok(file_type) => file_type,
             Err(NonexistentImmutableExternalFileException) => {
                 // DirectoryListingStateValue.key assumes the path exists. This exception here is
                 // therefore indicative of a programming bug.
                 panic!("IllegalStateException: {}", dir_rooted_path);
             }
-        }
+        };
         if env.values_missing() {
             return Ok(None);
         }
-        // PORT: Java reads EXTERNAL_REPO directories without the syscall cache and others through
-        // it; Blaze has no cache, so both read the directory (NOFOLLOW).
-        match dir_rooted_path.as_path().readdir(Symlinks::Nofollow) {
+        let dirents = if file_type == FileType::ExternalRepo {
+            // Do not use syscallCache as files under repositories get generated during the build,
+            // while syscallCache is used independently from Skyframe and generally assumes the
+            // file system is frozen at the beginning of the build command.
+            dir_rooted_path.as_path().readdir(Symlinks::Nofollow)
+        } else {
+            self.syscall_cache.readdir(&dir_rooted_path.as_path())
+        };
+        match dirents {
             Ok(dirents) => Ok(Some(DirectoryListingStateValue::create(dirents))),
             // Java: DirectoryListingStateFunctionException(IOException): TRANSIENT.
             Err(e) => Err(SkyFunctionException::transient(IOException::from_io(&e)).into()),

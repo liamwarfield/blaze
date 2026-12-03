@@ -212,6 +212,27 @@ impl<'v> StarlarkValue<'v> for StarlarkRuleContext<'v> {
     fn collect_repr(&self, collector: &mut String) {
         collector.push_str(&self.context.repr());
     }
+
+    /// `isImmutable()` is `ruleContext == null || lockedForSubruleEvaluation != null`: a live
+    /// `ctx` is immutable (hashable by identity, a depset element) only while a subrule runs.
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleContext.java:585 StarlarkRuleContext.isImmutable
+    fn write_hash(&self, hasher: &mut starlark_map::StarlarkHasher) -> starlark::Result<()> {
+        use std::hash::Hash;
+        if self.get_locked_for_subrule() == 0 {
+            return Err(starlark::Error::new_other(anyhow::anyhow!(
+                "unhashable type: 'ctx'"
+            )));
+        }
+        // Object.hashCode: identity.
+        (self as *const Self as usize).hash(hasher);
+        Ok(())
+    }
+
+    fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
+        if self.get_locked_for_subrule() != 0 {
+            demand.provide_value(blaze_starlark::structs::DeeplyImmutable);
+        }
+    }
 }
 
 #[starlark_value(type = "ctx")]
@@ -225,6 +246,14 @@ impl<'v> StarlarkValue<'v> for ClosedStarlarkRuleContext {
 
     fn collect_repr(&self, collector: &mut String) {
         collector.push_str(&self.to_string());
+    }
+
+    /// A closed `ctx` (`ruleContext == null`) is immutable: hashable by identity.
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleContext.java:585 StarlarkRuleContext.isImmutable
+    fn write_hash(&self, hasher: &mut starlark_map::StarlarkHasher) -> starlark::Result<()> {
+        use std::hash::Hash;
+        (self as *const Self as usize).hash(hasher);
+        Ok(())
     }
 }
 
@@ -2222,6 +2251,7 @@ fn ctx_methods(builder: &mut MethodsBuilder) {
 }
 
 /// Java `StarlarkRuleContext.getStarlarkSemantics()`.
+// Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleContext.java:1236 StarlarkRuleContext.getStarlarkSemantics
 pub fn get_starlark_semantics(ctx: &StarlarkRuleContext) -> Arc<blaze_starlark::StarlarkSemantics> {
     ctx.context.get_starlark_semantics()
 }

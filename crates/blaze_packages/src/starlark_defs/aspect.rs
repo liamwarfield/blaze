@@ -1,6 +1,7 @@
 //! Port of the `aspect()` builtin (`StarlarkRuleClassFunctions.aspect`) and of
 //! `packages/StarlarkDefinedAspect.java` (with the `StarlarkAspect` interface).
 
+use num_bigint::BigInt;
 use std::collections::HashMap;
 use std::fmt;
 use std::hash::Hash;
@@ -440,7 +441,7 @@ impl AspectData {
     }
 
     // Java: com/google/devtools/build/lib/packages/StarlarkDefinedAspect.java:392 StarlarkDefinedAspect.parseIntParameter
-    fn parse_int_parameter(&self, name: &str, value: &str) -> Result<i64, EvalException> {
+    fn parse_int_parameter(&self, name: &str, value: &str) -> Result<BigInt, EvalException> {
         match starlark_int_parse(value, /* base= */ 0) {
             Ok(i) => Ok(i),
             Err(_) => Err(EvalException::new(format!(
@@ -474,7 +475,7 @@ impl AspectData {
 /// StarlarkInt or Boolean).
 enum CastedParameter {
     String(String),
-    Int(i64),
+    Int(BigInt),
     Bool(bool),
 }
 
@@ -485,7 +486,7 @@ impl CastedParameter {
     fn to_attr_value(&self) -> Option<AttrValue> {
         match self {
             CastedParameter::String(s) => Some(AttrValue::String(s.clone())),
-            CastedParameter::Int(i) => i32::try_from(*i).ok().map(AttrValue::Int),
+            CastedParameter::Int(i) => i32::try_from(i).ok().map(AttrValue::Int),
             CastedParameter::Bool(b) => Some(AttrValue::Bool(*b)),
         }
     }
@@ -507,7 +508,11 @@ fn attr_value_to_string(value: &AttrValue) -> String {
     match value {
         AttrValue::String(s) => s.clone(),
         AttrValue::Int(i) => i.to_string(),
+        AttrValue::WideInt(i) => i.to_string(),
         AttrValue::Bool(b) => b.to_string(),
+        // Unreachable: the parameter is a public string, int or bool attribute (checked by the
+        // caller), whose default is a direct value (computed defaults are rejected for aspect
+        // attributes, StarlarkRuleClassFunctions.java:1435, and late-bound ones are implicit).
         other => blaze_util::unported!(
             "StarlarkDefinedAspect.getDefaultParametersExtractor",
             "toString() of {:?}",
@@ -524,13 +529,11 @@ pub fn add_attr_value(attr: &Attribute, attr_value: &str) -> Attribute {
         let parsed = starlark_int_parse(attr_value, /* base= */ 0).unwrap_or_else(|e| {
             panic!("NumberFormatException: {e}");
         });
-        match i32::try_from(parsed) {
+        // StarlarkInt.parse gives an int of any size, which the attribute keeps (an aspect
+        // parameter from --aspects_parameters is not converted by Type.INTEGER).
+        match i32::try_from(&parsed) {
             Ok(i) => AttrValue::Int(i),
-            Err(_) => blaze_util::unported!(
-                "StarlarkDefinedAspect.addAttrValue",
-                "integer beyond 32 bits: {}",
-                attr_value
-            ),
+            Err(_) => AttrValue::WideInt(parsed),
         }
     } else if attr_type == Type::Boolean {
         // Java: Boolean.parseBoolean(attrValue)
@@ -557,9 +560,9 @@ pub fn add_attr_value(attr: &Attribute, attr_value: &str) -> Attribute {
 /// Java `StarlarkInt.parse(s, base)` (net/starlark/java/eval/StarlarkInt.java:99).
 ///
 /// PORT: the same port as `blaze_build_config::core_option_converters::starlark_int_parse`,
-/// which this crate cannot depend on. Values beyond 64 bits fail loudly.
+/// which this crate cannot depend on; any size, like Java's.
 // Java: net/starlark/java/eval/StarlarkInt.java:99 StarlarkInt.parse
-fn starlark_int_parse(s: &str, base: i32) -> Result<i64, String> {
+fn starlark_int_parse(s: &str, base: i32) -> Result<BigInt, String> {
     let string_for_errors = s;
     let mut base = base;
     if s.is_empty() {
@@ -615,7 +618,7 @@ fn starlark_int_parse(s: &str, base: i32) -> Result<i64, String> {
     if digits.starts_with('+') || digits.starts_with('-') || digits.is_empty() {
         return Err(invalid_literal());
     }
-    let mut magnitude: i128 = 0;
+    let mut magnitude = BigInt::from(0);
     for c in digits.chars() {
         // `Character.digit(c, base)`: the string is internal, so `c` is a Latin-1 char, and no
         // char of U+0080..U+00FF is a Java digit (`²`, U+00B2, is `No`, not `Nd`; the
@@ -624,24 +627,9 @@ fn starlark_int_parse(s: &str, base: i32) -> Result<i64, String> {
             Some(d) if c.is_ascii() => d,
             _ => return Err(invalid_literal()),
         };
-        magnitude = magnitude * i128::from(base) + i128::from(digit);
-        if magnitude > i128::from(u64::MAX) {
-            blaze_util::unported!(
-                "StarlarkInt.parse",
-                "integer beyond 64 bits: {}",
-                string_for_errors
-            );
-        }
+        magnitude = magnitude * base + digit;
     }
-    let value = if is_negative { -magnitude } else { magnitude };
-    if value < i128::from(i64::MIN) || value > i128::from(i64::MAX) {
-        blaze_util::unported!(
-            "StarlarkInt.parse",
-            "integer beyond 64 bits: {}",
-            string_for_errors
-        );
-    }
-    Ok(value as i64)
+    Ok(if is_negative { -magnitude } else { magnitude })
 }
 
 /// A Starlark-defined aspect (Java `StarlarkDefinedAspect`).
@@ -1347,7 +1335,7 @@ mod tests {
     // is U+00FF; neither is a Java digit, so both are invalid literals (not a crash).
     #[test]
     fn starlark_int_parse_rejects_latin1_non_digits() {
-        assert_eq!(starlark_int_parse("12", 0), Ok(12));
+        assert_eq!(starlark_int_parse("12", 0), Ok(BigInt::from(12)));
         for s in ["1\u{c2}\u{b2}", "\u{ff}", "0x\u{c3}\u{a9}"] {
             let e = starlark_int_parse(s, 0).unwrap_err();
             assert!(e.starts_with("invalid base-"), "{s:?}: {e}");

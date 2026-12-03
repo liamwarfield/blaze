@@ -299,6 +299,10 @@ impl PrerequisitesCollection {
         &self,
         attribute_name: &str,
     ) -> Vec<ConfiguredTarget> {
+        // AnalysisUtils.checkProvider(classType): `P` is a native `TransitiveInfoProvider` by its
+        // type (an `Info` cannot be one), so the check holds at compile time.
+        // Java: com/google/devtools/build/lib/analysis/AnalysisUtils.java:159 AnalysisUtils.checkProvider
+        // Java: com/google/devtools/build/lib/analysis/AnalysisUtils.java:130 AnalysisUtils.filterByProvider
         self.get_prerequisites(attribute_name)
             .into_iter()
             .filter(|p| crate::configuredtargets::get_provider::<P>(p).is_some())

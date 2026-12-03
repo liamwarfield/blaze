@@ -3,6 +3,9 @@
 
 use std::sync::OnceLock;
 
+// PORT: skipped, a utility class's private constructor: TracingMetadataUtils.<init>
+// PORT: skipped, the server side of the metadata (a gRPC server context); Bazel has no caller of it, only its remote worker does: TracingMetadataUtils.fromCurrentContext, TracingMetadataUtils.ServerHeadersInterceptor.interceptCall
+
 use blaze_exec::actions::ActionExecutionMetadata;
 
 use crate::reapi::{RequestMetadata, ToolDetails};

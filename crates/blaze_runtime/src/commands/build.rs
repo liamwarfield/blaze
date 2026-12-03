@@ -234,6 +234,9 @@ pub(crate) struct RunBuildOutcome<'b> {
     /// flags into it (Java mutates the parser the command holds); `None` when no project file
     /// set flags.
     pub(crate) updated_options: Option<Arc<OptionsParsingResult>>,
+    /// The remote module of the command, whose output service `RunCommand.flushOutputs` flushes
+    /// (`env.getOutputService()`); `None` when the command has the local output service.
+    pub(crate) remote: Option<&'b Arc<build_remote::RemoteSupport>>,
 }
 
 pub(crate) fn run_build(
@@ -605,6 +608,8 @@ fn run_build_with_bep(
                 ) as blaze_exec::exec::executor_setup::ModuleActionContextRegistration
             })
             .collect(),
+        // runtime.getBugReporter(), which SkyframeExecutor hands the SkyframeActionExecutor.
+        bug_reporter: Some(env.get_runtime().get_bug_reporter()),
     };
     let summary_for_contexts = Arc::new(test_summary_options.clone());
     let workspace_for_contexts = workspace.clone();
@@ -713,12 +718,10 @@ fn run_build_with_bep(
     request.project_options_applier = Some(project_options_applier.clone());
     // SkymeldModule.beforeCommand: env.setMergedAnalysisAndExecution(...)
     let merged_analysis_and_execution = determine_if_merging_analysis_execution(
+        &command_name,
         options,
         &build_request_options,
-        skyframe_executor
-            .get_package_path()
-            .get_path_entries()
-            .len(),
+        skyframe_executor.get_package_path().get_path_entries(),
     );
     request.set_merged_analysis_and_execution(merged_analysis_and_execution);
     // ActionExecutionFunction's SkyframeInputMetadataProvider reads done values from the
@@ -991,6 +994,13 @@ fn run_build_with_bep(
             file_system: Some(env.get_output_base().get_file_system().clone()),
         },
     );
+    // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:290 BuildTool.buildTargets
+    // (BuildRequest.getId() is the command id: BuildRequest.create(..., env.getCommandId(), ...).)
+    blaze_util::server_logger::info(
+        "com.google.devtools.build.lib.buildtool.BuildTool",
+        "buildTargets",
+        &format!("Build identifier: {}", env.get_command_id()),
+    );
     let mut detailed_exit_code =
         to_runtime_detailed_exit_code(build_tool.process_request(&request));
     // The project file's flags were parsed into the command's options parser
@@ -1020,6 +1030,20 @@ fn run_build_with_bep(
 
     // BuildTool.stopRequest.
     // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:1155 BuildTool.stopRequest
+    if !detailed_exit_code.is_success() {
+        // `%s` of the FailureDetail: its text format, or `null`.
+        blaze_util::server_logger::info(
+            "com.google.devtools.build.lib.buildtool.BuildTool",
+            "stopRequest",
+            &format!(
+                "Unsuccessful command ended with FailureDetail: {}",
+                detailed_exit_code
+                    .get_failure_detail()
+                    .map(blaze_protos::text_format::message_to_string)
+                    .unwrap_or_else(|| "null".to_owned())
+            ),
+        );
+    }
     let mut build_result = execution_phase.build_result.replace(new_build_result(
         start_time_millis,
         keep_going,
@@ -1136,6 +1160,12 @@ fn run_build_with_bep(
                 .map(|e| &*e.prepared.executor),
         );
     }
+    // ExecutionGraphModule.buildComplete: the BEP's build_complete runs it among the other
+    // subscribers' tool logs; without a BEP it still shuts the writer down.
+    // Java: com/google/devtools/build/lib/runtime/ExecutionGraphModule.java:291 ExecutionGraphModule.buildComplete
+    if bep.is_none() {
+        crate::execution_graph_module::build_complete(build_result.get_build_tool_log_collection());
+    }
     // The BuildCompleteEvent's BEP subscribers (BuildSummaryStatsModule's tool logs, the UI's
     // progress bar while the transports are open, the streamer), then the BuildToolLogs event.
     if let Some(bep) = bep {
@@ -1157,6 +1187,7 @@ fn run_build_with_bep(
             skyframe_executor: &skyframe_executor,
             analyzed_targets,
             updated_options,
+            remote,
         })
     });
     // BlazeRuntime.afterCommand: SkyframeExecutor.notifyCommandComplete posts the evaluator's
@@ -1615,15 +1646,22 @@ fn new_build_result(
 /// Whether Java runs the request with merged analysis and execution (Skymeld), which decides
 /// what `BuildTool.buildTargets` leaves in the `BuildResult` when the analysis fails.
 ///
-/// PORT: the `logger.atInfo()` lines that say why the flag is ignored are not written (no server
-/// logger). Blaze's own order of work (analysis of all top-level targets, then execution) does
-/// not depend on this value.
+/// The `logger.atInfo()` lines that say why the flag is ignored go to the server log
+/// (`blaze_util::server_logger`).
 // Java: com/google/devtools/build/lib/skyframe/SkymeldModule.java:35 SkymeldModule.determineIfMergingAnalysisExecution
 fn determine_if_merging_analysis_execution(
+    command_name: &str,
     options: &OptionsParsingResult,
     build_request_options: &BuildRequestOptions,
-    package_path_entries: usize,
+    package_path_entries: &[blaze_vfs::Root],
 ) -> bool {
+    let log = |message: &str| {
+        blaze_util::server_logger::info(
+            "com.google.devtools.build.lib.skyframe.SkymeldModule",
+            "determineIfMergingAnalysisExecution",
+            message,
+        )
+    };
     // SkymeldModule.getPlainValueFromFlag
     let mut effective_value =
         build_request_options.merged_skyframe_analysis_execution_do_not_use_directly;
@@ -1632,16 +1670,38 @@ fn determine_if_merging_analysis_execution(
     // analysis and execution in that case and --experimental_merged_skyframe_analysis_execution
     // should be ignored.
     if effective_value && !build_request_options.perform_execution_phase {
+        // Aquery and Cquery implicitly set --nobuild, so there's no need to have a warning here:
+        // it makes no different from the users' perspective.
+        if !(command_name == "aquery" || command_name == "cquery") {
+            log(
+                "--experimental_merged_skyframe_analysis_execution is incompatible with \
+                 --nobuild and will be ignored.",
+            );
+        }
         effective_value = false;
     }
     // TODO(b/245922903): Make --explain compatible with Skymeld.
     if effective_value && build_request_options.explanation_path.is_some() {
+        log(
+            "--experimental_merged_skyframe_analysis_execution is incompatible with --explain \
+             and will be ignored.",
+        );
         effective_value = false;
     }
 
-    let having_multi_package_path = package_path_entries > 1;
+    let having_multi_package_path = package_path_entries.len() > 1;
     // TODO(b/246324830): Skymeld and multi-package_path are incompatible.
     if effective_value && having_multi_package_path {
+        // ImmutableList.toString of the roots.
+        log(&format!(
+            "--experimental_merged_skyframe_analysis_execution is incompatible with multiple \
+             --package_path ( [{}]) and its value will be ignored.",
+            package_path_entries
+                .iter()
+                .map(|root| root.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
         effective_value = false;
     }
 
@@ -1650,6 +1710,11 @@ fn determine_if_merging_analysis_execution(
             .get_options::<blaze_optdefs::command::analysis_options::AnalysisOptions>()
             .is_some_and(|o| o.cpu_heavy_sky_keys_thread_pool_size <= 0)
     {
+        log(
+            "--experimental_merged_skyframe_analysis_execution is incompatible with a \
+             non-positive --experimental_skyframe_cpu_heavy_skykeys_thread_pool_size and its \
+             value will be ignored.",
+        );
         effective_value = false;
     }
 
@@ -1661,6 +1726,10 @@ fn determine_if_merging_analysis_execution(
                 .aquery_dump_after_build_output_file
                 .is_some())
     {
+        log(
+            "--experimental_merged_skyframe_analysis_execution is incompatible with generating \
+             an aquery dump after builds and its value will be ignored.",
+        );
         effective_value = false;
     }
 
@@ -1670,6 +1739,10 @@ fn determine_if_merging_analysis_execution(
             .get_options::<blaze_optdefs::fragment::core_options::CoreOptions>()
             .is_some_and(|o| o.check_licenses)
     {
+        log(
+            "--experimental_merged_skyframe_analysis_execution is incompatible with \
+             --check_licenses and its value will be ignored.",
+        );
         effective_value = false;
     }
 
@@ -2059,7 +2132,7 @@ impl RuntimeExecutionPhase {
             );
             if test_run_result.has_error() {
                 match process_execution_errors(
-                    &test_run_result,
+                    test_run_result.error_map(),
                     keep_going,
                     skyframe_executor.get_cycles_reporter(),
                     &reporter,
@@ -2291,6 +2364,19 @@ impl Drop for InstalledExplanationHandler {
 }
 
 impl RuntimeExecutionPhase {
+    /// The components of the build's `TopLevelArtifactContext` that the hash codes of its
+    /// `BuildDriverKey`s and completion keys read besides the output groups.
+    // Java: com/google/devtools/build/lib/buildtool/BuildRequest.java:410 BuildRequest.getTopLevelArtifactContext
+    fn top_level_artifact_context_flags(
+        &self,
+    ) -> blaze_sky_top::java_result_map_order::TopLevelArtifactContextFlags {
+        blaze_sky_top::java_result_map_order::TopLevelArtifactContextFlags {
+            run_tests_exclusively: self.execution_options.test_strategy == "exclusive",
+            expand_filesets: self.expand_filesets,
+            for_run_command: self.is_run_command,
+        }
+    }
+
     /// Whether the execution errors go through `SkyframeErrorProcessor.processErrors`: always with
     /// merged analysis and execution; without it, `SkyframeBuilder` calls
     /// `processExecutionErrors`, which uses `processErrors` only with
@@ -2521,6 +2607,30 @@ impl ExecutionPhase for RuntimeExecutionPhase {
                 keys_to_execute.push(key.clone());
             }
         }
+        // Execution proper: configuredTargets = buildResult.getActualTargets() (the analysis
+        // result's targets to build).
+        // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:416 ExecutionTool.executeBuild
+        {
+            let _c = blaze_util::profiler::Profiler::instance().profile(
+                blaze_util::profiler::ProfilerTask::INFO,
+                "ExecutionStartingEvent",
+            );
+            blaze_events::EventBus::post(
+                &*self.event_bus,
+                Arc::new(
+                    blaze_buildtool::buildtool::buildevent::ExecutionStartingEvent::new(
+                        analysis_result
+                            .get_targets_to_build()
+                            .iter()
+                            .map(|target| target.get_label())
+                            .collect(),
+                    ),
+                ),
+            );
+        }
+        // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:419 ExecutionTool.executeBuild
+        reporter.handle(&Event::progress("Building..."));
+
         // Conditionally record dependency-checker log (uninstalled and closed when dropped, where
         // ExecutionTool.nonCatastrophicFinalizations does it: after the results are shown).
         // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:421 ExecutionTool.executeBuild
@@ -2630,7 +2740,7 @@ impl ExecutionPhase for RuntimeExecutionPhase {
                 Ok(additional_artifacts_result) => {
                     if additional_artifacts_result.has_error() {
                         coverage_report_errors = Some(process_execution_errors(
-                            &additional_artifacts_result,
+                            additional_artifacts_result.error_map(),
                             request.keep_going,
                             skyframe_executor.get_cycles_reporter(),
                             &reporter,
@@ -2664,7 +2774,11 @@ impl ExecutionPhase for RuntimeExecutionPhase {
                 (None, Some(Err(rethrown))) => Err(rethrown),
                 (None, coverage_report_errors) => {
                     process_execution_errors(
-                        &evaluation,
+                        &non_merged_execution_error_map_in_java_order(
+                            evaluation.error_map(),
+                            skyframe_executor.get_evaluator(),
+                            &self.top_level_artifact_context_flags(),
+                        ),
                         request.keep_going,
                         skyframe_executor.get_cycles_reporter(),
                         &reporter,
@@ -2852,12 +2966,7 @@ impl ExecutionPhase for RuntimeExecutionPhase {
             skymeld_analysis_overlap_percentage: self
                 .build_request_options
                 .skymeld_analysis_overlap_percentage,
-            top_level_artifact_context_flags:
-                blaze_sky_top::java_result_map_order::TopLevelArtifactContextFlags {
-                    run_tests_exclusively: self.execution_options.test_strategy == "exclusive",
-                    expand_filesets: self.expand_filesets,
-                    for_run_command: self.is_run_command,
-                },
+            top_level_artifact_context_flags: self.top_level_artifact_context_flags(),
             tracks_state_for_incrementality: self.tracks_state_for_incrementality,
         }
     }
@@ -3160,11 +3269,7 @@ impl blaze_sky_top::skyframe_build_view::SkymeldExecutionHooks for RuntimeExecut
         main_evaluation_result: &blaze_skyframe::EvaluationResult,
         root_keys: &[BuildDriverKey],
     ) -> Vec<BuildDriverKey> {
-        let flags = blaze_sky_top::java_result_map_order::TopLevelArtifactContextFlags {
-            run_tests_exclusively: self.execution_options.test_strategy == "exclusive",
-            expand_filesets: self.expand_filesets,
-            for_run_command: self.is_run_command,
-        };
+        let flags = self.top_level_artifact_context_flags();
         // Every distinct key of the result: the BuildDriverKeys in root order, with their Java
         // hash code, then the other roots (the workspace status artifacts).
         let mut seen: std::collections::HashSet<&blaze_skyframe::SkyKey> =
@@ -3290,15 +3395,20 @@ impl blaze_sky_top::skyframe_build_view::SkymeldExecutionHooks for RuntimeExecut
 // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:302 SkyframeErrorProcessor.processErrors
 // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:899 SkyframeErrorProcessor.processResult
 // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:936 SkyframeErrorProcessor.getDetailedExitCodeKeepGoing
+///
+/// `error_map` is `result.errorMap()` in Java's iteration order (see
+/// [`non_merged_execution_error_map_in_java_order`] for the main evaluation); the other
+/// evaluations of this path have one root (an exclusive test) or only artifact roots (the
+/// coverage report) and pass their error map as it is.
 fn process_execution_errors(
-    result: &blaze_skyframe::EvaluationResult,
+    error_map: &[(blaze_skyframe::SkyKey, blaze_skyframe::ErrorInfo)],
     keep_going: bool,
     cycles_reporter: &blaze_sky_top::cycles_reporter::CyclesReporter,
     event_handler: &Arc<dyn ExtendedEventHandler>,
     uses_process_errors: bool,
 ) -> Result<Option<blaze_util::DetailedExitCode>, RethrownException> {
     let mut execution_detailed_exit_code: Option<blaze_util::DetailedExitCode> = None;
-    for (error_key, error_info) in result.error_map() {
+    for (error_key, error_info) in error_map {
         // The cycle reporter requires that the path to the cycle starts at the top level key
         // (requested via SkyframeExecutor), hence we need to provide the original top level key
         // here.
@@ -3381,6 +3491,151 @@ fn process_execution_errors(
         }
     }
     Ok(execution_detailed_exit_code)
+}
+
+/// The error map of Java's `SkyframeExecutor.buildArtifacts` evaluation, in the iteration order
+/// of its `HashMap`, made from the error map of Blaze's evaluation of the same build.
+///
+/// Java evaluates the roots `Artifact.keys(artifactsToBuild)`, then a `TargetCompletionKey` per
+/// target to build (`willTest` for a test), an `AspectCompletionKey` per top-level aspect and a
+/// `TestCompletionKey` per parallel test; Blaze evaluates a `BuildDriverKey` per target or
+/// top-level aspects key, which requests those completion keys (BuildDriverFunction), and the
+/// workspace status artifacts. Each completion key Java would have in its error map is one whose
+/// node is done in error in Blaze's graph (the same node, evaluated by the same function); the
+/// driver key's own error stands for the first of them when none is done (a `--nokeep_going`
+/// evaluation that stopped before the completion node finished, where Java's error bubbles up
+/// to that first root).
+///
+/// PORT: java-hash-order. The entries are put in Java's order with
+/// `java_result_map_order::evaluation_result_values_order` (the result's `HashMap` and its copy
+/// in `AbstractInMemoryMemoizingEvaluator.evaluate`). Two kinds of keys have a hash code that
+/// mixes in an identity hash and so differs from one Bazel server to the next: the
+/// `AspectCompletionKey` of a Starlark aspect (`StarlarkAspectClass.hashCode` hashes the
+/// `BzlLoadValue.Key`, whose hash includes `getClass()`) and the artifact keys of the workspace
+/// status artifacts (owned by `WorkspaceStatusValue.BUILD_INFO_KEY`, which has no `hashCode`).
+/// Bazel's own order of those is not reproducible, so any placement is within its behaviour
+/// (root's ruling, 2026-12-03): they are put after the other keys, in root order.
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1949 SkyframeExecutor.buildArtifacts
+// Java: com/google/devtools/build/skyframe/ParallelEvaluator.java:506 ParallelEvaluator.constructResult
+fn non_merged_execution_error_map_in_java_order(
+    error_map: &[(blaze_skyframe::SkyKey, blaze_skyframe::ErrorInfo)],
+    evaluator: &blaze_skyframe::Evaluator,
+    flags: &blaze_sky_top::java_result_map_order::TopLevelArtifactContextFlags,
+) -> Vec<(blaze_skyframe::SkyKey, blaze_skyframe::ErrorInfo)> {
+    use blaze_sky_top::java_result_map_order::{
+        target_completion_key_hash_code, test_completion_key_hash_code,
+    };
+    use blaze_skyframe::SkyKey;
+    type Entry = (SkyKey, blaze_skyframe::ErrorInfo, Option<i32>);
+    // The roots of Java's evaluation, in its order: artifacts, target completion keys, aspect
+    // completion keys, test completion keys.
+    let mut artifact_entries: Vec<Entry> = Vec::new();
+    let mut target_entries: Vec<Entry> = Vec::new();
+    let mut aspect_entries: Vec<Entry> = Vec::new();
+    let mut test_entries: Vec<Entry> = Vec::new();
+    let done_error = |key: &SkyKey| evaluator.get_existing_error_for_testing(key);
+    for (error_key, error_info) in error_map {
+        let Some(driver_key) = error_key.downcast::<BuildDriverKey>() else {
+            // The workspace status artifacts.
+            artifact_entries.push((error_key.clone(), error_info.clone(), None));
+            continue;
+        };
+        if driver_key.is_top_level_aspect_driver() {
+            let mut found = false;
+            for aspect_key in
+                blaze_sky_top::execution_seam::top_level_aspect_completion_aspect_keys(
+                    evaluator, driver_key,
+                )
+                .unwrap_or_default()
+            {
+                let key = SkyKey::new(AspectCompletionKey::create(
+                    aspect_key,
+                    driver_key.output_groups.clone(),
+                ));
+                if let Some(error) = done_error(&key) {
+                    aspect_entries.push((key, error, None));
+                    found = true;
+                }
+            }
+            if !found {
+                aspect_entries.push((error_key.clone(), error_info.clone(), None));
+            }
+            continue;
+        }
+        let Some(configured_target_key) =
+            blaze_sky_top::execution_seam::completion_configured_target_key(evaluator, driver_key)
+        else {
+            // Not analyzed: no completion key (the analysis errors were processed before).
+            target_entries.push((error_key.clone(), error_info.clone(), None));
+            continue;
+        };
+        let target_completion_key = TargetCompletionKey {
+            action_lookup_key: configured_target_key.clone(),
+            output_groups: driver_key.output_groups.clone(),
+            will_test: driver_key.test_type != TestType::NOT_TEST,
+        };
+        let target_hash = target_completion_key_hash_code(&target_completion_key, flags);
+        let target_sky_key = SkyKey::new(target_completion_key);
+        let target_error = done_error(&target_sky_key);
+        let test_completion = (driver_key.test_type == TestType::PARALLEL).then(|| {
+            let key = TestCompletionKey {
+                configured_target_key,
+                output_groups: driver_key.output_groups.clone(),
+                exclusive_testing: false,
+            };
+            let hash = test_completion_key_hash_code(&key, flags);
+            let sky_key = SkyKey::new(key);
+            let error = done_error(&sky_key);
+            (sky_key, hash, error)
+        });
+        let test_error_done = test_completion
+            .as_ref()
+            .is_some_and(|(_, _, error)| error.is_some());
+        match target_error {
+            Some(error) => target_entries.push((target_sky_key.clone(), error, target_hash)),
+            None if !test_error_done => {
+                // The driver's error bubbled up from below the target completion node, or (a
+                // parallel test whose target completed) from the test completion node.
+                let target_done = evaluator.get_existing_value(&target_sky_key).is_some();
+                match &test_completion {
+                    Some((test_key, test_hash, _)) if target_done => {
+                        test_entries.push((test_key.clone(), error_info.clone(), *test_hash))
+                    }
+                    _ => target_entries.push((
+                        target_sky_key.clone(),
+                        error_info.clone(),
+                        target_hash,
+                    )),
+                }
+            }
+            None => {}
+        }
+        if let Some((test_key, test_hash, Some(error))) = test_completion {
+            test_entries.push((test_key, error, test_hash));
+        }
+    }
+    let entries: Vec<Entry> = artifact_entries
+        .into_iter()
+        .chain(target_entries)
+        .chain(aspect_entries)
+        .chain(test_entries)
+        .collect();
+    let order = blaze_sky_top::java_result_map_order::evaluation_result_values_order(
+        entries
+            .iter()
+            .enumerate()
+            .map(|(index, (_, _, hash))| (index, *hash)),
+    );
+    let mut ordered: Vec<(SkyKey, blaze_skyframe::ErrorInfo)> = order
+        .into_iter()
+        .map(|index| (entries[index].0.clone(), entries[index].1.clone()))
+        .collect();
+    for (key, error, hash) in &entries {
+        if hash.is_none() {
+            ordered.push((key.clone(), error.clone()));
+        }
+    }
+    ordered
 }
 
 /// `getLabel(getEffectiveErrorKey(errorEntry))`: the label of the action lookup key a build
@@ -3661,7 +3916,7 @@ mod tests {
         let event_handler: Arc<dyn ExtendedEventHandler> =
             Arc::new(blaze_events::StoredEventHandler::new());
         process_execution_errors(
-            result,
+            result.error_map(),
             keep_going,
             &blaze_sky_top::cycles_reporter::CyclesReporter::new(Vec::new()),
             &event_handler,

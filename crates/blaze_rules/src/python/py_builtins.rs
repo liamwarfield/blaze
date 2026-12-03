@@ -735,8 +735,14 @@ impl AbstractFileWriteAction for CopyWithoutCachingAction {
         &self,
     ) -> Result<Box<dyn DeterministicWriter + '_>, NewDeterministicWriterError> {
         // Java: out -> ctx.getInputPath(getPrimaryInput()).getInputStream().transferTo(out);
-        // needs the ActionExecutionContext (execution).
-        blaze_util::unported!("CopyWithoutCachingAction.newDeterministicWriter")
+        // needs the ActionExecutionContext. Not reached: this action's `execute` (below) builds
+        // the writer with the context; the context-free method is only called by the default
+        // `execute_file_write` path, and the action is no FileContentsProvider (aquery never
+        // asks it for contents).
+        blaze_util::unported!(
+            "CopyWithoutCachingAction.newDeterministicWriter",
+            "the writer without an ActionExecutionContext"
+        )
     }
 }
 

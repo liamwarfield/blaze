@@ -49,7 +49,6 @@ pub struct BuildFileInterrupted;
 
 /// Creates packages (Java `PackageFactory`).
 // PORT: skipped, test-only: PackageFactory.BuilderForTesting.disableChecks, PackageFactory.BuilderForTesting.setPackageValidator, PackageFactory.BuilderForTesting.setPackageOverheadEstimator, PackageFactory.BuilderForTesting.build
-// PORT: skipped, a cache of file system calls (performance only; Blaze stats the file system): PackageFactory.setSyscallCache
 // PORT: skipped, the fork-join pool of legacy globbing (parallelism only; Bazel globs through the GLOBS function, SINGLE_GLOBS_HYBRID): PackageFactory.setGlobbingThreads, PackageFactory.makeDefaultSizedForkJoinPoolForGlobbing, PackageFactory.makeForkJoinPool
 // PORT: skipped, no caller in Bazel 9.3.2: RelativePackageNameResolver.<init>, RelativePackageNameResolver.resolve
 // PORT: skipped, no caller in Bazel 9.3.2: RuleFormatter.serializeRule, RuleFormatter.evaluateStarlarkComputedDefault
@@ -60,6 +59,8 @@ pub struct PackageFactory {
     max_directories_to_eagerly_visit_in_globbing: i32,
     package_settings: PackageSettings,
     package_validator: Arc<dyn PackageValidator>,
+    /// `syscallCache` (`setSyscallCache`; `NO_CACHE` until set).
+    syscall_cache: std::sync::RwLock<Arc<dyn blaze_vfs::syscall_cache::SyscallCache>>,
 }
 
 impl PackageFactory {
@@ -78,7 +79,17 @@ impl PackageFactory {
             max_directories_to_eagerly_visit_in_globbing: 0,
             package_settings,
             package_validator,
+            syscall_cache: std::sync::RwLock::new(blaze_vfs::syscall_cache::no_cache()),
         }
+    }
+
+    /// Sets the syscall cache used for globbing (the executor's, `SkyframeExecutor.<init>`).
+    // Java: com/google/devtools/build/lib/packages/PackageFactory.java:190 PackageFactory.setSyscallCache
+    pub fn set_syscall_cache(
+        &self,
+        syscall_cache: Arc<dyn blaze_vfs::syscall_cache::SyscallCache>,
+    ) {
+        *self.syscall_cache.write().unwrap() = syscall_cache;
     }
 
     /// Sets the max number of directories to eagerly traverse on the first glob for a given
@@ -261,7 +272,7 @@ impl PackageFactory {
     }
 
     /// The non-Skyframe globber of a package (Java `createNonSkyframeGlobber`).
-    // PORT: the syscall cache and thread-state receiver are not ported (see GlobCache::new).
+    // PORT: the thread-state receiver is not ported (see GlobCache::new).
     // Java: com/google/devtools/build/lib/packages/PackageFactory.java:347 PackageFactory.createNonSkyframeGlobber
     pub fn create_non_skyframe_globber(
         &self,
@@ -270,11 +281,12 @@ impl PackageFactory {
         ignored_subdirectories: Arc<dyn IgnoredSubdirectoriesMatcher>,
         locator: Arc<dyn CachingPackageLocator>,
     ) -> NonSkyframeGlobber {
-        NonSkyframeGlobber::new(Arc::new(GlobCache::new(
+        NonSkyframeGlobber::new(Arc::new(GlobCache::with_syscall_cache(
             package_directory,
             package_id,
             ignored_subdirectories,
             locator,
+            self.syscall_cache.read().unwrap().clone(),
         )))
     }
 

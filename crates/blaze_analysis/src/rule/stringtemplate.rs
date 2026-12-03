@@ -22,6 +22,8 @@ pub trait TemplateContext {
 
 /// Result of a TemplateExpander expansion: the expanded string and the variables looked up.
 // Java: com/google/devtools/build/lib/analysis/stringtemplate/Expansion.java:22 Expansion
+// `Expansion.create(expansion, lookedUpVariables)` is the struct literal.
+// Java: com/google/devtools/build/lib/analysis/stringtemplate/Expansion.java:30 Expansion.create
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Expansion {
     pub expansion: String,

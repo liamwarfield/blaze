@@ -719,6 +719,12 @@ fn attr_value_java_hash_code(value: Option<&AttrValue>) -> i32 {
         AttrValue::String(s) => s.java_hash_code(),
         // `Type.INTEGER`: StarlarkInt (Int32).
         AttrValue::Int(i) => starlark_int_hash(*i),
+        // Only an aspect parameter set on the command line holds one (AttrValue::WideInt);
+        // computed defaults depend on rule attributes, which Type.INTEGER limits to 32 bits.
+        AttrValue::WideInt(i) => blaze_util::unported!(
+            "Attribute.ComputationStrategy.computeValuesForAllCombinations",
+            "the hashCode() of the StarlarkInt {i} beyond 32 bits in a rule attribute"
+        ),
         // `Type.BOOLEAN`: java.lang.Boolean.hashCode() is 1231 for true and 1237 for false.
         AttrValue::Bool(b) => {
             if *b {

@@ -6,8 +6,8 @@ use std::fmt;
 use std::sync::Arc;
 
 use base64::Engine as _;
+use blaze_util::java_regex;
 use indexmap::{IndexMap, IndexSet};
-use regex::Regex;
 
 use blaze_events::location::Location;
 use blaze_util::string_encoding::java_new_string_utf8;
@@ -41,114 +41,40 @@ impl fmt::Display for UrlRewriterParseException {
 
 impl std::error::Error for UrlRewriterParseException {}
 
-/// A `rewrite` pattern: Java `Pattern` with `matches()` and `replaceFirst()`.
+/// A `rewrite` pattern: Java `Pattern` with `matches()` and `replaceFirst()`
+/// (`blaze_util::java_regex`).
 #[derive(Clone, Debug)]
 pub struct RewritePattern {
-    source: String,
-    anchored: Regex,
-    unanchored: Regex,
+    pattern: java_regex::Pattern,
 }
 
 impl RewritePattern {
-    /// PORT: Java `Pattern.compile`; Rust's `regex` syntax covers the patterns used in
-    /// downloader configs (no backreferences or lookaround). A syntax error is reported with
-    /// the Rust parser's description and index 0.
+    /// `Pattern.compile(pattern)`; the error is the `PatternSyntaxException`'s description and
+    /// index.
+    // Java: com/google/devtools/build/lib/bazel/repository/downloader/UrlRewriterConfig.java:172 UrlRewriterConfig.<init>
     pub fn compile(pattern: &str) -> Result<RewritePattern, (String, i32)> {
-        let unanchored = Regex::new(pattern).map_err(|e| (e.to_string(), 0))?;
-        let anchored = Regex::new(&format!("^(?:{})$", pattern)).map_err(|e| (e.to_string(), 0))?;
-        Ok(RewritePattern {
-            source: pattern.to_string(),
-            anchored,
-            unanchored,
-        })
+        java_regex::Pattern::compile_with_syntax_exception(pattern, 0)
+            .map(|pattern| RewritePattern { pattern })
+            .map_err(|e| (e.get_description().to_string(), e.get_index()))
     }
 
     pub fn pattern(&self) -> &str {
-        &self.source
+        self.pattern.pattern()
     }
 
     /// `matcher(s).matches()`.
     pub fn matches(&self, s: &str) -> bool {
-        self.anchored.is_match(s)
+        self.pattern.matches(s)
     }
 
-    /// `matcher(s).replaceFirst(replacement)` with Java's replacement syntax (`$n`, `${name}`,
-    /// `\x`).
+    /// `matcher(s).replaceFirst(replacement)` (Java's replacement syntax: `$n`, `${name}`,
+    /// `\x`). A bad replacement throws Java's `IllegalArgumentException` or
+    /// `IndexOutOfBoundsException` out of the download.
+    // Java: com/google/devtools/build/lib/bazel/repository/downloader/UrlRewriter.java:274 UrlRewriter.applyRewriteRules
     pub fn replace_first(&self, s: &str, replacement: &str) -> String {
-        let Some(caps) = self.unanchored.captures(s) else {
-            return s.to_string();
-        };
-        let whole = caps.get(0).unwrap();
-        let group_count = self.unanchored.captures_len() - 1;
-        let mut out = String::new();
-        out.push_str(&s[..whole.start()]);
-        let chars: Vec<char> = replacement.chars().collect();
-        let mut i = 0;
-        while i < chars.len() {
-            let c = chars[i];
-            if c == '\\' {
-                i += 1;
-                if i >= chars.len() {
-                    panic!("IllegalArgumentException: character to be escaped is missing");
-                }
-                out.push(chars[i]);
-                i += 1;
-            } else if c == '$' {
-                i += 1;
-                if i >= chars.len() {
-                    panic!(
-                        "IllegalArgumentException: Illegal group reference: group index is missing"
-                    );
-                }
-                if chars[i] == '{' {
-                    i += 1;
-                    let start = i;
-                    while i < chars.len() && chars[i] != '}' {
-                        i += 1;
-                    }
-                    let name: String = chars[start..i].iter().collect();
-                    i += 1;
-                    match caps.name(&name) {
-                        Some(m) => out.push_str(m.as_str()),
-                        None => {
-                            if self.unanchored.capture_names().flatten().all(|n| n != name) {
-                                panic!("IllegalArgumentException: No group with name {{{}}}", name);
-                            }
-                        }
-                    }
-                } else {
-                    let Some(d) = chars[i].to_digit(10) else {
-                        panic!("IllegalArgumentException: Illegal group reference");
-                    };
-                    let mut ref_num = d as usize;
-                    i += 1;
-                    if ref_num > group_count {
-                        panic!("IndexOutOfBoundsException: No group {}", ref_num);
-                    }
-                    // Capture the largest legal group string.
-                    while i < chars.len() {
-                        let Some(nd) = chars[i].to_digit(10) else {
-                            break;
-                        };
-                        let new_ref = ref_num * 10 + nd as usize;
-                        if new_ref <= group_count {
-                            ref_num = new_ref;
-                            i += 1;
-                        } else {
-                            break;
-                        }
-                    }
-                    if let Some(m) = caps.get(ref_num) {
-                        out.push_str(m.as_str());
-                    }
-                }
-            } else {
-                out.push(c);
-                i += 1;
-            }
-        }
-        out.push_str(&s[whole.end()..]);
-        out
+        self.pattern
+            .replace_first(s, replacement)
+            .unwrap_or_else(|e| panic!("{e}"))
     }
 }
 

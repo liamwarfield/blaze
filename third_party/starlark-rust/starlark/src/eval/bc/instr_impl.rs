@@ -1823,6 +1823,25 @@ impl InstrNoFlowImpl for InstrDebugMarkImpl { // BLAZE PATCH 0070
     } // BLAZE PATCH 0070
 } // BLAZE PATCH 0070
 
+/// BLAZE PATCH 0074: Java's computation steps: `++steps >= stepLimit` fails the evaluation,
+/// once per step (Eval.java:295, :547).
+pub(crate) struct InstrStepsImpl; // BLAZE PATCH 0074
+
+pub(crate) type InstrSteps = InstrNoFlow<InstrStepsImpl>; // BLAZE PATCH 0074
+
+impl InstrNoFlowImpl for InstrStepsImpl { // BLAZE PATCH 0074
+    type Arg = u32; // BLAZE PATCH 0074
+
+    fn run_with_args<'v>( // BLAZE PATCH 0074
+        eval: &mut Evaluator<'v, '_, '_>, // BLAZE PATCH 0074
+        _frame: BcFramePtr<'v>, // BLAZE PATCH 0074
+        _ip: BcPtrAddr, // BLAZE PATCH 0074
+        steps: &u32, // BLAZE PATCH 0074
+    ) -> crate::Result<()> { // BLAZE PATCH 0074
+        eval.count_computation_steps(*steps) // BLAZE PATCH 0074
+    } // BLAZE PATCH 0074
+} // BLAZE PATCH 0074
+
 pub(crate) struct InstrPossibleGcImpl;
 
 pub(crate) type InstrPossibleGc = InstrNoFlow<InstrPossibleGcImpl>;

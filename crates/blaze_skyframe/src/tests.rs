@@ -2246,4 +2246,5 @@ mod parallel_evaluator_test;
 mod progress_receiver_test;
 mod reverse_deps_utility_test;
 mod rewinding_evaluator_test;
+mod stall_gate_test;
 mod tracking_progress_receiver;

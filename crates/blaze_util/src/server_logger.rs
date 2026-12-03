@@ -51,6 +51,22 @@ pub fn info(source_class_name: &str, source_method_name: &str, message: &str) {
     );
 }
 
+/// `logger.atInfo().withCause(cause).log(message)`.
+pub fn info_with_cause(
+    source_class_name: &str,
+    source_method_name: &str,
+    message: &str,
+    cause: &str,
+) {
+    log(
+        Level::Info,
+        source_class_name,
+        source_method_name,
+        message,
+        Some(cause),
+    );
+}
+
 /// `logger.atWarning().withCause(cause).log(message)`.
 pub fn warning(
     source_class_name: &str,

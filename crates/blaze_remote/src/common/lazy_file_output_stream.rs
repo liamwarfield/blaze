@@ -89,6 +89,8 @@ impl LazyFileOutputStream {
 
 impl Write for LazyFileOutputStream {
     // Java: com/google/devtools/build/lib/remote/common/LazyFileOutputStream.java:44 LazyFileOutputStream.write
+    // Rust's one `write` is every overload of Java's:
+    // Java: com/google/devtools/build/lib/remote/common/LazyFileOutputStream.java:28 LazyFileOutputStream.write
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.ensure_open()?;
         match self.out.as_mut() {

@@ -394,99 +394,40 @@ fn java_string_trim(s: &str) -> &str {
     s.trim_matches(|c: char| c <= ' ')
 }
 
-/// A `java.util.HashMap<String, V>` that replays Java's iteration order: `String.hashCode`
-/// spread by `h ^ (h >>> 16)`, a power-of-two table starting at 16 buckets that doubles when the
-/// size exceeds 3/4 of the capacity (or when a bin of a table below 64 buckets grows past 8
-/// entries, `treeifyBin`), insertion order within a bucket (kept by `resize`), `put` of a present
-/// key keeps its position. Removal does not shrink the table.
+/// A `java.util.HashMap<String, V>` for its iteration order: the shared port of `HashMap`
+/// (`blaze_util::java_hash_map`, JDK 25, tree bins and their removal included). Keys are
+/// `String`s (`String.hashCode()` over UTF-16 units; internal strings are one char per byte).
 ///
-/// PORT: java-hash-order. A bin that reaches nine entries in a table of 64 or more buckets
-/// becomes a red-black tree in Java (`treeifyBin`), whose `next` order is not the insertion
-/// order (`treeify` moves the root to the front, `putTreeVal` links a new node after its
-/// parent); that is not replayed, and such a bin fails loudly (review exec-2, E2-4).
+/// PORT: java-hash-order.
 struct JavaStringHashMap<V> {
-    table: Vec<Vec<(u32, String, V)>>,
-    size: usize,
+    table: blaze_util::java_hash_map::JavaHashTable<blaze_util::java_hash_map::JavaStringKey, V>,
 }
 
 impl<V> JavaStringHashMap<V> {
     fn new() -> Self {
         JavaStringHashMap {
-            table: (0..16).map(|_| Vec::new()).collect(),
-            size: 0,
+            table: blaze_util::java_hash_map::JavaHashTable::new(),
         }
     }
 
-    /// `String.hashCode()` (UTF-16 code units; internal strings are one char per byte).
-    fn hash(key: &str) -> u32 {
-        let mut h: i32 = 0;
-        for unit in key.encode_utf16() {
-            h = h.wrapping_mul(31).wrapping_add(unit as i32);
-        }
-        let h = h as u32;
-        h ^ (h >> 16)
-    }
-
-    fn resize(&mut self) {
-        let new_cap = self.table.len() * 2;
-        let mut new_table: Vec<Vec<(u32, String, V)>> = (0..new_cap).map(|_| Vec::new()).collect();
-        for bin in self.table.drain(..) {
-            for (h, k, v) in bin {
-                new_table[(h as usize) & (new_cap - 1)].push((h, k, v));
-            }
-        }
-        self.table = new_table;
-    }
-
+    // Java: java/util/HashMap.java HashMap.put
     fn put(&mut self, key: String, value: V) {
-        const TREEIFY_THRESHOLD: usize = 8;
-        const MIN_TREEIFY_CAPACITY: usize = 64;
-        let h = Self::hash(&key);
-        let idx = (h as usize) & (self.table.len() - 1);
-        if let Some(entry) = self.table[idx]
-            .iter_mut()
-            .find(|(hh, k, _)| *hh == h && *k == key)
-        {
-            entry.2 = value;
-            return;
-        }
-        self.table[idx].push((h, key, value));
-        // `binCount >= TREEIFY_THRESHOLD - 1` after appending to a list of eight: `treeifyBin`.
-        if self.table[idx].len() > TREEIFY_THRESHOLD {
-            if self.table.len() < MIN_TREEIFY_CAPACITY {
-                self.resize();
-            } else {
-                blaze_util::unported!(
-                    "HashMap.treeifyBin",
-                    "nine mapped input paths in one bin of a table of {} buckets: the iteration \
-                     order of a tree bin is not replayed",
-                    self.table.len()
-                );
-            }
-        }
-        self.size += 1;
-        if self.size > self.table.len() * 3 / 4 {
-            self.resize();
-        }
+        self.table
+            .put(blaze_util::java_hash_map::JavaStringKey(key), value);
     }
 
+    // Java: java/util/HashMap.java HashMap.remove
     fn remove(&mut self, key: &str) {
-        let h = Self::hash(key);
-        let idx = (h as usize) & (self.table.len() - 1);
-        if let Some(pos) = self.table[idx]
-            .iter()
-            .position(|(hh, k, _)| *hh == h && k == key)
-        {
-            self.table[idx].remove(pos);
-            self.size -= 1;
-        }
+        self.table
+            .remove(&blaze_util::java_hash_map::JavaStringKey(key.to_owned()));
     }
 
+    // Java: java/util/HashMap.java HashMap.values
     fn into_values(self) -> Vec<V> {
         self.table
+            .into_entries()
             .into_iter()
-            .flatten()
-            .map(|(_, _, v)| v)
+            .map(|(_, v)| v)
             .collect()
     }
 }
@@ -495,7 +436,7 @@ impl ExecutableAction for SpawnAction {
     // Java: com/google/devtools/build/lib/analysis/actions/StarlarkAction.java:349 EnhancedStarlarkAction.discoverInputs
     fn discover_inputs(
         &self,
-        _action_execution_context: &dyn ActionExecutionContext,
+        action_execution_context: &dyn ActionExecutionContext,
     ) -> Result<Option<NestedSet<Artifact>>, ActionExecutionException> {
         let SpawnActionClass::EnhancedStarlark(d) = self.get_class() else {
             panic!(
@@ -510,9 +451,16 @@ impl ExecutableAction for SpawnAction {
             d.shadowed_action.as_ref().filter(|s| s.discovers_inputs())
         {
             let old_inputs = self.get_inputs();
-            let Some(input_files_for_extra_action) =
-                shadowed_action_obj.get_input_files_for_extra_action()
-            else {
+            // shadowedActionObj.getInputFilesForExtraAction(actionExecutionContext): through the
+            // shadowed action's ExecutableAction where it has one (the context-taking form, which
+            // CppCompileAction needs for include scanning).
+            let input_files_for_extra_action =
+                match crate::actions::as_executable(shadowed_action_obj.as_ref()) {
+                    Some(executable) => executable
+                        .get_input_files_for_extra_action_with_context(action_execution_context)?,
+                    None => shadowed_action_obj.get_input_files_for_extra_action(),
+                };
+            let Some(input_files_for_extra_action) = input_files_for_extra_action else {
                 return Ok(None);
             };
             // StarlarkAction.createInputs(shadowed inputs, extra-action inputs, all inputs).
@@ -634,20 +582,24 @@ mod java_string_hash_map_tests {
         for (i, key) in keys.iter().take(9).enumerate() {
             map.put(key.clone(), i);
         }
-        assert_eq!(map.table.len(), 32);
+        assert_eq!(map.table.capacity(), 32);
         map.put(keys[9].clone(), 9);
-        assert_eq!(map.table.len(), 64);
+        assert_eq!(map.table.capacity(), 64);
         assert_eq!(map.into_values(), (0..10).collect::<Vec<_>>());
     }
 
-    // Review exec-2, E2-4: Java would make the bin a tree; the port fails loudly.
+    // Review exec-2, E2-4: a bin of 10+ in a 64-bucket table is a tree bin. Expected from
+    // OpenJDK 25.0.2 (the oracle's embedded JDK): `new HashMap<String, Integer>()` filled with the
+    // first eleven keys mapped to their index prints `values()` = [1, 0, 2, 3, ..., 10]
+    // (String keys are Comparable: equal hashes are ordered by compareTo; the root moves to the
+    // front).
     #[test]
-    #[should_panic(expected = "HashMap.treeifyBin")]
-    fn treeify_bin_of_a_large_table_fails_loudly() {
+    fn tree_bin_of_a_large_table_matches_the_jdk() {
         let keys = colliding_keys();
         let mut map = JavaStringHashMap::new();
         for (i, key) in keys.iter().take(11).enumerate() {
             map.put(key.clone(), i);
         }
+        assert_eq!(map.into_values(), vec![1, 0, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
     }
 }

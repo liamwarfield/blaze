@@ -205,6 +205,9 @@ impl QueryHelper {
             BuildViewTestCase::analysis_test_case()
         } else {
             let mut t = BuildViewTestCase::new();
+            // SkyframeQueryHelper's executor loads packages only: no configuration is created
+            // (useReducedSetOfRules writes a workspace without @platforms//host).
+            t.use_loading_only_mode();
             // Java's helper reports events to a collector only; an error event does not fail
             // the test.
             t.remove_fail_fast_handler();

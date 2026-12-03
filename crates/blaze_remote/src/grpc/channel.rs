@@ -27,6 +27,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use blaze_protos::JavaMessage;
+use blaze_util::profiler::Profiler;
 use futures::{Stream, StreamExt};
 use http::uri::PathAndQuery;
 use parking_lot::Mutex;
@@ -415,7 +416,7 @@ impl ReferenceCountedChannel {
             return Err(crate::common::errors::shared(failure));
         }
         if self.inner.capabilities_gate {
-            self.get_server_capabilities_async().await?;
+            self.fetch_server_capabilities().await?;
         }
         Ok(())
     }
@@ -534,7 +535,18 @@ impl ReferenceCountedChannel {
 
     /// Returns the server capabilities of the connection, fetching them on first use.
     // Java: com/google/devtools/build/lib/remote/ReferenceCountedChannel.java:70 ReferenceCountedChannel.getServerCapabilities
+    // PORT: the connection's cached capabilities (`ChannelConnectionWithServerCapabilities`) are the channel's: one capabilities fetch per channel.
+    // Java: com/google/devtools/build/lib/remote/ChannelConnectionWithServerCapabilitiesFactory.java:39 ChannelConnectionWithServerCapabilitiesFactory.ChannelConnectionWithServerCapabilities.getServerCapabilities
+    // PORT: skipped, the record's constructor (see above): ChannelConnectionWithServerCapabilitiesFactory.ChannelConnectionWithServerCapabilities.<init>
     pub async fn get_server_capabilities_async(&self) -> io::Result<ServerCapabilities> {
+        let _s = Profiler::instance().profile_info("getServerCapabilities");
+        self.fetch_server_capabilities().await
+    }
+
+    /// The capabilities of the connection without the profiler task of
+    /// `getServerCapabilities()`: the gate of a call (`withChannel`, which waits for
+    /// `DynamicConnectionPool.create()`) and the eager fetch of `createChannel`.
+    pub(crate) async fn fetch_server_capabilities(&self) -> io::Result<ServerCapabilities> {
         if let Some(failure) = &self.inner.connection_failure {
             return Err(crate::common::errors::shared(failure));
         }
@@ -558,13 +570,14 @@ impl ReferenceCountedChannel {
     /// Blocking form of [`ReferenceCountedChannel::get_server_capabilities_async`].
     // Java: com/google/devtools/build/lib/remote/ReferenceCountedChannel.java:70 ReferenceCountedChannel.getServerCapabilities
     pub fn get_server_capabilities(&self) -> io::Result<ServerCapabilities> {
+        let _s = Profiler::instance().profile_info("getServerCapabilities");
         if let Some(result) = self.inner.server_capabilities.get() {
             return match result {
                 Ok(c) => Ok(c.clone()),
                 Err(e) => Err(crate::common::errors::shared(e)),
             };
         }
-        crate::runtime::get_from_future(self.get_server_capabilities_async())
+        crate::runtime::get_from_future(self.fetch_server_capabilities())
     }
 
     /// `isShutdown()`.
@@ -574,19 +587,22 @@ impl ReferenceCountedChannel {
     }
 
     /// `refCnt()`.
+    // Java: com/google/devtools/build/lib/remote/ReferenceCountedChannel.java:174 ReferenceCountedChannel.refCnt
     pub fn ref_cnt(&self) -> i32 {
         self.inner.ref_cnt.load(Ordering::SeqCst)
     }
 
     /// `retain()`.
-    // Java: com/google/devtools/build/lib/remote/ReferenceCountedChannel.java:174 ReferenceCountedChannel.retain
+    // Java: com/google/devtools/build/lib/remote/ReferenceCountedChannel.java:179 ReferenceCountedChannel.retain
     pub fn retain(&self) -> ReferenceCountedChannel {
         self.inner.ref_cnt.fetch_add(1, Ordering::SeqCst);
         self.clone()
     }
 
     /// `release()`: closes the channel when the count reaches zero. Returns whether it did.
-    // Java: com/google/devtools/build/lib/remote/ReferenceCountedChannel.java:201 ReferenceCountedChannel.release
+    // Java: com/google/devtools/build/lib/remote/ReferenceCountedChannel.java:208 ReferenceCountedChannel.release
+    // PORT: skipped, Netty leak-detection hints; nothing records them: ReferenceCountedChannel.touch
+    // PORT: skipped, the overloads with a count (`retain(int)`, `release(int)`) have no caller (the one-step ones are ported above; this names both overloads): ReferenceCountedChannel.retain, ReferenceCountedChannel.release
     pub fn release(&self) -> bool {
         let remaining = self.inner.ref_cnt.fetch_sub(1, Ordering::SeqCst) - 1;
         blaze_util::check_state!(remaining >= 0, "IllegalReferenceCountException");
@@ -614,6 +630,10 @@ impl ReferenceCountedChannel {
         }
         // The connection the call runs on (`withChannelFuture` / `withChannelBlocking`); the
         // call itself, and so every interceptor, never starts when it cannot be obtained.
+        // Java: com/google/devtools/build/lib/remote/ReferenceCountedChannel.java:101 ReferenceCountedChannel.withChannelFuture
+        // Java: com/google/devtools/build/lib/remote/ReferenceCountedChannel.java:108 ReferenceCountedChannel.withChannelBlocking
+        // PORT: skipped, an RxJava `Single` bridge; a blocking call is `get_from_future` on the async call, which passes its `io::Error` through: ReferenceCountedChannel.blockingGet
+        // PORT: skipped, the functional interface of the callbacks; closures here: ReferenceCountedChannel.IOFunction.apply
         let connection = if *method == methods::GET_CAPABILITIES {
             match &self.inner.connection_failure {
                 Some(failure) => Err(crate::common::errors::shared(failure)),
@@ -627,6 +647,7 @@ impl ReferenceCountedChannel {
         }
         let mut headers = MetadataMap::new();
         // Java: TracingMetadataUtils.attachMetadataInterceptor
+        // Java: com/google/devtools/build/lib/remote/util/TracingMetadataUtils.java:110 TracingMetadataUtils.headersFromRequestMetadata
         if let Some(request_metadata) = &options.request_metadata {
             headers.insert_bin(
                 BinaryMetadataKey::from_static(METADATA_KEY),
@@ -689,7 +710,12 @@ impl ReferenceCountedChannel {
                 listeners.push(listener);
             }
         }
-        // Java: NetworkTimeInterceptor starts the stopwatch when the call starts.
+        // Java: NetworkTimeInterceptor starts the stopwatch when the call sends its first
+        // message; the calls that carry a network time (GrpcCacheClient's stubs: unary CAS and AC
+        // calls and ByteStream reads) send their one request as they start.
+        // Java: com/google/devtools/build/lib/remote/NetworkTimeInterceptor.java:38 NetworkTimeInterceptor.interceptCall
+        // Java: com/google/devtools/build/lib/remote/NetworkTimeInterceptor.java:88 NetworkTimeInterceptor.NetworkTimeCall.sendMessage
+        // PORT: skipped, the interceptor and its forwarding call are the call's options (CallOptions::with_network_time): NetworkTimeInterceptor.<init>, NetworkTimeInterceptor.NetworkTimeCall.<init>
         if let Some(network_time) = &options.network_time {
             network_time.start();
         }
@@ -847,6 +873,8 @@ impl ReferenceCountedChannel {
             grpc.server_streaming(request, PathAndQuery::from_static(method.path), codec)
                 .await
         };
+        // Only ByteStream reads are wrapped (`interceptCall`).
+        // Java: com/google/devtools/build/lib/remote/RemoteDownloadIdleTimeoutInterceptor.java:55 RemoteDownloadIdleTimeoutInterceptor.interceptCall
         let idle_timeout = if method == methods::READ {
             self.inner.download_idle_timeout
         } else {
@@ -2029,6 +2057,11 @@ async fn with_deadline_at<T>(
 /// `RemoteDownloadIdleTimeoutInterceptor.IdleTimeoutCall`: fails with DEADLINE_EXCEEDED when
 /// `step` (waiting for the headers or for the next message) takes longer than the idle timeout.
 // Java: com/google/devtools/build/lib/remote/RemoteDownloadIdleTimeoutInterceptor.java:176 IdleTimeoutCall.onTimeout
+// Each step runs under its own timeout, which is `resetTimeout` at every message and
+// `closeTimeout` when the step ends.
+// Java: com/google/devtools/build/lib/remote/RemoteDownloadIdleTimeoutInterceptor.java:165 RemoteDownloadIdleTimeoutInterceptor.IdleTimeoutCall.resetTimeout
+// Java: com/google/devtools/build/lib/remote/RemoteDownloadIdleTimeoutInterceptor.java:177 RemoteDownloadIdleTimeoutInterceptor.IdleTimeoutCall.closeTimeout
+// PORT: skipped, a forwarding call's plumbing: the timeout wraps each receive step of the call, so there is no call object to forward start, sendMessage, halfClose and cancel through: RemoteDownloadIdleTimeoutInterceptor.IdleTimeoutCall.<init>, RemoteDownloadIdleTimeoutInterceptor.IdleTimeoutCall.start, RemoteDownloadIdleTimeoutInterceptor.IdleTimeoutCall.sendMessage, RemoteDownloadIdleTimeoutInterceptor.IdleTimeoutCall.halfClose, RemoteDownloadIdleTimeoutInterceptor.IdleTimeoutCall.cancel
 async fn with_idle_timeout<T>(
     idle_timeout: Option<Duration>,
     method: &Method,
@@ -2112,7 +2145,9 @@ impl Listeners {
             return;
         }
         self.closed = true;
-        // Java: NetworkTimeInterceptor stops the stopwatch in onClose.
+        // Java: NetworkTimeInterceptor stops the stopwatch in onClose (the listener `start`
+        // installs).
+        // Java: com/google/devtools/build/lib/remote/NetworkTimeInterceptor.java:63 NetworkTimeInterceptor.NetworkTimeCall.start
         if let Some(network_time) = &self.network_time {
             network_time.stop();
         }
@@ -2683,7 +2718,9 @@ impl Connection for ChannelConnection {
 // Java: com/google/devtools/build/lib/remote/grpc/ChannelConnectionFactory.java:24 ChannelConnectionFactory
 struct ChannelConnectionFactory(Arc<dyn Fn() -> Channel + Send + Sync>);
 
+// PORT: skipped, the connection is the tonic channel itself (no call factory to read it through), and the pool takes the concurrency limit directly (with_connection_pool): ChannelConnectionFactory.maxConcurrency, ChannelConnectionFactory.ChannelConnection.call, ChannelConnectionFactory.ChannelConnection.getChannel
 impl ConnectionFactory<ChannelConnection> for ChannelConnectionFactory {
+    // Java: com/google/devtools/build/lib/remote/grpc/ChannelConnectionFactory.java:27 ChannelConnectionFactory.create
     fn create(&self) -> futures::future::BoxFuture<'static, io::Result<ChannelConnection>> {
         let channel = (self.0)();
         Box::pin(async move { Ok(ChannelConnection(channel)) })

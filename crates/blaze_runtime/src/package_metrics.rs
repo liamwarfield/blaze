@@ -386,10 +386,53 @@ impl PackageMetricsRecorder for ExtremaPackageMetricsRecorder {
         self.state.lock().clear();
     }
 
-    /// PORT: the six `logIfNonEmpty` INFO lines are not written (no server log).
     // Java: com/google/devtools/build/lib/packages/metrics/ExtremaPackageMetricsRecorder.java:155 ExtremaPackageMetricsRecorder.loadingFinished
-    // PORT: skipped, no server log: ExtremaPackageMetricsRecorder.logIfNonEmpty
     fn loading_finished(&self) {
+        {
+            let state = self.state.lock();
+            log_if_non_empty(
+                "Slowest packages (ms)",
+                &state.slowest_packages_to_load.get_extreme_elements(),
+                |m| {
+                    // Durations.toMillis
+                    m.load_duration
+                        .as_ref()
+                        .map(|d| d.seconds * 1000 + (d.nanos / 1_000_000) as i64)
+                        .unwrap_or(0)
+                },
+            );
+            log_if_non_empty(
+                "Packages with highest glob filesystem operation cost",
+                &state
+                    .packages_with_most_glob_filesystem_operation_cost
+                    .get_extreme_elements(),
+                |m| m.glob_filesystem_operation_cost.unwrap_or(0) as i64,
+            );
+            log_if_non_empty(
+                "Largest packages (num targets)",
+                &state.largest_packages.get_extreme_elements(),
+                |m| m.num_targets.unwrap_or(0) as i64,
+            );
+            log_if_non_empty(
+                "Packages with most computation steps",
+                &state
+                    .packages_with_most_computation_steps
+                    .get_extreme_elements(),
+                |m| m.computation_steps.unwrap_or(0) as i64,
+            );
+            log_if_non_empty(
+                "Packages with most transitive loads (num bzl files)",
+                &state
+                    .packages_with_most_transitive_loads
+                    .get_extreme_elements(),
+                |m| m.num_transitive_loads.unwrap_or(0) as i64,
+            );
+            log_if_non_empty(
+                "Packages with most overhead",
+                &state.packages_with_most_overhead.get_extreme_elements(),
+                |m| m.package_overhead.unwrap_or(0) as i64,
+            );
+        }
         self.clear();
     }
 
@@ -1209,6 +1252,31 @@ mod tests {
                 "java",
                 "util/strings",
             ]
+        );
+    }
+}
+
+// Java: com/google/devtools/build/lib/packages/metrics/ExtremaPackageMetricsRecorder.java:201 ExtremaPackageMetricsRecorder.logIfNonEmpty
+fn log_if_non_empty(
+    log_line_prefix: &str,
+    extreme_elements: &[PackageLoadMetricsContainer],
+    value_mapper: impl Fn(&PackageLoadMetrics) -> i64,
+) {
+    let log_string: Vec<String> = extreme_elements
+        .iter()
+        .map(|v| {
+            format!(
+                "{} ({})",
+                v.get_package_identifier(),
+                value_mapper(v.get_package_load_metrics_internal())
+            )
+        })
+        .collect();
+    if !extreme_elements.is_empty() {
+        blaze_util::server_logger::info(
+            "com.google.devtools.build.lib.packages.metrics.ExtremaPackageMetricsRecorder",
+            "logIfNonEmpty",
+            &format!("{}: {}", log_line_prefix, log_string.join(", ")),
         );
     }
 }

@@ -13,35 +13,45 @@ use futures::stream::{FuturesUnordered, StreamExt};
 use crate::common::bulk_transfer_exception::BulkTransferException;
 use crate::common::errors;
 
+// PORT: skipped, a utility class's private constructor: RxUtils.<init>
+// PORT: skipped, RxJava/ListenableFuture adapters; the port's transfers are Rust futures throughout, so there is nothing to adapt: RxFutures.<init>, RxFutures.toCompletable, RxFutures.OnceCompletableOnSubscribe.<init>, RxFutures.OnceCompletableOnSubscribe.subscribe, RxFutures.toSingle, RxFutures.OnceSingleOnSubscribe.<init>, RxFutures.OnceSingleOnSubscribe.subscribe, RxFutures.toListenableFuture
+
 /// The result of a transfer.
 // Java: com/google/devtools/build/lib/remote/util/RxUtils.java:31 RxUtils.TransferResult
 #[derive(Debug)]
 pub enum TransferResult {
     /// `TransferResult.ok()`.
+    // Java: com/google/devtools/build/lib/remote/util/RxUtils.java:36 RxUtils.TransferResult.ok
     Ok,
     /// `TransferResult.interrupted()`.
+    // Java: com/google/devtools/build/lib/remote/util/RxUtils.java:40 RxUtils.TransferResult.interrupted
     Interrupted,
     /// `TransferResult.error(error)`.
+    // Java: com/google/devtools/build/lib/remote/util/RxUtils.java:44 RxUtils.TransferResult.error
     Error(io::Error),
 }
 
 impl TransferResult {
     /// `isOk()`.
+    // Java: com/google/devtools/build/lib/remote/util/RxUtils.java:58 RxUtils.TransferResult.isOk
     pub fn is_ok(&self) -> bool {
         matches!(self, TransferResult::Ok)
     }
 
     /// `isError()`.
+    // Java: com/google/devtools/build/lib/remote/util/RxUtils.java:63 RxUtils.TransferResult.isError
     pub fn is_error(&self) -> bool {
         matches!(self, TransferResult::Error(_))
     }
 
     /// `isInterrupted()`.
+    // Java: com/google/devtools/build/lib/remote/util/RxUtils.java:67 RxUtils.TransferResult.isInterrupted
     pub fn is_interrupted(&self) -> bool {
         matches!(self, TransferResult::Interrupted)
     }
 
     /// `getError()`.
+    // Java: com/google/devtools/build/lib/remote/util/RxUtils.java:72 RxUtils.TransferResult.getError
     pub fn get_error(&self) -> Option<&io::Error> {
         match self {
             TransferResult::Error(e) => Some(e),

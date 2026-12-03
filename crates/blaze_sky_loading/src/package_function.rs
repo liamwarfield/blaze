@@ -140,6 +140,9 @@ impl fmt::Debug for PackageValue {
 pub struct SkyframePackageLocator {
     pub pkg_locator: Arc<RwLock<PathPackageLocator>>,
     pub deleted_packages: Arc<RwLock<HashSet<PackageIdentifier>>>,
+    /// `SkyframePackageManager.syscallCache`: the executor's.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframePackageManager.java:44 SkyframePackageManager.syscallCache
+    pub syscall_cache: Arc<dyn blaze_vfs::syscall_cache::SyscallCache>,
 }
 
 impl CachingPackageLocator for SkyframePackageLocator {
@@ -152,7 +155,7 @@ impl CachingPackageLocator for SkyframePackageLocator {
         }
         self.pkg_locator
             .read()
-            .get_package_build_file_nullable(package_name)
+            .get_package_build_file_nullable(package_name, &*self.syscall_cache)
     }
 }
 

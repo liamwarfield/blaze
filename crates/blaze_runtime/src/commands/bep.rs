@@ -1202,7 +1202,11 @@ fn build_tool_logs_event(collection: &tool_build_result::BuildToolLogCollection)
         collection
             .get_uris()
             .iter()
-            .map(|(name, uri)| (name.clone(), Some(uri.clone())))
+            .filter_map(|(name, uri)| {
+                uri.as_ref()
+                    .ok()
+                    .map(|uri| (name.clone(), Some(uri.clone())))
+            })
             .collect(),
         collection
             .get_local_files()
@@ -1219,6 +1223,13 @@ fn build_tool_logs_event(collection: &tool_build_result::BuildToolLogCollection)
                     None,
                 ),
             })
+            .collect(),
+    )
+    .with_failed_uris(
+        collection
+            .get_uris()
+            .iter()
+            .filter_map(|(_, uri)| uri.as_ref().err().cloned())
             .collect(),
     )
 }
@@ -2473,6 +2484,10 @@ impl BepCommandSupport {
         build_result
             .get_build_tool_log_collection()
             .add_direct_value("process stats", spawn_summary_string.as_bytes());
+        // ExecutionGraphModule.buildComplete (its subscriber follows BuildSummaryStatsModule's and
+        // precedes SpawnLogModule's: the oracle's buildToolLogs order).
+        // Java: com/google/devtools/build/lib/runtime/ExecutionGraphModule.java:291 ExecutionGraphModule.buildComplete
+        crate::execution_graph_module::build_complete(build_result.get_build_tool_log_collection());
         // SpawnLogModule.buildComplete.
         // Java: com/google/devtools/build/lib/bazel/SpawnLogModule.java:218 SpawnLogModule.buildComplete
         if let Some((name, path)) = self.execution_log_file.lock().take() {

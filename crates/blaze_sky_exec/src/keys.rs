@@ -229,6 +229,8 @@ impl Key for TargetCompletionKey {
     const FUNCTION: SkyFunctionName = SkyFunctionName("TARGET_COMPLETION");
     // Java: com/google/devtools/build/lib/skyframe/SkyFunctions.java:105 SkyFunctions.TARGET_COMPLETION (createHermetic)
     const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Hermetic;
+    // Java: com/google/devtools/build/lib/skyframe/TargetCompletionValue.java:54 TargetCompletionKey (implements StallableSkykey)
+    const STALLABLE: bool = true;
     /// Java: the function returns one singleton, equal to itself.
     // Java: com/google/devtools/build/lib/skyframe/TargetCompletionValue.java:29 TargetCompletionValue.INSTANCE
     fn values_equal(_old: &TargetCompletionValue, _new: &TargetCompletionValue) -> bool {
@@ -275,6 +277,8 @@ impl Key for AspectCompletionKey {
     const FUNCTION: SkyFunctionName = SkyFunctionName("ASPECT_COMPLETION");
     // Java: com/google/devtools/build/lib/skyframe/SkyFunctions.java:107 SkyFunctions.ASPECT_COMPLETION (createHermetic)
     const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Hermetic;
+    // Java: com/google/devtools/build/lib/skyframe/AspectCompletionValue.java:42 AspectCompletionKey (implements StallableSkykey)
+    const STALLABLE: bool = true;
     /// Java: the function returns one singleton, equal to itself.
     // Java: com/google/devtools/build/lib/skyframe/AspectCompletionValue.java:31 AspectCompletionValue.INSTANCE
     fn values_equal(_old: &AspectCompletionValue, _new: &AspectCompletionValue) -> bool {

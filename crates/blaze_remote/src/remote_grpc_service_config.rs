@@ -20,6 +20,9 @@ const FETCH_SERVICE_NAME: &str = "build.bazel.remote.asset.v1.Fetch";
 ///
 /// `create(options, workingDirectory)`: the config from `--remote_grpc_service_config`, or the
 /// one generated from `--remote_timeout`.
+// PORT: skipped, a utility class's private constructor: RemoteGrpcServiceConfig.<init>
+// Java: com/google/devtools/build/lib/remote/RemoteGrpcServiceConfig.java:56 RemoteGrpcServiceConfig.create
+// (`create(options)` is `create(options.remoteTimeout)`: `create_from_timeout`.)
 // Java: com/google/devtools/build/lib/remote/RemoteGrpcServiceConfig.java:60 RemoteGrpcServiceConfig.create
 pub fn create(options: &RemoteOptions, working_directory: &Path) -> io::Result<Map<String, Value>> {
     let Some(service_config_path) = &options.remote_grpc_service_config else {

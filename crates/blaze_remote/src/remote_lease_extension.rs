@@ -166,9 +166,12 @@ impl Inner {
                 blaze_shell::thread_interrupt::interrupt_current();
                 return;
             }
-            // logger.atWarning().withCause(e).log("Failed to extend the lease")
-            // PORT: skipped, the server log (java.log) is not ported.
-            Err(_e) => {}
+            Err(e) => errors::log_warning(
+                "com.google.devtools.build.lib.remote.RemoteLeaseExtension",
+                "doExtendLeases",
+                "Failed to extend the lease",
+                &e,
+            ),
         }
 
         // Only extend the leases again when one of the outputs is about to expire.

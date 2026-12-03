@@ -470,6 +470,7 @@ impl RemoteActionFileSystem {
                     && cache.cached_trees.insert(dir.clone())
                 {
                     // insertTree(treeMetadata)
+                    // Java: com/google/devtools/build/lib/remote/RemoteActionFileSystem.java:210 RemoteActionFileSystem.TreeArtifactDirectoryCache.insertTree
                     // Java: com/google/devtools/build/lib/remote/RemoteActionFileSystem.java:216 TreeArtifactDirectoryCache.insertChild
                     for (child, _) in &tree.child_values {
                         let mut path = child.get_exec_path().clone();
@@ -754,6 +755,7 @@ impl RemoteActionFileSystem {
     }
 }
 
+// PORT: skipped, `blaze_vfs`'s `FileSystem` has no file-system-type, xattr or byte-channel method (the overrides would only delegate to the local file system): RemoteActionFileSystem.getFileSystemType, RemoteActionFileSystem.createReadWriteByteChannel, RemoteActionFileSystem.getxattr
 impl FileSystem for RemoteActionFileSystem {
     // Java: com/google/devtools/build/lib/remote/RemoteActionFileSystem.java:257 RemoteActionFileSystem.getHostFileSystem
     fn get_host_file_system(&self) -> Option<FileSystemRef> {
@@ -1407,6 +1409,8 @@ enum InodeKind {
     Link(PathFragment),
     /// `RemoteInMemoryFileInfo`: its metadata, `None` until `set`.
     // Java: com/google/devtools/build/lib/remote/RemoteActionFileSystem.java:956 RemoteActionFileSystem.RemoteInMemoryFileInfo
+    // PORT: skipped, `blaze_vfs`'s `FileSystem` has no xattr or byte-channel method, so nothing reaches them: RemoteActionFileSystem.RemoteInMemoryFileInfo.createReadWriteByteChannel, RemoteActionFileSystem.RemoteInMemoryFileInfo.getxattr
+    // PORT: skipped, nothing asks a file info for its digest: `InMemoryFileSystem.getDigest` is `FileSystem`'s default, which reads the stream (and fails here, as in Java): RemoteActionFileSystem.RemoteInMemoryFileInfo.getDigest
     File(Option<FileArtifactValue>),
 }
 
@@ -1445,6 +1449,7 @@ impl Inode {
             InodeKind::Link(link_content) => {
                 link_content.get_safe_path_string().chars().count() as i64
             }
+            // Java: com/google/devtools/build/lib/remote/RemoteActionFileSystem.java:997 RemoteActionFileSystem.RemoteInMemoryFileInfo.getSize
             InodeKind::File(metadata) => metadata
                 .as_ref()
                 .expect("NullPointerException: RemoteInMemoryFileInfo without metadata")
@@ -1878,6 +1883,8 @@ impl RemoteInMemoryFileSystem {
         let inode = inodes.get_mut(node);
         match &mut inode.kind {
             InodeKind::File(file_metadata) => {
+                // remoteInMemoryFileInfo.set(metadata)
+                // Java: com/google/devtools/build/lib/remote/RemoteActionFileSystem.java:963 RemoteActionFileSystem.RemoteInMemoryFileInfo.set
                 *file_metadata = Some(metadata);
                 Ok(())
             }
@@ -1904,6 +1911,7 @@ impl RemoteInMemoryFileSystem {
         match inodes.inode_stat_errno(path, follow_symlinks) {
             Ok(ino) => {
                 let metadata = match &inodes.get(ino).kind {
+                    // Java: com/google/devtools/build/lib/remote/RemoteActionFileSystem.java:1002 RemoteActionFileSystem.RemoteInMemoryFileInfo.getMetadata
                     InodeKind::File(metadata) => metadata.clone(),
                     _ => None,
                 };
@@ -2041,6 +2049,7 @@ impl FileSystem for RemoteInMemoryFileSystem {
         let mut inodes = self.inodes.lock();
         let file = inodes.stat_file(path)?;
         // RemoteInMemoryFileInfo.getFastDigest(): metadata.getDigest().
+        // Java: com/google/devtools/build/lib/remote/RemoteActionFileSystem.java:987 RemoteActionFileSystem.RemoteInMemoryFileInfo.getFastDigest
         match &inodes.get(file).kind {
             InodeKind::File(metadata) => Ok(metadata
                 .as_ref()
@@ -2186,6 +2195,8 @@ impl FileSystem for RemoteInMemoryFileSystem {
         panic!("IllegalStateException: Shouldn't be called directly")
     }
     // Java: com/google/devtools/build/lib/remote/RemoteActionFileSystem.java:932 RemoteInMemoryFileSystem.getOutputStream
+    // (the file info's own `getOutputStream` throws the same.)
+    // Java: com/google/devtools/build/lib/remote/RemoteActionFileSystem.java:967 RemoteActionFileSystem.RemoteInMemoryFileInfo.getOutputStream
     fn get_output_stream(
         &self,
         _path: &PathFragment,

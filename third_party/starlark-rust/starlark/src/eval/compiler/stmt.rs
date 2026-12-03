@@ -88,10 +88,6 @@ pub(crate) enum AssignModifyLhs {
 #[derive(Clone, Debug, StarlarkPagable)]
 pub(crate) enum StmtCompiled {
     PossibleGc,
-    /// BLAZE PATCH 0070: the start of a source statement for Java's debugger (a no-op
-    /// instruction carrying the statement mark), compiled only with
-    /// `Evaluator::before_each_statement`.
-    DebugMark, // BLAZE PATCH 0070
     Return(IrSpanned<ExprCompiled>),
     Expr(IrSpanned<ExprCompiled>),
     Assign(
@@ -110,6 +106,13 @@ pub(crate) enum StmtCompiled {
     ),
     Break,
     Continue,
+    /// BLAZE PATCH 0070: the start of a source statement for Java's debugger (a no-op
+    /// instruction carrying the statement mark), compiled only with
+    /// `Evaluator::before_each_statement`.
+    DebugMark, // BLAZE PATCH 0070
+    /// BLAZE PATCH 0074: Java's computation steps of a statement (`Eval.exec` counts one per
+    /// statement it executes); compiled only with `Evaluator::enable_computation_steps`.
+    Steps(u32), // BLAZE PATCH 0074
 }
 
 #[derive(Debug, Default, StarlarkPagable)]
@@ -181,6 +184,7 @@ impl IrSpanned<StmtCompiled> {
             }
             s @ (StmtCompiled::PossibleGc
             | StmtCompiled::DebugMark // BLAZE PATCH 0070
+            | StmtCompiled::Steps(..) // BLAZE PATCH 0074
             | StmtCompiled::Break
             | StmtCompiled::Continue) => {
                 StmtsCompiled::one(IrSpanned {
@@ -706,7 +710,31 @@ impl Compiler<'_, '_, '_, '_> {
     ) -> Result<StmtsCompiled, CompilerInternalError> {
         let span = FrameSpan::new(FrozenFileSpan::new(self.codemap, stmt.span));
         let is_statements = matches!(&stmt.node, StmtP::Statements(_));
-        let res = self.stmt_direct(stmt, allow_gc)?;
+        // BLAZE PATCH 0074: Java's var statement (`x: T`, patch 0030) runs nothing but its step.
+        let var_statement = // BLAZE PATCH 0074
+            self.eval.computation_steps_compiled() && stmt.blaze_var_statement().is_some(); // BLAZE PATCH 0074
+        let res = if var_statement { // BLAZE PATCH 0074
+            StmtsCompiled::empty() // BLAZE PATCH 0074
+        } else { // BLAZE PATCH 0074
+            self.stmt_direct(stmt, allow_gc)? // BLAZE PATCH 0074
+        }; // BLAZE PATCH 0074
+        // BLAZE PATCH 0074: Java `Eval.exec` counts a step for every statement it executes
+        // (Eval.java:295), and an augmented assignment to a name evaluates the name as an
+        // expression (`execAugmentedAssignment`, Eval.java:419).
+        let res = if self.eval.computation_steps_compiled() && !is_statements { // BLAZE PATCH 0074
+            let lhs_name = matches!( // BLAZE PATCH 0074
+                &stmt.node, // BLAZE PATCH 0074
+                StmtP::AssignModify(lhs, ..) if matches!(lhs.node, AssignTargetP::Identifier(_)) // BLAZE PATCH 0074
+            ); // BLAZE PATCH 0074
+            let mut counted = StmtsCompiled::one(IrSpanned { // BLAZE PATCH 0074
+                span, // BLAZE PATCH 0074
+                node: StmtCompiled::Steps(1 + u32::from(lhs_name)), // BLAZE PATCH 0074
+            }); // BLAZE PATCH 0074
+            counted.extend(res); // BLAZE PATCH 0074
+            counted // BLAZE PATCH 0074
+        } else { // BLAZE PATCH 0074
+            res // BLAZE PATCH 0074
+        }; // BLAZE PATCH 0074
         // No point inserting a GC point around statements, since they will contain inner statements we can do
         let res = if allow_gc && !is_statements { // BLAZE PATCH 0070
             // We could do this more efficiently by fusing the possible_gc

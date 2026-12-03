@@ -127,9 +127,18 @@ pub struct BuildToolLogs {
     /// done (and not cancelled), `None` otherwise.
     future_uris: Vec<(String, Option<String>)>,
     log_files: Vec<LogFileEntry>,
+    /// The futures of `futureUris` that failed: the message of each one's `IOException`. They
+    /// are not listed (`Skipping build tool log upload`), and they fail the event's write.
+    failed_uris: Vec<String>,
 }
 
 impl BuildToolLogs {
+    /// The URI futures that failed (see [`BuildToolLogs::failed_uris`]).
+    pub fn with_failed_uris(mut self, failed_uris: Vec<String>) -> Self {
+        self.failed_uris = failed_uris;
+        self
+    }
+
     // Java: com/google/devtools/build/lib/buildeventstream/BuildToolLogs.java:44 BuildToolLogs.<init>
     pub fn new(
         direct_values: Vec<(String, Vec<u8>)>,
@@ -140,6 +149,7 @@ impl BuildToolLogs {
             direct_values,
             future_uris,
             log_files,
+            failed_uris: Vec::new(),
         }
     }
 }
@@ -169,6 +179,10 @@ impl BuildEvent for BuildToolLogs {
             .iter()
             .map(|(_, uri)| uri.clone())
             .collect()
+    }
+
+    fn remote_upload_failure(&self) -> Option<String> {
+        self.failed_uris.first().cloned()
     }
 
     // Java: com/google/devtools/build/lib/buildeventstream/BuildToolLogs.java:74 BuildToolLogs.asStreamProto

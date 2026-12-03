@@ -2,7 +2,10 @@
 
 use std::fmt;
 
-use starlark::values::Value;
+use allocative::Allocative;
+use starlark::any::ProvidesStaticType;
+use starlark::starlark_simple_value;
+use starlark::values::{NoSerialize, StarlarkValue, Value, ValueLike, starlark_value};
 
 use crate::types::type_::Type;
 
@@ -29,8 +32,12 @@ impl ConversionException {
         s.push_str(&value.to_repr());
         s.push_str(" (");
         // PORT: Starlark.type(value) is starlark-rust's get_type() (same names for Bazel's
-        // value types; see docs/decisions.md on Starlark-level text).
-        s.push_str(value.get_type());
+        // value types; see docs/decisions.md on Starlark-level text), or the type name a
+        // [`ForeignValue`] holds.
+        match value.downcast_ref::<ForeignValue>() {
+            Some(foreign) => s.push_str(&foreign.type_name),
+            None => s.push_str(value.get_type()),
+        }
         s.push(')');
         s
     }
@@ -62,5 +69,32 @@ impl ConversionException {
     /// Java `getMessage()`.
     pub fn get_message(&self) -> &str {
         &self.message
+    }
+}
+
+/// A Starlark value that Blaze holds only as its `Starlark.repr` and `Starlark.type` (a value of
+/// a MODULE.bazel tag that is neither None, a bool, an int, a string, a label, a list nor a dict:
+/// `blaze_bzlmod_model::AttributeValue::Other`), recreated for a type check that rejects it.
+/// Its repr and, in a [`ConversionException`], its type name are those of the original value.
+// PORT: Java keeps the original object (`AttributeValues.create(kwargs)`); starlark-rust values
+// do not outlive the module file's heap.
+#[derive(Debug, ProvidesStaticType, NoSerialize, Allocative)]
+pub struct ForeignValue {
+    pub repr: String,
+    pub type_name: String,
+}
+
+starlark_simple_value!(ForeignValue);
+
+impl fmt::Display for ForeignValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.repr)
+    }
+}
+
+#[starlark_value(type = "foreign_value")]
+impl<'v> StarlarkValue<'v> for ForeignValue {
+    fn collect_repr(&self, collector: &mut String) {
+        collector.push_str(&self.repr);
     }
 }

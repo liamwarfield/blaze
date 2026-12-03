@@ -12,7 +12,6 @@
 //! select between ported behaviours.
 
 use blaze_optdefs::command::common_command_options::CommonCommandOptions;
-use blaze_optdefs::command::execution_graph_module::ExecutionGraphModuleExecutionGraphOptions;
 use blaze_optdefs::misc::build_event_service_options::BuildEventServiceOptions;
 use blaze_optdefs::misc::build_event_stream_options::BuildEventStreamOptions;
 use blaze_optdefs::misc::remote_options::RemoteOptions;
@@ -80,17 +79,7 @@ pub(crate) fn check_unported_options(command: &CommandAnnotation, options: &Opti
         );
     }
 
-    // ExecutionGraphModule.beforeCommand: the execution graph log.
-    // Java: com/google/devtools/build/lib/runtime/ExecutionGraphModule.java:222 ExecutionGraphModule.beforeCommand
-    if options
-        .get_options::<ExecutionGraphModuleExecutionGraphOptions>()
-        .is_some_and(|o| o.enable_execution_graph_log)
-    {
-        blaze_util::unported!(
-            "ExecutionGraphModule.beforeCommand",
-            "--experimental_enable_execution_graph_log"
-        );
-    }
+    // ExecutionGraphModule.beforeCommand: ported (execution_graph_module.rs).
 
     // StarlarkDebuggerModule.beforeCommand: ported (bazel_modules.rs).
 
@@ -125,7 +114,7 @@ mod tests {
                 RemoteOptions::class(),
                 BuildEventServiceOptions::class(),
                 BuildEventStreamOptions::class(),
-                ExecutionGraphModuleExecutionGraphOptions::class(),
+                blaze_optdefs::command::execution_graph_module::ExecutionGraphModuleExecutionGraphOptions::class(),
                 StarlarkDebuggerOptions::class(),
                 DebuggingOptions::class(),
                 CommonCommandOptions::class(),

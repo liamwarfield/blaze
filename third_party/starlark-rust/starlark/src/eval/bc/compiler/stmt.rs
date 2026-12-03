@@ -92,6 +92,7 @@ impl StmtCompiled {
         match self {
             StmtCompiled::PossibleGc => {}
             StmtCompiled::DebugMark => {} // BLAZE PATCH 0070
+            StmtCompiled::Steps(..) => {} // BLAZE PATCH 0074
             StmtCompiled::Return(e) => {
                 // `e` is definitely assigned after `return` statement,
                 // but no code is executed after `return`, so marking would be useless.
@@ -217,6 +218,9 @@ impl IrSpanned<StmtCompiled> {
         match &self.node {
             StmtCompiled::PossibleGc => bc.write_instr::<InstrPossibleGc>(span, ()),
             StmtCompiled::DebugMark => bc.write_instr::<InstrDebugMark>(span, ()), // BLAZE PATCH 0070
+            StmtCompiled::Steps(n) => { // BLAZE PATCH 0074
+                bc.write_instr::<crate::eval::bc::instr_impl::InstrSteps>(span, *n) // BLAZE PATCH 0074
+            } // BLAZE PATCH 0074
             StmtCompiled::Return(expr) => Self::write_return(span, expr, compiler, bc),
             StmtCompiled::Expr(expr) => {
                 expr.write_bc_for_effect(bc);

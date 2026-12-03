@@ -135,6 +135,17 @@ impl ConfiguredTargetFunction {
         let services = &*self.services;
         // PORT: remote analysis caching (RemoteAnalysisCachingDependenciesProvider) and the
         // CPU-bound semaphore are not ported.
+        // PORT: skipped, scheduling only (the CPU-bound semaphore, off unless set by a flag of the evaluator, and its log line): ConfiguredTargetFunction.maybeAcquireSemaphoreWithLogging, ConfiguredTargetFunction.maybeReleaseSemaphore
+        // Java's `State` (a SkyKeyComputeState kept across restarts) is the local
+        // `DependencyResolverState` below and the result of `compute_target_and_configuration`:
+        // `acceptTargetAndConfiguration` sets `targetAndConfiguration` and the key
+        // (`ComputedTargetAndConfiguration::Key`), `acceptTargetAndConfigurationDelegatedValue` is
+        // `::Value`, `acceptTargetAndConfigurationError` the error path.
+        // Java: com/google/devtools/build/lib/skyframe/ConfiguredTargetFunction.java:221 ConfiguredTargetFunction.State.<init>
+        // Java: com/google/devtools/build/lib/skyframe/ConfiguredTargetFunction.java:226 ConfiguredTargetFunction.State.acceptTargetAndConfiguration
+        // Java: com/google/devtools/build/lib/skyframe/ConfiguredTargetFunction.java:233 ConfiguredTargetFunction.State.acceptTargetAndConfigurationDelegatedValue
+        // Java: com/google/devtools/build/lib/skyframe/ConfiguredTargetFunction.java:238 ConfiguredTargetFunction.State.acceptTargetAndConfigurationError
+        // PORT: skipped, remote analysis caching (out of scope): ConfiguredTargetFunction.State.getRetrievalContext
         // PORT: skipped, the environment wrapper only releases and reacquires that semaphore around dependency fetches (scheduling, nothing a build shows): StateInformingSkyFunctionEnvironment.<init> StateInformingSkyFunctionEnvironment.getValue StateInformingSkyFunctionEnvironment.getValueOrThrow StateInformingSkyFunctionEnvironment.valuesMissing StateInformingSkyFunctionEnvironment.getValuesAndExceptions StateInformingSkyFunctionEnvironment.getListener StateInformingSkyFunctionEnvironment.inErrorBubbling
         // PORT: skipped, same wrapper: StateInformingSkyFunctionEnvironment.getTemporaryDirectDeps StateInformingSkyFunctionEnvironment.injectVersionForNonHermeticFunction StateInformingSkyFunctionEnvironment.registerDependencies StateInformingSkyFunctionEnvironment.dependOnFuture StateInformingSkyFunctionEnvironment.getLookupHandleForPreviouslyRequestedDeps StateInformingSkyFunctionEnvironment.getState StateInformingSkyFunctionEnvironment.getMaxTransitiveSourceVersionSoFar StateInformingSkyFunctionEnvironment.Informee.inform
         let mut state = DependencyResolverState::new(self.store_transitive_packages);
@@ -477,7 +488,7 @@ fn create_configured_target(
                     Some(&**configuration.get_options()),
                     services,
                     env,
-                ) {
+                )? {
                     Ok(Some(t)) => t,
                     Ok(None) => return Ok(None),
                     // Java: com/google/devtools/build/lib/skyframe/ConfiguredTargetFunction.java:468 ConfiguredTargetFunction.createConfiguredTarget

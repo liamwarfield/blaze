@@ -122,6 +122,9 @@ pub struct FragmentCollection {
     /// configuration and the rule's fragment policy).
     #[allocative(skip)]
     fragments: Vec<(String, FragmentLookup)>,
+    /// A `StarlarkSubrule.SubruleFragmentCollection`, which keeps `StarlarkValue.isImmutable`
+    /// (false); `FragmentCollection.isImmutable` is true.
+    is_for_subrule: bool,
 }
 
 starlark_simple_value!(FragmentCollection);
@@ -162,6 +165,7 @@ impl FragmentCollection {
             configuration,
             field_names,
             fragments,
+            is_for_subrule: false,
         }
     }
 
@@ -209,6 +213,7 @@ impl FragmentCollection {
             configuration,
             field_names,
             fragments: lookups,
+            is_for_subrule: true,
         }
     }
 
@@ -293,7 +298,32 @@ impl<'v> StarlarkValue<'v> for FragmentCollection {
         Some(self.get_error_message_for_unknown_field(attribute))
     }
 
+    // Java: com/google/devtools/build/lib/analysis/FragmentCollection.java:43 FragmentCollection.getFieldNames
     fn dir_attr(&self) -> Vec<String> {
         self.field_names.clone()
     }
+
+    /// `isImmutable()` is true: hashable (by identity, `Object.hashCode`) and a depset element.
+    // Java: com/google/devtools/build/lib/analysis/FragmentCollection.java:32 FragmentCollection.isImmutable
+    // Java: net/starlark/java/eval/StarlarkValue.java:92 StarlarkValue.isImmutable (a subrule's)
+    fn write_hash(&self, hasher: &mut starlark_map::StarlarkHasher) -> starlark::Result<()> {
+        use std::hash::Hash;
+        if self.is_for_subrule {
+            return Err(starlark::Error::new_other(anyhow::anyhow!(
+                "unhashable type: 'fragments'"
+            )));
+        }
+        (self as *const Self as usize).hash(hasher);
+        Ok(())
+    }
+
+    fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
+        if !self.is_for_subrule {
+            demand.provide_value(blaze_starlark::structs::DeeplyImmutable);
+        }
+    }
 }
+
+// `toString()` ("[ " + fieldsToString() + "]") is not what Starlark prints (`repr` is
+// StarlarkValue's default, above); no Bazel code formats the collection with it.
+// PORT: skipped, no caller at the pin: FragmentCollection.toString

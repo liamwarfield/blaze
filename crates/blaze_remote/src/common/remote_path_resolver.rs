@@ -11,6 +11,7 @@ use blaze_vfs::{Path, PathFragment};
 // Java: com/google/devtools/build/lib/remote/common/RemotePathResolver.java:31 RemotePathResolver
 pub trait RemotePathResolver: Send + Sync {
     /// Returns the `workingDirectory` for a remote action.
+    // Java: com/google/devtools/build/lib/remote/common/RemotePathResolver.java:37 RemotePathResolver.getWorkingDirectory
     fn get_working_directory(&self) -> PathFragment;
 
     /// Returns a `SortedMap` which maps from input paths for remote action to `ActionInput`.
@@ -24,22 +25,26 @@ pub trait RemotePathResolver: Send + Sync {
     }
 
     /// Resolves the output path relative to input root for the given `Path`.
+    // Java: com/google/devtools/build/lib/remote/common/RemotePathResolver.java:49 RemotePathResolver.localPathToOutputPath
     fn local_path_to_output_path(&self, path: &Path) -> String;
 
     /// Resolves the output path relative to input root for the given exec path
     /// (`localPathToOutputPath(PathFragment execPath)`).
+    // Java: com/google/devtools/build/lib/remote/common/RemotePathResolver.java:56 RemotePathResolver.localPathToOutputPath
     fn local_exec_path_to_output_path(&self, exec_path: &PathFragment) -> String;
 
     /// Resolves the output path relative to input root for the `ActionInput`.
-    // Java: com/google/devtools/build/lib/remote/common/RemotePathResolver.java:49 RemotePathResolver.localPathToOutputPath
+    // Java: com/google/devtools/build/lib/remote/common/RemotePathResolver.java:59 RemotePathResolver.localPathToOutputPath
     fn local_action_input_to_output_path(&self, action_input: &dyn ActionInput) -> String {
         self.local_exec_path_to_output_path(action_input.get_exec_path())
     }
 
     /// Resolves the local `Path` of an output file.
+    // Java: com/google/devtools/build/lib/remote/common/RemotePathResolver.java:68 RemotePathResolver.outputPathToLocalPath
     fn output_path_to_local_path(&self, output_path: &str) -> Path;
 
     /// Resolves the exec path of a local path.
+    // Java: com/google/devtools/build/lib/remote/common/RemotePathResolver.java:71 RemotePathResolver.localPathToExecPath
     fn local_path_to_exec_path(&self, local_path: &PathFragment) -> PathFragment;
 }
 
@@ -65,24 +70,29 @@ impl DefaultRemotePathResolver {
 }
 
 impl RemotePathResolver for DefaultRemotePathResolver {
+    // Java: com/google/devtools/build/lib/remote/common/RemotePathResolver.java:90 RemotePathResolver.DefaultRemotePathResolver.getWorkingDirectory
     fn get_working_directory(&self) -> PathFragment {
         PathFragment::empty_fragment()
     }
 
+    // Java: com/google/devtools/build/lib/remote/common/RemotePathResolver.java:95 RemotePathResolver.DefaultRemotePathResolver.localPathToOutputPath
     fn local_path_to_output_path(&self, path: &Path) -> String {
         path.relative_to(&self.exec_root)
             .get_path_string()
             .to_string()
     }
 
+    // Java: com/google/devtools/build/lib/remote/common/RemotePathResolver.java:100 RemotePathResolver.DefaultRemotePathResolver.localPathToOutputPath
     fn local_exec_path_to_output_path(&self, exec_path: &PathFragment) -> String {
         exec_path.get_path_string().to_string()
     }
 
+    // Java: com/google/devtools/build/lib/remote/common/RemotePathResolver.java:105 RemotePathResolver.DefaultRemotePathResolver.outputPathToLocalPath
     fn output_path_to_local_path(&self, output_path: &str) -> Path {
         self.exec_root.get_relative_str(output_path)
     }
 
+    // Java: com/google/devtools/build/lib/remote/common/RemotePathResolver.java:110 RemotePathResolver.DefaultRemotePathResolver.localPathToExecPath
     fn local_path_to_exec_path(&self, local_path: &PathFragment) -> PathFragment {
         local_path.relative_to(self.exec_root.as_fragment())
     }
@@ -115,30 +125,36 @@ impl SiblingRepositoryLayoutResolver {
         }
     }
 
+    // Java: com/google/devtools/build/lib/remote/common/RemotePathResolver.java:141 RemotePathResolver.SiblingRepositoryLayoutResolver.getBase
     fn get_base(&self) -> &Path {
         &self.exec_root
     }
 }
 
 impl RemotePathResolver for SiblingRepositoryLayoutResolver {
+    // Java: com/google/devtools/build/lib/remote/common/RemotePathResolver.java:136 RemotePathResolver.SiblingRepositoryLayoutResolver.getWorkingDirectory
     fn get_working_directory(&self) -> PathFragment {
         self.working_directory.clone()
     }
 
+    // Java: com/google/devtools/build/lib/remote/common/RemotePathResolver.java:145 RemotePathResolver.SiblingRepositoryLayoutResolver.localPathToOutputPath
     fn local_path_to_output_path(&self, path: &Path) -> String {
         path.relative_to(self.get_base())
             .get_path_string()
             .to_string()
     }
 
+    // Java: com/google/devtools/build/lib/remote/common/RemotePathResolver.java:150 RemotePathResolver.SiblingRepositoryLayoutResolver.localPathToOutputPath
     fn local_exec_path_to_output_path(&self, exec_path: &PathFragment) -> String {
         self.local_path_to_output_path(&self.exec_root.get_relative(exec_path))
     }
 
+    // Java: com/google/devtools/build/lib/remote/common/RemotePathResolver.java:155 RemotePathResolver.SiblingRepositoryLayoutResolver.outputPathToLocalPath
     fn output_path_to_local_path(&self, output_path: &str) -> Path {
         self.get_base().get_relative_str(output_path)
     }
 
+    // Java: com/google/devtools/build/lib/remote/common/RemotePathResolver.java:160 RemotePathResolver.SiblingRepositoryLayoutResolver.localPathToExecPath
     fn local_path_to_exec_path(&self, local_path: &PathFragment) -> PathFragment {
         local_path.relative_to(self.get_base().as_fragment())
     }

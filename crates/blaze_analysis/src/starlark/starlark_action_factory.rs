@@ -2180,6 +2180,8 @@ fn dict_cast_string_values<'v>(
     want_value: &str,
     accepts: &dyn Fn(Value<'v>) -> bool,
 ) -> starlark::Result<IndexMap<String, Value<'v>>> {
+    // A key-tracking dict (`ctx.var`) records every key: Java Dict.cast: `entrySet()`.
+    starlark::values::dict::dict_record_all_keys_accessed(x);
     let Some(dict) = DictRef::from_value(x) else {
         return Err(errorf(format!(
             "got {} for '{what}', want dict",

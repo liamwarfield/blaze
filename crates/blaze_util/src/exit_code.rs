@@ -278,10 +278,15 @@ impl DetailedExitCode {
 impl fmt::Display for DetailedExitCode {
     // Java: com/google/devtools/build/lib/util/DetailedExitCode.java:109 DetailedExitCode.toString
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // `%s` of the FailureDetail: `AbstractMessage.toString()` (the text format), or `null`.
+        let failure_detail = match &self.failure_detail {
+            Some(fd) => blaze_protos::text_format::message_to_string(fd),
+            None => "null".to_owned(),
+        };
         write!(
             f,
-            "DetailedExitCode{{exitCode={}, failureDetail={:?}}}",
-            self.exit_code, self.failure_detail
+            "DetailedExitCode{{exitCode={}, failureDetail={}}}",
+            self.exit_code, failure_detail
         )
     }
 }

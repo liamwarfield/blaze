@@ -10,7 +10,6 @@ use blaze_cmdline::Label;
 use blaze_collect::{NestedSet, NestedSetBuilder};
 use blaze_packages::starlark_defs::builtin_providers::ANALYSIS_FAILURE_INFO;
 use blaze_starlark::label::LabelValue;
-use blaze_starlark::structs::DeeplyImmutable;
 use starlark::any::ProvidesStaticType;
 use starlark::starlark_simple_value;
 use starlark::values::{Demand, Heap, NoSerialize, StarlarkValue, Value, starlark_value};
@@ -75,8 +74,9 @@ impl<'v> StarlarkValue<'v> for AnalysisFailure {
         FAILURE_FIELDS.iter().map(|s| (*s).to_owned()).collect()
     }
 
-    fn provide(&'v self, demand: &mut Demand<'_, 'v>) {
-        demand.provide_value(DeeplyImmutable);
+    fn provide(&'v self, _demand: &mut Demand<'_, 'v>) {
+        // `isImmutable()` keeps StarlarkValue's default, false: not a depset element.
+        // Java: net/starlark/java/eval/StarlarkValue.java:92 StarlarkValue.isImmutable
     }
 }
 
@@ -161,6 +161,8 @@ impl<'v> StarlarkValue<'v> for AnalysisFailureInfo {
 
     fn provide(&'v self, demand: &mut Demand<'_, 'v>) {
         demand.provide_value(InfoProviderKey(ANALYSIS_FAILURE_INFO.key()));
-        demand.provide_value(DeeplyImmutable);
+        // `isImmutable()` keeps StarlarkValue's default, false (an `Info`, not a `NativeInfo`): not a
+        // depset element.
+        // Java: net/starlark/java/eval/StarlarkValue.java:92 StarlarkValue.isImmutable
     }
 }

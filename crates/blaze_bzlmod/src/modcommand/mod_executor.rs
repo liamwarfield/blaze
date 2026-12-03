@@ -936,6 +936,7 @@ fn starlark_repr(v: &blaze_bzlmod_model::AttributeValue) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
+        AttributeValue::Other { repr, .. } => repr.clone(),
     }
 }
 

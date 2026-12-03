@@ -345,6 +345,15 @@ impl BlazeCommandDispatcher {
                 incremental.release_command_functions();
                 release_build_arena(incremental.has_kept_graph());
             }
+            if !result.get_detailed_exit_code().is_success() {
+                // Java: com/google/devtools/build/lib/runtime/BlazeCommandDispatcher.java:330 BlazeCommandDispatcher.exec
+                crate::server_log::log(
+                    blaze_options::converters::LogLevel::INFO,
+                    "com.google.devtools.build.lib.runtime.BlazeCommandDispatcher",
+                    "exec",
+                    &format!("Exit status was {}", result.get_detailed_exit_code()),
+                );
+            }
             result
         })();
         Ok(result)
@@ -1286,8 +1295,8 @@ fn set_shutdown_reason(reason: &Mutex<Option<String>>, shutdown_reason: String) 
 /// every command (decision D2), so everything the arena holds belongs to the command that ended.
 /// Not after a crash or a `shutdown` (the server exits; a crashed command's threads may still
 /// run). If a lease is still held (an executor outlived its command) nothing is released and
-/// the next command shares this arena, as in a process that never releases it; the server log
-/// says so (review 2026-11-26 O2). Then the allocator returns the freed memory to the system
+/// the next command shares this arena, as in a process that never releases it; the server's
+/// stderr says so (review 2026-11-26 O2; not java.log, which holds only Bazel's records). Then the allocator returns the freed memory to the system
 /// (`malloc_trim`, allowed by ruling D15; it changes no output).
 ///
 /// With a graph kept for the next command (`BLAZE_INCREMENTAL`, package I3) the graph's values
@@ -1296,28 +1305,14 @@ fn set_shutdown_reason(reason: &Mutex<Option<String>>, shutdown_reason: String) 
 /// until the graph is dropped (open item of package I3).
 fn release_build_arena(kept_graph: bool) {
     if kept_graph && blaze_util::build_arena::active_leases() == 1 {
-        crate::server_log::log(
-            blaze_options::converters::LogLevel::INFO,
-            "com.google.devtools.build.lib.runtime.BlazeCommandDispatcher",
-            "releaseBuildArena",
-            &format!(
-                "build arena kept with the Skyframe graph kept for the next command; held: {}",
-                blaze_util::build_arena::slot_counts()
-                    .iter()
-                    .map(|(name, n)| format!("{}={n}", name.rsplit("::").next().unwrap_or(name)))
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            ),
-        );
+        // The graph's lease keeps the arena; nothing to release (no record: Bazel has no such
+        // step, so Bazel's server log has none; review 2026-12-02 L-1).
     } else if !blaze_util::build_arena::release_if_unused() {
-        crate::server_log::log(
-            blaze_options::converters::LogLevel::WARNING,
-            "com.google.devtools.build.lib.runtime.BlazeCommandDispatcher",
-            "releaseBuildArena",
-            &format!(
-                "build arena not released after the command: {} lease(s) still held",
-                blaze_util::build_arena::active_leases()
-            ),
+        // PORT: Blaze only. java.log holds only records Bazel writes (root's ruling 2026-12-03),
+        // so this goes to the server's own stderr (`server/jvm.out` of a daemon).
+        eprintln!(
+            "build arena not released after the command: {} lease(s) still held",
+            blaze_util::build_arena::active_leases()
         );
     }
     crate::process_memory::release_free_memory();

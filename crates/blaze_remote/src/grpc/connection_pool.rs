@@ -135,6 +135,7 @@ pub trait ConnectionFactory<C>: Send + Sync {
 
 /// A connection (`Connection.close`).
 // Java: com/google/devtools/build/lib/remote/grpc/Connection.java:27 Connection
+// PORT: skipped, a connection's calls go through the channel that holds it (`ReferenceCountedChannel`'s call methods), not through the connection: Connection.call
 pub trait Connection: Clone + Send + Sync + 'static {
     fn close(&self);
 }
@@ -236,6 +237,8 @@ impl<C: Connection> SharedConnectionFactory<C> {
             bucket: self.token_bucket.clone(),
             token: Some(token),
         };
+        // acquireConnection(): `Single.fromObservable(createUnderlyingConnectionIfNot())`.
+        // Java: com/google/devtools/build/lib/remote/grpc/SharedConnectionFactory.java:116 SharedConnectionFactory.acquireConnection
         let creation = self.create_underlying_connection_if_not();
         match creation.await {
             Ok(connection) => Ok(SharedConnection {

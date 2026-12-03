@@ -137,6 +137,7 @@ impl Key for PlatformMappingSkyKey {
 /// another.
 ///
 /// PORT: skipped, incremental: Java memoizes `computeMapping` per input (`mappingCache`).
+// PORT: skipped, no mapping cache to clear (see above): PlatformMappingValue.clearMappingCache
 #[derive(Debug, PartialEq, Eq)]
 pub struct PlatformMappingValue {
     /// `ImmutableMap<Label, ParsedFlagsValue>` (insertion order).
@@ -400,6 +401,8 @@ fn platform_mapping_function_exception_missing_input_file(message: String) -> Co
     )))
 }
 
+// PORT: skipped, the function is a plain fn registered with the evaluator (the options classes come from the configuration client): PlatformMappingFunction.<init>
+// PORT: skipped, the FailureDetail it builds is never read at the pin: a platform-mapping error reaches the user as InvalidConfigurationException(PLATFORM_MAPPING_EVALUATION_FAILURE, e) (SkyframeExecutor.createBuildConfigurationKey) or as ConfiguredValueCreationException(target, message) (DependencyResolver PLATFORM_MAPPING); both read only the message, which the error keeps: PlatformMappingFunction.createFailureDetail
 // Java: com/google/devtools/build/lib/skyframe/config/PlatformMappingFunction.java:70 PlatformMappingFunction.compute
 fn compute_platform_mapping(
     key: &PlatformMappingSkyKey,
@@ -457,6 +460,7 @@ fn compute_platform_mapping(
             // oracle: "com.google.devtools.build.lib.vfs.FileAccessException: <path> (Permission
             // denied)").
             // Java: com/google/devtools/build/lib/skyframe/config/PlatformMappingFunction.java:357 PlatformMappingFunction.PlatformMappingFunctionException.<init>
+            // Java: com/google/devtools/build/lib/skyframe/config/PlatformMappingException.java:25 PlatformMappingException.<init>
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
                 return Err(SkyFunctionException::new(
                     ConfigurationError::PlatformMapping(format!(
@@ -482,6 +486,8 @@ fn compute_platform_mapping(
             Ok(Some(parsed)) => Ok(Some(parsed.to_platform_mapping_value())),
             // Java: catch (PlatformMappingParsingException e) { throw new
             // PlatformMappingFunctionException(e); } (Transience.PERSISTENT)
+            // Java: com/google/devtools/build/lib/skyframe/config/PlatformMappingFunction.java:361 PlatformMappingFunction.PlatformMappingFunctionException.<init>
+            // Java: com/google/devtools/build/lib/skyframe/config/PlatformMappingException.java:29 PlatformMappingException.<init>
             Err(e) => Err(persistent(ConfigurationError::PlatformMapping(
                 e.to_string(),
             ))),
@@ -719,6 +725,7 @@ impl fmt::Display for PlatformMappingParsingException {
 }
 
 // Java: com/google/devtools/build/lib/skyframe/config/PlatformMappingFunction.java:321 PlatformMappingFunction.parsingException
+// Java: com/google/devtools/build/lib/skyframe/config/PlatformMappingFunction.java:325 PlatformMappingFunction.parsingException
 fn parsing_exception(message: String) -> PlatformMappingParsingException {
     PlatformMappingParsingException::new(message)
 }
@@ -1263,6 +1270,8 @@ fn is_in_scope(label: Option<&Label>, scope_definition: Option<&ScopeDefinition>
     false
 }
 
+// PORT: skipped, the function is a plain fn registered with the evaluator: BaselineOptionsFunction.<init>
+// PORT: skipped, mapBuildOptions' errors are returned as a ComputeError of the configuration error (Java wraps them in this exception): BaselineOptionsFunction.BaselineOptionsFunctionException.<init>
 // Java: com/google/devtools/build/lib/skyframe/config/BaselineOptionsFunction.java:43 BaselineOptionsFunction.compute
 fn compute_baseline_options(
     key: &BaselineOptionsKey,
@@ -1686,7 +1695,7 @@ impl ConfigurationSkyframe {
             )),
             None => blaze_util::unported!(
                 "ExecutionTransitionFactory.create",
-                "no Starlark exec transition (native exec transition is not in Bazel 9)"
+                "no Starlark exec transition: unreachable, StarlarkExecTransitionLoader.loadStarlarkExecTransition is empty only for null options or CommonOptions.EMPTY_OPTIONS, which adjustForExec never passes (Java would throw TransitionCreationException: expected a Starlark exec transition definition, but was null)"
             ),
         }
     }

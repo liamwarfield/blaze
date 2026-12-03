@@ -286,6 +286,18 @@ pub fn java_to_string(e: &io::Error) -> String {
     format!("java.io.IOException: {e}")
 }
 
+/// `logger.atWarning().withCause(cause).log(message)` of the Flogger logger of `class_name`, in
+/// `method_name` (the log site's class and method as Flogger records them: an anonymous class is
+/// `Outer$N`, a lambda `lambda$<enclosing method>$N`, read from the oracle's classes).
+pub fn log_warning(class_name: &str, method_name: &str, message: &str, cause: &io::Error) {
+    blaze_util::server_logger::warning(
+        class_name,
+        method_name,
+        message,
+        Some(&java_to_string(cause)),
+    );
+}
+
 /// [`java_to_string`] of a cause: the `StatusRuntimeException` of a failed `GetCapabilities`
 /// is carried as an [`IoExceptionWithCause`] holding it (see
 /// `remote_module::capabilities_failure_cause`).

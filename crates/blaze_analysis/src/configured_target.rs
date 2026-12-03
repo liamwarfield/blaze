@@ -134,6 +134,7 @@ impl ConfiguredTarget {
 
     /// Java `isRuleConfiguredTarget()`.
     // Java: com/google/devtools/build/lib/analysis/ConfiguredTarget.java:128 ConfiguredTarget.isRuleConfiguredTarget
+    // Java: com/google/devtools/build/lib/analysis/configuredtargets/RuleConfiguredTarget.java:214 RuleConfiguredTarget.isRuleConfiguredTarget
     pub fn is_rule_configured_target(&self) -> bool {
         matches!(self, ConfiguredTarget::Rule(_))
     }

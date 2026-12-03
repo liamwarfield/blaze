@@ -27,6 +27,7 @@ fn manager(setup: &TestSetup) -> SkyframePackageManager {
         SkyframePackageLocator {
             pkg_locator: setup.config.pkg_locator.clone(),
             deleted_packages: setup.config.deleted_packages.clone(),
+            syscall_cache: setup.config.syscall_cache.clone(),
         },
     )
 }

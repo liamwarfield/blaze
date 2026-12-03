@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use blaze_protos::JavaMessage;
+use blaze_util::profiler::{Profiler, ProfilerTask};
 use parking_lot::Mutex;
 
 use crate::authandtls::CallCredentialsProvider;
@@ -129,7 +130,12 @@ impl GrpcRemoteExecutor {
                     )
                     .await
             } else {
-                // PORT: skipped, profiling ("send Execute request").
+                // Java: com/google/devtools/build/lib/remote/GrpcRemoteExecutor.java:201 GrpcRemoteExecutor.handleOperationStream
+                // PORT: the span ends when the call has its response headers (tonic starts a
+                // server-streaming call that way); Java's blocking stub returns once it has sent
+                // the request.
+                let _c = Profiler::instance()
+                    .profile(ProfilerTask::REMOTE_EXECUTION, "send Execute request");
                 self.channel
                     .server_streaming::<ExecuteRequest, Operation>(
                         methods::EXECUTE,

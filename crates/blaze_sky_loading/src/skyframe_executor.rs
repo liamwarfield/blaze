@@ -5,6 +5,7 @@
 //! (com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:760) and
 //! `BazelSkyframeExecutorConstants`. The rest of `SkyframeExecutor` belongs to blaze_sky_top.
 
+use blaze_vfs::syscall_cache::SyscallCache;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -136,6 +137,10 @@ pub struct LoadingFunctionsConfig {
     /// Java `SkyframeExecutor.tsgm`, set per command by `preparePackageLoading`; `None` outside
     /// a command (tests).
     pub tsgm: Option<Arc<TimestampGranularityMonitor>>,
+    /// Java `SkyframeExecutor.syscallCache` (the workspace's; `NO_CACHE` until the executor sets
+    /// it), used by FILE_STATE, DIRECTORY_LISTING_STATE and the package factory's globs.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:399 SkyframeExecutor.syscallCache
+    pub syscall_cache: Arc<dyn SyscallCache>,
 }
 
 impl LoadingFunctionsConfig {
@@ -189,6 +194,7 @@ impl LoadingFunctionsConfig {
             fragment_names: bazel_fragment_names(),
             external_files_knowledge: Arc::default(),
             tsgm: None,
+            syscall_cache: blaze_vfs::syscall_cache::no_cache(),
         }
     }
 
@@ -306,10 +312,17 @@ pub fn register_loading_functions(
         config.repo_contents_cache_path.clone(),
         config.external_files_knowledge.clone(),
     ));
-    let file_state_function =
-        FileStateFunction::with_tsgm(external_files_helper.clone(), config.tsgm.clone());
-    let directory_listing_state_function =
-        DirectoryListingStateFunction::new(external_files_helper);
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:977 SkyframeExecutor.newFileStateFunction
+    let file_state_function = FileStateFunction::with_syscall_cache(
+        external_files_helper.clone(),
+        config.tsgm.clone(),
+        config.syscall_cache.clone(),
+    );
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:981 SkyframeExecutor.newDirectoryListingStateFunction
+    let directory_listing_state_function = DirectoryListingStateFunction::with_syscall_cache(
+        external_files_helper,
+        config.syscall_cache.clone(),
+    );
     let file_function = FileFunction::new(config.pkg_locator.clone(), &config.directories);
     let package_lookup_function = PackageLookupFunction::new(
         config.deleted_packages.clone(),
@@ -347,6 +360,7 @@ pub fn register_loading_functions(
             package_locator: Arc::new(SkyframePackageLocator {
                 pkg_locator: config.pkg_locator.clone(),
                 deleted_packages: config.deleted_packages.clone(),
+                syscall_cache: config.syscall_cache.clone(),
             }),
             bazel_starlark_environment: config.bazel_starlark_environment.clone(),
             show_loading_progress: config.show_loading_progress,

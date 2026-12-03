@@ -1,0 +1,161 @@
+//! Port of src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java
+//! on the in-process multi-command fixture (`BuildIntegrationTestCase`).
+//!
+//! PORT: Java's test drives one `SequencedSkyframeExecutor` directly. Blaze builds an executor per
+//! command and keeps the graph between commands (blaze_sky_top `incremental`), so:
+//! - `sync(labels)` (`TransitivePackageLoader.preloadTransitiveTargets`, loading only) is a
+//!   `query 'deps(...)'` command, which loads the same targets and writes no output;
+//! - `invalidateFilesUnderPathForTesting` followed by `sync` is the next command, whose sync
+//!   checks the files of the kept graph;
+//! - `skyframeExecutor.getEvaluator()` is the kept graph (`get_kept_evaluator`);
+//! - the fixture's main module cannot load `@rules_python`, so the tests' `py_binary` targets are
+//!   `filegroup`s with the same sources and globs (the assertions are about file and directory
+//!   nodes, not the rule).
+//!
+//! Not ported yet (each needs the executor's own methods or a mock action graph that the
+//! fixture does not offer): testClearAnalysisCache, the four sync_* tests,
+//! testSetDeletedPackages, testDependencyOnPotentialSubpackages,
+//! testSkyframePackageManagerGetBuildFileForPackage, testPackageFunctionHandlesExceptionFromDependencies,
+//! testInterruptLoadedTarget, testNoActionConflictWithInvalidatedTarget,
+//! testGetPackageUsesListener, the shared-action tests, interruptDoesntSuppressErrorOutput,
+//! noEventStorageForNonIncrementalBuild, analysisEventsNotStoredInExecution, the catastrophe and
+//! keep-going exit code tests, inputDiscoveryMessageDoesntLinger, rewindingPrerequisites.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use blaze_buildtool_testing::BuildIntegrationTestCase;
+use blaze_sky_loading::directory_listing::DirectoryListingStateKey;
+use blaze_sky_loading::file_state::FileStateKey;
+use blaze_sky_loading::filesystem_value_checker::{
+    FilesystemValueChecker, create_basic_filesystem_dirtiness_checker,
+};
+use blaze_skyframe::{SkyKey, SkyValue};
+use blaze_util::io::timestamp_granularity_monitor::TimestampGranularityMonitor;
+use blaze_vfs::{
+    DigestHashFunction, FileSystemExt, PathFragment, Root, RootedPath, UnixFileSystem,
+};
+
+/// `BlazeClock.instance()`.
+struct SystemClock;
+
+impl blaze_util::profiler::Clock for SystemClock {
+    fn current_time_millis(&self) -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64
+    }
+    fn nano_time(&self) -> i64 {
+        self.current_time_millis() * 1_000_000
+    }
+}
+
+fn root_directory(t: &BuildIntegrationTestCase) -> Root {
+    let fs = UnixFileSystem::create(DigestHashFunction::Sha256);
+    Root::from_path(fs.get_path(t.get_workspace().to_str().unwrap()))
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java:672 SequencedSkyframeExecutorTest.dirtyValues
+fn dirty_values(t: &BuildIntegrationTestCase) -> Vec<SkyKey> {
+    let evaluator = t.get_kept_evaluator().expect("a kept graph");
+    let values: HashMap<SkyKey, SkyValue> = evaluator.get_values();
+    let diff = FilesystemValueChecker::new(
+        Some(Arc::new(TimestampGranularityMonitor::new(Arc::new(
+            SystemClock,
+        )))),
+        /* num_threads= */ 20,
+    )
+    .get_dirty_keys(&values, &create_basic_filesystem_dirtiness_checker());
+    diff.changed_keys_without_new_values()
+        .iter()
+        .cloned()
+        .chain(diff.changed_keys_with_new_values().keys().cloned())
+        .collect()
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java:688 SequencedSkyframeExecutorTest.sync
+fn sync(t: &mut BuildIntegrationTestCase, labels: &[&str]) {
+    let expression = labels
+        .iter()
+        .map(|l| format!("deps({l})"))
+        .collect::<Vec<_>>()
+        .join(" + ");
+    // `dispatch`: the fixture's options are build options that `query` does not accept.
+    let result = t.dispatch(&["query", &expression]);
+    assert!(result.is_success(), "{}", t.out_err().err_as_latin1());
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java:256 SequencedSkyframeExecutorTest.testChangeFile
+#[test]
+fn test_change_file() {
+    let mut t = BuildIntegrationTestCase::new();
+    t.write(
+        "python/hello/BUILD",
+        &["filegroup(name = 'hello', srcs = ['hello.py'])"],
+    );
+    // A dummy file that is never changed.
+    t.write(
+        "misc/BUILD",
+        &["filegroup(name = 'misc', srcs = ['hello.sh'])"],
+    );
+
+    sync(&mut t, &["//python/hello:hello", "//misc:misc"]);
+
+    // No changes yet.
+    assert_eq!(dirty_values(&t), Vec::<SkyKey>::new());
+
+    // Make a change.
+    std::thread::sleep(std::time::Duration::from_millis(10));
+    t.write(
+        "python/hello/BUILD",
+        &["filegroup(name = 'hello', srcs = ['something_else.py'])"],
+    );
+    assert_eq!(
+        dirty_values(&t),
+        vec![SkyKey::new(FileStateKey::key(RootedPath::to_rooted_path(
+            root_directory(&t),
+            &PathFragment::create("python/hello/BUILD"),
+        )))]
+    );
+
+    // The method will continue returning the value until we invalidate it and re-evaluate.
+    assert_eq!(dirty_values(&t).len(), 1);
+    sync(&mut t, &["//python/hello:hello"]);
+    assert_eq!(dirty_values(&t), Vec::<SkyKey>::new());
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java:317 SequencedSkyframeExecutorTest.testChangeDirectory
+#[test]
+fn test_change_directory() {
+    let mut t = BuildIntegrationTestCase::new();
+    t.write(
+        "python/hello/BUILD",
+        &["filegroup(name = 'hello', srcs = ['hello.py'], data = glob(['*.txt']))"],
+    );
+    t.write("python/hello/foo.txt", &["foo"]);
+    // A dummy directory that is not changed.
+    t.write(
+        "misc/BUILD",
+        &["filegroup(name = 'misc', srcs = ['other.py'], data = glob(['*.txt'], allow_empty = True))"],
+    );
+
+    sync(&mut t, &["//python/hello:hello", "//misc:misc"]);
+
+    // No changes yet.
+    assert_eq!(dirty_values(&t), Vec::<SkyKey>::new());
+
+    // Make a change.
+    t.write("python/hello/bar.txt", &["bar"]);
+    assert_eq!(
+        dirty_values(&t),
+        vec![SkyKey::new(DirectoryListingStateKey::key(
+            RootedPath::to_rooted_path(root_directory(&t), &PathFragment::create("python/hello"))
+        ))]
+    );
+
+    // The method will continue returning the value until we invalidate it and re-evaluate.
+    assert_eq!(dirty_values(&t).len(), 1);
+    sync(&mut t, &["//python/hello:hello"]);
+    assert_eq!(dirty_values(&t), Vec::<SkyKey>::new());
+}

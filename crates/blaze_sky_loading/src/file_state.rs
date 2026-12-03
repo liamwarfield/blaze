@@ -3,6 +3,7 @@
 //! Java: com/google/devtools/build/lib/skyframe/{FileStateFunction,ExternalFilesHelper}.java,
 //! com/google/devtools/build/lib/vfs/FileStateKey.java.
 
+use blaze_vfs::syscall_cache::{SyscallCache, no_cache};
 use std::fmt;
 use std::sync::Arc;
 
@@ -137,8 +138,6 @@ pub struct ExternalFilesKnowledgeState {
 }
 
 /// Classifies paths and adds the dependencies Skyframe needs for paths in external repositories.
-///
-/// PORT: the logging of external paths (`maxNumExternalFilesToLog`) is not ported.
 // Java: com/google/devtools/build/lib/skyframe/ExternalFilesHelper.java:47 ExternalFilesHelper
 pub struct ExternalFilesHelper {
     pkg_locator: Arc<RwLock<PathPackageLocator>>,
@@ -146,7 +145,17 @@ pub struct ExternalFilesHelper {
     directories: LoadingDirectories,
     repo_contents_cache_path: Option<Path>,
     knowledge: Arc<ExternalFilesKnowledgeState>,
+    /// `numExternalFilesLogged`: a fresh helper (a fresh `ExternalFilesHelper` in Java, also from
+    /// `cloneWithFreshExternalFilesKnowledge`) starts at 0.
+    num_external_files_logged: std::sync::atomic::AtomicI32,
 }
+
+/// `maxNumExternalFilesToLog` of `ExternalFilesHelper.create` outside tests.
+///
+/// PORT: Java uses 0 under `TestType.isInTest()` ("mostly spam during unit and integration
+/// tests"); Blaze's tests have no server log sink, so the records go nowhere there.
+// Java: com/google/devtools/build/lib/skyframe/ExternalFilesHelper.java:93 ExternalFilesHelper.create
+const MAX_NUM_EXTERNAL_FILES_TO_LOG: i32 = 100;
 
 impl ExternalFilesHelper {
     // Java: com/google/devtools/build/lib/skyframe/ExternalFilesHelper.java:80 ExternalFilesHelper.create
@@ -181,6 +190,7 @@ impl ExternalFilesHelper {
             directories,
             repo_contents_cache_path,
             knowledge,
+            num_external_files_logged: std::sync::atomic::AtomicI32::new(0),
         }
     }
 
@@ -317,7 +327,20 @@ impl ExternalFilesHelper {
         match file_type {
             FileType::Bundled | FileType::Internal | FileType::RepoContentsCacheDirs => {}
             FileType::ExternalOther | FileType::Output => {
-                // PORT: the EXTERNAL_OTHER logging is skipped.
+                if file_type == FileType::ExternalOther
+                    && self
+                        .num_external_files_logged
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                        + 1
+                        < MAX_NUM_EXTERNAL_FILES_TO_LOG
+                {
+                    blaze_util::server_logger::info(
+                        "com.google.devtools.build.lib.skyframe.ExternalFilesHelper",
+                        "maybeHandleExternalFile",
+                        &format!("Encountered an external path {}", rooted_path),
+                    );
+                }
+                // fall through
                 if self.external_file_action
                     == ExternalFileAction::AssumeNonExistentAndImmutableForExternalPaths
                 {
@@ -425,13 +448,11 @@ fn file_state_function_exception(e: IOException) -> SkyFunctionException {
 ///
 /// Merely calls [`FileStateValue::create`], but also has special handling for files outside the
 /// package roots (see [`ExternalFilesHelper`]).
-///
-/// PORT: the `SyscallCache` constructor argument is not ported; files are always stat'ed (Java's
-/// NO_CACHE path, used for external repos).
 // Java: com/google/devtools/build/lib/skyframe/FileStateFunction.java:35 FileStateFunction
 pub struct FileStateFunction {
     external_files_helper: Arc<ExternalFilesHelper>,
     tsgm: Option<Arc<TimestampGranularityMonitor>>,
+    syscall_cache: Arc<dyn SyscallCache>,
 }
 
 impl FileStateFunction {
@@ -447,9 +468,20 @@ impl FileStateFunction {
         external_files_helper: Arc<ExternalFilesHelper>,
         tsgm: Option<Arc<TimestampGranularityMonitor>>,
     ) -> FileStateFunction {
+        Self::with_syscall_cache(external_files_helper, tsgm, no_cache())
+    }
+
+    /// Java's constructor: the `tsgm` supplier and the executor's `SyscallCache`.
+    // Java: com/google/devtools/build/lib/skyframe/FileStateFunction.java:41 FileStateFunction.<init>
+    pub fn with_syscall_cache(
+        external_files_helper: Arc<ExternalFilesHelper>,
+        tsgm: Option<Arc<TimestampGranularityMonitor>>,
+        syscall_cache: Arc<dyn SyscallCache>,
+    ) -> FileStateFunction {
         FileStateFunction {
             external_files_helper,
             tsgm,
+            syscall_cache,
         }
     }
 
@@ -472,10 +504,21 @@ impl FileStateFunction {
         if env.values_missing() {
             return Ok(None);
         }
-        // PORT: Java does not use the syscall cache for EXTERNAL_REPO files (they get generated
-        // during the build); Blaze never caches, so both branches stat.
-        let _ = file_type;
-        match FileStateValue::create_with_tsgm(rooted_path, self.tsgm.as_deref()) {
+        let result = if file_type == FileType::ExternalRepo {
+            // do not use syscallCache as files under repositories get generated during the build
+            FileStateValue::create_with_syscall_cache(
+                rooted_path,
+                &blaze_vfs::syscall_cache::NoCache,
+                self.tsgm.as_deref(),
+            )
+        } else {
+            FileStateValue::create_with_syscall_cache(
+                rooted_path,
+                &*self.syscall_cache,
+                self.tsgm.as_deref(),
+            )
+        };
+        match result {
             Ok(v) => Ok(Some(v)),
             Err(e) => Err(file_state_function_exception(e).into()),
         }

@@ -84,7 +84,7 @@ pub fn bazel_modules() -> Vec<Arc<dyn BlazeModule>> {
         Arc::new(MobileInstallModule),
         Arc::new(BazelWorkspaceStatusModule),
         Arc::new(BazelDiffAwarenessModule),
-        Arc::new(RemoteModule),
+        Arc::new(RemoteModule::new()),
         Arc::new(BazelRepositoryModule::default()),
         Arc::new(StarlarkRepositoryDebugModule),
         Arc::new(WorkspaceRuleModule::default()),
@@ -105,7 +105,7 @@ pub fn bazel_modules() -> Vec<Arc<dyn BlazeModule>> {
         Arc::new(NoOpConnectivityModule),
         Arc::new(AllocationTrackerModule),
         Arc::new(PackageMetricsModule::default()),
-        Arc::new(ExecutionGraphModule),
+        Arc::new(ExecutionGraphModule::default()),
         Arc::new(BazelBuiltinCommandModule),
         Arc::new(IncludeScanningModule),
         Arc::new(SkymeldModule),
@@ -487,7 +487,28 @@ impl BlazeModule for BazelDiffAwarenessModule {
 /// requested, and each of those fails loudly (`crate::unported_options` and
 /// `blaze_exec::exec::executor_setup`, which gets the command's `RemoteOptions`).
 // Java: com/google/devtools/build/lib/remote/RemoteModule.java:139 RemoteModule
-pub struct RemoteModule;
+pub struct RemoteModule {
+    /// `Options.getDefaults(BuildRequestOptions.class).jobs`: the size of the module's
+    /// `executorService`.
+    ///
+    /// PORT: the pool itself is created by `blaze_remote::remote_module` for the commands that
+    /// use it; the constructor keeps Java's computation, which converts the `--jobs` default
+    /// (`auto`, `HOST_CPUS`) and so determines (and logs) the local host capacity while the
+    /// modules are created, before "Starting Bazel server" (oracle java.log, 2026-12-02).
+    #[allow(dead_code)]
+    default_jobs: i32,
+}
+
+impl RemoteModule {
+    // Java: com/google/devtools/build/lib/remote/RemoteModule.java:192 RemoteModule.<init>
+    pub fn new() -> RemoteModule {
+        let default_jobs = blaze_options::Options::<
+            blaze_optdefs::command::build_request_options::BuildRequestOptions,
+        >::get_defaults()
+        .jobs;
+        RemoteModule { default_jobs }
+    }
+}
 
 impl BlazeModule for RemoteModule {
     fn name(&self) -> &'static str {
@@ -1795,15 +1816,26 @@ impl BlazeModule for PackageMetricsModule {
     }
 }
 
-/// Blaze module that writes a partial execution graph with performance data.
-/// PORT: beforeCommand, afterCommand are not ported;
-/// `--experimental_enable_execution_graph_log` fails loudly (`crate::unported_options`).
+/// Blaze module that writes a partial execution graph with performance data (see
+/// `crate::execution_graph_module`).
 // Java: com/google/devtools/build/lib/runtime/ExecutionGraphModule.java:99 ExecutionGraphModule
-pub struct ExecutionGraphModule;
+#[derive(Default)]
+pub struct ExecutionGraphModule(crate::execution_graph_module::ExecutionGraphModule);
 
 impl BlazeModule for ExecutionGraphModule {
     fn name(&self) -> &'static str {
         "ExecutionGraphModule"
+    }
+
+    // Java: com/google/devtools/build/lib/runtime/ExecutionGraphModule.java:222 ExecutionGraphModule.beforeCommand
+    fn before_command(&self, env: &mut CommandEnvironment) -> Result<(), AbruptExitException> {
+        self.0.before_command(env);
+        Ok(())
+    }
+
+    // Java: com/google/devtools/build/lib/runtime/ExecutionGraphModule.java:403 ExecutionGraphModule.afterCommand
+    fn after_command(&self) -> Result<(), AbruptExitException> {
+        self.0.after_command()
     }
 
     // Java: com/google/devtools/build/lib/runtime/ExecutionGraphModule.java:195 ExecutionGraphModule.getCommandOptions

@@ -119,6 +119,7 @@ impl BazelPrerequisiteValidator {
     }
 
     // Java: com/google/devtools/build/lib/bazel/rules/BazelPrerequisiteValidator.java:33 BazelPrerequisiteValidator.packageUnderExperimental
+    // Java: com/google/devtools/build/lib/analysis/RuleContext.java:150 RuleContext.PrerequisiteValidator.packageUnderExperimental
     pub fn package_under_experimental(&self, _package_identifier: &PackageIdentifier) -> bool {
         false
     }

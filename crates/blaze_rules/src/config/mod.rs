@@ -14,6 +14,7 @@ use blaze_analysis::configured_rule_class_provider::ConfiguredRuleClassProviderB
 /// Registers the factories under the names `blaze_packages::native_rules` gives their rule
 /// classes (`RuleClass::get_configured_target_factory()`, the Java factory class simple name).
 pub fn register(builder: &mut ConfiguredRuleClassProviderBuilder) {
+    // PORT: skipped, the rule sets are registered by the rule class provider in order (a singleton with no state here; requires() lists the sets registered before it: CoreRules, PlatformRules): ConfigRules.<init>, ConfigRules.requires
     // Java: com/google/devtools/build/lib/rules/config/ConfigRules.java:46 ConfigRules.init
     builder.add_factory("ConfigSetting", config_setting::factory());
     builder.add_factory("ConfigFeatureFlag", config_feature_flag::factory());

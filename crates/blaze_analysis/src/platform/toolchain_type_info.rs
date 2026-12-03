@@ -105,6 +105,8 @@ impl<'v> StarlarkValue<'v> for ToolchainTypeInfo {
 
     fn provide(&'v self, demand: &mut Demand<'_, 'v>) {
         demand.provide_value(InfoProviderKey(TOOLCHAIN_TYPE_INFO.key()));
+        // Java: com/google/devtools/build/lib/packages/NativeInfo.java:58 NativeInfo.isImmutable (true: a depset element)
+        demand.provide_value(blaze_starlark::structs::DeeplyImmutable);
         demand.provide_value(StructureMarker { native_info: true });
     }
 }

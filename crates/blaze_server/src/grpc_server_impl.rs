@@ -278,8 +278,54 @@ pub struct GrpcServerImpl {
 
     server: Mutex<Option<ServerHandle>>,
     serving: AtomicBool,
-    /// The `%d` of the `grpc-command-%d` thread names.
-    command_thread_counter: AtomicU64,
+    /// The names of `commandExecutorPool`'s threads (see [`CommandExecutorPoolNames`]).
+    command_thread_names: Arc<CommandExecutorPoolNames>,
+}
+
+/// The thread names of Java's `commandExecutorPool`: `Executors.newCachedThreadPool` with the
+/// thread factory `grpc-command-%d` (`GrpcServerImpl.java:362-368`).
+///
+/// A cached pool hands a task to an idle thread if there is one (its `SynchronousQueue` is not
+/// fair: the thread that went idle last takes it), else creates a thread with the next number;
+/// a thread idle for 60 seconds ends. So commands that do not overlap all run on
+/// `grpc-command-0`, and overlapping ones get the lowest numbers not in use at the time.
+///
+/// PORT: Blaze still starts a fresh OS thread for each task (no thread-local state carries from
+/// one command to the next); this keeps the pool's bookkeeping, so each task's thread has the
+/// name of the pool thread Java would run it on. Not shown in a record: the JVM's thread number,
+/// which varies between oracle runs of one session (43 or 44 for the first gRPC worker), so the
+/// record keeps the OS thread id (review 2026-12-02 S4).
+#[derive(Default)]
+pub struct CommandExecutorPoolNames {
+    /// Idle threads' names and the instant they went idle, the last idle one at the end.
+    idle: Mutex<Vec<(String, std::time::Instant)>>,
+    /// The `%d` of the next new thread.
+    counter: AtomicU64,
+}
+
+/// `Executors.newCachedThreadPool`'s keep-alive time.
+const CACHED_POOL_KEEP_ALIVE: std::time::Duration = std::time::Duration::from_secs(60);
+
+impl CommandExecutorPoolNames {
+    /// The name of the pool thread that runs the next task.
+    pub fn take(&self) -> String {
+        let mut idle = self.idle.lock();
+        let now = std::time::Instant::now();
+        // An idle thread past its keep-alive time has ended.
+        idle.retain(|(_, since)| now.duration_since(*since) < CACHED_POOL_KEEP_ALIVE);
+        match idle.pop() {
+            Some((name, _)) => name,
+            None => format!(
+                "grpc-command-{}",
+                self.counter.fetch_add(1, Ordering::SeqCst)
+            ),
+        }
+    }
+
+    /// The thread named `name` finished its task and waits for the next one.
+    pub fn release(&self, name: String) {
+        self.idle.lock().push((name, std::time::Instant::now()));
+    }
 }
 
 impl GrpcServerImpl {
@@ -344,7 +390,7 @@ impl GrpcServerImpl {
             shutdown_on_low_sys_mem,
             server: Mutex::new(None),
             serving: AtomicBool::new(false),
-            command_thread_counter: AtomicU64::new(0),
+            command_thread_names: Arc::new(CommandExecutorPoolNames::default()),
             command_manager: CommandManager::new(
                 do_idle_server_tasks,
                 slow_interrupt_message_suffix,
@@ -362,20 +408,29 @@ impl GrpcServerImpl {
         &self.request_cookie
     }
 
-    /// `commandExecutorPool.execute(runnable)`: runs `runnable` on a fresh thread named
-    /// `grpc-command-%d`.
+    /// `commandExecutorPool.execute(runnable)`: runs `runnable` on a thread with the name of
+    /// the pool thread Java would use ([`CommandExecutorPoolNames`]).
     ///
-    /// PORT: Java's pool is a cached thread pool (idle threads are reused); Blaze starts a fresh
-    /// thread for each task, with at least the main thread's stack size, so that no
-    /// thread-local state (the interrupt status, evaluator helpers) carries from one command to
-    /// the next. A panic escaping the task is an uncaught exception
-    /// ([`uncaught_exception::handle_uncaught_exception`]).
+    /// PORT: the OS thread is a fresh one for each task, with at least the main thread's stack
+    /// size, so that no thread-local state (the interrupt status, evaluator helpers) carries
+    /// from one command to the next. A panic escaping the task is an uncaught exception
+    /// ([`uncaught_exception::handle_uncaught_exception`]); as in Java's pool, the thread it
+    /// killed is not reused.
+    // Java: com/google/devtools/build/lib/server/GrpcServerImpl.java:362 GrpcServerImpl.<init>
     fn command_executor_pool_execute(&self, runnable: impl FnOnce() + Send + 'static) {
-        let n = self.command_thread_counter.fetch_add(1, Ordering::SeqCst);
+        let name = self.command_thread_names.take();
+        let names = self.command_thread_names.clone();
+        let thread_name = name.clone();
         std::thread::Builder::new()
-            .name(format!("grpc-command-{n}"))
+            .name(thread_name)
             .stack_size(command_thread_stack_size())
-            .spawn(move || uncaught_exception::run_catching(runnable))
+            .spawn(move || {
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(runnable)) {
+                    Ok(()) => names.release(name),
+                    // The thread dies with the exception; the pool does not reuse it.
+                    Err(payload) => uncaught_exception::handle_uncaught_exception(&*payload),
+                }
+            })
             .expect("failed to start a grpc-command thread");
     }
 
@@ -992,4 +1047,37 @@ fn command_thread_stack_size() -> usize {
         return UNLIMITED;
     }
     (rlimit.rlim_cur as usize).max(MIN)
+}
+
+#[cfg(test)]
+mod command_executor_pool_names_tests {
+    // Blaze's own: the naming rule of Java's cached pool (ThreadPoolExecutor with a
+    // SynchronousQueue and the `grpc-command-%d` thread factory).
+    use super::CommandExecutorPoolNames;
+
+    #[test]
+    fn sequential_tasks_reuse_the_idle_thread() {
+        let names = CommandExecutorPoolNames::default();
+        let first = names.take();
+        assert_eq!(first, "grpc-command-0");
+        names.release(first);
+        assert_eq!(names.take(), "grpc-command-0");
+    }
+
+    #[test]
+    fn overlapping_tasks_get_new_threads_and_the_last_idle_one_is_taken_first() {
+        let names = CommandExecutorPoolNames::default();
+        let a = names.take();
+        let b = names.take();
+        assert_eq!(
+            (a.as_str(), b.as_str()),
+            ("grpc-command-0", "grpc-command-1")
+        );
+        names.release(b);
+        names.release(a);
+        // The SynchronousQueue of a non-fair pool is a stack: the thread that went idle last.
+        assert_eq!(names.take(), "grpc-command-0");
+        assert_eq!(names.take(), "grpc-command-1");
+        assert_eq!(names.take(), "grpc-command-2");
+    }
 }

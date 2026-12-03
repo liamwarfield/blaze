@@ -757,6 +757,11 @@ impl<'v> Module<'v> {
     pub fn extra_value(&self) -> Option<Value<'v>> {
         self.extra_value.get()
     }
+
+    /// BLAZE PATCH 0072: sets the extra value (or clears it) and returns the old one.
+    pub(crate) fn replace_extra_value(&self, v: Option<Value<'v>>) -> Option<Value<'v>> { // BLAZE PATCH 0072
+        self.extra_value.replace(v) // BLAZE PATCH 0072
+    } // BLAZE PATCH 0072
 }
 
 #[test]

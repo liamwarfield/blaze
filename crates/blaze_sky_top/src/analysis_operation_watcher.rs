@@ -84,6 +84,20 @@ impl AnalysisOperationWatcher {
     }
 }
 
+impl AnalysisOperationWatcher {
+    /// Whether the go-ahead was not given and every key still expected is in `ended`: the
+    /// evaluation of each has returned without concluding its analysis, so the go-ahead can no
+    /// longer come (see `blaze_skyframe::stall_gate`).
+    pub fn expected_keys_all_ended_without_go_ahead(
+        &self,
+        ended: &HashSet<BuildDriverKey>,
+    ) -> bool {
+        let expected_keys = self.thread_safe_expected_keys.lock();
+        let signalled = self.signalled_execution_go_ahead.lock();
+        !*signalled && expected_keys.iter().all(|k| ended.contains(k))
+    }
+}
+
 impl EventHandler for AnalysisOperationWatcher {
     fn handle(&self, event: &Event) {
         self.delegate.handle(event);

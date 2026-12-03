@@ -13,6 +13,7 @@
 
 use starlark::codemap::FileSpanRef;
 use starlark::environment::{FrozenModule, Globals};
+use starlark::values::OwnedFrozenValue;
 use starlark::eval::{BeforeStmtFunc, BeforeStmtFuncDyn, Evaluator};
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, RwLock};
@@ -57,8 +58,10 @@ static DEBUGGER: LazyLock<RwLock<Option<Arc<dyn Debugger>>>> = LazyLock::new(|| 
 // Java: net/starlark/java/eval/Debug.java:97 Debug.setDebugger
 pub fn set_debugger(dbg: Option<Arc<dyn Debugger>>) {
     let prev = std::mem::replace(&mut *DEBUGGER.write().unwrap(), dbg);
-    // The modules recorded for the previous debugger belong to its command.
+    // The modules recorded for the previous debugger, and what its statements bound, belong to
+    // its command.
     MODULE_GLOBALS.write().unwrap().clear();
+    DEBUG_BINDINGS.write().unwrap().clear();
     if let Some(prev) = prev {
         prev.close();
     }
@@ -74,83 +77,93 @@ pub fn debugger() -> Option<Arc<dyn Debugger>> {
 /// It calls the debugger set when the statement runs (Java: the one the frame captured when it
 /// was created): code compiled with the hook can outlive its command in a kept graph, and must
 /// not call a closed server of an earlier command.
-///
-/// The hook also keeps, for its evaluator, the globals the debugger's statements gave to the
-/// frozen modules of other files ([`module_overlay`]).
 struct Hook {
     /// The evaluator executes a module's top level (its call stack starts with the module's
     /// frame), not a function called from Rust.
     executes_module: bool,
-    state: HookState,
-}
-
-/// What a debugger's statements bound in modules this evaluator does not execute, by file.
-///
-/// Java executes a debugger statement in the module of the innermost Starlark function
-/// (`Module.ofInnermostEnclosingStarlarkFunction`) and its assignments become that module's
-/// globals, which later frames show. A function of another file belongs to a frozen module here,
-/// which cannot change: its globals after a statement are kept in the hook of the evaluator
-/// that ran it, for the rest of that evaluation.
-///
-/// The values belong to the evaluator's heap (or are frozen); their lifetime is erased while
-/// they are stored. They are only read back while the same evaluator is paused (the hook is
-/// dropped with its evaluator), and garbage collection is off once a statement has been
-/// evaluated (starlark patch 0072).
-#[derive(Default)]
-struct HookState {
-    overlay: Vec<(String, Vec<(String, starlark::values::Value<'static>)>)>,
 }
 
 thread_local! {
     // Whether the evaluator whose hook is running on this thread executes a module (read by
     // `frames` while the debugger has the thread paused).
     static EXECUTES_MODULE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
-    // The state of the hook running on this thread (null outside a hook call).
-    static HOOK_STATE: std::cell::Cell<*mut HookState> = const { std::cell::Cell::new(std::ptr::null_mut()) };
 }
 
-/// The globals the debugger's statements left in the frozen module of `file`, in binding order,
-/// for the evaluator paused on this thread (`None`: none were evaluated there).
-pub fn module_overlay<'v>(file: &str) -> Option<Vec<(String, starlark::values::Value<'v>)>> {
-    let state = HOOK_STATE.with(|s| s.get());
-    if state.is_null() {
-        return None;
+/// The names debugger statements newly bound in the frozen module of a file, in binding order
+/// (ruling of 2026-12-03 on K-1).
+///
+/// Java executes a debugger statement in the module of the innermost Starlark function
+/// (`Module.ofInnermostEnclosingStarlarkFunction`); an assignment becomes a global of that
+/// module, which every thread holding the module sees: later frames, evaluations and `load`
+/// statements (`Eval.execLoad`'s `module.getGlobal`). A module of another file is frozen here:
+/// a new name goes into this table for the rest of the command (cleared with the debugger), as a
+/// frozen value every thread can use. Rebinding a name the frozen module has, or binding a value
+/// that cannot be frozen on its own, is refused (`thread_handler`).
+static DEBUG_BINDINGS: LazyLock<RwLock<HashMap<String, Vec<(String, OwnedFrozenValue)>>>> =
+    LazyLock::new(|| RwLock::new(HashMap::new()));
+
+/// The names debugger statements bound in the frozen module of `file` this command.
+pub fn debug_bindings_of_file(file: &str) -> Vec<(String, OwnedFrozenValue)> {
+    DEBUG_BINDINGS
+        .read()
+        .unwrap()
+        .get(file)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Binds (or binds again) `name` to `value` in the table of `file` (see [`DEBUG_BINDINGS`]).
+pub fn bind_in_frozen_module(file: &str, name: &str, value: OwnedFrozenValue) {
+    let mut bindings = DEBUG_BINDINGS.write().unwrap();
+    let names = bindings.entry(file.to_owned()).or_default();
+    match names.iter_mut().find(|(n, _)| n == name) {
+        Some(entry) => entry.1 = value,
+        None => names.push((name.to_owned(), value)),
     }
-    // SAFETY: the pointer is set by `Hook::call` for the duration of the debugger's call on this
-    // thread, while `Hook` is borrowed mutably by that call only.
-    let state = unsafe { &*state };
-    state
-        .overlay
+}
+
+/// The module a `load` statement reads its symbols from: `module` itself, or, when debugger
+/// statements bound names in it this command, a module with its globals and those names (Java:
+/// the same module object, which the statements changed).
+// Java: net/starlark/java/eval/Eval.java:245 Eval.execLoad
+pub fn module_for_load(module: &FrozenModule) -> FrozenModule {
+    if DEBUGGER.read().unwrap().is_none() {
+        return module.clone();
+    }
+    let file = MODULE_GLOBALS
+        .read()
+        .unwrap()
         .iter()
-        .find(|(f, _)| f == file)
-        // SAFETY: see `HookState`; the values were stored by this evaluator ('v).
-        .map(|(_, globals)| unsafe {
-            std::mem::transmute::<
-                Vec<(String, starlark::values::Value<'static>)>,
-                Vec<(String, starlark::values::Value<'v>)>,
-            >(globals.clone())
+        .find(|(_, m)| {
+            m.frozen
+                .as_ref()
+                .is_some_and(|f| f.frozen_heap() == module.frozen_heap())
         })
-}
-
-/// Records the globals of `file`'s frozen module after a debugger statement (see
-/// [`module_overlay`]).
-pub fn set_module_overlay<'v>(file: &str, globals: Vec<(String, starlark::values::Value<'v>)>) {
-    let state = HOOK_STATE.with(|s| s.get());
-    if state.is_null() {
-        return;
-    }
-    // SAFETY: as in `module_overlay`; the lifetime is erased while stored (see `HookState`).
-    let state = unsafe { &mut *state };
-    let globals = unsafe {
-        std::mem::transmute::<
-            Vec<(String, starlark::values::Value<'v>)>,
-            Vec<(String, starlark::values::Value<'static>)>,
-        >(globals)
+        .map(|(file, _)| file.clone());
+    let Some(file) = file else {
+        return module.clone();
     };
-    match state.overlay.iter_mut().find(|(f, _)| f == file) {
-        Some((_, g)) => *g = globals,
-        None => state.overlay.push((file.to_owned(), globals)),
+    let bindings = debug_bindings_of_file(&file);
+    if bindings.is_empty() {
+        return module.clone();
     }
+    let derived = starlark::environment::Module::with_temp_heap(|m| {
+        for name in module.java_globals() {
+            if let Some(v) = module.java_get_global(name.as_str()) {
+                // A `load` of a private name is refused before evaluation (the resolver's
+                // "symbol '_x' is private and cannot be imported").
+                m.set(name.as_str(), crate::eval::frozen_into(&m, &v));
+            }
+        }
+        for (name, v) in &bindings {
+            m.set(name, crate::eval::frozen_into(&m, v));
+        }
+        if let Some(extra) = module.owned_extra_value() {
+            m.set_extra_value(crate::eval::frozen_into(&m, &extra));
+        }
+        m.freeze()
+    });
+    derived.unwrap_or_else(|_| module.clone())
 }
 
 impl<'e> BeforeStmtFuncDyn<'e> for Hook {
@@ -167,18 +180,14 @@ impl<'e> BeforeStmtFuncDyn<'e> for Hook {
         }
         let location = DebugLocation::of(span);
         if let Some(dbg) = debugger() {
-            // Restores the thread-locals also when the debugger's call unwinds.
-            struct Restore(bool, *mut HookState);
+            // Restores the thread-local also when the debugger's call unwinds.
+            struct Restore(bool);
             impl Drop for Restore {
                 fn drop(&mut self) {
-                    HOOK_STATE.with(|s| s.set(self.1));
                     EXECUTES_MODULE.with(|m| m.set(self.0));
                 }
             }
-            let _restore = Restore(
-                EXECUTES_MODULE.with(|m| m.replace(self.executes_module)),
-                HOOK_STATE.with(|s| s.replace(&mut self.state)),
-            );
+            let _restore = Restore(EXECUTES_MODULE.with(|m| m.replace(self.executes_module)));
             dbg.before(eval, &location);
         }
         Ok(())
@@ -200,10 +209,7 @@ pub fn install_hook_for_call(eval: &mut Evaluator<'_, '_, '_>) {
 
 fn install(eval: &mut Evaluator<'_, '_, '_>, executes_module: bool) {
     if debugger().is_some() {
-        eval.before_each_statement(BeforeStmtFunc::Dyn(Box::new(Hook {
-            executes_module,
-            state: HookState::default(),
-        })));
+        eval.before_each_statement(BeforeStmtFunc::Dyn(Box::new(Hook { executes_module })));
     }
 }
 
@@ -342,25 +348,45 @@ pub fn check_statement(
     use crate::syntax::java;
     let options = java::JavaOptions::DEFAULT;
     let parsed = java::parse_file("<debug eval>", content, options);
-    let errors: Vec<String> = if !parsed.errors.is_empty() {
-        parsed.errors.iter().map(|e| e.message.clone()).collect()
-    } else {
-        let module = DebugResolverModule {
-            globals: globals.iter().cloned().collect(),
-            predeclared: predeclared
-                .map(|g| g.names().map(|n| n.as_str().to_owned()).collect())
-                .unwrap_or_default(),
-        };
-        java::resolver::resolve_file(&parsed.statements, &module, options)
-            .into_iter()
-            .map(|e| e.message)
-            .collect()
+    // Program.compileFile resolves the file also when it has parse errors, and its errors are
+    // the parser's followed by the resolver's.
+    let module = DebugResolverModule {
+        globals: globals.to_vec(),
+        predeclared: predeclared
+            .map(|g| g.names().map(|n| n.as_str().to_owned()).collect())
+            .unwrap_or_default(),
     };
+    // Java: net/starlark/java/syntax/Program.java:101 Program.compileFile
+    let errors: Vec<String> = java::compile_errors(&parsed, &module, options)
+        .into_iter()
+        .map(|e| e.message)
+        .collect();
     match errors.as_slice() {
         [] => Ok(()),
         // Java: net/starlark/java/syntax/SyntaxError.java:89 SyntaxError.Exception.getMessage
         [first] => Err(first.clone()),
         [first, rest @ ..] => Err(format!("{first} (+ {} more)", rest.len())),
+    }
+}
+
+#[cfg(test)]
+mod check_statement_tests {
+    use super::check_statement;
+
+    /// Oracle (review round 2, `Evaluate "y +"` and `"z = 1\nz = 2"` in a paused function):
+    /// a parse error is followed by the resolver's errors of the same file
+    /// (`Program.compileFile`), and `SyntaxError.Exception.getMessage` counts the rest.
+    #[test]
+    fn syntax_and_resolver_errors_are_counted() {
+        assert_eq!(
+            check_statement("y +", &["y".to_owned()], None),
+            Err("syntax error at 'newline': expected expression (+ 1 more)".to_owned())
+        );
+        assert_eq!(
+            check_statement("z = 1\nz = 2", &[], None),
+            Err("'z' redeclared at top level (+ 1 more)".to_owned())
+        );
+        assert_eq!(check_statement("y + 1", &["y".to_owned()], None), Ok(()));
     }
 }
 

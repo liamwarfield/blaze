@@ -212,6 +212,18 @@ impl StarlarkToolchainContext {
 
 #[starlark_value(type = "ToolchainContext")]
 impl<'v> StarlarkValue<'v> for StarlarkToolchainContext {
+    /// `isImmutable()` is true: hashable (by identity, `Object.hashCode`) and a depset element.
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkToolchainContext.java:86 StarlarkToolchainContext.isImmutable
+    fn write_hash(&self, hasher: &mut starlark_map::StarlarkHasher) -> starlark::Result<()> {
+        use std::hash::Hash;
+        (self as *const Self as usize).hash(hasher);
+        Ok(())
+    }
+
+    fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
+        demand.provide_value(blaze_starlark::structs::DeeplyImmutable);
+    }
+
     fn get_methods() -> Option<&'static Methods> {
         static RES: MethodsStatic =
             MethodsStatic::new("ToolchainContext", toolchain_context_methods);

@@ -411,3 +411,70 @@ fn set_expiration_time_is_seen_by_every_clone() {
     plain.set_expiration_time(Some(7));
     assert_eq!(plain.get_expiration_time(), None);
 }
+
+/// The records of the server log (`blaze_util::server_logger`), captured.
+static LOGGED: std::sync::Mutex<Vec<(String, String, String, Option<String>)>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn capture(
+    _level: blaze_util::server_logger::Level,
+    class: &str,
+    method: &str,
+    message: &str,
+    cause: Option<&str>,
+) {
+    LOGGED.lock().unwrap().push((
+        class.to_string(),
+        method.to_string(),
+        message.to_string(),
+        cause.map(str::to_string),
+    ));
+}
+
+/// A graph whose reading fails.
+struct FailingGraph;
+
+impl LeaseExtensionGraph for FailingGraph {
+    fn for_each_action_execution_value(
+        &self,
+        _visit: &mut dyn FnMut(
+            &dyn Action,
+            &IndexMap<Artifact, FileArtifactValue>,
+            &IndexMap<Artifact, Arc<TreeArtifactValue>>,
+        ) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        Err(std::io::Error::other("boom"))
+    }
+}
+
+/// Review 2026-12-02 (small ports 49) R-1: a failed extension is logged as Java logs it,
+/// `logger.atWarning().withCause(e).log("Failed to extend the lease")` in `doExtendLeases`.
+#[test]
+fn failure_is_logged_as_a_warning() {
+    blaze_util::server_logger::set_sink(capture);
+    let f = Fixture::new(&[]);
+    let extension = RemoteLeaseExtension::new(
+        Arc::new(FailingGraph),
+        None,
+        "build-request-id",
+        "command-id",
+        f.combined_cache.clone(),
+        Duration::from_secs(3600),
+    );
+    extension.start();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while LOGGED.lock().unwrap().is_empty() {
+        assert!(std::time::Instant::now() < deadline, "nothing logged");
+        std::thread::yield_now();
+    }
+    extension.stop();
+    assert_eq!(
+        LOGGED.lock().unwrap()[0],
+        (
+            "com.google.devtools.build.lib.remote.RemoteLeaseExtension".to_string(),
+            "doExtendLeases".to_string(),
+            "Failed to extend the lease".to_string(),
+            Some("java.io.IOException: boom".to_string()),
+        )
+    );
+}

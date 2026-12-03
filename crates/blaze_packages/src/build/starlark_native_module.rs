@@ -233,6 +233,7 @@ pub fn starlarkify_value<'v>(
         AttrValue::Bool(b) => Some(Value::new_bool(*b)),
         AttrValue::String(s) => Some(string(s)),
         AttrValue::Int(i) => Some(heap.alloc(*i)),
+        AttrValue::WideInt(i) => Some(heap.alloc(i.clone())),
         AttrValue::TriState(t) => Some(heap.alloc(match t {
             TriState::Auto => -1,
             TriState::Yes => 1,

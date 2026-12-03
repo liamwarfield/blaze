@@ -48,21 +48,25 @@ impl OutputDigestMismatchException {
     }
 
     /// `setOutputPath(outputPath)`.
+    // Java: com/google/devtools/build/lib/remote/common/OutputDigestMismatchException.java:46 OutputDigestMismatchException.setOutputPath
     pub fn set_output_path(&mut self, output_path: &str) {
         self.output_path = Some(output_path.to_string());
     }
 
     /// `getOutputPath()`.
+    // Java: com/google/devtools/build/lib/remote/common/OutputDigestMismatchException.java:50 OutputDigestMismatchException.getOutputPath
     pub fn get_output_path(&self) -> Option<&str> {
         self.output_path.as_deref()
     }
 
     /// `getLocalPath()`.
+    // Java: com/google/devtools/build/lib/remote/common/OutputDigestMismatchException.java:54 OutputDigestMismatchException.getLocalPath
     pub fn get_local_path(&self) -> Option<&Path> {
         self.local_path.as_ref()
     }
 
     /// `setLocalPath(localPath)`.
+    // Java: com/google/devtools/build/lib/remote/common/OutputDigestMismatchException.java:58 OutputDigestMismatchException.setLocalPath
     pub fn set_local_path(&mut self, local_path: Path) {
         self.local_path = Some(local_path);
     }

@@ -323,6 +323,12 @@ impl StarlarkTransition {
     /// the life of the build arena, see [`starlark_defined_config_transition_of`]; the
     /// `StarlarkTransitionCache` that uses the key lives in the same arena) and the attribute
     /// values it sees.
+    // equals/hashCode: the same StarlarkDefinedConfigTransition (identity) and, for a bound
+    // transition, equal attribute objects.
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkTransition.java:356 StarlarkTransition.equals
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkTransition.java:369 StarlarkTransition.hashCode
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleTransitionProvider.java:265 StarlarkRuleTransitionProvider.FunctionPatchTransition.equals
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleTransitionProvider.java:276 StarlarkRuleTransitionProvider.FunctionPatchTransition.hashCode
     fn cache_key(&self) -> String {
         format!(
             "{:p}/{:?}/{:?}",
@@ -354,6 +360,7 @@ pub enum ConfigurationTransition {
     // PORT: skipped, only ComparingTransition reads it (not used at the pin): ComposingTransitionFactory.ComposingTransition.reasonForOverride
     Composing(Box<ConfigurationTransition>, Box<ConfigurationTransition>),
     /// Java `ExecutionTransitionFactory.ExecTransitionFinalizer`.
+    // Java: com/google/devtools/build/lib/analysis/config/ExecutionTransitionFactory.java:161 ExecutionTransitionFactory.ExecTransitionFinalizer.<init>
     ExecTransitionFinalizer {
         execution_platform: Option<Label>,
         main_transition: StarlarkTransition,
@@ -453,6 +460,7 @@ impl ConfigurationTransition {
     }
 
     /// Visits the Starlark transitions of this transition (Java `StarlarkTransitionVisitor`).
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkTransition.java:387 StarlarkTransition.StarlarkTransitionVisitor.accept
     pub fn visit_starlark(&self, visitor: &mut dyn FnMut(&StarlarkTransition)) {
         self.visit(&mut |t| {
             if let ConfigurationTransition::Starlark(s) = t {
@@ -498,6 +506,8 @@ impl ConfigurationTransition {
         }
     }
 
+    // PORT: skipped, no caller at the pin (documentation the interface asks implementers for): PatchTransition.reasonForOverride, SplitTransition.reasonForOverride
+    // PORT: skipped, no caller at the pin: SplitTransition.equals
     /// Applies the transition to the options (Java `apply(BuildOptionsView, EventHandler)`).
     /// Errors are reported to `event_handler`.
     // Java: com/google/devtools/build/lib/analysis/config/transitions/ConfigurationTransition.java:71 ConfigurationTransition.apply
@@ -682,7 +692,10 @@ impl ConfigurationTransition {
                 let result = apply_and_validate_with_attrs(
                     build_options,
                     &t.definition,
-                    /* allow_non_configurable_flag_changes= */ false,
+                    // allowImmutableFlagChanges() is false for a rule transition.
+                    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleTransitionProvider.java:90 StarlarkRuleTransitionProvider.allowImmutableFlagChanges
+                    /* allow_non_configurable_flag_changes= */
+                    false,
                     t.is_exec_transition(),
                     &*t.attr_object,
                     semantics,
@@ -707,6 +720,8 @@ impl ConfigurationTransition {
     }
 }
 
+/// `PatchTransition.apply`: `Collections.singletonMap(PATCH_TRANSITION_KEY, patch(...))`.
+// Java: com/google/devtools/build/lib/analysis/config/transitions/PatchTransition.java:73 PatchTransition.apply
 fn singleton(options: BuildOptions) -> IndexMap<String, BuildOptions> {
     let mut m = IndexMap::new();
     m.insert(PATCH_TRANSITION_KEY.to_owned(), options);
@@ -780,7 +795,9 @@ impl StarlarkAttributeTransitionProvider {
     pub fn new_exec(definition: Arc<StarlarkDefinedConfigTransition>) -> Self {
         StarlarkAttributeTransitionProvider {
             starlark_defined_config_transition: definition,
+            // Java: com/google/devtools/build/lib/analysis/config/StarlarkExecTransitionLoader.java:124 StarlarkExecTransitionLoader.StarlarkExecTransitionProvider.allowImmutableFlagChanges
             allow_immutable_flag_changes: true,
+            // Java: com/google/devtools/build/lib/analysis/config/StarlarkExecTransitionLoader.java:130 StarlarkExecTransitionLoader.StarlarkExecTransitionProvider.isExecTransitionProvider
             is_exec_transition_provider: true,
         }
     }
@@ -830,6 +847,9 @@ pub struct StarlarkRuleTransitionProvider {
 }
 
 impl StarlarkRuleTransitionProvider {
+    // transitionType() is RULE: the provider is used only as a rule transition (`cfg` of a rule).
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleTransitionProvider.java:86 StarlarkRuleTransitionProvider.transitionType
+    // PORT: skipped, test-only accessor: StarlarkRuleTransitionProvider.getStarlarkDefinedConfigTransitionForTesting
     /// Java `create(ruleData)`.
     ///
     /// PORT: `StarlarkDefinedConfigTransition.createRuleTransition` caches the transition per
@@ -879,6 +899,8 @@ impl StarlarkRuleTransitionProvider {
             }
         }
 
+        // new FunctionPatchTransition(attrObject)
+        // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleTransitionProvider.java:219 StarlarkRuleTransitionProvider.FunctionPatchTransition.<init>
         StarlarkTransition {
             definition: self.starlark_defined_config_transition.clone(),
             kind: StarlarkTransitionKind::FunctionPatch,
@@ -890,6 +912,8 @@ impl StarlarkRuleTransitionProvider {
     }
 
     /// `None` is Java's `Result.failure()`; `Some(resolved)` is `Result.success(resolved)`.
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleTransitionProvider.java:140 StarlarkRuleTransitionProvider.Result.failure
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleTransitionProvider.java:144 StarlarkRuleTransitionProvider.Result.success
     // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleTransitionProvider.java:149 StarlarkRuleTransitionProvider.handleConfiguredAttribute
     fn handle_configured_attribute(
         &self,
@@ -1035,15 +1059,7 @@ pub fn starlark_defined_config_transition_of(
             .map(|(k, v)| {
                 (
                     k.to_owned(),
-                    blaze_build_config::starlark_transition::to_java_object(v).unwrap_or_else(
-                        |t| {
-                            blaze_util::unported!(
-                                "StarlarkDefinedConfigTransition.AnalysisTestTransition",
-                                "changed setting value of type {}",
-                                t
-                            )
-                        },
-                    ),
+                    blaze_build_config::starlark_transition::to_java_object(v),
                 )
             })
             .collect();

@@ -156,8 +156,12 @@ impl CleanCommand {
             "/usr/bin/find {} -type d -not -perm -u=rwx -exec /bin/chmod -f u=rwx {{}} +; /bin/rm -rf {}",
             temp_base_name, temp_base_name
         );
-        // PORT: logger.atInfo ("Executing daemonic shell command") is not written (no server
-        // logger).
+        // Java: com/google/devtools/build/lib/runtime/commands/CleanCommand.java:197 CleanCommand.asyncClean
+        blaze_util::server_logger::info(
+            "com.google.devtools.build.lib.runtime.commands.CleanCommand",
+            "asyncClean",
+            &format!("Executing daemonic shell command {command}"),
+        );
 
         // BinTools.getEmbeddedPath("daemonize"): the tool extracted into the install base.
         let daemonize = env
@@ -185,8 +189,15 @@ impl CleanCommand {
             .build()
             .execute();
         match result {
-            // PORT: logger.atInfo ("Shell command status") is not written.
-            Ok(_) => Ok(()),
+            Ok(result) => {
+                // Java: com/google/devtools/build/lib/runtime/commands/CleanCommand.java:212 CleanCommand.asyncClean
+                blaze_util::server_logger::info(
+                    "com.google.devtools.build.lib.runtime.commands.CleanCommand",
+                    "asyncClean",
+                    &format!("Shell command status: {}", result.termination_status()),
+                );
+                Ok(())
+            }
             Err(CommandExecutionError::Interrupted(_)) => Err(AsyncCleanError::Interrupted),
             Err(CommandExecutionError::Command(e)) => {
                 Err(AsyncCleanError::Command(e.get_message().to_string()))
@@ -202,8 +213,9 @@ impl CleanCommand {
         r#async: bool,
         symlink_prefix: &str,
     ) -> Result<BlazeCommandResult, CleanError> {
-        // PORT: `env.getOutputService().clean()`: Bazel's default output service
-        // (LocalOutputService) does nothing on clean; Blaze has no other output service.
+        // `env.getOutputService().clean()`: both output services Bazel can have here do nothing
+        // (LocalOutputService.clean, RemoteOutputService.clean).
+        // Java: com/google/devtools/build/lib/remote/RemoteOutputService.java:209 RemoteOutputService.clean
 
         if let Err(e) = env.get_blaze_workspace().clear_caches() {
             return Err(CleanError::Clean(CleanException::new(
@@ -215,7 +227,11 @@ impl CleanCommand {
         // PORT: `DigestUtils.clearCache()`: Blaze has no global digest cache.
 
         if expunge && !r#async {
-            // PORT: logger.atInfo ("Expunging...") is not written.
+            blaze_util::server_logger::info(
+                "com.google.devtools.build.lib.runtime.commands.CleanCommand",
+                "actuallyClean",
+                "Expunging...",
+            );
             // Java: com/google/devtools/build/lib/runtime/commands/CleanCommand.java:236 CleanCommand.actuallyClean
             env.get_runtime().prepare_for_abrupt_shutdown();
             // Close java.log.
@@ -243,7 +259,11 @@ impl CleanCommand {
                 )));
             }
         } else if expunge {
-            // PORT: logger.atInfo ("Expunging asynchronously...") is not written.
+            blaze_util::server_logger::info(
+                "com.google.devtools.build.lib.runtime.commands.CleanCommand",
+                "actuallyClean",
+                "Expunging asynchronously...",
+            );
             // Java: com/google/devtools/build/lib/runtime/commands/CleanCommand.java:266 CleanCommand.actuallyClean
             env.get_runtime().prepare_for_abrupt_shutdown();
             match Self::async_clean(env, output_base, "Output base") {
@@ -263,7 +283,12 @@ impl CleanCommand {
                 Err(AsyncCleanError::Interrupted) => return Err(CleanError::Interrupted),
             }
         } else {
-            // PORT: logger.atInfo ("Output cleaning...") is not written.
+            // Java: com/google/devtools/build/lib/runtime/commands/CleanCommand.java:275 CleanCommand.actuallyClean
+            blaze_util::server_logger::info(
+                "com.google.devtools.build.lib.runtime.commands.CleanCommand",
+                "actuallyClean",
+                "Output cleaning...",
+            );
             env.get_blaze_workspace().reset_evaluator();
             let execroot = output_base.get_relative_str("execroot");
             if execroot.exists() {

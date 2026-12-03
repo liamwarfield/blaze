@@ -387,7 +387,6 @@ fn test_null_attr_operator() {
 }
 
 #[test]
-#[ignore = "BuildViewTestCase creates the target configuration with its executor, which needs @platforms//host; the empty workspace of useReducedSetOfRules has none (Java SkyframeQueryHelper creates no configuration); needs a loading-only mode of blaze_sky_top::testing::BuildViewTestCase"]
 fn test_package_group_all_beneath() {
     common::abstract_query_tests::test_package_group_all_beneath(&mut AbstractQueryTest::new(
         Suite::Graphless,
@@ -566,7 +565,6 @@ fn test_siblings_with_buildfiles() {
 }
 
 #[test]
-#[ignore = "BuildViewTestCase creates the target configuration with its executor, which needs @platforms//host; the empty workspace of useReducedSetOfRules has none (Java SkyframeQueryHelper creates no configuration); needs a loading-only mode of blaze_sky_top::testing::BuildViewTestCase"]
 fn test_slash_slash_dot_dot_dot() {
     common::abstract_query_tests::test_slash_slash_dot_dot_dot(&mut AbstractQueryTest::new(
         Suite::Graphless,
@@ -726,7 +724,6 @@ fn test_unsuccessful_inner_future_in_nested_let_transform_async_fast_path() {
 }
 
 #[test]
-#[ignore = "BuildViewTestCase creates the target configuration with its executor, which needs @platforms//host; the empty workspace of useReducedSetOfRules has none (Java SkyframeQueryHelper creates no configuration); needs a loading-only mode of blaze_sky_top::testing::BuildViewTestCase"]
 fn test_visible_default_private() {
     common::abstract_query_tests::test_visible_default_private(&mut AbstractQueryTest::new(
         Suite::Graphless,
@@ -734,7 +731,6 @@ fn test_visible_default_private() {
 }
 
 #[test]
-#[ignore = "BuildViewTestCase creates the target configuration with its executor, which needs @platforms//host; the empty workspace of useReducedSetOfRules has none (Java SkyframeQueryHelper creates no configuration); needs a loading-only mode of blaze_sky_top::testing::BuildViewTestCase"]
 fn test_visible_default_public() {
     common::abstract_query_tests::test_visible_default_public(&mut AbstractQueryTest::new(
         Suite::Graphless,
@@ -742,7 +738,6 @@ fn test_visible_default_public() {
 }
 
 #[test]
-#[ignore = "BuildViewTestCase creates the target configuration with its executor, which needs @platforms//host; the empty workspace of useReducedSetOfRules has none (Java SkyframeQueryHelper creates no configuration); needs a loading-only mode of blaze_sky_top::testing::BuildViewTestCase"]
 fn test_visible_java_javatests() {
     common::abstract_query_tests::test_visible_java_javatests(&mut AbstractQueryTest::new(
         Suite::Graphless,
@@ -750,7 +745,6 @@ fn test_visible_java_javatests() {
 }
 
 #[test]
-#[ignore = "BuildViewTestCase creates the target configuration with its executor, which needs @platforms//host; the empty workspace of useReducedSetOfRules has none (Java SkyframeQueryHelper creates no configuration); needs a loading-only mode of blaze_sky_top::testing::BuildViewTestCase"]
 fn test_visible_java_javatests_different_package() {
     common::abstract_query_tests::test_visible_java_javatests_different_package(
         &mut AbstractQueryTest::new(Suite::Graphless),
@@ -758,7 +752,6 @@ fn test_visible_java_javatests_different_package() {
 }
 
 #[test]
-#[ignore = "BuildViewTestCase creates the target configuration with its executor, which needs @platforms//host; the empty workspace of useReducedSetOfRules has none (Java SkyframeQueryHelper creates no configuration); needs a loading-only mode of blaze_sky_top::testing::BuildViewTestCase"]
 fn test_visible_javatests_java() {
     common::abstract_query_tests::test_visible_javatests_java(&mut AbstractQueryTest::new(
         Suite::Graphless,
@@ -766,7 +759,6 @@ fn test_visible_javatests_java() {
 }
 
 #[test]
-#[ignore = "BuildViewTestCase creates the target configuration with its executor, which needs @platforms//host; the empty workspace of useReducedSetOfRules has none (Java SkyframeQueryHelper creates no configuration); needs a loading-only mode of blaze_sky_top::testing::BuildViewTestCase"]
 fn test_visible_package_group() {
     common::abstract_query_tests::test_visible_package_group(&mut AbstractQueryTest::new(
         Suite::Graphless,
@@ -774,7 +766,6 @@ fn test_visible_package_group() {
 }
 
 #[test]
-#[ignore = "BuildViewTestCase creates the target configuration with its executor, which needs @platforms//host; the empty workspace of useReducedSetOfRules has none (Java SkyframeQueryHelper creates no configuration); needs a loading-only mode of blaze_sky_top::testing::BuildViewTestCase"]
 fn test_visible_package_group_include() {
     common::abstract_query_tests::test_visible_package_group_include(&mut AbstractQueryTest::new(
         Suite::Graphless,
@@ -782,7 +773,6 @@ fn test_visible_package_group_include() {
 }
 
 #[test]
-#[ignore = "BuildViewTestCase creates the target configuration with its executor, which needs @platforms//host; the empty workspace of useReducedSetOfRules has none (Java SkyframeQueryHelper creates no configuration); needs a loading-only mode of blaze_sky_top::testing::BuildViewTestCase"]
 fn test_visible_package_group_invisible() {
     common::abstract_query_tests::test_visible_package_group_invisible(
         &mut AbstractQueryTest::new(Suite::Graphless),
@@ -790,7 +780,6 @@ fn test_visible_package_group_invisible() {
 }
 
 #[test]
-#[ignore = "BuildViewTestCase creates the target configuration with its executor, which needs @platforms//host; the empty workspace of useReducedSetOfRules has none (Java SkyframeQueryHelper creates no configuration); needs a loading-only mode of blaze_sky_top::testing::BuildViewTestCase"]
 fn test_visible_private_same_package() {
     common::abstract_query_tests::test_visible_private_same_package(&mut AbstractQueryTest::new(
         Suite::Graphless,
@@ -798,7 +787,6 @@ fn test_visible_private_same_package() {
 }
 
 #[test]
-#[ignore = "BuildViewTestCase creates the target configuration with its executor, which needs @platforms//host; the empty workspace of useReducedSetOfRules has none (Java SkyframeQueryHelper creates no configuration); needs a loading-only mode of blaze_sky_top::testing::BuildViewTestCase"]
 fn test_visible_simple_different_subpackages() {
     common::abstract_query_tests::test_visible_simple_different_subpackages(
         &mut AbstractQueryTest::new(Suite::Graphless),
@@ -806,7 +794,6 @@ fn test_visible_simple_different_subpackages() {
 }
 
 #[test]
-#[ignore = "BuildViewTestCase creates the target configuration with its executor, which needs @platforms//host; the empty workspace of useReducedSetOfRules has none (Java SkyframeQueryHelper creates no configuration); needs a loading-only mode of blaze_sky_top::testing::BuildViewTestCase"]
 fn test_visible_simple_package() {
     common::abstract_query_tests::test_visible_simple_package(&mut AbstractQueryTest::new(
         Suite::Graphless,
@@ -814,7 +801,6 @@ fn test_visible_simple_package() {
 }
 
 #[test]
-#[ignore = "BuildViewTestCase creates the target configuration with its executor, which needs @platforms//host; the empty workspace of useReducedSetOfRules has none (Java SkyframeQueryHelper creates no configuration); needs a loading-only mode of blaze_sky_top::testing::BuildViewTestCase"]
 fn test_visible_simple_private() {
     common::abstract_query_tests::test_visible_simple_private(&mut AbstractQueryTest::new(
         Suite::Graphless,
@@ -822,7 +808,6 @@ fn test_visible_simple_private() {
 }
 
 #[test]
-#[ignore = "BuildViewTestCase creates the target configuration with its executor, which needs @platforms//host; the empty workspace of useReducedSetOfRules has none (Java SkyframeQueryHelper creates no configuration); needs a loading-only mode of blaze_sky_top::testing::BuildViewTestCase"]
 fn test_visible_simple_public() {
     common::abstract_query_tests::test_visible_simple_public(&mut AbstractQueryTest::new(
         Suite::Graphless,
@@ -830,7 +815,6 @@ fn test_visible_simple_public() {
 }
 
 #[test]
-#[ignore = "BuildViewTestCase creates the target configuration with its executor, which needs @platforms//host; the empty workspace of useReducedSetOfRules has none (Java SkyframeQueryHelper creates no configuration); needs a loading-only mode of blaze_sky_top::testing::BuildViewTestCase"]
 fn test_visible_simple_subpackages() {
     common::abstract_query_tests::test_visible_simple_subpackages(&mut AbstractQueryTest::new(
         Suite::Graphless,

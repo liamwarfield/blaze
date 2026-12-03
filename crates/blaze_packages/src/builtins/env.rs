@@ -390,8 +390,8 @@ pub fn build_globals(
             continue;
         }
         // Java hides flag-disabled members of builtin objects per semantics
-        // (`@StarlarkMethod(disableWithFlag = ...)`); `attr.license` is the one that matters for
-        // environments (see attr_module::StarlarkAttrModuleWithLicense).
+        // (`@StarlarkMethod(disableWithFlag = ...)`, `enableOnlyWithFlag = ...`); for `attr`
+        // (`license`, `dormant_label`, `dormant_label_list`) see attr_module::attr_for_semantics.
         let value = if name == "attr"
             && entry
                 .value

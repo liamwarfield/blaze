@@ -17,6 +17,7 @@ use blaze_exec::actions::{
 use blaze_exec::exec::SpawnExecutionContext;
 use blaze_exec::exec::action_execution_context::SpawnCacheError;
 use blaze_protos::JavaMessage;
+use blaze_util::profiler::Profiler;
 use blaze_util::string_encoding::internal_to_unicode;
 use blaze_vfs::{DirentType, Path, PathFragment, Symlinks};
 use futures::future::LocalBoxFuture;
@@ -117,6 +118,7 @@ fn root_fake_path_segment() -> PathFragment {
 ///   `FileArtifactValue` is `Eq` but not `Hash`, and a `DirectoryArtifactValue` is equal to
 ///   every other one with the same mtime, so the key is the value together with the path of the
 ///   directory (which is what is hashed).
+#[derive(Clone)]
 enum SubTreeCacheKey {
     TreeArtifactValue(Weak<TreeArtifactValue>),
     RunfilesArtifactValue(Weak<RunfilesArtifactValue>),
@@ -416,9 +418,10 @@ pub struct MerkleTreeComputer {
     workspace_name: String,
     empty_digest: Digest,
     empty_tree: MerkleTreeUploadable,
-    // PORT: no in-flight deduplication; sub-trees are computed on the calling task
-    // (`inFlightComputations` and `inFlightComputationSequence` do not exist).
-    //
+    // Java: com/google/devtools/build/lib/remote/merkletree/MerkleTreeComputer.java:183 MerkleTreeComputer.inFlightComputations
+    in_flight_computations: InFlightComputations,
+    // Java: com/google/devtools/build/lib/remote/merkletree/MerkleTreeComputer.java:185 MerkleTreeComputer.inFlightComputationSequence
+    in_flight_computation_sequence: std::sync::atomic::AtomicI64,
     // PORT: the exec root, from which `spawn_path_resolver` builds the spawn's
     // `getPathResolver()`.
     exec_root: Path,
@@ -454,9 +457,184 @@ pub enum BlobPolicy {
     KeepAndReupload,
 }
 
-// PORT: no in-flight deduplication; sub-trees are computed on the calling task. Java's
-// `InFlightCacheKey` (MerkleTreeComputer.java:254), `InFlightAttributes` (:269) and `canJoin`
-// (:275) only serve the `TaskDeduplicator` and are not ported.
+/// The key of an ongoing sub-Merkle tree computation.
+///
+/// * `cache_key`: the key of the persistent cache.
+/// * `upload_blobs`: whether the computation uploads the blobs of the tree.
+/// * `unmapped_exec_path`: the exec path of the aggregate input before path mapping if the
+///   computation uploads (see `compute_if_absent`).
+///
+/// PORT: Java compares `cacheKey` by value (`TreeArtifactValue.equals`,
+/// `RunfilesArtifactValue.equals`); those values have no value equality here, so a tree
+/// artifact's or a runfiles tree's key is the value's identity, as in the persistent cache.
+/// Within one build Skyframe hands every action the same instance.
+// Java: com/google/devtools/build/lib/remote/merkletree/MerkleTreeComputer.java:254 MerkleTreeComputer.InFlightCacheKey
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct InFlightCacheKey {
+    cache_key: SubTreeCacheKey,
+    is_tool: bool,
+    upload_blobs: bool,
+    unmapped_exec_path: Option<PathFragment>,
+}
+
+/// Describes what an ongoing sub-Merkle tree computation produces, which determines whether
+/// other computations can join it.
+///
+/// * `blob_policy`: the policy the computation was started with.
+/// * `sequence_number`: a number assigned before the computation is registered, so that a
+///   computation started before a given call to `compute_if_absent` has a lower number than the
+///   one that call assigns to itself.
+// Java: com/google/devtools/build/lib/remote/merkletree/MerkleTreeComputer.java:269 MerkleTreeComputer.InFlightAttributes
+#[derive(Clone, Copy, Debug)]
+struct InFlightAttributes {
+    blob_policy: BlobPolicy,
+    sequence_number: i64,
+}
+
+/// Whether an ongoing computation with the attributes `ongoing` produces a result that also
+/// satisfies a call with the attributes `requested`.
+// Java: com/google/devtools/build/lib/remote/merkletree/MerkleTreeComputer.java:275 MerkleTreeComputer.canJoin
+fn can_join(ongoing: &InFlightAttributes, requested: &InFlightAttributes) -> bool {
+    // BlobPolicy constants are ordered from the weakest to the strongest policy, so an ongoing
+    // computation is reusable if its policy retains at least as much as the requested one. In
+    // particular, a KEEP_AND_REUPLOAD computation never joins a KEEP one, which wouldn't reupload
+    // the blobs that the remote cache lost.
+    if ongoing.blob_policy < requested.blob_policy {
+        return false;
+    }
+    // A KEEP_AND_REUPLOAD computation additionally has to reupload the blobs after the request
+    // discovered that they are missing. An ongoing computation that started earlier may already
+    // have uploaded them before they were lost, so only a later one will do.
+    requested.blob_policy != BlobPolicy::KeepAndReupload
+        || ongoing.sequence_number > requested.sequence_number
+}
+
+/// The state of an ongoing computation, as the callers that joined it see it.
+#[derive(Clone)]
+enum InFlightState {
+    Running,
+    Done(Result<MerkleTreeRootOnly, Arc<io::Error>>),
+    /// The caller that ran the computation went away before it finished.
+    Abandoned,
+}
+
+/// One ongoing computation (`TaskDeduplicator.RefcountedFuture`).
+struct InFlightExecution {
+    attributes: InFlightAttributes,
+    state: tokio::sync::watch::Sender<InFlightState>,
+}
+
+/// `TaskDeduplicator<InFlightCacheKey, InFlightAttributes, MerkleTree.RootOnly>`: the latest
+/// ongoing computation per key, which later callers join when `can_join` accepts its
+/// attributes. A new computation replaces the ongoing one as the one later callers can join; the
+/// replaced one keeps running for the callers that joined it.
+///
+/// PORT: Java runs the computation as a task on `MERKLE_TREE_BUILD_POOL`, which keeps running
+/// until every caller has cancelled. A computation here borrows the inputs of the call that
+/// starts it, so that call runs it (its "leader"), and the callers that join wait for its result.
+/// The computation is registered when the leader first polls it, so a registered computation is
+/// always being driven; since sub-trees nest without cycles, a leader never waits for a
+/// computation that waits for one of its own. When the leader is dropped before the
+/// computation finishes, a caller that joined it starts the computation again (Java: the
+/// joined callers keep the task running) — the result is the same, only the work is repeated.
+// Java: com/google/devtools/build/lib/concurrent/TaskDeduplicator.java:44 TaskDeduplicator
+#[derive(Default)]
+struct InFlightComputations {
+    in_flight_tasks: Mutex<HashMap<InFlightCacheKey, Arc<InFlightExecution>>>,
+}
+
+impl InFlightComputations {
+    /// `execute(key, attributes, canJoin, taskSupplier)`: the result of the ongoing computation
+    /// for `key` if `can_join` accepts its attributes, else of `task`, run by this call.
+    // Java: com/google/devtools/build/lib/concurrent/TaskDeduplicator.java:61 TaskDeduplicator.execute
+    async fn execute(
+        &self,
+        key: InFlightCacheKey,
+        attributes: InFlightAttributes,
+        task: impl std::future::Future<Output = io::Result<MerkleTreeRootOnly>>,
+    ) -> io::Result<MerkleTreeRootOnly> {
+        let mut task = Some(task);
+        loop {
+            let (execution, is_new_holder) = {
+                let mut in_flight_tasks = self.in_flight_tasks.lock();
+                match in_flight_tasks.get(&key) {
+                    Some(ongoing)
+                        if can_join(&ongoing.attributes, &attributes)
+                            && matches!(*ongoing.state.borrow(), InFlightState::Running) =>
+                    {
+                        (ongoing.clone(), false)
+                    }
+                    _ => {
+                        let execution = Arc::new(InFlightExecution {
+                            attributes,
+                            state: tokio::sync::watch::channel(InFlightState::Running).0,
+                        });
+                        in_flight_tasks.insert(key.clone(), execution.clone());
+                        (execution, true)
+                    }
+                }
+            };
+            if is_new_holder {
+                let mut leader = Leader {
+                    in_flight_tasks: &self.in_flight_tasks,
+                    key: &key,
+                    execution: &execution,
+                    finished: false,
+                };
+                let task = task.take().expect("a call runs its task at most once");
+                let result = task.await.map_err(Arc::new);
+                leader.finish(InFlightState::Done(result.clone()));
+                return result.map_err(|e| errors::shared(&e));
+            }
+            let mut receiver = execution.state.subscribe();
+            let state = receiver
+                .wait_for(|state| !matches!(state, InFlightState::Running))
+                .await
+                .map(|state| state.clone())
+                .unwrap_or(InFlightState::Abandoned);
+            match state {
+                InFlightState::Done(result) => return result.map_err(|e| errors::shared(&e)),
+                // The computation was abandoned: start it again (or join a newer one).
+                _ => continue,
+            }
+        }
+    }
+}
+
+/// The call that runs a registered computation; when it is dropped before the computation
+/// finished, the callers that joined are told so.
+struct Leader<'l> {
+    in_flight_tasks: &'l Mutex<HashMap<InFlightCacheKey, Arc<InFlightExecution>>>,
+    key: &'l InFlightCacheKey,
+    execution: &'l Arc<InFlightExecution>,
+    finished: bool,
+}
+
+impl Leader<'_> {
+    /// Publishes the outcome and removes the computation from the ongoing ones
+    /// (`inFlightTasks.remove(key, future)`).
+    fn finish(&mut self, state: InFlightState) {
+        self.finished = true;
+        {
+            let mut in_flight_tasks = self.in_flight_tasks.lock();
+            if in_flight_tasks
+                .get(self.key)
+                .is_some_and(|ongoing| Arc::ptr_eq(ongoing, self.execution))
+            {
+                in_flight_tasks.remove(self.key);
+            }
+        }
+        self.execution.state.send_replace(state);
+    }
+}
+
+impl Drop for Leader<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.finish(InFlightState::Abandoned);
+        }
+    }
+}
 
 impl MerkleTreeComputer {
     /// `new MerkleTreeComputer(digestUtil, remoteExecutionCache, buildRequestId, commandId,
@@ -488,6 +666,8 @@ impl MerkleTreeComputer {
             workspace_name: workspace_name.to_string(),
             empty_digest,
             empty_tree,
+            in_flight_computations: InFlightComputations::default(),
+            in_flight_computation_sequence: std::sync::atomic::AtomicI64::new(0),
             exec_root,
         }
     }
@@ -518,7 +698,7 @@ impl MerkleTreeComputer {
         remote_path_resolver: &dyn RemotePathResolver,
         blob_policy: BlobPolicy,
     ) -> Result<MerkleTree, SpawnCacheError> {
-        // PORT: skipped, profiling ("MerkleTreeComputer.buildForSpawn").
+        let _c = Profiler::instance().profile_info("MerkleTreeComputer.buildForSpawn");
         self.do_build_for_spawn(
             spawn,
             tool_inputs,
@@ -570,6 +750,7 @@ impl MerkleTreeComputer {
         // be retained.
         // PORT: the mapped paths are kept with the inputs (see `SortedInput`). Java's `concat`
         // (MerkleTreeComputer.java:1161) is the iterator chain.
+        // Java: com/google/devtools/build/lib/remote/merkletree/MerkleTreeComputer.java:1160 MerkleTreeComputer.concat
         let mut all_inputs: Vec<SortedInput> = spawn_inputs
             .iter()
             .chain(output_directories.iter())
@@ -613,6 +794,8 @@ impl MerkleTreeComputer {
         let artifact_path_resolver = spawn_path_resolver(spawn_execution_context, &self.exec_root);
         // PORT: Java's private `getFromFuture` (MerkleTreeComputer.java:1048) unwraps the
         // `WrappedException`s of its executor tasks; errors are `io::Error` values here.
+        // Java: com/google/devtools/build/lib/remote/merkletree/MerkleTreeComputer.java:1048 MerkleTreeComputer.getFromFuture
+        // PORT: skipped, the build's errors are `io::Error` values, which need no wrapping to cross an executor: MerkleTreeComputer.WrappedException.<init>, MerkleTreeComputer.WrappedException.unwrapAndThrow, MerkleTreeComputer.WrappedException.fillInStackTrace
         let result = get_from_future(self.build(
             all_inputs,
             &*is_tool_input,
@@ -656,7 +839,7 @@ impl MerkleTreeComputer {
         K: Borrow<PathFragment>,
         V: Borrow<Path>,
     {
-        // PORT: skipped, profiling ("MerkleTreeComputer.buildForFiles").
+        let _c = Profiler::instance().profile_info("MerkleTreeComputer.buildForFiles");
         let mut sorted_inputs: Vec<SortedInput> = inputs
             .into_iter()
             .map(|(key, value)| {
@@ -1261,8 +1444,7 @@ impl MerkleTreeComputer {
     fn compute_if_absent<'a>(
         &'a self,
         cache_key: SubTreeCacheKey,
-        // PORT: only part of Java's in-flight cache key.
-        _unmapped_exec_path: Option<&'a PathFragment>,
+        unmapped_exec_path: Option<&'a PathFragment>,
         sorted_inputs_supplier: SortedInputsSupplier<'a>,
         is_tool: bool,
         metadata_provider: &'a dyn InputMetadataProvider,
@@ -1288,13 +1470,36 @@ impl MerkleTreeComputer {
                 )));
             }
         }
-        // PORT: no in-flight deduplication; sub-trees are computed on the calling task. Java
-        // registers the task below with a `TaskDeduplicator` under the key `(cacheKey, isTool,
-        // uploadBlobs, uploadBlobs ? unmappedExecPath : null)` so that concurrent spawns with the
-        // same aggregate input share one computation and one upload; here every caller computes
-        // (and, without a persistent cache entry, uploads) the sub-tree itself. The uploads
-        // themselves are still deduplicated by the cache client.
-        Box::pin(async move {
+        // Uploading computations are kept under a separate key so that a DISCARD computation
+        // never joins one: its future only completes after the upload, whereas building the tree
+        // again only costs local work.
+        let upload_blobs = blob_policy != BlobPolicy::Discard;
+        // When the upload of a path mapped tree artifact is shared between two actions that each
+        // have that tree artifact as an input under a different unmmapped exec path,
+        // CacheNotFoundExceptions triggered by evicted remote cache entries could be reported
+        // with the wrong unmapped exec path. We currently avoid this by including the unmapped
+        // exec path in the cache key for this case. Surfacing the mapped path in CNFEs and
+        // unmapping when calling BulkTransferException.getLostArtifacts has been considered, but
+        // is far more complex and only relevant for the uncommon no-DISCARD case.
+        let key = InFlightCacheKey {
+            cache_key: cache_key.clone(),
+            is_tool,
+            upload_blobs,
+            unmapped_exec_path: if upload_blobs {
+                unmapped_exec_path.cloned()
+            } else {
+                None
+            },
+        };
+        // The sequence number is claimed before the computation is registered, so every
+        // computation that is already ongoing at this point has a lower one.
+        let attributes = InFlightAttributes {
+            blob_policy,
+            sequence_number: self
+                .in_flight_computation_sequence
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+        };
+        let build_merkle_tree_task = async move {
             // A concurrent computation may have completed and populated the persistent cache
             // after this one had already passed the check above. Recheck it to avoid unnecessary
             // work.
@@ -1348,7 +1553,11 @@ impl MerkleTreeComputer {
                 }
             });
             Ok::<MerkleTreeRootOnly, io::Error>(merkle_tree.root().clone())
-        })
+        };
+        Box::pin(
+            self.in_flight_computations
+                .execute(key, attributes, build_merkle_tree_task),
+        )
     }
 }
 
@@ -1386,7 +1595,9 @@ impl ChildActionInput {
     }
 }
 
+// PORT: skipped, `ActionInput::get_exec_path_string` (the trait default) is the string of `get_exec_path`: MerkleTreeComputer.ChildActionInput.getExecPathString, MerkleTreeComputer.PathActionInput.getExecPathString
 impl ActionInput for ChildActionInput {
+    // Java: com/google/devtools/build/lib/remote/merkletree/MerkleTreeComputer.java:420 MerkleTreeComputer.ChildActionInput.getExecPath
     fn get_exec_path(&self) -> &PathFragment {
         &self.exec_path
     }
@@ -1416,12 +1627,14 @@ impl PathActionInput {
         PathActionInput { path }
     }
 
+    // Java: com/google/devtools/build/lib/remote/merkletree/MerkleTreeComputer.java:454 MerkleTreeComputer.PathActionInput.getPath
     fn get_path(&self) -> &Path {
         &self.path
     }
 }
 
 impl ActionInput for PathActionInput {
+    // Java: com/google/devtools/build/lib/remote/merkletree/MerkleTreeComputer.java:444 MerkleTreeComputer.PathActionInput.getExecPath
     fn get_exec_path(&self) -> &PathFragment {
         self.path.as_fragment()
     }
@@ -1550,9 +1763,11 @@ impl EmptyInputDirectory {
 }
 
 impl ActionInput for EmptyInputDirectory {
+    // Java: com/google/devtools/build/lib/remote/merkletree/MerkleTreeComputer.java:1190 MerkleTreeComputer.EmptyInputDirectory.getExecPathString
     fn get_exec_path_string(&self) -> String {
         self.output_dir.get_exec_path_string()
     }
+    // Java: com/google/devtools/build/lib/remote/merkletree/MerkleTreeComputer.java:1195 MerkleTreeComputer.EmptyInputDirectory.getExecPath
     fn get_exec_path(&self) -> &PathFragment {
         self.output_dir.get_exec_path()
     }

@@ -1055,3 +1055,49 @@ Each entry: date, decision, why, who decided.
   ten runs, `PlatformMappingFunction.createFailureDetail`. One Fable reviewer started at
   `9266a37`: rewinding round 4 (IS-2, IS-3, and the evaluator changes that are in the commit)
   and remote round 10 (J1). Root.
+- 2026-12-03, 15:04. Checkpoint 50 in server mode (`blaze-9266a37-daemon`, 14:07 to
+  14:56, against v2): 195 of 213 targets, 2,794 of 2,891 functions, 97 lost, 0 absent;
+  `compare check` NOT met (one OOM kill under the run's MemoryMax), so the label stands
+  behind no figure. Against the bridge run of `8ecc520` in the same mode 62 functions
+  regressed and 19 were gained. The regression is a crash: 106 "Server terminated abruptly"
+  in 48 logs (none at `8ecc520`), 6 Starlark panics on a frame-slot assertion and 4 on
+  "!self.is_forward()", during analysis of Java targets in a server that has already run a
+  build; all 10 functions of `bazel_java_test` and of its three toolchain variants fail, 8 of
+  `path_mapping_test`. Suspects: the release of frozen Starlark heaps per owner (D7, in
+  checkpoints 48 to 50) and the interpreter patches 0070-0074 (checkpoint 50 holds their
+  half-done state at the cut-off). Both owners are put on it first; the one-process run of
+  checkpoint 50 is cancelled (root stopped the driver), since a figure of a crashing binary
+  directs nothing; both modes are measured again on a checkpoint with the fix. Root's rule
+  from this: a referee guard on brotli and re2 does not exercise a second build in one server
+  with changed options; the reuse check gets such a scenario with the fix. Rulings for the
+  debugger: a name newly bound by a debugger statement in a frozen module goes into a
+  per-command shared table; rebinding an existing global of a frozen module, which Blaze
+  cannot show to running code, is answered with an error to the client (declared deviation)
+  and binds nothing. `d[1, 2]` (a tuple key without parentheses) is interpreter patch 0080.
+  Step counting landed as patch 0074; the server thread wires the flag and the records and
+  measures the cost before counting becomes unconditional. Root.
+- 2026-12-03, 15:05. Reviews at `9266a37`: remote round 10 PASS (J1 closed: the
+  answered channel returns to the pool, uploads take channels in call order, the pool follows
+  Netty's on idle order, new connections, the pending queue, the limit and timeouts; the
+  reviewer's ten-run distribution: oracle 10/0/0, Blaze 9/1/0); four non-blocking findings to
+  the remote thread. Rewinding round 4 STOP on EV-1: the new claim in `register_done_deps`
+  can make a thread wait on a key it claimed itself, or two threads wait on each other, when
+  a node finds two or more undone deps (Java enqueues and waits for nothing); IS-2 and IS-3
+  are closed, the other evaluator changes read faithful. EV-1 is with the rewinding thread
+  ahead of everything else. Root.
+- 2026-12-03, 15:15. The interpreter-patch owner shows its patches are not the cause of
+  the checkpoint-50 crashes (its diff in that window allocates no slot; the failing runs had
+  no debugger and no step counting; a mixed-settings test passes); the heap release per owner
+  remains the suspect, with the incremental thread. The analysis thread reports Skymeld S1-1
+  fixed (`AnalysisPhaseStartedEvent` ported and posted at the start of `BuildView.update`;
+  `numAnalyses` equal to the oracle's in 14 server-mode cases), the build-metrics event posted
+  for every command (21 of 22 MetricsCollector tests pass; one waits on a kept-graph node
+  count, 575 against 612), native providers P-1 to P-5 and seven more differences found in
+  its pass over all native infos (two probes equal to the oracle), materializers M-1, M-2,
+  M-4 (M-3 shown to be Java's behaviour too; accepted), and `ctx.actions.map_directory`
+  ported (11 tests pass, 5 ignored; build, prints, outputs and aquery equal to the oracle).
+  Open and assigned: `transition.and_then` (unported, reachable) to the analysis thread; a
+  function's declaration location to the interpreter-patch owner as patch 0081. The
+  rewinding thread emptied `blaze_skyframe/src/evaluator.rs` by a script error for some
+  minutes and restored it; root compared the file with the checkpoint job's snapshot taken
+  just before (`7ef37fd`): identical. Root.

@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use blaze_cmdline::{Label, PackageIdentifier};
 use blaze_events::ExtendedEventHandler;
+use blaze_packages::aspect::Aspect;
 use blaze_packages::attribute::Attribute;
 use blaze_packages::attribute::dependency_filter::DependencyFilter;
-use blaze_packages::rule_class::AspectDetails;
 use blaze_packages::target::Target;
 use blaze_query_engine::InterruptedException;
 use indexmap::{IndexMap, IndexSet};
@@ -40,7 +40,7 @@ impl PreciseAspectResolver {
     // Java: com/google/devtools/build/lib/query2/query/aspectresolvers/PreciseAspectResolver.java:84 PreciseAspectResolver.hasDepThatSatisfies
     fn has_dep_that_satisfies(
         &self,
-        aspect: &AspectDetails,
+        aspect: &Aspect,
         label_deps: &[Label],
     ) -> Result<bool, InterruptedException> {
         for to_label in label_deps {
@@ -112,8 +112,8 @@ fn group_by_attribute(transitions: Vec<(Attribute, Label)>) -> Vec<(Attribute, V
 impl AspectResolver for PreciseAspectResolver {
     /// PORT: java-hash-order. `rule.getTransitions` is a `HashMultimap` keyed by `Attribute`
     /// (whose hash is a precomputed field); Blaze visits the attributes in the order
-    /// blaze_packages' `Rule::get_transitions` returns them. Aspects are keyed by name, as in
-    /// `ConservativeAspectResolver`.
+    /// blaze_packages' `Rule::get_transitions` returns them. Aspects are keyed by aspect
+    /// equality (class and parameters), as Java's `LinkedHashMap<Aspect, ...>`.
     // Java: com/google/devtools/build/lib/query2/query/aspectresolvers/PreciseAspectResolver.java:54 PreciseAspectResolver.computeAspectDependencies
     fn compute_aspect_dependencies(
         &self,
@@ -127,15 +127,18 @@ impl AspectResolver for PreciseAspectResolver {
             return Ok(Vec::new());
         }
 
-        let mut results: IndexMap<String, (AspectDetails, AttributeLabels)> = IndexMap::new();
+        let mut results: IndexMap<Aspect, AttributeLabels> = IndexMap::new();
         let transitions =
             group_by_attribute(rule.get_transitions(&DependencyFilter::no_nodep_attributes()));
         for (attribute, labels) in &transitions {
-            for aspect in aspects::get_aspects(attribute) {
-                if self.has_dep_that_satisfies(aspect, labels)? {
+            for aspect in aspects::get_aspects(attribute, rule) {
+                if self.has_dep_that_satisfies(&aspect, labels)? {
                     let mut attribute_labels: AttributeLabels = IndexMap::new();
                     for (aspect_attribute, label) in
-                        aspects::label_deps_from_all_attributes_of_aspect(aspect, dependency_filter)
+                        aspects::label_deps_from_all_attributes_of_aspect(
+                            &aspect,
+                            dependency_filter,
+                        )
                     {
                         attribute_labels
                             .entry(aspect_attribute.get_name().to_owned())
@@ -144,15 +147,12 @@ impl AspectResolver for PreciseAspectResolver {
                             .insert(label);
                     }
                     if !attribute_labels.is_empty() {
-                        results.insert(
-                            aspect.get_name().to_owned(),
-                            (aspect.clone(), attribute_labels),
-                        );
+                        results.insert(aspect, attribute_labels);
                     }
                 }
             }
         }
-        Ok(results.into_values().collect())
+        Ok(results.into_iter().collect())
     }
 
     // Java: com/google/devtools/build/lib/query2/query/aspectresolvers/PreciseAspectResolver.java:118 PreciseAspectResolver.computeBuildFileDependencies
@@ -175,10 +175,12 @@ impl AspectResolver for PreciseAspectResolver {
 
             // ...figure out which direct dependencies can possibly have aspects attached to
             // them...
+            let filter_rule = rule.clone();
             let deps_with_possible_aspects =
-                rule.get_transitions(&DependencyFilter::new(|_info_provider, attribute| {
-                    for aspect_with_parameters in aspects::get_aspects(attribute) {
-                        if !aspects::aspect_definition_attributes_is_empty(aspect_with_parameters) {
+                rule.get_transitions(&DependencyFilter::new(move |_info_provider, attribute| {
+                    for aspect_with_parameters in aspects::get_aspects(attribute, &filter_rule) {
+                        if !aspects::aspect_definition_attributes_is_empty(&aspect_with_parameters)
+                        {
                             return true;
                         }
                     }

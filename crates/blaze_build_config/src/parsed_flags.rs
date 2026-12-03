@@ -19,6 +19,7 @@ use crate::build_configuration_key::BuildConfigurationKey;
 use crate::build_options::{BuildOptions, BuildOptionsBuilder, StarlarkOptionValue};
 use crate::fragment_options_class::FragmentOptionsClass;
 
+// PORT: skipped, a struct key (its SkyFunctionName is the registered function; no interning) and no remote analysis caching (deserialization is not ported): ParsedFlagsValue.Key.functionName, ParsedFlagsValue.Key.getSkyKeyInterner, ParsedFlagsValue.createForDeserialization
 // Java: com/google/devtools/build/lib/skyframe/config/ParsedFlagsValue.java:47 ParsedFlagsValue.Key
 /// Key for [`ParsedFlagsValue`] based on the raw flags.
 #[derive(Clone, PartialEq, Eq, Hash)]

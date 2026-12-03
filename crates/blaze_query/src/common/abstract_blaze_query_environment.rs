@@ -453,7 +453,15 @@ impl OutputFormatterCallback<Target> for EmptinessSensingCallback<'_> {
     }
 
     fn close(&self, fail_fast: bool) -> Result<(), OutputFormatterError> {
-        // PORT: the "Saw %d targets in the output" log line is skipped (logging).
+        // Java: com/google/devtools/build/lib/query2/common/AbstractBlazeQueryEnvironment.java:417 AbstractBlazeQueryEnvironment.EmptinessSensingCallback.close
+        blaze_util::server_logger::info(
+            "com.google.devtools.build.lib.query2.common.AbstractBlazeQueryEnvironment$EmptinessSensingCallback",
+            "close",
+            &format!(
+                "Saw {} targets in the output",
+                self.num_targets.load(Ordering::SeqCst)
+            ),
+        );
         self.callback.close(fail_fast)
     }
 
@@ -478,6 +486,7 @@ pub fn evaluate_query_internal(
         num_targets: AtomicI32::new(0),
         io_exception: IoExceptionSlot::new(),
     };
+    let start_time = current_time_millis();
     // In the --nokeep_going case, errors are reported in the order in which the patterns are
     // specified; using a linked hash set here makes sure that the left-most error is reported.
     let mut target_pattern_set: indexmap::IndexSet<String> = indexmap::IndexSet::new();
@@ -540,7 +549,15 @@ pub fn evaluate_query_internal(
     if let Some(io_exn) = io_exn {
         return Err(EvaluateQueryError::Io(io_exn));
     }
-    // PORT: the "Spent %d milliseconds evaluating query" log line is skipped (logging).
+    // Java: com/google/devtools/build/lib/query2/common/AbstractBlazeQueryEnvironment.java:203 AbstractBlazeQueryEnvironment.evaluateQueryInternal
+    let elapsed_time = current_time_millis() - start_time;
+    if elapsed_time > 1 {
+        blaze_util::server_logger::info(
+            "com.google.devtools.build.lib.query2.common.AbstractBlazeQueryEnvironment",
+            "evaluateQueryInternal",
+            &format!("Spent {elapsed_time} milliseconds evaluating query"),
+        );
+    }
 
     let event_handler = &base.event_handler;
     if event_handler.has_errors() {
@@ -735,4 +752,12 @@ pub fn transitive_load_files(
         })?;
     }
     callback.process(&result)
+}
+
+/// `System.currentTimeMillis()`.
+fn current_time_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }

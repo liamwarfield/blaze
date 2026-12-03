@@ -220,6 +220,7 @@ fn java_to_string(value: &AttrValue) -> String {
     }
     match value {
         AttrValue::Int(i) => i.to_string(),
+        AttrValue::WideInt(i) => i.to_string(),
         AttrValue::String(s) => s.clone(),
         AttrValue::Bool(b) => b.to_string(),
         AttrValue::Label(l) => l.to_string(),

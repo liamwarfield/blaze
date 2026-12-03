@@ -355,4 +355,13 @@ impl fmt::Display for ConfigFeatureFlagTransitionFactoryValue {
 }
 
 #[starlark_value(type = "transition")]
-impl<'v> StarlarkValue<'v> for ConfigFeatureFlagTransitionFactoryValue {}
+impl<'v> StarlarkValue<'v> for ConfigFeatureFlagTransitionFactoryValue {
+    // ConfigurationTransitionApi: `and_then`.
+    fn get_methods() -> Option<&'static starlark::environment::Methods> {
+        Some(blaze_config::composed_configuration_transition::transition_api_methods_static())
+    }
+
+    fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
+        demand.provide_value(blaze_config::composed_configuration_transition::TransitionApiMarker);
+    }
+}

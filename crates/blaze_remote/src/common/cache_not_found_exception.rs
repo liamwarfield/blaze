@@ -64,16 +64,19 @@ impl CacheNotFoundException {
     }
 
     /// `getMissingDigest()`.
+    // Java: com/google/devtools/build/lib/remote/common/CacheNotFoundException.java:56 CacheNotFoundException.getMissingDigest
     pub fn get_missing_digest(&self) -> &Digest {
         &self.missing_digest
     }
 
     /// `getExecPath()`.
+    // Java: com/google/devtools/build/lib/remote/common/CacheNotFoundException.java:60 CacheNotFoundException.getExecPath
     pub fn get_exec_path(&self) -> Option<&PathFragment> {
         self.exec_path.as_ref()
     }
 
     /// `getFilename()`.
+    // Java: com/google/devtools/build/lib/remote/common/CacheNotFoundException.java:65 CacheNotFoundException.getFilename
     pub fn get_filename(&self) -> Option<&str> {
         self.filename.as_deref()
     }

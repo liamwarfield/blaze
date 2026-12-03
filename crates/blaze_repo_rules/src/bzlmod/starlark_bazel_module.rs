@@ -96,6 +96,17 @@ pub(crate) fn alloc_frozen_attribute_value(
                 })
                 .collect::<Vec<(FrozenValue, FrozenValue)>>(),
         )),
+        // A tag attribute's `configuration_field` default.
+        AttributeValue::Other { type_name, .. }
+            if type_name == crate::attr_values::LATE_BOUND_DEFAULT_TYPE =>
+        {
+            heap.alloc(crate::attr_values::StoredLateBoundDefault)
+        }
+        // The values of a TypeCheckedTag are type-checked native values (Attribute.valueToStarlark).
+        AttributeValue::Other { repr, type_name } => blaze_util::unported!(
+            "TypeCheckedTag.create",
+            "a {type_name} value {repr} that passed the tag's type check"
+        ),
     }
 }
 

@@ -10,6 +10,7 @@ use std::io;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use blaze_collect::NestedSet;
 use blaze_events::{Clock, ExtendedEventHandler, Postable};
 use blaze_vfs::{FileSystemRef, Path};
 use indexmap::IndexMap;
@@ -136,6 +137,13 @@ pub trait ActionExecutionContext: ActionContextRegistry {
 
     /// `getInputMetadataProvider()`.
     fn get_input_metadata_provider(&self) -> &dyn InputMetadataProvider;
+
+    /// [`ActionExecutionContext::get_input_metadata_provider`] as a shared reference, for an
+    /// event that keeps it (`SpawnExecutedEvent`); `None` when the context's provider is not
+    /// shared.
+    fn get_shared_input_metadata_provider(&self) -> Option<Arc<dyn InputMetadataProvider>> {
+        None
+    }
 
     /// `getActionFileSystem()`: `None` unless an action file system is in use.
     // Java: com/google/devtools/build/lib/actions/ActionExecutionContext.java:376 ActionExecutionContext.getActionFileSystem
@@ -432,6 +440,7 @@ pub trait ImportantOutputHandler: Send + Sync {
     /// `processOutputsAndGetLostArtifacts(importantOutputs, metadataProvider)`.
     /// `runfiles_tree_artifacts` are the artifacts of `metadataProvider.getRunfilesTrees()`, in
     /// order.
+    // PORT: skipped, no caller at the pin (only implementations): ImportantOutputHandler.processRunfilesAndGetLostArtifacts, ImportantOutputHandler.processTestOutputs, ImportantOutputHandler.processWorkspaceStatusOutputs, ImportantOutputHandler.processTooLargeStdoutErr
     // Java: com/google/devtools/build/lib/actions/ImportantOutputHandler.java:68 ImportantOutputHandler.processOutputsAndGetLostArtifacts
     fn process_outputs_and_get_lost_artifacts(
         &self,
@@ -451,6 +460,7 @@ pub enum ImportantOutputError {
 
 /// `ImportantOutputHandler.ImportantOutputException`.
 // Java: com/google/devtools/build/lib/actions/ImportantOutputHandler.java:163 ImportantOutputHandler.ImportantOutputException
+// PORT: skipped, the fields are read directly (the detailed exit code is DetailedExitCode::of(failure_detail) where it is thrown): ImportantOutputHandler.ImportantOutputException.getFailureDetail, ImportantOutputHandler.ImportantOutputException.getDetailedExitCode
 #[derive(Debug, Clone)]
 pub struct ImportantOutputException {
     pub message: String,
@@ -761,18 +771,41 @@ pub fn is_no_cache(cache: &Arc<dyn SpawnCache>) -> bool {
 ///
 /// PORT: Java keeps references to the spawn, its input metadata provider, action file system and
 /// `FileOutErr`; a posted value must own its data here, so the event keeps the parts of the spawn
-/// and its owning action that consumers read (mnemonic, owner, primary output, progress message).
+/// and its owning action that consumers read (mnemonic, owner, primary output, progress message,
+/// `prettyPrint()`, the spawn's input and output files) and the input metadata provider when the
+/// context has a shared one (`ActionExecutionContext::get_shared_input_metadata_provider`).
 // Java: com/google/devtools/build/lib/actions/SpawnExecutedEvent.java:25 SpawnExecutedEvent
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SpawnExecutedEvent {
     spawn_mnemonic: String,
     action_owner: ActionOwner,
     action_mnemonic: String,
     action_progress_message: Option<String>,
     action_primary_output: ActionInputRef,
+    /// `getSpawn().getResourceOwner().prettyPrint()`.
+    action_pretty_print: String,
+    /// `getSpawn().getInputFiles()`.
+    spawn_input_files: NestedSet<ActionInputRef>,
+    /// `getSpawn().getOutputFiles()`.
+    spawn_output_files: Vec<ActionInputRef>,
+    /// `getInputMetadataProvider()`.
+    input_metadata_provider: Option<Arc<dyn InputMetadataProvider>>,
     result: SpawnResult,
     start_time_instant: SystemTime,
     spawn_identifier: Option<String>,
+}
+
+impl std::fmt::Debug for SpawnExecutedEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SpawnExecutedEvent")
+            .field("spawn_mnemonic", &self.spawn_mnemonic)
+            .field("action_owner", &self.action_owner)
+            .field("action_primary_output", &self.action_primary_output)
+            .field("result", &self.result)
+            .field("start_time_instant", &self.start_time_instant)
+            .field("spawn_identifier", &self.spawn_identifier)
+            .finish_non_exhaustive()
+    }
 }
 
 impl SpawnExecutedEvent {
@@ -792,6 +825,10 @@ impl SpawnExecutedEvent {
             action_mnemonic: owner.get_mnemonic(),
             action_progress_message: owner.get_progress_message(),
             action_primary_output: owner.get_primary_output(),
+            action_pretty_print: owner.pretty_print(),
+            spawn_input_files: spawn.get_input_files().clone(),
+            spawn_output_files: spawn.get_output_files().to_vec(),
+            input_metadata_provider: None,
             result,
             start_time_instant,
             spawn_identifier,
@@ -839,6 +876,31 @@ impl SpawnExecutedEvent {
     // Java: com/google/devtools/build/lib/actions/SpawnExecutedEvent.java:88 SpawnExecutedEvent.getSpawnIdentifier
     pub fn get_spawn_identifier(&self) -> Option<&str> {
         self.spawn_identifier.as_deref()
+    }
+    /// The `inputMetadataProvider` argument of the constructor.
+    pub fn with_input_metadata_provider(
+        mut self,
+        input_metadata_provider: Option<Arc<dyn InputMetadataProvider>>,
+    ) -> SpawnExecutedEvent {
+        self.input_metadata_provider = input_metadata_provider;
+        self
+    }
+    /// `getInputMetadataProvider()`.
+    // Java: com/google/devtools/build/lib/actions/SpawnExecutedEvent.java:57 SpawnExecutedEvent.getInputMetadataProvider
+    pub fn get_input_metadata_provider(&self) -> Option<&Arc<dyn InputMetadataProvider>> {
+        self.input_metadata_provider.as_ref()
+    }
+    /// `getActionMetadata().prettyPrint()`.
+    pub fn get_action_pretty_print(&self) -> &str {
+        &self.action_pretty_print
+    }
+    /// `getSpawn().getInputFiles()`.
+    pub fn get_spawn_input_files(&self) -> &NestedSet<ActionInputRef> {
+        &self.spawn_input_files
+    }
+    /// `getSpawn().getOutputFiles()`.
+    pub fn get_spawn_output_files(&self) -> &[ActionInputRef] {
+        &self.spawn_output_files
     }
 }
 

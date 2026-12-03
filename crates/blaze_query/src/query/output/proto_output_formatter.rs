@@ -433,7 +433,8 @@ impl TargetProtoConverter {
                                 /* explicitly_specified= */ false,
                                 /* encode_boolean_and_tri_state_as_integer_and_string= */
                                 true,
-                                /* source_aspect= */ Some(aspect.get_name()),
+                                /* source_aspect= */
+                                Some(aspect.get_aspect_class().get_name()),
                                 state.include_attribute_source_aspects,
                                 label_printer,
                             );

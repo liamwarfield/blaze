@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use parking_lot::Mutex;
 
 /// Reentrant wall clock stopwatch and grpc interceptor for network waits.
+// PORT: skipped, a debugging string; no message or log prints a NetworkTime: NetworkTime.toString
 // Java: com/google/devtools/build/lib/remote/common/NetworkTime.java:23 NetworkTime
 #[derive(Debug, Default)]
 pub struct NetworkTime {

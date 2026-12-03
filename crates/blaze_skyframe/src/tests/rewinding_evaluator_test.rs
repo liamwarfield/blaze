@@ -333,3 +333,242 @@ fn rewind_transitive_dep() {
     assert_eq!(sorted(ev.get_direct_deps(&mid)), vec!["bottom".to_string()]);
     assert_eq!(rdeps(&ev, &bottom), vec!["mid".to_string()]);
 }
+
+// ---------------------------------------------------------------------------------------------
+// PORT: Blaze only (review EV-1, rewinding round 4). A function reads deps as done and the
+// registration of its deps finds them dirty: another node rewound them in between (Java:
+// `maybeHandleUndoneDepForDoneEntry`, BUILDING_PARENT_FOUND_UNDONE_CHILD). Java enqueues each dep
+// that needs scheduling and waits for nothing; the blocking engine evaluates them in the
+// registering thread, and no thread may wait on a dep it claimed but has not started.
+
+/// How often each case runs, and how long one run may take before it counts as a hang.
+const EV1_RUNS: usize = 30;
+const EV1_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Runs `f` on its own thread; a run that does not end within [`EV1_TIMEOUT`] fails the test
+/// (the hung threads are left behind; the test binary exits regardless).
+fn with_timeout(what: String, f: impl FnOnce() + Send + 'static) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)));
+    });
+    match rx.recv_timeout(EV1_TIMEOUT) {
+        Ok(Ok(())) => {}
+        Ok(Err(panic)) => std::panic::resume_unwind(panic),
+        Err(_) => panic!("{what}: no result after {EV1_TIMEOUT:?} (hang)"),
+    }
+}
+
+/// What a concurrent rewind does to each child (`dirtyRewindGraphAndResetEntry`): marks the done
+/// node dirty with `DirtyType.REWIND`.
+fn rewind_done_nodes(ev: &Evaluator, keys: &[SkyKey]) {
+    use crate::node_entry::NodeEntry as _;
+    for key in keys {
+        let node = ev.graph.get_if_present(key).expect("a node");
+        let mut state = node.lock();
+        assert!(
+            state
+                .entry
+                .mark_dirty(crate::node_entry::DirtyType::Rewind)
+                .is_some(),
+            "{key:?} was done"
+        );
+        state.refresh_snapshot();
+    }
+}
+
+/// Blocks until `cond` holds (each check 1 ms apart), failing after [`EV1_TIMEOUT`].
+fn await_condition(what: &str, cond: impl Fn() -> bool) {
+    let start = std::time::Instant::now();
+    while !cond() {
+        assert!(start.elapsed() < EV1_TIMEOUT, "{what}: not reached");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// The evaluator of a case, reachable from the functions (which rewind nodes and watch their
+/// state).
+type EvSlot = Arc<std::sync::OnceLock<std::sync::Weak<Evaluator>>>;
+
+fn ev_of(slot: &EvSlot) -> Arc<Evaluator> {
+    slot.get()
+        .and_then(std::sync::Weak::upgrade)
+        .expect("the evaluator")
+}
+
+fn undone_child(parent: &SkyKey, child: &SkyKey) -> InconsistencyData {
+    InconsistencyData {
+        key: parent.clone(),
+        other_keys: Some(vec![child.clone()]),
+        inconsistency: Inconsistency::BuildingParentFoundUndoneChild,
+    }
+}
+
+/// `top` reads `a` and `b` as done, and they are rewound before its deps are registered (once).
+/// Returns the flag that tells the rewind is over.
+fn set_top_rewinding_a_and_b(
+    builders: &Builders,
+    slot: &EvSlot,
+    a: &SkyKey,
+    b: &SkyKey,
+) -> Arc<AtomicBool> {
+    let (slot, a, b) = (slot.clone(), a.clone(), b.clone());
+    let rewound = AtomicBool::new(false);
+    let rewind_over = Arc::new(AtomicBool::new(false));
+    let result = rewind_over.clone();
+    builders.set("top", move |env| {
+        let a_value = env.get_value_dyn(&a)?;
+        let b_value = env.get_value_dyn(&b)?;
+        let (Some(a_value), Some(b_value)) = (a_value, b_value) else {
+            return Ok(None);
+        };
+        if !rewound.swap(true, Ordering::SeqCst) {
+            rewind_done_nodes(&ev_of(&slot), &[a.clone(), b.clone()]);
+            rewind_over.store(true, Ordering::SeqCst);
+        }
+        Ok(Some(
+            Arc::new(format!("{}+{}", string_of(&a_value), string_of(&b_value))) as SkyValue,
+        ))
+    });
+    result
+}
+
+/// Blocks until the registration of `top`'s deps has claimed `b` after its rewind (or someone
+/// has evaluated it since).
+fn await_b_claimed(slot: &EvSlot, b: &SkyKey, rewind_over: &AtomicBool) {
+    let ev = ev_of(slot);
+    let b_node = ev.graph.get_if_present(b).expect("b");
+    await_condition("b claimed", || {
+        let state = b_node.lock();
+        rewind_over.load(Ordering::SeqCst) && (state.owner.is_some() || state.outcome.is_some())
+    });
+}
+
+/// Self-wait: the registration finds two undone deps, `a` then `b`, and `a` depends on `b`. The
+/// thread evaluating `a` needs `b`, which the same registration claimed and has not started.
+#[test]
+fn undone_deps_found_at_registration_first_depends_on_second() {
+    for run in 0..EV1_RUNS {
+        with_timeout(format!("self-wait run {run}"), || {
+            let builders = Arc::new(Builders::default());
+            let receiver = Arc::new(RecordingReceiver::default());
+            let slot: EvSlot = Arc::default();
+            let (top, a, b) = (r("top"), r("a"), r("b"));
+            builders.set_constant("b", "bVal");
+            {
+                let b = b.clone();
+                builders.set("a", move |env| {
+                    Ok(env
+                        .get_value_dyn(&b)?
+                        .map(|v| Arc::new(format!("a({})", string_of(&v))) as SkyValue))
+                });
+            }
+            set_top_rewinding_a_and_b(&builders, &slot, &a, &b);
+            let ev = Arc::new(evaluator(builders, receiver.clone()));
+            slot.set(Arc::downgrade(&ev)).expect("set once");
+
+            assert_eq!(
+                result_of(&eval(&ev, false, 2, std::slice::from_ref(&a)), &a),
+                "a(bVal)"
+            );
+            let result = eval(&ev, false, 2, std::slice::from_ref(&top));
+
+            assert_eq!(result_of(&result, &top), "a(bVal)+bVal");
+            let recorded = receiver.0.lock().clone();
+            assert!(recorded.contains(&undone_child(&top, &a)), "{recorded:?}");
+            assert!(recorded.contains(&undone_child(&top, &b)), "{recorded:?}");
+        });
+    }
+}
+
+/// Cross-wait: the registration of `top`'s deps (thread 1) claims `a` and `b`; `c`, a root on
+/// thread 2, needs `b` while thread 1 evaluates `a`, which needs `c`. Waiting on `b`'s unstarted
+/// claim would block both threads.
+#[test]
+fn undone_dep_found_at_registration_needed_by_another_thread() {
+    for run in 0..EV1_RUNS {
+        with_timeout(format!("cross-wait run {run}"), || {
+            let builders = Arc::new(Builders::default());
+            let receiver = Arc::new(RecordingReceiver::default());
+            let slot: EvSlot = Arc::default();
+            let (top, a, b, c) = (r("top"), r("a"), r("b"), r("c"));
+            let second_build = Arc::new(AtomicBool::new(false));
+            let c_started = Arc::new(AtomicBool::new(false));
+            builders.set_constant("b", "bVal");
+            {
+                let (c, second_build, c_started) =
+                    (c.clone(), second_build.clone(), c_started.clone());
+                builders.set("a", move |env| {
+                    if !second_build.load(Ordering::SeqCst) {
+                        return Ok(Some(Arc::new("aVal".to_string()) as SkyValue));
+                    }
+                    // `c` is being evaluated by the other thread.
+                    await_condition("c started", || c_started.load(Ordering::SeqCst));
+                    Ok(env
+                        .get_value_dyn(&c)?
+                        .map(|v| Arc::new(format!("a({})", string_of(&v))) as SkyValue))
+                });
+            }
+            let rewind_over = set_top_rewinding_a_and_b(&builders, &slot, &a, &b);
+            {
+                let (slot, b, c_started) = (slot.clone(), b.clone(), c_started.clone());
+                builders.set("c", move |env| {
+                    c_started.store(true, Ordering::SeqCst);
+                    await_b_claimed(&slot, &b, &rewind_over);
+                    Ok(env
+                        .get_value_dyn(&b)?
+                        .map(|v| Arc::new(format!("c({})", string_of(&v))) as SkyValue))
+                });
+            }
+            let ev = Arc::new(evaluator(builders, receiver.clone()));
+            slot.set(Arc::downgrade(&ev)).expect("set once");
+
+            let first = eval(&ev, false, 2, &[a.clone(), b.clone()]);
+            assert_eq!(result_of(&first, &a), "aVal");
+            second_build.store(true, Ordering::SeqCst);
+            let result = eval(&ev, false, 2, &[top.clone(), c.clone()]);
+
+            assert_eq!(result_of(&result, &c), "c(bVal)");
+            assert_eq!(result_of(&result, &top), "a(c(bVal))+bVal");
+            let recorded = receiver.0.lock().clone();
+            assert!(recorded.contains(&undone_child(&top, &a)), "{recorded:?}");
+            assert!(recorded.contains(&undone_child(&top, &b)), "{recorded:?}");
+        });
+    }
+}
+
+/// The original race (rewinding round 4, R4-B): another thread requests a dep that the
+/// registration of a node's deps found needing scheduling, before the registering thread starts
+/// it. The dep must have an owner then (Java: it is enqueued; the request waits for it), not
+/// look in flight from an earlier evaluation.
+#[test]
+fn undone_dep_found_at_registration_requested_before_it_starts() {
+    for run in 0..EV1_RUNS {
+        with_timeout(format!("race run {run}"), || {
+            let builders = Arc::new(Builders::default());
+            let receiver = Arc::new(RecordingReceiver::default());
+            let slot: EvSlot = Arc::default();
+            let (top, a, b, c) = (r("top"), r("a"), r("b"), r("c"));
+            builders.set_constant("a", "aVal");
+            builders.set_constant("b", "bVal");
+            let rewind_over = set_top_rewinding_a_and_b(&builders, &slot, &a, &b);
+            {
+                let (slot, b) = (slot.clone(), b.clone());
+                builders.set("c", move |env| {
+                    await_b_claimed(&slot, &b, &rewind_over);
+                    Ok(env
+                        .get_value_dyn(&b)?
+                        .map(|v| Arc::new(format!("c({})", string_of(&v))) as SkyValue))
+                });
+            }
+            let ev = Arc::new(evaluator(builders, receiver.clone()));
+            slot.set(Arc::downgrade(&ev)).expect("set once");
+
+            eval(&ev, false, 2, &[a.clone(), b.clone()]);
+            let result = eval(&ev, false, 2, &[top.clone(), c.clone()]);
+
+            assert_eq!(result_of(&result, &c), "c(bVal)");
+            assert_eq!(result_of(&result, &top), "aVal+bVal");
+        });
+    }
+}

@@ -143,15 +143,57 @@ pub fn build_driver_key_hash_code(
     ]))
 }
 
-/// `HashMap.hash(key)`: the hash code with its high half spread into the low half.
-// Java: java/util/HashMap.java HashMap.hash
-fn spread(h: i32) -> u32 {
-    let h = h as u32;
-    h ^ (h >> 16)
+/// The `hashCode()` that AutoValue generates: `h = 1; h *= 1000003; h ^= p.hashCode()` for each
+/// property, in the order of the generated constructor's parameters.
+fn auto_value_hash(hashes: &[i32]) -> i32 {
+    let mut h: i32 = 1;
+    for p in hashes {
+        h = h.wrapping_mul(1_000_003);
+        h ^= *p;
+    }
+    h
+}
+
+/// `TargetCompletionKey.hashCode()` (AutoValue; properties `topLevelArtifactContext`,
+/// `actionLookupKey`, `willTest`), or `None` when the key is not a `ConfiguredTargetKey`.
+// Java: com/google/devtools/build/lib/skyframe/TargetCompletionValue.java:55 TargetCompletionKey.create
+pub fn target_completion_key_hash_code(
+    key: &blaze_sky_exec::keys::TargetCompletionKey,
+    flags: &TopLevelArtifactContextFlags,
+) -> Option<i32> {
+    let ct_key = key
+        .action_lookup_key
+        .as_any()
+        .downcast_ref::<ConfiguredTargetKey>()?;
+    Some(auto_value_hash(&[
+        top_level_artifact_context_hash_code(flags, &key.output_groups),
+        configured_target_key_hash_code(ct_key),
+        boolean_hash_code(key.will_test),
+    ]))
+}
+
+/// `TestCompletionKey.hashCode()` (AutoValue; properties `configuredTargetKey`,
+/// `topLevelArtifactContext`, `exclusiveTesting`), or `None` when the key is not a
+/// `ConfiguredTargetKey`.
+// Java: com/google/devtools/build/lib/skyframe/TestCompletionValue.java:64 TestCompletionKey.create
+pub fn test_completion_key_hash_code(
+    key: &blaze_sky_exec::keys::TestCompletionKey,
+    flags: &TopLevelArtifactContextFlags,
+) -> Option<i32> {
+    let ct_key = key
+        .configured_target_key
+        .as_any()
+        .downcast_ref::<ConfiguredTargetKey>()?;
+    Some(auto_value_hash(&[
+        configured_target_key_hash_code(ct_key),
+        top_level_artifact_context_hash_code(flags, &key.output_groups),
+        boolean_hash_code(key.exclusive_testing),
+    ]))
 }
 
 /// `HashMap.tableSizeFor(cap)`.
 // Java: java/util/HashMap.java HashMap.tableSizeFor
+#[cfg(test)]
 fn table_size_for(cap: usize) -> usize {
     cap.max(1).next_power_of_two()
 }
@@ -162,6 +204,7 @@ fn table_size_for(cap: usize) -> usize {
 /// `tableSizeFor((int) (s / loadFactor + 1.0f))`, which differs at 3, 6, 12, 24, ... entries
 /// (measured on the oracle's JDK by the review exec-2, E2-1).
 // Java: java/util/HashMap.java HashMap.putMapEntries
+#[cfg(test)]
 fn put_all_table_size(size: usize) -> usize {
     let dt = (size as f64 / 0.75f32 as f64).ceil();
     table_size_for(dt as usize)
@@ -171,18 +214,12 @@ fn put_all_table_size(size: usize) -> usize {
 /// may be unknown: an entry with a known hash is placed in its bin, one with an unknown hash
 /// only counts toward the size (and so toward resizing).
 ///
-/// PORT: java-hash-order. A bin of nine entries is treeified (`treeifyBin`): below 64 buckets the
-/// table is resized instead, which is replayed; at 64 buckets or more the bin becomes a red-black
-/// tree whose iteration order is not replayed, so that case fails loudly. An entry of unknown
-/// hash (the `BuildInfoKey` singleton hashes by identity, an aspect's `BuildDriverKey` is not
-/// hashed here) that would complete a bin of nine is not seen; in Java the result then depends
-/// on an identity hash code.
+/// PORT: java-hash-order. The shared port of `HashMap` (`blaze_util::java_hash_map`, tree bins
+/// included). An entry of unknown hash (the `BuildInfoKey` singleton hashes by identity, an
+/// aspect's `BuildDriverKey` is not hashed here) is in no bin; in Java a known entry sharing its
+/// bin may then be placed differently (an identity hash code decides).
 struct HashMapReplay {
-    /// Each bin: (spread hash, insertion index), in the bin's list order.
-    table: Vec<Vec<(u32, usize)>>,
-    /// `threshold`; before the first resize, the initial capacity (0 for the default).
-    threshold: usize,
-    size: usize,
+    table: blaze_util::java_hash_map::JavaHashTable<blaze_util::java_hash_map::IndexKey, ()>,
 }
 
 impl HashMapReplay {
@@ -190,9 +227,7 @@ impl HashMapReplay {
     // Java: java/util/HashMap.java HashMap.<init>
     fn new() -> HashMapReplay {
         HashMapReplay {
-            table: Vec::new(),
-            threshold: 0,
-            size: 0,
+            table: blaze_util::java_hash_map::JavaHashTable::new(),
         }
     }
 
@@ -200,80 +235,26 @@ impl HashMapReplay {
     // Java: java/util/HashMap.java HashMap.putMapEntries
     fn presized_for_put_all(size: usize) -> HashMapReplay {
         let mut map = HashMapReplay::new();
-        if size > 0 {
-            map.threshold = put_all_table_size(size);
-        }
+        map.table.presize_for_put_all(size);
         map
     }
 
-    // Java: java/util/HashMap.java HashMap.resize
-    fn resize(&mut self) {
-        let old_cap = self.table.len();
-        let new_cap = if old_cap > 0 {
-            old_cap * 2
-        } else if self.threshold > 0 {
-            // initial capacity was placed in threshold
-            self.threshold
-        } else {
-            // zero initial threshold signifies using defaults
-            16
-        };
-        self.threshold = (new_cap as f32 * 0.75f32) as usize;
-        let mut new_table: Vec<Vec<(u32, usize)>> = (0..new_cap).map(|_| Vec::new()).collect();
-        // `resize` splits each list bin into a low and a high list, keeping the relative order.
-        for bin in self.table.drain(..) {
-            for (h, index) in bin {
-                new_table[(h as usize) & (new_cap - 1)].push((h, index));
-            }
-        }
-        self.table = new_table;
-    }
-
-    /// `put` of a key not in the map yet.
+    /// `put` of a key not in the map yet (the keys are distinct `BuildDriverKey`s, one class that
+    /// is not `Comparable`).
     // Java: java/util/HashMap.java HashMap.putVal
     fn put(&mut self, hash: Option<i32>, index: usize) {
-        const TREEIFY_THRESHOLD: usize = 8;
-        if self.table.is_empty() {
-            self.resize();
-        }
-        if let Some(hash) = hash {
-            let h = spread(hash);
-            let i = (h as usize) & (self.table.len() - 1);
-            self.table[i].push((h, index));
-            // `binCount >= TREEIFY_THRESHOLD - 1` after appending to a list of eight.
-            if self.table[i].len() > TREEIFY_THRESHOLD {
-                self.treeify_bin();
+        match hash {
+            Some(hash_code) => {
+                self.table
+                    .put(blaze_util::java_hash_map::IndexKey { hash_code, index }, ());
             }
-        }
-        self.size += 1;
-        if self.size > self.threshold {
-            self.resize();
+            None => self.table.count_unplaced_put(),
         }
     }
 
-    // Java: java/util/HashMap.java HashMap.treeifyBin
-    fn treeify_bin(&mut self) {
-        const MIN_TREEIFY_CAPACITY: usize = 64;
-        if self.table.len() < MIN_TREEIFY_CAPACITY {
-            self.resize();
-        } else {
-            blaze_util::unported!(
-                "HashMap.treeifyBin",
-                "nine BuildDriverKeys in one bin of a table of {} buckets: the iteration order \
-                 of a tree bin is not replayed",
-                self.table.len()
-            );
-        }
-    }
-
-    /// The insertion indices of the entries of known hash, in iteration order (buckets in index
-    /// order, each bin in its list order).
+    /// The insertion indices of the entries of known hash, in iteration order.
     fn iteration_order(&self) -> Vec<usize> {
-        self.table
-            .iter()
-            .flatten()
-            .map(|(_, index)| *index)
-            .collect()
+        self.table.keys().map(|k| k.index).collect()
     }
 }
 
@@ -454,22 +435,20 @@ mod order_tests {
         for i in 0..9 {
             first.put(Some(i * 32), i as usize);
         }
-        assert_eq!(first.table.len(), 32);
+        assert_eq!(first.table.capacity(), 32);
         first.put(Some(9 * 32), 9);
-        assert_eq!(first.table.len(), 64);
+        assert_eq!(first.table.capacity(), 64);
         assert_eq!(first.iteration_order(), vec![0, 2, 4, 6, 8, 1, 3, 5, 7, 9]);
     }
 
+    // A tree bin is replayed (blaze_util::java_hash_map); BuildDriverKeys with equal hash
+    // codes in a tree bin are ordered by identity hash codes in Java, which stays unported.
     #[test]
-    #[should_panic(expected = "HashMap.treeifyBin")]
-    fn treeify_bin_of_a_large_table_fails_loudly() {
+    #[should_panic(expected = "tieBreakOrder")]
+    fn equal_hashes_in_a_tree_bin_fail_loudly() {
         let mut first = HashMapReplay::new();
-        for i in 0..9 {
-            first.put(Some(i * 128), i as usize);
-        }
-        // Table of 16 → 32 → 64 by treeifyBin; the next entry of bucket 0 makes a tree bin.
-        for i in 9..12 {
-            first.put(Some(i * 128), i as usize);
+        for i in 0..12 {
+            first.put(Some(0x40), i as usize);
         }
     }
 }

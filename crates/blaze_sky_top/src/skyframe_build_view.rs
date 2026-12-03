@@ -1099,7 +1099,8 @@ pub struct MergedAnalysisAndExecutionArgs<'a> {
     pub skymeld_analysis_overlap_percentage: i32,
     /// The components of the build's `TopLevelArtifactContext` that `BuildDriverKey.hashCode`
     /// reads besides the output groups (the error map's Java order).
-    pub top_level_artifact_context_flags: crate::java_result_map_order::TopLevelArtifactContextFlags,
+    pub top_level_artifact_context_flags:
+        crate::java_result_map_order::TopLevelArtifactContextFlags,
     /// `skyframeExecutor.tracksStateForIncrementality()` (the command's
     /// `decideKeepIncrementalState`).
     pub tracks_state_for_incrementality: bool,
@@ -1159,6 +1160,7 @@ fn evaluate_build_driver_keys(
     build_driver_aspect_keys: &[BuildDriverKey],
     workspace_status_artifacts: &[blaze_actions::Artifact],
     keep_going: bool,
+    stall_gate: Arc<blaze_skyframe::stall_gate::StallGate>,
 ) -> Result<EvaluationResult, Interrupted> {
     let execution = skyframe_executor
         .get_execution()
@@ -1207,6 +1209,10 @@ fn evaluate_build_driver_keys(
         event_handler,
         thread_stack_size: blaze_starlark::eval::EVAL_STACK_SIZE,
         max_threads: MERGED_EVALUATION_MAX_THREADS,
+        // The merged executor has a separate pool for execution tasks, whose stallable keys
+        // wait for the AnalysisOperationWatcher's go-ahead.
+        // Java: com/google/devtools/build/lib/concurrent/MultiExecutorQueueVisitor.java:101 MultiExecutorQueueVisitor.execute
+        stall_gate: Some(stall_gate),
         ..blaze_skyframe::EvaluationContext::default()
     };
     skyframe_executor.get_evaluator().evaluate(&roots, &ctx)
@@ -1220,7 +1226,9 @@ fn evaluate_build_driver_keys(
 ///
 /// PORT: `topLevelArtifactContext` is its output groups; `bugReporter`, `resourceManager` and
 /// `executors` have no port (`resourceManager.resetResourceUsage()`: Blaze's resource manager
-/// holds nothing between evaluations); `shouldClearSyscallCache` has no port (no syscall cache).
+/// holds nothing between evaluations). `shouldClearSyscallCache` is
+/// `remoteAnalysisCachingDependenciesProvider.mode() != UPLOAD` in Java's `BuildView`; Blaze does
+/// not port the remote analysis cache (no upload), so it is true.
 // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:618 SkyframeBuildView.analyzeAndExecuteTargets
 #[allow(clippy::too_many_arguments)]
 pub fn analyze_and_execute_targets(
@@ -1241,6 +1249,9 @@ pub fn analyze_and_execute_targets(
     let analysis_work_timer = std::time::Instant::now();
     let hooks = args.hooks;
     let top_level_artifact_context = &args.top_level_artifact_context_output_groups;
+    // Java: BuildView.update: `shouldClearSyscallCache = remoteAnalysisCachingDependenciesProvider
+    // .mode() != RemoteAnalysisCacheMode.UPLOAD` (see the function documentation).
+    let should_clear_syscall_cache = true;
 
     // ImmutableSet<ActionLookupKey> newKeys = ctKeys ∪ topLevelAspectsKeys
     let new_keys: IndexSet<ActionLookupKeyRef> = ct_keys
@@ -1325,19 +1336,12 @@ pub fn analyze_and_execute_targets(
         };
     execution_seam::set_conflict_checking_mode_in_this_build(conflict_checking_mode);
 
-    // The execution tasks wait for the go-ahead of the watcher (MultiThreadPoolsQuiescingExecutor
-    // .launchQueuedUpExecutionPhaseTasks).
-    // PORT: with 100 (the default) Java's gate opens when the first top-level key concludes its
-    // analysis; the blocking engine runs execution work (the workspace status action, a root
-    // of the evaluation) as soon as it is requested. A smaller overlap delays the execution
-    // work of the analyzed keys, which the blocking engine cannot queue.
-    if args.skymeld_analysis_overlap_percentage != 100 {
-        blaze_util::unported!(
-            "MultiExecutorQueueVisitor.execute",
-            "--experimental_skymeld_analysis_overlap_percentage={} (execution tasks stalled until the go-ahead)",
-            args.skymeld_analysis_overlap_percentage
-        );
-    }
+    // The execution tasks (the stallable TargetCompletionKeys and AspectCompletionKeys) wait for
+    // the go-ahead of the watcher (MultiThreadPoolsQuiescingExecutor
+    // .launchQueuedUpExecutionPhaseTasks); with 100 (the default) it comes with the first top-level
+    // key that concludes its analysis. See blaze_skyframe::stall_gate for the blocking engine's
+    // form of the queue.
+    let stall_gate = blaze_skyframe::stall_gate::StallGate::new();
 
     let analysis_phase_complete_stats: Arc<parking_lot::Mutex<Option<AnalysisPhaseCompleteStats>>> =
         Arc::new(parking_lot::Mutex::new(None));
@@ -1351,8 +1355,10 @@ pub fn analyze_and_execute_targets(
         let evaluated_counts = skyframe_executor.evaluated_counts_supplier();
         let analysis_phase_complete_stats = analysis_phase_complete_stats.clone();
         let build_graph_metrics = build_graph_metrics.clone();
+        let syscall_cache = skyframe_executor.get_syscall_cache();
         Box::new(move || {
             analysis_finished_callback(
+                should_clear_syscall_cache.then_some(&*syscall_cache),
                 event_handler.as_ref(),
                 &build_result_listener,
                 walkable_graph.as_ref(),
@@ -1375,8 +1381,33 @@ pub fn analyze_and_execute_targets(
             event_handler.clone(),
             lower_threshold_to_signal_for_execution,
             finisher,
-            /* execution_go_ahead_callback= */ Box::new(|| {}),
+            /* execution_go_ahead_callback= */ {
+                let stall_gate = stall_gate.clone();
+                Box::new(move || stall_gate.go_ahead())
+            },
         );
+    // PORT: blocking engine. Java's queued execution tasks never run when the analysis of a
+    // top-level key never concludes (its evaluation quiesces without the go-ahead); the
+    // stalled computations are let go once every key still expected has ended its evaluation
+    // without concluding (see blaze_skyframe::stall_gate).
+    {
+        let watcher = Arc::downgrade(&auto_closeable_watcher);
+        let gate = Arc::downgrade(&stall_gate);
+        let finished: parking_lot::Mutex<HashSet<BuildDriverKey>> =
+            parking_lot::Mutex::new(HashSet::new());
+        stall_gate.set_root_finished_observer(Box::new(move |root| {
+            let Some(key) = root.downcast::<BuildDriverKey>() else {
+                return;
+            };
+            let mut finished = finished.lock();
+            finished.insert(key.clone());
+            if let (Some(watcher), Some(gate)) = (watcher.upgrade(), gate.upgrade())
+                && watcher.expected_keys_all_ended_without_go_ahead(&finished)
+            {
+                gate.release_without_go_ahead();
+            }
+        }));
+    }
     let watched_event_handler: Arc<dyn ExtendedEventHandler> = auto_closeable_watcher;
 
     // try { ... } finally { clearExecutionStatesSkymeld }
@@ -1393,8 +1424,12 @@ pub fn analyze_and_execute_targets(
                 &build_driver_aspect_keys,
                 &workspace_status_artifacts,
                 keep_going,
+                stall_gate.clone(),
             );
             // finally:
+            if should_clear_syscall_cache {
+                skyframe_executor.clear_syscall_cache();
+            }
             // Required for incremental correctness.
             // We unconditionally reset the states here instead of in #analysisFinishedCallback
             // since in case of --nokeep_going & analysis error, the analysis phase is never
@@ -1657,10 +1692,12 @@ impl blaze_events::Postable for AnalysisPhaseCompleteStatsEvent {}
 /// (`SkyframeIncrementalState::put_back`, crate::incremental); with one graph per command there
 /// is no next build on the graph. The values themselves are not cleared mid-build: that is
 /// Java's heap optimization (DiscardType `ANALYSIS_REFS_ONLY` / `ALL`), and the next command
-/// deletes the same nodes. `clearSyscallCache` and `enableAnalysis(false)` have no port.
+/// deletes the same nodes. `enableAnalysis(false)` has no port.
 // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:910 SkyframeBuildView.analysisFinishedCallback
 #[allow(clippy::too_many_arguments)]
 fn analysis_finished_callback(
+    // `shouldClearSyscallCache ? skyframeExecutor's syscall cache : none`.
+    clear_syscall_cache: Option<&dyn blaze_vfs::syscall_cache::SyscallCache>,
     event_bus: &dyn ExtendedEventHandler,
     build_result_listener: &crate::build_result_listener::BuildResultListener,
     walkable_graph: &dyn WalkableGraph,
@@ -1700,6 +1737,12 @@ fn analysis_finished_callback(
     // required for correctness.
     crate::execution_seam::clear_incremental_artifact_conflict_finding_states();
 
+    // Clearing the syscall cache here to free up some heap space.
+    // TODO(b/273225564) Would this incur more CPU cost for the execution phase cache misses?
+    if let Some(syscall_cache) = clear_syscall_cache {
+        syscall_cache.clear();
+    }
+
     // eventBus.post(new AnalysisPhaseCompleteEvent(buildResultListener.getAnalyzedTargets(),
     // getEvaluatedCounts(), ..., measuredAnalysisTime, ...))
     let stats = evaluated_counts(measured_analysis_time);
@@ -1710,7 +1753,12 @@ fn analysis_finished_callback(
     }));
     event_bus.post(Arc::new(
         blaze_buildtool::buildtool::buildevent::AnalysisPhaseCompleteEvent::new(
-            build_result_listener.get_analyzed_targets().len(),
+            build_result_listener
+                .get_analyzed_targets()
+                .iter()
+                .map(|target| target.get_original_label())
+                .collect(),
+            measured_analysis_time,
         ),
     ));
 }

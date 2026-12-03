@@ -286,6 +286,10 @@ pub(crate) enum ExprCompiled {
     ),
     Call(Box<IrSpanned<CallCompiled>>),
     Def(DefCompiled),
+    /// BLAZE PATCH 0074: Java's computation steps (`StarlarkThread.steps`): add this many steps,
+    /// then evaluate the expression (Java `Eval.eval` counts one step per expression node it
+    /// evaluates). Compiled only with `Evaluator::enable_computation_steps`.
+    Steps(u32, Box<IrSpanned<ExprCompiled>>), // BLAZE PATCH 0074
 }
 
 impl ExprCompiled {
@@ -559,6 +563,7 @@ impl IrSpanned<ExprCompiled> {
             }
             d @ ExprCompiled::Def(..) => (*d).clone(),
             ExprCompiled::Call(call) => call.optimize(ctx),
+            ExprCompiled::Steps(n, e) => ExprCompiled::Steps(*n, Box::new(e.optimize(ctx))), // BLAZE PATCH 0074
         };
         IrSpanned { node: expr, span }
     }
@@ -1067,6 +1072,26 @@ trait CompilerExprUtil<P: AstPayload> {
     ) -> Option<String>;
 }
 
+/// BLAZE PATCH 0074: Java's parser makes `x + y` one string literal when both operands are
+/// string literals after its own folding (net/starlark/java/syntax/Parser.java:1045
+/// `optimizeBinOpExpression`; parentheses are no node); `None` otherwise.
+fn java_string_literal_sum<P: AstPayload>( // BLAZE PATCH 0074
+    op: BinOp, // BLAZE PATCH 0074
+    left: &AstExprP<P>, // BLAZE PATCH 0074
+    right: &AstExprP<P>, // BLAZE PATCH 0074
+) -> Option<String> { // BLAZE PATCH 0074
+    fn literal<P: AstPayload>(e: &AstExprP<P>) -> Option<String> { // BLAZE PATCH 0074
+        match &e.node { // BLAZE PATCH 0074
+            ExprP::Op(l, op, r) => java_string_literal_sum(*op, l, r), // BLAZE PATCH 0074
+            node => node.unpack_string_literal().map(str::to_owned), // BLAZE PATCH 0074
+        } // BLAZE PATCH 0074
+    } // BLAZE PATCH 0074
+    if op != BinOp::Add { // BLAZE PATCH 0074
+        return None; // BLAZE PATCH 0074
+    } // BLAZE PATCH 0074
+    Some(literal(left)? + &literal(right)?) // BLAZE PATCH 0074
+} // BLAZE PATCH 0074
+
 impl<P: AstPayload> CompilerExprUtil<P> for ExprP<P> {
     fn unpack_string_literal(&self) -> Option<&str> {
         match self {
@@ -1220,7 +1245,30 @@ impl<'v, 'a, 'e> Compiler<'v, 'a, 'e, '_> {
         OptCtx::new(self.eval, param_count)
     }
 
-    pub(crate) fn expr(
+    /// BLAZE PATCH 0074: with Java's computation steps, every expression node the source has
+    /// counts one step when it is evaluated (Java `Eval.eval`, Eval.java:547), before its parts;
+    /// a method call `x.f(...)`, whose `x.f` is no expression of its own here, counts the dot
+    /// with the call.
+    pub(crate) fn expr( // BLAZE PATCH 0074
+        &mut self, // BLAZE PATCH 0074
+        expr: &CstExpr, // BLAZE PATCH 0074
+    ) -> Result<IrSpanned<ExprCompiled>, CompilerInternalError> { // BLAZE PATCH 0074
+        let compiled = self.expr_uncounted(expr)?; // BLAZE PATCH 0074
+        if !self.eval.computation_steps_compiled() { // BLAZE PATCH 0074
+            return Ok(compiled); // BLAZE PATCH 0074
+        } // BLAZE PATCH 0074
+        let steps = match &expr.node { // BLAZE PATCH 0074
+            ExprP::Call(f, _) if matches!(f.node, ExprP::Dot(..)) => 2, // BLAZE PATCH 0074
+            _ => 1, // BLAZE PATCH 0074
+        }; // BLAZE PATCH 0074
+        Ok(IrSpanned { // BLAZE PATCH 0074
+            span: compiled.span, // BLAZE PATCH 0074
+            node: ExprCompiled::Steps(steps, Box::new(compiled)), // BLAZE PATCH 0074
+        }) // BLAZE PATCH 0074
+    } // BLAZE PATCH 0074
+
+    /// BLAZE PATCH 0074: [`Compiler::expr`] without the expression's own step.
+    fn expr_uncounted( // BLAZE PATCH 0074
         &mut self,
         expr: &CstExpr,
     ) -> Result<IrSpanned<ExprCompiled>, CompilerInternalError> {
@@ -1236,8 +1284,11 @@ impl<'v, 'a, 'e> Compiler<'v, 'a, 'e, '_> {
                     body,
                     payload: scope_id,
                 } = l;
+                // BLAZE PATCH 0070: Java's lambda body is `ReturnStatement.make(body)`
+                // (Resolver.java:848), which starts at the body (ReturnStatement.java:35): the
+                // debugger's statement mark is there.
                 let suite = Spanned {
-                    span: expr.span,
+                    span: if self.eval.java_statement_marks() { body.span } else { expr.span }, // BLAZE PATCH 0070
                     // TODO(nga): unnecessary clone.
                     node: StmtP::Return(Some(*body.clone())),
                 };
@@ -1309,7 +1360,14 @@ impl<'v, 'a, 'e> Compiler<'v, 'a, 'e, '_> {
                 span.java_call = crate::eval::runtime::java_call::JavaCall(Some( // BLAZE PATCH 0061
                     self.eval.module_env.frozen_heap().alloc_any_value(java), // BLAZE PATCH 0061
                 )); // BLAZE PATCH 0061
+                let left_is_dot = matches!(left.node, ExprP::Dot(..)); // BLAZE PATCH 0074
                 let left = self.expr(left)?;
+                // BLAZE PATCH 0074: the dot's step is counted with the call's, so that the call
+                // stays a method call.
+                let left = match left.node { // BLAZE PATCH 0074
+                    ExprCompiled::Steps(_, inner) if left_is_dot => *inner, // BLAZE PATCH 0074
+                    node => IrSpanned { span: left.span, node }, // BLAZE PATCH 0074
+                }; // BLAZE PATCH 0074
                 let args = self.args(args)?;
                 CallCompiled::call(span, left, args, &mut self.opt_ctx())
             }
@@ -1323,6 +1381,15 @@ impl<'v, 'a, 'e> Compiler<'v, 'a, 'e, '_> {
                 let (array, index0, index1) = &**array_index0_index1;
                 let array = self.expr(array)?;
                 let index0 = self.expr(index0)?;
+                // BLAZE PATCH 0074: Java's key `a, b` is a tuple expression: its step comes
+                // right before its first element's.
+                let index0 = match index0.node { // BLAZE PATCH 0074
+                    ExprCompiled::Steps(n, inner) => IrSpanned { // BLAZE PATCH 0074
+                        span: index0.span, // BLAZE PATCH 0074
+                        node: ExprCompiled::Steps(n + 1, inner), // BLAZE PATCH 0074
+                    }, // BLAZE PATCH 0074
+                    node => IrSpanned { span: index0.span, node }, // BLAZE PATCH 0074
+                }; // BLAZE PATCH 0074
                 let index1 = self.expr(index1)?;
                 ExprCompiled::index2(array, index0, index1)
             }
@@ -1350,7 +1417,14 @@ impl<'v, 'a, 'e> Compiler<'v, 'a, 'e, '_> {
                 ExprCompiled::un_op(span, &Builtin1::BitNot, expr, &mut self.opt_ctx())
             }
             ExprP::Op(left, op, right) => {
-                if let Some(x) = ExprP::reduces_to_string(*op, left, right) {
+                // BLAZE PATCH 0074: with computation steps, Java's parser's folding decides
+                // which `+` of string literals is one literal (no steps of its own).
+                let folded = if self.eval.computation_steps_compiled() { // BLAZE PATCH 0074
+                    java_string_literal_sum(*op, left, right) // BLAZE PATCH 0074
+                } else { // BLAZE PATCH 0074
+                    ExprP::reduces_to_string(*op, left, right) // BLAZE PATCH 0074
+                }; // BLAZE PATCH 0074
+                if let Some(x) = folded { // BLAZE PATCH 0074
                     // Note there's const propagation for `+` on compiled expressions,
                     // but special handling of `+` on AST might be slightly more efficient
                     // (no unnecessary allocations on the heap). So keep it.

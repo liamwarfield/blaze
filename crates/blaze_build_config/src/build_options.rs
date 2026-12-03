@@ -453,9 +453,11 @@ impl StarlarkOptionValue {
                     .collect(),
             );
         }
+        // Unreachable in a build: the Starlark options parser stores `StarlarkOptionValue`s; only
+        // the tests of the options framework set plain values, of the types above.
         blaze_util::unported!(
             "BuildOptions.labelizeStarlarkOptions",
-            "Starlark option value {:?}",
+            "Starlark option value {:?} (unreachable: the Starlark options parser stores StarlarkOptionValue)",
             value
         )
     }

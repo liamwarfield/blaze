@@ -2270,6 +2270,8 @@ fn visit_config_feature_flag_factories(factory: &TransitionFactory, f: &mut dyn 
 // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleClassFunctions.java:2263 StarlarkRuleClassFunctions.StarlarkTransitionCheckingVisitor
 fn transition_has_starlark(factory: &TransitionFactory) -> bool {
     // TransitionFactory.visit: a ComposingTransitionFactory visits both of its factories.
+    // Java: com/google/devtools/build/lib/analysis/config/transitions/TransitionFactory.java:90 TransitionFactory.visit
+    // Java: com/google/devtools/build/lib/analysis/config/transitions/TransitionFactory.java:96 TransitionFactory.Visitor.visit
     match factory {
         TransitionFactory::Starlark { .. } => true,
         TransitionFactory::Composing { first, second } => {

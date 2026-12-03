@@ -2,6 +2,7 @@
 //! `lib/runtime/RepositoryRemoteExecutor.java`.
 
 use blaze_util::java_duration::JavaDuration;
+use blaze_util::profiler::{Profiler, ProfilerTask};
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::Arc;
@@ -79,7 +80,8 @@ impl RemoteRepositoryRemoteExecutor {
         context: &RemoteActionExecutionContext<'_>,
         result: &ActionResult,
     ) -> io::Result<ExecutionResult> {
-        // PORT: skipped, profiling ("download stdout/stderr").
+        let _c =
+            Profiler::instance().profile(ProfilerTask::REMOTE_DOWNLOAD, "download stdout/stderr");
         let mut stdout: Vec<u8> = Vec::new();
         if !result.stdout_raw.is_empty() {
             stdout = result.stdout_raw.to_vec();
@@ -172,14 +174,16 @@ impl RepositoryRemoteExecutor for RemoteRepositoryRemoteExecutor {
         );
         let action_digest = self.digest_util.compute_message(&action);
         let action_key = ActionKey::new(action_digest.clone());
-        // PORT: skipped, profiling ("check cache hit").
-        let cached_action_result: Option<CachedActionResult> =
+        let cached_action_result: Option<CachedActionResult> = {
+            let _c =
+                Profiler::instance().profile(ProfilerTask::REMOTE_CACHE_CHECK, "check cache hit");
             self.remote_cache.download_action_result(
                 &context,
                 &action_key,
                 /* inline_out_err= */ true,
                 /* inline_output_files= */ &IndexSet::new(),
-            )?;
+            )?
+        };
         let mut action_result: Option<ActionResult> = None;
         if let Some(cached_action_result) = &cached_action_result {
             action_result = Some(cached_action_result.action_result().clone());
@@ -189,7 +193,8 @@ impl RepositoryRemoteExecutor for RemoteRepositoryRemoteExecutor {
             .is_none_or(|action_result| action_result.exit_code != 0)
         {
             {
-                // PORT: skipped, profiling ("upload missing inputs").
+                let _c = Profiler::instance()
+                    .profile(ProfilerTask::UPLOAD_TIME, "upload missing inputs");
                 // PORT: java-hash-order. Java fills a `HashMap<Digest, Message>`; its order only
                 // decides the order of the digests in the FindMissingBlobs request, and the
                 // insertion order is used here.
@@ -215,7 +220,8 @@ impl RepositoryRemoteExecutor for RemoteRepositoryRemoteExecutor {
             }
 
             {
-                // PORT: skipped, profiling ("execute remotely").
+                let _c = Profiler::instance()
+                    .profile(ProfilerTask::REMOTE_EXECUTION, "execute remotely");
                 let execute_request = ExecuteRequest {
                     action_digest: Some(action_digest),
                     instance_name: self.remote_instance_name.clone(),

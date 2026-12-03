@@ -267,8 +267,40 @@ fn remote_grpc_service_config_passes_remote_timeout_config_to_channel_factory() 
 fn remote_grpc_service_config_passes_user_supplied_json_file_to_channel_factory() {}
 
 #[test]
-#[ignore = "needs the remote downloader (--experimental_remote_downloader fails loudly: GrpcRemoteDownloader is not ported)"]
-fn test_verify_capabilities_none() {}
+fn test_verify_capabilities_none() {
+    // Test that Bazel doesn't issue GetCapabilities calls if the requirement is NONE.
+    // Regression test for https://github.com/bazelbuild/bazel/issues/20342.
+    let env = TestEnv::new();
+    let (mut execution_server, _execution_server_capabilities_impl) =
+        create_fake_server(exec_and_cache_caps());
+    let (mut cache_server, cache_capabilities_impl) = create_fake_server(cache_only_caps());
+    let mut remote_options = Options::<RemoteOptions>::get_defaults();
+    remote_options.remote_executor = Some(target(&execution_server));
+    remote_options.remote_downloader = Some(target(&cache_server));
+
+    let remote_module = before_command(&env, remote_options.clone()).unwrap();
+
+    // Wait for the channel to be connected.
+    let downloader = remote_module
+        .get_remote_downloader()
+        .expect("remoteDownloader");
+    get_from_future(downloader.get_channel().connection()).unwrap();
+
+    // Remote downloader uses Remote Asset API, and Bazel doesn't have any capability requirement
+    // on the endpoint. Expecting the request count is 0.
+    assert_eq!(cache_capabilities_impl.get_request_count(), 0);
+
+    // Retrieve the execution capabilities so that the asynchronous task that eagerly requests
+    // them doesn't leak and accidentally interfere with other test cases.
+    assert_eq!(
+        remote_cache_capabilities(&remote_module),
+        exec_and_cache_caps().cache_capabilities.unwrap()
+    );
+
+    assert_circuit_breaker_instance(&remote_module, &remote_options);
+    execution_server.shutdown_now();
+    cache_server.shutdown_now();
+}
 
 #[test]
 fn test_verify_capabilities_execution_and_cache_for_single_endpoint() {
@@ -606,17 +638,160 @@ fn disk_cache_garbage_collection_idle_task_enabled() {
     );
 }
 
+/// PORT: Java reads the module's `RepositoryRemoteHelpersFactory` delegate. Here the delegate
+/// is registered by the runtime's remote wiring (`blaze_runtime` build_remote.rs,
+/// `init_repo_helpers_and_overlay_fs`) whenever the module has a combined cache, as Java's
+/// `initRepoHelpersAndOverlayFs` does at the end of both cache paths; the test checks that the
+/// disk-cache-only path has that cache and that the factory made from it creates a contents
+/// cache.
 #[test]
-#[ignore = "needs RepositoryRemoteHelpersFactory (the remote repository contents cache is not ported)"]
-fn repository_remote_helpers_factory_initialized_for_disk_cache_only_path() {}
+fn repository_remote_helpers_factory_initialized_for_disk_cache_only_path() {
+    use blaze_repo_rules::repository::remote_helpers::RepositoryRemoteHelpersFactory;
+    // Regression test: non-gRPC caches must still register the
+    // RepositoryRemoteHelpersFactory delegate so repo rules can use the remote
+    // contents cache.
+    let env = TestEnv::new();
+    let disk_cache_dir = env.root.get_relative_str("disk_cache");
+    let remote_options = parse_remote_options(&[&format!(
+        "--disk_cache={}",
+        disk_cache_dir.get_path_string()
+    )]);
 
-#[test]
-#[ignore = "needs the remote downloader (--experimental_remote_downloader fails loudly: GrpcRemoteDownloader is not ported)"]
-fn remote_downloader_separate_endpoint_channels_are_closed_after_command() {}
+    let remote_module = before_command(&env, remote_options).unwrap();
 
+    let combined_cache = remote_module
+        .get_action_context_provider()
+        .expect("actionContextProvider")
+        .get_combined_cache()
+        .expect("combinedCache")
+        .clone();
+    let factory =
+        blaze_remote::repository_remote_helpers_factory_impl::RepositoryRemoteHelpersFactoryImpl::new(
+            blaze_sky_loading::directories::LoadingDirectories {
+                workspace: env.workspace(),
+                output_base: env.root.get_relative_str("output"),
+                install_base: env.root.get_relative_str("install"),
+            },
+            combined_cache,
+            /* remote_execution= */ None,
+            "build-request-id".to_string(),
+            "command-id".to_string(),
+            "_main".to_string(),
+            String::new(),
+            /* accept_cached= */ true,
+            /* upload_local_results= */ true,
+            /* verbose_failures= */ false,
+        );
+    assert!(factory.create_repo_contents_cache().is_some());
+}
+
+/// `awaitChannelsConnected()`: waits for the eagerly created channels of the current command
+/// to be connected.
+fn await_channels_connected(remote_module: &RemoteModule) {
+    if let Some(combined_cache) = remote_module
+        .get_action_context_provider()
+        .and_then(|p| p.get_combined_cache())
+    {
+        let _unused = combined_cache.get_remote_cache_capabilities();
+    }
+    if let Some(downloader) = remote_module.get_remote_downloader() {
+        let _unused = get_from_future(downloader.get_channel().connection());
+    }
+}
+
+/// The channel of the module's gRPC cache client.
+fn cache_channel(remote_module: &RemoteModule) -> blaze_remote::grpc::ReferenceCountedChannel {
+    remote_module
+        .get_action_context_provider()
+        .unwrap()
+        .get_combined_cache()
+        .unwrap()
+        .remote_cache_client()
+        .and_then(|c| c.as_any())
+        .and_then(|c| c.downcast_ref::<GrpcCacheClient>())
+        .expect("(GrpcCacheClient) combinedCache.remoteCacheClient")
+        .get_channel()
+        .clone()
+}
+
+/// PORT: Java counts the channels its channel factory creates (`createdChannels`); the module
+/// here builds its channels through the production factory, so the test reads the cache's
+/// and the downloader's channels and checks that they are two (they have different
+/// authorities).
 #[test]
-#[ignore = "needs the remote downloader (--experimental_remote_downloader fails loudly: GrpcRemoteDownloader is not ported)"]
-fn remote_downloader_shared_endpoint_channel_is_closed_once_cache_is_released() {}
+fn remote_downloader_separate_endpoint_channels_are_closed_after_command() {
+    let env = TestEnv::new();
+    let (mut cache_server, _cache_capabilities_impl) = create_fake_server(cache_only_caps());
+    let mut downloader_server = FakeServer::new();
+    downloader_server.start();
+    let mut remote_options = Options::<RemoteOptions>::get_defaults();
+    remote_options.remote_cache = Some(target(&cache_server));
+    remote_options.remote_downloader = Some(target(&downloader_server));
+
+    let mut remote_module = before_command(&env, remote_options).unwrap();
+    await_channels_connected(&remote_module);
+    let created_channels = [
+        cache_channel(&remote_module),
+        remote_module
+            .get_remote_downloader()
+            .expect("remoteDownloader")
+            .get_channel()
+            .clone(),
+    ];
+    assert_ne!(
+        get_from_future(created_channels[0].get_authority_async()).unwrap(),
+        get_from_future(created_channels[1].get_authority_async()).unwrap()
+    );
+
+    remote_module.after_command().unwrap();
+
+    for channel in &created_channels {
+        assert!(channel.is_shutdown());
+    }
+    cache_server.shutdown_now();
+    downloader_server.shutdown_now();
+}
+
+/// PORT: see the test above for `createdChannels`; that the downloader's channel is the cache's
+/// one shows in its staying open after the command, while the cache holds it.
+#[test]
+fn remote_downloader_shared_endpoint_channel_is_closed_once_cache_is_released() {
+    let env = TestEnv::new();
+    let (mut cache_server, _cache_capabilities_impl) = create_fake_server(cache_only_caps());
+    let mut remote_options = Options::<RemoteOptions>::get_defaults();
+    remote_options.remote_cache = Some(target(&cache_server));
+    remote_options.remote_downloader = Some(target(&cache_server));
+
+    let mut remote_module = before_command(&env, remote_options).unwrap();
+    await_channels_connected(&remote_module);
+    let channel = cache_channel(&remote_module);
+    let downloader_channel = remote_module
+        .get_remote_downloader()
+        .expect("remoteDownloader")
+        .get_channel()
+        .clone();
+
+    // Retain the cache beyond the end of the command, as e.g. the artifact uploader of an
+    // asynchronous BES upload does.
+    let combined_cache = remote_module
+        .get_action_context_provider()
+        .unwrap()
+        .get_combined_cache()
+        .unwrap()
+        .clone();
+    combined_cache.retain();
+    remote_module.after_command().unwrap();
+
+    // Closing the downloader must not shut down the channel it shares with the cache.
+    assert!(!channel.is_shutdown());
+    assert!(!downloader_channel.is_shutdown());
+
+    combined_cache.release();
+
+    assert!(channel.is_shutdown());
+    assert!(downloader_channel.is_shutdown());
+    cache_server.shutdown_now();
+}
 
 #[test]
 #[ignore = "no executor service: the remote calls run on the shared runtime (crate::runtime), which --jobs does not size"]

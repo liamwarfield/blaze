@@ -41,6 +41,7 @@ pub trait Blob: Send + Sync {
     fn get(&self) -> io::Result<Box<dyn Read + Send + '_>>;
 
     /// A description of the blob for use in error messages.
+    // Java: com/google/devtools/build/lib/remote/common/RemoteCacheClient.java:123 RemoteCacheClient.Blob.description
     fn description(&self) -> Option<String> {
         None
     }
@@ -56,6 +57,7 @@ pub trait Blob: Send + Sync {
 }
 
 /// The blob of a file (`uploadFile`'s anonymous `Blob` over a `LazyFileInputStream`).
+// PORT: skipped, the file is opened by `FileBlob::get`, which the uploads call where they start reading the body (the HTTP upload after its request head, the chunker of a ByteStream write), the point where Java's stream opens the file on its first read: LazyFileInputStream.<init>, LazyFileInputStream.available, LazyFileInputStream.read, LazyFileInputStream.skip, LazyFileInputStream.close, LazyFileInputStream.ensureOpen
 // Java: com/google/devtools/build/lib/remote/common/RemoteCacheClient.java:143 RemoteCacheClient.uploadFile
 #[derive(Debug, Clone)]
 pub struct FileBlob(pub Path);
@@ -106,6 +108,7 @@ pub trait MissingDigestsFinder: Send + Sync {
 /// [`AsyncTaskCacheNoResult`] and return it from [`RemoteCacheClient::cas_upload_cache`], and the
 /// final methods of the Java class are the provided methods here.
 // Java: com/google/devtools/build/lib/remote/common/RemoteCacheClient.java:47 RemoteCacheClient
+// PORT: skipped, chunked uploads go only to a GrpcCacheClient (`CacheClients::grpc_cache_client`), which has its own; the default `null` ("not supported") has no caller: RemoteCacheClient.spliceBlob
 #[async_trait]
 pub trait RemoteCacheClient: MissingDigestsFinder {
     /// `casUploadCache`.

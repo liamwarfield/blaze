@@ -497,7 +497,7 @@ impl AspectFunction {
                 configuration.map(|c| &**c.get_options()),
                 &self.services,
                 env,
-            ) {
+            )? {
                 Ok(Some(t)) => t,
                 Ok(None) => return Ok(None),
                 Err(e) => {

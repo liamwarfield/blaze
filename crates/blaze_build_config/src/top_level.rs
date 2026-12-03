@@ -50,29 +50,13 @@ pub fn starlark_semantics_from(options: &OptionsParser) -> StarlarkSemantics {
 /// options `--experimental_cc_skylark_api_enabled_packages` / `--experimental_starlark_types`,
 /// which reach no key) are no-ops in Bazel too and are not listed.
 pub fn check_unported_semantics_keys(semantics: &StarlarkSemantics) {
-    let defaults = StarlarkSemantics::default();
-    // Java: com/google/devtools/build/lib/skyframe/RecursiveFilesystemTraversalFunction.java (the
-    // only reader; the function is not ported).
-    if semantics.incompatible_check_external_repo_source_dir_package_boundary
-        != defaults.incompatible_check_external_repo_source_dir_package_boundary
-    {
-        blaze_util::unported!(
-            "RecursiveFilesystemTraversalFunction",
-            "--incompatible_check_external_repo_source_dir_package_boundary={}",
-            semantics.incompatible_check_external_repo_source_dir_package_boundary
-        );
-    }
-    // Java: com/google/devtools/build/lib/bazel/repository/starlark/StarlarkRepositoryModule.java:197
-    // StarlarkRepositoryModule.failWithIncompatibleUseCcConfigureFromRulesCc (not ported).
-    if semantics.incompatible_use_cc_configure_from_rules_cc
-        != defaults.incompatible_use_cc_configure_from_rules_cc
-    {
-        blaze_util::unported!(
-            "StarlarkRepositoryModule.failWithIncompatibleUseCcConfigureFromRulesCc",
-            "--incompatible_use_cc_configure_from_rules_cc={}",
-            semantics.incompatible_use_cc_configure_from_rules_cc
-        );
-    }
+    // No key is left: every reader below is ported.
+    let _ = semantics;
+    // `--incompatible_check_external_repo_source_dir_package_boundary` is read by the ported
+    // RecursiveFilesystemTraversalFunction (blaze_sky_exec), its only reader.
+    // `--incompatible_use_cc_configure_from_rules_cc` is read by the ported
+    // `__do_not_use_fail_with_incompatible_use_cc_configure_from_rules_cc`
+    // (blaze_repo_rules::starlark::repository_module), its only reader.
     // `--internal_starlark_utf_8_byte_strings` is read where Java reads
     // StarlarkSemantics.INTERNAL_BAZEL_ONLY_UTF_8_BYTE_STRINGS: `StringModule.matcher`
     // (net/starlark/java/eval/StringModule.java:326-334) and `Json.decode`

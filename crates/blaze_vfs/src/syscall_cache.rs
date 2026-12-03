@@ -1,0 +1,534 @@
+//! Port of `SyscallCache`, `XattrProvider`, `DelegatingSyscallCache`,
+//! `SingleFileSystemSyscallCache`, `FileStatusWithDigestAdapter` (lib/vfs) and
+//! `DefaultSyscallCache` (lib/skyframe; it needs only the file system, so it lives here).
+//!
+//! PORT: `UnixGlob.FilesystemOps`, which Java's `SyscallCache` extends, is a trait of
+//! blaze_packages (`build::unix_glob`), above this crate; blaze_packages implements it for
+//! `dyn SyscallCache` (`readdir` and `statIfFound(path)`, which follows symlinks).
+
+use std::collections::HashMap;
+use std::io;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use crate::dirent::{Dirent, DirentType};
+use crate::file_status::FileStatus;
+use crate::file_system::FileSystemRef;
+use crate::path::Path;
+use crate::symlinks::Symlinks;
+
+/// A copy of an `IOException` a cache holds, rethrown on each lookup (Java rethrows the same
+/// exception object; a Rust `io::Error` is not `Clone`, so each lookup gets an equal copy: the
+/// same kind and message, and the same OS error code when the error is a bare one).
+fn copy_io_error(e: &io::Error) -> io::Error {
+    match (e.raw_os_error(), e.get_ref()) {
+        (Some(code), None) => io::Error::from_raw_os_error(code),
+        _ => io::Error::new(e.kind(), e.to_string()),
+    }
+}
+
+/// Java `XattrProvider`: reads extended attributes and the fast digest of a path. The defaults
+/// ask the path's file system.
+///
+/// PORT: `getxattr(path, name)` and `getxattr(path, name, followSymlinks)` are not ported:
+/// Blaze's `Path` has no `getxattr` (the only extended attribute Bazel reads at the pin is the
+/// digest attribute of `--unix_digest_hash_attribute_name`, which the file system reads inside
+/// `getFastDigest`).
+// Java: com/google/devtools/build/lib/vfs/XattrProvider.java:28 XattrProvider
+pub trait XattrProvider: Send + Sync {
+    /// `getFastDigest(path)`.
+    // Java: com/google/devtools/build/lib/vfs/XattrProvider.java:34 XattrProvider.getFastDigest
+    fn get_fast_digest(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
+        path.get_fast_digest()
+    }
+}
+
+/// Java `XattrProvider.DelegatingXattrProvider`.
+// Java: com/google/devtools/build/lib/vfs/XattrProvider.java:52 XattrProvider.DelegatingXattrProvider
+pub struct DelegatingXattrProvider {
+    delegate: Arc<dyn XattrProvider>,
+}
+
+impl DelegatingXattrProvider {
+    // Java: com/google/devtools/build/lib/vfs/XattrProvider.java:55 XattrProvider.DelegatingXattrProvider.<init>
+    pub fn new(delegate: Arc<dyn XattrProvider>) -> DelegatingXattrProvider {
+        DelegatingXattrProvider { delegate }
+    }
+}
+
+impl XattrProvider for DelegatingXattrProvider {
+    // Java: com/google/devtools/build/lib/vfs/XattrProvider.java:60 XattrProvider.DelegatingXattrProvider.getFastDigest
+    fn get_fast_digest(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
+        self.delegate.get_fast_digest(path)
+    }
+}
+
+/// Java `SyscallCache.DirentTypeWithSkip`: a [`DirentType`] or `FILESYSTEM_OP_SKIPPED`.
+// Java: com/google/devtools/build/lib/vfs/SyscallCache.java:91 SyscallCache.DirentTypeWithSkip
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DirentTypeWithSkip {
+    File,
+    Directory,
+    Symlink,
+    Unknown,
+    FilesystemOpSkipped,
+}
+
+impl DirentTypeWithSkip {
+    /// `getType()`.
+    // Java: com/google/devtools/build/lib/vfs/SyscallCache.java:105 SyscallCache.DirentTypeWithSkip.getType
+    pub fn get_type(self) -> DirentType {
+        match self {
+            DirentTypeWithSkip::File => DirentType::File,
+            DirentTypeWithSkip::Directory => DirentType::Directory,
+            DirentTypeWithSkip::Symlink => DirentType::Symlink,
+            DirentTypeWithSkip::Unknown => DirentType::Unknown,
+            DirentTypeWithSkip::FilesystemOpSkipped => {
+                panic!("IllegalStateException: No type if filesystem op skipped")
+            }
+        }
+    }
+
+    /// `of(type)` (null for null).
+    // Java: com/google/devtools/build/lib/vfs/SyscallCache.java:111 SyscallCache.DirentTypeWithSkip.of
+    pub fn of(dirent_type: Option<DirentType>) -> Option<DirentTypeWithSkip> {
+        Some(match dirent_type? {
+            DirentType::File => DirentTypeWithSkip::File,
+            DirentType::Directory => DirentTypeWithSkip::Directory,
+            DirentType::Symlink => DirentTypeWithSkip::Symlink,
+            DirentType::Unknown => DirentTypeWithSkip::Unknown,
+        })
+    }
+}
+
+/// `SyscallCache.statusToDirentType(status)`.
+// Java: com/google/devtools/build/lib/vfs/SyscallCache.java:130 SyscallCache.statusToDirentType
+pub fn status_to_dirent_type(status: Option<&FileStatus>) -> Option<DirentType> {
+    let status = status?;
+    Some(if status.is_file() {
+        DirentType::File
+    } else if status.is_directory() {
+        DirentType::Directory
+    } else if status.is_symbolic_link() {
+        DirentType::Symlink
+    } else {
+        DirentType::Unknown
+    })
+}
+
+/// Java `SyscallCache`: the point through which loading and the file-state functions stat and
+/// read directories, so that the calls of one build can be cached. Do not call it on files that
+/// may change during a build (outputs, external repository files).
+// Java: com/google/devtools/build/lib/vfs/SyscallCache.java:40 SyscallCache
+pub trait SyscallCache: XattrProvider {
+    /// `readdir(path)` (`UnixGlob.FilesystemOps.readdir`): the entries, not following symlinks.
+    fn readdir(&self, path: &Path) -> io::Result<Vec<Dirent>>;
+
+    /// `statIfFound(path, symlinks)`: the stat, or `None` if the path does not exist.
+    // Java: com/google/devtools/build/lib/vfs/SyscallCache.java:70 SyscallCache.statIfFound
+    fn stat_if_found(&self, path: &Path, symlinks: Symlinks) -> io::Result<Option<FileStatus>>;
+
+    /// `statIfFound(path)` (`UnixGlob.FilesystemOps.statIfFound`): follows symlinks.
+    // Java: com/google/devtools/build/lib/vfs/SyscallCache.java:64 SyscallCache.statIfFound
+    fn stat_if_found_following(&self, path: &Path) -> io::Result<Option<FileStatus>> {
+        self.stat_if_found(path, Symlinks::Follow)
+    }
+
+    /// `getType(path, symlinks)`: the type, `None` if the path does not exist, or
+    /// `FilesystemOpSkipped` if the cache had no data and did not ask the file system.
+    // Java: com/google/devtools/build/lib/vfs/SyscallCache.java:79 SyscallCache.getType
+    fn get_type(&self, path: &Path, symlinks: Symlinks) -> io::Result<Option<DirentTypeWithSkip>>;
+
+    /// `clear()`: called before each build.
+    // Java: com/google/devtools/build/lib/vfs/SyscallCache.java:82 SyscallCache.clear
+    fn clear(&self);
+
+    /// `noteAnalysisPhaseEnded()`: the default clears.
+    // Java: com/google/devtools/build/lib/vfs/SyscallCache.java:88 SyscallCache.noteAnalysisPhaseEnded
+    fn note_analysis_phase_ended(&self) {
+        self.clear();
+    }
+}
+
+/// Java `SyscallCache.NO_CACHE`: every call asks the file system.
+// Java: com/google/devtools/build/lib/vfs/SyscallCache.java:41 SyscallCache.NO_CACHE
+pub struct NoCache;
+
+impl XattrProvider for NoCache {}
+
+impl SyscallCache for NoCache {
+    fn readdir(&self, path: &Path) -> io::Result<Vec<Dirent>> {
+        path.readdir(Symlinks::Nofollow)
+    }
+
+    fn stat_if_found(&self, path: &Path, symlinks: Symlinks) -> io::Result<Option<FileStatus>> {
+        path.stat_if_found(symlinks)
+    }
+
+    fn get_type(
+        &self,
+        _path: &Path,
+        _symlinks: Symlinks,
+    ) -> io::Result<Option<DirentTypeWithSkip>> {
+        Ok(Some(DirentTypeWithSkip::FilesystemOpSkipped))
+    }
+
+    fn clear(&self) {}
+}
+
+/// `SyscallCache.NO_CACHE` as a shared reference.
+pub fn no_cache() -> Arc<dyn SyscallCache> {
+    static NO_CACHE: OnceLock<Arc<dyn SyscallCache>> = OnceLock::new();
+    NO_CACHE.get_or_init(|| Arc::new(NoCache)).clone()
+}
+
+/// Java `DelegatingSyscallCache`: forwards to a delegate set later (`NO_CACHE` until then).
+// Java: com/google/devtools/build/lib/vfs/DelegatingSyscallCache.java:26 DelegatingSyscallCache
+pub struct DelegatingSyscallCache {
+    delegate: Mutex<Arc<dyn SyscallCache>>,
+}
+
+impl Default for DelegatingSyscallCache {
+    fn default() -> Self {
+        DelegatingSyscallCache {
+            delegate: Mutex::new(no_cache()),
+        }
+    }
+}
+
+impl DelegatingSyscallCache {
+    pub fn new() -> DelegatingSyscallCache {
+        DelegatingSyscallCache::default()
+    }
+
+    // Java: com/google/devtools/build/lib/vfs/DelegatingSyscallCache.java:29 DelegatingSyscallCache.setDelegate
+    pub fn set_delegate(&self, syscall_cache: Arc<dyn SyscallCache>) {
+        *self.delegate.lock().unwrap() = syscall_cache;
+    }
+
+    fn delegate(&self) -> Arc<dyn SyscallCache> {
+        self.delegate.lock().unwrap().clone()
+    }
+}
+
+impl XattrProvider for DelegatingSyscallCache {
+    // Java: com/google/devtools/build/lib/vfs/DelegatingSyscallCache.java:50 DelegatingSyscallCache.getFastDigest
+    fn get_fast_digest(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
+        self.delegate().get_fast_digest(path)
+    }
+}
+
+impl SyscallCache for DelegatingSyscallCache {
+    // Java: com/google/devtools/build/lib/vfs/DelegatingSyscallCache.java:34 DelegatingSyscallCache.readdir
+    fn readdir(&self, path: &Path) -> io::Result<Vec<Dirent>> {
+        self.delegate().readdir(path)
+    }
+
+    // Java: com/google/devtools/build/lib/vfs/DelegatingSyscallCache.java:40 DelegatingSyscallCache.statIfFound
+    fn stat_if_found(&self, path: &Path, symlinks: Symlinks) -> io::Result<Option<FileStatus>> {
+        self.delegate().stat_if_found(path, symlinks)
+    }
+
+    // Java: com/google/devtools/build/lib/vfs/DelegatingSyscallCache.java:46 DelegatingSyscallCache.getType
+    fn get_type(&self, path: &Path, symlinks: Symlinks) -> io::Result<Option<DirentTypeWithSkip>> {
+        self.delegate().get_type(path, symlinks)
+    }
+
+    // Java: com/google/devtools/build/lib/vfs/DelegatingSyscallCache.java:64 DelegatingSyscallCache.noteAnalysisPhaseEnded
+    fn note_analysis_phase_ended(&self) {
+        self.delegate().note_analysis_phase_ended();
+    }
+
+    // Java: com/google/devtools/build/lib/vfs/DelegatingSyscallCache.java:69 DelegatingSyscallCache.clear
+    fn clear(&self) {
+        self.delegate().clear();
+    }
+}
+
+/// Java `SingleFileSystemSyscallCache`: the delegate for paths of one file system, `NO_CACHE`
+/// for the others.
+// Java: com/google/devtools/build/lib/vfs/SingleFileSystemSyscallCache.java:24 SingleFileSystemSyscallCache
+pub struct SingleFileSystemSyscallCache {
+    delegate: Arc<dyn SyscallCache>,
+    fs: FileSystemRef,
+}
+
+impl SingleFileSystemSyscallCache {
+    // Java: com/google/devtools/build/lib/vfs/SingleFileSystemSyscallCache.java:28 SingleFileSystemSyscallCache.<init>
+    pub fn new(delegate: Arc<dyn SyscallCache>, fs: FileSystemRef) -> SingleFileSystemSyscallCache {
+        SingleFileSystemSyscallCache { delegate, fs }
+    }
+
+    /// `path.getFileSystem().equals(fs) ? delegate : NO_CACHE` (file systems are equal by
+    /// identity).
+    // Java: com/google/devtools/build/lib/vfs/SingleFileSystemSyscallCache.java:92 SingleFileSystemSyscallCache.delegateFor
+    fn delegate_for(&self, path: &Path) -> Arc<dyn SyscallCache> {
+        if std::ptr::addr_eq(Arc::as_ptr(path.get_file_system()), Arc::as_ptr(&self.fs)) {
+            self.delegate.clone()
+        } else {
+            no_cache()
+        }
+    }
+}
+
+impl XattrProvider for SingleFileSystemSyscallCache {
+    // Java: com/google/devtools/build/lib/vfs/SingleFileSystemSyscallCache.java:65 SingleFileSystemSyscallCache.getFastDigest
+    fn get_fast_digest(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
+        self.delegate_for(path).get_fast_digest(path)
+    }
+}
+
+impl SyscallCache for SingleFileSystemSyscallCache {
+    // Java: com/google/devtools/build/lib/vfs/SingleFileSystemSyscallCache.java:48 SingleFileSystemSyscallCache.readdir
+    fn readdir(&self, path: &Path) -> io::Result<Vec<Dirent>> {
+        self.delegate_for(path).readdir(path)
+    }
+
+    // Java: com/google/devtools/build/lib/vfs/SingleFileSystemSyscallCache.java:54 SingleFileSystemSyscallCache.statIfFound
+    fn stat_if_found(&self, path: &Path, symlinks: Symlinks) -> io::Result<Option<FileStatus>> {
+        self.delegate_for(path).stat_if_found(path, symlinks)
+    }
+
+    // Java: com/google/devtools/build/lib/vfs/SingleFileSystemSyscallCache.java:60 SingleFileSystemSyscallCache.getType
+    fn get_type(&self, path: &Path, symlinks: Symlinks) -> io::Result<Option<DirentTypeWithSkip>> {
+        self.delegate_for(path).get_type(path, symlinks)
+    }
+
+    // Java: com/google/devtools/build/lib/vfs/SingleFileSystemSyscallCache.java:82 SingleFileSystemSyscallCache.noteAnalysisPhaseEnded
+    fn note_analysis_phase_ended(&self) {
+        self.delegate.note_analysis_phase_ended();
+    }
+
+    // Java: com/google/devtools/build/lib/vfs/SingleFileSystemSyscallCache.java:87 SingleFileSystemSyscallCache.clear
+    fn clear(&self) {
+        self.delegate.clear();
+    }
+}
+
+/// Java `FileStatusWithDigestAdapter`: a [`FileStatus`] seen as a `FileStatusWithDigest` whose
+/// digest is null.
+// Java: com/google/devtools/build/lib/vfs/FileStatusWithDigestAdapter.java:23 FileStatusWithDigestAdapter
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileStatusWithDigestAdapter {
+    stat: FileStatus,
+}
+
+impl FileStatusWithDigestAdapter {
+    /// `maybeAdapt(stat)`.
+    ///
+    /// PORT: Blaze's `FileStatus` is one struct (no `FileStatusWithDigest` subtype), so every
+    /// non-null status is adapted.
+    // Java: com/google/devtools/build/lib/vfs/FileStatusWithDigestAdapter.java:27 FileStatusWithDigestAdapter.maybeAdapt
+    pub fn maybe_adapt(stat: Option<FileStatus>) -> Option<FileStatusWithDigestAdapter> {
+        stat.map(|stat| FileStatusWithDigestAdapter { stat })
+    }
+
+    // Java: com/google/devtools/build/lib/vfs/FileStatusWithDigestAdapter.java:39 FileStatusWithDigestAdapter.getDigest
+    pub fn get_digest(&self) -> Option<&[u8]> {
+        None
+    }
+
+    /// The adapted status (the delegating getters of Java's adapter).
+    // Java: com/google/devtools/build/lib/vfs/FileStatusWithDigestAdapter.java:44 FileStatusWithDigestAdapter.isFile
+    pub fn status(&self) -> &FileStatus {
+        &self.stat
+    }
+}
+
+/// Java `CompactSortedDirents` as `DefaultSyscallCache` keeps it: the entries sorted by name.
+// Java: com/google/devtools/build/lib/vfs/Dirents.java Dirents
+#[derive(Debug)]
+struct SortedDirents(Vec<Dirent>);
+
+impl SortedDirents {
+    // Java: com/google/devtools/build/lib/vfs/CompactSortedDirents.java CompactSortedDirents.create
+    fn create(mut dirents: Vec<Dirent>) -> SortedDirents {
+        // Names are internal strings (one char per byte): String.compareTo is byte order.
+        dirents.sort_by(|a, b| a.get_name().cmp(b.get_name()));
+        SortedDirents(dirents)
+    }
+
+    // Java: com/google/devtools/build/lib/vfs/Dirents.java Dirents.maybeGetDirent
+    fn maybe_get_dirent(&self, base_name: &str) -> Option<&Dirent> {
+        self.0
+            .binary_search_by(|d| d.get_name().cmp(base_name))
+            .ok()
+            .map(|i| &self.0[i])
+    }
+}
+
+/// A value of a Caffeine `LoadingCache`: computed once per key (concurrent `get`s of one key
+/// wait for the first).
+type Slot<V> = Arc<OnceLock<V>>;
+
+/// `FileStatus` or `IOException` (`NO_STATUS` is `Ok(None)`).
+type StatResult = Result<Option<FileStatus>, Arc<io::Error>>;
+/// `Collection<Dirent>` or `IOException`.
+type ReaddirResult = Result<Arc<SortedDirents>, Arc<io::Error>>;
+
+/// Java `DefaultSyscallCache`: caches `stat` and `readdir`, and answers `getType` from a cached
+/// stat or a cached listing of the parent when it can.
+///
+/// PORT: the bounds (`setMaxStats`, `setMaxReaddirs`) and the metric exporters of the builder
+/// are not ported: Bazel never sets them (`WorkspaceBuilder` sets only the initial capacity,
+/// which is a sizing hint).
+// Java: com/google/devtools/build/lib/skyframe/DefaultSyscallCache.java:44 DefaultSyscallCache
+pub struct DefaultSyscallCache {
+    stat_cache: Mutex<HashMap<(Path, Symlinks), Slot<StatResult>>>,
+    /// Caches the result of `readdir(<path>, Symlinks.NOFOLLOW)` calls.
+    readdir_cache: Mutex<HashMap<Path, Slot<ReaddirResult>>>,
+}
+
+impl Default for DefaultSyscallCache {
+    fn default() -> Self {
+        DefaultSyscallCache {
+            stat_cache: Mutex::new(HashMap::new()),
+            readdir_cache: Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+impl DefaultSyscallCache {
+    /// `newBuilder().build()` (with or without `setInitialCapacity`).
+    // Java: com/google/devtools/build/lib/skyframe/DefaultSyscallCache.java:72 DefaultSyscallCache.newBuilder
+    // Java: com/google/devtools/build/lib/skyframe/DefaultSyscallCache.java:141 DefaultSyscallCache.Builder.build
+    pub fn new() -> DefaultSyscallCache {
+        DefaultSyscallCache::default()
+    }
+
+    /// `statCache.get(key)`.
+    // Java: com/google/devtools/build/lib/skyframe/DefaultSyscallCache.java:321 DefaultSyscallCache.statImpl
+    fn stat_get(&self, path: &Path, symlinks: Symlinks) -> StatResult {
+        let slot = self
+            .stat_cache
+            .lock()
+            .unwrap()
+            .entry((path.clone(), symlinks))
+            .or_default()
+            .clone();
+        slot.get_or_init(|| path.stat_if_found(symlinks).map_err(Arc::new))
+            .clone()
+    }
+
+    /// `statCache.getIfPresent(key)`.
+    fn stat_get_if_present(&self, path: &Path, symlinks: Symlinks) -> Option<StatResult> {
+        let slot = self
+            .stat_cache
+            .lock()
+            .unwrap()
+            .get(&(path.clone(), symlinks))
+            .cloned()?;
+        slot.get().cloned()
+    }
+
+    /// `readdirCache.get(path)`.
+    // Java: com/google/devtools/build/lib/skyframe/DefaultSyscallCache.java:331 DefaultSyscallCache.readdirImpl
+    fn readdir_get(&self, path: &Path) -> ReaddirResult {
+        let slot = self
+            .readdir_cache
+            .lock()
+            .unwrap()
+            .entry(path.clone())
+            .or_default()
+            .clone();
+        slot.get_or_init(|| {
+            path.readdir(Symlinks::Nofollow)
+                .map(|d| Arc::new(SortedDirents::create(d)))
+                .map_err(Arc::new)
+        })
+        .clone()
+    }
+
+    /// `readdirCache.getIfPresent(path)`.
+    fn readdir_get_if_present(&self, path: &Path) -> Option<ReaddirResult> {
+        let slot = self.readdir_cache.lock().unwrap().get(path).cloned()?;
+        slot.get().cloned()
+    }
+
+    // Java: com/google/devtools/build/lib/skyframe/DefaultSyscallCache.java:204 DefaultSyscallCache.ofStat
+    fn of_stat(status: Option<FileStatus>) -> Option<DirentTypeWithSkip> {
+        DirentTypeWithSkip::of(status_to_dirent_type(status.as_ref()))
+    }
+}
+
+impl XattrProvider for DefaultSyscallCache {}
+
+impl SyscallCache for DefaultSyscallCache {
+    // Java: com/google/devtools/build/lib/skyframe/DefaultSyscallCache.java:162 DefaultSyscallCache.readdir
+    fn readdir(&self, path: &Path) -> io::Result<Vec<Dirent>> {
+        match self.readdir_get(path) {
+            Ok(dirents) => Ok(dirents.0.clone()),
+            Err(e) => Err(copy_io_error(&e)),
+        }
+    }
+
+    // Java: com/google/devtools/build/lib/skyframe/DefaultSyscallCache.java:172 DefaultSyscallCache.statIfFound
+    fn stat_if_found(&self, path: &Path, symlinks: Symlinks) -> io::Result<Option<FileStatus>> {
+        // Try to load a Symlinks.NOFOLLOW result first. Symlinks are rare and this enables sharing
+        // the cache for all non-symlink paths.
+        let mut status = self
+            .stat_get(path, Symlinks::Nofollow)
+            .map_err(|e| copy_io_error(&e))?;
+        if let Some(s) = status
+            && symlinks == Symlinks::Follow
+            && s.is_symbolic_link()
+        {
+            status = self
+                .stat_get(path, Symlinks::Follow)
+                .map_err(|e| copy_io_error(&e))?;
+        }
+        Ok(status)
+    }
+
+    // Java: com/google/devtools/build/lib/skyframe/DefaultSyscallCache.java:192 DefaultSyscallCache.getType
+    fn get_type(&self, path: &Path, symlinks: Symlinks) -> io::Result<Option<DirentTypeWithSkip>> {
+        // Use a cached stat call if we have one. This is done first so that we don't need to
+        // iterate over a list of directory entries as we do for cached readdir() entries. We don't
+        // ever expect to get a cache hit if symlinks == Symlinks.NOFOLLOW and so we don't bother
+        // to check.
+        if symlinks == Symlinks::Follow
+            && let Some(Ok(status)) = self.stat_get_if_present(path, symlinks)
+        {
+            return Ok(Self::of_stat(status));
+        }
+        // If this is a root directory, we must stat, there is no parent.
+        let Some(parent) = path.get_parent_directory() else {
+            return Ok(Self::of_stat(self.stat_if_found(path, symlinks)?));
+        };
+        // Answer based on a cached readdir() call if possible (see the Java comment: readdir
+        // does not follow symlinks; a symlink asked for with FOLLOW falls back to a stat).
+        if let Some(Ok(dirents)) = self.readdir_get_if_present(&parent) {
+            let base_name = path.get_base_name();
+            if let Some(dirent) = dirents.maybe_get_dirent(base_name) {
+                if dirent.get_type() == DirentType::Symlink && symlinks == Symlinks::Follow {
+                    return Ok(Self::of_stat(self.stat_if_found(path, Symlinks::Follow)?));
+                }
+                return Ok(DirentTypeWithSkip::of(Some(dirent.get_type())));
+            }
+            if !path
+                .get_file_system()
+                .may_be_case_or_normalization_insensitive()
+            {
+                return Ok(None);
+            }
+            // The filesystem may be case-insensitive or normalization-insensitive; pure ASCII
+            // components are assumed to be normalized only by ASCII case insensitivity.
+            if base_name.is_ascii() {
+                let may_have_found_match = dirents.0.iter().any(|d| {
+                    !d.get_name().is_ascii() || d.get_name().eq_ignore_ascii_case(base_name)
+                });
+                if !may_have_found_match {
+                    return Ok(None);
+                }
+            }
+            // Fall back to stat() if we might have found a match.
+        }
+        Ok(Self::of_stat(self.stat_if_found(path, symlinks)?))
+    }
+
+    // Java: com/google/devtools/build/lib/skyframe/DefaultSyscallCache.java:209 DefaultSyscallCache.clear
+    fn clear(&self) {
+        // Drop not just the memory of the FileStatus objects but the maps themselves.
+        *self.stat_cache.lock().unwrap() = HashMap::new();
+        *self.readdir_cache.lock().unwrap() = HashMap::new();
+    }
+}

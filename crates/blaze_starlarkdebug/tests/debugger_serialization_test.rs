@@ -435,7 +435,10 @@ fn nested_set_of_floats() {
         let mut floats = |items: &[f64]| -> Value {
             let direct: Vec<Value> = items
                 .iter()
-                .map(|f| eval.heap().alloc(starlark::values::float::StarlarkFloat(*f)))
+                .map(|f| {
+                    eval.heap()
+                        .alloc(starlark::values::float::StarlarkFloat(*f))
+                })
                 .collect();
             Depset::from_direct_and_transitive(Order::STABLE_ORDER, &direct, &[], false, &mut eval)
                 .unwrap()

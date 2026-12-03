@@ -662,6 +662,15 @@ impl Inner {
                         local_file_upload_progress,
                     } => {
                         // Invariant: commandQueue may contain commands of any type
+                        // waitForUploads: the remote uploads first
+                        // (waitForRemoteUploads(...).get()); a failed one throws as a failed
+                        // local upload does (LocalFileUploadException with its IOException).
+                        // Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceUploader.java:684 BuildEventServiceUploader.waitForUploads
+                        if let Some(message) = event.remote_upload_failure() {
+                            return Err(UploadError::LocalFileUpload(UploadFailure::Failed(
+                                std::io::Error::other(message),
+                            )));
+                        }
                         let path_converter = self.wait_for_uploads(local_file_upload_progress)?;
                         let serialized_regular_build_event = self
                             .create_serialized_regular_build_event(
@@ -896,8 +905,8 @@ impl Inner {
         // (`BuildEvent::remote_uploads`). In Bazel only `BuildToolLogs` has remote uploads, the
         // URI futures of logs uploaded while they are written (`addUriFuture`: the Skyframe
         // memory dump with --experimental_stream_log_file_uploads, ExecutionGraphModule's dump,
-        // BuildEventArtifactInstrumentationOutput); each of those fails loudly in Blaze, so no
-        // remote upload can be pending here.
+        // BuildEventArtifactInstrumentationOutput). Every Bazel uploader's `startUpload` is the
+        // empty upload, whose future has failed; such a failure fails loudly above.
         //
         // localFileUploadProgress().get(): an interrupt of this thread (a cancelled close)
         // ends the wait with InterruptedException; the dropped future cancels the upload.

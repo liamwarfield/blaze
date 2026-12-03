@@ -1852,52 +1852,18 @@ impl ThreadSafeOutputFormatterCallback<Target> for BatchStreamedCallback<'_> {}
 /// the TRANSITIVE_TRAVERSAL keys `keys` (Java: the `Label`s themselves, `Label.hashCode`) were
 /// added in this order, without duplicates.
 ///
-/// PORT: java-hash-order. A `HashMap` iterates its table from slot 0 and each bin in insertion
-/// order; `resize` splits each bin keeping the relative order, so the order is the stable order
-/// by slot of the final table. `putVal` resizes when the size passes 3/4 of the capacity, and when
-/// a ninth node joins a bin of a table under 64 slots (`treeifyBin`); a ninth node in a bin of a
-/// larger table makes a tree bin, which fails loudly here.
+/// PORT: java-hash-order. The shared port of `HashMap` (`blaze_util::java_hash_map`, tree bins
+/// included; `Label` is `Comparable`).
 fn java_hash_set_order_of_label_keys(keys: Vec<SkyKey>) -> Vec<SkyKey> {
-    use blaze_query_engine::JavaHashCode;
-    // HashMap.TREEIFY_THRESHOLD and HashMap.MIN_TREEIFY_CAPACITY.
-    const TREEIFY_THRESHOLD: usize = 8;
-    const MIN_TREEIFY_CAPACITY: usize = 64;
-    let hashes: Vec<usize> = keys
-        .iter()
+    let entries: Vec<(Label, SkyKey)> = keys
+        .into_iter()
         .map(|key| {
-            let label = sky_key_to_label(key).expect("a TRANSITIVE_TRAVERSAL key");
-            // HashMap.hash: h ^ (h >>> 16).
-            let h = label.java_hash_code() as u32;
-            (h ^ (h >> 16)) as usize
+            let label = sky_key_to_label(&key).expect("a TRANSITIVE_TRAVERSAL key");
+            (label, key)
         })
         .collect();
-    let mut capacity: usize = 16;
-    for (size, hash) in hashes.iter().enumerate() {
-        let bin = hash & (capacity - 1);
-        let nodes_before = hashes[..size]
-            .iter()
-            .filter(|h| *h & (capacity - 1) == bin)
-            .count();
-        if nodes_before >= TREEIFY_THRESHOLD {
-            if capacity < MIN_TREEIFY_CAPACITY {
-                capacity *= 2;
-            } else {
-                blaze_util::unported!(
-                    "HashMap.treeifyBin",
-                    "a tree bin in the HashSet of missing targets"
-                );
-            }
-        }
-        // ++size > threshold
-        if size + 1 > capacity / 4 * 3 {
-            capacity *= 2;
-        }
-    }
-    let mut slotted: Vec<(usize, SkyKey)> = hashes
+    blaze_query_engine::java_concurrent_hash_map::java_hash_map_order(entries)
         .into_iter()
-        .zip(keys)
-        .map(|(hash, key)| (hash & (capacity - 1), key))
-        .collect();
-    slotted.sort_by_key(|(slot, _)| *slot);
-    slotted.into_iter().map(|(_, key)| key).collect()
+        .map(|(_, key)| key)
+        .collect()
 }

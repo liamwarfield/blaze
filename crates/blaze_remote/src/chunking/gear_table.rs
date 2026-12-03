@@ -6,6 +6,7 @@
 /// values from 0 to 255, using only the high 8 bytes of the 16-byte digest. This is the "gear
 /// hash" referred to in the FastCDC paper. The same table is used by RepMaxCDC, as implemented by
 /// buildbarn/go-cdc.
+// PORT: skipped, a utility class's private constructor: GearTable.<init>
 // Java: com/google/devtools/build/lib/remote/chunking/GearTable.java:27 GearTable.GEAR
 pub(crate) const GEAR: [u64; 256] = [
     0x3b5d3c7d207e37dc,

@@ -57,6 +57,10 @@ impl ConfiguredTargetAndData {
         &self.transition_keys
     }
 
+    // `getTestTimeout()` is read through the target (`get_target().get_test_timeout()`,
+    // TargetCompleteEvent); `getTargetForTesting` is this accessor.
+    // Java: com/google/devtools/build/lib/skyframe/ConfiguredTargetAndData.java:307 ConfiguredTargetAndData.getTestTimeout
+    // Java: com/google/devtools/build/lib/skyframe/ConfiguredTargetAndData.java:329 ConfiguredTargetAndData.getTargetForTesting
     /// The configured `Target` (Java exposes its parts: `getTargetKind`, `isTargetRule`,
     /// `getRuleClass`, `getLocation`, `getTargetPackage`, ...).
     pub fn get_target(&self) -> &Target {

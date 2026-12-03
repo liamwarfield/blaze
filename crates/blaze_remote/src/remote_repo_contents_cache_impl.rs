@@ -772,17 +772,19 @@ impl RemoteRepoContentsCache for RemoteRepoContentsCacheImpl {
 }
 
 /// Maps the repo marker file and contents to fixed locations under the fake remote exec root.
-// Java: com/google/devtools/build/lib/remote/RemoteRepoContentsCacheImpl.java:626 RemoteRepoContentsCacheImpl.RepoRemotePathResolver
+// Java: com/google/devtools/build/lib/remote/RemoteRepoContentsCacheImpl.java:579 RemoteRepoContentsCacheImpl.RepoRemotePathResolver
 struct RepoRemotePathResolver {
     fetched_repo_marker_file: Path,
     fetched_repo_dir: Path,
 }
 
 impl RemotePathResolver for RepoRemotePathResolver {
+    // Java: com/google/devtools/build/lib/remote/RemoteRepoContentsCacheImpl.java:607 RemoteRepoContentsCacheImpl.RepoRemotePathResolver.getWorkingDirectory
     fn get_working_directory(&self) -> PathFragment {
         panic!("UnsupportedOperationException: Not used")
     }
 
+    // Java: com/google/devtools/build/lib/remote/RemoteRepoContentsCacheImpl.java:622 RemoteRepoContentsCacheImpl.RepoRemotePathResolver.getInputMapping
     fn get_input_mapping(
         &self,
         _context: &dyn blaze_exec::exec::SpawnExecutionContext,
@@ -791,7 +793,7 @@ impl RemotePathResolver for RepoRemotePathResolver {
         panic!("UnsupportedOperationException: Not used")
     }
 
-    // Java: com/google/devtools/build/lib/remote/RemoteRepoContentsCacheImpl.java:630 RepoRemotePathResolver.localPathToOutputPath
+    // Java: com/google/devtools/build/lib/remote/RemoteRepoContentsCacheImpl.java:591 RemoteRepoContentsCacheImpl.RepoRemotePathResolver.localPathToOutputPath
     fn local_path_to_output_path(&self, path: &Path) -> String {
         // Map repo marker file and contents to fixed locations under the fake remote exec root.
         if *path == self.fetched_repo_marker_file {
@@ -807,14 +809,17 @@ impl RemotePathResolver for RepoRemotePathResolver {
         )
     }
 
+    // Java: com/google/devtools/build/lib/remote/RemoteRepoContentsCacheImpl.java:603 RemoteRepoContentsCacheImpl.RepoRemotePathResolver.localPathToOutputPath
     fn local_exec_path_to_output_path(&self, _exec_path: &PathFragment) -> String {
         panic!("UnsupportedOperationException: Not used")
     }
 
+    // Java: com/google/devtools/build/lib/remote/RemoteRepoContentsCacheImpl.java:612 RemoteRepoContentsCacheImpl.RepoRemotePathResolver.outputPathToLocalPath
     fn output_path_to_local_path(&self, _output_path: &str) -> Path {
         panic!("UnsupportedOperationException: Not used")
     }
 
+    // Java: com/google/devtools/build/lib/remote/RemoteRepoContentsCacheImpl.java:617 RemoteRepoContentsCacheImpl.RepoRemotePathResolver.localPathToExecPath
     fn local_path_to_exec_path(&self, _local_path: &PathFragment) -> PathFragment {
         panic!("UnsupportedOperationException: Not used")
     }

@@ -150,6 +150,9 @@ struct ConfigurationState {
 /// The `SkyframeExecutor` of one command.
 // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:369 SkyframeExecutor
 pub struct SkyframeExecutor {
+    /// `syscallCache`: the workspace's (see `SkyframeExecutor::new`).
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:399 SkyframeExecutor.syscallCache
+    syscall_cache: Arc<dyn blaze_vfs::syscall_cache::SyscallCache>,
     /// `progressReceiver`.
     progress_receiver: Arc<crate::skyframe_progress_receiver::SkyframeProgressReceiver>,
     evaluator: Arc<Evaluator>,
@@ -209,6 +212,24 @@ fn to_std_path(p: &Path) -> PathBuf {
 }
 
 impl SkyframeExecutor {
+    /// `clearSyscallCache()`.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2454 SkyframeExecutor.clearSyscallCache
+    pub fn clear_syscall_cache(&self) {
+        self.syscall_cache.clear();
+    }
+
+    /// `syscallCache.noteAnalysisPhaseEnded()` (after the analysis of `configureTargets`).
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2338 SkyframeExecutor.configureTargets
+    pub fn note_analysis_phase_ended(&self) {
+        self.syscall_cache.note_analysis_phase_ended();
+    }
+
+    /// The executor's `SyscallCache` (`CommandEnvironment.getSyscallCache()`).
+    // Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:1067 CommandEnvironment.getSyscallCache
+    pub fn get_syscall_cache(&self) -> Arc<dyn blaze_vfs::syscall_cache::SyscallCache> {
+        self.syscall_cache.clone()
+    }
+
     /// The download manager of the repository module, as the registries use it (`vendor`
     /// downloads the registry files it vendors through it).
     // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:287 BazelRepositoryModule.workspaceInit
@@ -402,6 +423,24 @@ impl SkyframeExecutor {
             // externalFilesHelper.
             loading_config.tsgm = Some(incremental.tsgm.clone());
             loading_config.external_files_knowledge = incremental.state.external_files_knowledge();
+        }
+        // Java: WorkspaceBuilder.build: the workspace's SyscallCache (a DefaultSyscallCache kept
+        // by the server; a new one for an executor without server state) seen through
+        // `new SingleFileSystemSyscallCache(syscallCache, runtime.getFileSystem())`.
+        // Java: com/google/devtools/build/lib/runtime/WorkspaceBuilder.java:114 WorkspaceBuilder.build
+        let default_syscall_cache = match &incremental {
+            Some(incremental) => incremental.state.syscall_cache(),
+            None => Arc::new(blaze_vfs::syscall_cache::DefaultSyscallCache::new()),
+        };
+        loading_config.syscall_cache =
+            Arc::new(blaze_vfs::syscall_cache::SingleFileSystemSyscallCache::new(
+                default_syscall_cache,
+                directories.get_output_base().get_file_system().clone(),
+            ));
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:707 SkyframeExecutor.<init>
+        // `this.pkgFactory.setSyscallCache(this.syscallCache)`.
+        if let Some(package_factory) = &loading_config.package_factory {
+            package_factory.set_syscall_cache(loading_config.syscall_cache.clone());
         }
         let deleted_packages_for_sync = loading_config.deleted_packages.read().clone();
 
@@ -752,6 +791,7 @@ impl SkyframeExecutor {
             SkyframePackageLocator {
                 pkg_locator: loading_config.pkg_locator.clone(),
                 deleted_packages: loading_config.deleted_packages.clone(),
+                syscall_cache: loading_config.syscall_cache.clone(),
             },
         ));
         // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3092 SkyframeExecutor.createCyclesReporter
@@ -781,6 +821,7 @@ impl SkyframeExecutor {
         > = Arc::downgrade(&cycles_reporter) as _;
         package_manager.set_cycles_reporter(weak_cycles_reporter);
         Ok(SkyframeExecutor {
+            syscall_cache: loading_config.syscall_cache.clone(),
             progress_receiver,
             cycles_reporter,
             top_level_artifact_context_for_conflict_pruning: parking_lot::Mutex::new(None),
@@ -834,7 +875,7 @@ impl SkyframeExecutor {
             ),
             None => blaze_util::unported!(
                 "ExecutionTransitionFactory.create",
-                "no Starlark exec transition (native exec transition is not in Bazel 9)"
+                "no Starlark exec transition: unreachable, StarlarkExecTransitionLoader.loadStarlarkExecTransition is empty only for null options or CommonOptions.EMPTY_OPTIONS, which adjustForExec never passes (Java would throw TransitionCreationException: expected a Starlark exec transition definition, but was null)"
             ),
         }
     }
@@ -1784,6 +1825,7 @@ impl SkyframeExecutor {
             DEFAULT_THREAD_COUNT,
             event_handler.clone(),
         )?;
+        self.note_analysis_phase_ended();
 
         let mut targets_with_configuration: Vec<TargetAndConfiguration> = Vec::new();
         let mut configured_targets: Vec<ConfiguredTarget> = Vec::new();
@@ -2414,7 +2456,7 @@ fn adjust_for_exec_with_evaluator(
         ),
         None => blaze_util::unported!(
             "ExecutionTransitionFactory.create",
-            "no Starlark exec transition (native exec transition is not in Bazel 9)"
+            "no Starlark exec transition: unreachable, StarlarkExecTransitionLoader.loadStarlarkExecTransition is empty only for null options or CommonOptions.EMPTY_OPTIONS, which adjustForExec never passes (Java would throw TransitionCreationException: expected a Starlark exec transition definition, but was null)"
         ),
     }
 }

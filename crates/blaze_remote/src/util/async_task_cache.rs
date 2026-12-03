@@ -193,6 +193,8 @@ where
             .lock()
             .in_progress
             .get(key)
+            // `execution.getSubscriberCount()`: the count of its observers.
+            // Java: com/google/devtools/build/lib/remote/util/AsyncTaskCache.java:162 AsyncTaskCache.Execution.getSubscriberCount
             .map_or(0, |e| e.subscribers)
     }
 
@@ -211,6 +213,8 @@ where
     ///
     /// If the cache is already shutdown, a `CancellationException` is returned.
     // Java: com/google/devtools/build/lib/remote/util/AsyncTaskCache.java:307 AsyncTaskCache.execute
+    // (`execute(key, task, force)` is the overload without the two actions.)
+    // Java: com/google/devtools/build/lib/remote/util/AsyncTaskCache.java:290 AsyncTaskCache.execute
     pub async fn execute<F>(&self, key: K, task: F, force: bool) -> io::Result<V>
     where
         F: Future<Output = io::Result<V>> + Send + 'static,
@@ -231,6 +235,11 @@ where
 
             // `inProgress.get(key)`; an execution whose last subscriber went away has been
             // removed by that subscriber, so a registered execution has a live handle.
+            // Subscribing to it (`subscribeActual`) adds an observer; the first one starts the
+            // upstream.
+            // Java: com/google/devtools/build/lib/remote/util/AsyncTaskCache.java:168 AsyncTaskCache.Execution.subscribeActual
+            // PORT: skipped, the upstream is a future the execution owns, so there is no upstream disposable to keep (dropping the future disposes it): AsyncTaskCache.Execution.onSubscribe
+            // PORT: skipped, a subscription is disposed exactly when it is dropped, so nothing asks whether it is: AsyncTaskCache.ExecutionDisposable.isDisposed
             let joined = match inner.in_progress.get_mut(&key) {
                 Some(execution) => {
                     let handle = execution
@@ -438,4 +447,19 @@ where
 
 /// An `AsyncTaskCache` without result.
 // Java: com/google/devtools/build/lib/remote/util/AsyncTaskCache.java:503 AsyncTaskCache.NoResult
+// Its methods delegate to the cache of `Optional<Void>` values; with `V = ()` they are the
+// cache's own:
+// Java: com/google/devtools/build/lib/remote/util/AsyncTaskCache.java:503 AsyncTaskCache.NoResult.create
+// Java: com/google/devtools/build/lib/remote/util/AsyncTaskCache.java:503 AsyncTaskCache.NoResult.executeIfNot
+// Java: com/google/devtools/build/lib/remote/util/AsyncTaskCache.java:503 AsyncTaskCache.NoResult.execute
+// Java: com/google/devtools/build/lib/remote/util/AsyncTaskCache.java:503 AsyncTaskCache.NoResult.getFinishedTasks
+// Java: com/google/devtools/build/lib/remote/util/AsyncTaskCache.java:503 AsyncTaskCache.NoResult.invalidate
+// Java: com/google/devtools/build/lib/remote/util/AsyncTaskCache.java:503 AsyncTaskCache.NoResult.getInProgressTasks
+// Java: com/google/devtools/build/lib/remote/util/AsyncTaskCache.java:503 AsyncTaskCache.NoResult.getSubscriberCount
+// Java: com/google/devtools/build/lib/remote/util/AsyncTaskCache.java:503 AsyncTaskCache.NoResult.shutdown
+// Java: com/google/devtools/build/lib/remote/util/AsyncTaskCache.java:503 AsyncTaskCache.NoResult.awaitInProgressTasks
+// Java: com/google/devtools/build/lib/remote/util/AsyncTaskCache.java:503 AsyncTaskCache.NoResult.awaitTermination
+// Java: com/google/devtools/build/lib/remote/util/AsyncTaskCache.java:503 AsyncTaskCache.NoResult.shutdownNow
+// Java: com/google/devtools/build/lib/remote/util/AsyncTaskCache.java:503 AsyncTaskCache.NoResult.isShutdown
+// Java: com/google/devtools/build/lib/remote/util/AsyncTaskCache.java:503 AsyncTaskCache.NoResult.isTerminated
 pub type AsyncTaskCacheNoResult<K> = AsyncTaskCache<K, ()>;

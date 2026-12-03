@@ -588,6 +588,8 @@ impl CombinedCache {
         file: &Path,
         force: bool,
     ) -> impl std::future::Future<Output = io::Result<()>> + Send + 'static {
+        // `chunking.uploader()`: made per upload (see the PORT note on `chunking`).
+        // Java: com/google/devtools/build/lib/remote/CombinedCache.java:160 CombinedCache.Chunking.uploader
         let uploader = ChunkedBlobUploader::new(
             Arc::new(CacheClients {
                 remote_cache_client: self
@@ -824,6 +826,8 @@ impl CombinedCache {
         let chunking_supported = self.chunking_supported().await?;
 
         if chunking_supported && digest.size_bytes > self.chunking_config().chunking_threshold() {
+            // `chunking.downloader()`: made per download (see the PORT note on `chunking`).
+            // Java: com/google/devtools/build/lib/remote/CombinedCache.java:156 CombinedCache.Chunking.downloader
             let downloader = ChunkedBlobDownloader::new(
                 self.grpc_cache_client()
                     .expect("chunking is supported only with a GrpcCacheClient"),
@@ -992,6 +996,8 @@ impl CombinedCache {
         let mut listener = CloseAndFinish {
             out: ReportingOutputStream::new(LazyFileOutputStream::new(path.clone()), reporter),
             reporter,
+            digest: digest.clone(),
+            path: path.clone(),
         };
 
         // `out` is a `MaybePathBacked` stream.
@@ -1386,6 +1392,8 @@ impl<'r> ReportingOutputStream<'r> {
 
 impl Write for ReportingOutputStream<'_> {
     // Java: com/google/devtools/build/lib/remote/CombinedCache.java:925 ReportingOutputStream.write
+    // Rust's one `write` is every overload of Java's:
+    // Java: com/google/devtools/build/lib/remote/CombinedCache.java:908 CombinedCache.ReportingOutputStream.write
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.out.write_all(buf)?;
         self.reporter.downloaded_bytes(buf.len() as i32);
@@ -1404,13 +1412,26 @@ impl Write for ReportingOutputStream<'_> {
 struct CloseAndFinish<'r> {
     out: ReportingOutputStream<'r>,
     reporter: &'r DownloadProgressReporter,
+    digest: Digest,
+    path: Path,
 }
 
 impl Drop for CloseAndFinish<'_> {
     fn drop(&mut self) {
-        // Java logs "Unexpected exception closing output stream after downloading %s/%d to %s"
-        // at warning level when the close fails.
-        let _ = self.out.close();
+        if let Err(e) = self.out.close() {
+            crate::common::errors::log_warning(
+                "com.google.devtools.build.lib.remote.CombinedCache",
+                "lambda$downloadFile$1",
+                &format!(
+                    "Unexpected exception closing output stream after downloading {}/{} to {}",
+                    self.digest.hash,
+                    self.digest.size_bytes,
+                    self.path.get_path_string()
+                ),
+                &e,
+            );
+        }
+        // finally
         self.reporter.finished();
     }
 }

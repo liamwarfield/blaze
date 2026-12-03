@@ -35,6 +35,7 @@ impl fmt::Debug for PlatformValueKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // Java: PlatformValue.Key is a record `Key(Label label, ImmutableMap flagAliasMappings)`
         // printing its fields.
+        // PORT: skipped, a struct key built with its fields (its SkyFunctionName is the registered function; no interning): PlatformValue.key, PlatformValue.Key.create, PlatformValue.Key.functionName, PlatformValue.Key.getSkyKeyInterner
         // Java: com/google/devtools/build/lib/analysis/platform/PlatformValue.java:61 PlatformValue.Key
         write!(
             f,

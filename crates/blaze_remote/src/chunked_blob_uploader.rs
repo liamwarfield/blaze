@@ -223,6 +223,7 @@ impl ChunkedBlobUploader {
 /// the session (an error, or the caller giving up) drops the uploads still in flight, which is
 /// `cancelAllUploads()` in the `finally` block.
 // Java: com/google/devtools/build/lib/remote/ChunkedBlobUploader.java:128 ChunkedBlobUploader.UploadSession
+// Java: com/google/devtools/build/lib/remote/ChunkedBlobUploader.java:206 ChunkedBlobUploader.UploadSession.cancelAllUploads
 struct UploadSession<'a, 'b> {
     uploader: &'a ChunkedBlobUploader,
     context: &'a RemoteActionExecutionContext<'b>,
@@ -291,6 +292,8 @@ impl<'a, 'b> UploadSession<'a, 'b> {
 
     // Java: com/google/devtools/build/lib/remote/ChunkedBlobUploader.java:195 ChunkedBlobUploader.UploadSession.awaitCompletedUpload
     async fn await_completed_upload(&mut self) -> io::Result<()> {
+        // finishUpload(completedUploads.take()): `FuturesUnordered` removes the upload it yields.
+        // Java: com/google/devtools/build/lib/remote/ChunkedBlobUploader.java:200 ChunkedBlobUploader.UploadSession.finishUpload
         if let Some(result) = self.in_flight_uploads.next().await {
             result?;
         }
@@ -311,6 +314,7 @@ impl Blob for ChunkBlob {
     fn get(&self) -> io::Result<Box<dyn Read + Send + '_>> {
         let mut input = self.file.get_input_stream()?;
         // seekOrSkip(input, offset): an input shorter than the offset is an EOFException.
+        // Java: com/google/devtools/build/lib/remote/ChunkedBlobUploader.java:249 ChunkedBlobUploader.seekOrSkip
         let skipped = io::copy(&mut (&mut input).take(self.offset as u64), &mut io::sink())?;
         if skipped < self.offset as u64 {
             return Err(io::Error::other(format!(

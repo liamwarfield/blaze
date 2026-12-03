@@ -165,6 +165,9 @@ impl GrpcRemoteDownloader {
         let blob_digest = response.blob_digest.unwrap_or_default();
 
         self.retrier.execute(|| {
+            // newOutputStream(destination, checksum): the stream, wrapped in a HashOutputStream
+            // when there is a checksum.
+            // Java: com/google/devtools/build/lib/remote/downloader/GrpcRemoteDownloader.java:319 GrpcRemoteDownloader.newOutputStream
             let out = destination.get_output_stream()?;
             let result = match checksum {
                 Some(checksum) => {

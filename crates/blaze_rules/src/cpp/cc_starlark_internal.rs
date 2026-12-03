@@ -708,6 +708,7 @@ fn cc_internal_methods(builder: &mut MethodsBuilder) {
     }
 
     // Java: com/google/devtools/build/lib/rules/cpp/CcStarlarkInternal.java:343 CcStarlarkInternal.getStlComputedDefault
+    // PORT: skipped, the computed default only exists for getStlComputedDefault, which no .bzl at the pin calls (builtins_bzl, rules_cc 0.2.17): CcStarlarkInternal.StlComputedDefault.getDefault
     fn stl_computed_default<'v>(this: Value<'v>) -> starlark::Result<NoneType> {
         let _ = this;
         // Java returns `new StlComputedDefault()` (CcStarlarkInternal.java:330: `@//third_party/stl`

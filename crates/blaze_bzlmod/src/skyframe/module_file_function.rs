@@ -851,6 +851,7 @@ fn module_override_to_java_string(override_: &ModuleOverride) -> String {
                 }
                 out.push('}');
             }
+            AttributeValue::Other { repr, .. } => out.push_str(repr),
         }
     }
     fn repr_string(s: &str, out: &mut String) {

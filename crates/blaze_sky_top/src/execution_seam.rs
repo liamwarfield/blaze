@@ -377,6 +377,30 @@ pub fn completion_configured_target_key(
     )
 }
 
+/// The `AspectKey`s of the `AspectCompletionKey`s that `BuildDriverFunction` requests for a
+/// top-level aspects driver key (`getTopLevelAspectsMap()`, in order): `None` when the driver key
+/// is not one of top-level aspects or its `TopLevelAspectsValue` is not in the graph.
+// Java: com/google/devtools/build/lib/skyframe/BuildDriverFunction.java:323 BuildDriverFunction.compute
+pub fn top_level_aspect_completion_aspect_keys(
+    evaluator: &blaze_skyframe::Evaluator,
+    build_driver_key: &BuildDriverKey,
+) -> Option<Vec<ActionLookupKeyRef>> {
+    let top_level_key = build_driver_key
+        .action_lookup_key
+        .as_any()
+        .downcast_ref::<TopLevelAspectsKey>()?;
+    let value =
+        evaluator.get_existing_value(&blaze_skyframe::SkyKey::new(top_level_key.clone()))?;
+    let value = value.downcast::<TopLevelAspectsValue>().ok()?;
+    Some(
+        value
+            .get_top_level_aspects_map()
+            .iter()
+            .map(|(k, _)| ActionLookupKeyRef::new(k.clone()))
+            .collect(),
+    )
+}
+
 pub fn as_aspect_key(key: &ActionLookupKeyRef) -> Option<&AspectKey> {
     key.as_any().downcast_ref::<AspectKey>()
 }

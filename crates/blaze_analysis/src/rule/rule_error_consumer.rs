@@ -203,6 +203,8 @@ impl ErrorReporter {
                 ),
             ));
         }
+        // getRuleLocation(): rule.getLocation().
+        // Java: com/google/devtools/build/lib/analysis/RuleContext.java:2220 RuleContext.ErrorReporter.getRuleLocation
         self.env.get_event_handler().handle(&Event::error_at(
             Some(to_event_location(self.rule.get_location())),
             message,

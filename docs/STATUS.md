@@ -73,6 +73,7 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
   | --- | --- | ---: | ---: |
   | `8ecc520` (bridge) | `blaze-8ecc520-iso` | 170 | 2,727 |
   | `8ecc520`, server mode (bridge) | `blaze-8ecc520-iso-daemon` | 199 | 2,837 |
+  | `9266a37` (checkpoint 50), server mode | `blaze-9266a37-daemon` | 195 | 2,794 (not a figure: `compare check` not met, one OOM kill; a crash regression in Java builds of a reused server, 62 functions lost against the bridge; being fixed) |
 
   Failures of the last runs by family: `~/.cache/blaze/work/root-runs/8ecc520-failures/by-family.tsv`
   (one process) and `8ecc520-daemon-failures/by-family.tsv` (server mode).
@@ -140,7 +141,7 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 | Bzlmod, repositories, downloader, client | 4 | PASS |
 | Analysis, configuration, cquery/aquery | 3 | PASS |
 | Execution, sandbox, build driver | 4 (at ef66f55) | PASS |
-| Remote cache and execution, HTTP cache, downloader, repo contents cache | 9 (at 8ecc520) | STOP: J1 (connection closed after an early answer where Java pools it; ruling: port as Java) |
+| Remote cache and execution, HTTP cache, downloader, repo contents cache | 10 (at 9266a37) | PASS (J1 closed; four open items, not blocking) |
 | Comparison tools; referee batches 3 and 3b | 2026-11-26 | PASS |
 | Byte strings | 2 (at 780fceb) | PASS |
 | Incremental evaluator I1; key equality I2 | at 5f68157 | PASS |
@@ -154,7 +155,7 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 | Build Event Service client | 2 (at dad60f0) | PASS |
 | Coverage | 2 (at e476a59) | PASS |
 | Query formatters, genquery, SkyQuery | 4 (at 8ecc520) | PASS |
-| Action rewinding, include scanning, `testing.analysis_test` | 3 (at 8ecc520) | STOP: IS-2 (order of used header modules; one line changed by root, re-check owed) |
+| Action rewinding, include scanning, `testing.analysis_test` | 4 (at 9266a37) | STOP: EV-1 (a wait on a claimed dependency in the evaluator can hang); IS-2 and IS-3 closed |
 | Hash functions; `starlark_doc_extract`; `--proto:rule_classes`, Android and J2ObjC fragments, feature flags; auto output filter | 1 (at 8ecc520) | PASS |
 | WebAssembly in repository rules | 2 (at 0e909d4) | PASS |
 | Interpreter patches 0066-0069, 0075 | 3 (at a3071cd) | PASS |

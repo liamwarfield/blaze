@@ -3313,7 +3313,9 @@ mod locals_probe {
         pub static SEEN: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     }
 
-    fn show<'v>(m: &starlark::collections::SmallMap<String, starlark::values::Value<'v>>) -> String {
+    fn show<'v>(
+        m: &starlark::collections::SmallMap<String, starlark::values::Value<'v>>,
+    ) -> String {
         m.iter()
             .map(|(k, v)| format!("{k}={}", v.to_repr()))
             .collect::<Vec<_>>()
@@ -3335,7 +3337,10 @@ mod locals_probe {
                 .locals_of_module_top_level()
                 .as_ref()
                 .map_or("none".to_owned(), show);
-            SEEN.with(|s| s.borrow_mut().push(format!("{} || top: {top}", calls.join(" | "))));
+            SEEN.with(|s| {
+                s.borrow_mut()
+                    .push(format!("{} || top: {top}", calls.join(" | ")))
+            });
             Ok(NoneType)
         }
     }
@@ -3397,6 +3402,411 @@ r = [f(y) for y in [7]]
                     "v=7 || top: y=7",
                 ]
             );
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// Patch 0070: a lambda's body is a `return` statement that starts at the body expression
+/// (Java `Resolver.java:848`, `ReturnStatement.java:35`): its mark is there, not at `lambda`
+/// (oracle: review round 2 R2-1, `STEPPING at defs.bzl:27:9` for a body on the next line).
+#[test]
+fn patch_0070_lambda_body_mark() {
+    std::thread::Builder::new()
+        .stack_size(1 << 30)
+        .spawn(|| {
+            use starlark::codemap::FileSpanRef;
+            use starlark::eval::BeforeStmtFunc;
+            let globals = dialect::bazel_universe();
+            let program = "f = lambda v: (\n    v)\nf(1)\ng = lambda: 2\ng()\n";
+            let ast =
+                AstModule::parse("t.bzl", program.to_owned(), &dialect::bzl_dialect()).unwrap();
+            let calls = std::cell::RefCell::new(Vec::<(usize, usize)>::new());
+            let hook = |span: FileSpanRef, continued: bool, _: &mut Evaluator<'_, '_, '_>| {
+                if !continued {
+                    let at = span.resolve_span().begin;
+                    calls.borrow_mut().push((at.line + 1, at.column + 1));
+                }
+            };
+            Module::with_temp_heap(|module| {
+                let mut e = Evaluator::new(&module);
+                e.before_each_statement(BeforeStmtFunc::Fn(&hook));
+                e.eval_module(ast, &globals).unwrap();
+            });
+            assert_eq!(
+                *calls.borrow(),
+                [(1, 1), (3, 1), (2, 5), (4, 1), (5, 1), (4, 13)]
+            );
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+mod depth_probe {
+    use starlark::environment::GlobalsBuilder;
+    use starlark::eval::Evaluator;
+    use starlark::starlark_module;
+
+    /// `depth()`: the call-stack depth where it is called.
+    #[starlark_module]
+    pub fn globals(builder: &mut GlobalsBuilder) {
+        fn depth<'v>(eval: &mut Evaluator<'v, '_, '_>) -> anyhow::Result<i32> {
+            Ok(eval.call_stack_count() as i32)
+        }
+    }
+}
+
+/// Patch 0070 and inlining: patch 0028 switched call inlining off (every Starlark call is a
+/// frame, as in Java), with or without the statement hook, so a one-expression function called
+/// from a frozen module keeps its frame (module, g, f, depth) and an error raised in it has its
+/// frame (oracle, no debugger: `g` then `f2`, case `inline` of the round-2 response). The only
+/// body still replaced at its call sites is `return type(x) == "..."` (`try_type_is`), which
+/// cannot fail; with the hook it is not replaced either (its body starts with a statement mark).
+#[test]
+fn patch_0070_inlining_and_tracebacks() {
+    std::thread::Builder::new()
+        .stack_size(1 << 30)
+        .spawn(|| {
+            use starlark::eval::BeforeStmtFunc;
+            use starlark::eval::ReturnFileLoader;
+            let (mut builder, _, _) = dialect::bazel_universe_builder();
+            depth_probe::globals(&mut builder);
+            let globals = builder.build();
+            let lib = "def f(v):\n    return depth()\n\ndef g():\n    return f(1)\n\ndef f3(v):\n    return v // 0\n\ndef g3():\n    return f3(1)\n";
+            let run = |hook: bool| -> (String, Vec<String>) {
+                let noop = |_: starlark::codemap::FileSpanRef,
+                            _: bool,
+                            _: &mut Evaluator<'_, '_, '_>| {};
+                let frozen = Module::with_temp_heap(|module| {
+                    let mut e = Evaluator::new(&module);
+                    if hook {
+                        e.before_each_statement(BeforeStmtFunc::Fn(&noop));
+                    }
+                    let ast = AstModule::parse("a.bzl", lib.to_owned(), &dialect::bzl_dialect())
+                        .unwrap();
+                    e.eval_module(ast, &globals).unwrap();
+                    drop(e);
+                    module.freeze()
+                })
+                .unwrap();
+                let modules = std::collections::HashMap::from([("a.bzl", &frozen)]);
+                let loader = ReturnFileLoader { modules: &modules };
+                Module::with_temp_heap(|module| {
+                    let mut e = Evaluator::new(&module);
+                    e.set_loader(&loader);
+                    let ast = AstModule::parse(
+                        "b.bzl",
+                        "load(\"a.bzl\", \"g\", \"g3\")\nr = g()\n".to_owned(),
+                        &dialect::bzl_dialect(),
+                    )
+                    .unwrap();
+                    e.eval_module(ast, &globals).unwrap();
+                    let depth = module.get("r").unwrap().to_repr();
+                    let ast = AstModule::parse(
+                        "c.bzl",
+                        "load(\"a.bzl\", \"g3\")\ng3()\n".to_owned(),
+                        &dialect::bzl_dialect(),
+                    )
+                    .unwrap();
+                    let err = e.eval_module(ast, &globals).unwrap_err();
+                    let frames = err
+                        .call_stack()
+                        .frames
+                        .iter()
+                        .map(|f| f.name.clone())
+                        .collect();
+                    (depth, frames)
+                })
+            };
+            assert_eq!(run(false), ("4".to_owned(), vec!["g3".to_owned(), "f3".to_owned()]));
+            assert_eq!(run(true), ("4".to_owned(), vec!["g3".to_owned(), "f3".to_owned()]));
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// Patch 0074: Java's computation steps of a BUILD file that loads `f` from `m.bzl` and calls
+/// it, both compiled with `enable_computation_steps` (the BUILD file's evaluator counts, as
+/// Java's BUILD thread does; the `.bzl`'s top level runs on its own evaluator).
+fn build_file_steps(bzl: &'static str, build: &'static str) -> u64 {
+    std::thread::Builder::new()
+        .stack_size(1 << 30)
+        .spawn(move || {
+            use starlark::eval::ReturnFileLoader;
+            let globals = dialect::bazel_universe();
+            let frozen = Module::with_temp_heap(|module| {
+                let mut e = Evaluator::new(&module);
+                e.enable_computation_steps();
+                let ast =
+                    AstModule::parse("m.bzl", bzl.to_owned(), &dialect::bzl_dialect()).unwrap();
+                e.eval_module(ast, &globals).unwrap();
+                drop(e);
+                module.freeze()
+            })
+            .unwrap();
+            let modules = std::collections::HashMap::from([(":m.bzl", &frozen)]);
+            let loader = ReturnFileLoader { modules: &modules };
+            Module::with_temp_heap(|module| {
+                let mut e = Evaluator::new(&module);
+                e.enable_computation_steps();
+                e.set_loader(&loader);
+                let ast =
+                    AstModule::parse("BUILD", build.to_owned(), &dialect::build_dialect()).unwrap();
+                e.eval_module(ast, &globals).unwrap();
+                e.executed_steps()
+            })
+        })
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+/// Patch 0074: Java's computation steps, equal to the oracle's for the same BUILD files
+/// (`bazel query --max_computation_steps=1`: "BUILD file computation took N steps"; workspace
+/// `~/.cache/blaze/work/debugger-fix/steps/ws`, packages p1 to p5). Each BUILD file is
+/// `load(":m.bzl", "f")` and `f()`, but p1, which is `x = 1`.
+#[test]
+fn patch_0074_computation_steps() {
+    assert_eq!(build_file_steps("", "x = 1\n"), 2); // p1
+    let cases: &[(&'static str, u64)] = &[
+        (
+            r#"def f():
+    """Doc."""
+    pass
+    a = 1
+    a += 2
+    b = [a, a + 1, -a, not a]
+    c = {"k": b[0], "j": b[1:2]}
+    d = c["k"] if a else None
+    e = a and b or c
+    s = "x".upper()
+    t = "x".upper
+    return len(b)
+"#,
+            55,
+        ), // p2
+        (
+            r#"def f():
+    n = 0
+    for i in [1, 2, 3]:
+        if i == 2:
+            continue
+        n += i
+    for j in []:
+        pass
+    l = [x * 2 for x in range(3) if x]
+    m = {k: v for k, v in [(1, 2)]}
+    return n
+"#,
+            56,
+        ), // p3
+        (
+            r#"def g(x, y = 1 + 1):
+    return x + y
+
+def f():
+    h = lambda v, w = 2: v * w
+    d = {(1, 2): 3}
+    q = d[(1, 2)]
+    r = sorted([3, 1, 2], key = lambda v: -v)
+    def inner(z = 5):
+        return z
+    return g(1) + h(2) + inner() + q
+"#,
+            61,
+        ), // p4
+        (
+            r#"def is_int(x):
+    return type(x) == "int"
+
+def f():
+    s = "a" + "b"
+    if True:
+        s = s + "c"
+    k = is_int(1)
+    t = (1, 2)[0]
+    u = [1][0]
+    return s
+"#,
+            35,
+        ), // p5
+        (
+            r#"def f():
+    x = "z"
+    a = "a" + ("b" + "c")
+    b = "a" + "b" + x
+    c = x + "a" + "b"
+    return a
+"#,
+            20,
+        ), // p6
+    ];
+    for (bzl, steps) in cases {
+        assert_eq!(
+            build_file_steps(bzl, "load(\":m.bzl\", \"f\")\nf()\n"),
+            *steps,
+            "{bzl}"
+        );
+    }
+}
+
+/// Patch 0074: the step limit fails the evaluation with Java's message, and without
+/// `enable_computation_steps` nothing is counted.
+#[test]
+fn patch_0074_step_limit_and_no_counting() {
+    std::thread::Builder::new()
+        .stack_size(1 << 30)
+        .spawn(|| {
+            let globals = dialect::bazel_universe();
+            Module::with_temp_heap(|module| {
+                let mut e = Evaluator::new(&module);
+                e.enable_computation_steps();
+                e.set_max_execution_steps(4);
+                assert_eq!(e.max_execution_steps(), 4);
+                let ast = AstModule::parse(
+                    "t.bzl",
+                    "a = 1\nb = 2\n".to_owned(),
+                    &dialect::bzl_dialect(),
+                )
+                .unwrap();
+                let err = e.eval_module(ast, &globals).unwrap_err();
+                assert_eq!(
+                    bare_message(&err),
+                    "Starlark computation cancelled: too many steps"
+                );
+                assert_eq!(e.executed_steps(), 4);
+            });
+            Module::with_temp_heap(|module| {
+                let mut e = Evaluator::new(&module);
+                let ast = AstModule::parse(
+                    "t.bzl",
+                    "a = 1\nb = [a, a]\n".to_owned(),
+                    &dialect::bzl_dialect(),
+                )
+                .unwrap();
+                e.eval_module(ast, &globals).unwrap();
+                assert_eq!(e.executed_steps(), 0);
+                e.increment_executed_steps(7);
+                assert_eq!(e.executed_steps(), 7);
+            });
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// Patches 0070 to 0074 under a server-like sequence: a frozen module compiled once under each
+/// setting (no hook, statement hook, computation steps, both) is called, "command" after
+/// "command", by fresh caller modules under every setting, with garbage collection forced at
+/// the callers' top level and a hook that reads every frame's locals (patches 0071, 0073).
+/// Code compiled under one setting runs under any other: the statement marks are no-ops without
+/// a hook, the step instructions count on whatever evaluator runs them, and neither adds a slot.
+#[test]
+fn patches_0070_to_0074_mixed_settings_server_sequence() {
+    std::thread::Builder::new()
+        .stack_size(1 << 30)
+        .spawn(|| {
+            use starlark::eval::BeforeStmtFunc;
+            use starlark::eval::ReturnFileLoader;
+            let globals = dialect::bazel_universe();
+            let lib = r#"
+"""Lib."""
+def keyfn(v):
+    return -v
+
+def comp(p, k = 2 + 3):
+    a = [x * k for x in range(p) if x]
+    b = {y: [z for z in range(y)] for y in a}
+    return sorted(a, key = keyfn), len(b)
+
+def outer(n):
+    acc = []
+    def inner(z):
+        acc.append(z + n)
+        return lambda w: (
+            w + len(acc))
+    f = inner(1)
+    for i in range(n):
+        if i == 2:
+            continue
+        acc += [f(i)]
+    return acc
+
+def churn(n):
+    return [[i, str(i), {"k": i}] for i in range(n)]
+"#;
+            let settings = [(false, false), (true, false), (false, true), (true, true)];
+            let noop = |_: starlark::codemap::FileSpanRef,
+                        _: bool,
+                        e: &mut Evaluator<'_, '_, '_>| {
+                let _ = e.locals_of_call_stack_frames();
+                let _ = e.locals_of_module_top_level();
+            };
+            let libs: Vec<_> = settings
+                .iter()
+                .map(|&(hook, steps)| {
+                    Module::with_temp_heap(|module| {
+                        let mut e = Evaluator::new(&module);
+                        if hook {
+                            e.before_each_statement(BeforeStmtFunc::Fn(&noop));
+                        }
+                        if steps {
+                            e.enable_computation_steps();
+                        }
+                        let ast =
+                            AstModule::parse("lib.bzl", lib.to_owned(), &dialect::bzl_dialect())
+                                .unwrap();
+                        e.eval_module(ast, &globals).unwrap();
+                        drop(e);
+                        module.freeze()
+                    })
+                    .unwrap()
+                })
+                .collect();
+            let caller = r#"
+load("lib.bzl", "comp", "outer", "churn")
+big = churn(3000)
+r1 = comp(7)
+big2 = churn(3000)
+r2 = outer(5)
+r3 = [comp(i)[1] for i in range(6)]
+big3 = churn(3000)
+r = (r1, r2, r3, len(big) + len(big2) + len(big3))
+"#;
+            let mut expected: Option<String> = None;
+            for _command in 0..25 {
+                for lib in &libs {
+                    let modules = std::collections::HashMap::from([("lib.bzl", lib)]);
+                    let loader = ReturnFileLoader { modules: &modules };
+                    for &(hook, steps) in &settings {
+                        let got = Module::with_temp_heap(|module| {
+                            let mut e = Evaluator::new(&module);
+                            e.set_loader(&loader);
+                            if hook {
+                                e.before_each_statement(BeforeStmtFunc::Fn(&noop));
+                            }
+                            if steps {
+                                e.enable_computation_steps();
+                            }
+                            let ast = AstModule::parse(
+                                "BUILD",
+                                caller.to_owned(),
+                                &dialect::bzl_dialect(),
+                            )
+                            .unwrap();
+                            e.eval_module(ast, &globals).unwrap();
+                            module.get("r").unwrap().to_repr()
+                        });
+                        match &expected {
+                            None => expected = Some(got),
+                            Some(want) => assert_eq!(&got, want),
+                        }
+                    }
+                }
+            }
         })
         .unwrap()
         .join()

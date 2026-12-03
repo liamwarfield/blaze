@@ -53,6 +53,7 @@ impl SpawnProgressEvent {
 // Java: com/google/devtools/build/lib/remote/common/ProgressStatusListener.java:21 ProgressStatusListener
 pub trait ProgressStatusListener: Send + Sync {
     /// `onProgressStatus(progress)`.
+    // Java: com/google/devtools/build/lib/remote/common/ProgressStatusListener.java:23 ProgressStatusListener.onProgressStatus
     fn on_progress_status(&self, progress: SpawnProgressEvent);
 }
 

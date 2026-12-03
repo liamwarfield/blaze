@@ -89,10 +89,11 @@ fn android_common_methods(builder: &mut MethodsBuilder) {
         // resource outside a resource directory is a NullPointerException, which crashes Bazel.
         match get_source_directory_relative_path_from_resource(&resource) {
             Some(path) => Ok(path.get_path_string().to_owned()),
+            // The JDK's helpful NullPointerException message (oracle, 2026-12-02).
             None => panic!(
-                "NullPointerException: AndroidCommon.getSourceDirectoryRelativePathFromResource \
-                 returned null for {}",
-                resource.get_exec_path_string()
+                "NullPointerException: Cannot invoke \"com.google.devtools.build.lib.vfs.PathFragment.toString()\" \
+                 because the return value of \"com.google.devtools.build.lib.rules.android.AndroidCommon.getSourceDirectoryRelativePathFromResource(com.google.devtools.build.lib.actions.Artifact)\" \
+                 is null"
             ),
         }
     }

@@ -80,6 +80,9 @@ impl GenQueryPackageProvider {
         let package_id = target.get_label().get_package_identifier();
         match self.pkg_map.get(package_id) {
             Some(pkg) => pkg.clone(),
+            // Not reached: GenQueryPackageProviderFactory fills labelToTarget with the targets of
+            // the packages it puts in pkgMap, and query only asks for the package of targets this
+            // provider returned (Java returns target.getPackageoid(), which cannot fail).
             None => blaze_util::unported!(
                 "PackageProvider.getPackage",
                 "the package of {} is not in the genquery scope's package map",

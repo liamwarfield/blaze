@@ -1401,6 +1401,7 @@ impl Attribute {
             }
             // For all other attribute values, shallow conversion is safe.
             AttrValue::Int(i) => heap.alloc(*i),
+            AttrValue::WideInt(i) => heap.alloc(i.clone()),
             AttrValue::String(s) => heap.alloc_str(s).to_value(),
             AttrValue::Bool(b) => Value::new_bool(*b),
             AttrValue::Label(l) => heap.alloc(LabelValue(l.clone())),

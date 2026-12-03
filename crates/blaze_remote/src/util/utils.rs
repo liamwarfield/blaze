@@ -34,6 +34,7 @@ use crate::util::digest_util::DigestUtil;
 
 /// Returns the result of a future, blocking the calling thread (`Utils.getFromFuture`; see
 /// [`crate::runtime::get_from_future`] for how interruption maps).
+// PORT: skipped, a utility class's private constructor: Utils.<init>
 // Java: com/google/devtools/build/lib/remote/util/Utils.java:98 Utils.getFromFuture
 pub use crate::runtime::get_from_future;
 

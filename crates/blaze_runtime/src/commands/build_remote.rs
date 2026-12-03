@@ -65,6 +65,11 @@ pub(crate) struct RemoteSupport {
     /// `registerActionContexts` registers the `RemoteImportantOutputHandler`; set by
     /// [`RemoteSupport::set_merged_analysis_and_execution`].
     merged_analysis_and_execution: Arc<std::sync::atomic::AtomicBool>,
+    /// The `RemoteImportantOutputHandler`'s `graph`
+    /// (`SkyframeExecutorWrappingWalkableGraph.of(env.getSkyframeExecutor())`), set by
+    /// [`RemoteSupport::set_rewinding_action_graph`].
+    generating_action_graph:
+        blaze_remote::remote_important_output_handler::GeneratingActionGraphSlot,
 }
 
 /// `env.addIdleTask(gcIdleTask)` of `RemoteModule.beforeCommand`, for the task the module
@@ -113,7 +118,7 @@ pub(crate) fn before_command(
             module
         })
     };
-    let Some(mut module) = module else {
+    let Some(module) = module else {
         return Ok(None);
     };
     let build_request_options = options.get_options::<BuildRequestOptions>();
@@ -172,6 +177,7 @@ pub(crate) fn before_command(
         lease_service,
         lease_extension_init,
         merged_analysis_and_execution: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        generating_action_graph: Default::default(),
     }))
 }
 
@@ -683,6 +689,7 @@ pub(crate) fn build_event_artifact_uploader_factory_map(
 
 /// `RemoteModule.BuildEventArtifactUploaderFactoryDelegate`.
 // Java: com/google/devtools/build/lib/remote/RemoteModule.java:1345 RemoteModule.BuildEventArtifactUploaderFactoryDelegate
+// PORT: skipped, the delegate is built per command with the command's module (above), so there is nothing to reset after the command: RemoteModule.BuildEventArtifactUploaderFactoryDelegate.reset
 struct BuildEventArtifactUploaderFactoryDelegate {
     remote: Option<Arc<RemoteSupport>>,
 }
@@ -894,6 +901,8 @@ impl RemoteSupport {
             // RemoteModule.setup created a RemoteOutputService (no --experimental_remote_output_
             // service: that one is unported) and executorInit gave it the RemoteOutputChecker.
             // Java: com/google/devtools/build/lib/remote/RemoteModule.java:1241 RemoteModule.executorInit
+            // Java: com/google/devtools/build/lib/remote/RemoteOutputService.java:64 RemoteOutputService.<init>
+            // Java: com/google/devtools/build/lib/remote/RemoteOutputService.java:69 RemoteOutputService.setRemoteOutputChecker
             output_checker: module
                 .get_remote_output_checker()
                 .map(|c| c.clone() as Arc<dyn blaze_exec::actions::OutputChecker>),
@@ -937,6 +946,7 @@ impl RemoteSupport {
                             fetcher.clone(),
                             self.merged_analysis_and_execution.clone(),
                             module.get_rewound_action_synchronizer().cloned(),
+                            self.generating_action_graph.clone(),
                         ),
                     )
                         as Arc<
@@ -944,7 +954,8 @@ impl RemoteSupport {
                         >
                 }),
             // RemoteOutputService.finalizeAction: the fetcher's, then
-            // leaseService.finalizeAction().
+            // leaseService.finalizeAction(); `setLeaseService(leaseService)` when there is one.
+            // Java: com/google/devtools/build/lib/remote/RemoteOutputService.java:81 RemoteOutputService.setLeaseService
             // Java: com/google/devtools/build/lib/remote/RemoteOutputService.java:170 RemoteOutputService.finalizeAction
             action_finalizer: if finalize_actions {
                 let fetcher = module.get_action_input_fetcher().map(|f| {
@@ -1149,6 +1160,10 @@ impl RemoteSupport {
     /// rewound action synchronizer once the command's Skyframe executor exists.
     // Java: com/google/devtools/build/lib/remote/RemoteModule.java:1298 RemoteModule.executorInit
     pub(crate) fn set_rewinding_action_graph(&self, graph: Arc<dyn blaze_skyframe::WalkableGraph>) {
+        // Java: com/google/devtools/build/lib/remote/RemoteModule.java:1202 RemoteModule.registerActionContexts
+        *self.generating_action_graph.lock() = Some(Arc::new(SkyframeGeneratingActionGraph {
+            graph: Arc::downgrade(&graph),
+        }));
         if let Some(synchronizer) = self.module.lock().get_rewound_action_synchronizer() {
             synchronizer.set_graph(Arc::new(SkyframeRewindingActionGraph {
                 graph: Arc::downgrade(&graph),
@@ -1181,6 +1196,17 @@ impl RemoteSupport {
             lease_service.finalize_execution(action_cache, &|| {
                 delete_remote_action_execution_values(memoizing_evaluator)
             });
+        }
+    }
+
+    /// `env.getOutputService().flushOutputTree()` for the remote output service: waits for the
+    /// action input fetcher's in-progress downloads (none without a fetcher).
+    // Java: com/google/devtools/build/lib/remote/RemoteOutputService.java:150 RemoteOutputService.flushOutputTree
+    pub(crate) fn flush_output_tree(&self) {
+        let fetcher = self.module.lock().get_action_input_fetcher().cloned();
+        if let Some(fetcher) = fetcher {
+            (&*fetcher as &dyn blaze_remote::abstract_action_input_prefetcher::AbstractActionInputPrefetcher)
+                .flush_output_tree();
         }
     }
 
@@ -1403,6 +1429,40 @@ fn is_owned_by_coverage_report(input: &ActionInputRef) -> bool {
 /// own itself (an `Arc` cycle: never freed, and a server could not keep its graph for the next
 /// command). Java's collector frees such cycles. The synchronizer is used only while the
 /// command's executor, which holds the evaluator, runs actions.
+/// `Actions.getGeneratingAction(graph, artifact)` for the `RemoteImportantOutputHandler`.
+struct SkyframeGeneratingActionGraph {
+    graph: std::sync::Weak<dyn blaze_skyframe::WalkableGraph>,
+}
+
+impl blaze_remote::remote_important_output_handler::GeneratingActionGraph
+    for SkyframeGeneratingActionGraph
+{
+    // Java: com/google/devtools/build/lib/actions/Actions.java:406 Actions.getAction
+    // Java: com/google/devtools/build/lib/remote/RemoteImportantOutputHandler.java:238 RemoteImportantOutputHandler.getGeneratingAction
+    fn get_generating_action(
+        &self,
+        artifact: &blaze_actions::Artifact,
+    ) -> Arc<dyn blaze_exec::actions::ActionExecutionMetadata> {
+        let graph = self
+            .graph
+            .upgrade()
+            .expect("IllegalStateException: the command's Skyframe graph is gone");
+        let key = artifact.get_generating_action_key();
+        // (ActionLookupValue) graph.getValue(actionLookupKey)
+        let actions =
+            crate::commands::print_action::owner_actions(&*graph, key.get_action_lookup_key())
+                .unwrap_or_else(|| panic!("NullPointerException: {key:?}"));
+        let action = &actions[key.get_action_index() as usize];
+        blaze_util::check_state!(
+            blaze_exec::actions::action_template::as_action_template(&**action).is_none(),
+            "generating action for artifact {} is not an ActionExecutionMetadata, but {}",
+            artifact,
+            action.get_mnemonic()
+        );
+        blaze_exec::actions::action_adapters::ActionMetadataSnapshot::of(&**action)
+    }
+}
+
 struct SkyframeRewindingActionGraph {
     graph: std::sync::Weak<dyn blaze_skyframe::WalkableGraph>,
 }

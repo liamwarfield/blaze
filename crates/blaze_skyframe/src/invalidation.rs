@@ -139,6 +139,7 @@ impl<'a> DeletingNodeVisitor<'a> {
     /// Initiates visitation and waits for completion.
     // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:112 InvalidatingNodeVisitor.run
     pub(crate) fn run(&mut self) {
+        let _logged = LoggedInvalidation::start(self.state.base.pending_values.len());
         // Make a copy to avoid concurrent modification confusing us as to which nodes were passed
         // by the caller, and which are added by other threads during the run.
         let pending_list: Vec<(SkyKey, InvalidationType)> =
@@ -314,6 +315,7 @@ impl<'a> DirtyingNodeVisitor<'a> {
     /// Initiates visitation and waits for completion.
     // Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:112 InvalidatingNodeVisitor.run
     pub(crate) fn run(&mut self) {
+        let _logged = LoggedInvalidation::start(self.pending_visitations.pending_values.len());
         let pending_list: Vec<(SkyKey, InvalidationType)> = self
             .pending_visitations
             .pending_values
@@ -628,5 +630,44 @@ impl EagerInvalidator {
         ) {
             visitor.run();
         }
+    }
+}
+
+/// `GoogleAutoProfilerUtils.logged("invalidation of " + n + " nodes", MIN_TIME_FOR_LOGGING)` of
+/// `InvalidatingNodeVisitor.run`: when dropped (the end of the try block), logs the time spent if
+/// it reached 10 ms, under the caller's log site (`withInjectedLogSite(callerOf(AutoProfiler))`).
+struct LoggedInvalidation {
+    description: String,
+    start: std::time::Instant,
+}
+
+// Java: com/google/devtools/build/skyframe/InvalidatingNodeVisitor.java:109 InvalidatingNodeVisitor.MIN_TIME_FOR_LOGGING
+const MIN_TIME_FOR_LOGGING: std::time::Duration = std::time::Duration::from_millis(10);
+
+impl LoggedInvalidation {
+    fn start(pending: usize) -> LoggedInvalidation {
+        LoggedInvalidation {
+            description: format!("invalidation of {pending} nodes"),
+            start: std::time::Instant::now(),
+        }
+    }
+}
+
+impl Drop for LoggedInvalidation {
+    // Java: com/google/devtools/build/lib/profiler/GoogleAutoProfilerUtils.java:125 GoogleAutoProfilerUtils.log
+    fn drop(&mut self) {
+        let elapsed = self.start.elapsed();
+        if elapsed < MIN_TIME_FOR_LOGGING {
+            return;
+        }
+        blaze_util::server_logger::info(
+            "com.google.devtools.build.skyframe.InvalidatingNodeVisitor",
+            "run",
+            &format!(
+                "Spent {} milliseconds doing {}",
+                elapsed.as_millis(),
+                self.description
+            ),
+        );
     }
 }

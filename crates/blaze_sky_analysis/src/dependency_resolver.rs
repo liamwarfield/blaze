@@ -344,7 +344,7 @@ impl DependencyResolver {
                 .map(|c| &**c.get_options()),
             services,
             env,
-        )
+        )?
         .map_err(CaughtException::StarlarkExecTransitionLoading)?
         else {
             return Ok(false);
@@ -711,8 +711,11 @@ pub fn load_starlark_exec_transition_provider(
     services: &AnalysisServices,
     env: &mut Environment<'_>,
 ) -> Result<
-    Option<Option<Arc<StarlarkAttributeTransitionProvider>>>,
-    StarlarkExecTransitionLoadingException,
+    Result<
+        Option<Option<Arc<StarlarkAttributeTransitionProvider>>>,
+        StarlarkExecTransitionLoadingException,
+    >,
+    Interrupted,
 > {
     #[derive(Default)]
     // Keyed by the flag and the semantics: Java's BZL_LOAD node of the builtins file depends on
@@ -728,17 +731,20 @@ pub fn load_starlark_exec_transition_provider(
         >,
     );
     impl blaze_util::build_arena::ArenaSlot for Loaded {
-        // The providers own their modules' heaps (`StarlarkDefinedConfigTransition::from_frozen`
-        // of an `OwnedFrozenValue`).
         const RELEASE_ORDER: blaze_util::build_arena::ReleaseOrder =
             blaze_util::build_arena::ReleaseOrder::State;
+        // The providers hold the transition through a `StarlarkCallable`, which does not own
+        // the module's heap; the module's `BzlLoadValue` (a dependency of the requesting node)
+        // owns it during the command, and a later command may load another module (decision
+        // D7, amended 2026-11-26): one command.
+        const PER_COMMAND: bool = true;
     }
     let loaded = blaze_util::build_arena::slot::<Loaded>();
     let Some(options) = options else {
-        return Ok(Some(None));
+        return Ok(Ok(Some(None)));
     };
     if *options == *EMPTY_OPTIONS {
-        return Ok(Some(None));
+        return Ok(Ok(Some(None)));
     }
     let user_ref = options
         .get::<CoreOptions>()
@@ -751,27 +757,34 @@ pub fn load_starlark_exec_transition_provider(
     let loader = EnvironmentBzlFileLoader {
         env: std::cell::RefCell::new(env),
         loaded_user_file: std::cell::Cell::new(false),
+        interrupted: std::cell::Cell::new(false),
     };
-    let Some(transition) =
-        blaze_build_config::starlark_transition::load_starlark_exec_transition_with_loader(
+    let transition =
+        match blaze_build_config::starlark_transition::load_starlark_exec_transition_with_interruptible_loader(
             Some(options),
             &loader,
-        )?
-    else {
-        return Ok(None);
-    };
+        ) {
+            Ok(Some(transition)) => transition,
+            Ok(None) => return Ok(Ok(None)),
+            Err(blaze_build_config::starlark_transition::ExecTransitionLoadError::Loading(e)) => {
+                return Ok(Err(e));
+            }
+            Err(blaze_build_config::starlark_transition::ExecTransitionLoadError::Interrupted) => {
+                return Err(Interrupted);
+            }
+        };
     if !loader.loaded_user_file.get()
         && let Some(p) = loaded.0.lock().get(&user_ref)
     {
-        return Ok(Some(p.clone()));
+        return Ok(Ok(Some(p.clone())));
     }
     let provider = transition.map(|t| Arc::new(StarlarkAttributeTransitionProvider::new_exec(t)));
     if loader.loaded_user_file.get() {
-        return Ok(Some(provider));
+        return Ok(Ok(Some(provider)));
     }
-    Ok(Some(
+    Ok(Ok(Some(
         loaded.0.lock().entry(user_ref).or_insert(provider).clone(),
-    ))
+    )))
 }
 
 /// `(bzlKey) -> (BzlLoadValue) env.getValueOrThrow(bzlKey, BzlLoadFailedException.class)`.
@@ -779,6 +792,8 @@ pub fn load_starlark_exec_transition_provider(
 struct EnvironmentBzlFileLoader<'e, 'a> {
     env: std::cell::RefCell<&'e mut Environment<'a>>,
     loaded_user_file: std::cell::Cell<bool>,
+    /// The last `get_value` was interrupted.
+    interrupted: std::cell::Cell<bool>,
 }
 
 impl blaze_build_config::starlark_transition::BzlFileLoader for EnvironmentBzlFileLoader<'_, '_> {
@@ -788,13 +803,17 @@ impl blaze_build_config::starlark_transition::BzlFileLoader for EnvironmentBzlFi
     ) -> Option<Arc<blaze_build_config::starlark_transition::StarlarkDefinedConfigTransition>> {
         let frozen = value.value().unpack_frozen()?;
         blaze_config::transitions::StarlarkDefinedConfigTransition::from_value(frozen.to_value())?;
-        // The module's heap stays alive in the build arena (BZL_LOAD's keep-alive), as
-        // StarlarkCallable requires.
+        // The module's heap stays alive while the module's `BzlLoadValue` does (a dependency of
+        // the requesting node, for the command; `@_builtins` modules are also kept in the build
+        // arena), as StarlarkCallable requires.
         Some(
             blaze_analysis::config::transitions::starlark_defined_config_transition_of(
                 &blaze_packages::rule_class::StarlarkCallable::new(frozen),
             ),
         )
+    }
+    fn interrupted(&self) -> bool {
+        self.interrupted.get()
     }
     fn get_value(
         &self,
@@ -818,13 +837,12 @@ impl blaze_build_config::starlark_transition::BzlFileLoader for EnvironmentBzlFi
             Ok(Ok(Some(value))) => Ok(Some(value.get_module().clone())),
             Ok(Ok(None)) => Ok(None),
             Ok(Err(e)) => Err(e.to_string()),
-            // PORT: an interrupt while loading the exec transition's .bzl; the loader interface
-            // has no interrupted result.
-            Err(_) => blaze_util::unported!(
-                "StarlarkExecTransitionLoader.loadStarlarkExecTransition",
-                "interrupted while loading {}",
-                bzl_file
-            ),
+            // InterruptedException out of getValueOrThrow, which loadStarlarkExecTransition
+            // throws (see `BzlFileLoader::interrupted`).
+            Err(_) => {
+                self.interrupted.set(true);
+                Err(String::new())
+            }
         }
     }
 }

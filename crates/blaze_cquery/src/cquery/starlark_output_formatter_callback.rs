@@ -795,7 +795,7 @@ macro_rules! aspect_key_value {
             fn to_bool(&self) -> bool {
                 panic!(
                     "InvalidStarlarkValueException: invalid Starlark value: class \
-                     com.google.devtools.build.lib.skyframe.AspectKeyCreator${}",
+                     com.google.devtools.build.lib.skyframe.AspectKeyCreator$AspectKey${}",
                     $type_name
                 )
             }

@@ -4,6 +4,9 @@ use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use blaze_actions::Artifact as BlazeArtifact;
+use blaze_exec::actions::action_adapters::as_blaze_artifact;
+use blaze_exec::actions::action_execution_metadata::ActionExecutionMetadata;
 use blaze_exec::actions::{
     ActionInputRef, FileArtifactValue, InputMetadataProvider, LostArtifacts, OutputChecker,
 };
@@ -27,6 +30,21 @@ use crate::util::utils::merge_bulk_transfer;
 /// example the outputs of a target that became top-level after it was executed, and source files
 /// of repositories that the remote repository contents cache only holds in memory).
 // Java: com/google/devtools/build/lib/remote/RemoteImportantOutputHandler.java:53 RemoteImportantOutputHandler
+/// `Actions.getGeneratingAction(graph, artifact)` over the command's Skyframe graph
+/// (`SkyframeExecutorWrappingWalkableGraph`): the action at `artifact.getGeneratingActionKey()`'s
+/// index of the `ActionLookupValue` of its lookup key.
+// Java: com/google/devtools/build/lib/actions/Actions.java:401 Actions.getGeneratingAction
+pub trait GeneratingActionGraph: Send + Sync {
+    /// The generating action of the derived artifact `artifact`, as the execution layer sees it
+    /// (`(ActionExecutionMetadata) action`; Java's `checkState` fails for any other action).
+    fn get_generating_action(&self, artifact: &BlazeArtifact) -> Arc<dyn ActionExecutionMetadata>;
+}
+
+/// The handler's `graph`: the build sets it once the command's Skyframe executor exists, which
+/// is after the handler is registered.
+pub type GeneratingActionGraphSlot =
+    Arc<parking_lot::Mutex<Option<Arc<dyn GeneratingActionGraph>>>>;
+
 pub struct RemoteImportantOutputHandler {
     remote_output_checker: Arc<RemoteOutputChecker>,
     action_input_prefetcher: Arc<RemoteActionInputFetcher>,
@@ -36,12 +54,12 @@ pub struct RemoteImportantOutputHandler {
     /// `rewoundActionSynchronizer` when it is a `RemoteRewoundActionSynchronizer`.
     rewound_action_synchronizer:
         Option<Arc<crate::remote_rewound_action_synchronizer::RemoteRewoundActionSynchronizer>>,
+    /// `graph`.
+    graph: GeneratingActionGraphSlot,
 }
 
 impl RemoteImportantOutputHandler {
-    /// PORT: Java's `graph` (for `getGeneratingAction`) is not taken: see
-    /// [`RemoteImportantOutputHandler::download_artifact`]. `rewoundActionSynchronizer` is the
-    /// remote one or `None` (Java's `NOOP`).
+    /// `rewoundActionSynchronizer` is the remote one or `None` (Java's `NOOP`).
     // Java: com/google/devtools/build/lib/remote/RemoteImportantOutputHandler.java:60 RemoteImportantOutputHandler.<init>
     pub fn new(
         remote_output_checker: Arc<RemoteOutputChecker>,
@@ -50,12 +68,14 @@ impl RemoteImportantOutputHandler {
         rewound_action_synchronizer: Option<
             Arc<crate::remote_rewound_action_synchronizer::RemoteRewoundActionSynchronizer>,
         >,
+        graph: GeneratingActionGraphSlot,
     ) -> RemoteImportantOutputHandler {
         RemoteImportantOutputHandler {
             remote_output_checker,
             action_input_prefetcher,
             registered,
             rewound_action_synchronizer,
+            graph,
         }
     }
 
@@ -82,7 +102,10 @@ impl RemoteImportantOutputHandler {
         runfiles_tree_artifacts: &[ActionInputRef],
         metadata_provider: &dyn InputMetadataProvider,
     ) -> io::Result<()> {
-        let mut downloads: Vec<Vec<ActionInputRef>> = Vec::new();
+        let mut downloads: Vec<(
+            Option<Arc<dyn ActionExecutionMetadata>>,
+            Vec<ActionInputRef>,
+        )> = Vec::new();
         let mut ensured_output_metadata: Vec<FileArtifactValue> = Vec::new();
 
         for artifact in important_artifacts {
@@ -108,14 +131,9 @@ impl RemoteImportantOutputHandler {
         let prefetcher = &*self.action_input_prefetcher;
         let futures: Vec<BoxFuture<'_, io::Result<()>>> = downloads
             .iter()
-            .map(|files| {
+            .map(|(action, files)| {
                 Box::pin(prefetcher.prefetch_files(
-                    // PORT: Java passes the generating action of a derived artifact
-                    // (`Actions.getGeneratingAction(graph, artifact)`), which only names the
-                    // action in the download's progress event; the completion function does not
-                    // hold the actions, so every download is announced without one, as Java's
-                    // download of a source artifact is.
-                    None,
+                    action.as_deref(),
                     files,
                     metadata_provider,
                     Priority::LOW,
@@ -143,7 +161,10 @@ impl RemoteImportantOutputHandler {
         &self,
         metadata_provider: &dyn InputMetadataProvider,
         artifact: &ActionInputRef,
-        downloads: &mut Vec<Vec<ActionInputRef>>,
+        downloads: &mut Vec<(
+            Option<Arc<dyn ActionExecutionMetadata>>,
+            Vec<ActionInputRef>,
+        )>,
         ensured_output_metadata: &mut Vec<FileArtifactValue>,
     ) -> io::Result<()> {
         if !RemoteOutputChecker::may_be_remote(&**artifact) {
@@ -171,7 +192,10 @@ impl RemoteImportantOutputHandler {
                 }
             }
             if !files_to_download.is_empty() {
-                downloads.push(files_to_download);
+                // derivedArtifact's generating action may be an action template, which doesn't
+                // implement the required ActionExecutionMetadata.
+                let action = self.get_generating_action(&files_to_download[0]);
+                downloads.push((Some(action), files_to_download));
             }
         } else {
             let Some(metadata) = metadata_provider.get_input_metadata(artifact)? else {
@@ -183,13 +207,32 @@ impl RemoteImportantOutputHandler {
                 .should_download_output(&**artifact, &metadata)
             {
                 ensured_output_metadata.push(metadata);
-                downloads.push(vec![artifact.clone()]);
+                // artifact instanceof DerivedArtifact ? getGeneratingAction(derivedArtifact) : null
+                let action = as_blaze_artifact(artifact)
+                    .is_some_and(|a| !a.is_source_artifact())
+                    .then(|| self.get_generating_action(artifact));
+                downloads.push((action, vec![artifact.clone()]));
             }
         }
         Ok(())
     }
 }
 
+impl RemoteImportantOutputHandler {
+    // Java: com/google/devtools/build/lib/remote/RemoteImportantOutputHandler.java:238 RemoteImportantOutputHandler.getGeneratingAction
+    fn get_generating_action(&self, artifact: &ActionInputRef) -> Arc<dyn ActionExecutionMetadata> {
+        let artifact = as_blaze_artifact(artifact).expect("ClassCastException: a derived artifact");
+        let graph = self
+            .graph
+            .lock()
+            .clone()
+            .expect("NullPointerException: the handler's graph is not set");
+        graph.get_generating_action(artifact)
+    }
+}
+
+// PORT: skipped, empty in this handler (and `blaze_exec`'s trait has no such methods): RemoteImportantOutputHandler.processTestOutputs, RemoteImportantOutputHandler.processWorkspaceStatusOutputs, RemoteImportantOutputHandler.processTooLargeStdoutErr
+// PORT: skipped, throws UnsupportedOperationException ("Unused in Bazel, runfiles are processed in processOutputsAndGetLostArtifacts"): RemoteImportantOutputHandler.processRunfilesAndGetLostArtifacts
 impl ImportantOutputHandler for RemoteImportantOutputHandler {
     fn is_registered(&self) -> bool {
         self.registered.load(Ordering::SeqCst)

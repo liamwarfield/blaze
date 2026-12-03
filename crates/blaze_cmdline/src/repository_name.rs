@@ -265,6 +265,18 @@ impl RepositoryName {
         self.to_non_visible_with_suffix(context_repo, "")
     }
 
+    /// Java's field `contextRepoIfNotVisible` (read by `hashCode`).
+    // Java: com/google/devtools/build/lib/cmdline/RepositoryName.java:150 RepositoryName.contextRepoIfNotVisible
+    pub fn get_context_repo_if_not_visible(&self) -> Option<&RepositoryName> {
+        self.0.context_repo_if_not_visible.as_ref()
+    }
+
+    /// Java's field `didYouMeanSuffix` (read by `hashCode`).
+    // Java: com/google/devtools/build/lib/cmdline/RepositoryName.java:156 RepositoryName.didYouMeanSuffix
+    pub fn get_did_you_mean_suffix(&self) -> Option<&str> {
+        self.0.did_you_mean_suffix.as_deref()
+    }
+
     // Java: com/google/devtools/build/lib/cmdline/RepositoryName.java:242 RepositoryName.isVisible
     pub fn is_visible(&self) -> bool {
         self.0.context_repo_if_not_visible.is_none()

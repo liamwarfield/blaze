@@ -327,18 +327,18 @@ impl Visitor<'_> {
         depth: i32,
         count: i32,
     ) {
-        let (Target::Rule(_), Target::Rule(to_rule)) = (from, to) else {
+        let (Target::Rule(from_rule), Target::Rule(to_rule)) = (from, to) else {
             return;
         };
         let attribute = attribute.expect("NullPointerException: attribute of a rule edge");
-        for aspect in aspects::get_aspects(attribute) {
+        for aspect in aspects::get_aspects(attribute, from_rule) {
             if aspects::satisfies(
-                aspect,
+                &aspect,
                 to_rule.get_rule_class_object().get_advertised_providers(),
             ) {
                 for (aspect_attribute, aspect_label) in
                     &aspects::label_deps_from_all_attributes_of_aspect(
-                        aspect,
+                        &aspect,
                         &self.label_visitor.edge_filter,
                     )
                 {

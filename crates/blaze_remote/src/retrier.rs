@@ -132,6 +132,7 @@ pub enum ResultClassifierResult {
 // Java: com/google/devtools/build/lib/remote/Retrier.java:119 Retrier.ResultClassifier
 pub trait ResultClassifier: Send + Sync {
     /// Returns the [`ResultClassifierResult`] of the call execution.
+    // Java: com/google/devtools/build/lib/remote/Retrier.java:134 Retrier.ResultClassifier.test
     fn test(&self, e: &io::Error) -> ResultClassifierResult;
 }
 
@@ -150,6 +151,7 @@ where
 /// `Fn(i64) -> io::Result<()>` is a sleeper.
 // Java: com/google/devtools/build/lib/remote/Retrier.java:141 Retrier.Sleeper
 pub trait Sleeper: Send + Sync {
+    // Java: com/google/devtools/build/lib/remote/Retrier.java:142 Retrier.Sleeper.sleep
     /// `sleep(long millis)`.
     fn sleep(&self, millis: i64) -> io::Result<()>;
 }
@@ -349,6 +351,7 @@ impl Retrier {
     /// Execute a callable (`RetryableCallable`), retrying execution in case of transient failure
     /// and returning the result in case of success.
     // Java: com/google/devtools/build/lib/remote/Retrier.java:238 Retrier.execute
+    // PORT: skipped, `RetryableCallable` is any `FnMut() -> io::Result<T>` here: Retrier.RetryableCallable.call
     pub fn execute<T>(&self, call: impl FnMut() -> io::Result<T>) -> io::Result<T> {
         let backoff = self.new_backoff();
         self.execute_with_backoff(call, &*backoff)

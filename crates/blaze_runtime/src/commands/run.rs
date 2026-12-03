@@ -199,6 +199,7 @@ impl BlazeCommand for RunCommand {
                     skyframe_executor,
                     analyzed_targets,
                     updated_options,
+                    remote: _,
                 } = outcome;
                 // The options after BuildTool.buildTargets parsed a project file's flags into
                 // the command's parser.
@@ -476,7 +477,11 @@ where
                 }
                 // Build succeeded - make sure outputs are available before attempting to use
                 // them.
-                // flushOutputs(env): the local output service has nothing to flush.
+                // Java: com/google/devtools/build/lib/runtime/commands/RunCommand.java:976 RunCommand.flushOutputs
+                // (the local output service has nothing to flush).
+                if let Some(remote) = outcome.remote {
+                    remote.flush_output_tree();
+                }
                 then(outcome)
             }),
         }),

@@ -48,14 +48,16 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use blaze_actions::ActionLookupKeyRef;
-use blaze_analysis::aspect_key_creator::AspectKey;
+use blaze_analysis::aspect_key_creator::{AspectKey, TopLevelAspectsKey};
 use blaze_analysis::aspect_value::AspectValue;
 use blaze_analysis::configured_aspect::ConfiguredAspect;
 use blaze_analysis::configured_target::ConfiguredTarget;
 use blaze_analysis::configured_target_key::{CONFIGURED_TARGET, ConfiguredTargetKey};
 use blaze_analysis::configured_target_value::ConfiguredTargetValue;
 use blaze_analysis::configuredtargets::RuleConfiguredTarget;
+use blaze_analysis::platform::toolchain_type_info::ToolchainTypeInfo;
 use blaze_analysis::providers::alias_provider::AliasProvider;
+use blaze_analysis::toolchains::ToolchainTypeRequirement;
 use blaze_analysis::toolchains::toolchain_context_key::ToolchainContextKey;
 use blaze_build_config::build_configuration_key::BuildConfigurationKey;
 use blaze_build_config::build_configuration_value::BuildConfigurationValue;
@@ -80,7 +82,7 @@ use blaze_query_engine::callback::{
     IoException, IoExceptionSlot, OutputFormatterError, output_formatter_callback_process,
 };
 use blaze_query_engine::java_concurrent_hash_map::{
-    JavaConcurrentHashMap, JavaHashCode, java_hash_map_order_by, java_hash_map_table_size_for,
+    JavaConcurrentHashMap, JavaHashCode, java_hash_map_table_size_for,
     java_internal_string_hash_code,
 };
 use blaze_query_engine::query_util::{self, MinDepthUniquifierImpl, UniquifierImpl};
@@ -92,6 +94,9 @@ use blaze_query_engine::{
     ThreadSafeMutableSet, ThreadSafeOutputFormatterCallback, TransitiveLoadFilesHelper, Uniquifier,
     default_query_functions,
 };
+use blaze_sky_analysis::toolchains::registered_execution_platforms::RegisteredExecutionPlatformsKey;
+use blaze_sky_analysis::toolchains::registered_toolchains::RegisteredToolchainsKey;
+use blaze_sky_analysis::toolchains::single_toolchain_resolution::SingleToolchainResolutionKey;
 use blaze_sky_loading::ignored_subdirectories::{IgnoredSubdirectories, IgnoredSubdirectoriesKey};
 use blaze_sky_loading::package_function::{PackageKey, PackageValue};
 use blaze_sky_loading::package_lookup::{PackageLookupKey, PackageLookupValue};
@@ -393,6 +398,22 @@ pub fn java_class_identity_hash_code(class: BzlLoadKeyClass) -> i32 {
     }
 }
 
+/// `Object.hashCode()` of a `NativeAspectClass` singleton: its identity hash code.
+///
+/// PORT: java-hash-order, not replicable (see [`java_class_identity_hash_code`]). Blaze takes one
+/// fixed value per native aspect class. Bazel 9.3.2 registers one native aspect class,
+/// `ValidateTarget` (`CoreRules`), which gets 0xBAF; no other class exists at the pin.
+// Java (JDK): java/lang/Object.java Object.hashCode
+pub fn native_aspect_class_identity_hash_code(name: &str) -> i32 {
+    match name {
+        "ValidateTarget" => 0xBAF,
+        other => blaze_util::unported!(
+            "NativeAspectClass.hashCode",
+            "native aspect class {other}, which Bazel 9.3.2 does not register"
+        ),
+    }
+}
+
 /// `BzlLoadValue.Key.hashCode()` of a key of class `class` for `label`, given the identity hash
 /// code of that class.
 // Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:190 BzlLoadValue.Key.hashCode
@@ -445,11 +466,7 @@ pub fn aspect_class_java_hash_code(
         }
         // NativeAspectClass implementations do not override Object.hashCode(): the identity hash
         // code of the singleton.
-        AspectClass::Native(n) => blaze_util::unported!(
-            "NativeAspectClass.hashCode",
-            "identity hash code of the native aspect class {}",
-            n.get_name()
-        ),
+        AspectClass::Native(n) => native_aspect_class_identity_hash_code(n.get_name()),
     }
 }
 
@@ -527,17 +544,8 @@ fn java_boolean_hash_code(b: bool) -> i32 {
 fn java_hash_code_of_toolchain_context_key(key: &ToolchainContextKey) -> i32 {
     let mut toolchain_types: i32 = 0;
     for requirement in key.toolchain_types() {
-        let mut record: i32 = 0;
-        record = record
-            .wrapping_mul(31)
-            .wrapping_add(requirement.toolchain_type.java_hash_code());
-        record = record
-            .wrapping_mul(31)
-            .wrapping_add(java_boolean_hash_code(requirement.mandatory));
-        record = record
-            .wrapping_mul(31)
-            .wrapping_add(java_boolean_hash_code(requirement.ignore_if_invalid));
-        toolchain_types = toolchain_types.wrapping_add(record);
+        toolchain_types =
+            toolchain_types.wrapping_add(toolchain_type_requirement_java_hash_code(requirement));
     }
     let mut exec_constraint_labels: i32 = 0;
     for label in key.exec_constraint_labels() {
@@ -559,6 +567,105 @@ fn java_hash_code_of_toolchain_context_key(key: &ToolchainContextKey) -> i32 {
     h
 }
 
+/// `ToolchainTypeRequirement.hashCode()`: the record's (`java.lang.runtime.ObjectMethods`,
+/// `31 * result + hash(component)` from 0): `toolchainType`, `mandatory`, `ignoreIfInvalid`.
+// Java: com/google/devtools/build/lib/analysis/config/ToolchainTypeRequirement.java:35 ToolchainTypeRequirement
+fn toolchain_type_requirement_java_hash_code(requirement: &ToolchainTypeRequirement) -> i32 {
+    let mut record: i32 = 0;
+    record = record
+        .wrapping_mul(31)
+        .wrapping_add(requirement.toolchain_type.java_hash_code());
+    record = record
+        .wrapping_mul(31)
+        .wrapping_add(java_boolean_hash_code(requirement.mandatory));
+    record
+        .wrapping_mul(31)
+        .wrapping_add(java_boolean_hash_code(requirement.ignore_if_invalid))
+}
+
+/// `Objects.hash(configurationKey, debug)` (`Arrays.hashCode`: `31 * result + hash(element)`
+/// from 1), the `hashCode()` of `RegisteredExecutionPlatformsValue.Key` and of
+/// `RegisteredToolchainsValue.Key`.
+// Java: com/google/devtools/build/lib/skyframe/toolchains/RegisteredExecutionPlatformsValue.java:102 RegisteredExecutionPlatformsValue.Key.hashCode
+// Java: com/google/devtools/build/lib/skyframe/toolchains/RegisteredToolchainsValue.java:111 RegisteredToolchainsValue.Key.hashCode
+fn configuration_key_and_debug_java_hash_code(
+    configuration_key: &BuildConfigurationKey,
+    debug: bool,
+) -> i32 {
+    java_list_hash_code([
+        build_configuration_key_java_hash_code(configuration_key.get_options_checksum()),
+        java_boolean_hash_code(debug),
+    ])
+}
+
+/// `ToolchainTypeInfo.hashCode()`: `HashCodes.hashObjects(typeLabel, noneFoundError)`. The error
+/// is a Starlark string (`toolchain_type(no_match_error = ...)`), an internal string.
+// Java: com/google/devtools/build/lib/analysis/platform/ToolchainTypeInfo.java:76 ToolchainTypeInfo.hashCode
+fn toolchain_type_info_java_hash_code(info: &ToolchainTypeInfo) -> i32 {
+    hash_objects2(
+        info.type_label().java_hash_code(),
+        info.none_found_error()
+            .map_or(0, java_internal_string_hash_code),
+    )
+}
+
+/// `SingleToolchainResolutionKey.hashCode()` (an `@AutoValue` class; properties
+/// `configurationKey`, `toolchainType`, `toolchainTypeInfo`, `targetPlatformKey`,
+/// `availableExecutionPlatformKeys` (an `ImmutableList`), `debugTarget`).
+// Java: com/google/devtools/build/lib/skyframe/toolchains/SingleToolchainResolutionValue.java:89 SingleToolchainResolutionValue.SingleToolchainResolutionKey
+fn single_toolchain_resolution_key_java_hash_code(key: &SingleToolchainResolutionKey) -> i32 {
+    let properties = [
+        build_configuration_key_java_hash_code(key.configuration_key().get_options_checksum()),
+        toolchain_type_requirement_java_hash_code(key.toolchain_type()),
+        toolchain_type_info_java_hash_code(key.toolchain_type_info()),
+        java_hash_code_of_configured_target_key(key.target_platform_key()),
+        java_list_hash_code(
+            key.available_execution_platform_keys()
+                .iter()
+                .map(java_hash_code_of_configured_target_key),
+        ),
+        java_boolean_hash_code(key.debug_target()),
+    ];
+    let mut h: i32 = 1;
+    for p in properties {
+        h = h.wrapping_mul(1000003);
+        h ^= p;
+    }
+    h
+}
+
+/// `TopLevelAspectsKey.hashCode()`: the hash code `createInternal` computes and `AspectBaseKey`
+/// caches, `HashCodes.hashObjects(topLevelAspectsClasses, targetLabel, baseConfiguredTargetKey,
+/// topLevelAspectsParameters)`. The classes are an `ImmutableList<AspectClass>`; the parameters an
+/// `ImmutableMap<String, String>` (the sum over the entries of `key.hashCode() ^
+/// value.hashCode()`; the strings come from `--aspects_parameters`, internal strings).
+// Java: com/google/devtools/build/lib/skyframe/AspectKeyCreator.java:322 AspectKeyCreator.TopLevelAspectsKey.createInternal
+// Java: com/google/devtools/build/lib/skyframe/AspectKeyCreator.java:85 AspectKeyCreator.AspectBaseKey.hashCode
+fn top_level_aspects_key_java_hash_code(
+    key: &TopLevelAspectsKey,
+    class_identity_hash_code: &dyn Fn(BzlLoadKeyClass) -> i32,
+) -> i32 {
+    let classes = java_list_hash_code(
+        key.get_top_level_aspects_classes()
+            .iter()
+            .map(|c| aspect_class_java_hash_code(c, class_identity_hash_code)),
+    );
+    let mut parameters: i32 = 0;
+    for (name, value) in key.get_top_level_aspects_parameters() {
+        parameters = parameters.wrapping_add(
+            java_internal_string_hash_code(name) ^ java_internal_string_hash_code(value),
+        );
+    }
+    // h4 + MULTIPLIER * (h3 + MULTIPLIER * (h2 + (MULTIPLIER * (h1 + MULTIPLIER))))
+    let h1 = classes;
+    let h2 = key.get_label().java_hash_code();
+    let h3 = java_hash_code_of_configured_target_key(key.get_base_configured_target_key());
+    let h4 = parameters;
+    h4.wrapping_add(31i32.wrapping_mul(h3.wrapping_add(
+        31i32.wrapping_mul(h2.wrapping_add(31i32.wrapping_mul(h1.wrapping_add(31)))),
+    )))
+}
+
 /// Java `hashCode()` of the SkyKeys `PostAnalysisQueryEnvironment.targetifyValues` looks at
 /// (`CONFIGURED_TARGET`, `ASPECT` and `TOOLCHAIN_RESOLUTION` keys), `None` for any other key.
 fn sky_key_java_hash_code_if_known(key: &SkyKey) -> Option<i32> {
@@ -571,6 +678,37 @@ fn sky_key_java_hash_code_if_known(key: &SkyKey) -> Option<i32> {
     if let Some(k) = key.downcast::<ToolchainContextKey>() {
         return Some(java_hash_code_of_toolchain_context_key(k));
     }
+    // PORT: java-hash-order. The other keys whose functions request a ConfiguredTargetKey in the
+    // analysis cquery runs (SkymeldModule turns Skymeld off for cquery): platforms and toolchains
+    // (`PlatformLookupUtil.getPlatformInfo`, `ToolchainTypeLookupUtil.resolveToolchainTypes`) and
+    // top-level aspects (`ToplevelStarlarkAspectFunction`).
+    if let Some(k) = key.downcast::<RegisteredExecutionPlatformsKey>() {
+        return Some(configuration_key_and_debug_java_hash_code(
+            k.configuration_key(),
+            k.debug(),
+        ));
+    }
+    if let Some(k) = key.downcast::<RegisteredToolchainsKey>() {
+        return Some(configuration_key_and_debug_java_hash_code(
+            k.get_configuration_key(),
+            k.debug(),
+        ));
+    }
+    if let Some(k) = key.downcast::<SingleToolchainResolutionKey>() {
+        return Some(single_toolchain_resolution_key_java_hash_code(k));
+    }
+    if let Some(k) = key.downcast::<TopLevelAspectsKey>() {
+        return Some(top_level_aspects_key_java_hash_code(
+            k,
+            &java_class_identity_hash_code,
+        ));
+    }
+    // A graph kept from an earlier command holds the keys of that command's functions too; of
+    // those, a `BuildDriverKey` (Skymeld) requests the top-level configured target by the key the
+    // target pattern gave, which delegates when the rule has a rule transition. Its hashCode
+    // mixes in the `TopLevelArtifactContext` of that build (`runTestsExclusively`,
+    // `expandFilesets`, `forRunCommand`), which Blaze's key does not carry: unknown here, and
+    // `java_hash_set_order_of_known` fails loudly when it could change the order.
     None
 }
 
@@ -590,6 +728,54 @@ fn sky_key_java_hash_code(key: &SkyKey) -> i32 {
     )
 }
 
+/// `getClass().getName()` of a SkyKey the post-analysis environment orders in Java hash
+/// collections (the first criterion of `HashMap.TreeNode.tieBreakOrder` for two keys with equal
+/// hash codes in a tree bin), `""` for keys of other functions.
+// Java: com/google/devtools/build/lib/skyframe/ConfiguredTargetKey.java:292 ConfiguredTargetKey.Builder.build
+// Java: com/google/devtools/build/lib/skyframe/AspectKeyCreator.java:101 AspectKeyCreator.AspectKey
+pub fn sky_key_java_class_name(key: &SkyKey) -> &'static str {
+    if let Some(k) = key.downcast::<ConfiguredTargetKey>() {
+        return match (
+            k.get_execution_platform_label().is_some(),
+            k.should_apply_rule_transition(),
+        ) {
+            (false, true) => "com.google.devtools.build.lib.skyframe.ConfiguredTargetKey",
+            (false, false) => {
+                "com.google.devtools.build.lib.skyframe.ConfiguredTargetKey$ConfiguredTargetKeyWithFinalConfiguration"
+            }
+            (true, true) => {
+                "com.google.devtools.build.lib.skyframe.ConfiguredTargetKey$ToolchainDependencyConfiguredTargetKey"
+            }
+            (true, false) => {
+                "com.google.devtools.build.lib.skyframe.ConfiguredTargetKey$ToolchainDependencyConfiguredTargetKeyWithFinalConfiguration"
+            }
+        };
+    }
+    if let Some(k) = key.downcast::<AspectKey>() {
+        return if k.get_base_keys().is_empty() {
+            "com.google.devtools.build.lib.skyframe.AspectKeyCreator$AspectKey$SimpleAspectKey"
+        } else {
+            "com.google.devtools.build.lib.skyframe.AspectKeyCreator$AspectKey$AspectKeyWithBaseAspects"
+        };
+    }
+    if key.downcast::<ToolchainContextKey>().is_some() {
+        return "com.google.devtools.build.lib.skyframe.toolchains.AutoValue_ToolchainContextKey";
+    }
+    if key.downcast::<RegisteredExecutionPlatformsKey>().is_some() {
+        return "com.google.devtools.build.lib.skyframe.toolchains.RegisteredExecutionPlatformsValue$Key";
+    }
+    if key.downcast::<RegisteredToolchainsKey>().is_some() {
+        return "com.google.devtools.build.lib.skyframe.toolchains.RegisteredToolchainsValue$Key";
+    }
+    if key.downcast::<SingleToolchainResolutionKey>().is_some() {
+        return "com.google.devtools.build.lib.skyframe.toolchains.AutoValue_SingleToolchainResolutionValue_SingleToolchainResolutionKey";
+    }
+    if key.downcast::<TopLevelAspectsKey>().is_some() {
+        return "com.google.devtools.build.lib.skyframe.AspectKeyCreator$TopLevelAspectsKey";
+    }
+    ""
+}
+
 /// Guava's `Maps.capacity(expectedSize)` (33.5.0): the `initialCapacity`
 /// `Maps.newHashMapWithExpectedSize(expectedSize)` passes to `new HashMap<>(int)`.
 // Java (Guava): com/google/common/collect/Maps.java Maps.capacity
@@ -607,12 +793,21 @@ pub fn guava_maps_capacity(expected_size: usize) -> i32 {
 
 /// The entries of a `java.util.HashMap` whose table starts with `table_size` slots, in
 /// iteration order, after `put`ting `entries` in order.
+///
+/// `class_name` is each key's Java class name (see [`sky_key_java_class_name`]); the keys are of
+/// classes that are not `Comparable`.
 pub fn java_hash_map_entry_order<K: PartialEq, V>(
     table_size: usize,
     entries: Vec<(K, V)>,
     hash_code: &impl Fn(&K) -> i32,
+    class_name: &impl Fn(&K) -> &'static str,
 ) -> Vec<(K, V)> {
-    java_hash_map_order_by(table_size, entries, |k| hash_code(k))
+    blaze_query_engine::java_concurrent_hash_map::java_hash_map_order_by_class(
+        table_size,
+        entries,
+        |k| hash_code(k),
+        |k| class_name(k),
+    )
 }
 
 /// The key set of [`java_hash_map_entry_order`].
@@ -620,11 +815,13 @@ pub fn java_hash_map_key_order<K: PartialEq>(
     table_size: usize,
     keys: Vec<K>,
     hash_code: &impl Fn(&K) -> i32,
+    class_name: &impl Fn(&K) -> &'static str,
 ) -> Vec<K> {
     java_hash_map_entry_order(
         table_size,
         keys.into_iter().map(|k| (k, ())).collect(),
         hash_code,
+        class_name,
     )
     .into_iter()
     .map(|(k, ())| k)
@@ -639,11 +836,13 @@ pub fn targets_by_key_order<K: PartialEq>(
     expected_size: usize,
     keys: Vec<K>,
     hash_code: &impl Fn(&K) -> i32,
+    class_name: &impl Fn(&K) -> &'static str,
 ) -> Vec<K> {
     java_hash_map_key_order(
         java_hash_map_table_size_for(guava_maps_capacity(expected_size)),
         keys,
         hash_code,
+        class_name,
     )
 }
 
@@ -654,30 +853,45 @@ pub fn targets_by_key_order<K: PartialEq>(
 pub fn delegating_walkable_graph_map_order<K: PartialEq, V>(
     entries: Vec<(K, V)>,
     hash_code: &impl Fn(&K) -> i32,
+    class_name: &impl Fn(&K) -> &'static str,
 ) -> Vec<(K, V)> {
     // getBatch(null, reason, keys): InMemoryGraphImpl.getBatchMap puts the entries of the keys
     // into `new HashMap<>()`.
     // Java: com/google/devtools/build/skyframe/InMemoryGraphImpl.java:180 InMemoryGraphImpl.getBatchMap
-    let entries = java_hash_map_entry_order(16, entries, hash_code);
+    let entries = java_hash_map_entry_order(16, entries, hash_code, class_name);
     // Map<SkyKey, Iterable<SkyKey>> result = new HashMap<>(entries.size());
     let table_size = java_hash_map_table_size_for(entries.len() as i32);
-    java_hash_map_entry_order(table_size, entries, hash_code)
+    java_hash_map_entry_order(table_size, entries, hash_code, class_name)
 }
 
 /// The iteration order of `new HashSet<>()` after `add`ing `elements` in order, restricted to
 /// the elements whose Java hash code is known (`Some`). The other elements only count for the
 /// growth of the table.
 ///
-/// `HashMap.resize` keeps the relative order of the nodes of a bin and `putVal` appends, so the
-/// iteration order is the insertion order stably sorted by the bin index in the final table,
-/// whose length depends only on the number of elements, unless a bin reaches 9 nodes
-/// (`treeifyBin`: a resize below 64 slots, a red-black tree above). Whether that happens depends
-/// on the hash codes of all elements, so this fails loudly as soon as the elements of unknown
-/// hash code could make a bin that long.
+/// When every hash code is known, this is the shared port of `HashMap`
+/// (`blaze_util::java_hash_map`, tree bins included; the keys are of classes that are not
+/// `Comparable`). Otherwise `HashMap.resize` keeps the relative order of the nodes of a bin and
+/// `putVal` appends, so the iteration order is the insertion order stably sorted by the bin
+/// index in the final table, whose length depends only on the number of elements, unless a bin
+/// reaches 9 nodes (`treeifyBin`). Whether that happens depends on the unknown hash codes, so
+/// this fails loudly as soon as the elements of unknown hash code could make a bin that long.
 // Java (JDK): java/util/HashMap.java HashMap.putVal
 fn java_hash_set_order_of_known<K: PartialEq + Clone + std::fmt::Debug>(
     elements: Vec<(K, Option<i32>)>,
+    class_name: &impl Fn(&K) -> &'static str,
 ) -> Vec<K> {
+    if elements.iter().all(|(_, hash_code)| hash_code.is_some()) {
+        let mut distinct: Vec<(K, i32)> = Vec::new();
+        for (element, hash_code) in elements {
+            // HashSet.add: an element already present changes nothing.
+            if !distinct.iter().any(|(e, _)| *e == element) {
+                distinct.push((element, hash_code.expect("known")));
+            }
+        }
+        return blaze_util::java_hash_map::java_hash_map_order_distinct_with_class(
+            distinct.into_iter().map(|(e, h)| (h, class_name(&e), e)),
+        );
+    }
     const TREEIFY_THRESHOLD: usize = 8;
     // HashMap.hash: (h = key.hashCode()) ^ (h >>> 16)
     fn hash(h: i32) -> usize {
@@ -702,7 +916,7 @@ fn java_hash_set_order_of_known<K: PartialEq + Clone + std::fmt::Debug>(
                 bin_counts[index] += 1;
                 if bin_counts[index] + unknown > TREEIFY_THRESHOLD {
                     blaze_util::unported!(
-                        "HashMap.treeifyBin",
+                        "SkyKey.hashCode",
                         "iteration order of a HashSet<SkyKey> in which {} keys share a bin with \
                          possibly {} keys of unported hashCode (adding {:?})",
                         bin_counts[index],
@@ -719,7 +933,7 @@ fn java_hash_set_order_of_known<K: PartialEq + Clone + std::fmt::Debug>(
                     && max + unknown > TREEIFY_THRESHOLD
                 {
                     blaze_util::unported!(
-                        "HashMap.treeifyBin",
+                        "SkyKey.hashCode",
                         "iteration order of a HashSet<SkyKey> with {} keys of unported hashCode \
                          (adding {:?})",
                         unknown,
@@ -1232,7 +1446,12 @@ impl<T: PostAnalysisNode> PostAnalysisQueryEnvironment<T> {
             keys.push(key);
         }
         // PORT: java-hash-order.
-        let key_set = targets_by_key_order(targets.len(), keys, &sky_key_java_hash_code);
+        let key_set = targets_by_key_order(
+            targets.len(),
+            keys,
+            &sky_key_java_hash_code,
+            &sky_key_java_class_name,
+        );
         (targets_by_key, key_set)
     }
 
@@ -1274,8 +1493,11 @@ impl<T: PostAnalysisNode> PostAnalysisQueryEnvironment<T> {
         }
         // PORT: java-hash-order (the HashMaps of InMemoryGraphImpl.getBatchMap and
         // DelegatingWalkableGraph.getDirectDeps).
-        let direct_deps_of_keys =
-            delegating_walkable_graph_map_order(direct_deps_of_keys, &sky_key_java_hash_code);
+        let direct_deps_of_keys = delegating_walkable_graph_map_order(
+            direct_deps_of_keys,
+            &sky_key_java_hash_code,
+            &sky_key_java_class_name,
+        );
         let direct_deps = self.targetify_values_map(&targets_by_key, direct_deps_of_keys);
         if targets_by_key.len() != direct_deps.len() {
             self.warn_missing_targets(&targets_by_key_set, &direct_deps);
@@ -1309,6 +1531,7 @@ impl<T: PostAnalysisNode> PostAnalysisQueryEnvironment<T> {
         let reverse_deps = delegating_walkable_graph_map_order(
             self.graph.get_reverse_deps(&targets_by_key_set),
             &sky_key_java_hash_code,
+            &sky_key_java_class_name,
         );
         let reverse_deps_by_key = self.targetify_values_map(
             &targets_by_key,
@@ -1417,10 +1640,13 @@ impl<T: PostAnalysisNode> PostAnalysisQueryEnvironment<T> {
         // var logicalParents = new HashSet<SkyKey>();
         let mut logical_parents: Vec<SkyKey> = Vec::new();
         self.unwind_reverse_dependency_delegation_layers(child, rdeps, &mut logical_parents);
-        // PORT: java-hash-order. The caller iterates the HashSet. The keys targetifyValues looks
-        // at (CONFIGURED_TARGET, ASPECT, TOOLCHAIN_RESOLUTION) come in Java's order (for ASPECT
-        // keys, with the identity hash code of `java_class_identity_hash_code`); the keys of
-        // other functions, which it skips, follow them (their place cannot be observed).
+        // PORT: java-hash-order. The caller iterates the HashSet. The keys come in Java's order
+        // (for keys holding a Starlark aspect class, with the identity hash code of
+        // `java_class_identity_hash_code`); every key cquery's analysis requests a configured
+        // target from has its hashCode ported (`sky_key_java_hash_code_if_known`). Keys of
+        // unknown hash code (a kept graph's `BuildDriverKey`) are of functions targetifyValues
+        // skips, so their place cannot be observed: they follow the others, and count for the
+        // growth of the table.
         let mut ignored: Vec<SkyKey> = Vec::new();
         let mut elements: Vec<(SkyKey, Option<i32>)> = Vec::new();
         for key in logical_parents {
@@ -1432,7 +1658,7 @@ impl<T: PostAnalysisNode> PostAnalysisQueryEnvironment<T> {
             }
             elements.push((key, hash_code));
         }
-        let mut ordered = java_hash_set_order_of_known(elements);
+        let mut ordered = java_hash_set_order_of_known(elements, &sky_key_java_class_name);
         ordered.extend(ignored);
         Some(ordered)
     }
@@ -1712,7 +1938,12 @@ impl<T: PostAnalysisNode> PostAnalysisQueryEnvironment<T> {
             result.push((from_key, values));
         }
         // PORT: java-hash-order.
-        java_hash_map_entry_order(16, result, &sky_key_java_hash_code)
+        java_hash_map_entry_order(
+            16,
+            result,
+            &sky_key_java_hash_code,
+            &sky_key_java_class_name,
+        )
     }
 
     fn create_set(&self) -> Arc<dyn ThreadSafeMutableSet<T>> {
@@ -1851,6 +2082,7 @@ impl<T: PostAnalysisNode> PostAnalysisQueryEnvironment<T> {
             num_targets: AtomicI32::new(0),
             io_exception: IoExceptionSlot::new(),
         };
+        let start_time = current_time_millis();
         // Target patterns are resolved on the fly so no pre-work to be done here
         // (PostAnalysisQueryEnvironment.preloadOrThrow).
         let mut io_exn: Option<IoException> = None;
@@ -1891,6 +2123,15 @@ impl<T: PostAnalysisNode> PostAnalysisQueryEnvironment<T> {
         result?;
         if let Some(io_exn) = io_exn {
             return Err(EvaluateQueryError::Io(io_exn));
+        }
+        // Java: com/google/devtools/build/lib/query2/common/AbstractBlazeQueryEnvironment.java:203 AbstractBlazeQueryEnvironment.evaluateQueryInternal
+        let elapsed_time = current_time_millis() - start_time;
+        if elapsed_time > 1 {
+            blaze_util::server_logger::info(
+                "com.google.devtools.build.lib.query2.common.AbstractBlazeQueryEnvironment",
+                "evaluateQueryInternal",
+                &format!("Spent {elapsed_time} milliseconds evaluating query"),
+            );
         }
 
         let event_handler = &self.event_handler;
@@ -2072,6 +2313,15 @@ impl<T> OutputFormatterCallback<T> for EmptinessSensingCallback<'_, T> {
     }
 
     fn close(&self, fail_fast: bool) -> Result<(), OutputFormatterError> {
+        // Java: com/google/devtools/build/lib/query2/common/AbstractBlazeQueryEnvironment.java:417 AbstractBlazeQueryEnvironment.EmptinessSensingCallback.close
+        blaze_util::server_logger::info(
+            "com.google.devtools.build.lib.query2.common.AbstractBlazeQueryEnvironment$EmptinessSensingCallback",
+            "close",
+            &format!(
+                "Saw {} targets in the output",
+                self.num_targets.load(Ordering::SeqCst)
+            ),
+        );
         self.callback.close(fail_fast)
     }
 
@@ -2872,6 +3122,11 @@ mod tests {
         *i
     }
 
+    /// Keys of one class (the class name only matters for equal hash codes in a tree bin).
+    fn one_class(_: &i32) -> &'static str {
+        "java.lang.Integer"
+    }
+
     // Expected values: the JVM of the oracle's JDK (25). For Integer keys put in the given order,
     // the key order of Maps.newHashMapWithExpectedSize(n); then of `new HashMap<>()` filled in
     // that order followed by `new HashMap<>(size)` filled in the order of the former (what
@@ -2889,11 +3144,12 @@ mod tests {
         ];
         for (keys, expected_targets_by_key, expected_graph_map) in cases {
             let targets_by_key =
-                targets_by_key_order(keys.len(), keys.to_vec(), &integer_hash_code);
+                targets_by_key_order(keys.len(), keys.to_vec(), &integer_hash_code, &one_class);
             assert_eq!(targets_by_key, expected_targets_by_key);
             let graph_map: Vec<i32> = delegating_walkable_graph_map_order(
                 targets_by_key.into_iter().map(|k| (k, ())).collect(),
                 &integer_hash_code,
+                &one_class,
             )
             .into_iter()
             .map(|(k, ())| k)
@@ -2924,8 +3180,10 @@ mod tests {
             ),
         ];
         for (elements, expected) in cases {
-            let got =
-                java_hash_set_order_of_known(elements.iter().map(|e| (*e, Some(*e))).collect());
+            let got = java_hash_set_order_of_known(
+                elements.iter().map(|e| (*e, Some(*e))).collect(),
+                &one_class,
+            );
             assert_eq!(got, expected);
             // An element added twice changes nothing.
             let got = java_hash_set_order_of_known(
@@ -2934,6 +3192,7 @@ mod tests {
                     .chain(elements.iter())
                     .map(|e| (*e, Some(*e)))
                     .collect(),
+                &one_class,
             );
             assert_eq!(got, expected);
         }
@@ -2945,6 +3204,7 @@ mod tests {
                 .iter()
                 .map(|e| (*e, if *e == 72 || *e == 25 { None } else { Some(*e) }))
                 .collect(),
+            &one_class,
         );
         assert_eq!(got, [40, 8, 9, 41, 10, 42, 11, 24, 56, 57, 26, 58]);
     }
@@ -2952,9 +3212,139 @@ mod tests {
     // A bin of 9 nodes makes java.util.HashMap resize or build a tree; whether the elements of
     // unknown hash code produce one cannot be told, so the order is refused.
     #[test]
-    #[should_panic(expected = "HashMap.treeifyBin")]
+    #[should_panic(expected = "SkyKey.hashCode")]
     fn java_hash_set_order_of_known_refuses_possible_tree_bins() {
-        java_hash_set_order_of_known((0..9).map(|e: i32| (e, None)).collect());
+        java_hash_set_order_of_known((0..9).map(|e: i32| (e, None)).collect(), &one_class);
+    }
+
+    // Expected values: `hashCode()` of the keys built by Bazel 9.3.2's own classes (the oracle's
+    // A-server.jar on its embedded JDK 25), printed by `scripts/cquery-hash-probe/run keys`
+    // (the same cases, row by row; the configuration key is BuildConfigurationKey.create(
+    // BuildOptions.builder().build()), the platforms are configured target keys in it).
+    #[test]
+    fn reverse_dependency_key_hash_codes_match_java() {
+        use blaze_analysis::toolchains::ToolchainTypeRequirement;
+        let configuration_key = empty_configuration_key();
+        let ctk = |label: &str| {
+            ConfiguredTargetKey::builder()
+                .set_label(Label::parse_canonical_unchecked(label))
+                .set_configuration_key(Some(configuration_key.clone()))
+                .build()
+        };
+        let known = |key: SkyKey| sky_key_java_hash_code_if_known(&key).expect("known");
+        assert_eq!(
+            build_configuration_key_java_hash_code(configuration_key.get_options_checksum()),
+            -1348943841
+        );
+        for (debug, expected) in [(false, 1132416087), (true, 1132416081)] {
+            assert_eq!(
+                known(SkyKey::new(RegisteredExecutionPlatformsKey::key(
+                    configuration_key.clone(),
+                    debug
+                ))),
+                expected
+            );
+            assert_eq!(
+                known(SkyKey::new(RegisteredToolchainsKey::key(
+                    configuration_key.clone(),
+                    debug
+                ))),
+                expected
+            );
+        }
+        let cpp_type = Label::parse_canonical_unchecked("@@bazel_tools//tools/cpp:toolchain_type");
+        // ToolchainTypeRequirement.create(label)
+        let requirement = ToolchainTypeRequirement {
+            toolchain_type: cpp_type.clone(),
+            mandatory: true,
+            ignore_if_invalid: false,
+        };
+        assert_eq!(
+            toolchain_type_requirement_java_hash_code(&requirement),
+            808962474
+        );
+        let info = ToolchainTypeInfo::create(cpp_type.clone());
+        assert_eq!(toolchain_type_info_java_hash_code(&info), -805188739);
+        let info_with_error =
+            ToolchainTypeInfo::create_with(cpp_type.clone(), Some("no cc toolchain".to_owned()));
+        assert_eq!(
+            toolchain_type_info_java_hash_code(&info_with_error),
+            713987045
+        );
+        let host = ctk("@@platforms//host:host");
+        let linux = ctk("//platforms:linux");
+        let single = |info: &ToolchainTypeInfo, platforms: Vec<ConfiguredTargetKey>, debug| {
+            known(SkyKey::new(SingleToolchainResolutionKey::key(
+                configuration_key.clone(),
+                requirement.clone(),
+                info.clone(),
+                host.clone(),
+                platforms,
+                debug,
+            )))
+        };
+        assert_eq!(
+            single(&info, vec![linux.clone(), host.clone()], false),
+            -1175157936
+        );
+        assert_eq!(
+            single(&info_with_error, vec![linux.clone(), host.clone()], true),
+            -1349520030
+        );
+        assert_eq!(single(&info, vec![], false), 236826844);
+
+        let target = Label::parse_canonical_unchecked("//pkg:target");
+        let base = ctk("//pkg:target");
+        let mut parameters = IndexMap::new();
+        parameters.insert("p".to_owned(), "v".to_owned());
+        parameters.insert("q".to_owned(), "w".to_owned());
+        let top_level = |classes: Vec<AspectClass>, parameters: IndexMap<String, String>| {
+            TopLevelAspectsKey::create_internal(classes, target.clone(), base.clone(), parameters)
+        };
+        assert_eq!(
+            known(SkyKey::new(top_level(vec![], IndexMap::new()))),
+            -2070146176
+        );
+        assert_eq!(
+            known(SkyKey::new(top_level(vec![], parameters.clone()))),
+            -2070146164
+        );
+        // The identity hash code of BzlLoadValue$KeyForBuild in the probe's JVM.
+        let probe_identity = |_: BzlLoadKeyClass| 255944888;
+        let aspect_class = AspectClass::Starlark(StarlarkAspectClass::new(
+            Label::parse_canonical_unchecked("//pkg:defs.bzl"),
+            "my_aspect",
+        ));
+        assert_eq!(
+            aspect_class_java_hash_code(&aspect_class, &probe_identity),
+            1964812744
+        );
+        assert_eq!(
+            top_level_aspects_key_java_hash_code(
+                &top_level(vec![aspect_class], parameters),
+                &probe_identity
+            ),
+            -147105818
+        );
+    }
+
+    #[test]
+    fn reverse_dependency_key_class_names() {
+        let configuration_key = empty_configuration_key();
+        assert_eq!(
+            sky_key_java_class_name(&SkyKey::new(RegisteredToolchainsKey::key(
+                configuration_key.clone(),
+                false
+            ))),
+            "com.google.devtools.build.lib.skyframe.toolchains.RegisteredToolchainsValue$Key"
+        );
+        assert_eq!(
+            sky_key_java_class_name(&SkyKey::new(RegisteredExecutionPlatformsKey::key(
+                configuration_key,
+                false
+            ))),
+            "com.google.devtools.build.lib.skyframe.toolchains.RegisteredExecutionPlatformsValue$Key"
+        );
     }
 
     // ---------------------------------------------------------------------------------------
@@ -3119,4 +3509,12 @@ mod tests {
             .collect();
         assert!(check_settings(&settings).is_ok());
     }
+}
+
+/// `System.currentTimeMillis()`.
+fn current_time_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }

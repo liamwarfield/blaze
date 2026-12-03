@@ -169,7 +169,22 @@ impl<S: SerializeEvent + 'static> FileTransport<S> {
         event: &dyn BuildEvent,
         converter: Result<Box<dyn PathConverter>, UploadFailure>,
     ) {
+        // Futures.allAsList(converterFuture, remoteUploads): a failed remote upload fails the
+        // event as a failed local upload does (ExecutionException, BES_FILE_WRITE_IO_ERROR).
         let converter = match converter {
+            Ok(_) if event.remote_upload_failure().is_some() => {
+                let mut state = shared.writer.lock();
+                // ExecutionException.getMessage(): the IOException's toString().
+                Self::exit_failure_with(
+                    &mut state,
+                    format!(
+                        "java.io.IOException: {}",
+                        event.remote_upload_failure().expect("checked")
+                    ),
+                    "BES_FILE_WRITE_IO_ERROR",
+                );
+                return;
+            }
             Ok(converter) => converter,
             Err(failure) => {
                 let mut state = shared.writer.lock();

@@ -134,6 +134,7 @@ impl TransitionFactory {
     // Java: com/google/devtools/build/lib/analysis/config/transitions/TransitionFactory.java:80 TransitionFactory.isTool
     pub fn is_tool(&self) -> bool {
         match self {
+            // Java: com/google/devtools/build/lib/analysis/config/ExecutionTransitionFactory.java:143 ExecutionTransitionFactory.isTool
             TransitionFactory::Exec { .. } => true,
             // Java: com/google/devtools/build/lib/analysis/config/transitions/ComposingTransitionFactory.java:123 ComposingTransitionFactory.isTool
             TransitionFactory::Composing { first, second } => first.is_tool() || second.is_tool(),

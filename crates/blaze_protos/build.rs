@@ -62,6 +62,8 @@ const PROTOS: &[&str] = &[
     "google/protobuf/field_mask.proto",
     // The workspace rules log (`--experimental_workspace_rules_log_file`).
     "src/main/java/com/google/devtools/build/lib/bazel/debug/workspace_log.proto",
+    // The execution graph log (`--experimental_enable_execution_graph_log`).
+    "src/main/protobuf/execution_graph.proto",
 ];
 
 fn main() {

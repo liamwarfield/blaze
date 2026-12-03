@@ -239,6 +239,15 @@ pub trait BuildEvent: Send + Sync + fmt::Debug {
         Vec::new()
     }
 
+    /// The failure of the first of [`BuildEvent::remote_uploads`] that failed: the message of
+    /// its `IOException` (`Futures.allAsList(remoteUploads)` fails with it; every failed URI
+    /// future of Bazel 9 is `EMPTY_UPLOAD`'s). PORT: the failed futures are not among
+    /// `remote_uploads` (which lists the URIs of the others).
+    // Java: com/google/devtools/build/lib/buildeventstream/BuildEventArtifactUploader.java:107 BuildEventArtifactUploader.waitForRemoteUploads
+    fn remote_upload_failure(&self) -> Option<String> {
+        None
+    }
+
     /// Provide a binary representation of the event.
     // Java: com/google/devtools/build/lib/buildeventstream/BuildEvent.java:184 BuildEvent.asStreamProto
     fn as_stream_proto(
@@ -313,6 +322,9 @@ impl<T: BuildEvent + ?Sized> BuildEvent for Arc<T> {
     }
     fn remote_uploads(&self) -> Vec<Option<String>> {
         (**self).remote_uploads()
+    }
+    fn remote_upload_failure(&self) -> Option<String> {
+        (**self).remote_upload_failure()
     }
     fn as_stream_proto(
         &self,

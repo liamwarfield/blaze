@@ -3,6 +3,7 @@
 //! Java: com/google/devtools/build/lib/pkgcache/PathPackageLocator.java. Not ported yet:
 //! `getWorkspaceFile`.
 
+use blaze_vfs::syscall_cache::{DirentTypeWithSkip, SyscallCache, status_to_dirent_type};
 use std::fmt;
 use std::hash::{Hash, Hasher};
 
@@ -117,11 +118,11 @@ impl PathPackageLocator {
     ///
     /// If the same package exists beneath multiple package path entries, the first path that
     /// matches always wins.
-    // PORT: the syscall cache is `SyscallCache.NO_CACHE` (a plain stat).
     // Java: com/google/devtools/build/lib/pkgcache/PathPackageLocator.java:81 PathPackageLocator.getPackageBuildFileNullable
     pub fn get_package_build_file_nullable(
         &self,
         package_identifier: &PackageIdentifier,
+        syscall_cache: &dyn SyscallCache,
     ) -> Option<Path> {
         if package_identifier.get_repository().is_main() {
             for build_file_name in &self.build_files_by_priority {
@@ -129,6 +130,7 @@ impl PathPackageLocator {
                     &package_identifier
                         .get_package_fragment()
                         .get_relative(build_file_name.get_filename_fragment()),
+                    syscall_cache,
                 );
                 if build_file_path.is_some() {
                     return build_file_path;
@@ -152,7 +154,7 @@ impl PathPackageLocator {
                     .get_relative_str(package_identifier.get_repository().get_name())
                     .get_relative(package_identifier.get_source_root())
                     .get_relative(build_file_name.get_filename_fragment());
-                match build_file.stat_if_found(Symlinks::Follow) {
+                match syscall_cache.stat_if_found(&build_file, Symlinks::Follow) {
                     Ok(Some(stat)) if stat.is_file() => return Some(build_file),
                     Ok(_) => {}
                     Err(_) => return None,
@@ -163,15 +165,20 @@ impl PathPackageLocator {
     }
 
     // Java: com/google/devtools/build/lib/pkgcache/PathPackageLocator.java:275 PathPackageLocator.getFilePath
-    fn get_file_path(&self, suffix: &PathFragment) -> Option<Path> {
+    fn get_file_path(&self, suffix: &PathFragment, cache: &dyn SyscallCache) -> Option<Path> {
         for path_entry in &self.path_entries {
             let build_file = path_entry.get_relative(suffix);
-            // Java: SyscallCache.statusToDirentType (NO_CACHE skips getType).
-            let type_ = match build_file.stat_if_found(Symlinks::Follow) {
-                // Treat IOException as a missing file.
-                Ok(Some(stat)) => Some(stat.get_dirent_type()),
-                Ok(None) | Err(_) => None,
-            };
+            let type_ = (|| -> std::io::Result<Option<DirentType>> {
+                Ok(match cache.get_type(&build_file, Symlinks::Follow)? {
+                    Some(DirentTypeWithSkip::FilesystemOpSkipped) => status_to_dirent_type(
+                        cache.stat_if_found(&build_file, Symlinks::Follow)?.as_ref(),
+                    ),
+                    Some(t) => Some(t.get_type()),
+                    None => None,
+                })
+            })()
+            // Treat IOException as a missing file.
+            .unwrap_or(None);
             if type_ == Some(DirentType::File) || type_ == Some(DirentType::Unknown) {
                 return Some(build_file);
             }

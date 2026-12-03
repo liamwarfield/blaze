@@ -23,7 +23,7 @@ use blaze_starlark::file_kind::FileKind;
 use parking_lot::{Mutex, RwLock};
 use starlark::eval::Evaluator;
 use starlark::syntax::AstModule;
-use starlark::values::Value;
+use starlark::values::{FrozenValue, Value, ValueLike};
 
 use crate::event_helper;
 use crate::serialization::{DebugObject, ThreadObjectMap, get_children, get_value_proto};
@@ -491,14 +491,13 @@ fn list_frames_of<'v>(
         let (locals, module_vars) = match frame.kind {
             // Frame.getLocals of a non-StarlarkFunction is empty, and it has no module.
             DebugFrameKind::Native => (Vec::new(), Vec::new()),
-            // The toplevel function's locals are its comprehension bindings.
             DebugFrameKind::TopLevel | DebugFrameKind::Starlark { .. } => {
                 let locals = match frame.kind {
                     DebugFrameKind::Starlark { call_index } => locals_by_call
                         .get_mut(call_index)
                         .and_then(Option::take)
                         .unwrap_or_default(),
-                    _ => debug::top_level_locals(eval),
+                    _ => top_level_locals(eval, frame.location.as_ref()),
                 };
                 let file = frame.location.as_ref().map(|l| l.file.as_str());
                 (locals, module_globals(eval, file, live_file.as_deref()))
@@ -515,6 +514,33 @@ fn list_frames_of<'v>(
     result
 }
 
+/// The locals of the toplevel function: the names a `.bzl` file's `load` statements bind
+/// file-locally (Java `Resolver.java:1170`), in binding order, once bound, then its
+/// comprehension variables in scope (starlark patch 0073).
+// Java: net/starlark/java/eval/StarlarkThread.java:203 StarlarkThread.Frame.getLocals
+fn top_level_locals<'v>(
+    eval: &mut Evaluator<'v, '_, '_>,
+    location: Option<&DebugLocation>,
+) -> Vec<(String, Value<'v>)> {
+    let mut locals: Vec<(String, Value<'v>)> = Vec::new();
+    if let Some(location) = location {
+        for name in debug::load_bound_of_file(&location.file) {
+            // A load binding is private in the executing module.
+            if let Some(value) = private_value(eval, &name) {
+                locals.push((name, value));
+            }
+        }
+    }
+    for (name, value) in debug::top_level_locals(eval) {
+        // Java `buildKeepingLast`: a later binding of a name keeps the first one's place.
+        match locals.iter_mut().find(|(n, _)| *n == name) {
+            Some(entry) => entry.1 = value,
+            None => locals.push((name, value)),
+        }
+    }
+    locals
+}
+
 /// The file whose top level the thread executes (the bottom frame is its top-level frame),
 /// `None` for a function called from Rust (a rule implementation).
 fn live_file_of(frames: &[debug::DebugFrame]) -> Option<String> {
@@ -528,8 +554,8 @@ fn live_file_of(frames: &[debug::DebugFrame]) -> Option<String> {
 /// `((StarlarkFunction) frame.getFunction()).getModule().getGlobals()`: the bindings of the
 /// module the frame's code belongs to (private ones included; names a `load` binds file-locally
 /// excluded), in binding order; the module being executed when that is the file at the bottom
-/// of the stack, else the frozen module recorded for the file, with what the debugger's
-/// statements bound in it ([`debug::module_overlay`]).
+/// of the stack, else the frozen module recorded for the file followed by the names the
+/// debugger's statements bound in it this command ([`debug::debug_bindings_of_file`]).
 // Java: net/starlark/java/eval/Module.java:216 Module.getGlobals
 fn module_globals<'v>(
     eval: &mut Evaluator<'v, '_, '_>,
@@ -568,10 +594,7 @@ fn module_globals<'v>(
         }
         return result;
     }
-    if let Some(globals) = debug::module_overlay(file) {
-        return globals;
-    }
-    match debug::module_of_file(file) {
+    let mut globals: Vec<(String, Value<'v>)> = match debug::module_of_file(file) {
         Some(frozen) => frozen
             .java_globals()
             .filter_map(|name| {
@@ -584,7 +607,125 @@ fn module_globals<'v>(
             })
             .collect(),
         None => Vec::new(),
+    };
+    for (name, value) in debug::debug_bindings_of_file(file) {
+        globals.push((name, blaze_starlark::eval::frozen_into(eval.module(), &value)));
     }
+    globals
+}
+
+/// A value bound by a debugger statement in a frozen module, as a frozen value every thread can
+/// use: None, a bool, an int, a float, a string, a tuple of these (copied onto `heap`), or a
+/// value already frozen (the module's or a predeclared one; `heap` references their heaps).
+/// `Err` is the type of a value that cannot be frozen on its own (a list, a dict, a function
+/// the statement defined, ...).
+fn shareable_value(v: Value, heap: &starlark::values::FrozenHeap) -> Result<FrozenValue, String> {
+    if v.is_none() {
+        return Ok(FrozenValue::new_none());
+    }
+    if let Some(b) = v.unpack_bool() {
+        return Ok(FrozenValue::new_bool(b));
+    }
+    if let Some(s) = v.unpack_str() {
+        return Ok(heap.alloc_str(s).to_frozen_value());
+    }
+    if v.get_type() == "int" {
+        if let Some(i) = v.unpack_i32() {
+            return Ok(heap.alloc(i));
+        }
+        if let Ok(i) = <i64 as starlark::values::UnpackValue>::unpack_value_err(v) {
+            return Ok(heap.alloc(i));
+        }
+    }
+    if let Some(f) = v.downcast_ref::<starlark::values::float::StarlarkFloat>() {
+        return Ok(heap.alloc(f.0));
+    }
+    if let Some(t) = starlark::values::tuple::TupleRef::from_value(v) {
+        let elements = t
+            .content()
+            .iter()
+            .map(|e| shareable_value(*e, heap))
+            .collect::<Result<Vec<_>, _>>()?;
+        return Ok(heap.alloc(starlark::values::tuple::AllocTuple(elements)));
+    }
+    if let Some(frozen) = v.unpack_frozen() {
+        return Ok(frozen);
+    }
+    Err(v.get_type().to_owned())
+}
+
+/// What a debugger statement evaluated in the frozen module of `file` binds there (ruling of
+/// 2026-12-03 on K-1): a new name goes into the per-command table, every thread sees it
+/// ([`debug::bind_in_frozen_module`]). Java's module is mutable and shared; here it is frozen:
+/// rebinding one of its globals (its running code would go on reading the old value) and
+/// binding a value that cannot be frozen on its own are refused with an error to the client,
+/// and then nothing is bound (declared deviations).
+fn bind_in_frozen_module(
+    file: &str,
+    before: &[(String, Value)],
+    after: &[(String, Value)],
+) -> Result<(), String> {
+    let Some(module) = debug::module_of_file(file) else {
+        return Ok(());
+    };
+    let own: Vec<String> = module
+        .java_globals()
+        .map(|n| n.as_str().to_owned())
+        .collect();
+    for (name, old) in before {
+        if !own.contains(name) {
+            continue;
+        }
+        let same = after
+            .iter()
+            .find(|(n, _)| n == name)
+            .is_some_and(|(_, v)| v.ptr_eq(*old));
+        if !same {
+            return Err(format!(
+                "Blaze does not support rebinding '{name}' of the frozen module of {file} from \
+                 the debugger: the module's running code would keep the old value (declared \
+                 deviation)"
+            ));
+        }
+    }
+    let heap = starlark::values::FrozenHeap::new();
+    heap.add_reference(module.frozen_heap());
+    if let Some(predeclared) = debug::predeclared_of_file(file) {
+        heap.add_reference(predeclared.heap());
+    }
+    let mut bound = Vec::new();
+    for (name, value) in after {
+        if own.contains(name) {
+            continue;
+        }
+        if before
+            .iter()
+            .any(|(n, old)| n == name && old.ptr_eq(*value))
+        {
+            continue;
+        }
+        match shareable_value(*value, &heap) {
+            Ok(frozen) => bound.push((name.clone(), frozen)),
+            Err(ty) => {
+                return Err(format!(
+                    "Blaze does not support binding '{name}' to a value of type '{ty}' in the \
+                     frozen module of {file} from the debugger: only a value that can be frozen \
+                     on its own (None, a bool, an int, a float, a string, a tuple of these, or a \
+                     value of a loaded module) is shared with other threads (declared deviation)"
+                ));
+            }
+        }
+    }
+    let heap = heap.into_ref();
+    for (name, frozen) in bound {
+        // SAFETY: `heap` owns the copies and references the heaps of the module and of its
+        // predeclared names, which own every other frozen value a statement in that module
+        // can reach (its own values, and those of the modules it loaded, which its heap
+        // references).
+        let owned = unsafe { starlark::values::OwnedFrozenValue::new(heap.clone(), frozen) };
+        debug::bind_in_frozen_module(file, &name, owned);
+    }
+    Ok(())
 }
 
 /// Marks this thread as servicing a client request while it lives (Java
@@ -647,12 +788,18 @@ fn do_evaluate<'v>(
     let result = if live {
         eval.eval_statements_in_module(ast, None)
     } else {
-        eval.eval_statements_in_module(ast, Some(globals.as_slice()))
+        // The module's client data (Java `Module.getClientData`): a function the statement
+        // defines belongs to that module (`<function f from //pkg:file.bzl>`).
+        let extra = debug::module_of_file(&current.file)
+            .and_then(|m| m.owned_extra_value())
+            .map(|v| blaze_starlark::eval::frozen_into(eval.module(), &v))
+            .unwrap_or_else(Value::new_none);
+        eval.eval_statements_in_module_with_extra(ast, Some(globals.as_slice()), Some(extra))
     };
     match result {
         Ok((value, after)) => {
             if !live {
-                debug::set_module_overlay(&current.file, after);
+                bind_in_frozen_module(&current.file, &globals, &after)?;
             }
             Ok(value)
         }

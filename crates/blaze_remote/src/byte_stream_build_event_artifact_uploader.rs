@@ -88,6 +88,14 @@ fn is_remote_file(file: &Path) -> io::Result<bool> {
 }
 
 // Java: com/google/devtools/build/lib/remote/ByteStreamBuildEventArtifactUploader.java:117 ByteStreamBuildEventArtifactUploader.PathMetadata
+// The getters are the fields:
+// Java: com/google/devtools/build/lib/remote/ByteStreamBuildEventArtifactUploader.java:144 ByteStreamBuildEventArtifactUploader.PathMetadata.getPath
+// Java: com/google/devtools/build/lib/remote/ByteStreamBuildEventArtifactUploader.java:148 ByteStreamBuildEventArtifactUploader.PathMetadata.getDigest
+// Java: com/google/devtools/build/lib/remote/ByteStreamBuildEventArtifactUploader.java:152 ByteStreamBuildEventArtifactUploader.PathMetadata.isDirectory
+// Java: com/google/devtools/build/lib/remote/ByteStreamBuildEventArtifactUploader.java:156 ByteStreamBuildEventArtifactUploader.PathMetadata.isSymlink
+// Java: com/google/devtools/build/lib/remote/ByteStreamBuildEventArtifactUploader.java:160 ByteStreamBuildEventArtifactUploader.PathMetadata.isRemote
+// Java: com/google/devtools/build/lib/remote/ByteStreamBuildEventArtifactUploader.java:164 ByteStreamBuildEventArtifactUploader.PathMetadata.isBuildToolLog
+// Java: com/google/devtools/build/lib/remote/ByteStreamBuildEventArtifactUploader.java:168 ByteStreamBuildEventArtifactUploader.PathMetadata.getDigestFunction
 #[derive(Clone, Debug)]
 struct PathMetadata {
     path: Path,
@@ -530,6 +538,7 @@ impl BuildEventArtifactUploader for ByteStreamBuildEventArtifactUploader {
         true
     }
 
+    // PORT: skipped, a Netty leak-detection hint; nothing records it: ByteStreamBuildEventArtifactUploader.touch
     // Java: io/netty/util/AbstractReferenceCounted.java AbstractReferenceCounted.retain
     fn retain(&self) {
         let mut ref_cnt = self.ref_cnt.load(Ordering::SeqCst);

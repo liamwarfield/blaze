@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 blaze_util = { path = "../blaze_util" }
+blaze_query_engine = { path = "../blaze_query_engine" }
 blaze_vfs = { path = "../blaze_vfs" }
 blaze_cmdline = { path = "../blaze_cmdline" }
 blaze_collect = { path = "../blaze_collect" }

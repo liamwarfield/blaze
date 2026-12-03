@@ -299,6 +299,7 @@ dependencies = [
  "blaze_optdefs",
  "blaze_options",
  "blaze_protos",
+ "blaze_query_engine",
  "blaze_util",
  "blaze_vfs",
  "indexmap",
@@ -392,6 +393,8 @@ name = "blaze_buildtool_testing"
 version = "0.1.0"
 dependencies = [
  "blaze_actions",
+ "blaze_analysis",
+ "blaze_buildtool",
  "blaze_collect",
  "blaze_events",
  "blaze_exec",
@@ -963,6 +966,7 @@ dependencies = [
  "starlark",
  "tempfile",
  "uuid",
+ "zstd",
 ]
 
 [[package]]
@@ -1043,6 +1047,7 @@ name = "blaze_sky_exec"
 version = "0.1.0"
 dependencies = [
  "blaze_actions",
+ "blaze_bep",
  "blaze_buildtool_testing",
  "blaze_cmdline",
  "blaze_collect",

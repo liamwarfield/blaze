@@ -18,7 +18,6 @@ use blaze_vfs::Dirent;
 use blaze_vfs::FileStatus;
 use blaze_vfs::Path;
 use blaze_vfs::PathFragment;
-use blaze_vfs::Symlinks;
 use parking_lot::Mutex;
 
 use crate::build::unix_glob;
@@ -107,21 +106,44 @@ pub struct GlobCache {
 }
 
 impl GlobCache {
-    /// Creates a glob cache for the package `package_id` in `package_directory`.
-    // PORT: the syscall cache is `SyscallCache.NO_CACHE`, and globs run on the calling thread
-    // (no executor, no eager prefetching of `maxDirectoriesToEagerlyVisit` directories).
-    // Java: com/google/devtools/build/lib/packages/GlobCache.java:103 GlobCache.<init>
+    /// Creates a glob cache for the package `package_id` in `package_directory`, with
+    /// `SyscallCache.NO_CACHE`.
     pub fn new(
         package_directory: Path,
         package_id: PackageIdentifier,
         ignored_subdirectories: Arc<dyn IgnoredSubdirectoriesMatcher>,
         locator: Arc<dyn CachingPackageLocator>,
     ) -> Self {
+        Self::with_syscall_cache(
+            package_directory,
+            package_id,
+            ignored_subdirectories,
+            locator,
+            blaze_vfs::syscall_cache::no_cache(),
+        )
+    }
+
+    /// Creates a glob cache for the package `package_id` in `package_directory`.
+    // PORT: globs run on the calling thread (no executor, no eager prefetching of
+    // `maxDirectoriesToEagerlyVisit` directories).
+    // Java: com/google/devtools/build/lib/packages/GlobCache.java:103 GlobCache.<init>
+    pub fn with_syscall_cache(
+        package_directory: Path,
+        package_id: PackageIdentifier,
+        ignored_subdirectories: Arc<dyn IgnoredSubdirectoriesMatcher>,
+        locator: Arc<dyn CachingPackageLocator>,
+        syscall_cache: Arc<dyn blaze_vfs::syscall_cache::SyscallCache>,
+    ) -> Self {
         GlobCache {
             glob_cache: Mutex::new(HashMap::new()),
             package_directory,
             package_id,
-            filesystem_ops: Arc::new(CountingFilesystemOps::default()),
+            filesystem_ops: Arc::new(CountingFilesystemOps {
+                delegate: syscall_cache,
+                filesystem_op_cost: AtomicI64::new(0),
+                paths_for_stat_if_found: Mutex::new(HashSet::new()),
+                paths_for_readdir: Mutex::new(HashSet::new()),
+            }),
             package_locator: locator,
             ignored_subdirectories,
         }
@@ -372,8 +394,9 @@ impl UnixGlobPathDiscriminator for GlobUnixPathDiscriminator {
 /// Filesystem operations that count their (unique) cost (Java
 /// `GlobCache.CountingFilesystemOps`).
 // Java: com/google/devtools/build/lib/packages/GlobCache.java:385 GlobCache.CountingFilesystemOps
-#[derive(Default)]
 struct CountingFilesystemOps {
+    /// `delegate`: the package factory's syscall cache.
+    delegate: Arc<dyn blaze_vfs::syscall_cache::SyscallCache>,
     filesystem_op_cost: AtomicI64,
     paths_for_stat_if_found: Mutex<HashSet<Path>>,
     paths_for_readdir: Mutex<HashSet<Path>>,
@@ -386,7 +409,7 @@ impl FilesystemOps for CountingFilesystemOps {
             self.filesystem_op_cost.fetch_add(1, Ordering::Relaxed);
         }
         // Java: SyscallCache.statIfFound(path) follows symlinks.
-        path.stat_if_found(Symlinks::Follow)
+        self.delegate.stat_if_found_following(path)
     }
 
     // Java: com/google/devtools/build/lib/packages/GlobCache.java:406 GlobCache.CountingFilesystemOps.readdir
@@ -395,7 +418,7 @@ impl FilesystemOps for CountingFilesystemOps {
         if unique_op {
             self.filesystem_op_cost.fetch_add(1, Ordering::Relaxed);
         }
-        let result = path.readdir(Symlinks::Nofollow)?;
+        let result = self.delegate.readdir(path)?;
         if unique_op {
             self.filesystem_op_cost
                 .fetch_add(result.len() as i64, Ordering::Relaxed);

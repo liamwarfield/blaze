@@ -1,9 +1,9 @@
 //! `SkyValue.debugPrint` (the Java `toString` that `blaze dump --skyframe=value` prints) of the
 //! bzlmod values whose Java text is deterministic. See `blaze_skyframe::dump::dump_values`.
 //!
-//! Not deterministic in Java (left to fail loudly): `BAZEL_DEP_GRAPH` and
-//! `BAZEL_MODULE_RESOLUTION` (their `Module`s print an `IndexRegistry`'s identity hash code) and
-//! the `MODULE_FILE` value of a module from a registry (`InterimModule.registry`, the same).
+//! Not registered (left to fail loudly): `BAZEL_DEP_GRAPH` and `BAZEL_MODULE_RESOLUTION`. The
+//! `MODULE_FILE` value of a module from a registry prints the registry's identity hash code
+//! (`InterimModule.registry`; see `java_to_string::interim_module`).
 
 use std::sync::Once;
 
@@ -142,7 +142,7 @@ fn module_file_value_to_string(v: &ModuleFileValue) -> String {
             java_list(r.module_file_paths.iter().map(|p| p.to_string()))
         ),
         // A record: `NonRootModuleFileValue[module=.., registryFileHashes={..}]`; a module from a
-        // registry prints the registry's identity hash code (`interim_module` fails loudly).
+        // registry prints the registry's identity hash code (see `interim_module`).
         // Java: com/google/devtools/build/lib/bazel/bzlmod/ModuleFileValue.java:50 ModuleFileValue.NonRootModuleFileValue
         ModuleFileValue::NonRoot(n) => format!(
             "NonRootModuleFileValue[module={}, registryFileHashes={}]",

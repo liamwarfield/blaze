@@ -155,12 +155,23 @@ impl<'v> Compiler<'v, '_, '_, '_> {
         let span = crate::eval::runtime::frame_span::FrameSpan::new( // BLAZE PATCH 0070
             crate::eval::runtime::frozen_file_span::FrozenFileSpan::new(self.codemap, span), // BLAZE PATCH 0070
         ); // BLAZE PATCH 0070
-        let stmt = crate::eval::compiler::stmt::StmtsCompiled::one( // BLAZE PATCH 0070
-            crate::eval::compiler::span::IrSpanned { // BLAZE PATCH 0070
-                span, // BLAZE PATCH 0070
-                node: crate::eval::compiler::stmt::StmtCompiled::DebugMark, // BLAZE PATCH 0070
-            }, // BLAZE PATCH 0070
-        ); // BLAZE PATCH 0070
+        let mut stmt = crate::eval::compiler::stmt::StmtsCompiled::empty(); // BLAZE PATCH 0074
+        if self.eval.java_statement_marks() { // BLAZE PATCH 0074
+            stmt.extend(crate::eval::compiler::stmt::StmtsCompiled::one( // BLAZE PATCH 0070
+                crate::eval::compiler::span::IrSpanned { // BLAZE PATCH 0070
+                    span, // BLAZE PATCH 0070
+                    node: crate::eval::compiler::stmt::StmtCompiled::DebugMark, // BLAZE PATCH 0070
+                }, // BLAZE PATCH 0070
+            )); // BLAZE PATCH 0074
+        } // BLAZE PATCH 0074
+        if self.eval.computation_steps_compiled() { // BLAZE PATCH 0074
+            stmt.extend(crate::eval::compiler::stmt::StmtsCompiled::one( // BLAZE PATCH 0074
+                crate::eval::compiler::span::IrSpanned { // BLAZE PATCH 0074
+                    span, // BLAZE PATCH 0074
+                    node: crate::eval::compiler::stmt::StmtCompiled::Steps(1), // BLAZE PATCH 0074
+                }, // BLAZE PATCH 0074
+            )); // BLAZE PATCH 0074
+        } // BLAZE PATCH 0074
         let bc = stmt.as_bc( // BLAZE PATCH 0070
             &self.compile_context(false), // BLAZE PATCH 0070
             local_names, // BLAZE PATCH 0070
@@ -206,7 +217,8 @@ impl<'v> Compiler<'v, '_, '_, '_> {
             match &mut stmt.node {
                 StmtP::Load(load) => {
                     // BLAZE PATCH 0070: Java calls the debugger before a `load` statement too.
-                    if self.eval.java_statement_marks() { // BLAZE PATCH 0070
+                    // BLAZE PATCH 0074: and counts its step.
+                    if self.eval.java_statement_marks() || self.eval.computation_steps_compiled() { // BLAZE PATCH 0070
                         self.eval_statement_mark(stmt_span, local_names)?; // BLAZE PATCH 0070
                     } // BLAZE PATCH 0070
                     self.eval_load(Spanned {

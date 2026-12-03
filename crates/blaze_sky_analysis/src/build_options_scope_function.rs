@@ -165,6 +165,7 @@ fn get_scope_type(
         Ok(Some(target)) => target,
         Ok(None) => return Ok(None),
         // Java: new BuildOptionsScopeFunctionException(e) (Transience.PERSISTENT)
+        // Java: com/google/devtools/build/lib/skyframe/BuildOptionsScopeFunction.java:235 BuildOptionsScopeFunction.BuildOptionsScopeFunctionException.<init>
         Err(e) => return Err(SkyFunctionException::new(e, Transience::Persistent).into()),
     };
     let rule = target.get_associated_rule().unwrap_or_else(|| {
@@ -199,6 +200,8 @@ fn get_scope_type(
     }
 }
 
+// PORT: skipped, the loader is a function taking the environment (its PackageContext is the label's own package with an empty mapping, see get_scope_type): BuildOptionsScopeFunction.SkyframeTargetLoader.<init>
+// PORT: skipped, the other two overloads: the ProjectResolutionException one is unreachable (the lookup's ProjectFilesLookupException is not a ProjectResolutionException, see find_project_files) and the IllegalArgumentException one has no caller at the pin: BuildOptionsScopeFunction.BuildOptionsScopeFunctionException.<init>
 // Java: com/google/devtools/build/lib/skyframe/BuildOptionsScopeFunction.java:207 BuildOptionsScopeFunction.SkyframeTargetLoader.loadBuildSetting
 /// Same as `ParsedFlagsFunction.SkyframeTargetLoader`. `Ok(Ok(None))` where Java returns null.
 fn load_build_setting(

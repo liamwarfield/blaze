@@ -237,7 +237,9 @@ impl<'v> StarlarkValue<'v> for AnalysisTestResultInfo {
 
     fn provide(&'v self, demand: &mut Demand<'_, 'v>) {
         demand.provide_value(InfoProviderKey(ANALYSIS_TEST_RESULT_INFO.key()));
-        demand.provide_value(DeeplyImmutable);
+        // `isImmutable()` keeps StarlarkValue's default, false (an `Info`, not a `NativeInfo`): not a
+        // depset element.
+        // Java: net/starlark/java/eval/StarlarkValue.java:92 StarlarkValue.isImmutable
     }
 }
 

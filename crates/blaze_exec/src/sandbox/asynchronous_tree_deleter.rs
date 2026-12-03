@@ -16,6 +16,8 @@ use crate::exec::tree_deleter::TreeDeleter;
 pub const MOVED_TRASH_DIR: &str = "_moved_trash_dir";
 
 /// Executes file system tree deletions "asynchronously" (synchronously, see the module docs).
+const CLASS: &str = "com.google.devtools.build.lib.sandbox.AsynchronousTreeDeleter";
+
 // Java: com/google/devtools/build/lib/sandbox/AsynchronousTreeDeleter.java:42 AsynchronousTreeDeleter
 #[derive(Debug)]
 pub struct AsynchronousTreeDeleter {
@@ -23,17 +25,25 @@ pub struct AsynchronousTreeDeleter {
     trash_base: Path,
     trash_base_created: AtomicBool,
     shut_down: AtomicBool,
+    /// `service.getTaskCount()`: the deletions handed to the pool (Blaze runs them at once).
+    task_count: AtomicI32,
 }
 
 impl AsynchronousTreeDeleter {
     /// Constructs a new asynchronous tree deleter.
     // Java: com/google/devtools/build/lib/sandbox/AsynchronousTreeDeleter.java:58 AsynchronousTreeDeleter.<init>
     pub fn new(trash_base: Path) -> AsynchronousTreeDeleter {
+        blaze_util::server_logger::info(
+            CLASS,
+            "<init>",
+            "Starting async tree deletion pool with 1 thread",
+        );
         AsynchronousTreeDeleter {
             trash_count: AtomicI32::new(0),
             trash_base,
             trash_base_created: AtomicBool::new(false),
             shut_down: AtomicBool::new(false),
+            task_count: AtomicI32::new(0),
         }
     }
 
@@ -43,6 +53,11 @@ impl AsynchronousTreeDeleter {
         blaze_util::check_state!(
             threads > 0,
             "Use SynchronousTreeDeleter if no async behavior is desired"
+        );
+        blaze_util::server_logger::info(
+            CLASS,
+            "setThreads",
+            &format!("Resizing async tree deletion pool to {threads} threads"),
         );
         blaze_util::check_state!(
             !self.shut_down.load(Ordering::SeqCst),
@@ -69,22 +84,47 @@ impl TreeDeleter for AsynchronousTreeDeleter {
         let trash_path = self
             .trash_base
             .get_relative_str(&self.trash_count.fetch_add(1, Ordering::SeqCst).to_string());
-        if path.rename_to(&trash_path).is_err() {
-            // PORT: skipped, tracing (Java log) ("Failed to rename %s -> %s for asynchronous removal.
-            // Removing synchronously.").
+        if let Err(e) = path.rename_to(&trash_path) {
+            // PORT: the cause is the I/O error's text (Java prints the exception's trace).
+            blaze_util::server_logger::warning(
+                CLASS,
+                "deleteTree",
+                &format!(
+                    "Failed to rename {} -> {} for asynchronous removal. Removing synchronously.",
+                    path, trash_path
+                ),
+                Some(&format!("java.io.IOException: {e}")),
+            );
             return path.delete_tree();
         }
         blaze_util::check_state!(
             !self.shut_down.load(Ordering::SeqCst),
             "Cannot call deleteTree after shutdown"
         );
-        // PORT: skipped, tracing (Java log) (on error: "Failed to delete tree %s asynchronously").
-        let _ = trash_path.delete_tree();
+        self.task_count.fetch_add(1, Ordering::SeqCst);
+        if let Err(e) = trash_path.delete_tree() {
+            blaze_util::server_logger::warning(
+                CLASS,
+                "lambda$deleteTree$0",
+                &format!("Failed to delete tree {} asynchronously", path),
+                Some(&format!("java.io.IOException: {e}")),
+            );
+        }
         Ok(())
     }
 
     // Java: com/google/devtools/build/lib/sandbox/AsynchronousTreeDeleter.java:122 AsynchronousTreeDeleter.shutdown
     fn shutdown(&self) {
-        self.shut_down.store(true, Ordering::SeqCst);
+        // `if (service != null)`: the first shutdown only.
+        if !self.shut_down.swap(true, Ordering::SeqCst) {
+            blaze_util::server_logger::info(
+                CLASS,
+                "shutdown",
+                &format!(
+                    "Finishing {} pending async tree deletions",
+                    self.task_count.load(Ordering::SeqCst)
+                ),
+            );
+        }
     }
 }

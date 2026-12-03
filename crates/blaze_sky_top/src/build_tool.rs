@@ -1072,7 +1072,7 @@ impl<'a> BuildTool<'a> {
         build_options: &Arc<BuildOptions>,
     ) -> Result<(), BuildToolError> {
         // See https://github.com/bazelbuild/rules_nodejs/issues/3693.
-        // PORT: skipped, clearSyscallCache (no syscall cache).
+        self.skyframe_executor.clear_syscall_cache();
 
         // ExecutionTool executionTool = new ExecutionTool(env, request);
         self.analysis_post_processor

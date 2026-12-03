@@ -710,6 +710,7 @@ macro_rules! delegate {
 }
 
 impl FileSystem for RemoteExternalOverlayFileSystem {
+    // PORT: skipped, blaze_vfs's FileSystem trait has no such method (java.io.File, java.nio.file.Path, the file system type, extended attributes, read-write byte channels, asynchronous package prefetching; the trait has no one-argument exists: callers pass follow_symlinks): RemoteExternalOverlayFileSystem.getIoFile, RemoteExternalOverlayFileSystem.getNioPath, RemoteExternalOverlayFileSystem.getFileSystemType, RemoteExternalOverlayFileSystem.getxattr, RemoteExternalOverlayFileSystem.createReadWriteByteChannel, RemoteExternalOverlayFileSystem.prefetchPackageAsync, RemoteExternalOverlayFileSystem.exists
     fn get_digest_function(&self) -> DigestHashFunction {
         self.native_fs().get_digest_function()
     }
@@ -738,47 +739,58 @@ impl FileSystem for RemoteExternalOverlayFileSystem {
         self.external_fs.delete_trees_below(dir)
     }
 
+    // Java: com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystem.java:592 RemoteExternalOverlayFileSystem.delete
     fn delete(&self, path: &PathFragment) -> io::Result<bool> {
         delegate!(self, path, delete(path))
     }
 
+    // Java: com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystem.java:597 RemoteExternalOverlayFileSystem.getDigest
     fn get_digest(&self, path: &PathFragment) -> io::Result<Vec<u8>> {
         delegate!(self, path, get_digest(path))
     }
 
+    // Java: com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystem.java:602 RemoteExternalOverlayFileSystem.getFastDigest
     fn get_fast_digest(&self, path: &PathFragment) -> io::Result<Option<Vec<u8>>> {
         delegate!(self, path, get_fast_digest(path))
     }
 
+    // Java: com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystem.java:608 RemoteExternalOverlayFileSystem.supportsModifications
     fn supports_modifications(&self, path: &PathFragment) -> bool {
         delegate!(self, path, supports_modifications(path))
     }
 
+    // Java: com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystem.java:613 RemoteExternalOverlayFileSystem.supportsSymbolicLinksNatively
     fn supports_symbolic_links_natively(&self, path: &PathFragment) -> bool {
         delegate!(self, path, supports_symbolic_links_natively(path))
     }
 
+    // Java: com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystem.java:618 RemoteExternalOverlayFileSystem.supportsHardLinksNatively
     fn supports_hard_links_natively(&self, path: &PathFragment) -> bool {
         delegate!(self, path, supports_hard_links_natively(path))
     }
 
+    // Java: com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystem.java:623 RemoteExternalOverlayFileSystem.mayBeCaseOrNormalizationInsensitive
     fn may_be_case_or_normalization_insensitive(&self) -> bool {
         self.fs_for_path(&self.shared.external_directory.clone())
             .may_be_case_or_normalization_insensitive()
     }
 
+    // Java: com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystem.java:628 RemoteExternalOverlayFileSystem.createDirectory
     fn create_directory(&self, path: &PathFragment) -> io::Result<bool> {
         delegate!(self, path, create_directory(path))
     }
 
+    // Java: com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystem.java:633 RemoteExternalOverlayFileSystem.createDirectoryAndParents
     fn create_directory_and_parents(&self, path: &PathFragment) -> io::Result<()> {
         delegate!(self, path, create_directory_and_parents(path))
     }
 
+    // Java: com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystem.java:638 RemoteExternalOverlayFileSystem.getFileSize
     fn get_file_size(&self, path: &PathFragment, follow_symlinks: bool) -> io::Result<i64> {
         delegate!(self, path, get_file_size(path, follow_symlinks))
     }
 
+    // Java: com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystem.java:643 RemoteExternalOverlayFileSystem.getLastModifiedTime
     fn get_last_modified_time(
         &self,
         path: &PathFragment,
@@ -787,10 +799,12 @@ impl FileSystem for RemoteExternalOverlayFileSystem {
         delegate!(self, path, get_last_modified_time(path, follow_symlinks))
     }
 
+    // Java: com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystem.java:648 RemoteExternalOverlayFileSystem.setLastModifiedTime
     fn set_last_modified_time(&self, path: &PathFragment, new_time: i64) -> io::Result<()> {
         delegate!(self, path, set_last_modified_time(path, new_time))
     }
 
+    // Java: com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystem.java:653 RemoteExternalOverlayFileSystem.stat
     fn stat(&self, path: &PathFragment, follow_symlinks: bool) -> io::Result<FileStatus> {
         delegate!(self, path, stat(path, follow_symlinks))
     }
@@ -803,6 +817,7 @@ impl FileSystem for RemoteExternalOverlayFileSystem {
         delegate!(self, path, stat_metadata(path, follow_symlinks))
     }
 
+    // Java: com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystem.java:658 RemoteExternalOverlayFileSystem.createSymbolicLink
     fn create_symbolic_link(
         &self,
         link_path: &PathFragment,
@@ -815,46 +830,57 @@ impl FileSystem for RemoteExternalOverlayFileSystem {
         )
     }
 
+    // Java: com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystem.java:665 RemoteExternalOverlayFileSystem.readSymbolicLink
     fn read_symbolic_link(&self, path: &PathFragment) -> io::Result<PathFragment> {
         delegate!(self, path, read_symbolic_link(path))
     }
 
+    // Java: com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystem.java:670 RemoteExternalOverlayFileSystem.exists
     fn exists(&self, path: &PathFragment, follow_symlinks: bool) -> bool {
         delegate!(self, path, exists(path, follow_symlinks))
     }
 
+    // Java: com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystem.java:680 RemoteExternalOverlayFileSystem.getDirectoryEntries
     fn get_directory_entries(&self, path: &PathFragment) -> io::Result<Vec<String>> {
         delegate!(self, path, get_directory_entries(path))
     }
 
+    // Java: com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystem.java:685 RemoteExternalOverlayFileSystem.isReadable
     fn is_readable(&self, path: &PathFragment) -> io::Result<bool> {
         delegate!(self, path, is_readable(path))
     }
 
+    // Java: com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystem.java:690 RemoteExternalOverlayFileSystem.setReadable
     fn set_readable(&self, path: &PathFragment, readable: bool) -> io::Result<()> {
         delegate!(self, path, set_readable(path, readable))
     }
 
+    // Java: com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystem.java:695 RemoteExternalOverlayFileSystem.isWritable
     fn is_writable(&self, path: &PathFragment) -> io::Result<bool> {
         delegate!(self, path, is_writable(path))
     }
 
+    // Java: com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystem.java:700 RemoteExternalOverlayFileSystem.setWritable
     fn set_writable(&self, path: &PathFragment, writable: bool) -> io::Result<()> {
         delegate!(self, path, set_writable(path, writable))
     }
 
+    // Java: com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystem.java:705 RemoteExternalOverlayFileSystem.isExecutable
     fn is_executable(&self, path: &PathFragment) -> io::Result<bool> {
         delegate!(self, path, is_executable(path))
     }
 
+    // Java: com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystem.java:710 RemoteExternalOverlayFileSystem.setExecutable
     fn set_executable(&self, path: &PathFragment, executable: bool) -> io::Result<()> {
         delegate!(self, path, set_executable(path, executable))
     }
 
+    // Java: com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystem.java:715 RemoteExternalOverlayFileSystem.getInputStream
     fn get_input_stream(&self, path: &PathFragment) -> io::Result<Box<dyn Read + Send>> {
         delegate!(self, path, get_input_stream(path))
     }
 
+    // Java: com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystem.java:725 RemoteExternalOverlayFileSystem.getOutputStream
     fn get_output_stream(
         &self,
         path: &PathFragment,
@@ -864,10 +890,12 @@ impl FileSystem for RemoteExternalOverlayFileSystem {
         delegate!(self, path, get_output_stream(path, append, internal))
     }
 
+    // Java: com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystem.java:731 RemoteExternalOverlayFileSystem.renameTo
     fn rename_to(&self, source_path: &PathFragment, target_path: &PathFragment) -> io::Result<()> {
         delegate!(self, source_path, rename_to(source_path, target_path))
     }
 
+    // Java: com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystem.java:736 RemoteExternalOverlayFileSystem.createFSDependentHardLink
     fn create_fs_dependent_hard_link(
         &self,
         link_path: &PathFragment,
@@ -880,19 +908,23 @@ impl FileSystem for RemoteExternalOverlayFileSystem {
         )
     }
 
+    // Java: com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystem.java:763 RemoteExternalOverlayFileSystem.resolveOneLink
     fn resolve_one_link(&self, path: &PathFragment) -> io::Result<Option<PathFragment>> {
         delegate!(self, path, resolve_one_link(path))
     }
 
+    // Java: com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystem.java:769 RemoteExternalOverlayFileSystem.resolveSymbolicLinks
     fn resolve_symbolic_links(&self, path: &PathFragment) -> io::Result<PathFragment> {
         // Ensure that the return value doesn't leave the overlay file system (a fragment here).
         delegate!(self, path, resolve_symbolic_links(path))
     }
 
+    // Java: com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystem.java:775 RemoteExternalOverlayFileSystem.statNullable
     fn stat_nullable(&self, path: &PathFragment, follow_symlinks: bool) -> Option<FileStatus> {
         delegate!(self, path, stat_nullable(path, follow_symlinks))
     }
 
+    // Java: com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystem.java:781 RemoteExternalOverlayFileSystem.statIfFound
     fn stat_if_found(
         &self,
         path: &PathFragment,
@@ -901,34 +933,42 @@ impl FileSystem for RemoteExternalOverlayFileSystem {
         delegate!(self, path, stat_if_found(path, follow_symlinks))
     }
 
+    // Java: com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystem.java:787 RemoteExternalOverlayFileSystem.isFile
     fn is_file(&self, path: &PathFragment, follow_symlinks: bool) -> bool {
         delegate!(self, path, is_file(path, follow_symlinks))
     }
 
+    // Java: com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystem.java:792 RemoteExternalOverlayFileSystem.isSpecialFile
     fn is_special_file(&self, path: &PathFragment, follow_symlinks: bool) -> bool {
         delegate!(self, path, is_special_file(path, follow_symlinks))
     }
 
+    // Java: com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystem.java:797 RemoteExternalOverlayFileSystem.isSymbolicLink
     fn is_symbolic_link(&self, path: &PathFragment) -> bool {
         delegate!(self, path, is_symbolic_link(path))
     }
 
+    // Java: com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystem.java:802 RemoteExternalOverlayFileSystem.isDirectory
     fn is_directory(&self, path: &PathFragment, follow_symlinks: bool) -> bool {
         delegate!(self, path, is_directory(path, follow_symlinks))
     }
 
+    // Java: com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystem.java:807 RemoteExternalOverlayFileSystem.readSymbolicLinkUnchecked
     fn read_symbolic_link_unchecked(&self, path: &PathFragment) -> io::Result<PathFragment> {
         delegate!(self, path, read_symbolic_link_unchecked(path))
     }
 
+    // Java: com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystem.java:812 RemoteExternalOverlayFileSystem.readdir
     fn readdir(&self, path: &PathFragment, follow_symlinks: bool) -> io::Result<Vec<Dirent>> {
         delegate!(self, path, readdir(path, follow_symlinks))
     }
 
+    // Java: com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystem.java:817 RemoteExternalOverlayFileSystem.chmod
     fn chmod(&self, path: &PathFragment, mode: u32) -> io::Result<()> {
         delegate!(self, path, chmod(path, mode))
     }
 
+    // Java: com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystem.java:822 RemoteExternalOverlayFileSystem.createHardLink
     fn create_hard_link(
         &self,
         link_path: &PathFragment,
@@ -937,6 +977,7 @@ impl FileSystem for RemoteExternalOverlayFileSystem {
         delegate!(self, link_path, create_hard_link(link_path, original_path))
     }
 
+    // Java: com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystem.java:832 RemoteExternalOverlayFileSystem.createTempDirectory
     fn create_temp_directory(
         &self,
         parent: &PathFragment,

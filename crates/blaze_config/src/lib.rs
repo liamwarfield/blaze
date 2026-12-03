@@ -17,5 +17,6 @@
     clippy::if_same_then_else
 )]
 
+pub mod composed_configuration_transition;
 pub mod transition_factories;
 pub mod transitions;

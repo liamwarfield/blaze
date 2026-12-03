@@ -29,6 +29,7 @@ use async_trait::async_trait;
 use blaze_exec::actions::VirtualActionInput;
 use blaze_exec::exec::remote_action_file_system::RemoteActionFileSystem;
 use blaze_optdefs::misc::remote_options::ChunkingFunctionValue;
+use blaze_util::profiler::Profiler;
 use blaze_vfs::Path;
 use futures::FutureExt;
 use futures::future::{BoxFuture, Shared, WeakShared};
@@ -183,8 +184,12 @@ impl RemotePathChecker for DefaultRemotePathChecker {
                 Ok(Ok(Err(e))) if e.kind() == io::ErrorKind::Interrupted => return Err(e),
                 // Futures.catchingAsync(..., IOException.class, e -> { logger.atWarning()
                 // .withCause(e).log("Failed to download %s", path); return immediateVoidFuture(); })
-                // PORT: skipped, logging (the warning goes to the Java log only).
-                Ok(Ok(Err(_))) => {}
+                Ok(Ok(Err(e))) => errors::log_warning(
+                    "com.google.devtools.build.lib.remote.RemoteExecutionCache$1",
+                    "lambda$isAvailableLocally$0",
+                    &format!("Failed to download {}", path.get_path_string()),
+                    &e,
+                ),
                 Ok(Err(panic)) => std::panic::resume_unwind(panic),
                 // The sender is dropped only when the thread ends without sending, which the
                 // catch above rules out but for an abort.
@@ -413,8 +418,11 @@ impl RemoteExecutionCache {
             FuturesUnordered::new();
         let mut completions: Vec<(usize, io::Result<()>)> = Vec::with_capacity(all_digests.len());
 
-        // PORT: skipped, profiling ("collect digests").
         {
+            // `Single.using(() -> profile("collect digests"), ...)`; an empty `allDigests` is
+            // `Single.just(ImmutableList.of())`, without the task.
+            let _c = (!all_digests.is_empty())
+                .then(|| Profiler::instance().profile_info("collect digests"));
             // Java subscribes each task to `findMissingCache` (under the lock of the cache) while
             // it creates it, which is when the cache decides whether the task gets a
             // continuation.
@@ -440,7 +448,7 @@ impl RemoteExecutionCache {
         }
 
         // Java: com/google/devtools/build/lib/remote/RemoteExecutionCache.java:417 RemoteExecutionCache.findMissingBlobs
-        // PORT: skipped, profiling ("findMissingDigests").
+        let find_missing_profile = Profiler::instance().profile_info("findMissingDigests");
         let has_digests_to_query = !digests_to_query.lock().is_empty();
         if has_digests_to_query {
             futures::future::poll_fn(|cx| {
@@ -455,11 +463,14 @@ impl RemoteExecutionCache {
             .map_err(|e| errors::shared(&e))?;
         }
         drop(missing_digests);
+        drop(find_missing_profile);
 
         // Java: com/google/devtools/build/lib/remote/RemoteExecutionCache.java:455 RemoteExecutionCache.waitForUploadTasks
-        // PORT: skipped, profiling ("upload").
-        while let Some(completion) = upload_tasks.next().await {
-            completions.push(completion);
+        {
+            let _c = Profiler::instance().profile_info("upload");
+            while let Some(completion) = upload_tasks.next().await {
+                completions.push(completion);
+            }
         }
         // The upload tasks are disposed here (Java: the disposer of `Flowable.using`); all of
         // them have completed. On the early return above, and when this future is dropped,
@@ -752,6 +763,8 @@ impl MerkleTreeUploader for RemoteExecutionCache {
         // task shared between calls, which cannot borrow the input of one of them, so the call
         // that starts it materializes the bytes of the input, for the time of the upload.
         // Java: com/google/devtools/build/lib/remote/RemoteExecutionCache.java:246 RemoteExecutionCache.VirtualActionInputBlob
+        // `VirtualActionInputBlob.get()`: the bytes of the input.
+        // Java: com/google/devtools/build/lib/remote/RemoteExecutionCache.java:252 RemoteExecutionCache.VirtualActionInputBlob.get
         self.shared_upload(context, digest, |remote_cache_client, context, digest| {
             let data = virtual_action_input.get_bytes();
             async move {

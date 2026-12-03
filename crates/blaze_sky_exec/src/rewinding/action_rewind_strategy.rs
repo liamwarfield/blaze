@@ -48,8 +48,9 @@ pub(crate) const MAX_LOST_INPUTS_RECORDED: usize = 5;
 /// caching) is not ported: `allowSkyframeRestarts()` is false, as in Bazel without a remote
 /// analysis cache.
 // Java: com/google/devtools/build/lib/skyframe/rewinding/ActionRewindStrategy.java:91 ActionRewindStrategy
-#[derive(Default)]
 pub struct ActionRewindStrategy {
+    /// `bugReporter`: the runtime's (`BugReporter.defaultInstance()` unless a test replaced it).
+    bug_reporter: std::sync::Arc<dyn blaze_util::bug_report::BugReporter>,
     /// Java: `Map<SkyKey, Multiset<LostInputRecord>>`.
     current_build_lost_input_records: Mutex<HashMap<SkyKey, HashMap<LostInputRecord, usize>>>,
     lost_inputs_count: AtomicUsize,
@@ -188,9 +189,40 @@ fn action_input_to_string(input: &ActionInputRef) -> String {
     }
 }
 
+/// `toString()` of an `ActionRewindException.GenericActionRewindException` (a nested class:
+/// `<outer>$<nested>: <message>`), the text a bug report carries.
+fn generic_action_rewind_exception_to_string(e: &ActionRewindException) -> String {
+    format!(
+        "com.google.devtools.build.lib.skyframe.rewinding.ActionRewindException$GenericActionRewindException: {}",
+        e.get_message()
+    )
+}
+
+impl Default for ActionRewindStrategy {
+    fn default() -> ActionRewindStrategy {
+        ActionRewindStrategy::with_bug_reporter(blaze_util::bug_report::default_instance())
+    }
+}
+
 impl ActionRewindStrategy {
     pub fn new() -> ActionRewindStrategy {
         ActionRewindStrategy::default()
+    }
+
+    // Java: com/google/devtools/build/lib/skyframe/rewinding/ActionRewindStrategy.java:114 ActionRewindStrategy.<init>
+    pub fn with_bug_reporter(
+        bug_reporter: std::sync::Arc<dyn blaze_util::bug_report::BugReporter>,
+    ) -> ActionRewindStrategy {
+        ActionRewindStrategy {
+            bug_reporter,
+            current_build_lost_input_records: Default::default(),
+            lost_inputs_count: Default::default(),
+            lost_outputs_count: Default::default(),
+            same_action_lost_inputs_count: Default::default(),
+            same_top_level_key_lost_outputs_count: Default::default(),
+            rewind_event_samples: Default::default(),
+            rewind_event_sample_counter: Default::default(),
+        }
     }
 
     /// Returns a [`RewindPlanResult`] specifying the Skyframe nodes to rewind to recreate the
@@ -326,8 +358,7 @@ impl ActionRewindStrategy {
                         })
                     })
                     .expect("Iterables.find: the record's output");
-                // PORT: bugReporter.sendBugReport(e) is not ported (BugReport).
-                return Err(ActionRewindException::generic(
+                let e = ActionRewindException::generic(
                     format!(
                         "Lost output {} (digest {}), and rewinding was ineffective after {} \
                          attempts.",
@@ -336,7 +367,10 @@ impl ActionRewindStrategy {
                         MAX_REPEATED_LOST_INPUTS
                     ),
                     Code::LostOutputTooManyTimes,
-                ));
+                );
+                self.bug_reporter
+                    .send_bug_report(&generic_action_rewind_exception_to_string(&e));
+                return Err(e);
             }
             // PORT: skipped, logging ("Lost output again").
         }
@@ -778,11 +812,10 @@ impl ActionRewindStrategy {
                     digest,
                     failed_action_string
                 );
-                // PORT: bugReporter.sendBugReport(e) is not ported (BugReport).
-                return Err(ActionRewindException::generic(
-                    message,
-                    Code::LostInputTooManyTimes,
-                ));
+                let e = ActionRewindException::generic(message, Code::LostInputTooManyTimes);
+                self.bug_reporter
+                    .send_bug_report(&generic_action_rewind_exception_to_string(&e));
+                return Err(e);
             }
             // PORT: skipped, logging ("lost input again (#%s) for the same action").
         }
@@ -865,10 +898,14 @@ impl ActionRewindStrategy {
                 // direct dep of the failed action. In this case, try resetting the failed action
                 // (and no other deps) just in case that helps. If it does not help, then
                 // eventually the action will fail in checkIfActionLostInputTooManyTimes.
-                // PORT: bugReporter.sendNonFatalBugReport is not ported (BugReport): "Lost input
-                // not a dep of the failed action and can't be associated with such a dep.
-                // lostInput: %s, owners: %s, failedKey: %s".
-                let _ = (failed_key, owners);
+                self.bug_reporter.send_non_fatal_bug_report(&format!(
+                    "java.lang.IllegalStateException: Lost input not a dep of the failed action \
+                     and can't be associated with such a dep. lostInput: {}, owners: {:?}, \
+                     failedKey: {:?}",
+                    action_input_to_string(lost_input),
+                    owners,
+                    failed_key
+                ));
             }
         }
         lost_input_owning_direct_deps.into_iter().collect()
@@ -997,9 +1034,16 @@ impl ActionRewindStrategy {
         // 1) the set of actions with non-throwing implementations of getAllowedDerivedInputs,
         // 2) the set of actions that "mayInsensitivelyPropagateInputs",
         // should have no overlap.
-        // PORT: bugReporter.sendBugReport for an action that also discovers inputs ("Action
-        // insensitively propagates and discovers inputs") is not ported (BugReport); the
-        // propagating actions here (symlinks, runfiles trees) never discover inputs.
+        // Log a bug report if we see such an action:
+        if action.discovers_inputs() {
+            // Java: String.format("...action: %.10000s", action).
+            let action_string: String = action.to_string_java().chars().take(10000).collect();
+            self.bug_reporter.send_bug_report(&format!(
+                "java.lang.IllegalStateException: Action insensitively propagates and discovers \
+                 inputs. actionKey: {:?}, action: {}",
+                action_key, action_string
+            ));
+        }
     }
 
     /// Returns the map of `lost_input`'s execution-phase dependencies (i.e. generating actions),

@@ -122,12 +122,14 @@ impl VisibilityProvider {
     /// Returns the visibility specification, as determined by the `visibility` attribute and the
     /// package-level default visibility.
     // Java: com/google/devtools/build/lib/analysis/VisibilityProvider.java:64 VisibilityProvider.getVisibility
+    // Java: com/google/devtools/build/lib/analysis/VisibilityProviderImpl.java:38 VisibilityProviderImpl.getVisibility
     pub fn get_visibility(&self) -> &Visibility {
         &self.visibility
     }
 
     /// Returns whether this target was instantiated in a symbolic macro.
     // Java: com/google/devtools/build/lib/analysis/VisibilityProvider.java:75 VisibilityProvider.isCreatedInSymbolicMacro
+    // Java: com/google/devtools/build/lib/analysis/VisibilityProviderImpl.java:43 VisibilityProviderImpl.isCreatedInSymbolicMacro
     pub fn is_created_in_symbolic_macro(&self) -> bool {
         self.is_created_in_symbolic_macro
     }

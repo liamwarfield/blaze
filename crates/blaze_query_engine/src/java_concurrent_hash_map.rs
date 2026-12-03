@@ -25,6 +25,22 @@
 /// Java `Object.hashCode()` for the key types query sets use.
 pub trait JavaHashCode {
     fn java_hash_code(&self) -> i32;
+
+    /// `HashMap.compareComparables(comparableClassFor(this), this, other)`: the ordering of two
+    /// keys with equal hash codes in a tree bin when this key's Java class is `Comparable` to
+    /// itself (`Some(Equal)` for a key of another class), `None` when it is not. The default is
+    /// a class that is not `Comparable` (records and most value classes).
+    // Java: java/util/HashMap.java HashMap.compareComparables
+    fn java_compare_comparable(&self, _other: &Self) -> Option<std::cmp::Ordering> {
+        None
+    }
+
+    /// `getClass().getName()` (`HashMap.TreeNode.tieBreakOrder`'s first criterion). The default
+    /// (all keys of one class) leaves the order of equal-hash keys to identity hash codes, which
+    /// the shared port reports as `unported!`.
+    fn java_class_name(&self) -> &str {
+        ""
+    }
 }
 
 /// Java `String.hashCode()`: the polynomial over the UTF-16 code units. Labels, package names
@@ -42,11 +58,29 @@ impl JavaHashCode for String {
     fn java_hash_code(&self) -> i32 {
         java_internal_string_hash_code(self)
     }
+
+    // Java: java/lang/String.java String.compareTo
+    fn java_compare_comparable(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.encode_utf16().cmp(other.encode_utf16()))
+    }
+
+    fn java_class_name(&self) -> &str {
+        "java.lang.String"
+    }
 }
 
 impl JavaHashCode for str {
     fn java_hash_code(&self) -> i32 {
         java_internal_string_hash_code(self)
+    }
+
+    // Java: java/lang/String.java String.compareTo
+    fn java_compare_comparable(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.encode_utf16().cmp(other.encode_utf16()))
+    }
+
+    fn java_class_name(&self) -> &str {
+        "java.lang.String"
     }
 }
 
@@ -54,6 +88,15 @@ impl JavaHashCode for i32 {
     /// Java `Integer.hashCode()`.
     fn java_hash_code(&self) -> i32 {
         *self
+    }
+
+    // Java: java/lang/Integer.java Integer.compareTo
+    fn java_compare_comparable(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+
+    fn java_class_name(&self) -> &str {
+        "java.lang.Integer"
     }
 }
 
@@ -79,15 +122,14 @@ impl JavaHashCode for blaze_cmdline::RepositoryName {
     /// `HashCodes.hashObjects(name, contextRepoIfNotVisible, didYouMeanSuffix)`.
     // Java: com/google/devtools/build/lib/cmdline/RepositoryName.java:167 RepositoryName.<init>
     fn java_hash_code(&self) -> i32 {
-        if !self.is_visible() {
-            // PORT: blaze_cmdline does not expose contextRepoIfNotVisible/didYouMeanSuffix yet.
-            blaze_util::unported!(
-                "RepositoryName.hashCode",
-                "non-visible repository {}",
-                self.get_name()
-            );
-        }
-        hash_objects3(java_internal_string_hash_code(self.get_name()), 0, 0)
+        // HashCodes.hashObjects of null is 0.
+        hash_objects3(
+            java_internal_string_hash_code(self.get_name()),
+            self.get_context_repo_if_not_visible()
+                .map_or(0, |context_repo| context_repo.java_hash_code()),
+            self.get_did_you_mean_suffix()
+                .map_or(0, java_internal_string_hash_code),
+        )
     }
 }
 
@@ -101,6 +143,16 @@ impl JavaHashCode for blaze_cmdline::PackageIdentifier {
             java_internal_string_hash_code(self.get_package_fragment().get_path_string()),
         )
     }
+    /// `PackageIdentifier implements Comparable<PackageIdentifier>` (blaze_cmdline's `Ord` is its
+    /// `compareTo`).
+    // Java: com/google/devtools/build/lib/cmdline/PackageIdentifier.java PackageIdentifier.compareTo
+    fn java_compare_comparable(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+
+    fn java_class_name(&self) -> &str {
+        "com.google.devtools.build.lib.cmdline.PackageIdentifier"
+    }
 }
 
 impl JavaHashCode for blaze_cmdline::Label {
@@ -111,6 +163,15 @@ impl JavaHashCode for blaze_cmdline::Label {
         31i32
             .wrapping_mul(result)
             .wrapping_add(self.get_package_identifier().java_hash_code())
+    }
+    /// `Label implements Comparable<Label>` (blaze_cmdline's `Ord` is its `compareTo`).
+    // Java: com/google/devtools/build/lib/cmdline/Label.java:677 Label.compareTo
+    fn java_compare_comparable(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+
+    fn java_class_name(&self) -> &str {
+        "com.google.devtools.build.lib.cmdline.Label"
     }
 }
 
@@ -232,6 +293,11 @@ impl<K: JavaHashCode + Eq, V> JavaConcurrentHashMap<K, V> {
     /// The value of `key`, to replace in place (Java `put` of a present key keeps the node).
     pub fn get_mut(&mut self, key: &K) -> Option<&mut V> {
         self.find(key).map(|(i, j)| &mut self.table[i].nodes[j].val)
+    }
+
+    /// The table's length (0 before `initTable`).
+    pub fn capacity(&self) -> usize {
+        self.table.len()
     }
 
     /// Java `putIfAbsent`: returns false (and keeps the old value) if the key is present.
@@ -496,28 +562,22 @@ impl<K: JavaHashCode + Eq, V> Default for JavaConcurrentHashMap<K, V> {
     }
 }
 
-/// Java `HashMap.hash(key)`: `(h = key.hashCode()) ^ (h >>> 16)`.
-// Java (JDK): java/util/HashMap.java HashMap.hash
-fn hash_map_hash(h: i32) -> u32 {
-    let h = h as u32;
-    h ^ (h >> 16)
-}
-
 /// The iteration order of a `java.util.HashMap` (or of a `java.util.HashSet`, which is a
 /// `HashMap` of its elements) made by `new HashMap<>()` and filled by `put` in the order of
 /// `entries`. A later put of an equal key replaces the value in place.
 ///
-/// PORT: java-hash-order. This replays `java.util.HashMap` (JDK 8 through 25 share the
-/// algorithm): `hash = h ^ (h >>> 16)`, bin index `hash & (n - 1)`, a table of 16 slots that
-/// doubles when the size exceeds 3/4 of the capacity, `putVal` appending at the bin tail, and
-/// `resize` splitting each bin into a low and a high list that keep the bin's relative order.
-/// A bin that reaches 9 nodes in a table under 64 slots resizes instead of treeifying
-/// (`treeifyBin`). A real treeified bin (9+ colliding keys in a table of 64+ slots) iterates in
-/// an order that depends on the red-black tree (`moveRootToFront`, `putTreeVal`, and
-/// `tieBreakOrder`, which uses `System.identityHashCode`); that is not ported and fails loudly.
+/// PORT: java-hash-order. The shared port of `java.util.HashMap` (`blaze_util::java_hash_map`,
+/// JDK 25, tree bins included); equal-hash keys in a tree bin are ordered by the keys'
+/// [`JavaHashCode::java_compare_comparable`] and [`JavaHashCode::java_class_name`].
 // Java (JDK): java/util/HashMap.java HashMap.putVal
 pub fn java_hash_map_order<K: JavaHashCode + Eq, V>(entries: Vec<(K, V)>) -> Vec<(K, V)> {
-    java_hash_map_order_by(DEFAULT_CAPACITY, entries, |k| k.java_hash_code())
+    blaze_util::java_hash_map::java_hash_map_order_with(
+        DEFAULT_CAPACITY,
+        entries,
+        |k| k.java_hash_code(),
+        |a, b| a.java_compare_comparable(b),
+        |k| k.java_class_name().to_owned(),
+    )
 }
 
 /// The iteration order of a `java.util.HashSet` made by `new HashSet<>()` and filled by `add`
@@ -540,69 +600,42 @@ pub fn java_hash_map_table_size_for(initial_capacity: i32) -> usize {
 
 /// [`java_hash_map_order`] for a map whose table starts with `table_size` slots (a power of
 /// two: 16 for `new HashMap<>()`, [`java_hash_map_table_size_for`]`(c)` for
-/// `new HashMap<>(c)`), with the keys' Java `hashCode()` given by `hash_code`.
+/// `new HashMap<>(c)`), with the keys' Java `hashCode()` given by `hash_code`. The keys are of
+/// one Java class that is not `Comparable` (two of them with equal hash codes in a tree bin are
+/// `unported!`: Java orders them by identity hash codes).
 // Java (JDK): java/util/HashMap.java HashMap.putVal
 pub fn java_hash_map_order_by<K: PartialEq, V>(
     table_size: usize,
     entries: Vec<(K, V)>,
     hash_code: impl Fn(&K) -> i32,
 ) -> Vec<(K, V)> {
-    assert!(
-        table_size.is_power_of_two(),
-        "HashMap table length {table_size} is not a power of two"
-    );
-    let mut table: Vec<Vec<(u32, K, V)>> = (0..table_size).map(|_| Vec::new()).collect();
-    let mut size = 0usize;
+    blaze_util::java_hash_map::java_hash_map_order_with(
+        table_size,
+        entries,
+        hash_code,
+        |_, _| None,
+        |_| String::new(),
+    )
+}
 
-    // Java (JDK): java/util/HashMap.java HashMap.resize
-    fn resize<K, V>(table: &mut Vec<Vec<(u32, K, V)>>) {
-        let new_cap = table.len() * 2;
-        let mut new_table: Vec<Vec<(u32, K, V)>> = (0..new_cap).map(|_| Vec::new()).collect();
-        for bin in table.drain(..) {
-            for (h, k, v) in bin {
-                new_table[(h as usize) & (new_cap - 1)].push((h, k, v));
-            }
-        }
-        *table = new_table;
-    }
-
-    for (key, value) in entries {
-        let h = hash_map_hash(hash_code(&key));
-        let idx = (h as usize) & (table.len() - 1);
-        if let Some(entry) = table[idx]
-            .iter_mut()
-            .find(|(hh, k, _)| *hh == h && *k == key)
-        {
-            entry.2 = value;
-            continue;
-        }
-        table[idx].push((h, key, value));
-        // putVal: `if (binCount >= TREEIFY_THRESHOLD - 1) treeifyBin(tab, hash);` where binCount
-        // counts the nodes before the appended one, less one.
-        if table[idx].len() > TREEIFY_THRESHOLD {
-            if table.len() < MIN_TREEIFY_CAPACITY {
-                // HashMap.treeifyBin resizes instead of treeifying small tables.
-                resize(&mut table);
-            } else {
-                blaze_util::unported!(
-                    "HashMap.treeifyBin",
-                    "iteration order of a treeified bin ({} colliding keys in a table of {} slots)",
-                    table[idx].len(),
-                    table.len()
-                );
-            }
-        }
-        size += 1;
-        // `if (++size > threshold) resize();` with threshold = capacity * 0.75.
-        if size > table.len() * 3 / 4 {
-            resize(&mut table);
-        }
-    }
-    table
-        .into_iter()
-        .flatten()
-        .map(|(_, k, v)| (k, v))
-        .collect()
+/// [`java_hash_map_order_by`] for keys of classes that are not `Comparable`, of possibly several
+/// classes: `class_name` is each key's `getClass().getName()`, which `tieBreakOrder` compares
+/// first for two keys with equal hash codes in a tree bin (keys of one class then stay
+/// `unported!`: identity hash codes).
+// Java (JDK): java/util/HashMap.java HashMap.putVal
+pub fn java_hash_map_order_by_class<K: PartialEq, V>(
+    table_size: usize,
+    entries: Vec<(K, V)>,
+    hash_code: impl Fn(&K) -> i32,
+    class_name: impl Fn(&K) -> &'static str,
+) -> Vec<(K, V)> {
+    blaze_util::java_hash_map::java_hash_map_order_with(
+        table_size,
+        entries,
+        hash_code,
+        |_, _| None,
+        |k| class_name(k).to_owned(),
+    )
 }
 
 #[cfg(test)]
@@ -679,16 +712,18 @@ mod java_hash_map_tests {
         assert_eq!(names, vec!["five", "six", "two"]);
     }
 
-    // HashMap.treeifyBin: a table of 64+ slots turns a bin of 9 nodes into a red-black tree,
-    // whose iteration order is not ported.
+    // A tree bin (9 nodes in a table of 64+ slots) is ported (blaze_util::java_hash_map, rows
+    // from the JDK); two keys of a class that is not Comparable with equal hash codes are
+    // ordered by identity hash codes in Java, which stays unported.
     #[test]
-    #[should_panic(expected = "HashMap.treeifyBin")]
-    fn treeified_bin_fails_loudly() {
+    #[should_panic(expected = "tieBreakOrder")]
+    fn equal_hashes_of_a_class_that_is_not_comparable_fail_loudly() {
         // 25 keys in distinct bins grow the table to 64 slots (16 -> 32 at the 13th put, 32 -> 64
-        // at the 25th); then nine keys collide in bin 63.
+        // at the 25th); then nine keys with one hash code collide in bin 63.
+        let names = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
         let mut entries: Vec<(H, ())> = (0..25).map(|i| (H(i, "filler"), ())).collect();
-        for i in 0..9 {
-            entries.push((H(63 + 64 * (i + 1), "collide"), ()));
+        for name in names {
+            entries.push((H(63 + 64, name), ()));
         }
         java_hash_map_order(entries);
     }

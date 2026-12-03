@@ -40,6 +40,8 @@ pub mod spawn_controller;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use blaze_actions::Artifact;
+use blaze_analysis::providers::file_provider::FileProvider;
 use blaze_events::io::RecordingOutErr;
 use blaze_events::{Event, EventHandler, EventKind};
 use blaze_protos::blaze::invocation_policy::InvocationPolicy;
@@ -49,6 +51,7 @@ use blaze_runtime::dispatcher::{BlazeCommandDispatcher, LockingMode, UiVerbosity
 use blaze_runtime::module::{AbruptExitException, BlazeModule};
 use blaze_runtime::runtime::BlazeRuntime;
 use blaze_runtime::workspace::BlazeWorkspace;
+use blaze_sky_top::build_result_listener::BuildResultListener;
 use blaze_skyframe::Evaluator;
 use parking_lot::{Mutex, MutexGuard};
 
@@ -89,6 +92,7 @@ impl EventHandler for EventCollector {
 struct TestModule {
     collector: Arc<EventCollector>,
     hooks: Arc<Mutex<Vec<BeforeCommandHook>>>,
+    build_result_listener: Arc<Mutex<Option<Arc<BuildResultListener>>>>,
 }
 
 impl BlazeModule for TestModule {
@@ -98,6 +102,14 @@ impl BlazeModule for TestModule {
 
     fn before_command(&self, env: &mut CommandEnvironment) -> Result<(), AbruptExitException> {
         env.get_reporter().add_handler(self.collector.clone());
+        // PORT: Java's `CommandEnvironment` creates the command's `BuildResultListener` and
+        // registers it on the command's event bus (`getCommandEnvironment()
+        // .getBuildResultListener()`); Blaze's build command keeps its own to itself, so the
+        // fixture registers one more per command, which receives the same events.
+        // Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:417 CommandEnvironment.<init>
+        let listener = Arc::new(BuildResultListener::default());
+        env.get_event_bus().register(listener.clone());
+        *self.build_result_listener.lock() = Some(listener);
         let hooks: Vec<BeforeCommandHook> = self.hooks.lock().clone();
         for hook in hooks {
             hook(env);
@@ -118,6 +130,8 @@ pub struct BuildIntegrationTestCase {
     options: Vec<String>,
     collector: Arc<EventCollector>,
     hooks: Arc<Mutex<Vec<BeforeCommandHook>>>,
+    /// The `BuildResultListener` of the last command (see [`TestModule`]).
+    build_result_listener: Arc<Mutex<Option<Arc<BuildResultListener>>>>,
     /// The stdout and stderr of the last command.
     out_err: RecordingOutErr,
     last_result: Option<BlazeCommandResult>,
@@ -183,6 +197,8 @@ impl BuildIntegrationTestCase {
 
         let collector = Arc::new(EventCollector::default());
         let hooks: Arc<Mutex<Vec<BeforeCommandHook>>> = Arc::new(Mutex::new(Vec::new()));
+        let build_result_listener: Arc<Mutex<Option<Arc<BuildResultListener>>>> =
+            Arc::new(Mutex::new(None));
         let mut modules = blaze_runtime::bazel_modules::bazel_modules();
         // Java: getRuntimeBuilder().addBlazeModule(getBuildInfoModule()).
         modules.push(Arc::new(build_info::BuildInfoModule));
@@ -190,6 +206,7 @@ impl BuildIntegrationTestCase {
         modules.push(Arc::new(TestModule {
             collector: collector.clone(),
             hooks: hooks.clone(),
+            build_result_listener: build_result_listener.clone(),
         }));
         let args = vec![
             format!("--install_base={}", install_base.display()),
@@ -218,6 +235,7 @@ impl BuildIntegrationTestCase {
             options: Vec::new(),
             collector,
             hooks,
+            build_result_listener,
             out_err: RecordingOutErr::new(),
             last_result: None,
             _dir: dir,
@@ -449,9 +467,109 @@ impl BuildIntegrationTestCase {
             .kept_evaluator()
     }
 
+    /// `getBuildResultListener()`: the `BuildResultListener` of the last command.
+    // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:1186 BuildIntegrationTestCase.getBuildResultListener
+    pub fn get_build_result_listener(&self) -> Arc<BuildResultListener> {
+        self.build_result_listener
+            .lock()
+            .clone()
+            .expect("no command has run")
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:1190 BuildIntegrationTestCase.getLabelsOfAnalyzedTargets
+    pub fn get_labels_of_analyzed_targets(&self) -> Vec<String> {
+        self.get_build_result_listener()
+            .get_analyzed_targets()
+            .iter()
+            .map(|x| x.get_label().to_string())
+            .collect()
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:1196 BuildIntegrationTestCase.getLabelsOfAnalyzedAspects
+    pub fn get_labels_of_analyzed_aspects(&self) -> Vec<String> {
+        self.get_build_result_listener()
+            .get_analyzed_aspects()
+            .keys()
+            .map(|x| x.get_label().to_string())
+            .collect()
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:1202 BuildIntegrationTestCase.getLabelsOfBuiltTargets
+    pub fn get_labels_of_built_targets(&self) -> Vec<String> {
+        self.get_build_result_listener()
+            .get_built_targets()
+            .iter()
+            .map(|x| x.get_label().expect("a built target's label").to_string())
+            .collect()
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:1208 BuildIntegrationTestCase.getLabelsOfBuiltAspects
+    pub fn get_labels_of_built_aspects(&self) -> Vec<String> {
+        self.get_build_result_listener()
+            .get_built_aspects()
+            .iter()
+            .map(|x| x.get_label().expect("a built aspect's label").to_string())
+            .collect()
+    }
+
+    /// `getArtifacts(target)`: the files to build of the target's configured target in the
+    /// configuration of the last build.
+    ///
+    /// PORT: Java asks Skyframe for the configured target of `target` in
+    /// `getTargetConfiguration()` (the configuration of the last build's top-level targets);
+    /// here it is the configured target the last build analyzed for `target` (its
+    /// `BuildResultListener`), the same node for a top-level target.
+    // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:743 BuildIntegrationTestCase.getArtifacts
+    pub fn get_artifacts(&self, target: &str) -> Vec<Artifact> {
+        let configured_target = self
+            .get_build_result_listener()
+            .get_analyzed_targets()
+            .into_iter()
+            .find(|ct| ct.get_label().to_string() == target)
+            .unwrap_or_else(|| panic!("{target} was not analyzed by the last build"));
+        configured_target
+            .get_provider::<FileProvider>()
+            .expect("FileProvider")
+            .get_files_to_build()
+            .to_list()
+            .as_ref()
+            .clone()
+    }
+
+    /// `directories.getExecRoot(workspaceName)`.
+    pub fn get_exec_root(&self) -> PathBuf {
+        self.output_base.join("execroot/_main")
+    }
+
+    /// `directories.getOutputPath(workspaceName)`.
+    pub fn get_output_path(&self) -> PathBuf {
+        self.get_exec_root().join("bazel-out")
+    }
+
     /// `getWorkspace()`.
     pub fn get_workspace(&self) -> &Path {
         &self.workspace
+    }
+
+    /// Configures the server to record bug reports using a [`RecordingBugReporter`], returned.
+    // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:362 BuildIntegrationTestCase.recordBugReportsAndReinitialize
+    pub fn record_bug_reports_and_reinitialize(&self) -> Arc<RecordingBugReporter> {
+        let recording_bug_reporter = Arc::new(RecordingBugReporter::default());
+        self.set_custom_bug_reporter_and_reinitialize(recording_bug_reporter.clone());
+        recording_bug_reporter
+    }
+
+    /// Configures the server to record bug reports using the given reporter.
+    ///
+    /// PORT: Java builds a new runtime with the reporter and the same options; the fixture keeps
+    /// its runtime and sets the reporter on it (`BlazeRuntime::set_bug_reporter_for_testing`),
+    /// which the following commands use.
+    // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:373 BuildIntegrationTestCase.setCustomBugReporterAndReinitialize
+    pub fn set_custom_bug_reporter_and_reinitialize(
+        &self,
+        bug_reporter: Arc<dyn blaze_util::bug_report::BugReporter>,
+    ) {
+        self.runtime.set_bug_reporter_for_testing(bug_reporter);
     }
 
     /// `getOutputBase()`.
@@ -476,5 +594,42 @@ impl Drop for BuildIntegrationTestCase {
         // re-asserts the interrupt of an interrupted build on the command thread).
         // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:398 BuildIntegrationTestCase.cleanUp
         blaze_shell::thread_interrupt::interrupted();
+    }
+}
+
+/// A bug reporter that records the reports (their exceptions' `toString()` texts).
+// Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:1255 BuildIntegrationTestCase.RecordingBugReporter
+#[derive(Default)]
+pub struct RecordingBugReporter {
+    exceptions: Mutex<Vec<String>>,
+}
+
+impl blaze_util::bug_report::BugReporter for RecordingBugReporter {
+    // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:1260 BuildIntegrationTestCase.RecordingBugReporter.sendBugReport
+    fn send_bug_report(&self, exception: &str) {
+        self.exceptions.lock().push(exception.to_owned());
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:1266 BuildIntegrationTestCase.RecordingBugReporter.sendNonFatalBugReport
+    fn send_non_fatal_bug_report(&self, exception: &str) {
+        self.exceptions.lock().push(exception.to_owned());
+    }
+}
+
+impl RecordingBugReporter {
+    // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:1288 BuildIntegrationTestCase.RecordingBugReporter.getExceptions
+    pub fn get_exceptions(&self) -> Vec<String> {
+        self.exceptions.lock().clone()
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:1299 BuildIntegrationTestCase.RecordingBugReporter.assertNoExceptions
+    pub fn assert_no_exceptions(&self) {
+        let exceptions = self.exceptions.lock();
+        assert!(exceptions.is_empty(), "bug reports: {exceptions:?}");
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:1303 BuildIntegrationTestCase.RecordingBugReporter.clear
+    pub fn clear(&self) {
+        self.exceptions.lock().clear();
     }
 }

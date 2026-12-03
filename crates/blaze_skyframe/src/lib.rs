@@ -213,6 +213,7 @@ mod progress;
 mod reset;
 mod reverse_deps_utility;
 mod simple_cycle_detector;
+pub mod stall_gate;
 pub mod testing;
 mod value_with_metadata;
 mod version;
@@ -230,7 +231,7 @@ pub use event_filter::EventFilter;
 pub use function_hermeticity::FunctionHermeticity;
 pub use grouped_deps::GroupedDeps;
 pub use in_memory_graph::InMemoryGraphHandle;
-pub use node_entry::DirtyType;
+pub use node_entry::{DirtyType, LifecycleState};
 pub use progress::{
     CompoundEvaluationProgressReceiver, CompoundEvaluationProgressReceiverBase,
     EvaluationProgressReceiver, EvaluationState, NodeState,
@@ -304,6 +305,12 @@ pub trait Key: fmt::Debug + Eq + Hash + Send + Sync + 'static {
     fn values_equal(_old: &Self::Value, _new: &Self::Value) -> bool {
         false
     }
+
+    /// Java: the key implements `StallableSkykey`: in an evaluation with a [`StallGate`] its
+    /// computation waits for the gate's go-ahead (`NodeEntryVisitor.innerEnqueueEvaluation`'s
+    /// `shouldStallAwaitingSignal`).
+    // Java: com/google/devtools/build/skyframe/StallableSkykey.java:17 StallableSkykey
+    const STALLABLE: bool = false;
 }
 
 /// Object-safe view of a [`Key`].
@@ -317,6 +324,8 @@ pub trait DynKey: fmt::Debug + Send + Sync + 'static {
     /// [`Key::values_equal`] on type-erased values: a value of another type than the key's
     /// `Value` is not equal.
     fn dyn_values_equal(&self, old: &SkyValue, new: &SkyValue) -> bool;
+    /// [`Key::STALLABLE`] of the key's type.
+    fn is_stallable(&self) -> bool;
 }
 
 impl<K: Key> DynKey for K {
@@ -345,6 +354,9 @@ impl<K: Key> DynKey for K {
             _ => false,
         }
     }
+    fn is_stallable(&self) -> bool {
+        K::STALLABLE
+    }
 }
 
 // PORT: skipped, only the parallel evaluator and its graph use them (canonical names for logging, shareability for remote caching, batch prefetch and partial reevaluation flags): SkyKey.getCanonicalName, SkyKey.valueIsShareable, SkyKey.skipsBatchPrefetch, SkyKey.supportsPartialReevaluation
@@ -370,6 +382,10 @@ impl SkyKey {
     }
     pub fn downcast<K: Key>(&self) -> Option<&K> {
         self.0.as_any().downcast_ref::<K>()
+    }
+    /// `key instanceof StallableSkykey` ([`Key::STALLABLE`]).
+    pub fn is_stallable(&self) -> bool {
+        self.0.is_stallable()
     }
     // Java: com/google/devtools/build/skyframe/SkyKey.java:44 SkyKey.argument
     pub fn argument(&self) -> &dyn DynKey {

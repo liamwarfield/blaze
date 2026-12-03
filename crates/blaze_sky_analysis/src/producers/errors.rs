@@ -41,6 +41,7 @@ pub fn event_location(location: Option<&Location>) -> Option<blaze_events::Locat
 /// Java `DetailedExitCode.of(FailureDetail{message, Analysis.CONFIGURED_VALUE_CREATION_FAILED})`.
 // Java: com/google/devtools/build/lib/analysis/producers/TargetAndConfigurationProducer.java:345 TargetAndConfigurationProducer.createDetailedExitCode
 // Java: com/google/devtools/build/lib/skyframe/ConfiguredValueCreationException.java:109 ConfiguredValueCreationException.createDetailedExitCode
+// Java: com/google/devtools/build/lib/skyframe/ConfiguredTargetFunction.java:607 ConfiguredTargetFunction.createDetailedExitCode
 pub fn create_detailed_exit_code(message: &str) -> DetailedExitCode {
     DetailedExitCode {
         message: message.to_owned(),
@@ -486,16 +487,24 @@ pub enum ConfiguredTargetFunctionException {
     #[error("{0}")]
     Reported(ConfiguredValueCreationException),
     /// `UnreportedException(ConfiguredValueCreationException)`.
+    // Java: com/google/devtools/build/lib/skyframe/ConfiguredTargetEvaluationExceptions.java:52 UnreportedException.<init>
     #[error("{0}")]
     Unreported(ConfiguredValueCreationException),
     /// `UnreportedException(ActionConflictException)`.
+    // Java: com/google/devtools/build/lib/skyframe/ConfiguredTargetEvaluationExceptions.java:56 UnreportedException.<init>
     // Java: com/google/devtools/build/lib/skyframe/ConfiguredTargetFunction.java:255 ConfiguredTargetFunction.compute
     #[error("{0}")]
     ActionConflict(ActionConflictException),
-    /// `DependencyException(NoSuchThingException)`.
+    /// `DependencyException(NoSuchThingException)` (`kind()` NO_SUCH_THING, `noSuchThing()`).
+    // Java: com/google/devtools/build/lib/skyframe/ConfiguredTargetEvaluationExceptions.java:87 DependencyException.<init>
+    // Java: com/google/devtools/build/lib/skyframe/ConfiguredTargetEvaluationExceptions.java:70 DependencyException.kind
+    // Java: com/google/devtools/build/lib/skyframe/ConfiguredTargetEvaluationExceptions.java:78 DependencyException.noSuchThing
     #[error("{0}")]
     NoSuchThing(NoSuchThingException),
-    /// `DependencyException(InconsistentNullConfigException)`.
+    /// `DependencyException(InconsistentNullConfigException)` (`kind()` INCONSISTENT_NULL_CONFIG,
+    /// `inconsistentNullConfig()`).
+    // Java: com/google/devtools/build/lib/skyframe/ConfiguredTargetEvaluationExceptions.java:82 DependencyException.<init>
+    // Java: com/google/devtools/build/lib/skyframe/ConfiguredTargetEvaluationExceptions.java:74 DependencyException.inconsistentNullConfig
     #[error("{0}")]
     InconsistentNullConfig(InconsistentNullConfigException),
 }

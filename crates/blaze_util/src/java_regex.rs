@@ -168,7 +168,7 @@ pub fn translate(pattern: &str, flags: i32) -> Result<String, String> {
             if t.lookaround {
                 unported(
                     pattern,
-                    "lookaround in the regex crate's syntax (use Pattern)",
+                    "lookaround, a backreference or \\G in the regex crate's syntax (use Pattern)",
                 );
             }
             if let Some(what) = find_span_issue(&t.root) {
@@ -210,6 +210,33 @@ pub struct Pattern {
     /// `matches` are exact.
     find_span: Option<String>,
     guards: Guards,
+    /// `capturingGroupCount` (group 0 counts).
+    group_count: i32,
+    /// The names of the named groups, by number.
+    group_names: Arc<HashMap<i32, String>>,
+}
+
+/// An exception `Matcher.replaceFirst` throws on a bad replacement string.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReplacementException {
+    /// `IllegalArgumentException` with this message.
+    IllegalArgument(String),
+    /// `IndexOutOfBoundsException` with this message.
+    IndexOutOfBounds(String),
+}
+
+impl fmt::Display for ReplacementException {
+    /// `Throwable.toString()`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ReplacementException::IllegalArgument(m) => {
+                write!(f, "java.lang.IllegalArgumentException: {m}")
+            }
+            ReplacementException::IndexOutOfBounds(m) => {
+                write!(f, "java.lang.IndexOutOfBoundsException: {m}")
+            }
+        }
+    }
 }
 
 impl Pattern {
@@ -217,25 +244,51 @@ impl Pattern {
     /// `Pattern.compile(pattern, flags)`; the error is `PatternSyntaxException.getMessage()`
     /// (or the `regex` crate's text, see the module docs).
     pub fn compile(pattern: &str, flags: i32) -> Result<Pattern, String> {
+        Pattern::compile_impl(pattern, flags).map_err(|e| match e {
+            Ok(e) => e.get_message(),
+            Err(crate_text) => crate_text,
+        })
+    }
+
+    /// `Pattern.compile(pattern, flags)` with the `PatternSyntaxException` itself (for callers
+    /// that print its description and index). PORT: a syntax error the `regex` crate finds
+    /// after translation (see the module docs) is an exception with the crate's text and index
+    /// -1.
+    pub fn compile_with_syntax_exception(
+        pattern: &str,
+        flags: i32,
+    ) -> Result<Pattern, PatternSyntaxException> {
+        Pattern::compile_impl(pattern, flags).map_err(|e| match e {
+            Ok(e) => e,
+            Err(crate_text) => PatternSyntaxException {
+                desc: crate_text,
+                pattern: pattern.to_string(),
+                index: -1,
+            },
+        })
+    }
+
+    /// The error is Java's exception, or the crate's text.
+    fn compile_impl(
+        pattern: &str,
+        flags: i32,
+    ) -> Result<Pattern, Result<PatternSyntaxException, String>> {
         let translation = match Translation::new(pattern, flags) {
             Ok(t) => t,
-            Err(Fail::Syntax(e)) => return Err(e.get_message()),
+            Err(Fail::Syntax(e)) => return Err(Ok(e)),
             Err(Fail::Unported(what)) => unported(pattern, &what),
         };
         if translation.unported.is_none() && translation.has_wide_lookbehind() {
             return Ok(Pattern::compile_per_input(pattern, flags, translation));
         }
-        let find_source = translation
-            .emit(Mode::Find)
-            .unwrap_or_else(|what| unported(pattern, &what));
-        let lookaround = translation.lookaround;
-        let find = Engine::new(pattern, &find_source, lookaround)?;
-        let matches = match translation.emit(Mode::Matches) {
-            Ok(source) => Ok(Engine::new(
-                pattern,
-                &format!(r"\A(?:{source})\z"),
-                lookaround,
-            )?),
+        let find = match translation.source(Mode::Find) {
+            Ok((source, fancy)) => Engine::new(pattern, &source, fancy).map_err(Err)?,
+            Err(what) => unported(pattern, &what),
+        };
+        let matches = match translation.source(Mode::Matches) {
+            Ok((source, fancy)) => {
+                Ok(Engine::new(pattern, &format!(r"\A(?:{source})\z"), fancy).map_err(Err)?)
+            }
             Err(what) => Err(what),
         };
         Ok(Pattern {
@@ -245,6 +298,8 @@ impl Pattern {
             matches,
             find_span: find_span_issue(&translation.root),
             guards: translation.guards,
+            group_count: translation.group_count,
+            group_names: Arc::new(translation.group_names.clone()),
         })
     }
 
@@ -255,6 +310,8 @@ impl Pattern {
     fn compile_per_input(pattern: &str, flags: i32, translation: Translation) -> Pattern {
         let find_span = find_span_issue(&translation.root);
         let guards = translation.guards;
+        let group_count = translation.group_count;
+        let group_names = Arc::new(translation.group_names.clone());
         // The constructs that are `unported!` under `matches()` do not depend on the length.
         let matches_issue = translation.emit_capped(Mode::Matches, 0).err();
         let translation = Arc::new(translation);
@@ -275,6 +332,8 @@ impl Pattern {
             },
             find_span,
             guards,
+            group_count,
+            group_names,
         }
     }
 
@@ -323,6 +382,156 @@ impl Pattern {
         self.find.is_match(&self.pattern, input)
     }
 
+    /// `matcher().groupCount()`.
+    // Java: java/util/regex/Matcher.java:738 Matcher.groupCount
+    pub fn group_count(&self) -> usize {
+        (self.group_count - 1) as usize
+    }
+
+    /// `namedGroups().get(name)`.
+    pub fn group_number(&self, name: &str) -> Option<usize> {
+        self.group_names
+            .iter()
+            .find(|(_, n)| n.as_str() == name)
+            .map(|(number, _)| *number as usize)
+    }
+
+    /// `matcher(input).find()` and, if it found a match, `start(g)` and `end(g)` of each group
+    /// `g` from 0 to `groupCount()` as byte offsets (`None` for a group that did not match).
+    pub fn find_groups(&self, input: &str) -> Option<Vec<Option<(usize, usize)>>> {
+        self.guards.check(&self.pattern, input);
+        if let Some(what) = &self.find_span {
+            unported(
+                &self.pattern,
+                &format!("{what} under Matcher.find() with start()/end()"),
+            );
+        }
+        self.find
+            .find_groups(&self.pattern, input, self.group_count, &self.group_names)
+    }
+
+    /// `matcher(input).replaceFirst(replacement)`: the input with its first match replaced by
+    /// the replacement string, whose `$n`, `${name}` and `\x` are expanded as
+    /// `appendExpandedReplacement` does.
+    // Java: java/util/regex/Matcher.java:1437 Matcher.replaceFirst
+    pub fn replace_first(
+        &self,
+        input: &str,
+        replacement: &str,
+    ) -> Result<String, ReplacementException> {
+        let Some(groups) = self.find_groups(input) else {
+            return Ok(input.to_string());
+        };
+        let (start, end) = groups[0].expect("group 0 of a match");
+        let mut out = String::from(&input[..start]);
+        self.append_expanded_replacement(&mut out, input, &groups, replacement)?;
+        out.push_str(&input[end..]);
+        Ok(out)
+    }
+
+    // Java: java/util/regex/Matcher.java:1055 Matcher.appendExpandedReplacement
+    fn append_expanded_replacement(
+        &self,
+        app: &mut String,
+        text: &str,
+        groups: &[Option<(usize, usize)>],
+        replacement: &str,
+    ) -> Result<(), ReplacementException> {
+        use ReplacementException::{IllegalArgument, IndexOutOfBounds};
+        // Java indexes the replacement by UTF-16 char; the syntax chars are ASCII, and a char
+        // escaped by `\` or copied as is is copied whole either way.
+        let chars: Vec<char> = replacement.chars().collect();
+        let group_count = self.group_count();
+        let mut cursor = 0;
+        while cursor < chars.len() {
+            let mut next_char = chars[cursor];
+            if next_char == '\\' {
+                cursor += 1;
+                if cursor == chars.len() {
+                    return Err(IllegalArgument("character to be escaped is missing".into()));
+                }
+                app.push(chars[cursor]);
+                cursor += 1;
+            } else if next_char == '$' {
+                // Skip past $
+                cursor += 1;
+                // Throw IAE if this "$" is the last character in replacement
+                if cursor == chars.len() {
+                    return Err(IllegalArgument(
+                        "Illegal group reference: group index is missing".into(),
+                    ));
+                }
+                next_char = chars[cursor];
+                let ref_num: usize;
+                if next_char == '{' {
+                    cursor += 1;
+                    let begin = cursor;
+                    while cursor < chars.len() {
+                        next_char = chars[cursor];
+                        if next_char.is_ascii_alphanumeric() {
+                            cursor += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    if begin == cursor {
+                        return Err(IllegalArgument(
+                            "named capturing group has 0 length name".into(),
+                        ));
+                    }
+                    if next_char != '}' {
+                        return Err(IllegalArgument(
+                            "named capturing group is missing trailing '}'".into(),
+                        ));
+                    }
+                    let gname: String = chars[begin..cursor].iter().collect();
+                    if gname.as_bytes()[0].is_ascii_digit() {
+                        return Err(IllegalArgument(format!(
+                            "capturing group name {{{gname}}} starts with digit character"
+                        )));
+                    }
+                    let Some(number) = self.group_number(&gname) else {
+                        return Err(IllegalArgument(format!("No group with name {{{gname}}}")));
+                    };
+                    ref_num = number;
+                    cursor += 1;
+                } else {
+                    // The first number is always a group
+                    let Some(d) = next_char.to_digit(10) else {
+                        return Err(IllegalArgument("Illegal group reference".into()));
+                    };
+                    let mut r = d as usize;
+                    cursor += 1;
+                    // Capture the largest legal group string
+                    while cursor < chars.len() {
+                        let Some(next_digit) = chars[cursor].to_digit(10) else {
+                            break;
+                        };
+                        let new_ref_num = r * 10 + next_digit as usize;
+                        if group_count < new_ref_num {
+                            break;
+                        }
+                        r = new_ref_num;
+                        cursor += 1;
+                    }
+                    ref_num = r;
+                }
+                // Append group: start(refNum) checks the group number.
+                // Java: java/util/regex/Matcher.java:1843 Matcher.checkGroup
+                if ref_num > group_count {
+                    return Err(IndexOutOfBounds(format!("No group {ref_num}")));
+                }
+                if let Some((start, end)) = groups[ref_num] {
+                    app.push_str(&text[start..end]);
+                }
+            } else {
+                app.push(next_char);
+                cursor += 1;
+            }
+        }
+        Ok(())
+    }
+
     /// `matcher(input).matches()`.
     pub fn matches(&self, input: &str) -> bool {
         self.guards.check(&self.pattern, input);
@@ -332,6 +541,13 @@ impl Pattern {
         }
     }
 }
+
+/// `\b` over `ASCII_WORD` in fancy-regex's syntax: a word char on exactly one side.
+const ASCII_WORD_BOUNDARY: &str =
+    r"(?:(?<=[0-9A-Za-z_])(?![0-9A-Za-z_])|(?<![0-9A-Za-z_])(?=[0-9A-Za-z_]))";
+/// `\B` over `ASCII_WORD`: a word char on both sides or on neither.
+const ASCII_NOT_WORD_BOUNDARY: &str =
+    r"(?:(?<=[0-9A-Za-z_])(?=[0-9A-Za-z_])|(?<![0-9A-Za-z_])(?![0-9A-Za-z_]))";
 
 /// The engine a translated pattern runs on.
 #[derive(Clone)]
@@ -383,6 +599,14 @@ impl Engine {
                 .map(Engine::Regex)
                 .map_err(|e| e.to_string());
         }
+        // fancy-regex has no `(?-u:..)` group: Java's `\b` and `\B` (`Bound` with ASCII_WORD,
+        // `[a-zA-Z0-9_]`) are written with lookarounds there. Literal chars are written as
+        // `\x{..}`, so the leaves' text occurs nowhere else.
+        // Java: java/util/regex/Pattern.java Pattern.Bound.check
+        let source = source
+            .replace(r"(?-u:\b)", ASCII_WORD_BOUNDARY)
+            .replace(r"(?-u:\B)", ASCII_NOT_WORD_BOUNDARY);
+        let source = source.as_str();
         // Java has no backtracking limit.
         match fancy_regex::RegexBuilder::new(source)
             .backtrack_limit(usize::MAX)
@@ -413,6 +637,50 @@ impl Engine {
                 .engine(pattern, input)
                 .is_match(input)
                 .unwrap_or_else(|e| unported(pattern, &format!("lookaround: {e}"))),
+        }
+    }
+
+    /// The groups of the first match: by number on the regex crate (the translation adds no
+    /// group), by name on fancy-regex (see `EmitCtx::group_name`).
+    fn find_groups(
+        &self,
+        pattern: &str,
+        input: &str,
+        group_count: i32,
+        group_names: &HashMap<i32, String>,
+    ) -> Option<Vec<Option<(usize, usize)>>> {
+        let fancy_groups = |regex: &fancy_regex::Regex| {
+            let caps = regex
+                .captures(input)
+                .unwrap_or_else(|e| unported(pattern, &format!("lookaround: {e}")))?;
+            Some(
+                (0..group_count)
+                    .map(|g| {
+                        let m = if g == 0 {
+                            caps.get(0)
+                        } else {
+                            let name = group_names
+                                .get(&g)
+                                .cloned()
+                                .unwrap_or_else(|| format!("blaze_group_{g}"));
+                            caps.name(&name)
+                        };
+                        m.map(|m| (m.start(), m.end()))
+                    })
+                    .collect(),
+            )
+        };
+        match self {
+            Engine::Regex(regex) => {
+                let caps = regex.captures(input)?;
+                Some(
+                    (0..group_count as usize)
+                        .map(|g| caps.get(g).map(|m| (m.start(), m.end())))
+                        .collect(),
+                )
+            }
+            Engine::Fancy(regex) => fancy_groups(regex),
+            Engine::PerInput(per_input) => fancy_groups(&per_input.engine(pattern, input)),
         }
     }
 
@@ -557,10 +825,13 @@ enum Node {
         max: Option<i32>,
         qtype: Qtype,
     },
+    /// `BackRef`: `\n` or `\k<name>`, by group number (written only for fancy-regex).
+    Backref(i32),
 }
 
 enum GroupKind {
-    Capturing,
+    /// A numbered group, with its number.
+    Capturing(i32),
     Named(String),
     NonCapturing,
     Atomic,
@@ -580,9 +851,13 @@ struct Translation {
     /// The first construct the parser found that is `unported!` in every mode.
     unported: Option<String>,
     guards: Guards,
-    /// The pattern has a lookahead or lookbehind: it is compiled with `fancy-regex` (a
-    /// backtracking engine, like Java's) instead of the `regex` crate.
+    /// The pattern has a lookahead or lookbehind, a backreference or `\G`: it is compiled with
+    /// `fancy-regex` (a backtracking engine, like Java's) instead of the `regex` crate.
     lookaround: bool,
+    /// The names of the named groups, by number.
+    group_names: HashMap<i32, String>,
+    /// `capturingGroupCount` (group 0 counts).
+    group_count: i32,
 }
 
 impl Translation {
@@ -593,7 +868,13 @@ impl Translation {
             unported: parser.unported.or_else(|| assertion_loop_issue(&root)),
             root,
             guards: parser.guards,
-            lookaround: parser.lookaround,
+            lookaround: parser.lookaround || parser.backtracking,
+            group_names: parser
+                .named_groups
+                .iter()
+                .map(|(name, number)| (*number, name.clone()))
+                .collect(),
+            group_count: parser.capturing_group_count,
         })
     }
 
@@ -605,11 +886,47 @@ impl Translation {
     /// [`Translation::emit`] with the lookbehinds of variable length tried up to `cap` chars
     /// back (an input of `cap` chars has no start further back).
     fn emit_capped(&self, mode: Mode, cap: i32) -> Result<String, String> {
+        self.emit_for(mode, cap, self.lookaround)
+    }
+
+    /// The source for `mode` and whether it is a fancy-regex one: the `regex` crate's unless the
+    /// pattern needs the backtracking engine, or has an atomic group or a possessive quantifier
+    /// that the crate cannot write for this mode (followed by more of the pattern).
+    fn source(&self, mode: Mode) -> Result<(String, bool), String> {
+        if self.lookaround {
+            return self.emit_for(mode, i32::MAX, true).map(|s| (s, true));
+        }
+        match self.emit_for(mode, i32::MAX, false) {
+            Ok(source) => Ok((source, false)),
+            // The unported constructs fail for both engines; the rest (atomic groups and
+            // possessive quantifiers that are not at the end) fancy-regex writes as Java means
+            // them.
+            Err(_) if self.unported.is_none() => {
+                self.emit_for(mode, i32::MAX, true).map(|s| (s, true))
+            }
+            Err(what) => Err(what),
+        }
+    }
+
+    /// [`Translation::emit_capped`] for the `regex` crate or (`fancy`) for fancy-regex, which
+    /// has atomic groups, possessive quantifiers, backreferences and `\G` of its own.
+    fn emit_for(&self, mode: Mode, cap: i32, fancy: bool) -> Result<String, String> {
         if let Some(what) = &self.unported {
             return Err(what.clone());
         }
+        let opened = Default::default();
+        let repeat_depth = Default::default();
+        let ctx = EmitCtx {
+            captures: true,
+            cap,
+            fancy,
+            group_names: &self.group_names,
+            group_count: self.group_count,
+            opened: &opened,
+            repeat_depth: &repeat_depth,
+        };
         let mut out = String::new();
-        emit_with(&self.root, mode == Mode::Find, true, cap, &mut out)?;
+        emit_with(&self.root, mode == Mode::Find, &ctx, &mut out)?;
         Ok(out)
     }
 
@@ -618,7 +935,7 @@ impl Translation {
     fn has_wide_lookbehind(&self) -> bool {
         fn wide(node: &Node) -> bool {
             match node {
-                Node::Raw(_) | Node::Slice(..) => false,
+                Node::Raw(_) | Node::Slice(..) | Node::Backref(_) => false,
                 Node::Concat(items) | Node::Alt(items) => items.iter().any(wide),
                 Node::Group {
                     kind:
@@ -653,7 +970,7 @@ fn emit_variable_lookbehind(
     negative: bool,
     rmin: i32,
     rmax: i32,
-    cap: i32,
+    ctx: &EmitCtx<'_>,
     out: &mut String,
 ) -> Result<(), String> {
     if i64::from(rmax) - i64::from(rmin) >= i64::from(MAX_LOOKBEHIND_WIDTHS) {
@@ -680,7 +997,11 @@ fn emit_variable_lookbehind(
         }
         out.push_str(if negative { "(?<!" } else { "(?<=" });
         out.push_str("(?=");
-        emit_with(body, false, false, cap, out)?;
+        let copy = EmitCtx {
+            captures: false,
+            ..*ctx
+        };
+        emit_with(body, false, &copy, out)?;
         out.push_str(&format!(r"\k<{rest}>\z)[\s\S]{{{w}}})"));
     }
     if !negative {
@@ -696,6 +1017,8 @@ fn emit_variable_lookbehind(
 /// The answer is conservative: `(true, false)` whenever the order is not plainly so.
 fn empty_shape(node: &Node) -> (bool, bool) {
     match node {
+        // One way to match: the empty string when the group matched it.
+        Node::Backref(_) => (true, true),
         Node::Raw(s) => {
             let zero_width = matches!(
                 s.as_str(),
@@ -760,13 +1083,14 @@ fn empty_shape(node: &Node) -> (bool, bool) {
 fn is_zero_width_assertion(s: &str) -> bool {
     matches!(
         s,
-        r"\A" | r"\z" | "(?m:^)" | "(?m:$)" | r"\b" | r"\B" | r"(?-u:\b)" | r"(?-u:\B)"
+        r"\A" | r"\z" | "(?m:^)" | "(?m:$)" | r"\b" | r"\B" | r"(?-u:\b)" | r"(?-u:\B)" | r"\G"
     )
 }
 
 /// Whether `node` can match a non-empty string.
 fn can_consume(node: &Node) -> bool {
     match node {
+        Node::Backref(_) => true,
         Node::Raw(s) => !s.is_empty() && !is_zero_width_assertion(s),
         Node::Slice(..) => true,
         Node::Concat(items) | Node::Alt(items) => items.iter().any(can_consume),
@@ -781,6 +1105,7 @@ fn can_consume(node: &Node) -> bool {
 
 fn contains_assertion(node: &Node) -> bool {
     match node {
+        Node::Backref(_) => false,
         Node::Raw(s) => is_zero_width_assertion(s),
         Node::Slice(..) => false,
         Node::Concat(items) | Node::Alt(items) => items.iter().any(contains_assertion),
@@ -802,7 +1127,7 @@ fn contains_assertion(node: &Node) -> bool {
 // Java: java/util/regex/Pattern.java Pattern.Loop.match
 fn assertion_loop_issue(node: &Node) -> Option<String> {
     match node {
-        Node::Raw(_) | Node::Slice(..) => None,
+        Node::Raw(_) | Node::Slice(..) | Node::Backref(_) => None,
         Node::Concat(items) | Node::Alt(items) => items.iter().find_map(assertion_loop_issue),
         Node::Group { body, .. } => assertion_loop_issue(body),
         Node::Repeat { body, max, .. } => {
@@ -881,6 +1206,11 @@ fn study(chain: &[&Node], info: &mut TreeInfo) {
         return;
     };
     match node {
+        // Java: java/util/regex/Pattern.java Pattern.BackRef.study
+        Node::Backref(_) => {
+            info.max_valid = false;
+            study(rest, info);
+        }
         Node::Raw(s) => {
             if let Some((min, max)) = leaf_lengths(s) {
                 info.min_length = info.min_length.wrapping_add(min);
@@ -1036,7 +1366,7 @@ fn study_branch(atoms: &[Option<&Node>], rest: &[&Node], info: &mut TreeInfo) {
 // Java: java/util/regex/Pattern.java Pattern.Loop.match
 fn find_span_issue(node: &Node) -> Option<String> {
     match node {
-        Node::Raw(_) | Node::Slice(..) => None,
+        Node::Raw(_) | Node::Slice(..) | Node::Backref(_) => None,
         Node::Concat(items) | Node::Alt(items) => items.iter().find_map(find_span_issue),
         // Only whether a lookaround's body matches counts, not how far.
         Node::Group {
@@ -1098,29 +1428,91 @@ fn bmp_literals_only(node: &Node) -> bool {
     }
     match node {
         Node::Raw(s) => s.is_empty() || is_zero_width_assertion(s) || bmp_literal_text(s),
+        Node::Backref(_) => false,
         Node::Slice(s, _) => bmp_literal_text(s),
         Node::Concat(items) | Node::Alt(items) => items.iter().all(bmp_literals_only),
         Node::Group { body, .. } | Node::Repeat { body, .. } => bmp_literals_only(body),
     }
 }
 
+/// What [`emit_with`] writes for.
+struct EmitCtx<'a> {
+    /// Without `captures`, groups are written as non-capturing (a lookbehind body that the
+    /// translation repeats: its groups are not visible, and a name may be defined once).
+    captures: bool,
+    /// See [`Translation::emit_capped`].
+    cap: i32,
+    /// fancy-regex (atomic groups, possessive quantifiers, backreferences, `\G`) rather than the
+    /// `regex` crate.
+    fancy: bool,
+    group_names: &'a HashMap<i32, String>,
+    group_count: i32,
+    /// The groups written so far as capturing ones, and those written without capturing (in a
+    /// variable lookbehind's copies).
+    opened: &'a std::cell::RefCell<(
+        std::collections::HashSet<i32>,
+        std::collections::HashSet<i32>,
+    )>,
+    /// The repetitions around the node being written.
+    repeat_depth: &'a std::cell::Cell<u32>,
+}
+
+impl EmitCtx<'_> {
+    /// The fancy-regex name of group `number`: its Java name, or `blaze_group_<number>` (Java
+    /// names have no `_`). The translation's own groups (a variable lookbehind's) shift the
+    /// numbers, so backreferences go by name.
+    /// The number of the named group `name`.
+    fn group_number(&self, name: &str) -> i32 {
+        *self
+            .group_names
+            .iter()
+            .find(|(_, n)| n.as_str() == name)
+            .expect("a named group is in the map")
+            .0
+    }
+
+    fn group_name(&self, number: i32) -> String {
+        self.group_names
+            .get(&number)
+            .cloned()
+            .unwrap_or_else(|| format!("blaze_group_{number}"))
+    }
+}
+
 /// Writes `node`. `tail`: nothing can follow `node` in a match (it ends the pattern through
 /// the ends of unquantified groups and alternatives, and the pattern is used with `find()`).
-///
-/// Without `captures`, groups are written as non-capturing (a lookbehind body that
-/// the translation repeats: its groups are not visible, and a name may be defined once).
-/// `cap`: see [`Translation::emit_capped`].
-fn emit_with(
-    node: &Node,
-    tail: bool,
-    captures: bool,
-    cap: i32,
-    out: &mut String,
-) -> Result<(), String> {
-    let emit =
-        |node: &Node, tail: bool, out: &mut String| emit_with(node, tail, captures, cap, out);
+fn emit_with(node: &Node, tail: bool, ctx: &EmitCtx<'_>, out: &mut String) -> Result<(), String> {
+    let emit = |node: &Node, tail: bool, out: &mut String| emit_with(node, tail, ctx, out);
     match node {
         Node::Raw(s) | Node::Slice(s, _) => out.push_str(s),
+        // BackRef: a group that does not exist never matches; else the text the group matched
+        // last.
+        // Java: java/util/regex/Pattern.java Pattern.BackRef.match
+        Node::Backref(number) => {
+            debug_assert!(
+                ctx.fancy,
+                "a backreference makes the pattern a fancy-regex one"
+            );
+            let (captured, uncaptured) = &*ctx.opened.borrow();
+            if *number >= ctx.group_count {
+                out.push_str("(?!)");
+            } else if captured.contains(number) {
+                out.push_str(&format!(r"\k<{}>", ctx.group_name(*number)));
+            } else if uncaptured.contains(number) {
+                return Err(format!(
+                    "backreference \\{number} to a group in a lookbehind of variable length"
+                ));
+            } else if ctx.repeat_depth.get() == 0 {
+                // A group that follows the reference has not matched when it is reached.
+                out.push_str("(?!)");
+            } else {
+                // A later iteration may see what an earlier one captured; fancy-regex refers
+                // only to groups before the reference.
+                return Err(format!(
+                    "backreference \\{number} to a group that follows it, in a repetition"
+                ));
+            }
+        }
         Node::Concat(items) => {
             for (i, item) in items.iter().enumerate() {
                 emit(item, tail && i + 1 == items.len(), out)?;
@@ -1138,14 +1530,29 @@ fn emit_with(
         }
         Node::Group { kind, body } => {
             match kind {
-                GroupKind::Capturing | GroupKind::Named(_) if !captures => out.push_str("(?:"),
-                GroupKind::Capturing => out.push('('),
+                GroupKind::Capturing(number) if !ctx.captures => {
+                    ctx.opened.borrow_mut().1.insert(*number);
+                    out.push_str("(?:")
+                }
+                GroupKind::Named(name) if !ctx.captures => {
+                    ctx.opened.borrow_mut().1.insert(ctx.group_number(name));
+                    out.push_str("(?:")
+                }
+                GroupKind::Capturing(number) if ctx.fancy => {
+                    ctx.opened.borrow_mut().0.insert(*number);
+                    out.push_str(&format!("(?P<{}>", ctx.group_name(*number)));
+                }
+                GroupKind::Capturing(_) => out.push('('),
                 GroupKind::Named(name) => {
+                    ctx.opened.borrow_mut().0.insert(ctx.group_number(name));
                     out.push_str("(?P<");
                     out.push_str(name);
                     out.push('>');
                 }
                 GroupKind::NonCapturing => out.push_str("(?:"),
+                // An independent group: fancy-regex's own.
+                // Java: java/util/regex/Pattern.java Pattern.Ques (INDEPENDENT)
+                GroupKind::Atomic if ctx.fancy => out.push_str("(?>"),
                 GroupKind::Atomic => {
                     if !tail {
                         return Err("atomic group (?>...) followed by more of the pattern".into());
@@ -1161,7 +1568,14 @@ fn emit_with(
                     negative,
                     lengths: (rmin, rmax),
                 } if rmin != rmax => {
-                    emit_variable_lookbehind(body, *negative, *rmin, (*rmax).min(cap), cap, out)?;
+                    emit_variable_lookbehind(
+                        body,
+                        *negative,
+                        *rmin,
+                        (*rmax).min(ctx.cap),
+                        ctx,
+                        out,
+                    )?;
                     return Ok(());
                 }
                 // fancy-regex syntax (see `Translation::lookaround`). The body's match is not
@@ -1201,11 +1615,21 @@ fn emit_with(
                 }
                 return Ok(());
             }
-            if *qtype == Qtype::Possessive && !tail {
+            // A possessive quantifier is the greedy one that gives nothing back: on fancy-regex,
+            // an atomic group around it.
+            // Java: java/util/regex/Pattern.java Pattern.Curly.match (POSSESSIVE)
+            let atomic = *qtype == Qtype::Possessive && ctx.fancy;
+            if *qtype == Qtype::Possessive && !tail && !ctx.fancy {
                 return Err("possessive quantifier followed by more of the pattern".into());
             }
+            if atomic {
+                out.push_str("(?>");
+            }
             out.push_str("(?:");
-            emit(body, false, out)?;
+            ctx.repeat_depth.set(ctx.repeat_depth.get() + 1);
+            let body_result = emit(body, false, out);
+            ctx.repeat_depth.set(ctx.repeat_depth.get() - 1);
+            body_result?;
             out.push(')');
             match max {
                 None => out.push_str(&format!("{{{min},}}")),
@@ -1213,6 +1637,9 @@ fn emit_with(
             }
             if *qtype == Qtype::Lazy {
                 out.push('?');
+            }
+            if atomic {
+                out.push(')');
             }
         }
     }
@@ -1438,6 +1865,8 @@ struct Parser {
     guards: Guards,
     /// A lookahead or lookbehind was parsed.
     lookaround: bool,
+    /// A construct only the backtracking engine has (a backreference, `\G`) was parsed.
+    backtracking: bool,
 }
 
 const ZERO: u32 = 0;
@@ -1459,6 +1888,7 @@ impl Parser {
             unported: None,
             guards: Guards::default(),
             lookaround: false,
+            backtracking: false,
         }
     }
 
@@ -1867,8 +2297,19 @@ impl Parser {
             ref_num = new_ref_num;
             self.read();
         }
-        self.mark_unported(format!("backreference \\{ref_num}"));
-        Node::Raw(String::new())
+        self.backref_node(ref_num)
+    }
+
+    /// `BackRef(refNum)` (`CIBackRef` with `CASE_INSENSITIVE`).
+    fn backref_node(&mut self, ref_num: i32) -> Node {
+        // CIBackRef compares chars folded by ASCII (or, with UNICODE_CASE, by
+        // Character.toUpperCase / toLowerCase); fancy-regex's case-insensitive backreference
+        // folds otherwise.
+        if self.has(CASE_INSENSITIVE) {
+            self.mark_unported(format!("case-insensitive backreference \\{ref_num}"));
+        }
+        self.backtracking = true;
+        Node::Backref(ref_num)
     }
 
     // Java: java/util/regex/Pattern.java:2553 Pattern.escape
@@ -1921,7 +2362,10 @@ impl Parser {
                     return illegal(self);
                 }
                 if create {
-                    self.mark_unported("\\G");
+                    // LastMatch: the end of the previous match, the start of the input for
+                    // the fresh matcher of `find()` and `matches()` (fancy-regex: `\G`).
+                    self.backtracking = true;
+                    return Ok(Esc::Node(Node::Raw(r"\G".into())));
                 }
                 return Ok(Esc::Node(Node::Raw(String::new())));
             }
@@ -2021,7 +2465,8 @@ impl Parser {
                     );
                 }
                 if create {
-                    self.mark_unported(format!("backreference \\k<{name}>"));
+                    let number = self.named_groups[&name];
+                    return Ok(Esc::Node(self.backref_node(number)));
                 }
                 return Ok(Esc::Node(Node::Raw(String::new())));
             }
@@ -2594,8 +3039,9 @@ impl Parser {
         } else {
             // (xxx) a regular group
             self.capturing_group_count += 1;
+            let number = self.capturing_group_count - 1;
             body = self.expr()?;
-            kind = GroupKind::Capturing;
+            kind = GroupKind::Capturing(number);
         }
         self.accept(ch(')'), "Unclosed group")?;
         self.flags0 = save;

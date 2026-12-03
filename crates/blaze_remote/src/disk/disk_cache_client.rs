@@ -460,6 +460,7 @@ impl DiskCacheClient {
 
     /// `save(digest, store, writer)`; `writer` (Java `TempFileWriter`) writes the contents of a
     /// cache entry into a temporary file.
+    // PORT: skipped, `TempFileWriter` is the `FnOnce(&Path)` parameter of `save`: DiskCacheClient.TempFileWriter.write
     // Java: com/google/devtools/build/lib/remote/disk/DiskCacheClient.java:428 DiskCacheClient.save
     fn save(
         &self,

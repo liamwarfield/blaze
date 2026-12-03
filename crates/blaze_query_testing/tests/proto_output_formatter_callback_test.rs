@@ -187,6 +187,8 @@ fn assert_configuration_equals_ignoring(
 }
 
 // Java: src/test/java/com/google/devtools/build/lib/query2/cquery/ProtoOutputFormatterCallbackTest.java:349 ProtoOutputFormatterCallbackTest.testConfigurationCPU
+// @SuppressWarnings("deprecation"): ConfiguredTarget.configuration is deprecated in the proto.
+#[allow(deprecated)]
 fn test_configuration_cpu(
     bep_cpu_from_platform: &str,
     platform_to_cpu_map: &str,

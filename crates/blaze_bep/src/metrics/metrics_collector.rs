@@ -1303,43 +1303,38 @@ fn java_string_hash(s: &str) -> i32 {
         .fold(0i32, |h, c| h.wrapping_mul(31).wrapping_add(c as i32))
 }
 
-// java.util.concurrent.ConcurrentHashMap constants.
-const CHM_DEFAULT_CAPACITY: usize = 16;
-const CHM_HASH_BITS: i32 = 0x7fff_ffff;
-const CHM_TREEIFY_THRESHOLD: usize = 8;
+/// A key of [`JavaConcurrentHashMapOrder`]: a `String` (or another key whose `equals` is the
+/// equality of its string form) with its Java `hashCode()`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct OrderKey {
+    hash_code: i32,
+    key: String,
+}
+
+impl blaze_query_engine::java_concurrent_hash_map::JavaHashCode for OrderKey {
+    fn java_hash_code(&self) -> i32 {
+        self.hash_code
+    }
+}
 
 /// The iteration order of a `java.util.concurrent.ConcurrentHashMap<String, V>` filled only by
-/// `computeIfAbsent` without contention: the table, its bins (linked lists) and the
-/// `transfer` split on resize, which keeps the run of nodes after `lastRun` and prepends the
-/// others (reversing them).
+/// `computeIfAbsent` without contention: the shared port of `ConcurrentHashMap`
+/// (`blaze_query_engine::java_concurrent_hash_map`, tree bins included).
 ///
 /// PORT: java-hash-order. `ActionSummary.actionData` lists `actionStatsMap.values()` in this
 /// order (stably sorted by executed count), so it reaches the BEP.
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct JavaConcurrentHashMapOrder {
-    /// Bins of `(spread hash, key, value index)`; empty until `initTable`.
-    table: Vec<Vec<(i32, String, usize)>>,
-    count: i64,
-    size_ctl: i64,
+    map: blaze_query_engine::java_concurrent_hash_map::JavaConcurrentHashMap<OrderKey, usize>,
+}
+
+impl std::fmt::Debug for JavaConcurrentHashMapOrder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.iteration_order()).finish()
+    }
 }
 
 impl JavaConcurrentHashMapOrder {
-    // Java: java/util/concurrent/ConcurrentHashMap.java ConcurrentHashMap.spread
-    fn spread(h: i32) -> i32 {
-        (h ^ ((h as u32) >> 16) as i32) & CHM_HASH_BITS
-    }
-
-    // Java: java/util/concurrent/ConcurrentHashMap.java ConcurrentHashMap.initTable
-    fn init_table(&mut self) {
-        let n = if self.size_ctl > 0 {
-            self.size_ctl as usize
-        } else {
-            CHM_DEFAULT_CAPACITY
-        };
-        self.table = (0..n).map(|_| Vec::new()).collect();
-        self.size_ctl = (n - (n >> 2)) as i64;
-    }
-
     /// `computeIfAbsent(key, k -> new value)`: returns the index of the existing value, or
     /// `new_index` after inserting the key.
     // Java: java/util/concurrent/ConcurrentHashMap.java ConcurrentHashMap.computeIfAbsent
@@ -1356,129 +1351,46 @@ impl JavaConcurrentHashMapOrder {
         key: &str,
         new_index: usize,
     ) -> usize {
-        let h = Self::spread(hash_code);
-        if self.table.is_empty() {
-            self.init_table();
+        let key = OrderKey {
+            hash_code,
+            key: key.to_owned(),
+        };
+        if let Some(existing) = self.map.get(&key) {
+            return *existing;
         }
-        let n = self.table.len();
-        let i = (n - 1) & (h as usize);
-        let bin = &mut self.table[i];
-        let bin_count;
-        if bin.is_empty() {
-            bin.push((h, key.to_string(), new_index));
-            bin_count = 1;
-        } else if bin[0].0 == h && bin[0].1 == key {
-            // check first node without acquiring lock
-            return bin[0].2;
-        } else {
-            if let Some(pos) = bin.iter().position(|(eh, ek, _)| *eh == h && ek == key) {
-                if pos + 1 >= CHM_TREEIFY_THRESHOLD {
-                    blaze_util::unported!("ConcurrentHashMap.treeifyBin");
-                }
-                return bin[pos].2;
-            }
-            bin_count = bin.len();
-            bin.push((h, key.to_string(), new_index));
-            if bin_count >= CHM_TREEIFY_THRESHOLD {
-                blaze_util::unported!("ConcurrentHashMap.treeifyBin");
-            }
-        }
-        self.add_count(1, bin_count);
+        // computeIfAbsent inserts as putVal does (list bins append, tree bins prepend).
+        self.map.put_if_absent(key, new_index);
         new_index
-    }
-
-    // Java: java/util/concurrent/ConcurrentHashMap.java ConcurrentHashMap.addCount
-    fn add_count(&mut self, x: i64, _check: usize) {
-        self.count += x;
-        // check >= 0
-        while self.count >= self.size_ctl && !self.table.is_empty() && self.table.len() < (1 << 30)
-        {
-            self.transfer();
-        }
-    }
-
-    // Java: java/util/concurrent/ConcurrentHashMap.java ConcurrentHashMap.transfer
-    fn transfer(&mut self) {
-        let n = self.table.len();
-        let mut next_tab: Vec<Vec<(i32, String, usize)>> =
-            (0..(n << 1)).map(|_| Vec::new()).collect();
-        let old = std::mem::take(&mut self.table);
-        for (i, bin) in old.into_iter().enumerate() {
-            if bin.is_empty() {
-                continue;
-            }
-            let bit = |node: &(i32, String, usize)| (node.0 as usize) & n;
-            let mut run_bit = bit(&bin[0]);
-            let mut last_run = 0;
-            for (p, node) in bin.iter().enumerate().skip(1) {
-                let b = bit(node);
-                if b != run_bit {
-                    run_bit = b;
-                    last_run = p;
-                }
-            }
-            let mut nodes = bin;
-            let tail: Vec<_> = nodes.split_off(last_run);
-            let (mut ln, mut hn) = if run_bit == 0 {
-                (tail, Vec::new())
-            } else {
-                (Vec::new(), tail)
-            };
-            for node in nodes {
-                // new Node<K,V>(ph, pk, pv, ln): prepend.
-                if bit(&node) == 0 {
-                    ln.insert(0, node);
-                } else {
-                    hn.insert(0, node);
-                }
-            }
-            next_tab[i] = ln;
-            next_tab[i + n] = hn;
-        }
-        self.table = next_tab;
-        self.size_ctl = ((n << 1) - (n >> 1)) as i64;
     }
 
     /// The value indices in iteration order (`Traverser`: bins by increasing index, each bin in
     /// list order).
     fn iteration_order(&self) -> Vec<usize> {
-        self.table
-            .iter()
-            .flat_map(|bin| bin.iter().map(|(_, _, index)| *index))
-            .collect()
+        self.map.values().copied().collect()
     }
 }
 
 /// The iteration order of a `java.util.HashMap<Integer, V>` (default capacity and load factor)
-/// whose keys were inserted in the order of `keys` (distinct): bins by increasing index under
-/// the final capacity, each bin in insertion order (`resize` keeps the relative order).
-/// Returns indices into `keys`.
+/// whose keys were inserted in the order of `keys` (distinct): the shared port of `HashMap`
+/// (`blaze_util::java_hash_map`, tree bins included; `Integer` is `Comparable`). Returns
+/// indices into `keys`.
 ///
 /// PORT: java-hash-order.
+// Java: java/util/HashMap.java HashMap.putVal
 fn java_integer_hash_map_order(keys: &[i32]) -> Vec<usize> {
-    // Java: java/util/HashMap.java HashMap.hash, HashMap.putVal, HashMap.resize
-    let hash = |k: i32| (k ^ ((k as u32) >> 16) as i32) as u32 as usize;
-    let mut capacity: usize = 16;
-    let mut threshold: usize = 12;
-    for (i, &key) in keys.iter().enumerate() {
-        let index = hash(key) & (capacity - 1);
-        let bin_len = keys[..i]
-            .iter()
-            .filter(|&&k| hash(k) & (capacity - 1) == index)
-            .count();
-        if bin_len >= 8 {
-            blaze_util::unported!("HashMap.treeifyBin");
-        }
-        // if (++size > threshold) resize();
-        let size = i + 1;
-        if size > threshold {
-            capacity <<= 1;
-            threshold <<= 1;
-        }
-    }
-    let mut order: Vec<usize> = (0..keys.len()).collect();
-    order.sort_by_key(|&i| hash(keys[i]) & (capacity - 1));
-    order
+    blaze_util::java_hash_map::java_hash_map_order_with(
+        16,
+        keys.iter()
+            .enumerate()
+            .map(|(i, &k)| (k, i))
+            .collect::<Vec<_>>(),
+        |k| *k,
+        |a, b| Some(a.cmp(b)),
+        |_| "java.lang.Integer".to_owned(),
+    )
+    .into_iter()
+    .map(|(_, i)| i)
+    .collect()
 }
 
 #[cfg(test)]
@@ -1508,7 +1420,7 @@ mod tests {
             assert_eq!(map.compute_if_absent(m, i), i);
         }
         assert_eq!(map.compute_if_absent("CppLink", 99), 2);
-        assert_eq!(map.table.len(), 32);
+        assert_eq!(map.map.capacity(), 32);
         let order: Vec<&str> = map
             .iteration_order()
             .into_iter()

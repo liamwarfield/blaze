@@ -25,6 +25,10 @@ use crate::types::tri_state::TriState;
 pub enum AttrValue {
     /// `Type.INTEGER` (a StarlarkInt in the signed 32-bit range).
     Int(i32),
+    /// A `Type.INTEGER` StarlarkInt outside the signed 32-bit range. `Type.INTEGER.convert`
+    /// rejects those, so the only one is the value `StarlarkDefinedAspect.addAttrValue` gives an
+    /// aspect parameter set with `--aspects_parameters` (`StarlarkInt.parse`, any size).
+    WideInt(num_bigint::BigInt),
     /// `Type.STRING`, `Type.STRING_NO_INTERN`.
     String(String),
     /// `Type.BOOLEAN`.
@@ -73,6 +77,7 @@ impl PartialEq for AttrValue {
     fn eq(&self, other: &AttrValue) -> bool {
         match (self, other) {
             (AttrValue::Int(a), AttrValue::Int(b)) => a == b,
+            (AttrValue::WideInt(a), AttrValue::WideInt(b)) => a == b,
             (AttrValue::String(a), AttrValue::String(b)) => a == b,
             (AttrValue::Bool(a), AttrValue::Bool(b)) => a == b,
             (AttrValue::Label(a), AttrValue::Label(b)) => a == b,

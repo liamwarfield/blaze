@@ -77,3 +77,14 @@ pub mod toolchains;
 // posts `AnalysisCacheClearEvent`; no module of Bazel subscribes to either.
 // PORT: skipped, no subscriber at the pin: MakeEnvironmentEvent.<init>, MakeEnvironmentEvent.getMakeEnvMap
 // PORT: skipped, no subscriber at the pin: AnalysisCacheClearEvent.<init>, AnalysisCacheClearEvent.getClearTime
+// Helpers of `lib/analysis` with no caller in Bazel at the pin.
+// PORT: skipped, no caller at the pin: Util.getWorkspaceRelativePath, Util.containsHyphen
+// PORT: skipped, no caller at the pin (GenRuleBase has its own): AnalysisUtils.isStampingEnabled
+// PORT: skipped, no caller at the pin (the overload keyed by an Info provider, line 136): AnalysisUtils.filterByProvider
+// PORT: skipped, private constructors of static-only classes: Util.<init>, AnalysisUtils.<init>
+// PORT: skipped, serialization (remote analysis caching is not ported): DormantDependency.Codec.getEncodedClass, DormantDependency.Codec.serialize, DormantDependency.Codec.deserialize
+// PORT: skipped, test-only: CommandHelper.setMaxCommandLengthForTesting
+// PORT: skipped, windows only: CommandHelper.buildWindowsBatchCommandConstructor, CommandHelper.buildWindowsPowershellCommandConstructor
+// PORT: skipped, no caller at the pin: Allowlist.hasAllowlist
+// PORT: skipped, private constructor of a static-only class: Allowlist.<init>
+// PORT: skipped, private constructor of a static-only class: StarlarkRuleConfiguredTargetUtil.<init>

@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Prints the Java hashCode() of the SkyKeys cquery's PostAnalysisQueryEnvironment orders in Java
+# hash collections (reverse dependencies of a configured target), built by Bazel 9.3.2's own
+# classes (the oracle's A-server.jar) on the oracle's embedded JDK 25. SkyKeyHashes.java uses
+# reflection only, so the installed javac 11 compiles it.
+# usage: scripts/cquery-hash-probe/run help | keys
+set -euo pipefail
+if [ "${1:-help}" = help ]; then
+  echo "usage: scripts/cquery-hash-probe/run keys"
+  echo "  prints 'name hashCode' rows for the cases of"
+  echo "  crates/blaze_cquery/src/post_analysis_query_environment.rs reverse_dependency_key_hash_codes_match_java"
+  exit 0
+fi
+here="$(cd "$(dirname "$0")" && pwd)"
+base="$HOME/.cache/blaze/oracle-out/ur/install/58cf1ecbff441bac762b0050d6da21e9"
+out="$HOME/.cache/blaze/work/query-6/cquery-hash-probe"
+mkdir -p "$out"
+javac -nowarn --release 11 -d "$out" "$here/SkyKeyHashes.java"
+exec "$base/embedded_tools/jdk/bin/java" -cp "$out:$base/A-server.jar" SkyKeyHashes "$@"

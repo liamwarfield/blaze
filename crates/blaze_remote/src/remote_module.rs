@@ -27,6 +27,7 @@ use blaze_optdefs::misc::auth_and_tls_options::AuthAndTLSOptions;
 use blaze_optdefs::misc::remote_options::RemoteOptions;
 use blaze_protos::failure_details::{self, FailureDetail, failure_detail};
 use blaze_util::check_state;
+use blaze_util::profiler::Profiler;
 use blaze_vfs::{DigestHashFunction, FileSystemRef, Path};
 use indexmap::IndexMap;
 use parking_lot::Mutex;
@@ -240,6 +241,12 @@ impl RemoteDownloaderFactory {
         downloader
     }
 
+    /// `getChannel()` (`@VisibleForTesting`): the channel the command's downloaders use.
+    // Java: com/google/devtools/build/lib/remote/downloader/GrpcRemoteDownloader.java:328 GrpcRemoteDownloader.getChannel
+    pub fn get_channel(&self) -> &ReferenceCountedChannel {
+        &self.channel
+    }
+
     /// `remoteDownloader.close()` of `afterCommandTask`, and the factory's own reference.
     fn close(&self) {
         for downloader in self.created.lock().drain(..) {
@@ -417,6 +424,10 @@ impl RemoteModule {
     }
 
     /// `actionContextProvider`.
+    // Java: com/google/devtools/build/lib/remote/RemoteModule.java:1432 RemoteModule.getActionContextProvider
+    // PORT: skipped, test seams of the Java tests (the Rust tests build the module's channels and executor through RemoteModuleEnvironment): RemoteModule.setChannelFactory, RemoteModule.getExecutorService, RemoteModule.getRepositoryRemoteHelpersFactoryDelegate
+    // PORT: skipped, the module's lookups of BlockWaitingModule and CredentialModule: Blaze runs the after-command task and reads the credential cache without module lookups (see after_command and remote_module::create_credentials): RemoteModule.workspaceInit
+    // PORT: skipped, the output service is chosen where the executor is set up (blaze_buildtool execution_tool::start_build: RemoteOutputService when the module gave the executor an output checker): RemoteModule.getOutputService
     pub fn get_action_context_provider(&self) -> Option<&RemoteActionContextProvider> {
         self.action_context_provider.as_ref()
     }
@@ -628,6 +639,7 @@ impl RemoteModule {
         let enable_http_cache = combined_cache_client_factory::is_http_cache(&remote_options);
         let enable_remote_execution = RemoteModule::should_enable_remote_execution(&remote_options);
         let enable_grpc_cache = GrpcCacheClient::is_remote_cache_options(&remote_options);
+        // Java: com/google/devtools/build/lib/remote/RemoteModule.java:240 RemoteModule.shouldEnableRemoteDownloader
         let enable_remote_downloader = !is_null_or_empty(&remote_options.remote_downloader);
 
         if enable_disk_cache {
@@ -733,6 +745,7 @@ impl RemoteModule {
             && !enable_remote_execution
         {
             // Quit if no remote caching or execution was enabled.
+            // Java: com/google/devtools/build/lib/remote/RemoteActionContextProvider.java:76 RemoteActionContextProvider.createForPlaceholder
             self.action_context_provider = Some(RemoteActionContextProvider::new(
                 provider_env,
                 remote_options_arc_for(&remote_options),
@@ -902,6 +915,7 @@ impl RemoteModule {
                 digest_util.clone(),
                 remote_options.get_effective_chunking_function(),
             ));
+            // Java: com/google/devtools/build/lib/remote/RemoteActionContextProvider.java:93 RemoteActionContextProvider.createForRemoteCaching
             self.action_context_provider = Some(RemoteActionContextProvider::new(
                 provider_env,
                 remote_options_arc_for(&remote_options),
@@ -974,6 +988,9 @@ impl RemoteModule {
         let mut cache_channel: Option<ReferenceCountedChannel> = None;
         let remote_cache_target = remote_options_arc.remote_cache.clone().unwrap_or_default();
 
+        // Java: com/google/devtools/build/lib/remote/RemoteModule.java:753 RemoteModule.beforeCommand
+        let init_profile =
+            Profiler::instance().profile_info("init channel and check server capabilities");
         // We only check required capabilities for a given endpoint.
         //
         // If --remote_executor and --remote_cache point to the same endpoint, we require that
@@ -1019,6 +1036,7 @@ impl RemoteModule {
                 )
             }
         };
+        drop(init_profile);
 
         let remote_cache_client: Arc<dyn RemoteCacheClient> = Arc::new(GrpcCacheClient::new(
             cache_channel.retain(),
@@ -1096,6 +1114,7 @@ impl RemoteModule {
                 digest_util.clone(),
                 remote_options_arc.get_effective_chunking_function(),
             ));
+            // Java: com/google/devtools/build/lib/remote/RemoteActionContextProvider.java:113 RemoteActionContextProvider.createForRemoteExecution
             self.action_context_provider = Some(RemoteActionContextProvider::new(
                 provider_env,
                 remote_options_arc.clone(),
@@ -1117,6 +1136,7 @@ impl RemoteModule {
                 digest_util.clone(),
                 remote_options_arc.get_effective_chunking_function(),
             ));
+            // Java: com/google/devtools/build/lib/remote/RemoteActionContextProvider.java:93 RemoteActionContextProvider.createForRemoteCaching
             self.action_context_provider = Some(RemoteActionContextProvider::new(
                 provider_env,
                 remote_options_arc.clone(),
@@ -1178,6 +1198,7 @@ impl RemoteModule {
 
     /// The remote downloader of this command (`env.getDownloaderDelegate().setDelegate(...)`),
     /// as the factory the repository setup applies.
+    // Java: com/google/devtools/build/lib/remote/RemoteModule.java:1484 RemoteModule.getRemoteDownloader
     pub fn get_remote_downloader(&self) -> Option<&Arc<RemoteDownloaderFactory>> {
         self.remote_downloader.as_ref()
     }
@@ -1341,6 +1362,9 @@ fn create_channel(
     // to `createChannel`, whose `GoogleChannelConnectionFactory` and `ReferenceCountedChannel`
     // size a `DynamicConnectionPool` with them: only a gRPC channel reads them.
     // Java: com/google/devtools/build/lib/remote/RemoteModule.java:623 RemoteModule.setup
+    // The factory's fields are the parameters of this function and the capabilities fetcher
+    // below.
+    // Java: com/google/devtools/build/lib/remote/GoogleChannelConnectionFactory.java:69 GoogleChannelConnectionFactory.<init>
     let max_concurrency_per_connection =
         remote_options.remote_max_concurrency_per_connection.max(0);
     let max_connections = remote_options.remote_max_connections.max(0);
@@ -1375,6 +1399,9 @@ fn create_channel(
         let options = options.clone();
         let reporter = reporter.clone();
         Box::pin(async move {
+            // `future.addListener(s::close, directExecutor())`: the task ends when the
+            // verification has its result.
+            let s = Profiler::instance().profile_info("getAndVerifyServerCapabilities");
             let verified: io::Result<_> = async {
                 let server_capabilities = remote_server_capabilities.get(&channel).await?;
                 let result = check_client_server_compatibility(
@@ -1396,6 +1423,7 @@ fn create_channel(
                 Ok(server_capabilities)
             }
             .await;
+            drop(s);
             // Java: onFailure(error): serverCapabilities.setException(
             //     new RemoteExecutionCapabilitiesException(cause))
             verified.map_err(|error| {
@@ -1419,6 +1447,8 @@ fn create_channel(
     )
     .with_transport_lifecycle(managed.transport_lifecycle.clone())
     // Java: com/google/devtools/build/lib/remote/ReferenceCountedChannel.java:70 ReferenceCountedChannel.<init>
+    // `new DynamicConnectionPool(connectionFactory, connectionFactory.maxConcurrency(), ..)`
+    // Java: com/google/devtools/build/lib/remote/GoogleChannelConnectionFactory.java:175 GoogleChannelConnectionFactory.maxConcurrency
     .with_connection_pool(
         managed.channel_factory.clone(),
         max_concurrency_per_connection,
@@ -1452,7 +1482,7 @@ fn create_channel(
     if requirement != ServerCapabilitiesRequirement::None {
         let eager = channel.clone();
         crate::runtime::runtime().spawn(async move {
-            let _ = eager.get_server_capabilities_async().await;
+            let _ = eager.fetch_server_capabilities().await;
         });
     }
     channel
@@ -1568,6 +1598,9 @@ impl RemoteActionContextProvider {
         log_dir: Option<Path>,
         remote_output_checker: Option<Arc<RemoteOutputChecker>>,
         known_missing_cas_digests: Arc<Mutex<HashSet<Digest>>>,
+        // setTempPathGenerator(tempPathGenerator), which Java calls right after creating the
+        // provider, is this parameter.
+        // Java: com/google/devtools/build/lib/remote/RemoteActionContextProvider.java:240 RemoteActionContextProvider.setTempPathGenerator
         temp_path_generator: Arc<TempPathGenerator>,
     ) -> RemoteActionContextProvider {
         RemoteActionContextProvider {
@@ -1680,6 +1713,7 @@ impl RemoteActionContextProvider {
     }
 
     /// `getCombinedCache()`.
+    // Java: com/google/devtools/build/lib/remote/RemoteActionContextProvider.java:232 RemoteActionContextProvider.getCombinedCache
     pub fn get_combined_cache(&self) -> Option<&Arc<CombinedCache>> {
         match &self.remote_execution_cache {
             Some(c) => Some(c.combined_cache()),
@@ -1694,6 +1728,8 @@ impl RemoteActionContextProvider {
     }
 
     /// `getRemoteExecutionClient()`.
+    // Java: com/google/devtools/build/lib/remote/RemoteActionContextProvider.java:236 RemoteActionContextProvider.getRemoteExecutionClient
+    // PORT: skipped, the module keeps the action input fetcher itself (RemoteModule::get_action_input_fetcher): RemoteActionContextProvider.getActionInputFetcher
     pub fn get_remote_execution_client(&self) -> Option<&Arc<dyn RemoteExecutionClient>> {
         self.remote_executor.as_ref()
     }

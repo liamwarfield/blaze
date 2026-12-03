@@ -307,6 +307,7 @@ impl StarlarkTarget {
     fn add_extra_starlark_keys(target: &ConfiguredTarget, result: &mut Vec<String>) {
         match target {
             // RuleConfiguredTarget: legacy keys, then "actions".
+            // Java: com/google/devtools/build/lib/analysis/configuredtargets/RuleConfiguredTarget.java:254 RuleConfiguredTarget.addExtraStarlarkKeys
             ConfiguredTarget::Rule(r) => {
                 for (k, _) in r.providers().entries() {
                     if let crate::provider_map::ProviderMapKey::Legacy(s) = k {
@@ -417,9 +418,6 @@ impl<'v> StarlarkValue<'v> for StarlarkTarget {
     }
 
     // Java: com/google/devtools/build/lib/analysis/configuredtargets/AbstractConfiguredTarget.java:127 AbstractConfiguredTarget.getValue
-    // An unknown field gets the interpreter's default message (`getErrorMessageForUnknownField`
-    // returns null for every configured target class).
-    // Java: com/google/devtools/build/lib/rules/AliasConfiguredTarget.java:222 AliasConfiguredTarget.getErrorMessageForUnknownField
     fn get_attr_fallible(
         &self,
         attribute: Hashed<&str>,
@@ -434,6 +432,23 @@ impl<'v> StarlarkValue<'v> for StarlarkTarget {
             attribute.key(),
             eval.heap(),
         )
+    }
+
+    /// `getErrorMessageForUnknownField`: null (the interpreter's message) for every configured
+    /// target class but `RuleConfiguredTarget`, which names the rule class.
+    // Java: com/google/devtools/build/lib/analysis/configuredtargets/AbstractConfiguredTarget.java:178 AbstractConfiguredTarget.getErrorMessageForUnknownField
+    // Java: com/google/devtools/build/lib/rules/AliasConfiguredTarget.java:222 AliasConfiguredTarget.getErrorMessageForUnknownField
+    // Java: com/google/devtools/build/lib/analysis/configuredtargets/RuleConfiguredTarget.java:248 RuleConfiguredTarget.getErrorMessageForUnknownField
+    fn get_attr_error_message(&self, attribute: &str) -> Option<String> {
+        match &self.target {
+            ConfiguredTarget::Rule(_) => Some(format!(
+                "{} (rule '{}') doesn't have provider '{}'",
+                self,
+                get_rule_class_string(&self.target),
+                attribute
+            )),
+            _ => None,
+        }
     }
 
     // Java `Starlark.hasattr`: `((Structure) x).getValue(name) != null`, the one-argument
@@ -476,7 +491,38 @@ impl<'v> StarlarkValue<'v> for StarlarkTarget {
 
     fn provide(&'v self, demand: &mut Demand<'_, 'v>) {
         demand.provide_value(DeeplyImmutable);
+        if matches!(self.target, ConfiguredTarget::Rule(_)) {
+            demand.provide_value(blaze_starlark::printer::DebugPrintFn(
+                rule_target_debug_print,
+            ));
+        }
     }
+}
+
+/// `RuleConfiguredTarget.debugPrint`: what `print()` shows for a rule target: its label and the
+/// names of the provider keys it propagates (debug information only).
+// Java: com/google/devtools/build/lib/analysis/configuredtargets/RuleConfiguredTarget.java:288 RuleConfiguredTarget.debugPrint
+fn rule_target_debug_print(v: Value) -> String {
+    let target = v
+        .downcast_ref::<StarlarkTarget>()
+        .expect("a StarlarkTarget provided the debug printer");
+    // Show the names of the provider keys that this target propagates.
+    // Provider key names might potentially be *private* information, and thus a comprehensive
+    // list of provider keys should not be exposed in any way other than for debug information.
+    let keys: Vec<String> = target
+        .target
+        .providers()
+        .entries()
+        .filter_map(|(key, _)| match key {
+            crate::provider_map::ProviderMapKey::Info(k) => Some(k.to_string()),
+            _ => None,
+        })
+        .collect();
+    format!(
+        "<target {}, keys:[{}]>",
+        target.target.get_label(),
+        keys.join(", ")
+    )
 }
 
 #[cfg(test)]

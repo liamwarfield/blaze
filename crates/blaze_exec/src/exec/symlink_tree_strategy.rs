@@ -44,6 +44,10 @@ pub struct LocalOutputService;
 
 impl OutputService for LocalOutputService {
     // Java: com/google/devtools/build/lib/vfs/LocalOutputService.java:101 LocalOutputService.canCreateSymlinkTree
+    // The remote output service answers the same ("TODO(buchgr): Optimize symlink creation for
+    // remote execution"), so it needs no implementation of its own:
+    // Java: com/google/devtools/build/lib/remote/RemoteOutputService.java:197 RemoteOutputService.canCreateSymlinkTree
+    // PORT: skipped, never called: `canCreateSymlinkTree()` is false (it throws UnsupportedOperationException): RemoteOutputService.createSymlinkTree
     fn can_create_symlink_tree(&self) -> bool {
         false
     }

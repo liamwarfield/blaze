@@ -177,6 +177,7 @@ impl LostArtifacts {
     }
 
     /// `isEmpty()`.
+    // Java: com/google/devtools/build/lib/actions/ImportantOutputHandler.java:150 ImportantOutputHandler.LostArtifacts.isEmpty
     pub fn is_empty(&self) -> bool {
         self.by_digest.is_empty()
     }

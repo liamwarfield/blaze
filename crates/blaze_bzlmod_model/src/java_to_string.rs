@@ -86,6 +86,7 @@ fn repr_attribute_value(v: &AttributeValue) -> String {
                 .collect();
             format!("{{{}}}", entries.join(", "))
         }
+        AttributeValue::Other { repr, .. } => repr.clone(),
     }
 }
 
@@ -298,14 +299,19 @@ pub fn module_extension_usage(u: &ModuleExtensionUsage) -> String {
 /// bazelCompatibility=[..], deps={..}, originalDeps={..}, nodepDeps=[..], registry=..}`.
 // Java: com/google/devtools/build/lib/bazel/bzlmod/InterimModule.java:47 InterimModule
 pub fn interim_module(m: &InterimModule) -> String {
-    if m.registry.is_some() {
-        // IndexRegistry does not override toString: `Object.toString`, an identity hash code.
-        blaze_util::unported!(
-            "InterimModule.toString",
-            "the registry of module {} (Object.toString: an identity hash code)",
-            m.key
-        );
-    }
+    // IndexRegistry does not override toString: `Object.toString`, the class name and the
+    // identity hash code. Java assigns the identity hash per object and per run; Blaze derives
+    // it from the registry's address (one registry object per URL, as Java's RegistryFactory
+    // cache), as blaze_analysis' `AliasConfiguredTarget` port does.
+    // Java (JDK): java/lang/Object.java Object.toString
+    let registry = match &m.registry {
+        None => "null".to_owned(),
+        Some(r) => {
+            let address = std::sync::Arc::as_ptr(r) as *const () as usize as u64;
+            let identity_hash = ((address >> 4) ^ (address >> 36)) as u32 & 0x7fff_ffff;
+            format!("com.google.devtools.build.lib.bazel.bzlmod.IndexRegistry@{identity_hash:x}")
+        }
+    };
     let deps = |deps: &indexmap::IndexMap<String, crate::module::DepSpec>| {
         java_map(deps.iter().map(|(k, d)| (k.clone(), d.to_string())))
     };
@@ -313,7 +319,7 @@ pub fn interim_module(m: &InterimModule) -> String {
         "InterimModule{{name={}, version={}, key={}, repoName={}, \
          executionPlatformsToRegister={}, toolchainsToRegister={}, extensionUsages={}, \
          flagAliases={}, compatibilityLevel={}, bazelCompatibility={}, deps={}, \
-         originalDeps={}, nodepDeps={}, registry=null}}",
+         originalDeps={}, nodepDeps={}, registry={}}}",
         m.name,
         m.version,
         m.key,
@@ -326,7 +332,8 @@ pub fn interim_module(m: &InterimModule) -> String {
         java_list(m.bazel_compatibility.iter().cloned()),
         deps(&m.deps),
         deps(&m.original_deps),
-        java_list(m.nodep_deps.iter().map(|d| d.to_string()))
+        java_list(m.nodep_deps.iter().map(|d| d.to_string())),
+        registry
     )
 }
 

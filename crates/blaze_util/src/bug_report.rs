@@ -37,6 +37,37 @@ pub fn send_bug_report(message: &str) {
     send_bug_report_internal(&format!("java.lang.IllegalStateException: {message}"));
 }
 
+/// `BugReport.sendBugReport(Throwable)` of an exception whose `toString()` is `exception`.
+// Java: com/google/devtools/build/lib/bugreport/BugReport.java:203 BugReport.sendBugReport
+pub fn send_bug_report_throwable(exception: &str) {
+    send_bug_report_internal(exception);
+}
+
+/// `BugReport.sendNonFatalBugReport(Throwable)` of an exception whose `toString()` is
+/// `exception`. PORT: the fatal flag only sets the level of the remote log record, which Bazel
+/// does not send (see `log_exception`).
+// Java: com/google/devtools/build/lib/bugreport/BugReport.java:219 BugReport.sendNonFatalBugReport
+pub fn send_non_fatal_bug_report(exception: &str) {
+    send_bug_report_internal(exception);
+}
+
+/// `BugReport.logUnexpected(message)`: a bug report in tests, a warning otherwise.
+/// PORT: Flogger's `atMostEvery(50, MILLISECONDS)` rate limit is not ported (every record is
+/// logged).
+// Java: com/google/devtools/build/lib/bugreport/BugReport.java:165 BugReport.logUnexpected
+pub fn log_unexpected(message: &str) {
+    if should_not_send_bug_report_because_in_test() {
+        send_bug_report(message);
+    } else {
+        server_logger::warning(
+            CLASS,
+            "logUnexpected",
+            &format!("Unexpected state: {message}"),
+            None,
+        );
+    }
+}
+
 // Java: com/google/devtools/build/lib/bugreport/BugReport.java:223 BugReport.sendBugReportInternal
 fn send_bug_report_internal(exception: &str) {
     if should_not_send_bug_report_because_in_test() {
@@ -62,4 +93,47 @@ fn log_exception(exception: &str) {
     server_logger::severe(CLASS, "logException", "Exception", Some(exception));
     server_logger::info(CLASS, "logException", "Calling logToRemote");
     server_logger::info(CLASS, "logException", "Call to logToRemote complete");
+}
+
+/// Logs bug reports.
+///
+/// This interface is generally fulfilled by [`default_instance`]. It exists to facilitate
+/// alternate implementations in tests that intentionally send bug reports, since the default
+/// instance throws (panics) if invoked during a test case.
+///
+/// PORT: an exception is its `toString()` text (the reports carry no Java exception object);
+/// `handleCrash` and the `logUnexpected` defaults are not ported here (their callers use the
+/// process-wide functions of this module and the runtime's crash handling).
+// Java: com/google/devtools/build/lib/bugreport/BugReporter.java:28 BugReporter
+pub trait BugReporter: Send + Sync {
+    /// `sendBugReport(Throwable exception)` of an exception whose `toString()` is `exception`.
+    // Java: com/google/devtools/build/lib/bugreport/BugReporter.java:53 BugReporter.sendBugReport
+    // Java: com/google/devtools/build/lib/bugreport/BugReporter.java:58 BugReporter.sendBugReport
+    fn send_bug_report(&self, exception: &str);
+
+    /// Reports a non-fatal exception.
+    // Java: com/google/devtools/build/lib/bugreport/BugReporter.java:61 BugReporter.sendNonFatalBugReport
+    fn send_non_fatal_bug_report(&self, exception: &str);
+}
+
+/// `BugReport.REPORTER_INSTANCE`: reports through the process-wide functions above.
+// Java: com/google/devtools/build/lib/bugreport/BugReport.java:57 BugReport.REPORTER_INSTANCE
+pub struct DefaultBugReporter;
+
+impl BugReporter for DefaultBugReporter {
+    fn send_bug_report(&self, exception: &str) {
+        send_bug_report_throwable(exception);
+    }
+
+    fn send_non_fatal_bug_report(&self, exception: &str) {
+        send_non_fatal_bug_report(exception);
+    }
+}
+
+// Java: com/google/devtools/build/lib/bugreport/BugReporter.java:30 BugReporter.defaultInstance
+pub fn default_instance() -> std::sync::Arc<dyn BugReporter> {
+    static INSTANCE: OnceLock<std::sync::Arc<dyn BugReporter>> = OnceLock::new();
+    INSTANCE
+        .get_or_init(|| std::sync::Arc::new(DefaultBugReporter))
+        .clone()
 }

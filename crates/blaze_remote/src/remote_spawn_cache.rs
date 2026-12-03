@@ -11,6 +11,7 @@ use blaze_exec::exec::action_execution_context::{
     self as spawn_cache, CacheHandle, NoResultNoStore, SpawnCache, SpawnCacheError,
 };
 use blaze_optdefs::misc::remote_options::RemoteOptions;
+use blaze_util::profiler::{Profiler, ProfilerTask};
 use parking_lot::Mutex;
 
 use crate::common::bulk_transfer_exception::BulkTransferException;
@@ -203,9 +204,12 @@ impl RemoteSpawnCache {
         }
         if let Some(previous_execution) = previous_execution.as_ref() {
             let fetch_time = Instant::now();
-            let previous_result = self
-                .remote_execution_service
-                .wait_for_and_reuse_outputs(action, previous_execution)?;
+            let previous_result = {
+                let _c =
+                    Profiler::instance().profile(ProfilerTask::REMOTE_DOWNLOAD, "reuse outputs");
+                self.remote_execution_service
+                    .wait_for_and_reuse_outputs(action, previous_execution)?
+            };
             if let Some(previous_result) = previous_result {
                 spawn_metrics.fetch_time_in_ms = to_ms(fetch_time.elapsed());
                 spawn_metrics.total_time_in_ms = to_ms(total_time.elapsed());
@@ -238,8 +242,11 @@ impl RemoteSpawnCache {
         spawn_metrics: &mut SpawnMetrics,
         total_time: Instant,
     ) -> Result<Option<SpawnResult>, SpawnCacheError> {
-        // PORT: profiling (`prof.profile(REMOTE_CACHE_CHECK, "check cache hit")`) is skipped.
-        let result = self.remote_execution_service.lookup_cache(action)?;
+        let result = {
+            let _c =
+                Profiler::instance().profile(ProfilerTask::REMOTE_CACHE_CHECK, "check cache hit");
+            self.remote_execution_service.lookup_cache(action)?
+        };
         // In case the remote cache returned a failed action (exit code != 0) or failed to create
         // a mandatory output, we treat it as a cache miss.
         if let Some(result) = result
@@ -250,10 +257,12 @@ impl RemoteSpawnCache {
                 this_execution.close();
             }
             let fetch_time = Instant::now();
-            // PORT: profiling (`prof.profile(REMOTE_DOWNLOAD, "download outputs")`) is skipped.
-            let in_memory_output = self
-                .remote_execution_service
-                .download_outputs(action, &result)?;
+            let in_memory_output = {
+                let _c =
+                    Profiler::instance().profile(ProfilerTask::REMOTE_DOWNLOAD, "download outputs");
+                self.remote_execution_service
+                    .download_outputs(action, &result)?
+            };
             let fetch_time_elapsed = fetch_time.elapsed();
             let total_time_elapsed = total_time.elapsed();
             spawn_metrics.fetch_time_in_ms = to_ms(fetch_time_elapsed);
@@ -438,7 +447,8 @@ impl CacheHandle for RemoteCacheHandle<'_> {
             // await all existing executions finish the reuse.
             // Note that while this call itself isn't interruptible, all operations it awaits are
             // interruptible.
-            // PORT: profiling (`prof.profile(REMOTE_DOWNLOAD, "await output reuse")`) is skipped.
+            let _c =
+                Profiler::instance().profile(ProfilerTask::REMOTE_DOWNLOAD, "await output reuse");
             this_execution_final.await_all_output_reuse();
         }
         Ok(())

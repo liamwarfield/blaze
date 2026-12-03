@@ -617,8 +617,9 @@ fn create_attribute<'v>(
         // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkAttrModule.java:484 StarlarkAttrModule.createAttribute
 
         // Check if this transition includes an analysis test or a Starlark transition.
-        if converted.is_starlark_defined {
-            if converted.is_for_analysis_testing {
+        // (transitionFactory.visit: each StarlarkAttributeTransitionProvider.)
+        for is_for_analysis_testing in &converted.starlark_transitions_for_analysis_testing {
+            if *is_for_analysis_testing {
                 builder.has_analysis_test_transition();
             } else {
                 builder.has_starlark_defined_transition();
@@ -856,33 +857,120 @@ impl<'v> StarlarkValue<'v> for StarlarkAttrModule {
     }
 }
 
-/// The `attr` module when `--incompatible_no_attr_license` is false: Java's
-/// `@StarlarkMethod(disableWithFlag = INCOMPATIBLE_NO_ATTR_LICENSE)` hides `license` (also from
-/// `hasattr` and `dir`) when the flag is set, so the flag selects one of two method tables.
-// Java: com/google/devtools/build/lib/analysis/starlark/StarlarkAttrModule.java:1179 StarlarkAttrModule.licenseAttribute
-#[derive(Debug, ProvidesStaticType, NoSerialize, Allocative)]
-pub struct StarlarkAttrModuleWithLicense;
+/// Java hides flag-guarded methods of `attr` per semantics: `license`
+/// (`@StarlarkMethod(disableWithFlag = INCOMPATIBLE_NO_ATTR_LICENSE)`) and `dormant_label`,
+/// `dormant_label_list` (`@StarlarkMethod(enableOnlyWithFlag = EXPERIMENTAL_DORMANT_DEPS)`); a
+/// hidden method is absent (also from `hasattr` and `dir`), so `attr.dormant_label` fails at the
+/// dot with "'attr' value has no field or method 'dormant_label'". The flags select one of four
+/// method tables, one type each.
+// Java: net/starlark/java/eval/CallUtils.java:137 CallUtils.buildCacheValue
+macro_rules! attr_module_variant {
+    ($name:ident, $methods:ident) => {
+        #[derive(Debug, ProvidesStaticType, NoSerialize, Allocative)]
+        pub struct $name;
 
-starlark_simple_value!(StarlarkAttrModuleWithLicense);
+        starlark_simple_value!($name);
 
-impl fmt::Display for StarlarkAttrModuleWithLicense {
-    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkAttrModule.java:659 StarlarkAttrModule.repr
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "<attr>")
-    }
+        impl fmt::Display for $name {
+            // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkAttrModule.java:659 StarlarkAttrModule.repr
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "<attr>")
+            }
+        }
+
+        #[starlark_value(type = "attr")]
+        impl<'v> StarlarkValue<'v> for $name {
+            fn get_methods() -> Option<&'static Methods> {
+                static RES: MethodsStatic = MethodsStatic::new("attr", $methods);
+                Some(RES.methods())
+            }
+        }
+    };
 }
 
-#[starlark_value(type = "attr")]
-impl<'v> StarlarkValue<'v> for StarlarkAttrModuleWithLicense {
-    fn get_methods() -> Option<&'static Methods> {
-        static RES: MethodsStatic = MethodsStatic::new("attr", attr_methods_with_license);
-        Some(RES.methods())
-    }
-}
+attr_module_variant!(StarlarkAttrModuleWithLicense, attr_methods_with_license);
+attr_module_variant!(
+    StarlarkAttrModuleWithDormantDeps,
+    attr_methods_with_dormant_deps
+);
+attr_module_variant!(
+    StarlarkAttrModuleWithLicenseAndDormantDeps,
+    attr_methods_with_license_and_dormant_deps
+);
 
 fn attr_methods_with_license(builder: &mut MethodsBuilder) {
     attr_methods(builder);
     attr_license_method(builder);
+}
+
+fn attr_methods_with_dormant_deps(builder: &mut MethodsBuilder) {
+    attr_methods(builder);
+    attr_dormant_methods(builder);
+}
+
+fn attr_methods_with_license_and_dormant_deps(builder: &mut MethodsBuilder) {
+    attr_methods(builder);
+    attr_license_method(builder);
+    attr_dormant_methods(builder);
+}
+
+#[starlark_module]
+fn attr_dormant_methods(builder: &mut MethodsBuilder) {
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkAttrModule.java:886 StarlarkAttrModule.dormantLabelAttribute
+    fn dormant_label<'v>(
+        #[starlark(this)] _this: Value<'v>,
+        #[starlark(require = named)] default: Option<Value<'v>>,
+        #[starlark(require = named)] doc: Option<Value<'v>>,
+        #[starlark(require = named, default = false)] mandatory: bool,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> starlark::Result<Descriptor<'v>> {
+        // Java: @ParamType Label, String, NoneType.
+        check_default_param(
+            "dormant_label",
+            default,
+            |d| is_java_label(d) || d.unpack_str().is_some() || d.is_none(),
+            "Label, string, or NoneType",
+        )?;
+        check_context(eval, "attr.dormant_label()")?;
+        let doc = doc_param("dormant_label", doc)?;
+        let args = AttrArgs {
+            default,
+            mandatory: Some(mandatory),
+            ..Default::default()
+        };
+        let (builder, pending) =
+            create_attribute(Type::DormantLabel, doc, &args, eval, "dormant_label")?;
+        Ok(Descriptor::new("dormant_label", builder, pending))
+    }
+
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkAttrModule.java:902 StarlarkAttrModule.dormantLabelListAttribute
+    fn dormant_label_list<'v>(
+        #[starlark(this)] _this: Value<'v>,
+        #[starlark(default = true)] allow_empty: bool,
+        #[starlark(require = named)] default: Option<Value<'v>>,
+        #[starlark(require = named)] doc: Option<Value<'v>>,
+        #[starlark(require = named, default = false)] mandatory: bool,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> starlark::Result<Descriptor<'v>> {
+        // Java: @ParamType Sequence<Label>.
+        check_default_param("dormant_label_list", default, is_java_sequence, "sequence")?;
+        check_context(eval, "attr.dormant_label_list()")?;
+        let doc = doc_param("dormant_label_list", doc)?;
+        let args = AttrArgs {
+            default: Some(default.unwrap_or_else(|| eval.heap().alloc(Vec::<Value>::new()))),
+            mandatory: Some(mandatory),
+            allow_empty: Some(allow_empty),
+            ..Default::default()
+        };
+        let (builder, pending) = create_attribute(
+            Type::DormantLabelList,
+            doc,
+            &args,
+            eval,
+            "dormant_label_list",
+        )?;
+        Ok(Descriptor::new("dormant_label_list", builder, pending))
+    }
 }
 
 #[starlark_module]
@@ -906,15 +994,19 @@ fn attr_license_method(builder: &mut MethodsBuilder) {
     }
 }
 
-/// The `attr` object for `semantics` (see [`StarlarkAttrModuleWithLicense`]).
+/// The `attr` object for `semantics` (see `attr_module_variant!`).
 pub fn attr_for_semantics(
     semantics: &blaze_starlark::StarlarkSemantics,
 ) -> starlark::values::OwnedFrozenValue {
     let heap = starlark::values::FrozenHeap::new();
-    let v = if semantics.incompatible_no_attr_license {
-        heap.alloc(StarlarkAttrModule)
-    } else {
-        heap.alloc(StarlarkAttrModuleWithLicense)
+    let v = match (
+        !semantics.incompatible_no_attr_license,
+        semantics.experimental_dormant_deps,
+    ) {
+        (false, false) => heap.alloc(StarlarkAttrModule),
+        (true, false) => heap.alloc(StarlarkAttrModuleWithLicense),
+        (false, true) => heap.alloc(StarlarkAttrModuleWithDormantDeps),
+        (true, true) => heap.alloc(StarlarkAttrModuleWithLicenseAndDormantDeps),
     };
     // SAFETY: `v` was allocated on `heap`, which the OwnedFrozenValue keeps alive.
     unsafe { starlark::values::OwnedFrozenValue::new(heap.into_ref(), v) }
@@ -1137,64 +1229,6 @@ fn attr_methods(builder: &mut MethodsBuilder) {
         };
         let (builder, pending) = create_attribute(Type::LabelList, doc, &args, eval, "label_list")?;
         Ok(Descriptor::new("label_list", builder, pending))
-    }
-
-    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkAttrModule.java:886 StarlarkAttrModule.dormantLabelAttribute
-    fn dormant_label<'v>(
-        #[starlark(this)] _this: Value<'v>,
-        #[starlark(require = named)] default: Option<Value<'v>>,
-        #[starlark(require = named)] doc: Option<Value<'v>>,
-        #[starlark(require = named, default = false)] mandatory: bool,
-        eval: &mut Evaluator<'v, '_, '_>,
-    ) -> starlark::Result<Descriptor<'v>> {
-        check_dormant_deps_flag(eval, "dormant_label")?;
-        // Java: @ParamType Label, String, NoneType.
-        check_default_param(
-            "dormant_label",
-            default,
-            |d| is_java_label(d) || d.unpack_str().is_some() || d.is_none(),
-            "Label, string, or NoneType",
-        )?;
-        check_context(eval, "attr.dormant_label()")?;
-        let doc = doc_param("dormant_label", doc)?;
-        let args = AttrArgs {
-            default,
-            mandatory: Some(mandatory),
-            ..Default::default()
-        };
-        let (builder, pending) =
-            create_attribute(Type::DormantLabel, doc, &args, eval, "dormant_label")?;
-        Ok(Descriptor::new("dormant_label", builder, pending))
-    }
-
-    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkAttrModule.java:902 StarlarkAttrModule.dormantLabelListAttribute
-    fn dormant_label_list<'v>(
-        #[starlark(this)] _this: Value<'v>,
-        #[starlark(default = true)] allow_empty: bool,
-        #[starlark(require = named)] default: Option<Value<'v>>,
-        #[starlark(require = named)] doc: Option<Value<'v>>,
-        #[starlark(require = named, default = false)] mandatory: bool,
-        eval: &mut Evaluator<'v, '_, '_>,
-    ) -> starlark::Result<Descriptor<'v>> {
-        check_dormant_deps_flag(eval, "dormant_label_list")?;
-        // Java: @ParamType Sequence<Label>.
-        check_default_param("dormant_label_list", default, is_java_sequence, "sequence")?;
-        check_context(eval, "attr.dormant_label_list()")?;
-        let doc = doc_param("dormant_label_list", doc)?;
-        let args = AttrArgs {
-            default: Some(default.unwrap_or_else(|| eval.heap().alloc(Vec::<Value>::new()))),
-            mandatory: Some(mandatory),
-            allow_empty: Some(allow_empty),
-            ..Default::default()
-        };
-        let (builder, pending) = create_attribute(
-            Type::DormantLabelList,
-            doc,
-            &args,
-            eval,
-            "dormant_label_list",
-        )?;
-        Ok(Descriptor::new("dormant_label_list", builder, pending))
     }
 
     // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkAttrModule.java:919 StarlarkAttrModule.stringKeyedLabelDictAttribute
@@ -1468,19 +1502,6 @@ fn check_materializer_flag(eval: &Evaluator, materializer: Option<Value>) -> sta
             "parameter 'materializer' is experimental and thus unavailable with the current \
              flags. It may be enabled by setting --experimental_dormant_deps",
         ));
-    }
-    Ok(())
-}
-
-/// Java `@StarlarkMethod(enableOnlyWithFlag = EXPERIMENTAL_DORMANT_DEPS)`.
-fn check_dormant_deps_flag(eval: &Evaluator, name: &str) -> starlark::Result<()> {
-    if !blaze_starlark::ThreadContext::get(eval)?
-        .semantics
-        .experimental_dormant_deps
-    {
-        return Err(errorf(format!(
-            "'attr' value has no field or method '{name}'"
-        )));
     }
     Ok(())
 }

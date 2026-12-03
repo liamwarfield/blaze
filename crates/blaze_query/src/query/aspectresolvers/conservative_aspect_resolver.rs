@@ -18,8 +18,7 @@ use crate::query::aspects;
 pub struct ConservativeAspectResolver;
 
 impl AspectResolver for ConservativeAspectResolver {
-    /// PORT: Java's `LinkedHashMap<Aspect, ...>` is keyed by aspect equality (class and
-    /// parameters); aspects are keyed by name here (see `query::aspects`).
+    /// Java's `LinkedHashMap<Aspect, ...>`: keyed by aspect equality (class and parameters).
     // Java: com/google/devtools/build/lib/query2/query/aspectresolvers/ConservativeAspectResolver.java:37 ConservativeAspectResolver.computeAspectDependencies
     fn compute_aspect_dependencies(
         &self,
@@ -33,15 +32,13 @@ impl AspectResolver for ConservativeAspectResolver {
             return Ok(Vec::new());
         }
 
-        let mut results: IndexMap<
-            String,
-            (blaze_packages::rule_class::AspectDetails, AttributeLabels),
-        > = IndexMap::new();
+        let mut results: IndexMap<blaze_packages::aspect::Aspect, AttributeLabels> =
+            IndexMap::new();
         for attribute in rule.get_attributes() {
-            for aspect in aspects::get_aspects(attribute) {
+            for aspect in aspects::get_aspects(attribute, rule) {
                 let mut attribute_labels: AttributeLabels = IndexMap::new();
                 for (aspect_attribute, label) in
-                    aspects::label_deps_from_all_attributes_of_aspect(aspect, dependency_filter)
+                    aspects::label_deps_from_all_attributes_of_aspect(&aspect, dependency_filter)
                 {
                     attribute_labels
                         .entry(aspect_attribute.get_name().to_owned())
@@ -50,14 +47,11 @@ impl AspectResolver for ConservativeAspectResolver {
                         .insert(label);
                 }
                 if !attribute_labels.is_empty() {
-                    results.insert(
-                        aspect.get_name().to_owned(),
-                        (aspect.clone(), attribute_labels),
-                    );
+                    results.insert(aspect, attribute_labels);
                 }
             }
         }
-        Ok(results.into_values().collect())
+        Ok(results.into_iter().collect())
     }
 
     // Java: com/google/devtools/build/lib/query2/query/aspectresolvers/ConservativeAspectResolver.java:61 ConservativeAspectResolver.computeBuildFileDependencies

@@ -13,6 +13,8 @@ use crate::disk::disk_cache_client::DiskCacheClient;
 use crate::remote_retrier::RemoteRetrier;
 use crate::util::digest_util::DigestUtil;
 
+// PORT: skipped, a utility class's private constructor: CombinedCacheClientFactory.<init>
+
 /// A record holding a [`DiskCacheClient`] and [`RemoteCacheClient`] pair. Either may be absent.
 // Java: com/google/devtools/build/lib/remote/CombinedCacheClientFactory.java:43 CombinedCacheClientFactory.CombinedCacheClient
 #[derive(Clone)]

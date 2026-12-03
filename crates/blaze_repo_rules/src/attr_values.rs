@@ -8,6 +8,7 @@
 
 use blaze_bzlmod_model::AttributeValue;
 use blaze_packages::types::AttrValue;
+use blaze_packages::types::conversion_exception::ForeignValue;
 use blaze_starlark::label::LabelValue;
 use starlark::values::Heap;
 use starlark::values::Value;
@@ -17,6 +18,31 @@ use starlark::values::dict::DictRef;
 use starlark::values::list::AllocList;
 use starlark::values::list::ListRef;
 use starlark::values::tuple::TupleRef;
+
+/// `AttributeValue::Other`'s type name for a Starlark `configuration_field` default
+/// (`StarlarkLateBoundDefault`, which `Attribute.valueToStarlark` returns as it is).
+pub const LATE_BOUND_DEFAULT_TYPE: &str = "LateBoundDefault";
+
+/// The stored `StarlarkLateBoundDefault` of a repo rule or tag attribute whose default is a
+/// `configuration_field` (oracle: `repr(ctx.attr._x)` is `<late-bound default>`, `type` is
+/// `LateBoundDefault`). PORT: Java keeps the object itself; Blaze keeps what Starlark can see of
+/// it (it has no fields or methods).
+// Java: com/google/devtools/build/lib/analysis/starlark/StarlarkLateBoundDefault.java:121 StarlarkLateBoundDefault.repr
+#[derive(
+    Debug, starlark::any::ProvidesStaticType, starlark::values::NoSerialize, allocative::Allocative,
+)]
+pub struct StoredLateBoundDefault;
+
+starlark::starlark_simple_value!(StoredLateBoundDefault);
+
+impl std::fmt::Display for StoredLateBoundDefault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<late-bound default>")
+    }
+}
+
+#[starlark::values::starlark_value(type = "LateBoundDefault")]
+impl<'v> starlark::values::StarlarkValue<'v> for StoredLateBoundDefault {}
 
 /// The Starlark object for a stored attribute value (Java: the stored object itself).
 ///
@@ -38,6 +64,19 @@ pub fn attribute_value_to_starlark<'v>(value: &AttributeValue, heap: Heap<'v>) -
                 attribute_value_to_starlark(v, heap),
             )
         }))),
+        // An int beyond 64 bits is an int again (its repr is its decimal digits).
+        AttributeValue::Other { repr, type_name } if type_name == "int" => heap.alloc(
+            repr.parse::<num_bigint::BigInt>()
+                .expect("the repr of a Starlark int is its decimal digits"),
+        ),
+        AttributeValue::Other { type_name, .. } if type_name == LATE_BOUND_DEFAULT_TYPE => {
+            heap.alloc(StoredLateBoundDefault)
+        }
+        // Any other value keeps its repr and type name, all a type check shows of it.
+        AttributeValue::Other { repr, type_name } => heap.alloc(ForeignValue {
+            repr: repr.clone(),
+            type_name: type_name.clone(),
+        }),
     }
 }
 
@@ -96,11 +135,15 @@ pub fn starlark_to_attribute_value(x: Value<'_>) -> Result<AttributeValue, Strin
         ));
     }
     if x.get_type() == "int" {
-        // PORT: Java StarlarkInt is arbitrary-precision; values outside i32 are kept as i64
-        // when they fit (AttributeValue::Int).
+        // Java StarlarkInt is arbitrary-precision; values outside i32 are kept as i64 when they
+        // fit (AttributeValue::Int), and wider ones as their repr (AttributeValue::Other).
         if let Ok(s) = x.to_str().parse::<i64>() {
             return Ok(AttributeValue::Int(s));
         }
+        return Ok(AttributeValue::Other {
+            repr: x.to_repr(),
+            type_name: "int".to_owned(),
+        });
     }
     Err(format!(
         "unexpected Starlark value: {} (of type {})",
@@ -151,6 +194,31 @@ pub fn attr_value_to_attribute_value(value: Option<&AttrValue>) -> AttributeValu
         ),
         // Convert TriState to integer (same as in query output and native.existing_rules())
         AttrValue::TriState(t) => AttributeValue::Int(t.to_int() as i64),
+        AttrValue::WideInt(i) => AttributeValue::Other {
+            repr: i.to_string(),
+            type_name: "int".to_owned(),
+        },
+        // The default of a repo rule or tag attribute: a `configuration_field` default is a
+        // StarlarkLateBoundDefault, a StarlarkValue, returned as it is (oracle: the repo rule
+        // sees `<late-bound default>`).
+        AttrValue::LateBound(late_bound)
+            if late_bound
+                .get_resolver_name()
+                .is_some_and(|name| name.starts_with("configuration_field:")) =>
+        {
+            AttributeValue::Other {
+                repr: "<late-bound default>".to_owned(),
+                type_name: LATE_BOUND_DEFAULT_TYPE.to_owned(),
+            }
+        }
+        // A function default is no StarlarkValue: Starlark.fromJava throws, and Bazel crashes
+        // (oracle: "Unrecoverable error while evaluating node 'SINGLE_EXTENSION_EVAL:...'",
+        // exit 37).
+        // Java: net/starlark/java/eval/Starlark.java:220 Starlark.fromJava
+        AttrValue::StarlarkComputedDefaultTemplate(_) => panic!(
+            "net.starlark.java.eval.Starlark$InvalidStarlarkValueException: invalid Starlark \
+             value: class com.google.devtools.build.lib.packages.Attribute$StarlarkComputedDefaultTemplate"
+        ),
         other => blaze_util::unported!(
             "Attribute.valueToStarlark",
             "attribute value {other:?} in a repo rule or tag"

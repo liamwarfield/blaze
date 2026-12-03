@@ -52,6 +52,9 @@ impl AspectValue {
     }
 
     // Java: com/google/devtools/build/lib/analysis/AspectValue.java:47 AspectValue.createForAlias
+    // Java: com/google/devtools/build/lib/analysis/AspectValue.java:185 AspectValue.AspectValueForAlias.<init>
+    // Java: com/google/devtools/build/lib/analysis/AspectValue.java:189 AspectValue.AspectValueForAlias.<init>
+    // Java: com/google/devtools/build/lib/analysis/AspectValue.java:201 AspectValue.AspectValueWithTransitivePackagesForAlias.<init>
     pub fn create_for_alias(
         key: AspectKey,
         aspect: Aspect,
@@ -139,6 +142,10 @@ impl AspectValue {
         ConfiguredAspect::Value(self.clone())
     }
 
+    // `clear` and `isCleared` serve `--discard_analysis_cache`, which empties values kept in the
+    // graph after the analysis; the values here are immutable and the kept graph's discarding is
+    // the incremental state's (blaze_sky_top::incremental).
+    // PORT: skipped, incremental: AspectValue.isCleared, AspectValue.clear, AspectValue.AspectValueWithTransitivePackages.clear
     // Java: com/google/devtools/build/lib/analysis/AspectValue.java:210 AspectValue.isForAliasTarget
     pub fn is_for_alias_target(aspect_value: &AspectValue) -> bool {
         aspect_value.for_alias

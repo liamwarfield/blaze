@@ -12,6 +12,7 @@ use blaze_cmdline::Label;
 /// of the attribute defining the config settings, for error reporting. Returns whether all
 /// instances are successful, or an [`InvalidConfigurationException`] if any instances are in an
 /// error state.
+// PORT: skipped, a static utility class (private constructor; module items here): ConfigMatchingUtil.<init>
 // Java: com/google/devtools/build/lib/skyframe/toolchains/ConfigMatchingUtil.java:42 ConfigMatchingUtil.validate
 pub fn validate(
     label: &Label,

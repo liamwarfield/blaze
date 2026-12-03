@@ -471,7 +471,9 @@ pub fn process_errors_with_execution(
 /// them, in root order: an `AspectKey` or `TopLevelAspectsKey` of a Starlark aspect hashes its
 /// `StarlarkAspectClass` (`hashObjects(extensionKey, exportedName)`), whose `BzlLoadValue.Key`
 /// mixes in the identity hash code of its class (`hashObjects(getClass(), getLabel())`), which
-/// differs from one Bazel server to the next (review 2026-12-02 small ports, C-1; ruling asked).
+/// differs from one Bazel server to the next (review 2026-12-02 small ports, C-1). Bazel's own
+/// order of those keys is not reproducible, so any placement is within its behaviour (root's
+/// ruling, 2026-12-03): they are kept after the other keys.
 // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:320 SkyframeErrorProcessor.processErrors
 // Java: com/google/devtools/build/skyframe/EvaluationResult.java:197 EvaluationResult.Builder.mergeFrom
 pub fn error_map_in_java_order(

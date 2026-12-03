@@ -64,6 +64,10 @@ pub fn register_test_action_contexts(
     let restriction = execution_options.test_strategy.as_str();
     if restriction.is_empty() || restriction == "standalone" {
         contexts.register::<Arc<dyn TestActionContext>>(Arc::new(test_strategy));
+        contexts.note_java_registration(
+            "interface com.google.devtools.build.lib.analysis.test.TestActionContext",
+            "StandaloneTestStrategy",
+        );
         return Ok(());
     }
     if restriction == "exclusive" {
@@ -72,6 +76,10 @@ pub fn register_test_action_contexts(
         let exclusive: Arc<dyn TestActionContext> =
             Arc::new(ExclusiveTestStrategy::new(test_strategy));
         contexts.register::<Arc<dyn TestActionContext>>(Arc::new(exclusive));
+        contexts.note_java_registration(
+            "interface com.google.devtools.build.lib.analysis.test.TestActionContext",
+            "ExclusiveTestStrategy",
+        );
         return Ok(());
     }
     Err(DetailedExitCode::of(FailureDetail {

@@ -101,6 +101,8 @@ impl<W: Write> ZstdDecompressingOutputStream<W> {
 }
 
 impl<W: Write> Write for ZstdDecompressingOutputStream<W> {
+    // `write(byte[] b)` is `write(b, 0, b.length)`: `write_bytes`.
+    // Java: com/google/devtools/build/lib/remote/zstd/ZstdDecompressingOutputStream.java:51 ZstdDecompressingOutputStream.write
     fn write(&mut self, b: &[u8]) -> io::Result<usize> {
         self.write_bytes(b)?;
         Ok(b.len())

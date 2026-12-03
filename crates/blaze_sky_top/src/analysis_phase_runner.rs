@@ -174,6 +174,8 @@ fn run_analysis_phase(
     loading_result: &TargetPatternPhaseValue,
     target_options: &Arc<BuildOptions>,
 ) -> Result<AnalysisResult, BuildToolError> {
+    // Java: com/google/devtools/build/lib/buildtool/AnalysisPhaseRunner.java:380 AnalysisPhaseRunner.runAnalysisPhase
+    let timer = std::time::Instant::now();
     reporter.handle(&Event::progress("Loading complete.  Analyzing..."));
 
     let explicit_target_patterns = get_explicit_target_patterns(
@@ -241,7 +243,12 @@ fn run_analysis_phase(
     // (`AnalysisResult::get_analysis_phase_complete_stats`).
     reporter.post(Arc::new(
         blaze_buildtool::buildtool::buildevent::AnalysisPhaseCompleteEvent::new(
-            analysis_result.get_targets_to_build().len(),
+            analysis_result
+                .get_targets_to_build()
+                .iter()
+                .map(|target| target.get_original_label())
+                .collect(),
+            timer.elapsed().as_millis() as i64,
         ),
     ));
     {

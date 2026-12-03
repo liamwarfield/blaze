@@ -167,6 +167,12 @@ pub(crate) struct NodeState {
     /// registered the dep evaluated it; the node's own thread runs its function again
     /// ([`crate::evaluator`]'s `evaluate_node`).
     pub(crate) restart_requested: bool,
+    /// PORT: blocking engine. The node needs scheduling and is claimed (`owner`) by a thread
+    /// that registered it as an undone dep of a done-checked node (`register_done_deps`) and has
+    /// not started evaluating it yet: Java has enqueued it (`enqueueEvaluation`) and waits for
+    /// nothing. Whoever needs it first evaluates it, the claiming thread or another
+    /// ([`crate::evaluator`]'s `take_unstarted_claim`); nobody waits on such a claim.
+    pub(crate) claimed_not_started: bool,
 }
 
 impl NodeState {
@@ -200,6 +206,7 @@ impl Node {
                 outcome: None,
                 cycle_rdeps: vec![],
                 restart_requested: false,
+                claimed_not_started: false,
             }),
             done: Condvar::new(),
         })
@@ -323,7 +330,7 @@ impl InMemoryGraphImpl {
         self.shard(sky_key).lock().remove(sky_key);
     }
 
-    // Java: com/google/devtools/build/skyframe/InMemoryGraphImpl.java:145 InMemoryGraphImpl.get
+    // Java: com/google/devtools/build/skyframe/InMemoryGraphImpl.java:150 InMemoryGraphImpl.get
     // Java: com/google/devtools/build/skyframe/InMemoryGraphImpl.java:299 InMemoryGraphImpl.getIfPresent
     pub(crate) fn get_if_present(&self, key: &SkyKey) -> Option<Arc<Node>> {
         self.shard(key).lock().get(key).cloned()
@@ -335,10 +342,11 @@ impl InMemoryGraphImpl {
         InMemoryNodeEntry::new(key, self.keep_edges)
     }
 
-    /// Java: `createIfAbsentBatch` for one key.
-    // Java: com/google/devtools/build/skyframe/InMemoryGraphImpl.java:217 InMemoryGraphImpl.createIfAbsent
+    /// Java: `createIfAbsentBatch` for one key, as the evaluator calls it: through the notifying
+    /// graph of tests, which tells the listener first ([`Self::create_if_absent_unnotified`] is
+    /// the graph's own `createIfAbsent`).
+    // Java: src/test/java/com/google/devtools/build/skyframe/NotifyingHelper.java:127 NotifyingHelper.NotifyingProcessableGraph.createIfAbsentBatch
     pub(crate) fn create_if_absent(&self, sky_key: &SkyKey) -> Arc<Node> {
-        // Java: NotifyingHelper.NotifyingProcessableGraph.createIfAbsentBatch
         notify_graph_listener!(
             self,
             sky_key,
@@ -352,7 +360,7 @@ impl InMemoryGraphImpl {
     /// `createIfAbsent` as the in-memory graph calls it on itself (`getBatch` with
     /// `Reason.REWINDING` calls its own `createIfAbsentBatch`): the graph listener of tests is not
     /// told (Java's notifying graph wraps only the evaluator's calls).
-    // Java: com/google/devtools/build/skyframe/InMemoryGraphImpl.java:217 InMemoryGraphImpl.createIfAbsent
+    // Java: com/google/devtools/build/skyframe/InMemoryGraphImpl.java:215 InMemoryGraphImpl.createIfAbsent
     pub(crate) fn create_if_absent_unnotified(&self, sky_key: &SkyKey) -> Arc<Node> {
         let mut shard = self.shard(sky_key).lock();
         if let Some(node) = shard.get(sky_key) {
@@ -363,7 +371,7 @@ impl InMemoryGraphImpl {
         node
     }
 
-    // Java: com/google/devtools/build/skyframe/InMemoryGraphImpl.java:203 InMemoryGraphImpl.createIfAbsentBatch
+    // Java: com/google/devtools/build/skyframe/InMemoryGraphImpl.java:201 InMemoryGraphImpl.createIfAbsentBatch
     pub(crate) fn create_if_absent_batch<'a>(
         &self,
         keys: impl IntoIterator<Item = &'a SkyKey>,
@@ -372,7 +380,7 @@ impl InMemoryGraphImpl {
     }
 
     /// Java: `getBatchMap`: the nodes of `keys` that are present, in the order of `keys`.
-    // Java: com/google/devtools/build/skyframe/InMemoryGraphImpl.java:177 InMemoryGraphImpl.getBatchMap
+    // Java: com/google/devtools/build/skyframe/InMemoryGraphImpl.java:180 InMemoryGraphImpl.getBatchMap
     pub(crate) fn get_batch_map<'a>(
         &self,
         keys: impl IntoIterator<Item = &'a SkyKey>,
@@ -427,7 +435,7 @@ impl InMemoryGraphImpl {
     /// Java: `parallelForEach`.
     ///
     /// PORT: sequential (Java's `forEachValue` with a parallelism threshold is a speed-up).
-    // Java: com/google/devtools/build/skyframe/InMemoryGraphImpl.java:276 InMemoryGraphImpl.parallelForEach
+    // Java: com/google/devtools/build/skyframe/InMemoryGraphImpl.java:266 InMemoryGraphImpl.parallelForEach
     pub(crate) fn parallel_for_each(&self, mut consumer: impl FnMut(&SkyKey, &Arc<Node>)) {
         for (k, n) in self.get_all_node_entries() {
             consumer(&k, &n);

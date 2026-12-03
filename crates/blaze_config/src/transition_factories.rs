@@ -89,6 +89,15 @@ impl fmt::Display for ExecutionTransitionFactory {
 
 #[starlark_value(type = "ExecTransitionFactory")]
 impl<'v> StarlarkValue<'v> for ExecutionTransitionFactory {
+    // ConfigurationTransitionApi: `and_then`.
+    fn get_methods() -> Option<&'static starlark::environment::Methods> {
+        Some(crate::composed_configuration_transition::transition_api_methods_static())
+    }
+
+    fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
+        demand.provide_value(crate::composed_configuration_transition::TransitionApiMarker);
+    }
+
     fn equals(&self, other: Value<'v>) -> starlark::Result<bool> {
         Ok(other
             .downcast_ref::<ExecutionTransitionFactory>()
@@ -129,6 +138,15 @@ impl fmt::Display for NativeTransitionFactory {
 
 #[starlark_value(type = "transition")]
 impl<'v> StarlarkValue<'v> for NativeTransitionFactory {
+    // ConfigurationTransitionApi: `and_then`.
+    fn get_methods() -> Option<&'static starlark::environment::Methods> {
+        Some(crate::composed_configuration_transition::transition_api_methods_static())
+    }
+
+    fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
+        demand.provide_value(crate::composed_configuration_transition::TransitionApiMarker);
+    }
+
     fn equals(&self, other: Value<'v>) -> starlark::Result<bool> {
         Ok(other
             .downcast_ref::<NativeTransitionFactory>()

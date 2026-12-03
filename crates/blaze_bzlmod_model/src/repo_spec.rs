@@ -25,6 +25,16 @@ pub enum AttributeValue {
     Label(Label),
     List(Vec<AttributeValue>),
     Dict(Vec<(AttributeValue, AttributeValue)>),
+    /// Any other Starlark value, which Java's `AttributeValues.create(kwargs)` keeps as it is
+    /// until a tag's type check rejects it (`TypeCheckedTag.create`): a float, a range, a
+    /// function, an int beyond 64 bits, ... Held as its `Starlark.repr` and `Starlark.type`, the
+    /// two things the type check's error message (and `Starlark.repr` of the tag) show of it.
+    // PORT: Java compares such values with their own `equals` (by value for floats, ints and
+    // ranges, by identity for functions); Blaze compares the repr and type name.
+    Other {
+        repr: String,
+        type_name: String,
+    },
 }
 
 /// Starlark `Dict.equals` (`Map.equals`): entry order does not matter.
@@ -58,6 +68,16 @@ impl PartialEq for AttributeValue {
             (Label(a), Label(b)) => a == b,
             (List(a), List(b)) => a == b,
             (Dict(a), Dict(b)) => dict_eq(a, b),
+            (
+                Other {
+                    repr: a,
+                    type_name: ta,
+                },
+                Other {
+                    repr: b,
+                    type_name: tb,
+                },
+            ) => a == b && ta == tb,
             _ => false,
         }
     }
@@ -76,6 +96,10 @@ impl Hash for AttributeValue {
             AttributeValue::Label(l) => l.hash(state),
             AttributeValue::List(l) => l.hash(state),
             AttributeValue::Dict(d) => dict_hash(d, state),
+            AttributeValue::Other { repr, type_name } => {
+                repr.hash(state);
+                type_name.hash(state);
+            }
         }
     }
 }
@@ -234,6 +258,19 @@ impl AttributeValuesAdapter {
             AttributeValue::List(items) => {
                 JsonValue::Array(items.iter().map(Self::serialize_object).collect())
             }
+            // A StarlarkInt beyond 64 bits fails toInt like one beyond 32 bits.
+            AttributeValue::Other { repr, type_name } if type_name == "int" => panic!(
+                "IllegalArgumentException: Unable to parse StarlarkInt to Integer: \
+                 net.starlark.java.eval.EvalException: got {repr} for serialization into the \
+                 lockfile, want value in signed 32-bit range"
+            ),
+            // Java throws "Unsupported type: <class>" (or, for a range, serializes its ints): a
+            // tag's values are type-checked (TypeCheckedTag.create), which rejects every such
+            // value, before the usages of an extension are serialized.
+            AttributeValue::Other { repr, type_name } => blaze_util::unported!(
+                "AttributeValuesAdapter.serializeObject",
+                "the Java class of the {type_name} value {repr}"
+            ),
         }
     }
 

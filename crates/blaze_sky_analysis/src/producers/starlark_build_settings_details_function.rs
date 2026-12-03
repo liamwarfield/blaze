@@ -23,21 +23,23 @@ use blaze_skyframe::{
 use indexmap::{IndexMap, IndexSet};
 
 // Use the plain strings rather than reaching into the Alias class and adding a dependency edge.
-// Java: com/google/devtools/build/lib/skyframe/StarlarkBuildSettingsDetailsFunction.java:63 StarlarkBuildSettingsDetailsFunction.ALIAS_RULE_NAME
+// Java: com/google/devtools/build/lib/skyframe/StarlarkBuildSettingsDetailsFunction.java:52 StarlarkBuildSettingsDetailsFunction.ALIAS_RULE_NAME
 const ALIAS_RULE_NAME: &str = "alias";
-// Java: com/google/devtools/build/lib/skyframe/StarlarkBuildSettingsDetailsFunction.java:64 StarlarkBuildSettingsDetailsFunction.ALIAS_ACTUAL_ATTRIBUTE_NAME
+// Java: com/google/devtools/build/lib/skyframe/StarlarkBuildSettingsDetailsFunction.java:53 StarlarkBuildSettingsDetailsFunction.ALIAS_ACTUAL_ATTRIBUTE_NAME
 const ALIAS_ACTUAL_ATTRIBUTE_NAME: &str = "actual";
 
 pub fn register(builder: EvaluatorBuilder) -> EvaluatorBuilder {
     builder.typed_function::<StarlarkBuildSettingsDetailsKey, _>(compute)
 }
 
+// PORT: skipped, the function is a plain fn registered with the evaluator: StarlarkBuildSettingsDetailsFunction.<init>
+// Java: com/google/devtools/build/lib/skyframe/StarlarkBuildSettingsDetailsFunction.java:305 StarlarkBuildSettingsDetailsFunction.StarlarkBuildSettingsDetailsException.<init>
 fn throw(e: TransitionException) -> ComputeError {
     // Java: StarlarkBuildSettingsDetailsException(e) with Transience.PERSISTENT
     SkyFunctionException::new(e, Transience::Persistent).into()
 }
 
-// Java: com/google/devtools/build/lib/skyframe/StarlarkBuildSettingsDetailsFunction.java:68 StarlarkBuildSettingsDetailsFunction.compute
+// Java: com/google/devtools/build/lib/skyframe/StarlarkBuildSettingsDetailsFunction.java:59 StarlarkBuildSettingsDetailsFunction.compute
 fn compute(
     key: &StarlarkBuildSettingsDetailsKey,
     env: &mut Environment<'_>,
@@ -133,7 +135,7 @@ fn compute(
     Ok(Some(value))
 }
 
-// Java: com/google/devtools/build/lib/skyframe/StarlarkBuildSettingsDetailsFunction.java:139 StarlarkBuildSettingsDetailsFunction.getBuildSettingPackages
+// Java: com/google/devtools/build/lib/skyframe/StarlarkBuildSettingsDetailsFunction.java:140 StarlarkBuildSettingsDetailsFunction.getBuildSettingPackages
 fn get_build_setting_packages(
     env: &mut Environment<'_>,
     build_settings: &[Label],
@@ -155,6 +157,7 @@ fn get_build_setting_packages(
                 ))));
             }
         }
+        // Java: com/google/devtools/build/lib/skyframe/StarlarkBuildSettingsDetailsFunction.java:181 StarlarkBuildSettingsDetailsFunction.getPackageKeysFromLabels
         let package_keys: IndexSet<PackageIdentifier> = unverified_build_settings
             .iter()
             .map(|s| s.get_package_identifier().clone())
@@ -199,7 +202,7 @@ fn get_build_setting_packages(
     Ok(Ok(Some(build_setting_packages)))
 }
 
-// Java: com/google/devtools/build/lib/skyframe/StarlarkBuildSettingsDetailsFunction.java:191 StarlarkBuildSettingsDetailsFunction.verifyBuildSettingsAndGetAliases
+// Java: com/google/devtools/build/lib/skyframe/StarlarkBuildSettingsDetailsFunction.java:206 StarlarkBuildSettingsDetailsFunction.verifyBuildSettingsAndGetAliases
 fn verify_build_settings_and_get_aliases(
     build_setting_packages: &HashMap<PackageIdentifier, Arc<Package>>,
     build_settings_to_verify: &IndexSet<Label>,
@@ -255,7 +258,7 @@ fn verify_build_settings_and_get_aliases(
     Ok(actual_setting_builder)
 }
 
-// Java: com/google/devtools/build/lib/skyframe/StarlarkBuildSettingsDetailsFunction.java:245 StarlarkBuildSettingsDetailsFunction.getActual
+// Java: com/google/devtools/build/lib/skyframe/StarlarkBuildSettingsDetailsFunction.java:269 StarlarkBuildSettingsDetailsFunction.getActual
 fn get_actual(
     build_setting_packages: &HashMap<PackageIdentifier, Arc<Package>>,
     setting: &Label,
@@ -274,7 +277,7 @@ fn get_actual(
     target
 }
 
-// Java: com/google/devtools/build/lib/skyframe/StarlarkBuildSettingsDetailsFunction.java:257 StarlarkBuildSettingsDetailsFunction.getTarget
+// Java: com/google/devtools/build/lib/skyframe/StarlarkBuildSettingsDetailsFunction.java:288 StarlarkBuildSettingsDetailsFunction.getTarget
 fn get_target(
     build_setting_packages: &HashMap<PackageIdentifier, Arc<Package>>,
     setting: &Label,

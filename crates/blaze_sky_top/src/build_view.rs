@@ -314,6 +314,12 @@ pub fn update_with_execution(
     execution: Option<&skyframe_build_view::MergedAnalysisAndExecutionArgs<'_>>,
     event_handler: Arc<dyn ExtendedEventHandler>,
 ) -> Result<AnalysisResult, BuildViewError> {
+    // Java: com/google/devtools/build/lib/analysis/BuildView.java:247 BuildView.update
+    blaze_util::server_logger::info(
+        "com.google.devtools.build.lib.analysis.BuildView",
+        "update",
+        "Starting analysis",
+    );
     // AnalysisPhaseRunner.runAnalysisPhase: Stopwatch timer = Stopwatch.createStarted().
     // PORT: the analysis timer runs over BuildView.update (Java starts it just before).
     let timer = std::time::Instant::now();
@@ -595,7 +601,7 @@ pub fn update_with_execution(
 
     // Sets.union(buildDriverCTKeys, buildDriverAspectKeys).size()
     let top_level_key_count = top_level_ct_keys.len() + aspect_keys.len();
-    Ok(create_result(
+    let result = create_result(
         loading_result,
         top_level_config,
         skyframe_analysis_result,
@@ -604,7 +610,14 @@ pub fn update_with_execution(
         analysis_phase_complete_stats,
         analysis_phase_complete_event_posted,
         top_level_key_count,
-    ))
+    );
+    // Java: com/google/devtools/build/lib/analysis/BuildView.java:512 BuildView.update
+    blaze_util::server_logger::info(
+        "com.google.devtools.build.lib.analysis.BuildView",
+        "update",
+        "Finished analysis",
+    );
+    Ok(result)
 }
 
 /// Set membership of a configured target (Java: `ConfiguredTarget` identity; one instance per

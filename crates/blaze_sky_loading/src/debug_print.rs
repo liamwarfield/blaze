@@ -56,6 +56,18 @@ pub fn register_debug_prints() {
                 .to_owned()
             },
         );
+        // The value of STARLARK_SEMANTICS (and bzlmod's).
+        register_precomputed_to_string::<blaze_starlark::StarlarkSemantics>(
+            starlark_semantics_to_string,
+        );
+        // AutoloadSymbols does not override toString: Object.toString.
+        // Java: com/google/devtools/build/lib/packages/AutoloadSymbols.java:70 AutoloadSymbols
+        register_precomputed_to_string::<blaze_packages::builtins::AutoloadSymbols>(|a| {
+            format!(
+                "com.google.devtools.build.lib.packages.AutoloadSymbols@{:x}",
+                identity_hash_code(a as *const _ as *const ())
+            )
+        });
         // Java: com/google/devtools/build/lib/pkgcache/PathPackageLocator.java:132 PathPackageLocator.toString
         register_precomputed_to_string::<crate::pkgcache::PathPackageLocator>(|l| l.to_string());
         // Java: com/google/devtools/build/lib/pkgcache/PackageOptions.java:340 PackageOptions.LazyMacroExpansionPackagesSet.toString
@@ -69,10 +81,10 @@ pub fn register_debug_prints() {
                         .collect::<Vec<_>>()
                         .join(", ")
                 ),
-                // ALL is an anonymous class without toString: an identity hash code.
-                L::All => blaze_util::unported!(
-                    "LazyMacroExpansionPackages.ALL.toString",
-                    "Object.toString (an identity hash code)"
+                // ALL is an anonymous class without toString: Object.toString.
+                L::All => format!(
+                    "com.google.devtools.build.lib.pkgcache.PackageOptions$LazyMacroExpansionPackages$1@{:x}",
+                    identity_hash_code(p as *const L as *const ())
                 ),
             }
         });
@@ -260,4 +272,351 @@ fn java_to_string_of_starlark_value(v: starlark::values::Value) -> String {
             v.get_type()
         )
     }
+}
+
+/// `StarlarkSemantics.toString()` of the semantics `BuildLanguageOptions.toStarlarkSemantics()`
+/// builds: `StarlarkSemantics{k=v, ...}` over the keys whose value is not the key's default, in
+/// the order of the keys' names (a `TreeMap`; a boolean key's name starts with `+` or `-`, its
+/// default, which the printed name drops).
+///
+/// The table is `setFlags`' (generated from the Java at the pin: the key constants of
+/// `BuildLanguageOptions` and `StarlarkSemantics`, and the option behind each). A typed key's
+/// default is the option's (the key defaults equal them: `CommaSeparatedOptionSetConverter`
+/// sorts and de-duplicates as the key defaults do, an `allowMultiple` option's default is the
+/// empty list).
+// Java: net/starlark/java/eval/StarlarkSemantics.java:233 StarlarkSemantics.toString
+// Java: com/google/devtools/build/lib/packages/semantics/BuildLanguageOptions.java:997 BuildLanguageOptions.toStarlarkSemantics
+fn starlark_semantics_to_string(s: &blaze_starlark::StarlarkSemantics) -> String {
+    use blaze_starlark::semantics::Utf8EnforcementMode;
+    let d = blaze_starlark::StarlarkSemantics::default();
+    // List.toString().
+    let list = |l: &[String]| format!("[{}]", l.join(", "));
+    let utf8 = |m: Utf8EnforcementMode| {
+        match m {
+            Utf8EnforcementMode::Off => "OFF",
+            Utf8EnforcementMode::Warning => "WARNING",
+            Utf8EnforcementMode::Error => "ERROR",
+        }
+        .to_owned()
+    };
+    // Builder.setBool(name, value): kept when the value is not the prefix's default.
+    let bools: [(&str, bool); 54] = [
+        (
+            "-incompatible_stop_exporting_language_modules",
+            s.incompatible_stop_exporting_language_modules,
+        ),
+        (
+            "+incompatible_allow_tags_propagation",
+            s.incompatible_allow_tags_propagation,
+        ),
+        (
+            "+incompatible_disable_autoloads_in_main_repo",
+            s.incompatible_disable_autoloads_in_main_repo,
+        ),
+        (
+            "-experimental_builtins_dummy",
+            s.experimental_builtins_dummy,
+        ),
+        (
+            "+experimental_bzl_visibility",
+            s.experimental_bzl_visibility,
+        ),
+        ("-allow_experimental_loads", s.allow_experimental_loads),
+        ("+check_bzl_visibility", s.check_bzl_visibility),
+        (
+            "-experimental_enable_android_migration_apis",
+            s.experimental_enable_android_migration_apis,
+        ),
+        (
+            "-experimental_single_package_toolchain_binding",
+            s.experimental_single_package_toolchain_binding,
+        ),
+        (
+            "+experimental_enable_first_class_macros",
+            s.experimental_enable_first_class_macros,
+        ),
+        (
+            "+experimental_enable_scl_dialect",
+            s.experimental_enable_scl_dialect,
+        ),
+        (
+            "-experimental_isolated_extension_usages",
+            s.experimental_isolated_extension_usages,
+        ),
+        (
+            "+incompatible_no_implicit_watch_label",
+            s.incompatible_no_implicit_watch_label,
+        ),
+        (
+            "-experimental_google_legacy_api",
+            s.experimental_google_legacy_api,
+        ),
+        ("-experimental_platforms_api", s.experimental_platforms_api),
+        (
+            "-experimental_cc_shared_library",
+            s.experimental_cc_shared_library,
+        ),
+        (
+            "-experimental_repo_remote_exec",
+            s.experimental_repo_remote_exec,
+        ),
+        (
+            "-experimental_disable_external_package",
+            s.experimental_disable_external_package,
+        ),
+        (
+            "-experimental_sibling_repository_layout",
+            s.experimental_sibling_repository_layout,
+        ),
+        (
+            "+incompatible_always_check_depset_elements",
+            s.incompatible_always_check_depset_elements,
+        ),
+        (
+            "-incompatible_check_external_repo_source_dir_package_boundary",
+            s.incompatible_check_external_repo_source_dir_package_boundary,
+        ),
+        (
+            "+incompatible_disallow_empty_glob",
+            s.incompatible_disallow_empty_glob,
+        ),
+        (
+            "+incompatible_package_group_has_public_syntax",
+            s.incompatible_package_group_has_public_syntax,
+        ),
+        (
+            "+incompatible_fix_package_group_reporoot_syntax",
+            s.incompatible_fix_package_group_reporoot_syntax,
+        ),
+        (
+            "-incompatible_java_info_merge_runtime_module_flags",
+            s.incompatible_java_info_merge_runtime_module_flags,
+        ),
+        (
+            "+incompatible_no_attr_license",
+            s.incompatible_no_attr_license,
+        ),
+        (
+            "-incompatible_no_implicit_file_export",
+            s.incompatible_no_implicit_file_export,
+        ),
+        (
+            "-incompatible_no_rule_outputs_param",
+            s.incompatible_no_rule_outputs_param,
+        ),
+        (
+            "+incompatible_run_shell_command_string",
+            s.incompatible_run_shell_command_string,
+        ),
+        ("-print_test_marker", s.internal_starlark_flag_test_canary),
+        (
+            "+incompatible_do_not_split_linking_cmdline",
+            s.incompatible_do_not_split_linking_cmdline,
+        ),
+        (
+            "-incompatible_use_cc_configure_from_rules",
+            s.incompatible_use_cc_configure_from_rules_cc,
+        ),
+        (
+            "+incompatible_unambiguous_label_stringification",
+            s.incompatible_unambiguous_label_stringification,
+        ),
+        (
+            "-incompatible_disable_starlark_host_transitions",
+            s.incompatible_disable_starlark_host_transitions,
+        ),
+        (
+            "+incompatible_disable_objc_library_transition",
+            s.incompatible_disable_objc_library_transition,
+        ),
+        (
+            "-add_go_exec_groups_to_binary_rules",
+            s.add_go_exec_groups_to_binary_rules,
+        ),
+        (
+            "+incompatible_fail_on_unknown_attributes",
+            s.incompatible_fail_on_unknown_attributes,
+        ),
+        (
+            "+incompatible_enable_proto_toolchain_resolution",
+            s.incompatible_enable_proto_toolchain_resolution,
+        ),
+        (
+            "-incompatible_disable_non_executable_java_binary",
+            s.incompatible_disable_non_executable_java_binary,
+        ),
+        (
+            "-incompatible_disable_target_default_provider_fields",
+            s.incompatible_disable_target_default_provider_fields,
+        ),
+        (
+            "+experimental_rule_extension_api",
+            s.experimental_rule_extension_api,
+        ),
+        ("-experimental_dormant_deps", s.experimental_dormant_deps),
+        (
+            "+experimental_starlark_type_syntax",
+            s.experimental_starlark_type_syntax,
+        ),
+        (
+            "-experimental_starlark_type_checking",
+            s.experimental_starlark_type_checking,
+        ),
+        (
+            "+incompatible_enable_deprecated_label_apis",
+            s.incompatible_enable_deprecated_label_apis,
+        ),
+        (
+            "-incompatible_stop_exporting_build_file_path",
+            s.incompatible_stop_exporting_build_file_path,
+        ),
+        (
+            "+incompatible_disallow_ctx_resolve_tools",
+            s.incompatible_disallow_ctx_resolve_tools,
+        ),
+        (
+            "+incompatible_simplify_unconditional_selects_in_rule_attrs",
+            s.incompatible_simplify_unconditional_selects_in_rule_attrs,
+        ),
+        (
+            "+incompatible_locations_prefers_executable",
+            s.incompatible_locations_prefers_executable,
+        ),
+        (
+            "-incompatible_resolve_select_keys_eagerly",
+            s.incompatible_resolve_select_keys_eagerly,
+        ),
+        (
+            "+experimental_enable_starlark_set",
+            s.experimental_enable_starlark_set,
+        ),
+        (
+            "-internal_bazel_only_utf_8_byte_strings",
+            s.internal_starlark_utf_8_byte_strings,
+        ),
+        (
+            "-experimental_repository_ctx_execute_wasm",
+            s.experimental_repository_ctx_execute_wasm,
+        ),
+        ("-force_starlark_stack_trace", s.force_starlark_stack_trace),
+    ];
+    let mut map: Vec<(String, String)> = bools
+        .iter()
+        .filter(|(name, value)| *value != name.starts_with('+'))
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect();
+    // Builder.set(key, value): kept when the value is not the key's default.
+    let mut typed = |name: &str, value: String, default: String| {
+        if value != default {
+            map.push((name.to_owned(), value));
+        }
+    };
+    typed(
+        "experimental_builtins_bzl_path",
+        s.experimental_builtins_bzl_path.clone(),
+        d.experimental_builtins_bzl_path.clone(),
+    );
+    typed(
+        "incompatible_autoload_externally",
+        list(&s.incompatible_autoload_externally),
+        list(&d.incompatible_autoload_externally),
+    );
+    typed(
+        "repositories_without_autoloads",
+        list(&s.repositories_without_autoloads),
+        list(&d.repositories_without_autoloads),
+    );
+    typed(
+        "experimental_builtins_injection_override",
+        list(
+            s.experimental_builtins_injection_override
+                .as_deref()
+                .unwrap_or_default(),
+        ),
+        list(&[]),
+    );
+    typed(
+        "incompatible_enforce_starlark_utf8",
+        utf8(s.incompatible_enforce_starlark_utf8),
+        utf8(d.incompatible_enforce_starlark_utf8),
+    );
+    typed(
+        "max_computation_steps",
+        s.max_computation_steps.to_string(),
+        d.max_computation_steps.to_string(),
+    );
+    typed(
+        "nested_set_depth_limit",
+        s.nested_set_depth_limit.to_string(),
+        d.nested_set_depth_limit.to_string(),
+    );
+    typed(
+        "incompatible_disable_transitions_on",
+        list(&s.incompatible_disable_transitions_on),
+        list(&d.incompatible_disable_transitions_on),
+    );
+    typed(
+        "experimental_starlark_types",
+        list(&s.experimental_starlark_types_allowed_paths),
+        list(&d.experimental_starlark_types_allowed_paths),
+    );
+    // The TreeMap's order: the keys' names, with their prefixes.
+    map.sort();
+    let entries: Vec<String> = map
+        .iter()
+        .map(|(key, value)| {
+            let key = key.strip_prefix(['+', '-']).unwrap_or(key);
+            format!("{key}={value}")
+        })
+        .collect();
+    format!("StarlarkSemantics{{{}}}", entries.join(", "))
+}
+
+#[cfg(test)]
+mod starlark_semantics_tests {
+    use super::starlark_semantics_to_string;
+
+    /// The default semantics: the oracle's `dump --skyframe=value` of
+    /// `PRECOMPUTED:starlark_semantics` without flags.
+    #[test]
+    fn default_semantics_print_as_java() {
+        assert_eq!(
+            starlark_semantics_to_string(&blaze_starlark::StarlarkSemantics::default()),
+            "StarlarkSemantics{internal_bazel_only_utf_8_byte_strings=true}"
+        );
+    }
+
+    /// Non-default flags: the oracle's `dump --skyframe=value` after a build with these flags
+    /// (`+` keys before `-` keys before the typed ones, prefixes dropped).
+    #[test]
+    fn non_default_semantics_print_as_java() {
+        let flags: std::collections::BTreeMap<String, String> = [
+            ("incompatible_disallow_empty_glob", "false"),
+            ("experimental_builtins_injection_override", "+a,-b"),
+            ("nested_set_depth_limit", "7"),
+            ("incompatible_enforce_starlark_utf8", "error"),
+            ("experimental_starlark_types_allowed_paths", "//a,//b"),
+            ("internal_starlark_utf_8_byte_strings", "false"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+        let semantics = blaze_starlark::StarlarkSemantics::from_flags(&flags).unwrap();
+        assert_eq!(
+            starlark_semantics_to_string(&semantics),
+            "StarlarkSemantics{incompatible_disallow_empty_glob=false, \
+             experimental_builtins_injection_override=[+a, -b], experimental_starlark_types=[//a, \
+             //b], incompatible_enforce_starlark_utf8=ERROR, nested_set_depth_limit=7}"
+        );
+    }
+}
+
+/// `System.identityHashCode`: Java assigns it per object and per run (it differs between runs of
+/// the same build); Blaze derives it from the object's address, as `AliasConfiguredTarget`'s
+/// port does (blaze_analysis configuredtargets), so it is fixed for the object's life and
+/// differs between objects.
+// Java (JDK): java/lang/Object.java Object.hashCode
+fn identity_hash_code(address: *const ()) -> u32 {
+    let address = address as usize as u64;
+    ((address >> 4) ^ (address >> 36)) as u32 & 0x7fff_ffff
 }

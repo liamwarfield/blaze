@@ -147,8 +147,7 @@ impl SpawnStrategyRegistry {
         mnemonic_to_local_dynamic_strategies: IndexMap<String, Vec<Arc<dyn SpawnStrategy>>>,
         remote_local_fallback_strategy: Option<Arc<dyn SpawnStrategy>>,
     ) -> SpawnStrategyRegistry {
-        // PORT: skipped, tracing (Java log).
-        SpawnStrategyRegistry {
+        let registry = SpawnStrategyRegistry {
             mnemonic_to_strategies,
             strategy_regex_filter,
             strategy_platform_filter,
@@ -156,7 +155,97 @@ impl SpawnStrategyRegistry {
             mnemonic_to_remote_dynamic_strategies,
             mnemonic_to_local_dynamic_strategies,
             remote_local_fallback_strategy,
+        };
+        // `%s` of Guava's collections: a list is `[a, b]`, a (multi)map `{k=[a, b], ...}`; each
+        // strategy prints its `toString()`.
+        fn list(strategies: &[Arc<dyn SpawnStrategy>]) -> String {
+            format!(
+                "[{}]",
+                strategies
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
         }
+        fn multimap<K: std::fmt::Display>(entries: impl Iterator<Item = (K, String)>) -> String {
+            format!(
+                "{{{}}}",
+                entries
+                    .map(|(k, v)| format!("{k}={v}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        }
+        let log = |message: String| {
+            blaze_util::server_logger::info(
+                "com.google.devtools.build.lib.exec.SpawnStrategyRegistry",
+                "<init>",
+                &message,
+            )
+        };
+        log(format!(
+            "Default strategies: {}",
+            list(&registry.default_strategies)
+        ));
+        // StrategyRegexFilter.toString(): filterToStrategies.toString().
+        log(format!(
+            "Regex filter strategies: {}",
+            multimap(
+                registry
+                    .strategy_regex_filter
+                    .filter_to_strategies
+                    .iter()
+                    .map(|(f, v)| (f.to_string(), list(v)))
+            )
+        ));
+        // StrategyPlatformFilter.toString(): platformToStrategies.toString().
+        log(format!(
+            "Platform filter strategies: {}",
+            multimap(
+                registry
+                    .strategy_platform_filter
+                    .platform_to_strategies
+                    .iter()
+                    .map(|(l, v)| (l.to_string(), list(v)))
+            )
+        ));
+        log(format!(
+            "Mnemonic strategies: {}",
+            multimap(
+                registry
+                    .mnemonic_to_strategies
+                    .iter()
+                    .map(|(m, v)| (m.clone(), list(v)))
+            )
+        ));
+        log(format!(
+            "Remote strategies: {}",
+            multimap(
+                registry
+                    .mnemonic_to_remote_dynamic_strategies
+                    .iter()
+                    .map(|(m, v)| (m.clone(), list(v)))
+            )
+        ));
+        log(format!(
+            "Local strategies: {}",
+            multimap(
+                registry
+                    .mnemonic_to_local_dynamic_strategies
+                    .iter()
+                    .map(|(m, v)| (m.clone(), list(v)))
+            )
+        ));
+        log(format!(
+            "Fallback strategies: {}",
+            registry
+                .remote_local_fallback_strategy
+                .as_ref()
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| "null".to_owned())
+        ));
+        registry
     }
 
     /// Returns the strategies applying to the given spawn, in priority order.

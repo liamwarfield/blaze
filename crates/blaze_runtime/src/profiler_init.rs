@@ -112,9 +112,77 @@ impl LocalInstrumentationOutput {
     }
 }
 
+/// Used when instrumentation output is uploaded as a build event artifact while it is written
+/// (`--experimental_stream_log_file_uploads`).
+///
+/// The uploader is `newUploader(env, bepOptions.buildEventUploadStrategy)`: when the profiler
+/// starts, before the modules' `beforeCommand`, every strategy gives a
+/// `LocalFilesArtifactUploader` (RemoteModule's "remote" factory delegates to it until its
+/// `beforeCommand` sets the remote one; an unknown strategy selects the local factory), whose
+/// `startUpload` is the interface default, `EMPTY_UPLOAD`: a null output stream and a URI future
+/// that failed with `IOException("No available uploader")`.
+// Java: com/google/devtools/build/lib/runtime/BuildEventArtifactInstrumentationOutput.java:30 BuildEventArtifactInstrumentationOutput
+// Java: com/google/devtools/build/lib/buildeventstream/BuildEventArtifactUploader.java:64 BuildEventArtifactUploader.startUpload
+pub struct BuildEventArtifactInstrumentationOutput {
+    name: String,
+}
+
+impl BuildEventArtifactInstrumentationOutput {
+    // Java: com/google/devtools/build/lib/runtime/BuildEventArtifactInstrumentationOutput.java:35 BuildEventArtifactInstrumentationOutput.<init>
+    pub fn new(name: impl Into<String>) -> Self {
+        BuildEventArtifactInstrumentationOutput { name: name.into() }
+    }
+
+    /// `buildToolLogCollection.addUriFuture(name, uploadContext.uriFuture())`.
+    // Java: com/google/devtools/build/lib/runtime/BuildEventArtifactInstrumentationOutput.java:42 BuildEventArtifactInstrumentationOutput.publish
+    pub fn publish(
+        &self,
+        build_tool_log_collection: &mut blaze_buildtool::buildtool::build_result::BuildToolLogCollection,
+    ) {
+        // EMPTY_UPLOAD.uriFuture(): Futures.immediateFailedFuture(new IOException("No available
+        // uploader")).
+        build_tool_log_collection.add_failed_uri_future(&self.name, "No available uploader");
+    }
+
+    /// `uploadContext = uploader.startUpload(LocalFileType.LOG, null)`; its output stream
+    /// (`ByteStreams.nullOutputStream()`).
+    // Java: com/google/devtools/build/lib/runtime/BuildEventArtifactInstrumentationOutput.java:48 BuildEventArtifactInstrumentationOutput.createOutputStream
+    pub fn create_output_stream(&self) -> io::Result<Box<dyn io::Write + Send>> {
+        Ok(Box::new(io::sink()))
+    }
+}
+
+/// `InstrumentationOutput`: where an instrumentation output (the profile) goes.
+// Java: com/google/devtools/build/lib/runtime/InstrumentationOutput.java:22 InstrumentationOutput
+pub enum InstrumentationOutput {
+    Local(LocalInstrumentationOutput),
+    BuildEventArtifact(BuildEventArtifactInstrumentationOutput),
+}
+
+impl InstrumentationOutput {
+    // Java: com/google/devtools/build/lib/runtime/InstrumentationOutput.java:24 InstrumentationOutput.publish
+    pub fn publish(
+        &self,
+        build_tool_log_collection: &mut blaze_buildtool::buildtool::build_result::BuildToolLogCollection,
+    ) {
+        match self {
+            InstrumentationOutput::Local(o) => o.publish(build_tool_log_collection),
+            InstrumentationOutput::BuildEventArtifact(o) => o.publish(build_tool_log_collection),
+        }
+    }
+
+    // Java: com/google/devtools/build/lib/runtime/InstrumentationOutput.java:27 InstrumentationOutput.createOutputStream
+    pub fn create_output_stream(&self) -> io::Result<Box<dyn io::Write + Send>> {
+        match self {
+            InstrumentationOutput::Local(o) => o.create_output_stream(),
+            InstrumentationOutput::BuildEventArtifact(o) => o.create_output_stream(),
+        }
+    }
+}
+
 // The callers build each output with `LocalInstrumentationOutput::new` (all six fields; `name`
 // and `path` are the parameters Builder.build checks for null). Bazel's InstrumentationOutputFactory
-// holds only the local builder, the BEP artifact builder (unported, behind
+// holds only the local builder, the BEP artifact builder (behind
 // --experimental_stream_log_file_uploads) and no redirect builder, so the factory's methods are
 // inlined where they are called (see `init_profiler` and the command log in bazel_modules.rs).
 // PORT: skipped, see above: LocalInstrumentationOutput.Builder.setName, LocalInstrumentationOutput.Builder.setPath, LocalInstrumentationOutput.Builder.setConvenienceName, LocalInstrumentationOutput.Builder.setAppend, LocalInstrumentationOutput.Builder.setInternal, LocalInstrumentationOutput.Builder.setCreateParent, LocalInstrumentationOutput.Builder.build
@@ -125,12 +193,12 @@ impl LocalInstrumentationOutput {
 // Java: com/google/devtools/build/lib/buildtool/buildevent/ProfilerStartedEvent.java:21 ProfilerStartedEvent
 #[derive(Clone, Default)]
 pub struct ProfilerStartedEvent {
-    profile: Option<Arc<LocalInstrumentationOutput>>,
+    profile: Option<Arc<InstrumentationOutput>>,
 }
 
 impl ProfilerStartedEvent {
     // Java: com/google/devtools/build/lib/buildtool/buildevent/ProfilerStartedEvent.java:29 ProfilerStartedEvent.getProfile
-    pub fn get_profile(&self) -> Option<&Arc<LocalInstrumentationOutput>> {
+    pub fn get_profile(&self) -> Option<&Arc<InstrumentationOutput>> {
         self.profile.as_ref()
     }
 }
@@ -189,7 +257,11 @@ pub fn stop_and_clear_current() -> Option<String> {
         Profiler::instance()
             .stop()
             .and_then(|()| match profiler_started_event.get_profile() {
-                Some(profile) => profile.make_convenience_link(),
+                // `getProfile() instanceof LocalInstrumentationOutput profile`.
+                Some(profile) => match profile.as_ref() {
+                    InstrumentationOutput::Local(profile) => profile.make_convenience_link(),
+                    InstrumentationOutput::BuildEventArtifact(_) => Ok(()),
+                },
                 None => Ok(()),
             });
     if let Err(e) = result {
@@ -245,9 +317,8 @@ pub fn tracer_enabled(
 
 /// Configure profiling based on the provided options.
 ///
-/// PORT: `--experimental_stream_log_file_uploads` (a build event artifact as the profile) and
-/// `--redirect_local_instrumentation_output_writes` with a redirecting builder (Bazel has none;
-/// it warns and writes locally, as here) are the other destinations.
+/// `--redirect_local_instrumentation_output_writes` with a redirecting builder: Bazel has none;
+/// it warns and writes locally, as here.
 // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:360 BlazeRuntime.initProfiler
 pub fn init_profiler(
     tracer_enabled: bool,
@@ -266,7 +337,7 @@ pub fn init_profiler(
     let mut record_full_profiler_data = command_options.record_full_profiler_data;
     let mut profiled_tasks_builder = ProfilerTaskSet::empty();
     let mut format = Format::JSON_TRACE_FILE_FORMAT;
-    let mut profile: Option<Arc<LocalInstrumentationOutput>> = None;
+    let mut profile: Option<Arc<InstrumentationOutput>> = None;
     let result: io::Result<()> = (|| {
         if tracer_enabled {
             match &command_options.profile_path {
@@ -277,10 +348,12 @@ pub fn init_profiler(
                         .as_ref()
                         .is_some_and(|o| o.streaming_log_file_uploads)
                     {
-                        blaze_util::unported!(
-                            "InstrumentationOutputFactory.createBuildEventArtifactInstrumentationOutput",
-                            "--experimental_stream_log_file_uploads"
-                        );
+                        // createBuildEventArtifactInstrumentationOutput(profileName,
+                        // newUploader(env, bepOptions.buildEventUploadStrategy)).
+                        // Java: com/google/devtools/build/lib/runtime/InstrumentationOutputFactory.java:180 InstrumentationOutputFactory.createBuildEventArtifactInstrumentationOutput
+                        profile = Some(Arc::new(InstrumentationOutput::BuildEventArtifact(
+                            BuildEventArtifactInstrumentationOutput::new(profile_name),
+                        )));
                     } else if command_options.redirect_local_instrumentation_output_writes {
                         // InstrumentationOutputFactory.createInstrumentationOutput(profileName,
                         // PathFragment.create(profileName), OUTPUT_BASE, env, eventHandler,
@@ -290,13 +363,15 @@ pub fn init_profiler(
                             "Redirecting to write Instrumentation Output on a different machine \
                              is not supported. Defaulting to writing output locally.",
                         ));
-                        profile = Some(Arc::new(LocalInstrumentationOutput::new(
-                            profile_name,
-                            env.get_output_base().get_relative_str(profile_name),
-                            None,
-                            None,
-                            None,
-                            false,
+                        profile = Some(Arc::new(InstrumentationOutput::Local(
+                            LocalInstrumentationOutput::new(
+                                profile_name,
+                                env.get_output_base().get_relative_str(profile_name),
+                                None,
+                                None,
+                                None,
+                                false,
+                            ),
                         )));
                     } else {
                         let profile_path = manage_profiles(
@@ -307,13 +382,15 @@ pub fn init_profiler(
                         // createLocalOutputWithConvenientName(profileName, profilePath,
                         // profileName).
                         // Java: com/google/devtools/build/lib/runtime/InstrumentationOutputFactory.java:65 InstrumentationOutputFactory.createLocalOutputWithConvenientName
-                        profile = Some(Arc::new(LocalInstrumentationOutput::new(
-                            profile_name,
-                            profile_path,
-                            Some(profile_name.to_string()),
-                            None,
-                            None,
-                            false,
+                        profile = Some(Arc::new(InstrumentationOutput::Local(
+                            LocalInstrumentationOutput::new(
+                                profile_name,
+                                profile_path,
+                                Some(profile_name.to_string()),
+                                None,
+                                None,
+                                false,
+                            ),
                         )));
                     }
                 }
@@ -332,23 +409,28 @@ pub fn init_profiler(
                              is not supported. Defaulting to writing output locally.",
                         ));
                     }
+                    // WORKSPACE_OR_HOME -> env.getWorkspace(), null outside a workspace: Java
+                    // crashes (exit 37) calling getRelative on it.
+                    // Java: com/google/devtools/build/lib/runtime/InstrumentationOutputFactory.java:169 InstrumentationOutputFactory.createInstrumentationOutput
                     let base = match env.get_workspace() {
                         Some(w) => w.clone(),
-                        None => blaze_util::unported!(
-                            "InstrumentationOutputFactory.createInstrumentationOutput (no workspace: home directory)"
+                        None => panic!(
+                            "java.lang.NullPointerException: Cannot invoke \"com.google.devtools.build.lib.vfs.Path.getRelative(com.google.devtools.build.lib.vfs.PathFragment)\""
                         ),
                     };
-                    profile = Some(Arc::new(LocalInstrumentationOutput::new(
-                        if format == Format::JSON_TRACE_FILE_COMPRESSED_FORMAT {
-                            "command.profile.gz"
-                        } else {
-                            "command.profile.json"
-                        },
-                        base.get_relative(profile_path),
-                        None,
-                        Some(false),
-                        Some(true),
-                        false,
+                    profile = Some(Arc::new(InstrumentationOutput::Local(
+                        LocalInstrumentationOutput::new(
+                            if format == Format::JSON_TRACE_FILE_COMPRESSED_FORMAT {
+                                "command.profile.gz"
+                            } else {
+                                "command.profile.json"
+                            },
+                            base.get_relative(profile_path),
+                            None,
+                            Some(false),
+                            Some(true),
+                            false,
+                        ),
                     )));
                 }
             }

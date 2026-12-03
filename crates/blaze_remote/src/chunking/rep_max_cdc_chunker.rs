@@ -95,6 +95,9 @@ impl ContentDefinedChunker for RepMaxCdcChunker {
             if chunk_size == 0 {
                 break;
             }
+            // digestUtil.compute(session.buffer(), session.chunkOffset(), chunkSize)
+            // Java: com/google/devtools/build/lib/remote/chunking/RepMaxCdcChunker.java:181 RepMaxCdcChunker.ChunkingSession.buffer
+            // Java: com/google/devtools/build/lib/remote/chunking/RepMaxCdcChunker.java:185 RepMaxCdcChunker.ChunkingSession.chunkOffset
             let offset = session.buf_start;
             digests.push(
                 self.digest_util

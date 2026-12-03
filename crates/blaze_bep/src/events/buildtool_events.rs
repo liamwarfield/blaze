@@ -72,6 +72,7 @@ impl BuildStartingEvent {
 }
 
 // PORT: skipped, no reader in Bazel: BuildStartingEvent.outputFileSystem, BuildStartingEvent.usesInMemoryFileSystem
+// PORT: skipped, it only names the file system for `BuildStartingEvent.outputFileSystem`, which has no reader (above): RemoteOutputService.getFileSystemName
 // PORT: skipped, test-only factory (@VisibleForTesting; tests build the data directly): BuildStartingEvent.create
 
 impl BuildEvent for BuildStartingEvent {

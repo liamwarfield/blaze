@@ -117,6 +117,9 @@ pub struct ExecutionToolConfig {
     /// Bazel's built-in modules, whose contexts the execution tool registers itself).
     pub module_action_context_registrations:
         Vec<blaze_exec::exec::executor_setup::ModuleActionContextRegistration>,
+    /// The runtime's `BugReporter` (`runtime.getBugReporter()`, which the executor's rewind
+    /// strategy reports through); `None` is `BugReporter.defaultInstance()`.
+    pub bug_reporter: Option<Arc<dyn blaze_util::bug_report::BugReporter>>,
 }
 
 /// `BuildSummaryStatsModule` + the `UiStateTracker` counters, as an event-bus subscriber.
@@ -311,6 +314,15 @@ impl EventBus for ExecutionEventCollector {
                 .record_action_cache_stats(e.as_proto().hits);
         } else if let Some(e) = downcast_event::<TargetCompleteEvent>(&event) {
             self.target_complete_events.lock().push(e.clone());
+        } else if downcast_event::<crate::buildtool::buildevent::ExecutionStartingEvent>(&event)
+            .is_some()
+        {
+            // Java: com/google/devtools/build/lib/runtime/BuildSummaryStatsModule.java:104 BuildSummaryStatsModule.executionPhaseStarting
+            // PORT: Blaze's path without merged analysis and execution also evaluates
+            // BuildDriverKeys, which post TopLevelTargetPendingExecutionEvents that Java posts only
+            // with Skymeld; the flag keeps them from moving the start marked here.
+            self.execution_started.store(true, Ordering::SeqCst);
+            self.mark_execution_phase_started();
         } else if downcast_event::<TopLevelTargetPendingExecutionEvent>(&event).is_some() {
             // Skymeld-specific marking of the start of execution. Multiple instances of this
             // event might be fired during the build, but we make sure to only mark the start of
@@ -437,6 +449,16 @@ impl PreparedExecution {
             if total_cache_check_semaphore_wait_millis > 0 {
                 builder.cache_check_semaphore_wait_time_in_ms =
                     total_cache_check_semaphore_wait_millis as u64;
+                // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:987 ExecutionTool.saveActionCache
+                // `%,d`: grouped with commas (the server's default locale, en_US).
+                blaze_util::server_logger::info(
+                    "com.google.devtools.build.lib.buildtool.ExecutionTool",
+                    "saveActionCache",
+                    &format!(
+                        "Total action cache check semaphore wait time: {} ms",
+                        group_thousands(total_cache_check_semaphore_wait_millis as i64)
+                    ),
+                );
             }
 
             let start = Instant::now();
@@ -450,6 +472,17 @@ impl PreparedExecution {
                 }
             }
             builder.save_time_in_ms = start.elapsed().as_millis() as u64;
+            // GoogleAutoProfilerUtils.profiledAndLogged("Saving action cache", INFO): logged when
+            // the profiler closes, under the caller's log site.
+            // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:994 ExecutionTool.saveActionCache
+            blaze_util::server_logger::info(
+                "com.google.devtools.build.lib.buildtool.ExecutionTool",
+                "saveActionCache",
+                &format!(
+                    "Spent {} milliseconds doing Saving action cache",
+                    start.elapsed().as_millis()
+                ),
+            );
         }
         reporter.post(Arc::new(PostableActionCacheStats::new(builder)));
     }
@@ -659,6 +692,7 @@ pub fn prepare_for_execution_with_action_cache(
     // Java: com/google/devtools/build/lib/runtime/NoSpawnCacheModule.java:25 NoSpawnCacheModule.registerActionContexts
     contexts.spawn_cache = Some(blaze_exec::exec::action_execution_context::no_cache());
     {
+        let no_cache = contexts.spawn_cache.clone();
         let mut spawn_cache = contexts.spawn_cache.take();
         let mut registered = Vec::new();
         config
@@ -666,6 +700,18 @@ pub fn prepare_for_execution_with_action_cache(
             .register_action_contexts(&mut spawn_cache, &mut |type_id, ctx| {
                 registered.push((type_id, ctx))
             });
+        // The SpawnCache registration's Java names: NoSpawnCacheModule's `SpawnCache.NO_CACHE`
+        // (an anonymous class: its simple name is empty), or RemoteModule's RemoteSpawnCache.
+        // PORT: without remote options Java's RemoteModule still registers a placeholder
+        // RemoteSpawnCache (RemoteModule.java:528, createForPlaceholder); Blaze keeps NO_CACHE.
+        let replaced = match (&no_cache, &spawn_cache) {
+            (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
+            _ => true,
+        };
+        contexts.note_java_registration(
+            "interface com.google.devtools.build.lib.exec.SpawnCache",
+            if replaced { "RemoteSpawnCache" } else { "" },
+        );
         contexts.spawn_cache = spawn_cache;
         for (type_id, ctx) in registered {
             contexts.register_raw(type_id, ctx);
@@ -681,6 +727,19 @@ pub fn prepare_for_execution_with_action_cache(
         );
     }
     register_contexts(&mut contexts, &env);
+    // ExecutionTool registers the spawn strategy registry under its three identifying types.
+    if contexts.spawn_strategy_registry.is_some() {
+        for identifying_type in [
+            "class com.google.devtools.build.lib.exec.SpawnStrategyRegistry",
+            "interface com.google.devtools.build.lib.actions.DynamicStrategyRegistry",
+            "interface com.google.devtools.build.lib.exec.RemoteLocalFallbackRegistry",
+        ] {
+            contexts.note_java_registration(identifying_type, "SpawnStrategyRegistry");
+        }
+    }
+    // BlazeExecutor's constructor logs the registry.
+    // Java: com/google/devtools/build/lib/exec/BlazeExecutor.java:78 BlazeExecutor.<init>
+    contexts.log_action_contexts();
     let mut executor = SkyframeActionExecutor::new(SkyframeActionExecutorConfig {
         exec_root: config.exec_root.clone(),
         action_out_dir,
@@ -716,6 +775,9 @@ pub fn prepare_for_execution_with_action_cache(
     })
     .with_show_subcommands(show_subcommands)
     .with_lost_inputs_policy(config.remote.lost_inputs_policy.clone());
+    if let Some(bug_reporter) = &config.bug_reporter {
+        executor = executor.with_bug_reporter(bug_reporter.clone());
+    }
     if let Some(output_filter) = &config.output_filter {
         executor = executor.with_output_filter(output_filter.clone());
     }
@@ -860,6 +922,8 @@ fn get_or_load_action_cache(
     output_base: &Path,
     reporter: &dyn ExtendedEventHandler,
 ) -> Result<Arc<dyn ActionCache>, String> {
+    // try (AutoProfiler p = profiledAndLogged("Loading action cache", ProfilerTask.INFO))
+    let _logged = LoadingActionCacheLogged(Instant::now());
     match CompactPersistentActionCache::create(
         &output_base.get_child("action_cache"),
         &output_base.get_child("action_cache.bad"),
@@ -1034,6 +1098,25 @@ pub fn report_build_summary_stats(
         reporter.post(Arc::new(CriticalPathEvent::new(critical_path.clone())));
         items.push(critical_path.to_string_summary_no_remote());
         *collector.critical_path_tool_log.lock() = Some(critical_path.to_string());
+        // Java: com/google/devtools/build/lib/runtime/BuildSummaryStatsModule.java:179 BuildSummaryStatsModule.buildComplete
+        blaze_util::server_logger::info(
+            "com.google.devtools.build.lib.runtime.BuildSummaryStatsModule",
+            "buildComplete",
+            &critical_path.to_string(),
+        );
+        blaze_util::server_logger::info(
+            "com.google.devtools.build.lib.runtime.BuildSummaryStatsModule",
+            "buildComplete",
+            &format!(
+                "Slowest actions:\n  {}",
+                critical_path_computer
+                    .get_slowest_components()
+                    .iter()
+                    .map(|c| c.to_string())
+                    .collect::<Vec<_>>()
+                    .join("\n  ")
+            ),
+        );
         // We reverse the critical path because the profiler expect events ordered by the time
         // when the actions were executed while critical path computation is stored in the
         // reverse way.
@@ -1073,6 +1156,12 @@ pub fn report_build_summary_stats(
             java_format_fixed(overhead_time as f64 / 1000.0, 2),
             java_format_fixed(execution_time as f64 / 1000.0, 2)
         )));
+        // Java: com/google/devtools/build/lib/runtime/BuildSummaryStatsModule.java:236 BuildSummaryStatsModule.buildComplete
+        blaze_util::server_logger::info(
+            "com.google.devtools.build.lib.runtime.BuildSummaryStatsModule",
+            "buildComplete",
+            &format!("Stats summary: {}", items.join(", ")),
+        );
     } else {
         reporter.handle(&Event::info(items.join(", ")));
         reporter.handle(&Event::info(spawn_summary_string));
@@ -1117,4 +1206,34 @@ pub fn build_complete_event(
 // Java: com/google/devtools/build/lib/runtime/UiStateTracker.java:512 UiStateTracker.pluralize
 fn pluralize(noun: &str, count: i32) -> String {
     format!("{}{}", noun, if count == 1 { "" } else { "s" })
+}
+
+/// The log record of `profiledAndLogged("Loading action cache", ...)` when the try block ends.
+struct LoadingActionCacheLogged(Instant);
+
+impl Drop for LoadingActionCacheLogged {
+    // Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:389 BlazeWorkspace.getOrLoadPersistentActionCache
+    fn drop(&mut self) {
+        blaze_util::server_logger::info(
+            "com.google.devtools.build.lib.runtime.BlazeWorkspace",
+            "getOrLoadPersistentActionCache",
+            &format!(
+                "Spent {} milliseconds doing Loading action cache",
+                self.0.elapsed().as_millis()
+            ),
+        );
+    }
+}
+
+/// `String.format("%,d", n)` in the en_US locale.
+fn group_thousands(n: i64) -> String {
+    let digits = n.unsigned_abs().to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    if n < 0 { format!("-{out}") } else { out }
 }

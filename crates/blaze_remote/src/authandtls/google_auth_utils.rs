@@ -114,6 +114,8 @@ fn failed_to_connect(target_url: &str, message: impl std::fmt::Display) -> io::E
 /// PORT: Java's `executor` parameter has no counterpart (the calls run on
 /// `crate::runtime::runtime()`).
 // Java: com/google/devtools/build/lib/authandtls/GoogleAuthUtils.java:74 GoogleAuthUtils.newChannel
+// `RemoteModule`'s `ChannelFactory` (`GoogleAuthUtils::newChannel`, the only one outside tests):
+// Java: com/google/devtools/build/lib/remote/ChannelFactory.java:25 ChannelFactory.newChannel
 pub fn new_channel(
     target: &str,
     proxy: Option<&str>,

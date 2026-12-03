@@ -50,6 +50,12 @@ impl ConfiguredTargetValue {
     }
 
     // Java: com/google/devtools/build/lib/skyframe/ConfiguredTargetValue.java:28 ConfiguredTargetValue.getConfiguredTarget
+    // getConfiguredObject() is getConfiguredTarget().
+    // Java: com/google/devtools/build/lib/analysis/ConfiguredTargetValue.java:45 ConfiguredTargetValue.getConfiguredObject
+    // `clear` serves --discard_analysis_cache on values kept in the graph (the incremental
+    // state's); `getTargetData` is non-null only for remotely cached targets.
+    // PORT: skipped, incremental: ConfiguredTargetValue.clear
+    // PORT: skipped, remote analysis caching (out of scope): ConfiguredTargetValue.getTargetData
     pub fn get_configured_target(&self) -> &ConfiguredTarget {
         &self.configured_target
     }

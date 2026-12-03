@@ -2602,8 +2602,12 @@ impl ExecutableAction for CppCompileAction {
         }
 
         if self.should_parse_show_includes() {
-            // PORT: /showIncludes parsing (ShowIncludesFilter over a child FileOutErr) is used
-            // with MSVC only.
+            // Not needed on Linux: /showIncludes parsing (ShowIncludesFilter over a child
+            // FileOutErr) is MSVC's. shouldParseShowIncludes is the feature
+            // `parse_showincludes` (CppRuleClasses.PARSE_SHOWINCLUDES), which only the Windows
+            // toolchain configurations of rules_cc 0.2.17 define
+            // (cc/private/toolchain/windows_cc_toolchain_config.bzl, BUILD.windows.tpl,
+            // windows_cc_configure.bzl); Blaze targets Linux x86-64.
             blaze_util::unported!(
                 "CppCompileAction.execute",
                 "parse_showincludes (ShowIncludesFilter, FileOutErr.childOutErr)"

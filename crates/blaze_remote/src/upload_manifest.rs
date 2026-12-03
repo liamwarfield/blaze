@@ -837,6 +837,7 @@ impl<'m> DirectoryBuilder<'m> {
     /// Returns a `Tree` message in wire format describing the directory contents, obeying the
     /// requirements of the `OutputDirectory.is_topologically_sorted` field.
     // Java: com/google/devtools/build/lib/remote/UploadManifest.java:416 DirectoryBuilder.build
+    // PORT: skipped, the tree walk's `IOException` is an `io::Error` returned through the walk, so it needs no unchecked wrapper: UploadManifest.WrappedException.<init>, UploadManifest.WrappedException.unwrap
     fn build(mut self) -> Result<Vec<u8>, SpawnCacheError> {
         // Collect directory entries (subdirectories, files, symlinks).
         self.queue

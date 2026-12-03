@@ -171,7 +171,11 @@ impl<'v> StarlarkValue<'v> for IncompatiblePlatformProvider {
         Ok(())
     }
 
+    // Java: com/google/devtools/build/lib/analysis/IncompatiblePlatformProvider.java:79 IncompatiblePlatformProvider.getProvider
+    // PORT: skipped, no caller at the pin: IncompatiblePlatformProvider.incompatibleDueToConfigSettings
     fn provide(&'v self, demand: &mut Demand<'_, 'v>) {
         demand.provide_value(InfoProviderKey(INCOMPATIBLE_PLATFORM_PROVIDER.key()));
+        // Java: com/google/devtools/build/lib/analysis/IncompatiblePlatformProvider.java:135 IncompatiblePlatformProvider.isImmutable (true: a depset element)
+        demand.provide_value(blaze_starlark::structs::DeeplyImmutable);
     }
 }

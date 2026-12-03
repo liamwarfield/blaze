@@ -416,97 +416,23 @@ pub fn java_string_hash_code(s: &str) -> i32 {
 }
 
 /// The iteration order of a `java.util.HashMap<String, V>` created with `new HashMap<>()`
-/// after `put`ting `keys` in order: a simulation of `HashMap.putVal` and `HashMap.resize` (table
-/// of 16 buckets allocated on the first put, load factor 0.75, bucket index
-/// `(n - 1) & (h ^ (h >>> 16))`, new entries appended to their bucket's chain, a put of a present
-/// key changing nothing, a resize splitting each chain into its "lo" and "hi" halves in order,
-/// and the resize `treeifyBin` does instead of treeifying while the table is smaller than 64).
-/// Iteration walks the buckets in ascending order and each chain in order.
-///
-/// A chain of more than 8 entries in a table of 64 or more buckets becomes a red-black tree
-/// (`TreeNode`), whose iteration order is not ported: `unported!`.
+/// after `put`ting `keys` in order (a put of a present key changes nothing): the shared port of
+/// `HashMap` (`blaze_util::java_hash_map`, tree bins included). The keys' `String.hashCode()` is
+/// [`java_string_hash_code`]'s (UTF-16 units; an internal string's Latin-1 chars).
 // PORT: java-hash-order.
-// Java: java/util/HashMap.java HashMap.hash, HashMap.putVal, HashMap.resize, HashMap.treeifyBin
+// Java: java/util/HashMap.java HashMap.putVal
 pub fn java_hash_map_order<K: AsRef<str> + Clone>(keys: &[K]) -> Vec<K> {
-    // Java: java/util/HashMap.java HashMap.TREEIFY_THRESHOLD
-    const TREEIFY_THRESHOLD: usize = 8;
-    // Java: java/util/HashMap.java HashMap.MIN_TREEIFY_CAPACITY
-    const MIN_TREEIFY_CAPACITY: usize = 64;
-    // Java: java/util/HashMap.java HashMap.DEFAULT_INITIAL_CAPACITY
-    const DEFAULT_INITIAL_CAPACITY: usize = 16;
-
-    // Java: java/util/HashMap.java HashMap.hash
-    fn hash(s: &str) -> u32 {
-        let h = java_string_hash_code(s) as u32;
-        h ^ (h >> 16)
-    }
-
-    // Java: java/util/HashMap.java HashMap.resize
-    fn resize<K>(table: &mut Vec<Vec<(u32, K)>>, threshold: &mut usize) {
-        let old_cap = table.len();
-        if old_cap == 0 {
-            // zero initial threshold signifies using defaults
-            *threshold = DEFAULT_INITIAL_CAPACITY * 3 / 4;
-            table.resize_with(DEFAULT_INITIAL_CAPACITY, Vec::new);
-            return;
-        }
-        let new_cap = old_cap << 1;
-        // double threshold
-        *threshold <<= 1;
-        let old_tab = std::mem::take(table);
-        table.resize_with(new_cap, Vec::new);
-        for (j, bin) in old_tab.into_iter().enumerate() {
-            // preserve order
-            for (h, k) in bin {
-                if (h as usize) & old_cap == 0 {
-                    table[j].push((h, k));
-                } else {
-                    table[j + old_cap].push((h, k));
-                }
-            }
-        }
-    }
-
-    let mut table: Vec<Vec<(u32, K)>> = Vec::new();
-    let mut threshold: usize = 0;
-    let mut size: usize = 0;
+    let mut table: blaze_util::java_hash_map::JavaHashTable<
+        blaze_util::java_hash_map::JavaStringKey,
+        K,
+    > = blaze_util::java_hash_map::JavaHashTable::new();
     for key in keys {
-        let h = hash(key.as_ref());
-        if table.is_empty() {
-            resize(&mut table, &mut threshold);
-        }
-        let n = table.len();
-        let i = (n - 1) & (h as usize);
-        if table[i]
-            .iter()
-            .any(|(eh, ek)| *eh == h && ek.as_ref() == key.as_ref())
-        {
-            // existing mapping for key: only the value is replaced
-            continue;
-        }
-        table[i].push((h, key.clone()));
-        // Java: `if (binCount >= TREEIFY_THRESHOLD - 1) treeifyBin(tab, hash);` when the new node
-        // is appended behind 8 or more others.
-        if table[i].len() > TREEIFY_THRESHOLD {
-            if n < MIN_TREEIFY_CAPACITY {
-                resize(&mut table, &mut threshold);
-            } else {
-                blaze_util::unported!(
-                    "HashMap.treeifyBin (iteration order of a treeified bucket)",
-                    "{}",
-                    key.as_ref()
-                );
-            }
-        }
-        size += 1;
-        if size > threshold {
-            resize(&mut table, &mut threshold);
+        let string_key = blaze_util::java_hash_map::JavaStringKey(key.as_ref().to_owned());
+        if !table.contains_key(&string_key) {
+            table.put(string_key, key.clone());
         }
     }
-    table
-        .into_iter()
-        .flat_map(|bin| bin.into_iter().map(|(_, k)| k))
-        .collect()
+    table.iter().map(|(_, k)| k.clone()).collect()
 }
 
 #[cfg(test)]

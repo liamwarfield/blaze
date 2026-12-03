@@ -20,6 +20,7 @@ pub const DEFAULT_MIN_FAIL_COUNT_TO_COMPUTE_FAILURE_RATE: i32 = 12;
 /// * `remote_options`: the configuration for the CircuitBreaker implementation.
 ///
 /// Returns an instance of CircuitBreaker.
+// PORT: skipped, a utility class's private constructor: CircuitBreakerFactory.<init>
 // Java: com/google/devtools/build/lib/remote/circuitbreaker/CircuitBreakerFactory.java:34 CircuitBreakerFactory.createCircuitBreaker
 pub fn create_circuit_breaker(remote_options: &RemoteOptions) -> Arc<dyn CircuitBreaker> {
     if remote_options.circuit_breaker_strategy == Some(CircuitBreakerStrategy::FAILURE) {
