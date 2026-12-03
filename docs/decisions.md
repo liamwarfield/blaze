@@ -1175,3 +1175,15 @@ Each entry: date, decision, why, who decided.
   out by the plan of 2026-11-19, is ported after all (as action rewinding was); until the
   port lands its flags must fail loudly when set. The debugger fixer reports R3-1 fixed (the
   reviewer's probe byte-identical to the oracle's). Root.
+- 2026-12-03, 15:58. The rewinding thread reports EV-2 fixed (the registering thread
+  reads the dep's state when it reaches it and returns when the dep was finished and rewound
+  again) and a second engine bug found by the new cycle test and fixed (a claimer whose
+  claimed dep ended in a cycle was restarted and reset from scratch); blaze_skyframe 469
+  passed, 0 failed; the listener events of the invalidating visitors ported; an exit-code
+  defect fixed (`InvalidConfigurationException` gave exit 37 where Java gives 2; equal to the
+  oracle now). Rulings: the state-machine library of the engine (`skyframe/state/*`) is
+  recorded as skipped (no function restarts in Blaze's evaluator), provided the hand-written
+  producers request their dependencies in Java's order, which the thread checks per producer
+  family. The cluster `analysis-core` is split: transitions, runfiles, the Starlark command
+  line (`Args`), SpawnAction and the rule class provider go to the configuration thread, the
+  rest stays with the analysis thread. Root.
