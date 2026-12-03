@@ -412,3 +412,39 @@ Blaze at `blaze26`: rebuilds in all three rows (in-2). Sequences in `scripts/inc
 `id-reuse` (first row; differs: the oracle is stale), `id-reuse-warm` (third row; outputs equal,
 the oracle also re-checks the lib action, "1 action cache hit", Blaze does not),
 `id-reuse-build-edit` (equal).
+
+# Proposal: lifting the remote fail-safe (2026-12-03)
+
+Binary `~/.cache/blaze/work/i3/bin/blaze31` (checkpoint 47 + the uncommitted D7 stages 4-5 and
+the exec-transition memo fix; debug build, so `BLAZE_INCREMENTAL_REMOTE_FAILSAFE=off` applies).
+`scripts/incremental/seq-probe run --group remote --failsafe off`, oracle first, one server per
+side and sequence, fresh gRPC worker per side for the gRPC sequences.
+
+| Group | Sequences | Result |
+| --- | --- | --- |
+| 1 | s1-1-grpc, s1-1-disk, s1-1b-grpc, s1-1b-disk, s1-2 | as the oracle (every step: exit code, outputs present, Analyzed and process lines) |
+| 2 | salt-local | as the oracle |
+| 3 | cache-onoff-disk, cache-onoff-grpc | as the oracle (the count difference of round 2 is gone; see below) |
+| 4 | mode-test, mode-run | as the oracle |
+| 5 | no-remote-between | as the oracle |
+| 6 | s1-1-tree, s1-1-runfiles, s1-1-twice | as the oracle |
+| 7 | failed-between | as the oracle |
+| 8 | s1-1-grpc-same-id, s1-2-same-id | differ: on a repeated `--invocation_id` the oracle runs nothing (Bazel's own staleness, section "The repeated invocation id on the oracle"); in s1-2-same-id Blaze's server panics at `blaze_buildtool/src/buildtool/execution_progress_receiver.rs:196` (the port of `Preconditions.checkNotNull` in `ExecutionProgressReceiver.evaluated`, `J:buildtool/ExecutionProgressReceiver.java:130`), a check the oracle also fails in other repeated-id sequences (the NullPointerException of the fuzz run); not a remote-cache path |
+
+Group 3 (round 2: adding a cache re-analyzed 6 packages / 10 targets against the oracle's 2 / 4):
+on `blaze31` the step that adds `--disk_cache` loads 1 package and configures 2 targets on both
+sides, and the dirtied, changed and built values per function are equal except one `BZL_LOAD`
+more built by Blaze (open, a count). The cause was the Blaze-only graph discard of the loading
+signature, replaced by Java's mechanisms (package locator invalidation, precomputed repository
+options).
+
+The fuzz runs judge the same paths with random edits: seed 21 (80 rounds) and the soak (seed 50,
+300 rounds, `--disk_cache` on for 220 of them) had 0 mismatches against the oracle and against a
+clean build, with the fail-safe on (the graph discarded on every command with a cache); the
+sequences above are the evidence with it off.
+
+Proposal: remove the fail-safe (`remote_fail_safe_enabled`, the `kept.remote` / `remote` test in
+`build_evaluator`, and the debug switch). Effects: the kept graph is used with a remote cache, a
+disk cache and remote execution, as Java does; the per-command discard with a cache, the cause of
+the remaining memory growth of the D7 soak (8.6 MB per round with a cache, 0.2 MB without), goes.
+Group 8's panic belongs to the repeated-id path of the Skymeld port, with or without the fail-safe.

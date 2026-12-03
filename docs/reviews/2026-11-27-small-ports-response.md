@@ -203,3 +203,37 @@ equal on both sides.
 it compares a `platforms` tarball from the shared repository cache with an oracle extraction that
 now holds a newer `platforms` (different `BUILD` contents and mtimes). It does not touch the
 changed code; the test's inputs changed under it.
+
+# java.log, review of checkpoints 48-49
+
+Response to `docs/reviews/2026-12-02-small-ports-49.md`, item 4 (server-mode java.log).
+
+- L-1: the per-command `BlazeCommandDispatcher.releaseBuildArena` record is removed. The warning
+  for a build-arena lease still held after a command is not a java.log record either (root's
+  ruling 2026-12-03: java.log holds only records Bazel writes); it goes to the server's own
+  stderr (`crates/blaze_runtime/src/dispatcher.rs`, `release_build_arena`).
+- L-2: `grpc-command-%d` names follow Java's cached pool (`GrpcServerImpl.java:362-368`): an idle
+  name is reused (the last one to go idle first), a name idle for 60 s is dropped, otherwise the
+  next number (`CommandExecutorPoolNames`, `crates/blaze_server/src/grpc_server_impl.rs`, tests
+  `command_executor_pool_names_tests`). Each task still runs on a fresh OS thread.
+- L-3: records ported at their Java sites: `BlazeCommandDispatcher.exec` "Exit status was",
+  `AbstractParallelEvaluator$Evaluate.run` "Aborting evaluation while evaluating",
+  `DiffAwarenessManager` (3), `SkyframeExecutor.logDiffInfo`, `FilesystemValueChecker` (4),
+  `ExternalFilesHelper.maybeHandleExternalFile`, `InvalidatingNodeVisitor.run`,
+  `ExtremaPackageMetricsRecorder.logIfNonEmpty` (6), `VirtualCgroup` (4). The rest of the
+  oracle-only records are being ported (list in the implementer's report).
+- S4, publish without an open log and with a rotate limit: ported (Java's NullPointerException,
+  then Flogger's `handleError` and "logging error: ..." on stderr; test
+  `publish_of_an_unopenable_log_with_a_rotate_limit_throws` in
+  `crates/blaze_runtime/src/server_log.rs`).
+
+Declared deviations (root's ruling 2026-12-03):
+
+- Thread numbers. A record's thread field is the OS thread id; Java's is the JVM's thread number
+  (`Thread.threadId()`). Not ported: Blaze has no JVM, and the oracle's numbers are not
+  reproducible between runs of the same session (the first gRPC worker was 43 in two oracle runs
+  and 44 in two others; `grpc-command-0` 44 or 45).
+- Garbage-collector records. `PostGCMemoryUseRecorder` ("Listening for notifications from GC:
+  ...", `handleNotification`) and the figures of `GcAndInternerShrinkingIdleTask` describe the
+  JVM's collector; Blaze has none, so the first are not written and the second carry Blaze's own
+  memory figures.

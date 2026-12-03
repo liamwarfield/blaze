@@ -267,3 +267,348 @@ Cases in the `review` transcript, per finding:
 - Outside the area: `crates/blaze_actions/src/analysis/starlark/starlark_custom_command_line.rs`
   (`java_to_string` made `pub`).
 - Tools: `scripts/starlark-debug/{client,e2e}`.
+
+# Debugger, round 2
+
+Answers "# Round 2 (debugger, at a3071cd)" of the review. Tree: the working tree of 2026-12-03
+(checkpoint 50 and later, uncommitted); binary `target/debug/blaze` built 11:0x, copied to
+`~/.cache/blaze/work/debugger-fix/blaze-bin` for the probes.
+
+Evidence:
+- The reviewer's `probe.py`, run from a copy (`~/.cache/blaze/work/debugger-fix/r2/`, only the
+  work directory and the binary changed), against the reviewer's `oracle.txt` (482 lines).
+- The same loop as scenario `round2` of `scripts/starlark-debug/e2e` (both sides run anew).
+
+Result:
+- `round2`: 482 against 480 lines. Every line is equal except K-1 (3 lines, see the follow-up):
+  `y` and `g` in the global scope of `_impl` on the analysis thread, and `Evaluate y` there.
+  The 5 lines `<function g>` / `<function g from //pkg:defs.bzl>` are equal now (below).
+- Scenarios `basic` (77 lines) and `review` (111 lines) are still byte-identical.
+
+## R2-1 (S1) Lambda body announced at `lambda`: fixed
+
+- With the statement hook installed, the synthesized `return` of a lambda gets the body's span
+  (Java `ReturnStatement.make(body)`, Resolver.java:848; its start is the body's,
+  ReturnStatement.java:35).
+- File: `third_party/starlark-rust/starlark/src/eval/compiler/expr.rs` (marked
+  `BLAZE PATCH 0070`, part of that patch). Without the hook the span is the whole lambda's, as
+  before.
+- Test: `patch_0070_lambda_body_mark` (a body on the next line pauses at 2:5; `lambda: 2` at
+  its `2`).
+- Oracle: `round2` (`STEPPING at defs.bzl:27:9`, frame `lambda at defs.bzl:27:9`), equal.
+
+## R2-2 (S1) Captured variables as locals: fixed (patch 0073)
+
+- `Evaluator::locals_of_call_stack_frames` leaves out the slots a nested function copies from
+  its parent (`DefInfo::parent`); these are Java's free variables (`fn.getFreeVar`), not
+  locals. A local captured by a nested function is still shown, read through its cell.
+- File: `debug/inspect.rs`.
+- Test: `patch_0073_comprehension_and_free_variables_in_locals` (`inner` shows no locals,
+  `outer` shows `x` and `inner`; oracle values).
+- Oracle: `round2` and `followup`, equal.
+
+## R2-3 (S1) `load` bindings of a `.bzl` top level: fixed
+
+- The `<toplevel>` frame's local scope now has:
+  - the names the file's `load` statements bind file-locally (Resolver.java:1170), in binding
+    order, once bound;
+  - then the top level's comprehension variables in scope (Java: locals of the toplevel
+    function; `Evaluator::locals_of_module_top_level`, patch 0073).
+- BUILD files bind loads globally, so their top level has none.
+- File: `crates/blaze_starlarkdebug/src/thread_handler.rs` (`top_level_locals`).
+- Oracle: `round2` (`scope local` / `K: int = 1` at `defs.bzl:37:1`) and `followup` (`y: int =
+  7` at the `.bzl` top level while a call in `r = [f(y) for y in [7]]` runs), equal.
+
+## R2-4 Missing "(+ N more)": fixed
+
+- Cause: not the parser port. `blaze_starlark::debug::check_statement` returned the parse
+  errors alone. Java's `Starlark.execFile` calls `Program.compileFile`, which resolves the file
+  also after parse errors (the parser's error expression is an `Identifier`). Its errors are the
+  parser's followed by the resolver's (Program.java:101), so `y +` has two.
+- Fix: `check_statement` uses the existing `syntax::java::compile_errors` (Program.compileFile).
+  `SyntaxError.Exception.getMessage`'s "(+ N more)" was already ported in the three places that
+  form it:
+  - `debug.rs` `check_statement`;
+  - `error.rs` `syntax_errors_message`;
+  - `blaze_repo_rules/src/bzlmod/vendor_file_function.rs`.
+- The other users of the Java front end follow Java already:
+  - `.bzl` compilation resolves after parse errors (BzlCompileFunction.java:216-234 has no
+    `file.ok()` check; `eval.rs` `compile_and_resolve`). Oracle, `x = y +` in a `.bzl`: three
+    errors (`syntax error at 'newline'`, `name 'y' is not defined`, `contains syntax errors`).
+  - BUILD files stop at parse errors (PackageFunction.java:1367). Oracle, `y +` in a BUILD:
+    one error.
+  - cquery's `--starlark:expr` stops at parse errors (StarlarkOutputFormatterCallback.java:175).
+- Test: `blaze_starlark` `debug::check_statement_tests::syntax_and_resolver_errors_are_counted`
+  (oracle texts `syntax error at 'newline': expected expression (+ 1 more)`, `'z' redeclared at
+  top level (+ 1 more)`).
+
+## Inlining without a debugger: no defect
+
+- Patch 0028 already switched call inlining off (`eval/compiler/call.rs`, `CallCompiled::call`:
+  `try_inline` behind `if false`). Every Starlark call is a frame, with or without the debugger.
+- What remains of `def_inline.rs` is `try_type_is`. It replaces a call of
+  `def f(x): return type(x) == "s"` by the test, which cannot raise an error, so no traceback
+  changes. With the hook such a body starts with a statement mark and is not replaced.
+- Oracle case, no debugger (`~/.cache/blaze/work/debugger-fix/syn/`): `defs.bzl`
+  `def f2(v): return v // 0` / `def g(x): return f2(x)`, BUILD `g(1)`. Both sides print the
+  same three-frame traceback (`<toplevel>` BUILD:2:2, `g` defs.bzl:5:14, `f2` defs.bzl:2:14,
+  `Error: integer division by zero`); stderr equal except progress lines. Blaze side: the
+  reviewer's binary `blaze-a3071cd`, since the patches change nothing without the hook.
+- Test: `patch_0070_inlining_and_tracebacks`. A frozen module's one-expression function called
+  by another of its functions has its own frame (call-stack depth 4, with and without the
+  hook), and an error in such a body has the callee's frame.
+
+## S4: fixed
+
+`StmtCompiled::DebugMark` is now the last variant of the pagable enum. The opcode `DebugMark`
+stays before `End`, which must be last (`BcOpcode::COUNT`).
+
+## Leftover K-1, partly fixed
+
+A function that a debugger statement defines in another file's module now prints as
+`<function g from //pkg:defs.bzl>`, as in Java:
+- `eval_statements_in_module_with_extra` (patch 0072) makes that module's extra value (Java:
+  its client data) the executing module's while the statement runs, and restores it
+  afterwards. Patch 0067 then names it.
+- Oracle: the 5 lines of `round2`, equal.
+- The rest of K-1 is in "# Debugger, follow-up" item 1.
+
+## Tests (2026-12-03)
+
+- `scripts/cargo-capped test -p starlark_conformance --test patches`: 73 passed, 0 failed.
+- `scripts/cargo-capped test -p blaze_starlarkdebug`: 35 passed, 2 ignored (the two array tests).
+- `scripts/cargo-capped test -p blaze_starlark --lib check_statement`: 1 passed.
+
+# Debugger, follow-up
+
+Root's five items of 2026-12-02.
+
+## 1. A global bound in another file's frozen module (K-1): needs a ruling
+
+What Java makes observable (oracle, scenario `followup`; transcripts
+`~/.cache/blaze/work/debugger-fix/dbg-followup-{oracle,blaze}.{txt,stderr}`). While `helper` of
+`//pkg:defs.bzl` is paused (called from `//pkg:BUILD`), `Evaluate "g = 5"` and `"y2 = 3"`:
+
+| | oracle | Blaze |
+| --- | --- | --- |
+| later frames on the same thread (`helper`) | `g: int = 5`, `y2: int = 3` | equal |
+| the module's own code afterwards: `get_g()` (`def get_g(): return g`), printed by the BUILD | `get_g() = 5` | `get_g() = 1` |
+| another package's thread (`//pkg2`, loaded during analysis) listing frames of `f` | globals `g: int = 5`, `y2: int = 3` | not reached (next row) |
+| a later `load("//pkg:defs.bzl", "y2")` in `//pkg2:BUILD` | loads, `y2 = 3` printed | fails ("does not contain symbol"), build exit 1 |
+| `Evaluate y` on the analysis thread in `_impl` (`round2`) | `4` | `name 'y' is not defined` |
+
+Java's module object is shared and mutable: `Module.setGlobal` from `execFile` changes the
+module every user holds. That covers the module's running code (functions read globals from
+the module at run time), every later frame listing, and `Eval.execLoad`'s `module.getGlobal`.
+
+What Blaze cannot do without unfreezing a frozen module:
+- `FrozenModule` slots are immutable, and code compiled for a frozen module reads its globals
+  as constants: `optimize_on_freeze` replaces a module global by its frozen value in the
+  bytecode. A rebinding could only be seen if:
+  - module-global reads went through a mutable indirection (no constant folding of module
+    globals while debugging);
+  - the frozen heap accepted new values from a paused thread's heap. A list bound by the
+    debugger lives on that thread's mutable heap; sharing it with other threads would need it
+    to be frozen.
+  - `load` consulted the indirection.
+- What Blaze does now: the binding is seen by the evaluation that ran the statement (frames and
+  evaluations of the same thread), as round 2 confirmed.
+- Possible without unfreezing (if wanted): a per-command, process-wide table of debugger
+  bindings per frozen module, holding frozen values only, read by frame listings, evaluations
+  and `load` on every thread. It would cover rows 3 to 5 for values that can be frozen at the
+  time of the statement. It would not cover row 2 (the module's running code), nor a mutable
+  value.
+
+Ruling requested: unfreeze (large: compiler and heap changes in the interpreter), the
+process-wide table (rows 3 to 5 for frozen values), or declare the remaining rows a deviation.
+
+## 2. Comprehension variables in locals: fixed (patch 0073)
+
+- Java's `getLocals` keeps a comprehension variable only when the frame's location is in the
+  comprehension's lexical scope and not in its first iterable (`ComprehensionBinding.inScope`).
+  Of two locals with one name it keeps the last one shown, at the first one's place
+  (`buildKeepingLast`).
+- Interpreter changes:
+  - The resolver records each comprehension variable's slot with the comprehension's span and
+    its first iterable's (`ScopeNames::comprehension_slots`, `DefInfo::comprehension_slots`,
+    `ComprehensionSlot::in_scope`).
+  - A frame's position is the call site of the frame above it. The innermost frame stands at a
+    statement's start, never in a comprehension.
+  - The module's top level has these locals too (`locals_of_module_top_level`).
+- What Java shows at the pin (oracle, `followup`):
+  - inside `[f(x) for x in [p + 10]]`, paused in `f`: the caller lists `x: int = 13`;
+  - in the first iterable (`[x for x in f([p])]`): no `x`;
+  - `[f(p) for p in [k]]` shadowing the parameter `p`: `p: int = 5` at the parameter's place;
+  - after the comprehensions (`d = 1`): none;
+  - at a `.bzl` top level during `r = [f(y) for y in [7]]`: `scope local` / `y: int = 7`.
+- Test: `patch_0073_comprehension_and_free_variables_in_locals`, on these oracle values.
+- Oracle: `followup`, equal on all of these.
+
+## 3. "listener thread died" and "Error shutting down": declared deviation (ruling 2026-12-02)
+
+Java prints `Throwables.getStackTraceAsString(e)`. Blaze prints its first line,
+`Throwable.toString()`, and leaves out the JVM frames that follow:
+- `Debug server listener thread died: java.lang.IllegalArgumentException: Unsupported stepping
+  type`;
+- `Error shutting down the debug server: java.io.IOException: <OS message>`.
+
+Rust's ` (os error N)` suffix is left out (`server.rs` `java_io_exception_line`, unit test
+`io_exception_line_is_class_and_os_message`). The class of the second is `java.io.IOException`
+as `Socket.close` declares it; the JDK's close can throw a subclass, which I cannot check here.
+That path is reached only when `shutdown` fails with something other than ENOTCONN.
+
+## 4. A float in a NestedSet description: fixed
+
+- `java_to_string` (`crates/blaze_actions/src/analysis/starlark/starlark_custom_command_line.rs`,
+  outside my area) no longer calls `unported!("StarlarkFloat.toString")`. `StarlarkFloat
+  .toString` is `format(v, 'g')`, which is also its `repr` (StarlarkFloat.java:51, :56), and the
+  interpreter's float repr follows it (patch 0008, oracle-backed).
+- This also changes `Args.add` of a float in command lines, which went through the same
+  function.
+- Test: `nested_set_of_floats` (debugger serialization test).
+- Oracle: `followup`, `transitives: List = [[0.1, 1e+100], [+inf, 2.0]]`, equal.
+
+## 5. `test_analysis_reset_with_breakpoint_deletes_skyframe_file_node`: still ignored, the hook does not suffice
+
+- The Java test collects FILE keys from listener events whose context is `Reason.INVALIDATION`.
+  These are the `GET_BATCH` events that `InvalidatingNodeVisitor` raises when it reads the
+  nodes it deletes or dirties: `graph.getBatch(null, Reason.INVALIDATION, keys)` at
+  InvalidatingNodeVisitor.java:312, :356, :481.
+- `inject_listener_at_start_of_next_build` delivers the listener. But:
+  - `blaze_skyframe::graph_listener::Reason` has no `Invalidation`;
+  - `blaze_skyframe/src/invalidation.rs` (`DeletingNodeVisitor` `enqueue`/`delete`, and the
+    dirtying visitor) emits no `GET_BATCH`.
+- Missing (in `blaze_skyframe`, another agent's crate): `Reason::Invalidation`, and a
+  `notify_graph_listener!(graph, key, GetBatch, Before, Context::Reason(Reason::Invalidation))`
+  for each key at those three Java sites.
+- The test's ignore reason now says this. Once those events exist, the test body is the Java
+  one with the listener from `inject_listener_at_start_of_next_build`.
+
+# Materializers
+
+By the analysis/metrics implementer (ea-8), in the working tree after `f4a50c6`.
+
+**M-1: fixed.** `MaterializedDepsInfo(deps = ...)` accepts every `Sequence`: list, tuple and
+`range` (`crates/blaze_analysis/src/providers/materialized_deps_info.rs`, the constructor).
+`repr(MaterializedDepsInfo(deps = range(0)))` gives `struct(deps = [])` on both sides (provider
+probe case 31, `~/.cache/blaze/work/ea-8/prov-run.sh`).
+
+**M-2: oracle comparison added.**
+- **Setup.** Probe `~/.cache/blaze/work/ea-8/mat-run.sh`, run on both sides with
+  `--experimental_dormant_deps` and `@bazel_tools` overridden by a copy of the oracle's embedded
+  tools that adds `materializer_rule_allowlist`. The real tools lack it, as noted in the review.
+  The workspace is the `basicMaterializerRule_works` case (a `binary` over two components and a
+  materializer choosing two of four dormant ones), plus an aspect over `deps`.
+- **Equal on both sides:**
+  - The build with `--aspects`: the `ctx.attr.deps` the binary sees, the targets the aspect
+    visits, and the outputs (`aaa.txt`, `a_yes.txt`, `b_yes.txt`, `zzz.txt`).
+  - `cquery 'deps(//:bin)'`, including the allowlist and platform edges.
+  - `cquery //:component_selector --output=starlark` with the provider keys.
+- **What differs:**
+  - The order of the aspect's `print` lines: Java analyses in parallel.
+  - The action-cache line, left over from an earlier run.
+  - The re-analysis of the `cquery`, Blaze in one-process mode.
+- **A finding along the way.** Without `--experimental_dormant_deps` the oracle reports
+  `Error: 'attr' value has no field or method 'dormant_label_list'` (column 36). Blaze reports
+  `Error in dormant_label_list: ...` (column 55): the flag-guarded method exists in Blaze and fails
+  inside the call. That is blaze_packages' `attr` module; reported to root.
+
+**M-3: no change; Blaze matches Java.**
+- **No restart in normal evaluation.** Blaze's evaluator blocks on a missing dependency and
+  computes it in place, so a function is never restarted for one. "Missing" at
+  `dependency_map_producer.rs` (the materializer step) means a dependency in error without
+  `--keep_going`, after which the evaluation stops.
+- **Error bubbling.** The only rerun is error bubbling. There Java also discards every compute
+  state before rerunning the functions: `ParallelEvaluator.bubbleErrorUp`, "Remove all the compute
+  states so as to give the SkyFunctions a chance to do fresh computations",
+  `stateCache.invalidateAll()`, `skyframe/ParallelEvaluator.java:293-295`. So the materializer
+  runs again in Java too. No case remains where Java calls it once and Blaze twice.
+
+**M-4: ported; it shows Java's crash.**
+- **Empty list.** `MaterializedDepsInfo.deps` and `repr` follow `NativeInfo` (legacy fields from
+  the `deps` struct field). An empty list reads as `[]`.
+- **Non-empty list in Java.** `Starlark.fromJava` copies the list of Java `Either` objects with
+  `StarlarkList.copyOf`, which rejects the first element: `InvalidStarlarkValueException`,
+  reported as a crash. The oracle prints
+  `FATAL: bazel crashed due to an internal error ... invalid Starlark value: class
+  com.google.devtools.build.lib.util.Either$LeftEither` and exits 37. This applies to reading
+  `deps`, `repr`, `==` and hashing alike.
+- **Blaze.** It now panics with the same text and exits 37 (probe target `//:reader`; both sides
+  equal).
+- **cquery.** `cquery --output=starlark` printing `providers(target)` of a materializer target
+  therefore crashes in both. The provider keys alone print equal.
+
+## 6. Starlark computation steps (root's item of 2026-12-03): patch 0074
+
+What Java counts at the pin (net/starlark/java/eval/Eval.java):
+- one step for every statement `Eval.exec` executes (:295): every kind, `load`, `pass`,
+  docstrings, `def`, var statements and type aliases included, each time it runs;
+- one step for every expression `Eval.eval` evaluates (:547), recursively and only when
+  evaluated. Short-circuits and the untaken branch of `a if c else b` are not counted; the
+  iterables, conditions and bodies of a comprehension count each time they run, as do default
+  values when a `def` or `lambda` runs.
+- Expressions Java evaluates without a node of their own are not counted: an augmented
+  assignment's `x[i]` (it evaluates `x` and `i`); the tuple of a `for` or assignment target.
+  An augmented assignment to a name evaluates the name (+1).
+- Java's parser folds `"a" + "b"` into one string literal (Parser.java:1045), so that is one
+  expression.
+- Nothing else increments `steps` except `incrementExecutedSteps` (Bazel's symbolic macros,
+  TargetDefinitionContext). The limit check is `++steps >= stepLimit` at each increment, with
+  "Starlark computation cancelled: too many steps".
+- `--max_computation_steps` is checked after the BUILD file ran (PackageFactory.java:381,
+  "BUILD file computation took N steps, but --max_computation_steps=M"), which gives the exact
+  count of a program.
+
+How Blaze gets the same count:
+- `Evaluator::enable_computation_steps` makes the compiler emit Java's steps for the code it
+  compiles from then on. They are counted on the evaluator that runs the code (Java: the
+  thread):
+  - every source expression is wrapped in `ExprCompiled::Steps(1, e)` (`InstrSteps` before the
+    expression's code);
+  - every statement starts with `StmtCompiled::Steps(1)` (2 for `name op= e`);
+  - a top-level `load` runs a step first;
+  - a var statement (`x: T`, parsed as `if 0: x = 0` by patch 0030) is its step alone.
+- Two places where starlark-rust has no node for one of Java's:
+  - a method call `x.f(...)` counts the dot with the call (Java: call, then dot, then `x`, with
+    nothing between);
+  - the tuple key of `x[a, b]` counts right before `a`.
+- `"a" + "b"` follows Java's parser folding, not starlark-rust's wider chain folding (case
+  `"a" + ("b" + "c")`).
+- Kept exact against compile-time shortcuts: the wrapper is not a constant, a local or pure, so
+  constant folding, dropped effect-free statements, constant `if`/empty `for` folding,
+  speculative execution of builtins, `len`/`type` intrinsics and the `type(x) ==` call-site
+  replacement do not skip an evaluation. Call inlining has been off since patch 0028.
+- `InstrSteps` counts one step at a time with Java's check, so a limit stops at the same
+  expression as Java.
+- Without `enable_computation_steps` nothing is emitted and compilation is unchanged; with it
+  and no limit, the cost is the per-node instruction and the lost folding.
+
+API (for the server thread; names on `starlark::eval::Evaluator`):
+
+| Java (`StarlarkThread`) | Blaze (`Evaluator`) |
+| --- | --- |
+| (counting is always on in Java) | `enable_computation_steps(&mut self)`: call before compiling; needed on every evaluator whose code a BUILD thread runs (BUILD files and every `.bzl`, whose functions are compiled by the `.bzl`'s evaluator) |
+| `getExecutedSteps()` | `executed_steps(&self) -> u64` |
+| `incrementExecutedSteps(long)` | `increment_executed_steps(&mut self, u64)` |
+| `setMaxExecutionSteps(long)` | `set_max_execution_steps(&mut self, u64)` |
+| `getMaxExecutionSteps()` | `max_execution_steps(&self) -> u64` (`u64::MAX`: none, Java `Long.MAX_VALUE`) |
+
+The error is a plain evaluation error with Java's text, "Starlark computation cancelled: too
+many steps".
+
+Evidence:
+- `patch_0074_computation_steps`: six BUILD files, `x = 1` and five that call a `.bzl` function
+  (statement kinds, operators, short-circuits, conditionals, index, slice, dot, method call,
+  `for` with `continue`, empty `for`, comprehensions, lambdas and defaults, nested `def`, a
+  `sorted(key = lambda)` callback, string-literal folding, constant `if`, a `type(x) ==`
+  function).
+- The oracle counts: 2, 55, 56, 61, 35, 20, from `bazel query --max_computation_steps=1` in
+  `~/.cache/blaze/work/debugger-fix/steps/ws` (packages p1 to p6, files `../oracle-steps*.txt`).
+  I also checked p2 and p6 by hand against the rules above.
+- `patch_0074_step_limit_and_no_counting`: the limit's error text and count, and no counting
+  without `enable_computation_steps`.
+
+Found on the way (not fixed, needs its own patch number): `d[1, 2]` on a dict fails in Blaze
+with "Operation `[,]` not supported on type `dict`". Java's key is the tuple `(1, 2)`.
+starlark-rust compiles `x[a, b]` as a two-index operation (`ExprP::Index2`, `at2`) that no
+Bazel value supports. The fix is to compile it as `x[(a, b)]`.

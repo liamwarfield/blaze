@@ -2842,3 +2842,121 @@ Tests (new or enabled):
 Oracle probes:
 - `scripts/remote/targets-probe` (new; upstream's `uds_proxy.py` in front of Bazel's worker; one genrule built twice per case): cases `unix`, `proxy`, `dns`, `dns-server`, `keepalive0` give exit 0 and a remote cache hit on the second build on both sides; `gcreds-missing` gives exit 2 and the same two ERROR lines on both sides; `missing` gives exit 34 and "Failed to query remote execution capabilities: null" on both sides. The whole probe output is identical on both sides (paths normalised; `blaze-9e`, sha256 `66be988b138976e3`). Raw: `~/.cache/blaze/work/remote-9/targets-{oracle,blaze}.txt`.
 - `scripts/remote/platform-probe` case `os-windows` (`BLAZE_REMOTE_WORK`/`BLAZE_REMOTE_UR` under `work/remote-9`): equal (exit 34, argv0 `tools\run.sh`, the same worker error).
+
+## Review 2026-12-02 (small ports 49), item 5: R-1 and the timing remark
+
+R-1, FIXED: the server log is ported now, so the warnings the port had dropped are logged through
+`blaze_util::server_logger` with Java's logger class (the log site's class, which Flogger records:
+`Outer$N` for an anonymous class, `lambda$<method>$N` for a lambda, read from the oracle's
+classes), level, text and cause (`Throwable.toString()`, `errors::java_to_string`). Helper:
+`common/errors.rs` `log_warning`. Every `logger.at*` of `lib/remote` and `lib/authandtls` at the
+pin, with its place in the port:
+
+| Java log site | Port |
+|---|---|
+| `RemoteLeaseExtension.doExtendLeases` "Failed to extend the lease" | `remote_lease_extension.rs`, logged (test `failure_is_logged_as_a_warning`) |
+| `AbstractActionInputPrefetcher.deletePartialDownload` "Failed to delete output file after incomplete download: %s" | logged |
+| `RemoteExecutionCache$1.lambda$isAvailableLocally$0` "Failed to download %s" | logged |
+| `LoggingInterceptor$LoggingForwardingCall$1.onClose` "Unable to write RPC log entry for %s" (the entry in text format) | logged |
+| `CombinedCache.lambda$downloadFile$1` "Unexpected exception closing output stream after downloading %s/%d to %s" | logged |
+| `GrpcCacheClient$1.releaseOut` "failed to cleanly close output stream" | logged |
+| `GrpcCacheClient$1.onError` INFO "ignoring error because file was fully received" (cause `StatusRuntimeException`) | logged |
+| `DiskCacheGarbageCollectorIdleTask.run` INFO stats | was already logged |
+| `GrpcCacheClient.lambda$uploadChunker$0` "failed to close chunker uploading %s/%d" | no occasion: the chunker is dropped, and dropping a file handle reports no error (comment at `upload_chunker`) |
+| `GrpcCacheClient$1.onCompleted`, `HttpCacheClient.lambda$get$1`, `lambda$uploadAsync$1` "Unexpected exception" (a `RuntimeException`) | no occasion: the port's callees return no unchecked errors (comment at the refresh in `http_cache_client.rs`) |
+
+Timing remark (`//:foo` 0.62 s on Blaze against 0.15 s on the oracle): the gRPC logs of the lease
+probe show the same RPCs in the same number and order on both sides (`GetActionResult`,
+`FindMissingBlobs`, eight `Write`s, `Execute` per action). The difference is speed only: with the
+debug binary each `Write` takes 100-180 ms against 25 ms and each `Execute` about 300 ms more; with
+a release build of Blaze (2026-11-26 tree, lease extension off) the same build gives `Write` 31 ms,
+`Execute` 62 ms and 2043 ms against the oracle's 25 ms, 60 ms and 2030 ms. The workspace crates
+build at opt-level 0 in the dev profile. Not a porting defect.
+
+Coverage marking (item 5): `// Java:` markers added to ported methods the map counted as unmarked
+(`RemoteExternalOverlayFileSystem`'s `FileSystem` delegations, `RemotePathResolver` and its two
+resolvers by overload, `RxUtils.TransferResult`), and `PORT: skipped` lines with reasons for the
+overrides `blaze_vfs`'s `FileSystem` has no method for, for `RxFutures` (no Rx in the port) and
+`LazyFileInputStream` (the file opens where the body is first read). One marker was wrong and is
+corrected: `RemotePathResolver.localPathToOutputPath(ActionInput)` is :59, not :49.
+
+## Item 5, 2026-12-03: profiler tasks, coverage marks, stale ignores
+
+Profiler tasks. A profile of the lease probe on both sides (`--profile`, `blaze-9g`, sha256
+`c87bc24f493fd6a6`) showed remote tasks in the oracle's profile that Blaze's lacked:
+`send Execute request` (2), `getServerCapabilities` (6), `getAndVerifyServerCapabilities` (1),
+`init channel and check server capabilities` (1), `MerkleTreeComputer.buildForSpawn` (4),
+`Remote.download` (2), `Remote.parseActionResultMetadata` (2), `collect digests` (2), the
+`RemoteExecutionCache` `findMissingDigests` (2) and `upload` (2); the `Profiler.profile` calls
+of `lib/remote` had been skipped. All of them are ported now, each where Java opens and closes
+it (`GrpcRemoteExecutor`, `ReferenceCountedChannel.getServerCapabilities`,
+`GoogleChannelConnectionFactory.getAndVerifyServerCapabilities`, `RemoteModule.beforeCommand`,
+`MerkleTreeComputer.buildForSpawn`/`buildForFiles`, `RemoteExecutionService` (including
+`acquiring semaphore` with the caller's task type, `build upload manifest`,
+`checkForConcurrentModifications`, `upload outputs`), `RemoteExecutionCache`,
+`RemoteSpawnCache`, `RemoteRepositoryRemoteExecutor`, `AbstractActionInputPrefetcher`), as are
+the `RemoteSpawnRunner` tasks and `profileAccounting` of earlier today. Notes:
+- `getServerCapabilities` is recorded only where Java calls `getServerCapabilities()` (the
+  executor's and the cache client's, the chunking check); the capabilities gate of a call and
+  the eager fetch of `createChannel` use `fetch_server_capabilities` without a task, as Java's
+  `withChannel`/`DynamicConnectionPool.create()` record none.
+- `send Execute request` ends when tonic has the call's response headers; Java's blocking stub
+  returns once the request is sent. The task is there with the same name and type; it can be a
+  little longer.
+- `compose prefetches` only builds the futures (`prefetch_file` is an `async fn`); the work
+  Java does inside `prefetchFile` runs when the merged transfer is awaited.
+Probe (lease probe with `--profile`, Blaze `blaze-9h`, sha256 `f7b9c06314ba0829`, built from
+HEAD 3cea6739 plus the working tree; the oracle's profile of the same probe): the remote tasks
+by name, oracle / Blaze before (`blaze-9g`) / Blaze now:
+
+| Task | Oracle | blaze-9g | blaze-9h |
+|---|---|---|---|
+| `send Execute request` | 2 | 0 | 2 |
+| `getServerCapabilities` | 6 | 0 | 6 |
+| `getAndVerifyServerCapabilities` | 1 | 0 | 1 |
+| `init channel and check server capabilities` | 1 | 0 | 1 |
+| `MerkleTreeComputer.buildForSpawn` | 4 | 0 | 4 |
+| `collect digests` | 2 | 0 | 2 |
+| `findMissingDigests` (cache and lease extension) | 4 | 2 | 4 |
+| `upload` | 2 | 0 | 2 |
+| `Remote.download` | 2 | 0 | 2 |
+| `Remote.parseActionResultMetadata` | 2 | 0 | 2 |
+| `check cache hit`, `execute remotely`, `doExtendLeases`, `execute` | 2, 2, 3, 1 | same | same |
+| `upload missing inputs` (`UPLOAD_TIME`, 50 ms threshold) | 1 | 0 | 0 |
+
+The one difference left is a threshold: the oracle's first `upload missing inputs` took 51.2 ms
+(its second stays under 50 ms and is dropped too); Blaze's whole upload takes about 26 ms. The
+cache's `findMissingDigests` and `upload` run on the calling thread's lane in Blaze and on RxJava
+threads in the oracle (the port drives those futures on the caller).
+
+Coverage marks. With `scripts/coverage/java-map build --out <own dir>` on the working tree, the
+`lib/remote` methods without a mark (BazelOutputService, analysis caching and serialization
+left out) went from 190 to 24. Each one is a `// Java:` marker on its port or a one-line
+`PORT: skipped, <reason>: Class.method` (no caller at the pin, a Java-only mechanism such as an
+Rx bridge, a Netty leak hint or a utility constructor, or a no-op). Constructors are named
+`Class.<init>` now; nine skips of mine had named them `Class.Class`, which the map does not read.
+The 24 left are outside my crates: `RemoteActionFileSystem` (12, blaze_exec) and the
+`RemoteOutputService` overrides that live in the executor and output-service plumbing
+(`actionFileSystemType`, `getFileSystemName`, `flushOutputTree`, `getBatchStatter`,
+`canCreateSymlinkTree`, `createSymlinkTree`, `clean`, `supportsPathResolverForArtifactValues`,
+`createPathResolverForArtifactValues`; blaze_buildtool, blaze_sky_exec, blaze_exec).
+
+Found on the way, outside my files: `blaze_runtime/src/commands/run.rs:479` skips
+`flushOutputs(env)` with "the local output service has nothing to flush". With a remote cache
+the output service is the remote one, and Java's `RunCommand` waits there for the fetcher's
+in-progress downloads (`RemoteOutputService.flushOutputTree` -> `RemoteActionInputFetcher
+.flushOutputTree`, ported as `AbstractActionInputPrefetcher::flush_output_tree`). Left to the
+owner of run.rs.
+
+Stale ignores. Four `RemoteModuleTest` cases were ignored as "GrpcRemoteDownloader is not
+ported" / "the remote repository contents cache is not ported"; both are ported. Ported now:
+`test_verify_capabilities_none`, `remote_downloader_separate_endpoint_channels_are_closed_after_command`,
+`remote_downloader_shared_endpoint_channel_is_closed_once_cache_is_released` (with
+`RemoteDownloaderFactory::get_channel`, Java's `@VisibleForTesting getChannel`) and
+`repository_remote_helpers_factory_initialized_for_disk_cache_only_path` (PORT notes in the test
+file: no channel-factory seam, so the channels are read from the module; the delegate is
+registered by blaze_runtime, so the test checks the combined cache and the factory made from it).
+Tests: `test -p blaze_remote --test remote_module_test`: 35 passed, 0 failed, 3 ignored (the
+channel-factory seam twice, the executor service). Full `test -p blaze_remote --no-fail-fast`:
+926 passed, 0 failed, 44 ignored (before: 922, 0, 48). Tree: HEAD 3cea6739 plus the
+uncommitted work.

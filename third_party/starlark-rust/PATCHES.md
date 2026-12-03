@@ -78,10 +78,11 @@ by adding.
 | 0067 | applied | a function's `repr` names its module's extra value also while that module executes (`<function f from //pkg:file.bzl>`) |
 | 0068 | applied | native values Java implements as a `Map` (`StarlarkValue::java_map_entries`; Bazel's `existing_rule` views) in `dict(m)`, `d.update(m)`, `f(**m)`, `\|`, `\|=` and the set methods |
 | 0069 | applied | `dict == m` for such a `Map` compares entries (Java `Dict.equals`, `AbstractMap.equals`); public `dict::java_map_entries` for Blaze's other `Map` readers (`json.encode`, attribute conversion) |
-| 0070 | applied | the per-statement hook of Java's debugger (`Evaluator::before_each_statement`): one call before every statement of every kind (`load`, `pass`, docstrings, constant `if`, empty `for`), at its start; no inlining while it is installed |
+| 0070 | applied | the per-statement hook of Java's debugger (`Evaluator::before_each_statement`): one call before every statement of every kind (`load`, `pass`, docstrings, constant `if`, empty `for`, a lambda's body), at its start; no `type(x) ==` body replaced while it is installed |
 | 0071 | applied | the locals of every call-stack entry for a debugger (`Evaluator::locals_of_call_stack_frames`; native entries have none and own no frame) |
 | 0072 | applied | a debugger statement in the module of the innermost Starlark function (`Evaluator::eval_statements_in_module`, Java `Starlark.execFile`): no locals, assignments are that module's globals |
 | 0073 | applied | a frame's locals for a debugger as Java's `getLocals`: comprehension variables only in their comprehension's scope, no free variables, a shadowing comprehension variable at the shadowed place; the module top level's locals (`Evaluator::locals_of_module_top_level`) |
+| 0074 | applied | Java's computation steps (`StarlarkThread.steps`): `Evaluator::enable_computation_steps` compiles one step per statement executed and per expression evaluated; `executed_steps`, `increment_executed_steps`, `set_max_execution_steps`, `max_execution_steps`; "Starlark computation cancelled: too many steps" |
 | 0075 | applied | `x in list` and `x in tuple` compare `x.equals(elem)`, the left operand first (Java `MutableStarlarkList.contains`, `RegularTuple.contains`); visible with patch 0069's asymmetric equality |
 
 Conformance (Bazel ScriptTest, `starlark_conformance run`; strict = Java ScriptTest semantics,
@@ -1327,8 +1328,12 @@ before them.)
   `InstrDebugMark` (`eval/bc/instr_impl.rs`, opcode `DebugMark` in `eval/bc/opcode.rs`), and
   `StmtCompileContext::java_statements` makes `write_bc` (`eval/bc/compiler/stmt.rs`) mark only
   those; a top-level `load` runs a compiled mark first (`eval/compiler/module.rs`
-  `eval_statement_mark`). A function body then never starts with `return`, so it is not inlined.
-  Without the hook nothing changes: no mark, no instruction, same inlining.
+  `eval_statement_mark`). With the hook a function body never starts with `return`, so a
+  `return type(x) == "..."` body is not replaced at its call sites (`try_type_is`; other call
+  inlining is off since 0028). A lambda's body is marked at the body expression (Java
+  `ReturnStatement.make(body)`, Resolver.java:848; review round 2 R2-1). `StmtCompiled::DebugMark`
+  is the enum's last variant. Without the hook nothing changes: no mark, no instruction, the same
+  spans.
 - Test: `patch_0070_hook_before_every_statement`.
 
 ## 0071 — the locals of every call-stack entry
@@ -1381,3 +1386,34 @@ before them.)
   a comprehension); slots copied from the parent are left out; `locals_of_module_top_level`
   gives the top level's locals while a module executes.
 - Test: `patch_0073_comprehension_and_free_variables_in_locals`.
+
+## 0074 — Java's computation steps
+
+- Gap: Java counts a step for every statement `Eval.exec` executes and every expression
+  `Eval.eval` evaluates (net/starlark/java/eval/Eval.java:295, :547; `StarlarkThread.steps`,
+  `getExecutedSteps`, `incrementExecutedSteps`, `setMaxExecutionSteps`, the error "Starlark
+  computation cancelled: too many steps"). Bazel reads the count of a BUILD file's thread
+  (`--max_computation_steps`, PackageFactory.java:381: "BUILD file computation took N steps, but
+  --max_computation_steps=M"; package metrics) and limits it per package (TargetDefinitionContext).
+  starlark-rust counts nothing.
+- Fix: `Evaluator::enable_computation_steps` (`eval/runtime/evaluator.rs`) makes the compiler
+  emit the steps of the code it compiles from then on; they are counted on the evaluator that
+  runs the code (Java: the thread). `Compiler::expr` (`eval/compiler/expr.rs`) wraps every
+  source expression in `ExprCompiled::Steps(1, e)` (a method call `x.f(...)` counts its dot with
+  the call: `Steps(2, ...)`; the tuple key of `x[a, b]` counts with `a`), `Compiler::stmt`
+  (`eval/compiler/stmt.rs`) puts `StmtCompiled::Steps(1)` before every statement (2 for
+  `name op= e`, whose name Java evaluates; a var statement `x: T` is its step only), and a
+  top-level `load` runs one first (`eval/compiler/module.rs`). Both write `InstrSteps`
+  (`eval/bc/instr_impl.rs`, opcode `Steps`), which counts one step at a time and fails when the
+  count reaches the limit (`++steps >= stepLimit`). The wrapper is no constant, no local and not
+  pure, so the compile-time shortcuts that would skip evaluating an expression do not apply while
+  counting: constant folding of operators and dots, folding of `"a" + "b"` on the syntax tree,
+  dropping expression statements without effect, constant `if` conditions, empty `for`
+  literals, speculative execution of builtins, `type(x) ==` bodies at call sites, and
+  `len`/`type` intrinsics keep their evaluation; the count equals Java's. Without the call to
+  `enable_computation_steps` no step is compiled and nothing changes.
+- API (for the Bazel side): `enable_computation_steps()`, `executed_steps() -> u64`,
+  `increment_executed_steps(u64)`, `set_max_execution_steps(u64)`, `max_execution_steps() -> u64`
+  (`u64::MAX`: no limit).
+- Test: `patch_0074_computation_steps` (step counts of five BUILD files from the oracle,
+  `--max_computation_steps=1`).

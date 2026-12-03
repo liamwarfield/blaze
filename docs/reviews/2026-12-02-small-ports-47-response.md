@@ -67,3 +67,142 @@ derived `Debug`). Its Java class, `WorkspaceStatusValue.BuildInfoKey`
 `com.google.devtools.build.lib.skyframe.WorkspaceStatusValue$BuildInfoKey@` followed by the
 identity hash in hex, which differs from one server to the next. Not changed; ruling asked (the same
 question as the aspect keys above). `SkyKey`'s own `Debug` forwards to the key's.
+
+# Item 1
+
+By the analysis/metrics implementer (ea-8), in the working tree after `f4a50c6`.
+
+**P-1: fixed.** `OutputGroupInfo.equals` (`crates/blaze_analysis/src/providers/output_group_info.rs`)
+is now `StructImpl.equals` (`StructImpl.java:98`):
+- Same class, equal field-name sets, and per group `getValue` compared with `Depset.equals`. The
+  memo of native sets gives the same nested set the same depset identity.
+- `EmptyFiles` keeps its own `equals` (`OutputGroupInfo.java:395`, group-name sets). It gives the
+  same answer.
+
+`write_hash` follows `StructImpl.hashCode` for the non-empty representations: the sorted names and
+each depset's identity hash. Probe cases 6, 7, 10, 11, 12 and 15 equal the oracle:
+`OutputGroupInfo(a = d) == OutputGroupInfo(a = d)` is `True`, the dict lookup finds the key, and
+`depset([OutputGroupInfo(), OutputGroupInfo()])` has one element.
+
+**P-2: fixed.** `Display`/`repr` print `struct(` with the sorted fields (`StructImpl.java:139`).
+Cases 8 and 9 and error case e4 (`duplicate key: struct()`) equal the oracle.
+
+**P-3: fixed.**
+- `TemplateVariableInfo` and `ConfigFeatureFlagProvider` hash by identity
+  (`TemplateVariableInfo.java:74`, `ConfigFeatureFlagProvider.java:146`). Cases 14, 16, 38 and 39
+  equal the oracle.
+- The pass over all native infos (below) found a related gap. The platform infos,
+  `TemplateVariableInfo`, `FeatureFlagInfo` and `IncompatiblePlatformProvider` did not say they are
+  immutable (`NativeInfo.isImmutable`, `NativeInfo.java:58`; `IncompatiblePlatformProvider.java:135`).
+  So `depset([TemplateVariableInfo(...)])` failed with "depset elements must not be mutable
+  values", where the oracle accepts it. They now do.
+
+**P-4: fixed.** `DefaultInfo`'s `Display` writes `struct(` (`NativeInfo.toString` is
+`Starlark.repr`, `NativeInfo.java:140`). Error case e1 (`duplicate key: struct(data_runfiles =
+None, ...)`) equals the oracle. The two markers citing `StructImpl.java:269` were corrected (S4).
+
+**P-5: fixed with review item M-4.**
+- Equality, hashing and `repr` of `MaterializedDepsInfo` go through `NativeInfo.getLegacyFields`,
+  as in Java, and reading `deps` is now ported. An empty list reads as `[]`.
+- For a non-empty list Java's `Starlark.fromJava` copies the `Either` objects with
+  `StarlarkList.copyOf`. It rejects them (`InvalidStarlarkValueException`), and Bazel crashes:
+  oracle `FATAL: bazel crashed due to an internal error`, exit 37,
+  `invalid Starlark value: class com.google.devtools.build.lib.util.Either$LeftEither`.
+- Blaze fails the same way: a panic with that text, exit 37 (probe
+  `~/.cache/blaze/work/ea-8/mat-run.sh`, target `//:reader`).
+- Cases 30 to 34 of probe 1 equal the oracle (`struct(deps = [])`, `range(0)` accepted, `==`,
+  dict lookup).
+
+**Pass over every native info class.** Each class in blaze_analysis and blaze_rules was compared
+with its Java class for `equals`, `hashCode`, `isImmutable`, `repr`/`str` and the `Display` that
+error texts use. Changes besides the above:
+- `platform_common.ToolchainInfo` (a `StructImpl`) compared its fields in insertion order. Java
+  compares the field-name sets, then the values by name. `ToolchainInfo(a = 1, b = 2) ==
+  ToolchainInfo(b = 2, a = 1)` is now `True` (case 18).
+- `AnalysisTestResultInfo` printed `<unknown object ...>`. Java uses `Info.repr` (it implements
+  `Info`, not `NativeInfo`): `<instance of provider AnalysisTestResultInfo>` (case 37).
+- `AnalysisTestResultInfo`, `AnalysisFailureInfo` and `AnalysisFailure` claimed to be deeply
+  immutable. Java keeps `StarlarkValue.isImmutable` false for them. The oracle rejects
+  `depset([AnalysisTestResultInfo(...)])` as a mutable element, and Blaze now does too.
+- `IncompatiblePlatformProvider` (a Java record, `isImmutable` true) compared by identity and
+  could not be hashed. It now uses record `equals`/`hashCode` (configured targets by identity).
+- `JavaPluginInfo` (native, from `java_plugins_flag_alias`) printed `JavaPluginInfo(...)`. It now
+  uses `NativeInfo.repr`. Its `JavaPluginData` uses `StarlarkValue.repr` with the AutoValue class
+  name. It gets AutoValue `equals`/`hashCode` over `plugins`, `apiGeneratingPlugins` and
+  `providerType`. Not probed: no Starlark rule at the pin builds one.
+- Read and found equal: `RunEnvironmentInfo`, `ExecutionInfo`, `InstrumentedFilesInfo`,
+  `PackageSpecificationInfo`, `ConstraintSettingInfo`, `ConstraintValueInfo`, `PlatformInfo`,
+  `ToolchainTypeInfo`, `AnalysisFailureInfo` (`Info.repr`).
+
+**Evidence.** Both probes ran on both sides: the oracle against a Blaze binary of the working
+tree, one workspace and output base per side, `--jobs=4`, servers shut down.
+- Probe 1: `~/.cache/blaze/work/ea-8/prov-run.sh`, 40 cases plus 7 error targets, the reviewer's
+  categories. `prov-oracle.txt` and `prov-blaze.txt` are identical.
+- Probe 2: `prov2-run.sh`, 18 cases and 7 error targets. It covers platform infos, depsets of
+  infos, cross-type equality, `ctx.fragments` as a dict key and depset element, `{ctx: 1}`,
+  `depset([ctx])`, `print(dep)` and `dep.nonexistent`. Its output equals the oracle's line for
+  line; only the interleaving of the `--keep_going` targets' events differs (compared sorted).
+- Two more classes found in the pass and fixed:
+  - `RuleConfiguredTarget.debugPrint`: `print(dep)` shows
+    `<target //:gen, keys:[InstrumentedFilesInfo, OutputGroupInfo]>`. It was `str()`.
+  - `getErrorMessageForUnknownField` of `RuleConfiguredTarget`. Ported, but by default the
+    deprecation error of the field syntax comes first, on both sides.
+- `FragmentCollection.isImmutable` (true, while a subrule's collection keeps false) and
+  `StarlarkRuleContext.isImmutable` (only while locked for a subrule) are ported: they set
+  hashability and the depset-element check.
+
+# Item 2, continued
+
+Implementer of the execution area (thread exec-6), on HEAD `3cea6739` with other agents' work in
+progress; binary `~/.cache/blaze/work/exec-6/bin/blaze` (sha256 `d7fbcca0e26a99b5...`). Scripts and
+outputs in `~/.cache/blaze/work/exec-6/` (`c1nm.sh`, `c1nm-<side>-<n>.txt`, workspace `c1-ws`).
+
+## C-1 on the path without Skymeld: the error map after execution
+
+C-1 complete. `process_execution_errors` (blaze_runtime `commands/build.rs`) now iterates the
+error map of Java's `SkyframeExecutor.buildArtifacts` evaluation in its `HashMap` order
+(`non_merged_execution_error_map_in_java_order`, `// PORT: java-hash-order`): Java's roots are the
+artifact keys, a `TargetCompletionKey` per target (`willTest` for tests), an `AspectCompletionKey`
+per top-level aspect and a `TestCompletionKey` per parallel test; Blaze evaluates a
+`BuildDriverKey` per target, which requests those same completion nodes, so each Java error entry
+is the completion node done in error in Blaze's graph (the driver's own error stands for the first
+of them when an aborted `--nokeep_going` evaluation left none done). Hash codes added in
+`blaze_sky_top/src/java_result_map_order.rs`: `TargetCompletionKey` and `TestCompletionKey`
+(AutoValue: `h = 1; h *= 1000003; h ^= property` in constructor order). The `AspectCompletionKey`
+of a Starlark aspect and the workspace-status artifact keys (owned by `BUILD_INFO_KEY`, identity
+hash) are put after the other keys in root order, per root's ruling of 2026-12-03 (Bazel's own
+order of those differs per JVM). The other evaluations of this path (an exclusive test: one root;
+the coverage report: artifact roots) keep their error map as it is.
+
+What this decides: with `--keep_going`, which equally important execution failure becomes the
+build's `FailureDetail` (`chooseMoreImportantWithFirstIfTie`: BEP `buildFinished.failureDetail`,
+the failure detail file), and the order of keep-going cycle reports and warnings.
+
+Evidence (`c1nm.sh`, one output root per side, `--jobs=4`; oracle server; Blaze in server mode and
+with one process per command), 10 commands per mode, without and with Skymeld:
+
+- the reviewer's C-1 workspace, `build -k` in the four target orders: text equal to the oracle line
+  for line, both modes, both Skymeld settings.
+- four failing genrules (`//e:ea`..`//e:ed`) and an `sh_test //e:tbad` whose source
+  is a failing genrule, so Java has both its target and its test completion key in error), `build -k`
+  in three target orders and `test -k` in two: the oracle names `//e:ea` in the failure detail in all
+  three orders without Skymeld (and `eb`, `ed`, `ed` with Skymeld); Blaze names the same target in
+  every case, both modes. The error lines are the same set; their order follows which action fails
+  first (it varies on the oracle too). Before this change (exec-5's binary, `c1nm-old.txt`) Blaze
+  named `//e:ea`, `//e:tsrc`, `//e:ec`: the command-line order.
+- one difference, not in this path: `build //e:ea //e:eb` without `-k` with Skymeld: the oracle
+  aborted before `//e:ea` failed and printed one action error, Blaze printed both (both actions
+  failed before the abort reached them); a race between two failing actions.
+
+## Rulings applied (2026-12-03)
+
+- Starlark aspect keys in the error map (C-1): kept after the other keys, in root order, on both
+  error paths (`skyframe_error_processor::error_map_in_java_order` and, without Skymeld,
+  `non_merged_execution_error_map_in_java_order` in blaze_runtime `commands/build.rs`), each with a
+  `// PORT: java-hash-order` note stating root's ruling. No oracle run with two fresh servers was
+  made; the Java source shows the identity hash (`BzlLoadValue.Key.hashCode` =
+  `hashObjects(getClass(), getLabel())`, through `StarlarkAspectClass.hashCode`).
+- `WorkspaceStatusKey` in the fallback cycle text (C-2): its `Debug` is now Java's
+  `Object.toString()`: `com.google.devtools.build.lib.skyframe.WorkspaceStatusValue$BuildInfoKey@`
+  followed by hex digits of this process's own (the address of a static), declared with a PORT note
+  in blaze_analysis `analysis_services.rs` (outside my crates); Bazel's digits differ per JVM too.
