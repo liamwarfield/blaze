@@ -938,3 +938,50 @@ Each entry: date, decision, why, who decided.
   "(+ 1 more)"). All to the debugger fixer, with one question root added: whether the path
   without a debugger drops a traceback frame for an inlined function (Java always pushes one).
   Root.
+- 2026-12-03, 10:32. The weekly usage limit ended all agents on 2026-12-02 at about
+  16:45 (nine implementers and one reviewer cut off in mid-turn; the baseline driver and the
+  referee guard are plain jobs and finished). Resumed on the user's word after the reset: the
+  tree compiles as it was left; checkpoint 50 snapshots it; all nine implementers and the
+  cut-off review of checkpoints 48-49 continue in their threads. Referee guard at checkpoint
+  49 (`a3071cd`, own binary, against referee4): one process 13,852 of 13,858, regressed 0;
+  daemon 13,858 of 13,860, regressed 0; K2 holds. New oracle baseline written:
+  `corpus/upstream-tests/oracle-9.3.2-v2.json` from `oracle-9.3.2-iso-r1` to `-r3` (each
+  `compare check --baseline` exit 0, `high +0`, `oom_kill +0`): 213 targets and 2,891
+  functions pass in all three; flaky 2 targets and 25 functions. Against the first baseline
+  4 function names and 1 target left (one function with its target lost to the harness: the
+  cache path contains "action", which `ui_test#test_version_nobuild_announce_rc` forbids in
+  the output; three flaky through a port collision in r1) and 17 functions and 3 targets
+  came in; details and the C5 list in docs/upstream-tests.md. `FLAKY_DOC` in
+  `scripts/upstream-tests/categories.py` got the cause seen in these runs for
+  `external_integration_test` (a text, no rule). Decision: the isolation directory is renamed
+  in the next harness batch, not now, since it would cost three more oracle runs for one
+  function. Next: the bridge (`8ecc520` once per mode), then the newest checkpoint in both
+  modes, against v2 only. Root.
+- 2026-12-03, 10:35. Review of the small ports of checkpoints 48-49 at `a3071cd`
+  (docs/reviews/2026-12-02-small-ports-49.md; patches report "Round 3"): all five PASS:
+  interpreter patch 0075 (R2-1 closed; the patches area is PASS through 0069 and 0075), the
+  workspace rules log (W-6), regex lookaround, server-mode java.log, RemoteLeaseExtension (the
+  3/2/3 against 2/2/2 lease calls follow from the build's length, not from the extension).
+  Non-blocking findings assigned: X-1 (`--downloader_config` rewrite patterns bypass the Java
+  regex port), X-2 (`\b` beside a lookaround crashes), X-3 to the sweep thread; L-1 (a
+  record Bazel never writes), L-2 (command thread names), L-3 (records missing) to the server
+  thread; R-1 (a dropped warning) to the remote thread. Ruling: java.log holds only records
+  Bazel writes; a Blaze-only diagnostic does not go there. Root.
+- 2026-12-03, 10:35. The execution implementer stopped with its context full; its
+  work is in checkpoint 49 and its notes in `~/.cache/blaze/work/exec-5/STATE.md`. It reports
+  the Skymeld findings S2-1 and S2-2 fixed and the three open items settled (built targets from
+  this build's events; completion keys from the configured target's own key; the cold-build
+  difference is timing on both sides), `finalizeBuild` ported, and the cycle order C-1 ported
+  on the Skymeld paths (the error map iterated in Java's HashMap order). A new implementer
+  (Execution 3, Opus) takes the area over. Rulings on its three questions: (1) error-map keys
+  of Starlark aspects, whose Java hash holds a per-JVM identity hash, have no reproducible
+  order in Bazel; Blaze places them after the other keys, with a note. (2)
+  `WorkspaceStatusKey` in the fallback cycle text prints Java's class name, `@` and hex
+  digits of Blaze's own (Java's are an identity hash). (3) `--discard_analysis_cache` not
+  clearing in mid-build is a declared deviation, provided everything observable besides
+  memory is ported and checked against the oracle. Root.
+- 2026-12-03, 10:40. Checkpoint 50 is `9266a37` (code commit `1a148f4`): check and
+  `cargo build -p blaze` from a clean snapshot worktree rc 0, binary `blaze-9266a37` (sha256
+  83b800cb…), reuse-check ok, pushed on the first attempt. The new baseline file is committed
+  after it; `summarize` is the committed one of `e7273db`, `categories.py` changes in the
+  baseline commit itself (one text in `FLAKY_DOC`). Root.

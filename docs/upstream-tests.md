@@ -132,6 +132,52 @@
 > absent (before the two reparses 49 lost, 50 absent; 10 names moved). No pass set changed. A
 > function that was running when a timeout killed its shard now counts as failed, so the split
 > between lost and absent is comparable only between labels read by the same parser.
+>
+> **New oracle baseline, `corpus/upstream-tests/oracle-9.3.2-v2.json`** (2026-12-02, harness
+> commit `e7273db`: a private repository cache per test action; audit conditions F1 to F7 of
+> `docs/reviews/2026-11-27-audit-harness-b.md`). Three full oracle runs, 237 targets each,
+> nothing else building on the machine:
+>
+> | Run | Time | Targets pass | Functions pass | Memory note | `compare check --baseline` |
+> | --- | --- | ---: | ---: | --- | --- |
+> | `oracle-9.3.2-iso-r1` | 13:05 to 13:55 (2,976 s) | 228 (8 fail, 1 timeout) | 2,913 | `high +0`, `oom_kill +0` | exit 0 |
+> | `oracle-9.3.2-iso-r2` | 14:40 to 15:27 (2,845 s) | 228 (9 fail) | 2,894 | `high +0`, `oom_kill +0` | exit 0 |
+> | `oracle-9.3.2-iso-r3` | 15:56 to 16:44 (2,871 s) | 229 (8 fail) | 2,916 | `high +0`, `oom_kill +0` | exit 0 |
+>
+> The new baseline holds what passed in all three runs and is not vacuous: **213 targets and
+> 2,891 functions** (the first baseline: 211 and 2,878). Flaky by the file's own rule (passed
+> in some runs): 2 targets, 25 functions. The first baseline's file is unchanged and stays the
+> base of every label measured before 2026-12-02; labels of the two baselines are not
+> compared with each other and no trend line joins them.
+>
+> Names in the first baseline's pass lists and not in the new one, with the cause:
+>
+> - `//src/test/shell/integration:ui_test` and its function `test_version_nobuild_announce_rc`:
+>   **lost to the harness's isolation** (fails in all three runs). The test runs
+>   `version --announce_rc` and requires that the output does not match `action`; the private
+>   repository cache of a test action lives under `.../test-repo-caches/<stamp>/actions/...`,
+>   and the announced `--repository_cache=` option carries that path. Not a property of Bazel;
+>   the directory gets another name in the next harness batch, with the next baseline.
+> - `external_integration_test#test_flip_flopping`, `#test_integrity_correct`,
+>   `#test_query_cached`: flaky now (r1 only). In r1 shard 4, `test_flip_flopping` waited for
+>   its own HTTP server until the 900 s timeout (curl: "Received HTTP/0.9 when not allowed" on
+>   the port the server had announced, so another process answered there); the two later
+>   functions of the shard never started. All three pass in r2 and r3. No download error in
+>   the log.
+>
+> Timeouts under isolation (audit condition C5): one, that shard (r1, shard 4: 900 s; 21 s
+> and 22 s in r2 and r3; 31 s and 17 s in the two runs of the first baseline). Shards 1 and
+> 15 of the same target, which timed out in both runs of the first baseline (the
+> deferred-download tests waiting on a cache hit from the shared cache), take 22 to 29 s now.
+>
+> Names new in the pass lists (17 functions, 3 targets): the functions the shared cache or
+> memory pressure had made flaky before: 10 of `external_integration_test` (among them both
+> `test_deferred_download_*`), `bazel_proto_library_test` (4 functions and the target),
+> `bazel_module_test` (`testReverseDependencyDirection` and the target), `bazel_worker_test`
+> (`test_worker_restarts_when_worker_runfiles_change` and the target), and
+> `bazel_coverage_cc_released_test_gcc#test_cc_test_gcov_multiple_headers_instrument_test_target`.
+> `build_event_stream_test` stays flaky (r2: `test_glob_filesystem_operation_cost` failed and
+> its failure log overflowed the test framework's XML writer; 21 functions of that shard).
 
 
 First full run of Bazel's own shell and Python integration tests (237 targets) against Blaze,

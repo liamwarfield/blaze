@@ -217,3 +217,46 @@ the tree.
 
 **Part 1: STOP**, bound to 0e909d4. Blocking: R2-1. P1-1 (for `==`), P1-2 and P1-3 are closed;
 the re-check after the fix needs only the two `is_in` functions, the test and the oracle case.
+
+# Round 3 (at a3071cd)
+
+Reviewer re-check of R2-1 (patch 0075). Read at the commit (`git show a3071cd:<path>`):
+`starlark/src/values/types/list/value.rs:518-528`, `tuple/value.rs:193-202` (`is_in`),
+`list/methods.rs:159-176` (`index`), `291-312` (`remove`), PATCHES.md row and section 0075,
+`crates/starlark_conformance/tests/patches.rs:3008` (`patch_0075_in_compares_left_operand_first`),
+`crates/blaze_sky_loading/src/tests/existing_rule_view_oracle_test.rs` (q32-q34, q75); against
+`MutableStarlarkList.java:98`, `RegularTuple.java:70`, `StarlarkList.java:352-362` (`removeElement`),
+`414-426` (`index`). Not run: Cargo (the two tests are read, not executed by me).
+
+Probe (suite inactive), oracle and `~/.cache/blaze/work/root-runs/blaze-a3071cd`, one workspace
+(`~/.cache/blaze/work/review-small-49/ws/pk`, `pe`), outputs `p1-o.txt`, `p1-b.txt` there; both
+servers shut down, output roots deleted. The two files are equal:
+
+```
+r in [d], d in [r], r in (d,), d in (r,), r in [1, d], d in (1, r)   False True False True False True
+rs in [{}], {} in [rs], rs in ({},), {} in (rs,)   (empty package)   False True False True
+[d].index(r), [r, d].index(r), [1, r, d].index(d, 1)                 0 0 2
+[d] == [r], [r] == [d], (r,) == (d,)                                 True False False
+l = [r, d]; l.remove(d)  /  l = [d, r]; l.remove(r)                  1 Map  /  1 Map
+1 in [1.0], 1.0 in [1], 1 in (1.0,), [1.0].index(1)                  True True True 0
+d in {"a": r}.values(), r in {"a": d}.values()                       True False
+d in [[r]], [d] in [[r]], [r] in [[d]], (d, 1) in [(r, 1)], (r, 1) in [(d, 1)]
+                                                                     False True False True False
+[r].index(d)                                                         the same error on both sides
+```
+
+## Closed
+
+- **R2-1 closed.** Both `is_in` compare `other.equals(elem)`, marked `BLAZE PATCH 0075`; the
+  unit test has the six expressions of the finding plus identity and int/float; q75 holds the
+  oracle's line.
+- Other membership and search: `list.index` and `list.remove` compare the element first, as
+  Java (`elems[i].equals(x)`); Bazel's list has no `count`. Element-wise equality of lists and
+  tuples (also nested inside `in`) agrees with the oracle. `in` on a dict, set or range goes by
+  hash or arithmetic, not by `equals` of the operand against elements; not probed with a view as
+  the key.
+- S4 of round 2 (q32-q34 outside the tree): closed, the cases are in the test file.
+
+## Verdict
+
+**Part 1 (patches): PASS**, bound to a3071cd. No open finding.

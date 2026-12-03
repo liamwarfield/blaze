@@ -1,18 +1,20 @@
 # Status
 
-Updated 2026-12-02, 15:45 (root). **Running again on the user's word** (goal: complete the
+Updated 2026-12-03, 10:40 (root). **Running again on the user's word** (goal: complete the
 port). Numbers cite their evidence; history is in `git log` and `docs/decisions.md`.
 
 ## Where things stand
 
-- `main`: checkpoint 49 (`a3071cd`, builds from a clean snapshot worktree, pushed, binary
-  `~/.cache/blaze/work/root-runs/blaze-a3071cd`, sha256 497ae405…, reuse-check ok). Checkpoint
-  48 is `0e909d4`. Harness batch B is committed (`e7273db`, audited PASS).
-- New oracle baseline: runs `oracle-9.3.2-iso-r1` and `-r2` done (each passes
-  `compare check --baseline`); run 3 follows, then `summarize` and the diff against the old
-  baseline (driver unit `root-baseline-driver`, log
-  `~/.cache/blaze/work/root-runs/baseline-driver.log`).
-- Running since 12:30: the eight implementer threads of the table under "Running" (assignments
+- `main`: checkpoint 50 (`9266a37`, the tree as the usage limit left it on 2026-12-02; builds
+  from a clean snapshot worktree, pushed, binary `~/.cache/blaze/work/root-runs/blaze-9266a37`,
+  sha256 83b800cb…, reuse-check ok). Checkpoint 49 is `a3071cd` (referee guard: no regression
+  in either mode). Harness batch B is committed (`e7273db`, audited PASS).
+- **New oracle baseline**: `corpus/upstream-tests/oracle-9.3.2-v2.json`, 213 targets and 2,891
+  functions (three runs under the committed harness, each passing `compare check
+  --baseline`; `docs/upstream-tests.md`). Labels measured before 2026-12-02 stay with the
+  first baseline (211 and 2,878) and are not compared with new ones. Next: the bridge
+  (`8ecc520` once per mode under the new harness), then the newest checkpoint in both modes.
+- Running (restarted 2026-12-03 after the usage limit): the implementer threads of the table under "Running" (assignments
   of 2026-12-02 in `docs/decisions.md`), and three Fable agents: the re-check of harness batch
   B rounds 2 and 3, the first review of Skymeld, the first review of the debugger and
   materializers (both reviews bound to `bdc0ea3`).
@@ -146,8 +148,9 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 | Query formatters, genquery, SkyQuery | 4 (at 8ecc520) | PASS |
 | Action rewinding, include scanning, `testing.analysis_test` | 3 (at 8ecc520) | STOP: IS-2 (order of used header modules; one line changed by root, re-check owed) |
 | Hash functions; `starlark_doc_extract`; `--proto:rule_classes`, Android and J2ObjC fragments, feature flags; auto output filter | 1 (at 8ecc520) | PASS |
-| WebAssembly in repository rules | 2 (at 0e909d4) | PASS (W-6, the workspace rules log, open as S3) |
-| Interpreter patches 0066-0069 | 2 (at 0e909d4) | STOP: R2-1 (`x in list` operand order; fixed by root as patch 0075, re-check owed) |
+| WebAssembly in repository rules | 2 (at 0e909d4) | PASS |
+| Interpreter patches 0066-0069, 0075 | 3 (at a3071cd) | PASS |
+| Workspace rules log; regex lookaround; server-mode java.log; RemoteLeaseExtension | 1 (at a3071cd) | PASS (open: X-1 to X-3, L-1 to L-3, R-1) |
 | Multi-command test fixture, ConfigCommandTest, DumpCommandTest, `dump` over a kept graph | 1 (at 8ecc520) | PASS |
 | Materializers (dormant dependencies) | 1 (at bdc0ea3) | PASS; open items M-1 to M-4 |
 | `mobile-install`; `dump --skyframe=value` and `summary`; request log masking; cache-hit listing order | 1 (at 0e909d4) | PASS |

@@ -49,8 +49,12 @@ FLAKY_DOC = {
         "testReverseDependencyDirection: 'JUST FETCHED: bar' missing (refetch timing); failed in "
         "run 2 and in the retry",
     "//src/test/shell/bazel:external_integration_test":
-        "test_deferred_download_* hang on their fifo-gated HTTP server until the 900s timeout "
-        "(run 2: shard 1; retry: shards 1 and 15)",
+        "oracle-9.3.2-iso-r1, shard 4: test_flip_flopping waited for its own HTTP server until "
+        "the 900s timeout (curl got 'Received HTTP/0.9 when not allowed' on the port the server "
+        "had announced: another process answered there); test_integrity_correct and "
+        "test_query_cached, later in that shard, never started. Passed in r2 and r3. (With the "
+        "shared repository cache of the first baseline the test_deferred_download_* functions "
+        "hung instead; under the per-action cache they pass in all three runs.)",
     "//src/test/shell/integration:bazel_worker_test":
         "test_worker_restarts_when_worker_runfiles_change: worker restart count 1, expected 2",
     "//src/test/shell/integration:build_event_stream_test":
