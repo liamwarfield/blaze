@@ -985,3 +985,11 @@ Each entry: date, decision, why, who decided.
   83b800cb…), reuse-check ok, pushed on the first attempt. The new baseline file is committed
   after it; `summarize` is the committed one of `e7273db`, `categories.py` changes in the
   baseline commit itself (one text in `FLAKY_DOC`). Root.
+- 2026-12-03, 10:41. Baseline v2 committed and pushed (`4c8cff6`). Suite runs under
+  the audited harness are queued in the auditor's order (driver unit `root-suites-driver`,
+  log `~/.cache/blaze/work/root-runs/suites-driver-1203.log`): the bridge, `8ecc520` in server
+  mode (label `blaze-8ecc520-iso-daemon`) and with one process per command
+  (`blaze-8ecc520-iso`), then checkpoint 50, `9266a37`, in server mode
+  (`blaze-9266a37-daemon`) and with one process per command (`blaze-9266a37`); the first
+  starts 25 minutes after the agents' restart and 25 minutes lie between runs. Each is
+  compared with v2 only and must pass `compare check`. Root.
