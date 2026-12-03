@@ -380,3 +380,166 @@ R2-1 to R2-3 fixed, with `probe.py` of `review-debugger-2` giving transcripts eq
 `oracle.txt` except K-1 (or equal there too once it is fixed). The fixer's e2e scenario should
 gain a multi-line lambda, a nested `def` with a captured variable, a frame listing at a `.bzl`
 top level after a `load`, and a rule implementation.
+
+# Round 3 (debugger, at ebfc600)
+
+Date 2026-12-03. Reviewer (Fable 5.2, read-only, no Cargo). Commit `ebfc600` (code `6b60537`),
+read with `git show ebfc600:<path>`. Binary `~/.cache/blaze/work/root-runs/blaze-ebfc600`.
+
+**Verdicts.** Debugger: **STOP at `ebfc600`**, blocking R3-1 (patch 0073). R2-1 to R2-4 are
+closed. Patch 0074 alone: **PASS at `ebfc600`**, by reading and against the oracle's counts; the
+Blaze side could not be run (see there).
+
+## What I did
+
+- Round-2 probe again (`probe.py` and `client.py` of `review-debugger-2`, copied; binary and
+  directory changed only), Blaze side, against round 2's `oracle.txt`.
+- Probe 2 (mine, both sides): `pkg2/defs.bzl`, a breakpoint in `callee`, frames listed at each
+  pause: a call whose callee expression is a comprehension, a call inside a comprehension, a
+  call after a dict comprehension.
+- Step counts: ten programs of mine (`ws/p1` to `p10`), the oracle's count of each from
+  `query --max_computation_steps=1` (the message gives the count: "BUILD file computation took
+  N steps", `PackageFactory.java:381-387`; no bisection is needed), and `model.py`, my own
+  model of `Eval.java`'s counting.
+- Read: `debug/inspect.rs` (0073), `ComprehensionSlot`, the recording in `scope.rs:817-832`;
+  for 0074 every patch site (`compiler/expr.rs` `expr`, `expr_uncounted`,
+  `java_string_literal_sum`, the folding helpers :296-800; `compiler/stmt.rs` `stmt`,
+  `stmt_direct`, `assign_target`, `assign_modify`, `module_top_level_stmt`; `compr.rs`
+  :40-160; `module.rs` :113-240; `bc/compiler/expr.rs` and `stmt.rs` at the `Steps` arms,
+  `write_bc_cb`, `write_for`; `evaluator.rs` :1073-1122; `parser_rd.rs` unary and binary
+  operators). Java: `Eval.java` whole, `Parser.java:712-770, 1010-1052`,
+  `StarlarkThread.java:196-232`, `Resolver.java:156-183`, `TargetDefinitionContext.java:270-330`.
+- All in `~/.cache/blaze/work/review-ev1-debugger-3/` (programs, `model.py`, `probe2.py`,
+  transcripts, `oracle.err`). One workspace, one output base per side, `--max_idle_secs=60`,
+  `shutdown` after each series, `root-suite-5f68157` inactive at each start; the four output
+  roots are deleted.
+
+Not read: `thread_handler.rs` (`top_level_locals`), `blaze_starlark/src/debug.rs`, the
+conformance tests' bodies except the rows of `patch_0074_computation_steps`, `call.rs`,
+`args.rs` and `def.rs` beyond the lines that compile expressions, `def_inline.rs`, the
+`InstrSteps` dispatch in the bytecode loop, patches 0080 and 0081 (after this commit). No test
+was run.
+
+## R2-1 to R2-4: closed
+
+Round-2 probe: 41 pauses, build exit 0; 476 lines against the oracle's 482. Every difference is
+the function `g` of leftover K-1 (7 places, below). Equal now: `STEPPING at defs.bzl:27:9` and
+`frame lambda at defs.bzl:27:9` (R2-1); `inner` lists `z` only (R2-2); `scope local` /
+`K: int = 1` at the `.bzl` top level (R2-3); `(+ 1 more)` on both syntax errors (R2-4); `y` on
+the analysis thread (`y: int = 4` in `_impl`'s globals, `Evaluate y`), which was K-1 in round 2.
+
+## Findings
+
+### S1 (blocking)
+
+**R3-1. A comprehension variable is listed after its comprehension when the call that made the
+next frame starts with that comprehension.** Input (`pkg2/defs.bzl:6`, paused in `callee`):
+```
+    r = [h for h in fs][0](1)
+```
+Oracle, frame `caller at defs.bzl:6:27`: locals `name`, `fs`. Blaze: `name`, `fs`,
+`h: function = <function callee …>`. The two other pauses are equal (`k` listed inside
+`[callee(k) for k in [2]]`, no `m` after `{m: m for m in [3]}[3] + callee(4)`). Java: the
+frame's location is the call's `(` (`Eval.java` `fr.setLocation(call.getLparenLocation())`),
+and `ComprehensionBinding.inScope(loc)` tests that (`Resolver.java:168`, `StarlarkThread
+.java:213`). Rust: `debug/inspect.rs` `frame_locals` takes `position.span.begin()`, the start
+of the whole call expression (here column 9, the comprehension's `[`), not the `(` (column 27,
+which Blaze already prints as the frame's location). Any call whose callee expression begins
+with a comprehension (`[...][i](...)`, `{...}[k](...)`, `[...].method(...)` with a Starlark
+callback) is affected; the reverse error (a variable missing) needs a call that begins before a
+comprehension's first iterable and has its `(` behind it, which the same change repairs.
+Expected: the position is the `(` of the call.
+
+### Known leftover K-1 (assigned, not blocking), what the probe shows now
+
+`Evaluate "def g(): return y\ng()"` in `helper`: oracle `int = 4` and `g` in six later frame
+listings; Blaze answers with an error ("Blaze does not support binding 'g' to a value of type
+'function' in the frozen module …") and binds nothing. At `a3071cd` the same statement ran and
+`g` was visible on its thread. The ruling in `docs/decisions.md` names an error for rebinding an
+existing global; refusing a new name whose value cannot be frozen is wider than its text. For
+root to rule with K-1; I did not count it.
+
+### Patch 0073 otherwise (faithful by reading)
+
+- `frame_locals`: a position in another file than the function's is treated as "not in
+  any comprehension" (`filter` on the file name), as Java's `inScope` does; fine. No other
+  deviation found: cells are read through, slots copied from the parent are skipped
+  (`DefInfo::parent`), parameters are slots, `SmallMap::insert` keeps the first place and the
+  last value (`buildKeepingLast`), each comprehension binding gets its own slot (`add_scoped`),
+  so `find` by slot is unambiguous.
+
+### S3, S4
+
+- S3: the fixer's scenario has no call that starts with a comprehension; `probe2.py` is one.
+
+## Patch 0074 (step counting): PASS, by reading
+
+**What Java counts** (`Eval.java:295, :547`): one step per statement `exec` runs and one per
+expression node `eval` evaluates, before its parts. Nothing else. Consequences I checked in the
+source and then against the oracle: an assignment target costs nothing for a name or a
+sequence, and its object and key for `x[k]` (per iteration when it is a loop or comprehension
+variable); `name op= e` evaluates the name (2 with the statement), `x[k] op= e` does not
+evaluate `x[k]` as a node; `and`/`or` nest to the left, so every operator node of a chain is
+counted before the first operand; a conditional counts one branch; `x.f(a)` is call, dot, `x`,
+`a`; a lambda is one node plus its defaults, and its call one `return` statement plus the
+body; defaults are counted where the `def` runs; `load` is its statement only; a parenthesis
+is no node (`Parser.java:731-735`), `-1` is two nodes (:759-766), `"a" + "b"` of two literals
+is one literal, also through parentheses and to the left of a chain (:1045-1052); built-ins
+count nothing, their Starlark callbacks do.
+
+**The ten programs.** `model.py` implements exactly these rules (on Python's AST) and gives
+the oracle's number for all ten, so the rules above are what the pin does:
+
+| program | covers | oracle | model |
+|---|---|---|---|
+| p1 | augmented assignment (name, index, list), tuple and nested unpacking, index targets | 87 | 87 |
+| p2 | comparisons, `and`/`or` chains and short circuits, `not`, `not in`, conditionals, unary operators | 94 | 94 |
+| p3 | slices of every shape, indexes, `%` formatting, string-literal sums (parenthesized, chained, mixed) | 107 | 107 |
+| p4 | lambdas and nested `def`s with defaults, a `def` in a loop, `sorted(key = lambda)`, a called lambda | 129 | 129 |
+| p5 | `for`: iterable, tuple and index loop variables, `continue`/`break`/`pass`, `elif`, empty iterable, `return` in a loop | 155 | 155 |
+| p6 | comprehensions: nested `for`, several `if`, dict, index variable, empty and nested | 195 | 195 |
+| p7 | built-in and Starlark calls: named, `*`, `**`, method chains, a bound method, a call of a call | 207 | 207 |
+| p8 | docstrings, expression statements without effect, `;`, one-line `if`, bare `return` | 63 | 63 |
+| p9 | `d[1, 2]` read, assigned and augmented | 60 | 60 |
+| p10 | BUILD top level: two `load`s, comprehensions, a conditional, a global read in a function | 77 | 77 |
+
+**Blaze, by reading** (`--max_computation_steps` is `unported!` in the binary of this commit, so
+no program was run on Blaze; the patch's own six rows are oracle numbers I did not re-run).
+`Compiler::expr` wraps every source expression node once and `Compiler::stmt` every statement
+once; every place that compiles a source expression goes through `expr` (I listed its call
+sites in the compiler; `expr_uncounted` is called by `expr` only), so the count per node is
+Java's by construction.
+The places where the tree differs from Java's were each checked: the dot of a method call
+(2 on the call), `x[a, b]` (the tuple's step on `a`), `name op= e` (2 on the statement), a bare
+`return` (no expression), a top-level expression statement (compiled as `return e`: 2 plus `e`,
+as an expression statement), `load` (one step before `eval_load`), string sums
+(`java_string_literal_sum` folds exactly Java's cases; the parser has no parenthesis node and
+parses `-1` as `Minus(1)`, `and`/`or` left-associative), `in [..]` (list to tuple: same nodes),
+`elif` (a nested statement). Evaluation count equals execution count of the `Steps`
+instruction: no helper looks through the wrapper (`as_value`, `is_pure_infallible*`,
+`is_iterable_empty`, `as_local_non_captured`, `as_type`, `as_string` all answer "no" for
+`Steps`), so nothing is folded, dropped or read from a slot without running it, and
+short-circuit operands, branches, loop bodies and per-iteration targets carry their
+instructions inside the code that runs them. From this the ten programs give the model's
+numbers on Blaze, except p9 at this commit, whose assignment and augmented assignment to
+`d[5, 6]` are patch 0080 (the read `d[1, 2]` counts 5, as Java).
+
+**With counting off**: `expr` returns `expr_uncounted`'s result untouched; the two unwrapping
+matches (call, `Index2`) are the identity without a `Steps` node; the string sum uses
+`reduces_to_string` as before; `stmt` adds nothing and takes the var-statement branch only when
+counting; `eval_statement_mark` runs for a `load` only with a debugger or counting, and adds the
+debug mark only with a debugger. No branch is taken and constant folding is as before.
+
+Not blocking, for the wiring that follows:
+
+- S3. The count is Java's only if every function a BUILD thread can run was compiled with
+  counting on: every `.bzl`, the builtins `.bzl`, rule initializers. Java always counts (the
+  package's `computationSteps` in metrics, `--max_computation_steps`, cquery's 500,000 limit,
+  `StarlarkOutputFormatterCallback.java:228`), so counting has to be unconditional or the cached
+  modules keyed by it. `TargetDefinitionContext.java:284-291` adds the package's earlier steps
+  to the thread and sets the limit to the package limit plus one.
+- S3. `patch_0074_computation_steps` should gain these ten rows; they cover index loop
+  variables, `*`/`**`, method chains, statements without effect and the BUILD top level, which
+  its six rows do not.
+- S4. With counting on every expression costs an instruction and nothing is folded; the
+  ruling already asks for the cost to be measured.

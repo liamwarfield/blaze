@@ -161,7 +161,7 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 | Build Event Service client | 2 (at dad60f0) | PASS |
 | Coverage | 2 (at e476a59) | PASS |
 | Query formatters, genquery, SkyQuery | 4 (at 8ecc520) | PASS |
-| Action rewinding, include scanning, `testing.analysis_test` | 4 (at 9266a37) | STOP: EV-1 (a wait on a claimed dependency in the evaluator can hang); IS-2 and IS-3 closed |
+| Action rewinding, include scanning, `testing.analysis_test`; the evaluator's claim of unfinished deps | 5 (at ebfc600) | STOP: EV-2 (a panic when a claimed dep was taken, finished and rewound again); EV-1, IS-2, IS-3 closed |
 | Hash functions; `starlark_doc_extract`; `--proto:rule_classes`, Android and J2ObjC fragments, feature flags; auto output filter | 1 (at 8ecc520) | PASS |
 | WebAssembly in repository rules | 2 (at 0e909d4) | PASS |
 | Interpreter patches 0066-0069, 0075 | 3 (at a3071cd) | PASS |
@@ -174,7 +174,8 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 | Build-metrics event for every command | 1 (at ebfc600) | STOP: MT-1, MT-2, MT-3 |
 | Cycle reporters | 2 (at ebfc600) | PASS (C-3: the order with a top-level Starlark aspect is a declared deviation) |
 | Skymeld (merged analysis and execution) | 2 (at ebfc600) | STOP: R2-1 (a server skips the conflict check after targets were dirtied: a conflicting build succeeds); S1-1 closed |
-| Starlark debugger | 2 (at a3071cd) | STOP: R2-1 (lambda body pause), R2-2 (captured variables as locals), R2-3 (`load` bindings of a .bzl top level); D-1 to D-5 closed |
+| Starlark debugger | 3 (at ebfc600) | STOP: R3-1 (comprehension variable scope at a call); R2-1 to R2-4 closed |
+| Starlark step counting (interpreter patch 0074) | 1 (at ebfc600) | PASS |
 
 Open items the reviewers left as non-blocking are listed at the end of each report.
 

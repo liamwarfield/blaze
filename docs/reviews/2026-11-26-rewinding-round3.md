@@ -230,3 +230,71 @@ cycle pre-check, `ActionRewindStrategy` (its diff is visibility and line markers
 `register_done_deps` for every `NEEDS_SCHEDULING` dep is held while other deps are waited for
 or computed, and a claimed key that is not on a stack is invisible to the cycle check, so two
 undone deps of one node can hang the build where Java enqueues both). IS-2 and IS-3 are fixed.
+
+# Round 5 (at ebfc600)
+
+Date 2026-12-03. Reviewer (Fable 5.2): read-only, no Cargo, no test run, no evaluator probe.
+Read at `ebfc600` (the tree's `evaluator.rs` equalled the commit while I read it; three comment
+lines were added to the tree afterwards): the whole of
+`git diff 9266a37 ebfc600 -- crates/blaze_skyframe/src/evaluator.rs` and of
+`in_memory_graph.rs`; `evaluator.rs` `eval_dep` (:1715-1873), `compute_on_fresh_thread`,
+`compute_claimed`, `compute_claimed_now` (:1889-1997), `evaluate_node`, `evaluate_node_once`
+(:2018-2157), `dirty_rewind_graph_and_reset_entry` (:2198-2279), `register_pending_deps`,
+`register_done_deps`, `take_unstarted_claim`, `eval_undone_dep` (:2635-2870), `wait_for`,
+`find_cycle` (:3606-3697); `in_memory_graph.rs` `NodeState`, `Node` (:141-250). Java at the pin:
+`AbstractParallelEvaluator.java:960-1140`.
+
+**Verdict: STOP at `ebfc600`.** Blocking: EV-2. EV-1 itself is closed.
+
+## EV-1: closed
+
+| question | answer |
+|---|---|
+| self-wait, cross-wait | Gone. Both callers of `wait_for` take an unstarted claim first (`eval_dep` :1836, `eval_undone_dep` :2833 and :2844). A thread waits only for a node whose owner is running `compute_claimed` for it or has published an outcome. |
+| (a) a claim left unstarted | Not without a panic. Between the claim (:2708-2711) and the loop of `eval_undone_dep` (:2786) nothing returns early; `eval_undone_dep` does not unwind for an error, a cycle, an abort or an interrupt of an earlier undone dep (`compute_claimed_now` turns each into an outcome). Under `--nokeep_going` or an interrupt every later claim is still taken, noted in flight (`enqueue_evaluation`, `enqueue_after_error` when aborting) and published as `Aborted`/`Interrupted`, so its waiters wake. A panic in between (the inconsistency receiver, a `check_state!`) leaves the flag set; that is a crash of the build. A rewind of a claimed node meanwhile is a no-op (`markDirty(REWIND)` on a node that is not done). See EV-2 for a rewind after the claim was taken. |
+| (b) lock order | `take_unstarted_claim` runs under the node's lock and takes no other lock; its callers hold only that lock (`eval_dep` :1763, `eval_undone_dep` :2827; `register_done_deps` holds none when it calls). The wait graph's lock is taken before a node's (`compute_claimed` :1930-1932, `find_cycle` :3660), never after it (`wait_for` drops it at :3624 before :3625). No inversion. |
+| (c) cycles | Between the take and `compute_claimed`'s push the key has an owner and no stack index, exactly as a key claimed by `eval_dep`'s `NEEDS_SCHEDULING` branch always had: a waiter arriving in that window records its wait and sees no cycle, and the edge that closes a cycle is a wait made by the key's own computation, after the push, whose `find_cycle` then sees every earlier wait. A claimed dep that depends on its claimer (`top` claims `b`, `b` requests `top`): `b` is on the claiming thread's stack above `top`, `eval_dep(top)` answers `ALREADY_EVALUATING` with that thread as owner, `find_cycle` returns true, `b` gets `InCycle` and `top`'s `cycle_rdeps` gets `b`; no wait, no second evaluation. By reading; no test covers it, and I did not read the cycle detector that reports it afterwards. |
+| (d) two evaluations | No. The entry answers `NEEDS_SCHEDULING` once per dirty-to-evaluating transition, the flag is set only there and cleared under the node's lock by the one successful take; the registering thread's own `NEEDS_SCHEDULING` arm evaluates only if its take succeeds. |
+| (e) events, order | The fix adds no listener event. `progress().enqueueing(dep)` moved with the claim: Java calls it at the registration (`AbstractParallelEvaluator.java:1130`), Blaze when the dep is started by whoever takes it, and as `enqueueAfterError` if an earlier undone dep failed under `--nokeep_going` in between. Timing of a progress call only; S4. The order of `ADD_REVERSE_DEP`/`SIGNAL` events in `register_done_deps` is unchanged by this diff and was not re-read. |
+| the diff | Nothing lost or duplicated in the EV-1 code. The diff also holds work of other threads, which I read but did not review against Java: the stall gate (`stall_gate` field, `root_queue`, `drain_root_queue`, `stall_until_go_ahead`, `compute_claimed` split into `compute_claimed_now`; Skymeld), `get_lifecycle_state_for_testing`, and the `server_logger::warning` at :3038-3048. The split of `compute_claimed` keeps `drop(job)`, the stack pop and `publish_outcome` once, in the old order. |
+
+## New finding
+
+### S1
+
+- **EV-2 (blocking). `eval_undone_dep` acts on an answer that can be out of date and then
+  fails the build.** `register_done_deps` records each undone dep's answer in its loop (:2726)
+  and uses it later, one dep after the other (:2786-2788), each possibly after a long inline
+  evaluation of an earlier one. For a `NEEDS_SCHEDULING` dep whose claim another thread took,
+  the second arm (:2843-2866) expects an outcome or an owner. Neither is there when the taker
+  finished the dep (`publish_outcome`: outcome set, owner cleared) and the dep was rewound
+  again before this thread arrives: `dirty_rewind_graph_and_reset_entry` calls
+  `refresh_snapshot` (:2260), which clears the outcome of a node that is not done
+  (`in_memory_graph.rs:193`), and nobody owns it until the rewinding action requests it again.
+  Then `check_state!(state.owner.is_some(), "node in flight from an earlier evaluation")`
+  (:2859) panics and the build crashes. Input: `top` registers `[a, b]`, both rewound; while
+  this thread evaluates `a`, the action that rewound `b` takes `b`'s claim and finishes it; a
+  second consumer of the same lost output (the usual case when a remote output is evicted)
+  rewinds `b` again; this thread reaches `b` before that consumer's restart requests it. Java
+  has no such state: it enqueued `b` at the registration and consults nothing later
+  (`AbstractParallelEvaluator.java:1127-1131`). Before this fix the registering thread kept a
+  `NEEDS_SCHEDULING` claim until it evaluated the dep itself, so the dep could not finish and be
+  rewound under it: the fix opened this path. The `ALREADY_EVALUATING` arm had the same hole
+  before (a dep that another thread was evaluating at the registration, finished and rewound
+  again); earlier rounds did not flag it. By reading; not reproduced.
+  Expected: when the dep has no claim to take, no outcome and no owner, it finished and was
+  dirtied since the answer; return without waiting (the requester has `restart_requested`, and
+  its next run requests the dep through `eval_dep`, which registers anew). A test: `top`
+  registers `[a, b]`; a second thread takes and finishes `b`; `b` is rewound again while `a` is
+  still being evaluated.
+
+### S3
+
+- No test for the cycle of row (c), and none where a taker finishes the dep before the
+  registering thread reaches it. The three EV-1 tests (30 runs each, 30 s timeout) were not run
+  by me.
+
+## Not read
+
+`rewinding_evaluator_test.rs` beyond its test names and helpers, `stall_gate.rs` and its test,
+`invalidation.rs`, `lib.rs`, `simple_cycle_detector.rs`, `rewinding_test.rs`.

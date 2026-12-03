@@ -1143,3 +1143,15 @@ Each entry: date, decision, why, who decided.
   two fresh servers, different from Blaze's; the order comes from a JVM identity hash, which
   Blaze cannot reproduce; Blaze keeps aspect keys after the other keys as a declared
   deviation, and the note records what the oracle printed. Root.
+- 2026-12-03, 15:44. Review at `ebfc600`: the evaluator (rewinding round 5) STOP on
+  EV-2 (by reading: the registering thread panics with "node in flight from an earlier
+  evaluation" when another thread took the claimed dep, finished it, and the dep was rewound
+  again before the registering thread reaches it); EV-1 is closed (no claim left unstarted,
+  no lock inversion, the cycle seen, no double evaluation). Debugger round 3 STOP on R3-1 (a
+  comprehension variable's scope is tested at the start of a call expression, not at its
+  parenthesis); R2-1 to R2-4 closed. Patch 0074 (step counting) PASS alone: the reviewer's
+  model of Eval.java, the oracle's counts for ten programs and the patch's rules agree; its
+  condition for the wiring (every .bzl of a counting command compiled with counting on) is
+  with the server thread. Ruling on K-1, stated in full: what cannot go into the shared table
+  as a frozen value (a function a debugger statement defines, a list, a dict) is refused with
+  an error; a binding only one thread sees would differ from Java silently. Root.
