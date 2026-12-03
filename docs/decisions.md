@@ -1133,3 +1133,13 @@ Each entry: date, decision, why, who decided.
   Bazel), MT-2 (timing metrics missing for cquery and aquery), MT-3 (empty sub-messages in
   `artifactMetrics`). All to the analysis thread. The debugger fixer reports K-1 as ruled
   and patches 0080 and 0081. Root.
+- 2026-12-03, 15:43. Reviews at `ebfc600`: cycle reporters round 2 PASS (C-1 closed
+  on both paths and in both modes; every ported `hashCode` equals its Java class). Skymeld
+  round 2 STOP on R2-1 (S1): the S2-1 fix made a server skip the conflict check after
+  configured targets were dirtied or re-evaluated, so a build with two conflicting actions
+  succeeds where the oracle fails with exit 1; one process per command is right. S1-1, S2-2
+  and the three open items are closed. R2-1 is with Execution 3 ahead of everything else.
+  Ruling on C-3: with a top-level Starlark aspect the oracle printed the same cycle order on
+  two fresh servers, different from Blaze's; the order comes from a JVM identity hash, which
+  Blaze cannot reproduce; Blaze keeps aspect keys after the other keys as a declared
+  deviation, and the note records what the oracle printed. Root.
