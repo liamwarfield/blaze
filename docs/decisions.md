@@ -1187,3 +1187,22 @@ Each entry: date, decision, why, who decided.
   family. The cluster `analysis-core` is split: transitions, runfiles, the Starlark command
   line (`Args`), SpawnAction and the rule class provider go to the configuration thread, the
   rest stays with the analysis thread. Root.
+- 2026-12-03, 15:59. The crash of checkpoint 50 in server mode is explained by the
+  incremental thread: stage 5 of the heap release removed the keep-alive of the `@_builtins`
+  modules while two memos that live across commands (the exec transition's loaded
+  implementation, the Starlark transition cache) still held functions from those modules;
+  the next analysis that applied the exec transition called into a freed heap (core dumps:
+  SIGSEGV in the bytecode loop under `StarlarkDefinedConfigTransition::evaluate_with_attrs`).
+  Checkpoints 49 and 50 hold stage 5 without its fix; the fix (keep-alive restored, both
+  memos per command) is in checkpoint 51: the three code files are identical to the working
+  tree. Bisect on `bazel_java_test_jdk11_toolchain_head` in server mode: checkpoint 48 51 of
+  51 pass, 49 and 50 41 of 51, the fixed tree 51 of 51. The reuse check has a new scenario
+  `exec-reload` (a server crash fails it; 9266a37 fails, the oracle passes); root ran it on
+  checkpoint 51's binary: ok. Root's error: the referee guard at checkpoint 49 passed and was
+  read as "no regression", though it cannot see this class of defect; the reuse check with
+  the new scenario now runs at every checkpoint. Suite runs resume on checkpoint 51
+  (`blaze-ebfc600-daemon`, then `blaze-ebfc600`). D7 figures with stage 4 (fuzz seed 21, RSS
+  of the server in MB at rounds 0/20/40/60/79): 267/348/393/436/472, against 275/555/723/
+  2386/4017 before and the oracle's 369/841/1062/1184/398; a 300-round soak under 6 GiB had
+  no mismatch and no crash. Backing out stage 5 costs about 0.2 MB per round (8.6 MB with
+  `--disk_cache`, where the fail-safe reloads the builtins every command). Root.
