@@ -1,14 +1,20 @@
 # Status
 
-Updated 2026-12-03, 10:40 (root). **Running again on the user's word** (goal: complete the
+Updated 2026-12-03, 15:30 (root). **Running again on the user's word** (goal: complete the
 port). Numbers cite their evidence; history is in `git log` and `docs/decisions.md`.
 
 ## Where things stand
 
-- `main`: checkpoint 50 (`9266a37`, the tree as the usage limit left it on 2026-12-02; builds
-  from a clean snapshot worktree, pushed, binary `~/.cache/blaze/work/root-runs/blaze-9266a37`,
-  sha256 83b800cb…, reuse-check ok). Checkpoint 49 is `a3071cd` (referee guard: no regression
-  in either mode). Harness batch B is committed (`e7273db`, audited PASS).
+- `main`: checkpoint 51 (`ebfc600`, builds from a clean snapshot worktree, pushed, binary
+  `~/.cache/blaze/work/root-runs/blaze-ebfc600`, sha256 84033fe7…, reuse-check ok). Checkpoint
+  50 is `9266a37`, 49 is `a3071cd` (referee guard: no regression in either mode).
+- **Open defect, first priority**: in server mode a second build in one server can crash on
+  Java targets since checkpoint 48-50 (servers dying, interpreter assertions; 62 functions of
+  the suite lost against `8ecc520`); the suspect is the release of frozen Starlark heaps per
+  owner; the incremental thread has it. Suite runs wait for the fix.
+- Reviews running at `ebfc600` (three Fable): Skymeld round 2 with cycle reporters round 2;
+  native providers round 2 with `map_directory`, materializer items and the metrics event;
+  the evaluator fix EV-1 with debugger round 3 and step counting (patch 0074).
 - **New oracle baseline**: `corpus/upstream-tests/oracle-9.3.2-v2.json`, 213 targets and 2,891
   functions (three runs under the committed harness, each passing `compare check
   --baseline`; `docs/upstream-tests.md`). Labels measured before 2026-12-02 stay with the
