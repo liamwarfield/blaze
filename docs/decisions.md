@@ -1045,3 +1045,13 @@ Each entry: date, decision, why, who decided.
   73 GB free; the two finished coverage output roots (`work/coverage/out-drv-b`, `out-drv-o`,
   36 GB) are added to the list waiting on the user, beside `oracle-out/ur-remote` and
   `work/remote`. Root.
+- 2026-12-03, 14:08. The rewinding thread reports: IS-3 fixed (in checkpoint 47);
+  RewindingTest 24 passed, 0 failed, 13 ignored of 37 (reasons per case); blaze_skyframe 461
+  passed, 0 failed, 133 ignored; listener events as Java's (the CREATE_IF_ABSENT deviation is
+  gone); `allowExternalRepositories` ported (4 runfiles cases pass); a race in
+  `register_done_deps` fixed; clusters `action-rewinding`, `concurrency`, `base-libraries`,
+  `vfs-and-hashing` without unmarked methods, `configuration-and-transitions` down to two
+  items. Open: tests on its last edits, an undiagnosed Starlark heap assertion seen once in
+  ten runs, `PlatformMappingFunction.createFailureDetail`. One Fable reviewer started at
+  `9266a37`: rewinding round 4 (IS-2, IS-3, and the evaluator changes that are in the commit)
+  and remote round 10 (J1). Root.
