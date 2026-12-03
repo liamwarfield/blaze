@@ -159,6 +159,9 @@ impl<'v, 'a, 'e> Evaluator<'v, 'a, 'e> {
                     self.module_env
                         .frozen_heap()
                         .alloc_any_array_value(&scope_names.parent),
+                    self.module_env // BLAZE PATCH 0073
+                        .frozen_heap() // BLAZE PATCH 0073
+                        .alloc_any_array_value(&scope_names.comprehension_slots), // BLAZE PATCH 0073
                     globals,
                 )),
         );

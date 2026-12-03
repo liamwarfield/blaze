@@ -3302,3 +3302,103 @@ r = f(0)
         .join()
         .unwrap();
 }
+
+mod locals_probe {
+    use starlark::environment::GlobalsBuilder;
+    use starlark::eval::Evaluator;
+    use starlark::starlark_module;
+    use starlark::values::none::NoneType;
+
+    thread_local! {
+        pub static SEEN: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    fn show<'v>(m: &starlark::collections::SmallMap<String, starlark::values::Value<'v>>) -> String {
+        m.iter()
+            .map(|(k, v)| format!("{k}={}", v.to_repr()))
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    /// `locals()` records the locals of the call-stack entries below it (its own entry, a
+    /// native one, left out), then `|| top: ` and the module top level's.
+    #[starlark_module]
+    pub fn globals(builder: &mut GlobalsBuilder) {
+        fn locals<'v>(eval: &mut Evaluator<'v, '_, '_>) -> anyhow::Result<NoneType> {
+            let calls: Vec<String> = eval
+                .locals_of_call_stack_frames()
+                .into_iter()
+                .skip(1)
+                .map(|l| l.as_ref().map_or("native".to_owned(), show))
+                .collect();
+            let top = eval
+                .locals_of_module_top_level()
+                .as_ref()
+                .map_or("none".to_owned(), show);
+            SEEN.with(|s| s.borrow_mut().push(format!("{} || top: {top}", calls.join(" | "))));
+            Ok(NoneType)
+        }
+    }
+}
+
+/// Patch 0073: Java's `Debug.Frame.getLocals` (StarlarkThread.java:203) shows a comprehension
+/// variable only while the frame's position is in the comprehension's scope, not in its first
+/// iterable (`ComprehensionBinding.inScope`); a comprehension variable that shadows a parameter
+/// shows its value at the parameter's place (`buildKeepingLast`); a free variable of a nested
+/// function is no local, a captured one is shown by value; the module's top level has its
+/// comprehension variables as locals. Expected values: oracle, scenario "followup" of
+/// scripts/starlark-debug/e2e (`comp` at defs.bzl:11, :12, :13, :14; `inner`/`outer`; `r`).
+#[test]
+fn patch_0073_comprehension_and_free_variables_in_locals() {
+    std::thread::Builder::new()
+        .stack_size(1 << 30)
+        .spawn(|| {
+            let (mut builder, _, _) = dialect::bazel_universe_builder();
+            locals_probe::globals(&mut builder);
+            let globals = builder.build();
+            let program = r#"
+def f(v):
+    locals()
+    return v
+
+def comp(p):
+    k = 5
+    a = [f(x) for x in [p + 10]]
+    b = [x for x in f([p])]
+    c = [f(p) for p in [k]]
+    locals()
+    return a
+
+def outer():
+    x = [1]
+    def inner():
+        return f(x)
+    return inner()
+
+comp(3)
+outer()
+r = [f(y) for y in [7]]
+"#;
+            let ast =
+                AstModule::parse("t.bzl", program.to_owned(), &dialect::bzl_dialect()).unwrap();
+            Module::with_temp_heap(|module| {
+                let mut e = Evaluator::new(&module);
+                e.eval_module(ast, &globals).unwrap();
+            });
+            let seen = locals_probe::SEEN.with(|s| s.borrow().clone());
+            assert_eq!(
+                seen,
+                [
+                    "v=13 | p=3,k=5,x=13 || top: ",
+                    "v=[3] | p=3,k=5,a=[13] || top: ",
+                    "v=5 | p=5,k=5,a=[13],b=[3] || top: ",
+                    "p=3,k=5,a=[13],b=[3],c=[5] || top: ",
+                    "v=[1] |  | x=[1],inner=<function inner> || top: ",
+                    "v=7 || top: y=7",
+                ]
+            );
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

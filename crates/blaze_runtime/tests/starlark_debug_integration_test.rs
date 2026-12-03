@@ -289,9 +289,11 @@ fn test_analysis_reset_with_breakpoint() {
 
 // Java: src/test/java/com/google/devtools/build/lib/starlarkdebug/server/StarlarkDebugIntegrationTest.java:128 StarlarkDebugIntegrationTest.testAnalysisResetWithBreakpointDeletesSkyframeFileNode
 #[test]
-#[ignore = "the graph listener of blaze_skyframe has no INVALIDATION reason (QueryableGraph.Reason \
-            has only PRE_OR_POST_EVALUATION) and a delete emits no listener event, so the deleted \
-            FILE nodes cannot be observed"]
+#[ignore = "Java observes the deleted FILE nodes as GET_BATCH events with context \
+            Reason.INVALIDATION (InvalidatingNodeVisitor.java:312, DeletingNodeVisitor's \
+            graph.getBatch); blaze_skyframe's graph_listener::Reason has no Invalidation and its \
+            DeletingNodeVisitor (invalidation.rs `enqueue`) emits no GET_BATCH event, so the \
+            injected listener (inject_listener_at_start_of_next_build) sees none"]
 fn test_analysis_reset_with_breakpoint_deletes_skyframe_file_node() {
     let mut f = Fixture::set_up();
     f.t.write("foo/BUILD", &[FOO_BUILD]);

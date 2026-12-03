@@ -337,6 +337,35 @@ pub(crate) struct CopySlotFromParent {
     pub(crate) child: LocalSlotIdCapturedOrNot,
 }
 
+/// BLAZE PATCH 0073: the slot of a comprehension variable and the comprehension's lexical
+/// scope, as offsets in the function's file: the comprehension, and its first iterable, which
+/// is resolved outside it (Java `Resolver.ComprehensionBinding.inScope`, Resolver.java:168).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Dupe,
+    pagable::Pagable,
+    starlark_derive::StarlarkPagableViaPagable
+)]
+pub(crate) struct ComprehensionSlot { // BLAZE PATCH 0073
+    pub(crate) slot: u32, // BLAZE PATCH 0073
+    pub(crate) begin: u32, // BLAZE PATCH 0073
+    pub(crate) end: u32, // BLAZE PATCH 0073
+    pub(crate) iterable0_begin: u32, // BLAZE PATCH 0073
+    pub(crate) iterable0_end: u32, // BLAZE PATCH 0073
+} // BLAZE PATCH 0073
+
+impl ComprehensionSlot { // BLAZE PATCH 0073
+    /// Java `ComprehensionBinding.inScope(loc)` for a position `at` in the same file.
+    pub(crate) fn in_scope(&self, at: u32) -> bool { // BLAZE PATCH 0073
+        if at >= self.iterable0_begin && at < self.iterable0_end { // BLAZE PATCH 0073
+            return false; // BLAZE PATCH 0073
+        } // BLAZE PATCH 0073
+        at >= self.begin && at < self.end // BLAZE PATCH 0073
+    } // BLAZE PATCH 0073
+} // BLAZE PATCH 0073
+
 /// Static info for `def`, `lambda` or module.
 #[derive(Derivative, Display, StarlarkPagable)]
 #[derivative(Debug)]
@@ -364,6 +393,8 @@ pub(crate) struct DefInfo {
     /// Slots to copy from the parent.
     /// Module-level identifiers are not copied over, to avoid excess copying.
     pub(crate) parent: FrozenAnyArray<CopySlotFromParent>,
+    /// BLAZE PATCH 0073: the slots of comprehension variables (see [`ComprehensionSlot`]).
+    pub(crate) comprehension_slots: FrozenAnyArray<ComprehensionSlot>, // BLAZE PATCH 0073
     /// Statement compiled for non-frozen def.
     #[derivative(Debug = "ignore")]
     stmt_compiled: Bc,
@@ -385,6 +416,7 @@ impl DefInfo {
         codemap: FrozenAnyValue<CodeMap>,
         local_names: FrozenAnyArray<FrozenStringValue>,
         parent: FrozenAnyArray<CopySlotFromParent>,
+        comprehension_slots: FrozenAnyArray<ComprehensionSlot>, // BLAZE PATCH 0073
         globals: FrozenAnyValue<Globals>,
     ) -> DefInfo {
         DefInfo {
@@ -397,6 +429,7 @@ impl DefInfo {
             docstring: None,
             used: local_names,
             parent,
+            comprehension_slots, // BLAZE PATCH 0073
             stmt_compiled: Bc::default(),
             body_stmts: StmtsCompiled::empty(),
             stmt_compile_context: StmtCompileContext::default(),
@@ -540,6 +573,10 @@ impl Compiler<'_, '_, '_, '_> {
                 .eval
                 .frozen_heap()
                 .alloc_any_array_value(&scope_names.parent),
+            comprehension_slots: self // BLAZE PATCH 0073
+                .eval // BLAZE PATCH 0073
+                .frozen_heap() // BLAZE PATCH 0073
+                .alloc_any_array_value(&scope_names.comprehension_slots), // BLAZE PATCH 0073
             stmt_compiled: body.as_bc(
                 &self.compile_context(return_type.is_some()),
                 used,
@@ -1232,3 +1269,4 @@ impl FrozenDef {
 
 register_starlark_any!(DefInfo);
 register_starlark_any!(CopySlotFromParent);
+register_starlark_any!(ComprehensionSlot); // BLAZE PATCH 0073

@@ -506,7 +506,7 @@ public class JavaRegexRows {
     loud("(?<=.)x", "\uD83D\uDE00x");
     loud("(?<=..)x", "a\uD83D\uDE00x");
     loud("(?<=[a-c])x", "\uD83D\uDE00bx");
-    loud("(?<=a+)b", "\uD83D\uDE00ab");
+    t("(?<=a+)b", "\uD83D\uDE00ab");
     // Not ported: backreferences, \G, \X, \b{g}, \N{..}.
     loud("(a)\\1", "aa");
     loud("\\1", "x");

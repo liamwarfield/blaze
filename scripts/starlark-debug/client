@@ -7,7 +7,7 @@ import time
 
 USAGE = """\
 usage: scripts/starlark-debug/client <port> <workspace> [--timeout <seconds>]
-                                     [--scenario basic|review]
+                                     [--scenario basic|review|followup]
        scripts/starlark-debug/client help
 
 Connects to the debug server of a build started with
@@ -35,6 +35,15 @@ Scenario "review" (the cases of review 2026-12-02-debugger-materializers, D-1 to
     "name" (a local: an error), "y = 3"; step INTO (keyfn, called by the builtin sorted);
   - there: list frames, evaluate "y" and "1 // 0", continue;
   - at every other pause: continue;
+  - then reads events until the server closes the connection.
+
+Scenario "followup" (comprehension variables in a frame's locals; globals a debugger statement
+binds in another file's module, seen by later code, later threads and a later load):
+  - breakpoints at defs.bzl:4 (in f), defs.bzl:14 (after the comprehensions of comp) and
+    defs.bzl:27 (in helper), then StartDebugging;
+  - at every pause: list frames; at defs.bzl:27 first evaluate "g = 5" and "y2 = 3", and
+    after the frames get the children of the local "fl" (a depset of floats) and of its
+    transitives; then continue;
   - then reads events until the server closes the connection.
 
 Prints a transcript on stdout: one line per request and per event, with the workspace path
@@ -368,6 +377,36 @@ def review(s, workspace):
     return 0
 
 
+def followup(s, workspace):
+    """The scenario "followup" (see the usage)."""
+    defs = f"{workspace}/pkg/defs.bzl"
+    ev = s.request(101, [breakpoint(defs, 4), breakpoint(defs, 14), breakpoint(defs, 27)],
+                   "SetBreakpoints defs.bzl:4,14,27")
+    s.response_error(ev)
+    ev = s.request(105, [], "StartDebugging")
+    s.response_error(ev)
+    while True:
+        ev = s.next_unnumbered()
+        if ev is None:
+            break
+        if "_thread" not in ev:
+            continue
+        t = ev["_thread"]
+        th = dec_msg(one(dec_msg(one(ev, 1001)), 1, b""))
+        in_helper = s.loc(one(th, 4)).startswith(defs + ":27:")
+        if in_helper:
+            s.evaluate(t, "g = 5")
+            s.evaluate(t, "y2 = 3")
+        ids = s.list_frames(t)
+        if in_helper and ids.get("fl"):
+            kids = s.get_children(t, ids["fl"], "fl")
+            if kids.get("transitives"):
+                s.get_children(t, kids["transitives"], "fl.transitives")
+        s.resume(t, "NONE")
+    s.out("< (connection closed)")
+    return 0
+
+
 def main(argv):
     if not argv or argv[0] in ("help", "--help"):
         print(USAGE)
@@ -382,7 +421,7 @@ def main(argv):
         a = rest.pop(0)
         if a == "--timeout" and rest:
             timeout = float(rest.pop(0))
-        elif a == "--scenario" and rest and rest[0] in ("basic", "review"):
+        elif a == "--scenario" and rest and rest[0] in ("basic", "review", "followup"):
             scenario = rest.pop(0)
         else:
             print(USAGE)
@@ -392,6 +431,8 @@ def main(argv):
     s = Session(sock, workspace)
     if scenario == "review":
         return review(s, workspace)
+    if scenario == "followup":
+        return followup(s, workspace)
     build, defs = f"{workspace}/pkg/BUILD", f"{workspace}/pkg/defs.bzl"
     ev = s.request(101, [(1, [(1, [(1, build), (2, 3)])]), (1, [(1, [(1, defs), (2, 3)])])],
                    "SetBreakpoints <WS>/pkg/BUILD:3 <WS>/pkg/defs.bzl:3")

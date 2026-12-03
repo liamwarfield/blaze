@@ -2541,8 +2541,11 @@ impl Parser {
                                 "lookbehind whose minimum length overflows ({})",
                                 info.min_length
                             ));
-                        } else if info.max_length < info.min_length {
-                            // Java tries no start.
+                        } else if info.max_length < -(1 << 30) {
+                            // A maximum that overflowed far below zero: `i - rmax` overflows
+                            // for a long input, and Java's lowest start becomes 0. A maximum
+                            // that overflowed a little (`a+b*`: -2) is below the minimum and
+                            // Java tries no start (see `emit_variable_lookbehind`).
                             self.mark_unported(format!(
                                 "lookbehind whose maximum length overflows ({}..{})",
                                 info.min_length, info.max_length

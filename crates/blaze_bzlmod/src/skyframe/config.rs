@@ -404,7 +404,7 @@ impl BzlmodConfig {
             vendor_directory,
             // PORT: Java keeps the previous command's value unless an hour has passed; one
             // command per process always takes `clock.now()`.
-            last_registry_invalidation: SystemTime::now(),
+            last_registry_invalidation: clock_now(),
             client_env: Arc::new(client_env),
             registry_fetcher,
             registry_factory,
@@ -424,4 +424,13 @@ impl BzlmodConfig {
             }),
         })
     }
+}
+
+/// `clock.now()` of the command's clock: `Instant.ofEpochMilli(currentTimeMillis())`, a time in
+/// whole milliseconds (`RegistryFunction.LAST_INVALIDATION` prints it).
+// Java: com/google/devtools/build/lib/clock/Clock.java:35 Clock.now
+pub fn clock_now() -> SystemTime {
+    use blaze_events::Clock as _;
+    let millis = blaze_events::JavaClock.current_time_millis();
+    std::time::UNIX_EPOCH + std::time::Duration::from_millis(u64::try_from(millis).unwrap_or(0))
 }

@@ -430,7 +430,7 @@ const ROWS: &[(&str, i32, &str, Expectation, bool)] = &[
     ("(?<=.)x", 0, "\u{1f600}x", Ok((Some((1, 2)), false)), true),
     ("(?<=..)x", 0, "a\u{1f600}x", Ok((None, false)), true),
     ("(?<=[a-c])x", 0, "\u{1f600}bx", Ok((Some((2, 3)), false)), true),
-    ("(?<=a+)b", 0, "\u{1f600}ab", Ok((Some((2, 3)), false)), true),
+    ("(?<=a+)b", 0, "\u{1f600}ab", Ok((Some((2, 3)), false)), false),
     ("(a)\\1", 0, "aa", Ok((Some((0, 2)), true)), true),
     ("\\1", 0, "x", Ok((None, false)), true),
     ("(?<n>a)\\k<n>", 0, "aa", Ok((Some((0, 2)), true)), true),

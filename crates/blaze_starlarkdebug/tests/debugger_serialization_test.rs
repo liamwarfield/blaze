@@ -423,3 +423,33 @@ fn test_skip_starlark_callable_throwing_exception() {
         );
     });
 }
+
+/// Not a Java test: `NestedSet.toString()` of floats is `StarlarkFloat.toString`, Java's
+/// `format(v, 'g')` (oracle, scenario "followup" of scripts/starlark-debug/e2e:
+/// `transitives: List = [[0.1, 1e+100], [+inf, 2.0]]`).
+#[test]
+fn nested_set_of_floats() {
+    Module::with_temp_heap(|module| {
+        let heap = module.heap();
+        let mut eval = Evaluator::new(&module);
+        let mut floats = |items: &[f64]| -> Value {
+            let direct: Vec<Value> = items
+                .iter()
+                .map(|f| eval.heap().alloc(starlark::values::float::StarlarkFloat(*f)))
+                .collect();
+            Depset::from_direct_and_transitive(Order::STABLE_ORDER, &direct, &[], false, &mut eval)
+                .unwrap()
+        };
+        let a = floats(&[0.1, 1e100]);
+        let b = floats(&[f64::INFINITY, 2.0]);
+        let mut f = Fixture::new(heap);
+        let transitives = f.get_value_proto(
+            "transitives",
+            DebugObject::JavaList(vec![
+                DebugObject::NestedSet(a, Order::STABLE_ORDER),
+                DebugObject::NestedSet(b, Order::STABLE_ORDER),
+            ]),
+        );
+        assert_eq!(transitives.description, "[[0.1, 1e+100], [+inf, 2.0]]");
+    });
+}

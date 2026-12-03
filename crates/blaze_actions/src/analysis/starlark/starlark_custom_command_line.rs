@@ -271,7 +271,8 @@ impl CommandLineItem for ArgValue {
 /// PORT: Java's `toString` is `Starlark.repr` for lists, tuples, dicts, structs and providers,
 /// the decimal form for ints, `"None"` for None, and Java's `"true"`/`"false"` for bools. Strings
 /// are themselves, `File`s are `Artifact.toString` (`File:[...]...`), labels their canonical form.
-/// Floats use Java's `%g`-style `StarlarkFloat.toString`, which is not ported.
+/// A float's `toString` is `StarlarkFloat.format(v, 'g')`, which is also its `repr`
+/// (StarlarkFloat.java:51 and :56); starlark-rust's float repr follows it (starlark patch 0008).
 pub fn java_to_string(v: Value) -> String {
     if let Some(s) = v.unpack_str() {
         return s.to_owned();
@@ -285,9 +286,7 @@ pub fn java_to_string(v: Value) -> String {
     if let Some(l) = v.downcast_ref::<LabelValue>() {
         return l.0.to_string();
     }
-    if v.get_type() == "float" {
-        unported!("StarlarkFloat.toString");
-    }
+    // Java: net/starlark/java/eval/StarlarkFloat.java:51 StarlarkFloat.toString
     v.to_repr()
 }
 

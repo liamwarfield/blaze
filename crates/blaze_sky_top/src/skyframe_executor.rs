@@ -360,7 +360,7 @@ impl SkyframeExecutor {
                 .bzlmod_config
                 .last_registry_invalidation = incremental
                 .state
-                .last_registry_invalidation(std::time::SystemTime::now());
+                .last_registry_invalidation(blaze_bzlmod::skyframe::config::clock_now());
         }
         let lockfile_mode = repository_functions.bzlmod_config.lockfile_mode;
         let registry_fetcher = repository_functions.bzlmod_config.registry_fetcher.clone();

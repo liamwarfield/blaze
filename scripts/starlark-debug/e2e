@@ -10,7 +10,7 @@ import time
 
 USAGE = """\
 usage: scripts/starlark-debug/e2e [--blaze <binary>] [--side oracle|blaze|both]
-                                  [--scenario basic|review] [--work <dir>]
+                                  [--scenario basic|review|followup] [--work <dir>]
        scripts/starlark-debug/e2e help
 
 Writes the probe workspace of the scenario to <work>/dbg-ws (MODULE.bazel, pkg/BUILD,
@@ -34,7 +34,12 @@ Scenario "review" covers review 2026-12-02-debugger-materializers: pauses on a l
 docstring, a function docstring and pass (D-2), a built-in frame on the stack (D-1), the
 children of a depset (D-3), a dict entry (D-4) and a struct with a function field (D-7),
 evaluation errors and a conditional breakpoint error (D-5), an evaluated assignment seen by
-later frames (D-8).
+later frames (D-8). Scenario "followup" covers the follow-up of that review: comprehension
+variables in the locals of a frame (the module's top level, inside and after a comprehension, a
+call in the first iterable, a comprehension variable shadowing a parameter, a free variable of a
+nested function), and globals a debugger statement binds in another file's module (later code
+of that module, another package's thread, a later load; pkg2 is loaded during analysis, after
+pkg).
 
 Run it inside `systemd-run --user --collect --wait -p MemoryMax=12G -p MemorySwapMax=0`
 (AGENTS.md).
@@ -70,6 +75,53 @@ def keyfn(v):
 load(":defs.bzl", "helper")
 x = helper("a")
 filegroup(name = "t")
+""",
+}
+
+FOLLOWUP_FILES = {
+    "MODULE.bazel": "",
+    "pkg/defs.bzl": """\
+g = 1
+
+def f(v):
+    return v
+
+def get_g():
+    return g
+
+def comp(p):
+    k = 5
+    a = [f(x) for x in [p + 10]]
+    b = [x for x in f([p])]
+    c = [f(p) for p in [k]]
+    d = 1
+    return a
+
+def outer():
+    x = [1]
+    def inner():
+        return f(x)
+    return inner()
+
+def helper(name):
+    comp(3)
+    outer()
+    fl = depset([1.5], transitive = [depset([0.1, 1e100]), depset([float("inf"), 2.0])])
+    return get_g()
+
+r = [f(y) for y in [7]]
+""",
+    "pkg/BUILD": """\
+load(":defs.bzl", "helper")
+x = helper("a")
+print("get_g() =", x)
+filegroup(name = "t", srcs = ["//pkg2:t"])
+""",
+    "pkg2/BUILD": """\
+load("//pkg:defs.bzl", "f", "y2")
+z = f(0)
+print("y2 =", y2)
+filegroup(name = "t", visibility = ["//visibility:public"])
 """,
 }
 
@@ -169,7 +221,7 @@ def main(argv):
             blaze = args.pop(0)
         elif a == "--side" and args:
             sides = args.pop(0)
-        elif a == "--scenario" and args and args[0] in ("basic", "review"):
+        elif a == "--scenario" and args and args[0] in ("basic", "review", "followup"):
             scenario = args.pop(0)
         elif a == "--work" and args:
             work = os.path.abspath(args.pop(0))
@@ -177,7 +229,8 @@ def main(argv):
             print(USAGE)
             return 2
     os.makedirs(work, exist_ok=True)
-    write_workspace(f"{work}/dbg-ws", REVIEW_FILES if scenario == "review" else FILES)
+    files = {"review": REVIEW_FILES, "followup": FOLLOWUP_FILES}.get(scenario, FILES)
+    write_workspace(f"{work}/dbg-ws", files)
     results = {}
     for side, binary in (("oracle", ORACLE), ("blaze", blaze)):
         if sides in (side, "both"):

@@ -112,6 +112,10 @@ struct ModuleScopeBuilder<'a> {
     top_level_stmt_count: usize,
     /// BLAZE PATCH 0020: false for `DialectTypes::ParseOnly`.
     resolve_type_exprs: bool,
+    /// BLAZE PATCH 0073: the span of the expression being resolved, and the comprehension and
+    /// first iterable whose variables are being added.
+    compr_span: crate::codemap::Span, // BLAZE PATCH 0073
+    compr_scope: Option<(crate::codemap::Span, crate::codemap::Span)>, // BLAZE PATCH 0073
 }
 
 pub(crate) struct ModuleScopes<'f> {
@@ -149,6 +153,9 @@ pub(crate) struct ScopeNames<'f> {
     /// Slots to copy from the parent.
     /// Module-level identifiers are not copied over, to avoid excess copying.
     pub parent: Vec<CopySlotFromParent>,
+    /// BLAZE PATCH 0073: the slots of comprehension variables, with the comprehension's lexical
+    /// scope (Java `Resolver.ComprehensionBinding`).
+    pub comprehension_slots: Vec<crate::eval::compiler::def::ComprehensionSlot>, // BLAZE PATCH 0073
     /// We store frozen strings.
     _heap: PhantomData<&'f ()>,
 }
@@ -346,6 +353,8 @@ impl<'f> ModuleScopeBuilder<'f> {
             module_bindings,
             locals: vec![scope_id],
             unscopes: Vec::new(),
+            compr_span: crate::codemap::Span::default(), // BLAZE PATCH 0073
+            compr_scope: None, // BLAZE PATCH 0073
             codemap,
             globals,
             errors: Vec::new(),
@@ -624,6 +633,7 @@ impl<'f> ModuleScopeBuilder<'f> {
     }
 
     fn resolve_idents_in_expr_impl(&mut self, scope: ResolveIdentScope, expr: &mut CstExpr) {
+        self.compr_span = expr.span; // BLAZE PATCH 0073
         match &mut expr.node {
             ExprP::Identifier(ident) => self.resolve_ident(scope, ident),
             ExprP::Lambda(LambdaP {
@@ -732,10 +742,13 @@ impl<'f> ModuleScopeBuilder<'f> {
         first_for: &mut ForClauseP<CstPayload>,
         clauses: &mut [ClauseP<CstPayload>],
     ) {
+        let compr_span = self.compr_span; // BLAZE PATCH 0073
+        let iterable0 = first_for.over.span; // BLAZE PATCH 0073
         // First for is resolved in outer scope
         self.resolve_idents_in_for_clause(first_for);
 
         self.enter_compr();
+        self.compr_scope = Some((compr_span, iterable0)); // BLAZE PATCH 0073
 
         // Add identifiers to compr scope
 
@@ -806,6 +819,17 @@ impl<'f> ModuleScopeBuilder<'f> {
                 binding_id,
                 self.unscopes.last_mut().unwrap(),
             );
+            if let Some((compr, iterable0)) = self.compr_scope { // BLAZE PATCH 0073
+                self.scope_data.mut_scope(scope_id).comprehension_slots.push( // BLAZE PATCH 0073
+                    crate::eval::compiler::def::ComprehensionSlot { // BLAZE PATCH 0073
+                        slot: slot.0, // BLAZE PATCH 0073
+                        begin: compr.begin().get(), // BLAZE PATCH 0073
+                        end: compr.end().get(), // BLAZE PATCH 0073
+                        iterable0_begin: iterable0.begin().get(), // BLAZE PATCH 0073
+                        iterable0_end: iterable0.end().get(), // BLAZE PATCH 0073
+                    }, // BLAZE PATCH 0073
+                ); // BLAZE PATCH 0073
+            } // BLAZE PATCH 0073
             let binding = self.scope_data.mut_binding(binding_id);
             binding.init_slot(Slot::Local(slot), &self.codemap).unwrap();
         }

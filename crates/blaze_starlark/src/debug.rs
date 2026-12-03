@@ -493,3 +493,14 @@ pub fn frame_locals<'v>(
         .map(|l| l.map(|m| m.into_iter().collect()))
         .collect()
 }
+
+/// The locals of the top level of the module `eval` executes (its comprehension variables while
+/// a call in a comprehension runs; starlark patch 0073), for [`DebugFrameKind::TopLevel`].
+// Java: net/starlark/java/eval/StarlarkThread.java:203 StarlarkThread.Frame.getLocals
+pub fn top_level_locals<'v>(
+    eval: &Evaluator<'v, '_, '_>,
+) -> Vec<(String, starlark::values::Value<'v>)> {
+    eval.locals_of_module_top_level()
+        .map(|m| m.into_iter().collect())
+        .unwrap_or_default()
+}

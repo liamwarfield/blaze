@@ -491,15 +491,14 @@ fn list_frames_of<'v>(
         let (locals, module_vars) = match frame.kind {
             // Frame.getLocals of a non-StarlarkFunction is empty, and it has no module.
             DebugFrameKind::Native => (Vec::new(), Vec::new()),
-            // The toplevel function's locals are comprehension bindings only, out of scope
-            // between statements.
+            // The toplevel function's locals are its comprehension bindings.
             DebugFrameKind::TopLevel | DebugFrameKind::Starlark { .. } => {
                 let locals = match frame.kind {
                     DebugFrameKind::Starlark { call_index } => locals_by_call
                         .get_mut(call_index)
                         .and_then(Option::take)
                         .unwrap_or_default(),
-                    _ => Vec::new(),
+                    _ => debug::top_level_locals(eval),
                 };
                 let file = frame.location.as_ref().map(|l| l.file.as_str());
                 (locals, module_globals(eval, file, live_file.as_deref()))

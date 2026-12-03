@@ -135,10 +135,12 @@ impl StarlarkDebugServer {
         }
         match self.transport.close() {
             Ok(()) => self.callback.on_close(),
-            // PORT: Java appends `Throwables.getStackTraceAsString(e)`; the error's text stands
-            // for it.
+            // Java appends `Throwables.getStackTraceAsString(e)`: its first line, the exception's
+            // `toString()`, and not the Java frames that follow (declared deviation, ruling of
+            // 2026-12-02).
             Err(e) => self.event_handler.handle(&Event::error(format!(
-                "Error shutting down the debug server: {e}"
+                "Error shutting down the debug server: {}",
+                java_io_exception_line(&e)
             ))),
         }
         // ensure no threads are left paused, otherwise the build command will never complete
@@ -188,8 +190,9 @@ impl StarlarkDebugServer {
             Err(ResumeError::Request(e)) => {
                 Ok(Some(event_helper::error_with(sequence_number, &e.0)))
             }
-            // PORT: Java's listener prints `Throwables.getStackTraceAsString(e)`, whose first line
-            // is `Throwable.toString()`; the Java frames that follow have no counterpart.
+            // Java's listener prints `Throwables.getStackTraceAsString(e)`: its first line,
+            // `Throwable.toString()`, is ported; the Java frames that follow are left out (declared
+            // deviation, ruling of 2026-12-02).
             Err(ResumeError::UnsupportedStepping) => {
                 Err("java.lang.IllegalArgumentException: Unsupported stepping type".to_owned())
             }
@@ -272,6 +275,17 @@ impl StarlarkDebugServer {
     }
 }
 
+/// `Throwable.toString()` of the `IOException` Java's `Socket.close()` throws for `e`: the class
+/// and the operating system's message (Rust's ` (os error N)` suffix left out).
+fn java_io_exception_line(e: &io::Error) -> String {
+    let text = e.to_string();
+    let message = match text.rfind(" (os error ") {
+        Some(i) if text.ends_with(')') => &text[..i],
+        _ => &text,
+    };
+    format!("java.io.IOException: {message}")
+}
+
 impl Debugger for StarlarkDebugServer {
     // Java: com/google/devtools/build/lib/starlarkdebug/server/StarlarkDebugServer.java:156 StarlarkDebugServer.before
     fn before(&self, eval: &mut Evaluator<'_, '_, '_>, location: &DebugLocation) {
@@ -284,5 +298,23 @@ impl Debugger for StarlarkDebugServer {
     // Java: com/google/devtools/build/lib/starlarkdebug/server/StarlarkDebugServer.java:131 StarlarkDebugServer.close
     fn close(&self) {
         self.close_server();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::java_io_exception_line;
+    use std::io;
+
+    #[test]
+    fn io_exception_line_is_class_and_os_message() {
+        assert_eq!(
+            java_io_exception_line(&io::Error::from_raw_os_error(9)),
+            "java.io.IOException: Bad file descriptor"
+        );
+        assert_eq!(
+            java_io_exception_line(&io::Error::other("closed")),
+            "java.io.IOException: closed"
+        );
     }
 }
