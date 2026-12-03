@@ -1110,3 +1110,15 @@ Each entry: date, decision, why, who decided.
   made 512 times, repaired from the snapshot of two minutes before; neither is in the
   checkpoint): agents' scripted edits now go through a temporary file and a rename, and the
   checkpoint job refuses a snapshot with an empty source file or one over 8 MB. Root.
+- 2026-12-03, 15:28. Execution 3 reports: the error-map order ported on the path
+  without Skymeld too (C-1 complete on both paths; 20 commands line for line with the oracle
+  in both modes); `test_dirty_actions` fixed (and a real gap behind it ported: the output
+  check ignored the file system's fast digest); `BuildResultListenerIntegrationTest` 18
+  passed; `SkymeldBuildIntegrationTest` 42 passed, 2 failed (after a second build 34 nodes
+  of the kept graph are not done where Java leaves none); `ExecutionStartingEvent` posted as
+  Java does; the overlap percentage below 100 ported (a stalled key waits without a compute
+  permit; text, exit code, process counts and outputs equal to the oracle at 0, 50 and 100;
+  BEP order of `workspaceStatus` differs at every percentage). Not fixed: the extra
+  `genrule-setup.sh` package. Three reviews started at checkpoint 51 (`ebfc600`). Execution 3
+  goes on with the kept-graph node states (its two failing tests and three observations of
+  other threads of the same kind), the BEP order, and the leftovers of its clusters. Root.
