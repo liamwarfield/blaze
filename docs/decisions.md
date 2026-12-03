@@ -1155,3 +1155,14 @@ Each entry: date, decision, why, who decided.
   with the server thread. Ruling on K-1, stated in full: what cannot go into the shared table
   as a frozen value (a function a debugger statement defines, a list, a dict) is refused with
   an error; a binding only one thread sees would differ from Java silently. Root.
+- 2026-12-03, 15:50. `--max_computation_steps` is wired by the server thread; the
+  reviewer's ten programs give the oracle's counts on Blaze through the real flag. Ruling on
+  when Blaze counts: Java always counts and the counts show in java.log, which exists in
+  server mode only; so counting is on by default in server mode and, with one process per
+  command, only with `--max_computation_steps` or the extended package-metrics flags
+  (measured cost on re2 `build --nobuild`: about 5%). Three differences in what a server
+  keeps, found through java.log, are to be ported as Java has them: the action cache loaded
+  once per server, the sandbox module's lifetime, and the order of evaluation and filesystem
+  scan in `info`. Tag attributes in MODULE.bazel keep any Starlark value until the tag's
+  type check, and aspect integer parameters from the command line keep any size, both equal
+  to the oracle on seven cases. Root.
