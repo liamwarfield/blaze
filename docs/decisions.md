@@ -1228,3 +1228,15 @@ Each entry: date, decision, why, who decided.
   deviation. (2) An address-derived value stands in for a JVM identity hash in a printer
   where two oracle runs differ. (3) `ActionChangePrunedEvent` is to be posted where Java
   posts it (execution thread). Root.
+- 2026-12-03, 17:51. Review round 3 of incremental builds at `ebfc600`
+  (docs/reviews/2026-12-03-skyframe-i3-round3.md): STOP in both parts. The round-2 findings
+  are closed and `--watchfs` equals the oracle; the reviewer's three D7 sequences equal the
+  oracle. Blocking: S1-D (`dep[DefaultInfo]` of a dependency that has an aspect points into
+  a freed heap; one command is enough; the code predates D7: analysis fails with a wrong
+  value where the oracle builds), S1-E (a merged provider of such a dependency is freed when
+  the dependent's analysis ends: the next build crashes the server, exit 37), S1-F (a second
+  build with the same `--invocation_id`, or after a source edit, never ends: the evaluator
+  waits in the stall gate that came with the overlap-percentage port). S1-D and S1-E are with
+  the incremental thread, S1-F with the execution thread, each ahead of everything else. The
+  holder table of the reviewer (20 rows) finds the merged target and the extra-action context
+  the only unsound holders. Root. 

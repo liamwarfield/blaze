@@ -155,7 +155,7 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 | Comparison tools; referee batches 3 and 3b | 2026-11-26 | PASS |
 | Byte strings | 2 (at 780fceb) | PASS |
 | Incremental evaluator I1; key equality I2 | at 5f68157 | PASS |
-| Incremental builds I3 (kept graph, `--watchfs`) | 2 (at 38cd662) | STOP: S1-A, S1-B, S1-C |
+| Incremental builds I3 (kept graph, `--watchfs`); heap ownership | 3 (at ebfc600) | STOP: S1-D, S1-E (values of a dependency with an aspect in a freed heap), S1-F (a second build with the same invocation id hangs at the stall gate); round-2 findings closed |
 | Server and client; idle tasks, `info`, binary identity | at ce81d5a | PASS |
 | Loading, macros, Starlark front end | 2 (at 5f68157) | PASS |
 | Java rules and configuration; path mapping, analysis failures, validation aspect | at ce81d5a | PASS |
