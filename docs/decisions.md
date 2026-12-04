@@ -2171,3 +2171,19 @@ Each entry: date, decision, why, who decided.
   of 200 clean when the checkpoint was cut. The server-mode suite run on checkpoint 56 is
   scheduled behind that check (the driver waits for its unit and only then makes the suite
   unit active, so Cargo is not held meanwhile); the referee guard follows it. Root.
+- 2026-12-04, 05:21. After the snapshot of checkpoint 56 (these go into 57): the provider
+  calls of R1-1 are complete on the Blaze side (the hook in the shared provider type; the
+  declarations of `DefaultInfo`, `TemplateVariableInfo`, `ExecutionInfo`; `provider()`
+  delegating to `init` or rejecting positionals with the frame shown once; `materializer`
+  typed as Java's `@Param`): the earlier reviewer's own series through a binary of the
+  tree: 27 + 12 + 14 + 14 cases, no differing line, texts and exit codes.
+  `FeatureFlagInfo`'s declaration is with the query thread. The configuration thread: a
+  wrong-typed key in a label-map option crashes as the oracle; big-integer flags identical
+  end to end; the replacement dep-group test passes (16 of 16 groups); a survey of typed
+  options a transition can fill wrongly found nothing else to fix. Rulings: five sites of
+  blaze_build_config and seven of the analysis crates that guard Blaze's own representation
+  become invariants with their evidence, listed for the auditor; the with-cause
+  `logUnexpected` goes into blaze_util by the analysis thread; a flag of remote analysis
+  caching (out of scope) gets an option error. Three reviews run at `2e043e0`: the
+  deferring lookup (high effort), an audit of every site removed since checkpoint 54
+  without a plain port, and the re-checks of checkpoint 55's stops. Root.

@@ -11,7 +11,7 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
   fixes of the two engine races that broke checkpoint 55 in server mode. Its server-mode
   suite run and the referee guard are scheduled (driver unit `root-suites-driver`, log
   `suites-driver-1204b.log`); reviews at this commit are starting.
-- Before it: checkpoint 55 (`8a38014`**, code `e171f9d`; builds from a clean snapshot worktree,
+- Before it: checkpoint 55 (`8a38014`, code `e171f9d`; builds from a clean snapshot worktree,
   pushed, binary `~/.cache/blaze/work/root-runs/blaze-8a38014`, sha256 fbe92cfc…). Its reuse
   check FAILED on one of five scenarios (`failing-build`: 15 targets configured on the fourth
   command where the oracle has 14), and its server-mode suite run shows a crash regression
