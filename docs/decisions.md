@@ -2306,3 +2306,35 @@ Each entry: date, decision, why, who decided.
   copies of 2026-11-18 that nothing refers to (`~/.cache/blaze/work/w4a-wt`,
   `blaze-probe`, `workerd-blaze-contents`; the user allowed deleting old runs on
   2026-12-03): 116 GB free. `scripts/clean-target` follows when the suite has ended. Root.
+- 2026-12-04, 06:42. Audit of ignored tests at checkpoint 56 (`2e043e0`;
+  docs/reviews/2026-12-04-audit-ignored-tests.md; rows in
+  `~/.cache/blaze/work/ignore-audit/ignored.tsv`): **STOP**. Nothing was run. The count is
+  1,515 tests, not the 1,374 that `grep` shows (eight attributes sit inside macros). By
+  class: 462 wait on a test-side harness piece, 396 name a blocker that exists (69 of them
+  duplicates of tests running elsewhere), 274 name nothing (272 "not ported yet"), 170 are
+  proposals of not applicable, 106 wait on the restart model, 103 on product code, 4 unsure.
+  Findings: S2-1 an expectation mistranscribed from Java and the ignore blaming Java
+  (`flag_set_function_test.rs:932`); S2-2 seventeen ignores over a behaviour the reason
+  itself says differs from Java, one an S1 candidate (a test.xml Java accepts and Blaze
+  rejects); S2-3 114 Java tests of six ported classes with neither port nor placeholder (a
+  sample of 368 classes), so no measure counted them. The largest unblocker is a test rule
+  class provider (`MockRule`, `TestAspects`, test fragments): 202 tests, none of it exists.
+  Root's rulings: (1) an ignored test of a ported class is unported code and enters the
+  measures; the count is made with the macros expanded (the sweep thread installs the
+  auditor's counter under `scripts/`). (2) Not applicable, accepted: Java does not run it
+  (22), serialization (51), Windows host (15), Google-internal (1), HotSpot cgroup function
+  without a caller (5), dead at the pin (20, root checked the three Java facts), and 65 of
+  the 76 JVM proposals. Refused, so they stay unported code: blaze_repo_fetch's "no thread
+  interruption" and its locale row (text, for the end); four blaze_remote rows (fatal-error
+  predicate, two scheduler rows, the interrupted waiter: the seams already assigned);
+  blaze_skyframe's two `ErrorTransienceValue` rows; blaze_sky_exec's stress test of a
+  replaced table; blaze_packages' two `Starlark.isImmutable` rows. (3) The standalone
+  package loader (`lib/skyframe/packages`) is not in the Bazel binary (root's grep: only its
+  own tester and filegroups name it): not ported, its 18 tests not applicable. (4)
+  blaze_buildtool_testing is the execution thread's, blaze_query_testing the query thread's.
+  (5) The test rule class provider is built once in `blaze_sky_top/src/testing` by the query
+  thread; the 129 unwritten bodies of `StarlarkRuleImplementationFunctionsTest` and the 113
+  "needs analysis" rows go to the remote thread (its crate is at zero sites), in files that
+  are its alone. (6) protobuf-java's 83 text-format tests stay (the printer and parser are
+  Blaze's code) and come last. The work is in the threads' brief (section of 06:42). The
+  STOP stands until the three findings are fixed and the same role re-checks. Root.

@@ -46,3 +46,23 @@ a site marked `// PORT: not applicable, <date>` without a row is a finding.
 Twenty functions of Bazel's integration suite test such code and are counted apart
 (`NOT_APPLICABLE` in `scripts/upstream-tests/categories.py`, each with its reason; audit in
 docs/reviews/2026-12-04-audit-harness-c.md).
+
+## Tests ruled not applicable (2026-12-04)
+
+From the audit of ignored tests at `2e043e0` (docs/reviews/2026-12-04-audit-ignored-tests.md,
+section 4, where every row is listed with its Java lines). Such a test keeps its Java name and
+is marked `#[ignore = "not applicable (root, 2026-12-04, <category>): <reason>"]`; the count of
+ignored tests leaves these rows out and gives their number beside it.
+
+| Category | Tests | Why |
+| --- | ---: | --- |
+| `java-ignored` | 22 | Java does not run the test at the pin (`@Ignore`, `skipIfBazel`, a false `assumeTrue`), each checked in the Java. |
+| `serialization` | 51 | Skyframe serialization, used only by remote analysis caching (out of scope, ruling of 2026-11-19; the last row of the table above). |
+| `windows` | 15 | Needs a Windows host. |
+| `google` | 1 | Google-internal logging service. |
+| `jdk-cgroup` | 5 | Tests of HotSpot's `CgroupController::read_numerical_key_value`, which no code Bazel reaches calls. |
+| `jvm` | 65 | The Java object model has no counterpart: `null` arguments, object identity and interning, `hashCode`, reflection and class inheritance of options classes, exception class checks at run time, JVM heap and `OutOfMemoryError`, stack trace elements and cause chains, JVM system properties, virtual threads, the class path, `ServiceLoader`. Eleven of the 76 proposed were refused and stay unported code (listed in the decisions entry of the same day). |
+| `dead at the pin` | 20 | The product code under test has no caller in `src/main/java`: `TreeArtifactValue.MultiBuilder` (7), `RuleClass.Builder.setOutputFileKind` (4; `RuleClass.java:1517`), generated traversal roots (9; the only `isRootGenerated` is `ArtifactFunction.java:598`, which returns false). |
+| `package-loader` | 18 | `lib/skyframe/packages` (`AbstractPackageLoader`, `BazelPackageLoader`): a library for other tools; nothing in the Bazel binary depends on it (its only users are its own tester and the `srcs` filegroups). The package is not ported. |
+
+Where the working tree already runs a test that was proposed here, the port stands.
