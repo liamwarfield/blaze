@@ -1728,3 +1728,32 @@ Each entry: date, decision, why, who decided.
   baseline's passing list, so a Blaze pass of it counts as new until a baseline is recorded
   with these scripts; a new baseline (three oracle runs) is recorded with the next harness
   batch (H-7, H-8), not for this one function. Root.
+- 2026-12-04, 00:51. **The evaluator's restart model: ruling.** The evaluator's owner wrote
+  `~/.cache/blaze/work/i3/restart-model.md` (Java's model with lines; what Blaze does; 163
+  `values_missing` checks kept in 57 files, 17 Java files with fewer or none in the port;
+  what would break is state kept on the stack across a lookup, not the checks; two options
+  with estimates). (1) Now, option B: a deferring lookup in the engine built as Java's
+  registration (`lookup_deferring`, `complete_deferred`, the end-of-function rules of
+  `AbstractParallelEvaluator` :482-487 and :975, and a guard that releases a resource only
+  while a lookup really blocks, the port of `StateInformingSkyFunctionEnvironment`'s
+  preFetch/postFetch). The engine part is the incremental thread's, the driver adapter and
+  five callers the configuration thread's (P1-1, P1-2, 8 `StateMachineTest` cases), the
+  semaphore in `ConfiguredTargetFunction` the analysis thread's. Estimate of its owner: 4 to
+  6 thread-days. (2) Then option A, in stages: decision D5 of 2026-11-19 ("the blocking
+  evaluator stays"), root's own, is withdrawn as a final state. Reasons: the user's ruling
+  that unported code goes to zero unless it only makes sense on a JVM (compute state,
+  `dependOnFuture`, external deps, partial reevaluation with 87 ignored tests, the worker
+  environment and the fixed pool are plain Java at the pin, with 22 skip comments citing D5);
+  and the blocking model keeps needing machinery Java does not have and producing its
+  defects (the stall gate and its deadlock, R5-1, 1,512 threads for 1,500 targets, the
+  seed-73 hang). B's registration is A's first stage. The plan is written as
+  docs/skyframe-restart.md after B lands and is reviewed before any code for A; estimate of
+  the owner 28 to 42 thread-days over all function families, action execution last, the
+  stall gate deleted at that point. The execution thread fixes R5-1 inside the present gate
+  and builds nothing for R5-3 that the conversion deletes. The user may stop (2); it is the
+  largest single item left in the port.
+  Also: the review's note that the oracle's second identical cquery re-analyses everything is
+  explained (the hidden lockfile written after the first command dirties the module
+  extensions; Java's re-evaluated `SingleExtensionValue` compares unequal, Blaze's equal),
+  to Server 2; the "75 packages" sequence is not a regression (a reuse-check scenario
+  `failing-build` now covers it). Root.

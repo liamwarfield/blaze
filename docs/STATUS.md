@@ -154,6 +154,18 @@ console text exactly Bazel's, but as the last thing. Rules and the crate-to-thre
 | The same map's other classes, not counted above | remote analysis caching 13.1k lines (out of scope, ruling of 11-19); JVM-only 49 files; other operating systems 32 files; Starlark interpreter (starlark-rust by decision) 91 files |
 | `PORT: skipped` comments (1,484 at `2a0c6b0`), audited (docs/reviews/2026-12-03-audit-port-skips.md) | 119 hide observable behaviour (3 S1, 70 S2, 46 S3; nearly all a profile task or a `java.log` line) and 23 are unsure: all now sites of their crate's owner; 1,342 valid |
 
+## The largest item left: the evaluator's restart model
+
+Bazel's evaluator restarts a function when a dependency is missing; Blaze's evaluates the
+dependency on the spot and blocks the caller (root's decision D5 of 11-19, withdrawn 12-04).
+Under it: the dependency-resolution STOP (P1-1), the unported CPU-bound analysis semaphore,
+the stall gate and its regressions, thread counts that grow with the graph, and the sites
+`getState`, `dependOnFuture`, external deps, partial reevaluation (87 ignored tests). Ruled:
+first a deferring lookup in the present engine (4 to 6 thread-days, closes P1-1 and the
+semaphore), then the port of Java's model in stages by function family (28 to 42 thread-days
+by its owner's estimate; plan in `docs/skyframe-restart.md`, reviewed before code). Note:
+`~/.cache/blaze/work/i3/restart-model.md`.
+
 ## Waiting on the user
 
 - Ruling D16 (X.509 v1 certificate chains are refused; 4 suite functions): keep or overrule.
