@@ -131,24 +131,32 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
    run `scripts/upstream-tests/run` and do not touch the git index; a number from a comparison
    tool enters README or this file only in the auditor's wording.
 
+## The user's priority (2026-12-03, 23:20)
+
+Unported sites to zero, then unported code to zero; code that only makes sense on a JVM is
+not ported (proposed by the owning thread, ruled by root, listed in `docs/not-ported.md`);
+console text exactly Bazel's, but as the last thing. Rules and the crate-to-thread table:
+`~/.cache/blaze/work/root-runs/briefs/priority-1203.md`.
+
+| Measure | 2026-12-03 23:27 (working tree) |
+| --- | ---: |
+| `unported!(` in `crates/` | 361 |
+| `unimplemented!(` in `crates/` | 183 (119 of them in blaze_skyframe) |
+| `#[ignore]` in `crates/` | 1,300 |
+| Needed Java without a port (root's map of 12-03; to be regenerated) | about 10.3k lines |
+
 ## Waiting on the user
 
-- Disk (73 GB free on 2026-12-03): whether root may delete old outputs of finished tasks:
-  `~/.cache/blaze/oracle-out/ur-remote` (133 GB), `~/.cache/blaze/work/remote` (48 GB),
-  `~/.cache/blaze/work/coverage/out-drv-b` and `out-drv-o` (36 GB together).
-- The 23 suite functions that inspect or drive the JVM (`jmap` object counts, `dump --memory`,
-  the JVM command profilers, a debug agent, `--server_javabase`, memory pressure): stay in
-  the denominator as lost, or be listed as not attainable with the auditor checking the list.
 - Ruling D16 (X.509 v1 certificate chains are refused; 4 suite functions): keep or overrule.
 - Whether the vendored starlark-rust crates' own unit tests may be run (the command was
   refused by the permission check; AGENTS.md forbids bare Cargo and a separate target
   directory).
-- How identical to Bazel the console and error text must be (unruled; everything is ported
-  to match).
-- Root's rulings of 2026-12-02/03 that the user may want to reverse (each in
-  docs/decisions.md): an interpreter patch for the debugger's statement hook; Skyfocus ported
-  after all; step counting on by default in server mode only; JVM thread dumps ported as
-  Blaze's own; identity-hash orders and texts as declared deviations.
+- Usage: the weekly allowance ran out in about four hours on 2026-12-02 with nine implementers
+  and three reviewers; say if fewer should run.
+
+Answered on 2026-12-03 (docs/decisions.md): old runs may be deleted (done, 135 GB free); the
+JVM-bound suite functions leave the denominator (next harness batch, audited); console text
+exact but last.
 
 ## Reviews (docs/reviews/, Fable 5.2, read-only)
 

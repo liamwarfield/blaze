@@ -1570,3 +1570,29 @@ Each entry: date, decision, why, who decided.
   server thread), so the count of JVM-bound functions still lost is 21, not 20: the earlier
   entry saying SIGQUIT is served holds for the focused test only. No other porting defect
   is among the 25. The one-process run of the same binary follows. Root.
+- 2026-12-03, 23:28. **The user's rulings** (in answer to the open questions):
+  (1) Old runs may be deleted. Root deleted `~/.cache/blaze/oracle-out/ur-remote` (output
+  roots of remote probes of 11-18/19; the empty directory is kept because
+  `scripts/remote` defaults to it) and `~/.cache/blaze/work/coverage/out-drv-b` and
+  `out-drv-o` (11-25): free space went from 61 GB to 135 GB. `~/.cache/blaze/work/remote`
+  was NOT deleted: it is a live directory (today's fuzz workers of the incremental thread,
+  certificates and probe trees that scripts and review responses name).
+  (2) The suite functions that inspect or drive the JVM leave the denominator ("It's fine to
+  remove the JVM bound functions"). The list (20: `jmap` counts 9, `dump --memory` 6, alloc
+  and lock profilers 2, the debug agent, `--server_javabase`, state drops on GC events) goes
+  into the next harness batch as a named exclusion with its reason per function, checked by
+  the auditor; `client_test#test_sigquit` stays in (it is ported). Until that batch is
+  audited, figures keep the denominator 2,891.
+  (3) Console text is to be exactly Bazel's, "but only do that as a very finishing thing";
+  it must not slow other work.
+  (4) The focus: "getting the unported sites down to zero and the unported code down to
+  zero"; code that does not make sense to port (JVM-specific) is not ported.
+  Root's rules from this, in `~/.cache/blaze/work/root-runs/briefs/priority-1203.md`, sent
+  to all nine implementer threads: sites are every `unported!(` and `unimplemented!(` in
+  `crates/` (361 and 183 at 23:27, tests included; the census figure of 333 was older and
+  counted one macro); each crate's sites have one owning thread; a site goes away only by a
+  port; "not applicable" is proposed by the thread in a table and ruled by root row by row,
+  ruled rows go to `docs/not-ported.md`; work whose only result is text is noted and left
+  for the end (the doneness list, the remaining `toString` group, hash-order replays without
+  a failing case, the client's crash text). D16 and the starlark-rust unit tests are still
+  the user's to answer. Root.
