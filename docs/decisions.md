@@ -1260,3 +1260,18 @@ Each entry: date, decision, why, who decided.
   its heap alive; that is finding S1-D of the incremental review; its fix (the provider's
   heap tied to the reading heap) is in the tree and the incremental thread completes it for
   S1-E. Root.
+- 2026-12-03, 18:23. The configuration thread's order check, the condition of the
+  state-machine skip, found observable differences in dependency resolution and globs
+  (`~/.cache/blaze/work/config-cluster/producer-order.md`): transition lookups requested one
+  key at a time before the configured targets where Java groups them in the same round;
+  configuration and package lookups grouped per dependency, not per round; split transitions
+  advancing one option set at a time; the lower-index error reported of two equally important
+  ones where Java reports the first to arrive; only the first option set's error kept in a
+  split; a dependency whose platform has flags requested one round late; globs with one
+  request per lookup. Toolchains, platforms, aspects and target lookups have Java's order.
+  Ruling: the skip is withdrawn for these: the driver of `skyframe/state` is ported with its
+  rounds and its delivery order, and the differing producers are re-expressed on it, one
+  family at a time, each with `dump --skyframe=deps` and the error cases compared with the
+  oracle. Also reported: a real gap in composed transitions fixed (a value stored by the
+  first transition and read by the second), a crash fixed (a native option object copied
+  into a Starlark setting); RewindingTest 26 passed, 0 failed, 11 ignored. Root.
