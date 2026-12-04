@@ -2056,3 +2056,22 @@ Each entry: date, decision, why, who decided.
   verification set; Blaze used a queue (430 keys on both sides now, the edit refused).
   Interpreter patch 0095 and the Blaze side of the interrupt are in progress with two
   threads. Root.
+- 2026-12-04, 04:20. **Ruling D17** (certificates read for a GDCH trust anchor; with D16). The
+  remote thread read the inputs of Java's `CertificateFactory.generateCertificates` (PEM, DER,
+  PKCS #7) through RustCrypto's `x509-cert`, `cms` and `der` with the JDK's own checks on
+  top, as root ruled instead of a hand port of the JDK's parser, and measured 192 inputs
+  against the oracle's JDK (`scripts/remote/cert-factory-probe`): the JDK accepts 139, Blaze
+  128; 25 disagree. Accepted as declared differences, Blaze being the stricter side on
+  malformed certificates: BER indefinite or non-minimal lengths, a non-minimal or over-long
+  serial number, time forms outside RFC 5280, version 4, GeneralString or UniversalString in
+  a name, extra bytes inside the TBS (C3 to C8). Not accepted: the two where Blaze accepts
+  what the JDK rejects (C1, a critical BasicConstraints, KeyUsage or SubjectAltName that
+  does not decode; C2, an unknown curve or a garbage RSA key): to be closed with the
+  library's own decoders and the JDK's curve list taken by the probe. blaze_remote is at
+  zero sites (25 and 3 on 12-03); the working tree has 219 `unported!(` and 143
+  `unimplemented!(`. The server thread closed the 176 module-phase profile names of R4-1
+  and found why the two phase markers are dropped on a server's first command (Blaze's
+  clock counts from a lazily set origin; Java's is the monotonic clock); the 33 general
+  tasks are handed out by crate. The query thread ported the PATH hint rules on the new
+  Skyframe reads and reports R3-1 fixed. The engine's owner has not reported on the crash
+  of checkpoint 55 since 03:25. Root.
