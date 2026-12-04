@@ -2398,3 +2398,23 @@ Each entry: date, decision, why, who decided.
   shard. The STOP on D-1 stands beside this: the suite does not reach that race. The
   referee guard on brotli, re2 and workerd started after it (unit `root-guard-2e043e0`);
   Cargo is free again. Root.
+- 2026-12-04, 07:32. The referee guard on checkpoint 56 (binary `blaze-2e043e0`, against
+  `corpus/scores/blaze-ef66f55e904e.referee4.json`; 07:07:43 to 07:23:11). brotli and re2:
+  PASS in both modes (no surface lost ground; one process 13,852 matching and 58 allowed of
+  13,858 compared, 2 rows gained; server mode 13,858 and 56 of 13,860). **workerd: not
+  recorded, in either mode: the recording was killed by the memory limit** (12 GB reached
+  about 30 s into analysis). This guard is the first that includes workerd (the earlier
+  ones recorded brotli and re2 only), so root bisected with kept binaries on the cquery
+  surface alone: `a3071cd` and `9266a37` (checkpoint 50) finish in 71 s at 6.5 GB peak;
+  `ebfc600` (checkpoint 51), `2a0c6b0` (54) and `2e043e0` (56) are killed at 12 GB. Cause,
+  from thread stacks of the running process
+  (`~/.cache/blaze/work/root-runs/hang-1204/workerd-cq-3.bt`): copying build options
+  deep-copies every compiled pattern of `--per_file_copt` (`PerLabelOptions::clone` →
+  `RegexFilter` → `blaze_util::java_regex::Pattern::clone` → `fancy_regex::Regex::clone`,
+  a whole program and a new cache pool per copy); workerd's .bazelrc has 56 such filters,
+  and `java_regex.rs` changed in checkpoint 51. In Java a `Pattern` is shared by
+  reference. An S1 regression of three checkpoints that no gate saw, because workerd was in
+  no guard and the suite builds nothing of that size. Assigned to the sweep thread ahead of
+  everything (share the compiled pattern, a test of sharing, the workerd probe's peak and
+  time). Rules: workerd stays in every guard from now; no checkpoint is offered for
+  acceptance without all three projects recorded in both modes. Root.
