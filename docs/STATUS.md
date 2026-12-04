@@ -286,6 +286,14 @@ Open items the reviewers left as non-blocking are listed at the end of each repo
 
 ## workerd (third project, user request)
 
+**Open regression (found 2026-12-04 07:30): since checkpoint 51 Blaze cannot analyse workerd
+inside the recorder's 12 GB.** The guard on checkpoint 56 passed brotli and re2 in both modes
+and had its workerd recording killed by the memory limit; `cquery deps(...)` alone shows it
+(checkpoint 50's binary: 71 s, 6.5 GB peak; checkpoints 51, 54 and 56: killed at 12 GB). Cause:
+copying build options deep-copies every compiled `--per_file_copt` pattern (the regex change
+of checkpoint 51; workerd has 56 filters). With the sweep thread, ahead of everything. workerd
+is in every guard from now. What follows is the state of 2026-11-18.
+
 On the untouched checkout, with the binary of the tree that became `2574fef` (not a
 clean-checkout binary, not a referee recording): `blaze build //src/workerd/server:workerd`
 exits 0 with Bazel's summary line (9,713 processes: 3,333 internal, 6,379 linux-sandbox, 1
