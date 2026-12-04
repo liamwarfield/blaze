@@ -234,6 +234,42 @@ pub struct ActionCacheSetup {
     pub output_checker: Option<Arc<dyn OutputChecker>>,
 }
 
+impl ActionCacheSetup {
+    /// The action cache disabled (`--nouse_action_cache`), no salt.
+    pub fn disabled() -> ActionCacheSetup {
+        ActionCacheSetup {
+            action_cache_checker: Arc::new(disabled_action_cache_checker()),
+            action_execution_salt: String::new(),
+            explain: false,
+            containing_package_root_lookup: None,
+            output_checker: None,
+        }
+    }
+}
+
+/// What `prepareForExecution` gives a [`SkyframeActionExecutor`] for one build.
+struct PreparedForExecution {
+    /// The executor's contexts (Java `BlazeExecutor`'s `ModuleActionContextRegistry` and
+    /// `SpawnStrategyRegistry`).
+    contexts: ActionContexts,
+    action_cache_checker: Arc<ActionCacheChecker>,
+    action_execution_salt: String,
+    explain: bool,
+    containing_package_root_lookup: Option<Arc<dyn ContainingPackageRootLookup>>,
+    /// See [`ActionCacheSetup::output_checker`].
+    output_checker: Option<Arc<dyn OutputChecker>>,
+}
+
+impl PreparedForExecution {
+    fn set_action_cache(&mut self, setup: ActionCacheSetup) {
+        self.action_cache_checker = setup.action_cache_checker;
+        self.action_execution_salt = setup.action_execution_salt;
+        self.explain = setup.explain;
+        self.containing_package_root_lookup = setup.containing_package_root_lookup;
+        self.output_checker = setup.output_checker;
+    }
+}
+
 /// `ActionRewindStrategy.MAX_LOST_INPUTS_RECORDED`.
 // Java: com/google/devtools/build/lib/skyframe/rewinding/ActionRewindStrategy.java:96 ActionRewindStrategy.MAX_LOST_INPUTS_RECORDED
 const MAX_LOST_INPUTS_RECORDED: usize = 5;
@@ -621,7 +657,9 @@ pub struct SkyframeActionExecutor {
     action_out_dir: Path,
     external_directory: Path,
     reporter: Arc<dyn ExtendedEventHandler>,
-    contexts: ActionContexts,
+    /// What `prepareForExecution` gives the executor for one build (see
+    /// [`SkyframeActionExecutor::prepare_for_execution`]).
+    prepared: OnceLock<PreparedForExecution>,
     // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:387 SkyframeActionExecutor.setClientEnv
     client_env: IndexMap<String, String>,
     keep_going: bool,
@@ -631,12 +669,6 @@ pub struct SkyframeActionExecutor {
     /// (`--archived_tree_artifact_mnemonics_filter`); `None` is the option's default (`-.*`).
     archived_artifacts_mnemonics_filter: Option<RegexFilter>,
     action_key_context: ActionKeyContext,
-    action_cache_checker: Arc<ActionCacheChecker>,
-    action_execution_salt: String,
-    explain: bool,
-    containing_package_root_lookup: Option<Arc<dyn ContainingPackageRootLookup>>,
-    /// See [`ActionCacheSetup::output_checker`].
-    output_checker: Option<Arc<dyn OutputChecker>>,
     /// Java: `outputDirectoryHelper` (`SkyframeExecutor`'s `ActionOutputDirectoryHelper`).
     output_directory_helper: ActionOutputDirectoryHelper,
     /// The reporter's `OutputFilter` (`--output_filter` / `--auto_output_filter`); `None` is
@@ -723,25 +755,32 @@ impl SkyframeActionExecutor {
     /// [`SkyframeActionExecutor::with_action_cache`].
     // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:274 SkyframeActionExecutor.<init>
     // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:331 SkyframeActionExecutor.prepareForExecution
-    pub fn new(config: SkyframeActionExecutorConfig) -> SkyframeActionExecutor {
+    pub fn new(mut config: SkyframeActionExecutorConfig) -> SkyframeActionExecutor {
+        let contexts = std::mem::take(&mut config.contexts);
+        let executor = Self::new_unprepared(config);
+        executor.prepare_for_execution(contexts, ActionCacheSetup::disabled());
+        executor
+    }
+
+    /// Creates an executor without its contexts and action cache: `SkyframeExecutor` creates the
+    /// `SkyframeActionExecutor` with itself, and `ExecutionTool.prepareForExecution` hands it
+    /// the executor's contexts and the action cache checker of the build
+    /// ([`SkyframeActionExecutor::prepare_for_execution`]). `config.contexts` is not used.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:274 SkyframeActionExecutor.<init>
+    pub fn new_unprepared(config: SkyframeActionExecutorConfig) -> SkyframeActionExecutor {
         SkyframeActionExecutor {
             artifact_metrics: Default::default(),
             exec_root: config.exec_root,
             action_out_dir: config.action_out_dir,
             external_directory: config.external_directory,
             reporter: config.reporter,
-            contexts: config.contexts,
+            prepared: OnceLock::new(),
             client_env: config.client_env,
             keep_going: config.keep_going,
             verbose_failures: config.verbose_failures,
             output_permissions: config.output_permissions,
             archived_artifacts_mnemonics_filter: None,
             action_key_context: ActionKeyContext::new(),
-            action_cache_checker: Arc::new(disabled_action_cache_checker()),
-            action_execution_salt: String::new(),
-            explain: false,
-            containing_package_root_lookup: None,
-            output_checker: None,
             output_directory_helper: ActionOutputDirectoryHelper::new(),
             output_filter: None,
             show_subcommands: ShowSubcommands::FALSE,
@@ -819,12 +858,44 @@ impl SkyframeActionExecutor {
     // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:331 SkyframeActionExecutor.prepareForExecution
     // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:1029 SkyframeActionExecutor.configure
     pub fn with_action_cache(mut self, setup: ActionCacheSetup) -> SkyframeActionExecutor {
-        self.action_cache_checker = setup.action_cache_checker;
-        self.action_execution_salt = setup.action_execution_salt;
-        self.explain = setup.explain;
-        self.containing_package_root_lookup = setup.containing_package_root_lookup;
-        self.output_checker = setup.output_checker;
+        let prepared = self
+            .prepared
+            .get_mut()
+            .expect("IllegalStateException: with_action_cache on an unprepared executor");
+        prepared.set_action_cache(setup);
         self
+    }
+
+    /// `prepareForExecution(executor, ..., actionCacheChecker, ...)` with
+    /// `configureActionExecutor(..., actionExecutionSalt, ...)`: the contexts of the build's
+    /// executor (`BlazeExecutor`, from `ExecutionTool`'s registries) and its action cache.
+    /// Once per executor (Blaze creates one per command).
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:331 SkyframeActionExecutor.prepareForExecution
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:1029 SkyframeActionExecutor.configure
+    pub fn prepare_for_execution(&self, contexts: ActionContexts, setup: ActionCacheSetup) {
+        let mut prepared = PreparedForExecution {
+            contexts,
+            action_cache_checker: Arc::new(disabled_action_cache_checker()),
+            action_execution_salt: String::new(),
+            explain: false,
+            containing_package_root_lookup: None,
+            output_checker: None,
+        };
+        prepared.set_action_cache(setup);
+        if self.prepared.set(prepared).is_err() {
+            panic!("IllegalStateException: SkyframeActionExecutor prepared twice");
+        }
+    }
+
+    /// Whether [`SkyframeActionExecutor::prepare_for_execution`] ran.
+    pub fn is_prepared_for_execution(&self) -> bool {
+        self.prepared.get().is_some()
+    }
+
+    fn prepared(&self) -> &PreparedForExecution {
+        self.prepared
+            .get()
+            .expect("IllegalStateException: SkyframeActionExecutor used before prepareForExecution")
     }
 
     /// Sets the reporter's output filter (`Reporter.setOutputFilter`, from `--output_filter` /
@@ -1151,17 +1222,17 @@ impl SkyframeActionExecutor {
 
     // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:409 SkyframeActionExecutor.getActionContextRegistry
     pub fn get_contexts(&self) -> &ActionContexts {
-        &self.contexts
+        &self.prepared().contexts
     }
 
     pub fn get_action_cache_checker(&self) -> &Arc<ActionCacheChecker> {
-        &self.action_cache_checker
+        &self.prepared().action_cache_checker
     }
 
     pub(crate) fn get_containing_package_root_lookup(
         &self,
     ) -> Option<&Arc<dyn ContainingPackageRootLookup>> {
-        self.containing_package_root_lookup.as_ref()
+        self.prepared().containing_package_root_lookup.as_ref()
     }
 
     // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:413 SkyframeActionExecutor.useArchivedTreeArtifacts
@@ -1305,12 +1376,10 @@ impl SkyframeActionExecutor {
             self.actions_with_lost_outputs
                 .lock()
                 .insert(ownerless_artifact_wrapper.clone());
-            if self.action_cache_checker.enabled() {
-                self.action_cache_checker
-                    .remove_cache_entry(&CacheCheckActionAdapter::new(
-                        failed_action.as_ref(),
-                        &self.action_key_context,
-                    ));
+            if self.prepared().action_cache_checker.enabled() {
+                self.prepared().action_cache_checker.remove_cache_entry(
+                    &CacheCheckActionAdapter::new(failed_action.as_ref(), &self.action_key_context),
+                );
             }
         }
         {
@@ -1382,8 +1451,9 @@ impl SkyframeActionExecutor {
                 .invalidate_tree_artifact_directory_creation(&dep.get_outputs());
         }
         // Evict the rewinding action from the action cache to ensure that it is executed.
-        if self.action_cache_checker.enabled() {
-            self.action_cache_checker
+        if self.prepared().action_cache_checker.enabled() {
+            self.prepared()
+                .action_cache_checker
                 .remove_cache_entry(&CacheCheckActionAdapter::new(
                     dep.as_ref(),
                     &self.action_key_context,
@@ -1411,7 +1481,8 @@ impl SkyframeActionExecutor {
     fn get_rewound_action_synchronizer(
         &self,
     ) -> Arc<dyn blaze_exec::exec::rewound_action_synchronizer::RewoundActionSynchronizer> {
-        self.contexts
+        self.prepared()
+            .contexts
             .get_any(TypeId::of::<
                 Arc<dyn blaze_exec::exec::rewound_action_synchronizer::RewoundActionSynchronizer>,
             >())
@@ -1486,7 +1557,7 @@ impl SkyframeActionExecutor {
 
     /// `outputService.getOutputChecker()`: the remote module's checker, or `TRUST_LOCAL_ONLY`.
     pub fn get_output_checker(&self) -> Arc<dyn OutputChecker> {
-        match &self.output_checker {
+        match &self.prepared().output_checker {
             Some(checker) => checker.clone(),
             None => Arc::new(TrustLocalOnly),
         }
@@ -1523,7 +1594,8 @@ impl SkyframeActionExecutor {
     // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:401 SkyframeActionExecutor.actionFileSystemType
     // Java: com/google/devtools/build/lib/vfs/OutputService.java:82 ActionFileSystemType.inMemoryFileSystem
     pub fn action_file_system_type_in_memory_file_system(&self) -> bool {
-        self.contexts
+        self.prepared()
+            .contexts
             .get_any(TypeId::of::<RemoteOutputTree>())
             .is_some()
     }
@@ -1543,8 +1615,11 @@ impl SkyframeActionExecutor {
         &self,
         input_metadata: &Arc<ActionInputMetadata>,
     ) -> Option<Arc<RemoteActionFileSystem>> {
-        self.contexts.get_any(TypeId::of::<RemoteOutputTree>())?;
+        self.prepared()
+            .contexts
+            .get_any(TypeId::of::<RemoteOutputTree>())?;
         let input_fetcher = self
+            .prepared()
             .contexts
             .get_any(TypeId::of::<Arc<dyn ActionInputPrefetcher>>())
             .and_then(|c| c.downcast::<Arc<dyn ActionInputPrefetcher>>().ok())
@@ -1569,7 +1644,8 @@ impl SkyframeActionExecutor {
     pub fn important_output_handler(
         &self,
     ) -> Option<Arc<dyn blaze_exec::exec::action_execution_context::ImportantOutputHandler>> {
-        self.contexts
+        self.prepared()
+            .contexts
             .get_any(TypeId::of::<
                 Arc<dyn blaze_exec::exec::action_execution_context::ImportantOutputHandler>,
             >())
@@ -1599,6 +1675,7 @@ impl SkyframeActionExecutor {
     ) -> SharedResult {
         let adapter = CacheCheckActionAdapter::new(action.as_ref(), &self.action_key_context);
         if self
+            .prepared()
             .action_cache_checker
             .is_action_execution_prohibited(&adapter)
         {
@@ -2125,6 +2202,7 @@ impl SkyframeActionExecutor {
         // context is registered only for an output service that does something there (the remote
         // one) and only with finalizeActions; LocalOutputService.finalizeAction is a no-op.
         if let Some(finalizer) = self
+            .prepared()
             .contexts
             .get_any(TypeId::of::<Arc<dyn ActionFinalizer>>())
             .and_then(|c| c.downcast::<Arc<dyn ActionFinalizer>>().ok())
@@ -2544,11 +2622,11 @@ impl SkyframeActionExecutor {
         let map_only = input_metadata_provider.action_input_map_only();
         // outputChecker = outputService.getOutputChecker(): LocalOutputService's
         // TRUST_LOCAL_ONLY, or RemoteOutputService's RemoteOutputChecker.
-        let output_checker: &dyn OutputChecker = match &self.output_checker {
+        let output_checker: &dyn OutputChecker = match &self.prepared().output_checker {
             Some(checker) => &**checker,
             None => &TrustLocalOnly,
         };
-        let handler: Option<&dyn EventHandler> = if self.explain {
+        let handler: Option<&dyn EventHandler> = if self.prepared().explain {
             Some(&*self.reporter as &dyn EventHandler)
         } else {
             None
@@ -2556,18 +2634,21 @@ impl SkyframeActionExecutor {
         let resolved: Option<Vec<ActionInputRef>> =
             resolved_cache_artifacts.map(|a| a.iter().map(artifact_input).collect());
         let use_archived_tree_artifacts = self.use_archived_tree_artifacts(action.as_ref());
-        let mut token = self.action_cache_checker.get_token_if_need_to_execute(
-            &adapter,
-            resolved.as_deref(),
-            client_env,
-            self.output_permissions.for_action_cache(),
-            handler,
-            &map_only,
-            output_metadata_store,
-            &self.action_execution_salt,
-            Some(output_checker),
-            use_archived_tree_artifacts,
-        )?;
+        let mut token = self
+            .prepared()
+            .action_cache_checker
+            .get_token_if_need_to_execute(
+                &adapter,
+                resolved.as_deref(),
+                client_env,
+                self.output_permissions.for_action_cache(),
+                handler,
+                &map_only,
+                output_metadata_store,
+                &self.prepared().action_execution_salt,
+                Some(output_checker),
+                use_archived_tree_artifacts,
+            )?;
 
         if token.is_none() {
             let event_posted = false;
@@ -2576,6 +2657,7 @@ impl SkyframeActionExecutor {
                 && !record_action_cache_hit
             {
                 token = self
+                    .prepared()
                     .action_cache_checker
                     .get_token_unconditionally_after_failure_to_record_action_cache_hit(
                         &adapter,
@@ -2585,7 +2667,7 @@ impl SkyframeActionExecutor {
                         handler,
                         &map_only,
                         output_metadata_store,
-                        &self.action_execution_salt,
+                        &self.prepared().action_execution_salt,
                         Some(output_checker),
                         use_archived_tree_artifacts,
                     )?;
@@ -2633,6 +2715,7 @@ impl SkyframeActionExecutor {
             );
         };
         let test_action_context = self
+            .prepared()
             .contexts
             .get_any(TypeId::of::<Arc<dyn TestActionContext>>())
             .and_then(|c| c.downcast::<Arc<dyn TestActionContext>>().ok())
@@ -2691,7 +2774,7 @@ impl SkyframeActionExecutor {
     /// Fails loudly for action cache inputs whose metadata the port does not hold as Java does
     /// (filesets: `ActionInputMap.getFileset`).
     fn check_action_cache_inputs_supported(&self, action: &dyn Action) {
-        if !self.action_cache_checker.enabled() {
+        if !self.prepared().action_cache_checker.enabled() {
             return;
         }
         for input in action.get_inputs().to_list().iter() {
@@ -2712,18 +2795,18 @@ impl SkyframeActionExecutor {
         token: &Token,
         client_env: &IndexMap<String, String>,
     ) -> Result<(), ExecutionFailure> {
-        if !self.action_cache_checker.enabled() {
+        if !self.prepared().action_cache_checker.enabled() {
             return Ok(());
         }
         let adapter = CacheCheckActionAdapter::new(action.as_ref(), &self.action_key_context);
-        match self.action_cache_checker.update_action_cache(
+        match self.prepared().action_cache_checker.update_action_cache(
             &adapter,
             token,
             input_metadata_provider,
             output_metadata_store,
             client_env,
             self.output_permissions.for_action_cache(),
-            &self.action_execution_salt,
+            &self.prepared().action_execution_salt,
             self.use_archived_tree_artifacts(action.as_ref()),
         ) {
             Ok(()) => Ok(()),
@@ -2749,6 +2832,7 @@ impl SkyframeActionExecutor {
     ) -> Result<Option<Vec<Artifact>>, ExecutionFailure> {
         let adapter = CacheCheckActionAdapter::new(action, &self.action_key_context);
         match self
+            .prepared()
             .action_cache_checker
             .get_cached_inputs(&adapter, resolver)
         {
@@ -4965,16 +5049,20 @@ struct ActionExecutionContextImpl<'a> {
 
 impl ActionContextRegistry for ActionExecutionContextImpl<'_> {
     fn get_spawn_strategy_registry(&self) -> Option<Arc<SpawnStrategyRegistry>> {
-        self.executor.contexts.spawn_strategy_registry.clone()
+        self.executor
+            .prepared()
+            .contexts
+            .spawn_strategy_registry
+            .clone()
     }
     fn get_spawn_log_context(&self) -> Option<Arc<dyn SpawnLogContext>> {
-        self.executor.contexts.spawn_log_context.clone()
+        self.executor.prepared().contexts.spawn_log_context.clone()
     }
     fn get_spawn_cache(&self) -> Option<Arc<dyn SpawnCache>> {
-        self.executor.contexts.spawn_cache.clone()
+        self.executor.prepared().contexts.spawn_cache.clone()
     }
     fn get_context_any(&self, type_id: TypeId) -> Option<ActionContextRef> {
-        self.executor.contexts.get_any(type_id)
+        self.executor.prepared().contexts.get_any(type_id)
     }
 }
 

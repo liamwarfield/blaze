@@ -387,6 +387,52 @@ fn panic_error(p: Box<dyn std::any::Any + Send>) -> EvalError {
     }
 }
 
+/// What an evaluator runs: a file (Java's thread with a `<toplevel>` frame) or functions called
+/// from Rust (a rule or aspect implementation, a callback; Java's `Starlark.call` from Java code,
+/// no top-level frame).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EvaluationKind {
+    File,
+    Calls,
+}
+
+/// The one constructor of Blaze's evaluators (every crate creates its evaluators here; the test
+/// `every_evaluator_is_made_by_new_evaluator` checks the tree). Like a Java `StarlarkThread`,
+/// each one is seen by the process-wide tools:
+/// - the Starlark CPU profiler's call-stack hook (`crate::cpu_profiler`, always installed; Java
+///   profiles every thread);
+/// - the debugger's statement hook when a debug server runs (`crate::debug`);
+/// - `ctx` as the evaluator's extra, recursion and the byte-strings flag from its semantics;
+/// - with `opts`: the call-depth limit, the cancellation flag and Java's computation steps.
+pub fn new_evaluator<'v, 'a, 'e>(
+    module: &'a Module<'v>,
+    ctx: &'a ThreadContext,
+    kind: EvaluationKind,
+    opts: Option<&EvalOptions>,
+) -> Evaluator<'v, 'a, 'e> {
+    let mut eval = Evaluator::new(module);
+    crate::cpu_profiler::install_hook(&mut eval);
+    match kind {
+        EvaluationKind::File => crate::debug::install_hook(&mut eval),
+        EvaluationKind::Calls => crate::debug::install_hook_for_call(&mut eval),
+    }
+    eval.extra = Some(ctx);
+    eval.set_forbid_recursion(!ctx.semantics.allow_recursion);
+    // Java: net/starlark/java/eval/StringModule.java:326 and lib/json/Json.java:346 read the
+    // thread's semantics (`--internal_starlark_utf_8_byte_strings`).
+    eval.set_utf8_byte_strings(ctx.semantics.utf8_byte_strings());
+    if let Some(opts) = opts {
+        eval.set_max_callstack_size(opts.max_callstack_size.max(1))
+            .expect("fresh evaluator");
+        if let Some(c) = &opts.cancelled {
+            let c = c.clone();
+            eval.set_check_cancelled(Box::new(move || c.load(Ordering::Relaxed)));
+        }
+        configure_computation_steps(&mut eval, ctx, opts);
+    }
+    eval
+}
+
 /// Runs `f` with a fresh module and an evaluator configured for Blaze: `ctx` in
 /// `Evaluator::extra`, `loads` as the loader, recursion forbidden unless the semantics allow it,
 /// the byte-strings flag from the semantics (`-internal_bazel_only_utf_8_byte_strings`),
@@ -400,23 +446,10 @@ pub fn with_evaluator<R>(
 ) -> Result<R, EvalError> {
     let run = AssertUnwindSafe(|| {
         Module::with_temp_heap(|module| {
-            let cpu_profiling = crate::cpu_profiler::EvaluatorProfiling::new(None);
-            let mut eval = Evaluator::new(&module);
-            cpu_profiling.install(&mut eval);
-            crate::debug::install_hook_for_call(&mut eval);
-            eval.extra = Some(ctx);
+            let mut eval = new_evaluator(&module, ctx, EvaluationKind::Calls, Some(opts));
             if let Some(l) = loads {
                 eval.set_loader(l);
             }
-            eval.set_forbid_recursion(!ctx.semantics.allow_recursion);
-            eval.set_utf8_byte_strings(ctx.semantics.utf8_byte_strings());
-            eval.set_max_callstack_size(opts.max_callstack_size.max(1))
-                .expect("fresh evaluator");
-            if let Some(c) = &opts.cancelled {
-                let c = c.clone();
-                eval.set_check_cancelled(Box::new(move || c.load(Ordering::Relaxed)));
-            }
-            configure_computation_steps(&mut eval, ctx, opts);
             let result = f(&module, &mut eval);
             record_computation_steps(&eval, opts);
             result
@@ -458,22 +491,8 @@ pub fn exec_module(
     let run = AssertUnwindSafe(|| {
         Module::with_temp_heap(|module| {
             {
-                let cpu_profiling =
-                    crate::cpu_profiler::EvaluatorProfiling::new(Some(&debug_file_name));
-                let mut eval = Evaluator::new(&module);
-                cpu_profiling.install(&mut eval);
-                crate::debug::install_hook(&mut eval);
-                eval.extra = Some(ctx);
+                let mut eval = new_evaluator(&module, ctx, EvaluationKind::File, Some(opts));
                 eval.set_loader(loads);
-                eval.set_forbid_recursion(!ctx.semantics.allow_recursion);
-                eval.set_utf8_byte_strings(ctx.semantics.utf8_byte_strings());
-                eval.set_max_callstack_size(opts.max_callstack_size.max(1))
-                    .expect("fresh evaluator");
-                if let Some(c) = &opts.cancelled {
-                    let c = c.clone();
-                    eval.set_check_cancelled(Box::new(move || c.load(Ordering::Relaxed)));
-                }
-                configure_computation_steps(&mut eval, ctx, opts);
                 let result = eval.eval_module(ast, globals);
                 record_computation_steps(&eval, opts);
                 result.map_err(|e| EvalError::from_starlark(&e))?;
@@ -514,22 +533,8 @@ pub fn exec_module_with_extra_value(
             let extra = extra_value(&module);
             module.set_extra_value(extra);
             {
-                let cpu_profiling =
-                    crate::cpu_profiler::EvaluatorProfiling::new(Some(&debug_file_name));
-                let mut eval = Evaluator::new(&module);
-                cpu_profiling.install(&mut eval);
-                crate::debug::install_hook(&mut eval);
-                eval.extra = Some(ctx);
+                let mut eval = new_evaluator(&module, ctx, EvaluationKind::File, Some(opts));
                 eval.set_loader(loads);
-                eval.set_forbid_recursion(!ctx.semantics.allow_recursion);
-                eval.set_utf8_byte_strings(ctx.semantics.utf8_byte_strings());
-                eval.set_max_callstack_size(opts.max_callstack_size.max(1))
-                    .expect("fresh evaluator");
-                if let Some(c) = &opts.cancelled {
-                    let c = c.clone();
-                    eval.set_check_cancelled(Box::new(move || c.load(Ordering::Relaxed)));
-                }
-                configure_computation_steps(&mut eval, ctx, opts);
                 let result = eval.eval_module(ast, globals);
                 record_computation_steps(&eval, opts);
                 result.map_err(|e| EvalError::from_starlark(&e))?;
@@ -590,20 +595,7 @@ pub fn call_frozen_and_freeze(
     let run = AssertUnwindSafe(|| {
         Module::with_temp_heap(|module| {
             {
-                let cpu_profiling = crate::cpu_profiler::EvaluatorProfiling::new(None);
-                let mut eval = Evaluator::new(&module);
-                cpu_profiling.install(&mut eval);
-                crate::debug::install_hook_for_call(&mut eval);
-                eval.extra = Some(ctx);
-                eval.set_forbid_recursion(!ctx.semantics.allow_recursion);
-                eval.set_utf8_byte_strings(ctx.semantics.utf8_byte_strings());
-                eval.set_max_callstack_size(opts.max_callstack_size.max(1))
-                    .expect("fresh evaluator");
-                if let Some(c) = &opts.cancelled {
-                    let c = c.clone();
-                    eval.set_check_cancelled(Box::new(move || c.load(Ordering::Relaxed)));
-                }
-                configure_computation_steps(&mut eval, ctx, opts);
+                let mut eval = new_evaluator(&module, ctx, EvaluationKind::Calls, Some(opts));
                 let f = frozen_into(&module, function);
                 let (pos, named) = args(&module);
                 let named: Vec<(&str, Value)> =

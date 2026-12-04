@@ -101,16 +101,9 @@ fn repo_spec_value_to_string(v: &RepoSpecValue) -> String {
 /// SINGLE_EXTENSION and SINGLE_EXTENSION_EVAL).
 // Java: com/google/devtools/build/lib/bazel/bzlmod/SingleExtensionValue.java:48 SingleExtensionValue
 fn single_extension_value_to_string(v: &SingleExtensionValue) -> String {
-    if v.fixup.is_some() {
-        // RootModuleFileFixup prints its Event warning (Event.toString), not ported.
-        blaze_util::unported!(
-            "RootModuleFileFixup.toString",
-            "the use_repo fixup of a module extension"
-        );
-    }
     format!(
         "SingleExtensionValue[generatedRepoSpecs={}, canonicalRepoNameToInternalNames={}, \
-         lockFileInfo={}, fixup=Optional.empty, facts={}, factsVersion={}]",
+         lockFileInfo={}, fixup={}, facts={}, factsVersion={}]",
         java_map(
             v.generated_repo_specs
                 .iter()
@@ -122,8 +115,26 @@ fn single_extension_value_to_string(v: &SingleExtensionValue) -> String {
                 .map(|(k, n)| (k.to_string(), n.clone()))
         ),
         java_optional(v.lock_file_info.as_ref().map(with_factors)),
+        java_optional(v.fixup.as_ref().map(root_module_file_fixup)),
         facts(&v.facts),
         v.facts_version
+    )
+}
+
+/// A record: `RootModuleFileFixup[moduleFilePathToBuildozerCommands={path=[cmd, ..], ..},
+/// usage=ModuleExtensionUsage{..}, warning=<Event.toString>]` (the multimap prints each key with
+/// the list of its values).
+// Java: com/google/devtools/build/lib/bazel/bzlmod/RootModuleFileFixup.java:33 RootModuleFileFixup
+fn root_module_file_fixup(f: &super::keys::RootModuleFileFixup) -> String {
+    format!(
+        "RootModuleFileFixup[moduleFilePathToBuildozerCommands={}, usage={}, warning={}]",
+        java_map(
+            f.module_file_path_to_buildozer_commands
+                .iter()
+                .map(|(path, commands)| (path.to_string(), java_list(commands.iter().cloned())))
+        ),
+        blaze_bzlmod_model::java_to_string::module_extension_usage(&f.usage),
+        f.warning
     )
 }
 

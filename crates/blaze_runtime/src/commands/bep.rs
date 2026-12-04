@@ -2815,11 +2815,11 @@ impl BuildEventHooks for BepCommandSupport {
         _target_pattern_phase_value: &TargetPatternPhaseValue,
         analysis_result: &AnalysisResult,
     ) {
-        self.post_targets_configured(
-            skyframe_executor,
-            analysis_result,
-            !request.with_merged_analysis_and_execution_source_of_truth(),
-        );
+        // The TargetConfiguredEvents themselves: on the merged path BuildDriverFunction posts
+        // them, without it SkyframeExecutor.configureTargets does, right after the evaluation
+        // (also when the analysis then fails on an action conflict); both arrive here as
+        // `TopLevelTargetConfiguredEvent`s.
+        self.post_targets_configured(skyframe_executor, analysis_result, false);
         // The path without merged analysis and execution: after reportTargets.
         // Java: com/google/devtools/build/lib/buildtool/AnalysisPhaseRunner.java:165 AnalysisPhaseRunner.execute
         if !request.with_merged_analysis_and_execution_source_of_truth() {
@@ -3378,11 +3378,14 @@ impl BuildEventHooks for MetricsCommandSupport {
                     request,
                     analysis_result,
                 );
+            // The build graph metrics arrive with the `AnalysisGraphStatsEvent` that
+            // `configureTargets` posts (MetricsSubscriber), also when an action conflict ends
+            // the analysis.
             log_analysis_metrics(
                 &self.shared.metrics,
                 analysis_phase_completed
                     .then(|| analysis_result.get_analysis_phase_complete_stats()),
-                analysis_result.get_build_graph_metrics(),
+                None,
             );
         }
     }
@@ -3477,6 +3480,17 @@ impl EventBus for MetricsSubscriber {
                     *timer = Some(Instant::now());
                 }
             }
+            return;
+        }
+        if let Some(e) =
+            downcast_event::<blaze_sky_top::skyframe_build_view::AnalysisGraphStatsEvent>(&event)
+        {
+            // The path without merged analysis and execution: SkyframeBuildView.configureTargets
+            // posts it after its conflict check.
+            // Java: com/google/devtools/build/lib/metrics/MetricsCollector.java:191 MetricsCollector.logAnalysisGraphStats
+            shared
+                .metrics
+                .log_analysis_graph_stats(&e.build_graph_metrics);
             return;
         }
         if let Some(e) = downcast_event::<

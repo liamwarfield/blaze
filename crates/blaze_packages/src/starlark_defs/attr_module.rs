@@ -371,21 +371,150 @@ pub fn function_parameters(v: Value) -> (Vec<String>, bool) {
     }
 }
 
-/// Converts an allowed value of `values = [...]` to an attribute value.
+/// An element of `values = [...]` as the `Object` Java's `AllowedValueSet` holds.
+///
+/// Java keeps the Starlark values themselves (`new AllowedValueSet(values)`; its constructor only
+/// asks `Starlark.checkValid`), unconverted: an int is a `StarlarkInt` of any size (no
+/// `Type.INTEGER.convert`, so no signed 32-bit check), compared with `StarlarkInt.equals` (by
+/// value). Here an int in the signed 32-bit range is [`AttrValue::Int`] and any other one
+/// [`AttrValue::WideInt`], so equal ints are equal values.
+// Java: com/google/devtools/build/lib/analysis/starlark/StarlarkAttrModule.java:455 StarlarkAttrModule.createAttribute
+// Java: com/google/devtools/build/lib/packages/Attribute.java:218 Attribute.AllowedValueSet.<init>
 fn allowed_value(v: Value) -> starlark::Result<AttrValue> {
     if let Some(s) = v.unpack_str() {
         return Ok(AttrValue::String(s.to_owned()));
     }
-    if let Some(i) = v.unpack_i32() {
-        return Ok(AttrValue::Int(i));
-    }
     if let Some(b) = v.unpack_bool() {
         return Ok(AttrValue::Bool(b));
     }
-    Err(errorf(format!(
-        "unsupported allowed value of type '{}'",
-        starlark_type(v)
+    if let Some(i) = v.unpack_i32() {
+        return Ok(AttrValue::Int(i));
+    }
+    if let Some(i) = <num_bigint::BigInt as starlark::values::UnpackValue>::unpack_value(v)? {
+        return Ok(AttrValue::WideInt(i));
+    }
+    // Any other valid value (None, a float, a Label, a list, a struct, a function, ...).
+    Ok(AttrValue::StarlarkObject(Arc::new(
+        crate::types::AllowedStarlarkValue {
+            java_to_string: java_to_string_of_value(v),
+            float: float_of(v),
+            data: starlark_data_of(v)?,
+        },
     )))
+}
+
+/// The double of a Starlark float.
+fn float_of(v: Value) -> Option<f64> {
+    v.downcast_ref::<starlark::values::float::StarlarkFloat>()
+        .map(|f| f.0)
+}
+
+/// Java `equals` of two elements of `values` (for `ImmutableSet.copyOf`): Starlark equality,
+/// except that a float NaN equals NaN (StarlarkFloat.equal, StarlarkFloat.java:114).
+// PORT: a NaN inside a list or tuple still compares as Starlark's `==` does (unequal); Java's
+// Sequence.sameElems uses the elements' equals (equal).
+// Java: com/google/devtools/build/lib/packages/Attribute.java:224 Attribute.AllowedValueSet.<init>
+fn allowed_values_equal<'v>(a: Value<'v>, b: Value<'v>) -> starlark::Result<bool> {
+    if let (Some(x), Some(y)) = (float_of(a), float_of(b)) {
+        if x.is_nan() && y.is_nan() {
+            return Ok(true);
+        }
+    }
+    a.equals(b)
+}
+
+/// Java `String.valueOf(x)` of a Starlark value that is not a string, an int or a bool; `None`
+/// where Java's class does not override `toString` (Object.toString: an identity hash).
+fn java_to_string_of_value(v: Value) -> Option<String> {
+    if v.is_none() {
+        // Java: net/starlark/java/eval/NoneType.java:39 NoneType.toString
+        return Some("None".to_owned());
+    }
+    if let Some(label) = v.downcast_ref::<blaze_starlark::label::LabelValue>() {
+        // Java: com/google/devtools/build/lib/cmdline/Label.java:479 Label.toString
+        return Some(label.0.to_string());
+    }
+    match v.get_type() {
+        // StarlarkFloat.toString is its repr (StarlarkFloat.java:51, :56); StarlarkList,
+        // Tuple, Dict, StarlarkSet, Depset and StructImpl return Starlark.repr.
+        "float" | "list" | "tuple" | "dict" | "set" | "depset" => return Some(v.to_repr()),
+        // `Starlark.type` of a def/lambda and of a built-in function or bound method.
+        "function" | "builtin_function_or_method" => return function_java_to_string(v),
+        _ => {}
+    }
+    if blaze_starlark::structs::StarlarkInfo::from_value(v).is_some() {
+        // Java: com/google/devtools/build/lib/packages/StructImpl.java:165 StructImpl.toString
+        return Some(v.to_repr());
+    }
+    None
+}
+
+/// `toString` of a function: `StarlarkFunction.toString` is `name(param, ...)`
+/// (StarlarkFunction.java:238), `BuiltinFunction.toString` the method's name
+/// (BuiltinFunction.java:206). The repr (Java's, BLAZE PATCH 0009) tells them apart.
+fn function_java_to_string(v: Value) -> Option<String> {
+    let repr = v.to_repr();
+    if let Some(rest) = repr.strip_prefix("<built-in function ") {
+        return Some(rest.trim_end_matches('>').to_owned());
+    }
+    if let Some(rest) = repr.strip_prefix("<built-in method ") {
+        return rest.split(' ').next().map(str::to_owned);
+    }
+    if let Some(rest) = repr.strip_prefix("<function ") {
+        let name = rest.split([' ', '>']).next().unwrap_or_default().to_owned();
+        let (parameter_names, _) = function_parameters(v);
+        return Some(format!("{name}({})", parameter_names.join(", ")));
+    }
+    None
+}
+
+/// The value as [`crate::types::StarlarkData`].
+fn starlark_data_of(v: Value) -> starlark::Result<crate::types::StarlarkData> {
+    use crate::types::StarlarkData;
+    if v.is_none() {
+        return Ok(StarlarkData::None);
+    }
+    if let Some(b) = v.unpack_bool() {
+        return Ok(StarlarkData::Bool(b));
+    }
+    if let Some(s) = v.unpack_str() {
+        return Ok(StarlarkData::String(s.to_owned()));
+    }
+    if let Some(i) = <num_bigint::BigInt as starlark::values::UnpackValue>::unpack_value(v)? {
+        return Ok(StarlarkData::Int(i));
+    }
+    if let Some(f) = float_of(v) {
+        return Ok(StarlarkData::Float(f));
+    }
+    if let Some(label) = v.downcast_ref::<blaze_starlark::label::LabelValue>() {
+        return Ok(StarlarkData::Label(label.0.clone()));
+    }
+    if let Some(list) = starlark::values::list::ListRef::from_value(v) {
+        return Ok(StarlarkData::List(
+            list.iter()
+                .map(starlark_data_of)
+                .collect::<starlark::Result<_>>()?,
+        ));
+    }
+    if let Some(tuple) = starlark::values::tuple::TupleRef::from_value(v) {
+        return Ok(StarlarkData::Tuple(
+            tuple
+                .iter()
+                .map(starlark_data_of)
+                .collect::<starlark::Result<_>>()?,
+        ));
+    }
+    if let Some(dict) = DictRef::from_value(v) {
+        return Ok(StarlarkData::Dict(
+            dict.iter()
+                .map(|(k, v)| Ok((starlark_data_of(k)?, starlark_data_of(v)?)))
+                .collect::<starlark::Result<_>>()?,
+        ));
+    }
+    Ok(StarlarkData::Other {
+        repr: v.to_repr(),
+        type_name: v.get_type().to_owned(),
+    })
 }
 
 // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkAttrModule.java:310 StarlarkAttrModule.createAttribute
@@ -578,7 +707,21 @@ fn create_attribute<'v>(
     if let Some(values_arg) = arguments.values {
         let values = sequence_noneable_cast(values_arg, "unknown", |_| true, VALUES_ARG)?;
         if !values.is_empty() {
-            let values = values
+            // ImmutableSet.copyOf: the first of equal elements stays.
+            let mut distinct: Vec<Value<'v>> = Vec::with_capacity(values.len());
+            for v in values {
+                let mut seen = false;
+                for kept in &distinct {
+                    if allowed_values_equal(*kept, v)? {
+                        seen = true;
+                        break;
+                    }
+                }
+                if !seen {
+                    distinct.push(v);
+                }
+            }
+            let values = distinct
                 .into_iter()
                 .map(allowed_value)
                 .collect::<starlark::Result<Vec<_>>>()?;

@@ -107,3 +107,41 @@ fn test_attribute_values_adapter_non_ascii() {
     // FF is not UTF-8: it was written as U+FFFD and reads back as that char's UTF-8 bytes.
     assert_eq!(read.get("x"), Some(&s("\u{ef}\u{bf}\u{bd}")));
 }
+
+// Review 2026-12-03-ports-52a TA-1: the oracle's crash text (case `mv4`, a tag int beyond 32
+// bits): "Caused by: java.lang.IllegalArgumentException: Unable to parse StarlarkInt to Integer:
+// got 99999999999999999999999 for serialization into the lockfile, want value in signed 32-bit
+// range" (EvalException.toString is its message, EvalException.java:135).
+#[test]
+#[should_panic(
+    expected = "IllegalArgumentException: Unable to parse StarlarkInt to Integer: got \
+                99999999999999999999999 for serialization into the lockfile, want value in \
+                signed 32-bit range"
+)]
+fn serialize_int_beyond_64_bits() {
+    AttributeValuesAdapter::serialize_object(&AttributeValue::Other {
+        repr: "99999999999999999999999".to_owned(),
+        type_name: "int".to_owned(),
+    });
+}
+
+#[test]
+#[should_panic(
+    expected = "IllegalArgumentException: Unable to parse StarlarkInt to Integer: got \
+                2147483648 for serialization into the lockfile, want value in signed 32-bit range"
+)]
+fn serialize_int_beyond_32_bits() {
+    AttributeValuesAdapter::serialize_object(&AttributeValue::Int(2147483648));
+}
+
+// TA-2: oracle `ext.tag(s = 1.5)`: "Caused by: java.lang.IllegalArgumentException: Unsupported
+// type: class net.starlark.java.eval.StarlarkFloat" (AttributeValuesAdapter.java:105).
+#[test]
+#[should_panic(expected = "IllegalArgumentException: Unsupported type: class \
+                net.starlark.java.eval.StarlarkFloat")]
+fn serialize_float() {
+    AttributeValuesAdapter::serialize_object(&AttributeValue::Other {
+        repr: "1.5".to_owned(),
+        type_name: "float".to_owned(),
+    });
+}

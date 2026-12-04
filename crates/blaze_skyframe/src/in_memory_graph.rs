@@ -182,6 +182,22 @@ pub(crate) struct NodeState {
 }
 
 impl NodeState {
+    /// Makes the calling thread the node's owner for an evaluation that starts now: the state of
+    /// an earlier evaluation of the node (its outcome, the requesters that closed a cycle through
+    /// it, an undone dep found at its registration, a requested restart) is dropped.
+    ///
+    /// PORT: blocking engine. Like `outcome`, the requesters that closed a cycle through the node
+    /// belong to one evaluation: a node committed by the cycle detector stays in the graph, and
+    /// when it is evaluated again (dirty or changed) its old cycle requesters must not be dropped
+    /// from the reverse deps its error bubbles up to (`rdeps_to_bubble_up_to`).
+    pub(crate) fn claim(&mut self) {
+        self.owner = Some(std::thread::current().id());
+        self.outcome = None;
+        self.cycle_rdeps.clear();
+        self.undone_dep = None;
+        self.restart_requested = false;
+    }
+
     /// Re-reads the done snapshot after an operation that may have changed the entry's
     /// doneness (`setValue`, `markClean`, `markDirty`).
     pub(crate) fn refresh_snapshot(&mut self) {
@@ -244,11 +260,18 @@ impl Node {
         self.done.notify_all();
     }
 
-    /// Blocks until the node has an outcome in this evaluation.
-    pub(crate) fn wait_for_outcome(&self) -> Arc<DoneEntry> {
+    /// Blocks until the node has an outcome in this evaluation, and sets `seen` under the node's
+    /// lock when it has the outcome: a later reset of the outcome (a new claim, a dirtying) cannot hide from a reader
+    /// of `seen` that this waiter was let through (the stall gate's accounting, which reads it
+    /// under the same lock).
+    pub(crate) fn wait_for_outcome_noting(
+        &self,
+        seen: &std::sync::atomic::AtomicBool,
+    ) -> Arc<DoneEntry> {
         let mut state = self.state.lock();
         loop {
             if let Some(outcome) = &state.outcome {
+                seen.store(true, std::sync::atomic::Ordering::SeqCst);
                 return outcome.clone();
             }
             self.done.wait(&mut state);

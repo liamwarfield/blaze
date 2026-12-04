@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Instant;
 
+use blaze_actions::Artifact;
 use blaze_buildtool::buildtool::build_result::BuildToolLogCollection;
 use blaze_exec::actions::spawn_metrics::SpawnMetrics;
 use blaze_exec::actions::{ActionInputRef, InputMetadataProvider};
@@ -119,6 +120,8 @@ enum Queue {
 pub struct ActionDumpWriter {
     /// `bugReporter.sendNonFatalBugReport`, with the exception's `toString()`.
     non_fatal_bug_reporter: Arc<dyn Fn(&str) + Send + Sync>,
+    /// `bugReporter.logUnexpected`, with the formatted message.
+    log_unexpected: Arc<dyn Fn(&str) + Send + Sync>,
     local_lock_free_output_enabled: bool,
     #[allow(dead_code)]
     log_file_write_edges: bool,
@@ -167,6 +170,7 @@ impl ActionDumpWriter {
         };
         let writer = Arc::new(ActionDumpWriter {
             non_fatal_bug_reporter: Arc::new(blaze_util::bug_report::send_non_fatal_bug_report),
+            log_unexpected: Arc::new(blaze_util::bug_report::log_unexpected),
             local_lock_free_output_enabled,
             log_file_write_edges,
             output_to_node: Mutex::new(HashMap::new()),
@@ -494,22 +498,33 @@ impl ActionDumpWriter {
     /// `actionShared(SharedActionEvent)`: the transformed action's outputs map to the executed
     /// action's nodes (both lists in the order of the metadata maps' keys).
     // Java: com/google/devtools/build/lib/runtime/ExecutionGraphModule.java:795 ActionDumpWriter.actionShared
-    pub fn action_shared(&self, executed: &[ActionInputRef], transformed: &[ActionInputRef]) {
+    // Java: com/google/devtools/build/lib/runtime/ExecutionGraphModule.java:802 ActionDumpWriter.copySharedArtifacts
+    pub fn action_shared(&self, executed: &[Artifact], transformed: &[Artifact]) {
+        use blaze_exec::actions::action_adapters::artifact_input;
         // Streams.forEachPair: up to the shorter stream.
         for (existing, shared) in executed.iter().zip(transformed) {
-            let node = self.output_to_node.lock().get(existing).copied();
+            let node = self
+                .output_to_node
+                .lock()
+                .get(&artifact_input(existing))
+                .copied();
             match node {
                 Some(node) => {
-                    self.output_to_node.lock().insert(shared.clone(), node);
+                    self.output_to_node
+                        .lock()
+                        .insert(artifact_input(shared), node);
                 }
-                // bugReporter.logUnexpected("No node for %s (%s)", existing, existing.getOwner()):
-                // an executed output without a node is an internal inconsistency, and the text
-                // of an Artifact and its owner is not ported.
-                None => blaze_util::unported!(
-                    "BugReporter.logUnexpected",
-                    "No node for {} (Artifact.toString)",
-                    existing.0.get_exec_path_string()
-                ),
+                // With dependency type NONE `outputToNode` is never filled, so every shared
+                // output gets here: a rate-limited server log warning, and the shared action has
+                // no node.
+                None => (self.log_unexpected)(&format!(
+                    "No node for {} ({})",
+                    existing,
+                    existing
+                        .get_owner()
+                        .map(|l| l.get_canonical_form())
+                        .unwrap_or_else(|| "null".to_owned())
+                )),
             }
         }
     }
@@ -888,33 +903,28 @@ impl blaze_events::EventBus for ExecutionGraphSubscriber {
         // Java: com/google/devtools/build/lib/runtime/ExecutionGraphModule.java:382 ExecutionGraphModule.actionShared
         } else if let Some(e) = event.downcast_ref::<blaze_sky_exec::events::SharedActionEvent>() {
             if let Some(writer) = self.writer() {
-                use blaze_exec::actions::action_adapters::artifact_input;
                 // copySharedArtifacts of the file values, then of the tree artifact values (the
                 // keys in each map's order).
-                let executed_files: Vec<ActionInputRef> = e
-                    .executed
-                    .get_all_file_values()
-                    .keys()
-                    .map(artifact_input)
-                    .collect();
-                let transformed_files: Vec<ActionInputRef> = e
+                let executed_files: Vec<Artifact> =
+                    e.executed.get_all_file_values().keys().cloned().collect();
+                let transformed_files: Vec<Artifact> = e
                     .transformed
                     .get_all_file_values()
                     .keys()
-                    .map(artifact_input)
+                    .cloned()
                     .collect();
                 writer.action_shared(&executed_files, &transformed_files);
-                let executed_trees: Vec<ActionInputRef> = e
+                let executed_trees: Vec<Artifact> = e
                     .executed
                     .get_all_tree_artifact_values()
                     .keys()
-                    .map(artifact_input)
+                    .cloned()
                     .collect();
-                let transformed_trees: Vec<ActionInputRef> = e
+                let transformed_trees: Vec<Artifact> = e
                     .transformed
                     .get_all_tree_artifact_values()
                     .keys()
-                    .map(artifact_input)
+                    .cloned()
                     .collect();
                 writer.action_shared(&executed_trees, &transformed_trees);
             }
@@ -1152,6 +1162,82 @@ mod tests {
             inputs: Vec::new(),
             input_metadata_provider: None,
         }
+    }
+
+    /// `ActionsTestUtil.NULL_ARTIFACT_OWNER`.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    struct NullArtifactOwner;
+
+    impl std::fmt::Display for NullArtifactOwner {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("NULL_ARTIFACT_OWNER")
+        }
+    }
+
+    impl blaze_actions::actions::action_lookup::ActionLookupKey for NullArtifactOwner {
+        fn get_label(&self) -> Option<blaze_cmdline::Label> {
+            Some(blaze_cmdline::Label::parse_canonical("//null/action:owner").unwrap())
+        }
+        fn get_configuration_checksum(&self) -> Option<String> {
+            None
+        }
+        fn function_name(&self) -> &'static str {
+            "NULL_ARTIFACT_OWNER"
+        }
+        fn key_equals(
+            &self,
+            other: &dyn blaze_actions::actions::action_lookup::ActionLookupKey,
+        ) -> bool {
+            other.as_any().is::<NullArtifactOwner>()
+        }
+        fn key_hash(&self) -> u64 {
+            0
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    /// `getBinArtifactWithNoOwner(rootRelativePath)` with the null action owner.
+    fn bin_artifact(root_relative_path: &str) -> Artifact {
+        use blaze_vfs::{DigestHashFunction, PathFragment, UnixFileSystem};
+        let fs = UnixFileSystem::create(DigestHashFunction::Sha256);
+        let exec_root = Path::create(PathFragment::create("/execroot/_main"), &fs);
+        let root = blaze_actions::ArtifactRoot::as_derived_root(
+            &exec_root,
+            blaze_actions::actions::artifact_root::RootType::OUTPUT,
+            &["bazel-out", "k8-fastbuild", "bin"],
+        );
+        let exec_path = root.get_exec_path().get_relative_str(root_relative_path);
+        Artifact::create_derived_artifact(
+            root,
+            exec_path,
+            blaze_actions::actions::action_lookup::ActionLookupKeyRef::new(NullArtifactOwner),
+        )
+    }
+
+    /// Review 52a EG-1: with dependency type NONE no output has a node, so a shared action logs
+    /// Java's "Unexpected state" warning (BugReport.logUnexpected) for its outputs and gets no
+    /// node; the dump goes on.
+    #[test]
+    fn shared_action_without_nodes_logs_unexpected_state() {
+        let (mut writer, buffer) = start_logging(false, DependencyInfo::NONE, None);
+        let logged = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+        let sink = logged.clone();
+        Arc::get_mut(&mut writer)
+            .expect("not shared yet")
+            .log_unexpected = Arc::new(move |m: &str| sink.lock().push(m.to_owned()));
+        let executed = [bin_artifact("t.shared")];
+        let transformed = [bin_artifact("t.shared")];
+        writer.action_shared(&executed, &transformed);
+        writer.shutdown(None);
+        assert_eq!(
+            *logged.lock(),
+            [
+                "No node for File:[[<execution_root>]bazel-out/k8-fastbuild/bin]t.shared (//null/action:owner)"
+            ]
+        );
+        assert!(parse(&buffer).is_empty());
     }
 
     // Java: src/test/java/com/google/devtools/build/lib/runtime/ExecutionGraphModuleTest.java:120 ExecutionGraphModuleTest.testOneSpawn

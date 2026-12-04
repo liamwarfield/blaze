@@ -43,6 +43,7 @@ mod starlark_action_provider_test;
 mod starlark_aspect_attr_aspects_function_test;
 mod starlark_transition_composition_test;
 mod starlark_rule_context_test;
+mod starlark_rule_implementation_functions_test;
 mod starlark_aspects_propagation_predicate_test;
 mod starlark_aspects_toolchain_propagation_test;
 mod starlark_defined_aspects_test_1;

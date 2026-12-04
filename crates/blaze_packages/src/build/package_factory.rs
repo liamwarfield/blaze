@@ -251,7 +251,8 @@ impl PackageFactory {
         )
     }
 
-    /// Enforces `--max_computation_steps` on a package piece (Java has no piece validation yet).
+    /// Enforces `--max_computation_steps` on a package piece. (Java does not run the package
+    /// validator on pieces yet, its TODO below; the step check is Java's.)
     // Java: com/google/devtools/build/lib/packages/PackageFactory.java:415 PackageFactory.afterDoneLoadingPackagePiece
     pub fn after_done_loading_package_piece(
         &self,

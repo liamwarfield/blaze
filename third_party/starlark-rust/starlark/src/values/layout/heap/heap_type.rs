@@ -981,6 +981,11 @@ impl FrozenHeap {
         }
     }
 
+    /// BLAZE PATCH 0090: the heaps this heap references (`add_reference`).
+    pub fn referenced_heaps(&self) -> Vec<FrozenHeapRef> { // BLAZE PATCH 0090
+        self.refs.borrow().iter().duped().collect() // BLAZE PATCH 0090
+    } // BLAZE PATCH 0090
+
     /// Keep the argument [`FrozenHeapRef`] alive as long as this [`FrozenHeap`]
     /// is kept alive. Used if a [`FrozenValue`] in this heap points at values in another
     /// [`FrozenHeap`].

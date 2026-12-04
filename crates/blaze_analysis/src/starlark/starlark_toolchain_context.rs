@@ -307,6 +307,11 @@ pub enum StarlarkExecGroupCollection {
         /// `getToolchainContext(name)` is null).
         #[allocative(skip)]
         contexts: IndexMap<String, Option<std::sync::Arc<StarlarkToolchainContext>>>,
+        /// Java `toolchainCollection()` of a rule's exec groups (`None` for the base target's
+        /// collection of an aspect, whose contexts are another type), for
+        /// [`StarlarkExecGroupCollection::get_toolchain_collection_for_testing`].
+        #[allocative(skip)]
+        toolchain_collection: Option<std::sync::Arc<ToolchainCollection<ResolvedToolchainContext>>>,
     },
 }
 
@@ -373,6 +378,22 @@ impl StarlarkExecGroupCollection {
                 .target_description()
                 .to_owned(),
             contexts,
+            toolchain_collection: Some(std::sync::Arc::new(toolchain_collection.clone())),
+        }
+    }
+
+    /// Java `getToolchainCollectionForTesting()`: the toolchain collection of a rule's exec
+    /// groups (`None` for an aspect's base target collection and `EXEC_GROUP_COLLECTION_NOT_VALID`).
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkExecGroupCollection.java:73 StarlarkExecGroupCollection.getToolchainCollectionForTesting
+    pub fn get_toolchain_collection_for_testing(
+        &self,
+    ) -> Option<&ToolchainCollection<ResolvedToolchainContext>> {
+        match self {
+            StarlarkExecGroupCollection::Valid {
+                toolchain_collection,
+                ..
+            } => toolchain_collection.as_deref(),
+            StarlarkExecGroupCollection::NotValid => None,
         }
     }
 
@@ -413,6 +434,7 @@ impl StarlarkExecGroupCollection {
                 .target_description()
                 .to_owned(),
             contexts,
+            toolchain_collection: None,
         }
     }
 

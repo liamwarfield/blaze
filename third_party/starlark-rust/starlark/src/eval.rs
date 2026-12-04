@@ -179,6 +179,8 @@ impl<'v, 'a, 'e> Evaluator<'v, 'a, 'e> {
         self.call_stack.push(Value::new_none(), None).unwrap();
         // BLAZE PATCH 0083: the top level starts at its own location.
         let outer_frame_call = self.java_frame_call.take(); // BLAZE PATCH 0083
+        let outer_statement = self.java_statement_loc.take(); // BLAZE PATCH 0091
+        let outer_lookups = self.java_method_lookups.len(); // BLAZE PATCH 0093
 
         // Evaluation
         let mut compiler = Compiler {
@@ -198,6 +200,8 @@ impl<'v, 'a, 'e> Evaluator<'v, 'a, 'e> {
         // Clean up the world, putting everything back
         self.call_stack.pop();
         self.java_frame_call = outer_frame_call; // BLAZE PATCH 0083
+        self.java_statement_loc = outer_statement; // BLAZE PATCH 0091
+        self.java_method_lookups.truncate(outer_lookups); // BLAZE PATCH 0093
 
         self.module_def_info = old_def_info;
 

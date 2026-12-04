@@ -203,6 +203,15 @@ pub struct Evaluator<'v, 'a, 'e> {
     /// which `Eval.evalCall` sets to each call's `(`); `None` while it has made none (it stands at
     /// its function's own location).
     pub(crate) java_frame_call: Option<&'static FrameSpan>, // BLAZE PATCH 0083
+    /// BLAZE PATCH 0091: with a debugger's statement marks, the start of the running frame's
+    /// last statement (Java `Eval.exec` sets the frame's location there when the frame has a
+    /// debugger); a later call (`java_frame_call`) stands after it.
+    pub(crate) java_statement_loc: Option<crate::eval::runtime::frozen_file_span::FrozenFileSpan>, // BLAZE PATCH 0091
+    /// BLAZE PATCH 0093: `x.m` resolved through `get_attr` before a call's arguments (patch
+    /// 0089's check), kept for that call (receiver, name, value): a host `get_attr` may have a
+    /// cost or an effect (Java's `ctx.outputs` creates the default executable on read), so the
+    /// call does not look it up again. Traced by the GC.
+    pub(crate) java_method_lookups: Vec<(Value<'v>, crate::collections::symbol::symbol::Symbol, Value<'v>)>, // BLAZE PATCH 0093
     /// BLAZE PATCH 0082: the frame's location (`java_frame_call`) after each argument of the
     /// calls whose arguments are being evaluated, each call's list after a `Begin`.
     pub(crate) java_arg_marks: Vec<crate::eval::runtime::java_call::JavaArgMark>, // BLAZE PATCH 0082
@@ -291,11 +300,14 @@ impl<'v, 'a, 'e> Evaluator<'v, 'a, 'e> { // BLAZE PATCH 0085
         (0..n) // BLAZE PATCH 0085
             .map(|i| { // BLAZE PATCH 0085
                 let at = if i + 1 < n { entries[i + 1].1 } else { self.java_frame_call }; // BLAZE PATCH 0085
+                // BLAZE PATCH 0091: the top entry without a call since its last statement
+                // stands at that statement (debugger attached).
+                let statement = if i + 1 < n { None } else { self.java_statement_loc }; // BLAZE PATCH 0091
                 JavaFrame { // BLAZE PATCH 0085
                     function: entries[i].0, // BLAZE PATCH 0085
-                    location: at.map(|c| { // BLAZE PATCH 0085
-                        crate::eval::runtime::java_call::from_lparen(c).to_file_span() // BLAZE PATCH 0085
-                    }), // BLAZE PATCH 0085
+                    location: at // BLAZE PATCH 0091
+                        .map(|c| crate::eval::runtime::java_call::from_lparen(c).to_file_span()) // BLAZE PATCH 0091
+                        .or_else(|| statement.map(|s| s.to_file_span())), // BLAZE PATCH 0091
                 } // BLAZE PATCH 0085
             }) // BLAZE PATCH 0085
             .collect() // BLAZE PATCH 0085
@@ -377,6 +389,8 @@ impl<'v, 'a, 'e: 'a> Evaluator<'v, 'a, 'e> {
             utf8_byte_strings: true, // BLAZE PATCH 0034
             computation_steps_compiled: false, // BLAZE PATCH 0074
             java_frame_call: None, // BLAZE PATCH 0083
+            java_statement_loc: None, // BLAZE PATCH 0091
+            java_method_lookups: Vec::new(), // BLAZE PATCH 0093
             java_arg_marks: Vec::new(), // BLAZE PATCH 0082
             java_arg_marks_ready: None, // BLAZE PATCH 0082
             call_stack_hook: None, // BLAZE PATCH 0085
@@ -676,6 +690,7 @@ impl<'v, 'a, 'e: 'a> Evaluator<'v, 'a, 'e> {
         // location; after the call the caller stands at it (Java sets the frame's location to
         // the call's `(` before calling).
         let caller_call = self.java_frame_call.take(); // BLAZE PATCH 0083
+        let caller_statement = self.java_statement_loc.take(); // BLAZE PATCH 0091
         // BLAZE PATCH 0082: the marks recorded for this call's arguments.
         let arg_marks = match (&self.java_arg_marks_ready, span) { // BLAZE PATCH 0082
             (Some((b, s)), Some(sp)) if *s == sp.span => { // BLAZE PATCH 0082
@@ -693,6 +708,7 @@ impl<'v, 'a, 'e: 'a> Evaluator<'v, 'a, 'e> {
             } // BLAZE PATCH 0082
             let r = self.call_stack.push(function, span); // BLAZE PATCH 0085
             self.java_frame_call = caller_call; // BLAZE PATCH 0085
+            self.java_statement_loc = caller_statement; // BLAZE PATCH 0091
             r?; // BLAZE PATCH 0085
         } // BLAZE PATCH 0085
         if let Some(hook) = self.call_stack_hook { // BLAZE PATCH 0085
@@ -702,19 +718,23 @@ impl<'v, 'a, 'e: 'a> Evaluator<'v, 'a, 'e> {
             self.java_frame_call = None; // BLAZE PATCH 0085
         } // BLAZE PATCH 0085
         self.call_stack.push(function, span)?;
+        let lookups = self.java_method_lookups.len(); // BLAZE PATCH 0093
         // Must always call .pop regardless
         let res = within(self).map_err(|e| { // BLAZE PATCH 0083
-            let caller_at = crate::eval::runtime::java_call::frame_location(self, caller_call); // BLAZE PATCH 0083
+            let caller_at = crate::eval::runtime::java_call::frame_location(self, caller_call, caller_statement); // BLAZE PATCH 0091
             add_diagnostics(e, self, span, caller_at, caller_call, function, arg_marks) // BLAZE PATCH 0082
         }); // BLAZE PATCH 0083
         if let Some(b) = arg_marks { // BLAZE PATCH 0082
             self.java_arg_marks.truncate(b); // BLAZE PATCH 0082
         } // BLAZE PATCH 0082
+        // BLAZE PATCH 0093: lookups of calls the callee did not reach (it failed).
+        self.java_method_lookups.truncate(lookups); // BLAZE PATCH 0093
         if let Some(hook) = self.call_stack_hook { // BLAZE PATCH 0085
             hook(CallStackEvent::BeforePop, self); // BLAZE PATCH 0085
         } // BLAZE PATCH 0085
         self.call_stack.pop();
         self.java_frame_call = span.or(caller_call); // BLAZE PATCH 0083
+        self.java_statement_loc = caller_statement; // BLAZE PATCH 0091
         res
     }
 
@@ -971,6 +991,10 @@ impl<'v, 'a, 'e: 'a> Evaluator<'v, 'a, 'e> {
             }
         }
         self.call_stack.trace(tracer);
+        for (this, _, value) in &mut self.java_method_lookups { // BLAZE PATCH 0093
+            crate::values::Trace::trace(this, tracer); // BLAZE PATCH 0093
+            crate::values::Trace::trace(value, tracer); // BLAZE PATCH 0093
+        } // BLAZE PATCH 0093
         self.time_flame_profile.record_call_exit();
         self.time_flame_profile
             .record_call_enter(const_frozen_string!("trace/walk (profiling)").to_value());
@@ -1505,6 +1529,16 @@ pub(crate) fn before_stmt(
         eval.eval_instrumentation.before_stmt.enabled(),
         "this code should only be called if `before_stmt` is set"
     );
+    // BLAZE PATCH 0091: Java's `Eval.exec`, with a debugger: `fr.setLocation(st.getStartLocation())`
+    // before each statement (Eval.java:289), a location with no text of its own.
+    if !continued && eval.java_statement_marks() { // BLAZE PATCH 0091
+        let start = span.span.span().begin(); // BLAZE PATCH 0091
+        eval.java_statement_loc = Some(crate::eval::runtime::frozen_file_span::FrozenFileSpan::new( // BLAZE PATCH 0091
+            span.span.file(), // BLAZE PATCH 0091
+            crate::codemap::Span::new(start, start), // BLAZE PATCH 0091
+        )); // BLAZE PATCH 0091
+        eval.java_frame_call = None; // BLAZE PATCH 0091
+    } // BLAZE PATCH 0091
     let mut fs = eval.eval_instrumentation.change(|eval_instrumentation| {
         mem::take(&mut eval_instrumentation.before_stmt.before_stmt)
     });

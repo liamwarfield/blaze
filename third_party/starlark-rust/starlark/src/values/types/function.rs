@@ -446,13 +446,15 @@ where
 
 /// BLAZE PATCH 0062: Java's order of a builtin's argument checks.
 ///
-/// Java's `BuiltinFunction` checks each argument's type as it binds it (`checkParamValue`, from
-/// `addPositionalArg` and `addNamedArg` in the order of the call: positional arguments, then
-/// named ones as written) and reports a wrong number of arguments or a missing one only after
-/// that, in `call`. starlark-rust reports the arity first, then unpacks the parameters in the
-/// order of declaration. When the builtin failed with an arity error or a parameter type error,
-/// this returns the first parameter type error in Java's order, if there is one; otherwise `e`.
-/// The parameter types are the function's documented ones (its derived unpacking types).
+/// Java's `BuiltinFunction` checks each argument as `Eval.evalCall` adds it (`addPositionalArg` /
+/// `addNamedArg`, in the order of the call: positional arguments, named ones as written, the
+/// elements of `*args`, the entries of `**kwargs`): a positional argument's type; a named one's
+/// name (unexpected, positional-only), then its type, then whether it repeats one; and reports a
+/// surplus of positional arguments and missing ones only after that, in `call`. starlark-rust
+/// reports the arity first, then unpacks the parameters in the order of declaration. When the
+/// builtin failed with an argument error, this returns Java's first error for the call
+/// ([`java_builtin_binding`], BLAZE PATCH 0089), if Java's processing finds one while adding the
+/// arguments; otherwise `e`.
 // Java: net/starlark/java/eval/BuiltinFunction.java:117 BuiltinFunction.fastcall, :309
 // ArgumentProcessor.addPositionalArg, :322 addNamedArg
 pub(crate) fn java_argument_order<'v>(
@@ -465,64 +467,200 @@ pub(crate) fn java_argument_order<'v>(
 ) -> crate::Error {
     use crate::eval::runtime::arguments::FunctionError;
     use crate::values::unpack::BazelParamTypeError;
-    let reorder = match e.kind() {
-        crate::ErrorKind::Function(a) => {
-            matches!(a.downcast_ref::<FunctionError>(), Some(FunctionError::Bazel(_)))
-        }
-        crate::ErrorKind::Value(a) => a.downcast_ref::<BazelParamTypeError>().is_some(),
-        _ => false,
-    };
+    // BLAZE PATCH 0089: also an error Java raises while adding an argument (`JavaBinding`,
+    // `RepeatedKwarg`), which an earlier argument's type error precedes.
+    let (reorder, e_binding) = match e.kind() { // BLAZE PATCH 0089
+        crate::ErrorKind::Function(a) => match a.downcast_ref::<FunctionError>() { // BLAZE PATCH 0089
+            Some(FunctionError::Bazel(_)) => (true, false), // BLAZE PATCH 0089
+            Some(FunctionError::JavaBinding(_) | FunctionError::RepeatedKwarg { .. }) => (true, true), // BLAZE PATCH 0089
+            // `*x` / `**x` fail after the arguments before them were added.
+            Some(FunctionError::JavaStar(_) | FunctionError::JavaStarStar(_)) => (true, true), // BLAZE PATCH 0089
+            _ => (false, false), // BLAZE PATCH 0089
+        }, // BLAZE PATCH 0089
+        crate::ErrorKind::Value(a) => (a.downcast_ref::<BazelParamTypeError>().is_some(), false), // BLAZE PATCH 0089
+        _ => (false, false), // BLAZE PATCH 0089
+    }; // BLAZE PATCH 0089
     if !reorder {
         return e;
     }
+    match java_builtin_binding(docs, args, function, receiver, heap, true) { // BLAZE PATCH 0089
+        // The same step of Java's processing as `e` (an unexpected or repeated keyword): keep
+        // `e`'s text (patch 0052's, from the builtin's own signature).
+        Some(JavaBindingError::Structural(_) | JavaBindingError::Star(_)) if e_binding => e, // BLAZE PATCH 0089
+        Some(found) => found.into_error(), // BLAZE PATCH 0089
+        None => e, // BLAZE PATCH 0089
+    } // BLAZE PATCH 0089
+}
+
+/// BLAZE PATCH 0089: an error Java's `BuiltinFunction.ArgumentProcessor` raises while it adds an
+/// argument.
+pub(crate) enum JavaBindingError { // BLAZE PATCH 0089
+    /// A parameter's type (`checkParamValue`).
+    Type(crate::Error), // BLAZE PATCH 0089
+    /// An unexpected, positional-only or repeated keyword.
+    Structural(String), // BLAZE PATCH 0089
+    /// `*x` not iterable, `**x` not a dict or with a key that is not a string (Eval.java:735-754).
+    Star(crate::Error), // BLAZE PATCH 0089
+} // BLAZE PATCH 0089
+
+impl JavaBindingError { // BLAZE PATCH 0089
+    pub(crate) fn into_error(self) -> crate::Error { // BLAZE PATCH 0089
+        match self { // BLAZE PATCH 0089
+            JavaBindingError::Type(e) | JavaBindingError::Star(e) => e, // BLAZE PATCH 0089
+            JavaBindingError::Structural(t) => { // BLAZE PATCH 0089
+                crate::eval::runtime::arguments::FunctionError::JavaBinding(t).into() // BLAZE PATCH 0089
+            } // BLAZE PATCH 0089
+        } // BLAZE PATCH 0089
+    } // BLAZE PATCH 0089
+} // BLAZE PATCH 0089
+
+/// BLAZE PATCH 0089: Java's argument processing of a builtin (`BuiltinFunction.ArgumentProcessor`
+/// `addPositionalArg` / `addNamedArg`, BuiltinFunction.java:309-385) over `args` in Java's order
+/// (positional, named, the elements of `*args`, the entries of `**kwargs`), from the builtin's
+/// documented parameters: the first error raised while adding an argument, if any (`call`'s
+/// errors, a surplus or missing argument, are not looked at). A parameter's allowed types are
+/// Java's (`java_param_accepts`, from Bazel's annotations); with `derived_types`, a parameter
+/// that table does not know is checked against its documented type.
+pub(crate) fn java_builtin_binding<'v>( // BLAZE PATCH 0089
+    docs: &DocItem, // BLAZE PATCH 0089
+    args: &Arguments<'v, '_>, // BLAZE PATCH 0089
+    function: &str, // BLAZE PATCH 0089
+    receiver: Option<&str>, // BLAZE PATCH 0089
+    heap: Heap<'v>, // BLAZE PATCH 0089
+    derived_types: bool, // BLAZE PATCH 0089
+) -> Option<JavaBindingError> { // BLAZE PATCH 0089
+    use crate::eval::runtime::arguments::FunctionError;
+    use crate::values::unpack::BazelParamTypeError;
     // BLAZE PATCH 0086: a builtin that is also a type (`as_type`: `range`, ...) documents its
     // parameters as the type's constructor.
     let f = match docs { // BLAZE PATCH 0086
         DocItem::Member(crate::docs::DocMember::Function(f)) => f, // BLAZE PATCH 0086
-        DocItem::Type(t) => match &t.constructor { // BLAZE PATCH 0086
-            Some(f) => f, // BLAZE PATCH 0086
-            None => return e, // BLAZE PATCH 0086
-        }, // BLAZE PATCH 0086
-        _ => return e, // BLAZE PATCH 0086
+        DocItem::Type(t) => t.constructor.as_ref()?, // BLAZE PATCH 0086
+        _ => return None, // BLAZE PATCH 0086
     }; // BLAZE PATCH 0086
     let params = &f.params;
     let positional: Vec<&crate::docs::DocParam> =
         params.pos_only.iter().chain(&params.pos_or_named).collect();
-    let named: Vec<&crate::docs::DocParam> =
-        params.pos_or_named.iter().chain(&params.named_only).collect();
-    let mut order: Vec<(&crate::docs::DocParam, Value<'v>)> = Vec::new();
-    for (i, v) in args.0.pos.iter().enumerate() {
-        if let Some(p) = positional.get(i) {
-            order.push((p, *v));
-        }
-    }
-    for ((_, name), v) in args.0.names.names().iter().zip(args.0.named.iter()) {
-        if let Some(p) = named.iter().find(|p| p.name == name.as_str()) {
-            order.push((p, *v));
-        }
-    }
-    for (p, v) in order {
-        // Java's allowed classes from the table where it has the parameter (also for one
-        // starlark-rust takes as any value and the builtin checks itself), else the derived type.
+    let all: Vec<&crate::docs::DocParam> = positional // BLAZE PATCH 0089
+        .iter() // BLAZE PATCH 0089
+        .copied() // BLAZE PATCH 0089
+        .chain(&params.named_only) // BLAZE PATCH 0089
+        .collect(); // BLAZE PATCH 0089
+    let has_kwargs = params.kwargs.is_some(); // BLAZE PATCH 0089
+    let mut filled: Vec<String> = Vec::new(); // BLAZE PATCH 0089
+    let mut spilled: Vec<String> = Vec::new(); // BLAZE PATCH 0089
+    let mut next_positional = 0; // BLAZE PATCH 0089
+    // Java: BuiltinFunction.java:388 ArgumentProcessor.checkParamValue
+    let check = |p: &crate::docs::DocParam, v: Value<'v>| -> Option<JavaBindingError> { // BLAZE PATCH 0089
         let wrong = match crate::values::unpack::java_param_accepts(function, receiver, &p.name, v) {
             Some(ok) => !ok,
-            None => {
+            None if derived_types => { // BLAZE PATCH 0089
                 !p.typ.is_any()
                     && !crate::values::typing::TypeCompiled::from_ty(&p.typ, heap).matches(v)
             }
+            None => false, // BLAZE PATCH 0089
         };
-        if wrong {
-            return crate::Error::new_value(BazelParamTypeError {
+        wrong.then(|| { // BLAZE PATCH 0089
+            JavaBindingError::Type(crate::Error::new_value(BazelParamTypeError { // BLAZE PATCH 0089
                 function: Some(function.to_owned()),
                 receiver: receiver.map(str::to_owned),
                 param: p.name.clone(),
                 actual: v.get_type().to_owned(),
                 ty: p.typ.clone(),
-            });
-        }
-    }
-    e
-}
+            })) // BLAZE PATCH 0089
+        }) // BLAZE PATCH 0089
+    }; // BLAZE PATCH 0089
+    // Java: BuiltinFunction.java:309 ArgumentProcessor.addPositionalArg
+    let mut add_positional = |v: Value<'v>, filled: &mut Vec<String>| -> Option<JavaBindingError> { // BLAZE PATCH 0089
+        let p = positional.get(next_positional)?; // BLAZE PATCH 0089
+        next_positional += 1; // BLAZE PATCH 0089
+        if let Some(e) = check(p, v) { // BLAZE PATCH 0089
+            return Some(e); // BLAZE PATCH 0089
+        } // BLAZE PATCH 0089
+        filled.push(p.name.clone()); // BLAZE PATCH 0089
+        None // BLAZE PATCH 0089
+    }; // BLAZE PATCH 0089
+    // Java: BuiltinFunction.java:322 ArgumentProcessor.addNamedArg
+    let add_named = |name: &str, v: Value<'v>, filled: &mut Vec<String>, spilled: &mut Vec<String>| -> Option<JavaBindingError> { // BLAZE PATCH 0089
+        let spill = |spilled: &mut Vec<String>| { // BLAZE PATCH 0089
+            if spilled.iter().any(|k| k == name) { // BLAZE PATCH 0089
+                return Some(JavaBindingError::Structural(format!( // BLAZE PATCH 0089
+                    "{function}() got multiple values for keyword argument '{name}'" // BLAZE PATCH 0089
+                ))); // BLAZE PATCH 0089
+            } // BLAZE PATCH 0089
+            spilled.push(name.to_owned()); // BLAZE PATCH 0089
+            None // BLAZE PATCH 0089
+        }; // BLAZE PATCH 0089
+        let Some(p) = all.iter().find(|p| p.name == name) else { // BLAZE PATCH 0089
+            if !has_kwargs { // BLAZE PATCH 0089
+                return Some(JavaBindingError::Structural(format!( // BLAZE PATCH 0089
+                    "{function}() got unexpected keyword argument '{name}'{}", // BLAZE PATCH 0089
+                    crate::errors::spell_checker::did_you_mean(name, all.iter().map(|p| p.name.as_str())) // BLAZE PATCH 0089
+                ))); // BLAZE PATCH 0089
+            } // BLAZE PATCH 0089
+            return spill(spilled); // BLAZE PATCH 0089
+        }; // BLAZE PATCH 0089
+        if params.pos_only.iter().any(|q| q.name == name) { // BLAZE PATCH 0089
+            if !has_kwargs { // BLAZE PATCH 0089
+                return Some(JavaBindingError::Structural(format!( // BLAZE PATCH 0089
+                    "{function}() got named argument for positional-only parameter '{name}'" // BLAZE PATCH 0089
+                ))); // BLAZE PATCH 0089
+            } // BLAZE PATCH 0089
+            return spill(spilled); // BLAZE PATCH 0089
+        } // BLAZE PATCH 0089
+        if let Some(e) = check(p, v) { // BLAZE PATCH 0089
+            return Some(e); // BLAZE PATCH 0089
+        } // BLAZE PATCH 0089
+        if filled.iter().any(|f| f == name) { // BLAZE PATCH 0089
+            return Some(JavaBindingError::Structural(format!( // BLAZE PATCH 0089
+                "{function}() got multiple values for argument '{name}'" // BLAZE PATCH 0089
+            ))); // BLAZE PATCH 0089
+        } // BLAZE PATCH 0089
+        filled.push(p.name.clone()); // BLAZE PATCH 0089
+        None // BLAZE PATCH 0089
+    }; // BLAZE PATCH 0089
+    for v in args.0.pos.iter() { // BLAZE PATCH 0089
+        if let Some(e) = add_positional(*v, &mut filled) { // BLAZE PATCH 0089
+            return Some(e); // BLAZE PATCH 0089
+        } // BLAZE PATCH 0089
+    } // BLAZE PATCH 0089
+    for ((_, name), v) in args.0.names.names().iter().zip(args.0.named.iter()) { // BLAZE PATCH 0089
+        if let Some(e) = add_named(name.as_str(), *v, &mut filled, &mut spilled) { // BLAZE PATCH 0089
+            return Some(e); // BLAZE PATCH 0089
+        } // BLAZE PATCH 0089
+    } // BLAZE PATCH 0089
+    // Java: net/starlark/java/eval/Eval.java:731 Eval.evalCall (`*args`, `**kwargs`)
+    if let Some(star) = args.0.args { // BLAZE PATCH 0089
+        let Ok(items) = star.iterate(heap) else { // BLAZE PATCH 0089
+            return Some(JavaBindingError::Star(FunctionError::JavaStar(format!( // BLAZE PATCH 0089
+                "argument after * must be an iterable, not {}", // BLAZE PATCH 0089
+                star.get_type() // BLAZE PATCH 0089
+            )).into())); // BLAZE PATCH 0089
+        }; // BLAZE PATCH 0089
+        let items: Vec<Value<'v>> = items.collect(); // BLAZE PATCH 0089
+        for v in items { // BLAZE PATCH 0089
+            if let Some(e) = add_positional(v, &mut filled) { // BLAZE PATCH 0089
+                return Some(e); // BLAZE PATCH 0089
+            } // BLAZE PATCH 0089
+        } // BLAZE PATCH 0089
+    } // BLAZE PATCH 0089
+    if let Some(kwargs) = args.0.kwargs { // BLAZE PATCH 0089
+        let Some(dict) = crate::values::dict::DictRef::from_value(kwargs) else { // BLAZE PATCH 0089
+            return None; // BLAZE PATCH 0089
+        }; // BLAZE PATCH 0089
+        let entries: Vec<(Value<'v>, Value<'v>)> = dict.iter().collect(); // BLAZE PATCH 0089
+        drop(dict); // BLAZE PATCH 0089
+        for (k, v) in entries { // BLAZE PATCH 0089
+            let Some(k) = k.unpack_str() else { // BLAZE PATCH 0089
+                return None; // BLAZE PATCH 0089
+            }; // BLAZE PATCH 0089
+            if let Some(e) = add_named(k, v, &mut filled, &mut spilled) { // BLAZE PATCH 0089
+                return Some(e); // BLAZE PATCH 0089
+            } // BLAZE PATCH 0089
+        } // BLAZE PATCH 0089
+    } // BLAZE PATCH 0089
+    None // BLAZE PATCH 0089
+} // BLAZE PATCH 0089
 
 /// BLAZE PATCH 0082: the position of the parameter `name` among the positional parameters of the
 /// builtin `function` (a function, a method, bound or not), from its documented parameters.

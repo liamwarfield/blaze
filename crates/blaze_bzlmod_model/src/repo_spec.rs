@@ -230,10 +230,12 @@ impl AttributeValuesAdapter {
             AttributeValue::Bool(b) => JsonValue::Bool(*b),
             AttributeValue::Int(i) => {
                 if *i < i32::MIN as i64 || *i > i32::MAX as i64 {
+                    // `"..." + e`: EvalException.toString is its message when it has no call
+                    // stack (EvalException.java:135).
                     panic!(
                         "IllegalArgumentException: Unable to parse StarlarkInt to Integer: \
-                         net.starlark.java.eval.EvalException: got {i} for serialization into the \
-                         lockfile, want value in signed 32-bit range"
+                         got {i} for serialization into the lockfile, want value in signed \
+                         32-bit range"
                     );
                 }
                 JsonValue::Number(i.to_string())
@@ -261,12 +263,17 @@ impl AttributeValuesAdapter {
             // A StarlarkInt beyond 64 bits fails toInt like one beyond 32 bits.
             AttributeValue::Other { repr, type_name } if type_name == "int" => panic!(
                 "IllegalArgumentException: Unable to parse StarlarkInt to Integer: \
-                 net.starlark.java.eval.EvalException: got {repr} for serialization into the \
-                 lockfile, want value in signed 32-bit range"
+                 got {repr} for serialization into the lockfile, want value in signed 32-bit range"
             ),
-            // Java throws "Unsupported type: <class>" (or, for a range, serializes its ints): a
-            // tag's values are type-checked (TypeCheckedTag.create), which rejects every such
-            // value, before the usages of an extension are serialized.
+            // `"Unsupported type: " + obj.getClass()`: the usages of an extension (its tags'
+            // raw values) are serialized before the tags are type-checked, so a float tag value
+            // reaches it (oracle, review 2026-12-03-ports-52a case `ext.tag(s = 1.5)`).
+            AttributeValue::Other { type_name, .. } if type_name == "float" => panic!(
+                "IllegalArgumentException: Unsupported type: class \
+                 net.starlark.java.eval.StarlarkFloat"
+            ),
+            // Java throws "Unsupported type: <class>" (or, for a range, serializes its ints);
+            // the Java class of the other value types is not ported.
             AttributeValue::Other { repr, type_name } => blaze_util::unported!(
                 "AttributeValuesAdapter.serializeObject",
                 "the Java class of the {type_name} value {repr}"
@@ -362,9 +369,56 @@ pub(crate) fn json_number_get_as_int(n: &str) -> Result<i32, String> {
     if let Ok(l) = n.parse::<i64>() {
         return Ok(l as i32);
     }
-    // PORT: BigDecimal(value).intValue() for fractional or huge numbers is not needed by any
-    // file Bazel writes.
-    blaze_util::unported!("LazilyParsedNumber.intValue", "{n}")
+    big_decimal_int_value(n).ok_or_else(|| format!("NumberFormatException: {n}"))
+}
+
+/// `new BigDecimal(n).intValue()`: the integer part (fraction dropped toward zero), its low 32
+/// bits (`BigInteger.intValue`). Computed modulo 2^32 over the decimal digits, so any exponent
+/// is exact (`10^k` is 0 modulo 2^32 for `k >= 32`). `None` where `BigDecimal` rejects `n`.
+// Java (Gson): com/google/gson/internal/LazilyParsedNumber.java LazilyParsedNumber.intValue
+// Java (JDK): java/math/BigDecimal.java BigDecimal.intValue
+fn big_decimal_int_value(n: &str) -> Option<i32> {
+    let (negative, rest) = match n.as_bytes().first()? {
+        b'-' => (true, &n[1..]),
+        b'+' => (false, &n[1..]),
+        _ => (false, n),
+    };
+    let (mantissa, exponent) = match rest.find(['e', 'E']) {
+        Some(i) => (&rest[..i], rest[i + 1..].parse::<i64>().ok()?),
+        None => (rest, 0),
+    };
+    let (int_digits, frac_digits) = match mantissa.find('.') {
+        Some(i) => (&mantissa[..i], &mantissa[i + 1..]),
+        None => (mantissa, ""),
+    };
+    if int_digits.is_empty() && frac_digits.is_empty()
+        || !int_digits
+            .bytes()
+            .chain(frac_digits.bytes())
+            .all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    // The unscaled digits and the position of the decimal point among them.
+    let digits: Vec<u8> = int_digits
+        .bytes()
+        .chain(frac_digits.bytes())
+        .map(|b| b - b'0')
+        .collect();
+    let point = int_digits.len() as i64 + exponent;
+    let mut r: u32 = 0;
+    for (i, d) in digits.iter().enumerate() {
+        if (i as i64) >= point {
+            break;
+        }
+        r = r.wrapping_mul(10).wrapping_add(u32::from(*d));
+    }
+    // Zeros after the digits, up to the point; 10^32 is 0 modulo 2^32.
+    let zeros = point - digits.len() as i64;
+    for _ in 0..zeros.clamp(0, 32) {
+        r = r.wrapping_mul(10);
+    }
+    Some(if negative { r.wrapping_neg() } else { r } as i32)
 }
 
 /// Compact JSON of a value (`JsonElement.toString`), for error messages.
@@ -752,4 +806,24 @@ pub fn local_path_repo_spec(path: &str) -> RepoSpec {
         LOCAL_REPOSITORY.clone(),
         AttributeValues::create([("path", AttributeValue::string(path))]),
     )
+}
+
+#[cfg(test)]
+mod big_decimal_tests {
+    use super::*;
+
+    #[test]
+    fn big_decimal_int_value_is_javas() {
+        assert_eq!(big_decimal_int_value("1.9"), Some(1));
+        assert_eq!(big_decimal_int_value("-1.9"), Some(-1));
+        assert_eq!(big_decimal_int_value("1e3"), Some(1000));
+        assert_eq!(big_decimal_int_value("12.5E-1"), Some(1));
+        // 2^32 + 5 -> 5; 10^40 -> 0 (low 32 bits).
+        assert_eq!(big_decimal_int_value("4294967301"), Some(5));
+        assert_eq!(big_decimal_int_value("1e40"), Some(0));
+        // 2^63 -> 0; 2^31 -> i32::MIN.
+        assert_eq!(big_decimal_int_value("9223372036854775808.0"), Some(0));
+        assert_eq!(big_decimal_int_value("2147483648.7"), Some(i32::MIN));
+        assert_eq!(big_decimal_int_value("abc"), None);
+    }
 }

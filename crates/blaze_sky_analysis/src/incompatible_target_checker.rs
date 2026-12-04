@@ -107,7 +107,7 @@ pub fn produce_incompatible_target(
             continue;
         };
         // Java: com/google/devtools/build/lib/analysis/constraints/IncompatibleTargetChecker.java:152 IncompatibleTargetProducer.accept
-        let configured_target = value.get_configured_target();
+        let configured_target = &value.get_configured_target();
         if let Some(info) = constraint_value(configured_target) {
             if !platform_info.constraints().has_constraint_value(&info) {
                 invalid_constraint_values.push(info.clone());

@@ -1329,9 +1329,15 @@ pub fn create_credentials(
     {
         let uri = blaze_repo_fetch::uri::JavaUri::create(remote_cache)
             .map_err(|e| crate::common::errors::io_exception(e.message))?;
-        let metadata = credentials
-            .get_request_metadata(&uri)
-            .map_err(|e| e.into_io_error())?;
+        // An unchecked exception of getRequestMetadata goes up through beforeCommand: Bazel
+        // crashes (exit code 37), as with GDCH credentials, which never get an audience.
+        // PORT: the crash's FailureDetail names the class `panic` (blaze_runtime bugreport.rs),
+        // where Java names the exception's class.
+        let metadata = match credentials.get_request_metadata_checked(&uri) {
+            Ok(metadata) => metadata,
+            Err(crate::authandtls::RequestMetadataError::Io(e)) => return Err(e.into_io_error()),
+            Err(crate::authandtls::RequestMetadataError::Runtime(message)) => panic!("{message}"),
+        };
         if !metadata.is_empty() {
             // TODO(yannic): Make this a error aborting the build.
             credential_helper_environment

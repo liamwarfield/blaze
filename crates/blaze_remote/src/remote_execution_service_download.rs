@@ -52,42 +52,59 @@ use crate::util::utils::{InMemoryOutput, get_in_memory_output_path, wait_for_bul
 /// PORT: java-hash-order. Java keeps the tree downloads, the output symlinks and the temporary
 /// paths of a download in `HashMap`s keyed by `Path` and iterates them: the order decides in
 /// which order symlinks are created and partial downloads are deleted, and so which error is
-/// reported first. `Path.hashCode()` is the `String.hashCode()` of the path string, so the order
-/// is deterministic and is reproduced here: the hash spread by `h ^ (h >>> 16)`, a power-of-two
-/// table that doubles when the size exceeds 3/4 of the capacity, and per-bin insertion order
-/// (which `HashMap.resize` preserves). A treeified bin (more than 8 entries in one bin of a table
-/// of 64 or more slots) keeps insertion order here; Java's red-black bins link a new node after
-/// its tree parent, so the order inside such a bin can differ.
+/// reported first. The table is the shared port of `java.util.HashMap`
+/// (`blaze_util::java_hash_map`, tree bins included).
 // Java: java/util/HashMap.java HashMap
 struct JavaHashMap<V> {
-    /// `table`; empty until the first `put` (Java allocates it lazily).
-    table: Vec<Vec<JavaHashMapNode<V>>>,
-    /// `size`.
-    size: usize,
-    /// The capacity of the table that the first `put` allocates (Java keeps it in `threshold`).
-    initial_capacity: usize,
+    table: blaze_util::java_hash_map::JavaHashTable<JavaPath, V>,
 }
 
-struct JavaHashMapNode<V> {
-    hash: u32,
-    key: Path,
-    value: V,
+/// A `Path` key of a Java `HashMap`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct JavaPath(Path);
+
+impl blaze_util::java_hash_map::JavaHashKey for JavaPath {
+    // Java: com/google/devtools/build/lib/vfs/Path.java:229 Path.hashCode
+    // (`pathFragment.hashCode()`, which is `normalizedPath.hashCode()`: `String.hashCode` over
+    // the internal string, one code unit per char).
+    fn java_hash_code(&self) -> i32 {
+        let mut h: i32 = 0;
+        for c in self.0.get_path_string().chars() {
+            h = h.wrapping_mul(31).wrapping_add(c as i32);
+        }
+        h
+    }
+
+    // Java: com/google/devtools/build/lib/vfs/Path.java:237 Path.compareTo
+    fn compare_comparable(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        if !std::ptr::addr_eq(
+            std::sync::Arc::as_ptr(self.0.get_file_system()),
+            std::sync::Arc::as_ptr(other.0.get_file_system()),
+        ) {
+            blaze_util::unported!(
+                "Path.compareTo",
+                "paths of two file systems are ordered by the file systems' identity hash codes"
+            );
+        }
+        Some(
+            self.0
+                .get_path_string()
+                .chars()
+                .cmp(other.0.get_path_string().chars()),
+        )
+    }
+
+    fn java_class_name(&self) -> &str {
+        "com.google.devtools.build.lib.vfs.Path"
+    }
 }
 
 impl<V> JavaHashMap<V> {
-    /// `HashMap.TREEIFY_THRESHOLD`.
-    const TREEIFY_THRESHOLD: usize = 8;
-    /// `HashMap.MIN_TREEIFY_CAPACITY`.
-    const MIN_TREEIFY_CAPACITY: usize = 64;
-
     /// `new HashMap<>()`.
     // Java: java/util/HashMap.java HashMap.<init>
     fn new() -> JavaHashMap<V> {
         JavaHashMap {
-            table: Vec::new(),
-            size: 0,
-            // `DEFAULT_INITIAL_CAPACITY`
-            initial_capacity: 16,
+            table: blaze_util::java_hash_map::JavaHashTable::new(),
         }
     }
 
@@ -102,90 +119,20 @@ impl<V> JavaHashMap<V> {
             (expected_size as f64 / 0.75).ceil() as usize
         };
         JavaHashMap {
-            table: Vec::new(),
-            size: 0,
-            // `new HashMap<>(capacity)`: `tableSizeFor(capacity)`, the smallest power of two
-            // that is not less than the capacity.
-            initial_capacity: capacity.next_power_of_two(),
+            table: blaze_util::java_hash_map::JavaHashTable::with_initial_capacity(capacity),
         }
-    }
-
-    /// `HashMap.hash(key)` for a `Path`.
-    // Java: java/util/HashMap.java HashMap.hash
-    fn hash(key: &Path) -> u32 {
-        // Java: com/google/devtools/build/lib/vfs/Path.java:229 Path.hashCode
-        // (`pathFragment.hashCode()`, which is `normalizedPath.hashCode()`).
-        // Java: java/lang/String.java String.hashCode (`31 * h + c` over the UTF-16 code units;
-        // the path is an internal string, all chars <= U+00FF, so one code unit per char).
-        let mut h: i32 = 0;
-        for c in key.get_path_string().chars() {
-            h = h.wrapping_mul(31).wrapping_add(c as i32);
-        }
-        let h = h as u32;
-        h ^ (h >> 16)
-    }
-
-    /// `threshold` of an allocated table: `(int) (capacity * 0.75f)`.
-    fn threshold(&self) -> usize {
-        self.table.len() * 3 / 4
-    }
-
-    // Java: java/util/HashMap.java HashMap.resize
-    fn resize(&mut self) {
-        let new_capacity = self.table.len() * 2;
-        let mut new_table: Vec<Vec<JavaHashMapNode<V>>> = Vec::with_capacity(new_capacity);
-        new_table.resize_with(new_capacity, Vec::new);
-        // Each old bin is split into two new bins; the nodes keep their relative order.
-        for bin in self.table.drain(..) {
-            for node in bin {
-                let index = (node.hash as usize) & (new_capacity - 1);
-                new_table[index].push(node);
-            }
-        }
-        self.table = new_table;
     }
 
     /// `put(key, value)`; returns the previous value.
     // Java: java/util/HashMap.java HashMap.putVal
     fn put(&mut self, key: Path, value: V) -> Option<V> {
-        if self.table.is_empty() {
-            self.table.resize_with(self.initial_capacity, Vec::new);
-        }
-        let hash = JavaHashMap::<V>::hash(&key);
-        let index = (hash as usize) & (self.table.len() - 1);
-        for node in &mut self.table[index] {
-            if node.hash == hash && node.key == key {
-                // An existing mapping keeps its place.
-                return Some(std::mem::replace(&mut node.value, value));
-            }
-        }
-        let bin_count = self.table[index].len();
-        self.table[index].push(JavaHashMapNode { hash, key, value });
-        // `if (binCount >= TREEIFY_THRESHOLD - 1) treeifyBin(tab, hash)`, where Java's
-        // `binCount` is one less than the number of nodes that were in the bin.
-        if bin_count >= Self::TREEIFY_THRESHOLD && self.table.len() < Self::MIN_TREEIFY_CAPACITY {
-            // `treeifyBin` resizes a small table instead of treeifying the bin.
-            self.resize();
-        }
-        self.size += 1;
-        if self.size > self.threshold() {
-            self.resize();
-        }
-        None
+        self.table.put(JavaPath(key), value)
     }
 
     /// `get(key)`.
     // Java: java/util/HashMap.java HashMap.getNode
     fn get(&self, key: &Path) -> Option<&V> {
-        if self.table.is_empty() {
-            return None;
-        }
-        let hash = JavaHashMap::<V>::hash(key);
-        let index = (hash as usize) & (self.table.len() - 1);
-        self.table[index]
-            .iter()
-            .find(|node| node.hash == hash && &node.key == key)
-            .map(|node| &node.value)
+        self.table.get(&JavaPath(key.clone()))
     }
 
     /// `containsKey(key)`.
@@ -195,26 +142,22 @@ impl<V> JavaHashMap<V> {
 
     /// `size()`.
     fn len(&self) -> usize {
-        self.size
+        self.table.len()
     }
 
-    /// `entrySet()`, in Java's iteration order.
-    // Java: java/util/HashMap.java HashMap.HashIterator
+    /// `entrySet()` in Java's iteration order.
     fn iter(&self) -> impl Iterator<Item = (&Path, &V)> {
-        self.table
-            .iter()
-            .flat_map(|bin| bin.iter())
-            .map(|node| (&node.key, &node.value))
+        self.table.iter().map(|(k, v)| (&k.0, v))
     }
 
-    /// `keySet()`, in Java's iteration order.
+    /// `keySet()` in Java's iteration order.
     fn keys(&self) -> impl Iterator<Item = &Path> {
-        self.iter().map(|(key, _)| key)
+        self.iter().map(|(k, _)| k)
     }
 
-    /// `values()`, in Java's iteration order.
+    /// `values()` in Java's iteration order.
     fn values(&self) -> impl Iterator<Item = &V> {
-        self.iter().map(|(_, value)| value)
+        self.iter().map(|(_, v)| v)
     }
 }
 

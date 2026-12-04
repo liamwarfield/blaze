@@ -1,27 +1,25 @@
-//! Port of `analysis/producers/ConfiguredTargetAndDataProducer.java`.
-//!
-//! PORT: Java enqueues one producer per key and they run concurrently; the blocking port
-//! requests a batch of keys together ([`produce_configured_targets_and_data`]) and returns the
-//! per-key outcomes in key order.
+//! Port of `analysis/producers/ConfiguredTargetAndDataProducer.java` as a state machine
+//! (`blaze_skyframe::state`).
 
+use std::cell::{RefCell, RefMut};
+use std::rc::Rc;
 use std::sync::Arc;
 
+use blaze_analysis::base_target_prerequisites_supplier::BaseTargetPrerequisitesSupplier;
 use blaze_analysis::configured_target::ConfiguredTarget;
 use blaze_analysis::configured_target_and_data::ConfiguredTargetAndData;
 use blaze_analysis::configured_target_key::ConfiguredTargetKey;
 use blaze_analysis::configured_target_value::ConfiguredTargetValue;
-use blaze_build_config::build_configuration_key::BuildConfigurationKey;
 use blaze_build_config::build_configuration_value::BuildConfigurationValue;
-use blaze_cmdline::{Label, PackageIdentifier};
+use blaze_cmdline::Label;
 use blaze_packages::package::Package;
 use blaze_sky_loading::package_function::PackageKey;
-use blaze_skyframe::{Environment, Interrupted, SkyKey};
-use indexmap::IndexMap;
+use blaze_skyframe::state::{Driver, Next, StateMachine, Tasks, done, next, state};
+use blaze_skyframe::{Environment, Interrupted};
 
 use crate::producers::errors::{
     ConfiguredTargetLookupError, TransitiveDependencyState, catch_configured_target_error,
 };
-use blaze_analysis::base_target_prerequisites_supplier::BaseTargetPrerequisitesSupplier;
 
 /// Java `ConfiguredTarget.getLabel()`: for an alias, the label of the target it points to.
 // Java: com/google/devtools/build/lib/rules/AliasConfiguredTarget.java:177 AliasConfiguredTarget.getLabel
@@ -29,6 +27,224 @@ pub fn configured_target_label(configured_target: &ConfiguredTarget) -> Label {
     match configured_target {
         ConfiguredTarget::Alias(_) => configured_target.get_actual().get_label(),
         other => other.get_label(),
+    }
+}
+
+/// The `TransitiveDependencyState` a producer updates, shared with the other machines of its
+/// driver (Java passes the object itself).
+pub trait TransitiveStateCell {
+    fn transitive_state(&self) -> RefMut<'_, TransitiveDependencyState>;
+}
+
+impl TransitiveStateCell for RefCell<&mut TransitiveDependencyState> {
+    fn transitive_state(&self) -> RefMut<'_, TransitiveDependencyState> {
+        RefMut::map(self.borrow_mut(), |state| &mut **state)
+    }
+}
+
+/// Java `ConfiguredTargetAndDataProducer.ResultSink`; the three
+/// `acceptConfiguredTargetAndDataError` overloads take a [`ConfiguredTargetLookupError`].
+// Java: com/google/devtools/build/lib/analysis/producers/ConfiguredTargetAndDataProducer.java:51 ConfiguredTargetAndDataProducer.ResultSink
+pub trait ConfiguredTargetAndDataSink {
+    // Java: com/google/devtools/build/lib/analysis/producers/ConfiguredTargetAndDataProducer.java:52 ConfiguredTargetAndDataProducer.ResultSink.acceptConfiguredTargetAndData
+    fn accept_configured_target_and_data(&self, value: ConfiguredTargetAndData, index: usize);
+
+    // Java: com/google/devtools/build/lib/analysis/producers/ConfiguredTargetAndDataProducer.java:54 ConfiguredTargetAndDataProducer.ResultSink.acceptConfiguredTargetAndDataError
+    fn accept_configured_target_and_data_error(&self, error: ConfiguredTargetLookupError);
+}
+
+/// Computes the [`ConfiguredTargetAndData`] of a key (Java `ConfiguredTargetAndDataProducer`):
+/// the configured target, then its configuration and package.
+///
+/// PORT: `RemoteConfiguredTargetValue` (remote analysis caching) is not ported: every value is a
+/// local `ConfiguredTargetValue`, whose package is looked up.
+// Java: com/google/devtools/build/lib/analysis/producers/ConfiguredTargetAndDataProducer.java:43 ConfiguredTargetAndDataProducer
+pub struct ConfiguredTargetAndDataProducer<'a> {
+    key: ConfiguredTargetKey,
+    transition_keys: Vec<String>,
+    transitive_state: &'a dyn TransitiveStateCell,
+    base_target_prerequisites_supplier: Option<&'a BaseTargetPrerequisitesSupplier>,
+    sink: Rc<dyn ConfiguredTargetAndDataSink + 'a>,
+    output_index: usize,
+    configured_target_value: RefCell<Option<Arc<ConfiguredTargetValue>>>,
+    /// `None` if the configured target key's configuration key is null.
+    configuration_value: RefCell<Option<Arc<BuildConfigurationValue>>>,
+    pkg: RefCell<Option<Arc<Package>>>,
+}
+
+impl<'a> ConfiguredTargetAndDataProducer<'a> {
+    // Java: com/google/devtools/build/lib/analysis/producers/ConfiguredTargetAndDataProducer.java:83 ConfiguredTargetAndDataProducer.<init>
+    pub fn new(
+        key: ConfiguredTargetKey,
+        transition_keys: Vec<String>,
+        transitive_state: &'a dyn TransitiveStateCell,
+        sink: Rc<dyn ConfiguredTargetAndDataSink + 'a>,
+        output_index: usize,
+        base_target_prerequisites_supplier: Option<&'a BaseTargetPrerequisitesSupplier>,
+    ) -> Box<dyn StateMachine<'a> + 'a> {
+        let this = Rc::new(ConfiguredTargetAndDataProducer {
+            key,
+            transition_keys,
+            transitive_state,
+            base_target_prerequisites_supplier,
+            sink,
+            output_index,
+            configured_target_value: RefCell::new(None),
+            configuration_value: RefCell::new(None),
+            pkg: RefCell::new(None),
+        });
+        state(move |tasks| this.step(tasks))
+    }
+
+    // Java: com/google/devtools/build/lib/analysis/producers/ConfiguredTargetAndDataProducer.java:99 ConfiguredTargetAndDataProducer.step
+    fn step(self: Rc<Self>, tasks: &mut Tasks<'_, 'a>) -> Result<Next<'a>, Interrupted> {
+        let cached_configured_target_value = self
+            .base_target_prerequisites_supplier
+            .and_then(|supplier| supplier.get_prerequisite(&self.key));
+        match cached_configured_target_value {
+            Some(value) => self.accept_value(value),
+            None => {
+                let this = self.clone();
+                tasks.look_up_typed_or_throw(
+                    self.key.clone(),
+                    // ConfiguredValueCreationException.class, NoSuchThingException.class,
+                    // InconsistentNullConfigException.class
+                    catch_configured_target_error,
+                    move |result| this.accept_value_or_exception3(result),
+                );
+            }
+        }
+        next(move |tasks| self.fetch_configuration_and_package(tasks))
+    }
+
+    // Java: com/google/devtools/build/lib/analysis/producers/ConfiguredTargetAndDataProducer.java:105 ConfiguredTargetAndDataProducer.acceptValue
+    fn accept_value(&self, configured_target_value: Arc<ConfiguredTargetValue>) {
+        {
+            let mut transitive_state = self.transitive_state.transitive_state();
+            if transitive_state.store_transitive_packages() {
+                // ConfiguredTargetKey.fromConfiguredTarget(value.getConfiguredTarget())
+                let configured_target = configured_target_value.get_configured_target();
+                let lookup_key = configured_target.unwrap_if_merged();
+                let key = lookup_key
+                    .get_lookup_key()
+                    .as_any()
+                    .downcast_ref::<ConfiguredTargetKey>()
+                    .expect("ClassCastException: not a ConfiguredTargetKey")
+                    .clone();
+                transitive_state.update_transitive_packages_of_configured_target(
+                    &key,
+                    &configured_target_value
+                        .get_transitive_packages()
+                        .expect("NullPointerException: transitive packages"),
+                );
+            }
+        }
+        *self.configured_target_value.borrow_mut() = Some(configured_target_value);
+    }
+
+    // Java: com/google/devtools/build/lib/analysis/producers/ConfiguredTargetAndDataProducer.java:131 ConfiguredTargetAndDataProducer.acceptValueOrException3
+    fn accept_value_or_exception3(
+        &self,
+        result: Result<Arc<ConfiguredTargetValue>, ConfiguredTargetLookupError>,
+    ) {
+        match result {
+            Ok(value) => self.accept_value(value),
+            Err(error) => {
+                if let ConfiguredTargetLookupError::Creation(e) = &error {
+                    self.transitive_state
+                        .transitive_state()
+                        .add_transitive_causes(e.get_root_causes());
+                }
+                self.sink.accept_configured_target_and_data_error(error);
+            }
+        }
+    }
+
+    // Java: com/google/devtools/build/lib/analysis/producers/ConfiguredTargetAndDataProducer.java:156 ConfiguredTargetAndDataProducer.fetchConfigurationAndPackage
+    fn fetch_configuration_and_package(
+        self: Rc<Self>,
+        tasks: &mut Tasks<'_, 'a>,
+    ) -> Result<Next<'a>, Interrupted> {
+        let Some(configured_target_value) = self.configured_target_value.borrow().clone() else {
+            return done(); // There was a previous error.
+        };
+
+        let configured_target = &configured_target_value.get_configured_target();
+        if let Some(configuration_key) = configured_target.get_configuration_key() {
+            let supplied = self
+                .base_target_prerequisites_supplier
+                .and_then(|supplier| supplier.get_prerequisite_configuration(&configuration_key));
+            let looked_up = supplied.is_none();
+            *self.configuration_value.borrow_mut() = supplied;
+            if looked_up {
+                // `tasks.lookUp(configurationKey, (Consumer<SkyValue>) this)`
+                // Java: com/google/devtools/build/lib/analysis/producers/ConfiguredTargetAndDataProducer.java:196 ConfiguredTargetAndDataProducer.accept
+                let this = self.clone();
+                tasks.look_up_typed(configuration_key, move |value| {
+                    *this.configuration_value.borrow_mut() = Some(value);
+                });
+            }
+        }
+
+        // An alternative to this is to optimistically fetch the package using the label of the
+        // configured target key. However, the actual package may differ when this is an
+        // AliasConfiguredTarget and would need to be refetched.
+        let package_id = configured_target_label(configured_target)
+            .get_package_identifier()
+            .clone();
+        // In incremental builds, it is possible that the package won't be present in the cache.
+        let pkg = self
+            .transitive_state
+            .transitive_state()
+            .get_dependency_package(&package_id);
+        let looked_up = pkg.is_none();
+        *self.pkg.borrow_mut() = pkg;
+        if looked_up {
+            let this = self.clone();
+            tasks.look_up_typed(PackageKey(package_id), move |value| {
+                *this.pkg.borrow_mut() = Some(value.get_package().clone());
+            });
+        }
+        next(move |tasks| self.construct_result(tasks))
+    }
+
+    // Java: com/google/devtools/build/lib/analysis/producers/ConfiguredTargetAndDataProducer.java:208 ConfiguredTargetAndDataProducer.constructResult
+    fn construct_result(
+        self: Rc<Self>,
+        _tasks: &mut Tasks<'_, 'a>,
+    ) -> Result<Next<'a>, Interrupted> {
+        let configured_target_value = self
+            .configured_target_value
+            .borrow()
+            .clone()
+            .expect("a configured target value");
+        let configured_target = &configured_target_value.get_configured_target();
+        let label = configured_target_label(configured_target);
+        let pkg = self
+            .pkg
+            .borrow()
+            .clone()
+            .expect("NullPointerException: pkg");
+        let target = match pkg.get_target(label.get_name()) {
+            Ok(t) => t.clone(),
+            // The package was fetched based on the label of the configured target. Since the
+            // configured target exists, it must have existed in the package when it was created.
+            Err(e) => panic!(
+                "IllegalStateException: Target already verified for {}: {}",
+                label, e
+            ),
+        };
+        let configuration_value = self.configuration_value.borrow().clone();
+        self.sink.accept_configured_target_and_data(
+            ConfiguredTargetAndData::new(
+                configured_target.clone(),
+                target,
+                configuration_value,
+                self.transition_keys.clone(),
+            ),
+            self.output_index,
+        );
+        done()
     }
 }
 
@@ -42,191 +258,69 @@ pub struct ConfiguredTargetAndDataRequest {
 pub type ConfiguredTargetAndDataOutcome =
     Option<Result<ConfiguredTargetAndData, ConfiguredTargetLookupError>>;
 
-/// Looks up configured targets and wraps each with its `Target` and configuration (Java
-/// `ConfiguredTargetAndDataProducer` for each request).
-///
-/// With `base_target_prerequisites_supplier` (aspect evaluation), the configured target and
-/// configuration values are first taken from the graph without a dependency edge, and looked up
-/// only when the supplier has none.
-// Java: com/google/devtools/build/lib/analysis/producers/ConfiguredTargetAndDataProducer.java:103 ConfiguredTargetAndDataProducer.step
+/// The outcomes of the producers of [`produce_configured_targets_and_data`], by output index.
+struct OutcomeSink(RefCell<Vec<ConfiguredTargetAndDataOutcome>>);
+
+impl ConfiguredTargetAndDataSink for OutcomeSink {
+    fn accept_configured_target_and_data(&self, value: ConfiguredTargetAndData, index: usize) {
+        self.0.borrow_mut()[index] = Some(Ok(value));
+    }
+
+    fn accept_configured_target_and_data_error(&self, _error: ConfiguredTargetLookupError) {
+        unreachable!("errors are recorded by `IndexedErrorSink`")
+    }
+}
+
+/// [`OutcomeSink`] for one producer: records its error at its index.
+struct IndexedErrorSink {
+    outcomes: Rc<OutcomeSink>,
+    index: usize,
+}
+
+impl ConfiguredTargetAndDataSink for IndexedErrorSink {
+    fn accept_configured_target_and_data(&self, value: ConfiguredTargetAndData, index: usize) {
+        self.outcomes
+            .accept_configured_target_and_data(value, index);
+    }
+
+    fn accept_configured_target_and_data_error(&self, error: ConfiguredTargetLookupError) {
+        self.outcomes.0.borrow_mut()[self.index] = Some(Err(error));
+    }
+}
+
+/// Runs one `ConfiguredTargetAndDataProducer` per request, enqueued together in request order
+/// (as `ConfigConditionsProducer.step` enqueues them), in one driver over `env`, and returns
+/// each one's outcome in request order: its value, its error, or `None` when it did not finish
+/// (a lookup's value is missing).
+// Java: com/google/devtools/build/lib/analysis/producers/ConfigConditionsProducer.java:92 ConfigConditionsProducer.step
 pub fn produce_configured_targets_and_data(
     env: &mut Environment<'_>,
     requests: &[ConfiguredTargetAndDataRequest],
     transitive_state: &mut TransitiveDependencyState,
     base_target_prerequisites_supplier: Option<&BaseTargetPrerequisitesSupplier>,
 ) -> Result<Vec<ConfiguredTargetAndDataOutcome>, Interrupted> {
-    // `baseTargetPrerequisitesSupplier.getPrerequisite(key)`; null → `tasks.lookUp(key, ...)`.
-    let cached: Vec<Option<Arc<ConfiguredTargetValue>>> = requests
-        .iter()
-        .map(|r| base_target_prerequisites_supplier.and_then(|s| s.get_prerequisite(&r.key)))
-        .collect();
-    let sky_keys: Vec<SkyKey> = requests
-        .iter()
-        .zip(&cached)
-        .filter(|(_, c)| c.is_none())
-        .map(|(r, _)| SkyKey::new(r.key.clone()))
-        .collect();
-    let lookup = env.get_values_and_exceptions(&sky_keys)?;
-
-    // Java: com/google/devtools/build/lib/analysis/producers/ConfiguredTargetAndDataProducer.java:136 ConfiguredTargetAndDataProducer.acceptValueOrException3
-    let mut values: Vec<Option<Result<Arc<ConfiguredTargetValue>, ConfiguredTargetLookupError>>> =
-        Vec::with_capacity(requests.len());
-    for (request, cached) in requests.iter().zip(cached) {
-        let value_or_error = match cached {
-            Some(v) => Ok(Some(v)),
-            None => lookup.get_or_throw_with(&request.key, catch_configured_target_error),
-        };
-        match value_or_error {
-            Ok(Some(value)) => {
-                // Java: ConfiguredTargetAndDataProducer.acceptValue
-                if transitive_state.store_transitive_packages() {
-                    // ConfiguredTargetKey.fromConfiguredTarget(value.getConfiguredTarget())
-                    let lookup_key = value.get_configured_target().unwrap_if_merged();
-                    let key = lookup_key
-                        .get_lookup_key()
-                        .as_any()
-                        .downcast_ref::<ConfiguredTargetKey>()
-                        .expect("ClassCastException: not a ConfiguredTargetKey")
-                        .clone();
-                    transitive_state.update_transitive_packages_of_configured_target(
-                        &key,
-                        value
-                            .get_transitive_packages()
-                            .expect("NullPointerException: transitive packages"),
-                    );
-                }
-                values.push(Some(Ok(value)));
+    let transitive_state = RefCell::new(transitive_state);
+    let outcomes = Rc::new(OutcomeSink(RefCell::new(vec![None; requests.len()])));
+    {
+        let transitive_state: &dyn TransitiveStateCell = &transitive_state;
+        let outcomes = outcomes.clone();
+        let mut driver = Driver::new(state(move |tasks| {
+            for (index, request) in requests.iter().enumerate() {
+                tasks.enqueue(ConfiguredTargetAndDataProducer::new(
+                    request.key.clone(),
+                    request.transition_keys.clone(),
+                    transitive_state,
+                    Rc::new(IndexedErrorSink {
+                        outcomes: outcomes.clone(),
+                        index,
+                    }),
+                    index,
+                    base_target_prerequisites_supplier,
+                ));
             }
-            Ok(None) => values.push(None),
-            Err(error) => {
-                if let ConfiguredTargetLookupError::Creation(e) = &error {
-                    transitive_state.add_transitive_causes(e.get_root_causes());
-                }
-                values.push(Some(Err(error)));
-            }
-        }
+            done()
+        }));
+        driver.drive(env)?;
     }
-
-    // Java: com/google/devtools/build/lib/analysis/producers/ConfiguredTargetAndDataProducer.java:158 ConfiguredTargetAndDataProducer.fetchConfigurationAndPackage
-    let mut configuration_keys: IndexMap<BuildConfigurationKey, ()> = IndexMap::new();
-    let mut supplied_configurations: IndexMap<BuildConfigurationKey, Arc<BuildConfigurationValue>> =
-        IndexMap::new();
-    let mut package_keys: IndexMap<PackageIdentifier, ()> = IndexMap::new();
-    let mut existing_packages: IndexMap<PackageIdentifier, Arc<Package>> = IndexMap::new();
-    for value in values.iter().flatten().flatten() {
-        let configured_target = value.get_configured_target();
-        if let Some(configuration_key) = configured_target.get_configuration_key() {
-            // `baseTargetPrerequisitesSupplier.getPrerequisiteConfiguration(configurationKey)`;
-            // null → `tasks.lookUp(configurationKey, this)`.
-            match base_target_prerequisites_supplier
-                .and_then(|s| s.get_prerequisite_configuration(&configuration_key))
-            {
-                Some(c) => {
-                    supplied_configurations.insert(configuration_key, c);
-                }
-                None => {
-                    configuration_keys.insert(configuration_key, ());
-                }
-            }
-        }
-        // An alternative to this is to optimistically fetch the package using the label of the
-        // configured target key. However, the actual package may differ when this is an
-        // AliasConfiguredTarget and would need to be refetched.
-        let package_id = configured_target_label(configured_target)
-            .get_package_identifier()
-            .clone();
-        // `this.pkg = transitiveState.getDependencyPackage(packageId)`; null →
-        // `tasks.lookUp(packageId, this)`. In incremental builds, it is possible that the package
-        // won't be present in the cache.
-        match transitive_state.get_dependency_package(&package_id) {
-            Some(pkg) => {
-                existing_packages.insert(package_id, pkg);
-            }
-            None => {
-                package_keys.insert(package_id, ());
-            }
-        }
-    }
-    let mut dep_keys: Vec<SkyKey> = Vec::new();
-    for k in configuration_keys.keys() {
-        dep_keys.push(SkyKey::new(k.clone()));
-    }
-    for p in package_keys.keys() {
-        dep_keys.push(SkyKey::new(PackageKey(p.clone())));
-    }
-    let deps = env.get_values_and_exceptions(&dep_keys)?;
-    let configurations: IndexMap<BuildConfigurationKey, Option<Arc<BuildConfigurationValue>>> =
-        configuration_keys
-            .keys()
-            .map(|k| (k.clone(), deps.get_typed(k)))
-            .collect();
-    let mut packages: IndexMap<PackageIdentifier, Option<Arc<Package>>> = package_keys
-        .keys()
-        .map(|p| {
-            (
-                p.clone(),
-                deps.get_typed(&PackageKey(p.clone()))
-                    .map(|v| v.get_package().clone()),
-            )
-        })
-        .collect();
-    for (id, pkg) in existing_packages {
-        packages.insert(id, Some(pkg));
-    }
-
-    // Java: com/google/devtools/build/lib/analysis/producers/ConfiguredTargetAndDataProducer.java:213 ConfiguredTargetAndDataProducer.constructResult
-    let mut outcomes = Vec::with_capacity(requests.len());
-    for (request, value) in requests.iter().zip(values) {
-        let value = match value {
-            None => {
-                outcomes.push(None);
-                continue;
-            }
-            Some(Err(e)) => {
-                outcomes.push(Some(Err(e)));
-                continue;
-            }
-            Some(Ok(v)) => v,
-        };
-        let configured_target = value.get_configured_target();
-        let configuration_value = match configured_target.get_configuration_key() {
-            None => None,
-            Some(k) => match supplied_configurations
-                .get(&k)
-                .cloned()
-                .or_else(|| configurations.get(&k).cloned().flatten())
-            {
-                Some(c) => Some(c),
-                None => {
-                    outcomes.push(None);
-                    continue;
-                }
-            },
-        };
-        let label = configured_target_label(configured_target);
-        let Some(pkg) = packages
-            .get(label.get_package_identifier())
-            .cloned()
-            .flatten()
-        else {
-            outcomes.push(None);
-            continue;
-        };
-        let target = match pkg.get_target(label.get_name()) {
-            Ok(t) => t.clone(),
-            // The package was fetched based on the label of the configured target. Since the
-            // configured target exists, it must have existed in the package when it was created.
-            Err(e) => panic!(
-                "IllegalStateException: Target already verified for {}: {}",
-                label, e
-            ),
-        };
-        outcomes.push(Some(Ok(ConfiguredTargetAndData::new(
-            configured_target.clone(),
-            target,
-            configuration_value,
-            request.transition_keys.clone(),
-        ))));
-    }
-    Ok(outcomes)
+    Ok(std::mem::take(&mut *outcomes.0.borrow_mut()))
 }

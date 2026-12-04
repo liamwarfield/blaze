@@ -763,6 +763,12 @@ impl<'v> Value<'v> {
         self.invoke(&params, eval)
     }
 
+    /// BLAZE PATCH 0092: Java's `Starlark.getStarlarkCallable` accepts this value: its type
+    /// implements `invoke` and the value is one it serves (`StarlarkValue::java_is_callable`).
+    pub fn java_is_callable(self) -> bool { // BLAZE PATCH 0092
+        self.vtable().starlark_value.HAS_invoke && self.get_ref().java_is_callable() // BLAZE PATCH 0092
+    } // BLAZE PATCH 0092
+
     fn check_callable(self) -> crate::Result<()> {
         if !self.vtable().starlark_value.HAS_invoke {
             return Err(value_error!(

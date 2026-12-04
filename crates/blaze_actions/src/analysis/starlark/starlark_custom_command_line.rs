@@ -68,7 +68,7 @@ use crate::actions::command_line::{self, ArgChunk, CommandLine, CommandLineRef};
 use crate::actions::path_mapper::{FileRoot, NOOP, OutputPathsMode, PathMapper, for_action_key};
 use crate::actions::single_string_arg_formatter;
 
-use super::starlark_file::{StarlarkFile, StarlarkFileRoot};
+use super::starlark_file::{StarlarkFile, alloc_file_root, unpack_file_root};
 
 // ---------------------------------------------------------------------------------------------
 // Values
@@ -207,8 +207,8 @@ impl From<FileRoot> for ArgValue {
 
 impl ArgValue {
     /// Converts a Starlark value of a frozen `Args` (or any value reachable from `owner`'s
-    /// heap) into a command line value. `v` must be frozen unless it is a string, `File`, `Label`
-    /// or `root`.
+    /// heap) into a command line value. `v` must be frozen unless it is a string, `File`, `Label`,
+    /// `root` or `mapped_root`.
     pub fn from_frozen_value(owner: &OwnedFrozenValue, v: Value) -> ArgValue {
         if let Some(s) = v.unpack_str() {
             return ArgValue::String(s.to_owned());
@@ -219,8 +219,8 @@ impl ArgValue {
         if let Some(l) = v.downcast_ref::<LabelValue>() {
             return ArgValue::Label(l.0.clone());
         }
-        if let Some(r) = v.downcast_ref::<StarlarkFileRoot>() {
-            return ArgValue::FileRoot(r.0.clone());
+        if let Some(r) = unpack_file_root(v) {
+            return ArgValue::FileRoot(r);
         }
         let fv = v
             .unpack_frozen()
@@ -234,7 +234,7 @@ impl ArgValue {
             ArgValue::String(s) => heap.alloc_str(s).to_value(),
             ArgValue::Artifact(a) => heap.alloc(StarlarkFile(a.clone())),
             ArgValue::Label(l) => heap.alloc(LabelValue(l.clone())),
-            ArgValue::FileRoot(r) => heap.alloc(StarlarkFileRoot(r.clone())),
+            ArgValue::FileRoot(r) => alloc_file_root(heap, r.clone()),
             ArgValue::Starlark(o) => frozen_into(module, &o.value),
         }
     }

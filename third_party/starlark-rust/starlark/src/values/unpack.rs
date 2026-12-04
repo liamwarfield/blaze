@@ -459,7 +459,7 @@ pub fn java_param_accepts<'v>(
         "iterable" | "Iterable" => matches!(ty, "list" | "tuple" | "dict" | "set" | "range"), // BLAZE PATCH 0062 (round 3)
         // BLAZE PATCH 0062 (round 3): every Starlark value but Java's `String` and `Boolean`.
         "StarlarkValue" => ty != "string" && ty != "bool", // BLAZE PATCH 0062 (round 3)
-        "callable" => v.vtable().starlark_value.HAS_invoke,
+        "callable" => v.java_is_callable(), // BLAZE PATCH 0092
         "unknown" | "Object" => true,
         // BLAZE PATCH 0062 (round 2): a Java interface is not a Starlark type name: every class
         // implementing `CqueryNode` (the configured target classes) has the type `Target`.
@@ -594,4 +594,13 @@ pub(crate) fn java_check_callable_or_none<'v>(
 pub fn bazel_argument_binding_error(message: String) -> crate::Error {
     crate::Error::new_value(crate::eval::runtime::java_call::JavaArgBinding(message))
 }
+
+/// BLAZE PATCH 0092: Java's "'T' object is not callable" (`Starlark.getStarlarkCallable`) for a
+/// value of type `type_name` whose `invoke` refuses it (`StarlarkValue::java_is_callable`
+/// false): raised before the callee is entered, at the frame's location (patch 0083).
+pub fn java_not_callable_error(type_name: &str) -> crate::Error { // BLAZE PATCH 0092
+    crate::Error::new_value(crate::eval::runtime::java_call::JavaNotCallable(format!( // BLAZE PATCH 0092
+        "'{type_name}' object is not callable" // BLAZE PATCH 0092
+    ))) // BLAZE PATCH 0092
+} // BLAZE PATCH 0092
 

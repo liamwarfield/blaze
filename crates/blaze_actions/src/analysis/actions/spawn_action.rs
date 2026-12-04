@@ -898,6 +898,20 @@ impl SpawnActionBuilder {
         b
     }
 
+    /// A copy of the builder, its command lines, exec group and `StarlarkAction.Builder` fields
+    /// included: building the copy leaves this builder as it is.
+    ///
+    /// PORT: Blaze-only. `ctx.created_actions()` reads an action that is still pending (its
+    /// `Args` are built after the implementation returns); it builds the view from a copy, so the
+    /// action registered later is the one it would be without the call.
+    pub fn copy_for_view(&self) -> SpawnActionBuilder {
+        let mut b = SpawnActionBuilder::from_builder(self);
+        b.execute_unconditionally = self.execute_unconditionally;
+        b.exec_group = self.exec_group.clone();
+        b.starlark = self.starlark.clone();
+        b
+    }
+
     /// The exec group whose action owner `build(context)` uses.
     pub fn get_exec_group(&self) -> &str {
         &self.exec_group

@@ -680,6 +680,14 @@ pub trait StarlarkValue<'v>:
         None // BLAZE PATCH 0066
     } // BLAZE PATCH 0066
 
+    /// BLAZE PATCH 0092: whether Java's `Starlark.getStarlarkCallable` accepts this value (a
+    /// `StarlarkCallable`, or a class with a `selfCall` method), for a type whose `invoke` serves
+    /// only some of its values (Bazel's builtin providers without `selfCall`). Default: callable
+    /// when the type implements `invoke`.
+    fn java_is_callable(&self) -> bool { // BLAZE PATCH 0092
+        true // BLAZE PATCH 0092
+    } // BLAZE PATCH 0092
+
     /// BLAZE PATCH 0068: the entries of a native value that Java implements as a `Map` without // BLAZE PATCH 0068
     /// being a `Dict` (Bazel's `existing_rule` views). Java's `dict(m)`, `d.update(m)`, `f(**m)`, // BLAZE PATCH 0068
     /// `m | m`, `d |= m` and the set methods accept any `Map`. Default: not a map. // BLAZE PATCH 0068

@@ -201,7 +201,8 @@ impl<T: PartialEq + Send + Sync + 'static> Precomputed<T> {
         }
     }
 
-    fn downcast(&self, value: &PrecomputedValue) -> Arc<T> {
+    /// The variable's value in a `PrecomputedValue` (Java: `(T) ((PrecomputedValue) val).get()`).
+    pub fn downcast(&self, value: &PrecomputedValue) -> Arc<T> {
         value.value.clone().downcast::<T>().unwrap_or_else(|_| {
             panic!(
                 "ClassCastException: precomputed value {:?} is not a {}",

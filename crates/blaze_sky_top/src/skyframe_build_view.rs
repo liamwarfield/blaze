@@ -203,6 +203,18 @@ impl From<ViewCreationFailedException> for ConfigureTargetsError {
 /// `AnalysisPhaseRunner` from the request) because `BuildView.update`'s options do not carry it
 /// yet. `eventBus` is the event handler (`post`); `bugReporter` and `executors` have no port.
 // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:400 SkyframeBuildView.configureTargets
+/// `AnalysisGraphStatsEvent`: the build graph metrics of the analysis's conflict check.
+///
+/// PORT: Java's class is in `lib/actions`; its one subscriber is the metrics collector
+/// (blaze_runtime commands/bep.rs).
+// Java: com/google/devtools/build/lib/actions/AnalysisGraphStatsEvent.java:23 AnalysisGraphStatsEvent
+#[derive(Debug)]
+pub struct AnalysisGraphStatsEvent {
+    pub build_graph_metrics: BuildGraphMetrics,
+}
+
+impl blaze_events::Postable for AnalysisGraphStatsEvent {}
+
 pub fn configure_targets(
     skyframe_executor: &SkyframeExecutor,
     event_handler: Arc<dyn ExtendedEventHandler>,
@@ -264,8 +276,13 @@ pub fn configure_targets(
         )?;
         let mut metrics = analysis_traversal_result.get_metrics();
         metrics.output_artifact_count = conflicts_and_stats.output_artifact_count();
-        // PORT: Java posts `new AnalysisGraphStatsEvent(buildGraphMetrics)` on the event bus;
-        // the metrics travel in the result to their one subscriber (the metrics collector).
+        // eventBus.post(new AnalysisGraphStatsEvent(buildGraphMetrics)): posted here, before an
+        // action conflict can end the analysis (its subscriber, the metrics collector, fills
+        // `buildGraphMetrics` also for a build that fails on a conflict).
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:454 SkyframeBuildView.configureTargets
+        event_handler.post(Arc::new(AnalysisGraphStatsEvent {
+            build_graph_metrics: metrics.clone(),
+        }));
         build_graph_metrics = Some(metrics);
         inter_target_conflicts = conflicts_and_stats.conflicts().clone();
         skyframe_executor
@@ -363,6 +380,7 @@ pub fn configure_targets(
         // Report an AnalysisFailureEvent to BEP for the top-level targets with discoverable
         // action conflicts, then finally throw if evaluation is --nokeep_going.
         for action_lookup_key in &ct_and_aspect_keys {
+            eprintln!("EXEC6DEBUG key {} error_free {} conflicts {:?}", action_lookup_key, top_level_action_conflict_report.is_error_free(action_lookup_key), action_conflicts.entries().map(|(a, _)| a.pretty_print()).collect::<Vec<_>>());
             if !top_level_action_conflict_report.is_error_free(action_lookup_key) {
                 let Some(conflict_exception) =
                     top_level_action_conflict_report.get_conflict_exception(action_lookup_key)
@@ -1141,6 +1159,9 @@ pub struct MergedAnalysisAndExecutionArgs<'a> {
     /// `skyframeExecutor.tracksStateForIncrementality()` (the command's
     /// `decideKeepIncrementalState`).
     pub tracks_state_for_incrementality: bool,
+    /// `viewOptions.discardAnalysisCache` (`BuildView.update` passes `discardAnalysisCache ||
+    /// !tracksStateForIncrementality()` as `shouldDiscardAnalysisCache`).
+    pub discard_analysis_cache: bool,
 }
 
 /// What `analyzeAndExecuteTargets` throws.
@@ -1400,8 +1421,19 @@ pub fn analyze_and_execute_targets(
         let analysis_phase_complete_stats = analysis_phase_complete_stats.clone();
         let build_graph_metrics = build_graph_metrics.clone();
         let syscall_cache = skyframe_executor.get_syscall_cache();
+        // Java: com/google/devtools/build/lib/analysis/BuildView.java:413 BuildView.update
+        let should_discard_analysis_cache =
+            args.discard_analysis_cache || !args.tracks_state_for_incrementality;
+        let tracks_state_for_incrementality = args.tracks_state_for_incrementality;
+        // The callback runs while the evaluation holds the evaluator; a weak reference keeps the
+        // watcher from holding the graph.
+        let evaluator = Arc::downgrade(skyframe_executor.get_evaluator());
         Box::new(move || {
             analysis_finished_callback(
+                should_discard_analysis_cache.then(|| ClearAnalysisCache {
+                    evaluator: evaluator.clone(),
+                    tracks_state_for_incrementality,
+                }),
                 should_clear_syscall_cache.then_some(&*syscall_cache),
                 event_handler.as_ref(),
                 &build_result_listener,
@@ -1431,27 +1463,9 @@ pub fn analyze_and_execute_targets(
             },
         );
     // PORT: blocking engine. Java's queued execution tasks never run when the analysis of a
-    // top-level key never concludes (its evaluation quiesces without the go-ahead); the
-    // stalled computations are let go once every key still expected has ended its evaluation
-    // without concluding (see blaze_skyframe::stall_gate).
-    {
-        let watcher = Arc::downgrade(&auto_closeable_watcher);
-        let gate = Arc::downgrade(&stall_gate);
-        let finished: parking_lot::Mutex<HashSet<BuildDriverKey>> =
-            parking_lot::Mutex::new(HashSet::new());
-        stall_gate.set_root_finished_observer(Box::new(move |root| {
-            let Some(key) = root.downcast::<BuildDriverKey>() else {
-                return;
-            };
-            let mut finished = finished.lock();
-            finished.insert(key.clone());
-            if let (Some(watcher), Some(gate)) = (watcher.upgrade(), gate.upgrade())
-                && watcher.expected_keys_all_ended_without_go_ahead(&finished)
-            {
-                gate.release_without_go_ahead();
-            }
-        }));
-    }
+    // top-level key never concludes (its evaluation quiesces without the go-ahead); the engine
+    // lets the stalled computations go when the evaluation is quiescent (see
+    // blaze_skyframe::stall_gate).
     let watched_event_handler: Arc<dyn ExtendedEventHandler> = auto_closeable_watcher;
 
     // try { ... } finally { clearExecutionStatesSkymeld }
@@ -1730,17 +1744,20 @@ impl blaze_events::Postable for AnalysisPhaseCompleteStatsEvent {}
 /// (`build_graph_metrics`, `analysis_phase_complete_stats`); the `AnalysisPhaseCompleteEvent`
 /// itself (the UI's) is posted here.
 ///
-/// PORT: `if (shouldDiscardAnalysisCache) clearAnalysisCache(...)`: the observable effects of
-/// `clearAnalysisCache` (`skyframeAnalysisWasDiscarded` and `lastAnalysisDiscarded`, which make
-/// the next build print "--discard_analysis_cache was used in the previous build, discarding
-/// analysis cache." and analyse again) are set when the command gives its graph back
-/// (`SkyframeIncrementalState::put_back`, crate::incremental); with one graph per command there
-/// is no next build on the graph. The values themselves are not cleared mid-build: that is
-/// Java's heap optimization (DiscardType `ANALYSIS_REFS_ONLY` / `ALL`), and the next command
-/// deletes the same nodes. `enableAnalysis(false)` has no port.
+/// `if (shouldDiscardAnalysisCache) clearAnalysisCache(...)`: the values are cleared here
+/// (`crate::skyframe_executor::clear_analysis_cache`); the flags that make the next build
+/// discard the analysis cache (`skyframeAnalysisWasDiscarded`, `lastAnalysisDiscarded`) are set
+/// when the command gives its graph back (`SkyframeIncrementalState::put_back`).
 // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:910 SkyframeBuildView.analysisFinishedCallback
 #[allow(clippy::too_many_arguments)]
+/// `shouldDiscardAnalysisCache`, with what `clearAnalysisCache` needs.
+struct ClearAnalysisCache {
+    evaluator: std::sync::Weak<blaze_skyframe::Evaluator>,
+    tracks_state_for_incrementality: bool,
+}
+
 fn analysis_finished_callback(
+    should_discard_analysis_cache: Option<ClearAnalysisCache>,
     // `shouldClearSyscallCache ? skyframeExecutor's syscall cache : none`.
     clear_syscall_cache: Option<&dyn blaze_vfs::syscall_cache::SyscallCache>,
     event_bus: &dyn ExtendedEventHandler,
@@ -1775,6 +1792,24 @@ fn analysis_finished_callback(
         }
         // eventBus.post(new AnalysisGraphStatsEvent(buildGraphMetricsBuilder.build()))
         *build_graph_metrics.lock() = Some(build_graph_metrics_builder);
+    }
+
+    if let Some(clear) = should_discard_analysis_cache {
+        let aspect_keys: Vec<AspectKey> = build_result_listener
+            .get_analyzed_aspects()
+            .keys()
+            .cloned()
+            .collect();
+        if let Some(evaluator) = clear.evaluator.upgrade() {
+            // clearAnalysisCache(buildResultListener.getAnalyzedTargets(),
+            //     buildResultListener.getAnalyzedAspects().keySet())
+            crate::skyframe_executor::clear_analysis_cache(
+                &evaluator,
+                &build_result_listener.get_analyzed_targets(),
+                &aspect_keys,
+                clear.tracks_state_for_incrementality,
+            );
+        }
     }
 
     // At this point, it's safe to clear objects related to action conflict checking.

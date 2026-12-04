@@ -132,8 +132,13 @@ fn an_aborting_evaluation_lets_the_stalled_key_go_without_running_it() {
 // Evaluations that must end although no go-ahead comes (review of incremental builds round 3,
 // S1-F: a server's second build with the same `--invocation_id` hung in `StallGate::wait`).
 
-/// Runs `f` on a thread and fails the test if it has not returned after `seconds`.
+/// Runs `f` on a thread and fails the test if it has not returned after `seconds`. The stall
+/// gate's watchdog is lowered below `seconds`, so that a gate waiter of a hung evaluation panics
+/// with the evaluation's activity first; at the timeout the activity of every evaluation of the
+/// process after its last transition and the stacks of all threads (`eu-stack`) are printed.
 fn within<T: Send + 'static>(seconds: u64, f: impl FnOnce() -> T + Send + 'static) -> T {
+    *crate::evaluator::WATCHDOG_FOR_TESTING.lock() =
+        Some(Duration::from_secs(seconds.saturating_sub(15).max(1)));
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = tx.send(f());
@@ -141,6 +146,23 @@ fn within<T: Send + 'static>(seconds: u64, f: impl FnOnce() -> T + Send + 'stati
     match rx.recv_timeout(Duration::from_secs(seconds)) {
         Ok(v) => v,
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            let activity: Vec<String> = crate::evaluator::ACTIVITY_FOR_TESTING
+                .lock()
+                .values()
+                .cloned()
+                .collect();
+            eprintln!("STALL-GATE-HANG activity:\n{}", activity.join("\n"));
+            match std::process::Command::new("eu-stack")
+                .args(["-p", &std::process::id().to_string()])
+                .output()
+            {
+                Ok(out) => eprintln!(
+                    "STALL-GATE-HANG stacks:\n{}{}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                ),
+                Err(e) => eprintln!("STALL-GATE-HANG eu-stack: {e}"),
+            }
             panic!("the evaluation did not end within {seconds} s")
         }
         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
@@ -488,4 +510,186 @@ fn a_released_stallable_key_ends_a_direct_requester_not_done() {
     assert_eq!(runs, 0);
     assert!(r.get(&Requester(1)).is_none());
     assert!(!r.has_error());
+}
+
+// -------------------------------------------------------------------------------------------
+// A stalled thread's roots are taken by a root worker that the stalled thread does not join
+// (exec-6, hang of this module under load: the stalled thread joined the thread it had handed
+// its roots to before it published the stalled key's outcome; a handed-on root that needed the
+// key waited for that outcome, the stalled thread for the root's thread).
+
+/// With one root worker, `Requester(0)` stalls on `Stalled(0)` while `Requester(1)` is still
+/// queued, so the roots go to another worker, which asks for `Stalled(0)` too and waits for its
+/// owner. No go-ahead comes: the key is let go undone, both requesters end not done. (Without
+/// `keep_going` and with a done root `Input("id")`, as `released_stallable_key_evaluation`: the
+/// evaluation ends without the cycle check of undone roots, and with a result.)
+#[test]
+fn a_handed_on_root_that_needs_the_released_stalled_key_ends() {
+    let stalled_runs = Arc::new(AtomicUsize::new(0));
+    let runs = stalled_runs.clone();
+    let (r, state) = within(60, move || {
+        let ev = EvaluatorBuilder::new()
+            .typed_function::<Requester, _>(|_, env| {
+                let Some(v) = env.get_value(Stalled(0))? else {
+                    return Ok(None);
+                };
+                Ok(Some((*v).clone()))
+            })
+            .typed_function::<Stalled, _>(move |_, _| {
+                runs.fetch_add(1, Ordering::SeqCst);
+                Ok(Some("ran".to_owned()))
+            })
+            .inject(Input("id"), "u".to_owned())
+            .build();
+        let gate = StallGate::new();
+        let ctx = EvaluationContext {
+            keep_going: false,
+            parallelism: 1,
+            stall_gate: Some(gate.clone()),
+            ..EvaluationContext::default()
+        };
+        let r = ev
+            .evaluate(
+                &[
+                    SkyKey::new(Requester(0)),
+                    SkyKey::new(Requester(1)),
+                    SkyKey::new(Input("id")),
+                ],
+                &ctx,
+            )
+            .unwrap();
+        (r, gate.state())
+    });
+    assert_eq!(state, StallGateState::Released);
+    assert_eq!(stalled_runs.load(Ordering::SeqCst), 0);
+    assert!(r.get(&Requester(0)).is_none());
+    assert!(r.get(&Requester(1)).is_none());
+    assert!(!r.has_error());
+    assert_eq!(
+        r.get(&Input("id")).map(|v| (*v).clone()).as_deref(),
+        Some("u")
+    );
+}
+
+/// As above, but the handed-on root gives the go-ahead before it asks for the stalled key: the
+/// key runs once, and both roots get its value. (A root that needs a key on the stalled thread's
+/// stack, here `Root(0)` itself through `Root(2)`, is served the same way.)
+#[test]
+fn a_handed_on_root_gets_the_stalled_key_after_its_go_ahead() {
+    let stalled_runs = Arc::new(AtomicUsize::new(0));
+    let runs = stalled_runs.clone();
+    let gate = StallGate::new();
+    let g = gate.clone();
+    let values = within(60, move || {
+        let ev = EvaluatorBuilder::new()
+            .typed_function::<Root, _>({
+                let gate = g.clone();
+                move |k, env| match k.0 {
+                    0 => {
+                        let Some(v) = env.get_value(Stalled(0))? else {
+                            return Ok(None);
+                        };
+                        Ok(Some((*v).clone()))
+                    }
+                    1 => {
+                        gate.go_ahead();
+                        let Some(v) = env.get_value(Stalled(0))? else {
+                            return Ok(None);
+                        };
+                        Ok(Some((*v).clone()))
+                    }
+                    _ => {
+                        let Some(v) = env.get_value(Root(0))? else {
+                            return Ok(None);
+                        };
+                        Ok(Some(format!("via root 0: {v}")))
+                    }
+                }
+            })
+            .typed_function::<Stalled, _>(move |_, _| {
+                runs.fetch_add(1, Ordering::SeqCst);
+                Ok(Some("stalled".to_owned()))
+            })
+            .build();
+        let ctx = EvaluationContext {
+            keep_going: true,
+            parallelism: 1,
+            stall_gate: Some(g.clone()),
+            ..EvaluationContext::default()
+        };
+        let r = ev
+            .evaluate(
+                &[
+                    SkyKey::new(Root(0)),
+                    SkyKey::new(Root(2)),
+                    SkyKey::new(Root(1)),
+                ],
+                &ctx,
+            )
+            .unwrap();
+        [0, 1, 2].map(|i| r.get(&Root(i)).map(|v| (*v).clone()))
+    });
+    assert_eq!(gate.state(), StallGateState::Open);
+    assert_eq!(stalled_runs.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        values,
+        [
+            Some("stalled".to_owned()),
+            Some("stalled".to_owned()),
+            Some("via root 0: stalled".to_owned())
+        ]
+    );
+}
+
+/// The watchdog (review of incremental builds round 4, S4): a gate waiter that sees no progress
+/// for the watchdog's time although the evaluation is not quiescent (here `Root(1)` sleeps
+/// without finishing any node) crashes the evaluation instead of panicking on its own thread: the
+/// stalled key ends `Aborted` with an outcome, `Root(0)`'s thread is not left waiting, and
+/// `evaluate` rethrows the crash with the activity.
+#[test]
+fn the_watchdog_crashes_the_evaluation_and_ends_the_stalled_key() {
+    let stalled_runs = Arc::new(AtomicUsize::new(0));
+    let runs = stalled_runs.clone();
+    let message = within(60, move || {
+        let ev = EvaluatorBuilder::new()
+            .typed_function::<Root, _>(|k, env| match k.0 {
+                0 => {
+                    let Some(v) = env.get_value(Stalled(0))? else {
+                        return Ok(None);
+                    };
+                    Ok(Some((*v).clone()))
+                }
+                _ => {
+                    std::thread::sleep(Duration::from_secs(3));
+                    Ok(Some("slow".to_owned()))
+                }
+            })
+            .typed_function::<Stalled, _>(move |_, _| {
+                runs.fetch_add(1, Ordering::SeqCst);
+                Ok(Some("ran".to_owned()))
+            })
+            .build();
+        let gate = StallGate::new();
+        *gate.watchdog_for_testing.lock() = Some(Duration::from_millis(500));
+        let ctx = EvaluationContext {
+            keep_going: false,
+            parallelism: 2,
+            stall_gate: Some(gate),
+            ..EvaluationContext::default()
+        };
+        let crash = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ev.evaluate(&[SkyKey::new(Root(0)), SkyKey::new(Root(1))], &ctx)
+        }))
+        .expect_err("the evaluation must rethrow the watchdog's crash");
+        crash
+            .downcast_ref::<String>()
+            .cloned()
+            .unwrap_or_else(|| "<not a string>".to_owned())
+    });
+    assert!(
+        message
+            .contains("stall gate: no progress for 500ms although the evaluation is not quiescent"),
+        "{message}"
+    );
+    assert_eq!(stalled_runs.load(Ordering::SeqCst), 0);
 }

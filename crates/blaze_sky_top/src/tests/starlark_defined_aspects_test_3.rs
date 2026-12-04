@@ -4134,8 +4134,8 @@ simple_label_writing_aspect = aspect(
 
     // But the providers should be the same.
     assert_provider_maps_equal(
-        aspect_value.get_providers(),
-        aspect_on_alias_value.get_providers(),
+        &aspect_value.get_providers(),
+        &aspect_on_alias_value.get_providers(),
     );
 }
 

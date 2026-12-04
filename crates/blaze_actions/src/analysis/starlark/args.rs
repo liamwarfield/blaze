@@ -45,7 +45,7 @@ use crate::actions::parameter_file::ParameterFileType;
 use crate::actions::single_string_arg_formatter;
 
 use super::starlark_custom_command_line::{self, ArgValue, VectorArgBuilder};
-use super::starlark_file::{StarlarkFile, StarlarkFileRoot};
+use super::starlark_file::{StarlarkFile, unpack_file_root};
 
 fn err(msg: impl Into<String>) -> starlark::Error {
     let msg: String = msg.into();
@@ -721,78 +721,8 @@ fn build_command_line<'v, V>(
 // Java: com/google/devtools/build/lib/analysis/starlark/Args.java:73 Args.debugPrint
 // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:1125 StarlarkCustomCommandLine.applyMapEach
 fn args_debug_print<'v>(v: Value<'v>, eval: &mut starlark::eval::Evaluator<'v, '_, '_>) -> String {
-    /// A frozen value of a heap the printing thread keeps alive, as the command line's owned
-    /// value.
-    fn borrowed_frozen(fv: FrozenValue) -> OwnedFrozenValue {
-        // SAFETY: `fv` is reachable from the printing thread, whose heap keeps `fv`'s heap alive
-        // until the call ends; the command line built here does not outlive the call.
-        unsafe { OwnedFrozenValue::new(starlark::values::FrozenHeap::new().into_ref(), fv) }
-    }
     let command_line = if let Some(a) = v.downcast_ref::<MutableArgs>() {
-        let mut state = a.state.borrow().clone();
-        for item in &mut state.items {
-            let ArgsItem::AddVector(vector) = item else {
-                continue;
-            };
-            let Some(map_fn) = vector.map_each.take() else {
-                continue;
-            };
-            let original_values: Vec<Value<'v>> = match &vector.values {
-                VectorValues::List(values) => values.clone(),
-                VectorValues::Depset { depset, .. } => Depset::from_value(*depset)
-                    .expect("depset")
-                    .to_list()
-                    .unwrap_or_default(),
-            };
-            match apply_map_each_in_thread(map_fn, &original_values, eval) {
-                Ok(mapped) => {
-                    vector.values = VectorValues::List(
-                        mapped
-                            .iter()
-                            .map(|s| eval.heap().alloc_str(s).to_value())
-                            .collect(),
-                    );
-                }
-                // A CommandLineExpansionException thrown in the loop keeps its message.
-                Err(MapEachError::Expansion(message)) => {
-                    return format!("Cannot expand command line: {message}");
-                }
-                // An EvalException: errorMessage(e.getMessageWithStack(), loc, e.getCause()).
-                Err(MapEachError::Eval(message)) => {
-                    return format!(
-                        "Cannot expand command line: {}",
-                        starlark_custom_command_line::error_message(
-                            &message,
-                            Some(&vector.location),
-                            None
-                        )
-                    );
-                }
-            }
-        }
-        build_command_line(
-            &state,
-            &|v: &Value<'v>| *v,
-            &|v: Value<'v>| {
-                if let Some(s) = v.unpack_str() {
-                    ArgValue::String(s.to_owned())
-                } else if let Some(f) = v.downcast_ref::<StarlarkFile>() {
-                    ArgValue::Artifact(f.0.clone())
-                } else if let Some(l) = v.downcast_ref::<LabelValue>() {
-                    ArgValue::Label(l.0.clone())
-                } else if let Some(r) = v.downcast_ref::<StarlarkFileRoot>() {
-                    ArgValue::FileRoot(r.0.clone())
-                } else if let Some(fv) = v.unpack_frozen() {
-                    ArgValue::Starlark(starlark_custom_command_line::StarlarkObject::new(
-                        borrowed_frozen(fv),
-                    ))
-                } else {
-                    ArgValue::String(starlark_custom_command_line::java_to_string(v))
-                }
-            },
-            &|_: &Value<'v>| unreachable!("map_each functions were applied above"),
-            None,
-        )
+        a.build_unfrozen(eval, None)
     } else if let Some(a) = v.downcast_ref::<FrozenMutableArgs>() {
         // The frozen values outlive this call: `v` is on a heap the printing thread holds.
         let owner = v.unpack_frozen().map(|fv| {
@@ -819,6 +749,16 @@ fn args_debug_print<'v>(v: Value<'v>, eval: &mut starlark::eval::Evaluator<'v, '
     }
 }
 
+/// The print handler of the transient thread of `map_each` (Java: `thread.setPrintHandler((th,
+/// msg) -> {})`).
+struct DroppedPrints;
+
+impl blaze_starlark::thread::StarlarkEvents for DroppedPrints {
+    fn debug(&self, _location: Option<&blaze_starlark::Location>, _message: &str) {}
+
+    fn warn(&self, _location: Option<&blaze_starlark::Location>, _message: &str) {}
+}
+
 /// How [`apply_map_each_in_thread`] failed: a `CommandLineExpansionException` thrown by the loop
 /// (its message), or an `EvalException` of the call (its message with the call stack), which
 /// `applyMapEach` rethrows through `errorMessage`.
@@ -836,14 +776,26 @@ fn apply_map_each_in_thread<'v>(
     original_values: &[Value<'v>],
     eval: &mut starlark::eval::Evaluator<'v, '_, '_>,
 ) -> Result<Vec<String>, MapEachError> {
-    // Java runs map_each in a transient thread: its stack starts at the function. The error's
-    // stack also has the frame of the native code that calls the function (the printer's
-    // builtin), which the evaluator's stack, read from inside it, does not list.
-    let outer_frames = eval.call_stack().frames.len() + 1;
+    // Java runs map_each in a transient thread (StarlarkThread.createTransient, prints dropped):
+    // a second evaluator over the same module, so the values of `eval`'s heap can be passed, with
+    // its own (empty) call stack and a thread whose prints go nowhere.
+    let semantics = blaze_starlark::ThreadContext::get(eval)
+        .map(|c| c.semantics.clone())
+        .unwrap_or_else(|_| Arc::new(blaze_starlark::StarlarkSemantics::default()));
+    let thread = blaze_starlark::ThreadContext::new(
+        blaze_starlark::Phase::Other,
+        semantics,
+        Arc::new(DroppedPrints),
+    );
+    let mut transient = blaze_starlark::eval::new_evaluator(
+        eval.module(),
+        &thread,
+        blaze_starlark::eval::EvaluationKind::Calls,
+        None,
+    );
+    let eval = &mut transient;
     let eval_error = |e: starlark::Error| {
-        MapEachError::Eval(
-            blaze_starlark::EvalError::from_starlark_below(&e, outer_frames).message_with_stack(),
-        )
+        MapEachError::Eval(blaze_starlark::EvalError::from_starlark(&e).message_with_stack())
     };
     let mut out = Vec::new();
     // We create a list that we reuse for the args to map_each
@@ -882,6 +834,123 @@ fn apply_map_each_in_thread<'v>(
         }
     }
     Ok(out)
+}
+
+impl<'v> MutableArgs<'v> {
+    /// `MutableArgs.build(mainRepoMappingSupplier)` of an Args that is not frozen yet, read in the
+    /// thread that holds it (`print(args)`, or the actions `ctx.created_actions()` builds before
+    /// the implementation returns).
+    ///
+    /// PORT: Blaze's command line holds frozen values. Here the `map_each` functions are applied
+    /// in `eval` to the values as they are (no directory is expanded: there is no input metadata,
+    /// as for Java's command line read before execution), and the command line receives their
+    /// results; every other value is taken as it is (strings, `File`s, labels, roots) or by its
+    /// Java `toString` (what the command line expands it to). A failing `map_each` gives a
+    /// command line whose expansion fails with Java's message, when it is read, as in Java.
+    // Java: com/google/devtools/build/lib/analysis/starlark/Args.java:602 MutableArgs.build
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:1125 StarlarkCustomCommandLine.applyMapEach
+    pub fn build_unfrozen(
+        &self,
+        eval: &mut starlark::eval::Evaluator<'v, '_, '_>,
+        main_repo_mapping: Option<RepositoryMapping>,
+    ) -> CommandLineRef {
+        let mut state = self.state.borrow().clone();
+        for item in &mut state.items {
+            let ArgsItem::AddVector(vector) = item else {
+                continue;
+            };
+            let Some(map_fn) = vector.map_each.take() else {
+                continue;
+            };
+            let original_values: Vec<Value<'v>> = match &vector.values {
+                VectorValues::List(values) => values.clone(),
+                VectorValues::Depset { depset, .. } => Depset::from_value(*depset)
+                    .expect("depset")
+                    .to_list()
+                    .unwrap_or_default(),
+            };
+            match apply_map_each_in_thread(map_fn, &original_values, eval) {
+                Ok(mapped) => {
+                    vector.values = VectorValues::List(
+                        mapped
+                            .iter()
+                            .map(|s| eval.heap().alloc_str(s).to_value())
+                            .collect(),
+                    );
+                }
+                // A CommandLineExpansionException thrown in the loop keeps its message.
+                Err(MapEachError::Expansion(message)) => {
+                    return Arc::new(FailingCommandLine(message));
+                }
+                // An EvalException: errorMessage(e.getMessageWithStack(), loc, e.getCause()).
+                Err(MapEachError::Eval(message)) => {
+                    return Arc::new(FailingCommandLine(
+                        starlark_custom_command_line::error_message(
+                            &message,
+                            Some(&vector.location),
+                            None,
+                        ),
+                    ));
+                }
+            }
+        }
+        build_command_line(
+            &state,
+            &|v: &Value<'v>| *v,
+            &|v: Value<'v>| {
+                if let Some(s) = v.unpack_str() {
+                    ArgValue::String(s.to_owned())
+                } else if let Some(f) = v.downcast_ref::<StarlarkFile>() {
+                    ArgValue::Artifact(f.0.clone())
+                } else if let Some(l) = v.downcast_ref::<LabelValue>() {
+                    ArgValue::Label(l.0.clone())
+                } else if let Some(r) = unpack_file_root(v) {
+                    ArgValue::FileRoot(r)
+                } else {
+                    ArgValue::String(starlark_custom_command_line::java_to_string(v))
+                }
+            },
+            &|_: &Value<'v>| unreachable!("map_each functions were applied above"),
+            main_repo_mapping,
+        )
+    }
+
+    /// [`MutableArgs::build_unfrozen`] with the parts Java's `StarlarkActionFactory` reads with
+    /// the command line (the param file info, its file type, the directories).
+    pub fn build_unfrozen_parts(
+        &self,
+        eval: &mut starlark::eval::Evaluator<'v, '_, '_>,
+        main_repo_mapping_supplier: &mut dyn FnMut() -> RepositoryMapping,
+    ) -> BuiltArgs {
+        let main_repo_mapping = if self.state.borrow().may_stringify_external_label {
+            Some(main_repo_mapping_supplier())
+        } else {
+            None
+        };
+        BuiltArgs {
+            command_line: self.build_unfrozen(eval, main_repo_mapping),
+            param_file_info: self.state.borrow().get_param_file_info(),
+            parameter_file_type: self.state.borrow().get_parameter_file_type(),
+            directory_artifacts: self.state.borrow().get_directory_artifacts(),
+        }
+    }
+}
+
+/// The command line of an Args whose `map_each` failed while it was built before freezing: its
+/// expansion fails with the `CommandLineExpansionException` Java throws when it is expanded.
+#[derive(Debug)]
+struct FailingCommandLine(String);
+
+impl crate::actions::command_line::CommandLine for FailingCommandLine {
+    fn arguments(&self) -> Result<Vec<String>, crate::actions::action::CommandLineError> {
+        Err(
+            blaze_collect::command_line_item::MapFnError::CommandLineExpansion(
+                blaze_collect::command_line_item::CommandLineExpansionException::new(
+                    self.0.clone(),
+                ),
+            ),
+        )
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

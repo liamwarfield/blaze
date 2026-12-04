@@ -665,19 +665,15 @@ impl ToolCommandLineEvent {
     /// (`commonOptions.toolCommandLine`, which Java posts directly).
     pub fn from_option_value(value: &OptionToolCommandLineEvent) -> Self {
         let model = &value.command_line;
-        ToolCommandLineEvent::new(CommandLine {
-            command_line_label: model.command_line_label.clone(),
-            sections: model
-                .sections
-                .iter()
-                .map(|chunks| CommandLineSection {
-                    section_label: String::new(),
-                    section_type: Some(SectionType::ChunkList(ChunkList {
-                        chunk: chunks.clone(),
-                    })),
-                })
-                .collect(),
-        })
+        if model.has_unknown_fields() {
+            // Java's message keeps them and writes them in the binary event stream; the
+            // generated message here has no place for them.
+            blaze_util::unported!(
+                "ToolCommandLineEvent.asStreamProto",
+                "a --experimental_tool_command_line proto with fields CommandLine does not declare"
+            );
+        }
+        ToolCommandLineEvent::new(model.to_proto())
     }
 
     pub fn get_command_line(&self) -> &CommandLine {

@@ -27,6 +27,7 @@ pub use blaze_sky_top::bzlmod_cycle_reporters;
 pub mod collect_local_resource_usage;
 pub mod command;
 pub mod command_environment;
+pub mod command_profiler_module;
 pub mod execution_graph_module;
 pub mod thread_dump_module;
 mod command_name_cache_impl;

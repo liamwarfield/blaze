@@ -316,65 +316,17 @@ impl ComputedSubstitution for LazySubstitution {
         let ctx = ThreadContext::new(Phase::Other, self.semantics.clone(), Arc::new(NoopEvents));
         let outcome = with_evaluator(&ctx, None, &EvalOptions::default(), |module, eval| {
             let values_set = frozen_into(module, &self.values_set);
-            let values = Depset::from_value(values_set)
-                .expect("depset")
-                .to_list()
-                .map_err(|e| EvalError::from_starlark(&e))?;
             let map_each = frozen_into(module, &self.map_each);
-            let mut parts: Vec<String> = Vec::with_capacity(values.len());
-            for val in values {
-                let ret = eval
-                    .eval_function(map_each, &[val], &[])
-                    .map_err(|e| EvalError::from_starlark(&e))?;
-                if let Some(string) = ret.unpack_str() {
-                    parts.push(string.to_owned());
-                } else if is_sequence(ret) {
-                    let items = ret
-                        .iterate(eval.heap())
-                        .map_err(|e| EvalError::from_starlark(&e))?;
-                    for v in items {
-                        match v.unpack_str() {
-                            Some(s) => parts.push(s.to_owned()),
-                            None => {
-                                return Ok(Err(format!(
-                                    "Function provided to map_each must return string, None, or \
-                                     list of strings, but returned list containing element '{}' \
-                                     of type {} for key '{}' and value: {}",
-                                    java_to_string(v),
-                                    v.get_type(),
-                                    self.key,
-                                    java_to_string(val)
-                                )));
-                            }
-                        }
-                    }
-                } else if !ret.is_none() {
-                    return Ok(Err(format!(
-                        "Function provided to map_each must return string, None, or list of \
-                         strings, but returned type {} for key '{}' and value: {}",
-                        ret.get_type(),
-                        self.key,
-                        java_to_string(val)
-                    )));
-                }
-            }
-            if self.uniquify {
-                // Stably deduplicate parts in-place.
-                let mut seen: HashSet<String> = HashSet::with_capacity(parts.len());
-                parts.retain(|p| seen.insert(p.clone()));
-            }
-            let joined = parts.join(&self.join_with);
-            if let Some(format_joined) = &self.format_joined {
-                // Java: Starlark.format(semantics, formatJoined, joined)
-                let heap = eval.heap();
-                let formatted = heap
-                    .alloc_str(format_joined)
-                    .to_value()
-                    .percent(heap.alloc_str(&joined).to_value(), heap)
-                    .map_err(|e| EvalError::from_starlark(&e))?;
-                return Ok(Ok(formatted.unpack_str().unwrap_or_default().to_owned()));
-            }
-            Ok(Ok(joined))
+            compute_lazy_value(
+                &self.key,
+                values_set,
+                map_each,
+                self.uniquify,
+                &self.join_with,
+                self.format_joined.as_deref(),
+                eval,
+            )
+            .map_err(|e| EvalError::from_starlark(&e))
         });
         match outcome {
             Ok(result) => result,
@@ -382,6 +334,146 @@ impl ComputedSubstitution for LazySubstitution {
             Err(e) => Err(e.message),
         }
     }
+}
+
+/// The body of `LazySubstitution.getValue` in the thread `eval`: `map_each` applied to the
+/// elements of `values_set`, uniquified, joined and formatted. The inner `Err` is a type error of
+/// a `map_each` result (Java's `EvalException` thrown by the loop); the outer one an error of a
+/// call.
+// Java: com/google/devtools/build/lib/analysis/starlark/TemplateDict.java:122 LazySubstitution.getValue
+fn compute_lazy_value<'v>(
+    key: &str,
+    values_set: Value<'v>,
+    map_each: Value<'v>,
+    uniquify: bool,
+    join_with: &str,
+    format_joined: Option<&str>,
+    eval: &mut Evaluator<'v, '_, '_>,
+) -> starlark::Result<Result<String, String>> {
+    let values = Depset::from_value(values_set).expect("depset").to_list()?;
+    let mut parts: Vec<String> = Vec::with_capacity(values.len());
+    for val in values {
+        let ret = eval.eval_function(map_each, &[val], &[])?;
+        if let Some(string) = ret.unpack_str() {
+            parts.push(string.to_owned());
+        } else if is_sequence(ret) {
+            let items = ret.iterate(eval.heap())?;
+            for v in items {
+                match v.unpack_str() {
+                    Some(s) => parts.push(s.to_owned()),
+                    None => {
+                        return Ok(Err(format!(
+                            "Function provided to map_each must return string, None, or list of \
+                             strings, but returned list containing element '{}' of type {} for \
+                             key '{}' and value: {}",
+                            java_to_string(v),
+                            v.get_type(),
+                            key,
+                            java_to_string(val)
+                        )));
+                    }
+                }
+            }
+        } else if !ret.is_none() {
+            return Ok(Err(format!(
+                "Function provided to map_each must return string, None, or list of strings, but \
+                 returned type {} for key '{}' and value: {}",
+                ret.get_type(),
+                key,
+                java_to_string(val)
+            )));
+        }
+    }
+    if uniquify {
+        // Stably deduplicate parts in-place.
+        let mut seen: HashSet<String> = HashSet::with_capacity(parts.len());
+        parts.retain(|p| seen.insert(p.clone()));
+    }
+    let joined = parts.join(join_with);
+    if let Some(format_joined) = format_joined {
+        // Java: Starlark.format(semantics, formatJoined, joined)
+        let heap = eval.heap();
+        let formatted = heap
+            .alloc_str(format_joined)
+            .to_value()
+            .percent(heap.alloc_str(&joined).to_value(), heap)?;
+        return Ok(Ok(formatted.unpack_str().unwrap_or_default().to_owned()));
+    }
+    Ok(Ok(joined))
+}
+
+/// A computed substitution whose value was computed already (see [`get_all_unfrozen`]).
+#[derive(Debug)]
+struct ComputedEarly {
+    key: String,
+    value: Result<String, String>,
+}
+
+impl ComputedSubstitution for ComputedEarly {
+    fn get_key(&self) -> &str {
+        &self.key
+    }
+
+    fn get_value(&self) -> Result<String, String> {
+        self.value.clone()
+    }
+}
+
+/// `TemplateDict.getAll()` of a TemplateDict that is not frozen yet, read in the thread `eval`
+/// that holds it (the template expansions `ctx.created_actions()` builds before the
+/// implementation returns). `None` if `dict` is not a mutable TemplateDict.
+///
+/// PORT: Java's `LazySubstitution` computes its value when it is read; here it is computed now,
+/// in a transient thread over `eval`'s module as Java's own (prints dropped), and kept (an error
+/// too, which reading reports as Java's would). Nothing of the dict changes.
+// Java: com/google/devtools/build/lib/analysis/starlark/TemplateDict.java:91 TemplateDict.getAll
+pub fn get_all_unfrozen<'v>(
+    dict: Value<'v>,
+    eval: &mut Evaluator<'v, '_, '_>,
+) -> Option<Vec<Substitution>> {
+    let d = dict.downcast_ref::<TemplateDict>()?;
+    let items: Vec<TemplateItem<Value<'v>>> = d.substitutions.borrow().clone();
+    // Java computes a LazySubstitution in its own transient thread ("map_each callback", prints
+    // dropped): a second evaluator over the same module, with an empty call stack.
+    let semantics = ThreadContext::get(eval)
+        .map(|c| c.semantics.clone())
+        .unwrap_or_else(|_| Arc::new(StarlarkSemantics::default()));
+    let thread = ThreadContext::new(Phase::Other, semantics, Arc::new(NoopEvents));
+    let mut transient = blaze_starlark::eval::new_evaluator(
+        eval.module(),
+        &thread,
+        blaze_starlark::eval::EvaluationKind::Calls,
+        None,
+    );
+    let eval = &mut transient;
+    let mut result = Vec::with_capacity(items.len());
+    for item in items {
+        result.push(match item {
+            TemplateItem::Plain { key, value } => Substitution::of(key, value),
+            TemplateItem::Lazy {
+                key,
+                values_set,
+                map_each,
+                uniquify,
+                join_with,
+                format_joined,
+                ..
+            } => {
+                let value = compute_lazy_value(
+                    &key,
+                    values_set,
+                    map_each,
+                    uniquify,
+                    &join_with,
+                    format_joined.as_deref(),
+                    eval,
+                )
+                .unwrap_or_else(|e| Err(EvalError::from_starlark(&e).message));
+                Substitution::computed(Arc::new(ComputedEarly { key, value }))
+            }
+        });
+    }
+    Some(result)
 }
 
 fn mutable_dict<'v>(this: Value<'v>) -> starlark::Result<&'v TemplateDict<'v>> {

@@ -3,6 +3,7 @@
 pub mod build_language;
 pub mod info_item_handler;
 pub mod items;
+mod java_charsets;
 pub mod module_items;
 
 use std::collections::BTreeMap;
@@ -44,6 +45,9 @@ pub struct BuildConfigurationSupplier {
     reporter: Arc<blaze_events::Reporter>,
     /// The server's kept graph (Java: `info` uses the server's one executor).
     incremental: blaze_sky_top::incremental::IncrementalCommand,
+    /// Whether the runtime has the `BazelLockFileModule` (see
+    /// `SkyframeExecutor::set_lockfile_module_installed`).
+    lockfile_module_installed: bool,
     configuration:
         Option<Arc<blaze_build_config::build_configuration_value::BuildConfigurationValue>>,
 }
@@ -65,6 +69,7 @@ impl BuildConfigurationSupplier {
             nonstrict_repo_env: env.get_nonstrict_repo_env().clone(),
             reporter: env.get_reporter().clone(),
             incremental: crate::commands::query::incremental_command(env, env.get_options()),
+            lockfile_module_installed: crate::commands::query::lockfile_module_installed(env),
             configuration: None,
         }
     }
@@ -134,6 +139,7 @@ impl BuildConfigurationSupplier {
                 })));
             }
         };
+        executor.set_lockfile_module_installed(self.lockfile_module_installed);
         let _after_command = crate::commands::query::AfterCommand(&executor);
         // The main repository mapping (label-typed options and platform labels resolve with it).
         let _ = executor.get_main_repo_mapping(

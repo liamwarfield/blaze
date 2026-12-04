@@ -51,20 +51,65 @@ pub fn send_non_fatal_bug_report(exception: &str) {
     send_bug_report_internal(exception);
 }
 
-/// `BugReport.logUnexpected(message)`: a bug report in tests, a warning otherwise.
-/// PORT: Flogger's `atMostEvery(50, MILLISECONDS)` rate limit is not ported (every record is
-/// logged).
+/// `BugReport.logUnexpected(message)`: a bug report in tests, a warning otherwise, logged
+/// `atMostEvery(50, MILLISECONDS)` (Flogger: one record per 50 ms for this log statement, the
+/// others counted and skipped). Flogger adds the rate limit to the record's context, which the
+/// server log prints after the message: `[CONTEXT ratelimit_period="50 MILLISECONDS" ]`, with
+/// ` [skipped: N]` inside the quotes when records were skipped since the last one.
 // Java: com/google/devtools/build/lib/bugreport/BugReport.java:165 BugReport.logUnexpected
 pub fn log_unexpected(message: &str) {
     if should_not_send_bug_report_because_in_test() {
         send_bug_report(message);
-    } else {
+    } else if let Some(skipped) = LOG_UNEXPECTED_RATE_LIMIT.check(std::time::Instant::now()) {
+        let skipped = if skipped > 0 {
+            format!(" [skipped: {skipped}]")
+        } else {
+            String::new()
+        };
         server_logger::warning(
             CLASS,
             "logUnexpected",
-            &format!("Unexpected state: {message}"),
+            &format!(
+                "Unexpected state: {message} [CONTEXT ratelimit_period=\"50 MILLISECONDS{skipped}\" ]"
+            ),
             None,
         );
+    }
+}
+
+static LOG_UNEXPECTED_RATE_LIMIT: RateLimit = RateLimit::new(std::time::Duration::from_millis(50));
+
+/// Flogger's `atMostEvery` state of one log statement: when it last logged and how many records
+/// it skipped since.
+// Java (Flogger): com/google/common/flogger/RateLimitPeriod.java RateLimitPeriod
+struct RateLimit {
+    period: std::time::Duration,
+    state: std::sync::Mutex<(Option<std::time::Instant>, u64)>,
+}
+
+impl RateLimit {
+    const fn new(period: std::time::Duration) -> RateLimit {
+        RateLimit {
+            period,
+            state: std::sync::Mutex::new((None, 0)),
+        }
+    }
+
+    /// `Some(skipped)` when a record at `now` is logged (the count of records skipped since the
+    /// last logged one), `None` when it is skipped.
+    fn check(&self, now: std::time::Instant) -> Option<u64> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        match state.0 {
+            Some(last) if now.duration_since(last) < self.period => {
+                state.1 += 1;
+                None
+            }
+            _ => {
+                let skipped = state.1;
+                *state = (Some(now), 0);
+                Some(skipped)
+            }
+        }
     }
 }
 
@@ -136,4 +181,21 @@ pub fn default_instance() -> std::sync::Arc<dyn BugReporter> {
     INSTANCE
         .get_or_init(|| std::sync::Arc::new(DefaultBugReporter))
         .clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rate_limit_logs_once_per_period_and_counts_skips() {
+        let limit = RateLimit::new(std::time::Duration::from_millis(50));
+        let t0 = std::time::Instant::now();
+        let ms = std::time::Duration::from_millis;
+        assert_eq!(limit.check(t0), Some(0));
+        assert_eq!(limit.check(t0 + ms(10)), None);
+        assert_eq!(limit.check(t0 + ms(49)), None);
+        assert_eq!(limit.check(t0 + ms(50)), Some(2));
+        assert_eq!(limit.check(t0 + ms(120)), Some(0));
+    }
 }

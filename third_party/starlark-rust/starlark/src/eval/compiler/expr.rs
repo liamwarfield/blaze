@@ -715,7 +715,11 @@ impl ExprCompiled {
         // Binary operators should have no side effects,
         // but to avoid possible problems, we only fold binary operators on builtin types.
         if let (Some(l), Some(r)) = (l.as_builtin_value(), r.as_builtin_value()) {
-            if let Ok(v) = bin_op.eval(l.to_value(), r.to_value(), ctx.heap()) {
+            // BLAZE PATCH 0088: a string with a character outside the BMP is indexed at run
+            // time (Java's UTF-16 indices, checked there).
+            let java_utf16 = matches!(bin_op, Builtin2::ArrayIndex) && java_utf16_sensitive(l.to_value()); // BLAZE PATCH 0088
+            if java_utf16 { // BLAZE PATCH 0088
+            } else if let Ok(v) = bin_op.eval(l.to_value(), r.to_value(), ctx.heap()) { // BLAZE PATCH 0088
                 if let Some(v) = ExprCompiled::try_value(span, v, ctx.frozen_heap()) {
                     return v;
                 }
@@ -910,7 +914,8 @@ impl ExprCompiled {
             stop.as_ref().map(|e| e.as_value()),
             step.as_ref().map(|e| e.as_value()),
         ) {
-            if let Ok(v) = array.to_value().slice(
+            if java_utf16_sensitive(array.to_value()) { // BLAZE PATCH 0088
+            } else if let Ok(v) = array.to_value().slice( // BLAZE PATCH 0088
                 start.map(|v| v.to_value()),
                 stop.map(|v| v.to_value()),
                 step.map(|v| v.to_value()),
@@ -931,7 +936,8 @@ impl ExprCompiled {
     ) -> ExprCompiled {
         let span = array.span.merge(&index.span);
         if let (Some(array), Some(index)) = (array.as_builtin_value(), index.as_value()) {
-            if let Ok(v) = array.to_value().at(index.to_value(), ctx.heap()) {
+            if java_utf16_sensitive(array.to_value()) { // BLAZE PATCH 0088
+            } else if let Ok(v) = array.to_value().at(index.to_value(), ctx.heap()) { // BLAZE PATCH 0088
                 if let Some(expr) = ExprCompiled::try_value(span, v, ctx.frozen_heap()) {
                     return expr;
                 }
@@ -951,8 +957,8 @@ impl ExprCompiled {
     pub(crate) fn typ(span: FrameSpan, v: IrSpanned<ExprCompiled>) -> ExprCompiled {
         // BLAZE PATCH 0083: never evaluated at compile time (Java calls `type`: the frame's
         // location moves to its `(`).
-        match &v.node {
-            _ if true => ExprCompiled::Call(Box::new(IrSpanned { // BLAZE PATCH 0083
+        if true { // BLAZE PATCH 0083
+            return ExprCompiled::Call(Box::new(IrSpanned { // BLAZE PATCH 0083
                 span, // BLAZE PATCH 0083
                 node: CallCompiled { // BLAZE PATCH 0083
                     fun: IrSpanned { // BLAZE PATCH 0083
@@ -964,7 +970,9 @@ impl ExprCompiled {
                         ..ArgsCompiledValue::default() // BLAZE PATCH 0083
                     }, // BLAZE PATCH 0083
                 }, // BLAZE PATCH 0083
-            })), // BLAZE PATCH 0083
+            })); // BLAZE PATCH 0083
+        } // BLAZE PATCH 0083
+        match &v.node {
             ExprCompiled::Value(v) => {
                 ExprCompiled::Value(v.to_value().get_type_value().to_frozen_value())
             }
@@ -1650,3 +1658,9 @@ fn fstring_repr_fields(format: &str) -> (String, Vec<usize>) { // BLAZE PATCH 00
     } // BLAZE PATCH 0045
     (out, repr_args) // BLAZE PATCH 0045
 } // BLAZE PATCH 0045
+
+/// BLAZE PATCH 0088: a string holding a character outside the BMP: its indices and slices are
+/// not evaluated at compile time (they are checked at run time, `java_utf16_check`).
+fn java_utf16_sensitive(v: Value) -> bool { // BLAZE PATCH 0088
+    v.unpack_str().is_some_and(|s| s.as_bytes().iter().any(|b| *b >= 0xF0)) // BLAZE PATCH 0088
+} // BLAZE PATCH 0088

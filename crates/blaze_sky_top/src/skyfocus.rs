@@ -519,6 +519,54 @@ fn action_lookup_value_output_exec_paths(
     paths
 }
 
+/// A `FileStateKey` (Java: the `RootedPath` itself) with its Java `hashCode()`:
+/// `31 * root.hashCode() + rootRelativePath.hashCode()`, a path root hashing as its path's
+/// fragment (`Path.hashCode`, `PathFragment.hashCode`: the normalized path string).
+// Java: com/google/devtools/build/lib/vfs/RootedPath.java:64 RootedPath.<init>
+#[derive(PartialEq, Eq)]
+struct JavaRootedPath(FileStateKey);
+
+impl blaze_query_engine::java_concurrent_hash_map::JavaHashCode for JavaRootedPath {
+    fn java_hash_code(&self) -> i32 {
+        use blaze_query_engine::java_concurrent_hash_map::java_internal_string_hash_code;
+        let rooted_path = self.0.argument();
+        let root_hash_code = match rooted_path.get_root().as_path() {
+            // Java: com/google/devtools/build/lib/vfs/Root.java:167 Root.PathRoot.hashCode
+            Some(path) => java_internal_string_hash_code(path.get_path_string()),
+            None => blaze_util::unported!(
+                "Root.AbsoluteRoot.hashCode",
+                "`31 + fileSystem.hashCode()`, the file system's identity hash code ({rooted_path:?})"
+            ),
+        };
+        31i32
+            .wrapping_mul(root_hash_code)
+            .wrapping_add(java_internal_string_hash_code(
+                rooted_path.get_root_relative_path().get_path_string(),
+            ))
+    }
+
+    fn java_class_name(&self) -> &str {
+        "com.google.devtools.build.lib.vfs.RootedPath"
+    }
+}
+
+/// The iteration order of `Sets.newConcurrentHashSet()` (a `new ConcurrentHashMap<>()`) after
+/// adding `keys`, which `ImmutableSet.copyOf` / `ImmutableSet.Builder.addAll` keep.
+///
+/// PORT: java-hash-order. Java adds the keys from `InMemoryGraph.parallelForEach` threads; the
+/// order of the map depends only on the hash codes, except within one bin, where the model keeps
+/// the graph's order.
+fn concurrent_hash_set_order(keys: IndexSet<FileStateKey>) -> IndexSet<FileStateKey> {
+    let mut set: blaze_query_engine::java_concurrent_hash_map::JavaConcurrentHashMap<
+        JavaRootedPath,
+        (),
+    > = blaze_query_engine::java_concurrent_hash_map::JavaConcurrentHashMap::new();
+    for key in keys {
+        set.put_if_absent(JavaRootedPath(key), ());
+    }
+    set.keys().map(|k| k.0.clone()).collect()
+}
+
 /// `SkyfocusExecutor.prepareActiveDirectories(...)`: the new state when the active directories
 /// were updated, `None` otherwise.
 // Java: com/google/devtools/build/lib/skyframe/SkyfocusExecutor.java:63 SkyfocusExecutor.prepareActiveDirectories
@@ -602,6 +650,7 @@ pub fn prepare_active_directories(
             // Already focused on a superset of the active directories, no need to do anything.
             return None;
         }
+        let new_active_directories = concurrent_hash_set_order(new_active_directories);
         // Only persist previously derived active directories. If they were user defined,
         // overwrite them.
         let mut active: IndexSet<FileStateKey> =
@@ -669,7 +718,11 @@ pub fn prepare_active_directories(
                 return None;
             }
         }
-        (ActiveDirectoriesType::UserDefined, new_active_directories)
+        // ImmutableSet.copyOf(newActiveDirectories): the concurrent set's order.
+        (
+            ActiveDirectoriesType::UserDefined,
+            concurrent_hash_set_order(new_active_directories),
+        )
     };
     event_handler.handle(&Event::info("Updated active directories successfully."));
     Some(SkyfocusState {

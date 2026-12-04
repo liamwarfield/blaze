@@ -135,16 +135,18 @@ impl LoadingSignature {
     }
 }
 
-/// Whether the remote fail safe of `build_evaluator` is on.
+/// Whether the remote fail safe of `build_evaluator` is on: off by default since root's ruling
+/// of 2026-12-03 (the kept graph is used with a remote cache, a disk cache and remote execution,
+/// as Java does; evidence: docs/reviews/2026-11-26-skyframe-i3-response.md, "Proposal: remove
+/// the remote fail-safe").
 ///
-/// PORT: Blaze-only. In a debug build (`debug_assertions`), `BLAZE_INCREMENTAL_REMOTE_FAILSAFE=off`
-/// in the server's environment turns it off, for the probes that compare the remote invalidations
-/// with the oracle (scripts/incremental/remote-seq); a release build ignores the variable (review
-/// round 2, S2-3).
+/// PORT: Blaze-only, temporary. `BLAZE_INCREMENTAL_REMOTE_FAILSAFE=on` in the server's
+/// environment restores the old behaviour (the graph of a command with or after a remote
+/// configuration is discarded), as a way back for one checkpoint; then the switch and the
+/// `remote` fields go.
 fn remote_fail_safe_enabled() -> bool {
     static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
-        !(cfg!(debug_assertions)
-            && std::env::var("BLAZE_INCREMENTAL_REMOTE_FAILSAFE").as_deref() == Ok("off"))
+        std::env::var("BLAZE_INCREMENTAL_REMOTE_FAILSAFE").as_deref() == Ok("on")
     });
     *ON
 }
@@ -242,10 +244,9 @@ pub struct SyncInputs<'a> {
     pub client_env: &'a indexmap::IndexMap<String, String>,
     pub repo_env: &'a indexmap::IndexMap<String, String>,
     pub reporter: Arc<dyn ExtendedEventHandler>,
-    /// The executor executes actions (`detectModifiedOutputFiles` applies).
+    /// The executor executes actions (`detectModifiedOutputFiles` applies, at execution start:
+    /// [`SkyframeIncrementalState::detect_modified_output_files`]).
     pub executes: bool,
-    /// The output service's `OutputChecker` (Java `outputService.getOutputChecker()`).
-    pub output_checker: Option<Arc<dyn blaze_exec::actions::action_cache_checker::OutputChecker>>,
     /// The executor analyzes, with these top-level options.
     pub top_level_build_options: Option<BuildOptions>,
 }
@@ -665,6 +666,9 @@ impl SkyframeIncrementalState {
     /// debug builds (so that a test that runs a command fails in the crate that adds a holder),
     /// logs to the server log in release builds. Returns whether the graph is unshared.
     pub fn check_kept_graph_unshared(&self, command_name: &str) -> bool {
+        if debug_enabled() {
+            self.debug_memory_holders(command_name);
+        }
         match self.kept_graph_strong_count() {
             None | Some(1) => true,
             Some(n) => {
@@ -684,6 +688,40 @@ impl SkyframeIncrementalState {
                 false
             }
         }
+    }
+
+    /// Blaze-only diagnostics (`BLAZE_INCREMENTAL_DEBUG`): after each command, what the server
+    /// holds: the kept graph's nodes by function (the ten largest), the build arena's counted
+    /// slots, and the server's resident memory.
+    fn debug_memory_holders(&self, command_name: &str) {
+        let rss_kb = std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|s| {
+                s.lines()
+                    .find(|l| l.starts_with("VmRSS:"))
+                    .and_then(|l| l.split_whitespace().nth(1).map(str::to_owned))
+            })
+            .unwrap_or_default();
+        let mut by_function: std::collections::BTreeMap<&'static str, usize> = Default::default();
+        let mut total = 0;
+        if let Some(kept) = self.inner.lock().kept.as_ref() {
+            for key in kept.evaluator.get_all_keys() {
+                *by_function.entry(key.function_name().0).or_default() += 1;
+                total += 1;
+            }
+        }
+        let mut top: Vec<(&str, usize)> = by_function.into_iter().collect();
+        top.sort_by(|a, b| b.1.cmp(&a.1));
+        top.truncate(10);
+        let (malloc_in_use, malloc_free) =
+            blaze_util::build_arena::malloc_stats().unwrap_or_default();
+        debug(&format!(
+            "memory after '{command_name}': rss_kb={rss_kb} malloc_in_use_kb={} \
+             malloc_free_kb={} nodes={total} top={top:?} arena={:?}",
+            malloc_in_use / 1024,
+            malloc_free / 1024,
+            blaze_util::build_arena::slot_counts()
+        ));
     }
 
     /// Whether a graph is kept for the next command.
@@ -811,10 +849,9 @@ impl SkyframeIncrementalState {
                 && (kept.remote || remote)
                 && remote_fail_safe_enabled()
             {
-                // PORT: Blaze-only, fail safe until the remote invalidations are ported (review
-                // 2026-11-26 S1-1, S1-2): RemoteOutputChecker.maybeInvalidateSkyframeValues with
-                // the previous command's checker, the outputs materialized as top-level outputs,
-                // and setSaltAndDeleteActionsIfChanged.
+                // PORT: Blaze-only, the removed fail safe, kept behind
+                // `BLAZE_INCREMENTAL_REMOTE_FAILSAFE=on` for one checkpoint (see
+                // `remote_fail_safe_enabled`).
                 let message = format!(
                     "Skyframe graph of the previous command discarded: {} has a remote cache, a \
                      disk cache or remote execution configured (remote output invalidation is \
@@ -1094,7 +1131,7 @@ impl SkyframeIncrementalState {
                 let current = inner.last_top_level_build_options.clone();
                 debug("delete: last analysis discarded");
                 evaluator.delete(|k, v| {
-                    should_delete_on_analysis_invalidating_change(k, v, current.as_ref(), true)
+                    should_delete_on_analysis_invalidating_change(k, v, current.as_ref())
                 });
                 inner.last_analysis_discarded = false;
             }
@@ -1123,15 +1160,16 @@ impl SkyframeIncrementalState {
                 inputs.repo_env,
                 &inner.previous_repository_environment,
             );
-            return Self::sync_executor(inner, command, evaluator, inputs);
+            return Self::sync_executor(inner, evaluator, inputs);
         }
-        Self::sync_executor(inner, command, evaluator, inputs)
+        Self::sync_executor(inner, evaluator, inputs)
     }
 
     /// The checks every executor makes over the kept graph (also the second one of a command).
+    /// The outputs are checked where execution starts
+    /// ([`SkyframeIncrementalState::detect_modified_output_files`]).
     fn sync_executor(
         inner: &mut Inner,
-        command: &IncrementalCommand,
         evaluator: Evaluator,
         inputs: &SyncInputs<'_>,
     ) -> Option<Evaluator> {
@@ -1141,26 +1179,44 @@ impl SkyframeIncrementalState {
         if inputs.top_level_build_options.is_some() {
             inner.last_top_level_build_options = inputs.top_level_build_options.clone();
         }
-        if inputs.executes && inner.outputs_checked_command != Some(command.command_token) {
-            inner.outputs_checked_command = Some(command.command_token);
-            Self::detect_modified_output_files(&evaluator, command, inputs);
-        }
         Some(evaluator)
     }
 
-    /// Invalidates the actions whose outputs were modified outside the build.
-    // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:481 SequencedSkyframeExecutor.detectModifiedOutputFiles
-    fn detect_modified_output_files(
+    /// Invalidates the actions whose outputs were modified outside the build, once per command,
+    /// where execution starts (Java: `ExecutionTool.prepareForExecution` calls it, after
+    /// `startBuildAndDetermineModifiedOutputFiles`); not at all for a build that never executes
+    /// (`--nobuild`, a loading or analysis failure). Nothing to check in a graph made new for
+    /// this command.
+    // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:305 ExecutionTool.prepareForExecution
+    pub fn detect_modified_output_files(
+        &self,
         evaluator: &Evaluator,
         command: &IncrementalCommand,
-        inputs: &SyncInputs<'_>,
+        options: &OptionsParser,
+        output_checker: Option<&dyn blaze_exec::actions::action_cache_checker::OutputChecker>,
+    ) {
+        {
+            let mut inner = self.inner.lock();
+            if inner.outputs_checked_command == Some(command.command_token) {
+                return;
+            }
+            inner.outputs_checked_command = Some(command.command_token);
+        }
+        Self::detect_modified_output_files_in(evaluator, command, options, output_checker);
+    }
+
+    // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:481 SequencedSkyframeExecutor.detectModifiedOutputFiles
+    fn detect_modified_output_files_in(
+        evaluator: &Evaluator,
+        command: &IncrementalCommand,
+        options: &OptionsParser,
+        output_checker: Option<&dyn blaze_exec::actions::action_cache_checker::OutputChecker>,
     ) {
         // ExecutionTool.prepareForExecution: `startBuildAndDetermineModifiedOutputFiles`;
         // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:493 ExecutionTool.startBuildAndDetermineModifiedOutputFiles
         // without an output service and with --experimental_check_output_files the modified set is
         // EVERYTHING_MODIFIED, without it NOTHING_MODIFIED.
-        let check_output_files = inputs
-            .options
+        let check_output_files = options
             .get_options::<PackageOptions>()
             .is_none_or(|o| o.check_output_files);
         let modified_output_files = if check_output_files {
@@ -1183,13 +1239,10 @@ impl SkyframeIncrementalState {
         let dirty = blaze_sky_exec::output_checker::get_dirty_action_values(
             &evaluator.get_values(),
             &modified_output_files,
-            inputs
-                .output_checker
-                .as_deref()
-                .unwrap_or(&blaze_exec::actions::action_cache_checker::TrustLocalOnly),
+            output_checker.unwrap_or(&blaze_exec::actions::action_cache_checker::TrustLocalOnly),
             &Receiver,
             Some(&command.tsgm),
-            fsvc_threads(inputs.options),
+            fsvc_threads(options),
         );
         evaluator.invalidate(dirty);
         // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:512 SequencedSkyframeExecutor.detectModifiedOutputFiles
@@ -1436,6 +1489,14 @@ impl SkyframeIncrementalState {
             .count();
         // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4261 SkyframeExecutor.getNumberOfModifiedFiles
         MODIFIED_FILES.fetch_add(modified as i32, std::sync::atomic::Ordering::SeqCst);
+        if debug_enabled() {
+            for key in &keys_to_be_changed_later_in_this_build {
+                debug(&format!("diff: invalidate {key:?}"));
+            }
+            for (key, _) in &changed_keys_with_new_values {
+                debug(&format!("diff: inject {key:?}"));
+            }
+        }
         evaluator.invalidate(keys_to_be_changed_later_in_this_build);
         for (key, value) in changed_keys_with_new_values {
             evaluator.inject_dyn(key, value);
@@ -1623,10 +1684,18 @@ impl SkyframeIncrementalState {
                 &UnionDirtinessChecker::new(dirtiness_checkers),
             );
             if let Some(checker) = &external_dirtiness_checker {
-                evaluator.invalidate(external_files_helper.get_extra_keys_to_invalidate(
+                let extra = external_files_helper.get_extra_keys_to_invalidate(
                     &checker.get_dirty_external_repos(),
                     inputs.reporter.as_ref() as &dyn EventHandler,
-                ));
+                );
+                if debug_enabled() {
+                    for key in &extra {
+                        debug(&format!(
+                            "diff: invalidate (dirty external repository) {key:?}"
+                        ));
+                    }
+                }
+                evaluator.invalidate(extra);
             }
             if !Self::handle_changed_files(
                 state,
@@ -1860,7 +1929,7 @@ impl SkyframeIncrementalState {
                 }
             }
             evaluator.delete(|k, v| {
-                should_delete_on_analysis_invalidating_change(k, v, current.as_ref(), false)
+                should_delete_on_analysis_invalidating_change(k, v, current.as_ref())
             });
         } else if !inner.has_configuration {
             inner.original_configuration_options = Some(new_options.clone());
@@ -1887,6 +1956,11 @@ impl SkyframeIncrementalState {
 }
 
 impl ExecutorHandle {
+    /// The command this handle's executor serves.
+    pub fn command(&self) -> &IncrementalCommand {
+        &self.command
+    }
+
     /// The server state this handle belongs to.
     pub fn state(&self) -> &Arc<SkyframeIncrementalState> {
         &self.command.state
@@ -2001,22 +2075,27 @@ fn is_exec_config(bck: Option<&BuildConfigurationKey>) -> bool {
 
 /// Which nodes an analysis-invalidating change deletes.
 ///
-/// PORT: `v.isCleared()` (values cleared by `--discard_analysis_cache`) is `cleared`: Blaze does
-/// not clear values; after such a build every configured target and aspect not in the empty
-/// options configuration is deleted, which is the set Java clears. An
-/// `ActionTemplateExpansionKey` is deleted unconditionally (Java keeps it when its owner is kept;
+/// An `ActionTemplateExpansionKey` is deleted unconditionally (Java keeps it when its owner is kept;
 /// it is re-evaluated, which only costs time).
 // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:671 SequencedSkyframeExecutor.handleAnalysisInvalidatingChange
 // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1218 SkyframeExecutor.handleAnalysisInvalidatingChange
 // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:672 SequencedSkyframeExecutor.shouldDeleteOnAnalysisInvalidatingChange
 fn should_delete_on_analysis_invalidating_change(
     k: &SkyKey,
-    _v: Option<&SkyValue>,
+    v: Option<&SkyValue>,
     current_options: Option<&BuildOptions>,
-    cleared: bool,
 ) -> bool {
     use blaze_analysis::aspect_key_creator::{AspectKey, TopLevelAspectsKey};
     use blaze_analysis::configured_target_key::ConfiguredTargetKey;
+    // Anything that had memory cleared should be discarded and re-evaluated.
+    if v.is_some_and(|v| {
+        v.downcast_ref::<blaze_analysis::configured_target_value::ConfiguredTargetValue>()
+            .is_some_and(|v| v.is_cleared())
+            || v.downcast_ref::<blaze_analysis::aspect_value::AspectValue>()
+                .is_some_and(|v| v.is_cleared())
+    }) {
+        return true;
+    }
     let name = k.function_name();
     // Remove ActionLookupData since all such nodes depend on ActionLookupKey nodes and deleting
     // en masse is cheaper than deleting via graph traversal.
@@ -2057,9 +2136,6 @@ fn should_delete_on_analysis_invalidating_change(
     if let Some(configuration_key) = configuration_key {
         if is_empty_options_key(configuration_key) {
             return false;
-        }
-        if cleared {
-            return true;
         }
         if is_exec_config(configuration_key) {
             return false;

@@ -299,8 +299,14 @@ pub(crate) fn register_other(builder: &mut GlobalsBuilder) {
     /// # "#, "not supported");
     /// ```
     #[starlark(speculative_exec_safe)]
-    fn len(#[starlark(require = pos)] x: Value) -> starlark::Result<i32> { // BLAZE PATCH 0052
+    fn len<'v>( // BLAZE PATCH 0088
+        #[starlark(require = pos)] x: Value<'v>, // BLAZE PATCH 0052
+        eval: &mut Evaluator<'v, '_, '_>, // BLAZE PATCH 0088
+    ) -> starlark::Result<i32> { // BLAZE PATCH 0088
         let a = x; // BLAZE PATCH 0052: Java parameter name `x`
+        if let Some(s) = a.unpack_str() { // BLAZE PATCH 0088
+            crate::values::types::string::str_type::java_utf16_check(eval, s, "MethodLibrary.len"); // BLAZE PATCH 0088
+        } // BLAZE PATCH 0088
         a.length()
     }
 

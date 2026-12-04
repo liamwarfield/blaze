@@ -81,7 +81,12 @@ impl UnboundValue {
             self.to_frozen_value().to_value(),
             Some(span),
             |eval| match self {
-                UnboundValue::Method(m) => m.function.invoke(eval, this, args),
+                // BLAZE PATCH 0089: Java's order of the argument checks, as a bound method's.
+                UnboundValue::Method(m) => m.function.invoke(eval, this, args).map_err(|e| { // BLAZE PATCH 0089
+                    crate::values::function::java_argument_order( // BLAZE PATCH 0089
+                        e, &m.docs, args, &m.name, Some(this.get_type()), eval.heap(), // BLAZE PATCH 0089
+                    ) // BLAZE PATCH 0089
+                }), // BLAZE PATCH 0089
                 UnboundValue::Attr(a) => a.invoke(this, eval.heap()),
             },
         )

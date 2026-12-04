@@ -17,7 +17,6 @@ use blaze_packages::starlark_defs::builtin_providers::STRUCT;
 use blaze_starlark::eval::EvalOptions;
 use blaze_starlark::{EvalError, ThreadContext};
 use starlark::environment::{FrozenModule, Module};
-use starlark::eval::Evaluator;
 use starlark::values::{FrozenValue, OwnedFrozenValue, ValueLike};
 
 use super::starlark_action_factory::finish_pending_actions;
@@ -121,15 +120,12 @@ impl StarlarkAspectFactory {
             // lives, before and after its Mutability is frozen: the depset node keeps its set
             // and freezing moves it to the frozen copy (rule::depsets).
             {
-                let mut eval = Evaluator::new(&module);
-                blaze_starlark::debug::install_hook_for_call(&mut eval);
-                eval.extra = Some(thread);
-                eval.set_forbid_recursion(!thread.semantics.allow_recursion);
-                // Java: net/starlark/java/eval/StringModule.java:326 and lib/json/Json.java:346 read
-                // the thread's semantics (`--internal_starlark_utf_8_byte_strings`).
-                eval.set_utf8_byte_strings(thread.semantics.utf8_byte_strings());
-                eval.set_max_callstack_size(opts.max_callstack_size.max(1))
-                    .expect("fresh evaluator");
+                let mut eval = blaze_starlark::eval::new_evaluator(
+                    &module,
+                    thread,
+                    blaze_starlark::eval::EvaluationKind::Calls,
+                    Some(&opts),
+                );
 
                 // Java: StarlarkRuleContext ctx = ruleContext.initStarlarkRuleContext();
                 // Java: com/google/devtools/build/lib/analysis/RuleContext.java:996 RuleContext.initStarlarkRuleContext

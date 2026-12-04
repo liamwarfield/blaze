@@ -83,8 +83,14 @@ public class JavaHashMapRows {
   /** Puts the keys in order, then removes the keys at the indexes `removes`, in order. */
   static void row(String name, List<K> keys, List<String> strings, List<Integer> removes) {
     HashMap<Object, Integer> map = new HashMap<>();
+    // Rows named compute_* insert with computeIfAbsent (a key already present keeps its value).
     for (int i = 0; i < keys.size(); i++) {
-      map.put(keys.get(i).key, i);
+      final int index = i;
+      if (name.startsWith("compute_")) {
+        map.computeIfAbsent(keys.get(i).key, k -> index);
+      } else {
+        map.put(keys.get(i).key, i);
+      }
     }
     for (int r : removes) {
       map.remove(keys.get(r).key);
@@ -184,6 +190,37 @@ public class JavaHashMapRows {
         removes.add((i * 13) % count);
       }
       row("removes_one_bin_" + count, keys, new ArrayList<String>(), removes);
+    }
+    // computeIfAbsent: new keys at the head of a list bin, the resize before the insertion.
+    for (int count : new int[] {9, 12, 20, 40}) {
+      List<K> keys = new ArrayList<>();
+      for (int i = 0; i < count; i++) {
+        keys.add(c(i, (i * 37 % count) << 8));
+      }
+      row("compute_one_bin_comparable_" + count, keys, new ArrayList<String>());
+      List<K> nkeys = new ArrayList<>();
+      for (int i = 0; i < count; i++) {
+        nkeys.add(n(i, (i * 37 % count) << 8));
+      }
+      row("compute_one_bin_not_comparable_" + count, nkeys, new ArrayList<String>());
+    }
+    for (int seed : new int[] {7, 11}) {
+      Random r = new Random(seed);
+      List<K> keys = new ArrayList<>();
+      for (int i = 0; i < 300; i++) {
+        int hash = r.nextBoolean() ? (r.nextInt(16) << 16) | 5 : r.nextInt();
+        keys.add(c(i, hash));
+      }
+      row("compute_random_collisions_" + seed, keys, new ArrayList<String>());
+    }
+    {
+      // Keys added again: the first value stays.
+      List<K> keys = new ArrayList<>();
+      for (int i = 0; i < 60; i++) {
+        int id = (i * 7) % 23;
+        keys.add(c(id, (id % 5) << 6));
+      }
+      row("compute_repeated_keys", keys, new ArrayList<String>());
     }
     // Strings with equal hash codes ("Aa" and "BB" both hash to 2112).
     {

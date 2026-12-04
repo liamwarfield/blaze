@@ -159,8 +159,10 @@ pub(crate) fn before_command(
         .as_ref()
         .filter(|_| lease_extension_requested)
         .map(|combined_cache| LeaseExtensionInit {
-            action_cache_present:
-                blaze_buildtool::buildtool::execution_tool::is_persistent_action_cache_loaded(),
+            action_cache_present: env
+                .get_blaze_workspace()
+                .persistent_action_cache()
+                .is_loaded(),
             build_request_id: build_request_id(options),
             command_id: env.get_command_id().to_owned(),
             combined_cache: combined_cache.clone(),
@@ -1323,10 +1325,8 @@ impl TopLevelTarget for ConfiguredAspectView<'_> {
     }
 
     fn get_runfiles(&self) -> Option<RunfilesView> {
-        let provider = self
-            .aspect
-            .get_providers()
-            .get_provider::<FilesToRunProvider>()?;
+        let providers = self.aspect.get_providers();
+        let provider = providers.get_provider::<FilesToRunProvider>()?;
         let runfiles_support = provider.get_runfiles_support()?;
         let runfiles = runfiles_support.get_runfiles();
         Some(RunfilesView {

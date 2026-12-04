@@ -932,7 +932,7 @@ impl AnalysisSeam for SkyframeAnalysisSeam {
             .map(|t| blaze_sky_loading::starlark_util::event_location(&t.get_location()));
         Ok(Some(Arc::new(SkyframeConfiguredTargetView {
             configured_target,
-            transitive_packages: value.get_transitive_packages().cloned(),
+            transitive_packages: value.get_transitive_packages(),
             configuration_mnemonic,
             location,
         }) as Arc<dyn ConfiguredTargetView>))
@@ -1322,7 +1322,7 @@ impl ConfiguredAspectView for SkyframeConfiguredAspectView {
             blaze_actions::analysis::repo_mapping_manifest_action::RepoMappingPackageMetadata,
         >,
     > {
-        self.value.get_transitive_packages().cloned()
+        self.value.get_transitive_packages()
     }
 
     // Java: com/google/devtools/build/lib/skyframe/AspectKeyCreator.java:185 AspectKeyCreator.AspectKey.getAspectClass
@@ -1612,6 +1612,7 @@ pub fn build_driver_keys(
             extra_action_top_level_only,
             test_type,
             keep_going,
+            excluded_aspects: Vec::new(),
         });
     }
     build_driver_ct_keys.into_iter().collect()

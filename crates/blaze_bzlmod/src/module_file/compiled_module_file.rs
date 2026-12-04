@@ -18,7 +18,6 @@ use blaze_starlark::{EvalError, FileKind, StarlarkSemantics, SyntaxError, Thread
 use indexmap::IndexSet;
 use starlark::codemap::Span;
 use starlark::environment::{Globals, Module};
-use starlark::eval::Evaluator;
 use starlark::syntax::AstModule;
 use starlark::syntax::ast::{
     ArgumentP, AssignTargetP, AstAssignTarget, AstExpr, AstLiteral, AstStmt, ClauseP, ExprP,
@@ -190,20 +189,17 @@ impl CompiledModuleFile {
             .unwrap_or_default();
         let program = self.program.clone();
         let globals = &self.predeclared_env;
-        let file_name = program.file_span(Default::default()).filename().to_owned();
         Module::with_temp_heap(|module| {
-            let cpu_profiling =
-                blaze_starlark::cpu_profiler::EvaluatorProfiling::new(Some(&file_name));
-            let mut eval = Evaluator::new(&module);
-            cpu_profiling.install(&mut eval);
-            blaze_starlark::debug::install_hook(&mut eval);
-            eval.extra = Some(thread);
-            eval.set_forbid_recursion(!thread.semantics.allow_recursion);
-            // Java: net/starlark/java/eval/StringModule.java:326 and lib/json/Json.java:346 read
-            // the thread's semantics (`--internal_starlark_utf_8_byte_strings`).
-            eval.set_utf8_byte_strings(thread.semantics.utf8_byte_strings());
-            eval.set_max_callstack_size(DEFAULT_MAX_CALLSTACK)
-                .expect("fresh evaluator");
+            let opts = blaze_starlark::eval::EvalOptions {
+                max_callstack_size: DEFAULT_MAX_CALLSTACK,
+                ..Default::default()
+            };
+            let mut eval = blaze_starlark::eval::new_evaluator(
+                &module,
+                thread,
+                blaze_starlark::eval::EvaluationKind::File,
+                Some(&opts),
+            );
             let result = eval
                 .eval_module(program, globals)
                 .map(|_| ())

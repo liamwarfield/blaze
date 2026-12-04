@@ -26,6 +26,10 @@ pub mod stubs {
         env!("OUT_DIR"),
         "/build.bazel.remote.asset.v1.Fetch.rs"
     ));
+    include!(concat!(
+        env!("OUT_DIR"),
+        "/bazel_output_service.BazelOutputService.rs"
+    ));
 }
 
 pub mod channel;

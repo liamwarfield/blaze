@@ -1222,7 +1222,8 @@ my_rule(
     .expect("provider is null");
     let attributes_visible_to_starlark = string_list_value(&provider, "result");
     let aspect = get_aspect(&mut t, "//subrule_testing:myrule.bzl%my_aspect");
-    let aspect_attributes = aspect.get_aspect().get_definition().get_attributes();
+    let aspect_aspect = aspect.get_aspect();
+    let aspect_attributes = aspect_aspect.get_definition().get_attributes();
     let rule_attr_name = rule_attr_name("//subrule_testing:myrule.bzl", "_my_subrule", "_foo");
 
     assert!(

@@ -19,6 +19,8 @@ blaze_events = { path = "../blaze_events" }
 blaze_util = { path = "../blaze_util" }
 starlark.workspace = true
 starlark_syntax.workspace = true
+# Ints beyond 64 bits bound by a debugger statement (`shareable_value`).
+num-bigint.workspace = true
 prost.workspace = true
 parking_lot.workspace = true
 

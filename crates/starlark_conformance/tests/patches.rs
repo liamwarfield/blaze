@@ -4235,26 +4235,18 @@ W = {k: f(k) for k in X}
     }
 }
 
-/// The source text of the location the caller's frame gets for the error of the call `call` in
-/// `def f(): return CALL` (Bazel prints that call's `(`).
-fn binding_error_frame_text(call: &'static str) -> String {
+/// Blaze's printed traceback (`EvalError`, as `bazel query` prints it) of the error of
+/// `src`, evaluated as the file `t.bzl` with Bazel's universe.
+fn blaze_traceback(src: &'static str) -> String {
     std::thread::Builder::new()
         .stack_size(1 << 30)
         .spawn(move || {
             let globals = dialect::bazel_universe();
-            let src = format!("def f():\n    return {call}\n\nf()\n");
-            let ast = AstModule::parse("t.bzl", src, &dialect::bzl_dialect()).unwrap();
+            let ast = AstModule::parse("t.bzl", src.to_owned(), &dialect::bzl_dialect()).unwrap();
             Module::with_temp_heap(|module| {
                 let mut e = Evaluator::new(&module);
                 let err = e.eval_module(ast, &globals).unwrap_err();
-                let frames = &err.call_stack().frames;
-                let callee = frames.last().expect("the builtin's frame");
-                callee
-                    .location
-                    .as_ref()
-                    .expect("call site")
-                    .source_span()
-                    .to_owned()
+                blaze_starlark::error::EvalError::from_starlark(&err).to_string()
             })
         })
         .unwrap()
@@ -4262,44 +4254,95 @@ fn binding_error_frame_text(call: &'static str) -> String {
         .unwrap()
 }
 
-/// Patch 0082: a builtin's argument type error (raised while Java adds that argument, in a call
+/// The frame lines (`File ..., line L, column C, in NAME`) and the last line of a traceback.
+fn traceback_frames(t: &str) -> Vec<String> {
+    let lines: Vec<&str> = t.lines().collect();
+    let mut out: Vec<String> = lines
+        .iter()
+        .filter(|l| l.trim_start().starts_with("File "))
+        .map(|l| l.trim().to_owned())
+        .collect();
+    out.push(lines.last().unwrap().trim().to_owned());
+    out
+}
+
+/// Patch 0082: a builtin's argument binding error raised while Java adds an argument (a call
 /// with named arguments and no enclosing statement that sets the location) leaves the caller's
-/// frame at the `(` of the last call completed in the arguments added so far, else at the
-/// call's own `(` (Java `Eval.evalCall`; review 2026-12-03-map-directory-metrics M-5). Oracle
-/// (`~/.cache/blaze/work/debugger-fix/m5/ws`, cases c1 to c12): column 37 (`str(` of c1), 22
-/// (c2, a positional argument), 18 (c3: the failing argument comes before the call), 38 (c4, a
-/// method), line 4 column 22 (c5, a call spanning lines), 53 (c8, the last of two calls);
-/// positional-only calls (c6) and assignments (c10, the `=`) are unchanged.
+/// frame where `Eval.evalCall` last set it: the `(` of the last call that ran in the arguments
+/// added so far, else the call's own `(`; the builtin has no frame of its own and its error reads
+/// `Error in NAME:` (review 2026-12-02 round 4, P82-1 and P82-2). Expected: the oracle (Bazel
+/// 9.3.2, `query` of BUILD files: rows c1 to c11 in `~/.cache/blaze/work/debugger-fix/m5/ws`,
+/// the reviewer's r2 and r6 to r11 in `~/.cache/blaze/work/review-ev2-debugger-4/ws`), recorded
+/// on Bazel's interpreter in `~/.cache/blaze/work/debugger-fix/p82/cases`.
 #[test]
 fn patch_0082_builtin_binding_error_frame_location() {
-    assert_eq!(
-        binding_error_frame_text("sorted([1], reverse = str(1))"),
-        "str(1)"
-    );
-    assert_eq!(
-        binding_error_frame_text("sorted(str(1), reverse = \"no\")"),
-        "str(1)"
-    );
-    assert_eq!(
-        binding_error_frame_text(
-            "sorted([1], reverse = \"no\", key = (lambda x: x) if str(1) else None)"
+    let sorted_reverse = "Error in sorted: in call to sorted(), parameter 'reverse' got value of type 'string', want 'bool'";
+    let rows: [(&str, &str, &str); 7] = [
+        // r8: the argument's own call ran last.
+        (
+            "sorted([1], reverse = str(1))\n",
+            "line 1, column 26",
+            sorted_reverse,
         ),
-        "sorted([1], reverse = \"no\", key = (lambda x: x) if str(1) else None)"
-    );
+        // r2: `len("")` ran, `str(2)` did not.
+        (
+            "sorted([1], reverse = len(\"\") and str(2))\n",
+            "line 1, column 26",
+            "Error in sorted: in call to sorted(), parameter 'reverse' got value of type 'int', want 'bool'",
+        ),
+        // r10, r11: no call ran in the arguments: the call's own `(`.
+        (
+            "sorted([1], reverse = 0 and str(2))\n",
+            "line 1, column 7",
+            "Error in sorted: in call to sorted(), parameter 'reverse' got value of type 'int', want 'bool'",
+        ),
+        (
+            "sorted([1], reverse = str(1) if False else 0)\n",
+            "line 1, column 7",
+            "Error in sorted: in call to sorted(), parameter 'reverse' got value of type 'int', want 'bool'",
+        ),
+        // r9: `or` ran both.
+        (
+            "sorted([1], reverse = len(\"\") or str(2))\n",
+            "line 1, column 37",
+            sorted_reverse,
+        ),
+        // r7: a method keeps `Error in split:`; the positional argument `len("x")` ran.
+        (
+            "\"a b\".split(len(\"x\"), maxsplit = len(\"a\") + int(\"1\"))\n",
+            "line 1, column 16",
+            "Error in split: in call to split(), parameter 'sep' got value of type 'int', want 'string'",
+        ),
+        // A failing positional argument: the calls in it ran, the later arguments' did not
+        // (Java adds the argument before it evaluates the next one).
+        (
+            "\"abc\".find(len(\"a\"), *[len(\"bc\")])\n",
+            "line 1, column 15",
+            "Error in find: in call to find(), parameter 'sub' got value of type 'int', want 'string'",
+        ),
+    ];
+    for (src, at, error) in rows {
+        let t = blaze_traceback(src);
+        assert_eq!(
+            traceback_frames(&t),
+            [
+                format!("File \"t.bzl\", {at}, in <toplevel>"),
+                error.to_owned()
+            ],
+            "{src}\n{t}"
+        );
+    }
+    // In a function (c1): the caller's frame stands at the call that ran.
+    let t = blaze_traceback("def f():\n    return sorted([1], reverse = str(1))\n\nf()\n");
     assert_eq!(
-        binding_error_frame_text("\"a b\".split(maxsplit = str(1))"),
-        "str(1)"
+        traceback_frames(&t),
+        [
+            "File \"t.bzl\", line 4, column 2, in <toplevel>".to_owned(),
+            "File \"t.bzl\", line 2, column 37, in f".to_owned(),
+            sorted_reverse.to_owned(),
+        ],
+        "{t}"
     );
-    assert_eq!(
-        binding_error_frame_text("sorted(\n        [1],\n        reverse = str(\n            1))"),
-        "str(\n            1)"
-    );
-    assert_eq!(
-        binding_error_frame_text("sorted([1], reverse = len(str(1)) and str(2))"),
-        "str(2)"
-    );
-    // Positional only: the call's own `(` (Java sets it after the arguments).
-    assert_eq!(binding_error_frame_text("range(str(1))"), "range(str(1))");
 }
 
 /// Patch 0083: "'T' object is not callable" is raised before the call sets the frame's
@@ -4314,8 +4357,8 @@ fn patch_0083_not_callable_at_the_frame_location() {
         (line, column, text)
     };
     assert_eq!(at("x = 1\nx()\n"), (1, 1, String::new()));
-    // From the `(` of `print(1)` (column 6) to its end.
-    assert_eq!(at("print(1)\nx = 1\nx()\n"), (1, 6, "(1)".to_owned()));
+    // The `(` of `print(1)` (column 6).
+    assert_eq!(at("print(1)\nx = 1\nx()\n"), (1, 6, "(".to_owned()));
     assert_eq!(
         at("def f():\n    y = 2\n    return y()\nf()\n"),
         (1, 5, "f".to_owned())
@@ -4324,6 +4367,29 @@ fn patch_0083_not_callable_at_the_frame_location() {
     assert_eq!(at("None()\n"), (1, 1, String::new()));
     // With an enclosing statement that sets the location, that one (the `=`).
     assert_eq!(at("x = 1\ny = x()\n").2, "=");
+    // Calls compiled to instructions (`len`, `type`) and calls of builtins on constants move the
+    // frame's location too (review 2026-12-02 round 4, P83-1; oracle rows r3, r5, r12, r13 of
+    // `~/.cache/blaze/work/review-ev2-debugger-4/ws`), as Blaze prints them.
+    for (src, at) in [
+        ("x = 1\nlen(\"a\")\nx()\n", "line 2, column 4"),
+        ("x = 1\nstr(type(x))\nx()\n", "line 2, column 4"),
+        ("x = 1\nstr(x)\nx()\n", "line 2, column 4"),
+        (
+            "x = 1\ny = [len(str(k)) for k in [x]]\nx()\n",
+            "line 2, column 9",
+        ),
+        ("x = 1\ntype(x)\nx()\n", "line 2, column 5"),
+    ] {
+        let t = blaze_traceback(src);
+        assert_eq!(
+            traceback_frames(&t),
+            [
+                format!("File \"t.bzl\", {at}, in <toplevel>"),
+                "Error: 'int' object is not callable".to_owned()
+            ],
+            "{src}\n{t}"
+        );
+    }
 }
 
 /// Patch 0084: Java's string order (UTF-16 code units): ScriptTest `sorted.star:108` without
@@ -4449,4 +4515,314 @@ fn patch_0085_boxed_hook_reads_the_call_stack() {
         e.eval_module(ast, &globals).unwrap();
     });
     assert_eq!(depth.load(std::sync::atomic::Ordering::Relaxed), 3);
+}
+
+/// Patch 0087: with a call-stack hook installed, `len` and `type` (compiled to instructions) are
+/// pushed and popped as every call is (Java `StarlarkThread.push`, where the CPU profiler
+/// samples); the printed error of a failing `len` is the same with and without a hook.
+#[test]
+fn patch_0087_len_and_type_push_with_a_hook() {
+    use starlark::eval::CallStackEvent;
+    fn run(src: &'static str, hook: bool) -> (Vec<String>, Option<String>) {
+        std::thread::Builder::new()
+            .stack_size(1 << 30)
+            .spawn(move || {
+                let seen = std::cell::RefCell::new(Vec::new());
+                let record = |ev: CallStackEvent, eval: &Evaluator| {
+                    let top = eval
+                        .java_call_stack()
+                        .last()
+                        .unwrap()
+                        .function
+                        .callable_name();
+                    seen.borrow_mut().push(format!("{ev:?} {top}"));
+                };
+                let globals = dialect::bazel_universe();
+                let ast =
+                    AstModule::parse("t.bzl", src.to_owned(), &dialect::bzl_dialect()).unwrap();
+                let err = Module::with_temp_heap(|module| {
+                    let mut e = Evaluator::new(&module);
+                    if hook {
+                        e.set_call_stack_hook(Some(&record));
+                    }
+                    e.eval_module(ast, &globals).err().map(|err| {
+                        blaze_starlark::error::EvalError::from_starlark(&err).to_string()
+                    })
+                });
+                (seen.into_inner(), err)
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    }
+    let (seen, err) = run("x = len([1]) + len(type(1))\n", true);
+    assert_eq!(err, None);
+    assert_eq!(
+        seen,
+        [
+            "BeforePush None",
+            "BeforePop len",
+            "BeforePush None",
+            "BeforePop type",
+            "BeforePush None",
+            "BeforePop len",
+        ]
+    );
+    let failing = "def f():\n    return len(1)\n\nf()\n";
+    assert_eq!(run(failing, true).1, run(failing, false).1);
+    assert!(run(failing, false).1.unwrap().contains("Error in len: "));
+}
+
+/// Evaluates `src` as Blaze reads a file in the given mode (flag true: one char per byte; flag
+/// false: UTF-8) and returns `repr(r)`, the error, or `PANIC: ...` when evaluation panicked.
+fn eval_mode(src: &'static str, utf8_byte_strings: bool) -> Result<String, String> {
+    std::thread::Builder::new()
+        .stack_size(1 << 28)
+        .spawn(move || {
+            let semantics = blaze_starlark::semantics::StarlarkSemantics::default();
+            let globals = blaze_starlark::env::universe_builder(&semantics)
+                .with(blaze_starlark::json::register_json)
+                .build();
+            let source = if utf8_byte_strings {
+                blaze_util::string_encoding::latin1_decode(src.as_bytes()).into_owned()
+            } else {
+                src.to_owned()
+            };
+            let ast = AstModule::parse("t.bzl", source, &dialect::bzl_dialect())
+                .map_err(|e| bare_message(&e))?;
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                Module::with_temp_heap(|module| {
+                    let mut e = Evaluator::new(&module);
+                    e.set_utf8_byte_strings(utf8_byte_strings);
+                    e.eval_module(ast, &globals).map_err(|e| bare_message(&e))?;
+                    Ok(module.get("r").map(|v| v.to_repr()).unwrap_or_default())
+                })
+            }))
+            .unwrap_or_else(|p| {
+                let m = p
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
+                    .unwrap_or_default();
+                Err(format!("PANIC: {m}"))
+            })
+        })
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+/// Patch 0088: with `--internal_starlark_utf_8_byte_strings=false` (Java's UTF-16 strings) an
+/// operation whose result counts UTF-16 code units fails loudly on a string with a character
+/// outside the BMP; BMP text, and operations that do not count units, behave as in Java.
+/// Expected values: Bazel's interpreter in that mode (java/StarlarkProbe.java `unicode`,
+/// `~/.cache/blaze/work/debugger-fix/utf16/cases`).
+#[test]
+fn patch_0088_utf16_units_outside_the_bmp() {
+    let allowed = r#"s = "aé€x"
+t = "a😹b"
+r = [len(s), s[2], s[1:3], s.elems(), s.find("x"), s.rfind("é"), s.index("€"), s.rindex("a"),
+     s.count("x", 1), s.startswith("é", 1), s.endswith("€", 0, 3), "éa".capitalize(),
+     "éa b".title(), t.count("b"), t.startswith("a"), t.endswith("b"), "a😹".capitalize(),
+     json.encode(t), hash(t), "😹a".capitalize(), "a😹 b".title(), t.split("😹"),
+     t.replace("😹", "-"), json.decode('"\\ud83d\\ude39"') == "😹", sorted([t, "a"])]
+"#;
+    assert_eq!(
+        eval_mode(allowed, false),
+        Ok(r#"[4, "€", "é€", ["a", "é", "€", "x"], 3, 1, 2, 0, 1, True, True, "Éa", "Éa B", 1, True, True, "A😹", "\"a😹b\"", 57851461, "😹a", "A😹 B", ["a", "b"], "a-b", True, ["a", "a😹b"]]"#.to_owned())
+    );
+    let rows: [(&str, &str); 15] = [
+        ("len(t)", "MethodLibrary.len"),
+        ("t[1]", "StringModule.index"),
+        ("t[0:2]", "StringModule.slice"),
+        ("t.elems()", "StringModule.elems"),
+        ("t.find(\"b\")", "StringModule.find"),
+        ("t.rfind(\"a\")", "StringModule.rfind"),
+        ("t.index(\"b\")", "StringModule.index"),
+        ("t.rindex(\"b\")", "StringModule.rindex"),
+        ("t.count(\"b\", 1)", "StringModule.count"),
+        ("t.startswith(\"b\", 2)", "StringModule.startsWith"),
+        ("t.endswith(\"a\", 0, 1)", "StringModule.endsWith"),
+        ("\"\u{10428}a\".capitalize()", "StringModule.capitalize"),
+        ("\"a\u{10400}\".title()", "StringModule.title"),
+        (
+            "len(json.decode('\"\\\\ud83d\\\\ude39\"'))",
+            "MethodLibrary.len",
+        ),
+        ("[f for f in [len]][0](t)", "MethodLibrary.len"),
+    ];
+    for (op, java) in rows {
+        let src: &'static str = Box::leak(format!("t = \"a😹b\"\nr = {op}\n").into_boxed_str());
+        let err = eval_mode(src, false).unwrap_err();
+        assert_eq!(
+            err,
+            format!(
+                "PANIC: blaze: not ported yet: {java}: UTF-16 code units of a character outside the BMP with --internal_starlark_utf_8_byte_strings=false"
+            ),
+            "{op}"
+        );
+        // The default mode reads the same bytes one char per byte: nothing fails.
+        assert!(eval_mode(src, true).is_ok(), "{op}");
+    }
+}
+
+/// Patch 0091: with a debugger's statement hook, Java sets the frame's location to the start of
+/// every statement (`Eval.exec`, Eval.java:289), so "'T' object is not callable" after a
+/// statement that called `len` stands at the failing statement's start, as Blaze prints it.
+/// Oracle: `scripts/starlark-debug/e2e --scenario stmtloc` (pkg2/BUILD 4:1, pkg/defs.bzl 5:5);
+/// without a debugger the frame stands at `len`'s `(` (patch 0083).
+#[test]
+fn patch_0091_statement_location_with_a_debugger() {
+    use starlark::eval::BeforeStmtFunc;
+    fn run(src: &'static str, debugger: bool) -> Vec<String> {
+        std::thread::Builder::new()
+            .stack_size(1 << 30)
+            .spawn(move || {
+                let globals = dialect::bazel_universe();
+                let ast =
+                    AstModule::parse("t.bzl", src.to_owned(), &dialect::bzl_dialect()).unwrap();
+                let hook =
+                    |_: starlark::codemap::FileSpanRef, _: bool, _: &mut Evaluator<'_, '_, '_>| {};
+                Module::with_temp_heap(|module| {
+                    let mut e = Evaluator::new(&module);
+                    if debugger {
+                        e.before_each_statement(BeforeStmtFunc::Fn(&hook));
+                    }
+                    let err = e.eval_module(ast, &globals).unwrap_err();
+                    traceback_frames(
+                        &blaze_starlark::error::EvalError::from_starlark(&err).to_string(),
+                    )
+                })
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    }
+    let top = "x = 1\nlen(\"a\")\ny = 2\nx()\n";
+    let not_callable = "Error: 'int' object is not callable".to_owned();
+    assert_eq!(
+        run(top, true),
+        [
+            "File \"t.bzl\", line 4, column 1, in <toplevel>".to_owned(),
+            not_callable.clone()
+        ]
+    );
+    assert_eq!(
+        run(top, false),
+        [
+            "File \"t.bzl\", line 2, column 4, in <toplevel>".to_owned(),
+            not_callable.clone()
+        ]
+    );
+    let def = "def f():\n    x = 1\n    len(\"a\")\n    y = 2\n    x()\n\nf()\n";
+    assert_eq!(
+        run(def, true),
+        [
+            "File \"t.bzl\", line 7, column 2, in <toplevel>".to_owned(),
+            "File \"t.bzl\", line 5, column 5, in f".to_owned(),
+            not_callable,
+        ]
+    );
+}
+
+mod lookup_count {
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering;
+
+    use allocative::Allocative;
+    use starlark::any::ProvidesStaticType;
+    use starlark::environment::GlobalsBuilder;
+    use starlark::eval::Evaluator;
+    use starlark::starlark_module;
+    use starlark::starlark_simple_value;
+    use starlark::values::Heap;
+    use starlark::values::NoSerialize;
+    use starlark::values::StarlarkValue;
+    use starlark::values::Value;
+    use starlark::values::starlark_value;
+
+    /// How many times a `Counting` value's field was computed.
+    pub static LOOKUPS: AtomicUsize = AtomicUsize::new(0);
+
+    /// A host value whose field `f` (the global `callee`) is computed on every read, as a host
+    /// `getValue` may be (Java's `ctx.outputs` creates the default executable on read).
+    #[derive(Debug, ProvidesStaticType, NoSerialize, Allocative)]
+    pub struct Counting;
+
+    impl std::fmt::Display for Counting {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "counting")
+        }
+    }
+
+    starlark_simple_value!(Counting);
+
+    #[starlark_value(type = "counting")]
+    impl<'v> StarlarkValue<'v> for Counting {
+        fn get_attr(&self, _attribute: &str, _heap: Heap<'v>) -> Option<Value<'v>> {
+            None
+        }
+
+        fn get_attr_fallible(
+            &self,
+            attribute: starlark::collections::Hashed<&str>,
+            eval: &mut Evaluator<'v, '_, '_>,
+        ) -> starlark::Result<Option<Value<'v>>> {
+            if *attribute.key() != "f" {
+                return Ok(None);
+            }
+            LOOKUPS.fetch_add(1, Ordering::SeqCst);
+            Ok(eval.module().get("callee"))
+        }
+    }
+
+    #[starlark_module]
+    pub fn globals(builder: &mut GlobalsBuilder) {
+        fn counting() -> anyhow::Result<Counting> {
+            Ok(Counting)
+        }
+    }
+}
+
+/// Patch 0093: `x.f(...)` with `f` a field computed by the host is looked up once, though patch
+/// 0089 resolves it before the arguments: the call takes the value the check looked up.
+#[test]
+fn patch_0093_one_lookup_of_a_called_field() {
+    use std::sync::atomic::Ordering;
+    let run = |src: &'static str| {
+        std::thread::Builder::new()
+            .stack_size(1 << 30)
+            .spawn(move || {
+                let (mut builder, _, _) = dialect::bazel_universe_builder();
+                lookup_count::globals(&mut builder);
+                let globals = builder.build();
+                let ast =
+                    AstModule::parse("t.bzl", src.to_owned(), &dialect::bzl_dialect()).unwrap();
+                lookup_count::LOOKUPS.store(0, Ordering::SeqCst);
+                let r = Module::with_temp_heap(|module| {
+                    let mut e = Evaluator::new(&module);
+                    e.eval_module(ast, &globals).map_err(|e| bare_message(&e))?;
+                    Ok::<_, String>(module.get("r").map(|v| v.to_repr()).unwrap_or_default())
+                });
+                (r, lookup_count::LOOKUPS.load(Ordering::SeqCst))
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    };
+    // The check runs (the argument is a call); one lookup.
+    assert_eq!(
+        run("callee = str\nc = counting()\nr = c.f(len(\"ab\"))\n"),
+        (Ok("\"2\"".to_owned()), 1)
+    );
+    // Named arguments with effects after the first (per-argument checks too); one lookup.
+    assert_eq!(
+        run("callee = sorted\nc = counting()\nr = c.f([2, 1], reverse = len(\"\") == 0)\n"),
+        (Ok("[2, 1]".to_owned()), 1)
+    );
+    // In a loop, each call looks it up once.
+    assert_eq!(
+        run("callee = str\nc = counting()\nr = [c.f(len(\"ab\")) for _ in range(3)]\n"),
+        (Ok("[\"2\", \"2\", \"2\"]".to_owned()), 3)
+    );
 }

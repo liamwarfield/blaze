@@ -15,8 +15,7 @@ use std::sync::Arc;
 
 use blaze_analysis::analysis_services::AnalysisServices;
 use blaze_buildtool::buildtool::execution_tool::{
-    ActionCacheOptions, ExecutionToolConfig, PreparedExecution,
-    prepare_for_execution_with_action_cache,
+    ActionCacheOptions, ExecutionToolConfig, PreparedExecution, create_execution,
 };
 use blaze_events::ExtendedEventHandler;
 use blaze_exec::exec::exec_command_environment::ExecCommandEnvironment;
@@ -60,9 +59,57 @@ pub struct ExecutionState {
     sandbox_module: parking_lot::Mutex<Option<blaze_exec::sandbox::sandbox_module::SandboxModule>>,
     pub seam: Arc<SkyframeAnalysisSeam>,
     pub config: ExecutionToolConfig,
+    /// `directories.getRelativeOutputPath()` (`<product name>-out`).
+    relative_output_path: String,
 }
 
 impl ExecutionState {
+    /// `new ExecutionTool(env, request)` and `init()` (see
+    /// [`PreparedExecution::construct_execution_tool`]); an `Err` is an `AbruptExitException`
+    /// message.
+    // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:151 ExecutionTool.<init>
+    pub fn construct_execution_tool(&self) -> Result<(), String> {
+        let mut sandbox_module = self.sandbox_module.lock();
+        let sandbox_module = sandbox_module
+            .as_mut()
+            .expect("IllegalStateException: the ExecutionTool after afterCommand");
+        // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:158 ExecutionTool.<init>
+        self.config
+            .exec_root
+            .create_directory_and_parents()
+            .map_err(|e| format!("Execroot creation failed: {e}"))?;
+        self.prepared
+            .construct_execution_tool(&self.config, sandbox_module)
+    }
+
+    /// `ExecutionTool.prepareForExecution` (see
+    /// [`PreparedExecution::prepare_for_execution_phase`]) with
+    /// `SkyframeActionExecutor.configure`'s file cache.
+    // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:261 ExecutionTool.prepareForExecution
+    pub fn prepare_for_execution_phase(
+        &self,
+        reporter: &dyn ExtendedEventHandler,
+        detect_modified_output_files: &dyn Fn(),
+    ) -> Result<(), String> {
+        self.prepared.prepare_for_execution_phase(
+            &self.config,
+            reporter,
+            detect_modified_output_files,
+        )?;
+        // Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:1044 CommandEnvironment.getFileCache
+        // (`new SingleBuildFileCache(execRoot, PathFragment.create(directories
+        // .getRelativeOutputPath()), fs, syscallCache)`), which ExecutionTool hands to
+        // SkyframeActionExecutor.configure.
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1027 SkyframeExecutor.configureActionExecutor
+        self.prepared
+            .executor
+            .configure_file_cache(Arc::new(SingleBuildFileCache::new(
+                self.config.exec_root.clone(),
+                blaze_vfs::PathFragment::create(&self.relative_output_path),
+            )));
+        Ok(())
+    }
+
     /// `SandboxModule.afterCommand`: cleans the sandbox base (Java runs it from
     /// `BlazeRuntime.afterCommand` for every module).
     // Java: com/google/devtools/build/lib/sandbox/SandboxModule.java:452 SandboxModule.afterCommand
@@ -102,16 +149,28 @@ pub fn prepare_execution(
     reporter: Arc<dyn ExtendedEventHandler>,
 ) -> Result<(EvaluatorBuilder, ExecutionState), String> {
     register_executable_actions();
-    // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:158 ExecutionTool.<init>
-    setup
-        .config
-        .exec_root
-        .create_directory_and_parents()
-        .map_err(|e| format!("Execroot creation failed: {e}"))?;
     let workspace_name = services.directories.workspace_name.clone();
     let artifact_factory = services.artifact_factory.clone();
-    let registration_error: parking_lot::Mutex<Option<String>> = parking_lot::Mutex::new(None);
-    let register = |contexts: &mut ActionContexts, env: &ExecCommandEnvironment| {
+    let product_name = services.directories.product_name.clone();
+    let ExecutionSetup {
+        config,
+        use_action_cache,
+        explain,
+        spawn_log_context,
+        register_contexts,
+        embed_label,
+        workspace_status_command,
+        workspace,
+        sibling_repository_layout,
+    } = setup;
+    let exec_root = config.exec_root.clone();
+    let registration_artifact_factory = artifact_factory.clone();
+    let registration_product_name = product_name.clone();
+    // Runs when the ExecutionTool is constructed (ExecutionState::construct_execution_tool).
+    let register = move |contexts: &mut ActionContexts,
+                         env: &ExecCommandEnvironment|
+          -> Result<(), String> {
+        let artifact_factory = &registration_artifact_factory;
         // Java: the Bazel modules' registerActionContexts (BazelRulesModule / StandaloneModule
         // FileWriteStrategy, LocalTemplateExpansionStrategy, SymlinkTreeStrategy, ...).
         for (type_id, ctx) in
@@ -147,11 +206,11 @@ pub fn prepare_execution(
         let status: Arc<dyn ws::WorkspaceStatusActionContext> =
             Arc::new(ws::BazelWorkspaceStatusActionContext::new(
                 ws::WorkspaceStatusOptions {
-                    embed_label: setup.embed_label.clone(),
-                    workspace_status_command: setup.workspace_status_command.clone(),
+                    embed_label: embed_label.clone(),
+                    workspace_status_command: workspace_status_command.clone(),
                 },
                 env.client_env.clone(),
-                setup.workspace.clone(),
+                workspace.clone(),
             ));
         let (type_id, ctx) = ws::workspace_status_context_entry(status);
         contexts.register_raw(type_id, ctx);
@@ -162,13 +221,10 @@ pub fn prepare_execution(
         // Java: CppIncludeExtractionContext / CppIncludeScanningContext (BazelRulesModule).
         for (type_id, ctx) in blaze_rules::executable_actions::executable_action_contexts(
             artifact_factory.clone(),
-            setup.sibling_repository_layout,
-            setup.config.exec_root.clone(),
+            sibling_repository_layout,
+            exec_root.clone(),
             // Java: com/google/devtools/build/lib/analysis/BlazeDirectories.java:257 BlazeDirectories.getRelativeOutputPath
-            setup
-                .config
-                .exec_root
-                .get_relative_str(&format!("{}-out", services.directories.product_name)),
+            exec_root.get_relative_str(&format!("{registration_product_name}-out")),
         ) {
             contexts.register_raw(type_id, ctx);
         }
@@ -192,47 +248,29 @@ pub fn prepare_execution(
         ] {
             contexts.note_java_registration(identifying_type, context);
         }
-        if let Err(e) = (setup.register_contexts)(contexts, env) {
-            *registration_error.lock() = Some(e);
-        }
+        register_contexts(contexts, env)
     };
-    let mut prepared = prepare_for_execution_with_action_cache(
-        &setup.config,
+    let mut prepared = create_execution(
+        &config,
         reporter,
-        setup.spawn_log_context.clone(),
-        &register,
+        spawn_log_context,
+        Box::new(register),
         ActionCacheOptions {
-            use_action_cache: setup.use_action_cache,
-            explain: setup.explain,
+            use_action_cache,
+            explain,
             artifact_factory: Some(artifact_factory.clone()),
             // ExecutionOptions --check_up_to_date / --check_tests_up_to_date.
-            check_up_to_date: setup
-                .config
+            check_up_to_date: config
                 .execution_options
                 .as_ref()
                 .is_some_and(|o| o.check_up_to_date),
-            test_check_up_to_date: setup
-                .config
+            test_check_up_to_date: config
                 .execution_options
                 .as_ref()
                 .is_some_and(|o| o.test_check_up_to_date),
             ..ActionCacheOptions::default()
         },
     )?;
-    if let Some(e) = registration_error.into_inner() {
-        return Err(e);
-    }
-    // Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:1044 CommandEnvironment.getFileCache
-    // (`new SingleBuildFileCache(execRoot, PathFragment.create(directories
-    // .getRelativeOutputPath()), fs, syscallCache)`), which ExecutionTool hands to
-    // SkyframeActionExecutor.configure.
-    prepared
-        .executor
-        .configure_file_cache(Arc::new(SingleBuildFileCache::new(
-            setup.config.exec_root.clone(),
-            // Java: com/google/devtools/build/lib/analysis/BlazeDirectories.java:257 BlazeDirectories.getRelativeOutputPath
-            blaze_vfs::PathFragment::create(&format!("{}-out", services.directories.product_name)),
-        )));
     let seam = Arc::new(SkyframeAnalysisSeam::new(services.clone()));
     // SequencedSkyframeExecutor.getGraphInconsistencyReceiverForCommand: a
     // RewindableGraphInconsistencyReceiver with --rewind_lost_inputs, else THROWING.
@@ -276,7 +314,8 @@ pub fn prepare_execution(
             sandbox_module: parking_lot::Mutex::new(Some(sandbox_module)),
             prepared,
             seam,
-            config: setup.config,
+            config,
+            relative_output_path: format!("{product_name}-out"),
         },
     ))
 }

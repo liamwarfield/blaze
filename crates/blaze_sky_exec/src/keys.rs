@@ -401,6 +401,16 @@ pub struct BuildDriverKey {
     /// `keepGoing()`.
     // Java: com/google/devtools/build/lib/skyframe/BuildDriverKey.java:113 BuildDriverKey.keepGoing
     pub keep_going: bool,
+    /// The aspects of a top-level aspect driver that are not built (empty otherwise).
+    ///
+    /// PORT: the path without merged analysis and execution, which builds through these keys
+    /// (blaze_runtime): Java builds the artifacts of `AnalysisResult.getAspectsMap()`, from which
+    /// a `--keep_going` build's conflict check removed the aspects that are not transitively free
+    /// of action conflicts (`SkyframeBuildView.configureTargets`); a driver of a
+    /// `TopLevelAspectsKey` leaves those out. Part of the key's identity: it changes what the
+    /// driver builds.
+    // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:452 ExecutionTool.executeBuild
+    pub excluded_aspects: Vec<ActionLookupKeyRef>,
 }
 
 /// `SkyFunctions.TOP_LEVEL_ASPECTS`: the function name of a `TopLevelAspectsKey`.
@@ -429,6 +439,7 @@ impl BuildDriverKey {
             extra_action_top_level_only,
             test_type: TestType::NOT_TEST,
             keep_going,
+            excluded_aspects: Vec::new(),
         }
     }
 
@@ -463,12 +474,21 @@ impl BuildDriverKey {
             extra_action_top_level_only,
             test_type: TestType::NOT_TEST,
             keep_going,
+            excluded_aspects: Vec::new(),
         }
     }
 
     // Java: com/google/devtools/build/lib/skyframe/BuildDriverKey.java:105 BuildDriverKey.isTopLevelAspectDriver
     pub fn is_top_level_aspect_driver(&self) -> bool {
         self.action_lookup_key.function_name() == TOP_LEVEL_ASPECTS
+    }
+
+    /// This top-level aspect driver without the aspects `excluded` (see
+    /// [`BuildDriverKey::excluded_aspects`]).
+    pub fn with_excluded_aspects(mut self, excluded: Vec<ActionLookupKeyRef>) -> BuildDriverKey {
+        blaze_util::check_state!(self.is_top_level_aspect_driver(), "{:?}", self);
+        self.excluded_aspects = excluded;
+        self
     }
 }
 
@@ -481,6 +501,7 @@ impl PartialEq for BuildDriverKey {
             && self.output_groups == other.output_groups
             && self.context_flags == other.context_flags
             && self.explicitly_requested == other.explicitly_requested
+            && self.excluded_aspects == other.excluded_aspects
     }
 }
 
@@ -493,6 +514,7 @@ impl std::hash::Hash for BuildDriverKey {
         self.output_groups.hash(state);
         self.context_flags.hash(state);
         self.explicitly_requested.hash(state);
+        self.excluded_aspects.hash(state);
     }
 }
 

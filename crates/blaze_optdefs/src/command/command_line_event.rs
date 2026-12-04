@@ -2,57 +2,84 @@
 //! `com/google/devtools/build/lib/runtime/CommandLineEvent.java`.
 
 use super::prelude::*;
+use blaze_protos::JavaMessage;
+use blaze_protos::command_line::CommandLine as ProtoCommandLine;
+use blaze_protos::command_line::command_line_section::SectionType;
+use blaze_protos::command_line::{ChunkList, CommandLineSection};
+use blaze_protos::json::InvalidProtocolBufferException;
+use blaze_protos::text_format::DynamicMessage;
 
-/// The parts of the `command_line.CommandLine` proto the converter can produce.
-// PORT: the proto messages are modelled with the fields this converter fills in.
+/// The `command_line.CommandLine` message of the option value, as Java's converter holds it
+/// (`CommandLine.parseFrom`: the parsed message, unknown fields kept).
+// PORT: held in its Java encoding (`toByteArray()`: known fields in field order, then the unknown
+// fields), so equality is the message's.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct CommandLine {
-    pub command_line_label: String,
-    /// Sections holding a `chunk_list`.
-    pub sections: Vec<Vec<String>>,
+    java_bytes: Vec<u8>,
 }
 
 impl CommandLine {
-    /// Protobuf `TextFormat` output of the message (`Message.toString()`).
+    /// The message built from `proto`.
+    pub fn from_proto(proto: &ProtoCommandLine) -> CommandLine {
+        CommandLine {
+            java_bytes: proto.to_byte_array(),
+        }
+    }
+
+    /// `CommandLine.parseFrom(bytes)` (empty extension registry).
+    // Java: com/google/devtools/build/lib/runtime/CommandLineEvent.java:536 CommandLineEvent.ToolCommandLineEvent.Converter.convert
+    fn parse_from(bytes: &[u8]) -> Result<CommandLine, InvalidProtocolBufferException> {
+        let message = DynamicMessage::parse_from(descriptor(), bytes)?;
+        Ok(CommandLine {
+            java_bytes: message.to_byte_array(),
+        })
+    }
+
+    fn dynamic(&self) -> DynamicMessage {
+        DynamicMessage::parse_from(descriptor(), &self.java_bytes)
+            .expect("the Java encoding of a parsed CommandLine")
+    }
+
+    /// The message's known fields (the generated message).
+    pub fn to_proto(&self) -> ProtoCommandLine {
+        <ProtoCommandLine as prost::Message>::decode(self.java_bytes.as_slice())
+            .expect("the Java encoding of a parsed CommandLine")
+    }
+
+    /// Whether the message holds fields its type does not declare (Java keeps them, and writes
+    /// them in its binary form).
+    pub fn has_unknown_fields(&self) -> bool {
+        self.to_proto().to_byte_array() != self.java_bytes
+    }
+
+    /// `Message.toString()` (the TextFormat printer; unknown fields by number).
+    // Java: com/google/protobuf/AbstractMessage.java:93 AbstractMessage.toString
     fn to_text_format(&self) -> String {
-        let mut out = String::new();
-        if !self.command_line_label.is_empty() {
-            out.push_str(&format!(
-                "command_line_label: \"{}\"\n",
-                escape_bytes(&self.command_line_label)
-            ));
-        }
-        for chunks in &self.sections {
-            out.push_str("sections {\n  chunk_list {\n");
-            for chunk in chunks {
-                out.push_str(&format!("    chunk: \"{}\"\n", escape_bytes(chunk)));
-            }
-            out.push_str("  }\n}\n");
-        }
-        out
+        blaze_protos::text_format::default_format_printer().print_dynamic_to_string(&self.dynamic())
     }
 }
 
-/// Protobuf `TextFormat.escapeBytes` over the UTF-8 bytes of `s`.
-fn escape_bytes(s: &str) -> String {
-    let mut out = String::new();
-    for &b in s.as_bytes() {
-        match b {
-            0x07 => out.push_str("\\a"),
-            0x08 => out.push_str("\\b"),
-            0x0c => out.push_str("\\f"),
-            b'\n' => out.push_str("\\n"),
-            b'\r' => out.push_str("\\r"),
-            b'\t' => out.push_str("\\t"),
-            0x0b => out.push_str("\\v"),
-            b'\\' => out.push_str("\\\\"),
-            b'\'' => out.push_str("\\'"),
-            b'"' => out.push_str("\\\""),
-            0x20..=0x7e => out.push(b as char),
-            _ => out.push_str(&format!("\\{:03o}", b)),
-        }
-    }
-    out
+fn descriptor() -> &'static blaze_protos::descriptors::Descriptor {
+    blaze_protos::descriptors::pool()
+        .find_message_type_by_name(<ProtoCommandLine as JavaMessage>::FULL_NAME)
+        .expect("the descriptor of command_line.CommandLine")
+}
+
+/// Guava `BaseEncoding.base64().decode` of an `input` it accepts ([`is_valid_base64`]): the
+/// trailing padding trimmed, a last partial chunk of 2 or 3 characters, bits past the last byte
+/// ignored.
+// Java: com/google/common/io/BaseEncoding.java BaseEncoding.decode
+fn base64_decode(input: &str) -> Vec<u8> {
+    use base64::Engine as _;
+    let engine = base64::engine::GeneralPurpose::new(
+        &base64::alphabet::STANDARD,
+        base64::engine::GeneralPurposeConfig::new()
+            .with_decode_padding_mode(base64::engine::DecodePaddingMode::RequireNone)
+            .with_decode_allow_trailing_bits(true),
+    );
+    engine
+        .decode(input.trim_end_matches('='))
+        .expect("an input BaseEncoding.base64() can decode")
 }
 
 /// Guava `BaseEncoding.base64().decode` accepts `input` (standard alphabet, trailing padding).
@@ -105,17 +132,30 @@ impl Converter for ToolCommandLineEventConverter {
         if input.is_empty() {
             return Ok(Some(Value::new(ToolCommandLineEvent::default())));
         }
+        // Try decoding the input as a base64 encoded binary proto
+        // (`BaseEncoding.base64().decode` throws IllegalArgumentException when it cannot).
         if is_valid_base64(input) {
-            // Try decoding the input as a base64 encoded binary proto.
-            unported!("CommandLine.parseFrom (base64-encoded --experimental_tool_command_line)");
+            let bytes = base64_decode(input);
+            return match CommandLine::parse_from(&bytes) {
+                Ok(command_line) => Ok(Some(Value::new(ToolCommandLineEvent { command_line }))),
+                Err(_) => Err(OptionsParsingException::new(format!(
+                    "Malformed value of --experimental_tool_command_line: {input}"
+                ))),
+            };
         }
         // If the value was not recognized as a base64-encoded proto, store the flag value as a
         // single string chunk.
+        let proto = ProtoCommandLine {
+            command_line_label: TOOL_COMMAND_LINE_EVENT_LABEL.to_string(),
+            sections: vec![CommandLineSection {
+                section_label: String::new(),
+                section_type: Some(SectionType::ChunkList(ChunkList {
+                    chunk: vec![input.to_string()],
+                })),
+            }],
+        };
         Ok(Some(Value::new(ToolCommandLineEvent {
-            command_line: CommandLine {
-                command_line_label: TOOL_COMMAND_LINE_EVENT_LABEL.to_string(),
-                sections: vec![vec![input.to_string()]],
-            },
+            command_line: CommandLine::from_proto(&proto),
         })))
     }
     fn get_type_description(&self) -> String {
@@ -147,5 +187,58 @@ mod tests {
         assert!(is_valid_base64("ab=="));
         assert!(!is_valid_base64("a"));
         assert!(!is_valid_base64("a b"));
+    }
+
+    /// Java's converter: a value Guava decodes as base64 is parsed as a `CommandLine`; bytes that
+    /// are not one fail "Malformed value of --experimental_tool_command_line: ..." (`abcdefgh`
+    /// decodes to a fixed64 field 13 cut short).
+    #[test]
+    fn base64_value_is_parsed_or_malformed() {
+        let err = ToolCommandLineEventConverter
+            .convert(Some("abcdefgh"), None)
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Malformed value of --experimental_tool_command_line: abcdefgh"
+        );
+        // label "x", one chunk list ["a"]: 0a 01 78 12 05 1a 03 0a 01 61
+        let proto = ProtoCommandLine {
+            command_line_label: "x".into(),
+            sections: vec![CommandLineSection {
+                section_label: String::new(),
+                section_type: Some(SectionType::ChunkList(ChunkList {
+                    chunk: vec!["a".into()],
+                })),
+            }],
+        };
+        let mut bytes = proto.to_byte_array();
+        let encoded = |b: &[u8]| {
+            use base64::Engine as _;
+            base64::engine::general_purpose::STANDARD.encode(b)
+        };
+        let v = ToolCommandLineEventConverter
+            .convert(Some(&encoded(&bytes)), None)
+            .unwrap()
+            .unwrap();
+        let event = v.downcast_ref::<ToolCommandLineEvent>().unwrap();
+        assert_eq!(event.command_line.to_proto(), proto);
+        assert!(!event.command_line.has_unknown_fields());
+        assert_eq!(
+            v.java_to_string(),
+            "ToolCommandLineEvent{commandLine=command_line_label: \"x\"\nsections {\n  chunk_list {\n    chunk: \"a\"\n  }\n}\n}"
+        );
+        // An unknown field (99, varint 1) is kept and printed by number, as Java's message does.
+        bytes.extend_from_slice(&[0x98, 0x06, 0x01]);
+        let v = ToolCommandLineEventConverter
+            .convert(Some(&encoded(&bytes)), None)
+            .unwrap()
+            .unwrap();
+        let event = v.downcast_ref::<ToolCommandLineEvent>().unwrap();
+        assert!(event.command_line.has_unknown_fields());
+        assert!(
+            v.java_to_string().ends_with("99: 1\n}"),
+            "{}",
+            v.java_to_string()
+        );
     }
 }

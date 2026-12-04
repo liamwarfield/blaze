@@ -298,7 +298,7 @@ fn configure_registered_execution_platforms(
                 continue;
             }
             Ok(Some(value)) => {
-                let target = value.get_configured_target();
+                let target = &value.get_configured_target();
                 let Some(platform_info) = platform_provider_utils::platform(Some(target)) else {
                     return Err(persistent(invalid_platform_exception(platform_label)));
                 };

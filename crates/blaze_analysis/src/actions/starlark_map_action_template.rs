@@ -187,6 +187,19 @@ enum ParamKeyPart {
     Str(String),
 }
 
+/// `prettyPrint()` of a template with these output directories (also for the view of a template
+/// not built yet, `ctx.created_actions()`).
+// Java: com/google/devtools/build/lib/analysis/actions/StarlarkMapActionTemplate.java:371 StarlarkMapActionTemplate.prettyPrint
+pub(crate) fn pretty_print<'a>(output_directories: impl Iterator<Item = &'a Artifact>) -> String {
+    // String.format("%s", outputDirectories.values()): `ImmutableCollection.toString` of the
+    // artifacts (`Artifact.toString`).
+    let outputs: Vec<String> = output_directories.map(|a| a.to_string()).collect();
+    format!(
+        "StarlarkMapActionTemplate with output TreeArtifacts: [{}]",
+        outputs.join(", ")
+    )
+}
+
 /// What `ctx.actions.map_directory` hands to [`StarlarkMapActionTemplate::new`] once the rule's
 /// module is frozen: the validated parts of the call.
 pub(crate) struct StarlarkMapActionTemplateParts {
@@ -504,11 +517,12 @@ impl ActionTemplate for StarlarkMapActionTemplate {
                 runs: Mutex::new(Vec::new()),
             });
             {
-                let mut eval = Evaluator::new(&module);
-                blaze_starlark::debug::install_hook_for_call(&mut eval);
-                eval.extra = Some(&thread);
-                eval.set_forbid_recursion(!thread.semantics.allow_recursion);
-                eval.set_utf8_byte_strings(thread.semantics.utf8_byte_strings());
+                let mut eval = blaze_starlark::eval::new_evaluator(
+                    &module,
+                    &thread,
+                    blaze_starlark::eval::EvaluationKind::Calls,
+                    None,
+                );
 
                 let mut expanded_directories: Vec<(&str, ExpandedDirectory)> = Vec::new();
                 for (key, input_directory) in &self.parts.input_directories {
@@ -771,18 +785,7 @@ impl Action for StarlarkMapActionTemplate {
 
     // Java: com/google/devtools/build/lib/analysis/actions/StarlarkMapActionTemplate.java:371 StarlarkMapActionTemplate.prettyPrint
     fn pretty_print(&self) -> String {
-        // String.format("%s", outputDirectories.values()): `ImmutableCollection.toString` of the
-        // artifacts (`Artifact.toString`).
-        let outputs: Vec<String> = self
-            .parts
-            .output_directories
-            .values()
-            .map(|a| a.to_string())
-            .collect();
-        format!(
-            "StarlarkMapActionTemplate with output TreeArtifacts: [{}]",
-            outputs.join(", ")
-        )
+        pretty_print(self.parts.output_directories.values())
     }
 
     // Java: com/google/devtools/build/lib/analysis/actions/StarlarkMapActionTemplate.java:443 StarlarkMapActionTemplate.describe

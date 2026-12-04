@@ -166,13 +166,11 @@ fn test_extra_action_info_affects_mnemonic() {
         null_action_owner(),
         output.clone(),
         Arc::new(SpecifiedInfoAction::new(info_one, false)),
-        action_key_context.clone(),
     );
     let action_two = ExtraActionInfoFileWriteAction::new(
         null_action_owner(),
         output,
         Arc::new(SpecifiedInfoAction::new(info_two, false)),
-        action_key_context.clone(),
     );
 
     assert_ne!(

@@ -116,8 +116,11 @@ impl Permits {
 enum Parked {
     /// A stallable computation waiting for the gate's go-ahead.
     Gate,
-    /// A thread waiting for the outcome of a node another thread of the evaluation computes.
-    Node(Arc<Node>),
+    /// A thread waiting for the outcome of a node another thread of the evaluation computes;
+    /// the flag is set (under the node's lock) once the waiter has the outcome, so that its
+    /// condition stays met although a new claim or a dirtying resets the node's outcome before
+    /// the waiter unparks.
+    Node(Arc<Node>, SkyKey, Arc<std::sync::atomic::AtomicBool>),
     /// A thread joining threads it started; the count of those still running.
     Join(Arc<std::sync::atomic::AtomicUsize>),
 }
@@ -126,19 +129,22 @@ enum Parked {
 /// `AbstractQueueVisitor` has no task left but the stalled ones in `queuedPendingGoAhead`).
 ///
 /// `running` counts the threads of this evaluation that are not parked: started (a root worker,
-/// a batch helper, a fresh thread for a deep key, the thread that takes the roots of a stalled
-/// root worker) and not ended, and not inside one of the three waits of [`Parked`]. A thread
-/// that waits for a compute permit counts as running. Every transition (start, end, park,
-/// unpark) is made under this one lock. The evaluation is quiescent when `running` is 0, no root
-/// is left to start, and no parked thread's condition is met (the gate is closed, the node has no
-/// outcome, a joined thread still runs): then no thread can do anything until the go-ahead, which
+/// including one a parked thread asked for while roots were left, a batch helper, a fresh thread
+/// for a deep key) and not ended, and not inside one of the three waits of [`Parked`]; a
+/// requested root worker counts from the request on. A thread that waits for a compute permit
+/// counts as running. Every transition (start, end, park, unpark) is made under this one lock.
+/// The evaluation is quiescent when `running` is 0, no root is left to start (with a root left,
+/// the last park asked for a worker, which counts as running), and no parked thread's condition
+/// is met (the gate is closed, the node has no outcome and its waiter has seen none, a joined
+/// thread still runs): then no thread can do anything until the go-ahead, which
 /// only a running thread could give. A thread whose condition was met but that has not yet taken
 /// its permit back is still parked with its condition met, so it keeps the evaluation from being
 /// quiescent: the state is decided by data under the lock, never by time.
 #[derive(Default)]
 struct Activity {
     running: usize,
-    parked: HashMap<u64, Parked>,
+    /// The parked threads by token: the thread and what it waits for.
+    parked: HashMap<u64, (ThreadId, Parked)>,
     next_token: u64,
 }
 
@@ -1064,6 +1070,36 @@ impl Evaluator {
         self.graph.get_values().into_iter().collect()
     }
 
+    /// `getInMemoryGraph().parallelForEach(e -> { if (!e.isDone()) return; if (f(e)) graph
+    /// .remove(e.getKey()); })`: calls `f` with the key and value (`None` for an error without a
+    /// value) of every done node and removes
+    /// the node from the graph when `f` returns true, without touching its edges (as
+    /// `SkyframeExecutor.discardPreExecutionCache`, whose only caller this is: a removed node's
+    /// reverse dependencies still name it, and the next evaluation's deletions clean up).
+    // Java: com/google/devtools/build/skyframe/InMemoryGraphImpl.java:266 InMemoryGraphImpl.parallelForEach
+    // Java: com/google/devtools/build/skyframe/InMemoryGraphImpl.java:103 InMemoryGraphImpl.remove
+    pub fn for_each_done_node_removing(
+        &self,
+        mut f: impl FnMut(&SkyKey, Option<&SkyValue>) -> bool,
+    ) {
+        let mut to_remove: Vec<SkyKey> = Vec::new();
+        self.graph.parallel_for_each(|key, node| {
+            let value = {
+                let state = node.lock();
+                if !state.entry.is_done() {
+                    return;
+                }
+                state.entry.get_value()
+            };
+            if f(key, value.as_ref()) {
+                to_remove.push(key.clone());
+            }
+        });
+        for key in to_remove {
+            self.graph.remove(&key);
+        }
+    }
+
     /// The values of the done nodes.
     // Java: com/google/devtools/build/skyframe/AbstractInMemoryMemoizingEvaluator.java:263 AbstractInMemoryMemoizingEvaluator.getDoneValues
     pub fn get_done_values(&self) -> HashMap<SkyKey, SkyValue> {
@@ -1307,6 +1343,17 @@ pub const IN_FLIGHT_INTERRUPT_POLL: Duration = Duration::from_millis(20);
 pub(crate) static WAKE_DELAY_FOR_TESTING: Mutex<Option<(SkyFunctionName, Duration)>> =
     Mutex::new(None);
 
+/// Test hook: the stall gate's watchdog (ten minutes otherwise), so that a test's timeout
+/// shows the activity of a hung evaluation.
+#[cfg(test)]
+pub(crate) static WATCHDOG_FOR_TESTING: Mutex<Option<Duration>> = Mutex::new(None);
+
+/// Test hook: the activity of each evaluation with a stall gate after its last transition (see
+/// [`Activity`]), keyed by the run's address; removed when the run's roots are evaluated.
+#[cfg(test)]
+pub(crate) static ACTIVITY_FOR_TESTING: Mutex<std::collections::BTreeMap<usize, String>> =
+    Mutex::new(std::collections::BTreeMap::new());
+
 #[cfg(test)]
 fn wake_delay_for_testing(key: &SkyKey) -> Option<Duration> {
     let hook = *WAKE_DELAY_FOR_TESTING.lock();
@@ -1367,6 +1414,10 @@ pub(crate) struct Run<'e> {
     /// Root workers still running, for the evaluating thread to wait on.
     running_root_workers: Mutex<usize>,
     root_workers_done: Condvar,
+    /// Root workers that stalled threads asked the evaluating thread to start (see
+    /// [`Run::stall_until_go_ahead`]); changed under `running_root_workers`'s lock, which counts
+    /// them already.
+    root_worker_requests: std::sync::atomic::AtomicUsize,
     /// The deps that were not done when a node that asked for them committed (a function that
     /// threw although a dep was missing). See [`Run::never_evaluated`].
     undone_deps_of_committed: Mutex<Vec<SkyKey>>,
@@ -1421,6 +1472,7 @@ impl<'e> Run<'e> {
             completions: std::sync::atomic::AtomicU64::new(0),
             running_root_workers: Mutex::new(0),
             root_workers_done: Condvar::new(),
+            root_worker_requests: std::sync::atomic::AtomicUsize::new(0),
             undone_deps_of_committed: Mutex::new(vec![]),
             crash: Mutex::new(None),
             failure: Mutex::new(None),
@@ -1677,12 +1729,11 @@ impl<'e> Run<'e> {
                 }
             }
         }
+        // Root workers started at the request of stalled threads, beyond `workers`.
+        let mut requested_workers = 0;
         std::thread::scope(|scope| {
-            let mut handles = vec![];
-            for _ in 0..workers {
-                *self.running_root_workers.lock() += 1;
-                self.thread_started();
-                let spawned = self.spawn(scope, move || {
+            let start_worker = || {
+                self.spawn(scope, move || {
                     let _done = RootWorker(self);
                     let _exit = ThreadExit {
                         run: self,
@@ -1692,8 +1743,13 @@ impl<'e> Run<'e> {
                     self.drain_root_queue();
                     self.ev.unregister_thread();
                     self.permits.release();
-                });
-                match spawned {
+                })
+            };
+            let mut handles = vec![];
+            for _ in 0..workers {
+                *self.running_root_workers.lock() += 1;
+                self.thread_started();
+                match start_worker() {
                     Ok(h) => handles.push(h),
                     Err(e) => {
                         *self.running_root_workers.lock() -= 1;
@@ -1713,6 +1769,30 @@ impl<'e> Run<'e> {
             // the workers (AbstractQueueVisitor.awaitQuiescence / awaitTermination).
             let mut running = self.running_root_workers.lock();
             while *running > 0 {
+                // A stalled thread's request for a root worker (`stall_until_go_ahead`), made
+                // and counted under this lock: seen here before this thread waits again.
+                let requested = self.root_worker_requests.swap(0, Ordering::SeqCst);
+                if requested > 0 {
+                    drop(running);
+                    for _ in 0..requested {
+                        self.ev.force_reserve_threads(1);
+                        requested_workers += 1;
+                        match start_worker() {
+                            Ok(h) => handles.push(h),
+                            Err(e) => {
+                                *self.running_root_workers.lock() -= 1;
+                                self.thread_exited(None);
+                                // The stalled thread's roots would wait for a thread that never
+                                // comes: crash, as Java does when it cannot create a thread.
+                                self.note_crash(Box::new(format!(
+                                    "OutOfMemoryError: unable to create evaluator thread: {e}"
+                                )));
+                            }
+                        }
+                    }
+                    running = self.running_root_workers.lock();
+                    continue;
+                }
                 self.root_workers_done
                     .wait_for(&mut running, IN_FLIGHT_INTERRUPT_POLL);
                 if *running > 0
@@ -1731,7 +1811,11 @@ impl<'e> Run<'e> {
                 }
             }
         });
-        self.ev.release_threads(workers);
+        self.ev.release_threads(workers + requested_workers);
+        #[cfg(test)]
+        ACTIVITY_FOR_TESTING
+            .lock()
+            .remove(&(self as *const Run<'_> as usize));
     }
 
     /// A thread of this evaluation was started (counted before it is spawned).
@@ -1753,20 +1837,47 @@ impl<'e> Run<'e> {
             join.fetch_sub(1, Ordering::SeqCst);
         }
         self.release_gate_if_quiescent(&activity);
+        #[cfg(test)]
+        self.snapshot_activity_for_testing(&activity, "exited");
     }
 
-    /// This thread parks in `parked` (it holds no permit from now on).
+    /// This thread parks in `parked` (it holds no permit from now on). With roots left that no
+    /// worker has taken, it first has a root worker started for them (Java: a queued root is
+    /// taken by any free thread; here a parked thread frees none).
     fn park(&self, parked: Parked) -> u64 {
         if self.ctx.stall_gate.is_none() {
             return 0;
         }
+        self.request_root_worker_if_roots_left();
         let mut activity = self.activity.lock();
         activity.running = activity.running.saturating_sub(1);
         let token = activity.next_token;
         activity.next_token += 1;
-        activity.parked.insert(token, parked);
+        activity
+            .parked
+            .insert(token, (std::thread::current().id(), parked));
         self.release_gate_if_quiescent(&activity);
+        #[cfg(test)]
+        self.snapshot_activity_for_testing(&activity, "parked");
         token
+    }
+
+    /// Asks the evaluating thread (`evaluate_roots`) for one more root worker when roots are
+    /// left that no worker has taken. The worker is joined by the evaluating thread, never by
+    /// the thread that asked: that thread holds the claims of the keys on its stack, and a root
+    /// the worker evaluates may need one of them.
+    fn request_root_worker_if_roots_left(&self) {
+        // Lock order: the root workers' count, then the root queue, then the activity.
+        let mut running_root_workers = self.running_root_workers.lock();
+        if self.root_queue.lock().is_empty() {
+            return;
+        }
+        // Counted as running from now on, so that the evaluation is not quiescent before the
+        // worker has started and taken the roots.
+        *running_root_workers += 1;
+        self.thread_started();
+        self.root_worker_requests.fetch_add(1, Ordering::SeqCst);
+        self.root_workers_done.notify_all();
     }
 
     /// This thread, parked with `token`, runs again (it holds its permit again).
@@ -1777,6 +1888,8 @@ impl<'e> Run<'e> {
         let mut activity = self.activity.lock();
         activity.parked.remove(&token);
         activity.running += 1;
+        #[cfg(test)]
+        self.snapshot_activity_for_testing(&activity, "unparked");
     }
 
     /// Releases the stall gate's waiters without the go-ahead when the evaluation is quiescent
@@ -1791,13 +1904,16 @@ impl<'e> Run<'e> {
             return;
         }
         let mut stalled = false;
-        for parked in activity.parked.values() {
+        for (_, parked) in activity.parked.values() {
             let condition_met = match parked {
                 Parked::Gate => {
                     stalled = true;
                     gate.state() != StallGateState::Closed
                 }
-                Parked::Node(node) => node.lock().outcome.is_some(),
+                Parked::Node(node, _, seen) => {
+                    let state = node.lock();
+                    seen.load(Ordering::SeqCst) || state.outcome.is_some()
+                }
                 Parked::Join(running) => running.load(Ordering::SeqCst) == 0,
             };
             if condition_met {
@@ -1812,23 +1928,59 @@ impl<'e> Run<'e> {
     /// The activity of this evaluation for the stall gate's watchdog.
     fn describe_activity(&self) -> String {
         let activity = self.activity.lock();
-        let parked: Vec<String> = activity
+        self.describe(&activity)
+    }
+
+    /// `activity` (locked by the caller) as text: the running count, the roots left, the gate's
+    /// state and each parked thread with what it waits for.
+    fn describe(&self, activity: &Activity) -> String {
+        let mut parked: Vec<(u64, String)> = activity
             .parked
-            .values()
-            .map(|p| match p {
-                Parked::Gate => "gate".to_owned(),
-                Parked::Node(node) => format!("node (outcome: {})", node.lock().outcome.is_some()),
-                Parked::Join(running) => {
-                    format!("join ({} running)", running.load(Ordering::SeqCst))
-                }
+            .iter()
+            .map(|(token, (thread, p))| {
+                let what = match p {
+                    Parked::Gate => "gate".to_owned(),
+                    Parked::Node(node, key, seen) => {
+                        // One guard: the node's mutex is not reentrant.
+                        let state = node.lock();
+                        format!(
+                            "node {key:?} (outcome: {}, seen: {}, owner: {:?})",
+                            state.outcome.is_some(),
+                            seen.load(Ordering::SeqCst),
+                            state.owner
+                        )
+                    }
+                    Parked::Join(running) => {
+                        format!("join ({} running)", running.load(Ordering::SeqCst))
+                    }
+                };
+                (*token, format!("#{token} {thread:?}: {what}"))
             })
             .collect();
+        parked.sort();
         format!(
-            "running {}, roots left {}, parked {:?}",
+            "running {}, roots left {}, root workers {:?}, gate {:?}, parked {:?}",
             activity.running,
             self.root_queue.lock().len(),
-            parked
+            // `try_lock`: the activity lock is held, and the root workers' count is locked
+            // before it (`stall_until_go_ahead`).
+            self.running_root_workers.try_lock().map(|r| *r),
+            self.ctx.stall_gate.as_ref().map(|g| g.state()),
+            parked.into_iter().map(|(_, s)| s).collect::<Vec<_>>()
         )
+    }
+
+    /// Test hook: the activity after each transition, by run ([`ACTIVITY_FOR_TESTING`]).
+    #[cfg(test)]
+    fn snapshot_activity_for_testing(&self, activity: &Activity, transition: &str) {
+        let text = format!(
+            "after {transition} by {:?}: {}",
+            std::thread::current().id(),
+            self.describe(activity)
+        );
+        ACTIVITY_FOR_TESTING
+            .lock()
+            .insert(self as *const Run<'_> as usize, text);
     }
 
     /// Evaluates the roots no worker has taken yet, one after the other, on this thread (which
@@ -1845,9 +1997,6 @@ impl<'e> Run<'e> {
             if r.was_done && r.entry.is_done() && done_before {
                 self.inform_progress_receiver_that_value_is_done(&k, &r.entry);
             }
-            if let Some(gate) = &self.ctx.stall_gate {
-                gate.root_evaluation_finished(&k);
-            }
         }
     }
 
@@ -1856,9 +2005,9 @@ impl<'e> Run<'e> {
     /// compute it (false: the gate let it go without the go-ahead, or the evaluation stops).
     ///
     /// PORT: blocking engine (see [`crate::stall_gate`]). The thread gives back its permit while
-    /// it waits, and when roots are left that no worker has taken, it hands them to a new
-    /// thread first: the analysis of the other roots, whose conclusion gives the go-ahead, must
-    /// not wait for this thread. That thread is joined after this key is computed.
+    /// it waits, and when roots are left that no worker has taken, its park has a root worker
+    /// started for them (`request_root_worker_if_roots_left`): the analysis of the other roots,
+    /// whose conclusion gives the go-ahead, must not wait for this thread.
     // Java: com/google/devtools/build/lib/concurrent/MultiExecutorQueueVisitor.java:101 MultiExecutorQueueVisitor.execute
     fn stall_until_go_ahead<T>(
         &self,
@@ -1870,91 +2019,55 @@ impl<'e> Run<'e> {
             return compute(true);
         }
         self.permits.release();
-        let roots_left = !self.root_queue.lock().is_empty();
-        if roots_left {
-            self.ev.force_reserve_threads(1);
-        }
-        let drainer_running = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let result = std::thread::scope(|scope| {
-            let drainer = if roots_left {
-                self.thread_started();
-                drainer_running.fetch_add(1, Ordering::SeqCst);
-                let join = drainer_running.clone();
-                match self.spawn(scope, move || {
-                    let _exit = ThreadExit {
-                        run: self,
-                        join: Some(join),
-                    };
-                    self.permits.acquire();
-                    self.drain_root_queue();
-                    self.ev.unregister_thread();
-                    self.permits.release();
-                }) {
-                    Ok(h) => Some(h),
-                    // The roots stay queued for the root workers: no thread is lost, only the
-                    // overlap (as when Java's pools are full).
-                    Err(_) => {
-                        self.thread_exited(Some(&drainer_running));
-                        None
-                    }
-                }
-            } else {
-                None
-            };
-            // Java's evaluation quiesces when nothing but the queued stallable runnables is
-            // left: they never run (no analysis can conclude any more, so no go-ahead comes) and
-            // the evaluation ends with their parents not done. Here the waiters are let go
-            // without running when the evaluation is quiescent ([`Activity`], decided at the
-            // transitions, never by time). (Example: a server's second build with the same
-            // `--invocation_id`: `BUILD_ID` is unchanged, so a dirty BuildDriverKey is checked
-            // dep by dep without running its function, reaches a dirty completion key, and no
-            // driver posts the analysis conclusion that gives the go-ahead.) The wait wakes up
-            // at intervals only to see an abort or an interrupt, and, as a watchdog, panics if
-            // the evaluation makes no progress for WATCHDOG while it is not quiescent.
-            // Java: com/google/devtools/build/lib/concurrent/MultiExecutorQueueVisitor.java:101 MultiExecutorQueueVisitor.execute
-            const WATCHDOG: std::time::Duration = std::time::Duration::from_secs(600);
-            let token = self.park(Parked::Gate);
-            let mut last_completions = self.completions.load(Ordering::SeqCst);
-            let mut last_progress = std::time::Instant::now();
-            let state = loop {
-                let state = gate.wait(IN_FLIGHT_INTERRUPT_POLL);
-                if state != StallGateState::Closed
-                    || self.aborting.load(Ordering::SeqCst)
-                    || self.ev.interrupted.load(Ordering::SeqCst)
-                {
-                    break state;
-                }
-                let completions = self.completions.load(Ordering::SeqCst);
-                if completions != last_completions {
-                    last_completions = completions;
-                    last_progress = std::time::Instant::now();
-                } else if last_progress.elapsed() > WATCHDOG {
-                    panic!(
-                        "stall gate: no progress for {WATCHDOG:?} although the evaluation is not \
-                         quiescent: {}",
-                        self.describe_activity()
-                    );
-                }
-            };
-            self.permits.acquire();
-            self.unpark(token);
-            let result = compute(state == StallGateState::Open);
-            if let Some(h) = drainer {
-                // Give back the permit while the roots' thread finishes.
-                self.permits.release();
-                let token = self.park(Parked::Join(drainer_running.clone()));
-                if let Err(p) = h.join() {
-                    resume_unwind(p);
-                }
-                self.permits.acquire();
-                self.unpark(token);
+        // Java's evaluation quiesces when nothing but the queued stallable runnables is
+        // left: they never run (no analysis can conclude any more, so no go-ahead comes) and
+        // the evaluation ends with their parents not done. Here the waiters are let go
+        // without running when the evaluation is quiescent ([`Activity`], decided at the
+        // transitions, never by time). (Example: a server's second build with the same
+        // `--invocation_id`: `BUILD_ID` is unchanged, so a dirty BuildDriverKey is checked
+        // dep by dep without running its function, reaches a dirty completion key, and no
+        // driver posts the analysis conclusion that gives the go-ahead.) The wait wakes up
+        // at intervals only to see an abort or an interrupt, and, as a watchdog, panics if
+        // the evaluation makes no progress for ten minutes while it is not quiescent.
+        // Java: com/google/devtools/build/lib/concurrent/MultiExecutorQueueVisitor.java:101 MultiExecutorQueueVisitor.execute
+        #[cfg(not(test))]
+        let watchdog: std::time::Duration = std::time::Duration::from_secs(600);
+        #[cfg(test)]
+        let watchdog: std::time::Duration = gate
+            .watchdog_for_testing
+            .lock()
+            .or(*WATCHDOG_FOR_TESTING.lock())
+            .unwrap_or(Duration::from_secs(600));
+        let token = self.park(Parked::Gate);
+        let mut last_completions = self.completions.load(Ordering::SeqCst);
+        let mut last_progress = std::time::Instant::now();
+        let state = loop {
+            let state = gate.wait(IN_FLIGHT_INTERRUPT_POLL);
+            if state != StallGateState::Closed
+                || self.aborting.load(Ordering::SeqCst)
+                || self.ev.interrupted.load(Ordering::SeqCst)
+            {
+                break state;
             }
-            result
-        });
-        if roots_left {
-            self.ev.release_threads(1);
-        }
-        result
+            let completions = self.completions.load(Ordering::SeqCst);
+            if completions != last_completions {
+                last_completions = completions;
+                last_progress = std::time::Instant::now();
+            } else if last_progress.elapsed() > watchdog {
+                // A crash of the evaluation (rethrown by `evaluate`, as a function's crash is),
+                // not a panic of this thread: the key still gets an outcome below (`Aborted`),
+                // so that the threads waiting for it wake up and the evaluation ends.
+                self.note_crash(Box::new(format!(
+                    "stall gate: no progress for {watchdog:?} although the evaluation is not \
+                     quiescent: {}",
+                    self.describe_activity()
+                )));
+                break StallGateState::Released;
+            }
+        };
+        self.permits.acquire();
+        self.unpark(token);
+        compute(state == StallGateState::Open)
     }
 
     /// Computes or waits for `key` on the current thread (which holds a permit), and tells
@@ -2062,14 +2175,7 @@ impl<'e> Run<'e> {
                 }
             }
             DependencyState::NeedsScheduling => {
-                state.owner = Some(std::thread::current().id());
-                state.outcome = None;
-                // PORT: blocking engine. Like `outcome`, the requesters that closed a cycle
-                // through the node belong to one evaluation: a node committed by the cycle
-                // detector stays in the graph, and when it is evaluated again (dirty or
-                // changed) its old cycle requesters must not be dropped from the reverse deps
-                // its error bubbles up to (`rdeps_to_bubble_up_to` below).
-                state.cycle_rdeps.clear();
+                state.claim();
                 drop(state);
                 notify_after();
                 self.enqueue_evaluation(key);
@@ -2532,7 +2638,12 @@ impl<'e> Run<'e> {
                 let marked = {
                     let mut state = child_entry.lock();
                     let marked = state.entry.mark_dirty(DirtyType::Rewind);
-                    state.refresh_snapshot();
+                    // Review EV-3: only a done node that was actually dirtied loses its snapshot;
+                    // a rewind of a node that is not done (or done with an error) is a no-op and
+                    // keeps the node's outcome of this evaluation.
+                    if marked.is_some() {
+                        state.refresh_snapshot();
+                    }
                     marked
                 };
                 notify_graph_listener!(
@@ -2980,9 +3091,7 @@ impl<'e> Run<'e> {
                     // runs for it (this thread, while it evaluates an earlier undone dep, or
                     // another one) evaluates it (`take_unstarted_claim`) instead of waiting on a
                     // claim that no thread is evaluating.
-                    dep_state.owner = Some(std::thread::current().id());
-                    dep_state.outcome = None;
-                    dep_state.cycle_rdeps.clear();
+                    dep_state.claim();
                     dep_state.claimed_not_started = true;
                 }
                 drop(dep_state);
@@ -3097,9 +3206,7 @@ impl<'e> Run<'e> {
             return false;
         }
         state.claimed_not_started = false;
-        state.owner = Some(std::thread::current().id());
-        state.outcome = None;
-        state.cycle_rdeps.clear();
+        state.claim();
         true
     }
 
@@ -3310,7 +3417,12 @@ impl<'e> Run<'e> {
                 .maybe_handle_registering_newly_discovered_deps_for_done_entry(key, node, &mut st)
             {
                 // A newly requested dep transitioned from done to dirty before this node
-                // finished. (Not reached: nothing dirties a node during an evaluation.)
+                // finished (another node's rewind graph named it). It is not safe to set the
+                // error because the now-dirty dep has not signaled this node.
+                // PORT: blocking engine. `register_done_deps` evaluated the dep and set
+                // `restart_requested`, so `evaluate_node_once` discards this outcome and runs the
+                // function again (Java returns, and the dep's signal re-enqueues the node); a
+                // dep that ended undone ends the node the same way (`undone_dep`).
                 return Arc::new(DoneEntry::undone(DoneKind::Aborted));
             }
             if should_fail_fast {
@@ -3929,8 +4041,9 @@ impl<'e> Run<'e> {
             }
         }
         self.permits.release();
-        let token = self.park(Parked::Node(node.clone()));
-        let result = node.wait_for_outcome();
+        let seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let token = self.park(Parked::Node(node.clone(), key.clone(), seen.clone()));
+        let result = node.wait_for_outcome_noting(&seen);
         #[cfg(test)]
         if let Some(delay) = wake_delay_for_testing(key) {
             std::thread::sleep(delay);

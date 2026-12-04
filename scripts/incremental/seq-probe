@@ -17,8 +17,9 @@ line and the contents of the sequence's output files (first line, or "-" when mi
 file-system step its name. It prints one line per step, with both sides where they differ.
 Exit 1 if any step differs.
 
---failsafe off runs Blaze with BLAZE_INCREMENTAL_REMOTE_FAILSAFE=off (a debug build's switch:
-the kept graph is used with remote options); the default is on (the product's behaviour).
+--failsafe on runs Blaze with BLAZE_INCREMENTAL_REMOTE_FAILSAFE=on (the removed remote fail-safe,
+kept behind that switch for one checkpoint: the graph is discarded with remote options); the
+default is off (the product's behaviour since 2026-12-03).
 
 The workspace: //lib:lib (a genrule writing lib.out), //app:app (a genrule reading //lib and
 app/in.txt), //app:bad (a genrule that fails), //t:t (a Starlark test rule whose runfiles hold
@@ -252,8 +253,8 @@ def run_side(name, side, binary, port, failsafe):
     env.update(seq_env)
     if side == "blaze":
         env["BLAZE_SERVER_MODE"] = "daemon"
-        if failsafe == "off":
-            env["BLAZE_INCREMENTAL_REMOTE_FAILSAFE"] = "off"
+        if failsafe == "on":
+            env["BLAZE_INCREMENTAL_REMOTE_FAILSAFE"] = "on"
     startup = [binary, "--output_user_root=" + out_root, "--max_idle_secs=60", "--nohome_rc",
                "--nosystem_rc"]
     grpc = uses_grpc(steps)
@@ -347,7 +348,7 @@ def main():
     blaze = opt("--blaze", os.path.join(HOME, ".cache/blaze/work/i3/bin/blaze"))
     oracle = opt("--oracle", ORACLE)
     port = int(opt("--port", "18980"))
-    failsafe = opt("--failsafe", "on")
+    failsafe = opt("--failsafe", "off")
     differences = 0
     for name in names:
         o = run_side(name, "oracle", oracle, port, failsafe)

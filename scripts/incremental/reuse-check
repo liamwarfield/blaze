@@ -33,9 +33,9 @@ Scenarios:
            regression of checkpoints 49-50 (2026-12-03): a memo kept across commands held the
            exec transition of a freed builtins module, and the third command crashed the server
            (SIGSEGV in StarlarkDefinedConfigTransition.evaluate_with_attrs). Expected: the
-           oracle's process lines; the second build's "Analyzed" line is not checked (the oracle
-           loads 1 package and configures 6 targets, Blaze reloads 5 packages and configures 12
-           after a MODULE.bazel edit: an open difference), the third build's is.
+           oracle's Analyzed and process lines (the second build loads 1 package and configures 6
+           targets: until 2026-12-03 Blaze deleted the dirty nodes before creating the
+           configuration and reloaded 5 packages / 12 targets).
            A crashed server ("Server terminated abruptly", exit 36/37) is a failure in every
            scenario.
 
@@ -50,8 +50,8 @@ Scenarios:
 A rewound action without a remote cache is not covered: rewinding needs lost inputs, which only
 remote or build-without-the-bytes outputs give (scripts/incremental/seq-probe has those).
 
-With --disk-cache every build also gets --disk_cache=<dir> and the server runs with
-BLAZE_INCREMENTAL_REMOTE_FAILSAFE=off (the kept graph is used with a cache), which checks the
+With --disk-cache every build also gets --disk_cache=<dir> (the kept graph is used with a cache,
+the product's behaviour since the remote fail-safe was removed on 2026-12-03), which checks the
 remote services for the same kind of cycle (the rewound action synchronizer's graph).
 
 This is the check for the regression of 2026-11-26 (a reference cycle kept the executor's
@@ -188,7 +188,8 @@ SCENARIOS = {
         [("build", ["//..."], []),
          ("edit", {"MODULE.bazel": "# changed\n", "pkg/in.txt": "y\n"}, []),
          ("build", ["--compilation_mode=opt", "//..."],
-          ["INFO: 4 processes: 1 internal, 3 linux-sandbox."]),
+          ["INFO: Analyzed 2 targets (1 packages loaded, 6 targets configured).",
+           "INFO: 4 processes: 1 internal, 3 linux-sandbox."]),
          ("build", ["//..."],
           ["INFO: Analyzed 2 targets (0 packages loaded, 2 targets configured).",
            "INFO: 3 processes: 1 action cache hit, 1 internal, 2 linux-sandbox."])],
@@ -222,7 +223,6 @@ def run_scenario(name, blaze, disk_cache):
            "BLAZE_INCREMENTAL_DEBUG": "1"}
     extra = []
     if disk_cache:
-        env["BLAZE_INCREMENTAL_REMOTE_FAILSAFE"] = "off"
         extra = ["--disk_cache=" + os.path.join(root, "disk-cache")]
     startup = [blaze, "--output_user_root=" + out_root, "--max_idle_secs=60", "--nohome_rc",
                "--nosystem_rc"]

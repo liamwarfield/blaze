@@ -166,7 +166,7 @@ pub(crate) fn relocate<'v>(
                 // added the failing argument: the `(` of the last call that ran in the
                 // arguments added so far, else the call's own `(`.
                 if let Some(call) = binding_frame_call(e, span, &ran) { // BLAZE PATCH 0082
-                    let at = from_lparen(call); // BLAZE PATCH 0082
+                    let at = lparen_of(call); // BLAZE PATCH 0082
                     if let Some(last) = e.call_stack_mut().frames.last_mut() { // BLAZE PATCH 0082
                         last.location = Some(at.to_file_span()); // BLAZE PATCH 0082
                     } // BLAZE PATCH 0082
@@ -364,6 +364,12 @@ pub(crate) fn from_lparen(call: &FrameSpan) -> FrozenFileSpan { // BLAZE PATCH 0
     } // BLAZE PATCH 0085
 } // BLAZE PATCH 0085
 
+/// BLAZE PATCH 0082: a call's `(` (Java `CallExpression.getLparenLocation`), or the call's span
+/// when its `(` is not recorded.
+pub(crate) fn lparen_of(call: &FrameSpan) -> FrozenFileSpan { // BLAZE PATCH 0082
+    call.java_call.0.and_then(|j| j.lparen).unwrap_or(call.span) // BLAZE PATCH 0082
+} // BLAZE PATCH 0082
+
 /// BLAZE PATCH 0083: where a frame stands (Java `StarlarkThread.Frame.loc` between calls).
 #[derive(Clone, Copy)]
 pub(crate) struct FrameLocation(pub(crate) FrozenFileSpan); // BLAZE PATCH 0083
@@ -375,12 +381,17 @@ pub(crate) struct FrameLocation(pub(crate) FrozenFileSpan); // BLAZE PATCH 0083
 pub(crate) fn frame_location( // BLAZE PATCH 0083
     eval: &crate::eval::Evaluator, // BLAZE PATCH 0083
     last: Option<&'static FrameSpan>, // BLAZE PATCH 0083
+    statement: Option<FrozenFileSpan>, // BLAZE PATCH 0091
 ) -> Option<FrameLocation> { // BLAZE PATCH 0083
     if let Some(last) = last { // BLAZE PATCH 0083
-        // From the call's `(` (where Bazel prints it) to its end: not a call expression of
-        // its own, so that the error is not taken for the call's own.
-        return Some(FrameLocation(from_lparen(last))); // BLAZE PATCH 0085
+        // The call's `(` (where Bazel prints it): not a call expression of its own, so that the
+        // error is not taken for that call's own.
+        return Some(FrameLocation(lparen_of(last))); // BLAZE PATCH 0082
     } // BLAZE PATCH 0083
+    // BLAZE PATCH 0091: with a debugger, the start of the frame's last statement.
+    if let Some(statement) = statement { // BLAZE PATCH 0091
+        return Some(FrameLocation(statement)); // BLAZE PATCH 0091
+    } // BLAZE PATCH 0091
     // The caller is the entry below the callee just pushed.
     let (caller, _) = eval.call_stack.top_nth_frame_opt(1)?; // BLAZE PATCH 0083
     if let Some(info) = crate::eval::compiler::def::DefModule::def_info_of_function(caller) { // BLAZE PATCH 0083

@@ -38,6 +38,7 @@ prost-types.workspace = true
 zstd.workspace = true
 flate2.workspace = true
 uuid.workspace = true
+md-5.workspace = true
 base64.workspace = true
 # RS256 signing of the JWT assertion of a service account (google-auth); the version rustls
 # already brings in.

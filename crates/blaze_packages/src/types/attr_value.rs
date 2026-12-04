@@ -25,9 +25,13 @@ use crate::types::tri_state::TriState;
 pub enum AttrValue {
     /// `Type.INTEGER` (a StarlarkInt in the signed 32-bit range).
     Int(i32),
-    /// A `Type.INTEGER` StarlarkInt outside the signed 32-bit range. `Type.INTEGER.convert`
-    /// rejects those, so the only one is the value `StarlarkDefinedAspect.addAttrValue` gives an
-    /// aspect parameter set with `--aspects_parameters` (`StarlarkInt.parse`, any size).
+    /// A StarlarkInt outside the signed 32-bit range. `Type.INTEGER.convert` rejects those
+    /// (Type.java:361), so no converted attribute value is one; Java keeps an unconverted
+    /// StarlarkInt of any size in two places: an element of `values = [...]`
+    /// (`Attribute.AllowedValueSet`, StarlarkAttrModule.java:455), and the value
+    /// `StarlarkDefinedAspect.addAttrValue` gives an aspect parameter set with
+    /// `--aspects_parameters` (`StarlarkInt.parse`, StarlarkDefinedAspect.java:395). Never holds
+    /// a value in the 32-bit range (that is [`AttrValue::Int`]), so equality is by value.
     WideInt(num_bigint::BigInt),
     /// `Type.STRING`, `Type.STRING_NO_INTERN`.
     String(String),
@@ -69,6 +73,86 @@ pub enum AttrValue {
     LateBound(Arc<LateBoundDefault>),
     /// Java `MaterializingDefault`.
     Materializer(Arc<MaterializingDefault>),
+    /// An element of `values = [...]` that is not a string, an int or a bool: Java's
+    /// `Attribute.AllowedValueSet` keeps the Starlark value itself (StarlarkAttrModule.java:455,
+    /// any valid value; only `attr.int` and `attr.string` take `values`). Never an attribute's
+    /// value.
+    StarlarkObject(Arc<AllowedStarlarkValue>),
+}
+
+/// A Starlark value kept as an element of `values = [...]` (see [`AttrValue::StarlarkObject`]),
+/// as the three things Java asks of it: `equals` against an attribute's value
+/// (`AllowedValueSet.apply`), `toString` (`AllowedValueSet.getErrorReason`), and the value itself
+/// (`AttributeInfoExtractor`'s `reprWithoutLabelConstructor`).
+#[derive(Debug)]
+pub struct AllowedStarlarkValue {
+    /// Java `toString()`, taken when `attr.*` is called; `None` where the Java class has no
+    /// `toString` of its own (`Object.toString`: class name and identity hash).
+    pub java_to_string: Option<String>,
+    /// The double of a `StarlarkFloat` (`StarlarkFloat.equals` is true for a `StarlarkInt` of
+    /// the same value, StarlarkFloat.java:108); other values equal no string or int.
+    pub float: Option<f64>,
+    /// The value, to build again on another heap.
+    pub data: StarlarkData,
+}
+
+/// The exact integer of a finite integral double (from its sign, exponent and mantissa).
+fn integral_f64_to_bigint(f: f64) -> num_bigint::BigInt {
+    if f == 0.0 {
+        return num_bigint::BigInt::from(0);
+    }
+    let bits = f.to_bits();
+    let exponent = ((bits >> 52) & 0x7ff) as i64;
+    let mantissa = (bits & ((1u64 << 52) - 1)) | (1u64 << 52);
+    let shift = exponent - 1075;
+    let magnitude = if shift >= 0 {
+        num_bigint::BigInt::from(mantissa) << (shift as usize)
+    } else {
+        // Integral, so the low bits shifted out are zero.
+        num_bigint::BigInt::from(mantissa >> ((-shift) as u32))
+    };
+    if f < 0.0 { -magnitude } else { magnitude }
+}
+
+/// A Starlark value as data (see [`AllowedStarlarkValue::data`]).
+#[derive(Debug, Clone)]
+pub enum StarlarkData {
+    None,
+    Bool(bool),
+    Int(num_bigint::BigInt),
+    Float(f64),
+    String(String),
+    Label(Label),
+    List(Vec<StarlarkData>),
+    Tuple(Vec<StarlarkData>),
+    Dict(Vec<(StarlarkData, StarlarkData)>),
+    /// Any other value (a struct, a function, a depset, a set, ...): its `Starlark.repr`.
+    Other {
+        repr: String,
+        type_name: String,
+    },
+}
+
+impl AllowedStarlarkValue {
+    /// Java `this.equals(target)` for an attribute value `target` (a converted string or int,
+    /// or an aspect parameter's `StarlarkInt` of any size).
+    // Java: net/starlark/java/eval/StarlarkFloat.java:108 StarlarkFloat.equals
+    // Java: net/starlark/java/eval/StarlarkInt.java:750 StarlarkInt.intEqualsFloat
+    pub fn java_equals(&self, target: &AttrValue) -> bool {
+        let Some(f) = self.float else {
+            return false;
+        };
+        // intEqualsFloat: not NaN, and the exact comparison of the int with the double.
+        if f.is_nan() || f.is_infinite() || f != f.trunc() {
+            return false;
+        }
+        let exact = integral_f64_to_bigint(f);
+        match target {
+            AttrValue::Int(i) => exact == num_bigint::BigInt::from(*i),
+            AttrValue::WideInt(i) => exact == *i,
+            _ => false,
+        }
+    }
 }
 
 impl PartialEq for AttrValue {
@@ -100,6 +184,9 @@ impl PartialEq for AttrValue {
             ) => Arc::ptr_eq(a, b),
             (AttrValue::LateBound(a), AttrValue::LateBound(b)) => Arc::ptr_eq(a, b),
             (AttrValue::Materializer(a), AttrValue::Materializer(b)) => Arc::ptr_eq(a, b),
+            // Distinct elements of one `values` list (equal ones were dropped when the set was
+            // made); against an attribute's value see AllowedStarlarkValue::java_equals.
+            (AttrValue::StarlarkObject(a), AttrValue::StarlarkObject(b)) => Arc::ptr_eq(a, b),
             _ => false,
         }
     }

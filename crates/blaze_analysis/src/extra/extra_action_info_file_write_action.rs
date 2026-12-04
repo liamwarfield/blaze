@@ -2,7 +2,6 @@
 
 use std::any::Any;
 use std::io::Write;
-use std::sync::Arc;
 
 use blaze_actions::actions::action::{
     AbstractAction, Action, ComputeKeyError, InputMetadataProvider,
@@ -27,12 +26,14 @@ const UUID: &str = "1759f81d-e72e-477d-b182-c4532bdbaeeb";
 // Java: com/google/devtools/build/lib/analysis/extra/ExtraActionInfoFileWriteAction.java:45 ExtraActionInfoFileWriteAction
 ///
 /// PORT: Java reads the `ActionKeyContext` from the execution context
-/// (`ctx.getActionKeyContext()`, the skyframe executor's, the same object the analysis uses);
-/// Blaze's execution context has none, so the action keeps the analysis environment's.
+/// (`ctx.getActionKeyContext()`, the skyframe executor's). Blaze's execution context has none,
+/// and the analyzing command's context must not be kept (review round 3, S2-3): its fingerprint
+/// cache holds references into that command's per-command `map_each` table. The write uses a
+/// new context: an `ActionKeyContext` is only a cache of nested-set fingerprints, so the written
+/// bytes are the same.
 pub struct ExtraActionInfoFileWriteAction {
     base: AbstractAction,
     shadowed_action: ActionRef,
-    action_key_context: Arc<ActionKeyContext>,
 }
 
 impl std::fmt::Debug for ExtraActionInfoFileWriteAction {
@@ -47,7 +48,6 @@ impl ExtraActionInfoFileWriteAction {
         owner: ActionOwner,
         primary_output: Artifact,
         shadowed_action: ActionRef,
-        action_key_context: Arc<ActionKeyContext>,
     ) -> ExtraActionInfoFileWriteAction {
         let inputs = if shadowed_action.discovers_inputs() {
             let mut b = NestedSetBuilder::stable_order();
@@ -59,7 +59,6 @@ impl ExtraActionInfoFileWriteAction {
         ExtraActionInfoFileWriteAction {
             base: new_abstract_file_write_action(owner, inputs, primary_output),
             shadowed_action,
-            action_key_context,
         }
     }
 
@@ -132,7 +131,7 @@ impl AbstractFileWriteAction for ExtraActionInfoFileWriteAction {
     ) -> Result<Box<dyn DeterministicWriter + '_>, NewDeterministicWriterError> {
         let bytes = match self
             .shadowed_action
-            .get_extra_action_info(&self.action_key_context)
+            .get_extra_action_info(&ActionKeyContext::new())
         {
             Ok(info) => info.to_byte_array(),
             Err(MapFnError::Interrupted(_)) => {

@@ -1,10 +1,9 @@
-//! Ports of `analysis/producers/TransitionApplier.java`,
-//! `analysis/producers/BuildConfigurationKeyMapProducer.java` and the analysis side of
-//! `analysis/producers/BuildConfigurationKeyProducer.java`.
-//!
-//! PORT: the state machines become straight-line functions over the blocking evaluator.
-//! `Ok(None)` is "a Skyframe restart is needed" (a dependency is missing).
+//! Port of `analysis/producers/TransitionApplier.java` as a state machine
+//! (`blaze_skyframe::state`). The `BuildConfigurationKeyMapProducer` it hands the options to is in
+//! blaze_build_config (`build_configuration_key_producer`).
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use blaze_analysis::analysis_services::AnalysisServices;
@@ -15,12 +14,18 @@ use blaze_analysis::config::starlark_transition::{
 use blaze_analysis::config::transitions::{ConfigurationTransition, restrict};
 use blaze_analysis::toolchains::{ToolchainException, ToolchainExceptionKind};
 use blaze_build_config::build_configuration_key::BuildConfigurationKey;
-use blaze_build_config::build_options::{BuildOptions, ScopeType};
-use blaze_build_config::skyframe::{ConfigurationError, build_configuration_key_producer};
+use blaze_build_config::build_configuration_key_producer::{
+    BuildConfigurationKeyErrorSink, BuildConfigurationKeyMapProducer,
+    BuildConfigurationKeyMapResultSink,
+};
+use blaze_build_config::build_options::BuildOptions;
+use blaze_build_config::platform::SharedPlatformValueProvider;
+use blaze_build_config::skyframe::ConfigurationEnvironment;
 use blaze_cmdline::Label;
 use blaze_events::StoredEventHandler;
-use blaze_optdefs::fragment::platform_options::PlatformOptions;
-use blaze_skyframe::{ComputeError, Environment, Interrupted};
+use blaze_options::OptionsParsingException;
+use blaze_skyframe::state::{Driver, Next, StateMachine, Tasks, next, state};
+use blaze_skyframe::{Environment, Interrupted, SkyError};
 use indexmap::IndexMap;
 
 /// The errors `TransitionApplier.ResultSink` (and `BuildConfigurationKeyMapProducer.ResultSink`)
@@ -29,7 +34,7 @@ use indexmap::IndexMap;
 pub enum TransitionApplierError {
     /// `acceptTransitionError(TransitionException)`.
     Transition(TransitionException),
-    /// `acceptOptionsParsingError(OptionsParsingException)` (message, invalid argument).
+    /// `acceptOptionsParsingError(OptionsParsingException)` (its message).
     OptionsParsing(String),
     /// `acceptPlatformMappingError(PlatformMappingException)`.
     PlatformMapping(String),
@@ -49,22 +54,240 @@ impl TransitionApplierError {
             | TransitionApplierError::BuildOptionsScope(m) => m.clone(),
         }
     }
-}
 
-/// What `build_configuration_key_map` catches from a `BuildConfigurationKeyProducer`.
-enum CaughtBuildConfigurationKeyError {
-    Configuration(ConfigurationError),
-    /// An `InvalidPlatformException`: its message.
-    InvalidPlatform(String),
+    /// The message of an `InvalidPlatformException`, which the PLATFORM function throws as a
+    /// [`ToolchainException`] of kind `InvalidPlatform` (the only exception the PLATFORM lookup
+    /// hands to `acceptPlatformFlagsError`).
+    pub fn of_invalid_platform(error: &SkyError) -> TransitionApplierError {
+        match error
+            .downcast_ref::<ToolchainException>()
+            .filter(|t| t.kind() == ToolchainExceptionKind::InvalidPlatform)
+        {
+            Some(t) => TransitionApplierError::PlatformFlags(t.get_message().to_owned()),
+            None => panic!(
+                "IllegalStateException: not an InvalidPlatformException: {}",
+                error
+            ),
+        }
+    }
 }
 
 /// The outcome of a producer: `Ok(None)` when a dependency is missing (Skyframe restart).
 pub type Produced<T> = Result<Option<T>, Interrupted>;
 
-/// Applies `transition` to `from_configuration` and maps each resulting `BuildOptions` to its
-/// `BuildConfigurationKey` (Java `TransitionApplier` followed by
-/// `BuildConfigurationKeyMapProducer`).
-// Java: com/google/devtools/build/lib/analysis/producers/TransitionApplier.java:76 TransitionApplier.step
+/// Java `TransitionApplier.ResultSink`.
+// Java: com/google/devtools/build/lib/analysis/producers/TransitionApplier.java:41 TransitionApplier.ResultSink
+pub trait TransitionApplierResultSink: BuildConfigurationKeyMapResultSink {
+    // Java: com/google/devtools/build/lib/analysis/producers/TransitionApplier.java:42 TransitionApplier.ResultSink.acceptTransitionError
+    fn accept_transition_error(&self, e: TransitionException);
+}
+
+/// The provider that recognizes the PLATFORM function's `InvalidPlatformException` (Java catches
+/// it by class), from the configuration client of `env`.
+pub fn platform_value_provider(env: &Environment<'_>) -> SharedPlatformValueProvider {
+    env.client::<ConfigurationEnvironment>()
+        .expect("ConfigurationEnvironment client")
+        .platforms
+        .clone()
+}
+
+/// Applies a transition to a configuration and maps each resulting `BuildOptions` to its
+/// `BuildConfigurationKey` (Java `TransitionApplier`, then `BuildConfigurationKeyMapProducer`).
+///
+/// PORT: Java takes the `StarlarkTransitionCache` from the `PrerequisiteParameters`; Blaze's is
+/// the process-wide `StarlarkTransitionCache::get()`, and the Starlark semantics come from
+/// `services`.
+// Java: com/google/devtools/build/lib/analysis/producers/TransitionApplier.java:39 TransitionApplier
+pub struct TransitionApplier<'a> {
+    label: Label,
+    from_configuration: BuildConfigurationKey,
+    transition: ConfigurationTransition,
+    services: &'a AnalysisServices,
+    sink: Rc<dyn TransitionApplierResultSink + 'a>,
+    event_handler: &'a StoredEventHandler,
+    platforms: SharedPlatformValueProvider,
+    run_after: RefCell<Next<'a>>,
+    build_settings_details_value: RefCell<Option<Arc<StarlarkBuildSettingsDetailsValue>>>,
+}
+
+impl<'a> TransitionApplier<'a> {
+    // Java: com/google/devtools/build/lib/analysis/producers/TransitionApplier.java:61 TransitionApplier.<init>
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        label: Label,
+        from_configuration: BuildConfigurationKey,
+        transition: ConfigurationTransition,
+        services: &'a AnalysisServices,
+        sink: Rc<dyn TransitionApplierResultSink + 'a>,
+        event_handler: &'a StoredEventHandler,
+        platforms: SharedPlatformValueProvider,
+        run_after: Next<'a>,
+    ) -> Box<dyn StateMachine<'a> + 'a> {
+        let this = Rc::new(TransitionApplier {
+            label,
+            from_configuration,
+            transition,
+            services,
+            sink,
+            event_handler,
+            platforms,
+            run_after: RefCell::new(run_after),
+            build_settings_details_value: RefCell::new(None),
+        });
+        state(move |tasks| this.step(tasks))
+    }
+
+    fn run_after(&self) -> Next<'a> {
+        self.run_after.borrow_mut().take()
+    }
+
+    /// `new BuildConfigurationKeyMapProducer(this.sink, this.runAfter, options, this.label)`.
+    fn build_configuration_key_map_producer(
+        &self,
+        options: IndexMap<String, BuildOptions>,
+    ) -> Box<dyn StateMachine<'a> + 'a> {
+        BuildConfigurationKeyMapProducer::new(
+            self.sink.clone(),
+            self.run_after(),
+            options
+                .into_iter()
+                .map(|(key, options)| (key, Arc::new(options)))
+                .collect(),
+            Some(self.label.clone()),
+            self.platforms.clone(),
+        )
+    }
+
+    // Java: com/google/devtools/build/lib/analysis/producers/TransitionApplier.java:79 TransitionApplier.step
+    // PORT: `StarlarkTransition.doesStarlarkTransition` throws no TransitionException in Blaze
+    // (`does_starlark_transition` visits the transition tree without failing), so the first
+    // `acceptTransitionError` of `step` has no counterpart.
+    fn step(self: Rc<Self>, tasks: &mut Tasks<'_, 'a>) -> Result<Next<'a>, Interrupted> {
+        if !does_starlark_transition(&self.transition) {
+            let options = self.transition.apply(
+                &restrict(&self.transition, self.from_configuration.get_options()),
+                self.event_handler,
+                &self.services.starlark_semantics,
+            );
+            return Ok(Some(self.build_configuration_key_map_producer(options)));
+        }
+
+        let starlark_build_settings = StarlarkTransitionCache::get()
+            .get_all_starlark_build_settings(
+                &self.transition,
+                &command_line_flag_aliases(self.from_configuration.get_options()),
+            );
+        if starlark_build_settings.is_empty() {
+            // Quick escape if transition doesn't use any Starlark build settings.
+            *self.build_settings_details_value.borrow_mut() =
+                Some(Arc::new(StarlarkBuildSettingsDetailsValue::empty()));
+            return self.apply_starlark_transition(tasks);
+        }
+        let this = self.clone();
+        tasks.look_up_typed_or_throw(
+            StarlarkBuildSettingsDetailsKey::key(&starlark_build_settings),
+            // TransitionException.class
+            |e: &SkyError| e.downcast_ref::<TransitionException>().cloned(),
+            move |result| this.accept_value_or_exception(result),
+        );
+        next(move |tasks| self.apply_starlark_transition(tasks))
+    }
+
+    // Java: com/google/devtools/build/lib/analysis/producers/TransitionApplier.java:113 TransitionApplier.acceptValueOrException
+    fn accept_value_or_exception(
+        &self,
+        result: Result<Arc<StarlarkBuildSettingsDetailsValue>, TransitionException>,
+    ) {
+        match result {
+            Ok(value) => *self.build_settings_details_value.borrow_mut() = Some(value),
+            Err(e) => self.sink.accept_transition_error(e),
+        }
+    }
+
+    // Java: com/google/devtools/build/lib/analysis/producers/TransitionApplier.java:125 TransitionApplier.applyStarlarkTransition
+    fn apply_starlark_transition(
+        self: Rc<Self>,
+        _tasks: &mut Tasks<'_, 'a>,
+    ) -> Result<Next<'a>, Interrupted> {
+        let Some(build_settings_details_value) = self.build_settings_details_value.borrow().clone()
+        else {
+            return Ok(self.run_after()); // There was an error.
+        };
+        let transitioned_options = match StarlarkTransitionCache::get().compute_if_absent(
+            self.from_configuration.get_options(),
+            &self.transition,
+            &build_settings_details_value,
+            self.event_handler,
+            &self.services.starlark_semantics,
+        ) {
+            Ok(options) => options,
+            Err(e) => {
+                self.sink.accept_transition_error(e);
+                return Ok(self.run_after());
+            }
+        };
+        Ok(Some(self.build_configuration_key_map_producer(
+            transitioned_options,
+        )))
+    }
+}
+
+/// The sink of [`apply_transition`]: the transitioned configurations, or the first error.
+#[derive(Default)]
+struct ApplyTransitionSink {
+    configurations: RefCell<Option<IndexMap<String, BuildConfigurationKey>>>,
+    error: RefCell<Option<TransitionApplierError>>,
+}
+
+impl ApplyTransitionSink {
+    fn accept_error(&self, error: TransitionApplierError) {
+        let mut slot = self.error.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(error);
+        }
+    }
+}
+
+impl BuildConfigurationKeyErrorSink for ApplyTransitionSink {
+    fn accept_options_parsing_error(&self, e: OptionsParsingException) {
+        self.accept_error(TransitionApplierError::OptionsParsing(
+            e.get_message().to_owned(),
+        ));
+    }
+
+    fn accept_platform_mapping_error(&self, e: String) {
+        self.accept_error(TransitionApplierError::PlatformMapping(e));
+    }
+
+    fn accept_platform_flags_error(&self, error: SkyError) {
+        self.accept_error(TransitionApplierError::of_invalid_platform(&error));
+    }
+
+    fn accept_build_options_scope_function_error(&self, e: SkyError) {
+        self.accept_error(TransitionApplierError::BuildOptionsScope(e.to_string()));
+    }
+}
+
+impl BuildConfigurationKeyMapResultSink for ApplyTransitionSink {
+    fn accept_transitioned_configurations(
+        &self,
+        transitioned_options: IndexMap<String, BuildConfigurationKey>,
+    ) {
+        *self.configurations.borrow_mut() = Some(transitioned_options);
+    }
+}
+
+impl TransitionApplierResultSink for ApplyTransitionSink {
+    fn accept_transition_error(&self, e: TransitionException) {
+        self.accept_error(TransitionApplierError::Transition(e));
+    }
+}
+
+/// Drives a [`TransitionApplier`] alone in `env` (the `TransitionApplier` that
+/// `RuleTransitionApplier.computeTransition` enqueues runs after every other lookup of its
+/// producer, so it has the rounds of its own): the transitioned configurations, or the first
+/// error the sink accepted. `Ok(None)` when a dependency is missing.
+// Java: com/google/devtools/build/lib/analysis/producers/RuleTransitionApplier.java:247 RuleTransitionApplier.computeTransition
 pub fn apply_transition(
     env: &mut Environment<'_>,
     services: &AnalysisServices,
@@ -73,220 +296,29 @@ pub fn apply_transition(
     transition: &ConfigurationTransition,
     event_handler: &StoredEventHandler,
 ) -> Produced<Result<IndexMap<String, BuildConfigurationKey>, TransitionApplierError>> {
-    Ok(apply_transition_with_lookup_rounds(
-        env,
-        services,
-        label,
-        from_configuration,
-        transition,
-        event_handler,
-    )?
-    .map(|result| result.map(|(configurations, _lookup_rounds)| configurations)))
-}
-
-/// [`apply_transition`], and the number of rounds of Skyframe lookups Java's state machines
-/// (`TransitionApplier`, `BuildConfigurationKeyMapProducer`, one `BuildConfigurationKeyProducer`
-/// per option set and its `PlatformProducer`) make for this transition before they hand the
-/// result to `runAfter`, when every looked-up value is available.
-///
-/// PORT: request order. The `Driver` sends every lookup of one round in one Skyframe request,
-/// and state machines that run concurrently (the `DependencyProducer`s of a target) advance
-/// round by round; the round in which a producer's transition is done decides where its
-/// configured target lookups are in the target's dependency order. The blocking port computes
-/// each configuration key with straight-line producers, so the count is derived
-/// here from the conditions under which Java's machines look something up.
-// Java: com/google/devtools/build/lib/analysis/producers/TransitionApplier.java:76 TransitionApplier.step
-pub fn apply_transition_with_lookup_rounds(
-    env: &mut Environment<'_>,
-    services: &AnalysisServices,
-    label: &Label,
-    from_configuration: &BuildConfigurationKey,
-    transition: &ConfigurationTransition,
-    event_handler: &StoredEventHandler,
-) -> Produced<Result<(IndexMap<String, BuildConfigurationKey>, usize), TransitionApplierError>> {
-    let transition_cache = StarlarkTransitionCache::get();
-    let does_starlark_transition = does_starlark_transition(transition);
-    if !does_starlark_transition {
-        let options = transition.apply(
-            &restrict(transition, from_configuration.get_options()),
+    let sink = Rc::new(ApplyTransitionSink::default());
+    let platforms = platform_value_provider(env);
+    let complete = {
+        let mut driver = Driver::new(TransitionApplier::new(
+            label.clone(),
+            from_configuration.clone(),
+            transition.clone(),
+            services,
+            sink.clone(),
             event_handler,
-            &services.starlark_semantics,
-        );
-        let lookup_rounds = build_configuration_key_map_lookup_rounds(&options);
-        return Ok(build_configuration_key_map(env, options, label)?
-            .map(|result| result.map(|configurations| (configurations, lookup_rounds))));
-    }
-
-    let starlark_build_settings = transition_cache.get_all_starlark_build_settings(
-        transition,
-        &command_line_flag_aliases(from_configuration.get_options()),
-    );
-    // `tasks.lookUp(StarlarkBuildSettingsDetailsValue.key(starlarkBuildSettings), ...)`.
-    let starlark_build_settings_lookup_rounds = if starlark_build_settings.is_empty() {
-        0
-    } else {
-        1
+            platforms,
+            /* run_after= */ None,
+        ));
+        driver.drive(env)?
     };
-    let build_settings_details_value: Arc<StarlarkBuildSettingsDetailsValue> =
-        if starlark_build_settings.is_empty() {
-            // Quick escape if transition doesn't use any Starlark build settings.
-            Arc::new(StarlarkBuildSettingsDetailsValue::empty())
-        } else {
-            match env.get_value_or_throw::<_, TransitionException>(
-                StarlarkBuildSettingsDetailsKey::key(&starlark_build_settings),
-            )? {
-                Ok(Some(v)) => v,
-                Ok(None) => return Ok(None),
-                Err(e) => return Ok(Some(Err(TransitionApplierError::Transition(e)))),
-            }
-        };
-
-    // Java: com/google/devtools/build/lib/analysis/producers/TransitionApplier.java:123 TransitionApplier.applyStarlarkTransition
-    let transitioned_options = match transition_cache.compute_if_absent(
-        from_configuration.get_options(),
-        transition,
-        &build_settings_details_value,
-        event_handler,
-        &services.starlark_semantics,
-    ) {
-        Ok(o) => o,
-        Err(e) => return Ok(Some(Err(TransitionApplierError::Transition(e)))),
-    };
-
-    let lookup_rounds = starlark_build_settings_lookup_rounds
-        + build_configuration_key_map_lookup_rounds(&transitioned_options);
-    Ok(
-        build_configuration_key_map(env, transitioned_options, label)?
-            .map(|result| result.map(|configurations| (configurations, lookup_rounds))),
-    )
-}
-
-/// The lookup rounds of a `BuildConfigurationKeyMapProducer`: its `BuildConfigurationKeyProducer`s
-/// run concurrently, so the map is done with the slowest of them.
-// Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyMapProducer.java:72 BuildConfigurationKeyMapProducer.step
-fn build_configuration_key_map_lookup_rounds(options: &IndexMap<String, BuildOptions>) -> usize {
-    options
-        .values()
-        .map(build_configuration_key_lookup_rounds)
-        .max()
-        .unwrap_or(0)
-}
-
-/// The lookup rounds of one `BuildConfigurationKeyProducer` (see
-/// [`apply_transition_with_lookup_rounds`]).
-// Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyProducer.java:122 BuildConfigurationKeyProducer.step
-fn build_configuration_key_lookup_rounds(options: &BuildOptions) -> usize {
-    let mut lookup_rounds = 0;
-    // Short-circuit if there are no platform options.
-    if let Some(platform_options) = options.get::<PlatformOptions>() {
-        if platform_options.platforms.len() == 1 {
-            // The PlatformProducer's PLATFORM lookup. `checkTargetPlatformFlags` then goes to
-            // `mergeFromPlatformMapping`: a platform with flags (`ParsedFlagsValue.mergeWith`) is
-            // not ported, the producer fails loudly for it.
-            lookup_rounds += 1;
-        }
-        // `mergeFromPlatformMapping`: the PLATFORM_MAPPING lookup.
-        lookup_rounds += 1;
+    if let Some(error) = sink.error.borrow_mut().take() {
+        return Ok(Some(Err(error)));
     }
-    // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyProducer.java:170 BuildConfigurationKeyProducer.findBuildOptionsScopes
-    // (Platform mappings without entries leave the Starlark options and their scope types as
-    // they are, so the conditions are those of the options before platform processing.)
-    let flags_with_incomplete_scope_info = options.get_starlark_options().keys().any(|key| {
-        let scope_type = options.get_scope_type_map().get(key);
-        scope_type.is_none() || scope_type == Some(&ScopeType::PROJECT)
-    });
-    if flags_with_incomplete_scope_info {
-        // The BUILD_OPTIONS_SCOPE lookup. (`possiblyApplyScopes`' lookup of the baseline
-        // configuration needs a PROJECT scope, which BUILD_OPTIONS_SCOPE does not resolve yet:
-        // it fails loudly at `BuildOptionsScopeFunction.findProjectFiles`.)
-        lookup_rounds += 1;
-    }
-    lookup_rounds
-}
-
-/// Java `BuildConfigurationKeyMapProducer`: the configuration key of every option set, in the
-/// order of `options`.
-// Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyMapProducer.java:72 BuildConfigurationKeyMapProducer.step
-pub fn build_configuration_key_map(
-    env: &mut Environment<'_>,
-    options: IndexMap<String, BuildOptions>,
-    label: &Label,
-) -> Produced<Result<IndexMap<String, BuildConfigurationKey>, TransitionApplierError>> {
-    // Java enqueues one BuildConfigurationKeyProducer per entry; they run in parallel, each
-    // looking up the platform (PLATFORM), the platform mapping (PLATFORM_MAPPING) and the scopes
-    // (BUILD_OPTIONS_SCOPE) for the configured target that drives them, which therefore depends
-    // on those nodes directly (an edit of the platform mappings file re-runs every configured
-    // target that applied a transition).
-    // PORT: the producers run one after the other in this function's environment
-    // (`blaze_build_config::skyframe::build_configuration_key_producer`); a missing value is a
-    // restart (blocking evaluator), as the Driver's restart after its batch.
-    let mut output: IndexMap<String, BuildConfigurationKey> = IndexMap::new();
-    let mut first_error: Option<TransitionApplierError> = None;
-    let mut missing = false;
-    for (transition_key, build_options) in options {
-        // Java: new BuildConfigurationKeyProducer(.., label)
-        let produced =
-            match build_configuration_key_producer(&Arc::new(build_options), Some(label), env) {
-                Ok(produced) => Ok(produced),
-                Err(ComputeError::Interrupted(i)) => return Err(i),
-                Err(ComputeError::Exception(e)) => Err(e),
-            };
-        // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyMapProducer.java:87 BuildConfigurationKeyMapProducer.combineResults
-        match produced {
-            Ok(Some(result_key)) => {
-                output.insert(transition_key, result_key);
-            }
-            Ok(None) => missing = true,
-            Err(e) => {
-                // Java: the BuildConfigurationKeyProducer's sink accepts an
-                // OptionsParsingException, a PlatformMappingException, an
-                // InvalidPlatformException (of its PlatformProducer) or a
-                // BuildOptionsScopeFunctionException; the producer function throws them as
-                // BuildConfigurationKeyFunction does.
-                let caught = if let Some(c) = e.cause.downcast_ref::<ConfigurationError>() {
-                    CaughtBuildConfigurationKeyError::Configuration(c.clone())
-                } else if let Some(t) = e
-                    .cause
-                    .downcast_ref::<ToolchainException>()
-                    .filter(|t| t.kind() == ToolchainExceptionKind::InvalidPlatform)
-                {
-                    CaughtBuildConfigurationKeyError::InvalidPlatform(t.get_message().to_owned())
-                } else {
-                    panic!(
-                        "IllegalStateException: unexpected exception of \
-                         BuildConfigurationKeyProducer: {}",
-                        e.cause
-                    )
-                };
-                if first_error.is_none() {
-                    first_error = Some(match caught {
-                        CaughtBuildConfigurationKeyError::Configuration(
-                            ConfigurationError::OptionsParsing(o),
-                        ) => TransitionApplierError::OptionsParsing(o.get_message().to_owned()),
-                        CaughtBuildConfigurationKeyError::Configuration(
-                            ConfigurationError::PlatformMapping(m),
-                        ) => TransitionApplierError::PlatformMapping(m),
-                        // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyProducer.java:254 BuildConfigurationKeyProducer.acceptPlatformInfoError
-                        CaughtBuildConfigurationKeyError::InvalidPlatform(m) => {
-                            TransitionApplierError::PlatformFlags(m)
-                        }
-                        // The producer throws nothing else (a BuildOptionsScopeFunctionException
-                        // is not caught there: see `find_build_options_scopes` in
-                        // blaze_build_config).
-                        CaughtBuildConfigurationKeyError::Configuration(other) => panic!(
-                            "IllegalStateException: unexpected exception of \
-                             BuildConfigurationKeyProducer: {other}"
-                        ),
-                    });
-                }
-            }
-        }
-    }
-    if let Some(e) = first_error {
-        return Ok(Some(Err(e)));
-    }
-    if missing {
+    if !complete {
         return Ok(None);
     }
-    Ok(Some(Ok(output)))
+    match sink.configurations.borrow_mut().take() {
+        Some(configurations) => Ok(Some(Ok(configurations))),
+        None => Ok(None),
+    }
 }

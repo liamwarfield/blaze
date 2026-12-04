@@ -26,7 +26,7 @@ pub struct ResourceIOException(pub String);
 pub struct ResourceFileLoader;
 
 impl ResourceFileLoader {
-    fn get_resource_bytes(resource: &str) -> Option<&'static [u8]> {
+    pub(crate) fn get_resource_bytes(resource: &str) -> Option<&'static [u8]> {
         JAR_RESOURCES
             .iter()
             .find(|(name, _)| *name == resource)

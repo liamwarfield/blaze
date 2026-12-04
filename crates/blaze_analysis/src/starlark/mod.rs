@@ -144,6 +144,7 @@ pub mod starlark_rule_context;
 pub mod starlark_runfiles;
 pub mod starlark_subrule;
 pub mod starlark_toolchain_context;
+pub mod testing;
 pub mod thread_payload;
 pub(crate) mod util;
 

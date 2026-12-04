@@ -84,8 +84,8 @@ pub fn set_starlark_thread(thread: Option<Arc<AtomicI32>>) -> Option<Arc<AtomicI
 /// `Starlark.startCpuProfile(out, period)`: starts the profiler, writing a gzipped pprof
 /// profile to `out`. Returns false where profiling is unsupported (never on Linux).
 ///
-/// Panics with Java's `IllegalStateException` texts when a profile is already running or when
-/// another `SIGPROF` handler is installed.
+/// Returns `Err` with Java's `IllegalStateException` texts when a profile is already running or
+/// when another `SIGPROF` handler is installed.
 // Java: net/starlark/java/eval/Starlark.java:1228 Starlark.startCpuProfile
 // Java: net/starlark/java/eval/CpuProfiler.java:117 CpuProfiler.start
 pub fn start(out: Box<dyn Write + Send>, period: Duration) -> Result<bool, IllegalStateException> {
@@ -160,6 +160,23 @@ impl StarlarkThreadProfiling {
         Self::default()
     }
 
+    /// The end of an evaluation whose frames are not known (see `on_call_stack_event`): its
+    /// accrued ticks are dropped and the thread's previous association is restored, as the last
+    /// pop does.
+    fn abandon(&self) {
+        let mut profiler = self.profiler.lock().unwrap_or_else(|e| e.into_inner());
+        if profiler.is_some() {
+            self.cpu_ticks.swap(0, Ordering::SeqCst);
+            let saved = self
+                .saved_thread
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            set_starlark_thread(saved);
+            *profiler = None;
+        }
+    }
+
     /// The profiler part of `StarlarkThread.push`, before the new frame is pushed.
     /// `callstack_is_empty` tells whether the stack holds no frame yet; `callstack` gives the
     /// stack as it stands (bottom first), read only when ticks are recorded.
@@ -226,144 +243,125 @@ impl StarlarkThreadProfiling {
 
 // ---- The evaluator's side: Java's StarlarkThread frames from starlark-rust's call stack ----
 
-/// The CPU-profiler hook of one evaluator (patch 0085's `set_call_stack_hook`): Java's
+/// Installs the CPU profiler's call-stack hook (patch 0085) on `eval`: Java's
 /// `StarlarkThread.push`/`pop` for the profiler, with the frames Java's `PprofWriter` reads.
+/// Every evaluator gets it (`crate::eval::new_evaluator`), as Java profiles every
+/// `StarlarkThread`; while no profile runs the hook returns after one atomic load and one
+/// thread-local check.
 ///
-/// Create it before the evaluator and call [`EvaluatorProfiling::install`] on the new
-/// evaluator.
-///
-/// PORT: Java polls `CpuProfiler.get()` on every push, so an evaluation that started before the
-/// profiler is picked up. Here the hook is installed when a profile is running as the evaluator
-/// is created (no cost otherwise). The dispatcher starts the profile before the command does any
-/// evaluation, so every evaluation of a profiled command has it.
-///
-/// Each frame's line is Java's `fr.loc` (patch 0085's `Evaluator::java_call_stack`: the `(` of
-/// the frame's current or last call, else the callable's own location).
-pub struct EvaluatorProfiling {
-    hook: Option<
-        Box<
-            dyn for<'v, 'a, 'e> Fn(
-                    starlark::eval::CallStackEvent,
-                    &starlark::eval::Evaluator<'v, 'a, 'e>,
-                ) + Send
-                + Sync,
-        >,
-    >,
+/// Each evaluation's state (Java's per-thread `cpuTicks`, `profiler` and `savedThread`) lives in
+/// a thread-local map keyed by the evaluator's module (an evaluator is not `Send` and has one
+/// module): created at the first push that sees a running profiler (Java polls `CpuProfiler.get()`
+/// on every push, so a profile started while evaluations run picks them up at their next call),
+/// dropped at the evaluation's last pop.
+pub fn install_hook(eval: &mut starlark::eval::Evaluator<'_, '_, '_>) {
+    eval.set_call_stack_hook(Some(HOOK));
 }
 
-/// What the hook closure owns.
-struct HookState {
-    thread: StarlarkThreadProfiling,
-    /// `Some(file)` when the evaluator executes a file: the bottom entry is its top level
-    /// (Java's `<toplevel>` function, named after the file). `None` when it calls functions
-    /// from Rust: the bottom entry is not a Java frame.
-    module_file: Option<String>,
-    /// `System.identityHashCode` of this execution's top-level function.
-    toplevel_identity: AtomicI32,
+const HOOK: starlark::eval::CallStackHook<'static> = &on_call_stack_event;
+
+thread_local! {
+    /// The profiled evaluations running on this thread, by their module's address.
+    static EVALUATIONS: std::cell::RefCell<HashMap<usize, Arc<StarlarkThreadProfiling>>> =
+        std::cell::RefCell::new(HashMap::new());
 }
 
-impl EvaluatorProfiling {
-    /// The hook for a new evaluator that executes `module_file` (`Some`) or calls functions from
-    /// Rust (`None`); empty when no profile is running.
-    pub fn new(module_file: Option<&str>) -> EvaluatorProfiling {
-        if get().is_none() {
-            return EvaluatorProfiling { hook: None };
-        }
-        let state = Arc::new(HookState {
-            thread: StarlarkThreadProfiling::new(),
-            module_file: module_file.map(str::to_owned),
-            toplevel_identity: AtomicI32::new(0),
-        });
-        state.toplevel_identity.store(
-            identity_hash_code_of_address(Arc::as_ptr(&state) as usize),
-            Ordering::Relaxed,
-        );
-        EvaluatorProfiling {
-            hook: Some(Box::new(move |event, eval| state.on_event(event, eval))),
-        }
+fn on_call_stack_event(
+    event: starlark::eval::CallStackEvent,
+    eval: &starlark::eval::Evaluator<'_, '_, '_>,
+) {
+    let active = ACTIVE.load(Ordering::Acquire);
+    if !active && EVALUATIONS.with(|e| e.borrow().is_empty()) {
+        return;
     }
-
-    /// Installs the hook on `eval` if a profile is running.
-    pub fn install<'v, 'a, 'e>(&'a self, eval: &mut starlark::eval::Evaluator<'v, 'a, 'e>) {
-        if let Some(hook) = &self.hook {
-            eval.set_call_stack_hook(Some(&**hook));
+    let key = eval.module() as *const starlark::environment::Module as usize;
+    let entries = eval.java_call_stack();
+    // The bottom entry (`None`) is the file's top level (Java's `<toplevel>` frame) when the
+    // evaluation executes a file, and no Java frame when Rust calls a function (Java's
+    // `Starlark.call` pushes only the callee). The top level stands at a call of its file
+    // whenever the stack has another entry, or a call is being pushed; a call from Rust has no
+    // location.
+    let skip = usize::from(entries.first().is_some_and(|e| e.location.is_none()));
+    let java_len = entries.len() - skip;
+    let state = EVALUATIONS.with(|e| e.borrow().get(&key).cloned());
+    let state = match state {
+        Some(state) => state,
+        None if active && event == starlark::eval::CallStackEvent::BeforePush => {
+            let state = Arc::new(StarlarkThreadProfiling::new());
+            EVALUATIONS.with(|e| e.borrow_mut().insert(key, state.clone()));
+            state
         }
-    }
-}
-
-impl HookState {
-    fn on_event(&self, event: starlark::eval::CallStackEvent, eval: &starlark::eval::Evaluator) {
-        self.on_frames(event, eval.java_call_stack());
-    }
-
-    fn on_frames(
-        &self,
-        event: starlark::eval::CallStackEvent,
-        entries: Vec<starlark::eval::JavaFrame>,
-    ) {
-        // The Java frames: without the bottom entry of a call from Rust.
-        let skip = usize::from(self.module_file.is_none() && !entries.is_empty());
-        let java_len = entries.len() - skip;
-        let frames = || self.java_frames(&entries, skip);
-        match event {
-            starlark::eval::CallStackEvent::BeforePush => {
-                self.thread.before_push(java_len == 0, frames)
+        None => return,
+    };
+    let frames = || java_frames(&entries, skip, key);
+    match event {
+        starlark::eval::CallStackEvent::BeforePush => state.before_push(java_len == 0, frames),
+        starlark::eval::CallStackEvent::BeforePop => {
+            if java_len > 0 {
+                state.before_pop(java_len == 1, frames);
             }
-            starlark::eval::CallStackEvent::BeforePop => {
-                if java_len > 0 {
-                    self.thread.before_pop(java_len == 1, frames)
+            if entries.len() == 1 {
+                // The evaluation's last pop. PORT: a file whose top level made no call has no
+                // location to tell it from a call from Rust; its own ticks (Java: one last event
+                // with the `<toplevel>` frame) are dropped, and its thread association is
+                // restored here.
+                if java_len == 0 {
+                    state.abandon();
                 }
+                EVALUATIONS.with(|e| e.borrow_mut().remove(&key));
             }
         }
     }
+}
 
-    /// Java's `callstack` (bottom first) from starlark-rust's entries.
-    fn java_frames(&self, entries: &[starlark::eval::JavaFrame], skip: usize) -> Vec<ProfileFrame> {
-        let line_of =
-            |span: &starlark::codemap::FileSpan| span.resolve_span().begin.line as i32 + 1;
-        (skip..entries.len())
-            .map(|i| {
-                let function = &entries[i].function;
-                let (identity, name, file, function_line) = if i == 0 {
-                    // The file's top level: `<toplevel>`, at the file's start (1:1), named after
-                    // the file by the writer.
-                    let file = self.module_file.clone().unwrap_or_default();
-                    (
-                        self.toplevel_identity.load(Ordering::Relaxed),
-                        file.clone(),
-                        file,
-                        1,
-                    )
-                } else {
-                    let (file, line) = match starlark::eval::DefModule::callable_location(*function)
-                    {
-                        Some(span) => (span.filename().to_owned(), line_of(&span)),
-                        // Location.BUILTIN: "<builtin>", line 0.
-                        None => ("<builtin>".to_owned(), 0),
-                    };
-                    (
-                        callable_identity_hash_code(*function),
-                        function.callable_name(),
-                        file,
-                        line,
-                    )
+/// Java's `callstack` (bottom first) from starlark-rust's entries; `key` identifies the
+/// evaluation (its top-level function's identity).
+fn java_frames(
+    entries: &[starlark::eval::JavaFrame],
+    skip: usize,
+    key: usize,
+) -> Vec<ProfileFrame> {
+    let line_of = |span: &starlark::codemap::FileSpan| span.resolve_span().begin.line as i32 + 1;
+    (skip..entries.len())
+        .map(|i| {
+            let function = &entries[i].function;
+            let (identity, name, file, function_line) = if i == 0 {
+                // The file's top level: `<toplevel>`, at the file's start (1:1), named after the
+                // file by the writer.
+                let file = entries[0]
+                    .location
+                    .as_ref()
+                    .map(|l| l.filename().to_owned())
+                    .unwrap_or_default();
+                (identity_hash_code_of_address(key), file.clone(), file, 1)
+            } else {
+                let (file, line) = match starlark::eval::DefModule::callable_location(*function) {
+                    Some(span) => (span.filename().to_owned(), line_of(&span)),
+                    // Location.BUILTIN: "<builtin>", line 0.
+                    None => ("<builtin>".to_owned(), 0),
                 };
-                // fr.getLocation(): the `(` of the frame's current call, else (before its first
-                // call) the callable's own location.
-                let line = match &entries[i].location {
-                    Some(span) => line_of(span),
-                    None => function_line,
-                };
-                ProfileFrame {
-                    function_identity: identity,
-                    function_name: name,
-                    function_file: file,
-                    function_line,
+                (
+                    callable_identity_hash_code(*function),
+                    function.callable_name(),
+                    file,
                     line,
-                }
-            })
-            .collect()
-    }
+                )
+            };
+            // fr.getLocation(): the `(` of the frame's current call, else (before its first
+            // call) the callable's own location.
+            let line = match &entries[i].location {
+                Some(span) => line_of(span),
+                None => function_line,
+            };
+            ProfileFrame {
+                function_identity: identity,
+                function_name: name,
+                function_file: file,
+                function_line,
+                line,
+            }
+        })
+        .collect()
 }
 
 /// `System.identityHashCode` stand-in: an address-derived 31-bit number (root's ruling of
@@ -979,9 +977,8 @@ mod tests {
         let ast = AstModule::parse("test/BUILD", source.to_owned(), &Dialect::Standard).unwrap();
         let globals = Globals::standard();
         Module::with_temp_heap(|module| {
-            let profiling = EvaluatorProfiling::new(Some("test/BUILD"));
             let mut eval = Evaluator::new(&module);
-            profiling.install(&mut eval);
+            install_hook(&mut eval);
             eval.eval_module(ast, &globals).unwrap();
         });
         stop().unwrap();

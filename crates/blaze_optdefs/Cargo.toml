@@ -13,5 +13,8 @@ blaze_cmdline = { path = "../blaze_cmdline" }
 blaze_vfs = { path = "../blaze_vfs" }
 # The parsed `--experimental_remote_scrubbing_config` (remote_scrubbing.proto, TextFormat).
 blaze_protos = { path = "../blaze_protos" }
+# `--experimental_tool_command_line` as a base64 proto (Guava BaseEncoding.base64()).
+base64.workspace = true
+prost.workspace = true
 # getpwuid for the JVM's user.home (common/options_utils.rs).
 libc.workspace = true

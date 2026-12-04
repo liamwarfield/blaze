@@ -70,8 +70,9 @@ pub fn write_full_thread_dump(
     out.flush()
 }
 
-/// The program and version the dump's header names: Blaze and its release name.
-fn thread_dump_product() -> String {
+/// The program and version the dump's header names: Blaze and its release name (also the
+/// third header line of `--experimental_enable_thread_dump`'s files, `crate::thread_dump_module`).
+pub(crate) fn thread_dump_product() -> String {
     format!(
         "Blaze ({})",
         crate::version_info::BlazeVersionInfo::instance().get_release_name()
@@ -89,6 +90,16 @@ fn install_quit_handler() {
         );
     }
     let (read_fd, write_fd) = (fds[0], fds[1]);
+    // The handler must never block: with the pipe full (signals faster than the dispatcher
+    // reads) a write fails with EAGAIN, and one pending byte already asks for a dump.
+    // SAFETY: fcntl on a descriptor this function owns.
+    unsafe {
+        libc::fcntl(
+            write_fd,
+            libc::F_SETFL,
+            libc::fcntl(write_fd, libc::F_GETFL) | libc::O_NONBLOCK,
+        );
+    }
     QUIT_PIPE_WRITE.store(write_fd, Ordering::SeqCst);
     std::thread::Builder::new()
         .name("Signal Dispatcher".to_owned())

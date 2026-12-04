@@ -665,6 +665,33 @@ impl<'v> ParametersSpec<Value<'v>> {
     where
         'v: 'a,
     {
+        self.java_argument_error_impl(args, heap, true) // BLAZE PATCH 0089
+    }
+
+    /// BLAZE PATCH 0089: the error Java raises while adding `args` (the arguments evaluated so
+    /// far), before the callee's `call`.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn java_add_time_error<'a, A: ArgumentsImpl<'v, 'a>>( // BLAZE PATCH 0089
+        &self, // BLAZE PATCH 0089
+        args: &A, // BLAZE PATCH 0089
+        heap: Heap<'v>, // BLAZE PATCH 0089
+    ) -> Option<crate::Error> // BLAZE PATCH 0089
+    where
+        'v: 'a,
+    {
+        self.java_argument_error_impl(args, heap, false) // BLAZE PATCH 0089
+    }
+
+    fn java_argument_error_impl<'a, A: ArgumentsImpl<'v, 'a>>( // BLAZE PATCH 0089
+        &self, // BLAZE PATCH 0089
+        args: &A, // BLAZE PATCH 0089
+        heap: Heap<'v>, // BLAZE PATCH 0089
+        call: bool, // BLAZE PATCH 0089
+    ) -> Option<crate::Error> // BLAZE PATCH 0089
+    where
+        'v: 'a,
+    {
         let mut p = JavaArgs::new(self);
         // BLAZE PATCH 0061: each error says which step of Java's evalCall raised it (binding an
         // argument, `*x`, `**x`, or the callee's `call`), for where Bazel locates it
@@ -709,6 +736,9 @@ impl<'v> ParametersSpec<Value<'v>> {
                     p.add_named(k).map_err(binding)?;
                 }
             }
+            if !call { // BLAZE PATCH 0089
+                return Ok(()); // BLAZE PATCH 0089
+            } // BLAZE PATCH 0089
             p.call().map_err(FunctionError::Bazel)
         };
         match run() {

@@ -48,6 +48,8 @@ pub(crate) fn java_to_string(v: &AttrValue) -> String {
     }
     match v {
         AttrValue::Int(i) => i.to_string(),
+        // StarlarkInt.toString of a big int: its decimal digits.
+        AttrValue::WideInt(i) => i.to_string(),
         AttrValue::String(s) => s.clone(),
         AttrValue::Bool(b) => b.to_string(),
         AttrValue::Label(l) => l.to_string(),
@@ -63,6 +65,18 @@ pub(crate) fn java_to_string(v: &AttrValue) -> String {
                 .join(", ")
         ),
         AttrValue::TriState(t) => format!("{t:?}").to_uppercase(),
+        AttrValue::StarlarkObject(o) => match &o.java_to_string {
+            Some(s) => s.clone(),
+            None => blaze_util::unported!(
+                "Object.toString",
+                "an element of `values` of type '{}' (no toString of its own: class name and \
+                 identity hash)",
+                match &o.data {
+                    crate::types::StarlarkData::Other { type_name, .. } => type_name.as_str(),
+                    _ => "?",
+                }
+            ),
+        },
         other => format!("{other:?}"),
     }
 }
@@ -206,7 +220,11 @@ impl PredicateWithMessage for AllowedValueSet {
 
     // Java: com/google/devtools/build/lib/packages/Attribute.java:231 Attribute.AllowedValueSet.apply
     fn apply(&self, input: &AttrValue) -> bool {
-        self.allowed_values.contains(input)
+        // ImmutableSet.contains: `candidate.equals(target)`.
+        self.allowed_values.iter().any(|allowed| match allowed {
+            AttrValue::StarlarkObject(o) => o.java_equals(input),
+            _ => allowed == input,
+        })
     }
 
     // Java: com/google/devtools/build/lib/packages/Attribute.java:236 Attribute.AllowedValueSet.getErrorReason
@@ -1441,6 +1459,8 @@ impl Attribute {
             ),
             // Java: License is a StarlarkValue (LicenseApi), returned as it is.
             AttrValue::License(l) => heap.alloc(l.clone()),
+            // An element of `values`: the Starlark value itself.
+            AttrValue::StarlarkObject(o) => starlark_data_to_value(&o.data, heap),
             AttrValue::ComputedDefault(_)
             | AttrValue::StarlarkComputedDefaultTemplate(_)
             | AttrValue::LateBound(_)
@@ -1448,6 +1468,79 @@ impl Attribute {
                 blaze_util::unported!("Attribute.valueToStarlark of a default-computing object")
             }
         }
+    }
+}
+
+/// A [`crate::types::StarlarkData`] built again on `heap`.
+fn starlark_data_to_value<'v>(data: &crate::types::StarlarkData, heap: Heap<'v>) -> Value<'v> {
+    use crate::types::StarlarkData;
+    match data {
+        StarlarkData::None => Value::new_none(),
+        StarlarkData::Bool(b) => Value::new_bool(*b),
+        StarlarkData::Int(i) => heap.alloc(i.clone()),
+        StarlarkData::Float(f) => heap.alloc(starlark::values::float::StarlarkFloat(*f)),
+        StarlarkData::String(s) => heap.alloc_str(s).to_value(),
+        StarlarkData::Label(l) => heap.alloc(LabelValue(l.clone())),
+        StarlarkData::List(items) => heap.alloc(starlark::values::list::AllocList(
+            items
+                .iter()
+                .map(|x| starlark_data_to_value(x, heap))
+                .collect::<Vec<_>>(),
+        )),
+        StarlarkData::Tuple(items) => heap.alloc(starlark::values::tuple::AllocTuple(
+            items
+                .iter()
+                .map(|x| starlark_data_to_value(x, heap))
+                .collect::<Vec<_>>(),
+        )),
+        StarlarkData::Dict(entries) => alloc_immutable_dict(
+            heap,
+            entries
+                .iter()
+                .map(|(k, v)| {
+                    (
+                        starlark_data_to_value(k, heap),
+                        starlark_data_to_value(v, heap),
+                    )
+                })
+                .collect(),
+        ),
+        // Its repr is the repr without a Label constructor unless it holds a Label.
+        StarlarkData::Other { repr, type_name } if !repr.contains("Label(") => {
+            heap.alloc(ReprOnlyValue {
+                repr: repr.clone(),
+                type_name: type_name.clone(),
+            })
+        }
+        StarlarkData::Other { type_name, .. } => blaze_util::unported!(
+            "LabelRenderer.reprWithoutLabelConstructor",
+            "a {type_name} holding a Label as an element of `values`"
+        ),
+    }
+}
+
+/// A value kept only as its `Starlark.repr` (an element of `values` Blaze cannot build again,
+/// such as a struct or a function), for printing.
+#[derive(
+    Debug, starlark::any::ProvidesStaticType, starlark::values::NoSerialize, allocative::Allocative,
+)]
+struct ReprOnlyValue {
+    repr: String,
+    type_name: String,
+}
+
+starlark::starlark_simple_value!(ReprOnlyValue);
+
+impl fmt::Display for ReprOnlyValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.repr)
+    }
+}
+
+#[starlark::values::starlark_value(type = "ReprOnlyValue")]
+impl<'v> starlark::values::StarlarkValue<'v> for ReprOnlyValue {
+    fn collect_repr(&self, collector: &mut String) {
+        collector.push_str(&self.repr);
     }
 }
 

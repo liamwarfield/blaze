@@ -3,15 +3,16 @@
 //! Bazel's remote worker cannot answer GetCapabilities with NOT_FOUND).
 //!
 //! usage: blaze-remote-fake-caps --port N --code CODE [--message TEXT] [--exit-after-capabilities]
-//!        [--print-header NAME]
+//!        [--print-header NAME] [--tls-cert CERT_PEM --tls-key KEY_PEM]
 //!
 //! CODE is a gRPC status code name (`NOT_FOUND`, `PERMISSION_DENIED`, ...); with `OK` the server
 //! answers the capabilities of a cache (SHA256, action cache updates) and, with
 //! `--exit-after-capabilities`, exits shortly after the first answer, so that the client's later
 //! calls meet a closed port (review 2026-11-19 R3: the per-action `Remote Cache:` warning). The
 //! server listens
-//! on 127.0.0.1 and [::1] (when available) until it is killed. Used by
-//! `scripts/remote/caps-matrix`.
+//! on 127.0.0.1 and [::1] (when available) until it is killed; with `--tls-cert` and `--tls-key`
+//! it speaks TLS with that certificate (`grpcs://`). Used by `scripts/remote/caps-matrix` and
+//! `scripts/remote/gauth-probe`.
 
 use std::convert::Infallible;
 use std::process::ExitCode;
@@ -30,7 +31,7 @@ use tonic::transport::server::TcpIncoming;
 use tonic::{Request, Response, Status};
 use tower::Service;
 
-const USAGE: &str = "usage: blaze-remote-fake-caps --port N --code CODE [--message TEXT] [--exit-after-capabilities] [--print-header NAME]\n\
+const USAGE: &str = "usage: blaze-remote-fake-caps --port N --code CODE [--message TEXT] [--exit-after-capabilities] [--print-header NAME] [--tls-cert CERT_PEM --tls-key KEY_PEM]\n\
 \n\
 Answers Capabilities.GetCapabilities with the status CODE (a gRPC code name such as NOT_FOUND)\n\
 and TEXT as its description, and every other method with UNIMPLEMENTED. With CODE OK it\n\
@@ -38,7 +39,7 @@ answers the capabilities of a cache (SHA256, action cache updates enabled) inste
 --exit-after-capabilities it exits 0.5 s after that first answer. Listens on 127.0.0.1:N and\n\
 [::1]:N until killed. With --print-header NAME every request's header NAME is printed to stderr\n\
 as `header NAME <bytes>` (non-printable and non-ASCII bytes as \\xHH), or `header NAME -` when\n\
-absent.";
+absent. With --tls-cert and --tls-key (PEM files) it serves TLS with that certificate and key.";
 
 /// The Capabilities service: fails with the configured status.
 struct FailingCapabilities {
@@ -168,6 +169,8 @@ fn main() -> ExitCode {
     let mut message = String::new();
     let mut exit_after_capabilities = false;
     let mut print_header: Option<String> = None;
+    let mut tls_cert: Option<String> = None;
+    let mut tls_key: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         if args[i] == "--exit-after-capabilities" {
@@ -187,6 +190,8 @@ fn main() -> ExitCode {
             },
             ("--message", Some(v)) => message = v,
             ("--print-header", Some(v)) => print_header = Some(v.to_ascii_lowercase()),
+            ("--tls-cert", Some(v)) => tls_cert = Some(v),
+            ("--tls-key", Some(v)) => tls_key = Some(v),
             (other, _) => {
                 eprintln!("bad argument: {other}\n{USAGE}");
                 return ExitCode::from(2);
@@ -197,6 +202,23 @@ fn main() -> ExitCode {
     let (Some(port), Some(code)) = (port, code) else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
+    };
+    let tls = match (&tls_cert, &tls_key) {
+        (None, None) => None,
+        (Some(cert), Some(key)) => match (std::fs::read(cert), std::fs::read(key)) {
+            (Ok(cert), Ok(key)) => Some(
+                tonic::transport::ServerTlsConfig::new()
+                    .identity(tonic::transport::Identity::from_pem(cert, key)),
+            ),
+            _ => {
+                eprintln!("cannot read {cert} or {key}");
+                return ExitCode::from(2);
+            }
+        },
+        _ => {
+            eprintln!("--tls-cert and --tls-key go together\n{USAGE}");
+            return ExitCode::from(2);
+        }
     };
     let router = Router {
         capabilities: CapabilitiesServer::new(FailingCapabilities {
@@ -216,8 +238,13 @@ fn main() -> ExitCode {
             match tokio::net::TcpListener::bind(&addr).await {
                 Ok(listener) => {
                     let router = router.clone();
+                    let tls = tls.clone();
                     servers.push(tokio::spawn(async move {
-                        tonic::transport::Server::builder()
+                        let mut builder = tonic::transport::Server::builder();
+                        if let Some(tls) = tls {
+                            builder = builder.tls_config(tls)?;
+                        }
+                        builder
                             .serve_with_incoming(router, TcpIncoming::from(listener))
                             .await
                     }));

@@ -1,11 +1,13 @@
 //! Port of `lib/sandbox/AsynchronousTreeDeleter.java`.
 //!
-//! PORT: the deletions run synchronously in the calling thread (the task allows it). Java moves
-//! the tree to `<trashBase>/<n>` and deletes it on a background pool; here the tree is moved the
-//! same way and then deleted at once, so the file system ends up in the state Java reaches when
-//! its pool drains.
+//! Java's pool is a `ThreadPoolExecutor` with one core thread and an unbounded
+//! `LinkedBlockingQueue`: such a pool never starts more than its core threads, so
+//! `setMaximumPoolSize` (from `setThreads`) changes nothing it does, and the moved trees are
+//! deleted one after the other on one daemon thread, `tree-deleter`, started with the first
+//! deletion. That is what this port runs.
 
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::mpsc;
 
 use blaze_vfs::Path;
 
@@ -25,8 +27,42 @@ pub struct AsynchronousTreeDeleter {
     trash_base: Path,
     trash_base_created: AtomicBool,
     shut_down: AtomicBool,
-    /// `service.getTaskCount()`: the deletions handed to the pool (Blaze runs them at once).
+    /// `service.getTaskCount()`: the deletions ever handed to the pool.
     task_count: AtomicI32,
+    /// The pool's queue (`None` after `shutdown`); its thread starts with the first task.
+    service: parking_lot::Mutex<PoolState>,
+}
+
+/// The pool's queue and its thread.
+#[derive(Debug, Default)]
+struct PoolState {
+    sender: Option<mpsc::Sender<Box<dyn FnOnce() + Send>>>,
+    shut_down: bool,
+}
+
+impl PoolState {
+    /// `service.execute(task)`: queues `task`, starting the pool's thread on first use.
+    // Java: java/util/concurrent/ThreadPoolExecutor.java ThreadPoolExecutor.execute
+    fn execute(&mut self, task: Box<dyn FnOnce() + Send>) {
+        if self.sender.is_none() {
+            let (sender, receiver) = mpsc::channel::<Box<dyn FnOnce() + Send>>();
+            // ThreadFactoryBuilder().setNameFormat("tree-deleter").setDaemon(true)
+            //   .setPriority(Thread.MIN_PRIORITY): a daemon thread that the server's exit does not
+            // wait for. PORT: the JVM ignores thread priorities on Linux (ThreadPriorityPolicy
+            // 0), so the thread runs at the normal priority, as Java's does.
+            std::thread::Builder::new()
+                .name("tree-deleter".to_owned())
+                .spawn(move || {
+                    // The queued tasks run until the pool is shut down and the queue is empty.
+                    while let Ok(task) = receiver.recv() {
+                        task();
+                    }
+                })
+                .expect("failed to start the tree-deleter thread");
+            self.sender = Some(sender);
+        }
+        let _ = self.sender.as_ref().expect("the pool's queue").send(task);
+    }
 }
 
 impl AsynchronousTreeDeleter {
@@ -44,10 +80,12 @@ impl AsynchronousTreeDeleter {
             trash_base_created: AtomicBool::new(false),
             shut_down: AtomicBool::new(false),
             task_count: AtomicI32::new(0),
+            service: parking_lot::Mutex::new(PoolState::default()),
         }
     }
 
-    /// Resizes the thread pool to the given number of threads (no pool here).
+    /// Resizes the thread pool to the given number of threads (`setMaximumPoolSize`, which does
+    /// not change a pool with an unbounded queue, see the module docs).
     // Java: com/google/devtools/build/lib/sandbox/AsynchronousTreeDeleter.java:84 AsynchronousTreeDeleter.setThreads
     pub fn set_threads(&self, threads: i32) {
         blaze_util::check_state!(
@@ -102,14 +140,21 @@ impl TreeDeleter for AsynchronousTreeDeleter {
             "Cannot call deleteTree after shutdown"
         );
         self.task_count.fetch_add(1, Ordering::SeqCst);
-        if let Err(e) = trash_path.delete_tree() {
-            blaze_util::server_logger::warning(
-                CLASS,
-                "lambda$deleteTree$0",
-                &format!("Failed to delete tree {} asynchronously", path),
-                Some(&format!("java.io.IOException: {e}")),
-            );
-        }
+        let path = path.clone();
+        let mut service = self.service.lock();
+        blaze_util::check_state!(!service.shut_down, "Cannot call deleteTree after shutdown");
+        service.execute(Box::new(move || {
+            let _c =
+                blaze_util::profiler::Profiler::instance().profile_info("trashPath.deleteTree");
+            if let Err(e) = trash_path.delete_tree() {
+                blaze_util::server_logger::warning(
+                    CLASS,
+                    "lambda$deleteTree$0",
+                    &format!("Failed to delete tree {} asynchronously", path),
+                    Some(&format!("java.io.IOException: {e}")),
+                );
+            }
+        }));
         Ok(())
     }
 
@@ -125,6 +170,49 @@ impl TreeDeleter for AsynchronousTreeDeleter {
                     self.task_count.load(Ordering::SeqCst)
                 ),
             );
+            // service.shutdown(): the queued deletions still run; nothing waits for them.
+            let mut service = self.service.lock();
+            service.shut_down = true;
+            service.sender = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use blaze_vfs::{DigestHashFunction, FileSystemExt, FileSystemRef, UnixFileSystem};
+
+    use super::*;
+
+    // The tree is moved to the trash base at once and deleted later by the pool's thread; after
+    // `shutdown` no deletion is accepted (Java's `checkNotNull(service, ...)`).
+    #[test]
+    fn deletes_moved_trees_on_the_pool_thread() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fs: FileSystemRef = Arc::new(UnixFileSystem::new(DigestHashFunction::Sha256));
+        let root = fs.get_path(tmp.path().to_str().unwrap());
+        let tree = root.get_relative_str("tree");
+        tree.get_relative_str("sub")
+            .create_directory_and_parents()
+            .unwrap();
+        let deleter = AsynchronousTreeDeleter::new(root.get_relative_str("trash"));
+        deleter.set_threads(4);
+        deleter.delete_tree(&tree).unwrap();
+        assert!(!tree.exists());
+        let moved = root.get_relative_str("trash/0");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while moved.exists() {
+            assert!(Instant::now() < deadline, "the moved tree was not deleted");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        deleter.shutdown();
+        let other = root.get_relative_str("other");
+        other.create_directory_and_parents().unwrap();
+        let after_shutdown =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| deleter.delete_tree(&other)));
+        assert!(after_shutdown.is_err());
     }
 }

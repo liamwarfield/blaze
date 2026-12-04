@@ -36,27 +36,27 @@ use crate::skyframe::{
 /// an `InvalidPlatformException` (blaze_analysis `ToolchainException`, which this crate cannot
 /// name) and a `BuildOptionsScopeFunctionException` are the `SkyError`s Skyframe delivered.
 pub trait BuildConfigurationKeyErrorSink {
-    // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyProducer.java:57 BuildConfigurationKeyProducer.ResultSink.acceptOptionsParsingError
-    // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyMapProducer.java:42 BuildConfigurationKeyMapProducer.ResultSink.acceptOptionsParsingError
+    // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyProducer.java:87 BuildConfigurationKeyProducer.ResultSink.acceptOptionsParsingError
+    // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyMapProducer.java:41 BuildConfigurationKeyMapProducer.ResultSink.acceptOptionsParsingError
     fn accept_options_parsing_error(&self, e: OptionsParsingException);
 
-    // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyProducer.java:59 BuildConfigurationKeyProducer.ResultSink.acceptPlatformMappingError
-    // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyMapProducer.java:44 BuildConfigurationKeyMapProducer.ResultSink.acceptPlatformMappingError
+    // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyProducer.java:89 BuildConfigurationKeyProducer.ResultSink.acceptPlatformMappingError
+    // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyMapProducer.java:43 BuildConfigurationKeyMapProducer.ResultSink.acceptPlatformMappingError
     fn accept_platform_mapping_error(&self, e: String);
 
-    // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyProducer.java:61 BuildConfigurationKeyProducer.ResultSink.acceptPlatformFlagsError
-    // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyMapProducer.java:46 BuildConfigurationKeyMapProducer.ResultSink.acceptPlatformFlagsError
+    // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyProducer.java:91 BuildConfigurationKeyProducer.ResultSink.acceptPlatformFlagsError
+    // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyMapProducer.java:45 BuildConfigurationKeyMapProducer.ResultSink.acceptPlatformFlagsError
     fn accept_platform_flags_error(&self, error: SkyError);
 
-    // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyProducer.java:63 BuildConfigurationKeyProducer.ResultSink.acceptBuildOptionsScopeFunctionError
-    // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyMapProducer.java:48 BuildConfigurationKeyMapProducer.ResultSink.acceptBuildOptionsScopeFunctionError
+    // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyProducer.java:93 BuildConfigurationKeyProducer.ResultSink.acceptBuildOptionsScopeFunctionError
+    // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyMapProducer.java:47 BuildConfigurationKeyMapProducer.ResultSink.acceptBuildOptionsScopeFunctionError
     fn accept_build_options_scope_function_error(&self, e: SkyError);
 }
 
 /// Java `BuildConfigurationKeyProducer.ResultSink<C>`.
-// Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyProducer.java:55 BuildConfigurationKeyProducer.ResultSink
+// Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyProducer.java:85 BuildConfigurationKeyProducer.ResultSink
 pub trait BuildConfigurationKeyResultSink<C>: BuildConfigurationKeyErrorSink {
-    // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyProducer.java:65 BuildConfigurationKeyProducer.ResultSink.acceptTransitionedConfiguration
+    // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyProducer.java:95 BuildConfigurationKeyProducer.ResultSink.acceptTransitionedConfiguration
     fn accept_transitioned_configuration(
         &self,
         context: C,
@@ -65,9 +65,9 @@ pub trait BuildConfigurationKeyResultSink<C>: BuildConfigurationKeyErrorSink {
 }
 
 /// Java `BuildConfigurationKeyMapProducer.ResultSink`.
-// Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyMapProducer.java:41 BuildConfigurationKeyMapProducer.ResultSink
+// Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyMapProducer.java:39 BuildConfigurationKeyMapProducer.ResultSink
 pub trait BuildConfigurationKeyMapResultSink: BuildConfigurationKeyErrorSink {
-    // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyMapProducer.java:50 BuildConfigurationKeyMapProducer.ResultSink.acceptTransitionedConfigurations
+    // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyMapProducer.java:49 BuildConfigurationKeyMapProducer.ResultSink.acceptTransitionedConfigurations
     fn accept_transitioned_configurations(
         &self,
         transitioned_options: IndexMap<String, BuildConfigurationKey>,
@@ -80,7 +80,7 @@ pub trait BuildConfigurationKeyMapResultSink: BuildConfigurationKeyErrorSink {
 /// Calculates the `BuildConfigurationKey`s of the given `BuildOptions` (Java
 /// `BuildConfigurationKeyMapProducer`): one `BuildConfigurationKeyProducer` per option set, run
 /// concurrently.
-// Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyMapProducer.java:36 BuildConfigurationKeyMapProducer
+// Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyMapProducer.java:35 BuildConfigurationKeyMapProducer
 pub struct BuildConfigurationKeyMapProducer<'a> {
     sink: Rc<dyn BuildConfigurationKeyMapResultSink + 'a>,
     run_after: RefCell<Next<'a>>,
@@ -93,7 +93,7 @@ pub struct BuildConfigurationKeyMapProducer<'a> {
 }
 
 impl<'a> BuildConfigurationKeyMapProducer<'a> {
-    // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyMapProducer.java:63 BuildConfigurationKeyMapProducer.<init>
+    // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyMapProducer.java:62 BuildConfigurationKeyMapProducer.<init>
     pub fn new(
         sink: Rc<dyn BuildConfigurationKeyMapResultSink + 'a>,
         run_after: Next<'a>,
@@ -127,8 +127,11 @@ impl<'a> BuildConfigurationKeyMapProducer<'a> {
         next(move |tasks| self.combine_results(tasks))
     }
 
-    // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyMapProducer.java:87 BuildConfigurationKeyMapProducer.combineResults
-    fn combine_results(self: Rc<Self>, _tasks: &mut Tasks<'_, 'a>) -> Result<Next<'a>, Interrupted> {
+    // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyMapProducer.java:85 BuildConfigurationKeyMapProducer.combineResults
+    fn combine_results(
+        self: Rc<Self>,
+        _tasks: &mut Tasks<'_, 'a>,
+    ) -> Result<Next<'a>, Interrupted> {
         let output: IndexMap<String, BuildConfigurationKey> = {
             let results = self.results.borrow();
             // Some keys didn't get a result: there was an error, which was already reported.
@@ -154,29 +157,29 @@ impl<'a> BuildConfigurationKeyMapProducer<'a> {
 }
 
 impl BuildConfigurationKeyErrorSink for BuildConfigurationKeyMapProducer<'_> {
-    // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyMapProducer.java:103 BuildConfigurationKeyMapProducer.acceptOptionsParsingError
+    // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyMapProducer.java:104 BuildConfigurationKeyMapProducer.acceptOptionsParsingError
     fn accept_options_parsing_error(&self, e: OptionsParsingException) {
         self.sink.accept_options_parsing_error(e);
     }
 
-    // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyMapProducer.java:108 BuildConfigurationKeyMapProducer.acceptPlatformMappingError
+    // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyMapProducer.java:109 BuildConfigurationKeyMapProducer.acceptPlatformMappingError
     fn accept_platform_mapping_error(&self, e: String) {
         self.sink.accept_platform_mapping_error(e);
     }
 
-    // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyMapProducer.java:113 BuildConfigurationKeyMapProducer.acceptPlatformFlagsError
+    // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyMapProducer.java:114 BuildConfigurationKeyMapProducer.acceptPlatformFlagsError
     fn accept_platform_flags_error(&self, error: SkyError) {
         self.sink.accept_platform_flags_error(error);
     }
 
-    // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyMapProducer.java:124 BuildConfigurationKeyMapProducer.acceptBuildOptionsScopeFunctionError
+    // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyMapProducer.java:125 BuildConfigurationKeyMapProducer.acceptBuildOptionsScopeFunctionError
     fn accept_build_options_scope_function_error(&self, e: SkyError) {
         self.sink.accept_build_options_scope_function_error(e);
     }
 }
 
 impl BuildConfigurationKeyResultSink<String> for BuildConfigurationKeyMapProducer<'_> {
-    // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyMapProducer.java:118 BuildConfigurationKeyMapProducer.acceptTransitionedConfiguration
+    // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyMapProducer.java:119 BuildConfigurationKeyMapProducer.acceptTransitionedConfiguration
     fn accept_transitioned_configuration(
         &self,
         transition_key: String,
@@ -198,7 +201,7 @@ impl BuildConfigurationKeyResultSink<String> for BuildConfigurationKeyMapProduce
 /// PORT: Java's `runAfter` is `StateMachine.DONE` at every construction
 /// (`BuildConfigurationKeyMapProducer.step`, the only caller); it is not a parameter here, so the
 /// steps that return it end the machine.
-// Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyProducer.java:49 BuildConfigurationKeyProducer
+// Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyProducer.java:78 BuildConfigurationKeyProducer
 pub struct BuildConfigurationKeyProducer<'a, C> {
     sink: Rc<dyn BuildConfigurationKeyResultSink<C> + 'a>,
     context: C,
@@ -213,7 +216,7 @@ pub struct BuildConfigurationKeyProducer<'a, C> {
 }
 
 impl<'a, C: Clone + 'a> BuildConfigurationKeyProducer<'a, C> {
-    // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyProducer.java:109 BuildConfigurationKeyProducer.<init>
+    // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyProducer.java:112 BuildConfigurationKeyProducer.<init>
     pub fn new(
         sink: Rc<dyn BuildConfigurationKeyResultSink<C> + 'a>,
         context: C,
@@ -344,7 +347,7 @@ impl<'a, C: Clone + 'a> BuildConfigurationKeyProducer<'a, C> {
             flags_with_incomplete_scope_info,
         );
         // `tasks.lookUp(buildOptionsScopeValueKey, (Consumer<SkyValue>) this)`
-        // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyProducer.java:263 BuildConfigurationKeyProducer.accept
+        // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyProducer.java:264 BuildConfigurationKeyProducer.accept
         let this = self.clone();
         tasks.look_up_typed(build_options_scope_value_key, move |value| {
             *this.build_options_scope_value.borrow_mut() = Some(value);
@@ -399,7 +402,7 @@ impl<'a, C: Clone + 'a> BuildConfigurationKeyProducer<'a, C> {
         }
     }
 
-    // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyProducer.java:231 BuildConfigurationKeyProducer.acceptValueOrException
+    // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyProducer.java:232 BuildConfigurationKeyProducer.acceptValueOrException
     fn accept_value_or_exception(&self, result: Result<Arc<PlatformMappingValue>, String>) {
         match result {
             Err(exception) => self.sink.accept_platform_mapping_error(exception),
@@ -503,17 +506,17 @@ impl<'a, C: Clone + 'a> BuildConfigurationKeyProducer<'a, C> {
 }
 
 impl<C> PlatformResultSink for BuildConfigurationKeyProducer<'_, C> {
-    // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyProducer.java:248 BuildConfigurationKeyProducer.acceptPlatformValue
+    // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyProducer.java:249 BuildConfigurationKeyProducer.acceptPlatformValue
     fn accept_platform_value(&self, value: Arc<PlatformValue>) {
         *self.target_platform_value.borrow_mut() = Some(value);
     }
 
-    // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyProducer.java:253 BuildConfigurationKeyProducer.acceptPlatformInfoError
+    // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyProducer.java:254 BuildConfigurationKeyProducer.acceptPlatformInfoError
     fn accept_platform_info_error(&self, error: SkyError) {
         self.sink.accept_platform_flags_error(error);
     }
 
-    // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyProducer.java:258 BuildConfigurationKeyProducer.acceptOptionsParsingError
+    // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyProducer.java:259 BuildConfigurationKeyProducer.acceptOptionsParsingError
     fn accept_options_parsing_error(&self, error: OptionsParsingException) {
         self.sink.accept_options_parsing_error(error);
     }
@@ -526,15 +529,15 @@ impl<C> PlatformResultSink for BuildConfigurationKeyProducer<'_, C> {
 ///
 /// PORT: an `InvalidPlatformException` is the `SkyError` Skyframe delivered (see
 /// [`BuildConfigurationKeyErrorSink`]).
-// Java: com/google/devtools/build/lib/analysis/producers/PlatformProducer.java:34 PlatformProducer.ResultSink
+// Java: com/google/devtools/build/lib/analysis/producers/PlatformProducer.java:31 PlatformProducer.ResultSink
 pub trait PlatformResultSink {
-    // Java: com/google/devtools/build/lib/analysis/producers/PlatformProducer.java:35 PlatformProducer.ResultSink.acceptPlatformValue
+    // Java: com/google/devtools/build/lib/analysis/producers/PlatformProducer.java:32 PlatformProducer.ResultSink.acceptPlatformValue
     fn accept_platform_value(&self, value: Arc<PlatformValue>);
 
-    // Java: com/google/devtools/build/lib/analysis/producers/PlatformProducer.java:37 PlatformProducer.ResultSink.acceptPlatformInfoError
+    // Java: com/google/devtools/build/lib/analysis/producers/PlatformProducer.java:34 PlatformProducer.ResultSink.acceptPlatformInfoError
     fn accept_platform_info_error(&self, error: SkyError);
 
-    // Java: com/google/devtools/build/lib/analysis/producers/PlatformProducer.java:39 PlatformProducer.ResultSink.acceptOptionsParsingError
+    // Java: com/google/devtools/build/lib/analysis/producers/PlatformProducer.java:36 PlatformProducer.ResultSink.acceptOptionsParsingError
     fn accept_options_parsing_error(&self, error: OptionsParsingException);
 }
 
@@ -545,11 +548,11 @@ enum PlatformLookupError {
 }
 
 /// Retrieves the `PlatformValue` of a platform label (Java `PlatformProducer`).
-// Java: com/google/devtools/build/lib/analysis/producers/PlatformProducer.java:31 PlatformProducer
-// Java: com/google/devtools/build/lib/analysis/producers/PlatformProducer.java:48 PlatformProducer.<init>
+// Java: com/google/devtools/build/lib/analysis/producers/PlatformProducer.java:27 PlatformProducer
+// Java: com/google/devtools/build/lib/analysis/producers/PlatformProducer.java:49 PlatformProducer.<init>
 pub fn platform_producer<'a>(
     platform_label: Label,
-    flag_alias_mappings: IndexMap<String, Label>,
+    flag_alias_mappings: Vec<(String, Label)>,
     sink: Rc<dyn PlatformResultSink + 'a>,
     platforms: SharedPlatformValueProvider,
     run_after: Box<dyn StateMachine<'a> + 'a>,
@@ -575,9 +578,7 @@ pub fn platform_producer<'a>(
             move |result| match result {
                 Ok(value) => sink.accept_platform_value(value),
                 Err(PlatformLookupError::InvalidPlatform(e)) => sink.accept_platform_info_error(e),
-                Err(PlatformLookupError::OptionsParsing(e)) => {
-                    sink.accept_options_parsing_error(e)
-                }
+                Err(PlatformLookupError::OptionsParsing(e)) => sink.accept_options_parsing_error(e),
             },
         );
         Ok(Some(run_after))

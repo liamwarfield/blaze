@@ -139,6 +139,75 @@ pub struct BuildIntegrationTestCase {
     _serial: MutexGuard<'static, ()>,
 }
 
+/// `AnalysisMock.setupMockTestingRules`: the `//test_defs` package of every test workspace.
+///
+/// PORT: the same files as `blaze_sky_top::testing::analysis_mock` writes; that module is behind
+/// `blaze_sky_top`'s `testing` feature, which this crate does not enable (it would rebuild
+/// `blaze_sky_top` with the analysis harness for every dependent).
+// Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisMock.java:110 AnalysisMock.setupMockTestingRules
+fn setup_mock_testing_rules(workspace: &Path) {
+    const RULE_ATTRS_RUNFILES: &str = r#"def _impl(ctx):
+  symlink = ctx.actions.declare_file(ctx.label.name)
+  ctx.actions.symlink(output = symlink, target_file = ctx.files.srcs[0],
+    is_executable = True)
+  files = depset(ctx.files.srcs)
+  return [DefaultInfo(files = files, executable = symlink,
+     runfiles = ctx.runfiles(transitive_files = files, collect_default = True))]
+"#;
+    let files: [(&str, String); 4] = [
+        ("test_defs/BUILD", String::new()),
+        (
+            "test_defs/foo_library.bzl",
+            r#"def _impl(ctx):
+  pass
+foo_library = rule(
+  implementation = _impl,
+  attrs = {
+    "srcs": attr.label_list(allow_files=True),
+    "deps": attr.label_list(),
+  },
+)
+"#
+            .to_owned(),
+        ),
+        (
+            "test_defs/foo_binary.bzl",
+            format!(
+                r#"{RULE_ATTRS_RUNFILES}foo_binary = rule(
+  implementation = _impl,
+  executable = True,
+  attrs = {{
+    "srcs": attr.label_list(allow_files=True),
+    "deps": attr.label_list(),
+    "data": attr.label_list(allow_files=True),
+  }},
+)
+"#
+            ),
+        ),
+        (
+            "test_defs/foo_test.bzl",
+            format!(
+                r#"{RULE_ATTRS_RUNFILES}foo_test = rule(
+  implementation = _impl,
+  test = True,
+  attrs = {{
+    "srcs": attr.label_list(allow_files=True),
+    "deps": attr.label_list(),
+    "data": attr.label_list(allow_files=True),
+  }},
+)
+"#
+            ),
+        ),
+    ];
+    for (relative_path, content) in files {
+        let path = workspace.join(relative_path);
+        std::fs::create_dir_all(path.parent().expect("a parent")).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+}
+
 impl BuildIntegrationTestCase {
     /// `createFilesAndMocks`, `createRuntimeWrapper` and `setupOptions`: a scratch workspace
     /// (with an empty `MODULE.bazel`), an output base, and the runtime.
@@ -194,12 +263,22 @@ impl BuildIntegrationTestCase {
             "bazel_dep(name = \"platforms\", version = \"1.0.0\")\n",
         )
         .unwrap();
+        // Java: BuildIntegrationTestCase.createFilesAndMocks -> setupMockTools ->
+        // AnalysisMock.setupMockClient, whose setupMockTestingRules writes `//test_defs`
+        // (`foo_library`, `foo_binary`, `foo_test`). PORT: of the mock client only the testing
+        // rules; the mock tools are the install base's (see `setup_options`).
+        setup_mock_testing_rules(&workspace);
 
         let collector = Arc::new(EventCollector::default());
         let hooks: Arc<Mutex<Vec<BeforeCommandHook>>> = Arc::new(Mutex::new(Vec::new()));
         let build_result_listener: Arc<Mutex<Option<Arc<BuildResultListener>>>> =
             Arc::new(Mutex::new(None));
         let mut modules = blaze_runtime::bazel_modules::bazel_modules();
+        // Java's `BuildIntegrationTestCase.getRuntimeBuilder` adds the repository module
+        // (`AnalysisMock.getBazelRepositoryModule`) but not `BazelLockFileModule` (which only
+        // Bazel's own module list has, `Bazel.java`), so its commands never write a lockfile.
+        // Java: com/google/devtools/build/lib/bazel/Bazel.java:69 Bazel.BAZEL_MODULES
+        modules.retain(|m| m.name() != "BazelLockFileModule");
         // Java: getRuntimeBuilder().addBlazeModule(getBuildInfoModule()).
         modules.push(Arc::new(build_info::BuildInfoModule));
         modules.extend(extra_modules);
@@ -378,6 +457,10 @@ impl BuildIntegrationTestCase {
     fn exec_args(&mut self, mut args: Vec<String>) -> &BlazeCommandResult {
         // The client's working directory (the client sends it with every command).
         args.push(format!("--client_cwd={}", self.workspace.display()));
+        // Java: BlazeRuntimeWrapper.beforeCommand (executeBuild and executeNonBuildCommand):
+        // `events.clear()`, so a test's `events` are those of its last command.
+        // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BlazeRuntimeWrapper.java:563 BlazeRuntimeWrapper.beforeCommand
+        self.clear_events();
         self.out_err = RecordingOutErr::new();
         let result = self
             .dispatcher
@@ -405,7 +488,7 @@ impl BuildIntegrationTestCase {
         self.last_result.as_ref()
     }
 
-    /// The events of all commands so far.
+    /// The events of the last command (`exec_args` clears them before each command).
     pub fn events(&self) -> Vec<Event> {
         self.collector.events.lock().clone()
     }

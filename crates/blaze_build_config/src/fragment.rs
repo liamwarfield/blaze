@@ -27,6 +27,10 @@ pub struct InvalidConfigurationException {
     /// The same for a wrapped `NoSuchThingException` whose detailed exit code has another
     /// category: `<Category>[.<CODE>]` as blaze_packages' `FailureCode::Other` names it.
     pub wrapped_failure_code: Option<String>,
+    /// The message of the wrapped detailed exit code's `FailureDetail` when it is not the
+    /// exception's own (Java `new InvalidConfigurationException(detailedExitCode, cause)`: the
+    /// exception has the cause's message, the detailed exit code keeps its own).
+    pub detail_message: Option<String>,
 }
 
 impl InvalidConfigurationException {
@@ -40,6 +44,7 @@ impl InvalidConfigurationException {
             code: "INVALID_CONFIGURATION",
             package_loading_code: None,
             wrapped_failure_code: None,
+            detail_message: None,
         }
     }
 
@@ -49,6 +54,7 @@ impl InvalidConfigurationException {
             code,
             package_loading_code: None,
             wrapped_failure_code: None,
+            detail_message: None,
         }
     }
 
@@ -61,6 +67,7 @@ impl InvalidConfigurationException {
             code: "BUILD_CONFIGURATION_UNKNOWN",
             package_loading_code: Some(code),
             wrapped_failure_code: None,
+            detail_message: None,
         }
     }
 
@@ -73,7 +80,14 @@ impl InvalidConfigurationException {
             code: "BUILD_CONFIGURATION_UNKNOWN",
             package_loading_code: None,
             wrapped_failure_code: Some(code.into()),
+            detail_message: None,
         }
+    }
+
+    /// The same exception whose wrapped detailed exit code has its own message.
+    pub fn with_detail_message(mut self, detail_message: impl Into<String>) -> Self {
+        self.detail_message = Some(detail_message.into());
+        self
     }
 
     pub fn get_message(&self) -> &str {

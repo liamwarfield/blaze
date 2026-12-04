@@ -509,8 +509,13 @@ fn run_build_with_bep(
             .map(|n| n.get())
             .unwrap_or(1)
     };
-    check_strategy_policy_is_default(env);
     let config = ExecutionToolConfig {
+        persistent_action_cache: env.get_blaze_workspace().persistent_action_cache().clone(),
+        strategy_policy: env
+            .get_invocation_policy()
+            .strategy_policy
+            .clone()
+            .unwrap_or_default(),
         file_system: file_system.clone(),
         output_base: env.get_output_base().clone(),
         exec_root: exec_root.clone(),
@@ -854,6 +859,9 @@ fn run_build_with_bep(
         extra_action_filter: options
             .get_options::<blaze_optdefs::command::analysis_options::AnalysisOptions>()
             .map(|o| o.extra_action_filter),
+        discard_analysis_cache: options
+            .get_options::<blaze_optdefs::command::analysis_options::AnalysisOptions>()
+            .is_some_and(|o| o.discard_analysis_cache),
         sibling_repository_layout: build_language_options.experimental_sibling_repository_layout,
         collector: collector.clone(),
         event_reporter: env.get_reporter().clone(),
@@ -1062,10 +1070,7 @@ fn run_build_with_bep(
                 .iter()
                 .map(|t| t.get_label())
                 .collect();
-            let action_cache =
-                blaze_buildtool::buildtool::execution_tool::get_persistent_action_cache(
-                    env.get_output_base(),
-                );
+            let action_cache = env.get_blaze_workspace().persistent_action_cache().get();
             // reporter.getOutErr().getOutputStream() (the verbose key dump).
             let mut out: Vec<u8> = Vec::new();
             blaze_sky_top::skyfocus::run_skyfocus(
@@ -1634,6 +1639,20 @@ impl ExecutionToolConstruction<'_> {
             &self.execution_phase.execution_options,
             state,
         );
+        // The registries of ExecutionTool.<init> (records SpawnStrategyRegistry.<init> and
+        // ModuleActionContextRegistry), once per build.
+        if !state.prepared.is_execution_tool_constructed()
+            && let Err(message) = state.construct_execution_tool()
+        {
+            // catch (AbruptExitException e): result.setCatastrophe().
+            // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:999 BuildTool.processRequest
+            self.execution_phase
+                .build_result
+                .borrow_mut()
+                .set_catastrophe();
+            self.execution_phase.execution_tool_failed.set(true);
+            return Err(execution_tool_error(&message));
+        }
         if let Err(e) = state.prepared.check_execution_tool_created() {
             // catch (InterruptedException e): an interrupted sandbox probe (see
             // blaze_exec::exec::executor_setup); not a catastrophe.
@@ -1963,6 +1982,8 @@ struct RuntimeExecutionPhase {
     >,
     /// `env.getSkyframeExecutor().tracksStateForIncrementality()`.
     tracks_state_for_incrementality: bool,
+    /// `--discard_analysis_cache` (`request.getViewOptions().discardAnalysisCache`).
+    discard_analysis_cache: bool,
     /// The request is the `run` command's (`TopLevelArtifactContext` of a run request).
     is_run_command: bool,
     /// The merged phase's `TopLevelTargetAnalysisWatcher`, while it is registered.
@@ -2474,18 +2495,6 @@ impl ExecutionPhase for RuntimeExecutionPhase {
         // The loading and analysis BEP events are posted by BuildTool's hooks
         // (blaze_sky_top BuildEventHooks, crate::commands::bep).
 
-        // ExecutionTool.prepareForExecution of the path without merged analysis and execution
-        // (Skymeld runs it from BuildView.update: `prepare_for_execution`).
-        set_salt_and_delete_actions_if_changed(skyframe_executor);
-        // RemoteModule.executorInit's RemoteLeaseExtension, now that the evaluator and the action
-        // cache exist.
-        if let Some(remote) = &self.remote {
-            remote.install_lease_extension(
-                skyframe_executor.get_evaluator(),
-                state.prepared.action_cache.as_ref(),
-            );
-        }
-
         // Without merged analysis and execution, ExecutionTool.executeBuild plants the symlink
         // forest of the exec root ("plantSymlinkForest"); Skymeld planted it incrementally
         // (prepare_incremental_package_roots).
@@ -2516,6 +2525,28 @@ impl ExecutionPhase for RuntimeExecutionPhase {
                     },
                 ),
             ));
+        }
+
+        // ExecutionTool.executeBuild after `prepare(packageRoots)`: the output service's
+        // startBuild, createActionLogDirectory, the action cache and createBuilder; SkyframeBuilder
+        // .buildArtifacts' detectModifiedOutputFiles and the executor's preparation.
+        // PORT: Java plants the convenience symlinks between createActionLogDirectory and the
+        // action cache, and SkyframeBuilder checks the outputs when it starts building; neither
+        // step writes to the server log or the console in between.
+        // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:384 ExecutionTool.executeBuild
+        state
+            .prepare_for_execution_phase(&*reporter, &|| {
+                skyframe_executor.detect_modified_output_files()
+            })
+            .map_err(|message| execution_tool_error(&message))?;
+        set_salt_and_delete_actions_if_changed(skyframe_executor);
+        // RemoteModule.executorInit's RemoteLeaseExtension, now that the evaluator and the action
+        // cache exist.
+        if let Some(remote) = &self.remote {
+            remote.install_lease_extension(
+                skyframe_executor.get_evaluator(),
+                state.prepared.action_cache(),
+            );
         }
 
         // The convenience symlinks of the path without merged analysis and execution, at the
@@ -2630,12 +2661,55 @@ impl ExecutionPhase for RuntimeExecutionPhase {
                 })
                 .map(|k| ActionLookupKeyRef::new(k.clone()))
                 .collect();
+        // The aspects to build: `getAspectsMap()`, from which a `--keep_going` build's conflict
+        // check removed the aspects that are not free of action conflicts. A driver whose
+        // aspects were all removed is skipped (as a target of `getTargetsToSkip()` is); one with
+        // some removed leaves those out (`BuildDriverKey::excluded_aspects`).
+        // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:452 ExecutionTool.executeBuild
+        let aspects_to_build: indexmap::IndexSet<ActionLookupKeyRef> = analysis_result
+            .get_aspects_map()
+            .keys()
+            .map(|k| ActionLookupKeyRef::new(k.clone()))
+            .collect();
         let mut keys_to_execute: Vec<BuildDriverKey> = Vec::new();
         for key in &keys {
             if key.is_top_level_aspect_driver() {
-                if analyzed_top_level_aspects_keys.contains(&key.action_lookup_key) {
-                    keys_to_execute.push(key.clone());
+                if !analyzed_top_level_aspects_keys.contains(&key.action_lookup_key) {
+                    continue;
                 }
+                let aspect_keys: Vec<ActionLookupKeyRef> = skyframe_executor
+                    .get_evaluator()
+                    .get_existing_value(&blaze_skyframe::SkyKey::new(
+                        key.action_lookup_key
+                            .as_any()
+                            .downcast_ref::<blaze_analysis::aspect_key_creator::TopLevelAspectsKey>(
+                            )
+                            .expect("the key of a top-level aspect driver")
+                            .clone(),
+                    ))
+                    .and_then(|v| {
+                        v.downcast_ref::<blaze_analysis::aspect_key_creator::TopLevelAspectsValue>()
+                            .map(|v| {
+                                v.get_top_level_aspects_map()
+                                    .keys()
+                                    .map(|k| ActionLookupKeyRef::new(k.clone()))
+                                    .collect()
+                            })
+                    })
+                    .unwrap_or_default();
+                let excluded: Vec<ActionLookupKeyRef> = aspect_keys
+                    .iter()
+                    .filter(|k| !aspects_to_build.contains(*k))
+                    .cloned()
+                    .collect();
+                if !aspect_keys.is_empty() && excluded.len() == aspect_keys.len() {
+                    continue;
+                }
+                keys_to_execute.push(if excluded.is_empty() {
+                    key.clone()
+                } else {
+                    key.clone().with_excluded_aspects(excluded)
+                });
                 continue;
             }
             let label = key
@@ -2678,6 +2752,18 @@ impl ExecutionPhase for RuntimeExecutionPhase {
         // announceEnteringDirIfEmacs() of executeBuild.
         // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:426 ExecutionTool.executeBuild
         self.announce_entering_dir_if_emacs(&exec_root);
+
+        if self.discard_analysis_cache || !self.tracks_state_for_incrementality {
+            // Free memory by removing cache entries that aren't going to be needed.
+            // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:430 ExecutionTool.executeBuild
+            let aspect_keys: Vec<blaze_analysis::aspect_key_creator::AspectKey> =
+                analysis_result.get_aspects_map().keys().cloned().collect();
+            skyframe_executor.clear_analysis_cache(
+                analysis_result.get_targets_to_build(),
+                &aspect_keys,
+                self.tracks_state_for_incrementality,
+            );
+        }
 
         // new ExecutionProgressReceiver(countTestActions(exclusiveTests), eventBus): the exclusive
         // tests are `analysisResult.getExclusiveTests()` and `getExclusiveIfLocalTests()` without
@@ -2889,7 +2975,7 @@ impl ExecutionPhase for RuntimeExecutionPhase {
             // .finalizeExecution (Java: after the save, on the server's in-memory cache).
             if let Some(remote) = &self.remote {
                 remote.finalize_execution(
-                    state.prepared.action_cache.as_deref(),
+                    state.prepared.action_cache().map(|c| &**c),
                     skyframe_executor.get_evaluator(),
                 );
             }
@@ -3007,6 +3093,7 @@ impl ExecutionPhase for RuntimeExecutionPhase {
                 .skymeld_analysis_overlap_percentage,
             top_level_artifact_context_flags: self.top_level_artifact_context_flags(),
             tracks_state_for_incrementality: self.tracks_state_for_incrementality,
+            discard_analysis_cache: self.discard_analysis_cache,
         }
     }
 
@@ -3123,7 +3210,7 @@ impl ExecutionPhase for RuntimeExecutionPhase {
             // .finalizeExecution (Java: after the save, on the server's in-memory cache).
             if let Some(remote) = &self.remote {
                 remote.finalize_execution(
-                    state.prepared.action_cache.as_deref(),
+                    state.prepared.action_cache().map(|c| &**c),
                     skyframe_executor.get_evaluator(),
                 );
             }
@@ -3268,12 +3355,22 @@ impl blaze_sky_top::skyframe_build_view::SkymeldExecutionHooks for RuntimeExecut
         skyframe_executor: &SkyframeExecutor,
     ) -> Result<(), BuildToolError> {
         self.prepare_incremental_package_roots(skyframe_executor)?;
+        // startBuildAndDetermineModifiedOutputFiles, createActionLogDirectory, the action cache,
+        // createBuilder, detectModifiedOutputFiles, the executor's preparation and
+        // configureResourceManager.
+        if let Some(state) = skyframe_executor.get_execution() {
+            state
+                .prepare_for_execution_phase(&*self.reporter, &|| {
+                    skyframe_executor.detect_modified_output_files()
+                })
+                .map_err(|message| execution_tool_error(&message))?;
+        }
         set_salt_and_delete_actions_if_changed(skyframe_executor);
         // RemoteModule.executorInit's RemoteLeaseExtension (see execute_build).
         if let (Some(remote), Some(state)) = (&self.remote, skyframe_executor.get_execution()) {
             remote.install_lease_extension(
                 skyframe_executor.get_evaluator(),
-                state.prepared.action_cache.as_ref(),
+                state.prepared.action_cache(),
             );
         }
         // The end of prepareForExecution: announceEnteringDirIfEmacs().
@@ -3355,6 +3452,12 @@ impl blaze_sky_top::skyframe_build_view::SkymeldExecutionHooks for RuntimeExecut
         }
         for index in other_entries {
             result_entries.push((index, None));
+        }
+        // PORT: java-hash-order. Fewer than two exclusive tests have one order whatever the
+        // result map's iteration order is; the replay (which fails loudly when keys of unknown
+        // hash could form a tree bin) is only needed to order two or more.
+        if exclusive.len() < 2 {
+            return exclusive.into_iter().map(|(_, key)| key.clone()).collect();
         }
         blaze_sky_top::java_result_map_order::evaluation_result_values_order(result_entries)
             .into_iter()
@@ -3547,13 +3650,15 @@ fn process_execution_errors(
 ///
 /// PORT: java-hash-order. The entries are put in Java's order with
 /// `java_result_map_order::evaluation_result_values_order` (the result's `HashMap` and its copy
-/// in `AbstractInMemoryMemoizingEvaluator.evaluate`). Two kinds of keys have a hash code that
-/// mixes in an identity hash and so differs from one Bazel server to the next: the
-/// `AspectCompletionKey` of a Starlark aspect (`StarlarkAspectClass.hashCode` hashes the
-/// `BzlLoadValue.Key`, whose hash includes `getClass()`) and the artifact keys of the workspace
-/// status artifacts (owned by `WorkspaceStatusValue.BUILD_INFO_KEY`, which has no `hashCode`).
-/// Bazel's own order of those is not reproducible, so any placement is within its behaviour
-/// (root's ruling, 2026-12-03): they are put after the other keys, in root order.
+/// in `AbstractInMemoryMemoizingEvaluator.evaluate`). The `AspectCompletionKey` of a Starlark
+/// aspect hashes its `StarlarkAspectClass`, whose `BzlLoadValue.Key` mixes in the identity hash
+/// of its class (`getClass()`): Blaze takes the fixed stand-in of
+/// `java_result_map_order::java_class_identity_hash_code`, the formulas around it are Java's
+/// (root's ruling of 2026-12-03 15:50). The artifact keys of the workspace status artifacts
+/// (owned by `WorkspaceStatusValue.BUILD_INFO_KEY`, which has no `hashCode`) and the driver key
+/// standing for a completion key that did not finish have no hash here: they are put after the
+/// other keys, in root order (`evaluation_result_values_order` fails loudly when they could
+/// change the order of the others).
 // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1949 SkyframeExecutor.buildArtifacts
 // Java: com/google/devtools/build/skyframe/ParallelEvaluator.java:506 ParallelEvaluator.constructResult
 fn non_merged_execution_error_map_in_java_order(
@@ -3593,7 +3698,10 @@ fn non_merged_execution_error_map_in_java_order(
                     driver_key.context_flags,
                 ));
                 if let Some(error) = done_error(&key) {
-                    aspect_entries.push((key, error, None));
+                    let hash = key.downcast::<AspectCompletionKey>().and_then(
+                        blaze_sky_top::java_result_map_order::aspect_completion_key_hash_code,
+                    );
+                    aspect_entries.push((key, error, hash));
                     found = true;
                 }
             }
@@ -4154,28 +4262,13 @@ mod tests {
 /// `SpawnStrategyRegistry.builder(env.getInvocationPolicy().getStrategyPolicy())` in
 /// `ExecutionTool`'s constructor. blaze_exec builds the registry with the policy
 /// (`executor_setup::build_spawn_strategy_registry_with_policy`), but blaze_buildtool's
-/// `ExecutionToolConfig` does not carry it from the command environment yet, so the registry is
-/// built with the default policy. That is the same registry when every `MnemonicPolicy` of the
-/// strategy policy is empty (`SpawnStrategyPolicy.create`: "Empty proto policy implies everything
-/// allowed"); any other strategy policy fails loudly.
-// Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:166 ExecutionTool.<init>
-pub(crate) fn check_strategy_policy_is_default(env: &CommandEnvironment) {
-    use blaze_protos::blaze::strategy_policy::MnemonicPolicy;
-    let Some(strategy_policy) = &env.get_invocation_policy().strategy_policy else {
-        return;
-    };
-    let allows_all = [
-        &strategy_policy.mnemonic_policy,
-        &strategy_policy.dynamic_remote_policy,
-        &strategy_policy.dynamic_local_policy,
-    ]
-    .iter()
-    .all(|p| (*p).clone().unwrap_or_default() == MnemonicPolicy::default());
-    if !allows_all {
-        blaze_util::unported!(
-            "ExecutionTool.<init>",
-            "SpawnStrategyRegistry.builder(env.getInvocationPolicy().getStrategyPolicy()) with a \
-             strategy policy (ExecutionToolConfig does not carry it to blaze_exec)"
-        );
-    }
+/// An `AbruptExitException` of `ExecutionTool` (its constructor or `prepareForExecution`) as the
+/// build's error.
+// Java: com/google/devtools/build/lib/buildtool/BuildTool.java:999 BuildTool.processRequest
+fn execution_tool_error(message: &str) -> BuildToolError {
+    let failure_detail = crate::commands::query::execution_tool_failure_detail(message);
+    BuildToolError::Exit(blaze_query_engine::DetailedExitCode::of_exit_code(
+        blaze_query_engine::DetailedExitCode::get_exit_code_for(&failure_detail),
+        failure_detail,
+    ))
 }

@@ -518,7 +518,7 @@ impl SkyframeActionGraph<'_> {
     /// PORT: Java evaluates the owner's key (done after the analysis and the build, so the
     /// evaluation only reads it); the value is read from the graph, for the owners whose values
     /// the build creates: configured targets, aspects, top-level aspects, action template
-    /// expansions and the workspace status. Other owners (the coverage report) fail loudly.
+    /// expansions, the workspace status and the coverage report.
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2702 SkyframeExecutor.getGeneratingAction
     fn get_generating_action(&self, artifact: &Artifact) -> Option<ActionRef> {
         if artifact.is_source_artifact() {
@@ -534,8 +534,8 @@ impl SkyframeActionGraph<'_> {
 
 /// `ActionLookupValue.getActions()` of the value of `lookup_key` in `graph` (`None` where the
 /// owner's value is missing or in error), for the owners whose values the build creates:
-/// configured targets, aspects, top-level aspects, action template expansions and the workspace
-/// status. Other owners (the coverage report) fail loudly.
+/// configured targets, aspects, top-level aspects, action template expansions, the workspace
+/// status and the coverage report.
 ///
 /// Shared by `SkyframeActionGraph::get_generating_action` and the graph reads of the rewound
 /// action synchronizer (`build_remote`).
@@ -584,10 +584,21 @@ pub fn owner_actions(
                 .unwrap_or_else(|_| panic!("BUILD_INFO value"))
                 .actions
                 .clone()
+        } else if any.is::<blaze_analysis::coverage_report_value::CoverageReportKey>() {
+            // CoverageReportValue (a BasicActionLookupValue) of COVERAGE_REPORT_KEY.
+            graph
+                .get_value(&SkyKey::new(
+                    blaze_analysis::coverage_report_value::COVERAGE_REPORT_KEY,
+                ))?
+                .downcast::<blaze_analysis::coverage_report_value::CoverageReportValue>()
+                .unwrap_or_else(|_| panic!("COVERAGE_REPORT value"))
+                .actions
+                .clone()
         } else {
-            blaze_util::unported!(
-                "SkyframeExecutor.getGeneratingAction",
-                "generating action owned by {} ({})",
+            // Every ActionLookupKey Bazel's build creates is handled above; any other is a key
+            // type of a test.
+            panic!(
+                "IllegalStateException: generating action owned by {} ({})",
                 lookup_key,
                 lookup_key.function_name()
             );
@@ -791,17 +802,11 @@ impl ActionFilter<'_> {
             return Ok(false);
         }
 
-        let ConfiguredTarget::Rule(rule_configured_target) = configured_target else {
-            // configuredTarget.getConfigConditions() of the other kinds.
-            blaze_util::unported!(
-                "ConfiguredTarget.getConfigConditions",
-                "{} is not a rule configured target",
-                configured_target.get_label()
-            );
-        };
+        // configuredTarget.getConfigConditions(): a rule's (or an alias's) conditions, empty for
+        // the other kinds (the interface's default).
         let hdrs = blaze_analysis::config::configured_attribute_mapper::ConfiguredAttributeMapper::of_hash(
             rule.clone(),
-            rule_configured_target.get_config_conditions().clone(),
+            configured_target.get_config_conditions(),
             configured_target
                 .get_configuration_checksum()
                 .unwrap_or_else(|| "null".to_string()),
@@ -831,4 +836,58 @@ fn interrupted_detailed_exit_code(message: &str) -> DetailedExitCode {
             code: failure_details::interrupted::Code::Interrupted as i32,
         })),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A graph holding only the coverage report's value.
+    struct CoverageGraph;
+
+    impl blaze_skyframe::WalkableGraph for CoverageGraph {
+        fn get_value(&self, key: &SkyKey) -> Option<blaze_skyframe::SkyValue> {
+            (key.function_name().0
+                == blaze_analysis::coverage_report_value::COVERAGE_REPORT_FUNCTION_NAME)
+                .then(|| {
+                    Arc::new(blaze_analysis::coverage_report_value::CoverageReportValue {
+                        actions: Vec::new(),
+                    }) as blaze_skyframe::SkyValue
+                })
+        }
+        fn get_successful_values(&self, _: &[SkyKey]) -> Vec<(SkyKey, blaze_skyframe::SkyValue)> {
+            Vec::new()
+        }
+        fn get_missing_and_exceptions(
+            &self,
+            _: &[SkyKey],
+        ) -> Vec<(SkyKey, Option<blaze_skyframe::SkyError>)> {
+            Vec::new()
+        }
+        fn get_exception(&self, _: &SkyKey) -> Option<blaze_skyframe::SkyError> {
+            None
+        }
+        fn is_cycle(&self, _: &SkyKey) -> bool {
+            false
+        }
+        fn get_direct_deps(&self, _: &SkyKey) -> Vec<SkyKey> {
+            Vec::new()
+        }
+        fn get_reverse_deps(&self, _: &[SkyKey]) -> Vec<(SkyKey, Vec<SkyKey>)> {
+            Vec::new()
+        }
+    }
+
+    /// `getGeneratingAction` of a coverage report artifact reads the actions of the
+    /// `CoverageReportValue` (`COVERAGE_REPORT_KEY`); a missing value is `None`.
+    #[test]
+    fn owner_actions_of_the_coverage_report() {
+        let key = blaze_analysis::coverage_report_value::CoverageReportKey::action_lookup_key();
+        assert_eq!(
+            owner_actions(&CoverageGraph, &key).map(|a| a.len()),
+            Some(0)
+        );
+        let empty = blaze_skyframe::EvaluatorBuilder::new().build();
+        assert!(owner_actions(&empty, &key).is_none());
+    }
 }

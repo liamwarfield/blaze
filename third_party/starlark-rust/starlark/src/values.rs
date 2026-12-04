@@ -138,6 +138,7 @@ pub(crate) mod types;
 pub mod typing;
 pub(crate) mod unpack; // BLAZE PATCH 0052 (was private)
 pub use unpack::bazel_argument_binding_error; // BLAZE PATCH 0061
+pub use unpack::java_not_callable_error; // BLAZE PATCH 0092
 pub use unpack::{JavaInterfaceMatcher, register_java_interface_matcher}; // BLAZE PATCH 0062 (round 3)
 #[doc(hidden)]
 pub use unpack::java_param_accepts; // BLAZE PATCH 0062 (round 3)

@@ -141,6 +141,22 @@ impl ServiceRegistry {
         );
     }
 
+    /// `serviceRegistry.addService(new BazelOutputServiceImplBase() {...})`.
+    pub fn add_bazel_output_service<
+        T: blaze_remote::grpc::stubs::bazel_output_service_server::BazelOutputService,
+    >(
+        &mut self,
+        service: T,
+    ) {
+        use blaze_remote::grpc::stubs::bazel_output_service_server::BazelOutputServiceServer;
+        self.add(
+            <BazelOutputServiceServer<T> as NamedService>::NAME,
+            BazelOutputServiceServer::new(service)
+                .max_decoding_message_size(usize::MAX)
+                .max_encoding_message_size(usize::MAX),
+        );
+    }
+
     /// `serviceRegistry.addService(new ExecutionImplBase() {...})`.
     pub fn add_execution<T: Execution>(&mut self, service: T) {
         self.add(

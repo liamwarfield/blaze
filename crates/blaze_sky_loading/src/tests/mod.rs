@@ -14,6 +14,7 @@ mod file_contents_proxy_test;
 mod file_function_test;
 mod filesystem_value_checker_inferring_ancestors_test;
 mod filesystem_value_checker_test;
+mod globs_function_test;
 mod ignored_subdirectories_test;
 mod input_file_test;
 mod lazy_existing_rules_oracle_test;

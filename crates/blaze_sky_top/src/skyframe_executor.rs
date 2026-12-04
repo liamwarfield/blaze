@@ -156,8 +156,8 @@ struct ConfigurationState {
 // PORT: skipped, Blaze injects precomputed values with Evaluator::inject / EvaluatorBuilder::inject (no RecordingDifferencer object): SequencedSkyframeExecutor.injectable
 // PORT: skipped, test-only accessor of the Java executor; Blaze tests use blaze_sky_top::testing::BuildViewTestCase and the multi-command fixture: SequencedSkyframeExecutor.getDifferencerForTesting SkyframeExecutor.prepareBuildingForTestingOnly SkyframeExecutor.handleDiffsForTesting SkyframeExecutor.getRuleClassProviderForTesting SkyframeExecutor.getPackageSettingsForTesting SkyframeExecutor.getBlazeDirectoriesForTesting SkyframeExecutor.getActionExecutionStatusReporterForTesting SkyframeExecutor.clearEmittedEventStateForTesting
 // PORT: skipped, test-only accessor of the Java executor; Blaze tests use blaze_sky_top::testing::BuildViewTestCase and the multi-command fixture: SkyframeExecutor.invalidateFilesUnderPathForTesting SkyframeExecutor.invalidateFilesUnderPathForTestingImpl SkyframeExecutor.getConfiguredTargetForTesting SkyframeExecutor.getEvaluationContextForTesting
-// PORT: skipped, heap only - --discard_analysis_cache drops analysis nodes mid-build; Blaze keeps them and the next command deletes the same nodes (skyframe_build_view.rs analysis_finished_callback note): SequencedSkyframeExecutor.clearAnalysisCacheImpl SequencedSkyframeExecutor.dropConfiguredTargetsNow SkyframeExecutor.DiscardType.discardsAnalysis SkyframeExecutor.DiscardType.discardsLoading SkyframeExecutor.discardPreExecutionCache SkyframeExecutor.processDiscardAndDetermineRemoval SkyframeExecutor.hasActions SkyframeExecutor.trackDiscardAnalysisCache
-// PORT: skipped, heap only - --discard_analysis_cache drops analysis nodes mid-build; Blaze keeps them and the next command deletes the same nodes (skyframe_build_view.rs analysis_finished_callback note): SkyframeExecutor.clearAnalysisCache SkyframeExecutor.clearAnalysisCacheImpl SkyframeExecutor.dropConfiguredTargetsNow
+// PORT: skipped, the profiler task and the AnalysisCacheClearEvent of the discard (timing only): SkyframeExecutor.trackDiscardAnalysisCache
+// PORT: skipped, Blaze deletes with Evaluator::delete at the next command (no immediate invalidation run): SequencedSkyframeExecutor.dropConfiguredTargetsNow SkyframeExecutor.dropConfiguredTargetsNow
 // PORT: skipped, SequencedSkyframeExecutor.Builder - Blaze builds the executor per command from SkyframeExecutorInputs and LoadingFunctionsConfig (blaze_sky_top skyframe_executor.rs, blaze_sky_loading skyframe_executor.rs); each builder setting is an input field there: SequencedSkyframeExecutor.builder SequencedSkyframeExecutor.Builder SequencedSkyframeExecutor.Builder.build SequencedSkyframeExecutor.Builder.setPkgFactory SequencedSkyframeExecutor.Builder.setFileSystem SequencedSkyframeExecutor.Builder.setDirectories SequencedSkyframeExecutor.Builder.setActionKeyContext SequencedSkyframeExecutor.Builder.setIgnoredSubdirectories
 // PORT: skipped, SequencedSkyframeExecutor.Builder - Blaze builds the executor per command from SkyframeExecutorInputs and LoadingFunctionsConfig (blaze_sky_top skyframe_executor.rs, blaze_sky_loading skyframe_executor.rs); each builder setting is an input field there: SequencedSkyframeExecutor.Builder.setBugReporter SequencedSkyframeExecutor.Builder.setExtraSkyFunctions SequencedSkyframeExecutor.Builder.setWorkspaceStatusActionFactory SequencedSkyframeExecutor.Builder.setDiffAwarenessFactories SequencedSkyframeExecutor.Builder.setWorkspaceInfoFromDiffReceiver SequencedSkyframeExecutor.Builder.allowExternalRepositories SequencedSkyframeExecutor.Builder.setRepoContentsCachePathSupplier SequencedSkyframeExecutor.Builder.setCrossRepositoryLabelViolationStrategy
 // PORT: skipped, SequencedSkyframeExecutor.Builder - Blaze builds the executor per command from SkyframeExecutorInputs and LoadingFunctionsConfig (blaze_sky_top skyframe_executor.rs, blaze_sky_loading skyframe_executor.rs); each builder setting is an input field there: SequencedSkyframeExecutor.Builder.setBuildFilesByPriority SequencedSkyframeExecutor.Builder.setActionOnIOExceptionReadingBuildFile SequencedSkyframeExecutor.Builder.setActionOnFilesystemErrorCodeLoadingBzlFile SequencedSkyframeExecutor.Builder.setShouldUseRepoDotBazel SequencedSkyframeExecutor.Builder.setSkyframeExecutorConsumerOnInit SequencedSkyframeExecutor.Builder.setSkyKeyStateReceiver SequencedSkyframeExecutor.Builder.setSyscallCache SequencedSkyframeExecutor.Builder.setGlobUnderSingleDep
@@ -208,6 +208,11 @@ pub struct SkyframeExecutor {
     workspace: PathBuf,
     output_base: PathBuf,
     lockfile_mode: blaze_bzlmod_model::LockfileMode,
+    /// Whether the runtime has a `BazelLockFileModule`, whose `afterCommand` writes the
+    /// lockfiles ([`Self::after_command`]). Bazel's has; the integration-test runtime of Java's
+    /// `BuildIntegrationTestCase` has not (its modules do not include it), so its commands
+    /// never write a lockfile.
+    lockfile_module_installed: std::sync::atomic::AtomicBool,
     execution: Option<crate::execution_phase::ExecutionState>,
     /// `cyclesReporter` (`createCyclesReporter()`).
     cycles_reporter: Arc<CyclesReporter>,
@@ -803,9 +808,6 @@ impl SkyframeExecutor {
                             repo_env: &inputs.repo_env,
                             reporter: inputs.reporter.clone(),
                             executes,
-                            output_checker: execution
-                                .as_ref()
-                                .map(|state| state.prepared.executor.get_output_checker()),
                             top_level_build_options: top_level_build_options_for_sync,
                         },
                     );
@@ -944,6 +946,7 @@ impl SkyframeExecutor {
             workspace: workspace_std,
             output_base: output_base_std,
             lockfile_mode,
+            lockfile_module_installed: std::sync::atomic::AtomicBool::new(true),
             execution,
             registry_fetcher,
             _arena_lease: arena_lease,
@@ -1003,6 +1006,12 @@ impl SkyframeExecutor {
     /// `BazelLockFileModule.afterCommand`, run after every command).
     // Java: com/google/devtools/build/lib/bazel/bzlmod/BazelLockFileModule.java:62 BazelLockFileModule.afterCommand
     pub fn after_command(&self) {
+        if !self
+            .lockfile_module_installed
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return;
+        }
         blaze_bzlmod::skyframe::after_command(
             &self.evaluator,
             &self.workspace,
@@ -1011,7 +1020,57 @@ impl SkyframeExecutor {
         );
     }
 
+    /// `SkyframeBuildView.clearAnalysisCache(topLevelTargets, topLevelAspects)` with
+    /// `SkyframeExecutor.clearAnalysisCache` and `SequencedSkyframeExecutor.clearAnalysisCacheImpl`:
+    /// saves memory by clearing the analysis values of this build's graph after its analysis
+    /// (`--discard_analysis_cache`, or a build that does not track incremental state). The top-level
+    /// targets and aspects keep what their completion needs; the next command deletes every
+    /// cleared value (`should_delete_on_analysis_invalidating_change`). The flags that make the
+    /// next build discard the analysis cache are set when the graph is given back
+    /// (`SkyframeIncrementalState::put_back`).
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:385 SkyframeBuildView.clearAnalysisCache
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1476 SkyframeExecutor.clearAnalysisCache
+    // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:466 SequencedSkyframeExecutor.clearAnalysisCacheImpl
+    pub fn clear_analysis_cache(
+        &self,
+        top_level_targets: &[ConfiguredTarget],
+        top_level_aspects: &[AspectKey],
+        tracks_state_for_incrementality: bool,
+    ) {
+        clear_analysis_cache(
+            &self.evaluator,
+            top_level_targets,
+            top_level_aspects,
+            tracks_state_for_incrementality,
+        );
+    }
+
+    /// Records whether the runtime has a `BazelLockFileModule` (see [`Self::after_command`]).
+    pub fn set_lockfile_module_installed(&self, installed: bool) {
+        self.lockfile_module_installed
+            .store(installed, std::sync::atomic::Ordering::SeqCst);
+    }
+
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1105 SkyframeExecutor.getEvaluator
+    /// `skyframeExecutor.detectModifiedOutputFiles(modifiedOutputFiles, lastExecutionTimeRange,
+    /// outputService.getOutputChecker(), fsvcThreads)` of `ExecutionTool.prepareForExecution`
+    /// (see [`crate::incremental::SkyframeIncrementalState::detect_modified_output_files`]).
+    // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:305 ExecutionTool.prepareForExecution
+    pub fn detect_modified_output_files(&self) {
+        let Some(handle) = &self.incremental else {
+            return;
+        };
+        let output_checker = self
+            .get_execution()
+            .and_then(|state| state.config.remote.output_checker.clone());
+        handle.command().state.detect_modified_output_files(
+            self.get_evaluator(),
+            handle.command(),
+            &self.options,
+            output_checker.as_deref(),
+        );
+    }
+
     pub fn get_evaluator(&self) -> &Arc<Evaluator> {
         &self.evaluator
     }
@@ -1574,15 +1633,38 @@ impl SkyframeExecutor {
         // Java: case DetailedException detailedException ->
         //     throw new InvalidConfigurationException(detailedException.getDetailedExitCode(), e);
         // PORT: the DetailedExceptions that reach the configuration functions are
-        // ToolchainExceptions (a bad --host_platform / --platforms target); the wrapper carries
-        // the Toolchain code as `Toolchain.<CODE>` (see invalid_configuration_detailed_exit_code).
+        // ToolchainExceptions (a bad --host_platform / --platforms target). Their detailed exit
+        // code is their cause's when the cause is a DetailedException
+        // (`ToolchainException.getDetailedExitCode`): a platform whose package could not be
+        // loaded because a remote file was evicted gives `Filesystem.REMOTE_FILE_EVICTED` (exit
+        // code 39), which the dispatcher retries. Otherwise the wrapper carries the Toolchain code
+        // as `Toolchain.<CODE>` (see invalid_configuration_detailed_exit_code).
+        // Java: com/google/devtools/build/lib/skyframe/toolchains/ToolchainException.java:51 ToolchainException.getDetailedExitCode
         if !wrap_any_exception
             && let Some(e) = error.exception_as::<blaze_analysis::toolchains::ToolchainException>()
         {
-            return Err(InvalidConfigurationException::with_code(
-                e.get_message(),
-                toolchain_code_of_invalid_configuration(e.get_detailed_code()),
-            ));
+            let detailed_exit_code =
+                blaze_sky_analysis::dependency_resolver::toolchain_exception_detailed_exit_code(e);
+            let own_code = format!("Toolchain.{}", e.get_detailed_code());
+            return Err(match detailed_exit_code.code {
+                blaze_packages::exceptions::FailureCode::Other(name) if name == own_code => {
+                    InvalidConfigurationException::with_code(
+                        e.get_message(),
+                        toolchain_code_of_invalid_configuration(e.get_detailed_code()),
+                    )
+                }
+                blaze_packages::exceptions::FailureCode::Other(name) => {
+                    InvalidConfigurationException::with_wrapped_failure_code(e.get_message(), name)
+                        .with_detail_message(detailed_exit_code.message)
+                }
+                blaze_packages::exceptions::FailureCode::PackageLoading(code) => {
+                    InvalidConfigurationException::with_package_loading_code(
+                        e.get_message(),
+                        code as i32,
+                    )
+                    .with_detail_message(detailed_exit_code.message)
+                }
+            });
         }
         // The same `DetailedException` case for an `ExternalDepsException` (for example a
         // repository mapping error of the main repository): its ExternalDeps code is kept.
@@ -1696,6 +1778,39 @@ impl SkyframeExecutor {
     /// configurationKey)`).
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1930 SkyframeExecutor.getConfiguration
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2143 SkyframeExecutor.getConfigurations
+    /// `Uninterruptibles.callUninterruptibly(callable)` of `evaluateSkyKeys`: runs `call` with
+    /// the command thread's interrupt status cleared (Java: an `InterruptedException` clears it,
+    /// and the call is retried until it returns), then interrupts the thread again if it was or
+    /// became interrupted. The evaluator's interrupt flag follows the thread's.
+    // Java: com/google/devtools/build/lib/concurrent/Uninterruptibles.java:30 Uninterruptibles.callUninterruptibly
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2260 SkyframeExecutor.evaluateSkyKeys
+    fn call_uninterruptibly<T>(&self, call: impl Fn() -> Result<T, Interrupted>) -> T {
+        let evaluator = self.get_evaluator();
+        let mut interrupted = false;
+        let result = loop {
+            // A pending interrupt makes the call throw InterruptedException, which clears it.
+            if blaze_shell::thread_interrupt::interrupted()
+                | evaluator
+                    .interrupt_flag()
+                    .swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                interrupted = true;
+            }
+            match call() {
+                Ok(value) => break value,
+                Err(Interrupted) => interrupted = true,
+            }
+        };
+        if interrupted {
+            // Thread.currentThread().interrupt(): the thread's listeners set the evaluator's flag.
+            blaze_shell::thread_interrupt::interrupt_current();
+            evaluator
+                .interrupt_flag()
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        result
+    }
+
     pub fn get_configuration_for_key(
         &self,
         event_handler: Arc<dyn ExtendedEventHandler>,
@@ -1703,8 +1818,19 @@ impl SkyframeExecutor {
     ) -> Option<Arc<BuildConfigurationValue>> {
         // Java evaluates the key even when its node is done (`evaluateSkyKeys`): a top-level
         // evaluation (Skyfocus remembers it as a root) that replays the node's events.
-        self.evaluate_configuration(key.clone(), true, false, event_handler)
-            .ok()
+        // `(BuildConfigurationValue) evaluateSkyKeys(eventHandler, ImmutableList.of(key))
+        // .get(key)`: null for an error.
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2092 SkyframeExecutor.getConfiguration
+        let sky_key = SkyKey::new(key.clone());
+        let result = self.call_uninterruptibly(|| {
+            self.evaluate(
+                std::slice::from_ref(&sky_key),
+                /* keep_going= */ false,
+                DEFAULT_THREAD_COUNT,
+                event_handler.clone(),
+            )
+        });
+        result.get(key)
     }
 
     /// Asks the Skyframe evaluator to build a `BuildConfigurationValue`.
@@ -1942,9 +2068,31 @@ impl SkyframeExecutor {
                 &*graph,
                 configured_target.get_configuration_key().as_ref(),
             );
-            // PORT: TargetConfiguredEvent is built by the command for the build event stream
-            // from `targets_with_configuration` (blaze_runtime commands/bep.rs).
-            targets_with_configuration.push(TargetAndConfiguration::new(target, configuration));
+            targets_with_configuration.push(TargetAndConfiguration::new(
+                target.clone(),
+                configuration.clone(),
+            ));
+            // eventHandler.post(new TargetConfiguredEvent(target, configuration)): here, right
+            // after the evaluation, also when the analysis then fails on an action conflict.
+            // PORT: the event's class lives in blaze_bep; the command's build event stream
+            // converts this one (as the one of the merged phase), which also carries what the
+            // target's TargetCompleteEvent reads: the configured target and the target of its
+            // `getLabel()` (an alias's actual target).
+            // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2358 SkyframeExecutor.configureTargets
+            let actual_label = configured_target.get_label();
+            let actual_target = if target.get_label() == &actual_label {
+                target.clone()
+            } else {
+                self.get_existing_package(actual_label.get_package_identifier())
+                    .and_then(|p| p.get_targets().get(actual_label.get_name()).cloned())
+                    .unwrap_or_else(|| panic!("NullPointerException: target {actual_label}"))
+            };
+            event_handler.post(Arc::new(crate::build_view::TopLevelTargetConfiguredEvent {
+                target,
+                configuration,
+                configured_target: Some(configured_target.clone()),
+                actual_target: Some(actual_target),
+            }));
         }
 
         // ImmutableMap.Builder<AspectKey, ConfiguredAspect>
@@ -2592,4 +2740,185 @@ fn get_action_env_from_options(
         }
     }
     action_environment
+}
+
+/// [`SkyframeExecutor::clear_analysis_cache`] on an evaluator (the merged phase's callback
+/// holds the evaluator, not the executor).
+pub fn clear_analysis_cache(
+    evaluator: &Evaluator,
+    top_level_targets: &[ConfiguredTarget],
+    top_level_aspects: &[AspectKey],
+    tracks_state_for_incrementality: bool,
+) {
+    let discard_type = if tracks_state_for_incrementality {
+        DiscardType::AnalysisRefsOnly
+    } else {
+        DiscardType::All
+    };
+    discard_pre_execution_cache(
+        evaluator,
+        top_level_targets,
+        top_level_aspects,
+        discard_type,
+        tracks_state_for_incrementality,
+    );
+    // starlarkTransitionCache.clear()
+    blaze_analysis::config::starlark_transition::StarlarkTransitionCache::get().clear();
+}
+
+/// Data that should be discarded in [`discard_pre_execution_cache`].
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1307 SkyframeExecutor.DiscardType
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DiscardType {
+    All,
+    AnalysisRefsOnly,
+    // PORT: skipped, no caller at the pin uses it: LOADING_NODES_ONLY
+}
+
+impl DiscardType {
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1312 SkyframeExecutor.DiscardType.discardsAnalysis
+    fn discards_analysis(self) -> bool {
+        true
+    }
+
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1316 SkyframeExecutor.DiscardType.discardsLoading
+    fn discards_loading(self) -> bool {
+        self != DiscardType::AnalysisRefsOnly
+    }
+}
+
+/// `LOADING_TYPES`: the loading-phase functions whose nodes `ALL` removes.
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1302 SkyframeExecutor.LOADING_TYPES
+const LOADING_TYPES: [&str; 4] = ["PACKAGE", "BZL_LOAD", "BZL_COMPILE", "GLOB"];
+
+/// Saves memory by removing references to configured targets and aspects in Skyframe. The nodes
+/// stay for execution (their actions are kept); their analysis-time data is cleared, and the next
+/// build deletes them.
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1333 SkyframeExecutor.discardPreExecutionCache
+fn discard_pre_execution_cache(
+    evaluator: &Evaluator,
+    top_level_targets: &[ConfiguredTarget],
+    top_level_aspects: &[AspectKey],
+    discard_type: DiscardType,
+    track_incremental_state: bool,
+) {
+    // This is to prevent throwing away Packages we may need during execution.
+    let mut top_level_packages: indexmap::IndexSet<blaze_cmdline::PackageIdentifier> =
+        indexmap::IndexSet::new();
+    if discard_type.discards_loading() {
+        for target in top_level_targets {
+            // Collect packages of top-level targets. In the case of an alias chain
+            // (//alias_a -> //alias_b -> //real), traverse the chain to ensure packages of both
+            // intermediate aliases and the resolved actual target are preserved.
+            let mut cur = target.clone();
+            loop {
+                top_level_packages.insert(cur.get_label().get_package_identifier().clone());
+                top_level_packages
+                    .insert(cur.get_original_label().get_package_identifier().clone());
+                // cur.getActualNoFollow()
+                let actual = match &cur {
+                    ConfiguredTarget::Alias(a) => a.actual.clone(),
+                    _ => break,
+                };
+                cur = actual;
+            }
+        }
+        for aspect in top_level_aspects {
+            top_level_packages.insert(aspect.get_label().get_package_identifier().clone());
+        }
+    }
+    let top_level_target_keys: Vec<&blaze_actions::ActionLookupKeyRef> = top_level_targets
+        .iter()
+        .map(|t| t.get_lookup_key())
+        .collect();
+    evaluator.for_each_done_node_removing(|key, value| {
+        process_discard_and_determine_removal(
+            key,
+            value,
+            discard_type,
+            &top_level_packages,
+            &top_level_target_keys,
+            top_level_aspects,
+            track_incremental_state,
+        )
+    });
+}
+
+/// Signals whether nodes (or some internal node data) can be removed from the analysis cache.
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1393 SkyframeExecutor.processDiscardAndDetermineRemoval
+fn process_discard_and_determine_removal(
+    key: &blaze_skyframe::SkyKey,
+    value: Option<&blaze_skyframe::SkyValue>,
+    discard_type: DiscardType,
+    top_level_packages: &indexmap::IndexSet<blaze_cmdline::PackageIdentifier>,
+    top_level_targets: &[&blaze_actions::ActionLookupKeyRef],
+    top_level_aspects: &[AspectKey],
+    track_incremental_state: bool,
+) -> bool {
+    let function_name = key.function_name().0;
+    if discard_type.discards_loading() {
+        // Keep packages for top-level targets and aspects in memory to get the target from
+        // later.
+        if function_name == "PACKAGE"
+            && key
+                .downcast::<blaze_sky_loading::package_function::PackageKey>()
+                .is_some_and(|k| top_level_packages.contains(&k.0))
+        {
+            return false;
+        }
+        if LOADING_TYPES.contains(&function_name) {
+            return true;
+        }
+    }
+    if discard_type.discards_analysis() {
+        if function_name == "CONFIGURED_TARGET" {
+            let Some(ct_value) = value.and_then(|v| v.downcast_ref::<ConfiguredTargetValue>())
+            else {
+                return false; // Not successfully analyzed.
+            };
+            let Some(configured_target) = ct_value.get_configured_target_or_null() else {
+                return false; // It was already cleared.
+            };
+            let top_level = top_level_targets.contains(&configured_target.get_lookup_key());
+            if !top_level && !track_incremental_state && ct_value.get_actions().is_empty() {
+                // If not tracking incremental state, removing these nodes doesn't hurt. Morally
+                // we should always be able to remove these, since they're not used for
+                // execution, but it leaves the graph inconsistent, and the
+                // --discard_analysis_cache with --track_incremental_state case isn't worth
+                // optimizing for.
+                return true;
+            }
+            if is_empty_options_key(configured_target.get_configuration_key().as_ref()) {
+                // Keep these to avoid the need to re-create them later, they are dependencies of
+                // the empty configuration key and will never change.
+                return false;
+            }
+            ct_value.clear(!top_level);
+        } else if function_name == "ASPECT" {
+            let Some(aspect_key) = key.downcast::<AspectKey>() else {
+                return false;
+            };
+            let Some(aspect_value) = value.and_then(|v| v.downcast_ref::<AspectValue>()) else {
+                return false; // Not successfully analyzed.
+            };
+            let top_level = top_level_aspects.contains(aspect_key);
+            if !top_level && !track_incremental_state && aspect_value.get_actions().is_empty() {
+                return true;
+            }
+            if is_empty_options_key(aspect_key.get_configuration_key()) {
+                // Keep these to avoid the need to re-create them later, they are dependencies of
+                // the empty configuration key and will never change.
+                return false;
+            }
+            aspect_value.clear(!top_level);
+        }
+    }
+    false
+}
+
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1385 SkyframeExecutor.isEmptyOptionsKey
+fn is_empty_options_key(key: Option<&BuildConfigurationKey>) -> bool {
+    key.is_some_and(|key| {
+        key.get_options_checksum() == blaze_build_config::transitions::EMPTY_OPTIONS.checksum()
+    })
 }

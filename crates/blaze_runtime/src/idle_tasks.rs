@@ -336,9 +336,7 @@ impl IdleTask for InstallBaseGarbageCollectorIdleTask {
     }
 }
 
-use blaze_buildtool::buildtool::execution_tool::{
-    get_persistent_action_cache, set_persistent_action_cache,
-};
+use blaze_buildtool::buildtool::execution_tool::PersistentActionCacheHolder;
 
 /// An `IdleTask` to garbage collect the action cache.
 // Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:110 BlazeWorkspace.ActionCacheGarbageCollectorIdleTask
@@ -349,16 +347,25 @@ pub struct ActionCacheGarbageCollectorIdleTask {
     /// `getActionCacheDirectory()`, `getCorruptedActionCacheDirectory()`,
     /// `getActionCacheTmpDirectory()` of the outer `BlazeWorkspace`.
     output_base: Path,
+    /// The outer `BlazeWorkspace`'s `actionCache` field.
+    action_cache: std::sync::Arc<PersistentActionCacheHolder>,
 }
 
 impl ActionCacheGarbageCollectorIdleTask {
     // Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:115 ActionCacheGarbageCollectorIdleTask.<init>
-    pub fn new(delay: Duration, threshold: f32, max_age: Duration, output_base: Path) -> Self {
+    pub fn new(
+        delay: Duration,
+        threshold: f32,
+        max_age: Duration,
+        output_base: Path,
+        action_cache: std::sync::Arc<PersistentActionCacheHolder>,
+    ) -> Self {
         ActionCacheGarbageCollectorIdleTask {
             delay,
             threshold,
             max_age,
             output_base,
+            action_cache,
         }
     }
 
@@ -387,14 +394,14 @@ impl IdleTask for ActionCacheGarbageCollectorIdleTask {
     // Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:141 ActionCacheGarbageCollectorIdleTask.run
     fn run(&self) -> Result<(), IdleTaskError> {
         use blaze_exec::actions::cache::output_metadata_store::IoOrInterruptedException;
-        let Some(action_cache) = get_persistent_action_cache(&self.output_base) else {
+        let Some(action_cache) = self.action_cache.get() else {
             // Do not load the action cache just to garbage collect it.
             return Ok(());
         };
         // Note that this reads and writes to the field in the outer class.
         match action_cache.trim(self.threshold, self.max_age) {
             Ok(trimmed) => {
-                set_persistent_action_cache(&self.output_base, trimmed);
+                self.action_cache.set(trimmed);
                 Ok(())
             }
             Err(IoOrInterruptedException::Io(e)) => {
@@ -689,6 +696,7 @@ mod tests {
             10 as f32 / 100.0f32,
             7 * DAY,
             f.root_dir.clone(),
+            std::sync::Arc::new(PersistentActionCacheHolder::new()),
         );
         assert_eq!(task.delay(), Duration::from_secs(300));
         assert_eq!(task.get_threshold(), 0.1f32);

@@ -41,8 +41,8 @@ use starlark::values::dict::{AllocDict, DictRef};
 use starlark::values::list::AllocList;
 use starlark::values::none::NoneType;
 use starlark::values::{
-    AllocValue, Freeze, FreezeResult, Freezer, Heap, NoSerialize, StarlarkValue, Trace, Tracer,
-    Value, ValueLike, starlark_value,
+    AllocValue, Freeze, FreezeResult, Freezer, FrozenValue, Heap, NoSerialize, StarlarkValue,
+    Trace, Tracer, Value, ValueLike, starlark_value,
 };
 
 use super::fragment_collection::FragmentCollection;
@@ -124,6 +124,10 @@ pub struct StarlarkRuleContext<'v> {
 pub struct ClosedStarlarkRuleContext {
     rule_label_canonical_name: String,
     is_for_aspect: bool,
+    /// The frozen `ctx.actions` (a closed factory): Java's `actions()` still returns the
+    /// factory of a closed context, whose methods then fail `checkMutable("actions.<name>")`.
+    #[allocative(skip)]
+    actions: FrozenValue,
 }
 
 // PORT: skipped, a field read in Rust: StarlarkRuleContext.getRuleLabelCanonicalName
@@ -176,10 +180,11 @@ impl<'v> Freeze for StarlarkRuleContext<'v> {
 
     // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleContext.java:464 StarlarkRuleContext.close
     // (the nullified object; the `super` check runs in `close` below).
-    fn freeze(self, _freezer: &Freezer) -> FreezeResult<ClosedStarlarkRuleContext> {
+    fn freeze(self, freezer: &Freezer) -> FreezeResult<ClosedStarlarkRuleContext> {
         Ok(ClosedStarlarkRuleContext {
             rule_label_canonical_name: self.context.rule_label_canonical_name,
             is_for_aspect: self.context.is_for_aspect,
+            actions: self.actions.freeze(freezer)?,
         })
     }
 }
@@ -637,22 +642,6 @@ impl<'v> StarlarkRuleContext<'v> {
                 .borrow_mut()
                 .rule_error("'super' was not called.");
         }
-    }
-
-    /// Java `lookedUpVariables()`: the variables read through `ctx.var` (only when tracking
-    /// required fragments).
-    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleContext.java:774 StarlarkRuleContext.lookedUpVariables
-    pub fn looked_up_variables(&self) -> Option<IndexSet<String>> {
-        if !self
-            .context
-            .handle
-            .borrow()
-            .should_include_required_config_fragments_provider()
-        {
-            return None;
-        }
-        // Java: ImmutableKeyTrackingDict.getAccessedKeys
-        blaze_util::unported!("StarlarkRuleContext.lookedUpVariables")
     }
 
     /// Java `getExecutableRunfiles(executable, what)`.
@@ -1381,6 +1370,44 @@ pub(crate) fn feature_flag_value_class(
 /// becomes a new mutable list, a `java.util.Set` a new mutable set; a `StarlarkList` or `Tuple`
 /// stored by a transition is returned as it is (frozen with the transition's thread).
 // Java: net/starlark/java/eval/Starlark.java:214 Starlark.fromJava
+/// `Starlark.fromJava(defaultValue, thread.mutability())` of a build setting's default value
+/// (`ctx.build_setting_value` without a flag value): a Java `List` becomes a new mutable list and
+/// a Java `Set` (`string_set`) a new mutable set; scalars convert as `valueToStarlark` does.
+// Java: net/starlark/java/eval/Starlark.java:198 Starlark.fromJava
+fn build_setting_default_from_java<'v>(
+    v: Option<&blaze_packages::types::AttrValue>,
+    heap: Heap<'v>,
+) -> Value<'v> {
+    use blaze_packages::types::AttrValue;
+    let strings = |items: &mut dyn Iterator<Item = &String>| -> Vec<Value<'v>> {
+        items.map(|s| heap.alloc_str(s).to_value()).collect()
+    };
+    match v {
+        Some(AttrValue::StringList(l)) => heap.alloc(AllocList(strings(&mut l.iter()))),
+        Some(AttrValue::StringSet(s)) => {
+            starlark::values::set::alloc_set(heap, strings(&mut s.iter()))
+                .expect("strings are hashable")
+        }
+        Some(AttrValue::IntList(l)) => heap.alloc(AllocList(l.iter().map(|i| heap.alloc(*i)))),
+        Some(AttrValue::LabelList(l)) => heap.alloc(AllocList(
+            l.iter().map(|l| heap.alloc(LabelValue(l.clone()))),
+        )),
+        None
+        | Some(
+            AttrValue::Int(_)
+            | AttrValue::WideInt(_)
+            | AttrValue::String(_)
+            | AttrValue::Bool(_)
+            | AttrValue::Label(_),
+        ) => blaze_packages::attribute::attribute::Attribute::value_to_starlark(v, heap),
+        Some(other) => blaze_util::unported!(
+            "Starlark.fromJava",
+            "the default value of a build setting of type {:?}",
+            other
+        ),
+    }
+}
+
 fn starlark_option_to_value<'v>(v: &StarlarkOptionValue, heap: Heap<'v>) -> Value<'v> {
     match v {
         StarlarkOptionValue::Bool(b) => Value::new_bool(*b),
@@ -1504,6 +1531,11 @@ fn ctx_methods(builder: &mut MethodsBuilder) {
     // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleContext.java:602 StarlarkRuleContext.actions
     #[starlark(attribute)]
     fn actions<'v>(this: Value<'v>) -> starlark::Result<Value<'v>> {
+        // A closed context (Java: `ruleContext == null`) returns its factory, whose methods fail
+        // `checkMutable("actions.<name>")`.
+        if let Some(c) = this.downcast_ref::<ClosedStarlarkRuleContext>() {
+            return Ok(c.actions.to_value());
+        }
         let ctx = live_unchecked(this, "actions")?;
         // ruleContext will be null when this StarlarkRuleContext is frozen. Accessing
         // ctx.actions when frozen will throw other errors, so just ignore this for materializer
@@ -1523,21 +1555,29 @@ fn ctx_methods(builder: &mut MethodsBuilder) {
 
     /// For rules with _skylark_testable set to True, this returns an Actions provider.
     // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleContext.java:668 StarlarkRuleContext.createdActions
-    fn created_actions<'v>(this: Value<'v>, heap: Heap<'v>) -> starlark::Result<Value<'v>> {
+    fn created_actions<'v>(
+        this: Value<'v>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> starlark::Result<Value<'v>> {
         let ctx = live(this, "created_actions")?;
         let handle = ctx.context.handle.borrow();
-        if handle
+        if !handle
             .get_rule()
             .get_rule_class_object()
             .is_starlark_testable()
         {
-            // ActionsProvider.create(ruleContext.getAnalysisEnvironment().getRegisteredActions())
-            return Ok(crate::providers::actions_provider::create(
-                &handle.get_analysis_environment().get_registered_actions(),
-                heap,
-            ));
+            return Ok(Value::new_none());
         }
-        Ok(Value::new_none())
+        drop(handle);
+        // ActionsProvider.create(ruleContext.getAnalysisEnvironment().getRegisteredActions())
+        let actions = crate::starlark::starlark_action_factory::actions_for_created_actions(
+            &ctx.context.handle,
+            eval,
+        )?;
+        Ok(crate::providers::actions_provider::create_from(
+            &actions,
+            eval.heap(),
+        ))
     }
 
     // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleContext.java:678 StarlarkRuleContext.getAttr
@@ -1625,10 +1665,9 @@ fn ctx_methods(builder: &mut MethodsBuilder) {
             STARLARK_BUILD_SETTING_DEFAULT_ATTR_NAME,
             build_setting.get_type(),
         );
-        let default_value = blaze_packages::attribute::attribute::Attribute::value_to_starlark(
-            default_value.as_ref(),
-            heap,
-        );
+        // Java returns the raw attribute value, which the interpreter converts with
+        // `Starlark.fromJava` (not `Attribute.valueToStarlark`).
+        let default_value = build_setting_default_from_java(default_value.as_ref(), heap);
         Ok(if build_setting.allows_multiple() {
             heap.alloc(AllocList([default_value]))
         } else {
@@ -1795,10 +1834,14 @@ fn ctx_methods(builder: &mut MethodsBuilder) {
     }
 
     // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleContext.java:831 StarlarkRuleContext.targetPlatformHasConstraint
+    // Java's parameter name is `constraintValue` (StarlarkRuleContextApi.java:312): the name its
+    // type error and the table of Java's parameter types use.
+    #[allow(non_snake_case)]
     fn target_platform_has_constraint<'v>(
         this: Value<'v>,
-        #[starlark(require = pos)] constraint_value: &ConstraintValueInfo,
+        #[starlark(require = pos)] constraintValue: &ConstraintValueInfo,
     ) -> starlark::Result<bool> {
+        let constraint_value = constraintValue;
         let ctx = live_unchecked(this, "target_platform_has_constraint")?;
         Ok(ctx
             .context
@@ -2327,6 +2370,7 @@ mod tests {
         let c = ClosedStarlarkRuleContext {
             rule_label_canonical_name: "//foo:bar".to_owned(),
             is_for_aspect: false,
+            actions: FrozenValue::new_none(),
         };
         assert_eq!(c.to_string(), "<rule context for //foo:bar>");
         let o = ClosedCtxOutputs {

@@ -28,15 +28,18 @@
 //! - Frames: each thread's Rust stack, innermost first, as `at <function>(<file>:<line>)`
 //!   (Java's `StackTraceElement.toString` shape, `Unknown Source` without debug information).
 //!   The stack is captured as instruction pointers by the thread itself, in a signal handler
-//!   ([`DUMP_SIGNAL`]), and symbolized afterwards by the dumping thread.
-//! - `Runtime.version()`: the version of the JDK Bazel's server runs on, which the caller passes
-//!   (decisions.md D15: process figures that Java takes from the JVM describe the install base's
-//!   embedded JDK).
+//!   ([`DUMP_SIGNAL`]), and symbolized afterwards by the dumping thread. The unwinder
+//!   (libgcc's `_Unwind_Backtrace`) finds the code's unwind tables without a lock only through
+//!   glibc's `_dl_find_object` (glibc 2.35 and later); with an older glibc it takes the loader's
+//!   lock, which the interrupted thread may hold, so other threads are listed without frames
+//!   there ([`unwinding_in_handler_is_safe`]).
+//! - `Runtime.version()`: the JVM's version; Blaze is not a JVM, so the caller passes Blaze's
+//!   own name and release (root's ruling of 2026-12-03, review of the thread dumps).
 // Java: com/google/devtools/build/lib/util/ThreadDumper.java:20 ThreadDumper
 
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
-use std::sync::{Mutex, Once};
+use std::sync::{Mutex, Once, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 /// The signal that asks a thread to record its stack: the fourth real-time signal glibc leaves
@@ -152,6 +155,22 @@ fn thread_state(tid: i64) -> &'static str {
         Some('R') => "RUNNABLE",
         _ => "WAITING",
     }
+}
+
+/// Whether the C library is glibc 2.35 or later (`gnu_get_libc_version`), whose
+/// `_dl_find_object` lets the unwinder run in a signal handler without the loader's lock.
+pub fn unwinding_in_handler_is_safe() -> bool {
+    static SAFE: OnceLock<bool> = OnceLock::new();
+    *SAFE.get_or_init(|| {
+        unsafe extern "C" {
+            fn gnu_get_libc_version() -> *const libc::c_char;
+        }
+        // SAFETY: gnu_get_libc_version returns a static NUL-terminated string.
+        let version = unsafe { std::ffi::CStr::from_ptr(gnu_get_libc_version()) }.to_string_lossy();
+        let mut parts = version.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
+        let (major, minor) = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
+        (major, minor) >= (2, 35)
+    })
 }
 
 /// Asks thread `tid` for its instruction pointers; empty if it does not answer in time.
@@ -272,7 +291,11 @@ pub fn collect_threads() -> io::Result<Vec<DumpedThread>> {
         let frames = if tid == me {
             frames_of(&own_stack(), false)
         } else {
-            frames_of(&request_stack(tid), true)
+            if unwinding_in_handler_is_safe() {
+                frames_of(&request_stack(tid), true)
+            } else {
+                Vec::new()
+            }
         };
         threads.push(DumpedThread {
             id: tid,

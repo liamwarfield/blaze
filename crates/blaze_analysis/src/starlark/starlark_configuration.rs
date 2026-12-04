@@ -193,8 +193,24 @@ fn configuration_methods(builder: &mut MethodsBuilder) {
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> starlark::Result<Value<'v>> {
         fail_if_called_outside_default_allowlist(eval)?;
-        // Java: StarlarkSet.immutableCopyOf(getDefaultFeatures().off())
-        let _ = this;
-        blaze_util::unported!("StarlarkSet.immutableCopyOf")
+        // StarlarkSet.immutableCopyOf(getDefaultFeatures().off()): a frozen set (a mutation
+        // fails), the features in their sorted order.
+        // Java: net/starlark/java/eval/StarlarkSet.java:374 StarlarkSet.immutableCopyOf
+        let off: Vec<String> = this.0.get_default_features().off.iter().cloned().collect();
+        let set = starlark::environment::Module::with_temp_heap(|module| {
+            let heap = module.heap();
+            let set = starlark::values::set::alloc_set(
+                heap,
+                off.iter().map(|f| heap.alloc_str(f).to_value()),
+            )
+            .expect("strings are hashable");
+            module.set("set", set);
+            module
+                .freeze()
+                .expect("freezing a set of strings")
+                .get("set")
+                .expect("the set")
+        });
+        Ok(eval.heap().access_owned_frozen_value(&set))
     }
 }

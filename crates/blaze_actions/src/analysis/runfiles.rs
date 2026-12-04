@@ -272,44 +272,44 @@ impl RunfilesConflictReceiver for NoOpRunfilesConflictReceiver {
 /// PORT: java-hash-order. `Runfiles.filterListForObscuringSymlinks` builds a `HashMap` whose
 /// iteration order decides which of two entries mapping to the same final runfiles path wins in
 /// `getRunfilesInputs` (an external `../repo/x` and a workspace `x` when the workspace is named
-/// `repo`), and the order of the key set handed to `EmptyFilesSupplier.getExtraPaths`. This
-/// reproduces `HashMap`'s bucket layout: `PathFragment.hashCode` (`String.hashCode` of the
-/// internal string, i.e. of its chars, one per byte), spread by `h ^ (h >>> 16)`; the table
-/// size `tableSizeFor(Maps.capacity(expectedSize))` (Guava 33.5:
-/// `expectedSize < 3 ? expectedSize + 1 : ceil(expectedSize / 0.75)`), doubled when the size
-/// exceeds 3/4 of the capacity or a bin of a table smaller than 64 grows past 8 entries; and
-/// per-bucket insertion order, which `HashMap.resize` preserves. Treeified bins (9+ colliding
-/// entries in a table of 64+ slots) keep insertion order here, while Java moves the tree root
-/// to the front of the bin; no realistic runfiles tree reaches that.
+/// `repo`), and the order of the key set handed to `EmptyFilesSupplier.getExtraPaths`. The table
+/// is the shared port of `java.util.HashMap` (`blaze_util::java_hash_map`, tree bins included),
+/// sized `tableSizeFor(Maps.capacity(expectedSize))`.
 pub struct JavaHashMap<V> {
-    /// Buckets of (spread hash, key, value). Empty until the first `put` (Java allocates the
-    /// table lazily).
-    table: Vec<Vec<(u32, PathFragment, V)>>,
-    /// The capacity the first allocation uses (`HashMap.threshold` before allocation).
-    initial_capacity: usize,
-    size: usize,
-    threshold: usize,
+    table: blaze_util::java_hash_map::JavaHashTable<JavaPathFragment, V>,
 }
 
-// Java: java/util/HashMap.java TREEIFY_THRESHOLD / MIN_TREEIFY_CAPACITY
-const TREEIFY_THRESHOLD: usize = 8;
-const MIN_TREEIFY_CAPACITY: usize = 64;
+/// A `PathFragment` key of a Java `HashMap`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct JavaPathFragment(PathFragment);
 
-/// Java `PathFragment.hashCode()`: `normalizedPath.hashCode()` over the internal string.
-// Java: com/google/devtools/build/lib/vfs/PathFragment.java:501 PathFragment.hashCode
-fn java_path_fragment_hash_code(path: &PathFragment) -> i32 {
-    let mut h: i32 = 0;
-    // `String.hashCode()` over the chars of the internal string.
-    for c in path.get_path_string().chars() {
-        h = h.wrapping_mul(31).wrapping_add(c as i32);
+impl blaze_util::java_hash_map::JavaHashKey for JavaPathFragment {
+    /// Java `PathFragment.hashCode()`: `normalizedPath.hashCode()` over the internal string.
+    // Java: com/google/devtools/build/lib/vfs/PathFragment.java:501 PathFragment.hashCode
+    fn java_hash_code(&self) -> i32 {
+        let mut h: i32 = 0;
+        // `String.hashCode()` over the chars of the internal string.
+        for c in self.0.get_path_string().chars() {
+            h = h.wrapping_mul(31).wrapping_add(c as i32);
+        }
+        h
     }
-    h
-}
 
-/// Java `HashMap.hash`.
-fn java_hash_map_spread(h: i32) -> u32 {
-    let h = h as u32;
-    h ^ (h >> 16)
+    /// `PathFragment` is `Comparable`: `normalizedPath.compareTo(o.normalizedPath)` (the chars
+    /// of internal strings).
+    // Java: com/google/devtools/build/lib/vfs/PathFragment.java:514 PathFragment.compareTo
+    fn compare_comparable(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(
+            self.0
+                .get_path_string()
+                .chars()
+                .cmp(other.0.get_path_string().chars()),
+        )
+    }
+
+    fn java_class_name(&self) -> &str {
+        "com.google.devtools.build.lib.vfs.PathFragment"
+    }
 }
 
 /// Guava `Maps.capacity` (33.5.0).
@@ -323,76 +323,24 @@ fn guava_maps_capacity(expected_size: usize) -> usize {
     i32::MAX as usize
 }
 
-/// Java `HashMap.tableSizeFor`.
-fn java_table_size_for(cap: usize) -> usize {
-    cap.max(1).next_power_of_two()
-}
-
 impl<V> JavaHashMap<V> {
-    /// `Maps.newHashMapWithExpectedSize(expectedSize)`.
+    /// `Maps.newHashMapWithExpectedSize(expectedSize)`: `new HashMap<>(Maps.capacity(...))`.
     pub fn with_expected_size(expected_size: usize) -> JavaHashMap<V> {
         JavaHashMap {
-            table: Vec::new(),
-            initial_capacity: java_table_size_for(guava_maps_capacity(expected_size)),
-            size: 0,
-            threshold: 0,
+            table: blaze_util::java_hash_map::JavaHashTable::with_initial_capacity(
+                guava_maps_capacity(expected_size),
+            ),
         }
-    }
-
-    /// Java `HashMap.resize`.
-    fn resize(&mut self) {
-        let new_cap = if self.table.is_empty() {
-            self.initial_capacity
-        } else {
-            self.table.len() * 2
-        };
-        let mut new_table: Vec<Vec<(u32, PathFragment, V)>> =
-            (0..new_cap).map(|_| Vec::new()).collect();
-        for bin in self.table.drain(..) {
-            for entry in bin {
-                let idx = (entry.0 as usize) & (new_cap - 1);
-                new_table[idx].push(entry);
-            }
-        }
-        self.table = new_table;
-        // (int) (newCap * 0.75f); for capacities >= 16 Java doubles the old threshold, which is
-        // the same value.
-        self.threshold = new_cap * 3 / 4;
     }
 
     /// Java `HashMap.put`.
     pub fn put(&mut self, key: PathFragment, value: V) {
-        if self.table.is_empty() {
-            self.resize();
-        }
-        let h = java_hash_map_spread(java_path_fragment_hash_code(&key));
-        let idx = (h as usize) & (self.table.len() - 1);
-        if let Some(entry) = self.table[idx].iter_mut().find(|e| e.0 == h && e.1 == key) {
-            entry.2 = value;
-            return;
-        }
-        self.table[idx].push((h, key, value));
-        if self.table[idx].len() > TREEIFY_THRESHOLD && self.table.len() < MIN_TREEIFY_CAPACITY {
-            // HashMap.treeifyBin resizes instead of treeifying small tables.
-            self.resize();
-        }
-        self.size += 1;
-        if self.size > self.threshold {
-            self.resize();
-        }
+        self.table.put(JavaPathFragment(key), value);
     }
 
     /// Java `HashMap.get`.
     pub fn get(&self, key: &PathFragment) -> Option<&V> {
-        if self.table.is_empty() {
-            return None;
-        }
-        let h = java_hash_map_spread(java_path_fragment_hash_code(key));
-        let idx = (h as usize) & (self.table.len() - 1);
-        self.table[idx]
-            .iter()
-            .find(|e| e.0 == h && e.1 == *key)
-            .map(|e| &e.2)
+        self.table.get(&JavaPathFragment(key.clone()))
     }
 
     pub fn contains_key(&self, key: &PathFragment) -> bool {
@@ -400,16 +348,16 @@ impl<V> JavaHashMap<V> {
     }
 
     pub fn len(&self) -> usize {
-        self.size
+        self.table.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.size == 0
+        self.table.is_empty()
     }
 
     /// Entries in Java's iteration order.
     pub fn iter(&self) -> impl Iterator<Item = (&PathFragment, &V)> {
-        self.table.iter().flatten().map(|e| (&e.1, &e.2))
+        self.table.iter().map(|(k, v)| (&k.0, v))
     }
 
     /// `keySet()` in Java's iteration order.

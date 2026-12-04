@@ -9,6 +9,7 @@
 pub mod call_credentials_provider;
 pub mod google_auth_utils;
 pub mod google_credentials;
+pub(crate) mod google_json;
 pub mod headers;
 pub mod jdk_server_cert_verifier;
 
@@ -34,6 +35,27 @@ pub use headers::{
 pub trait Credentials: blaze_repo_fetch::authandtls::Credentials {
     /// `Credentials.refresh()`: refresh the authorization data, discarding any cached state.
     fn refresh(&self) -> io::Result<()>;
+
+    /// `getRequestMetadata(uri)` where the caller lets an unchecked exception go up: an
+    /// `IOException` stays one, a `RuntimeException` (for example the `NullPointerException` of
+    /// GDCH credentials without an audience) is told apart. The default: what
+    /// `get_request_metadata` gives, all `IOException`s.
+    fn get_request_metadata_checked(
+        &self,
+        uri: &blaze_repo_fetch::uri::JavaUri,
+    ) -> Result<blaze_repo_fetch::authandtls::Headers, RequestMetadataError> {
+        self.get_request_metadata(uri)
+            .map_err(RequestMetadataError::Io)
+    }
+}
+
+/// What `Credentials.getRequestMetadata(uri)` throws.
+#[derive(Debug)]
+pub enum RequestMetadataError {
+    /// An `IOException`.
+    Io(blaze_repo_fetch::errors::IoException),
+    /// An unchecked exception, with its message.
+    Runtime(String),
 }
 
 impl Credentials for NetrcCredentials {

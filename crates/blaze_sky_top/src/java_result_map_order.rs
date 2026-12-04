@@ -8,15 +8,23 @@
 //! execution without Skymeld (blaze_runtime `commands/build.rs`).
 //!
 //! PORT: java-hash-order. This module reproduces the `hashCode()` of the keys from their parts
-//! (`ConfiguredTargetKey`, `BuildDriverKey`, `TargetCompletionKey`, `TestCompletionKey`, with
-//! `Label`, `PackageIdentifier`, `RepositoryName`, `TopLevelArtifactContext`) and the iteration
+//! (`ConfiguredTargetKey`, `BuildDriverKey`, `TargetCompletionKey`, `TestCompletionKey`,
+//! `AspectKey`, `TopLevelAspectsKey`, `AspectCompletionKey`, with `Label`, `PackageIdentifier`,
+//! `RepositoryName`, `TopLevelArtifactContext`, the aspect classes, descriptors and parameters;
+//! the identity hash codes inside an aspect class are fixed stand-ins, see
+//! [`java_class_identity_hash_code`]) and the iteration
 //! order of the evaluator's result maps (see [`evaluation_result_values_order`]).
 //! Checked against the oracle with `scripts/tests/compare` (the cases with exclusive tests) and,
 //! for the hash codes and the table size, in the oracle's server with jdb.
 
+use blaze_analysis::aspect_key_creator::{AspectKey, TopLevelAspectsKey};
 use blaze_analysis::configured_target_key::ConfiguredTargetKey;
 use blaze_cmdline::{Label, PackageIdentifier, RepositoryName};
-use blaze_sky_exec::keys::BuildDriverKey;
+use blaze_packages::aspect::{
+    AspectClass, AspectDescriptor, AspectParameters, StarlarkAspectClass,
+};
+use blaze_query_engine::java_concurrent_hash_map::java_internal_string_hash_code;
+pub use blaze_sky_exec::keys::BuildDriverKey;
 
 /// `String.hashCode()` of an internal string: Bazel holds names as Latin-1 strings of their
 /// UTF-8 bytes, and so does Blaze (`blaze_util::string_encoding`: one char `<= U+00FF` per byte),
@@ -123,20 +131,17 @@ fn top_level_artifact_context_hash_code(
     .fold(0i32, |result, h| result.wrapping_mul(31).wrapping_add(*h))
 }
 
-/// `BuildDriverKey.hashCode()` of the key of a configured target, or `None` for another kind of
-/// action lookup key.
+/// `BuildDriverKey.hashCode()` of the key of a configured target or of top-level aspects, or
+/// `None` for another kind of action lookup key (see [`action_lookup_key_hash_code`]).
 // Java: com/google/devtools/build/lib/skyframe/BuildDriverKey.java:133 BuildDriverKey.hashCode
 pub fn build_driver_key_hash_code(
     key: &BuildDriverKey,
     flags: &TopLevelArtifactContextFlags,
 ) -> Option<i32> {
-    let ct_key = key
-        .action_lookup_key
-        .as_any()
-        .downcast_ref::<ConfiguredTargetKey>()?;
+    let action_lookup_key = action_lookup_key_hash_code(&key.action_lookup_key)?;
     // Objects.hash(actionLookupKey, topLevelArtifactContext, explicitlyRequested)
     Some(hash_objects(&[
-        configured_target_key_hash_code(ct_key),
+        action_lookup_key,
         top_level_artifact_context_hash_code(flags, &key.output_groups),
         boolean_hash_code(key.explicitly_requested),
     ]))
@@ -171,6 +176,19 @@ pub fn target_completion_key_hash_code(
     ]))
 }
 
+/// `AspectCompletionKey.hashCode()` (AutoValue; properties `topLevelArtifactContext`,
+/// `actionLookupKey`), or `None` when the key does not hold an `AspectKey`.
+// Java: com/google/devtools/build/lib/skyframe/AspectCompletionValue.java:43 AspectCompletionKey.create
+pub fn aspect_completion_key_hash_code(
+    key: &blaze_sky_exec::keys::AspectCompletionKey,
+) -> Option<i32> {
+    let aspect_key = key.action_lookup_key.as_any().downcast_ref::<AspectKey>()?;
+    Some(auto_value_hash(&[
+        top_level_artifact_context_hash_code(&key.context_flags, &key.output_groups),
+        aspect_key_java_hash_code(aspect_key, &java_class_identity_hash_code),
+    ]))
+}
+
 /// `TestCompletionKey.hashCode()` (AutoValue; properties `configuredTargetKey`,
 /// `topLevelArtifactContext`, `exclusiveTesting`), or `None` when the key is not a
 /// `ConfiguredTargetKey`.
@@ -188,6 +206,262 @@ pub fn test_completion_key_hash_code(
         top_level_artifact_context_hash_code(flags, &key.output_groups),
         boolean_hash_code(key.exclusive_testing),
     ]))
+}
+
+// -------------------------------------------------------------------------------------------
+// Aspect keys. Moved here from blaze_cquery `post_analysis_query_environment.rs` (which
+// re-exports them) so that the result-map replays of this module hash aspect keys too
+// (review 2026-12-03-ports-52a, HM-2; root's ruling of 2026-12-03 15:50 on C-3).
+
+/// `HashCodes.hashObjects(o1, o2)` over the hash codes of its arguments (0 for null).
+// Java: com/google/devtools/build/lib/util/HashCodes.java:46 HashCodes.hashObjects
+fn hash_objects2(h1: i32, h2: i32) -> i32 {
+    // h2 + (MULTIPLIER * (h1 + MULTIPLIER))
+    h2.wrapping_add(31i32.wrapping_mul(h1.wrapping_add(31)))
+}
+
+/// `List.hashCode()` (`ImmutableList`, `Lists.hashCodeImpl`) over the hash codes of the
+/// elements.
+// Java (JDK): java/util/List.java List.hashCode
+fn java_list_hash_code(element_hash_codes: impl IntoIterator<Item = i32>) -> i32 {
+    let mut hash_code: i32 = 1;
+    for e in element_hash_codes {
+        hash_code = hash_code.wrapping_mul(31).wrapping_add(e);
+    }
+    hash_code
+}
+
+/// The subclasses of `BzlLoadValue.Key` a `StarlarkAspectClass` can hold
+/// (`StarlarkDefinedAspect.export` takes the key of the exporting `.bzl`; `BuildView` and
+/// `StarlarkAspectClass.getAspectClassFromName` use `keyForBuild`).
+// Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:107 BzlLoadValue.Key
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BzlLoadKeyClass {
+    /// `BzlLoadValue.KeyForBuild` (a `.bzl` loaded on behalf of a BUILD file).
+    KeyForBuild,
+    /// `BzlLoadValue.KeyForBuiltins` (a `.bzl` of `@_builtins`).
+    KeyForBuiltins,
+}
+
+/// The `BzlLoadValue.Key` class of the extension key of a `StarlarkAspectClass`.
+///
+/// PORT: `blaze_packages::aspect::StarlarkAspectClass` keeps the label of its extension key, not
+/// the key. Labels in `@_builtins` are loaded with `keyForBuiltins`
+/// (`BzlLoadValue.java:349`), every other aspect a build reaches through `keyForBuild`
+/// (`BzlLoadValue.java:344`; `KeyForBzlmod` keys are for `.bzl` files loaded by MODULE.bazel and
+/// its extensions, whose aspects no target can use).
+fn bzl_load_key_class_of(starlark_aspect_class: &StarlarkAspectClass) -> BzlLoadKeyClass {
+    if starlark_aspect_class
+        .get_extension_label()
+        .get_repository()
+        .get_name()
+        == "_builtins"
+    {
+        BzlLoadKeyClass::KeyForBuiltins
+    } else {
+        BzlLoadKeyClass::KeyForBuild
+    }
+}
+
+/// `Object.hashCode()` of the `java.lang.Class` object of a `BzlLoadValue.Key` subclass: its
+/// identity hash code, which `BzlLoadValue.Key.hashCode()` mixes in
+/// (`HashCodes.hashObjects(getClass(), getLabel())`).
+///
+/// PORT: java-hash-order, not replicable. An identity hash code is drawn by the JVM when it is
+/// first asked for (HotSpot: a thread-local xorshift generator), so it is fixed for one Bazel
+/// server and may differ between servers: every Java hash collection that holds an `AspectKey`
+/// or a `TopLevelAspectsKey` of a Starlark aspect iterates in an order Bazel itself does not
+/// guarantee (cquery with `--experimental_explicit_aspects`; `rdeps` through delegating
+/// configured targets; the result and error maps of a build with `--aspects`). Blaze takes one
+/// fixed value per class, 0xBAD and 0xBAE (0xBAD is a value HotSpot's generator itself yields,
+/// in place of 0), so its order is one of the orders a Bazel server can print. The formulas
+/// around the value are Java's.
+// Java (JDK): java/lang/Object.java Object.hashCode
+pub fn java_class_identity_hash_code(class: BzlLoadKeyClass) -> i32 {
+    match class {
+        BzlLoadKeyClass::KeyForBuild => 0xBAD,
+        BzlLoadKeyClass::KeyForBuiltins => 0xBAE,
+    }
+}
+
+/// `Object.hashCode()` of a `NativeAspectClass` singleton: its identity hash code.
+///
+/// PORT: java-hash-order, not replicable (see [`java_class_identity_hash_code`]). Blaze takes one
+/// fixed value per native aspect class. Bazel 9.3.2 registers one native aspect class,
+/// `ValidateTarget` (`CoreRules`), which gets 0xBAF; no other class exists at the pin.
+// Java (JDK): java/lang/Object.java Object.hashCode
+pub fn native_aspect_class_identity_hash_code(name: &str) -> i32 {
+    match name {
+        "ValidateTarget" => 0xBAF,
+        other => blaze_util::unported!(
+            "NativeAspectClass.hashCode",
+            "native aspect class {other}, which Bazel 9.3.2 does not register"
+        ),
+    }
+}
+
+/// `BzlLoadValue.Key.hashCode()` of a key of class `class` for `label`, given the identity hash
+/// code of that class.
+// Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:190 BzlLoadValue.Key.hashCode
+pub fn bzl_load_key_java_hash_code(
+    class: BzlLoadKeyClass,
+    label: &Label,
+    class_identity_hash_code: &dyn Fn(BzlLoadKeyClass) -> i32,
+) -> i32 {
+    // KeyForBuild.isBuildPrelude() is false for the keys of exported aspects (keyForBuild);
+    // KeyForBuiltins.isBuildPrelude() is the default false.
+    let is_build_prelude = false;
+    let is_builtins = class == BzlLoadKeyClass::KeyForBuiltins;
+    // int result = HashCodes.hashObjects(getClass(), getLabel());
+    let mut result = hash_objects2(class_identity_hash_code(class), label_hash_code(label));
+    // result = 31 * result + Boolean.hashCode(isBuildPrelude());
+    result = result
+        .wrapping_mul(31)
+        .wrapping_add(boolean_hash_code(is_build_prelude));
+    // result = 31 * result + Boolean.hashCode(isBuiltins());
+    result
+        .wrapping_mul(31)
+        .wrapping_add(boolean_hash_code(is_builtins))
+}
+
+/// `StarlarkAspectClass.hashCode()`: `hashObjects(extensionKey, exportedName)`.
+// Java: com/google/devtools/build/lib/packages/StarlarkAspectClass.java:69 StarlarkAspectClass.hashCode
+pub fn starlark_aspect_class_java_hash_code(
+    aspect_class: &StarlarkAspectClass,
+    class_identity_hash_code: &dyn Fn(BzlLoadKeyClass) -> i32,
+) -> i32 {
+    hash_objects2(
+        bzl_load_key_java_hash_code(
+            bzl_load_key_class_of(aspect_class),
+            aspect_class.get_extension_label(),
+            class_identity_hash_code,
+        ),
+        // The exported name is an internal string.
+        java_internal_string_hash_code(aspect_class.get_exported_name()),
+    )
+}
+
+/// `AspectClass.hashCode()`.
+pub fn aspect_class_java_hash_code(
+    aspect_class: &AspectClass,
+    class_identity_hash_code: &dyn Fn(BzlLoadKeyClass) -> i32,
+) -> i32 {
+    match aspect_class {
+        AspectClass::Starlark(s) => {
+            starlark_aspect_class_java_hash_code(s, class_identity_hash_code)
+        }
+        // NativeAspectClass implementations do not override Object.hashCode(): the identity hash
+        // code of the singleton.
+        AspectClass::Native(n) => native_aspect_class_identity_hash_code(n.get_name()),
+    }
+}
+
+/// `AspectParameters.hashCode()`: `Objects.hashCode(attributes)`, the hash code of an
+/// `ImmutableListMultimap<String, String>`, which is `asMap().hashCode()`: the sum over the keys
+/// of `key.hashCode() ^ values.hashCode()` (`Map.Entry.hashCode()`), the values being an
+/// `ImmutableList<String>` (`List.hashCode()`). The strings are internal strings (attribute
+/// names and values), so `String.hashCode()` runs over their Latin-1 chars, one per byte.
+// Java: com/google/devtools/build/lib/packages/AspectParameters.java:118 AspectParameters.hashCode
+pub fn aspect_parameters_java_hash_code(parameters: &AspectParameters) -> i32 {
+    let mut hash_code: i32 = 0;
+    for (key, values) in parameters.get_attributes().iter() {
+        let values_hash_code =
+            java_list_hash_code(values.iter().map(|v| java_internal_string_hash_code(v)));
+        hash_code = hash_code.wrapping_add(java_internal_string_hash_code(key) ^ values_hash_code);
+    }
+    hash_code
+}
+
+/// `AspectDescriptor.hashCode()`: `HashCodes.hashObjects(aspectClass, aspectParameters)`.
+// Java: com/google/devtools/build/lib/packages/AspectDescriptor.java:63 AspectDescriptor.hashCode
+pub fn aspect_descriptor_java_hash_code(
+    descriptor: &AspectDescriptor,
+    class_identity_hash_code: &dyn Fn(BzlLoadKeyClass) -> i32,
+) -> i32 {
+    hash_objects2(
+        aspect_class_java_hash_code(descriptor.get_aspect_class(), class_identity_hash_code),
+        aspect_parameters_java_hash_code(descriptor.get_parameters()),
+    )
+}
+
+/// `AspectKey.hashCode()`: the `hashCode` computed by `AspectKey.createAspectKey` and cached in
+/// `AspectBaseKey`: `hashObjects(baseConfiguredTargetKey, aspectDescriptor)` for a
+/// `SimpleAspectKey`, `hashObjects(baseConfiguredTargetKey, sortedBaseKeys, aspectDescriptor)`
+/// for an `AspectKeyWithBaseAspects` (the base keys are kept sorted, as `getBaseKeys()` returns
+/// them).
+// Java: com/google/devtools/build/lib/skyframe/AspectKeyCreator.java:116 AspectKeyCreator.AspectKey.createAspectKey
+// Java: com/google/devtools/build/lib/skyframe/AspectKeyCreator.java:85 AspectKeyCreator.AspectBaseKey.hashCode
+pub fn aspect_key_java_hash_code(
+    key: &AspectKey,
+    class_identity_hash_code: &dyn Fn(BzlLoadKeyClass) -> i32,
+) -> i32 {
+    let base_configured_target_key =
+        configured_target_key_hash_code(key.get_base_configured_target_key());
+    let aspect_descriptor =
+        aspect_descriptor_java_hash_code(key.get_aspect_descriptor(), class_identity_hash_code);
+    if key.get_base_keys().is_empty() {
+        return hash_objects2(base_configured_target_key, aspect_descriptor);
+    }
+    let sorted_base_keys = java_list_hash_code(
+        key.get_base_keys()
+            .iter()
+            .map(|k| aspect_key_java_hash_code(k, class_identity_hash_code)),
+    );
+    hash_objects(&[
+        base_configured_target_key,
+        sorted_base_keys,
+        aspect_descriptor,
+    ])
+}
+
+/// `TopLevelAspectsKey.hashCode()`: the hash code `createInternal` computes and `AspectBaseKey`
+/// caches, `HashCodes.hashObjects(topLevelAspectsClasses, targetLabel, baseConfiguredTargetKey,
+/// topLevelAspectsParameters)`. The classes are an `ImmutableList<AspectClass>`; the parameters an
+/// `ImmutableMap<String, String>` (the sum over the entries of `key.hashCode() ^
+/// value.hashCode()`; the strings come from `--aspects_parameters`, internal strings).
+// Java: com/google/devtools/build/lib/skyframe/AspectKeyCreator.java:322 AspectKeyCreator.TopLevelAspectsKey.createInternal
+// Java: com/google/devtools/build/lib/skyframe/AspectKeyCreator.java:85 AspectKeyCreator.AspectBaseKey.hashCode
+pub fn top_level_aspects_key_java_hash_code(
+    key: &TopLevelAspectsKey,
+    class_identity_hash_code: &dyn Fn(BzlLoadKeyClass) -> i32,
+) -> i32 {
+    let classes = java_list_hash_code(
+        key.get_top_level_aspects_classes()
+            .iter()
+            .map(|c| aspect_class_java_hash_code(c, class_identity_hash_code)),
+    );
+    let mut parameters: i32 = 0;
+    for (name, value) in key.get_top_level_aspects_parameters() {
+        parameters = parameters.wrapping_add(
+            java_internal_string_hash_code(name) ^ java_internal_string_hash_code(value),
+        );
+    }
+    hash_objects(&[
+        classes,
+        label_hash_code(key.get_label()),
+        configured_target_key_hash_code(key.get_base_configured_target_key()),
+        parameters,
+    ])
+}
+
+/// `ActionLookupKey.hashCode()` of the action lookup keys a build's top-level keys hold: a
+/// `ConfiguredTargetKey`, a `TopLevelAspectsKey` (Skymeld's `BuildDriverKey.ofTopLevelAspect`)
+/// or an `AspectKey`; `None` for any other.
+pub fn action_lookup_key_hash_code(key: &blaze_actions::ActionLookupKeyRef) -> Option<i32> {
+    let any = key.as_any();
+    if let Some(k) = any.downcast_ref::<ConfiguredTargetKey>() {
+        return Some(configured_target_key_hash_code(k));
+    }
+    if let Some(k) = any.downcast_ref::<TopLevelAspectsKey>() {
+        return Some(top_level_aspects_key_java_hash_code(
+            k,
+            &java_class_identity_hash_code,
+        ));
+    }
+    if let Some(k) = any.downcast_ref::<AspectKey>() {
+        return Some(aspect_key_java_hash_code(k, &java_class_identity_hash_code));
+    }
+    None
 }
 
 /// `HashMap.tableSizeFor(cap)`.
@@ -421,9 +695,23 @@ mod order_tests {
     fn order_with_twelve_entries() {
         // 0x13: bucket 19 of 32, 3 of 16; 0x5: bucket 5 of both.
         let mut entries = vec![(0, Some(0x5)), (1, Some(0x13))];
-        entries.extend((2..12).map(|i| (i, None)));
+        entries.extend((2..8).map(|i| (i, None)));
+        // Buckets 6 to 9 of 16: every bin holds one known key, and six unknown keys cannot
+        // bring a bin to nine nodes.
+        entries.extend((8..12).map(|i| (i, Some(i as i32 - 2))));
         let order = evaluation_result_values_order(entries);
-        assert_eq!(order, vec![1, 0]);
+        assert_eq!(order, vec![1, 0, 8, 9, 10, 11]);
+    }
+
+    // Review 2026-12-03-ports-52a, HM-2: nine keys of unknown hash could all share one bin,
+    // which then becomes a tree bin (or makes a table below 64 buckets resize); either can
+    // change the order of the known keys, so the replay fails loudly instead of guessing.
+    #[test]
+    #[should_panic(expected = "HashMap.TreeNode.putTreeVal")]
+    fn nine_keys_of_unknown_hash_fail_loudly() {
+        let mut entries = vec![(0, Some(0x5)), (1, Some(0x13))];
+        entries.extend((2..12).map(|i| (i, None)));
+        evaluation_result_values_order(entries);
     }
 
     // A bin of nine in a table below 64 buckets resizes the table (treeifyBin) instead of

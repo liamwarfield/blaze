@@ -409,7 +409,7 @@ fn get_all_artifacts_to_build(
     let Some(value) = env.get_value(ct_key.clone())? else {
         return Ok(None);
     };
-    let configured_target: &ConfiguredTarget = value.get_configured_target();
+    let configured_target: &ConfiguredTarget = &value.get_configured_target();
     Ok(Some(crate::execution_seam::get_all_artifacts_to_build(
         configured_target,
     )))

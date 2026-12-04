@@ -95,6 +95,10 @@ pub enum BuiltinConstructor {
     /// The constructor is not ported; the string is the Java method.
     Unported(&'static str),
     Native(NativeConstructor),
+    /// No `selfCall` method: Java's `Starlark.getStarlarkCallable` refuses the provider ("'T'
+    /// object is not callable") before the call's arguments are evaluated (starlark patch 0092).
+    // Java: net/starlark/java/eval/Starlark.java:894 Starlark.getStarlarkCallable
+    NotCallable,
 }
 
 impl fmt::Debug for BuiltinConstructor {
@@ -102,6 +106,7 @@ impl fmt::Debug for BuiltinConstructor {
         match self {
             BuiltinConstructor::Unported(m) => write!(f, "Unported({m})"),
             BuiltinConstructor::Native(_) => write!(f, "Native"),
+            BuiltinConstructor::NotCallable => write!(f, "NotCallable"),
         }
     }
 }
@@ -144,7 +149,16 @@ impl BuiltinProviderData {
         match self.constructor {
             BuiltinConstructor::Unported(m) => blaze_util::unported!(m),
             BuiltinConstructor::Native(f) => f(&self.id, me, args, eval),
+            BuiltinConstructor::NotCallable => {
+                let _ = (args, eval);
+                Err(starlark::values::java_not_callable_error(me.get_type()))
+            }
         }
+    }
+
+    /// Java `Starlark.getStarlarkCallable` accepts the provider (it has a `selfCall` method).
+    pub fn java_is_callable(&self) -> bool {
+        !matches!(self.constructor, BuiltinConstructor::NotCallable)
     }
 
     /// Java `BuiltinProvider.equals`: same provider class.
@@ -209,6 +223,10 @@ macro_rules! builtin_provider_type {
 
             fn name_for_call_stack(&self, _me: starlark::values::Value<'v>) -> String {
                 self.provider.id.name.to_owned()
+            }
+
+            fn java_is_callable(&self) -> bool {
+                self.provider.java_is_callable()
             }
 
             fn equals(&self, other: starlark::values::Value<'v>) -> starlark::Result<bool> {
@@ -371,7 +389,7 @@ pub const fn actions_provider() -> ActionsProvider {
         // Java ActionsProvider has no selfCall method: calling it fails in the interpreter.
         provider: BuiltinProviderData {
             id: ACTIONS,
-            constructor: BuiltinConstructor::Native(not_callable),
+            constructor: BuiltinConstructor::NotCallable,
         },
     }
 }
@@ -391,7 +409,7 @@ pub const fn package_specification_info() -> BuiltinProvider {
     BuiltinProvider::new(BuiltinProviderData {
         id: PACKAGE_SPECIFICATION_INFO,
         // Java: an anonymous BuiltinProvider without selfCall.
-        constructor: BuiltinConstructor::Native(not_callable),
+        constructor: BuiltinConstructor::NotCallable,
     })
 }
 
@@ -401,7 +419,7 @@ pub const fn instrumented_files_info() -> BuiltinProvider {
     BuiltinProvider::new(BuiltinProviderData {
         id: INSTRUMENTED_FILES_INFO,
         // Java: InstrumentedFilesProvider has no selfCall method.
-        constructor: BuiltinConstructor::Native(not_callable),
+        constructor: BuiltinConstructor::NotCallable,
     })
 }
 
@@ -425,22 +443,6 @@ pub const fn analysis_test_result_info() -> BuiltinProvider {
             "AnalysisTestResultInfo.TestResultInfoProvider.testResultInfo",
         ),
     })
-}
-
-/// A provider without a `selfCall` method: Java's interpreter rejects the call
-/// (`Starlark.call` -> "'%s' object is not callable").
-// Java: net/starlark/java/eval/Starlark.java:747 Starlark.call
-pub(crate) fn not_callable<'v>(
-    id: &BuiltinProviderId,
-    me: Value<'v>,
-    _args: &Arguments<'v, '_>,
-    _eval: &mut Evaluator<'v, '_, '_>,
-) -> starlark::Result<Value<'v>> {
-    let _ = id;
-    Err(errorf(format!(
-        "'{}' object is not callable",
-        me.get_type()
-    )))
 }
 
 // -------------------------------------------------------------------------------------------

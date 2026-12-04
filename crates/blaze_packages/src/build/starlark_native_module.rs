@@ -276,6 +276,9 @@ pub fn starlarkify_value<'v>(
             starlarkify_selector_list(heap, selector_list, package_identifier)
         }
         AttrValue::License(_) => None,
+        AttrValue::StarlarkObject(_) => {
+            unreachable!("an element of `values` is never an attribute's value")
+        }
         // Anonymous `ComputedDefault` subclasses and the non-Starlark default objects.
         AttrValue::ComputedDefault(_)
         | AttrValue::StarlarkComputedDefaultTemplate(_)

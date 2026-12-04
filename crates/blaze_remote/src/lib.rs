@@ -20,6 +20,7 @@ pub mod disk;
 pub mod downloader;
 pub mod execute_retrier;
 pub mod execution_status_exception;
+pub mod bazel_output_service;
 pub mod grpc;
 pub mod grpc_cache_client;
 pub mod grpc_remote_executor;

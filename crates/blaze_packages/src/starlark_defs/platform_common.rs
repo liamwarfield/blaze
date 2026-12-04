@@ -38,7 +38,6 @@ use crate::starlark_defs::builtin_providers::BuiltinConstructor;
 use crate::starlark_defs::builtin_providers::BuiltinProvider;
 use crate::starlark_defs::builtin_providers::BuiltinProviderData;
 use crate::starlark_defs::builtin_providers::BuiltinProviderId;
-use crate::starlark_defs::builtin_providers::not_callable;
 use crate::starlark_defs::util::errorf;
 
 // -------------------------------------------------------------------------------------------
@@ -103,7 +102,7 @@ pub const fn toolchain_info() -> BuiltinProvider {
 pub const fn platform_info() -> BuiltinProvider {
     BuiltinProvider::new(BuiltinProviderData {
         id: PLATFORM_INFO,
-        constructor: BuiltinConstructor::Native(not_callable),
+        constructor: BuiltinConstructor::NotCallable,
     })
 }
 
@@ -111,7 +110,7 @@ pub const fn platform_info() -> BuiltinProvider {
 pub const fn constraint_setting_info() -> BuiltinProvider {
     BuiltinProvider::new(BuiltinProviderData {
         id: CONSTRAINT_SETTING_INFO,
-        constructor: BuiltinConstructor::Native(not_callable),
+        constructor: BuiltinConstructor::NotCallable,
     })
 }
 
@@ -119,7 +118,7 @@ pub const fn constraint_setting_info() -> BuiltinProvider {
 pub const fn constraint_value_info() -> BuiltinProvider {
     BuiltinProvider::new(BuiltinProviderData {
         id: CONSTRAINT_VALUE_INFO,
-        constructor: BuiltinConstructor::Native(not_callable),
+        constructor: BuiltinConstructor::NotCallable,
     })
 }
 
@@ -127,7 +126,7 @@ pub const fn constraint_value_info() -> BuiltinProvider {
 pub const fn toolchain_type_info() -> BuiltinProvider {
     BuiltinProvider::new(BuiltinProviderData {
         id: TOOLCHAIN_TYPE_INFO,
-        constructor: BuiltinConstructor::Native(not_callable),
+        constructor: BuiltinConstructor::NotCallable,
     })
 }
 

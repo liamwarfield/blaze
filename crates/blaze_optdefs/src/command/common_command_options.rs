@@ -929,9 +929,17 @@ mod tests {
         assert_eq!(o.additional_profile_tasks, vec![ProfilerTask::VFS_STAT]);
         assert_eq!(o.configs, vec!["a", "b"]);
         let o = parse::<CommonCommandOptions>(&["--experimental_tool_command_line=my tool"]);
+        let sections = o.tool_command_line.command_line.to_proto().sections;
+        assert_eq!(sections.len(), 1);
         assert_eq!(
-            o.tool_command_line.command_line.sections,
-            vec![vec!["my tool".to_string()]]
+            sections[0].section_type,
+            Some(
+                blaze_protos::command_line::command_line_section::SectionType::ChunkList(
+                    blaze_protos::command_line::ChunkList {
+                        chunk: vec!["my tool".to_string()]
+                    }
+                )
+            )
         );
     }
 }

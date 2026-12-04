@@ -759,6 +759,9 @@ fn attr_value_java_hash_code(value: Option<&AttrValue>) -> i32 {
             d.iter()
                 .map(|(k, v)| k.java_hash_code() ^ list_hash(v.iter().map(|l| l.java_hash_code()))),
         ),
+        AttrValue::StarlarkObject(_) => {
+            unreachable!("an element of `values` is never an attribute's value")
+        }
         AttrValue::License(_)
         | AttrValue::TriState(_)
         | AttrValue::SelectorList(_)

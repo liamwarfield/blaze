@@ -43,11 +43,14 @@ use starlark::values::OwnedFrozenValue;
 pub struct RuleContextForTestingKey {
     pub target_and_configuration: TargetAndConfiguration,
     pub configured_target_key: ConfiguredTargetKey,
+    /// Distinguishes the requests for a fresh rule context (Java builds a new one for each
+    /// `getRuleContextForStarlark`), 0 for `getRuleContext`.
+    pub nonce: u64,
 }
 
 impl PartialEq for RuleContextForTestingKey {
     fn eq(&self, other: &Self) -> bool {
-        self.configured_target_key == other.configured_target_key
+        self.configured_target_key == other.configured_target_key && self.nonce == other.nonce
     }
 }
 
@@ -56,6 +59,7 @@ impl Eq for RuleContextForTestingKey {}
 impl Hash for RuleContextForTestingKey {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.configured_target_key.hash(state);
+        self.nonce.hash(state);
     }
 }
 
@@ -77,7 +81,9 @@ impl Key for RuleContextForTestingKey {
 
 /// The rule context.
 pub struct RuleContextForTestingValue {
-    pub rule_context: Arc<RuleContext>,
+    /// `None` once a caller took it to own it (the fresh rule context of
+    /// `getRuleContextForStarlark`, see `BuildViewTestCase::with_rule_context_eval`).
+    pub rule_context: Mutex<Option<Arc<RuleContext>>>,
 }
 
 /// The analysis services of the harness's current executor (set after each executor is built).
@@ -208,7 +214,7 @@ pub fn register(builder: EvaluatorBuilder, slot: AnalysisServicesSlot) -> Evalua
             .unsafe_build()
             .unwrap_or_else(|e| panic!("InvalidExecGroupException: {e:?}"));
         Ok(Some(RuleContextForTestingValue {
-            rule_context: Arc::new(rule_context),
+            rule_context: Mutex::new(Some(Arc::new(rule_context))),
         }))
     })
 }

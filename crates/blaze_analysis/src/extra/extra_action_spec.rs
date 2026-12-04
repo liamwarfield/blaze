@@ -126,7 +126,6 @@ impl ExtraActionSpec {
             action_to_shadow.get_owner().clone(),
             extra_action_info_file.clone(),
             action_to_shadow.clone(),
-            owning_rule.get_action_key_context().clone(),
         )));
         extra_action_inputs.add(extra_action_info_file.clone());
         proto_outputs.push(extra_action_info_file.clone());

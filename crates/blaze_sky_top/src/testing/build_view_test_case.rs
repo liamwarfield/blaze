@@ -447,6 +447,8 @@ pub struct BuildViewTestCase {
     extra_sky_functions: Option<ExtraSkyFunctions>,
     /// The analysis services of the current executor, for `RULE_CONTEXT_FOR_TESTING`.
     rule_context_services: crate::testing::rule_context_for_testing::AnalysisServicesSlot,
+    /// The nonce of the last fresh rule context (`with_rule_context_eval`).
+    rule_context_nonce: u64,
     /// `BuildViewTestCase.getDefaultVisibility()` (overridable with
     /// [`Self::set_default_visibility`]).
     default_visibility: String,
@@ -533,6 +535,7 @@ impl BuildViewTestCase {
             precomputed_args: Vec::new(),
             extra_sky_functions: None,
             rule_context_services: Default::default(),
+            rule_context_nonce: 0,
             default_visibility: "public".to_string(),
             default_flags: FlagBuilder::default()
                 .with(Flag::PublicVisibility)
@@ -856,13 +859,159 @@ impl BuildViewTestCase {
                 .downcast_ref::<ConfiguredTargetKey>()
                 .expect("ClassCastException: not a ConfiguredTargetKey")
                 .clone(),
+            nonce: 0,
         };
         let result = self.evaluate(&[SkyKey::new(key.clone())], false);
         result
             .get(&key)
             .unwrap_or_else(|| panic!("{:?}", result.error_map()))
             .rule_context
+            .lock()
             .clone()
+            .expect("the rule context of getRuleContext is never taken")
+    }
+
+    /// `createRuleContext(label)` + `BazelEvaluationTestCase` of `StarlarkRuleContextTest`: runs
+    /// `f` with an evaluator in which `ruleContext` is the `ctx` of a fresh rule context of the
+    /// configured target of `label` (Java `new StarlarkRuleContext(getRuleContextForStarlark(
+    /// getConfiguredTarget(label)), null)`), with the .bzl environment's symbols predeclared.
+    /// Panics (Java: the exception `createRuleContext` throws) if the target does not analyze.
+    // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:113 StarlarkRuleContextTest.createRuleContext
+    pub fn with_rule_context_eval<R>(
+        &mut self,
+        label: &str,
+        f: impl for<'v, 'a> FnOnce(&mut blaze_analysis::starlark::testing::RuleContextEval<'v, 'a>) -> R
+        + Send,
+    ) -> R
+    where
+        R: Send,
+    {
+        self.rule_context_eval(label, false, f).0
+    }
+
+    /// [`with_rule_context_eval_registering_actions`](Self::with_rule_context_eval_registering_actions),
+    /// also returning the frozen test module (a value bound with `ev.update(name, v)` is
+    /// `module.get(name)` there).
+    pub fn with_rule_context_eval_frozen<R>(
+        &mut self,
+        label: &str,
+        f: impl for<'v, 'a> FnOnce(&mut blaze_analysis::starlark::testing::RuleContextEval<'v, 'a>) -> R
+        + Send,
+    ) -> (R, starlark::environment::FrozenModule)
+    where
+        R: Send,
+    {
+        let (result, _, frozen) = self.rule_context_eval(label, true, f);
+        (result, frozen.expect("the module is frozen"))
+    }
+
+    /// [`with_rule_context_eval`](Self::with_rule_context_eval), then
+    /// `ruleContext.getRuleContext().getAnalysisEnvironment().getRegisteredActions()`: the actions
+    /// the evaluation registered, built once the test module is frozen (see blaze_analysis
+    /// `starlark::testing::with_rule_context_evaluator_registering_actions`).
+    // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:113 StarlarkRuleContextTest.createRuleContext
+    pub fn with_rule_context_eval_registering_actions<R>(
+        &mut self,
+        label: &str,
+        f: impl for<'v, 'a> FnOnce(&mut blaze_analysis::starlark::testing::RuleContextEval<'v, 'a>) -> R
+        + Send,
+    ) -> (R, Vec<blaze_actions::ActionRef>)
+    where
+        R: Send,
+    {
+        let (result, actions, _) = self.rule_context_eval(label, true, f);
+        (result, actions)
+    }
+
+    fn rule_context_eval<R>(
+        &mut self,
+        label: &str,
+        register_actions: bool,
+        f: impl for<'v, 'a> FnOnce(&mut blaze_analysis::starlark::testing::RuleContextEval<'v, 'a>) -> R
+        + Send,
+    ) -> (
+        R,
+        Vec<blaze_actions::ActionRef>,
+        Option<starlark::environment::FrozenModule>,
+    )
+    where
+        R: Send,
+    {
+        use crate::testing::rule_context_for_testing::RuleContextForTestingKey;
+        let target = self
+            .get_configured_target(label)
+            .unwrap_or_else(|| panic!("no configured target for {label}"));
+        let configuration = self.get_configuration(&target);
+        let rule_target = self
+            .get_target(&target.get_label().to_string())
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        self.rule_context_nonce += 1;
+        let key = RuleContextForTestingKey {
+            target_and_configuration:
+                blaze_sky_analysis::producers::errors::TargetAndConfiguration::new(
+                    rule_target,
+                    configuration,
+                ),
+            configured_target_key: target
+                .unwrap_if_merged()
+                .get_lookup_key()
+                .0
+                .as_any()
+                .downcast_ref::<ConfiguredTargetKey>()
+                .expect("ClassCastException: not a ConfiguredTargetKey")
+                .clone(),
+            nonce: self.rule_context_nonce,
+        };
+        let result = self.evaluate(&[SkyKey::new(key.clone())], false);
+        let rule_context = result
+            .get(&key)
+            .unwrap_or_else(|| panic!("{:?}", result.error_map()))
+            .rule_context
+            .lock()
+            .take()
+            .expect("a fresh rule context");
+        drop(result);
+        let mut rule_context = Arc::try_unwrap(rule_context)
+            .unwrap_or_else(|_| panic!("the fresh rule context is shared"));
+        let predeclared = Self::bzl_predeclared();
+        // Starlark evaluation needs a large native stack.
+        blaze_starlark::eval::run_on_evaluation_thread(|| {
+            let (result, frozen) = if register_actions {
+                let (result, frozen) =
+                    blaze_analysis::starlark::testing::with_rule_context_evaluator_registering_actions(
+                        &mut rule_context,
+                        &predeclared,
+                        f,
+                    );
+                (result, Some(frozen))
+            } else {
+                let result = blaze_analysis::starlark::testing::with_rule_context_evaluator(
+                    &mut rule_context,
+                    &predeclared,
+                    f,
+                );
+                (result, None)
+            };
+            let actions = rule_context
+                .get_analysis_environment()
+                .get_registered_actions();
+            (result, actions, frozen)
+        })
+    }
+
+    /// The symbols of the .bzl environment (Java: the predeclared names of the
+    /// `BazelEvaluationTestCase` thread), as the executor's `BazelStarlarkEnvironment` has them
+    /// before builtins injection.
+    fn bzl_predeclared() -> Vec<(String, starlark::values::OwnedFrozenValue)> {
+        let rule_class_provider = blaze_packages::native_rules::RuleClassProvider::create_bazel();
+        let env = blaze_rules::bazel_environment::bazel_starlark_environment_with(
+            &rule_class_provider,
+            &blaze_repo_rules::registration::add_repository_module_toplevels,
+        );
+        env.get_uninjected_build_bzl_env()
+            .iter()
+            .map(|(name, entry)| (name.clone(), entry.value.clone()))
+            .collect()
     }
 
     /// `skyframeExecutor.injectExtraPrecomputedValues(values)`.

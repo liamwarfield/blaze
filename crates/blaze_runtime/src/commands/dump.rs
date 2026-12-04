@@ -368,10 +368,11 @@ fn dump_action_cache(env: &CommandEnvironment, out: &mut PrintStream) -> bool {
     let reporter = env.get_reporter();
     // env.getBlazeWorkspace().getOrLoadPersistentActionCache(reporter).
     // Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:387 BlazeWorkspace.getOrLoadPersistentActionCache
-    match blaze_buildtool::buildtool::execution_tool::get_or_load_persistent_action_cache(
-        env.get_output_base(),
-        reporter.as_ref(),
-    ) {
+    match env
+        .get_blaze_workspace()
+        .persistent_action_cache()
+        .get_or_load(env.get_output_base(), reporter.as_ref())
+    {
         Ok(cache) => {
             cache.dump(out);
             true
@@ -484,7 +485,9 @@ pub(crate) fn get_skyframe_stats(evaluator: &Evaluator) -> (Vec<SkyKeyStats>, Ve
         if let Some(ct_value) = value.downcast_ref::<ConfiguredTargetValue>() {
             // value instanceof RuleConfiguredTargetValue: configuredTarget instanceof
             // RuleConfiguredTarget.
-            if let ConfiguredTarget::Rule(_) = ct_value.get_configured_target() {
+            // A cleared value's configured target is null (not an instance of
+            // RuleConfiguredTarget).
+            if let Some(ConfiguredTarget::Rule(_)) = ct_value.get_configured_target_or_null() {
                 let rule_class_id = match ct_value.get_target() {
                     Some(blaze_packages::target::Target::Rule(rule)) => {
                         rule.get_rule_class_object().get_rule_class_id().clone()
@@ -509,9 +512,12 @@ pub(crate) fn get_skyframe_stats(evaluator: &Evaluator) -> (Vec<SkyKeyStats>, Ve
             let aspect_value = value
                 .downcast_ref::<blaze_analysis::aspect_value::AspectValue>()
                 .expect("ClassCastException: AspectValue");
-            // PORT: Blaze's AspectValue is never cleared (no --discard_analysis_cache
-            // clearing of aspects), so `isCleared()` is false.
-            let aspect_class = aspect_value.get_aspect().get_aspect_class();
+            // Aspect can't be retrieved from the value, move on.
+            if aspect_value.is_cleared() {
+                continue;
+            }
+            let aspect = aspect_value.get_aspect();
+            let aspect_class = aspect.get_aspect_class();
             let aspect_key = aspect_class.get_key();
             aspect_stats
                 .entry(aspect_key.clone())

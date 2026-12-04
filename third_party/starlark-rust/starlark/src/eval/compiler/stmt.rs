@@ -296,7 +296,8 @@ impl StmtsCompiled {
                 Self::if_stmt(expr.span, x, StmtsCompiled::empty(), Self::expr(y))
             }
             expr => {
-                if let Some(t) = expr.as_type() {
+                // BLAZE PATCH 0083: `type(x)` for effect stays a call (Java calls it).
+                if let Some(t) = expr.as_type().filter(|_| false) { // BLAZE PATCH 0083
                     StmtsCompiled::expr(t.clone())
                 } else {
                     StmtsCompiled::one(IrSpanned {

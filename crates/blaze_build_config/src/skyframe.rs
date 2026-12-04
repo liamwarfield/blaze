@@ -4,8 +4,10 @@
 //! `PlatformMappingValue`), and the top-level configuration creation of `SkyframeExecutor`
 //! (`setBaselineConfiguration`, `createConfiguration`, `getConfiguration`).
 
+use std::cell::RefCell;
 use std::fmt;
 use std::hash::{Hash, Hasher};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use blaze_cmdline::{Label, RepositoryMapping};
@@ -14,6 +16,7 @@ use blaze_optdefs::fragment::core_options::{CoreOptions, CoreOptionsOutputDirect
 use blaze_optdefs::fragment::platform_mapping_key::PlatformMappingKey;
 use blaze_optdefs::fragment::platform_options::PlatformOptions;
 use blaze_options::{Foreign, OptionsParsingException};
+use blaze_skyframe::state::Driver;
 use blaze_skyframe::{
     ComputeError, ComputeResult, Environment, EvaluationContext, EvaluatorBuilder,
     FunctionHermeticity, Key, SkyError, SkyFunctionException, SkyFunctionName, SkyKey, SkyValue,
@@ -29,9 +32,13 @@ use blaze_vfs::{Path, RootedPath};
 use indexmap::IndexMap;
 
 use crate::build_configuration_key::{BuildConfigurationKey, BuildConfigurationKeyValueKey};
+use crate::build_configuration_key_producer::{
+    BuildConfigurationKeyErrorSink, BuildConfigurationKeyMapProducer,
+    BuildConfigurationKeyMapResultSink,
+};
 use crate::build_configuration_value::{BuildConfigurationValue, GlobalStateProvider};
 use crate::build_options::{BuildOptions, ScopeDefinition, ScopeType, StarlarkOptionValue};
-use crate::build_options_scope_value::{BuildOptionsScopeKey, BuildOptionsScopeValue};
+use crate::build_options_scope_value::BuildOptionsScopeValue;
 use crate::fragment::{FragmentFactory, InvalidConfigurationException};
 use crate::output_directories::ConfigDirectories;
 use crate::parsed_flags::{ParsedFlagsKey, ParsedFlagsValue};
@@ -167,7 +174,7 @@ impl PlatformMappingValue {
 
     /// The value without a mapping file: `new PlatformMappingValue(ImmutableMap.of(),
     /// ImmutableMap.of(), ImmutableSet.of())`.
-    // Java: com/google/devtools/build/lib/skyframe/config/PlatformMappingFunction.java:135 PlatformMappingFunction.compute
+    // Java: com/google/devtools/build/lib/skyframe/config/PlatformMappingFunction.java:70 PlatformMappingFunction.compute
     pub fn empty() -> Self {
         PlatformMappingValue {
             has_options_classes: false,
@@ -512,18 +519,11 @@ fn compute_platform_mapping(
     ))
 }
 
+/// The key of the one option set `BuildConfigurationKeyFunction` hands to its map producer.
+// Java: com/google/devtools/build/lib/skyframe/config/BuildConfigurationKeyFunction.java:38 BuildConfigurationKeyFunction.BUILD_OPTIONS_MAP_SINGLETON_KEY
+const BUILD_OPTIONS_MAP_SINGLETON_KEY: &str = "key";
+
 // Java: com/google/devtools/build/lib/skyframe/config/BuildConfigurationKeyFunction.java:42 BuildConfigurationKeyFunction.compute
-/// Delegates to `BuildConfigurationKeyProducer` ([`build_configuration_key_producer`]).
-///
-/// PORT: Java's `Sink` collects the producer's result or error and `checkErrors` rethrows the
-/// error; here the producer returns it, so the sink's methods are the producer's return value.
-// Java: com/google/devtools/build/lib/skyframe/config/BuildConfigurationKeyFunction.java:87 BuildConfigurationKeyFunction.Sink.acceptBuildOptionsScopeFunctionError
-// Java: com/google/devtools/build/lib/skyframe/config/BuildConfigurationKeyFunction.java:92 BuildConfigurationKeyFunction.Sink.acceptOptionsParsingError
-// Java: com/google/devtools/build/lib/skyframe/config/BuildConfigurationKeyFunction.java:97 BuildConfigurationKeyFunction.Sink.acceptPlatformMappingError
-// Java: com/google/devtools/build/lib/skyframe/config/BuildConfigurationKeyFunction.java:102 BuildConfigurationKeyFunction.Sink.acceptPlatformFlagsError
-// Java: com/google/devtools/build/lib/skyframe/config/BuildConfigurationKeyFunction.java:107 BuildConfigurationKeyFunction.Sink.acceptTransitionedConfigurations
-// Java: com/google/devtools/build/lib/skyframe/config/BuildConfigurationKeyFunction.java:112 BuildConfigurationKeyFunction.Sink.checkErrors
-// Java: com/google/devtools/build/lib/skyframe/config/BuildConfigurationKeyFunction.java:132 BuildConfigurationKeyFunction.Sink.getKey
 // Java: com/google/devtools/build/lib/skyframe/config/BuildConfigurationKeyValue.java:90 BuildConfigurationKeyValue.create
 // Java: com/google/devtools/build/lib/skyframe/config/BuildConfigurationKeyValue.java:100 BuildConfigurationKeyValue.buildConfigurationKey
 // PORT: skipped, the value is the BuildConfigurationKey itself (Key::Value), which has its own equals, hashCode and toString: BuildConfigurationKeyValue.<init>, BuildConfigurationKeyValue.hashCode, BuildConfigurationKeyValue.toString
@@ -534,92 +534,120 @@ fn compute_build_configuration_key(
     build_configuration_key_producer(key.build_options(), key.producer_label(), env)
 }
 
-/// `BuildConfigurationKeyProducer`: the configuration key of one `BuildOptions`, with the
-/// platform-based flags or the platform mapping and the scopes applied. The producer's steps run
-/// in order in the caller's environment, so the caller depends on what they look up (PLATFORM,
-/// PLATFORM_MAPPING, BUILD_OPTIONS_SCOPE, BASELINE_CONFIGURATION), as Java's state machine makes
-/// the configured target that drives it depend on them. `Ok(None)` is "a Skyframe restart is
-/// needed" (or the producer's "Error.": DONE after a missing value).
+/// `BuildConfigurationKeyFunction.compute` for `options`: drives a
+/// `BuildConfigurationKeyMapProducer` over the one option set in `env` and throws the error its
+/// sink collected, as a persistent `SkyFunctionException` of that cause
+/// (`BuildConfigurationKeyFunctionException`). `Ok(None)`: the driver is not complete.
 ///
-/// Errors are thrown as `BuildConfigurationKeyFunction` throws them (a persistent
-/// `SkyFunctionException` whose cause is a [`ConfigurationError`], or the PLATFORM function's
-/// `InvalidPlatformException`); the analysis producers (blaze_sky_analysis `transition_applier`)
-/// catch them from the returned error and hand them to their sinks, as Java's
-/// `BuildConfigurationKeyProducer.ResultSink` does.
-// Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyProducer.java:122 BuildConfigurationKeyProducer.step
+/// `label` is the producer's label: `BuildConfigurationKeyFunction` passes null; Blaze carries the
+/// label of the analysis producers in the key (`BuildConfigurationKeyValueKey::producer_label`).
 pub fn build_configuration_key_producer(
     options: &Arc<BuildOptions>,
     label: Option<&Label>,
     env: &mut Environment<'_>,
 ) -> Result<Option<BuildConfigurationKey>, ComputeError> {
-    // Short-circuit if there are no platform options.
-    let Some(platform_options) = options.get::<PlatformOptions>() else {
-        return find_build_options_scopes(options.clone(), label, env);
+    let sink = Rc::new(BuildConfigurationKeyFunctionSink::default());
+    let platforms = client(env).platforms.clone();
+    let complete = {
+        let mut driver = Driver::new(BuildConfigurationKeyMapProducer::new(
+            sink.clone(),
+            /* run_after= */ None,
+            IndexMap::from([(BUILD_OPTIONS_MAP_SINGLETON_KEY.to_owned(), options.clone())]),
+            label.cloned(),
+            platforms,
+        ));
+        driver.drive(env)?
     };
+    sink.check_errors()?;
+    if !complete {
+        return Ok(None);
+    }
+    Ok(Some(sink.get_key()))
+}
 
-    let target_platforms = &platform_options.platforms;
-    if target_platforms.len() == 1 {
-        // TODO: https://github.com/bazelbuild/bazel/issues/19807 - We define this flag to only
-        //  use the first value and ignore any subsequent ones.
-        let platform_key = PlatformValueKey {
-            platform_label: target_platforms[0].0.clone(),
-            flag_alias_mappings: options
-                .get::<CoreOptions>()
-                .expect("CoreOptions")
-                .get_command_line_flag_aliases(),
-        };
-        // Java: com/google/devtools/build/lib/analysis/producers/PlatformProducer.java:61 PlatformProducer.step
-        // `tasks.lookUp(key, InvalidPlatformException.class, OptionsParsingException.class,
-        // this)`: an InvalidPlatformException goes to the sink (acceptPlatformFlagsError),
-        // `Sink.checkErrors` rethrows it and BuildConfigurationKeyFunction throws it as its own
-        // BuildConfigurationKeyFunctionException.
-        // PORT: InvalidPlatformException is `blaze_analysis::toolchains::ToolchainException`,
-        // which this crate cannot name; the PLATFORM provider recognizes it
-        // (`PlatformValueProvider::catch_invalid_platform_exception`) and the same exception is
-        // rethrown here.
-        // An OptionsParsingException of PLATFORM (the PARSED_FLAGS error of the platform's
-        // `flags`, which PlatformFunction does not catch) goes to the sink as well
-        // (acceptOptionsParsingError) and is rethrown the same way.
-        let platforms = client(env).platforms.clone();
-        let target_platform_value =
-            match env.get_value_or_throw_with(platform_key, |e: &SkyError| {
-                platforms.catch_invalid_platform_exception(e).or_else(|| {
-                    e.downcast_ref::<OptionsParsingException>()
-                        .map(|_| e.clone())
-                })
-            })? {
-                Ok(Some(target_platform_value)) => target_platform_value,
-                // Java: BuildConfigurationKeyProducer.checkTargetPlatformFlags, "Error.": DONE.
-                Ok(None) => return Ok(None),
-                // Java: com/google/devtools/build/lib/skyframe/config/BuildConfigurationKeyFunction.java:42 BuildConfigurationKeyFunction.compute
-                // `throw new BuildConfigurationKeyFunctionException(e)` (Transience.PERSISTENT).
-                // PORT: the four constructors differ only in the cause's type; each is a
-                // persistent SkyFunctionException of its cause, as here.
-                // Java: com/google/devtools/build/lib/skyframe/config/BuildConfigurationKeyFunction.java:143 BuildConfigurationKeyFunction.BuildConfigurationKeyFunctionException.<init>
-                // Java: com/google/devtools/build/lib/skyframe/config/BuildConfigurationKeyFunction.java:147 BuildConfigurationKeyFunction.BuildConfigurationKeyFunctionException.<init>
-                // Java: com/google/devtools/build/lib/skyframe/config/BuildConfigurationKeyFunction.java:152 BuildConfigurationKeyFunction.BuildConfigurationKeyFunctionException.<init>
-                // Java: com/google/devtools/build/lib/skyframe/config/BuildConfigurationKeyFunction.java:157 BuildConfigurationKeyFunction.BuildConfigurationKeyFunctionException.<init>
-                Err(invalid_platform_exception) => {
-                    return Err(SkyFunctionException::from_cause(
-                        invalid_platform_exception,
-                        Transience::Persistent,
-                    )
-                    .into());
-                }
-            };
-        // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyProducer.java:152 BuildConfigurationKeyProducer.checkTargetPlatformFlags
-        match &target_platform_value.parsed_flags {
-            Some(parsed_flags) => {
-                let post_platform_processed_options =
-                    parsed_flags.merge_with(options).get_options().clone();
-                return find_build_options_scopes(post_platform_processed_options, label, env);
-            }
-            None => {}
+/// Java `BuildConfigurationKeyFunction.Sink`.
+// Java: com/google/devtools/build/lib/skyframe/config/BuildConfigurationKeyFunction.java:79 BuildConfigurationKeyFunction.Sink
+#[derive(Default)]
+struct BuildConfigurationKeyFunctionSink {
+    transitioned_options: RefCell<Option<IndexMap<String, BuildConfigurationKey>>>,
+    options_parsing_exception: RefCell<Option<OptionsParsingException>>,
+    platform_mapping_exception: RefCell<Option<String>>,
+    invalid_platform_exception: RefCell<Option<SkyError>>,
+    build_options_scope_function_exception: RefCell<Option<SkyError>>,
+}
+
+impl BuildConfigurationKeyErrorSink for BuildConfigurationKeyFunctionSink {
+    // Java: com/google/devtools/build/lib/skyframe/config/BuildConfigurationKeyFunction.java:92 BuildConfigurationKeyFunction.Sink.acceptOptionsParsingError
+    fn accept_options_parsing_error(&self, e: OptionsParsingException) {
+        *self.options_parsing_exception.borrow_mut() = Some(e);
+    }
+
+    // Java: com/google/devtools/build/lib/skyframe/config/BuildConfigurationKeyFunction.java:97 BuildConfigurationKeyFunction.Sink.acceptPlatformMappingError
+    fn accept_platform_mapping_error(&self, e: String) {
+        *self.platform_mapping_exception.borrow_mut() = Some(e);
+    }
+
+    // Java: com/google/devtools/build/lib/skyframe/config/BuildConfigurationKeyFunction.java:102 BuildConfigurationKeyFunction.Sink.acceptPlatformFlagsError
+    fn accept_platform_flags_error(&self, e: SkyError) {
+        *self.invalid_platform_exception.borrow_mut() = Some(e);
+    }
+
+    // Java: com/google/devtools/build/lib/skyframe/config/BuildConfigurationKeyFunction.java:87 BuildConfigurationKeyFunction.Sink.acceptBuildOptionsScopeFunctionError
+    fn accept_build_options_scope_function_error(&self, e: SkyError) {
+        *self.build_options_scope_function_exception.borrow_mut() = Some(e);
+    }
+}
+
+impl BuildConfigurationKeyMapResultSink for BuildConfigurationKeyFunctionSink {
+    // Java: com/google/devtools/build/lib/skyframe/config/BuildConfigurationKeyFunction.java:107 BuildConfigurationKeyFunction.Sink.acceptTransitionedConfigurations
+    fn accept_transitioned_configurations(
+        &self,
+        transitioned_options: IndexMap<String, BuildConfigurationKey>,
+    ) {
+        *self.transitioned_options.borrow_mut() = Some(transitioned_options);
+    }
+}
+
+impl BuildConfigurationKeyFunctionSink {
+    /// Throws the collected error (in Java's order), as `compute` rethrows it:
+    /// `throw new BuildConfigurationKeyFunctionException(e)` (Transience.PERSISTENT).
+    // Java: com/google/devtools/build/lib/skyframe/config/BuildConfigurationKeyFunction.java:112 BuildConfigurationKeyFunction.Sink.checkErrors
+    // Java: com/google/devtools/build/lib/skyframe/config/BuildConfigurationKeyFunction.java:143 BuildConfigurationKeyFunction.BuildConfigurationKeyFunctionException.<init>
+    // Java: com/google/devtools/build/lib/skyframe/config/BuildConfigurationKeyFunction.java:147 BuildConfigurationKeyFunction.BuildConfigurationKeyFunctionException.<init>
+    // Java: com/google/devtools/build/lib/skyframe/config/BuildConfigurationKeyFunction.java:152 BuildConfigurationKeyFunction.BuildConfigurationKeyFunctionException.<init>
+    // Java: com/google/devtools/build/lib/skyframe/config/BuildConfigurationKeyFunction.java:157 BuildConfigurationKeyFunction.BuildConfigurationKeyFunctionException.<init>
+    fn check_errors(&self) -> Result<(), ComputeError> {
+        if let Some(e) = self.options_parsing_exception.borrow_mut().take() {
+            return Err(persistent(ConfigurationError::OptionsParsing(e)));
         }
-        merge_from_platform_mapping(options, label, env)
-    } else {
-        blaze_util::check_state!(target_platforms.is_empty());
-        merge_from_platform_mapping(options, label, env)
+        if let Some(e) = self.platform_mapping_exception.borrow_mut().take() {
+            return Err(persistent(ConfigurationError::PlatformMapping(e)));
+        }
+        // PORT: InvalidPlatformException (blaze_analysis `ToolchainException`) and
+        // BuildOptionsScopeFunctionException are the delivered SkyErrors; the function throws the
+        // same cause again.
+        if let Some(e) = self.invalid_platform_exception.borrow_mut().take() {
+            return Err(SkyFunctionException::from_cause(e, Transience::Persistent).into());
+        }
+        if let Some(e) = self
+            .build_options_scope_function_exception
+            .borrow_mut()
+            .take()
+        {
+            return Err(SkyFunctionException::from_cause(e, Transience::Persistent).into());
+        }
+        Ok(())
+    }
+
+    // Java: com/google/devtools/build/lib/skyframe/config/BuildConfigurationKeyFunction.java:132 BuildConfigurationKeyFunction.Sink.getKey
+    fn get_key(&self) -> BuildConfigurationKey {
+        match &*self.transitioned_options.borrow() {
+            Some(transitioned_options) => transitioned_options
+                .get(BUILD_OPTIONS_MAP_SINGLETON_KEY)
+                .expect("the singleton key")
+                .clone(),
+            None => panic!("IllegalStateException: No exceptions or result value found"),
+        }
     }
 }
 
@@ -1003,172 +1031,6 @@ fn read_flags(it: &mut LineIterator) -> Result<Vec<String>, PlatformMappingParsi
     Ok(flags)
 }
 
-// Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyProducer.java:209 BuildConfigurationKeyProducer.mergeFromPlatformMapping
-fn merge_from_platform_mapping(
-    options: &Arc<BuildOptions>,
-    label: Option<&Label>,
-    env: &mut Environment<'_>,
-) -> Result<Option<BuildConfigurationKey>, ComputeError> {
-    let mapping_key = PlatformMappingSkyKey(
-        options
-            .get::<PlatformOptions>()
-            .unwrap()
-            .platform_mapping_key
-            .clone(),
-    );
-    // Java: tasks.lookUp(platformMappingKey, PlatformMappingException.class, this).
-    let platform_mapping_value = match env.get_value_or_throw_with(mapping_key, |e| {
-        e.downcast_ref::<ConfigurationError>()
-            .filter(|c| matches!(c, ConfigurationError::PlatformMapping(_)))
-            .cloned()
-    })? {
-        Ok(Some(v)) => v,
-        // Java: BuildConfigurationKeyProducer.applyPlatformMapping, "Error.": DONE.
-        Ok(None) => return Ok(None),
-        // Java: sink.acceptPlatformMappingError(exception); Sink.checkErrors rethrows it as a
-        // BuildConfigurationKeyFunctionException.
-        Err(e) => return Err(persistent(e)),
-    };
-    // Java: BuildConfigurationKeyProducer.applyPlatformMapping
-    match platform_mapping_value.map(options) {
-        Ok(key) => find_build_options_scopes(key.get_options().clone(), label, env),
-        Err(e) => Err(persistent(ConfigurationError::OptionsParsing(e))),
-    }
-}
-
-// Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyProducer.java:170 BuildConfigurationKeyProducer.findBuildOptionsScopes
-/// Performs a lookup for `BuildOptionsScopeValue` via `BuildOptionsScopeFunction` given
-/// `post_platform_processed_options`. This is only done if there are any flag that has
-/// `ScopeType.PROJECT` or its `ScopeType` is not yet resolved.
-fn find_build_options_scopes(
-    post_platform_processed_options: Arc<BuildOptions>,
-    label: Option<&Label>,
-    env: &mut Environment<'_>,
-) -> Result<Option<BuildConfigurationKey>, ComputeError> {
-    // including platform-based flags in skykey for scopes lookUp
-    if post_platform_processed_options
-        .get_starlark_options()
-        .is_empty()
-    {
-        return possibly_apply_scopes(env, post_platform_processed_options, None, label);
-    }
-
-    // the list of flags that are either project scoped or their scopes are not yet resolved.
-    // Lookup via BuildOptionsScopeFunction will be done for these flags
-    let mut flags_with_incomplete_scope_info: Vec<Label> = Vec::new();
-    for key in post_platform_processed_options
-        .get_starlark_options()
-        .keys()
-    {
-        let scope_type = post_platform_processed_options
-            .get_scope_type_map()
-            .get(key);
-        // scope is null is applicable for cases where a transition applies starlark flags that
-        // are not already part of the baseline configuration.
-        if scope_type.is_none() || scope_type == Some(&ScopeType::PROJECT) {
-            flags_with_incomplete_scope_info.push(key.clone());
-        }
-    }
-
-    // if flagsWithIncompleteScopeInfo is empty, we do not need to do any further lookUp for the
-    // ScopeType and ScopeDefinition
-    if flags_with_incomplete_scope_info.is_empty() {
-        return possibly_apply_scopes(env, post_platform_processed_options, None, label);
-    }
-
-    let build_options_scope_value_key = BuildOptionsScopeKey::create(
-        post_platform_processed_options.clone(),
-        flags_with_incomplete_scope_info,
-    );
-    // Java: tasks.lookUp(buildOptionsScopeValueKey, (Consumer<SkyValue>) this): an error of the
-    // lookup is this node's error.
-    let Some(build_options_scope_value) = env.get_value(build_options_scope_value_key)? else {
-        return Ok(None);
-    };
-    possibly_apply_scopes(
-        env,
-        post_platform_processed_options,
-        Some(build_options_scope_value),
-        label,
-    )
-}
-
-// Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyProducer.java:268 BuildConfigurationKeyProducer.possiblyApplyScopes
-fn possibly_apply_scopes(
-    env: &mut Environment<'_>,
-    post_platform_processed_options: Arc<BuildOptions>,
-    build_options_scope_value: Option<Arc<BuildOptionsScopeValue>>,
-    label: Option<&Label>,
-) -> Result<Option<BuildConfigurationKey>, ComputeError> {
-    // This is not the same as null associated with Skyframe lookUp. This happens when scoping
-    // logic is not enabled. This means the lookup via BuildOptionsScopesFunction was not
-    // performed.
-    let Some(build_options_scope_value) = build_options_scope_value else {
-        return finish_configuration_key_processing(post_platform_processed_options);
-    };
-    if post_platform_processed_options
-        .get_starlark_options()
-        .is_empty()
-    {
-        return finish_configuration_key_processing(post_platform_processed_options);
-    }
-
-    let should_apply_scopes = build_options_scope_value
-        .get_fully_resolved_scopes()
-        .values()
-        .any(|scope| scope.get_scope_type() == ScopeType::PROJECT);
-
-    if !should_apply_scopes {
-        return finish_configuration_key_processing(
-            build_options_scope_value
-                .get_resolved_build_options_with_scope_types()
-                .clone(),
-        );
-    }
-
-    // TODO: b/390669368 - The same performance issue still exists if we reach this point.
-    // Java: tasks.lookUp(PrecomputedValue.BASELINE_CONFIGURATION.getKey(), ...)
-    let Some(baseline_configuration) = BASELINE_CONFIGURATION.get(env)? else {
-        return Ok(None);
-    };
-    let baseline_configuration: Arc<BuildOptions> = (*baseline_configuration).clone();
-    // BuildConfigurationKeyFunction passes a null label; the analysis producers
-    // (BuildConfigurationKeyMapProducer) pass the target's label, which Blaze carries in the
-    // request (`BuildConfigurationKeyValueKey::producer_label`).
-    apply_scopes(&build_options_scope_value, &baseline_configuration, label)
-}
-
-// Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyProducer.java:292 BuildConfigurationKeyProducer.applyScopes
-fn apply_scopes(
-    build_options_scope_value: &BuildOptionsScopeValue,
-    baseline_configuration: &Arc<BuildOptions>,
-    label: Option<&Label>,
-) -> Result<Option<BuildConfigurationKey>, ComputeError> {
-    let resolved = build_options_scope_value.get_resolved_build_options_with_scope_types();
-    // baselineConfiguration.getStarlarkOptions().equals(resolved.getStarlarkOptions())
-    let baseline_starlark_options = baseline_configuration.get_starlark_options();
-    let resolved_starlark_options = resolved.get_starlark_options();
-    let starlark_options_equal = baseline_starlark_options.len() == resolved_starlark_options.len()
-        && resolved_starlark_options.iter().all(|(key, value)| {
-            baseline_starlark_options
-                .get(key)
-                .is_some_and(|baseline_value| baseline_value.java_equals(value))
-        });
-    let final_build_options = if starlark_options_equal {
-        resolved.clone()
-    } else {
-        reset_flags(build_options_scope_value, baseline_configuration, label)
-    };
-    finish_configuration_key_processing(final_build_options)
-}
-
-// Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyProducer.java:301 BuildConfigurationKeyProducer.finishConfigurationKeyProcessing
-fn finish_configuration_key_processing(
-    final_build_options: Arc<BuildOptions>,
-) -> Result<Option<BuildConfigurationKey>, ComputeError> {
-    Ok(Some(BuildConfigurationKey::create(final_build_options)))
-}
-
 // Java: com/google/devtools/build/lib/analysis/producers/BuildConfigurationKeyProducer.java:320 BuildConfigurationKeyProducer.resetFlags
 /// If a flag is considered to be out of scope, resetFlags does either of the following:
 ///
@@ -1180,7 +1042,7 @@ fn finish_configuration_key_processing(
 ///
 /// This method returns the final `BuildOptions` after scoping is applied and the object only has
 /// the `Scope.ScopeType` information for all starlark flags.
-fn reset_flags(
+pub(crate) fn reset_flags(
     build_options_scope_value: &BuildOptionsScopeValue,
     baseline_configuration: &Arc<BuildOptions>,
     label: Option<&Label>,

@@ -124,6 +124,10 @@ pub struct BlazeWorkspace {
     /// Java `skyframeExecutor`: what of it outlives a command (the kept graph and its sync
     /// state, see `blaze_sky_top::incremental`).
     incremental_state: std::sync::Arc<blaze_sky_top::incremental::SkyframeIncrementalState>,
+    /// Java `actionCache`: the action cache held between commands.
+    // Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:99 BlazeWorkspace.actionCache
+    persistent_action_cache:
+        std::sync::Arc<blaze_buildtool::buildtool::execution_tool::PersistentActionCacheHolder>,
     /// Java `workspaceStatusActionFactory` (handed to the server's Skyframe executor); `None`
     /// is `BazelWorkspaceStatusModule`'s, see [`WorkspaceBuilder`].
     workspace_status_action_factory: Option<
@@ -143,6 +147,9 @@ impl BlazeWorkspace {
         let syscall_cache = builder.syscall_cache;
         let ws = BlazeWorkspace {
             directories,
+            persistent_action_cache: std::sync::Arc::new(
+                blaze_buildtool::buildtool::execution_tool::PersistentActionCacheHolder::new(),
+            ),
             workspace_status_action_factory: builder.workspace_status_action_factory,
             // PORT: Blaze-only (decision D6): `BLAZE_INCREMENTAL` of the server's environment.
             incremental_state: std::sync::Arc::new(
@@ -223,6 +230,15 @@ impl BlazeWorkspace {
 
     /// The Skyframe state that outlives a command.
     // Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:205 BlazeWorkspace.getSkyframeExecutor
+    /// The workspace's in-memory action cache (`actionCache`, with
+    /// `getPersistentActionCache` and `getOrLoadPersistentActionCache`).
+    pub fn persistent_action_cache(
+        &self,
+    ) -> &std::sync::Arc<blaze_buildtool::buildtool::execution_tool::PersistentActionCacheHolder>
+    {
+        &self.persistent_action_cache
+    }
+
     pub fn get_incremental_state(
         &self,
     ) -> &std::sync::Arc<blaze_sky_top::incremental::SkyframeIncrementalState> {
@@ -239,7 +255,7 @@ impl BlazeWorkspace {
     // Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:371 BlazeWorkspace.clearCaches
     pub fn clear_caches(&self) -> std::io::Result<()> {
         // if (actionCache != null) actionCache.clear(); actionCache = null;
-        blaze_buildtool::buildtool::execution_tool::clear_persistent_action_cache();
+        self.persistent_action_cache.clear();
         self.get_action_cache_directory().delete_tree()?;
         self.get_corrupted_action_cache_directory().delete_tree()?;
         self.get_action_cache_tmp_directory().delete_tree()?;

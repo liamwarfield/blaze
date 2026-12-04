@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+"""Compares the Skyframe dep groups (requests, in order) of chosen nodes between the oracle and
+Blaze. See `compare help`."""
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+USAGE = """\
+usage: scripts/deps-groups/compare <workspace-template> [--blaze <binary>] [--work <dir>]
+                                   [--node <regex>]... [--flag <startup-or-command-flag>]...
+                                   [--pre <command line>]... [--touch <path>]...
+                                   [--] <command> [<args>...]
+       scripts/deps-groups/compare help
+
+Copies <workspace-template> (bazel-* links left out) to <work>/ws (default work dir
+~/.cache/blaze/work/deps-groups), then, for the oracle and for Blaze (default
+target/debug/blaze), runs in ONE systemd unit (a unit's end stops its server; Blaze with BLAZE_SERVER_MODE=daemon):
+
+  <binary> --output_user_root=<work>/ur-<side> --max_idle_secs=60 <command> --jobs=4 <args>
+  <binary> ... dump --skyframe=deps        (kept as <work>/deps-<side>.txt)
+  <binary> ... shutdown
+
+(default command: cquery "deps(//pkg:top)"), each --pre command line (split on blanks; --jobs=4
+and the --flag flags added) running first, in the same server; after them each --touch path
+(relative to the workspace) gets a comment line appended, so that the measured command
+re-evaluates the nodes that depend on it while their other deps are done. Both sides use the same workspace path, so keys
+that name it are equal. For each node of the oracle's dump whose key line matches a --node
+regex (default: every CONFIGURED_TARGET node), prints the unified diff of its groups, one group
+per line ("[k1, k2, ...]"), after these normalizations: a PLATFORM key's flag alias map is
+elided ("flagAliasMappings={...}") and a BUILD_OPTIONS_SCOPE key's identity hash is dropped.
+A node only one side has is reported. Exit 0 when every compared node is equal, 1 otherwise.
+
+Each side runs in its own `systemd-run --user --collect --wait -p MemoryMax=12G
+-p MemorySwapMax=0` unit, started by this tool; do not wrap it in another one.
+"""
+
+ORACLE = os.path.expanduser("~/.cache/blaze/oracle/bazel-9.3.2-linux-x86_64")
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def run_side(binary, work, side, command, pre, touch):
+    ur = os.path.join(work, "ur-" + side)
+    out = os.path.join(work, "deps-" + side + ".txt")
+    log = os.path.join(work, "log-" + side + ".txt")
+    if os.path.exists(log):
+        os.remove(log)
+    base = [binary, "--output_user_root=" + ur, "--max_idle_secs=60"]
+    q = lambda args: " ".join("'" + a.replace("'", "'\\''") + "'" for a in args)
+    script = "".join(f"{q(base + p)} >> {q([log])} 2>&1; " for p in pre) + "".join(
+        f"echo '# touched' >> {q([t])}; " for t in touch
+    ) + (
+        f"{q(base + command)} >> {q([log])} 2>&1; "
+        f"{q(base + ['dump', '--skyframe=deps'])} > {q([out])} 2>/dev/null; "
+        f"{q(base + ['shutdown'])} >/dev/null 2>&1"
+    )
+    subprocess.run(
+        [
+            "systemd-run", "--user", "--collect", "--wait", "--quiet",
+            "-p", "MemoryMax=12G", "-p", "MemorySwapMax=0",
+            "--working-directory=" + os.path.join(work, "ws"),
+            "--setenv=HOME=" + os.environ["HOME"],
+            # Blaze keeps its graph between commands only as a daemon.
+            "--setenv=BLAZE_SERVER_MODE=daemon",
+            "/bin/sh", "-c", script,
+        ],
+        check=True,
+    )
+    return out
+
+
+def normalize(key):
+    key = re.sub(r"flagAliasMappings=\{[^}]*\}", "flagAliasMappings={...}", key)
+    if key.startswith("BUILD_OPTIONS_SCOPE:"):
+        key = re.sub(r"@[0-9a-f]+", "", key)
+    return key
+
+
+def parse(path):
+    nodes = {}
+    current = None
+    with open(path) as f:
+        for line in f:
+            line = line.rstrip("\n")
+            if not line.strip():
+                continue
+            if not line.startswith(" "):
+                current = []
+                nodes[line] = current
+            elif line.startswith("  Group "):
+                current.append([])
+            elif current is not None and current:
+                current[-1].append(normalize(line.strip()))
+    return nodes
+
+
+def main(argv):
+    if not argv or argv[0] in ("help", "-h", "--help"):
+        print(USAGE)
+        return 0
+    template = argv[0]
+    blaze = os.path.join(REPO, "target/debug/blaze")
+    work = os.path.expanduser("~/.cache/blaze/work/deps-groups")
+    nodes = []
+    flags = []
+    pre = []
+    touch = []
+    i = 1
+    while i < len(argv) and argv[i].startswith("--") and argv[i] != "--":
+        opt = argv[i]
+        if opt in ("--blaze", "--work", "--node", "--flag", "--pre", "--touch") and i + 1 < len(argv):
+            val = argv[i + 1]
+            if opt == "--blaze":
+                blaze = os.path.abspath(val)
+            elif opt == "--work":
+                work = os.path.abspath(val)
+            elif opt == "--node":
+                nodes.append(re.compile(val))
+            elif opt == "--pre":
+                pre.append(val.split())
+            elif opt == "--touch":
+                touch.append(val)
+            else:
+                flags.append(val)
+            i += 2
+        else:
+            print(USAGE, file=sys.stderr)
+            return 2
+    if i < len(argv) and argv[i] == "--":
+        i += 1
+    command = argv[i:] or ["cquery", "deps(//pkg:top)"]
+    command = [command[0], "--jobs=4"] + flags + command[1:]
+    pre = [[p[0], "--jobs=4"] + flags + p[1:] for p in pre]
+    if not nodes:
+        nodes = [re.compile(r"^CONFIGURED_TARGET:")]
+
+    ws = os.path.join(work, "ws")
+    os.makedirs(work, exist_ok=True)
+
+    def fresh_ws():
+        if os.path.isdir(ws):
+            shutil.rmtree(ws)
+        shutil.copytree(template, ws, ignore=shutil.ignore_patterns("bazel-*"))
+
+    fresh_ws()
+    dumps = {"oracle": parse(run_side(ORACLE, work, "oracle", command, pre, touch))}
+    fresh_ws()
+    dumps["blaze"] = parse(run_side(blaze, work, "blaze", command, pre, touch))
+    import difflib
+
+    equal = True
+    keys = [k for k in dumps["oracle"] if any(n.search(k) for n in nodes)]
+    keys += [
+        k for k in dumps["blaze"]
+        if k not in dumps["oracle"] and any(n.search(k) for n in nodes)
+    ]
+    compared = 0
+    for key in keys:
+        o = dumps["oracle"].get(key)
+        b = dumps["blaze"].get(key)
+        if o is None or b is None:
+            equal = False
+            print(f"ONLY {'blaze' if o is None else 'oracle'}: {key}")
+            continue
+        compared += 1
+        ol = ["[" + ", ".join(g) + "]" for g in o]
+        bl = ["[" + ", ".join(g) + "]" for g in b]
+        if ol != bl:
+            equal = False
+            print(f"DIFF {key}")
+            for line in difflib.unified_diff(ol, bl, "oracle", "blaze", lineterm="", n=1):
+                print("  " + line)
+    print(f"{compared} nodes compared, {'all equal' if equal else 'differences above'}")
+    return 0 if equal else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

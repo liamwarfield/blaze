@@ -420,18 +420,12 @@ impl AspectData {
                     .get_allowed_values()
                     .expect("allowed values of a checked attribute");
                 let value = casted_parameter_value.to_attr_value();
-                if !value.as_ref().is_some_and(|v| allowed_values.apply(v)) {
+                if !allowed_values.apply(&value) {
                     return Err(EvalException::new(format!(
                         "{}: invalid value in '{}' attribute: {}",
                         self.exported_name(),
                         parameter_name,
-                        match &value {
-                            Some(v) => allowed_values.get_error_reason(v),
-                            // castedParameterValue.toString(): the StarlarkInt's digits.
-                            None => allowed_values.get_error_reason_of_java_string(
-                                &casted_parameter_value.to_string()
-                            ),
-                        }
+                        allowed_values.get_error_reason(&value)
                     )));
                 }
             }
@@ -480,14 +474,17 @@ enum CastedParameter {
 }
 
 impl CastedParameter {
-    /// The value as an attribute value, or `None` for a `StarlarkInt` beyond 32 bits (which no
-    /// attribute value is: `attr.int(values = ...)` converts each allowed value through
-    /// `Type.INTEGER`, which rejects them, and `StarlarkInt.equals` compares numerically).
-    fn to_attr_value(&self) -> Option<AttrValue> {
+    /// The value as the `Object` `AllowedValueSet.apply` compares: a `StarlarkInt` of any size
+    /// ([`AttrValue::WideInt`] beyond 32 bits; `values = [...]` keeps big ints too, and
+    /// `StarlarkInt.equals` compares by value).
+    fn to_attr_value(&self) -> AttrValue {
         match self {
-            CastedParameter::String(s) => Some(AttrValue::String(s.clone())),
-            CastedParameter::Int(i) => i32::try_from(i).ok().map(AttrValue::Int),
-            CastedParameter::Bool(b) => Some(AttrValue::Bool(*b)),
+            CastedParameter::String(s) => AttrValue::String(s.clone()),
+            CastedParameter::Int(i) => match i32::try_from(i) {
+                Ok(i) => AttrValue::Int(i),
+                Err(_) => AttrValue::WideInt(i.clone()),
+            },
+            CastedParameter::Bool(b) => AttrValue::Bool(*b),
         }
     }
 }

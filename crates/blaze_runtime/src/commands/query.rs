@@ -103,6 +103,14 @@ impl Drop for PostGraphStatsAfterCommand<'_> {
     }
 }
 
+/// Whether the runtime has the `BazelLockFileModule` (its `afterCommand` writes the lockfiles).
+pub(crate) fn lockfile_module_installed(env: &CommandEnvironment) -> bool {
+    env.get_runtime()
+        .get_blaze_modules()
+        .iter()
+        .any(|m| m.name() == "BazelLockFileModule")
+}
+
 impl Drop for AfterCommand<'_> {
     fn drop(&mut self) {
         self.0.after_command();
@@ -252,6 +260,7 @@ fn create_skyframe_executor_internal(
     };
     let created = SkyframeExecutor::create(inputs);
     if let Ok(skyframe_executor) = &created {
+        skyframe_executor.set_lockfile_module_installed(lockfile_module_installed(env));
         // The workspace's WorkspaceStatusAction.Factory (WorkspaceBuilder
         // .setWorkspaceStatusActionFactory), which the server's executor holds.
         if let (Some(factory), Some(services)) = (
@@ -312,35 +321,7 @@ fn create_skyframe_executor_internal(
             }
             // Java: ExecutionTool's AbruptExitExceptions (action cache, strategies).
             SkyframeExecutorCreationError::Execution(message) => {
-                if message.starts_with("Couldn't create action cache: ") {
-                    FailureDetail {
-                        message: message.clone(),
-                        category: Some(Category::ActionCache(failure_details::ActionCache {
-                            code: failure_details::action_cache::Code::InitializationFailure
-                                as i32,
-                        })),
-                    }
-                } else {
-                    // ExecutionTool.createExitException(messagePrefix, detailedCode, e): the
-                    // prefixes of ExecutionTool.<init> and createActionLogDirectory.
-                    // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:1015 ExecutionTool.createExitException
-                    use failure_details::execution::Code;
-                    let code = if message.starts_with("Execroot creation failed: ") {
-                        Code::ExecrootCreationFailure
-                    } else if message.starts_with("Couldn't delete action output directory: ") {
-                        Code::TempActionOutputDirectoryDeletionFailure
-                    } else if message.starts_with("Couldn't create action output directory: ") {
-                        Code::TempActionOutputDirectoryCreationFailure
-                    } else {
-                        Code::ExecutionUnknown
-                    };
-                    FailureDetail {
-                        message: message.clone(),
-                        category: Some(Category::Execution(failure_details::Execution {
-                            code: code as i32,
-                        })),
-                    }
-                }
+                execution_tool_failure_detail(message)
             }
             // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4217 SkyframeExecutor.handleSkyfocusVerificationSet
             SkyframeExecutorCreationError::Skyfocus(message) => FailureDetail {
@@ -498,5 +479,37 @@ impl QueryCommand {
         );
         let _ = env.get_reporter_out_err().get_output_stream().flush();
         BlazeCommandResult::detailed_exit_code(to_runtime_detailed_exit_code(detailed_exit_code))
+    }
+}
+
+/// The `FailureDetail` of an `AbruptExitException` of `ExecutionTool` (its constructor and
+/// `prepareForExecution`: action cache, execroot, action output directory), from its message.
+// Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:1015 ExecutionTool.createExitException
+pub(crate) fn execution_tool_failure_detail(message: &str) -> FailureDetail {
+    if message.starts_with("Couldn't create action cache: ") {
+        return FailureDetail {
+            message: message.to_owned(),
+            category: Some(Category::ActionCache(failure_details::ActionCache {
+                code: failure_details::action_cache::Code::InitializationFailure as i32,
+            })),
+        };
+    }
+    // ExecutionTool.createExitException(messagePrefix, detailedCode, e): the prefixes of
+    // ExecutionTool.<init> and createActionLogDirectory.
+    use failure_details::execution::Code;
+    let code = if message.starts_with("Execroot creation failed: ") {
+        Code::ExecrootCreationFailure
+    } else if message.starts_with("Couldn't delete action output directory: ") {
+        Code::TempActionOutputDirectoryDeletionFailure
+    } else if message.starts_with("Couldn't create action output directory: ") {
+        Code::TempActionOutputDirectoryCreationFailure
+    } else {
+        Code::ExecutionUnknown
+    };
+    FailureDetail {
+        message: message.to_owned(),
+        category: Some(Category::Execution(failure_details::Execution {
+            code: code as i32,
+        })),
     }
 }

@@ -652,12 +652,14 @@ dependencies = [
 name = "blaze_optdefs"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "blaze_cmdline",
  "blaze_options",
  "blaze_protos",
  "blaze_util",
  "blaze_vfs",
  "libc",
+ "prost",
 ]
 
 [[package]]
@@ -813,6 +815,7 @@ dependencies = [
  "hyper-util",
  "indexmap",
  "libc",
+ "md-5",
  "parking_lot",
  "prost",
  "prost-types",
@@ -1164,6 +1167,7 @@ dependencies = [
  "blaze_repo_fetch",
  "blaze_repo_rules",
  "blaze_rules",
+ "blaze_shell",
  "blaze_sky_analysis",
  "blaze_sky_exec",
  "blaze_sky_loading",
@@ -1227,6 +1231,7 @@ dependencies = [
  "blaze_protos",
  "blaze_starlark",
  "blaze_util",
+ "num-bigint",
  "parking_lot",
  "prost",
  "starlark",

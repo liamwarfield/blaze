@@ -71,7 +71,7 @@ use super::starlark_configuration::allow_unresolved_symlinks;
 use super::starlark_toolchain_context::is_valid_group_name;
 use super::thread_payload::{
     AnalysisThreadPayload, CommandLinePart, FrozenAnalysisKeepAlive, PendingAction,
-    RuleContextHandle, keep_alive_push,
+    RuleContextHandle, keep_alive_get, keep_alive_push,
 };
 use super::util::{
     check_bool_param, depset_cast_artifacts, depset_get_set_artifacts, depset_to_list,
@@ -2605,6 +2605,209 @@ fn transform_build_info_file<'v>(
 
 // -------------------------------------------------------------------------------------------
 // Finishing pending actions after freezing
+
+/// The registered actions of the running implementation as `ctx.created_actions()` sees them
+/// (Java: `ruleContext.getAnalysisEnvironment().getRegisteredActions()`, every action already an
+/// object when it is registered; `created_actions()` only reads them).
+///
+/// PORT: Blaze builds an action that holds Starlark values (`Args`, a `TemplateDict`) after the
+/// implementation returns ([`finish_pending_actions`]). For `created_actions()` a view of each
+/// such action is built from copies, and the pending action is left as it is, so the action
+/// registered and executed later (its command line, key and path mapping) is the one it would be
+/// without the call. The view's `map_each` functions and computed substitutions run in a
+/// transient thread with prints dropped, as Java's do when the view's `argv`, `content` or
+/// `substitutions` are read; an error of theirs is reported when they are read, as in Java. The
+/// view is not the object that is registered (Java's is), which only identity could show.
+/// A pending `map_directory` template is listed by its outputs (its value has no fields, only its
+/// `prettyPrint()`). `transform_*_file` (allowlisted private API) is not ported here.
+// Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleContext.java:668 StarlarkRuleContext.createdActions
+pub(crate) fn actions_for_created_actions<'v>(
+    handle: &RuleContextHandle,
+    eval: &mut Evaluator<'v, '_, '_>,
+) -> starlark::Result<Vec<crate::providers::actions_provider::CreatedAction>> {
+    use crate::providers::actions_provider::CreatedAction;
+    /// What a view is built from (copies, taken under a short borrow of the payload).
+    enum ViewOf {
+        Built(ActionRef),
+        Spawn(SpawnActionBuilder, Vec<CommandLinePart>),
+        ParameterFileWrite {
+            owner: ActionOwner,
+            output: Artifact,
+            args: usize,
+            is_executable: bool,
+            mnemonic: String,
+            unmodified_execution_requirements: IndexMap<String, String>,
+        },
+        TemplateExpansion {
+            owner: ActionOwner,
+            template: Artifact,
+            output: Artifact,
+            substitutions: Vec<Substitution>,
+            computed_substitutions: usize,
+            executable: bool,
+        },
+        /// A `map_directory` template: its outputs (Java `getOutputs()`, the output directories).
+        PendingTemplate(Vec<Artifact>),
+    }
+    // The rule context is borrowed only briefly.
+    let mut actions: Vec<CreatedAction> = handle
+        .borrow()
+        .get_analysis_environment()
+        .get_registered_actions()
+        .into_iter()
+        .map(CreatedAction::Action)
+        .collect();
+    let main_repo_mapping = || {
+        handle
+            .borrow()
+            .get_analysis_environment()
+            .get_main_repo_mapping()
+            .expect("main repository mapping")
+            .clone()
+    };
+    let views: Vec<ViewOf> = AnalysisThreadPayload::from_or_fail(eval, "created_actions")?
+        .pending_actions
+        .iter()
+        .map(|pending| match pending {
+            PendingAction::Built(action) => ViewOf::Built(action.clone()),
+            PendingAction::Spawn {
+                builder,
+                command_line,
+                ..
+            } => ViewOf::Spawn(builder.copy_for_view(), command_line.clone()),
+            PendingAction::ParameterFileWrite {
+                owner,
+                output,
+                args,
+                is_executable,
+                mnemonic,
+                unmodified_execution_requirements,
+            } => ViewOf::ParameterFileWrite {
+                owner: owner.clone(),
+                output: output.clone(),
+                args: *args,
+                is_executable: *is_executable,
+                mnemonic: mnemonic.clone(),
+                unmodified_execution_requirements: unmodified_execution_requirements.clone(),
+            },
+            PendingAction::TemplateExpansion {
+                owner,
+                template,
+                output,
+                substitutions,
+                computed_substitutions,
+                executable,
+            } => ViewOf::TemplateExpansion {
+                owner: owner.clone(),
+                template: template.clone(),
+                output: output.clone(),
+                substitutions: substitutions.clone(),
+                computed_substitutions: *computed_substitutions,
+                executable: *executable,
+            },
+            PendingAction::BuildInfoFileWrite { .. } => blaze_util::unported!(
+                "StarlarkRuleContext.createdActions",
+                "a pending transform_info_file / transform_version_file action"
+            ),
+            PendingAction::MapDirectory { parts, .. } => {
+                ViewOf::PendingTemplate(parts.output_directories.values().cloned().collect())
+            }
+        })
+        .collect();
+    for view in views {
+        let action: ActionRef = match view {
+            ViewOf::PendingTemplate(outputs) => {
+                actions.push(CreatedAction::PendingMapDirectoryTemplate { outputs });
+                continue;
+            }
+            ViewOf::Built(action) => action,
+            ViewOf::Spawn(mut builder, command_line) => {
+                for part in command_line {
+                    match part {
+                        CommandLinePart::Strings(strings) => {
+                            builder.add_command_line(command_line::of(strings));
+                        }
+                        CommandLinePart::Args(index) => {
+                            let built = unfrozen_args(index, eval, &mut || main_repo_mapping())?;
+                            builder.add_command_line_with_param_file(
+                                built.command_line,
+                                built.param_file_info,
+                            );
+                        }
+                    }
+                }
+                let rule_context = handle.borrow();
+                let owner = rule_context
+                    .get_action_owner_for(builder.get_exec_group())
+                    .expect("NullPointerException: no action owner for the exec group");
+                let configuration = rule_context.get_spawn_action_configuration();
+                Arc::new(builder.build(owner, &*configuration))
+            }
+            ViewOf::ParameterFileWrite {
+                owner,
+                output,
+                args,
+                is_executable,
+                mnemonic,
+                unmodified_execution_requirements,
+            } => {
+                let built = unfrozen_args(args, eval, &mut || main_repo_mapping())?;
+                let configuration = handle.borrow().get_spawn_action_configuration();
+                let execution_info = configuration
+                    .modified_execution_info(&unmodified_execution_requirements, &mnemonic);
+                Arc::new(ParameterFileWriteAction::with_inputs(
+                    owner,
+                    NestedSetBuilder::wrap(Order::STABLE_ORDER, built.directory_artifacts),
+                    output,
+                    built.command_line,
+                    built.parameter_file_type,
+                    is_executable,
+                    &mnemonic,
+                    &execution_info,
+                    configuration.get_output_paths_mode(),
+                ))
+            }
+            ViewOf::TemplateExpansion {
+                owner,
+                template,
+                output,
+                mut substitutions,
+                computed_substitutions,
+                executable,
+            } => {
+                let dict = keep_alive_get(eval, computed_substitutions)
+                    .expect("the TemplateDict copy is kept alive");
+                let computed =
+                    blaze_actions::analysis::starlark::template_dict::get_all_unfrozen(dict, eval)
+                        .expect("a mutable TemplateDict copy");
+                substitutions.extend(computed);
+                Arc::new(TemplateExpansionAction::for_template_artifact(
+                    owner,
+                    template,
+                    output,
+                    substitutions,
+                    executable,
+                ))
+            }
+        };
+        actions.push(CreatedAction::Action(action));
+    }
+    Ok(actions)
+}
+
+/// The command line parts of the unfrozen copy of an `Args` kept at `index` (see
+/// [`actions_for_created_actions`]).
+fn unfrozen_args<'v>(
+    index: usize,
+    eval: &mut Evaluator<'v, '_, '_>,
+    main_repo_mapping_supplier: &mut dyn FnMut() -> blaze_cmdline::RepositoryMapping,
+) -> starlark::Result<blaze_actions::analysis::starlark::args::BuiltArgs> {
+    let args = keep_alive_get(eval, index).expect("the Args copy is kept alive");
+    let mutable = args
+        .downcast_ref::<blaze_actions::analysis::starlark::args::MutableArgs>()
+        .expect("the copy of an Args is a mutable Args");
+    Ok(mutable.build_unfrozen_parts(eval, main_repo_mapping_supplier))
+}
 
 /// Builds the actions registered while the rule implementation ran and registers them with the
 /// rule context, in registration order (Java registered each one when it was created).

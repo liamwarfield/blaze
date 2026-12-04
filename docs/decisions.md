@@ -1539,3 +1539,15 @@ Each entry: date, decision, why, who decided.
   attempt to explain it, then recorded as an open finding. A second Starlark root type
   (`mapped_root`) is ported for path-mapped `map_each`. Globs and the rule-transition step
   follow. Root.
+- 2026-12-03, 21:59. The execution thread reports the stall gate's deadlock fixed:
+  the helper that drains queued roots is now an ordinary root worker started and joined by
+  the evaluating thread, which holds no claims; every park under a gate requests such a
+  worker while roots are queued. The whole blaze_skyframe test binary ran 200 times clean
+  (100 on two cores, where it hung in 5 of 10 runs before): 494 passed, 0 failed, 142
+  ignored each time. Root's hypothesis that the old root-observer release interfered was
+  wrong. Also: Java's `OutputArtifactConflictTest` ported in full, 120 cases, 107 pass, 13
+  fail on three real gaps (a prefix conflict between two aspect outputs not found on two
+  paths; the per-target conflict check during analysis missing under minimised memory with
+  Skymeld), first on its list. The analysis thread reports
+  `StarlarkRuleImplementationFunctionsTest` ported (25 pass); the ignored stubs of
+  blaze_analysis went from 230 to 39 today. Checkpoint 54 is being built. Root.

@@ -50,3 +50,9 @@ blaze_repo_rules = { path = "../blaze_repo_rules" }
 blaze_sky_exec = { path = "../blaze_sky_exec" }
 blaze_exec = { path = "../blaze_exec" }
 blaze_buildtool = { path = "../blaze_buildtool" }
+# The command thread's interrupt status (Uninterruptibles.callUninterruptibly).
+blaze_shell = { path = "../blaze_shell" }
+
+[dev-dependencies]
+# OS of the resource-set tests (StarlarkRuleContextTest).
+blaze_shell = { path = "../blaze_shell" }

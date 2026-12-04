@@ -16,20 +16,25 @@ use crate::provider_map::TransitiveInfoProviderMap;
 ///
 /// PORT: Java's four classes are one struct: `key` and `transitive_packages` are set for the
 /// `...WithTransitivePackages` classes, `for_alias` for the `...ForAlias` ones. `clear()`
-/// (`--discard_analysis_cache`) is skipped (incremental).
+/// (`--discard_analysis_cache`) empties the aspect, the providers, the key and the transitive
+/// packages as Java's fields; a reader of a cleared part fails loudly.
 // Java: com/google/devtools/build/lib/analysis/AspectValue.java:34 AspectValue
 pub struct AspectValue {
     /// Java `BasicActionLookupValue.actions`.
     actions: Vec<ActionRef>,
-    aspect: Aspect,
-    providers: TransitiveInfoProviderMap,
+    /// `None` only after `clear(true)`.
+    aspect: parking_lot::RwLock<Option<Aspect>>,
+    /// `None` only after `clear(true)`.
+    providers: parking_lot::RwLock<Option<std::sync::Arc<TransitiveInfoProviderMap>>>,
     /// We store this in a boolean because the aspect variable from which it comes may be cleared
     /// to save memory.
     writes_output_to_master_log: bool,
-    /// Java `AspectValueWithTransitivePackages.key`.
-    key: Option<AspectKey>,
-    /// Java `AspectValueWithTransitivePackages.transitivePackages`.
-    transitive_packages: Option<NestedSet<RepoMappingPackageMetadata>>,
+    /// Java `AspectValueWithTransitivePackages.key` (`None` after `clear`).
+    key: parking_lot::RwLock<Option<AspectKey>>,
+    /// Java `AspectValueWithTransitivePackages.transitivePackages` (`None` after `clear`).
+    transitive_packages: parking_lot::RwLock<Option<NestedSet<RepoMappingPackageMetadata>>>,
+    /// Java `instanceof AspectValueWithTransitivePackages` (the class, which `clear` keeps).
+    with_transitive_packages: bool,
     /// Java `instanceof AspectValueForAlias || instanceof AspectValueWithTransitivePackagesForAlias`.
     for_alias: bool,
 }
@@ -88,34 +93,67 @@ impl AspectValue {
         let key = transitive_packages.as_ref().map(|_| key);
         AspectValue {
             actions: configured_aspect.get_actions().to_vec(),
-            aspect,
-            providers: configured_aspect.get_providers().clone(),
+            aspect: parking_lot::RwLock::new(Some(aspect)),
+            providers: parking_lot::RwLock::new(Some(std::sync::Arc::new(
+                configured_aspect.get_providers().clone(),
+            ))),
             writes_output_to_master_log,
-            key,
-            transitive_packages,
+            with_transitive_packages: transitive_packages.is_some(),
+            key: parking_lot::RwLock::new(key),
+            transitive_packages: parking_lot::RwLock::new(transitive_packages),
             for_alias,
         }
     }
 
     // Java: com/google/devtools/build/lib/analysis/AspectValue.java:87 AspectValue.getKeyForTransitivePackageTracking
     // Java: com/google/devtools/build/lib/analysis/AspectValue.java:165 AspectValue.AspectValueWithTransitivePackages.getKeyForTransitivePackageTracking
-    pub fn get_key_for_transitive_package_tracking(&self) -> &AspectKey {
-        match &self.key {
-            Some(key) => key,
-            None => panic!(
+    pub fn get_key_for_transitive_package_tracking(&self) -> AspectKey {
+        if !self.with_transitive_packages {
+            panic!(
                 "UnsupportedOperationException: Only supported if transitive packages are tracked."
-            ),
+            );
         }
+        self.key
+            .read()
+            .clone()
+            .unwrap_or_else(|| panic!("IllegalStateException: the key of a cleared AspectValue"))
     }
 
+    /// PORT: Java returns null after `clear(true)`; a reader of a cleared value fails here.
     // Java: com/google/devtools/build/lib/analysis/AspectValue.java:91 AspectValue.getAspect
-    pub fn get_aspect(&self) -> &Aspect {
-        &self.aspect
+    pub fn get_aspect(&self) -> Aspect {
+        self.aspect.read().clone().unwrap_or_else(|| {
+            panic!("IllegalStateException: the aspect of a cleared AspectValue was read")
+        })
     }
 
+    /// PORT: as [`Self::get_aspect`].
     // Java: com/google/devtools/build/lib/analysis/AspectValue.java:96 AspectValue.getProviders
-    pub fn get_providers(&self) -> &TransitiveInfoProviderMap {
-        &self.providers
+    pub fn get_providers(&self) -> std::sync::Arc<TransitiveInfoProviderMap> {
+        self.providers.read().clone().unwrap_or_else(|| {
+            panic!("IllegalStateException: the providers of a cleared AspectValue were read")
+        })
+    }
+
+    // Java: com/google/devtools/build/lib/analysis/AspectValue.java:105 AspectValue.isCleared
+    pub fn is_cleared(&self) -> bool {
+        self.aspect.read().is_none()
+    }
+
+    /// Clears data from this value (`--discard_analysis_cache`): the aspect and the providers
+    /// if `clear_everything`; for the `...WithTransitivePackages` classes also the transitive
+    /// packages and the key. The actions stay.
+    // Java: com/google/devtools/build/lib/analysis/AspectValue.java:115 AspectValue.clear
+    // Java: com/google/devtools/build/lib/analysis/AspectValue.java:170 AspectValue.AspectValueWithTransitivePackages.clear
+    pub fn clear(&self, clear_everything: bool) {
+        if clear_everything {
+            *self.aspect.write() = None;
+            *self.providers.write() = None;
+        }
+        if self.with_transitive_packages {
+            *self.transitive_packages.write() = None;
+            *self.key.write() = None;
+        }
     }
 
     /// Java `BasicActionLookupValue.getActions()`.
@@ -131,21 +169,17 @@ impl AspectValue {
 
     // Java: com/google/devtools/build/lib/analysis/AspectValue.java:124 AspectValue.getTransitivePackages
     // Java: com/google/devtools/build/lib/analysis/AspectValue.java:160 AspectValue.AspectValueWithTransitivePackages.getTransitivePackages
-    pub fn get_transitive_packages(&self) -> Option<&NestedSet<RepoMappingPackageMetadata>> {
-        self.transitive_packages.as_ref()
+    pub fn get_transitive_packages(&self) -> Option<NestedSet<RepoMappingPackageMetadata>> {
+        self.transitive_packages.read().clone()
     }
 
     /// Java `getConfiguredObject()`: the value itself, as a `ProviderCollection` (a
     /// `ConfiguredAspect`).
     // Java: com/google/devtools/build/lib/analysis/AspectValue.java:129 AspectValue.getConfiguredObject
     pub fn get_configured_object(self: &std::sync::Arc<Self>) -> ConfiguredAspect {
-        ConfiguredAspect::Value(self.clone())
+        ConfiguredAspect::Value(crate::configured_aspect::AspectValueView::new(self.clone()))
     }
 
-    // `clear` and `isCleared` serve `--discard_analysis_cache`, which empties values kept in the
-    // graph after the analysis; the values here are immutable and the kept graph's discarding is
-    // the incremental state's (blaze_sky_top::incremental).
-    // PORT: skipped, incremental: AspectValue.isCleared, AspectValue.clear, AspectValue.AspectValueWithTransitivePackages.clear
     // Java: com/google/devtools/build/lib/analysis/AspectValue.java:210 AspectValue.isForAliasTarget
     pub fn is_for_alias_target(aspect_value: &AspectValue) -> bool {
         aspect_value.for_alias
@@ -153,7 +187,7 @@ impl AspectValue {
 
     /// Java's class simple name (`MoreObjects.toStringHelper(this)`).
     fn java_class_simple_name(&self) -> &'static str {
-        match (self.transitive_packages.is_some(), self.for_alias) {
+        match (self.with_transitive_packages, self.for_alias) {
             (false, false) => "AspectValue",
             (true, false) => "AspectValueWithTransitivePackages",
             (false, true) => "AspectValueForAlias",
@@ -172,18 +206,23 @@ impl fmt::Debug for AspectValue {
             "{}{{actions={:?}, aspect=Aspect {}, providers={:?}",
             self.java_class_simple_name(),
             self.actions,
-            self.aspect.get_descriptor(),
-            self.providers
+            self.aspect
+                .read()
+                .as_ref()
+                .map(|a| a.get_descriptor().to_string())
+                .unwrap_or_else(|| "null".to_owned()),
+            self.providers.read()
         )?;
-        if let Some(transitive_packages) = &self.transitive_packages {
+        if self.with_transitive_packages {
             write!(
                 f,
                 ", key={}, transitivePackages={:?}",
                 self.key
+                    .read()
                     .as_ref()
                     .map(|k| format!("{k:?}"))
                     .unwrap_or_else(|| "null".to_owned()),
-                transitive_packages
+                self.transitive_packages.read()
             )?;
         }
         f.write_str("}")

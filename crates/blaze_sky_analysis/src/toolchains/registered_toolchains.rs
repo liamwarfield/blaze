@@ -307,7 +307,7 @@ fn configure_registered_toolchains(
                 continue;
             }
             Ok(Some(value)) => {
-                let target = value.get_configured_target();
+                let target = &value.get_configured_target();
                 let Some(toolchain_info) =
                     platform_provider_utils::declared_toolchain_info(Some(target))
                 else {

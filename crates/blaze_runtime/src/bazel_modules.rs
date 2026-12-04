@@ -69,7 +69,7 @@ pub fn bazel_modules() -> Vec<Arc<dyn BlazeModule>> {
     vec![
         Arc::new(BazelStartupOptionsModule),
         // This module is registered early so that profiles are as complete as possible.
-        Arc::new(CommandProfilerModule),
+        Arc::new(CommandProfilerModule::default()),
         // This module needs to be registered before any module providing a SpawnCache
         // implementation.
         Arc::new(NoSpawnCacheModule),
@@ -140,15 +140,27 @@ impl BlazeModule for BazelStartupOptionsModule {
     }
 }
 
-/// Bazel module to record pprof-compatible profiles for single invocations.
-/// PORT: skipped, profiling (beforeCommand, afterCommand: `--experimental_command_profile`).
-// PORT: skipped, --experimental_command_profile profiles the server's JVM with async-profiler (no JVM here): CommandProfilerModule.ProfileType.toString, CommandProfilerModule.beforeCommand, CommandProfilerModule.afterCommand, CommandProfilerModule.getProfiler, CommandProfilerModule.getProfilerOutputPath, CommandProfilerModule.getProfilerCommand
+/// Bazel module to record JFR profiles of single invocations with async-profiler (see
+/// `crate::command_profiler_module`).
 // Java: com/google/devtools/build/lib/profiler/CommandProfilerModule.java:34 CommandProfilerModule
-pub struct CommandProfilerModule;
+#[derive(Default)]
+pub struct CommandProfilerModule(crate::command_profiler_module::CommandProfilerModule);
 
 impl BlazeModule for CommandProfilerModule {
     fn name(&self) -> &'static str {
         "CommandProfilerModule"
+    }
+
+    // Java: com/google/devtools/build/lib/profiler/CommandProfilerModule.java:92 CommandProfilerModule.beforeCommand
+    fn before_command(&self, env: &mut CommandEnvironment) -> Result<(), AbruptExitException> {
+        self.0.before_command(env);
+        Ok(())
+    }
+
+    // Java: com/google/devtools/build/lib/profiler/CommandProfilerModule.java:124 CommandProfilerModule.afterCommand
+    fn after_command(&self) -> Result<(), AbruptExitException> {
+        self.0.after_command();
+        Ok(())
     }
 
     // Java: com/google/devtools/build/lib/profiler/CommandProfilerModule.java:81 CommandProfilerModule.getCommonCommandOptions

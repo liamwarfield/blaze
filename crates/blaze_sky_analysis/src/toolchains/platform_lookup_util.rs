@@ -127,7 +127,7 @@ fn find_platform_info(
     match values.get_or_throw_with(key, catch_configured_target_error) {
         Ok(None) => Ok(None),
         Ok(Some(ctv)) => {
-            let configured_target = ctv.get_configured_target();
+            let configured_target = &ctv.get_configured_target();
             let Some(platform_info) = platform_provider_utils::platform(Some(configured_target))
             else {
                 return Err(invalid_platform_exception(&configured_target.get_label()));

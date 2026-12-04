@@ -727,3 +727,164 @@ fn claimed_dep_that_depends_on_its_claimer_is_in_cycle() {
         });
     }
 }
+
+/// Review EV-3 (round 6): a rewind of a node that is not done (`markDirty(REWIND)` is a no-op)
+/// keeps that node's outcome of this evaluation. Root `x` reaches the cycle `a` <-> `b`, so `a`
+/// ends this evaluation not done; meanwhile root `top` waits for that outcome and rewinds `a` (a
+/// rewind graph may name any node), then runs again and requests `a`: it must find `a`'s outcome,
+/// not a node "in flight from an earlier evaluation".
+#[test]
+fn rewinding_a_node_that_is_not_done_keeps_its_outcome() {
+    for run in 0..EV1_RUNS {
+        with_timeout(format!("rewind not-done run {run}"), || {
+            let builders = Arc::new(Builders::default());
+            let receiver = Arc::new(RecordingReceiver::default());
+            let slot: EvSlot = Arc::default();
+            let (top, x, a, b) = (r("top"), r("x"), r("a"), r("b"));
+            let top_calls = Arc::new(AtomicUsize::new(0));
+            for (name, dep) in [("x", a.clone()), ("a", b.clone()), ("b", a.clone())] {
+                builders.set(name, move |env| {
+                    Ok(env
+                        .get_value_dyn(&dep)?
+                        .map(|v| Arc::new(format!("({})", string_of(&v))) as SkyValue))
+                });
+            }
+            {
+                let (slot, top, a, top_calls) =
+                    (slot.clone(), top.clone(), a.clone(), top_calls.clone());
+                builders.set("top", move |env| {
+                    if top_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                        let ev = ev_of(&slot);
+                        await_condition("a ended undone", || {
+                            ev.graph.get_if_present(&a).is_some_and(|node| {
+                                let state = node.lock();
+                                state.snapshot.is_none() && state.outcome.is_some()
+                            })
+                        });
+                        let mut rewind_graph = Reset::new_rewind_graph_for(top.clone());
+                        rewind_graph.put_edge(top.clone(), a.clone());
+                        return Ok(Some(Arc::new(Reset::of(rewind_graph)) as SkyValue));
+                    }
+                    Ok(env
+                        .get_value_dyn(&a)?
+                        .map(|v| Arc::new(format!("top({})", string_of(&v))) as SkyValue))
+                });
+            }
+            let ev = Arc::new(evaluator(builders, receiver.clone()));
+            slot.set(Arc::downgrade(&ev)).expect("set once");
+
+            let result = eval(&ev, true, 2, &[x.clone(), top.clone()]);
+
+            for key in [&x, &top] {
+                let error = result
+                    .get_error(key)
+                    .unwrap_or_else(|| panic!("{key:?} fails: {result:?}"));
+                assert!(
+                    error
+                        .get_cycle_info()
+                        .iter()
+                        .any(|ci| ci.get_cycle().contains(&a) && ci.get_cycle().contains(&b)),
+                    "{result:?}"
+                );
+            }
+            assert_eq!(top_calls.load(Ordering::SeqCst), 2);
+            let recorded = receiver.0.lock().clone();
+            assert!(
+                recorded.contains(&InconsistencyData::rewind(top.clone(), vec![a.clone()])),
+                "{recorded:?}"
+            );
+        });
+    }
+}
+
+/// Review round 6, S3: a dep found undone at the registration of `top`'s deps (rewound since
+/// `top` read it) ends `Aborted`: its re-evaluation requests `c`, which fails with
+/// `--nokeep_going`. `top` ends the same way (`undone_dep`), the error is `c`'s, nothing hangs.
+#[test]
+fn undone_dep_found_at_registration_ends_aborted() {
+    for run in 0..EV1_RUNS {
+        with_timeout(format!("aborted run {run}"), || {
+            let builders = Arc::new(Builders::default());
+            let receiver = Arc::new(RecordingReceiver::default());
+            let slot: EvSlot = Arc::default();
+            let (top, a, b, c) = (r("top"), r("a"), r("b"), r("c"));
+            let second_build = Arc::new(AtomicBool::new(false));
+            builders.set_constant("b", "bVal");
+            builders.set("c", |_| {
+                Err(SkyFunctionException::persistent(SomeErrorException("c failed".into())).into())
+            });
+            {
+                let (c, second_build) = (c.clone(), second_build.clone());
+                builders.set("a", move |env| {
+                    if !second_build.load(Ordering::SeqCst) {
+                        return Ok(Some(Arc::new("aVal".to_string()) as SkyValue));
+                    }
+                    Ok(env
+                        .get_value_dyn(&c)?
+                        .map(|v| Arc::new(format!("a({})", string_of(&v))) as SkyValue))
+                });
+            }
+            set_top_rewinding_a_and_b(&builders, &slot, &a, &b);
+            let ev = Arc::new(evaluator(builders, receiver.clone()));
+            slot.set(Arc::downgrade(&ev)).expect("set once");
+
+            eval(&ev, false, 2, &[a.clone(), b.clone()]);
+            second_build.store(true, Ordering::SeqCst);
+            let result = eval(&ev, false, 2, std::slice::from_ref(&top));
+
+            let error = result
+                .get_error(&top)
+                .unwrap_or_else(|| panic!("top fails: {result:?}"));
+            let exception = error.get_exception().expect("c's exception");
+            assert!(exception.to_string().contains("c failed"), "{result:?}");
+            let recorded = receiver.0.lock().clone();
+            assert!(recorded.contains(&undone_child(&top, &a)), "{recorded:?}");
+        });
+    }
+}
+
+/// Review round 6, S3: a dep found undone at the registration of `top`'s deps ends
+/// `Interrupted`: its re-evaluation is interrupted. The evaluation reports the interrupt, nothing
+/// hangs, and the next evaluation of `top` succeeds.
+#[test]
+fn undone_dep_found_at_registration_ends_interrupted() {
+    for run in 0..EV1_RUNS {
+        with_timeout(format!("interrupted run {run}"), || {
+            let builders = Arc::new(Builders::default());
+            let receiver = Arc::new(RecordingReceiver::default());
+            let slot: EvSlot = Arc::default();
+            let (top, a, b) = (r("top"), r("a"), r("b"));
+            let second_build = Arc::new(AtomicBool::new(false));
+            let interrupted_once = Arc::new(AtomicBool::new(false));
+            builders.set_constant("b", "bVal");
+            {
+                let (slot, second_build, interrupted_once) =
+                    (slot.clone(), second_build.clone(), interrupted_once.clone());
+                builders.set("a", move |_| {
+                    if second_build.load(Ordering::SeqCst)
+                        && !interrupted_once.swap(true, Ordering::SeqCst)
+                    {
+                        ev_of(&slot).interrupt();
+                        return Err(Interrupted.into());
+                    }
+                    Ok(Some(Arc::new("aVal".to_string()) as SkyValue))
+                });
+            }
+            set_top_rewinding_a_and_b(&builders, &slot, &a, &b);
+            let ev = Arc::new(evaluator(builders, receiver.clone()));
+            slot.set(Arc::downgrade(&ev)).expect("set once");
+
+            eval(&ev, false, 2, &[a.clone(), b.clone()]);
+            second_build.store(true, Ordering::SeqCst);
+            let interrupted = ev.evaluate(std::slice::from_ref(&top), &ctx(false, 2));
+            assert!(matches!(interrupted, Err(Interrupted)), "{interrupted:?}");
+            let recorded = receiver.0.lock().clone();
+            assert!(recorded.contains(&undone_child(&top, &a)), "{recorded:?}");
+
+            // Java: the caller consumes the interrupt status (`Thread.interrupted()`).
+            ev.clear_interrupt();
+            let result = eval(&ev, false, 2, std::slice::from_ref(&top));
+            assert_eq!(result_of(&result, &top), "aVal+bVal");
+        });
+    }
+}

@@ -76,7 +76,7 @@ impl ThreadDumpModule {
             command_options.thread_dump_action_execution_inactivity_duration,
             command_options.thread_dump_interval,
             streaming_uploads,
-            crate::commands::info::items::server_runtime_version(env),
+            crate::jvm_signals::thread_dump_product(),
             command_options.redirect_local_instrumentation_output_writes,
             env.get_reporter().clone(),
         );

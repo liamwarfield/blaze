@@ -467,3 +467,19 @@ mod tests {
         ArenaStamp::current().check("handle");
     }
 }
+
+/// Blaze-only diagnostics: the bytes the C allocator has handed out and not taken back
+/// (`mallinfo2().uordblks`, glibc), and the bytes it holds free (`fordblks`), for the server's
+/// memory lines (blaze_sky_top `incremental`'s debug output). `None` where unavailable.
+pub fn malloc_stats() -> Option<(usize, usize)> {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        // SAFETY: mallinfo2 only reads the allocator's counters.
+        let info = unsafe { libc::mallinfo2() };
+        Some((info.uordblks, info.fordblks))
+    }
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    {
+        None
+    }
+}

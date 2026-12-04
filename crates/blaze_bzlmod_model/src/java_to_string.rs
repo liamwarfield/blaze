@@ -119,7 +119,9 @@ fn repr_fact_value(v: &FactValue) -> String {
         FactValue::None => "None".to_owned(),
         FactValue::Bool(b) => if *b { "True" } else { "False" }.to_owned(),
         FactValue::Int(i) => i.to_string(),
-        FactValue::Float(f) => blaze_util::unported!("StarlarkFloat.repr", "the fact value {f}"),
+        // Starlark.repr of a StarlarkFloat: StarlarkFloat.repr is format('g').
+        // Java: net/starlark/java/eval/StarlarkFloat.java:56 StarlarkFloat.repr
+        FactValue::Float(f) => crate::facts::starlark_float_repr(*f),
         FactValue::String(s) => starlark_repr_string(s),
         FactValue::List(items) => java_list(items.iter().map(repr_fact_value)),
         FactValue::Dict(entries) => {

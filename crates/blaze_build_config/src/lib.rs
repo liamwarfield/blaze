@@ -26,6 +26,7 @@
 pub mod action_environment;
 pub mod bazel_rule_class_provider;
 pub mod build_configuration_key;
+pub mod build_configuration_key_producer;
 pub mod build_configuration_value;
 pub mod build_options;
 pub mod build_options_scope_value;

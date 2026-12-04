@@ -62,6 +62,8 @@ use parking_lot::Mutex;
 
 /// Where and how the execution phase runs.
 pub struct ExecutionToolConfig {
+    /// The workspace's action cache (`env.getBlazeWorkspace()`'s `actionCache`).
+    pub persistent_action_cache: Arc<PersistentActionCacheHolder>,
     pub file_system: FileSystemRef,
     pub output_base: Path,
     /// `<output_base>/execroot/<workspace name>`.
@@ -120,6 +122,9 @@ pub struct ExecutionToolConfig {
     /// The runtime's `BugReporter` (`runtime.getBugReporter()`, which the executor's rewind
     /// strategy reports through); `None` is `BugReporter.defaultInstance()`.
     pub bug_reporter: Option<Arc<dyn blaze_util::bug_report::BugReporter>>,
+    /// `env.getInvocationPolicy().getStrategyPolicy()` (the default instance when the policy
+    /// has none), which `SpawnStrategyRegistry.builder` applies to the registered strategies.
+    pub strategy_policy: blaze_protos::blaze::strategy_policy::StrategyPolicy,
 }
 
 /// `BuildSummaryStatsModule` + the `UiStateTracker` counters, as an event-bus subscriber.
@@ -396,26 +401,53 @@ fn artifacts_equal_without_owner(collection1: &[Artifact], collection2: &[Artifa
         .all(|(a1, a2)| a1.equals_without_owner(a2))
 }
 
-/// The executor of one build plus the modules whose lifetime it spans.
+/// The registration of the command modules' action contexts (`registerActionContexts` of the
+/// modules other than the ones this file ports); an `Err` is an `AbruptExitException` message.
+pub type RegisterContextsFn =
+    Box<dyn Fn(&mut ActionContexts, &ExecCommandEnvironment) -> Result<(), String> + Send + Sync>;
+
+/// The execution of one build, in Java's three steps: [`create_execution`] when the command's
+/// `SkyframeExecutor` is created (the `SkyframeActionExecutor` it registers its functions with,
+/// and the command's modules' `beforeCommand`); [`PreparedExecution::construct_execution_tool`]
+/// where `BuildTool` constructs the `ExecutionTool` (its registries); and
+/// [`PreparedExecution::prepare_for_execution_phase`] where execution starts
+/// (`ExecutionTool.prepareForExecution`: the output service, the action log directory, the action
+/// cache).
 pub struct PreparedExecution {
     pub executor: Arc<SkyframeActionExecutor>,
     pub sandbox_module: SandboxModule,
     pub spawn_log_context: Option<Arc<dyn SpawnLogContext>>,
-    /// The persistent action cache (`BlazeWorkspace.getOrLoadPersistentActionCache`), `None` with
-    /// `--nouse_action_cache`.
-    pub action_cache: Option<Arc<dyn ActionCache>>,
-    pub action_cache_checker: Arc<ActionCacheChecker>,
     /// The command's resource manager (`CommandEnvironment.getLocalResourceManager`).
     pub resource_manager: Arc<ResourceManager>,
+    /// The workspace's action cache, which `saveActionCache` saves.
+    persistent_action_cache: Arc<PersistentActionCacheHolder>,
+    /// What `CommandEnvironment` gives the execution layer.
+    env: ExecCommandEnvironment,
+    register_contexts: RegisterContextsFn,
+    action_cache_options: Mutex<Option<ActionCacheOptions>>,
+    /// Set by [`PreparedExecution::construct_execution_tool`].
+    tool: std::sync::OnceLock<ConstructedExecutionTool>,
+    /// Set by [`PreparedExecution::prepare_for_execution_phase`].
+    phase: std::sync::OnceLock<PreparedPhase>,
+}
+
+/// What `ExecutionTool.<init>` builds.
+struct ConstructedExecutionTool {
+    /// The executor's contexts, until `prepareForExecution` hands them to the action executor.
+    contexts: Mutex<Option<ActionContexts>>,
     /// The `AbruptExitException` of `SpawnStrategyRegistry.Builder.build` (an unknown or
     /// unsandboxed strategy in `--spawn_strategy`, `--strategy`, `--strategy_regexp`, ...),
     /// which Java's `ExecutionTool.<init>` throws. The executor then has no spawn strategy
-    /// registry; the build command throws it where Java constructs the `ExecutionTool` (see
-    /// [`PreparedExecution::check_execution_tool_created`]).
-    ///
-    /// PORT: Blaze creates the executor with the command's `SkyframeExecutor`, before the target
-    /// patterns are loaded, and Java only after them, so the exception is kept for later.
-    pub spawn_strategy_registry_error: Option<AbruptExitException>,
+    /// registry (see [`PreparedExecution::check_execution_tool_created`]).
+    spawn_strategy_registry_error: Option<AbruptExitException>,
+}
+
+/// What `ExecutionTool.prepareForExecution` sets up.
+struct PreparedPhase {
+    /// The persistent action cache (`BlazeWorkspace.getOrLoadPersistentActionCache`), `None` with
+    /// `--nouse_action_cache`.
+    action_cache: Option<Arc<dyn ActionCache>>,
+    action_cache_checker: Arc<ActionCacheChecker>,
 }
 
 impl PreparedExecution {
@@ -423,10 +455,263 @@ impl PreparedExecution {
     /// any (see [`PreparedExecution::spawn_strategy_registry_error`]).
     // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:151 ExecutionTool.<init>
     pub fn check_execution_tool_created(&self) -> Result<(), AbruptExitException> {
-        match &self.spawn_strategy_registry_error {
+        let tool = self
+            .tool
+            .get()
+            .expect("IllegalStateException: the ExecutionTool was not constructed");
+        match &tool.spawn_strategy_registry_error {
             Some(e) => Err(e.clone()),
             None => Ok(()),
         }
+    }
+
+    /// Whether [`PreparedExecution::construct_execution_tool`] ran.
+    pub fn is_execution_tool_constructed(&self) -> bool {
+        self.tool.get().is_some()
+    }
+
+    /// Whether [`PreparedExecution::prepare_for_execution_phase`] ran.
+    pub fn is_prepared_for_execution(&self) -> bool {
+        self.phase.get().is_some()
+    }
+
+    /// The build's action cache: `None` with `--nouse_action_cache` or before execution started.
+    pub fn action_cache(&self) -> Option<&Arc<dyn ActionCache>> {
+        self.phase.get().and_then(|p| p.action_cache.as_ref())
+    }
+
+    /// The build's action cache checker (`None` before execution started).
+    pub fn action_cache_checker(&self) -> Option<&Arc<ActionCacheChecker>> {
+        self.phase.get().map(|p| &p.action_cache_checker)
+    }
+
+    /// `new ExecutionTool(env, request)`: each module's `registerActionContexts` and
+    /// `registerSpawnStrategies`, the `SpawnStrategyRegistry` and the contexts registry (the
+    /// executor that logs them is made by `init()`, at the start of
+    /// [`PreparedExecution::prepare_for_execution_phase`]). Once per build; an `Err` is an
+    /// `AbruptExitException` message (a module's registration). An invalid strategy is kept for
+    /// [`PreparedExecution::check_execution_tool_created`].
+    // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:151 ExecutionTool.<init>
+    pub fn construct_execution_tool(
+        &self,
+        config: &ExecutionToolConfig,
+        sandbox_module: &mut SandboxModule,
+    ) -> Result<(), String> {
+        self.construct_with(config, sandbox_module, None)
+    }
+
+    /// [`PreparedExecution::construct_execution_tool`], with `extra_registration` run right
+    /// after the command's own registrations.
+    fn construct_with(
+        &self,
+        config: &ExecutionToolConfig,
+        sandbox_module: &mut SandboxModule,
+        extra_registration: Option<&dyn Fn(&mut ActionContexts, &ExecCommandEnvironment)>,
+    ) -> Result<(), String> {
+        blaze_util::check_state!(
+            self.tool.get().is_none(),
+            "the ExecutionTool is constructed once per build"
+        );
+        let env = &self.env;
+        let mut contexts = ActionContexts::default();
+        let mut spawn_strategy_registry_error = None;
+        // SpawnStrategyRegistry.builder(env.getInvocationPolicy().getStrategyPolicy()) with the
+        // modules' registrations.
+        // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:166 ExecutionTool.<init>
+        match build_spawn_strategy_registry_with_modules(
+            env,
+            sandbox_module,
+            &config.remote,
+            &config.strategy_policy,
+            &config.module_spawn_strategy_registrations,
+        ) {
+            Ok(registry) => contexts.spawn_strategy_registry = Some(Arc::new(registry)),
+            Err(e) => spawn_strategy_registry_error = Some(e),
+        }
+        contexts.spawn_log_context = self.spawn_log_context.clone();
+        // NoSpawnCacheModule.registerActionContexts, then RemoteModule.registerActionContexts (the
+        // last registered SpawnCache wins) and the contexts of RemoteModule.executorInit.
+        // Java: com/google/devtools/build/lib/runtime/NoSpawnCacheModule.java:25 NoSpawnCacheModule.registerActionContexts
+        contexts.spawn_cache = Some(blaze_exec::exec::action_execution_context::no_cache());
+        {
+            // NoSpawnCacheModule registers SpawnCache.NO_CACHE (an anonymous class: its simple
+            // name is empty) before RemoteModule registers its RemoteSpawnCache.
+            // Java: com/google/devtools/build/lib/runtime/NoSpawnCacheModule.java:30 NoSpawnCacheModule.registerActionContexts
+            contexts.note_java_registration(
+                "interface com.google.devtools.build.lib.exec.SpawnCache",
+                "",
+            );
+            let mut spawn_cache = contexts.spawn_cache.take();
+            let mut registered = Vec::new();
+            config
+                .remote
+                .register_action_contexts(&mut spawn_cache, &mut |type_id, ctx| {
+                    registered.push((type_id, ctx))
+                });
+            // RemoteModule's RemoteSpawnCache: with remote caching or execution, or its
+            // placeholder without (RemoteModule.java:529, createForPlaceholder).
+            contexts.note_java_registration(
+                "interface com.google.devtools.build.lib.exec.SpawnCache",
+                "RemoteSpawnCache",
+            );
+            contexts.spawn_cache = spawn_cache;
+            for (type_id, ctx) in registered {
+                contexts.register_raw(type_id, ctx);
+            }
+        }
+        // The other modules' registerActionContexts, after RemoteModule's (module order); the
+        // last context registered for a type wins.
+        // Java: com/google/devtools/build/lib/exec/ModuleActionContextRegistry.java:66 ModuleActionContextRegistry.getContext
+        for registration in &config.module_action_context_registrations {
+            registration(&mut |type_id, ctx| contexts.register_raw(type_id, ctx), env);
+        }
+        let registration = (self.register_contexts)(&mut contexts, env);
+        if let Some(extra_registration) = extra_registration {
+            extra_registration(&mut contexts, env);
+        }
+        // ExecutionTool registers the spawn strategy registry under its three identifying types.
+        if contexts.spawn_strategy_registry.is_some() {
+            for identifying_type in [
+                "class com.google.devtools.build.lib.exec.SpawnStrategyRegistry",
+                "interface com.google.devtools.build.lib.actions.DynamicStrategyRegistry",
+                "interface com.google.devtools.build.lib.exec.RemoteLocalFallbackRegistry",
+            ] {
+                contexts.note_java_registration(identifying_type, "SpawnStrategyRegistry");
+            }
+        }
+        let _ = self.tool.set(ConstructedExecutionTool {
+            contexts: Mutex::new(Some(contexts)),
+            spawn_strategy_registry_error,
+        });
+        registration
+    }
+
+    /// `ExecutionTool.prepareForExecution` (the part this crate owns): the output service's
+    /// `startBuild`, the action log directory, the action cache (loaded with
+    /// `--use_action_cache`, `BlazeWorkspace.getOrLoadPersistentActionCache`, then
+    /// `resetStatistics`) and its `ActionCacheChecker` (`createBuilder`), the
+    /// `SkyframeActionExecutor`'s preparation (`prepareSkyframeActionExecutorForExecution`,
+    /// `configureActionExecutor`) and `configureResourceManager`. Once per build, after
+    /// [`PreparedExecution::construct_execution_tool`]. An `Err` that starts with `Couldn't create
+    /// action cache: ` is Java's `AbruptExitException` with
+    /// `FailureDetails.ActionCache.Code.INITIALIZATION_FAILURE`; the others are
+    /// `ExecutionTool.createExitException` messages.
+    // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:261 ExecutionTool.prepareForExecution
+    pub fn prepare_for_execution_phase(
+        &self,
+        config: &ExecutionToolConfig,
+        reporter: &dyn ExtendedEventHandler,
+        detect_modified_output_files: &dyn Fn(),
+    ) -> Result<(), String> {
+        let tool = self
+            .tool
+            .get()
+            .expect("IllegalStateException: prepareForExecution before the ExecutionTool");
+        blaze_util::check_state!(
+            self.phase.get().is_none(),
+            "prepareForExecution runs once per build"
+        );
+        let action_cache_options = self
+            .action_cache_options
+            .lock()
+            .take()
+            .expect("IllegalStateException: prepareForExecution runs once per build");
+        // init(): getExecutor() makes the BlazeExecutor, whose constructor logs the strategy
+        // registry and the contexts.
+        // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:239 ExecutionTool.init
+        // Java: com/google/devtools/build/lib/exec/BlazeExecutor.java:78 BlazeExecutor.<init>
+        if let Some(contexts) = tool.contexts.lock().as_ref() {
+            if let Some(registry) = &contexts.spawn_strategy_registry {
+                registry.log_spawn_strategies();
+            }
+            contexts.log_action_contexts();
+        }
+        // outputService.startBuild(...) (startBuildAndDetermineModifiedOutputFiles), before the
+        // action log directory is created under the output path.
+        start_build(config)?;
+        create_action_log_directory(config)?;
+
+        let mut action_cache: Option<Arc<dyn ActionCache>> = None;
+        if action_cache_options.use_action_cache {
+            // ExecutionTool.getOrLoadActionCache wraps the IOException.
+            // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:897 ExecutionTool.getOrLoadActionCache
+            let cache = config
+                .persistent_action_cache
+                .get_or_load(&config.output_base, reporter)
+                .map_err(|e| {
+                    format!(
+                        "Couldn't create action cache: {e}. If error persists, use 'bazel clean'."
+                    )
+                })?;
+            cache.reset_statistics();
+            action_cache = Some(cache);
+        }
+        let execution_options = &self.env.execution_options;
+        // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:917 ExecutionTool.createBuilder
+        // PORT: the ActionCacheOptions flags are kept for callers that set them there.
+        let execution_filter = check_up_to_date_filter_from_options(
+            execution_options.test_check_up_to_date || action_cache_options.test_check_up_to_date,
+            execution_options.check_up_to_date || action_cache_options.check_up_to_date,
+        );
+        // outputService.getProxyMetadataFactory() is NO_PROXIES for LocalOutputService and
+        // RemoteOutputService; outputService.shouldStoreRemoteOutputMetadataInActionCache() is
+        // true for RemoteOutputService (the remote module's output service) only.
+        let store_output_metadata = config.remote.output_checker.is_some();
+        let mut action_cache_checker = ActionCacheChecker::new(
+            action_cache.clone(),
+            Arc::new(ArtifactFactoryResolver(
+                action_cache_options.artifact_factory.clone(),
+            )),
+            execution_filter,
+            Arc::new(NoProxies),
+            Some(
+                ActionCacheCheckerCacheConfig::builder()
+                    .set_enabled(action_cache_options.use_action_cache)
+                    .set_store_output_metadata(store_output_metadata)
+                    .build(),
+            ),
+        );
+        // PORT: TreeFileArtifact.createTreeOutput / TreeArtifactValue.Builder for the cached tree
+        // metadata of the action cache (only read when the output metadata is stored).
+        action_cache_checker.set_tree_artifact_factory(Arc::new(
+            blaze_exec::actions::action_adapters::ArtifactTreeArtifactFactory,
+        ));
+        let action_cache_checker = Arc::new(action_cache_checker);
+        // skyframeExecutor.drainChangedFiles(); skyframeExecutor.detectModifiedOutputFiles(...).
+        // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:305 ExecutionTool.prepareForExecution
+        detect_modified_output_files();
+        let contexts = tool
+            .contexts
+            .lock()
+            .take()
+            .expect("IllegalStateException: prepareForExecution runs once per build");
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1978 SkyframeExecutor.prepareSkyframeActionExecutorForExecution
+        self.executor.prepare_for_execution(
+            contexts,
+            ActionCacheSetup {
+                action_cache_checker: action_cache_checker.clone(),
+                // ExecutorBuilder.getActionExecutionSalt(): RemoteModule.executorInit sets it for
+                // every command with RemoteOptions (computeActionExecutionSalt, also without a
+                // cache: the placeholder setup); "" only when no module set it.
+                // Java: com/google/devtools/build/lib/exec/ExecutorBuilder.java:72 ExecutorBuilder.getActionExecutionSalt
+                action_execution_salt: config
+                    .remote
+                    .action_execution_salt
+                    .clone()
+                    .unwrap_or_default(),
+                explain: action_cache_options.explain,
+                containing_package_root_lookup: action_cache_options.containing_package_root_lookup,
+                // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:759 SkyframeActionExecutor.checkActionCache
+                output_checker: config.remote.output_checker.clone(),
+            },
+        );
+        // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:1010 ExecutionTool.configureResourceManager
+        configure_resource_manager(&self.env.resource_manager, &self.env.execution_options);
+        let _ = self.phase.set(PreparedPhase {
+            action_cache,
+            action_cache_checker,
+        });
+        Ok(())
     }
 
     /// Writes the action cache files to disk, reporting any errors that occurred during writing
@@ -438,14 +723,19 @@ impl PreparedExecution {
     pub fn save_action_cache(&self, reporter: &dyn ExtendedEventHandler) {
         let mut builder = ActionCacheStatistics::default();
 
-        if let Some(action_cache) = &self.action_cache {
+        // nonCatastrophicFinalizations(result, env.getBlazeWorkspace().getPersistentActionCache(),
+        // ...): the workspace's cache as it is now.
+        // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:682 BuildTool.buildTargetsWithMergedAnalysisExecution
+        if let Some(action_cache) = self.persistent_action_cache.get() {
             action_cache.merge_into_action_cache_statistics(&mut builder);
             if let Some(duration) = action_cache.get_load_time() {
                 builder.load_time_in_ms = duration.as_millis() as u64;
             }
-            let total_cache_check_semaphore_wait_millis = self
-                .action_cache_checker
-                .get_total_cache_check_semaphore_wait_millis();
+            let total_cache_check_semaphore_wait_millis = self.phase.get().map_or(0, |phase| {
+                phase
+                    .action_cache_checker
+                    .get_total_cache_check_semaphore_wait_millis()
+            });
             if total_cache_check_semaphore_wait_millis > 0 {
                 builder.cache_check_semaphore_wait_time_in_ms =
                     total_cache_check_semaphore_wait_millis as u64;
@@ -552,10 +842,10 @@ pub fn prepare_for_execution(
     Ok(prepared)
 }
 
-/// [`prepare_for_execution`] with the action cache: loads `<output_base>/action_cache` when
-/// `--use_action_cache` (`BlazeWorkspace.getOrLoadPersistentActionCache`, then
-/// `resetStatistics`) and builds the `ActionCacheChecker` (`ExecutionTool.createBuilder`). After
-/// the execution phase call [`PreparedExecution::save_action_cache`].
+/// [`prepare_for_execution`] with the action cache: all three steps of [`PreparedExecution`] at
+/// once ([`create_execution`], then [`PreparedExecution::construct_execution_tool`] and
+/// [`PreparedExecution::prepare_for_execution_phase`]), for commands and tests that set up
+/// execution in one go. After the execution phase call [`PreparedExecution::save_action_cache`].
 ///
 /// An `Err` that starts with `Couldn't create action cache: ` is Java's `AbruptExitException`
 /// with `FailureDetails.ActionCache.Code.INITIALIZATION_FAILURE`.
@@ -567,23 +857,37 @@ pub fn prepare_for_execution_with_action_cache(
     register_contexts: &dyn Fn(&mut ActionContexts, &ExecCommandEnvironment),
     action_cache_options: ActionCacheOptions,
 ) -> Result<PreparedExecution, String> {
-    // outputService.startBuild(...) (startBuildAndDetermineModifiedOutputFiles), before the
-    // action log directory is created under the output path.
-    // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:261 ExecutionTool.prepareForExecution
-    start_build(config)?;
-    let action_out_dir = create_action_log_directory(config)?;
+    let mut prepared = create_execution(
+        config,
+        reporter.clone(),
+        spawn_log_context,
+        Box::new(|_, _| Ok(())),
+        action_cache_options,
+    )?;
+    let mut sandbox_module = std::mem::replace(&mut prepared.sandbox_module, SandboxModule::new());
+    // `register_contexts` borrows the caller's state: it runs within this call, where the
+    // command's registrations run.
+    let constructed = prepared.construct_with(config, &mut sandbox_module, Some(register_contexts));
+    prepared.sandbox_module = sandbox_module;
+    constructed?;
+    prepared.prepare_for_execution_phase(config, &*reporter, &|| {})?;
+    Ok(prepared)
+}
 
-    let mut action_cache: Option<Arc<dyn ActionCache>> = None;
-    if action_cache_options.use_action_cache {
-        // ExecutionTool.getOrLoadActionCache wraps the IOException.
-        // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:897 ExecutionTool.getOrLoadActionCache
-        let cache =
-            get_or_load_persistent_action_cache(&config.output_base, &*reporter).map_err(|e| {
-                format!("Couldn't create action cache: {e}. If error persists, use 'bazel clean'.")
-            })?;
-        cache.reset_statistics();
-        action_cache = Some(cache);
-    }
+/// The first step of [`PreparedExecution`], where the command's `SkyframeExecutor` is created:
+/// the execution environment of the command, the `SandboxModule`'s `beforeCommand`, and the
+/// `SkyframeActionExecutor` the execution functions are registered with (prepared later, see
+/// [`PreparedExecution::prepare_for_execution_phase`]). `register_contexts` runs when the
+/// `ExecutionTool` is constructed.
+// Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:274 SkyframeActionExecutor.<init>
+// Java: com/google/devtools/build/lib/sandbox/SandboxModule.java:146 SandboxModule.beforeCommand
+pub fn create_execution(
+    config: &ExecutionToolConfig,
+    reporter: Arc<dyn ExtendedEventHandler>,
+    spawn_log_context: Option<Arc<dyn SpawnLogContext>>,
+    register_contexts: RegisterContextsFn,
+    action_cache_options: ActionCacheOptions,
+) -> Result<PreparedExecution, String> {
     let execution_options = match &config.execution_options {
         Some(o) => o.clone(),
         None => {
@@ -592,37 +896,6 @@ pub fn prepare_for_execution_with_action_cache(
             o
         }
     };
-    // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:917 ExecutionTool.createBuilder
-    // PORT: the ActionCacheOptions flags are kept for callers that set them there.
-    let execution_filter = check_up_to_date_filter_from_options(
-        execution_options.test_check_up_to_date || action_cache_options.test_check_up_to_date,
-        execution_options.check_up_to_date || action_cache_options.check_up_to_date,
-    );
-    // outputService.getProxyMetadataFactory() is NO_PROXIES for LocalOutputService and
-    // RemoteOutputService; outputService.shouldStoreRemoteOutputMetadataInActionCache() is true
-    // for RemoteOutputService (the remote module's output service) only.
-    let store_output_metadata = config.remote.output_checker.is_some();
-    let mut action_cache_checker = ActionCacheChecker::new(
-        action_cache.clone(),
-        Arc::new(ArtifactFactoryResolver(
-            action_cache_options.artifact_factory.clone(),
-        )),
-        execution_filter,
-        Arc::new(NoProxies),
-        Some(
-            ActionCacheCheckerCacheConfig::builder()
-                .set_enabled(action_cache_options.use_action_cache)
-                .set_store_output_metadata(store_output_metadata)
-                .build(),
-        ),
-    );
-    // PORT: TreeFileArtifact.createTreeOutput / TreeArtifactValue.Builder for the cached tree
-    // metadata of the action cache (only read when the output metadata is stored).
-    action_cache_checker.set_tree_artifact_factory(Arc::new(
-        blaze_exec::actions::action_adapters::ArtifactTreeArtifactFactory,
-    ));
-    let action_cache_checker = Arc::new(action_cache_checker);
-
     let show_subcommands = execution_options.show_subcommands;
     let bin_tools = Arc::new(
         BinTools::for_production(config.install_base.clone())
@@ -673,85 +946,17 @@ pub fn prepare_for_execution_with_action_cache(
         jobs: Some(config.jobs as i32),
         command_id: config.command_id.clone(),
     };
-    // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:1010 ExecutionTool.configureResourceManager
-    configure_resource_manager(&env.resource_manager, &env.execution_options);
     let mut sandbox_module = SandboxModule::new();
     sandbox_module.before_command(&env);
-    let mut contexts = ActionContexts::default();
-    let mut spawn_strategy_registry_error = None;
-    // build_spawn_strategy_registry_with_remote (the default strategy policy) with the other
-    // modules' registrations.
-    match build_spawn_strategy_registry_with_modules(
-        &env,
-        &mut sandbox_module,
-        &config.remote,
-        &blaze_protos::blaze::strategy_policy::StrategyPolicy::default(),
-        &config.module_spawn_strategy_registrations,
-    ) {
-        Ok(registry) => contexts.spawn_strategy_registry = Some(Arc::new(registry)),
-        Err(e) => spawn_strategy_registry_error = Some(e),
-    }
-    contexts.spawn_log_context = spawn_log_context.clone();
-    // NoSpawnCacheModule.registerActionContexts, then RemoteModule.registerActionContexts (the
-    // last registered SpawnCache wins) and the contexts of RemoteModule.executorInit.
-    // Java: com/google/devtools/build/lib/runtime/NoSpawnCacheModule.java:25 NoSpawnCacheModule.registerActionContexts
-    contexts.spawn_cache = Some(blaze_exec::exec::action_execution_context::no_cache());
-    {
-        // NoSpawnCacheModule registers SpawnCache.NO_CACHE (an anonymous class: its simple name
-        // is empty) before RemoteModule registers its RemoteSpawnCache.
-        // Java: com/google/devtools/build/lib/runtime/NoSpawnCacheModule.java:30 NoSpawnCacheModule.registerActionContexts
-        contexts.note_java_registration(
-            "interface com.google.devtools.build.lib.exec.SpawnCache",
-            "",
-        );
-        let mut spawn_cache = contexts.spawn_cache.take();
-        let mut registered = Vec::new();
-        config
-            .remote
-            .register_action_contexts(&mut spawn_cache, &mut |type_id, ctx| {
-                registered.push((type_id, ctx))
-            });
-        // RemoteModule's RemoteSpawnCache: with remote caching or execution, or its placeholder
-        // without (RemoteModule.java:529, createForPlaceholder).
-        contexts.note_java_registration(
-            "interface com.google.devtools.build.lib.exec.SpawnCache",
-            "RemoteSpawnCache",
-        );
-        contexts.spawn_cache = spawn_cache;
-        for (type_id, ctx) in registered {
-            contexts.register_raw(type_id, ctx);
-        }
-    }
-    // The other modules' registerActionContexts, after RemoteModule's (module order); the last
-    // context registered for a type wins.
-    // Java: com/google/devtools/build/lib/exec/ModuleActionContextRegistry.java:66 ModuleActionContextRegistry.getContext
-    for registration in &config.module_action_context_registrations {
-        registration(
-            &mut |type_id, ctx| contexts.register_raw(type_id, ctx),
-            &env,
-        );
-    }
-    register_contexts(&mut contexts, &env);
-    // ExecutionTool registers the spawn strategy registry under its three identifying types.
-    if contexts.spawn_strategy_registry.is_some() {
-        for identifying_type in [
-            "class com.google.devtools.build.lib.exec.SpawnStrategyRegistry",
-            "interface com.google.devtools.build.lib.actions.DynamicStrategyRegistry",
-            "interface com.google.devtools.build.lib.exec.RemoteLocalFallbackRegistry",
-        ] {
-            contexts.note_java_registration(identifying_type, "SpawnStrategyRegistry");
-        }
-    }
-    // BlazeExecutor's constructor logs the registry.
-    // Java: com/google/devtools/build/lib/exec/BlazeExecutor.java:78 BlazeExecutor.<init>
-    contexts.log_action_contexts();
-    let mut executor = SkyframeActionExecutor::new(SkyframeActionExecutorConfig {
+    let mut executor = SkyframeActionExecutor::new_unprepared(SkyframeActionExecutorConfig {
         exec_root: config.exec_root.clone(),
-        action_out_dir,
+        // Created by prepareForExecution (createActionLogDirectory).
+        action_out_dir: config.action_temps_directory.clone(),
         // Java: directories.getOutputBase().getRelative(LabelConstants.EXTERNAL_PATH_PREFIX)
         external_directory: config.output_base.get_child("external"),
         reporter,
-        contexts,
+        // The executor's contexts come with prepareForExecution.
+        contexts: ActionContexts::default(),
         client_env: config.client_env.clone(),
         keep_going: config.keep_going,
         verbose_failures: config.verbose_failures,
@@ -761,22 +966,6 @@ pub fn prepare_for_execution_with_action_cache(
         } else {
             OutputPermissions::READONLY
         },
-    })
-    .with_action_cache(ActionCacheSetup {
-        action_cache_checker: action_cache_checker.clone(),
-        // ExecutorBuilder.getActionExecutionSalt(): RemoteModule.executorInit sets it for every
-        // command with RemoteOptions (computeActionExecutionSalt, also without a cache: the
-        // placeholder setup); "" only when no module set it.
-        // Java: com/google/devtools/build/lib/exec/ExecutorBuilder.java:72 ExecutorBuilder.getActionExecutionSalt
-        action_execution_salt: config
-            .remote
-            .action_execution_salt
-            .clone()
-            .unwrap_or_default(),
-        explain: action_cache_options.explain,
-        containing_package_root_lookup: action_cache_options.containing_package_root_lookup,
-        // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:759 SkyframeActionExecutor.checkActionCache
-        output_checker: config.remote.output_checker.clone(),
     })
     .with_show_subcommands(show_subcommands)
     .with_lost_inputs_policy(config.remote.lost_inputs_policy.clone());
@@ -795,10 +984,13 @@ pub fn prepare_for_execution_with_action_cache(
         executor,
         sandbox_module,
         spawn_log_context,
-        action_cache,
-        action_cache_checker,
         resource_manager,
-        spawn_strategy_registry_error,
+        persistent_action_cache: config.persistent_action_cache.clone(),
+        env,
+        register_contexts,
+        action_cache_options: Mutex::new(Some(action_cache_options)),
+        tool: std::sync::OnceLock::new(),
+        phase: std::sync::OnceLock::new(),
     })
 }
 
@@ -907,84 +1099,79 @@ fn check_up_to_date_filter_from_options(
     })
 }
 
-/// `BlazeWorkspace.actionCache`: the action cache the server holds in memory between commands,
-/// with the output base it belongs to (a server has one output base; in-process test runtimes of
-/// other output bases do not share it). `None` until a command loads it, and again where Java
-/// sets the field to null (`clearCaches`, `initCommand` under `--nouse_action_cache`).
-///
-/// PORT: Java's field lives in the server's `BlazeWorkspace`; `blaze_buildtool` cannot reach
-/// `blaze_runtime`'s workspace, so the field is process-wide here (one workspace per server).
+/// `BlazeWorkspace.actionCache`: the action cache a workspace (one per server, with its output
+/// base) holds in memory between commands, and the workspace's methods that read and write it.
+/// `None` until a command loads it, and again where Java sets the field to null (`clearCaches`,
+/// `initCommand` under `--nouse_action_cache`). `blaze_runtime`'s `BlazeWorkspace` owns one and
+/// hands it to each command's execution ([`ExecutionToolConfig::persistent_action_cache`]).
 // Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:99 BlazeWorkspace.actionCache
-static PERSISTENT_ACTION_CACHE: std::sync::Mutex<Option<(Path, Arc<dyn ActionCache>)>> =
-    std::sync::Mutex::new(None);
-
-/// `getPersistentActionCache()`: the action cache of `output_base` if this server holds it.
-// Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:409 BlazeWorkspace.getPersistentActionCache
-pub fn get_persistent_action_cache(output_base: &Path) -> Option<Arc<dyn ActionCache>> {
-    PERSISTENT_ACTION_CACHE
-        .lock()
-        .unwrap()
-        .as_ref()
-        .filter(|(base, _)| base == output_base)
-        .map(|(_, cache)| cache.clone())
+#[derive(Default)]
+pub struct PersistentActionCacheHolder {
+    cache: std::sync::Mutex<Option<Arc<dyn ActionCache>>>,
 }
 
-/// `actionCache != null` for the server's own output base (the only one a server holds).
-pub fn is_persistent_action_cache_loaded() -> bool {
-    PERSISTENT_ACTION_CACHE.lock().unwrap().is_some()
-}
-
-/// `actionCache = cache` (the action cache garbage collector's trimmed cache).
-pub fn set_persistent_action_cache(output_base: &Path, cache: Arc<dyn ActionCache>) {
-    *PERSISTENT_ACTION_CACHE.lock().unwrap() = Some((output_base.clone(), cache));
-}
-
-/// `actionCache = null` (`initCommand` under `--nouse_action_cache`: "Drop the action cache
-/// reference to save memory since we don't need it for this build").
-// Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:349 BlazeWorkspace.initCommand
-pub fn drop_persistent_action_cache() {
-    *PERSISTENT_ACTION_CACHE.lock().unwrap() = None;
-}
-
-/// `clearCaches`' in-memory part: `if (actionCache != null) actionCache.clear(); actionCache =
-/// null;`.
-// Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:371 BlazeWorkspace.clearCaches
-pub fn clear_persistent_action_cache() {
-    if let Some((_, cache)) = PERSISTENT_ACTION_CACHE.lock().unwrap().take() {
-        cache.clear();
+impl PersistentActionCacheHolder {
+    pub fn new() -> PersistentActionCacheHolder {
+        PersistentActionCacheHolder::default()
     }
-}
 
-/// Get action cache if present or reload it from the on-disk cache
-/// (`BlazeWorkspace.getOrLoadPersistentActionCache`: `<output_base>/action_cache`, with
-/// `action_cache.bad` and `action_cache.tmp`), kept for the server's later commands.
-// Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:897 ExecutionTool.getOrLoadActionCache
-// Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:387 BlazeWorkspace.getOrLoadPersistentActionCache
-pub fn get_or_load_persistent_action_cache(
-    output_base: &Path,
-    reporter: &dyn ExtendedEventHandler,
-) -> std::io::Result<Arc<dyn ActionCache>> {
-    let mut held = PERSISTENT_ACTION_CACHE.lock().unwrap();
-    if let Some((base, cache)) = held.as_ref()
-        && base == output_base
-    {
-        return Ok(cache.clone());
+    /// `getPersistentActionCache()`: the held action cache, if loaded.
+    // Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:409 BlazeWorkspace.getPersistentActionCache
+    pub fn get(&self) -> Option<Arc<dyn ActionCache>> {
+        self.cache.lock().unwrap().clone()
     }
-    // try (AutoProfiler p = profiledAndLogged("Loading action cache", ProfilerTask.INFO))
-    let _logged = LoadingActionCacheLogged(Instant::now());
-    match CompactPersistentActionCache::create(
-        &output_base.get_child("action_cache"),
-        &output_base.get_child("action_cache.bad"),
-        &output_base.get_child("action_cache.tmp"),
-        Arc::new(JavaClock),
-        reporter as &dyn EventHandler,
-    ) {
-        Ok(cache) => {
-            let cache: Arc<dyn ActionCache> = Arc::new(cache);
-            *held = Some((output_base.clone(), cache.clone()));
-            Ok(cache)
+
+    /// `actionCache != null`.
+    pub fn is_loaded(&self) -> bool {
+        self.cache.lock().unwrap().is_some()
+    }
+
+    /// `actionCache = cache` (the action cache garbage collector's trimmed cache).
+    pub fn set(&self, cache: Arc<dyn ActionCache>) {
+        *self.cache.lock().unwrap() = Some(cache);
+    }
+
+    /// `actionCache = null` (`initCommand` under `--nouse_action_cache`: "Drop the action cache
+    /// reference to save memory since we don't need it for this build").
+    // Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:349 BlazeWorkspace.initCommand
+    pub fn drop_cache(&self) {
+        *self.cache.lock().unwrap() = None;
+    }
+
+    /// `clearCaches`' in-memory part: `if (actionCache != null) actionCache.clear(); actionCache =
+    /// null;`.
+    // Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:371 BlazeWorkspace.clearCaches
+    pub fn clear(&self) {
+        if let Some(cache) = self.cache.lock().unwrap().take() {
+            cache.clear();
         }
-        Err(e) => Err(e),
+    }
+
+    /// Get action cache if present or reload it from the on-disk cache
+    /// (`<output_base>/action_cache`, with `action_cache.bad` and `action_cache.tmp`), kept for
+    /// the workspace's later commands.
+    // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:897 ExecutionTool.getOrLoadActionCache
+    // Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:387 BlazeWorkspace.getOrLoadPersistentActionCache
+    pub fn get_or_load(
+        &self,
+        output_base: &Path,
+        reporter: &dyn ExtendedEventHandler,
+    ) -> std::io::Result<Arc<dyn ActionCache>> {
+        let mut held = self.cache.lock().unwrap();
+        if let Some(cache) = held.as_ref() {
+            return Ok(cache.clone());
+        }
+        // try (AutoProfiler p = profiledAndLogged("Loading action cache", ProfilerTask.INFO))
+        let _logged = LoadingActionCacheLogged(Instant::now());
+        let cache: Arc<dyn ActionCache> = Arc::new(CompactPersistentActionCache::create(
+            &output_base.get_child("action_cache"),
+            &output_base.get_child("action_cache.bad"),
+            &output_base.get_child("action_cache.tmp"),
+            Arc::new(JavaClock),
+            reporter as &dyn EventHandler,
+        )?);
+        *held = Some(cache.clone());
+        Ok(cache)
     }
 }
 

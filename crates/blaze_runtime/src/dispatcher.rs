@@ -280,9 +280,10 @@ impl BlazeCommandDispatcher {
                 // a crash is handled and the command ends with the crash's exit code.
                 // PORT: caught here, around the call; the panic unwinds out of the command (no
                 // afterCommand, as Java's `needToCallAfterCommand = false`). Java's try starts
-                // after the CommandEnvironment is created; a crash before that reaches
-                // BlazeRuntime.main, whose handling prints and exits the same way.
-                let exec = crate::bugreport::catch_crash(&args, || {
+                // at BlazeCommandDispatcher.java:486 (`enter_command_try`): a crash before it
+                // (the profiler, the Starlark CPU profile, the options) is not caught there and
+                // reaches the command thread's uncaught-exception handler, which halts.
+                let exec = crate::bugreport::catch_command_crash(&args, || {
                     self.exec_exclusively(
                         &invocation_policy,
                         &args,
@@ -471,7 +472,9 @@ impl BlazeCommandDispatcher {
             .get_options::<blaze_optdefs::command::build_request_options::BuildRequestOptions>()
             .is_some_and(|o| !o.use_action_cache)
         {
-            blaze_buildtool::buildtool::execution_tool::drop_persistent_action_cache();
+            env.get_blaze_workspace()
+                .persistent_action_cache()
+                .drop_cache();
         }
 
         // Java: com/google/devtools/build/lib/runtime/BlazeCommandDispatcher.java:363 BlazeCommandDispatcher.execExclusively
@@ -561,6 +564,8 @@ impl BlazeCommandDispatcher {
         // Java: com/google/devtools/build/lib/runtime/BlazeCommandDispatcher.java:363 BlazeCommandDispatcher.execExclusively
         let system_out_err_patcher =
             SystemPatcherClose(reporter.get_out_err().get_system_patcher());
+        // try { (execExclusively's, with its `catch (Throwable e)`)
+        crate::bugreport::enter_command_try();
         // Both the call to env.decideKeepIncrementalState() and module.beforeCommand() may emit
         // events, but the reporter isn't setup yet. Use a stored event handler to catch those
         // events.

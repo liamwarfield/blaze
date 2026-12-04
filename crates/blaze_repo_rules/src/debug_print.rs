@@ -182,10 +182,15 @@ fn starlark_function_to_string(f: starlark::values::Value<'_>) -> String {
         starlark::eval::DefModule::def_name(f),
         starlark::eval::DefModule::def_parameters(f),
     ) else {
-        // A builtin as the implementation of a repository rule: its own toString.
+        // A builtin (`implementation = print`): BuiltinFunction.toString is its method name.
+        // Java: net/starlark/java/eval/BuiltinFunction.java:206 BuiltinFunction.toString
+        if f.get_type() == "builtin_function_or_method" {
+            return f.callable_name();
+        }
+        // Another callable (a provider, a rule, a repository rule): its class's own toString.
         blaze_util::unported!(
             "StarlarkCallable.toString",
-            "a repository rule implementation that is not a def: {}",
+            "a repository rule implementation that is not a function: {}",
             f
         );
     };

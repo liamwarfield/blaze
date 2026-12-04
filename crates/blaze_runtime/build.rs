@@ -1,5 +1,5 @@
-//! Extracts the server jar's text resources that commands print (help texts, the help
-//! topics, the bash completion scripts, the embedded license), which Java loads with
+//! Extracts the server jar's resources that commands use (help texts, the help topics, the bash
+//! completion scripts, the embedded license, async-profiler's library), which Java loads with
 //! `ResourceFileLoader` / `Class.getResourceAsStream`, from the oracle's `A-server.jar` (the
 //! install base `crates/blaze/build.rs` embeds): `$OUT_DIR/jar_resources/<path>` and
 //! `$OUT_DIR/jar_resources.rs` (`JAR_RESOURCES`: resource path to bytes).
@@ -33,6 +33,9 @@ const JAR_RESOURCES: &[&str] = &[
     "com/google/devtools/build/lib/runtime/mobileinstall/mobile-install.txt",
     "scripts/bazel-complete-header.bash",
     "scripts/bazel-complete-template.bash",
+    // async-profiler's native library, which `one.profiler.AsyncProfiler.getInstance` extracts
+    // from the jar for `--experimental_command_profile` (crate::command_profiler_module).
+    "linux-x64/libasyncProfiler.so",
 ];
 
 /// The oracle's install base (as in `crates/blaze/build.rs`): `$BLAZE_ORACLE_INSTALL_BASE` or

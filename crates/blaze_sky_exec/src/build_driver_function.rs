@@ -592,6 +592,12 @@ impl BuildDriverFunction {
             key,
             TopLevelStatusEventsType::TOP_LEVEL_TARGET_READY_FOR_SYMLINK_PLANTING,
         );
+        // PORT: the aspects a `--keep_going` build's conflict check removed are not built (see
+        // `BuildDriverKey::excluded_aspects`; empty with merged analysis and execution).
+        let top_level_aspects: Vec<Arc<dyn ConfiguredAspectView>> = top_level_aspects
+            .into_iter()
+            .filter(|aspect| !key.excluded_aspects.contains(&aspect.get_aspect_key()))
+            .collect();
         for aspect in &top_level_aspects {
             artifacts_to_build.extend(self.add_extra_actions_if_requested(
                 aspect.get_extra_action_artifacts_provider(),

@@ -876,9 +876,16 @@ fn new_netty_channel_builder(
 /// `MoreCallCredentials.from(creds)`: [`Credentials`] as gRPC call credentials.
 ///
 /// The headers are attached to every call made with these call credentials, on a plaintext
-/// channel too: Java's `GoogleAuthLibraryCallCredentials` requires a channel with
-/// `SecurityLevel.PRIVACY_AND_INTEGRITY` only for `GoogleCredentials` (`requirePrivacy`), and no
-/// `GoogleCredentials` exist in this port ([`new_google_credentials`] is not ported).
+/// channel too. Java's `GoogleAuthLibraryCallCredentials` treats credentials that are
+/// `GoogleCredentials` themselves differently: it requires a channel with
+/// `SecurityLevel.PRIVACY_AND_INTEGRITY` for them (`requirePrivacy`), and turns a
+/// `ServiceAccountCredentials` without scopes into `ServiceAccountJwtAccessCredentials`
+/// (`JwtHelper.tryServiceAccountToJwt`). Neither happens at the pin: the remote module and the
+/// build event service pass the `CredentialHelperCredentials` of `GoogleAuthUtils.newCredentials`
+/// (with the Google credentials as its fallback), whose asynchronous `getRequestMetadata` is the
+/// synchronous one (`Credentials.blockingGetToCallback`). `newGoogleCallCredentials`, the one
+/// path that would pass `GoogleCredentials` directly, has no caller in Bazel
+/// ([`new_google_call_credentials`] is `unported!`).
 // Java: io/grpc/auth/GoogleAuthLibraryCallCredentials.java GoogleAuthLibraryCallCredentials
 pub struct GoogleAuthLibraryCallCredentials {
     creds: Arc<dyn Credentials>,
@@ -914,12 +921,16 @@ impl CallCredentials for GoogleAuthLibraryCallCredentials {
 /// Fails in case the credentials can't be constructed.
 // Java: com/google/devtools/build/lib/authandtls/GoogleAuthUtils.java:262 GoogleAuthUtils.newGoogleCallCredentials
 pub fn new_google_call_credentials(
-    options: &AuthAndTLSOptions,
+    _options: &AuthAndTLSOptions,
 ) -> io::Result<Option<Arc<dyn CallCredentials>>> {
-    let creds = new_google_credentials(options)?;
-    Ok(creds.map(|creds| -> Arc<dyn CallCredentials> {
-        Arc::new(GoogleAuthLibraryCallCredentials::new(creds))
-    }))
+    // No caller in Bazel at the pin. Here grpc-auth would get the Google credentials
+    // themselves, for which `GoogleAuthLibraryCallCredentials` checks the channel's security
+    // level and converts a service account without scopes to JWT access credentials; neither
+    // is ported.
+    blaze_util::unported!(
+        "GoogleAuthLibraryCallCredentials.<init>",
+        "GoogleCredentials passed to grpc-auth directly (requirePrivacy, JwtHelper.tryServiceAccountToJwt)"
+    )
 }
 
 /// Create a new [`CallCredentialsProvider`] object from [`Credentials`] or return
@@ -965,6 +976,23 @@ impl Credentials for CredentialHelperCredentials<dyn Credentials> {
 
         self.invalidate_cache();
         Ok(())
+    }
+
+    // Java: com/google/devtools/build/lib/authandtls/credentialhelper/CredentialHelperCredentials.java:61 CredentialHelperCredentials.getRequestMetadata
+    fn get_request_metadata_checked(
+        &self,
+        uri: &JavaUri,
+    ) -> Result<blaze_repo_fetch::authandtls::Headers, super::RequestMetadataError> {
+        if let Some(headers) = self
+            .helper_headers(uri)
+            .map_err(super::RequestMetadataError::Io)?
+        {
+            return Ok(headers);
+        }
+        if let Some(fallback_credentials) = self.fallback_credentials() {
+            return fallback_credentials.get_request_metadata_checked(uri);
+        }
+        Ok(blaze_repo_fetch::authandtls::Headers::new())
     }
 }
 

@@ -12,7 +12,9 @@ pub mod select;
 pub mod tri_state;
 pub mod type_;
 
+pub use attr_value::AllowedStarlarkValue;
 pub use attr_value::AttrValue;
+pub use attr_value::StarlarkData;
 pub use build_type::AttributeConversionContext;
 pub use build_type::BuildTypeSelector;
 pub use build_type::BuildTypeSelectorList;

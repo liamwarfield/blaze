@@ -840,6 +840,16 @@ impl<'a> BuildTool<'a> {
                 self.reporter.handle(&Event::warn(issue));
             }
         }
+        // buildOptions = runtime.createBuildOptions(request), under the task
+        // "createBuildOptions": the executor was created with the request's build options as its
+        // baseline (see skyframe_executor.rs).
+        // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:280 BuildTool.buildTargets
+        let build_options = {
+            let _c = blaze_util::profiler::Profiler::instance().profile_info("createBuildOptions");
+            self.skyframe_executor
+                .get_baseline_configuration()
+                .expect("IllegalStateException: the executor has no build options")
+        };
         // try { ... } finally { if (!catastrophe) { ... env.ensureBuildInfoPosted(); } }
         // PORT: a catastrophe (Error | RuntimeException) is a panic that unwinds past this
         // point, so the finally block runs on every return.
@@ -864,7 +874,7 @@ impl<'a> BuildTool<'a> {
                 hooks.build_starting(request);
             }
         }
-        let result = self.build_targets_try(request);
+        let result = self.build_targets_try(request, build_options);
         // Delete dirty nodes to ensure that they do not accumulate indefinitely.
         // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:443 BuildTool.buildTargets
         let version_window = request.version_window_for_dirty_node_gc;
@@ -879,14 +889,11 @@ impl<'a> BuildTool<'a> {
 
     /// The `try` block of `BuildTool.buildTargets`.
     // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:286 BuildTool.buildTargets
-    fn build_targets_try(&self, request: &BuildRequest) -> Result<(), BuildToolError> {
-        // buildOptions = runtime.createBuildOptions(request): the executor was created with
-        // the request's build options as its baseline (see skyframe_executor.rs).
-        let build_options = self
-            .skyframe_executor
-            .get_baseline_configuration()
-            .expect("IllegalStateException: the executor has no build options");
-
+    fn build_targets_try(
+        &self,
+        request: &BuildRequest,
+        build_options: Arc<BuildOptions>,
+    ) -> Result<(), BuildToolError> {
         // PORT: the progress receivers are process-wide (one command per process); Java resets
         // them when the build's loading starts (SkyframeExecutor / SkyframeBuildView).
         // PORT: the package progress is not reset here: Java resets it in
@@ -1314,9 +1321,11 @@ pub fn invalid_configuration_detailed_exit_code(
     // A wrapped NoSuchThingException keeps its PackageLoading code
     // (SkyframeExecutor.createBuildConfigurationKey: `new InvalidConfigurationException(
     // noSuchThingException.getDetailedExitCode(), e)`; analysis review R2-9).
+    // The wrapped detailed exit code keeps its own message (`detail_message`) when it has one.
+    let detail_message = e.detail_message.as_deref().unwrap_or(e.get_message());
     if let Some(code) = e.package_loading_code {
         return DetailedExitCode::of(FailureDetail {
-            message: e.get_message().to_owned(),
+            message: detail_message.to_owned(),
             category: Some(Category::PackageLoading(failure_details::PackageLoading {
                 code,
             })),
@@ -1327,7 +1336,7 @@ pub fn invalid_configuration_detailed_exit_code(
             Some((category, code)) => (category, Some(code)),
             None => (name.as_str(), None),
         };
-        let util = blaze_util::DetailedExitCode::of_category_name(e.get_message(), category, code)
+        let util = blaze_util::DetailedExitCode::of_category_name(detail_message, category, code)
             .unwrap_or_else(|| panic!("IllegalArgumentException: no FailureDetail code {name}"));
         return DetailedExitCode::of(util.get_failure_detail().expect("a FailureDetail").clone());
     }

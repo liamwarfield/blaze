@@ -582,16 +582,19 @@ impl CrashFailureDetails {
     ///
     /// PORT: a Rust allocation failure aborts the process, so there is no out-of-memory crash
     /// (`CRASH_OOM`, exit code 33) to classify and no OOM detector; every crash is
-    /// `CRASH_UNKNOWN` (exit code 37). A panic has no class and no cause chain: the cause list
-    /// has one entry whose class is `panic`, and no stack trace elements.
+    /// `CRASH_UNKNOWN` (exit code 37). A panic has no cause chain and no stack trace elements:
+    /// the cause list has one entry. Its class is the Java exception class the message names
+    /// (`Throwable.toString()` of a ported exception, see [`java_throwable_of_panic_message`]),
+    /// else `panic`.
     // Java: com/google/devtools/build/lib/util/CrashFailureDetails.java:72 CrashFailureDetails.forThrowable
     // Java: com/google/devtools/build/lib/util/CrashFailureDetails.java:91 CrashFailureDetails.joinSummarizedCauses
     // Java: com/google/devtools/build/lib/util/CrashFailureDetails.java:97 CrashFailureDetails.summarizeCause
     // Java: com/google/devtools/build/lib/util/CrashFailureDetails.java:102 CrashFailureDetails.addCause
     // Java: com/google/devtools/build/lib/util/CrashFailureDetails.java:117 CrashFailureDetails.getThrowable
     pub fn for_throwable(message: &str) -> FailureDetail {
+        let (throwable_class, message) = java_throwable_of_panic_message(message);
         let throwable = failure_details::Throwable {
-            throwable_class: "panic".to_owned(),
+            throwable_class,
             message: ascii_truncate(message, Self::MAX_THROWABLE_MESSAGE_LENGTH, "[truncated]"),
             stack_trace: Vec::new(),
         };
@@ -604,6 +607,41 @@ impl CrashFailureDetails {
                 oom_cause_category: failure_details::crash::OomCauseCategory::None as i32,
             })),
         }
+    }
+}
+
+/// The `getClass().getName()` and `getMessage()` of the Java exception a panic message stands
+/// for: the message is `Throwable.toString()` (`<class>: <message>`, or the class alone) of a
+/// fully qualified class, or of the simple name of one of the JDK and Guava exceptions Blaze's
+/// panics name (`NullPointerException: ...`). Any other panic is `("panic", message)`.
+fn java_throwable_of_panic_message(message: &str) -> (String, &str) {
+    // The simple names Blaze's panics use, with their packages.
+    const SIMPLE_NAMES: &[(&str, &str)] = &[
+        ("NullPointerException", "java.lang"),
+        ("IllegalStateException", "java.lang"),
+        ("IllegalArgumentException", "java.lang"),
+        ("ClassCastException", "java.lang"),
+        ("UnsupportedOperationException", "java.lang"),
+        ("IndexOutOfBoundsException", "java.lang"),
+        ("NumberFormatException", "java.lang"),
+        ("ArithmeticException", "java.lang"),
+        ("RuntimeException", "java.lang"),
+        ("AssertionError", "java.lang"),
+        ("NoSuchElementException", "java.util"),
+        ("ConcurrentModificationException", "java.util"),
+        ("VerifyException", "com.google.common.base"),
+    ];
+    let (class, rest) = match message.split_once(": ") {
+        Some((class, rest)) if !class.contains('\n') => (class, rest),
+        _ if !message.contains(char::is_whitespace) => (message, ""),
+        _ => return ("panic".to_owned(), message),
+    };
+    if names_java_exception_class(class) {
+        return (class.to_owned(), rest);
+    }
+    match SIMPLE_NAMES.iter().find(|(simple, _)| *simple == class) {
+        Some((simple, package)) => (format!("{package}.{simple}"), rest),
+        None => ("panic".to_owned(), message),
     }
 }
 
@@ -663,6 +701,48 @@ pub(crate) fn catch_crash(
         BugReport::handle_crash(&crash, CrashContext::keep_alive().with_args(args));
         crate::command::BlazeCommandResult::create_shutdown(crash.get_detailed_exit_code().clone())
     })
+}
+
+thread_local! {
+    /// The command running on this thread reached `execExclusively`'s `try`.
+    static IN_COMMAND_TRY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Marks that the command reached the `try` of `execExclusively` (BlazeCommandDispatcher.java
+/// :486): from here on a crash is handled by its `catch (Throwable e)`
+/// ([`catch_command_crash`]).
+// Java: com/google/devtools/build/lib/runtime/BlazeCommandDispatcher.java:486 BlazeCommandDispatcher.execExclusively
+pub(crate) fn enter_command_try() {
+    IN_COMMAND_TRY.with(|c| c.set(true));
+}
+
+/// [`catch_crash`] for the dispatcher's command: only a panic raised inside `execExclusively`'s
+/// `try` ([`enter_command_try`]) is handled there. One raised before it (the profiler's or the
+/// Starlark CPU profile's start, the options' handling) leaves `exec` as Java's exception does
+/// and goes on unwinding to the thread's uncaught-exception handler, which halts the server
+/// (`BugReport.handleCrash` with `CrashContext.halt()`): the client sees its stream break.
+// Java: com/google/devtools/build/lib/runtime/BlazeCommandDispatcher.java:862 BlazeCommandDispatcher.execExclusively
+pub(crate) fn catch_command_crash(
+    args: &[String],
+    exec: impl FnOnce() -> crate::command::BlazeCommandResult,
+) -> Result<crate::command::BlazeCommandResult, crate::command::BlazeCommandResult> {
+    IN_COMMAND_TRY.with(|c| c.set(false));
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(exec)) {
+        Ok(result) => {
+            IN_COMMAND_TRY.with(|c| c.set(false));
+            Ok(result)
+        }
+        Err(payload) => {
+            if !IN_COMMAND_TRY.with(|c| c.replace(false)) {
+                std::panic::resume_unwind(payload);
+            }
+            let crash = Crash::from_panic(payload.as_ref());
+            BugReport::handle_crash(&crash, CrashContext::keep_alive().with_args(args));
+            Err(crate::command::BlazeCommandResult::create_shutdown(
+                crash.get_detailed_exit_code().clone(),
+            ))
+        }
+    }
 }
 
 #[cfg(test)]

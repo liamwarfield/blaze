@@ -5,7 +5,7 @@ usage: scripts/incremental/fuzz help
        scripts/incremental/fuzz kinds
        scripts/incremental/fuzz run [--blaze B] [--oracle O] [--rounds N] [--seed S]
                                     [--failsafe on|off] [--cache none|disk|grpc] [--port P]
-                                    [--keep]
+                                    [--debug] [--keep]
 
 Three sides, each with its own copy of a generated workspace under
 ~/.cache/blaze/work/i3/fuzz/<seed>/<side>/ (ws, the local modules ext and ext2, a second package
@@ -44,7 +44,10 @@ Heavy: run under `systemd-run --user --collect --wait -p MemoryMax=6G -p MemoryS
 leaking server kills the run, not its neighbours). Between rounds the run pauses while
 root-suite-5f68157 is active. The resident memory of A's and O's servers after every round is
 written to ~/.cache/blaze/work/i3/fuzz/<seed>/mem.txt.
---failsafe off sets BLAZE_INCREMENTAL_REMOTE_FAILSAFE=off for A (debug builds only).
+--failsafe on sets BLAZE_INCREMENTAL_REMOTE_FAILSAFE=on for A (the removed remote fail-safe,
+kept behind that switch for one checkpoint); the default is off (the product's behaviour).
+--debug runs A's server with BLAZE_INCREMENTAL_DEBUG=1 (its debug lines, among them the memory
+holders after each command, go to A's server/jvm.out; keep it with --keep).
 --cache disk|grpc: every build (and test, cquery) of A and O uses a cache: a disk cache of the
 side's own (`--disk_cache=<side>/forced-disk-cache`), or a fresh gRPC remote cache of the side's
 own (`--remote_cache=grpc://localhost:<port>`, Bazel's remote worker started with
@@ -796,8 +799,10 @@ def cmd_run(a):
     os.makedirs(root, exist_ok=True)
     rng = random.Random(a.seed)
     env_a = {"BLAZE_SERVER_MODE": "daemon"}
-    if a.failsafe == "off":
-        env_a["BLAZE_INCREMENTAL_REMOTE_FAILSAFE"] = "off"
+    if a.failsafe == "on":
+        env_a["BLAZE_INCREMENTAL_REMOTE_FAILSAFE"] = "on"
+    if a.debug:
+        env_a["BLAZE_INCREMENTAL_DEBUG"] = "1"
     side_a = Side("A", a.blaze, os.path.join(root, "a"), env_a, daemon=True)
     side_o = Side("O", a.oracle, os.path.join(root, "o"), {}, daemon=True)
     side_b = Side("B", a.blaze, os.path.join(root, "b"), {"BLAZE_INCREMENTAL": "none"},
@@ -1007,9 +1012,10 @@ def main():
     r.add_argument("--oracle", default=ORACLE)
     r.add_argument("--rounds", type=int, default=500)
     r.add_argument("--seed", type=int, default=1)
-    r.add_argument("--failsafe", default="on", choices=["on", "off"])
+    r.add_argument("--failsafe", default="off", choices=["on", "off"])
     r.add_argument("--cache", default="none", choices=["none", "disk", "grpc"])
     r.add_argument("--port", type=int, default=18731)
+    r.add_argument("--debug", action="store_true")
     r.add_argument("--keep", action="store_true")
     a = ap.parse_args()
     if a.cmd == "run":

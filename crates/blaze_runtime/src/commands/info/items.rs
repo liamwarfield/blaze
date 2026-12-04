@@ -690,16 +690,6 @@ env_info_item!(
     }
 );
 
-/// `Runtime.version().toString()` of the server (ruling D15: the version of the JDK Bazel's
-/// server runs on, from its `release` file), for the thread dumps' header
-/// (`crate::thread_dump_module`).
-pub(crate) fn server_runtime_version(env: &CommandEnvironment) -> String {
-    JdkRelease::read(env)
-        .runtime_version()
-        .unwrap_or("unknown")
-        .to_owned()
-}
-
 /// The `release` file of the JDK Bazel's server runs on (`<java.home>/release`), as
 /// `KEY="value"` pairs.
 ///
@@ -910,13 +900,44 @@ impl CharacterEncodingInfoItem {
         }
     }
 
-    /// `Charset.defaultCharset().name()`: the canonical name of the charset named by
-    /// `file.encoding` (JDK 18+ honours an explicit `-Dfile.encoding`).
+    /// `Charset.defaultCharset().name()`: the canonical name of the charset `file.encoding`
+    /// names, looked up case-insensitively among the canonical names and aliases of the charsets
+    /// of the server's JDK ([`super::java_charsets::JAVA_CHARSETS`]); UTF-8 for a name it does
+    /// not know (or an illegal one).
+    // Java (JDK): java/nio/charset/Charset.java Charset.defaultCharset
     fn default_charset_name(file_encoding: &str) -> &'static str {
-        match file_encoding {
-            "ISO-8859-1" => "ISO-8859-1",
-            "UTF-8" => "UTF-8",
-            other => blaze_util::unported!("Charset.defaultCharset", "file.encoding={}", other),
+        super::java_charsets::JAVA_CHARSETS
+            .iter()
+            .find(|(name, aliases)| {
+                name.eq_ignore_ascii_case(file_encoding)
+                    || aliases
+                        .iter()
+                        .any(|a| a.eq_ignore_ascii_case(file_encoding))
+            })
+            .map_or("UTF-8", |(name, _)| name)
+    }
+
+    /// `System.getProperty("file.encoding")` of the server JVM: the last `-Dfile.encoding=`
+    /// among its arguments, the client's [`CLIENT_FILE_ENCODING`] then the user's
+    /// `--host_jvm_args` (which follow it); `COMPAT` becomes the native encoding
+    /// (`native.encoding`, the same as `sun.jnu.encoding` on Linux), as the JDK's
+    /// `System.initPhase1` does.
+    fn file_encoding(env: &CommandEnvironment) -> String {
+        let host_jvm_args = env
+            .get_runtime()
+            .get_startup_options_provider()
+            .get_options::<HostJvmStartupOptions>()
+            .map(|o| o.host_jvm_args)
+            .unwrap_or_default();
+        let value = host_jvm_args
+            .iter()
+            .filter_map(|a| a.strip_prefix("-Dfile.encoding="))
+            .next_back()
+            .unwrap_or(CLIENT_FILE_ENCODING);
+        if value == "COMPAT" {
+            Self::sun_jnu_encoding()
+        } else {
+            value.to_owned()
         }
     }
 
@@ -974,15 +995,16 @@ impl InfoItem for CharacterEncodingInfoItem {
     fn get(
         &self,
         _configuration_supplier: &mut dyn ConfigurationSupplier,
-        _env: &mut CommandEnvironment,
+        env: &mut CommandEnvironment,
     ) -> Result<Vec<u8>, AbruptExitException> {
         // PORT: Blaze has no JVM; the three values are those of Bazel's server JVM, derived from
-        // the flags and locale Bazel's client gives it (see CLIENT_FILE_ENCODING and
+        // the flags and locale Bazel's client gives it (see file_encoding and
         // sun_jnu_encoding).
+        let file_encoding = Self::file_encoding(env);
         Ok(print(format!(
             "file.encoding = {}, defaultCharset = {}, sun.jnu.encoding = {}",
-            CLIENT_FILE_ENCODING,
-            Self::default_charset_name(CLIENT_FILE_ENCODING),
+            file_encoding,
+            Self::default_charset_name(&file_encoding),
             Self::sun_jnu_encoding()
         )))
     }
@@ -1569,6 +1591,27 @@ mod tests {
             CharacterEncodingInfoItem::default_charset_name(CLIENT_FILE_ENCODING),
             "ISO-8859-1"
         );
+        // The oracle's JDK (`ListCharsets default` with -Dfile.encoding=...): aliases are
+        // case-insensitive; an unknown or illegal name is UTF-8.
+        for (given, want) in [
+            ("latin2", "ISO-8859-2"),
+            ("cp1252", "windows-1252"),
+            ("ISO8859_15", "ISO-8859-15"),
+            ("utf8", "UTF-8"),
+            ("UTF-16", "UTF-16"),
+            ("Big5", "Big5"),
+            ("US-ASCII", "US-ASCII"),
+            ("x-IBM1047", "UTF-8"),
+            ("bogus", "UTF-8"),
+            ("a b", "UTF-8"),
+            ("", "UTF-8"),
+        ] {
+            assert_eq!(
+                CharacterEncodingInfoItem::default_charset_name(given),
+                want,
+                "{given}"
+            );
+        }
         // Depends on the installed locales; on the oracle's host it is ISO-8859-1.
         assert!(!CharacterEncodingInfoItem::sun_jnu_encoding().is_empty());
     }

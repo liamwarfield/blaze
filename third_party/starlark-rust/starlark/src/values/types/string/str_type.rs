@@ -633,3 +633,29 @@ pub(crate) fn java_string_cmp(a: &str, b: &str) -> std::cmp::Ordering { // BLAZE
         Some(_) => a.encode_utf16().cmp(b.encode_utf16()), // BLAZE PATCH 0084
     } // BLAZE PATCH 0084
 } // BLAZE PATCH 0084
+
+/// BLAZE PATCH 0088: with `--internal_starlark_utf_8_byte_strings=false` Java's strings are
+/// UTF-16: lengths, indices, slices and positions count UTF-16 code units, and a character
+/// outside the BMP is two of them. Blaze keeps one string form (code points), right for every
+/// BMP text; an operation whose result counts code units fails loudly on a string with a
+/// character outside the BMP in that mode (`java`: the Java method). With the flag true (the
+/// default) the cost is one test of the evaluator's flag.
+#[inline(always)] // BLAZE PATCH 0088
+pub(crate) fn java_utf16_check(eval: &crate::eval::Evaluator, s: &str, java: &str) { // BLAZE PATCH 0088
+    if !eval.utf8_byte_strings { // BLAZE PATCH 0088
+        java_utf16_check_slow(s, java); // BLAZE PATCH 0088
+    } // BLAZE PATCH 0088
+} // BLAZE PATCH 0088
+
+#[cold] // BLAZE PATCH 0088
+#[inline(never)] // BLAZE PATCH 0088
+fn java_utf16_check_slow(s: &str, java: &str) { // BLAZE PATCH 0088
+    // A character outside the BMP is the only one encoded in four UTF-8 bytes (lead 0xF0..).
+    if s.as_bytes().iter().any(|b| *b >= 0xF0) { // BLAZE PATCH 0088
+        // Text of blaze_util's `unported!`.
+        panic!( // BLAZE PATCH 0088
+            "blaze: not ported yet: {java}: UTF-16 code units of a character outside the BMP \
+             with --internal_starlark_utf_8_byte_strings=false" // BLAZE PATCH 0088
+        ); // BLAZE PATCH 0088
+    } // BLAZE PATCH 0088
+} // BLAZE PATCH 0088

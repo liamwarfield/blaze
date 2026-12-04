@@ -7,7 +7,7 @@ usage: scripts/incremental/remote-seq help
                                           [--keep]
 
 Each sequence runs first with the oracle (~/.cache/blaze/oracle/bazel-9.3.2-linux-x86_64), then
-with Blaze (BLAZE_SERVER_MODE=daemon, BLAZE_INCREMENTAL_REMOTE_FAILSAFE=off so the kept graph is
+with Blaze (BLAZE_SERVER_MODE=daemon, (the remote fail-safe removed 2026-12-03) so the kept graph is
 used with remote options), each side on its own workspace and output user root under
 ~/.cache/blaze/work/i3/remote/<sequence>/<side>/ and, for the gRPC sequences, its own fresh
 remote worker (scripts/remote/worker start i3-<side> PORT; stopped right after the side's
@@ -106,7 +106,6 @@ def run_side(name, side, binary, port):
     env = {"HOME": HOME, "PATH": "/usr/bin:/bin"}
     if side == "blaze":
         env["BLAZE_SERVER_MODE"] = "daemon"
-        env["BLAZE_INCREMENTAL_REMOTE_FAILSAFE"] = "off"
     startup = [binary, "--output_user_root=" + out_root, "--max_idle_secs=60", "--nohome_rc",
                "--nosystem_rc"]
     grpc = not name.endswith("-disk")

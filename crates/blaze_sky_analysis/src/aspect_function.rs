@@ -720,7 +720,7 @@ impl AspectFunction {
                 builder.add_transitive(&p);
             }
             if let Some(p) = real.get_transitive_packages() {
-                builder.add_transitive(p);
+                builder.add_transitive(&p);
             }
             Some(builder.build())
         } else {

@@ -576,6 +576,7 @@ fn main() -> ExitCode {
             extra_action_top_level_only: false,
             test_type: TestType::NOT_TEST,
             keep_going: false,
+            excluded_aspects: Vec::new(),
         });
     }
     for (key, actions) in target_actions {
@@ -685,6 +686,10 @@ fn main() -> ExitCode {
         }
     }
     let config = ExecutionToolConfig {
+        persistent_action_cache: Arc::new(
+            blaze_buildtool::buildtool::execution_tool::PersistentActionCacheHolder::new(),
+        ),
+        strategy_policy: Default::default(),
         file_system: fs.clone(),
         output_base: output_base.clone(),
         exec_root: exec_root.clone(),

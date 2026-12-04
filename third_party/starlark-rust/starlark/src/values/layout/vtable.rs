@@ -705,6 +705,10 @@ impl<'v> AValueDyn<'v> {
     }
 
     #[inline]
+    pub(crate) fn java_is_callable(self) -> bool { // BLAZE PATCH 0092
+        (self.vtable.starlark_value.java_is_callable)(self.value) // BLAZE PATCH 0092
+    } // BLAZE PATCH 0092
+
     pub(crate) fn name_for_call_stack(self, me: Value<'v>) -> String {
         (self.vtable.starlark_value.name_for_call_stack)(self.value, me)
     }

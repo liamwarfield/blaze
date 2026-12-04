@@ -280,6 +280,187 @@ fn test_attr_int_values() {
     assert!(!predicate.apply(&AttrValue::Int(3)));
 }
 
+// AP-1 (review 2026-12-03-ports-52a): `values` keeps each int as the StarlarkInt it is, of any
+// size (Attribute.AllowedValueSet holds the Starlark values, StarlarkAttrModule.java:455; no
+// Type.INTEGER conversion). Reason text from the oracle (server-5 probe-ap.sh, //r:bad).
+#[test]
+fn test_attr_int_values_of_any_size() {
+    let big: num_bigint::BigInt = "99999999999999999999".parse().unwrap();
+    let attr = build_attribute(
+        "t17b.bzl",
+        "a1",
+        "attr.int(values = [1, 99999999999999999999, -99999999999999999999, 1])",
+    );
+    let predicate = attr.get_allowed_values().unwrap();
+    assert!(predicate.apply(&AttrValue::Int(1)));
+    assert!(predicate.apply(&AttrValue::WideInt(big.clone())));
+    assert!(predicate.apply(&AttrValue::WideInt(-big.clone())));
+    assert!(!predicate.apply(&AttrValue::Int(2)));
+    assert!(!predicate.apply(&AttrValue::WideInt(big - 1)));
+    assert_eq!(
+        predicate.get_error_reason(&AttrValue::Int(2)),
+        "has to be one of '1', '99999999999999999999', or '-99999999999999999999' instead of '2'"
+    );
+}
+
+/// The `AllowedValueSet` of `attr` built from the .bzl `prelude` + `a1 = <expr>`.
+fn allowed_values_of(file_name: &str, prelude: &str, expr: &str) -> Attribute {
+    let m = exec_bzl(file_name, &format!("{prelude}a1 = {expr}\n"));
+    let v = m.get("a1").unwrap();
+    as_descriptor(v.value().to_value()).unwrap().build("a1")
+}
+
+// Elements of `values` of other types (Java keeps the Starlark values themselves,
+// StarlarkAttrModule.java:455, compared with `equals`). Reasons from the oracle (server-5
+// probe-av.sh, ws11, 2026-12-03): accepted, matching no string or int except a float equal to an
+// int, equal elements dropped, each printed with Java's toString.
+#[test]
+fn test_attr_values_of_other_types() {
+    let reason = |file: &str, prelude: &str, expr: &str, value: AttrValue| {
+        let attr = allowed_values_of(file, prelude, expr);
+        let predicate = attr.get_allowed_values().unwrap();
+        assert!(!predicate.apply(&value), "{expr}");
+        predicate.get_error_reason(&value)
+    };
+    let s = |x: &str| AttrValue::String(x.to_owned());
+    assert_eq!(
+        reason(
+            "tv1.bzl",
+            "",
+            "attr.string(values = ['a', 1.5, None, [1, 'x'], (1,), {'k': 'v'}, struct(x = 1)])",
+            s("b")
+        ),
+        "has to be one of 'a', '1.5', 'None', '[1, \"x\"]', '(1,)', '{\"k\": \"v\"}', or \
+         'struct(x = 1)' instead of 'b'"
+    );
+    assert_eq!(
+        reason("tv2.bzl", "", "attr.string(values = [None])", s("x")),
+        "has to be one of 'None' instead of 'x'"
+    );
+    assert_eq!(
+        reason(
+            "tv3.bzl",
+            "def _f():\n    pass\n",
+            "attr.string(values = ['a', _f, len, depset([1])])",
+            s("b")
+        ),
+        "has to be one of 'a', '_f()', 'len', or 'depset([1])' instead of 'b'"
+    );
+    assert_eq!(
+        reason(
+            "tv4.bzl",
+            "",
+            "attr.string(values = ['a', Label('//x:y'), [Label('//x:y')], \
+             {Label('//x:y'): (1, None)}])",
+            s("b")
+        ),
+        "has to be one of 'a', '//x:y', '[Label(\"//x:y\")]', or \
+         '{Label(\"//x:y\"): (1, None)}' instead of 'b'"
+    );
+    assert_eq!(
+        reason(
+            "tv5.bzl",
+            "",
+            "attr.int(values = [1e20, 0.1, float('nan'), float('nan'), float('inf'), -0.0, 3])",
+            AttrValue::Int(4)
+        ),
+        "has to be one of '1e+20', '0.1', 'nan', '+inf', '-0.0', or '3' instead of '4'"
+    );
+    assert_eq!(
+        reason(
+            "tv6.bzl",
+            "",
+            "attr.int(values = [2147483648.0, 1e300])",
+            AttrValue::Int(1)
+        ),
+        "has to be one of '2147483648.0' or '1e+300' instead of '1'"
+    );
+    // A string never equals a float (the aspect parameter "1.5" against 1.5).
+    assert_eq!(
+        reason(
+            "tv7.bzl",
+            "",
+            "attr.string(values = ['x', 1.5, None])",
+            s("1.5")
+        ),
+        "has to be one of 'x', '1.5', or 'None' instead of '1.5'"
+    );
+}
+
+// A float equals the int of the same value (StarlarkFloat.equals, StarlarkFloat.java:108):
+// oracle `attr.int(values = [1.0, 2])` accepts n = 1, and `[1, 1.0, 2, 2]` lists '1' or '2'.
+#[test]
+fn test_attr_int_values_with_floats() {
+    let attr = allowed_values_of("tv8.bzl", "", "attr.int(values = [1.0, 2])");
+    let predicate = attr.get_allowed_values().unwrap();
+    assert!(predicate.apply(&AttrValue::Int(1)));
+    assert!(predicate.apply(&AttrValue::Int(2)));
+    assert_eq!(
+        predicate.get_error_reason(&AttrValue::Int(3)),
+        "has to be one of '1.0' or '2' instead of '3'"
+    );
+    let attr = allowed_values_of("tv9.bzl", "", "attr.int(values = [1, 1.0, 2, 2])");
+    assert_eq!(
+        attr.get_allowed_values()
+            .unwrap()
+            .get_error_reason(&AttrValue::Int(3)),
+        "has to be one of '1' or '2' instead of '3'"
+    );
+    // From the Java (intEqualsFloat is exact): an aspect parameter beyond 32 bits against an
+    // integral float; -0.0 equals 0.
+    let attr = allowed_values_of(
+        "tv10.bzl",
+        "",
+        "attr.int(values = [1e20, 2147483648.0, -0.0, 0.5])",
+    );
+    let predicate = attr.get_allowed_values().unwrap();
+    let big = |s: &str| AttrValue::WideInt(s.parse().unwrap());
+    assert!(predicate.apply(&big("100000000000000000000")));
+    assert!(predicate.apply(&big("2147483648")));
+    assert!(predicate.apply(&AttrValue::Int(0)));
+    assert!(!predicate.apply(&big("100000000000000000001")));
+    assert!(!predicate.apply(&AttrValue::Int(1)));
+}
+
+// AP-1: an aspect parameter from --aspects_parameters (StarlarkInt.parse, any size) checked
+// against `values` with big ints (StarlarkDefinedAspect.java:380). Oracle: server-5
+// probe-ap.sh, `--aspects=//a:a2.bzl%asp --aspects_parameters=n=...`.
+#[test]
+fn aspect_int_parameter_of_any_size_in_values() {
+    let m = exec_bzl(
+        "ta12.bzl",
+        "def _impl(target, ctx):\n  pass\n\
+         a = aspect(_impl, attrs = {'n': attr.int(values = [1, 99999999999999999999, \
+         -99999999999999999999])})\n",
+    );
+    let mut b = crate::rule_class::AspectsListBuilder::new();
+    b.add_starlark_aspect(super::aspect::aspect_handle_of(&m.get("a").unwrap()).unwrap())
+        .unwrap();
+    let list = b.build();
+    for n in [
+        "99999999999999999999",
+        "-99999999999999999999",
+        "1",
+        "0x56BC75E2D630FFFFF",
+    ] {
+        assert!(
+            list.build_aspects(&top_level_params(&[("n", n)])).is_ok(),
+            "n={n}"
+        );
+    }
+    for n in ["2", "99999999999999999998"] {
+        assert_eq!(
+            list.build_aspects(&top_level_params(&[("n", n)]))
+                .unwrap_err()
+                .get_message(),
+            format!(
+                "//pkg:ta12.bzl%a: invalid value in 'n' attribute: has to be one of '1', \
+                 '99999999999999999999', or '-99999999999999999999' instead of '{n}'"
+            )
+        );
+    }
+}
+
 #[test]
 fn test_rule_bad_type_for_doc() {
     assert_error_contains(

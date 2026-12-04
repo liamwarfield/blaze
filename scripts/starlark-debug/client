@@ -7,7 +7,7 @@ import time
 
 USAGE = """\
 usage: scripts/starlark-debug/client <port> <workspace> [--timeout <seconds>]
-                                     [--scenario basic|review|followup|round2]
+                                     [--scenario basic|review|followup|round2|stmtloc]
        scripts/starlark-debug/client help
 
 Connects to the debug server of a build started with
@@ -417,6 +417,20 @@ def followup(s, workspace):
     return 0
 
 
+def stmtloc(s):
+    """The scenario "stmtloc": attached, no breakpoint; resumes any pause until the build ends."""
+    ev = s.request(105, [], "StartDebugging")
+    s.response_error(ev)
+    while True:
+        ev = s.next_unnumbered()
+        if ev is None:
+            break
+        if "_thread" in ev:
+            s.resume(ev["_thread"], "NONE")
+    s.out("< (connection closed)")
+    return 0
+
+
 def round2(s, workspace):
     """The scenario "round2" (see the usage); the loop of the reviewer's probe."""
     B, D = f"{workspace}/pkg/BUILD", f"{workspace}/pkg/defs.bzl"
@@ -490,7 +504,7 @@ def main(argv):
         a = rest.pop(0)
         if a == "--timeout" and rest:
             timeout = float(rest.pop(0))
-        elif a == "--scenario" and rest and rest[0] in ("basic", "review", "followup", "round2"):
+        elif a == "--scenario" and rest and rest[0] in ("basic", "review", "followup", "round2", "stmtloc"):
             scenario = rest.pop(0)
         else:
             print(USAGE)
@@ -504,6 +518,8 @@ def main(argv):
         return followup(s, workspace)
     if scenario == "round2":
         return round2(s, workspace)
+    if scenario == "stmtloc":
+        return stmtloc(s)
     build, defs = f"{workspace}/pkg/BUILD", f"{workspace}/pkg/defs.bzl"
     ev = s.request(101, [(1, [(1, [(1, build), (2, 3)])]), (1, [(1, [(1, defs), (2, 3)])])],
                    "SetBreakpoints <WS>/pkg/BUILD:3 <WS>/pkg/defs.bzl:3")

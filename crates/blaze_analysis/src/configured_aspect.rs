@@ -56,7 +56,35 @@ pub enum ConfiguredAspect {
     /// Java `NonApplicableAspect.INSTANCE`: an aspect that could not be applied to a target.
     NonApplicable,
     /// Java `AspectValue` (an `AspectValue` is a `ConfiguredAspect`).
-    Value(Arc<AspectValue>),
+    Value(AspectValueView),
+}
+
+/// An `AspectValue` as a `ConfiguredAspect`, with its providers taken when the view is made
+/// ([`AspectValue::get_configured_object`]).
+///
+/// PORT: Java's `AspectValue` is the `ConfiguredAspect` itself and its `getProviders()` reads the
+/// field, null after `clear(true)`. Blaze's `AspectValue::clear` can free the providers while a
+/// reader holds a reference, so the view holds them: a view made from a cleared value fails
+/// loudly when it is made.
+#[derive(Clone)]
+pub struct AspectValueView {
+    value: Arc<AspectValue>,
+    providers: Arc<TransitiveInfoProviderMap>,
+}
+
+impl AspectValueView {
+    pub fn new(value: Arc<AspectValue>) -> AspectValueView {
+        let providers = value.get_providers();
+        AspectValueView { value, providers }
+    }
+}
+
+impl std::ops::Deref for AspectValueView {
+    type Target = Arc<AspectValue>;
+
+    fn deref(&self) -> &Arc<AspectValue> {
+        &self.value
+    }
 }
 
 impl ConfiguredAspect {
@@ -77,7 +105,7 @@ impl ConfiguredAspect {
             ConfiguredAspect::Basic(b) => &b.providers,
             // Java: NonApplicableAspect.PROVIDERS
             ConfiguredAspect::NonApplicable => &EMPTY_PROVIDERS,
-            ConfiguredAspect::Value(v) => v.get_providers(),
+            ConfiguredAspect::Value(v) => &v.providers,
         }
     }
 
@@ -127,7 +155,7 @@ impl fmt::Debug for ConfiguredAspect {
             ConfiguredAspect::Basic(b) => fmt::Debug::fmt(&**b, f),
             // Java: com/google/devtools/build/lib/analysis/ConfiguredAspect.java:282 NonApplicableAspect.toString
             ConfiguredAspect::NonApplicable => f.write_str("NonApplicableAspect{}"),
-            ConfiguredAspect::Value(v) => fmt::Debug::fmt(&**v, f),
+            ConfiguredAspect::Value(v) => fmt::Debug::fmt(&*v.value, f),
         }
     }
 }

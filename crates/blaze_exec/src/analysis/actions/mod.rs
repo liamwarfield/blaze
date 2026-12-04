@@ -258,9 +258,8 @@ impl KeyInputMetadataProvider for KeyMetadataAdapter<'_> {
 // `NestedSetNode` hashes and compares by node identity (Java `Node.equals`), not by the
 // artifacts' interior state.
 ///
-/// The conversion is memoized for the life of the build arena (`blaze_util::build_arena`,
-/// decision D7: released by the server after each command; elsewhere it lives for the process,
-/// as Blaze ran one command per process): every spawn that holds a node of one
+/// The conversion is memoized for one command (`blaze_util::build_arena`, a `PER_COMMAND` slot,
+/// decision D7): every spawn that holds a node of one
 /// `NestedSet<Artifact>` (for example the depset of headers shared by many compile actions) gets
 /// the same converted node, as every Java spawn holds the same object, so that
 /// `CompactSpawnLogContext` logs a shared set once and refers to it by its entry ID. The memo is
@@ -276,7 +275,12 @@ pub fn to_action_input_set(set: &NestedSet<BlazeArtifact>) -> NestedSet<ActionIn
 type ConvertedSetKey = (NestedSetNode<BlazeArtifact>, Order);
 
 /// The converted set of each `NestedSet<Artifact>` (see [`to_action_input_set`]), in the build
-/// arena. Its keys hold their sets strongly, so no address is reused while it lives.
+/// arena for one command. Its keys hold their sets strongly, so no address is reused while it
+/// lives. Per command (review round 3, S2-4): on a server that keeps its graph the arena
+/// outlives the command, and a memo kept with it held every input set (and through its keys
+/// every artifact and owner) of every command the server ran, after the graph had deleted
+/// their actions. Sharing only matters within one command (the spawns of one build, the
+/// command's compact execution log).
 #[allow(clippy::mutable_key_type)]
 #[derive(Default)]
 struct ActionInputSets(parking_lot::Mutex<HashMap<ConvertedSetKey, NestedSet<ActionInputRef>>>);
@@ -284,6 +288,11 @@ struct ActionInputSets(parking_lot::Mutex<HashMap<ConvertedSetKey, NestedSet<Act
 impl blaze_util::build_arena::ArenaSlot for ActionInputSets {
     const RELEASE_ORDER: blaze_util::build_arena::ReleaseOrder =
         blaze_util::build_arena::ReleaseOrder::State;
+    const PER_COMMAND: bool = true;
+
+    fn held_count(&self) -> usize {
+        self.0.lock().len()
+    }
 }
 
 /// Converts `set`, its sub-sets first. The memo's lock is held only to look up and to publish a

@@ -182,6 +182,56 @@ fn main() {
         ))
         .build();
 
+    // The remote output service (`src/main/protobuf/bazel_output_service.proto`;
+    // `--experimental_remote_output_service`).
+    let bos = |t: &str| format!("blaze_protos::bazel_output_service::{t}");
+    let bazel_output_service = Service::builder()
+        .name("BazelOutputService")
+        .package("bazel_output_service")
+        .method(method(
+            "clean",
+            "Clean",
+            bos("CleanRequest"),
+            bos("CleanResponse"),
+            Streaming::Unary,
+        ))
+        .method(method(
+            "start_build",
+            "StartBuild",
+            bos("StartBuildRequest"),
+            bos("StartBuildResponse"),
+            Streaming::Unary,
+        ))
+        .method(method(
+            "stage_artifacts",
+            "StageArtifacts",
+            bos("StageArtifactsRequest"),
+            bos("StageArtifactsResponse"),
+            Streaming::Unary,
+        ))
+        .method(method(
+            "finalize_artifacts",
+            "FinalizeArtifacts",
+            bos("FinalizeArtifactsRequest"),
+            bos("FinalizeArtifactsResponse"),
+            Streaming::Unary,
+        ))
+        .method(method(
+            "finalize_build",
+            "FinalizeBuild",
+            bos("FinalizeBuildRequest"),
+            bos("FinalizeBuildResponse"),
+            Streaming::Unary,
+        ))
+        .method(method(
+            "batch_stat",
+            "BatchStat",
+            bos("BatchStatRequest"),
+            bos("BatchStatResponse"),
+            Streaming::Unary,
+        ))
+        .build();
+
     Builder::new().compile(&[
         execution,
         action_cache,
@@ -189,5 +239,6 @@ fn main() {
         capabilities,
         byte_stream,
         fetch,
+        bazel_output_service,
     ]);
 }

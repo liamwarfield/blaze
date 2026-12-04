@@ -52,7 +52,7 @@ fn find_constraint_value_info(
     match values.get_or_throw_with(key, catch_configured_target_error) {
         Ok(None) => Ok(None),
         Ok(Some(ctv)) => {
-            let configured_target = ctv.get_configured_target();
+            let configured_target = &ctv.get_configured_target();
             let Some(constraint_value_info) =
                 platform_provider_utils::constraint_value(Some(configured_target))
             else {

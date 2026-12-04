@@ -109,7 +109,7 @@ impl fmt::Debug for RuleContextHandle {
 /// a run of plain strings (`CommandLine.of(stringArgs)`) or an `Args` object (with its param
 /// file info) as it was when the action was created, referenced by the index of that copy in
 /// the [`AnalysisKeepAlive`] list.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) enum CommandLinePart {
     Strings(Vec<String>),
     Args(usize),
@@ -305,6 +305,11 @@ pub fn get_starlark_rule_context<'v>(eval: &Evaluator<'v, '_, '_>) -> Option<Val
 pub struct AnalysisKeepAlive<'v> {
     #[allocative(skip)]
     values: RefCell<Vec<Value<'v>>>,
+    /// Test support only (`starlark::testing`): the package context the module provides to
+    /// `Label()`, as the `BazelModuleContext` client data of Java's `BazelEvaluationTestCase`
+    /// module does. `None` for a rule implementation's module.
+    #[allocative(skip)]
+    package_context: Option<blaze_cmdline::LabelPackageContext>,
 }
 
 /// The frozen [`AnalysisKeepAlive`].
@@ -312,12 +317,25 @@ pub struct AnalysisKeepAlive<'v> {
 pub struct FrozenAnalysisKeepAlive {
     #[allocative(skip)]
     values: Vec<FrozenValue>,
+    #[allocative(skip)]
+    package_context: Option<blaze_cmdline::LabelPackageContext>,
 }
 
 impl<'v> AnalysisKeepAlive<'v> {
     pub(crate) fn new() -> AnalysisKeepAlive<'v> {
         AnalysisKeepAlive {
             values: RefCell::new(Vec::new()),
+            package_context: None,
+        }
+    }
+
+    /// A keep-alive list whose module provides `package_context` to `Label()` (test support).
+    pub(crate) fn with_package_context(
+        package_context: blaze_cmdline::LabelPackageContext,
+    ) -> AnalysisKeepAlive<'v> {
+        AnalysisKeepAlive {
+            values: RefCell::new(Vec::new()),
+            package_context: Some(package_context),
         }
     }
 
@@ -385,7 +403,10 @@ impl<'v> Freeze for AnalysisKeepAlive<'v> {
         for v in self.values.into_inner() {
             values.push(freezer.freeze(v)?);
         }
-        Ok(FrozenAnalysisKeepAlive { values })
+        Ok(FrozenAnalysisKeepAlive {
+            values,
+            package_context: self.package_context,
+        })
     }
 }
 
@@ -396,11 +417,27 @@ impl<'v> AllocValue<'v> for AnalysisKeepAlive<'v> {
 }
 
 #[starlark_value(type = "analysis_keep_alive")]
-impl<'v> StarlarkValue<'v> for AnalysisKeepAlive<'v> {}
+impl<'v> StarlarkValue<'v> for AnalysisKeepAlive<'v> {
+    fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
+        if let Some(c) = &self.package_context {
+            demand.provide_value(blaze_starlark::defining_module::ModulePackageContext(
+                c.clone(),
+            ));
+        }
+    }
+}
 
 #[starlark_value(type = "analysis_keep_alive")]
 impl<'v> StarlarkValue<'v> for FrozenAnalysisKeepAlive {
     type Canonical = AnalysisKeepAlive<'v>;
+
+    fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
+        if let Some(c) = &self.package_context {
+            demand.provide_value(blaze_starlark::defining_module::ModulePackageContext(
+                c.clone(),
+            ));
+        }
+    }
 }
 
 /// Keeps `v` alive (and frozen with the module) for the pending actions; returns its index.

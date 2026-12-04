@@ -1,12 +1,8 @@
 //! Replicates the iteration order of a Java `HashSet<String>`, for messages that print one.
 //!
 //! PORT: java-hash-order. `CouldNotFindPrefixException` prints the archive's candidate prefixes
-//! from a `HashSet<String>`, so Blaze reproduces `java.util.HashMap`'s bucket layout: the
-//! `String.hashCode` spread by `h ^ (h >>> 16)`, a power-of-two table starting at 16 slots that
-//! doubles when the size exceeds 3/4 of the capacity, and per-bucket insertion order (which
-//! `HashMap.resize` preserves). Treeified bins (9+ colliding entries in a table of 64+ slots)
-//! keep insertion order here; Java's red-black bins could differ. Not reached by realistic
-//! prefix sets.
+//! from a `HashSet<String>`, so Blaze reproduces its order with the shared port of
+//! `java.util.HashMap` (`blaze_util::java_hash_map`).
 
 /// Java `String.hashCode()` over UTF-16 code units.
 pub fn java_string_hash_code(s: &str) -> i32 {
@@ -17,52 +13,30 @@ pub fn java_string_hash_code(s: &str) -> i32 {
     h
 }
 
-/// Java `HashMap.hash`.
-fn spread(h: i32) -> u32 {
-    let h = h as u32;
-    h ^ (h >> 16)
-}
-
-/// Inserts `items` (in order) into a simulated `HashSet<String>` and returns its iteration order.
+/// Inserts `items` (in order) into a `HashSet<String>` and returns its iteration order: the
+/// shared port of `java.util.HashMap` (`blaze_util::java_hash_map`, tree bins included).
+// Java: java/util/HashMap.java HashMap.putVal, HashMap.HashIterator
 pub fn java_hash_set_order<I, S>(items: I) -> Vec<String>
 where
     I: IntoIterator<Item = S>,
     S: Into<String>,
 {
-    const TREEIFY_THRESHOLD: usize = 8;
-    const MIN_TREEIFY_CAPACITY: usize = 64;
-    let mut table: Vec<Vec<(u32, String)>> = vec![Vec::new(); 16];
-    let mut size = 0usize;
-
-    fn resize(table: &mut Vec<Vec<(u32, String)>>) {
-        let new_cap = table.len() * 2;
-        let mut new_table: Vec<Vec<(u32, String)>> = vec![Vec::new(); new_cap];
-        for bin in table.drain(..) {
-            for (h, k) in bin {
-                new_table[(h as usize) & (new_cap - 1)].push((h, k));
-            }
-        }
-        *table = new_table;
-    }
-
+    let mut table: blaze_util::java_hash_map::JavaHashTable<
+        blaze_util::java_hash_map::JavaStringKey,
+        (),
+    > = blaze_util::java_hash_map::JavaHashTable::new();
     for item in items {
-        let key: String = item.into();
-        let h = spread(java_string_hash_code(&key));
-        let idx = (h as usize) & (table.len() - 1);
-        if table[idx].iter().any(|(hh, k)| *hh == h && *k == key) {
-            continue;
-        }
-        table[idx].push((h, key));
-        if table[idx].len() > TREEIFY_THRESHOLD && table.len() < MIN_TREEIFY_CAPACITY {
-            // HashMap.treeifyBin resizes instead of treeifying small tables.
-            resize(&mut table);
-        }
-        size += 1;
-        if size > table.len() * 3 / 4 {
-            resize(&mut table);
+        // HashSet.add: a key already present changes nothing.
+        let key = blaze_util::java_hash_map::JavaStringKey(item.into());
+        if !table.contains_key(&key) {
+            table.put(key, ());
         }
     }
-    table.into_iter().flatten().map(|(_, k)| k).collect()
+    table
+        .into_entries()
+        .into_iter()
+        .map(|(k, ())| k.0)
+        .collect()
 }
 
 #[cfg(test)]

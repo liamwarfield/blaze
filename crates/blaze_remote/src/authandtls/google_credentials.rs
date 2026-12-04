@@ -25,6 +25,8 @@ use blaze_repo_fetch::downloader::socket_transport::{
 use blaze_repo_fetch::downloader::streams::InputStream;
 use blaze_repo_fetch::errors::{IoException, IoExceptionKind};
 use blaze_repo_fetch::uri::JavaUri;
+
+use super::google_json;
 use tokio_rustls::rustls::pki_types::ServerName;
 use tokio_rustls::rustls::{ClientConnection, StreamOwned};
 
@@ -51,6 +53,13 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(20);
 const IMPERSONATED_DEFAULT_LIFETIME_IN_SECONDS: i32 = 3600;
 /// `ImpersonatedCredentials.CLOUD_PLATFORM_SCOPE`: the scope of the source credentials.
 const CLOUD_PLATFORM_SCOPE: &str = "https://www.googleapis.com/auth/cloud-platform";
+/// `System.getProperty("java.version")` of the JDK embedded in the pinned Bazel (the oracle's
+/// `x-goog-api-client` header, `scripts/remote/gauth-probe` case `external`).
+const EMBEDDED_JAVA_VERSION: &str = "25.0.2";
+/// `google-auth-library.version` of the bundled library.
+const AUTH_LIBRARY_VERSION: &str = "1.24.1";
+/// `Credentials.GOOGLE_DEFAULT_UNIVERSE`.
+const GOOGLE_DEFAULT_UNIVERSE: &str = "googleapis.com";
 /// `HttpRequest.numRetries`' default.
 const HTTP_REQUEST_DEFAULT_NUMBER_OF_RETRIES: u32 = 10;
 /// `DefaultCredentialsProvider.CLOUDSDK_MISSING_CREDENTIALS`.
@@ -84,33 +93,90 @@ fn current_time_millis() -> i64 {
     }
 }
 
+/// `(String) map.get(key)` of a map the library's parser filled: `None` for an absent key, the
+/// `ClassCastException` (a runtime exception) for any other type, the null sentinel of a JSON
+/// `null` included.
+fn cast_string(
+    map: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> io::Result<Option<String>> {
+    match map.get(key) {
+        None => Ok(None),
+        Some(serde_json::Value::String(s)) => Ok(Some(s.clone())),
+        Some(other) => Err(google_json::runtime_exception(
+            google_json::CLASS_CAST_EXCEPTION,
+            google_json::class_cast_message(other, "java.lang.String"),
+        )),
+    }
+}
+
+/// `(Map<String, Object>) map.get(key)`, as [`cast_string`].
+fn cast_map(
+    map: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> io::Result<Option<serde_json::Map<String, serde_json::Value>>> {
+    match map.get(key) {
+        None => Ok(None),
+        Some(serde_json::Value::Object(m)) => Ok(Some(m.clone())),
+        Some(other) => Err(google_json::runtime_exception(
+            google_json::CLASS_CAST_EXCEPTION,
+            google_json::class_cast_message(other, "java.util.Map"),
+        )),
+    }
+}
+
+/// `JsonObjectParser.parseAndClose(content, charset, GenericData.class)` (`response.parseAs`,
+/// `parseJson` of an error response): the object, or what the library's parser throws (an
+/// `IOException` of Gson, or a runtime exception of `JsonParser`).
+fn parse_library_json(content: &[u8]) -> io::Result<serde_json::Map<String, serde_json::Value>> {
+    let entries =
+        google_json::parse_generic_json(content).map_err(google_json::ParseError::into_io_error)?;
+    Ok(entries
+        .iter()
+        .map(|(key, value)| (key.clone(), value.to_serde()))
+        .collect())
+}
+
+/// A Java `IllegalArgumentException` (or another runtime exception) with this message.
+fn illegal_argument(message: impl Into<String>) -> io::Error {
+    google_json::runtime_exception(google_json::ILLEGAL_ARGUMENT_EXCEPTION, message)
+}
+
+/// The error of a shared refresh, for one of its waiters: a runtime exception stays one.
+fn shared_error(e: &Arc<io::Error>) -> io::Error {
+    if let Some(runtime) = google_json::as_runtime_exception(e) {
+        google_json::runtime_exception(runtime.class, runtime.message.clone())
+    } else {
+        crate::common::errors::shared(e)
+    }
+}
+
 /// `GoogleCredentials.fromStream(stream)`: the credentials a JSON key describes.
 // Java: com/google/auth/oauth2/GoogleCredentials.java GoogleCredentials.fromStream
 pub fn from_stream(json: &[u8]) -> io::Result<Arc<GoogleCredentials>> {
     // JsonObjectParser.parseAndClose(stream, UTF_8, GenericJson.class)
-    // PORT: a malformed file fails with serde_json's message, where Java's JSON parser has its
-    // own.
-    let value: serde_json::Value =
-        serde_json::from_slice(json).map_err(|e| io_exception(e.to_string()))?;
-    let object = value.as_object().ok_or_else(|| {
-        io_exception("Error reading credentials from stream, 'type' field not specified.")
-    })?;
-    let Some(file_type) = object.get("type").and_then(|t| t.as_str()) else {
+    let entries =
+        google_json::parse_generic_json(json).map_err(google_json::ParseError::into_io_error)?;
+    let object: serde_json::Map<String, serde_json::Value> = entries
+        .iter()
+        .map(|(key, value)| (key.clone(), value.to_serde()))
+        .collect();
+    let object = &object;
+    // String fileType = (String) fileContents.get("type")
+    let Some(file_type) = cast_string(object, "type")? else {
         return Err(io_exception(
             "Error reading credentials from stream, 'type' field not specified.",
         ));
     };
-    match file_type {
+    match file_type.as_str() {
         "authorized_user" => GoogleCredentials::user_from_json(object),
         "service_account" => GoogleCredentials::service_account_from_json(object),
         "impersonated_service_account" => GoogleCredentials::impersonated_from_json(object),
-        "gdch_service_account" | "external_account" | "external_account_authorized_user" => {
-            blaze_util::unported!(
-                "GoogleCredentials.fromStream",
-                "credentials of type '{}' (service_account, authorized_user and impersonated_service_account are ported)",
-                file_type
-            )
+        "external_account" => GoogleCredentials::external_account_from_json(object),
+        "external_account_authorized_user" => {
+            GoogleCredentials::external_account_authorized_user_from_json(object)
         }
+        "gdch_service_account" => GoogleCredentials::gdch_from_json(object),
         other => Err(io_exception(format!(
             "Error reading credentials from stream, 'type' value '{other}' not recognized. Valid values are 'authorized_user', 'service_account', 'gdch_service_account', 'external_account', 'external_account_authorized_user', 'impersonated_service_account'."
         ))),
@@ -170,6 +236,10 @@ fn default_credentials_unsynchronized() -> io::Result<Arc<GoogleCredentials>> {
             from_stream(&std::fs::read(path)?)
         };
         return read().map_err(|e| {
+            // catch (IOException e): a runtime exception goes through as it is.
+            if google_json::is_runtime_exception(&e) {
+                return e;
+            }
             io_exception(format!(
                 "Error reading credential file from environment variable {CREDENTIAL_ENV_VAR}, value '{credentials_path}': {}",
                 java_message(&e)
@@ -191,6 +261,9 @@ fn default_credentials_unsynchronized() -> io::Result<Arc<GoogleCredentials>> {
         return std::fs::read(&well_known_file)
             .and_then(|bytes| from_stream(&bytes))
             .map_err(|e| {
+                if google_json::is_runtime_exception(&e) {
+                    return e;
+                }
                 io_exception(format!(
                     "Error reading credential file from location {}: {}",
                     well_known_file.display(),
@@ -295,10 +368,21 @@ fn check_static_gce_detection() -> bool {
 }
 
 /// The token a refresh produced (`AccessToken`): its value and expiry in milliseconds.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 struct AccessToken {
     token_value: String,
     expiration_time_millis: Option<i64>,
+}
+
+/// Not Java's `AccessToken.toString()` (which prints the token): the value is redacted, so that
+/// no `{:?}` can put a token in a log or a message.
+impl std::fmt::Debug for AccessToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AccessToken")
+            .field("token_value", &"<redacted>")
+            .field("expiration_time_millis", &self.expiration_time_millis)
+            .finish()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -346,6 +430,9 @@ enum Kind {
         private_key: Arc<ring::rsa::KeyPair>,
         private_key_id: String,
         token_server_uri: JavaUri,
+        /// `GoogleCredentials.universeDomain`: the key's `universe_domain`, or `googleapis.com`
+        /// when it has none (or a blank one).
+        universe_domain: String,
     },
     /// `UserCredentials`: an OAuth 2.0 refresh token (what `gcloud auth application-default
     /// login` writes).
@@ -373,6 +460,90 @@ enum Kind {
         /// `iamEndpointOverride`: the key file's `service_account_impersonation_url`.
         iam_endpoint_override: Option<String>,
     },
+    /// `IdentityPoolCredentials` (an `ExternalAccountCredentials`): a subject token from a file
+    /// or a URL, exchanged at the STS token URL, then impersonated when the file names a service
+    /// account.
+    // Java: com/google/auth/oauth2/IdentityPoolCredentials.java IdentityPoolCredentials
+    External(Arc<ExternalAccount>),
+    /// `ExternalAccountAuthorizedUserCredentials`: a refresh token of a workforce identity,
+    /// exchanged at `token_url` with the client's id and secret (HTTP basic authentication).
+    /// The refresh token is replaced by the one a response brings (`this.refreshToken = ...`).
+    // Java: com/google/auth/oauth2/ExternalAccountAuthorizedUserCredentials.java ExternalAccountAuthorizedUserCredentials
+    ExternalAccountAuthorizedUser {
+        client_id: Option<String>,
+        client_secret: Option<String>,
+        token_url: Option<String>,
+        refresh_token: Arc<Mutex<Option<String>>>,
+    },
+    /// `GdchCredentials`: a service identity of Google Distributed Cloud Hosted. Its token
+    /// request needs an API audience (`createWithGdchAudience`), which Bazel never gives, so a
+    /// refresh is the `NullPointerException` of the missing audience.
+    // Java: com/google/auth/oauth2/GdchCredentials.java GdchCredentials
+    Gdch,
+}
+
+/// The fields of an `ExternalAccountCredentials` of the identity-pool kind.
+// Java: com/google/auth/oauth2/ExternalAccountCredentials.java ExternalAccountCredentials
+#[derive(Clone)]
+struct ExternalAccount {
+    audience: String,
+    subject_token_type: String,
+    token_url: String,
+    credential_source: ExternalCredentialSource,
+    service_account_impersonation_url: Option<String>,
+    workforce_pool_user_project: Option<String>,
+    /// `ServiceAccountImpersonationOptions.lifetime`.
+    impersonation_lifetime: i32,
+    /// The value of `x-goog-api-client` (`ExternalAccountMetricsHandler`), fixed when the file is
+    /// read: the copies made from these credentials keep their handler.
+    metrics_header: String,
+}
+
+/// The subclass of `ExternalAccountCredentials` and its credential source.
+#[derive(Clone)]
+enum ExternalCredentialSource {
+    /// `IdentityPoolCredentials`.
+    IdentityPool(IdentityPoolCredentialSource),
+    /// `AwsCredentials` (with its `InternalAwsSecurityCredentialsSupplier`).
+    Aws(AwsCredentialSource),
+    /// `PluggableAuthCredentials` (with its `PluggableAuthHandler`).
+    Executable(PluggableAuthCredentialSource),
+}
+
+/// `PluggableAuthCredentialSource`: the command, its timeout and the output file.
+// Java: com/google/auth/oauth2/PluggableAuthCredentialSource.java PluggableAuthCredentialSource
+#[derive(Clone)]
+struct PluggableAuthCredentialSource {
+    command: Option<String>,
+    timeout_ms: i32,
+    output_file: Option<String>,
+}
+
+/// `AwsCredentialSource`: the metadata URLs and the GetCallerIdentity URL to sign.
+// Java: com/google/auth/oauth2/AwsCredentialSource.java AwsCredentialSource
+#[derive(Clone)]
+struct AwsCredentialSource {
+    region_url: Option<String>,
+    url: Option<String>,
+    /// `regional_cred_verification_url` (`{region}` replaced when signing).
+    regional_credential_verification_url: Option<String>,
+    imdsv2_session_token_url: Option<String>,
+}
+
+/// `IdentityPoolCredentialSource`: where the subject token is and how it is written.
+// Java: com/google/auth/oauth2/IdentityPoolCredentialSource.java IdentityPoolCredentialSource
+#[derive(Clone)]
+struct IdentityPoolCredentialSource {
+    location: SubjectTokenLocation,
+    /// `subjectTokenFieldName`: `None` for the text format.
+    subject_token_field_name: Option<String>,
+}
+
+#[derive(Clone)]
+enum SubjectTokenLocation {
+    File(String),
+    /// The URL and the headers of the request, in the JSON file's order.
+    Url(String, Vec<(String, String)>),
 }
 
 /// A `GoogleCredentials` (`OAuth2Credentials`): an account, its scopes and quota project, and the
@@ -386,6 +557,8 @@ pub struct GoogleCredentials {
     /// `ImpersonatedCredentials.sourceCredentials` (`None` for the other kinds). A field of the
     /// instance: the first refresh replaces it with a scoped copy (`refreshAccessToken`).
     source_credentials: Mutex<Option<Arc<GoogleCredentials>>>,
+    /// `ServiceAccountCredentials.selfSignedJwtCredentialsWithScope`: made on first use.
+    self_signed_jwt_credentials_with_scope: Mutex<Option<Arc<JwtCredentials>>>,
     state: Mutex<TokenState>,
 }
 
@@ -406,11 +579,218 @@ impl GoogleCredentials {
             scopes,
             quota_project_id,
             source_credentials: Mutex::new(source_credentials),
+            self_signed_jwt_credentials_with_scope: Mutex::new(None),
             state: Mutex::new(TokenState {
                 value: None,
                 refresh_task: None,
             }),
         })
+    }
+
+    /// `ExternalAccountCredentials.fromJson(json, transportFactory)` for an identity-pool
+    /// credential source (a file or a URL), then the checks of the constructors
+    /// (`ExternalAccountCredentials(Builder)`, `IdentityPoolCredentials(Builder)`).
+    ///
+    /// A value of the wrong JSON type is the `ClassCastException` of its cast; the checks of the
+    /// constructors throw `IllegalArgumentException` / `NullPointerException`, runtime exceptions.
+    // Java: com/google/auth/oauth2/ExternalAccountCredentials.java ExternalAccountCredentials.fromJson
+    fn external_account_from_json(
+        json: &serde_json::Map<String, serde_json::Value>,
+    ) -> io::Result<Arc<GoogleCredentials>> {
+        let optional_string = cast_string;
+        let optional_map = cast_map;
+        let audience = optional_string(json, "audience")?;
+        let subject_token_type = optional_string(json, "subject_token_type")?;
+        let token_url = optional_string(json, "token_url")?;
+        let credential_source = optional_map(json, "credential_source")?;
+        let service_account_impersonation_url =
+            optional_string(json, "service_account_impersonation_url")?;
+        let _token_info_url = optional_string(json, "token_info_url")?;
+        let _client_id = optional_string(json, "client_id")?;
+        let _client_secret = optional_string(json, "client_secret")?;
+        let quota_project_id = optional_string(json, "quota_project_id")?;
+        let workforce_pool_user_project = optional_string(json, "workforce_pool_user_project")?;
+        let universe_domain = optional_string(json, "universe_domain")?;
+        let impersonation =
+            optional_map(json, "service_account_impersonation")?.unwrap_or_default();
+        let Some(credential_source) = credential_source else {
+            // isAwsCredential(null): credentialSource.containsKey(...)
+            return Err(google_json::runtime_exception(
+                google_json::NULL_POINTER_EXCEPTION,
+                "Cannot invoke \"java.util.Map.containsKey(Object)\" because \"credentialSource\" is null",
+            ));
+        };
+        // isAwsCredential / isPluggableAuthCredential
+        let is_aws = credential_source.contains_key("environment_id")
+            && cast_string(&credential_source, "environment_id")?
+                .is_some_and(|environment_id| environment_id.starts_with("aws"));
+        let is_executable = !is_aws && credential_source.contains_key("executable");
+        let (credential_source, workforce_pool_user_project) = if is_executable {
+            (
+                ExternalCredentialSource::Executable(pluggable_auth_credential_source(
+                    &credential_source,
+                )?),
+                workforce_pool_user_project,
+            )
+        } else if is_aws {
+            // AwsCredentials.newBuilder()...: no workforce pool user project is set.
+            (
+                ExternalCredentialSource::Aws(aws_credential_source(&credential_source)?),
+                None,
+            )
+        } else {
+            (
+                ExternalCredentialSource::IdentityPool(identity_pool_credential_source(
+                    &credential_source,
+                )?),
+                workforce_pool_user_project,
+            )
+        };
+        // ExternalAccountCredentials(Builder): checkNotNull(audience), checkNotNull(subjectTokenType)
+        // (a NullPointerException without a message).
+        let (Some(audience), Some(subject_token_type)) = (audience, subject_token_type) else {
+            return Err(google_json::runtime_exception(
+                google_json::NULL_POINTER_EXCEPTION,
+                "null",
+            ));
+        };
+        // GoogleCredentials(Builder): a blank universe domain is the default one.
+        let universe_domain = universe_domain
+            .filter(|d| !d.trim().is_empty())
+            .unwrap_or_else(|| "googleapis.com".to_string());
+        let token_url = token_url.unwrap_or_else(|| {
+            "https://sts.{UNIVERSE_DOMAIN}/v1/token".replace("{UNIVERSE_DOMAIN}", &universe_domain)
+        });
+        let (impersonation_lifetime, custom_token_lifetime_requested) =
+            service_account_impersonation_options(&impersonation)?;
+        if workforce_pool_user_project.is_some() && !is_workforce_pool_configuration(&audience) {
+            return Err(illegal_argument(
+                "The workforce_pool_user_project parameter should only be provided for a Workforce Pool configuration.",
+            ));
+        }
+        if !is_valid_url(&token_url) {
+            return Err(illegal_argument("The provided token URL is invalid."));
+        }
+        if let Some(url) = &service_account_impersonation_url
+            && !is_valid_url(url)
+        {
+            return Err(illegal_argument(
+                "The provided service account impersonation URL is invalid.",
+            ));
+        }
+        // ExternalAccountMetricsHandler.getExternalAccountMetricsHeader: "%s %s %s/%s %s/%s %s/%s"
+        // of MetricsUtils.getLanguageAndAuthLibraryVersions() ("gl-java/" + the JVM's
+        // java.version + " auth/" + the library's version), the section, the source type and the
+        // two flags.
+        let metrics_header = format!(
+            "gl-java/{EMBEDDED_JAVA_VERSION} auth/{AUTH_LIBRARY_VERSION} google-byoid-sdk source/{} sa-impersonation/{} config-lifetime/{}",
+            match &credential_source {
+                ExternalCredentialSource::IdentityPool(source) => match source.location {
+                    SubjectTokenLocation::File(_) => "file",
+                    SubjectTokenLocation::Url(..) => "url",
+                },
+                // AWS_METRICS_HEADER_VALUE
+                ExternalCredentialSource::Aws(_) => "aws",
+                // PLUGGABLE_AUTH_METRICS_HEADER_VALUE
+                ExternalCredentialSource::Executable(_) => "executable",
+            },
+            service_account_impersonation_url.is_some(),
+            custom_token_lifetime_requested
+        );
+        Ok(GoogleCredentials::with(
+            Kind::External(Arc::new(ExternalAccount {
+                audience,
+                subject_token_type,
+                token_url,
+                credential_source,
+                service_account_impersonation_url,
+                workforce_pool_user_project,
+                impersonation_lifetime,
+                metrics_header,
+            })),
+            // scopes == null || scopes.isEmpty(): cloud-platform
+            vec![CLOUD_PLATFORM_SCOPE.to_string()],
+            quota_project_id,
+            None,
+        ))
+    }
+
+    /// `ExternalAccountAuthorizedUserCredentials.fromJson(json, transportFactory)`, then the
+    /// constructor's check (`Preconditions.checkState`: an `IllegalStateException`). `audience`,
+    /// `token_info_url`, `revoke_url` and `universe_domain` are read and not used by a refresh.
+    // Java: com/google/auth/oauth2/ExternalAccountAuthorizedUserCredentials.java ExternalAccountAuthorizedUserCredentials.fromJson
+    fn external_account_authorized_user_from_json(
+        json: &serde_json::Map<String, serde_json::Value>,
+    ) -> io::Result<Arc<GoogleCredentials>> {
+        let _audience = cast_string(json, "audience")?;
+        let refresh_token = cast_string(json, "refresh_token")?;
+        let token_url = cast_string(json, "token_url")?;
+        let _token_info_url = cast_string(json, "token_info_url")?;
+        let _revoke_url = cast_string(json, "revoke_url")?;
+        let client_id = cast_string(json, "client_id")?;
+        let client_secret = cast_string(json, "client_secret")?;
+        let quota_project_id = cast_string(json, "quota_project_id")?;
+        let _universe_domain = cast_string(json, "universe_domain")?;
+        // getAccessToken() == null (the file gives none) && !canRefresh()
+        if !can_refresh_external_account_authorized_user(
+            client_id.as_deref(),
+            client_secret.as_deref(),
+            token_url.as_deref(),
+            refresh_token.as_deref(),
+        ) {
+            return Err(google_json::runtime_exception(
+                google_json::ILLEGAL_STATE_EXCEPTION,
+                "ExternalAccountAuthorizedUserCredentials must be initialized with an access token or fields to enable refresh: ('refresh_token', 'token_url', 'client_id', 'client_secret').",
+            ));
+        }
+        Ok(GoogleCredentials::new(
+            Kind::ExternalAccountAuthorizedUser {
+                client_id,
+                client_secret,
+                token_url,
+                refresh_token: Arc::new(Mutex::new(refresh_token)),
+            },
+            quota_project_id,
+        ))
+    }
+
+    /// `GdchCredentials.fromJson(json)`: first the transport of `ca_cert_path`
+    /// (`TransportFactoryForGdch`, which reads the certificates now), then the fields
+    /// (`validateField`: present and not empty), the format version, the token URI and the
+    /// private key.
+    // Java: com/google/auth/oauth2/GdchCredentials.java GdchCredentials.fromJson
+    fn gdch_from_json(
+        json: &serde_json::Map<String, serde_json::Value>,
+    ) -> io::Result<Arc<GoogleCredentials>> {
+        let ca_cert_path = cast_string(json, "ca_cert_path")?;
+        gdch_transport_factory(ca_cert_path.as_deref())?;
+        let validate_field = |key: &str| -> io::Result<String> {
+            match cast_string(json, key)? {
+                Some(value) if !value.is_empty() => Ok(value),
+                _ => Err(io_exception(format!(
+                    "Error reading GDCH service account credential from JSON, {key} is misconfigured."
+                ))),
+            }
+        };
+        let format_version = validate_field("format_version")?;
+        let _project_id = validate_field("project")?;
+        let _private_key_id = validate_field("private_key_id")?;
+        let private_key_pkcs8 = validate_field("private_key")?;
+        let _service_identity_name = validate_field("name")?;
+        let token_server_uri = validate_field("token_uri")?;
+        let _ca_cert_path = cast_string(json, "ca_cert_path")?;
+        // SUPPORTED_FORMAT_VERSION
+        if format_version != "1" {
+            return Err(io_exception("Only format version 1 is supported."));
+        }
+        if JavaUri::create(&token_server_uri).is_err() {
+            return Err(io_exception(
+                "Token server URI specified in 'token_uri' could not be parsed.",
+            ));
+        }
+        // fromPkcs8: OAuth2Utils.privateKeyFromPkcs8
+        private_key_from_pkcs8(&private_key_pkcs8)?;
+        Ok(GoogleCredentials::new(Kind::Gdch, None))
     }
 
     /// The current `sourceCredentials` (what `toBuilder()` copies).
@@ -497,12 +877,13 @@ impl GoogleCredentials {
     fn user_from_json(
         json: &serde_json::Map<String, serde_json::Value>,
     ) -> io::Result<Arc<GoogleCredentials>> {
-        let string = |key: &str| json.get(key).and_then(|v| v.as_str()).map(str::to_string);
-        let (Some(client_id), Some(client_secret), Some(refresh_token)) = (
-            string("client_id"),
-            string("client_secret"),
-            string("refresh_token"),
-        ) else {
+        let client_id = cast_string(json, "client_id")?;
+        let client_secret = cast_string(json, "client_secret")?;
+        let refresh_token = cast_string(json, "refresh_token")?;
+        let quota_project_id = cast_string(json, "quota_project_id")?;
+        let (Some(client_id), Some(client_secret), Some(refresh_token)) =
+            (client_id, client_secret, refresh_token)
+        else {
             return Err(io_exception(
                 "Error reading user credential from JSON,  expecting 'client_id', 'client_secret' and 'refresh_token'.",
             ));
@@ -514,7 +895,7 @@ impl GoogleCredentials {
                 refresh_token,
                 token_server_uri: JavaUri::create(TOKEN_SERVER_URI).expect("a valid URI"),
             },
-            string("quota_project_id"),
+            quota_project_id,
         ))
     }
 
@@ -523,12 +904,23 @@ impl GoogleCredentials {
     fn service_account_from_json(
         json: &serde_json::Map<String, serde_json::Value>,
     ) -> io::Result<Arc<GoogleCredentials>> {
-        let string = |key: &str| json.get(key).and_then(|v| v.as_str()).map(str::to_string);
-        let client_id = string("client_id");
-        let client_email = string("client_email");
-        let private_key_pkcs8 = string("private_key");
-        let private_key_id = string("private_key_id");
-        let token_server_uri = string("token_uri");
+        let client_id = cast_string(json, "client_id")?;
+        let client_email = cast_string(json, "client_email")?;
+        let private_key_pkcs8 = cast_string(json, "private_key")?;
+        let private_key_id = cast_string(json, "private_key_id")?;
+        let _project_id = cast_string(json, "project_id")?;
+        let token_server_uri = cast_string(json, "token_uri")?;
+        let quota_project_id = cast_string(json, "quota_project_id")?;
+        // GoogleCredentials(Builder): a null or blank universe domain is the default one.
+        let universe_domain = cast_string(json, "universe_domain")?
+            .filter(|d| !d.trim().is_empty())
+            .unwrap_or_else(|| GOOGLE_DEFAULT_UNIVERSE.to_string());
+        let token_server_uri = match token_server_uri {
+            Some(uri) => JavaUri::create(&uri).map_err(|_| {
+                io_exception("Token server URI specified in 'token_uri' could not be parsed.")
+            })?,
+            None => JavaUri::create(TOKEN_SERVER_URI).expect("a valid URI"),
+        };
         let (Some(_client_id), Some(client_email), Some(private_key_pkcs8), Some(private_key_id)) =
             (client_id, client_email, private_key_pkcs8, private_key_id)
         else {
@@ -536,16 +928,6 @@ impl GoogleCredentials {
                 "Error reading service account credential from JSON, expecting  'client_id', 'client_email', 'private_key' and 'private_key_id'.",
             ));
         };
-        let token_server_uri = match token_server_uri {
-            Some(uri) => JavaUri::create(&uri).map_err(|_| {
-                io_exception("Token server URI specified in 'token_uri' could not be parsed.")
-            })?,
-            None => JavaUri::create(TOKEN_SERVER_URI).expect("a valid URI"),
-        };
-        let quota_project_id = json
-            .get("quota_project_id")
-            .and_then(|v| v.as_str())
-            .map(str::to_string);
         let private_key = private_key_from_pkcs8(&private_key_pkcs8)?;
         Ok(GoogleCredentials::new(
             Kind::ServiceAccount {
@@ -553,6 +935,7 @@ impl GoogleCredentials {
                 private_key,
                 private_key_id,
                 token_server_uri,
+                universe_domain,
             },
             quota_project_id,
         ))
@@ -576,15 +959,45 @@ impl GoogleCredentials {
                     self.current_source(),
                 )
             }
-            Kind::User { .. } | Kind::CloudShell { .. } => self.clone(),
+            // IdentityPoolCredentials.createScoped: a copy with these scopes, which the
+            // constructor makes cloud-platform when there are none.
+            Kind::External(_) => GoogleCredentials::with(
+                self.kind.clone(),
+                if scopes.is_empty() {
+                    vec![CLOUD_PLATFORM_SCOPE.to_string()]
+                } else {
+                    scopes.to_vec()
+                },
+                self.quota_project_id.clone(),
+                None,
+            ),
+            Kind::User { .. }
+            | Kind::CloudShell { .. }
+            | Kind::ExternalAccountAuthorizedUser { .. }
+            | Kind::Gdch => self.clone(),
         }
     }
 
     /// `createWithQuotaProject(quotaProject)`.
     // Java: com/google/auth/oauth2/GoogleCredentials.java GoogleCredentials.createWithQuotaProject
     fn create_with_quota_project(self: &Arc<Self>, quota_project: &str) -> Arc<GoogleCredentials> {
+        // toBuilder().build(): a new instance with the fields as they are now.
+        let kind = match &self.kind {
+            Kind::ExternalAccountAuthorizedUser {
+                client_id,
+                client_secret,
+                token_url,
+                refresh_token,
+            } => Kind::ExternalAccountAuthorizedUser {
+                client_id: client_id.clone(),
+                client_secret: client_secret.clone(),
+                token_url: token_url.clone(),
+                refresh_token: Arc::new(Mutex::new(refresh_token.lock().unwrap().clone())),
+            },
+            other => other.clone(),
+        };
         GoogleCredentials::with(
-            self.kind.clone(),
+            kind,
             self.scopes.clone(),
             Some(quota_project.to_string()),
             self.current_source(),
@@ -644,6 +1057,7 @@ impl GoogleCredentials {
                 private_key,
                 private_key_id,
                 token_server_uri,
+                universe_domain: _,
             } => self.refresh_service_account(
                 client_email,
                 private_key,
@@ -669,7 +1083,131 @@ impl GoogleCredentials {
                 *lifetime,
                 iam_endpoint_override.as_deref(),
             ),
+            Kind::External(account) => self.refresh_external(account),
+            // checkNotNull(this.apiAudience, ...): Bazel never calls createWithGdchAudience.
+            // Java: com/google/auth/oauth2/GdchCredentials.java GdchCredentials.refreshAccessToken
+            Kind::Gdch => Err(google_json::runtime_exception(
+                google_json::NULL_POINTER_EXCEPTION,
+                "Audience are not configured for GDCH service account. Specify the audience by calling createWithGDCHAudience.",
+            )),
+            Kind::ExternalAccountAuthorizedUser {
+                client_id,
+                client_secret,
+                token_url,
+                refresh_token,
+            } => refresh_external_account_authorized_user(
+                client_id.as_deref(),
+                client_secret.as_deref(),
+                token_url.as_deref(),
+                refresh_token,
+            ),
         }
+    }
+
+    /// `IdentityPoolCredentials.refreshAccessToken()`: the subject token, exchanged at the token
+    /// URL (`exchangeExternalCredentialForAccessToken`); with a service account to impersonate,
+    /// the exchange is made by an `ImpersonatedCredentials` whose source is a copy of these
+    /// credentials without the impersonation URL (built anew for each refresh).
+    // Java: com/google/auth/oauth2/IdentityPoolCredentials.java IdentityPoolCredentials.refreshAccessToken
+    // Java: com/google/auth/oauth2/ExternalAccountCredentials.java ExternalAccountCredentials.exchangeExternalCredentialForAccessToken
+    fn refresh_external(&self, account: &ExternalAccount) -> io::Result<AccessToken> {
+        let subject_token = match &account.credential_source {
+            ExternalCredentialSource::IdentityPool(source) => retrieve_subject_token(source)?,
+            // AwsCredentials.retrieveSubjectToken
+            ExternalCredentialSource::Aws(source) => {
+                retrieve_aws_subject_token(source, &account.audience, None, &getenv)?
+            }
+            // PluggableAuthCredentials.retrieveSubjectToken
+            ExternalCredentialSource::Executable(source) => {
+                retrieve_executable_subject_token(source, account, &getenv)?
+            }
+        };
+        if let Some(url) = &account.service_account_impersonation_url {
+            // buildImpersonatedCredentials
+            let source = GoogleCredentials::with(
+                Kind::External(Arc::new(ExternalAccount {
+                    service_account_impersonation_url: None,
+                    ..account.clone()
+                })),
+                self.scopes.clone(),
+                self.quota_project_id.clone(),
+                None,
+            );
+            let target_principal = extract_target_principal(url).ok_or_else(|| {
+                io_exception(
+                    "Unable to determine target principal from service account impersonation URL.",
+                )
+            })?;
+            let impersonated = GoogleCredentials::with(
+                Kind::Impersonated {
+                    target_principal,
+                    delegates: Vec::new(),
+                    lifetime: account.impersonation_lifetime,
+                    iam_endpoint_override: Some(url.clone()),
+                },
+                self.scopes.clone(),
+                None,
+                Some(source),
+            );
+            return impersonated.refresh_access_token();
+        }
+        // StsRequestHandler.buildTokenRequest: a GenericData, written in the order set.
+        let mut form: Vec<(&str, String)> = vec![
+            (
+                "grant_type",
+                "urn:ietf:params:oauth:grant-type:token-exchange".to_string(),
+            ),
+            ("subject_token_type", account.subject_token_type.clone()),
+            ("subject_token", subject_token),
+        ];
+        if !self.scopes.is_empty() {
+            form.push(("scope", self.scopes.join(" ")));
+        }
+        form.push((
+            "requested_token_type",
+            "urn:ietf:params:oauth:token-type:access_token".to_string(),
+        ));
+        if !account.audience.is_empty() {
+            form.push(("audience", account.audience.clone()));
+        }
+        if let Some(user_project) = &account.workforce_pool_user_project {
+            // new GenericJson().put("userProject", ...).toString()
+            form.push((
+                "options",
+                format!(
+                    "{{\"userProject\":{}}}",
+                    serde_json::to_string(user_project).expect("a string serializes")
+                ),
+            ));
+        }
+        let body = form
+            .iter()
+            .map(|(k, v)| format!("{}={}", escape_uri(k), escape_uri(v)))
+            .collect::<Vec<_>>()
+            .join("&");
+        let token_url =
+            JavaUri::create(&account.token_url).map_err(|e| io_exception(e.to_string()))?;
+        let headers = [
+            (
+                "x-goog-api-client".to_string(),
+                account.metrics_header.clone(),
+            ),
+            (
+                "Content-Type".to_string(),
+                "application/x-www-form-urlencoded; charset=UTF-8".to_string(),
+            ),
+        ];
+        let (head, content) = http_request(
+            "POST",
+            &token_url,
+            &headers,
+            Some(body.as_bytes()),
+            DEFAULT_TIMEOUT,
+        )?;
+        if !(200..300).contains(&head.code) {
+            return Err(oauth_exception_from_response(&content));
+        }
+        sts_token_exchange_response(&content)
     }
 
     /// `ImpersonatedCredentials.refreshAccessToken()`: refreshes the source credentials (scoped
@@ -727,7 +1265,7 @@ impl GoogleCredentials {
             // HttpCredentialsAdapter.initialize: the source's request metadata as headers (an
             // IOException here is not wrapped), then the content's type.
             let mut headers: Vec<(String, String)> = Vec::new();
-            for (name, values) in source.request_metadata()? {
+            for (name, values) in source.request_metadata_for_uri(Some(&url))? {
                 for value in values {
                     headers.push((name.clone(), value));
                 }
@@ -767,10 +1305,7 @@ impl GoogleCredentials {
             }
         };
         // response.parseAs(GenericData.class)
-        // PORT: content that is not JSON fails with serde_json's message, where Java's JSON
-        // parser has its own.
-        let response: serde_json::Value =
-            serde_json::from_slice(&content).map_err(|e| io_exception(e.to_string()))?;
+        let response = serde_json::Value::Object(parse_library_json(&content)?);
         let validate_string = |key: &str, error_prefix: &str| -> io::Result<String> {
             match response.get(key) {
                 None => Err(io_exception(format!(
@@ -925,6 +1460,1219 @@ impl GoogleCredentials {
     }
 }
 
+/// `new PluggableAuthCredentialSource(credentialSourceMap)`.
+// Java: com/google/auth/oauth2/PluggableAuthCredentialSource.java PluggableAuthCredentialSource.<init>
+fn pluggable_auth_credential_source(
+    map: &serde_json::Map<String, serde_json::Value>,
+) -> io::Result<PluggableAuthCredentialSource> {
+    if !map.contains_key("executable") {
+        return Err(illegal_argument(
+            "Invalid credential source for PluggableAuth credentials.",
+        ));
+    }
+    let Some(executable) = cast_map(map, "executable")? else {
+        unreachable!("the key is in the map")
+    };
+    if !executable.contains_key("command") {
+        return Err(illegal_argument(
+            "The PluggableAuthCredentialSource is missing the required 'command' field.",
+        ));
+    }
+    let timeout_ms = match executable.get("timeout_millis") {
+        None => 30 * 1000,
+        // A JSON number is a BigDecimal: intValue().
+        Some(serde_json::Value::Number(n)) => match n.as_i64() {
+            Some(i) => i as i32,
+            None => (n.as_f64().unwrap_or(0.0).trunc() as i64) as i32,
+        },
+        // Integer.parseInt((String) timeout)
+        Some(serde_json::Value::String(s)) => s.parse::<i32>().map_err(|_| {
+            google_json::runtime_exception(
+                google_json::NUMBER_FORMAT_EXCEPTION,
+                format!("For input string: \"{s}\""),
+            )
+        })?,
+        Some(other) => {
+            return Err(google_json::runtime_exception(
+                google_json::CLASS_CAST_EXCEPTION,
+                google_json::class_cast_message(other, "java.lang.String"),
+            ));
+        }
+    };
+    if !(5 * 1000..=120 * 1000).contains(&timeout_ms) {
+        return Err(illegal_argument(
+            "The executable timeout must be between 5000 and 120000 milliseconds.",
+        ));
+    }
+    Ok(PluggableAuthCredentialSource {
+        command: cast_string(&executable, "command")?,
+        timeout_ms,
+        output_file: cast_string(&executable, "output_file")?,
+    })
+}
+
+/// `PluggableAuthException(errorCode, errorDescription)`: an `IOException` whose message is
+/// "Error code <code>: <description>".
+// Java: com/google/auth/oauth2/PluggableAuthException.java PluggableAuthException.getMessage
+fn pluggable_auth_exception(code: &str, description: &str) -> io::Error {
+    io::Error::other(PluggableAuthException {
+        message: format!("Error code {code}: {description}"),
+    })
+}
+
+#[derive(Debug)]
+struct PluggableAuthException {
+    message: String,
+}
+
+impl std::fmt::Display for PluggableAuthException {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for PluggableAuthException {}
+
+fn is_pluggable_auth_exception(e: &io::Error) -> bool {
+    e.get_ref()
+        .is_some_and(|inner| inner.downcast_ref::<PluggableAuthException>().is_some())
+}
+
+/// `ExecutableResponse`: what the executable (or the output file) said.
+// Java: com/google/auth/oauth2/ExecutableResponse.java ExecutableResponse
+struct ExecutableResponse {
+    version: i32,
+    success: bool,
+    expiration_time: Option<i64>,
+    subject_token: Option<String>,
+    error_code: Option<String>,
+    error_message: Option<String>,
+}
+
+impl ExecutableResponse {
+    // Java: com/google/auth/oauth2/ExecutableResponse.java ExecutableResponse.<init>
+    fn new(json: &serde_json::Map<String, serde_json::Value>) -> io::Result<ExecutableResponse> {
+        use serde_json::Value;
+        let invalid = |description: &str| {
+            pluggable_auth_exception("INVALID_EXECUTABLE_RESPONSE", description)
+        };
+        if !json.contains_key("version") {
+            return Err(invalid(
+                "The executable response is missing the `version` field.",
+            ));
+        }
+        if !json.contains_key("success") {
+            return Err(invalid(
+                "The executable response is missing the `success` field.",
+            ));
+        }
+        let cce = |value: &Value, target: &str| {
+            google_json::runtime_exception(
+                google_json::CLASS_CAST_EXCEPTION,
+                google_json::class_cast_message(value, target),
+            )
+        };
+        let nfe = |s: &str| {
+            google_json::runtime_exception(
+                google_json::NUMBER_FORMAT_EXCEPTION,
+                format!("For input string: \"{s}\""),
+            )
+        };
+        // parseIntField: a String (Integer.parseInt), a BigDecimal (intValue), else (int).
+        let version = match &json["version"] {
+            Value::String(s) => s.parse::<i32>().map_err(|_| nfe(s))?,
+            Value::Number(n) => match n.as_i64() {
+                Some(i) => i as i32,
+                None => (n.as_f64().unwrap_or(0.0).trunc() as i64) as i32,
+            },
+            other => return Err(cce(other, "java.lang.Integer")),
+        };
+        // (boolean) json.get("success")
+        let success = match &json["success"] {
+            Value::Bool(b) => *b,
+            other => return Err(cce(other, "java.lang.Boolean")),
+        };
+        let mut response = ExecutableResponse {
+            version,
+            success,
+            expiration_time: None,
+            subject_token: None,
+            error_code: None,
+            error_message: None,
+        };
+        if success {
+            if !json.contains_key("token_type") {
+                return Err(invalid(
+                    "The executable response is missing the `token_type` field.",
+                ));
+            }
+            let token_type = cast_string(json, "token_type")?;
+            if let Some(value) = json.get("expiration_time") {
+                // parseLongField
+                response.expiration_time = Some(match value {
+                    Value::String(s) => s.parse::<i64>().map_err(|_| nfe(s))?,
+                    Value::Number(n) => match n.as_i64() {
+                        Some(i) => i,
+                        None => n.as_f64().unwrap_or(0.0).trunc() as i64,
+                    },
+                    other => return Err(cce(other, "java.lang.Long")),
+                });
+            }
+            let subject_token =
+                if token_type.as_deref() == Some("urn:ietf:params:oauth:token-type:saml2") {
+                    cast_string(json, "saml_response")?
+                } else {
+                    cast_string(json, "id_token")?
+                };
+            if subject_token.as_deref().is_none_or(str::is_empty) {
+                return Err(invalid(
+                    "The executable response does not contain a valid token.",
+                ));
+            }
+            response.subject_token = subject_token;
+        } else {
+            response.error_code = cast_string(json, "code")?;
+            response.error_message = cast_string(json, "message")?;
+            if response.error_code.as_deref().is_none_or(str::is_empty)
+                || response.error_message.as_deref().is_none_or(str::is_empty)
+            {
+                return Err(invalid(
+                    "The executable response must contain `error` and `message` fields when unsuccessful.",
+                ));
+            }
+        }
+        Ok(response)
+    }
+
+    /// `isExpired()`: an expiration time not after now (in seconds).
+    fn is_expired(&self) -> bool {
+        self.expiration_time
+            .is_some_and(|t| t <= current_time_millis().div_euclid(1000))
+    }
+}
+
+/// `ExecutableResponse` of a JSON text (`JSON_FACTORY.createJsonParser(...)
+/// .parseAndClose(GenericJson.class)`), with what fails told apart: the reader's
+/// `MalformedJsonException`, the parser's runtime exceptions, and the response's own errors.
+fn executable_response_of(content: &[u8]) -> Result<ExecutableResponse, (io::Error, String)> {
+    match google_json::parse_generic_json(content) {
+        Ok(entries) => {
+            let json: serde_json::Map<String, serde_json::Value> = entries
+                .iter()
+                .map(|(k, v)| (k.clone(), v.to_serde()))
+                .collect();
+            ExecutableResponse::new(&json).map_err(|e| {
+                let to_string = java_throwable_to_string(&e);
+                (e, to_string)
+            })
+        }
+        Err(google_json::ParseError::Io(message)) => {
+            let to_string = format!("com.google.gson.stream.MalformedJsonException: {message}");
+            Err((io_exception(message), to_string))
+        }
+        Err(other) => {
+            let e = other.into_io_error();
+            let to_string = java_throwable_to_string(&e);
+            Err((e, to_string))
+        }
+    }
+}
+
+/// `Throwable.toString()` of an error this file made: its class and message.
+fn java_throwable_to_string(e: &io::Error) -> String {
+    if let Some(runtime) = google_json::as_runtime_exception(e) {
+        return format!("{}: {}", runtime.class, runtime.message);
+    }
+    if is_pluggable_auth_exception(e) {
+        return format!("com.google.auth.oauth2.PluggableAuthException: {e}");
+    }
+    format!("java.io.IOException: {e}")
+}
+
+/// `PluggableAuthCredentials.retrieveSubjectToken()` and
+/// `PluggableAuthHandler.retrieveTokenFromExecutable(options)`: allowed only with
+/// `GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES=1`; a valid response of the output file, else the
+/// executable's (run with the `GOOGLE_EXTERNAL_ACCOUNT_*` variables, stderr into stdout, within
+/// its timeout); then the checks of the response.
+// Java: com/google/auth/oauth2/PluggableAuthCredentials.java PluggableAuthCredentials.retrieveSubjectToken
+// Java: com/google/auth/oauth2/PluggableAuthHandler.java PluggableAuthHandler.retrieveTokenFromExecutable
+fn retrieve_executable_subject_token(
+    source: &PluggableAuthCredentialSource,
+    account: &ExternalAccount,
+    getenv: &dyn Fn(&str) -> Option<String>,
+) -> io::Result<String> {
+    let output_file = source.output_file.as_deref().filter(|f| !f.is_empty());
+    let mut environment: Vec<(String, String)> = vec![
+        (
+            "GOOGLE_EXTERNAL_ACCOUNT_AUDIENCE".to_string(),
+            account.audience.clone(),
+        ),
+        (
+            "GOOGLE_EXTERNAL_ACCOUNT_TOKEN_TYPE".to_string(),
+            account.subject_token_type.clone(),
+        ),
+        (
+            "GOOGLE_EXTERNAL_ACCOUNT_INTERACTIVE".to_string(),
+            "0".to_string(),
+        ),
+    ];
+    // getServiceAccountEmail(): the target principal of the impersonation URL.
+    if let Some(email) = account
+        .service_account_impersonation_url
+        .as_deref()
+        .filter(|u| !u.is_empty())
+        .and_then(extract_target_principal)
+    {
+        environment.push((
+            "GOOGLE_EXTERNAL_ACCOUNT_IMPERSONATED_EMAIL".to_string(),
+            email,
+        ));
+    }
+    if let Some(file) = output_file {
+        environment.push((
+            "GOOGLE_EXTERNAL_ACCOUNT_OUTPUT_FILE".to_string(),
+            file.to_string(),
+        ));
+    }
+    if getenv("GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES").as_deref() != Some("1") {
+        return Err(pluggable_auth_exception(
+            "PLUGGABLE_AUTH_DISABLED",
+            "Pluggable Auth executables need to be explicitly allowed to run by setting the GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES environment variable to 1.",
+        ));
+    }
+    let response = match cached_executable_response(output_file)? {
+        Some(response) => response,
+        None => executable_response(source, &environment)?,
+    };
+    if output_file.is_some() && response.success && response.expiration_time.is_none() {
+        return Err(pluggable_auth_exception(
+            "INVALID_EXECUTABLE_RESPONSE",
+            "The executable response must contain the `expiration_time` field for successful responses when an output_file has been specified in the configuration.",
+        ));
+    }
+    // EXECUTABLE_SUPPORTED_MAX_VERSION
+    if response.version > 1 {
+        return Err(pluggable_auth_exception(
+            "UNSUPPORTED_VERSION",
+            "The version of the executable response is not supported. The maximum version currently supported is 1.",
+        ));
+    }
+    if !response.success {
+        return Err(pluggable_auth_exception(
+            response.error_code.as_deref().unwrap_or(""),
+            response.error_message.as_deref().unwrap_or(""),
+        ));
+    }
+    if response.is_expired() {
+        return Err(pluggable_auth_exception(
+            "INVALID_RESPONSE",
+            "The executable response is expired.",
+        ));
+    }
+    Ok(response.subject_token.unwrap_or_default())
+}
+
+/// `getCachedExecutableResponse(options)`: the output file's response when the file has content
+/// and the response is valid (successful, not expired); any failure is `INVALID_OUTPUT_FILE`
+/// with the failure's `toString()`.
+// Java: com/google/auth/oauth2/PluggableAuthHandler.java PluggableAuthHandler.getCachedExecutableResponse
+fn cached_executable_response(output_file: Option<&str>) -> io::Result<Option<ExecutableResponse>> {
+    let Some(path) = output_file else {
+        return Ok(None);
+    };
+    let invalid = |to_string: String| {
+        pluggable_auth_exception(
+            "INVALID_OUTPUT_FILE",
+            &format!(
+                "The output_file specified contains an invalid or malformed response.{to_string}"
+            ),
+        )
+    };
+    let metadata = std::fs::metadata(path);
+    // outputFile.isFile() && outputFile.length() > 0
+    if !metadata.as_ref().is_ok_and(|m| m.is_file() && m.len() > 0) {
+        return Ok(None);
+    }
+    let content = std::fs::read(path).map_err(|e| {
+        invalid(format!(
+            "java.io.FileNotFoundException: {path} ({})",
+            java_message(&e)
+        ))
+    })?;
+    let response = executable_response_of(&content).map_err(|(_, to_string)| invalid(to_string))?;
+    // isValid()
+    if response.success && !response.is_expired() {
+        Ok(Some(response))
+    } else {
+        Ok(None)
+    }
+}
+
+/// `getExecutableResponse(options)`: runs the command (split on single spaces), with the
+/// variables added to the server's environment and stderr into stdout; the output's lines are
+/// joined with `\n` and trimmed. A command that cannot start is the `IOException` of
+/// `ProcessBuilder.start`; a timeout, an exit code other than 0 and an output that is not JSON
+/// are `PluggableAuthException`s; the process is destroyed (SIGTERM) after it.
+// Java: com/google/auth/oauth2/PluggableAuthHandler.java PluggableAuthHandler.getExecutableResponse
+fn executable_response(
+    source: &PluggableAuthCredentialSource,
+    environment: &[(String, String)],
+) -> io::Result<ExecutableResponse> {
+    let command = source.command.clone().unwrap_or_default();
+    // Splitter.on(" ").splitToList(command): empty pieces are kept.
+    let components: Vec<&str> = command.split(' ').collect();
+    let (reader, writer) = std::io::pipe()?;
+    let mut process_builder = std::process::Command::new(components[0]);
+    process_builder
+        .args(&components[1..])
+        .envs(environment.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+        .stdin(std::process::Stdio::inherit())
+        .stdout(writer.try_clone()?)
+        .stderr(writer);
+    let mut process = process_builder.spawn().map_err(|e| {
+        // ProcessBuilder.start: 'Cannot run program "<program>": error=<errno>, <reason>'
+        io_exception(format!(
+            "Cannot run program \"{}\": error={}, {}",
+            components[0],
+            e.raw_os_error().unwrap_or(0),
+            java_message(&e)
+        ))
+    })?;
+    // The parent's copies of the pipe's write end are gone with the command builder.
+    drop(process_builder);
+    let output = std::thread::spawn(move || {
+        // BufferedReader.readLine (lines end at \n, \r or \r\n), each followed by
+        // System.lineSeparator(), then trim()
+        let mut text = String::new();
+        let mut reader = std::io::BufReader::new(reader);
+        let mut bytes = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut reader, &mut bytes);
+        let decoded = String::from_utf8_lossy(&bytes).into_owned();
+        let mut rest = decoded.as_str();
+        while !rest.is_empty() {
+            let end = rest.find(['\n', '\r']).unwrap_or(rest.len());
+            text.push_str(&rest[..end]);
+            text.push('\n');
+            rest = &rest[end..];
+            if rest.starts_with("\r\n") {
+                rest = &rest[2..];
+            } else if !rest.is_empty() {
+                rest = &rest[1..];
+            }
+        }
+        text.trim_matches(|c: char| c <= ' ').to_string()
+    });
+    let destroy = |process: &mut std::process::Child| {
+        // Process.destroy(): SIGTERM
+        // SAFETY: kill(2) on the child's pid, which has not been reaped yet.
+        unsafe {
+            libc::kill(process.id() as libc::pid_t, libc::SIGTERM);
+        }
+    };
+    let deadline = std::time::Instant::now()
+        + Duration::from_millis(u64::try_from(source.timeout_ms).unwrap_or(0));
+    let status = loop {
+        if let Some(status) = process.try_wait()? {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            destroy(&mut process);
+            let _ = process.wait();
+            return Err(pluggable_auth_exception(
+                "TIMEOUT_EXCEEDED",
+                "The executable failed to finish within the timeout specified.",
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    // exitValue(): 128 + the signal for a process a signal ended
+    let exit_code = {
+        use std::os::unix::process::ExitStatusExt as _;
+        status
+            .code()
+            .unwrap_or_else(|| 128 + status.signal().unwrap_or(0))
+    };
+    if exit_code != 0 {
+        return Err(pluggable_auth_exception(
+            "EXIT_CODE",
+            &format!("The executable failed with exit code {exit_code}."),
+        ));
+    }
+    let executable_output = output
+        .join()
+        .unwrap_or_else(|_| panic!("the reader of the executable's output panicked"));
+    match executable_response_of(executable_output.as_bytes()) {
+        Ok(response) => Ok(response),
+        // A PluggableAuthException of ExecutableResponse goes up as it is; another
+        // IOException is INVALID_RESPONSE; a runtime exception goes up.
+        Err((e, _)) if is_pluggable_auth_exception(&e) || google_json::is_runtime_exception(&e) => {
+            Err(e)
+        }
+        Err(_) => Err(pluggable_auth_exception(
+            "INVALID_RESPONSE",
+            &format!("The executable returned an invalid response: {executable_output}."),
+        )),
+    }
+}
+
+/// `new AwsCredentialSource(credentialSourceMap)`.
+// Java: com/google/auth/oauth2/AwsCredentialSource.java AwsCredentialSource.<init>
+fn aws_credential_source(
+    map: &serde_json::Map<String, serde_json::Value>,
+) -> io::Result<AwsCredentialSource> {
+    if !map.contains_key("regional_cred_verification_url") {
+        return Err(illegal_argument(
+            "A regional_cred_verification_url representing the GetCallerIdentity action URL must be specified.",
+        ));
+    }
+    let environment_id = cast_string(map, "environment_id")?.unwrap_or_default();
+    // Pattern.compile("(aws)([\\d]+)").matcher(environmentId).matches()
+    let Some(version) = environment_id
+        .strip_prefix("aws")
+        .filter(|v| !v.is_empty() && v.chars().all(|c| c.is_ascii_digit()))
+    else {
+        return Err(illegal_argument("Invalid AWS environment ID."));
+    };
+    // Integer.parseInt(matcher.group(2)): a NumberFormatException (an IllegalArgumentException)
+    // beyond an int.
+    let version: i32 = version.parse().map_err(|_| {
+        google_json::runtime_exception(
+            google_json::NUMBER_FORMAT_EXCEPTION,
+            format!("For input string: \"{version}\""),
+        )
+    })?;
+    if version != 1 {
+        return Err(illegal_argument(format!(
+            "AWS version {version} is not supported in the current build."
+        )));
+    }
+    let region_url = cast_string(map, "region_url")?;
+    let url = cast_string(map, "url")?;
+    let regional_credential_verification_url = cast_string(map, "regional_cred_verification_url")?;
+    let imdsv2_session_token_url = if map.contains_key("imdsv2_session_token_url") {
+        cast_string(map, "imdsv2_session_token_url")?
+    } else {
+        None
+    };
+    Ok(AwsCredentialSource {
+        region_url,
+        url,
+        regional_credential_verification_url,
+        imdsv2_session_token_url,
+    })
+}
+
+/// The process's environment variable `name` (`SystemEnvironmentProvider.getEnv`), `None` when
+/// unset; the AWS functions take the lookup as Java takes an `EnvironmentProvider`.
+fn getenv(name: &str) -> Option<String> {
+    std::env::var(name).ok()
+}
+
+/// `AwsCredentials.retrieveSubjectToken()`: the region and the security credentials
+/// (`InternalAwsSecurityCredentialsSupplier`: the environment, else the metadata server), a
+/// SigV4 signature of `POST <regional_cred_verification_url>` with the header
+/// `x-goog-cloud-target-resource: <audience>`, written as the JSON token STS expects and
+/// URL-encoded. `x_amz_date` stands for the clock (tests give the oracle's).
+// Java: com/google/auth/oauth2/AwsCredentials.java AwsCredentials.retrieveSubjectToken
+fn retrieve_aws_subject_token(
+    source: &AwsCredentialSource,
+    audience: &str,
+    x_amz_date: Option<&str>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> io::Result<String> {
+    let region = aws_region(source, env)?;
+    let (access_key_id, secret_access_key, session_token) = aws_security_credentials(source, env)?;
+    let Some(verification_url) = &source.regional_credential_verification_url else {
+        unreachable!("AwsCredentialSource requires regional_cred_verification_url")
+    };
+    let url = verification_url.replace("{region}", &region);
+    let x_amz_date = match x_amz_date {
+        Some(date) => date.to_string(),
+        None => aws_x_amz_date(current_time_millis()),
+    };
+    let signature = aws_sign(
+        access_key_id.as_deref(),
+        secret_access_key.as_deref(),
+        session_token.as_deref(),
+        &url,
+        &region,
+        audience,
+        &x_amz_date,
+    )?;
+    Ok(aws_subject_token(&signature, &url, audience))
+}
+
+/// `AwsDates.generateXAmzDate()`: `yyyyMMdd'T'HHmmss'Z'` in UTC.
+// Java: com/google/auth/oauth2/AwsDates.java AwsDates.generateXAmzDate
+fn aws_x_amz_date(millis: i64) -> String {
+    let seconds = millis.div_euclid(1000);
+    let days = seconds.div_euclid(86_400);
+    let second_of_day = seconds.rem_euclid(86_400);
+    // civil_from_days (proleptic Gregorian)
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}{month:02}{day:02}T{:02}{:02}{:02}Z",
+        second_of_day / 3600,
+        second_of_day % 3600 / 60,
+        second_of_day % 60
+    )
+}
+
+/// `InternalAwsSecurityCredentialsSupplier.getRegion`: `AWS_REGION`, else
+/// `AWS_DEFAULT_REGION`, else the metadata server's zone without its last character.
+// Java: com/google/auth/oauth2/InternalAwsSecurityCredentialsSupplier.java InternalAwsSecurityCredentialsSupplier.getRegion
+fn aws_region(
+    source: &AwsCredentialSource,
+    getenv: &dyn Fn(&str) -> Option<String>,
+) -> io::Result<String> {
+    let non_blank = |name: &str| getenv(name).filter(|v| !v.trim().is_empty());
+    // canRetrieveRegionFromEnvironment()
+    if non_blank("AWS_REGION").is_some() || non_blank("AWS_DEFAULT_REGION").is_some() {
+        if let Some(region) = non_blank("AWS_REGION") {
+            return Ok(region);
+        }
+        return Ok(getenv("AWS_DEFAULT_REGION").unwrap_or_default());
+    }
+    let headers = aws_metadata_request_headers(source)?;
+    let Some(region_url) = source.region_url.as_deref().filter(|u| !u.is_empty()) else {
+        return Err(io_exception(
+            "Unable to determine the AWS region. The credential source does not contain the region URL.",
+        ));
+    };
+    let region = aws_retrieve_resource(region_url, "region", "GET", &headers)?;
+    // region.substring(0, region.length() - 1)
+    let units: Vec<u16> = region.encode_utf16().collect();
+    if units.is_empty() {
+        return Err(google_json::runtime_exception(
+            google_json::STRING_INDEX_OUT_OF_BOUNDS_EXCEPTION,
+            "begin 0, end -1, length 0",
+        ));
+    }
+    Ok(String::from_utf16_lossy(&units[..units.len() - 1]))
+}
+
+/// `InternalAwsSecurityCredentialsSupplier.getCredentials`: `AWS_ACCESS_KEY_ID`,
+/// `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`, else the role's credentials from the
+/// metadata server (`AccessKeyId`, `SecretAccessKey`, `Token`).
+// Java: com/google/auth/oauth2/InternalAwsSecurityCredentialsSupplier.java InternalAwsSecurityCredentialsSupplier.getCredentials
+fn aws_security_credentials(
+    source: &AwsCredentialSource,
+    getenv: &dyn Fn(&str) -> Option<String>,
+) -> io::Result<(Option<String>, Option<String>, Option<String>)> {
+    let non_blank = |name: &str| getenv(name).filter(|v| !v.trim().is_empty());
+    // canRetrieveSecurityCredentialsFromEnvironment()
+    if non_blank("AWS_ACCESS_KEY_ID").is_some() && non_blank("AWS_SECRET_ACCESS_KEY").is_some() {
+        return Ok((
+            getenv("AWS_ACCESS_KEY_ID"),
+            getenv("AWS_SECRET_ACCESS_KEY"),
+            getenv("AWS_SESSION_TOKEN"),
+        ));
+    }
+    let headers = aws_metadata_request_headers(source)?;
+    let Some(url) = source.url.as_deref().filter(|u| !u.is_empty()) else {
+        return Err(io_exception(
+            "Unable to determine the AWS IAM role name. The credential source does not contain the url field.",
+        ));
+    };
+    let role_name = aws_retrieve_resource(url, "IAM role", "GET", &headers)?;
+    let credentials = aws_retrieve_resource(
+        &format!("{url}/{role_name}"),
+        "credentials",
+        "GET",
+        &headers,
+    )?;
+    // JSON_FACTORY.createJsonParser(awsCredentials).parseAndClose(GenericJson.class)
+    let json = parse_library_json(credentials.as_bytes())?;
+    Ok((
+        cast_string(&json, "AccessKeyId")?,
+        cast_string(&json, "SecretAccessKey")?,
+        cast_string(&json, "Token")?,
+    ))
+}
+
+/// `createMetadataRequestHeaders`: with an IMDSv2 session token URL, the token PUT there (with
+/// `x-aws-ec2-metadata-token-ttl-seconds: 300`) as `x-aws-ec2-metadata-token`.
+// Java: com/google/auth/oauth2/InternalAwsSecurityCredentialsSupplier.java InternalAwsSecurityCredentialsSupplier.createMetadataRequestHeaders
+fn aws_metadata_request_headers(source: &AwsCredentialSource) -> io::Result<Vec<(String, String)>> {
+    let Some(token_url) = &source.imdsv2_session_token_url else {
+        return Ok(Vec::new());
+    };
+    let token = aws_retrieve_resource(
+        token_url,
+        "Session Token",
+        "PUT",
+        &[(
+            "x-aws-ec2-metadata-token-ttl-seconds".to_string(),
+            "300".to_string(),
+        )],
+    )?;
+    Ok(vec![("x-aws-ec2-metadata-token".to_string(), token)])
+}
+
+/// `retrieveResource(url, resourceName, method, headers, null)`: the response as a string; any
+/// `IOException` (an error status included) is "Failed to retrieve AWS <resource>.".
+// Java: com/google/auth/oauth2/InternalAwsSecurityCredentialsSupplier.java InternalAwsSecurityCredentialsSupplier.retrieveResource
+fn aws_retrieve_resource(
+    url: &str,
+    resource_name: &str,
+    method: &str,
+    headers: &[(String, String)],
+) -> io::Result<String> {
+    let failed = || io_exception(format!("Failed to retrieve AWS {resource_name}."));
+    let url = JavaUri::create(url).map_err(|_| failed())?;
+    // requestHeaders.set(name, value): names HttpHeaders does not declare go lower case.
+    let headers: Vec<(String, String)> = headers
+        .iter()
+        .map(|(name, value)| (name.to_lowercase(), value.clone()))
+        .collect();
+    // No content (the IMDSv2 PUT too): no body and no Content-Length, as the oracle sends it
+    // (`scripts/remote/gauth-probe` case `external-aws-imds`).
+    let (head, content) =
+        http_request(method, &url, &headers, None, DEFAULT_TIMEOUT).map_err(|_| failed())?;
+    if !(200..300).contains(&head.code) {
+        return Err(failed());
+    }
+    // response.parseAsString()
+    // PORT: the body is read as UTF-8 (lossy); Java decodes with the content type's charset,
+    // ISO-8859-1 when it names none.
+    Ok(String::from_utf8_lossy(&content).into_owned())
+}
+
+/// What `AwsRequestSigner.sign()` gives: the canonical headers (in the order of their
+/// `HashMap`) and the `Authorization` header.
+struct AwsRequestSignature {
+    canonical_headers: Vec<(String, String)>,
+    authorization_header: String,
+}
+
+/// `AwsRequestSigner.newBuilder(credentials, "POST", url, region).setAdditionalHeaders(
+/// {x-goog-cloud-target-resource: audience}).build().sign()`: AWS Signature Version 4 of the
+/// request with an empty payload.
+// Java: com/google/auth/oauth2/AwsRequestSigner.java AwsRequestSigner.sign
+fn aws_sign(
+    access_key_id: Option<&str>,
+    secret_access_key: Option<&str>,
+    session_token: Option<&str>,
+    url: &str,
+    region: &str,
+    audience: &str,
+    x_amz_date: &str,
+) -> io::Result<AwsRequestSignature> {
+    use ring::{digest, hmac};
+    let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    // URI.create(url).normalize()
+    let uri = JavaUri::create(url).map_err(|e| illegal_argument(e.to_string()))?;
+    let raw_path = uri.get_raw_path().unwrap_or("").to_string();
+    if raw_path
+        .split('/')
+        .any(|segment| segment == "." || segment == "..")
+    {
+        blaze_util::unported!(
+            "AwsRequestSigner.<init>",
+            "URI.normalize() of a path with dot segments"
+        );
+    }
+    let host = uri.get_host().unwrap_or("").to_string();
+    // getCanonicalHeaders: a HashMap (host, x-amz-date, x-amz-security-token, the additional
+    // headers lower case), iterated in its order.
+    let mut map = blaze_util::java_hash_map::JavaHashMap::new();
+    let mut values: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut put = |key: &str, value: &str| {
+        map.put(key.to_string(), String::new());
+        values.insert(key.to_string(), value.to_string());
+    };
+    put("host", &host);
+    put("x-amz-date", x_amz_date);
+    if let Some(token) = session_token.filter(|t| !t.is_empty()) {
+        put("x-amz-security-token", token);
+    }
+    put("x-goog-cloud-target-resource", audience);
+    // AwsRequestSignature.Builder.setCanonicalHeaders and getCanonicalHeaders each copy the
+    // map (`new HashMap<>(map)`), which sizes the table for its entries: the order the subject
+    // token lists them in is the second copy's.
+    let copied = blaze_util::java_hash_map::JavaHashMap::from_entries(&map.into_entries());
+    let copied = blaze_util::java_hash_map::JavaHashMap::from_entries(&copied.into_entries());
+    let canonical_headers: Vec<(String, String)> = copied
+        .into_entries()
+        .into_iter()
+        .map(|(key, _)| {
+            let value = values[&key].clone();
+            (key, value)
+        })
+        .collect();
+    let mut sorted_header_names: Vec<String> = canonical_headers
+        .iter()
+        .map(|(k, _)| k.to_lowercase())
+        .collect();
+    sorted_header_names.sort();
+    // createCanonicalRequestHash
+    let mut canonical_request = String::from("POST\n");
+    canonical_request.push_str(if raw_path.is_empty() { "/" } else { &raw_path });
+    canonical_request.push('\n');
+    canonical_request.push_str(uri.get_raw_query().unwrap_or(""));
+    canonical_request.push('\n');
+    for name in &sorted_header_names {
+        let value = canonical_headers
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+            .unwrap_or("null");
+        canonical_request.push_str(&format!("{name}:{value}\n"));
+    }
+    canonical_request.push('\n');
+    canonical_request.push_str(&sorted_header_names.join(";"));
+    canonical_request.push('\n');
+    canonical_request.push_str(&hex(digest::digest(&digest::SHA256, b"").as_ref()));
+    let canonical_request_hash =
+        hex(digest::digest(&digest::SHA256, canonical_request.as_bytes()).as_ref());
+    // The service is the host's first label.
+    let service_name = host.split('.').next().unwrap_or("");
+    let formatted_date = &x_amz_date[..8.min(x_amz_date.len())];
+    let credential_scope = format!("{formatted_date}/{region}/{service_name}/aws4_request");
+    let string_to_sign =
+        format!("AWS4-HMAC-SHA256\n{x_amz_date}\n{credential_scope}\n{canonical_request_hash}");
+    // calculateAwsV4Signature
+    // PORT: a null secret (no AWS_SECRET_ACCESS_KEY and none from the metadata server) is a
+    // NullPointerException in Java; "null" is concatenated here as Java's "AWS4" + null would.
+    let sign = |key: &[u8], value: &[u8]| -> Vec<u8> {
+        hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, key), value)
+            .as_ref()
+            .to_vec()
+    };
+    let secret = format!("AWS4{}", secret_access_key.unwrap_or("null"));
+    let k_date = sign(secret.as_bytes(), formatted_date.as_bytes());
+    let k_region = sign(&k_date, region.as_bytes());
+    let k_service = sign(&k_region, service_name.as_bytes());
+    let k_signing = sign(&k_service, b"aws4_request");
+    let signature = hex(&sign(&k_signing, string_to_sign.as_bytes()));
+    let authorization_header = format!(
+        "AWS4-HMAC-SHA256 Credential={}/{credential_scope}, SignedHeaders={}, Signature={signature}",
+        access_key_id.unwrap_or("null"),
+        sorted_header_names.join(";")
+    );
+    Ok(AwsRequestSignature {
+        canonical_headers,
+        authorization_header,
+    })
+}
+
+/// `AwsCredentials.buildSubjectToken(signature)`: `{"headers":[{"key":...,"value":...},...],
+/// "method":"POST","url":...}` (the canonical headers in their order, then `Authorization` and
+/// `x-goog-cloud-target-resource`), written by Gson and `URLEncoder.encode(..., "UTF-8")`.
+// Java: com/google/auth/oauth2/AwsCredentials.java AwsCredentials.buildSubjectToken
+fn aws_subject_token(signature: &AwsRequestSignature, url: &str, audience: &str) -> String {
+    let mut headers: Vec<(String, String)> = signature.canonical_headers.clone();
+    headers.push((
+        "Authorization".to_string(),
+        signature.authorization_header.clone(),
+    ));
+    headers.push((
+        "x-goog-cloud-target-resource".to_string(),
+        audience.to_string(),
+    ));
+    let header_list = headers
+        .iter()
+        .map(|(k, v)| {
+            format!(
+                "{{\"key\":{},\"value\":{}}}",
+                gson_string(k),
+                gson_string(v)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let token = format!(
+        "{{\"headers\":[{header_list}],\"method\":\"POST\",\"url\":{}}}",
+        gson_string(url)
+    );
+    url_encoder_encode(&token)
+}
+
+/// A string as Gson's `JsonWriter` writes it (not HTML-safe): `"` and `\` escaped, the control
+/// characters as `\t \b \n \r \f` or `\u00XX`, U+2028 and U+2029 as `\u2028` / `\u2029`.
+// Java: com/google/gson/stream/JsonWriter.java JsonWriter.string
+fn gson_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\t' => out.push_str("\\t"),
+            '\u{8}' => out.push_str("\\b"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\u{c}' => out.push_str("\\f"),
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// `URLEncoder.encode(s, "UTF-8")`: letters, digits and `.-*_` kept, a space as `+`, every
+/// other byte of the UTF-8 encoding as `%XX`.
+// Java: java/net/URLEncoder.java URLEncoder.encode
+fn url_encoder_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() * 3);
+    for b in s.bytes() {
+        match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'.' | b'-' | b'*' | b'_' => {
+                out.push(b as char)
+            }
+            b' ' => out.push('+'),
+            other => out.push_str(&format!("%{other:02X}")),
+        }
+    }
+    out
+}
+
+/// `IdentityPoolCredentialSource(credentialSourceMap)`.
+// Java: com/google/auth/oauth2/IdentityPoolCredentialSource.java IdentityPoolCredentialSource.<init>
+fn identity_pool_credential_source(
+    map: &serde_json::Map<String, serde_json::Value>,
+) -> io::Result<IdentityPoolCredentialSource> {
+    use serde_json::Value;
+    if map.contains_key("file") && map.contains_key("url") {
+        return Err(illegal_argument(
+            "Only one credential source type can be set, either file or url.",
+        ));
+    }
+    let is_file = map.contains_key("file");
+    // (String) map.get("file") / map.get("url"): null when the value is not there
+    let location = if is_file {
+        cast_string(map, "file")?
+    } else if map.contains_key("url") {
+        cast_string(map, "url")?
+    } else {
+        return Err(illegal_argument(
+            "Missing credential source file location or URL. At least one must be specified.",
+        ));
+    };
+    let Some(location) = location else {
+        unreachable!("the key is in the map")
+    };
+    let mut headers = Vec::new();
+    // (Map<String, String>) map.get("headers"); the values are cast where they are used.
+    if let Some(h) = cast_map(map, "headers")? {
+        for (name, value) in h {
+            match value {
+                Value::String(v) => headers.push((name.clone(), v.clone())),
+                _ => blaze_util::unported!(
+                    "UrlIdentityPoolSubjectTokenSupplier.getSubjectToken",
+                    "a credential source header value that is not a string"
+                ),
+            }
+        }
+    }
+    let mut subject_token_field_name = None;
+    if let Some(format) = cast_map(map, "format")?
+        && format.contains_key("type")
+    {
+        let format_type = cast_string(&format, "type")?;
+        match format_type.as_deref().map(str::to_lowercase).as_deref() {
+            Some("json") => {
+                if !format.contains_key("subject_token_field_name") {
+                    return Err(illegal_argument(
+                        "When specifying a JSON credential type, the subject_token_field_name must be set.",
+                    ));
+                }
+                subject_token_field_name = cast_string(&format, "subject_token_field_name")?;
+            }
+            Some("text") => {}
+            _ => {
+                return Err(illegal_argument(format!(
+                    "Invalid credential source format type: {}.",
+                    format_type.as_deref().unwrap_or("null")
+                )));
+            }
+        }
+    }
+    Ok(IdentityPoolCredentialSource {
+        location: if is_file {
+            SubjectTokenLocation::File(location)
+        } else {
+            SubjectTokenLocation::Url(location, headers)
+        },
+        subject_token_field_name,
+    })
+}
+
+/// `ServiceAccountImpersonationOptions(map)`: the lifetime of the impersonated token (3600 s
+/// unless `token_lifetime_seconds` is given, then 600 to 43200 s) and whether it was given.
+// Java: com/google/auth/oauth2/ExternalAccountCredentials.java ExternalAccountCredentials.ServiceAccountImpersonationOptions.<init>
+fn service_account_impersonation_options(
+    map: &serde_json::Map<String, serde_json::Value>,
+) -> io::Result<(i32, bool)> {
+    use serde_json::Value;
+    let Some(value) = map.get("token_lifetime_seconds") else {
+        return Ok((3600, false));
+    };
+    let unparseable = || {
+        illegal_argument(
+            "Value of \"token_lifetime_seconds\" field could not be parsed into an integer.",
+        )
+    };
+    let lifetime = match value {
+        // A JSON number is a BigDecimal: intValue() keeps the low 32 bits of the integer part.
+        // PORT: a number outside i64 is read through f64 here.
+        Value::Number(n) => match n.as_i64() {
+            Some(i) => i as i32,
+            None => (n.as_f64().unwrap_or(0.0).trunc() as i64) as i32,
+        },
+        Value::String(s) => s.parse::<i32>().map_err(|_| unparseable())?,
+        // Integer.parseInt((String) value): the cast's ClassCastException is not caught.
+        other => {
+            return Err(google_json::runtime_exception(
+                google_json::CLASS_CAST_EXCEPTION,
+                google_json::class_cast_message(other, "java.lang.String"),
+            ));
+        }
+    };
+    if !(600..=43200).contains(&lifetime) {
+        return Err(illegal_argument(
+            "The \"token_lifetime_seconds\" field must be between 600 and 43200 seconds.",
+        ));
+    }
+    Ok((lifetime, true))
+}
+
+/// `isWorkforcePoolConfiguration()`: the audience matches
+/// `^//iam.googleapis.com/locations/.+/workforcePools/.+/providers/.+$` (`matches()`, so the
+/// whole audience). Java's `.` matches anything but a line terminator (LF, CR, U+0085,
+/// U+2028, U+2029), written out here for the regex crate.
+// Java: com/google/auth/oauth2/ExternalAccountCredentials.java ExternalAccountCredentials.isWorkforcePoolConfiguration
+fn is_workforce_pool_configuration(audience: &str) -> bool {
+    static PATTERN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    PATTERN
+        .get_or_init(|| {
+            let any = r"[^\n\r\x{85}\x{2028}\x{2029}]";
+            regex::Regex::new(&format!(
+                "^//iam{any}googleapis{any}com/locations/{any}+/workforcePools/{any}+/providers/{any}+$"
+            ))
+            .expect("a valid pattern")
+        })
+        .is_match(audience)
+}
+
+/// `ExternalAccountCredentials.isValidUrl(url)`: an absolute `https` URL with a host.
+// Java: com/google/auth/oauth2/ExternalAccountCredentials.java ExternalAccountCredentials.isValidUrl
+fn is_valid_url(url: &str) -> bool {
+    match JavaUri::create(url) {
+        Ok(uri) => {
+            uri.get_scheme()
+                .is_some_and(|s| s.eq_ignore_ascii_case("https"))
+                && uri.get_host().is_some()
+        }
+        Err(_) => false,
+    }
+}
+
+/// `IdentityPoolSubjectTokenSupplier.getSubjectToken(context)` of the file or URL supplier.
+// Java: com/google/auth/oauth2/FileIdentityPoolSubjectTokenSupplier.java FileIdentityPoolSubjectTokenSupplier.getSubjectToken
+// Java: com/google/auth/oauth2/UrlIdentityPoolSubjectTokenSupplier.java UrlIdentityPoolSubjectTokenSupplier.getSubjectToken
+fn retrieve_subject_token(source: &IdentityPoolCredentialSource) -> io::Result<String> {
+    match &source.location {
+        SubjectTokenLocation::File(location) => {
+            if !std::path::Path::new(location).exists() {
+                return Err(io_exception(format!(
+                    "Invalid credential location. The file at {location} does not exist."
+                )));
+            }
+            // Every IOException of reading and parsing is rethrown with one message.
+            std::fs::read(location)
+                .and_then(|content| parse_subject_token(&content, source))
+                .map_err(|_| {
+                    io_exception(
+                        "Error when attempting to read the subject token from the credential file.",
+                    )
+                })
+        }
+        SubjectTokenLocation::Url(url, request_headers) => {
+            let fetch = || -> io::Result<String> {
+                let url = JavaUri::create(url).map_err(|e| io_exception(e.to_string()))?;
+                let headers = url_source_headers(request_headers);
+                let (head, content) = http_request("GET", &url, &headers, None, DEFAULT_TIMEOUT)?;
+                if !(200..300).contains(&head.code) {
+                    return Err(io_exception(http_response_exception_message(
+                        &head, &content, "GET", &url,
+                    )));
+                }
+                parse_subject_token(&content, source)
+            };
+            fetch().map_err(|e| {
+                io_exception(format!(
+                    "Error getting subject token from metadata server: {}",
+                    java_message(&e)
+                ))
+            })
+        }
+    }
+}
+
+/// `FileIdentityPoolSubjectTokenSupplier.parseToken(stream, source)`: the whole text (UTF-8),
+/// or the named field of a JSON object.
+// Java: com/google/auth/oauth2/FileIdentityPoolSubjectTokenSupplier.java FileIdentityPoolSubjectTokenSupplier.parseToken
+fn parse_subject_token(
+    content: &[u8],
+    source: &IdentityPoolCredentialSource,
+) -> io::Result<String> {
+    let Some(field) = &source.subject_token_field_name else {
+        // CharStreams.toString(new BufferedReader(new InputStreamReader(stream, UTF_8)))
+        return Ok(String::from_utf8_lossy(content).into_owned());
+    };
+    // new JsonObjectParser(JSON_FACTORY).parseAndClose(stream, UTF_8, GenericJson.class)
+    let json = parse_library_json(content)?;
+    match json.get(field) {
+        None => Err(io_exception(
+            "Invalid subject token field name. No subject token was found.",
+        )),
+        Some(serde_json::Value::String(s)) => Ok(s.clone()),
+        Some(_) => blaze_util::unported!(
+            "FileIdentityPoolSubjectTokenSupplier.parseToken",
+            "a subject token field that is not a string (Java: ClassCastException)"
+        ),
+    }
+}
+
+/// The headers of the URL credential source's request: `new HashMap<>()` filled from the
+/// file's map, then put into an `HttpHeaders`, whose names it does not declare are stored lower
+/// case in the order of the `HashMap`'s iteration.
+// Java: com/google/auth/oauth2/UrlIdentityPoolSubjectTokenSupplier.java UrlIdentityPoolSubjectTokenSupplier.getSubjectToken
+fn url_source_headers(headers: &[(String, String)]) -> Vec<(String, String)> {
+    /// The names `HttpHeaders` declares (its `@Key` fields).
+    const DECLARED: [&str; 27] = [
+        "Accept",
+        "Accept-Encoding",
+        "Age",
+        "Authorization",
+        "Cache-Control",
+        "Content-Encoding",
+        "Content-Length",
+        "Content-MD5",
+        "Content-Range",
+        "Content-Type",
+        "Cookie",
+        "Date",
+        "ETag",
+        "Expires",
+        "If-Match",
+        "If-Modified-Since",
+        "If-None-Match",
+        "If-Range",
+        "If-Unmodified-Since",
+        "Last-Modified",
+        "Location",
+        "MIME-Version",
+        "Range",
+        "Retry-After",
+        "User-Agent",
+        "WWW-Authenticate",
+        "Warning",
+    ];
+    if let Some((name, _)) = headers
+        .iter()
+        .find(|(n, _)| DECLARED.iter().any(|d| d.eq_ignore_ascii_case(n)))
+    {
+        blaze_util::unported!(
+            "UrlIdentityPoolSubjectTokenSupplier.getSubjectToken",
+            "a credential source header that HttpHeaders declares ({name})"
+        );
+    }
+    // new HashMap<>(), then putAll(credentialSource.headers)
+    let mut map = blaze_util::java_hash_map::JavaHashMap::new();
+    map.put_map_entries(headers);
+    map.into_entries()
+        .into_iter()
+        .map(|(name, value)| (name.to_lowercase(), value))
+        .collect()
+}
+
+/// `OAuthException.createFromHttpResponseException(e)`: the error response's `error`,
+/// `error_description` and `error_uri`, as "Error code <error>[: <description>][ - <uri>]".
+// Java: com/google/auth/oauth2/OAuthException.java OAuthException.createFromHttpResponseException
+// Java: com/google/auth/oauth2/OAuthException.java OAuthException.getMessage
+fn oauth_exception_from_response(content: &[u8]) -> io::Error {
+    let build = || -> io::Result<String> {
+        // JSON_FACTORY.createJsonParser(e.getContent()).parseAndClose(GenericJson.class)
+        let json = parse_library_json(content)?;
+        // (String) json.get(...)
+        let error = cast_string(&json, "error")?;
+        let description = cast_string(&json, "error_description")?;
+        let uri = cast_string(&json, "error_uri")?;
+        let mut message = format!("Error code {}", error.as_deref().unwrap_or("null"));
+        if let Some(description) = description {
+            message.push_str(": ");
+            message.push_str(&description);
+        }
+        if let Some(uri) = uri {
+            message.push_str(" - ");
+            message.push_str(&uri);
+        }
+        Ok(message)
+    };
+    match build() {
+        Ok(message) => io_exception(message),
+        Err(e) => e,
+    }
+}
+
+/// `StsRequestHandler.buildResponse(responseData)`: the access token, which expires
+/// `expires_in` seconds from now (never without it).
+// Java: com/google/auth/oauth2/StsRequestHandler.java StsRequestHandler.buildResponse
+fn sts_token_exchange_response(content: &[u8]) -> io::Result<AccessToken> {
+    const PREFIX: &str = "Error parsing token response.";
+    // response.parseAs(GenericData.class)
+    let response = serde_json::Value::Object(parse_library_json(content)?);
+    let validate_string = |key: &str| -> io::Result<String> {
+        match response.get(key) {
+            None => Err(io_exception(format!(
+                "{PREFIX}Expected value {key} not found."
+            ))),
+            Some(serde_json::Value::String(s)) => Ok(s.clone()),
+            Some(_) => Err(io_exception(format!(
+                "{PREFIX}Expected string value {key} of wrong type."
+            ))),
+        }
+    };
+    let access_token = validate_string("access_token")?;
+    validate_string("issued_token_type")?;
+    validate_string("token_type")?;
+    let expires_in = match response.get("expires_in") {
+        None => None,
+        // OAuth2Utils.validateLong: a JSON number (BigDecimal.longValueExact).
+        // PORT: a number with a fraction or outside a long throws ArithmeticException in Java;
+        // here it is the wrong type.
+        Some(serde_json::Value::Number(n)) if n.as_i64().is_some() => n.as_i64(),
+        Some(_) => {
+            return Err(io_exception(format!(
+                "{PREFIX}Expected long value expires_in of wrong type."
+            )));
+        }
+    };
+    if response.get("refresh_token").is_some() {
+        validate_string("refresh_token")?;
+    }
+    if response.get("scope").is_some() {
+        validate_string("scope")?;
+    }
+    Ok(AccessToken {
+        token_value: access_token,
+        expiration_time_millis: expires_in.map(|s| current_time_millis() + s * 1000),
+    })
+}
+
 /// `ImpersonatedCredentials.extractTargetPrincipal(url)`: the text between the last `/` and
 /// `:generateAccessToken`; `None` where Java throws IllegalArgumentException ("Unable to
 /// determine target principal from service account impersonation URL.").
@@ -1059,6 +2807,140 @@ fn days_from_civil(year: i64, month: i64) -> i64 {
     let doy = (153 * mp + 2) / 5;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     era * 146_097 + doe - 719_468
+}
+
+/// `new TransportFactoryForGdch(caCertPath)` (`setTransport`): with a path, the certificates
+/// of the file (`NetHttpTransport.Builder.trustCertificatesFromStream`). A file that cannot be
+/// read is "Error reading certificate file from CA cert path, ..."; certificates that cannot be
+/// parsed (`GeneralSecurityException`) are "Error initiating transport with certificate
+/// stream.". An empty file holds no certificates and is accepted.
+// Java: com/google/auth/oauth2/GdchCredentials.java GdchCredentials.TransportFactoryForGdch.setTransport
+fn gdch_transport_factory(ca_cert_path: Option<&str>) -> io::Result<()> {
+    let Some(path) = ca_cert_path.filter(|p| !p.is_empty()) else {
+        return Ok(());
+    };
+    // GdchCredentials.readStream(new File(caCertPath)): a FileInputStream
+    let content = std::fs::read(path).map_err(|e| {
+        // FileNotFoundException("<path> (<reason>)")
+        io_exception(format!(
+            "Error reading certificate file from CA cert path, value '{path}': {path} ({})",
+            java_message(&e)
+        ))
+    })?;
+    if content.is_empty() {
+        return Ok(());
+    }
+    // CertificateFactory.getInstance("X.509").generateCertificates(stream)
+    use tokio_rustls::rustls::pki_types::CertificateDer;
+    use tokio_rustls::rustls::pki_types::pem::PemObject;
+    let certificates: Vec<_> = CertificateDer::pem_slice_iter(&content).collect();
+    if !certificates.is_empty() && certificates.iter().all(Result::is_ok) {
+        return Ok(());
+    }
+    if certificates.is_empty() && content.first() == Some(&0x30) {
+        // PORT: a DER (or PKCS#7) certificate file is parsed by Java's X.509 factory; here it
+        // is not read.
+        blaze_util::unported!(
+            "NetHttpTransport.Builder.trustCertificatesFromStream",
+            "a DER certificate file"
+        );
+    }
+    Err(io_exception(
+        "Error initiating transport with certificate stream.",
+    ))
+}
+
+/// `canRefresh()`: the refresh token, the token URL, the client id and secret, none blank.
+// Java: com/google/auth/oauth2/ExternalAccountAuthorizedUserCredentials.java ExternalAccountAuthorizedUserCredentials.canRefresh
+fn can_refresh_external_account_authorized_user(
+    client_id: Option<&str>,
+    client_secret: Option<&str>,
+    token_url: Option<&str>,
+    refresh_token: Option<&str>,
+) -> bool {
+    [refresh_token, token_url, client_id, client_secret]
+        .iter()
+        .all(|v| v.is_some_and(|v| !v.trim().is_empty()))
+}
+
+/// `ExternalAccountAuthorizedUserCredentials.refreshAccessToken()`: POSTs
+/// `grant_type=refresh_token&refresh_token=...` to the token URL with
+/// `Authorization: Basic base64(client_id:client_secret)`; an error status is an
+/// `OAuthException`; a non-blank `refresh_token` in the answer replaces the one held.
+// Java: com/google/auth/oauth2/ExternalAccountAuthorizedUserCredentials.java ExternalAccountAuthorizedUserCredentials.refreshAccessToken
+fn refresh_external_account_authorized_user(
+    client_id: Option<&str>,
+    client_secret: Option<&str>,
+    token_url: Option<&str>,
+    refresh_token: &Mutex<Option<String>>,
+) -> io::Result<AccessToken> {
+    use base64::Engine as _;
+    let current_refresh_token = refresh_token.lock().unwrap().clone();
+    let (Some(client_id), Some(client_secret), Some(token_url), Some(current_refresh_token)) = (
+        client_id,
+        client_secret,
+        token_url,
+        current_refresh_token.as_deref(),
+    ) else {
+        return Err(google_json::runtime_exception(
+            google_json::ILLEGAL_STATE_EXCEPTION,
+            "Unable to refresh ExternalAccountAuthorizedUserCredentials. All of 'refresh_token','token_url', 'client_id', 'client_secret' are required to refresh.",
+        ));
+    };
+    if !can_refresh_external_account_authorized_user(
+        Some(client_id),
+        Some(client_secret),
+        Some(token_url),
+        Some(current_refresh_token),
+    ) {
+        return Err(google_json::runtime_exception(
+            google_json::ILLEGAL_STATE_EXCEPTION,
+            "Unable to refresh ExternalAccountAuthorizedUserCredentials. All of 'refresh_token','token_url', 'client_id', 'client_secret' are required to refresh.",
+        ));
+    }
+    // buildRefreshRequest(): UrlEncodedContent of {grant_type, refresh_token}
+    let body = format!(
+        "grant_type=refresh_token&refresh_token={}",
+        escape_uri(current_refresh_token)
+    );
+    let url = JavaUri::create(token_url).map_err(|e| io_exception(e.to_string()))?;
+    let basic = base64::engine::general_purpose::STANDARD
+        .encode(format!("{client_id}:{client_secret}").as_bytes());
+    let headers = [
+        ("Authorization".to_string(), format!("Basic {basic}")),
+        (
+            "Content-Type".to_string(),
+            "application/x-www-form-urlencoded; charset=UTF-8".to_string(),
+        ),
+    ];
+    let (head, content) = http_request(
+        "POST",
+        &url,
+        &headers,
+        Some(body.as_bytes()),
+        DEFAULT_TIMEOUT,
+    )?;
+    if !(200..300).contains(&head.code) {
+        return Err(oauth_exception_from_response(&content));
+    }
+    // response.parseAs(GenericData.class), validateString / validateInt32 /
+    // validateOptionalString with "Error parsing token refresh response. "
+    let token = parse_token_response(&content)?;
+    let response = parse_library_json(&content)?;
+    match response.get("refresh_token") {
+        None => {}
+        Some(serde_json::Value::String(new_refresh_token)) => {
+            if !new_refresh_token.trim().is_empty() {
+                *refresh_token.lock().unwrap() = Some(new_refresh_token.clone());
+            }
+        }
+        Some(_) => {
+            return Err(io_exception(
+                "Error parsing token refresh response. Expected string value refresh_token of wrong type.",
+            ));
+        }
+    }
+    Ok(token)
 }
 
 /// `UserCredentials.refreshAccessToken()` (`doRefreshAccessToken`): POSTs the refresh token to
@@ -1213,8 +3095,8 @@ fn escape_uri_query(s: &str) -> String {
 /// `expires_in` (`validateInt32`); the token expires `expires_in` seconds from now.
 // Java: com/google/auth/oauth2/OAuth2Utils.java OAuth2Utils.validateString
 fn parse_token_response(content: &[u8]) -> io::Result<AccessToken> {
-    let response: serde_json::Value = serde_json::from_slice(content)
-        .map_err(|_| io_exception("Error parsing token refresh response. "))?;
+    // response.parseAs(GenericData.class)
+    let response = serde_json::Value::Object(parse_library_json(content)?);
     // OAuth2Utils.validateString / validateInt32
     let access_token = match response.get("access_token") {
         Some(serde_json::Value::String(s)) => s.clone(),
@@ -1357,7 +3239,7 @@ impl GoogleCredentials {
                 return Ok(self.metadata(value));
             }
         }
-        task.wait().map_err(|e| crate::common::errors::shared(&e))?;
+        task.wait().map_err(|e| shared_error(&e))?;
         let state = self.state.lock().unwrap();
         match &state.value {
             Some(value) => Ok(self.metadata(value)),
@@ -1368,14 +3250,279 @@ impl GoogleCredentials {
     }
 }
 
+impl GoogleCredentials {
+    /// `getRequestMetadata(uri)` of the credentials' class: what Bazel's callers use, the HTTP
+    /// cache and the downloader directly and gRPC through `CredentialHelperCredentials` (whose
+    /// asynchronous `getRequestMetadata` is `Credentials.blockingGetToCallback`, so the
+    /// synchronous one of the fallback credentials).
+    // Java: com/google/auth/oauth2/ServiceAccountCredentials.java ServiceAccountCredentials.getRequestMetadata
+    // Java: com/google/auth/oauth2/ExternalAccountCredentials.java ExternalAccountCredentials.getRequestMetadata
+    fn request_metadata_for_uri(&self, uri: Option<&JavaUri>) -> io::Result<Headers> {
+        match &self.kind {
+            Kind::ServiceAccount {
+                client_email,
+                private_key,
+                private_key_id,
+                universe_domain,
+                ..
+            } => {
+                // createScopedRequired(): no scopes (and no default scopes, which nothing here
+                // sets).
+                let create_scoped_required = self.scopes.is_empty();
+                if create_scoped_required && uri.is_none() {
+                    return Err(io_exception(
+                        "Scopes and uri are not configured for service account. Specify the scopes by calling createScoped or passing scopes to constructor or providing uri to getRequestMetadata.",
+                    ));
+                }
+                // isDefaultUniverseDomain(): getRequestMetadataForGdu takes the token exchange
+                // when there are scopes (useJwtAccessWithScope is false: nothing sets it) and no
+                // domain-wide delegation (no service account user: fromJson sets none);
+                // getRequestMetadataForNonGdu always takes the self-signed JWT.
+                if universe_domain == GOOGLE_DEFAULT_UNIVERSE && !create_scoped_required {
+                    return self.request_metadata();
+                }
+                // getRequestMetadataWithSelfSignedJwt
+                let jwt_credentials = if !create_scoped_required {
+                    let mut cached = self.self_signed_jwt_credentials_with_scope.lock().unwrap();
+                    cached
+                        .get_or_insert_with(|| {
+                            Arc::new(self.create_self_signed_jwt_credentials(
+                                client_email,
+                                private_key,
+                                private_key_id,
+                                None,
+                            ))
+                        })
+                        .clone()
+                } else {
+                    Arc::new(self.create_self_signed_jwt_credentials(
+                        client_email,
+                        private_key,
+                        private_key_id,
+                        uri,
+                    ))
+                };
+                let metadata = jwt_credentials.get_request_metadata()?;
+                Ok(add_quota_project_id_to_request_metadata(
+                    self.quota_project_id.as_deref(),
+                    metadata,
+                ))
+            }
+            // ExternalAccountCredentials: super.getRequestMetadata(uri), then the quota project.
+            Kind::External(_) => Ok(add_quota_project_id_to_request_metadata(
+                self.quota_project_id.as_deref(),
+                self.request_metadata()?,
+            )),
+            // OAuth2Credentials.getRequestMetadata(uri)
+            _ => self.request_metadata(),
+        }
+    }
+
+    /// `createSelfSignedJwtCredentials(uri)`: claims with the account as issuer and subject, and
+    /// either the scopes (no URI) or the audience `getUriForSelfSignedJWT(uri)`.
+    // Java: com/google/auth/oauth2/ServiceAccountCredentials.java ServiceAccountCredentials.createSelfSignedJwtCredentials
+    fn create_self_signed_jwt_credentials(
+        &self,
+        client_email: &str,
+        private_key: &Arc<ring::rsa::KeyPair>,
+        private_key_id: &str,
+        uri: Option<&JavaUri>,
+    ) -> JwtCredentials {
+        let (audience, scope) = match uri {
+            // scopes, else the default scopes (none here), joined by ' '
+            None => (None, Some(self.scopes.join(" "))),
+            Some(uri) => (Some(uri_for_self_signed_jwt(uri)), None),
+        };
+        JwtCredentials {
+            private_key: private_key.clone(),
+            private_key_id: private_key_id.to_string(),
+            claims: JwtClaims {
+                audience,
+                issuer: client_email.to_string(),
+                subject: client_email.to_string(),
+                scope,
+            },
+            state: Mutex::new(None),
+        }
+    }
+}
+
+/// `ServiceAccountCredentials.getUriForSelfSignedJWT(uri)`: `scheme://host/` (no port, path,
+/// query or fragment), or the URI itself when it has no scheme or no host.
+// Java: com/google/auth/oauth2/ServiceAccountCredentials.java ServiceAccountCredentials.getUriForSelfSignedJWT
+fn uri_for_self_signed_jwt(uri: &JavaUri) -> String {
+    match (uri.get_scheme(), uri.get_host()) {
+        // new URI(scheme, host, "/", null).toString()
+        (Some(scheme), Some(host)) => format!("{scheme}://{host}/"),
+        _ => uri.to_string(),
+    }
+}
+
+/// `GoogleCredentials.addQuotaProjectIdToRequestMetadata(quotaProjectId, requestMetadata)`: a
+/// `new HashMap<>(requestMetadata)` with `x-goog-user-project` put when there is a quota project
+/// and the header is not there yet, so the headers come in the `HashMap`'s order.
+// Java: com/google/auth/oauth2/GoogleCredentials.java GoogleCredentials.addQuotaProjectIdToRequestMetadata
+fn add_quota_project_id_to_request_metadata(
+    quota_project_id: Option<&str>,
+    request_metadata: Headers,
+) -> Headers {
+    const QUOTA_PROJECT_ID_HEADER_KEY: &str = "x-goog-user-project";
+    let mut values: std::collections::HashMap<String, Vec<String>> = request_metadata
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let entries: Vec<(String, String)> = request_metadata
+        .keys()
+        .map(|k| (k.clone(), String::new()))
+        .collect();
+    let mut map = blaze_util::java_hash_map::JavaHashMap::from_entries(&entries);
+    if let Some(quota_project_id) = quota_project_id
+        && !request_metadata.contains_key(QUOTA_PROJECT_ID_HEADER_KEY)
+    {
+        map.put(QUOTA_PROJECT_ID_HEADER_KEY.to_string(), String::new());
+        values.insert(
+            QUOTA_PROJECT_ID_HEADER_KEY.to_string(),
+            vec![quota_project_id.to_string()],
+        );
+    }
+    map.into_entries()
+        .into_iter()
+        .map(|(key, _)| {
+            let value = values.remove(&key).unwrap_or_default();
+            (key, value)
+        })
+        .collect()
+}
+
+/// `JwtClaims`: what a self-signed JWT says (`additionalClaims` holds only `scope` here).
+// Java: com/google/auth/oauth2/JwtClaims.java JwtClaims
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct JwtClaims {
+    audience: Option<String>,
+    issuer: String,
+    subject: String,
+    scope: Option<String>,
+}
+
+/// `JwtCredentials`: a JWT signed with the account's key, valid one hour
+/// (`lifeSpanSeconds`), signed again once less than five minutes (`CLOCK_SKEW`) of it remain.
+// Java: com/google/auth/oauth2/JwtCredentials.java JwtCredentials
+struct JwtCredentials {
+    private_key: Arc<ring::rsa::KeyPair>,
+    private_key_id: String,
+    claims: JwtClaims,
+    /// `jwt` and `expiryInSeconds`, under `lock`.
+    state: Mutex<Option<(String, i64)>>,
+}
+
+/// The key and the JWT are not printed.
+impl std::fmt::Debug for JwtCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JwtCredentials")
+            .field("private_key", &"<redacted>")
+            .field("private_key_id", &self.private_key_id)
+            .field("claims", &self.claims)
+            .field("jwt", &"<redacted>")
+            .finish()
+    }
+}
+
+/// `JwtCredentials.LIFE_SPAN_SECS` of the builder's default (`TimeUnit.HOURS.toSeconds(1)`).
+const JWT_LIFE_SPAN_SECONDS: i64 = 3600;
+/// `JwtCredentials.CLOCK_SKEW` (`TimeUnit.MINUTES.toSeconds(5)`).
+const JWT_CLOCK_SKEW_SECONDS: i64 = 5 * 60;
+
+impl JwtCredentials {
+    /// `getRequestMetadata(uri)`: `Authorization: Bearer <jwt>`, signing a new JWT first when
+    /// `shouldRefresh()`.
+    // Java: com/google/auth/oauth2/JwtCredentials.java JwtCredentials.getRequestMetadata
+    fn get_request_metadata(&self) -> io::Result<Headers> {
+        let mut state = self.state.lock().unwrap();
+        // shouldRefresh(): no JWT yet, or now (in seconds) past its expiry less the skew
+        let now_seconds = current_time_millis() / 1000;
+        let should_refresh = match &*state {
+            None => true,
+            Some((_, expiry)) => now_seconds > expiry - JWT_CLOCK_SKEW_SECONDS,
+        };
+        if should_refresh {
+            *state = Some(self.sign(current_time_millis())?);
+        }
+        let (jwt, _) = state.as_ref().expect("signed above");
+        let mut headers = Headers::new();
+        headers.insert("Authorization".to_string(), vec![format!("Bearer {jwt}")]);
+        Ok(headers)
+    }
+
+    /// `refresh()`: the JWT of `claims` issued now, and its expiry in seconds. The payload is
+    /// written as google-http-client writes a `JsonWebToken.Payload`: its declared keys in the
+    /// order of their names (`aud`, `exp`, `iat`, `iss`, `sub`), then the additional claims.
+    // Java: com/google/auth/oauth2/JwtCredentials.java JwtCredentials.refresh
+    fn sign(&self, current_time_millis: i64) -> io::Result<(String, i64)> {
+        use base64::Engine as _;
+        let b64 = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+        let json_string = |s: &str| serde_json::to_string(s).expect("a string serializes");
+        let header = format!(
+            "{{\"alg\":\"RS256\",\"kid\":{},\"typ\":\"JWT\"}}",
+            json_string(&self.private_key_id)
+        );
+        let iat = current_time_millis / 1000;
+        let exp = iat + JWT_LIFE_SPAN_SECONDS;
+        let mut payload = String::from("{");
+        if let Some(audience) = &self.claims.audience {
+            payload.push_str(&format!("\"aud\":{},", json_string(audience)));
+        }
+        payload.push_str(&format!(
+            "\"exp\":{exp},\"iat\":{iat},\"iss\":{},\"sub\":{}",
+            json_string(&self.claims.issuer),
+            json_string(&self.claims.subject)
+        ));
+        if let Some(scope) = &self.claims.scope {
+            payload.push_str(&format!(",\"scope\":{}", json_string(scope)));
+        }
+        payload.push('}');
+        let content = format!("{}.{}", b64(header.as_bytes()), b64(payload.as_bytes()));
+        let mut signature = vec![0u8; self.private_key.public().modulus_len()];
+        self.private_key
+            .sign(
+                &ring::signature::RSA_PKCS1_SHA256,
+                &ring::rand::SystemRandom::new(),
+                content.as_bytes(),
+                &mut signature,
+            )
+            .map_err(|_| {
+                io_exception("Error signing service account JWT access header with private key.")
+            })?;
+        Ok((format!("{content}.{}", b64(&signature)), exp))
+    }
+}
+
 impl blaze_repo_fetch::authandtls::Credentials for GoogleCredentials {
-    fn get_request_metadata(&self, _uri: &JavaUri) -> Result<Headers, IoException> {
-        self.request_metadata()
+    fn get_request_metadata(&self, uri: &JavaUri) -> Result<Headers, IoException> {
+        self.request_metadata_for_uri(Some(uri))
             .map_err(|e| IoException::of(IoExceptionKind::IOException, e.to_string()))
     }
 }
 
 impl crate::authandtls::Credentials for GoogleCredentials {
+    fn get_request_metadata_checked(
+        &self,
+        uri: &JavaUri,
+    ) -> Result<Headers, crate::authandtls::RequestMetadataError> {
+        self.request_metadata_for_uri(Some(uri)).map_err(|e| {
+            if let Some(runtime) = google_json::as_runtime_exception(&e) {
+                crate::authandtls::RequestMetadataError::Runtime(format!(
+                    "{}: {}",
+                    runtime.class, runtime.message
+                ))
+            } else {
+                crate::authandtls::RequestMetadataError::Io(IoException::of(
+                    IoExceptionKind::IOException,
+                    e.to_string(),
+                ))
+            }
+        })
+    }
+
     /// `refresh()`: a new token now.
     // Java: com/google/auth/oauth2/OAuth2Credentials.java OAuth2Credentials.refresh
     fn refresh(&self) -> io::Result<()> {
@@ -1386,7 +3533,7 @@ impl crate::authandtls::Credentials for GoogleCredentials {
         if is_new {
             self.run_refresh(&task);
         }
-        task.wait().map_err(|e| crate::common::errors::shared(&e))
+        task.wait().map_err(|e| shared_error(&e))
     }
 }
 
@@ -1523,10 +3670,19 @@ fn http_request(
     } else {
         url.get_port() as u16
     };
-    let address = (host.as_str(), port)
+    // InetAddress.getByName(host): the first address in the JDK's order, which puts IPv4
+    // addresses first (java.net.preferIPv6Addresses is false: Bazel does not set it), so
+    // `localhost` is 127.0.0.1 even where the resolver lists ::1 first.
+    // Java: java/net/InetAddress.java InetAddress.getByName
+    let addresses: Vec<std::net::SocketAddr> = (host.as_str(), port)
         .to_socket_addrs()
         .map_err(|e| io::Error::new(io::ErrorKind::NotFound, format!("{host}: {e}")))?
-        .next()
+        .collect();
+    let address = addresses
+        .iter()
+        .find(|a| a.is_ipv4())
+        .or_else(|| addresses.first())
+        .copied()
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, host.clone()))?;
     let tcp = TcpStream::connect_timeout(&address, connect_timeout)?;
     tcp.set_read_timeout(Some(DEFAULT_TIMEOUT))?;
@@ -1610,6 +3766,927 @@ fn http_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An external account with an executable source running `script` (written to `dir`).
+    fn executable_account(
+        dir: &std::path::Path,
+        script: &str,
+        output_file: Option<&std::path::Path>,
+    ) -> (PluggableAuthCredentialSource, ExternalAccount) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let path = dir.join("exec.sh");
+        std::fs::write(&path, format!("#!/bin/bash\n{script}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let source = PluggableAuthCredentialSource {
+            command: Some(format!("{} probe-arg", path.display())),
+            timeout_ms: 5000,
+            output_file: output_file.map(|p| p.display().to_string()),
+        };
+        let account = ExternalAccount {
+            audience: PROBE_AUDIENCE.to_string(),
+            subject_token_type: "urn:ietf:params:oauth:token-type:jwt".to_string(),
+            token_url: "https://sts.googleapis.com/v1/token".to_string(),
+            credential_source: ExternalCredentialSource::Executable(source.clone()),
+            service_account_impersonation_url: None,
+            workforce_pool_user_project: None,
+            impersonation_lifetime: 3600,
+            metrics_header: String::new(),
+        };
+        (source, account)
+    }
+
+    /// Not in the Java tests: the executable credential source, as the oracle runs it
+    /// (`scripts/remote/gauth-probe` cases `external-exec` and `external-exec-fail`, compared on
+    /// both sides): the variables it gets, its output, the cache of the output file and the
+    /// failures with the library's texts.
+    #[test]
+    fn executable_source_runs_as_the_library_runs_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let allowed = |name: &str| {
+            (name == "GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES").then(|| "1".to_string())
+        };
+        let log = dir.path().join("log");
+        let (source, account) = executable_account(
+            dir.path(),
+            &format!(
+                "{{ echo \"args: $*\"; env | grep ^GOOGLE_EXTERNAL_ACCOUNT_ | sort; }} > {}\necho '  {{\"version\":1,\"success\":true,\"token_type\":\"urn:ietf:params:oauth:token-type:jwt\",\"id_token\":\"exec-token\"}}'\necho ignored >&2",
+                log.display()
+            ),
+            None,
+        );
+        // Not allowed.
+        assert_eq!(
+            retrieve_executable_subject_token(&source, &account, &|_| None)
+                .unwrap_err()
+                .to_string(),
+            "Error code PLUGGABLE_AUTH_DISABLED: Pluggable Auth executables need to be explicitly allowed to run by setting the GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES environment variable to 1."
+        );
+        // stderr joins stdout after the JSON, which the parser does not read past.
+        assert_eq!(
+            retrieve_executable_subject_token(&source, &account, &allowed).unwrap(),
+            "exec-token"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            format!(
+                "args: probe-arg\nGOOGLE_EXTERNAL_ACCOUNT_AUDIENCE={PROBE_AUDIENCE}\nGOOGLE_EXTERNAL_ACCOUNT_INTERACTIVE=0\nGOOGLE_EXTERNAL_ACCOUNT_TOKEN_TYPE=urn:ietf:params:oauth:token-type:jwt\n"
+            )
+        );
+        // A failure answer, an exit code, an output that is not JSON.
+        let (source, account) = executable_account(
+            dir.path(),
+            "echo '{\"version\":1,\"success\":false,\"code\":\"401\",\"message\":\"probe failure\"}'",
+            None,
+        );
+        assert_eq!(
+            retrieve_executable_subject_token(&source, &account, &allowed)
+                .unwrap_err()
+                .to_string(),
+            "Error code 401: probe failure"
+        );
+        let (source, account) = executable_account(dir.path(), "exit 3", None);
+        assert_eq!(
+            retrieve_executable_subject_token(&source, &account, &allowed)
+                .unwrap_err()
+                .to_string(),
+            "Error code EXIT_CODE: The executable failed with exit code 3."
+        );
+        let (source, account) = executable_account(dir.path(), "echo not json", None);
+        assert_eq!(
+            retrieve_executable_subject_token(&source, &account, &allowed)
+                .unwrap_err()
+                .to_string(),
+            "Error code INVALID_RESPONSE: The executable returned an invalid response: not json."
+        );
+        // A valid output file is used without running the executable (which would fail).
+        let output = dir.path().join("out.json");
+        let expiration = current_time_millis() / 1000 + 3600;
+        std::fs::write(
+            &output,
+            format!(
+                "{{\"version\":1,\"success\":true,\"token_type\":\"urn:ietf:params:oauth:token-type:jwt\",\"id_token\":\"cached-token\",\"expiration_time\":{expiration}}}"
+            ),
+        )
+        .unwrap();
+        let (source, account) = executable_account(dir.path(), "exit 9", Some(&output));
+        assert_eq!(
+            retrieve_executable_subject_token(&source, &account, &allowed).unwrap(),
+            "cached-token"
+        );
+        // A malformed output file.
+        std::fs::write(&output, "{").unwrap();
+        assert_eq!(
+            retrieve_executable_subject_token(&source, &account, &allowed)
+                .unwrap_err()
+                .to_string(),
+            "Error code INVALID_OUTPUT_FILE: The output_file specified contains an invalid or malformed response.java.lang.IllegalArgumentException: "
+        );
+    }
+
+    /// Not in the Java tests: the subject token of an AWS credential source with the region and
+    /// the security credentials in the environment, byte for byte the oracle's
+    /// (`scripts/remote/gauth-probe` case `external-aws`, the STS request's `subject_token`)
+    /// for the same `x-amz-date`: the canonical headers in Java's `HashMap` order, the SigV4
+    /// signature, the JSON as Gson writes it and `URLEncoder.encode`.
+    #[test]
+    fn aws_subject_token_is_the_oracles() {
+        const ORACLE: &str = "%7B%22headers%22%3A%5B%7B%22key%22%3A%22host%22%2C%22value%22%3A%22sts.us-east-1.amazonaws.com%22%7D%2C%7B%22key%22%3A%22x-amz-date%22%2C%22value%22%3A%2220261204T043749Z%22%7D%2C%7B%22key%22%3A%22x-amz-security-token%22%2C%22value%22%3A%22probe-aws-session%22%7D%2C%7B%22key%22%3A%22x-goog-cloud-target-resource%22%2C%22value%22%3A%22%2F%2Fiam.googleapis.com%2Fprojects%2F123456%2Flocations%2Fglobal%2FworkloadIdentityPools%2Fprobe-pool%2Fproviders%2Fprobe-provider%22%7D%2C%7B%22key%22%3A%22Authorization%22%2C%22value%22%3A%22AWS4-HMAC-SHA256+Credential%3DAKIDPROBE%2F20261204%2Fus-east-1%2Fsts%2Faws4_request%2C+SignedHeaders%3Dhost%3Bx-amz-date%3Bx-amz-security-token%3Bx-goog-cloud-target-resource%2C+Signature%3D57c1c6c3e7eb072c7d87ab457d5c1cbec5b1a9350aeb253283308cb20c79e2a0%22%7D%2C%7B%22key%22%3A%22x-goog-cloud-target-resource%22%2C%22value%22%3A%22%2F%2Fiam.googleapis.com%2Fprojects%2F123456%2Flocations%2Fglobal%2FworkloadIdentityPools%2Fprobe-pool%2Fproviders%2Fprobe-provider%22%7D%5D%2C%22method%22%3A%22POST%22%2C%22url%22%3A%22https%3A%2F%2Fsts.us-east-1.amazonaws.com%3FAction%3DGetCallerIdentity%26Version%3D2011-06-15%22%7D";
+        let env = |name: &str| -> Option<String> {
+            match name {
+                "AWS_REGION" => Some("us-east-1".to_string()),
+                "AWS_ACCESS_KEY_ID" => Some("AKIDPROBE".to_string()),
+                "AWS_SECRET_ACCESS_KEY" => Some("probe-aws-secret".to_string()),
+                "AWS_SESSION_TOKEN" => Some("probe-aws-session".to_string()),
+                _ => None,
+            }
+        };
+        let source = AwsCredentialSource {
+            region_url: None,
+            url: None,
+            regional_credential_verification_url: Some(
+                "https://sts.{region}.amazonaws.com?Action=GetCallerIdentity&Version=2011-06-15"
+                    .to_string(),
+            ),
+            imdsv2_session_token_url: None,
+        };
+        let token =
+            retrieve_aws_subject_token(&source, PROBE_AUDIENCE, Some("20261204T043749Z"), &env)
+                .unwrap();
+        assert_eq!(token, ORACLE);
+        assert_eq!(aws_x_amz_date(1_796_359_069_000), "20261204T043749Z");
+    }
+
+    /// Not in the Java tests: `AwsCredentialSource`'s checks.
+    #[test]
+    fn aws_credential_source_refuses_what_the_library_refuses() {
+        let source = |json: &str| {
+            let map: serde_json::Map<String, serde_json::Value> =
+                serde_json::from_str(json).unwrap();
+            aws_credential_source(&map).err().map(|e| e.to_string())
+        };
+        assert_eq!(
+            source(r#"{"environment_id": "aws1"}"#).as_deref(),
+            Some(
+                "A regional_cred_verification_url representing the GetCallerIdentity action URL must be specified."
+            )
+        );
+        assert_eq!(
+            source(r#"{"environment_id": "awsx", "regional_cred_verification_url": "u"}"#)
+                .as_deref(),
+            Some("Invalid AWS environment ID.")
+        );
+        assert_eq!(
+            source(r#"{"environment_id": "aws2", "regional_cred_verification_url": "u"}"#)
+                .as_deref(),
+            Some("AWS version 2 is not supported in the current build.")
+        );
+        assert_eq!(
+            source(r#"{"environment_id": "aws1", "regional_cred_verification_url": "u"}"#),
+            None
+        );
+    }
+
+    /// Not in the Java tests: `gdch_service_account` (`scripts/remote/gauth-probe` case `gdch`:
+    /// the oracle crashes with this NullPointerException when its HTTP cache check asks for
+    /// the request metadata).
+    #[test]
+    fn gdch_credentials_fail_as_the_library_does() {
+        let Some(key) = service_account_key("") else {
+            eprintln!("openssl is not available");
+            return;
+        };
+        let sa: serde_json::Value = serde_json::from_str(&key).unwrap();
+        let pem = sa["private_key"].as_str().unwrap();
+        let gdch = |extra: &str| {
+            format!(
+                r#"{{"type": "gdch_service_account", "format_version": "1", "project": "p",
+                    "private_key_id": "k", "private_key": {}, "name": "n",
+                    "token_uri": "http://127.0.0.1:1/token"{extra}}}"#,
+                serde_json::to_string(pem).unwrap()
+            )
+        };
+        let credentials = from_stream(gdch("").as_bytes()).unwrap();
+        let error = credentials
+            .request_metadata_for_uri(Some(&JavaUri::create("http://127.0.0.1:2/").unwrap()))
+            .unwrap_err();
+        assert_eq!(
+            (error.to_string(), google_json::is_runtime_exception(&error)),
+            (
+                "Audience are not configured for GDCH service account. Specify the audience by calling createWithGDCHAudience.".to_string(),
+                true
+            )
+        );
+        let error = |json: &str| from_stream(json.as_bytes()).err().unwrap().to_string();
+        assert_eq!(
+            error(r#"{"type": "gdch_service_account", "format_version": "1"}"#),
+            "Error reading GDCH service account credential from JSON, project is misconfigured."
+        );
+        assert_eq!(
+            error(&gdch("").replace(r#""format_version": "1""#, r#""format_version": "2""#)),
+            "Only format version 1 is supported."
+        );
+        assert_eq!(
+            error(&gdch(r#", "ca_cert_path": "/nonexistent/ca.pem""#)),
+            "Error reading certificate file from CA cert path, value '/nonexistent/ca.pem': /nonexistent/ca.pem (No such file or directory)"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let bad = dir.path().join("bad.pem");
+        std::fs::write(&bad, "not a certificate").unwrap();
+        assert_eq!(
+            error(&gdch(&format!(r#", "ca_cert_path": "{}""#, bad.display()))),
+            "Error initiating transport with certificate stream."
+        );
+    }
+
+    /// Not in the Java tests: `external_account_authorized_user`. The request is the oracle's
+    /// (`scripts/remote/gauth-probe` case `external-user`, compared there on both sides); a
+    /// refresh token in the answer replaces the one held, so the next refresh sends it.
+    #[test]
+    fn external_account_authorized_user_refreshes_and_rotates_its_token() {
+        let (port, server) = fake_server(vec![
+            r#"{"access_token":"eau-1","expires_in":3600,"refresh_token":"rotated-token"}"#
+                .to_string(),
+            r#"{"access_token":"eau-2","expires_in":3600}"#.to_string(),
+        ]);
+        let json = format!(
+            r#"{{"type": "external_account_authorized_user", "refresh_token": "probe-refresh-token",
+                "token_url": "http://127.0.0.1:{port}/v1/oauthtoken", "client_id": "probe-client",
+                "client_secret": "probe-secret", "quota_project_id": "eau-quota"}}"#
+        );
+        let credentials = from_stream(json.as_bytes()).unwrap();
+        assert_eq!(
+            credentials.refresh_access_token().unwrap().token_value,
+            "eau-1"
+        );
+        assert_eq!(
+            credentials.refresh_access_token().unwrap().token_value,
+            "eau-2"
+        );
+        let requests = server.join().unwrap();
+        let head = |body: &str| {
+            vec![
+                "POST /v1/oauthtoken HTTP/1.1".to_string(),
+                "Accept-Encoding: gzip".to_string(),
+                "Authorization: Basic cHJvYmUtY2xpZW50OnByb2JlLXNlY3JldA==".to_string(),
+                "User-Agent: Google-HTTP-Java-Client/1.44.2 (gzip)".to_string(),
+                "Content-Type: application/x-www-form-urlencoded; charset=UTF-8".to_string(),
+                "Accept: */*".to_string(),
+                "Connection: keep-alive".to_string(),
+                format!("Content-Length: {}", body.len()),
+            ]
+        };
+        let first = "grant_type=refresh_token&refresh_token=probe-refresh-token";
+        let second = "grant_type=refresh_token&refresh_token=rotated-token";
+        assert_eq!(
+            requests,
+            vec![
+                (head(first), first.to_string()),
+                (head(second), second.to_string())
+            ]
+        );
+        // The constructor's check.
+        let error = from_stream(
+            br#"{"type": "external_account_authorized_user", "refresh_token": "r", "token_url": "http://x", "client_id": " "}"#,
+        )
+        .err()
+        .unwrap();
+        assert_eq!(
+            (error.to_string(), google_json::is_runtime_exception(&error)),
+            (
+                "ExternalAccountAuthorizedUserCredentials must be initialized with an access token or fields to enable refresh: ('refresh_token', 'token_url', 'client_id', 'client_secret').".to_string(),
+                true
+            )
+        );
+    }
+
+    /// GC-2, GC-3: the oracle's messages for bad key files (`scripts/remote/gauth-badkey-probe`,
+    /// `~/.cache/blaze/work/remote-9/badkey-oracle*.txt`) after "Failed to init auth
+    /// credentials: ", and whether each is a runtime exception (which
+    /// `DefaultCredentialsProvider` does not wrap).
+    #[test]
+    fn from_stream_fails_with_the_librarys_texts() {
+        const SEE: &str =
+            "\nSee https://github.com/google/gson/blob/main/Troubleshooting.md#malformed-json";
+        let cce = |class: &str| {
+            format!(
+                "class {class} cannot be cast to class java.lang.String ({class} and java.lang.String are in module java.base of loader 'bootstrap')"
+            )
+        };
+        let not_recognized = |value: &str| {
+            format!(
+                "Error reading credentials from stream, 'type' value '{value}' not recognized. Valid values are 'authorized_user', 'service_account', 'gdch_service_account', 'external_account', 'external_account_authorized_user', 'impersonated_service_account'."
+            )
+        };
+        let no_type = "Error reading credentials from stream, 'type' field not specified.";
+        let npe = "Cannot invoke \"com.google.api.client.json.JsonToken.ordinal()\" because \"token\" is null";
+        let rows: Vec<(&[u8], String, bool)> = vec![
+            (b"[1]", String::new(), true),
+            (b"1", String::new(), true),
+            (b"null", no_type.to_string(), false),
+            (b"", "no JSON input found".to_string(), true),
+            (b"{", String::new(), true),
+            (
+                b"nonsense",
+                format!("Use JsonReader.setStrictness(Strictness.LENIENT) to accept malformed JSON at line 1 column 1 path ${SEE}"),
+                false,
+            ),
+            (
+                br#"{"type":"service_account",}"#,
+                format!("Expected name at line 1 column 28 path $.type{SEE}"),
+                false,
+            ),
+            (b"{} {}", no_type.to_string(), false),
+            (br#"{"a":1}"#, no_type.to_string(), false),
+            (br#"{"type":1}"#, cce("java.math.BigDecimal"), true),
+            (br#"{"type":true}"#, cce("java.lang.Boolean"), true),
+            (br#"{"type":[]}"#, cce("java.util.ArrayList"), true),
+            (
+                br#"{"type":{}}"#,
+                "class com.google.api.client.util.ArrayMap cannot be cast to class java.lang.String (com.google.api.client.util.ArrayMap is in unnamed module of loader 'app'; java.lang.String is in module java.base of loader 'bootstrap')".to_string(),
+                true,
+            ),
+            (br#"{"type":null}"#, cce("java.lang.Object"), true),
+            (br#"{"type":NULL}"#, cce("java.lang.Object"), true),
+            (br#"{"type":"x"}"#, not_recognized("x"), false),
+            (br#"{"type":"x""#, not_recognized("x"), false),
+            (b"\xef\xbb\xbf{\"type\":\"x\"}", not_recognized("x"), false),
+            (b"{\"type\":\"\xff\"}", not_recognized("\u{fffd}"), false),
+            (br#"{"type":"#, npe.to_string(), true),
+            (br#"{"a":1e9999999999}"#, "key a".to_string(), true),
+            (
+                br#"{"type":"external_account"}"#,
+                "Cannot invoke \"java.util.Map.containsKey(Object)\" because \"credentialSource\" is null".to_string(),
+                true,
+            ),
+            (
+                br#"{"type":"service_account","client_id":"1","client_email":1,"private_key":"x","private_key_id":"k"}"#,
+                cce("java.math.BigDecimal"),
+                true,
+            ),
+        ];
+        for (content, message, runtime) in rows {
+            let Err(e) = from_stream(content) else {
+                panic!("accepted {:?}", String::from_utf8_lossy(content));
+            };
+            assert_eq!(
+                (e.to_string(), google_json::is_runtime_exception(&e)),
+                (message, runtime),
+                "{:?}",
+                String::from_utf8_lossy(content)
+            );
+        }
+    }
+
+    /// A service-account key made for the test (a 2048-bit RSA key from `ring`'s test vectors
+    /// is not at hand, so `openssl` makes one), with its token server on a closed local port: a
+    /// token request fails the test.
+    fn service_account_key(extra: &str) -> Option<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let pem = dir.path().join("key.pem");
+        let status = std::process::Command::new("openssl")
+            .args([
+                "genpkey",
+                "-algorithm",
+                "RSA",
+                "-pkeyopt",
+                "rsa_keygen_bits:2048",
+                "-out",
+            ])
+            .arg(&pem)
+            .stderr(std::process::Stdio::null())
+            .status()
+            .ok()?;
+        if !status.success() {
+            return None;
+        }
+        let pem = std::fs::read_to_string(&pem).unwrap();
+        Some(format!(
+            r#"{{"type": "service_account", "project_id": "p", "private_key_id": "kid-1",
+                "private_key": {}, "client_email": "sa@p.iam.gserviceaccount.com",
+                "client_id": "1", "token_uri": "http://127.0.0.1:1/token"{extra}}}"#,
+            serde_json::to_string(&pem).unwrap()
+        ))
+    }
+
+    fn jwt_parts(header_value: &str) -> (String, serde_json::Value, String) {
+        use base64::Engine as _;
+        let jwt = header_value.strip_prefix("Bearer ").unwrap();
+        let parts: Vec<&str> = jwt.split('.').collect();
+        let decode = |s: &str| {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(s)
+                .unwrap()
+        };
+        let payload = String::from_utf8(decode(parts[1])).unwrap();
+        (
+            String::from_utf8(decode(parts[0])).unwrap(),
+            serde_json::from_str(&payload).unwrap(),
+            payload,
+        )
+    }
+
+    /// Not in the Java tests (GC-1): a service account without scopes signs its own JWT for the
+    /// request's `scheme://host/` (`getRequestMetadataForGdu` → `getRequestMetadataWithSelfSignedJwt`),
+    /// with no token request; the oracle's JWTs (`scripts/remote/gauth-probe` cases
+    /// `sa-noscope`, `sa-noscope-grpc`) have these claims in this order.
+    #[test]
+    fn service_account_without_scopes_signs_a_jwt_for_the_uri() {
+        let Some(key) = service_account_key("") else {
+            eprintln!("openssl is not available");
+            return;
+        };
+        let credentials = from_stream(key.as_bytes()).unwrap();
+        let uri = JavaUri::create("https://cache.example:8443/build.bazel.Service?x=1").unwrap();
+        let metadata = credentials.request_metadata_for_uri(Some(&uri)).unwrap();
+        assert_eq!(metadata.keys().collect::<Vec<_>>(), vec!["Authorization"]);
+        let (header, claims, payload) = jwt_parts(&metadata["Authorization"][0]);
+        assert_eq!(header, r#"{"alg":"RS256","kid":"kid-1","typ":"JWT"}"#);
+        let iat = claims["iat"].as_i64().unwrap();
+        assert_eq!(claims["exp"].as_i64().unwrap() - iat, 3600);
+        assert_eq!(
+            payload,
+            format!(
+                r#"{{"aud":"https://cache.example/","exp":{},"iat":{iat},"iss":"sa@p.iam.gserviceaccount.com","sub":"sa@p.iam.gserviceaccount.com"}}"#,
+                iat + 3600
+            )
+        );
+        // No URI and no scopes: the library's error.
+        assert_eq!(
+            credentials
+                .request_metadata_for_uri(None)
+                .unwrap_err()
+                .to_string(),
+            "Scopes and uri are not configured for service account. Specify the scopes by calling createScoped or passing scopes to constructor or providing uri to getRequestMetadata."
+        );
+    }
+
+    /// Not in the Java tests (GC-1): a key of another universe signs a JWT with the scopes as a
+    /// claim and no audience, made once per credentials (`selfSignedJwtCredentialsWithScope`) and
+    /// so the same JWT for every request; the quota project follows `Authorization` in the
+    /// `HashMap` order Java gives (`[Authorization, x-goog-user-project]`).
+    #[test]
+    fn service_account_of_another_universe_reuses_its_scoped_jwt() {
+        let Some(key) =
+            service_account_key(r#", "universe_domain": "example.com", "quota_project_id": "q-1""#)
+        else {
+            eprintln!("openssl is not available");
+            return;
+        };
+        let credentials = from_stream(key.as_bytes())
+            .unwrap()
+            .create_scoped(&[CLOUD_PLATFORM_SCOPE.to_string()]);
+        let first = credentials
+            .request_metadata_for_uri(Some(&JavaUri::create("http://127.0.0.1:9/").unwrap()))
+            .unwrap();
+        assert_eq!(
+            first.keys().collect::<Vec<_>>(),
+            vec!["Authorization", "x-goog-user-project"]
+        );
+        assert_eq!(first["x-goog-user-project"], vec!["q-1".to_string()]);
+        let (_, claims, payload) = jwt_parts(&first["Authorization"][0]);
+        let iat = claims["iat"].as_i64().unwrap();
+        assert_eq!(
+            payload,
+            format!(
+                r#"{{"exp":{},"iat":{iat},"iss":"sa@p.iam.gserviceaccount.com","sub":"sa@p.iam.gserviceaccount.com","scope":"https://www.googleapis.com/auth/cloud-platform"}}"#,
+                iat + 3600
+            )
+        );
+        std::thread::sleep(Duration::from_millis(1100));
+        let second = credentials
+            .request_metadata_for_uri(Some(&JavaUri::create("https://other.example/").unwrap()))
+            .unwrap();
+        assert_eq!(first["Authorization"], second["Authorization"]);
+    }
+
+    /// Not in the Java tests: `JwtCredentials.shouldRefresh()`, a new JWT once less than five
+    /// minutes of the last one remain.
+    #[test]
+    fn jwt_credentials_sign_again_within_the_clock_skew() {
+        let Some(key) = service_account_key("") else {
+            eprintln!("openssl is not available");
+            return;
+        };
+        let credentials = from_stream(key.as_bytes()).unwrap();
+        let Kind::ServiceAccount { private_key, .. } = &credentials.kind else {
+            panic!("not a service account");
+        };
+        let now = current_time_millis() / 1000;
+        let jwt = |expiry: i64| JwtCredentials {
+            private_key: private_key.clone(),
+            private_key_id: "kid-1".to_string(),
+            claims: JwtClaims {
+                audience: Some("https://x/".to_string()),
+                issuer: "i".to_string(),
+                subject: "s".to_string(),
+                scope: None,
+            },
+            state: Mutex::new(Some(("old".to_string(), expiry))),
+        };
+        let fresh = jwt(now + 301);
+        assert_eq!(
+            fresh.get_request_metadata().unwrap()["Authorization"],
+            vec!["Bearer old".to_string()]
+        );
+        let stale = jwt(now + 299);
+        assert_ne!(
+            stale.get_request_metadata().unwrap()["Authorization"],
+            vec!["Bearer old".to_string()]
+        );
+        // S4: no secret in a Debug.
+        let text = format!("{stale:?} {:?}", credentials.access_token());
+        assert!(!text.contains("old") && !text.contains("PRIVATE"), "{text}");
+        let token = AccessToken {
+            token_value: "secret-token".to_string(),
+            expiration_time_millis: None,
+        };
+        assert!(!format!("{token:?}").contains("secret-token"));
+    }
+
+    /// A local HTTP server for the token tests: answers `answers.len()` requests in turn and
+    /// returns each request's head lines (without `Host`, which names the fake) and body.
+    fn fake_server(
+        answers: Vec<String>,
+    ) -> (u16, std::thread::JoinHandle<Vec<(Vec<String>, String)>>) {
+        use std::io::{BufRead as _, Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for answer in answers {
+                let (socket, _) = listener.accept().unwrap();
+                let mut reader = std::io::BufReader::new(socket.try_clone().unwrap());
+                let mut head = Vec::new();
+                let mut length = 0usize;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    let line = line.trim_end().to_string();
+                    if line.is_empty() {
+                        break;
+                    }
+                    if let Some(value) = line.strip_prefix("Content-Length: ") {
+                        length = value.parse().unwrap();
+                    }
+                    if !line.starts_with("Host: ") {
+                        head.push(line);
+                    }
+                }
+                let mut body = vec![0u8; length];
+                reader.read_exact(&mut body).unwrap();
+                let mut socket = socket;
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=UTF-8\r\nContent-Length: {}\r\n\r\n",
+                    answer.len()
+                )
+                .unwrap();
+                socket.write_all(answer.as_bytes()).unwrap();
+                requests.push((head, String::from_utf8(body).unwrap()));
+            }
+            requests
+        });
+        (port, handle)
+    }
+
+    const PROBE_AUDIENCE: &str = "//iam.googleapis.com/projects/123456/locations/global/workloadIdentityPools/probe-pool/providers/probe-provider";
+
+    /// The `external_account` file of `scripts/remote/gauth-probe`'s external cases, read, then
+    /// pointed at a local plain-HTTP fake: the library requires https URLs, which only the
+    /// oracle's run can serve here (its JVM trusts the run's CA).
+    fn external_credentials(
+        credential_source: &str,
+        extra: &str,
+        port: u16,
+    ) -> Arc<GoogleCredentials> {
+        let json = format!(
+            r#"{{"type": "external_account", "audience": "{PROBE_AUDIENCE}",
+                "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
+                "token_url": "https://localhost:1/v1/token",
+                "credential_source": {{{credential_source}}},
+                "quota_project_id": "ext-quota"{extra}}}"#
+        );
+        let credentials = from_stream(json.as_bytes()).unwrap();
+        let Kind::External(account) = &credentials.kind else {
+            panic!("not an external account");
+        };
+        let local =
+            |url: &str| url.replace("https://localhost:1/", &format!("http://127.0.0.1:{port}/"));
+        let account = ExternalAccount {
+            token_url: local(&account.token_url),
+            service_account_impersonation_url: account
+                .service_account_impersonation_url
+                .as_deref()
+                .map(local),
+            ..(**account).clone()
+        };
+        GoogleCredentials::with(
+            Kind::External(Arc::new(account)),
+            credentials.scopes.clone(),
+            credentials.quota_project_id.clone(),
+            None,
+        )
+    }
+
+    const STS_ANSWER: &str = r#"{"access_token":"sts-1","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","token_type":"Bearer","expires_in":3600}"#;
+
+    fn sts_head(metrics: &str, body: &str) -> Vec<String> {
+        vec![
+            "POST /v1/token HTTP/1.1".to_string(),
+            "Accept-Encoding: gzip".to_string(),
+            "User-Agent: Google-HTTP-Java-Client/1.44.2 (gzip)".to_string(),
+            format!("x-goog-api-client: gl-java/25.0.2 auth/1.24.1 google-byoid-sdk {metrics}"),
+            "Content-Type: application/x-www-form-urlencoded; charset=UTF-8".to_string(),
+            "Accept: */*".to_string(),
+            "Connection: keep-alive".to_string(),
+            format!("Content-Length: {}", body.len()),
+        ]
+    }
+
+    fn sts_body(subject_token: &str) -> String {
+        format!(
+            "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange&subject_token_type=urn%3Aietf%3Aparams%3Aoauth%3Atoken-type%3Ajwt&subject_token={subject_token}&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcloud-platform&requested_token_type=urn%3Aietf%3Aparams%3Aoauth%3Atoken-type%3Aaccess_token&audience=%2F%2Fiam.googleapis.com%2Fprojects%2F123456%2Flocations%2Fglobal%2FworkloadIdentityPools%2Fprobe-pool%2Fproviders%2Fprobe-provider"
+        )
+    }
+
+    /// Not in the Java tests: the STS request of an `external_account` file with a text
+    /// subject-token file, as the oracle sent it (`scripts/remote/gauth-probe` case `external`):
+    /// the file's newline is part of the token.
+    #[test]
+    fn external_account_file_source_request_is_the_libraries() {
+        let dir = tempfile::tempdir().unwrap();
+        let token_file = dir.path().join("subject-token.txt");
+        std::fs::write(&token_file, "probe-subject-token\n").unwrap();
+        let (port, server) = fake_server(vec![STS_ANSWER.to_string()]);
+        let credentials =
+            external_credentials(&format!(r#""file": "{}""#, token_file.display()), "", port);
+        let token = credentials.refresh_access_token().unwrap();
+        assert_eq!(token.token_value, "sts-1");
+        let requests = server.join().unwrap();
+        let body = sts_body("probe-subject-token%0A");
+        assert_eq!(
+            requests,
+            vec![(
+                sts_head(
+                    "source/file sa-impersonation/false config-lifetime/false",
+                    &body
+                ),
+                body
+            )]
+        );
+        assert_eq!(
+            credentials.metadata(&token).get("x-goog-user-project"),
+            Some(&vec!["ext-quota".to_string()])
+        );
+    }
+
+    /// Not in the Java tests: a JSON subject-token file and a service account to impersonate
+    /// (`scripts/remote/gauth-probe` case `external-imp`): the STS request, then the IAM call
+    /// with the STS token and the file's quota project.
+    #[test]
+    fn external_account_impersonation_requests_are_the_libraries() {
+        let dir = tempfile::tempdir().unwrap();
+        let token_file = dir.path().join("subject-token.json");
+        std::fs::write(
+            &token_file,
+            r#"{"id_token": "probe-json-subject-token", "other": 1}"#,
+        )
+        .unwrap();
+        let (port, server) = fake_server(vec![
+            STS_ANSWER.to_string(),
+            r#"{"accessToken":"imp-1","expireTime":"2099-01-01T00:00:00Z"}"#.to_string(),
+        ]);
+        let credentials = external_credentials(
+            &format!(
+                r#""file": "{}", "format": {{"type": "json", "subject_token_field_name": "id_token"}}"#,
+                token_file.display()
+            ),
+            r#", "service_account_impersonation_url": "https://localhost:1/v1/projects/-/serviceAccounts/target@probe-project.iam.gserviceaccount.com:generateAccessToken",
+                "service_account_impersonation": {"token_lifetime_seconds": 1200}"#,
+            port,
+        );
+        let token = credentials.refresh_access_token().unwrap();
+        assert_eq!(token.token_value, "imp-1");
+        let requests = server.join().unwrap();
+        let body = sts_body("probe-json-subject-token");
+        let iam_body = r#"{"delegates":[],"scope":["https://www.googleapis.com/auth/cloud-platform"],"lifetime":"1200s"}"#;
+        assert_eq!(
+            requests,
+            vec![
+                (
+                    sts_head("source/file sa-impersonation/true config-lifetime/true", &body),
+                    body
+                ),
+                (
+                    vec![
+                        "POST /v1/projects/-/serviceAccounts/target@probe-project.iam.gserviceaccount.com:generateAccessToken HTTP/1.1".to_string(),
+                        "Accept-Encoding: gzip".to_string(),
+                        "Authorization: Bearer sts-1".to_string(),
+                        "User-Agent: Google-HTTP-Java-Client/1.44.2 (gzip)".to_string(),
+                        "x-goog-user-project: ext-quota".to_string(),
+                        "Content-Type: application/json; charset=UTF-8".to_string(),
+                        "Accept: */*".to_string(),
+                        "Connection: keep-alive".to_string(),
+                        format!("Content-Length: {}", iam_body.len()),
+                    ],
+                    iam_body.to_string()
+                ),
+            ]
+        );
+    }
+
+    /// Not in the Java tests: a URL credential source with a header
+    /// (`scripts/remote/gauth-probe` case `external-url`): the GET with the header's name in
+    /// lower case, then the STS request.
+    #[test]
+    fn external_account_url_source_requests_are_the_libraries() {
+        let (port, server) = fake_server(vec![
+            "url-subject-token".to_string(),
+            STS_ANSWER.to_string(),
+        ]);
+        let credentials = external_credentials(
+            r#""url": "http://127.0.0.1:1/subject", "headers": {"Metadata": "True"}"#,
+            "",
+            port,
+        );
+        // The URL of the source is not rewritten by external_credentials: point it here.
+        let Kind::External(account) = &credentials.kind else {
+            panic!("not an external account");
+        };
+        let mut account = (**account).clone();
+        account.credential_source =
+            ExternalCredentialSource::IdentityPool(IdentityPoolCredentialSource {
+                location: SubjectTokenLocation::Url(
+                    format!("http://127.0.0.1:{port}/subject"),
+                    vec![("Metadata".to_string(), "True".to_string())],
+                ),
+                subject_token_field_name: None,
+            });
+        let credentials = GoogleCredentials::with(
+            Kind::External(Arc::new(account)),
+            credentials.scopes.clone(),
+            credentials.quota_project_id.clone(),
+            None,
+        );
+        let token = credentials.refresh_access_token().unwrap();
+        assert_eq!(token.token_value, "sts-1");
+        let requests = server.join().unwrap();
+        let body = sts_body("url-subject-token");
+        assert_eq!(
+            requests,
+            vec![
+                (
+                    vec![
+                        "GET /subject HTTP/1.1".to_string(),
+                        "Accept-Encoding: gzip".to_string(),
+                        "User-Agent: Google-HTTP-Java-Client/1.44.2 (gzip)".to_string(),
+                        "metadata: True".to_string(),
+                        "Accept: */*".to_string(),
+                        "Connection: keep-alive".to_string(),
+                    ],
+                    String::new()
+                ),
+                (
+                    sts_head(
+                        "source/url sa-impersonation/false config-lifetime/false",
+                        &body
+                    ),
+                    body
+                ),
+            ]
+        );
+    }
+
+    /// Not in the Java tests: what the constructors refuse, with the library's text.
+    #[test]
+    fn external_account_from_json_refuses_what_the_library_refuses() {
+        let error = |credential_source: &str, extra: &str, token_url: &str| {
+            let json = format!(
+                r#"{{"type": "external_account", "audience": "{PROBE_AUDIENCE}",
+                    "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
+                    "token_url": "{token_url}",
+                    "credential_source": {{{credential_source}}}{extra}}}"#
+            );
+            match from_stream(json.as_bytes()) {
+                Ok(_) => panic!("accepted {json}"),
+                Err(e) => e.to_string(),
+            }
+        };
+        let https = "https://sts.googleapis.com/v1/token";
+        assert_eq!(
+            error(r#""file": "/x""#, "", "http://127.0.0.1/v1/token"),
+            "The provided token URL is invalid."
+        );
+        assert_eq!(
+            error(r#""file": "/x", "url": "https://x""#, "", https),
+            "Only one credential source type can be set, either file or url."
+        );
+        assert_eq!(
+            error("", "", https),
+            "Missing credential source file location or URL. At least one must be specified."
+        );
+        assert_eq!(
+            error(r#""file": "/x", "format": {"type": "json"}"#, "", https),
+            "When specifying a JSON credential type, the subject_token_field_name must be set."
+        );
+        assert_eq!(
+            error(r#""file": "/x", "format": {"type": "xml"}"#, "", https),
+            "Invalid credential source format type: xml."
+        );
+        assert_eq!(
+            error(
+                r#""file": "/x""#,
+                r#", "service_account_impersonation": {"token_lifetime_seconds": 300}"#,
+                https
+            ),
+            "The \"token_lifetime_seconds\" field must be between 600 and 43200 seconds."
+        );
+        assert_eq!(
+            error(
+                r#""file": "/x""#,
+                r#", "service_account_impersonation": {"token_lifetime_seconds": "soon"}"#,
+                https
+            ),
+            "Value of \"token_lifetime_seconds\" field could not be parsed into an integer."
+        );
+        assert_eq!(
+            error(
+                r#""file": "/x""#,
+                r#", "workforce_pool_user_project": "p""#,
+                https
+            ),
+            "The workforce_pool_user_project parameter should only be provided for a Workforce Pool configuration."
+        );
+        assert_eq!(
+            error(
+                r#""file": "/x""#,
+                r#", "service_account_impersonation_url": "http://x/serviceAccounts/a:generateAccessToken""#,
+                https
+            ),
+            "The provided service account impersonation URL is invalid."
+        );
+    }
+
+    /// Not in the Java tests: the subject-token file errors, rethrown with one message.
+    #[test]
+    fn external_account_subject_token_file_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing.txt");
+        let source = IdentityPoolCredentialSource {
+            location: SubjectTokenLocation::File(missing.display().to_string()),
+            subject_token_field_name: None,
+        };
+        assert_eq!(
+            retrieve_subject_token(&source).unwrap_err().to_string(),
+            format!(
+                "Invalid credential location. The file at {} does not exist.",
+                missing.display()
+            )
+        );
+        let json = dir.path().join("token.json");
+        std::fs::write(&json, r#"{"other": "x"}"#).unwrap();
+        let source = IdentityPoolCredentialSource {
+            location: SubjectTokenLocation::File(json.display().to_string()),
+            subject_token_field_name: Some("id_token".to_string()),
+        };
+        assert_eq!(
+            retrieve_subject_token(&source).unwrap_err().to_string(),
+            "Error when attempting to read the subject token from the credential file."
+        );
+    }
+
+    /// Not in the Java tests: `isWorkforcePoolConfiguration`, the STS error text and the
+    /// `HashMap` order of the URL source's headers.
+    #[test]
+    fn external_account_helpers_follow_the_library() {
+        assert!(is_workforce_pool_configuration(
+            "//iam.googleapis.com/locations/global/workforcePools/pool/providers/provider"
+        ));
+        assert!(!is_workforce_pool_configuration(PROBE_AUDIENCE));
+        assert_eq!(
+            oauth_exception_from_response(
+                br#"{"error":"invalid_grant","error_description":"bad token","error_uri":"https://x"}"#
+            )
+            .to_string(),
+            "Error code invalid_grant: bad token - https://x"
+        );
+        assert_eq!(
+            oauth_exception_from_response(br#"{"error":"invalid_request"}"#).to_string(),
+            "Error code invalid_request"
+        );
+        // "a" (hash 97) and "b" (98) in a table of 4: buckets 1 and 2, whatever the order given;
+        // the names not declared by HttpHeaders are lower case.
+        let pair = |k: &str| (k.to_string(), String::new());
+        assert_eq!(
+            url_source_headers(&[pair("b"), pair("A")]),
+            vec![pair("a"), pair("b")]
+        );
+        // "Aa" and "BB" have the same hash: insertion order within the bucket.
+        assert_eq!(
+            url_source_headers(&[pair("BB"), pair("Aa")]),
+            vec![pair("bb"), pair("aa")]
+        );
+    }
 
     #[test]
     fn escape_uri_matches_url_encoded_content() {

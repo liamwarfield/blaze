@@ -639,6 +639,10 @@ fn shareable_value(v: Value, heap: &starlark::values::FrozenHeap) -> Result<Froz
         if let Ok(i) = <i64 as starlark::values::UnpackValue>::unpack_value_err(v) {
             return Ok(heap.alloc(i));
         }
+        // Review round 4 S3: an int beyond 64 bits is copied too.
+        if let Ok(i) = <num_bigint::BigInt as starlark::values::UnpackValue>::unpack_value_err(v) {
+            return Ok(heap.alloc(i));
+        }
     }
     if let Some(f) = v.downcast_ref::<starlark::values::float::StarlarkFloat>() {
         return Ok(heap.alloc(f.0));
@@ -665,6 +669,7 @@ fn shareable_value(v: Value, heap: &starlark::values::FrozenHeap) -> Result<Froz
 /// and then nothing is bound (declared deviations).
 fn bind_in_frozen_module(
     file: &str,
+    heaps: &[starlark::values::FrozenHeapRef],
     before: &[(String, Value)],
     after: &[(String, Value)],
 ) -> Result<(), String> {
@@ -691,10 +696,13 @@ fn bind_in_frozen_module(
             ));
         }
     }
+    // The heaps that own what the statement can reach (review round 4, K-1): the module's, and
+    // those the evaluator gives (`Evaluator::debugger_statement_heaps`: the `Globals` the
+    // statement was compiled against, every heap its module and heap reference).
     let heap = starlark::values::FrozenHeap::new();
     heap.add_reference(module.frozen_heap());
-    if let Some(predeclared) = debug::predeclared_of_file(file) {
-        heap.add_reference(predeclared.heap());
+    for h in heaps {
+        heap.add_reference(h);
     }
     let mut bound = Vec::new();
     for (name, value) in after {
@@ -721,10 +729,13 @@ fn bind_in_frozen_module(
     }
     let heap = heap.into_ref();
     for (name, frozen) in bound {
-        // SAFETY: `heap` owns the copies and references the heaps of the module and of its
-        // predeclared names, which own every other frozen value a statement in that module
-        // can reach (its own values, and those of the modules it loaded, which its heap
-        // references).
+        // SAFETY: `heap` owns the copies (None, bools, ints, floats, strings, tuples: everything
+        // a statement's compiled code allocates on its module's own frozen heap that is kept)
+        // and references every heap owning another frozen value the statement can reach: the
+        // frozen module's (and so those of the modules it loaded), the `Globals` it was compiled
+        // against, and every heap the evaluator's module and heap reference, which a builtin
+        // must reference to hand out another heap's frozen value
+        // (`OwnedFrozenValue::owned_value` / `owned_frozen_value`).
         let owned = unsafe { starlark::values::OwnedFrozenValue::new(heap.clone(), frozen) };
         debug::bind_in_frozen_module(file, &name, owned);
     }
@@ -802,7 +813,10 @@ fn do_evaluate<'v>(
     match result {
         Ok((value, after)) => {
             if !live {
-                bind_in_frozen_module(&current.file, &globals, &after)?;
+                let heaps = eval
+                    .debugger_statement_heaps()
+                    .map_err(|e| blaze_starlark::error::EvalError::from_starlark(&e).message)?;
+                bind_in_frozen_module(&current.file, &heaps, &globals, &after)?;
             }
             Ok(value)
         }
@@ -905,8 +919,13 @@ mod tests {
                 ("g".to_owned(), g),
                 ("y".to_owned(), m.heap().alloc_str("s").to_value()),
                 ("t".to_owned(), m.heap().alloc((1, "u"))),
+                // An int beyond 64 bits (review round 4): copied, not refused.
+                (
+                    "b".to_owned(),
+                    m.heap().alloc(num_bigint::BigInt::from(1u128 << 70)),
+                ),
             ];
-            assert_eq!(bind_in_frozen_module(FILE, &before, &after), Ok(()));
+            assert_eq!(bind_in_frozen_module(FILE, &[], &before, &after), Ok(()));
         });
 
         // Seen from another evaluator (heap), with values that outlive the first heap.
@@ -915,7 +934,10 @@ mod tests {
                 .iter()
                 .map(|(n, v)| format!("{n}={}", blaze_starlark::eval::frozen_into(&m, v).to_repr()))
                 .collect();
-            assert_eq!(names, ["y=\"s\"", "t=(1, \"u\")"]);
+            assert_eq!(
+                names,
+                ["y=\"s\"", "t=(1, \"u\")", "b=1180591620717411303424"]
+            );
         });
 
         // A later `load` reads the module with the table's names.
@@ -933,7 +955,7 @@ mod tests {
                 ("g".to_owned(), m.heap().alloc(5)),
                 ("z".to_owned(), m.heap().alloc(1)),
             ];
-            let err = bind_in_frozen_module(FILE, &before, &rebinding).unwrap_err();
+            let err = bind_in_frozen_module(FILE, &[], &before, &rebinding).unwrap_err();
             assert!(
                 err.starts_with("Blaze does not support rebinding 'g' of the frozen module of"),
                 "{err}"
@@ -943,7 +965,7 @@ mod tests {
                 ("z".to_owned(), m.heap().alloc(1)),
                 ("l".to_owned(), m.heap().alloc(AllocList([1, 2]))),
             ];
-            let err = bind_in_frozen_module(FILE, &before, &list).unwrap_err();
+            let err = bind_in_frozen_module(FILE, &[], &before, &list).unwrap_err();
             assert!(
                 err.starts_with("Blaze does not support binding 'l' to a value of type 'list'"),
                 "{err}"
@@ -953,7 +975,7 @@ mod tests {
             .into_iter()
             .map(|(n, _)| n)
             .collect();
-        assert_eq!(names, ["y", "t"]);
+        assert_eq!(names, ["y", "t", "b"]);
 
         // The table belongs to the command: it goes with its debugger.
         debug::set_debugger(None);

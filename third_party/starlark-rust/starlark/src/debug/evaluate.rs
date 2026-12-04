@@ -15,6 +15,8 @@
  * limitations under the License.
  */
 
+use dupe::Dupe; // BLAZE PATCH 0090
+
 use crate::collections::Hashed; // BLAZE PATCH 0072
 use crate::collections::SmallMap;
 use crate::debug::inspect::to_scope_names_by_local_slot_id;
@@ -26,6 +28,21 @@ use crate::values::FrozenStringValue;
 use crate::values::Value;
 
 impl<'v> Evaluator<'v, '_, '_> {
+    /// BLAZE PATCH 0090: the heaps that own every frozen value a debugger statement evaluated
+    /// by [`Evaluator::eval_statements_in_module_with_extra`] can reach besides those of the
+    /// module it runs in: the heap of the predeclared names it is compiled against (the
+    /// innermost Starlark frame's `Globals`) and every heap this evaluator's module and heap
+    /// reference (a builtin hands out another heap's frozen value only by referencing that
+    /// heap, `OwnedFrozenValue::owned_value` / `owned_frozen_value`). A value allocated on this
+    /// module's own frozen heap is a constant of compiled code.
+    pub fn debugger_statement_heaps(&self) -> crate::Result<Vec<crate::values::FrozenHeapRef>> { // BLAZE PATCH 0090
+        let globals = self.top_frame_def_info_for_debugger()?.globals; // BLAZE PATCH 0090
+        let mut heaps = vec![globals.heap().dupe()]; // BLAZE PATCH 0090
+        heaps.extend(self.module().frozen_heap().referenced_heaps()); // BLAZE PATCH 0090
+        heaps.extend(self.heap().referenced_heaps()); // BLAZE PATCH 0090
+        Ok(heaps) // BLAZE PATCH 0090
+    } // BLAZE PATCH 0090
+
     /// Evaluate statements in the existing context. This function is designed for debugging,
     /// not production use.
     ///

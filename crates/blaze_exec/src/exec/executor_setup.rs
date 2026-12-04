@@ -304,14 +304,9 @@ pub fn build_spawn_strategy_registry_with_modules(
         registration(&mut spawn_strategy_registry_builder, env)?;
     }
 
-    let registry = spawn_strategy_registry_builder.build()?;
-    // PORT: Java logs the registry when `ExecutionTool.prepareBuild` makes the `BlazeExecutor`
-    // (once per build, after the registry is built here); Blaze has no `BlazeExecutor`, so the
-    // registry is logged as soon as it is built. A build that stops before Java's executor is made
-    // logs it here and not in Java (only the server log differs).
-    // Java: com/google/devtools/build/lib/exec/BlazeExecutor.java:78 BlazeExecutor.<init>
-    registry.log_spawn_strategies();
-    Ok(registry)
+    // The registry is logged when the build's executor is made (BlazeExecutor.<init>,
+    // `SpawnStrategyRegistry.logSpawnStrategies`), by the caller.
+    spawn_strategy_registry_builder.build()
 }
 
 fn is_null_or_empty(s: &Option<String>) -> bool {

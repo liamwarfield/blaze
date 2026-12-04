@@ -467,15 +467,15 @@ pub fn process_errors_with_execution(
 /// `BuildDriverKey`s.
 ///
 /// PORT: java-hash-order. The keys whose Java `hashCode()` is ported are the
-/// `ConfiguredTargetKey`s and the `BuildDriverKey`s of configured targets. The others come after
-/// them, in root order: an `AspectKey` or `TopLevelAspectsKey` of a Starlark aspect hashes its
+/// `ConfiguredTargetKey`s, the `TopLevelAspectsKey`s and the `BuildDriverKey`s of either; any
+/// other key comes after them, in root order. A key of a Starlark aspect hashes its
 /// `StarlarkAspectClass` (`hashObjects(extensionKey, exportedName)`), whose `BzlLoadValue.Key`
-/// mixes in the identity hash code of its class (`hashObjects(getClass(), getLabel())`), which
-/// differs from one Bazel server to the next (review 2026-12-02 small ports, C-1). Bazel's own
-/// order of those keys is not reproducible, so any placement is within its behaviour (root's
-/// ruling, 2026-12-03): they are kept after the other keys, a declared deviation. Observed
-/// (review round 2, C-3): `build -k --aspects=//asp:defs.bzl%noop //c:s //c:w //c:top2 //c:x
-/// @ext//:es` gave the same order on two new oracle servers and in a second target order
+/// mixes in the identity hash code of its class (`hashObjects(getClass(), getLabel())`); Blaze
+/// takes the fixed stand-in of
+/// [`crate::java_result_map_order::java_class_identity_hash_code`] for it, the formulas around
+/// it are Java's (root's ruling of 2026-12-03 15:50, replacing C-3's "aspect keys last").
+/// Observed (review round 2, C-3): `build -k --aspects=//asp:defs.bzl%noop //c:s //c:w //c:top2
+/// //c:x @ext//:es` gave the same order on two new oracle servers and in a second target order
 /// (keep-going warnings `w, es, w, es, s, x, top2, top2, s, x`, the cycles of `//c:w` and `//c:s`
 /// printed through `//c:w with aspect //asp:defs.bzl%noop`): the identity hash did not vary over
 /// those two JVMs, but nothing in the Java fixes it.
@@ -489,6 +489,17 @@ pub fn error_map_in_java_order(
         if let Some(ct_key) = key.downcast::<ConfiguredTargetKey>() {
             return Some(crate::java_result_map_order::configured_target_key_hash_code(ct_key));
         }
+        // The analysis path without Skymeld evaluates the TopLevelAspectsKeys of `--aspects`.
+        if let Some(aspects_key) =
+            key.downcast::<blaze_analysis::aspect_key_creator::TopLevelAspectsKey>()
+        {
+            return Some(
+                crate::java_result_map_order::top_level_aspects_key_java_hash_code(
+                    aspects_key,
+                    &crate::java_result_map_order::java_class_identity_hash_code,
+                ),
+            );
+        }
         if let Some(driver_key) = key.downcast::<blaze_sky_exec::keys::BuildDriverKey>() {
             return crate::java_result_map_order::build_driver_key_hash_code(
                 driver_key,
@@ -496,6 +507,25 @@ pub fn error_map_in_java_order(
                     .expect("the flags of an evaluation of BuildDriverKeys"),
             );
         }
+        // The roots of the evaluation of the exclusive tests and of the completion keys.
+        if let Some(k) = key.downcast::<blaze_sky_exec::keys::TestCompletionKey>() {
+            return crate::java_result_map_order::test_completion_key_hash_code(
+                k,
+                &k.context_flags,
+            );
+        }
+        if let Some(k) = key.downcast::<blaze_sky_exec::keys::TargetCompletionKey>() {
+            return crate::java_result_map_order::target_completion_key_hash_code(
+                k,
+                &k.context_flags,
+            );
+        }
+        if let Some(k) = key.downcast::<blaze_sky_exec::keys::AspectCompletionKey>() {
+            return crate::java_result_map_order::aspect_completion_key_hash_code(k);
+        }
+        // PORT: java-hash-order. Left: the artifact keys of the workspace status artifacts and
+        // of the coverage report, whose owners (`WorkspaceStatusValue.BUILD_INFO_KEY`,
+        // `CoverageReportValue.COVERAGE_REPORT_KEY`) hash by identity.
         None
     };
     let entries: Vec<(usize, Option<i32>)> = error_map

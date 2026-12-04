@@ -60,6 +60,16 @@ impl<F: ?Sized + Credentials> CredentialHelperCredentials<F> {
         Ok(Some(response))
     }
 
+    /// The first half of `getRequestMetadata(uri)`: the headers of the credential helper for
+    /// `uri` (through the cache), `None` when no helper serves it.
+    // Java: com/google/devtools/build/lib/authandtls/credentialhelper/CredentialHelperCredentials.java:61 CredentialHelperCredentials.getRequestMetadata
+    pub fn helper_headers(&self, uri: &JavaUri) -> Result<Option<Headers>, IoException> {
+        let response = self
+            .credential_cache
+            .get(uri, |uri| self.get_credentials_from_helper(uri))?;
+        Ok(response.map(|response| response.headers().clone()))
+    }
+
     /// `credentialCache.invalidateAll()`, the second half of `refresh()`.
     // Java: com/google/devtools/build/lib/authandtls/credentialhelper/CredentialHelperCredentials.java:114 CredentialHelperCredentials.refresh
     pub fn invalidate_cache(&self) {

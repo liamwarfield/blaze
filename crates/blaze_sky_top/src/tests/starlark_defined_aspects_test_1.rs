@@ -206,7 +206,8 @@ fn string_of(v: Value) -> String {
 /// `OutputGroupInfo.get(configuredAspect)`.
 // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:137 OutputGroupInfo.get
 fn output_group_info_of_aspect(aspect: &AspectValue) -> Option<OutputGroupInfo> {
-    let info = aspect.get_providers().get(&OUTPUT_GROUP_INFO.key())?;
+    let providers = aspect.get_providers();
+    let info = providers.get(&OUTPUT_GROUP_INFO.key())?;
     Some(
         blaze_analysis::info::downcast_info::<OutputGroupInfo>(info)
             .expect("ClassCastException: OutputGroupInfo")
@@ -396,7 +397,7 @@ MyAspect = aspect(implementation=_impl)
 
     let foo_key = starlark_provider_key("//test:aspect.bzl", "foo");
 
-    let foo = configured_aspect.get_providers().get(&foo_key).unwrap();
+    let foo = configured_aspect.get_providers().get(&foo_key).unwrap().clone();
     assert_eq!(
         blaze_analysis::info::info_provider_key(foo.value()),
         Some(foo_key)
@@ -437,12 +438,12 @@ MyAspect = aspect(implementation=_impl)
     let foo_key = starlark_provider_key("//test:aspect.bzl", "foo");
     let bar_key = starlark_provider_key("//test:aspect.bzl", "bar");
 
-    let foo = configured_aspect.get_providers().get(&foo_key).unwrap();
+    let foo = configured_aspect.get_providers().get(&foo_key).unwrap().clone();
     assert_eq!(
         blaze_analysis::info::info_provider_key(foo.value()),
         Some(foo_key)
     );
-    let bar = configured_aspect.get_providers().get(&bar_key).unwrap();
+    let bar = configured_aspect.get_providers().get(&bar_key).unwrap().clone();
     assert_eq!(
         blaze_analysis::info::info_provider_key(bar.value()),
         Some(bar_key)
@@ -484,12 +485,12 @@ MyAspect = aspect(implementation=_impl)
     let foo_key = starlark_provider_key("//test:aspect.bzl", "foo");
     let bar_key = starlark_provider_key("//test:aspect.bzl", "bar");
 
-    let foo = configured_aspect.get_providers().get(&foo_key).unwrap();
+    let foo = configured_aspect.get_providers().get(&foo_key).unwrap().clone();
     assert_eq!(
         blaze_analysis::info::info_provider_key(foo.value()),
         Some(foo_key)
     );
-    let bar = configured_aspect.get_providers().get(&bar_key).unwrap();
+    let bar = configured_aspect.get_providers().get(&bar_key).unwrap().clone();
     assert_eq!(
         blaze_analysis::info::info_provider_key(bar.value()),
         Some(bar_key)
@@ -600,7 +601,7 @@ MyAspect = aspect(implementation=_impl, fragments=['java'])
         .expect("existing value")
         .downcast::<AspectValue>()
         .unwrap_or_else(|_| panic!("ClassCastException: AspectValue"));
-    let aspect_definition = aspect_value.get_aspect().get_definition();
+    let aspect_definition = aspect_value.get_aspect().get_definition().clone();
     // PORT: isLegalConfigurationFragment(Class) takes the class's simple name and its
     // @StarlarkBuiltin name.
     assert!(

@@ -256,8 +256,13 @@ pub(crate) fn construct_execution_tool(
             o.remote_downloader = None;
             o
         });
-    crate::commands::build::check_strategy_policy_is_default(env);
     let config = ExecutionToolConfig {
+        persistent_action_cache: env.get_blaze_workspace().persistent_action_cache().clone(),
+        strategy_policy: env
+            .get_invocation_policy()
+            .strategy_policy
+            .clone()
+            .unwrap_or_default(),
         file_system: env.get_output_base().get_file_system().clone(),
         output_base: env.get_output_base().clone(),
         exec_root: exec_root.clone(),

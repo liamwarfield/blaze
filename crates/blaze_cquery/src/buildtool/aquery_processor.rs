@@ -399,7 +399,7 @@ fn dump_skyframe_state(
             sky_value
                 .downcast_ref::<blaze_analysis::configured_target_value::ConfiguredTargetValue>()
         {
-            let configured_target = configured_target_value.get_configured_target();
+            let configured_target = &configured_target_value.get_configured_target();
             // RuleConfiguredTargetValue
             if !matches!(configured_target, ConfiguredTarget::Rule(_)) {
                 continue;
@@ -436,7 +436,7 @@ fn dump_skyframe_state(
             let actions: Vec<Arc<dyn blaze_actions::Action>> = aspect_value.get_actions().to_vec();
             action_graph_dump.dump_aspect(
                 Some(&actions),
-                &dumped_target(configured_target_value.get_configured_target()),
+                &dumped_target(&configured_target_value.get_configured_target()),
             )?;
         }
     }

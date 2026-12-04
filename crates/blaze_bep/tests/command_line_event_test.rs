@@ -597,7 +597,6 @@ fn test_default_tool_command_line() {
 }
 
 #[test]
-#[ignore = "needs CommandLine.parseFrom in blaze_optdefs ToolCommandLineEventConverter (base64 proto input is unported!)"]
 fn test_labeless_parsing_of_compiled_tool_command_line() {
     let mut parser = parser(&[CommonCommandOptions::class()]);
     let original = CommandLine {
@@ -622,7 +621,6 @@ fn test_labeless_parsing_of_compiled_tool_command_line() {
 }
 
 #[test]
-#[ignore = "needs CommandLine.parseFrom in blaze_optdefs ToolCommandLineEventConverter (base64 proto input is unported!)"]
 fn test_parsing_of_compiled_tool_command_line() {
     let mut parser = parser(&[CommonCommandOptions::class()]);
     let original = CommandLine {

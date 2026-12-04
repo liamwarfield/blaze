@@ -168,14 +168,17 @@ impl StarlarkAction {
 /// `AbstractConfiguredTarget.getValue` returns it (`Starlark.fromJava(list, null)`: an immutable
 /// list) of `actions`.
 ///
-/// PORT: Java keeps only the actions that are `ActionApi` instances; every action class Blaze
-/// ports as a `blaze_actions::Action` extends `AbstractAction` in Java (action templates are not
-/// `Action`s here), so none is filtered out.
+/// Only expose actions which are legitimate Starlark values, otherwise they will later cause a
+/// Bazel crash: the `ActionApi` instances (not action templates).
+// Java: com/google/devtools/build/lib/analysis/configuredtargets/RuleConfiguredTarget.java:271 RuleConfiguredTarget.rawGetStarlarkProvider
+// Java: com/google/devtools/build/lib/analysis/configuredtargets/MergedConfiguredTarget.java:171 MergedConfiguredTarget.rawGetStarlarkProvider
 pub fn actions_to_starlark<'v>(actions: &[ActionRef], heap: Heap<'v>) -> Value<'v> {
     alloc_immutable_list(
         heap,
         actions
             .iter()
+            // TODO(cparsons): Expose all actions to Starlark.
+            .filter(|a| a.is_action_api())
             .map(|a| heap.alloc(StarlarkAction::new(a.clone())))
             .collect(),
     )
@@ -265,5 +268,93 @@ impl<'v> StarlarkValue<'v> for StarlarkAction {
 
     fn provide(&'v self, demand: &mut Demand<'_, 'v>) {
         demand.provide_value(DeeplyImmutable);
+    }
+}
+
+// -------------------------------------------------------------------------------------------
+// Action templates
+
+/// Declares the Starlark value of an action template class: Java's `ActionTemplate` is a
+/// `StarlarkValue` without `@StarlarkBuiltin`, so its type is the class's simple name
+/// (`Starlark.classType`), it has no fields (`dir()` is empty), its `repr` is `prettyPrint()`,
+/// and it is immutable (hashable by identity).
+macro_rules! action_template_value {
+    ($name:ident, $type_name:literal) => {
+        #[derive(ProvidesStaticType, NoSerialize, Allocative)]
+        pub struct $name {
+            /// `prettyPrint()`.
+            pretty_print: String,
+        }
+
+        starlark_simple_value!($name);
+
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.pretty_print)
+            }
+        }
+
+        impl fmt::Display for $name {
+            // Java: com/google/devtools/build/lib/actions/ActionTemplate.java:120 ActionTemplate.repr
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.pretty_print)
+            }
+        }
+
+        #[starlark_value(type = $type_name)]
+        impl<'v> StarlarkValue<'v> for $name {
+            // Java: com/google/devtools/build/lib/actions/ActionTemplate.java:125 ActionTemplate.isImmutable
+            // (Object.hashCode: identity)
+            fn write_hash(&self, hasher: &mut StarlarkHasher) -> starlark::Result<()> {
+                (self as *const Self as usize).hash(hasher);
+                Ok(())
+            }
+
+            fn provide(&'v self, demand: &mut Demand<'_, 'v>) {
+                demand.provide_value(DeeplyImmutable);
+            }
+        }
+    };
+}
+
+action_template_value!(StarlarkMapActionTemplateValue, "StarlarkMapActionTemplate");
+action_template_value!(SpawnActionTemplateValue, "SpawnActionTemplate");
+action_template_value!(CppCompileActionTemplateValue, "CppCompileActionTemplate");
+action_template_value!(LtoBackendActionTemplateValue, "LtoBackendActionTemplate");
+
+/// The Starlark value of an action (Java: the action object itself): an `Action` for an
+/// `ActionApi`, or the value of its action template class.
+pub fn action_value<'v>(action: &ActionRef, heap: Heap<'v>) -> Value<'v> {
+    if action.is_action_api() {
+        return heap.alloc(StarlarkAction::new(action.clone()));
+    }
+    action_template_value(action.java_class_name(), action.pretty_print(), heap)
+}
+
+/// The value of an action template of Java class `java_class_name` whose `prettyPrint()` is
+/// `pretty_print`.
+pub fn action_template_value<'v>(
+    java_class_name: Option<&str>,
+    pretty_print: String,
+    heap: Heap<'v>,
+) -> Value<'v> {
+    match java_class_name {
+        Some("com.google.devtools.build.lib.analysis.actions.StarlarkMapActionTemplate") => {
+            heap.alloc(StarlarkMapActionTemplateValue { pretty_print })
+        }
+        Some("com.google.devtools.build.lib.analysis.actions.SpawnActionTemplate") => {
+            heap.alloc(SpawnActionTemplateValue { pretty_print })
+        }
+        Some("com.google.devtools.build.lib.rules.cpp.CppCompileActionTemplate") => {
+            heap.alloc(CppCompileActionTemplateValue { pretty_print })
+        }
+        Some("com.google.devtools.build.lib.rules.cpp.LtoBackendActionTemplate") => {
+            heap.alloc(LtoBackendActionTemplateValue { pretty_print })
+        }
+        other => blaze_util::unported!(
+            "Starlark.classType",
+            "the Starlark value of action template class {:?}",
+            other
+        ),
     }
 }

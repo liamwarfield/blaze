@@ -9,8 +9,9 @@
 //!
 //! PORT: the blocking engine computes a dependency where Java enqueues it, so a stallable key's
 //! computation waits on this gate instead of being queued. The waiting thread holds no compute
-//! permit and hands the remaining roots to a new thread (see `Run::compute_claimed`), so the
-//! analysis that decides the go-ahead never waits for a stalled computation. A queued runnable
+//! permit and has the evaluating thread start a root worker for the remaining roots (see
+//! `Run::stall_until_go_ahead`), so the analysis that decides the go-ahead never waits for a
+//! stalled computation. A queued runnable
 //! that Java never runs (the evaluation stops first, or quiesces without the go-ahead) is a
 //! waiter that is released without computing its node: [`StallGate::release_without_go_ahead`].
 // Java: com/google/devtools/build/lib/concurrent/MultiExecutorQueueVisitor.java:45 MultiExecutorQueueVisitor.executionPhaseTasksGoAhead
@@ -20,8 +21,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use parking_lot::{Condvar, Mutex};
-
-use crate::SkyKey;
 
 /// Where a [`StallGate`] stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,14 +34,13 @@ pub enum StallGateState {
     Released,
 }
 
-/// Called with each root of the evaluation once its evaluation returned.
-pub type RootFinishedObserver = Box<dyn Fn(&SkyKey) + Send + Sync>;
-
 /// See the module documentation.
 pub struct StallGate {
     state: Mutex<StallGateState>,
     cv: Condvar,
-    root_finished_observer: Mutex<Option<RootFinishedObserver>>,
+    /// Test hook: this gate's watchdog (see `Run::stall_until_go_ahead`).
+    #[cfg(test)]
+    pub(crate) watchdog_for_testing: Mutex<Option<Duration>>,
 }
 
 impl StallGate {
@@ -53,7 +51,8 @@ impl StallGate {
         Arc::new(StallGate {
             state: Mutex::new(StallGateState::Closed),
             cv: Condvar::new(),
-            root_finished_observer: Mutex::new(None),
+            #[cfg(test)]
+            watchdog_for_testing: Mutex::new(None),
         })
     }
 
@@ -79,17 +78,6 @@ impl StallGate {
 
     pub fn state(&self) -> StallGateState {
         *self.state.lock()
-    }
-
-    /// Sets the observer the engine tells about each root whose evaluation returned.
-    pub fn set_root_finished_observer(&self, observer: RootFinishedObserver) {
-        *self.root_finished_observer.lock() = Some(observer);
-    }
-
-    pub(crate) fn root_evaluation_finished(&self, root: &SkyKey) {
-        if let Some(observer) = &*self.root_finished_observer.lock() {
-            observer(root);
-        }
     }
 
     /// Waits until the gate is no longer closed or `timeout` passed; returns the state.

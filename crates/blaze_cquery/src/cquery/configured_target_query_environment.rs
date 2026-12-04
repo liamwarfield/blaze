@@ -170,8 +170,8 @@ impl PostAnalysisNode for CqueryNode {
         CqueryNode::get_original_label(self)
     }
 
-    fn as_configured_target(&self) -> Option<&ConfiguredTarget> {
-        CqueryNode::as_configured_target(self)
+    fn as_configured_target(&self) -> Option<ConfiguredTarget> {
+        CqueryNode::as_configured_target(self).cloned()
     }
 
     /// Returns the `CqueryNode` for the given key if its value is a supported instance of
@@ -301,7 +301,7 @@ pub fn new_configured_target_query_environment_with_settings(
                 .or_default()
                 // PORT: AnalysisResult.getAspectsMap() holds the AspectValues (each a
                 // ConfiguredAspect in Java).
-                .push(ConfiguredAspect::Value(value.clone()));
+                .push(value.get_configured_object());
         }
     }
     env

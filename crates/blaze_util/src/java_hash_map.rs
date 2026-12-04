@@ -62,6 +62,8 @@ pub struct JavaHashTable<K, V> {
     size: usize,
     /// `threshold` (before allocation: the initial capacity, or 0 for the default).
     threshold: usize,
+    /// The keys counted by [`JavaHashTable::count_unplaced_put`] (in no bin).
+    unplaced: usize,
 }
 
 /// `HashMap.DEFAULT_INITIAL_CAPACITY`.
@@ -101,6 +103,7 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
             tree: Vec::new(),
             size: 0,
             threshold: 0,
+            unplaced: 0,
         }
     }
 
@@ -149,6 +152,16 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
     // Java: java/util/HashMap.java HashMap.putVal
     pub fn put(&mut self, key: K, value: V) -> Option<V> {
         let hash = spread_hash(key.java_hash_code());
+        let result = self.put_val(hash, key, value);
+        if self.unplaced > 0 {
+            let i = (hash as u32 as usize) & (self.table.len() - 1);
+            self.check_unplaced(self.bin_len(i));
+        }
+        result
+    }
+
+    // Java: java/util/HashMap.java HashMap.putVal
+    fn put_val(&mut self, hash: i32, key: K, value: V) -> Option<V> {
         if self.table.is_empty() {
             self.resize();
         }
@@ -192,6 +205,56 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
                 }
             }
         }
+    }
+
+    /// `computeIfAbsent(key, k -> value)` with a function that returns a non-null `value`:
+    /// whether the key was absent (and is now mapped to `value`). Unlike `put`, a new key of a
+    /// list bin goes to the head of the bin, the table resizes before the insertion
+    /// (`size > threshold`), not after.
+    // Java: java/util/HashMap.java HashMap.computeIfAbsent
+    pub fn compute_if_absent(&mut self, key: K, value: V) -> bool {
+        let hash = spread_hash(key.java_hash_code());
+        if self.size > self.threshold || self.table.is_empty() {
+            self.resize();
+        }
+        let n = self.table.len();
+        let i = (hash as u32 as usize) & (n - 1);
+        let first = self.table[i];
+        let mut bin_count = 0;
+        if let Some(first) = first {
+            let old = if self.tree[i] {
+                self.find(first, hash, &key)
+            } else {
+                let mut e = Some(first);
+                let mut found = None;
+                while let Some(x) = e {
+                    if self.nodes[x].hash == hash && self.nodes[x].key == key {
+                        found = Some(x);
+                        break;
+                    }
+                    bin_count += 1;
+                    e = self.nodes[x].next;
+                }
+                found
+            };
+            // The value of an existing mapping is never null here.
+            if old.is_some() {
+                return false;
+            }
+        }
+        if first.is_some() && self.tree[i] {
+            if self.put_tree_val(i, hash, key, value).is_err() {
+                unreachable!("getTreeNode found no node for the key");
+            }
+        } else {
+            let x = self.new_node(hash, key, value, first);
+            self.table[i] = Some(x);
+            if bin_count >= TREEIFY_THRESHOLD - 1 {
+                self.treeify_bin(hash);
+            }
+        }
+        self.size += 1;
+        true
     }
 
     /// `++size > threshold` → `resize()`.
@@ -528,13 +591,51 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
     /// (and so toward resizing) but is placed in no bin.
     ///
     /// PORT: java-hash-order. For callers that replay a map with some keys of unknown hash (e.g.
-    /// keys hashed by identity): their bins are unknown, so a known key that shares a bin with
-    /// one of them may be placed differently in Java.
+    /// keys hashed by identity) and want the order of the known keys. An unknown key in a list
+    /// bin does not change the relative order of the known keys of that bin (`putVal` appends,
+    /// `resize` splits a bin keeping its relative order), and the table's length depends only on
+    /// the number of keys, which is counted. It can change their order only in a tree bin
+    /// (`putTreeVal` links a new node after its tree parent, which may be the unknown key), and a
+    /// bin becomes a tree (or makes `treeifyBin` resize a small table) only when it holds 9 nodes.
+    /// So the table fails loudly as soon as a bin could hold 9 nodes counting the unplaced keys
+    /// ([`JavaHashTable::check_unplaced`]).
     pub fn count_unplaced_put(&mut self) {
         if self.table.is_empty() {
             self.resize();
         }
+        self.unplaced += 1;
+        let longest = (0..self.table.len())
+            .map(|i| self.bin_len(i))
+            .max()
+            .unwrap_or(0);
+        self.check_unplaced(longest);
         self.after_insert();
+    }
+
+    /// The number of nodes of bin `i` (its `next` chain, which a tree bin keeps too).
+    fn bin_len(&self, i: usize) -> usize {
+        let mut n = 0;
+        let mut cur = self.table[i];
+        while let Some(x) = cur {
+            n += 1;
+            cur = self.nodes[x].next;
+        }
+        n
+    }
+
+    /// Fails when a bin with `known` nodes could, with the unplaced keys, hold more than
+    /// `TREEIFY_THRESHOLD` nodes (see [`JavaHashTable::count_unplaced_put`]).
+    fn check_unplaced(&self, known: usize) {
+        if self.unplaced > 0 && known + self.unplaced > TREEIFY_THRESHOLD {
+            crate::unported!(
+                "HashMap.TreeNode.putTreeVal",
+                "a bin of {} known keys may also hold {} keys of unknown hash code: once it holds \
+                 9 nodes it is a tree bin (or the table resizes), where the unknown keys can \
+                 change the order of the known ones",
+                known,
+                self.unplaced
+            );
+        }
     }
 
     /// The entries in Java's iteration order (`HashIterator`: bins in table order, each bin

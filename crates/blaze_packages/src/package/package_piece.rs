@@ -467,6 +467,15 @@ impl PackagePiece {
     }
 
     /// Java `PackagePiece.ForMacro.macroNamespaceViolations` (empty for the BUILD file piece).
+    // PORT: skipped: PackagePiece.ForMacro.checkMacroNamespaceCompliance (PackagePiece.java:376,
+    // the MacroNamespaceViolationException "Target %s declared in symbolic macro '%s' violates
+    // macro naming rules and cannot be built. %s" with the evaluated macro's name). Not reachable
+    // at the pin: its only callers are ConfiguredTargetFactory.java:261 and :421
+    // (`target.getPackageoid().checkMacroNamespaceCompliance`), and analysis gets its targets from
+    // TargetLoadingUtil.loadTarget, which loads the full Package even under lazy macro expansion
+    // (TargetLoadingUtil.java:44, the TODO for issue 23852). So the packageoid there is always a
+    // Package (Package.checkMacroNamespaceCompliance, ported in package.rs). Found in the sweep of
+    // review 2026-12-03-server-lifetimes-steps (ST-2).
     pub fn get_macro_namespace_violations(&self) -> Option<&BTreeSet<String>> {
         match &self.kind {
             PackagePieceKind::ForBuildFile { .. } => None,

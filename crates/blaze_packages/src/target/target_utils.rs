@@ -234,6 +234,9 @@ fn java_to_string(value: &AttrValue) -> String {
         AttrValue::LabelKeyedStringDict(d) => dict(d.iter(), |v| v.clone()),
         AttrValue::LabelListDict(d) => dict(d.iter(), |v| list(v.iter())),
         AttrValue::License(l) => l.to_string(),
+        AttrValue::StarlarkObject(_) => {
+            unreachable!("an element of `values` is never an attribute's value")
+        }
         AttrValue::TriState(_)
         | AttrValue::SelectorList(_)
         | AttrValue::ComputedDefault(_)

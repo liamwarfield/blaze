@@ -86,7 +86,7 @@ fn find_toolchain_type_info(
     match values.get_or_throw_with(key, catch_configured_target_error) {
         Ok(None) => Ok(None),
         Ok(Some(ctv)) => {
-            let configured_target = ctv.get_configured_target();
+            let configured_target = &ctv.get_configured_target();
             let toolchain_type_info = platform_provider_utils::toolchain_type(configured_target);
             if toolchain_type_info.is_none() && !toolchain_type_requirement.ignore_if_invalid {
                 if platform_provider_utils::declared_toolchain_info(Some(configured_target))
