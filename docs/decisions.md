@@ -1645,3 +1645,18 @@ Each entry: date, decision, why, who decided.
   `blaze-2a0c6b0-daemon`: 2,866 retained, 5 lost, 20 not applicable. An auditor (Fable) is
   checking it, each of the 20 functions against its source; root installs only the audited
   bytes. Root.
+- 2026-12-03, 23:42. Incremental round 5 at `2a0c6b0`
+  (docs/reviews/2026-12-03-skyframe-i3-round5.md). The removal of the remote fail-safe: PASS
+  (eleven sequences, 134 commands, equal to the oracle on a gRPC and a disk cache); the
+  switch goes at the next checkpoint. The stall gate: STOP. The deadlock is gone (reading;
+  82 builds on two cores without a hang), but the fix brought R5-1: with about 30 or more
+  top-level targets the actions below a shared dependency run one at a time (24 one-second
+  genrules, `--jobs=8`: 3.6 s on the oracle and on checkpoint 53, 24.5 s on checkpoint 54),
+  because every park reserves a root worker past the thread cap until the evaluation ends.
+  Output is correct, `--jobs` is not honoured. Also R5-2: a leftover debug print
+  (`EXEC6DEBUG`) reaches stderr with one process per command when two targets declare the
+  same output; R5-3 (threads above the cap: 1,512 for 1,500 targets at overlap 0), R5-4 (the
+  watchdog against a node of more than ten minutes). All to the execution thread ahead of
+  its sites. Consequence: checkpoint 54 is not a candidate for the server as default or for
+  a referee recording; its suite figures stand as measured (the suite's builds have few
+  top-level targets), with this finding named beside them. Root.

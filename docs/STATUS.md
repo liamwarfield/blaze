@@ -87,7 +87,7 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
   | `9266a37` (checkpoint 50), server mode | `blaze-9266a37-daemon` | 195 | 2,794 (not a figure: `compare check` not met, one OOM kill; a crash regression in Java builds of a reused server, 62 functions lost against the bridge; being fixed) |
   | `ebfc600` (checkpoint 51) | `blaze-ebfc600` | 171 | 2,744 (111 of the 147 not retained pass in server mode) |
   | `ebfc600` (checkpoint 51), server mode | `blaze-ebfc600-daemon` | 200 | 2,855 (36 lost: 9 porting defects assigned, 4 the declared gap of ruling D16 (X.509 v1 test certificates), 23 that inspect or drive the JVM) |
-  | `2a0c6b0` (checkpoint 54), server mode | `blaze-2a0c6b0-daemon` | 204 | 2,866 (25 lost: 4 the declared gap of ruling D16, 21 that inspect or drive the JVM, one of them (`test_sigquit`) ported and failing in the full run, assigned; 11 gained and 0 lost against checkpoint 51) |
+  | `2a0c6b0` (checkpoint 54), server mode | `blaze-2a0c6b0-daemon` | 204 | 2,866 (25 lost: 4 the declared gap of ruling D16, 21 that inspect or drive the JVM, one of them (`test_sigquit`) ported and failing in the full run, assigned; this checkpoint has the review finding R5-1, builds of 30 or more top-level targets not parallel; 11 gained and 0 lost against checkpoint 51) |
 
   Failures of the last runs by family: `~/.cache/blaze/work/root-runs/8ecc520-failures/by-family.tsv`
   (one process) and `8ecc520-daemon-failures/by-family.tsv` (server mode).
@@ -177,7 +177,8 @@ exact but last.
 | Byte strings | 2 (at 780fceb) | PASS |
 | Incremental evaluator I1; key equality I2 | at 5f68157 | PASS |
 | Incremental builds I3 (kept graph, `--watchfs`); heap ownership | 4 (at 5611029) | PASS (open: S2-3 to S2-5) |
-| The stall gate and the overlap percentage | 4 (at 5611029) | PASS by reading and probes, SUSPENDED by root: a deadlock between a stalled key's thread and its root drainer was found afterwards by tests (5 of 10 runs on two cores); fix in progress, re-check owed |
+| The stall gate and the overlap percentage | 5 (at 2a0c6b0) | STOP: R5-1 (the deadlock is fixed, but with 30 or more top-level targets the actions below a shared dependency run one at a time: 24.5 s against 3.6 s); open R5-2 (a debug print), R5-3, R5-4, P2-3 |
+| Removal of the remote fail-safe (kept graph with a remote or disk cache) | 1 (at 2a0c6b0) | PASS |
 | Server and client; idle tasks, `info`, binary identity | at ce81d5a | PASS |
 | Loading, macros, Starlark front end | 2 (at 5f68157) | PASS |
 | Java rules and configuration; path mapping, analysis failures, validation aspect | at ce81d5a | PASS |
