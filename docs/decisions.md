@@ -2494,3 +2494,11 @@ Each entry: date, decision, why, who decided.
   which order is in STATUS, "To resume after a pause". Counts at the pause (working tree):
   170 `unported!`, 125 `unimplemented!`, 1,295 `#[ignore]` by grep of which 174 carry the
   ruled not-applicable reason. Root.
+- 2026-12-04, 07:46. Pause reports (nothing started). Clean stops reported by the analysis,
+  sweep, engine, remote and query threads. For the resume: the query thread's seam patch
+  is applied and six crates checked clean at 07:31 (the configuration thread's step can
+  follow); the engine owner's binary of the frozen state exists
+  (`~/.cache/blaze/work/i3/bin/blaze57r`, sha256 19362060…, no probe run on it yet); the
+  analysis thread fixed S2-1, ran nine of the ten tests whose blockers had gone, and
+  brought `BuildViewTest` to 52 passing with 6 ignored (focused runs); the sweep thread
+  installed `scripts/ignored-tests` (1,515 at `2e043e0`, as the audit). Root.

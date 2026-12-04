@@ -69,7 +69,9 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
   `docs/reviews/2026-12-04-restart-plan.md`) were asked to leave a partial report without a
   verdict; they are restarted as new tasks from those files.
 - Waiting when the pause came, in this order: the query thread's seam patch
-  (`~/.cache/blaze/work/query-6/seams/seams.patch`) and its "clean" line; then the
+  (`~/.cache/blaze/work/query-6/seams/seams.patch`) is in (its report after the pause: applied,
+  six crates checked clean at 07:31; seven new query tests not compiled yet), so the first
+  thing on resume is root's "clean" line to the configuration thread; then the
   configuration thread's scoped step (scope 1, route R, the fragment cache line); the server
   thread's `extra_keywords` step; the patch owner's fix of the parameter type checks
   (`glob(range(3))`, `proto.encode_text(struct)`) and of
