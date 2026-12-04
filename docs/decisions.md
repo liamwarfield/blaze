@@ -1829,3 +1829,18 @@ Each entry: date, decision, why, who decided.
   corrected), ported `GoogleAutoProfilerUtils` and `IDN.toASCII`. Ruled on its
   not-applicable row (`--cpu` empty on a host that is not Linux): not a list item; Java's
   switch is fixed strings, port it as written. Root.
+- 2026-12-04, 01:02. The remote thread reports `--experimental_remote_output_service`
+  integrated (the `RemoteModule.setup` site ported; StartBuild's modified files feed the
+  dirty-output check through BatchStat; downloads become StageArtifacts; FinalizeBuild after
+  a successful start; `clean` sends Clean) and compared against the oracle with a local fake
+  service: 7 of 8 steps equal in requests, exit codes and ERROR lines; 963 tests of
+  blaze_remote pass. The eighth, an interrupted build, differs for a cause outside the
+  crate: Blaze leaves the command thread's interrupt bit set after an interrupted
+  evaluation where Java's InterruptedException clears it, so the next blocking call fails
+  (exit 37 against 8). To the server thread as the concrete case of its item B9, ahead of
+  its sites. Root refused the thread's stand-in for the output checker (empty where Java
+  gives TRUST_ALL): port as Java has it. The engine's deferring functions exist and compile
+  (`lookup_deferring`, `complete_deferred`, `has_deferred`, `keep_going`,
+  `set_fetch_informees`); the ordinary lookup is unchanged and the tree is not slower on re2
+  (median 11.0 s against 11.2 s for checkpoint 54). The configuration thread writes P1-1's
+  callers and the analysis thread the semaphore against them. Root.
