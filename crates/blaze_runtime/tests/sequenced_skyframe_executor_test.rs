@@ -187,8 +187,9 @@ fn test_change_directory() {
 // is used. This saves about 10% of the memory during execution.
 // PORT: Java gets the configured target with `getConfiguredTargetForTesting` and clears the
 // executor's graph; here a `cquery` analyzes it on the kept graph, whose value is read
-// and cleared. `GcFinalization.awaitClear(ref)` is the weak reference of the `Arc` inside the
-// configured target becoming dead.
+// and cleared with the free function behind `SkyframeExecutor::clear_analysis_cache`.
+// `GcFinalization.awaitClear(ref)` is the weak reference of the `Arc` inside the configured
+// target becoming dead.
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java:297 SequencedSkyframeExecutorTest.testClearAnalysisCache
 #[test]
 fn test_clear_analysis_cache() {
@@ -236,13 +237,16 @@ fn test_clear_analysis_cache() {
                 .is_some_and(|v| v.is_cleared())
         })
         .count();
-    let after_clear = reference.strong_count();
+    // The fixture keeps the last command's `BuildResultListener` (Java's test has none: it
+    // analyzes without a command), which holds the analyzed target; the next command replaces
+    // it. `version` neither analyzes nor touches the graph (which this test must not hold while
+    // a command runs).
     drop(evaluator);
-    t.dispatch(&["clean"]);
+    t.dispatch(&["version"]);
     assert!(
         reference.upgrade().is_none(),
-        "the configured target is still alive: {after_clear} strong references after the clear \
-         ({cleared_values} cleared values), {} after `clean`",
+        "the configured target is still alive: {} strong references ({cleared_values} cleared \
+         values)",
         reference.strong_count()
     );
 }

@@ -51,12 +51,13 @@ pub fn set_platform_memory_bean(bean: Arc<dyn MemoryMXBean>) {
     let _ = PLATFORM_MEMORY_BEAN.set(bean);
 }
 
-/// `ManagementFactory.getMemoryMXBean()`.
+/// `ManagementFactory.getMemoryMXBean()`: the bean `BlazeRuntime` installs at startup (before
+/// any command can mark a profile phase), or the one a test installs.
 fn platform_memory_bean() -> Arc<dyn MemoryMXBean> {
-    match PLATFORM_MEMORY_BEAN.get() {
-        Some(bean) => bean.clone(),
-        None => crate::unported!("ManagementFactory.getMemoryMXBean (no process memory bean set)"),
-    }
+    PLATFORM_MEMORY_BEAN
+        .get()
+        .expect("the platform memory bean is installed at startup (set_platform_memory_bean)")
+        .clone()
 }
 
 /// `MemoryProfiler.Sleeper`.

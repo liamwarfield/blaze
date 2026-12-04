@@ -13,14 +13,13 @@
 
 use std::collections::HashMap;
 
-use blaze_collect::command_line_item::{ExceptionlessMapFn, MapFn, MapFnError};
 use blaze_vfs::PathFragment;
 
 use crate::actions::action::{Action, InputMetadataProvider};
 use crate::actions::artifact::Artifact;
 use crate::actions::artifact_root::ArtifactRoot;
 use crate::actions::command_line::{ArgChunk, SimpleArgChunk};
-use crate::actions::path_mapper::{FileRoot, MappedArtifactRoot, PathMapper};
+use crate::actions::path_mapper::{FileRoot, MappedArtifactRoot, PathMapper, PathMapperMapFn};
 
 // Java: com/google/devtools/build/lib/analysis/actions/StrippingPathMapper.java:88 StrippingPathMapper.GUID
 pub const GUID: &str = "8eb2ad5a-85d4-435b-858f-5c192e91997d";
@@ -39,33 +38,6 @@ pub struct StrippingPathMapper {
     output_artifact_root: ArtifactRoot,
     stripped_output_artifact_root: MappedArtifactRoot,
 }
-
-/// `structuredArgStripper`: strips the configuration prefix from a `String`; any other object
-/// expands as `CommandLineItem.expandToCommandLine(object)`.
-///
-/// PORT: the Rust `PathMapper::get_map_fn` is typed over artifacts (an artifact expands to its
-/// unmapped exec path, as Java's `expandToCommandLine`); for a string value
-/// `custom_command_line` recognises this map fn and calls the path mapper's `map_heuristically`,
-/// which is Java's `argStripper.strip`.
-// Java: com/google/devtools/build/lib/analysis/actions/StrippingPathMapper.java:101 StrippingPathMapper.<init>
-pub struct StructuredArgStripper;
-
-/// The [`StructuredArgStripper`] instance.
-pub static STRUCTURED_ARG_STRIPPER: StructuredArgStripper = StructuredArgStripper;
-
-impl MapFn<Artifact> for StructuredArgStripper {
-    fn expand_to_command_line(
-        &self,
-        object: &Artifact,
-        args: &mut dyn FnMut(&str),
-    ) -> Result<(), MapFnError> {
-        // args.accept(CommandLineItem.expandToCommandLine(object))
-        args(object.get_exec_path_string());
-        Ok(())
-    }
-}
-
-impl ExceptionlessMapFn<Artifact> for StructuredArgStripper {}
 
 impl StrippingPathMapper {
     // Java: com/google/devtools/build/lib/analysis/actions/StrippingPathMapper.java:101 StrippingPathMapper.<init>
@@ -209,13 +181,13 @@ impl PathMapper for StrippingPathMapper {
     }
 
     // Java: com/google/devtools/build/lib/analysis/actions/StrippingPathMapper.java:204 StrippingPathMapper.getMapFn
-    fn get_map_fn(&self, previous_flag: Option<&str>) -> &'static dyn ExceptionlessMapFn<Artifact> {
+    fn get_map_fn(&self, previous_flag: Option<&str>) -> PathMapperMapFn {
         if self.is_java_action
             && (previous_flag == Some("--javacopts") || previous_flag == Some("--resources"))
         {
-            return &STRUCTURED_ARG_STRIPPER;
+            return PathMapperMapFn::StructuredArgStripper;
         }
-        &blaze_collect::command_line_item::DEFAULT
+        PathMapperMapFn::Default
     }
 
     // Java: com/google/devtools/build/lib/analysis/actions/StrippingPathMapper.java:215 StrippingPathMapper.mapHeuristically

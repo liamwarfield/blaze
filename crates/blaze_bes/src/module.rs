@@ -358,7 +358,17 @@ pub fn create_bes_transport(
         });
     }
 
-    // PORT: skipped, logging: BuildEventServiceModule.logIds
+    // logIds()
+    // Java: com/google/devtools/build/lib/buildeventservice/BuildEventServiceModule.java:729 BuildEventServiceModule.logIds
+    blaze_util::server_logger::info(
+        "com.google.devtools.build.lib.buildeventservice.BuildEventServiceModule",
+        "logIds",
+        &format!(
+            "Streaming Build Event Protocol to '{}' with build_request_id: '{}' and \
+             invocation_id: '{}'",
+            env.bes_options.bes_backend, env.build_request_id, env.invocation_id
+        ),
+    );
     // The connectivity status (ConnectivityStatusProvider) is always OK in Bazel.
 
     let bes_client: Arc<dyn BuildEventServiceClient> =

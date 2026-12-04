@@ -364,6 +364,18 @@ pub(crate) fn is_sane_analysis_exception(exception: &(dyn std::error::Error + 's
     )
 }
 
+/// `exception instanceof ActionConflictException`: the conflict of an exception of any of the
+/// classes [`classify`] recognises as one (a bare `ActionConflictException`, or the cause the
+/// configured-target, aspect and top-level aspect functions wrap).
+pub(crate) fn action_conflict_of<'a>(
+    exception: &'a (dyn std::error::Error + 'static),
+) -> Option<&'a ActionConflictException> {
+    match classify(exception) {
+        AnalysisException::ActionConflict(e) => Some(e),
+        _ => None,
+    }
+}
+
 /// The aspect key of an `ActionConflictException` (`ace.getAspectKey()`): the key
 /// `ActionConflictException.withAspectKeyInfo` attached.
 fn aspect_key_of_action_conflict(

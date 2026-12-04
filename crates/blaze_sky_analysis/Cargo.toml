@@ -33,6 +33,7 @@ parking_lot.workspace = true
 once_cell.workspace = true
 hex.workspace = true
 blaze_analysis = { path = "../blaze_analysis" }
+blaze_shell = { path = "../blaze_shell" }
 blaze_rules = { path = "../blaze_rules" }
 blaze_sky_loading = { path = "../blaze_sky_loading" }
 blaze_bzlmod = { path = "../blaze_bzlmod" }

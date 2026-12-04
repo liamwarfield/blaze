@@ -346,4 +346,4 @@ impl WorkspaceRuleEvent {
     }
 }
 
-// PORT: skipped, debug text of the proto (only Java's logging calls it): WorkspaceRuleEvent.logMessage
+// PORT: skipped, dead at the pin (no caller in src/main/java): WorkspaceRuleEvent.logMessage

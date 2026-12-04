@@ -5,6 +5,7 @@ pub mod binary_file_write_action;
 pub mod build_info_file_write_action;
 pub mod custom_command_line;
 pub mod file_write_action;
+pub mod java_formatter;
 pub mod lazy_write_nested_set_of_tuple_action;
 pub mod lazy_write_paths_file_action;
 pub mod parameter_file_write_action;

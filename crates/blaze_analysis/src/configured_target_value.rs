@@ -32,6 +32,10 @@ pub struct ConfiguredTargetValue {
     >,
     /// The target this value configures (`None` only for targets created without one).
     target: Option<Target>,
+    /// Whether Java's value is a `RuleConfiguredTargetValue` (the configured target is a
+    /// `RuleConfiguredTarget`) rather than a `NonRuleConfiguredTargetValue`; kept for `toString`
+    /// after `clear(true)`.
+    is_rule_configured_target_value: bool,
 }
 
 impl Clone for ConfiguredTargetValue {
@@ -41,6 +45,7 @@ impl Clone for ConfiguredTargetValue {
             actions: self.actions.clone(),
             transitive_packages: parking_lot::RwLock::new(self.transitive_packages.read().clone()),
             target: self.target.clone(),
+            is_rule_configured_target_value: self.is_rule_configured_target_value,
         }
     }
 }
@@ -66,11 +71,15 @@ impl ConfiguredTargetValue {
         >,
         target: Option<Target>,
     ) -> Self {
+        // Java: com/google/devtools/build/lib/skyframe/ConfiguredTargetFunction.java:513 ConfiguredTargetFunction.createConfiguredTarget
+        let is_rule_configured_target_value =
+            matches!(configured_target, ConfiguredTarget::Rule(_));
         ConfiguredTargetValue {
             configured_target: parking_lot::RwLock::new(Some(configured_target)),
             actions,
             transitive_packages: parking_lot::RwLock::new(transitive_packages),
             target,
+            is_rule_configured_target_value,
         }
     }
 
@@ -129,5 +138,41 @@ impl ConfiguredTargetValue {
 
     pub fn get_target(&self) -> Option<&Target> {
         self.target.as_ref()
+    }
+}
+
+/// Registers the value's `debugPrint` for `blaze dump --skyframe=value` (Java's `toString`).
+pub fn register_debug_print() {
+    blaze_skyframe::dump::register_to_string::<ConfiguredTargetValue>(
+        configured_target_value_to_string,
+    );
+}
+
+/// Java builds a `RuleConfiguredTargetValue` for a `RuleConfiguredTarget` and a
+/// `NonRuleConfiguredTargetValue` for every other configured target
+/// (`ConfiguredTargetFunction.java:513-540`, `IncompatibleTargetChecker.java:359`); each prints
+/// with `MoreObjects.toStringHelper`.
+// Java: com/google/devtools/build/lib/skyframe/RuleConfiguredTargetValue.java:51 RuleConfiguredTargetValue.toString
+// Java: com/google/devtools/build/lib/skyframe/NonRuleConfiguredTargetValue.java:68 NonRuleConfiguredTargetValue.toString
+fn configured_target_value_to_string(value: &ConfiguredTargetValue) -> String {
+    let configured_target = value.get_configured_target_or_null();
+    // `getConfiguredTarget()` is null after `clear(true)`; `toStringHelper` prints "null".
+    let configured_target_string = match &configured_target {
+        Some(ct) => crate::configuredtargets::configured_target_to_string(ct),
+        None => "null".to_string(),
+    };
+    if value.is_rule_configured_target_value {
+        format!(
+            "RuleConfiguredTargetValue{{actions=[{}], configuredTarget={}}}",
+            value
+                .actions
+                .iter()
+                .map(|a| a.to_string_java())
+                .collect::<Vec<_>>()
+                .join(", "),
+            configured_target_string
+        )
+    } else {
+        format!("NonRuleConfiguredTargetValue{{configuredTarget={configured_target_string}}}")
     }
 }

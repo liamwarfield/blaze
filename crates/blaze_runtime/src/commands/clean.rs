@@ -213,9 +213,24 @@ impl CleanCommand {
         r#async: bool,
         symlink_prefix: &str,
     ) -> Result<BlazeCommandResult, CleanError> {
-        // `env.getOutputService().clean()`: both output services Bazel can have here do nothing
-        // (LocalOutputService.clean, RemoteOutputService.clean).
+        // `env.getOutputService().clean()`: the LocalOutputService and the RemoteOutputService do
+        // nothing (LocalOutputService.clean, RemoteOutputService.clean); the BazelOutputService
+        // of --experimental_remote_output_service sends Clean.
         // Java: com/google/devtools/build/lib/remote/RemoteOutputService.java:209 RemoteOutputService.clean
+        // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:733 BazelOutputService.clean
+        if let Some(output_service) =
+            crate::commands::build::build_remote::dispatcher_bazel_output_service()
+        {
+            match output_service.clean() {
+                Ok(()) => {}
+                Err(e) => {
+                    return Err(CleanError::Clean(CleanException::new(
+                        Code::OutputServiceCleanFailure,
+                        e.message,
+                    )));
+                }
+            }
+        }
 
         if let Err(e) = env.get_blaze_workspace().clear_caches() {
             return Err(CleanError::Clean(CleanException::new(

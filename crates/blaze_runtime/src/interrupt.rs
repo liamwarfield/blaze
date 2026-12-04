@@ -211,11 +211,11 @@ pub fn capture_sigint() -> InterruptSignalHandler {
     // AtomicInteger numInterrupts
     let mut num_interrupts = 0;
     InterruptSignalHandler::new(move |handler| {
-        // PORT: Java's log site is the handler lambda inside captureSigint, whose synthetic
-        // method name the JVM chooses; the record names the enclosing method.
+        // The log site is `run()` of the anonymous InterruptSignalHandler, the class
+        // BlazeRuntime$2 of the pinned server jar (javap of A-server.jar).
         blaze_util::server_logger::info(
-            "com.google.devtools.build.lib.runtime.BlazeRuntime",
-            "captureSigint",
+            "com.google.devtools.build.lib.runtime.BlazeRuntime$2",
+            "run",
             "User interrupt",
         );
         OutErr::system_out_err().print_err_ln("Bazel received an interrupt");
@@ -224,8 +224,8 @@ pub fn capture_sigint() -> InterruptSignalHandler {
         num_interrupts += 1;
         if num_interrupts == 2 {
             blaze_util::server_logger::warning(
-                "com.google.devtools.build.lib.runtime.BlazeRuntime",
-                "captureSigint",
+                "com.google.devtools.build.lib.runtime.BlazeRuntime$2",
+                "run",
                 "Second --batch interrupt: Reverting to JVM SIGINT handler",
                 None,
             );

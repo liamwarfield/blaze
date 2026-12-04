@@ -733,6 +733,7 @@ impl AbstractFileWriteAction for CopyWithoutCachingAction {
     // Java: com/google/devtools/build/lib/rules/python/PyBuiltins.java:318 CopyWithoutCachingAction.newDeterministicWriter
     fn new_deterministic_writer(
         &self,
+        _ctx: Option<&dyn blaze_actions::analysis::actions::abstract_file_write_action::FileWriteExecutionContext>,
     ) -> Result<Box<dyn DeterministicWriter + '_>, NewDeterministicWriterError> {
         // Java: out -> ctx.getInputPath(getPrimaryInput()).getInputStream().transferTo(out);
         // needs the ActionExecutionContext. Not reached: this action's `execute` (below) builds
@@ -757,7 +758,7 @@ impl blaze_exec::actions::ExecutableAction for CopyWithoutCachingAction {
         blaze_exec::analysis::actions::abstract_file_write_action::execute_file_write(
             self,
             ctx,
-            || {
+            |_ctx| {
                 // Java: com/google/devtools/build/lib/rules/python/PyBuiltins.java:318 CopyWithoutCachingAction.newDeterministicWriter
                 // out -> ctx.getInputPath(getPrimaryInput()).getInputStream().transferTo(out)
                 let primary_input = self.primary_input();

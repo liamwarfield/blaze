@@ -521,8 +521,14 @@ impl fmt::Debug for TopLevelAspectsKey {
 }
 
 impl fmt::Display for TopLevelAspectsKey {
+    /// Java's `toString`: the class does not override it, so `Object.toString` (the accepted
+    /// identity-hash stand-in, from the shared key's address).
+    // Java: com/google/devtools/build/lib/skyframe/AspectKeyCreator.java:313 AspectKeyCreator.TopLevelAspectsKey
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(self, f)
+        f.write_str(&crate::java_hash_codes::object_to_string(
+            "com.google.devtools.build.lib.skyframe.AspectKeyCreator$TopLevelAspectsKey",
+            &*self.0,
+        ))
     }
 }
 
@@ -702,6 +708,25 @@ impl LoadAspectsValue {
     pub fn get_aspects(&self) -> &[Aspect] {
         &self.aspects
     }
+}
+
+/// Registers the `debugPrint` of LOAD_ASPECTS and TOP_LEVEL_ASPECTS values. Neither Java class
+/// overrides `toString`, so both print `Object.toString` (the accepted identity-hash stand-in).
+// Java: com/google/devtools/build/lib/skyframe/LoadAspectsValue.java:25 LoadAspectsValue
+// Java: com/google/devtools/build/lib/skyframe/TopLevelAspectsValue.java:30 TopLevelAspectsValue
+pub fn register_debug_prints() {
+    blaze_skyframe::dump::register_to_string::<LoadAspectsValue>(|v| {
+        crate::java_hash_codes::object_to_string(
+            "com.google.devtools.build.lib.skyframe.LoadAspectsValue",
+            v,
+        )
+    });
+    blaze_skyframe::dump::register_to_string::<TopLevelAspectsValue>(|v| {
+        crate::java_hash_codes::object_to_string(
+            "com.google.devtools.build.lib.skyframe.TopLevelAspectsValue",
+            v,
+        )
+    });
 }
 
 impl fmt::Debug for LoadAspectsValue {

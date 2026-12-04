@@ -1,6 +1,7 @@
 # The persistent server as Blaze's default mode
 
-Preparation for root's decision (2026-12-03): what still depends on the opt-in
+Preparation for root's decision (2026-12-03, brought up to date the same evening): what still
+depends on the opt-in
 (`BLAZE_SERVER_MODE=daemon`), the known behaviour differences between Blaze's server and Bazel's,
 and the one-line flip with its guard. The flip itself waits for root and for the
 incremental-builds review.
@@ -117,8 +118,32 @@ SIGQUIT dump frames) are not repeated.
 | B5 | `IncludeScanningModule$IncludeScannerLifecycleManager.executorCreated` record and the `SwigIncludeScanningContext` registration (26 against 28 `ModuleActionContextRegistry` records per session). | lib/includescanning/IncludeScanningModule.java | The execution thread (assigned). |
 | B6 | Thread names: the kernel cuts Blaze's thread names to 15 bytes (`Signal Dispatch`), and the main thread is named after the binary (`blaze-bin`) where Java's is `main`; visible in the SIGQUIT dump and `/proc`. | (JVM) | Declare, or name the main thread `main` at server start (`prctl(PR_SET_NAME)`). |
 | B7 | The three client_test functions ignored in the Rust tests (2a) are covered only by the upstream suite. | client_test.sh:465, :498, :286 | Port them on the daemon in `client_test.rs`. |
+| B8 | A server that halts on a crash: the client prints "Server terminated abruptly (error code: 14, error message: '<transport text>', ...)" with exit 37 on both sides; the transport text is grpc-c++'s for how the socket ended. The JVM halts with unread client bytes in its socket (an RST: 'recvmsg:Connection reset by peer'); Blaze's server has read everything (a FIN: 'Socket closed'). A SIGKILL during a command gives 'Socket closed' on both sides. | blaze.cc:2156; grpc-c++ transport | Declare (the text names the TCP close, not Bazel's behaviour). The client maps both closes to grpc-c++'s texts (`command_server.rs`). |
+| B9 | After an interrupted command, Java's thread interrupt status has been consumed by the `InterruptedException` (the finalizations evaluate normally); Blaze's evaluator keeps its flag until `clear_interrupt`, which nothing in the command lifecycle calls. `getConfiguration` (the convenience symlinks) is ported with `callUninterruptibly`; the other finalizations are not yet checked. | Uninterruptibles.java:30; ExecutionTool's `finally`; BuildTool.stopRequest | In progress (server-5): port where Java consumes the status, with an oracle case (a build interrupted in an action, then the symlinks and the next command). |
 
-Checked equal on 2026-12-03 (five-command session and probes, binary blaze-rel of tree
+Checked equal on 2026-12-03, evening (binary blaze-rel of tree 2afb6ae9 plus uncommitted work):
+- A server crash in three cases, the server-side half of the client item (`probe-crash.sh`,
+  `probe-crash1.sh`):
+  - a crash in a command (a second command after a `--starlark_cpu_profile` file error, "Profiler
+    already active", thrown before the dispatcher's `try`): the server halts, and the client
+    prints "Server terminated abruptly", exit 37 (transport text: B8);
+  - SIGKILL during a command: the same, 'Socket closed', exit 37;
+  - SIGKILL while idle, then a command: a new server starts silently, exit 0.
+
+  The port: the dispatcher catches a crash only inside `execExclusively`'s `try`
+  (BlazeCommandDispatcher.java:486). An earlier one halts through the command thread's
+  uncaught-exception handler, and the gRPC observer of a dying command thread no longer ends its
+  stream with OK.
+- A crash inside the `try` before the UI is set up (the remote thread's `gauth-probe` gdch case):
+  only the server-start line and exit 37 on both sides. The port: `RemoteModule.beforeCommand`
+  now runs in the dispatcher's module loop, as in Java, so its "Invocation ID" event and the
+  crash report do not reach the client. The crash's failure detail names the Java exception class
+  ("java.lang.NullPointerException", "java.lang.IllegalStateException").
+- Where execution is set up (L-1 of review 2026-12-03-server-lifetimes-steps, `probe-l1.sh`):
+  the java.log records of the registries, the action cache and the output check, command by
+  command, `--nobuild` and a loading failure included.
+
+Checked equal earlier on 2026-12-03 (five-command session and probes, binary blaze-rel of tree
 940b36ad plus uncommitted work): action cache loaded once per server and cleared by `clean`;
 the sandbox tree deleter per server (`setThreads` after every command, one `shutdown` at server
 shutdown; "Finishing 3 pending" on both sides from the same start state); `info` scans before
@@ -136,4 +161,7 @@ every command of a server.
 3. The incremental-builds review (three blocking findings) — root's condition.
 4. Root's decision on the referee and gate baselines (server-mode recordings).
 
-Not blockers (declare or follow up): B2, B3, B6, B7; B4 and B5 belong to other threads.
+5. B9: the interrupt status after an interrupted command (server-5, in progress). With one process
+   per command no later command shares the evaluator, so only server mode can see it.
+
+Not blockers (declare or follow up): B2, B3, B6, B7, B8; B4 and B5 belong to other threads.

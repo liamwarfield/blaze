@@ -649,7 +649,6 @@ impl Postable for CachedActionEvent {}
 // PORT: skipped, the only ImportantOutputHandler of Bazel (RemoteImportantOutputHandler) does nothing for a large stdout/stderr (LostImportantOutputHandlerModule is a test module): SkyframeActionExecutor.informImportantOutputHandlerIfNecessary
 // PORT: skipped, no reader at the pin outside the executor: SkyframeActionExecutor.getOutputService SkyframeActionExecutor.getActionInputPrefetcher
 // PORT: skipped, the target completion reads --experimental_publish_target_summary from the BEP options itself (blaze_runtime commands/bep.rs): SkyframeActionExecutor.publishTargetSummaries
-// PORT: skipped, the output metadata store digests through the file system: OutputService.getXattrProvider(syscallCache) is the syscall cache, whose getFastDigest is XattrProvider's default, the path's own (DefaultSyscallCache and SingleFileSystemSyscallCache do not override it; UnixFileSystem reads --unix_digest_hash_attribute_name): SkyframeActionExecutor.getXattrProvider
 pub struct SkyframeActionExecutor {
     /// The artifact metrics of the build (`BuildMetrics.artifactMetrics`).
     artifact_metrics: crate::metadata_consumer_for_metrics::ArtifactMetricsConsumers,
@@ -1552,7 +1551,27 @@ impl SkyframeActionExecutor {
         );
         store.action_file_system = self.create_action_file_system(input_metadata);
         store.tsgm = self.tsgm.get().cloned();
+        store.xattr_provider = self.get_xattr_provider();
         store
+    }
+
+    /// `getXattrProvider()`: `outputService.getXattrProvider(syscallCache)`, the module's output
+    /// service (registered as the context `Arc<dyn ModuleOutputService>`) when the command has
+    /// one; `None` is the syscall cache (the path's own fast digest).
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:458 SkyframeActionExecutor.getXattrProvider
+    pub fn get_xattr_provider(&self) -> Option<Arc<dyn blaze_vfs::syscall_cache::XattrProvider>> {
+        type Service = Arc<dyn blaze_exec::exec::module_output_service::ModuleOutputService>;
+        self.prepared()
+            .contexts
+            .get_any(TypeId::of::<Service>())
+            .and_then(|c| c.downcast::<Service>().ok())
+            .map(|service| {
+                Arc::new(
+                    blaze_exec::exec::module_output_service::ModuleOutputServiceXattrProvider(
+                        (*service).clone(),
+                    ),
+                ) as Arc<dyn blaze_vfs::syscall_cache::XattrProvider>
+            })
     }
 
     /// `outputService.getOutputChecker()`: the remote module's checker, or `TRUST_LOCAL_ONLY`.
@@ -3388,6 +3407,10 @@ pub struct ActionOutputMetadataStore {
     action_file_system: Option<Arc<RemoteActionFileSystem>>,
     /// Java's `tsgm` (the command's `TimestampGranularityMonitor`); `None` outside a command.
     tsgm: Option<Arc<TimestampGranularityMonitor>>,
+    /// Java's `xattrProvider` (`SkyframeActionExecutor.getXattrProvider()`,
+    /// `outputService.getXattrProvider(syscallCache)`): the module's output service when the
+    /// command has one; `None` is the syscall cache, whose fast digest is the path's own.
+    xattr_provider: Option<Arc<dyn blaze_vfs::syscall_cache::XattrProvider>>,
 }
 
 impl ActionOutputMetadataStore {
@@ -3407,6 +3430,7 @@ impl ActionOutputMetadataStore {
             tree_artifact_data: Mutex::new(HashMap::new()),
             action_file_system: None,
             tsgm: None,
+            xattr_provider: None,
         }
     }
 
@@ -3667,6 +3691,7 @@ impl ActionOutputMetadataStore {
         let stat_and_value = file_artifact_value_from_artifact(
             artifact,
             self.action_file_system.as_ref(),
+            self.xattr_provider.as_deref(),
             // artifact.isConstantMetadata() ? null : tsgm
             if artifact.is_constant_metadata() {
                 None
@@ -3830,6 +3855,7 @@ fn stat_if_found_with_metadata(
 fn file_artifact_value_from_artifact(
     artifact: &Artifact,
     action_file_system: Option<&Arc<RemoteActionFileSystem>>,
+    xattr_provider: Option<&dyn blaze_vfs::syscall_cache::XattrProvider>,
     tsgm: Option<&TimestampGranularityMonitor>,
 ) -> std::io::Result<FileArtifactStatAndValue> {
     check_state!(
@@ -3865,8 +3891,12 @@ fn file_artifact_value_from_artifact(
         .as_ref()
         .is_some_and(|s| s.status.is_symbolic_link())
     {
-        let file_artifact_value =
-            file_artifact_value_from_stat(&path_no_follow, stat_no_follow.as_ref(), tsgm)?;
+        let file_artifact_value = file_artifact_value_from_stat(
+            &path_no_follow,
+            stat_no_follow.as_ref(),
+            xattr_provider,
+            tsgm,
+        )?;
         return Ok(FileArtifactStatAndValue {
             path_no_follow,
             real_path: None,
@@ -3889,7 +3919,7 @@ fn file_artifact_value_from_artifact(
     // and is a source file (since changes to those are checked separately).
     let real_stat = stat_if_found_with_metadata(&real_path, Symlinks::Nofollow)?;
     let mut file_artifact_value =
-        file_artifact_value_from_stat(&real_path, real_stat.as_ref(), tsgm)?;
+        file_artifact_value_from_stat(&real_path, real_stat.as_ref(), xattr_provider, tsgm)?;
 
     // If the artifact was materialized in the filesystem as as symlink to another artifact, record
     // the real path in the metadata so that it can be recreated as such later.
@@ -3915,21 +3945,103 @@ fn file_artifact_value_from_artifact(
 
 /// `ActionOutputMetadataStore.fileArtifactValueFromArtifact(artifact, null, xattrProvider, tsgm)`
 /// as `FilesystemValueChecker` calls it for an output of a kept `ACTION_EXECUTION` value (the
-/// identity path resolver: no action file system).
+/// identity path resolver: no action file system). `xattr_provider` is
+/// `xattrProviderOverrider.getXattrProvider(syscallCache)` (`None`: the syscall cache).
 // Java: com/google/devtools/build/lib/skyframe/ActionOutputMetadataStore.java:475 ActionOutputMetadataStore.fileArtifactValueFromArtifact
 pub(crate) fn file_artifact_value_for_output_check(
     artifact: &Artifact,
+    xattr_provider: Option<&dyn blaze_vfs::syscall_cache::XattrProvider>,
     tsgm: Option<&TimestampGranularityMonitor>,
 ) -> std::io::Result<FileArtifactValue> {
-    file_artifact_value_from_artifact(artifact, None, tsgm).map(|v| v.file_artifact_value)
+    file_artifact_value_from_artifact(artifact, None, xattr_provider, tsgm)
+        .map(|v| v.file_artifact_value)
 }
 
-/// `tryGetDigest(path, stat, xattrProvider)`: the stat carries no digest here, so the file
-/// system's fast digest (an extended attribute under `--unix_digest_hash_attribute_name`), or
-/// `None` when it has none or the file is not readable.
+/// `ActionOutputMetadataStore.fileArtifactValueFromArtifact(artifact, stat, xattrProvider, tsgm)`
+/// with the `FileStatusWithDigest` the output service's `BatchStat` gave for the artifact
+/// (`FilesystemValueChecker.batchStatJob`). Without one (`null`), the path is stat'ed locally
+/// ([`file_artifact_value_for_output_check`]).
+// Java: com/google/devtools/build/lib/skyframe/ActionOutputMetadataStore.java:475 ActionOutputMetadataStore.fileArtifactValueFromArtifact
+pub(crate) fn file_artifact_value_from_output_service_stat(
+    artifact: &Artifact,
+    stat_no_follow: Option<&blaze_exec::exec::module_output_service::OutputServiceFileStatus>,
+    xattr_provider: Option<&dyn blaze_vfs::syscall_cache::XattrProvider>,
+    tsgm: Option<&TimestampGranularityMonitor>,
+) -> std::io::Result<FileArtifactValue> {
+    use blaze_exec::exec::module_output_service::OutputServiceFileStatus;
+    check_state!(
+        !artifact.is_tree_artifact() && !artifact.is_runfiles_tree(),
+        "{}",
+        artifact
+    );
+    let Some(stat_no_follow) = stat_no_follow else {
+        // statNoFollow == null: FileStatusWithDigestAdapter.maybeAdapt(pathNoFollow
+        // .statIfFound(Symlinks.NOFOLLOW)).
+        return file_artifact_value_for_output_check(artifact, xattr_provider, tsgm);
+    };
+    let path_no_follow = artifact.get_path();
+    // If we expect a symlink, we can readlink it directly and handle errors appropriately - there
+    // is no need for the stat below.
+    if artifact.is_symlink() {
+        // Java: com/google/devtools/build/lib/actions/FileArtifactValue.java:394 FileArtifactValue.createForUnresolvedSymlink
+        return FileArtifactValue::create_for_unresolved_symlink(&path_no_follow);
+    }
+    match stat_no_follow {
+        // fileArtifactValueFromStat: a directory's mtime (0 for BazelOutputServiceDirectory).
+        OutputServiceFileStatus::Directory => {
+            Ok(FileArtifactValue::create_for_directory_with_mtime(0))
+        }
+        // FileStateValue.createWithStatNoFollow: a regular file (isSpecialFile() is false) whose
+        // stat has a digest (tryGetDigest takes `stat.getDigest()` first):
+        // RegularFileStateValueWithDigest(stat.getSize(), digest), then
+        // FileArtifactValue.createForNormalFile(digest, null, stat.getSize()).
+        // Java: com/google/devtools/build/lib/actions/FileStateValue.java:147 FileStateValue.createRegularFileStateValueFromPath
+        OutputServiceFileStatus::File { digest, size } => Ok(
+            FileArtifactValue::create_for_normal_file(Some(digest.clone()), None, *size),
+        ),
+        OutputServiceFileStatus::Symlink { .. } => {
+            // We use FileStatus#isSymbolicLink over Path#isSymbolicLink to avoid the unnecessary
+            // stat done by the latter. We need to protect against symlink cycles since
+            // ArtifactFileMetadata#value assumes it's dealing with a file that's not in a symlink
+            // cycle.
+            let real_path = path_no_follow.resolve_symbolic_links()?;
+            if real_path == path_no_follow {
+                return Err(std::io::Error::other("symlink cycle"));
+            }
+            let real_stat = stat_if_found_with_metadata(&real_path, Symlinks::Nofollow)?;
+            let mut file_artifact_value = file_artifact_value_from_stat(
+                &real_path,
+                real_stat.as_ref(),
+                xattr_provider,
+                tsgm,
+            )?;
+            if real_stat.as_ref().is_some_and(|s| s.metadata.is_some())
+                && file_artifact_value.get_resolved_path().is_none()
+            {
+                file_artifact_value = FileArtifactValue::create_from_existing_with_resolved_path(
+                    file_artifact_value,
+                    real_path.as_fragment().clone(),
+                );
+            }
+            Ok(file_artifact_value)
+        }
+    }
+}
+
+/// `tryGetDigest(path, stat, xattrProvider)`: the stat carries no digest here, so the
+/// `XattrProvider`'s fast digest (`None`: the syscall cache, whose fast digest is the file
+/// system's: an extended attribute under `--unix_digest_hash_attribute_name`), or `None` when
+/// it has none or the file is not readable.
 // Java: com/google/devtools/build/lib/actions/FileStateValue.java:189 FileStateValue.tryGetDigest
-fn try_get_digest(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
-    match path.get_fast_digest() {
+fn try_get_digest(
+    path: &Path,
+    xattr_provider: Option<&dyn blaze_vfs::syscall_cache::XattrProvider>,
+) -> std::io::Result<Option<Vec<u8>>> {
+    let fast_digest = match xattr_provider {
+        Some(xattr_provider) => xattr_provider.get_fast_digest(path),
+        None => path.get_fast_digest(),
+    };
+    match fast_digest {
         Ok(digest) => Ok(digest),
         Err(ioe) => {
             if !path.is_readable()? {
@@ -3944,6 +4056,7 @@ fn try_get_digest(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
 fn file_artifact_value_from_stat(
     path: &Path,
     stat: Option<&StatWithMetadata>,
+    xattr_provider: Option<&dyn blaze_vfs::syscall_cache::XattrProvider>,
     tsgm: Option<&TimestampGranularityMonitor>,
 ) -> std::io::Result<FileArtifactValue> {
     let Some(stat_with_metadata) = stat else {
@@ -3971,7 +4084,7 @@ fn file_artifact_value_from_stat(
         // has no digest.
         // Java: com/google/devtools/build/lib/actions/FileStateValue.java:147 FileStateValue.createRegularFileStateValueFromPath
         if !stat.is_special_file()
-            && let Some(digest) = try_get_digest(path).map_err(|e| {
+            && let Some(digest) = try_get_digest(path, xattr_provider).map_err(|e| {
                 // InconsistentFilesystemException
                 let error_message = format!("error '{e}'");
                 std::io::Error::other(format!(

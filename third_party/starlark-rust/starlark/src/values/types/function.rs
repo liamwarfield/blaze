@@ -170,6 +170,7 @@ impl<'v> StarlarkValue<'v> for NativeFunction {
         args: &Arguments<'v, '_>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> crate::Result<Value<'v>> {
+        java_disabled_named(&self.docs, args, &self.name, None, eval.heap())?; // BLAZE PATCH 0094
         self.function.invoke(eval, args).map_err(|e| { // BLAZE PATCH 0062
             java_argument_order(e, &self.docs, args, &self.name, None, eval.heap()) // BLAZE PATCH 0062
         }) // BLAZE PATCH 0062
@@ -429,6 +430,7 @@ where
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> crate::Result<Value<'v>> {
         let this = self.this.to_value(); // BLAZE PATCH 0062
+        java_disabled_named(&self.method.docs, args, &self.method.name, Some(this.get_type()), eval.heap())?; // BLAZE PATCH 0094
         self.method
             .function
             .invoke(eval, this, args)
@@ -514,6 +516,54 @@ impl JavaBindingError { // BLAZE PATCH 0089
     } // BLAZE PATCH 0089
 } // BLAZE PATCH 0089
 
+/// BLAZE PATCH 0094: Java raises "parameter 'P' is experimental / deprecated ..." while it adds
+/// the named argument (`ArgumentProcessor.addNamedArg`, BuiltinFunction.java:371), before the
+/// builtin runs: a call that names a parameter a semantics flag disables (explicitly or in
+/// `**kwargs`) gets Java's first argument error of the call before the builtin is invoked, as a
+/// binding error (so an enclosing assignment's `=` locates it, patch 0061). Calls without named
+/// arguments cost one test.
+#[inline]
+pub(crate) fn java_disabled_named<'v>( // BLAZE PATCH 0094
+    docs: &DocItem, // BLAZE PATCH 0094
+    args: &Arguments<'v, '_>, // BLAZE PATCH 0094
+    function: &str, // BLAZE PATCH 0094
+    receiver: Option<&str>, // BLAZE PATCH 0094
+    heap: Heap<'v>, // BLAZE PATCH 0094
+) -> crate::Result<()> { // BLAZE PATCH 0094
+    if args.0.names.names().is_empty() && args.0.kwargs.is_none() { // BLAZE PATCH 0094
+        return Ok(()); // BLAZE PATCH 0094
+    } // BLAZE PATCH 0094
+    java_disabled_named_slow(docs, args, function, receiver, heap) // BLAZE PATCH 0094
+} // BLAZE PATCH 0094
+
+fn java_disabled_named_slow<'v>( // BLAZE PATCH 0094
+    docs: &DocItem, // BLAZE PATCH 0094
+    args: &Arguments<'v, '_>, // BLAZE PATCH 0094
+    function: &str, // BLAZE PATCH 0094
+    receiver: Option<&str>, // BLAZE PATCH 0094
+    heap: Heap<'v>, // BLAZE PATCH 0094
+) -> crate::Result<()> { // BLAZE PATCH 0094
+    if !crate::values::unpack::java_param_flag_function(function) { // BLAZE PATCH 0094
+        return Ok(()); // BLAZE PATCH 0094
+    } // BLAZE PATCH 0094
+    let disabled = |name: &str| { // BLAZE PATCH 0094
+        crate::values::unpack::java_param_disabled(function, receiver, name).is_some() // BLAZE PATCH 0094
+    }; // BLAZE PATCH 0094
+    let mut named = args.0.names.names().iter().any(|(_, n)| disabled(n.as_str())); // BLAZE PATCH 0094
+    if !named { // BLAZE PATCH 0094
+        if let Some(dict) = args.0.kwargs.and_then(crate::values::dict::DictRef::from_value) { // BLAZE PATCH 0094
+            named = dict.keys().any(|k| k.unpack_str().is_some_and(disabled)); // BLAZE PATCH 0094
+        } // BLAZE PATCH 0094
+    } // BLAZE PATCH 0094
+    if !named { // BLAZE PATCH 0094
+        return Ok(()); // BLAZE PATCH 0094
+    } // BLAZE PATCH 0094
+    match java_builtin_binding(docs, args, function, receiver, heap, true) { // BLAZE PATCH 0094
+        Some(e) => Err(e.into_error()), // BLAZE PATCH 0094
+        None => Ok(()), // BLAZE PATCH 0094
+    } // BLAZE PATCH 0094
+} // BLAZE PATCH 0094
+
 /// BLAZE PATCH 0089: Java's argument processing of a builtin (`BuiltinFunction.ArgumentProcessor`
 /// `addPositionalArg` / `addNamedArg`, BuiltinFunction.java:309-385) over `args` in Java's order
 /// (positional, named, the elements of `*args`, the entries of `**kwargs`), from the builtin's
@@ -570,8 +620,16 @@ pub(crate) fn java_builtin_binding<'v>( // BLAZE PATCH 0089
             })) // BLAZE PATCH 0089
         }) // BLAZE PATCH 0089
     }; // BLAZE PATCH 0089
+    // BLAZE PATCH 0094: a parameter a semantics flag disables (`ParamDescriptor.isEnabled`).
+    let disabled = |p: &crate::docs::DocParam| { // BLAZE PATCH 0094
+        crate::values::unpack::java_param_disabled(function, receiver, &p.name) // BLAZE PATCH 0094
+    }; // BLAZE PATCH 0094
     // Java: BuiltinFunction.java:309 ArgumentProcessor.addPositionalArg
     let mut add_positional = |v: Value<'v>, filled: &mut Vec<String>| -> Option<JavaBindingError> { // BLAZE PATCH 0089
+        // getNextEnabledPositionalParam: a disabled parameter is skipped, as if not present.
+        while positional.get(next_positional).is_some_and(|p| disabled(p).is_some()) { // BLAZE PATCH 0094
+            next_positional += 1; // BLAZE PATCH 0094
+        } // BLAZE PATCH 0094
         let p = positional.get(next_positional)?; // BLAZE PATCH 0089
         next_positional += 1; // BLAZE PATCH 0089
         if let Some(e) = check(p, v) { // BLAZE PATCH 0089
@@ -608,6 +666,12 @@ pub(crate) fn java_builtin_binding<'v>( // BLAZE PATCH 0089
             } // BLAZE PATCH 0089
             return spill(spilled); // BLAZE PATCH 0089
         } // BLAZE PATCH 0089
+        // Java: BuiltinFunction.java:371 (disabled?)
+        if let Some(phrase) = disabled(p) { // BLAZE PATCH 0094
+            return Some(JavaBindingError::Structural(format!( // BLAZE PATCH 0094
+                "in call to {function}(), parameter '{name}' is {phrase}" // BLAZE PATCH 0094
+            ))); // BLAZE PATCH 0094
+        } // BLAZE PATCH 0094
         if let Some(e) = check(p, v) { // BLAZE PATCH 0089
             return Some(e); // BLAZE PATCH 0089
         } // BLAZE PATCH 0089

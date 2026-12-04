@@ -1,14 +1,14 @@
 //! Port of `src/test/java/com/google/devtools/build/skyframe/StateMachineTest.java`.
 //!
 //! PORT: Java drives the machine in a `SkyFunction` whose `SkyKeyComputeState` keeps the driver
-//! across Skyframe restarts, and counts the restarts. Blaze's evaluator blocks (no restarts, no
-//! compute state): the function drives its machine to the end in one run. In a fresh graph Java
-//! restarts once per round of lookups (each round requests keys that are not done yet), so the
-//! tests count the driver's rounds (its grouped requests) where Java counts restarts. Tests that
-//! observe the restart mechanics themselves (a key primed by a first run, the state dropped in
-//! error bubbling, a graph where some values are already done) are ignored with their reason.
-//! Java's `rootKeySkipsBatchPrefetch` parameter selects a key that skips the batch prefetch of a
-//! restart; without restarts both keys behave alike, and the tests use the plain key.
+//! across Skyframe restarts, and counts the restarts. Blaze's function is one compute call: the
+//! driver's lookups defer the keys that are not done (`Environment::lookup_deferring`), and where
+//! Java's function returns null and is restarted, [`as_java_function`] completes the deferred deps
+//! (`Environment::complete_deferred`) and runs the function's body again with the same state. A
+//! run of the body that returns null is a restart, as in Java. Java's `rootKeySkipsBatchPrefetch`
+//! parameter selects a key that skips the batch prefetch of a restart; the restart here delivers
+//! the previously requested deps without a prefetch, so both keys behave alike, and the tests use
+//! the plain key.
 
 use super::*;
 use crate::state::{
@@ -64,65 +64,60 @@ impl SkyValueSink {
     }
 }
 
-/// Counts the rounds of grouped requests a driver makes (Java: the restarts of a fresh graph).
-struct CountingEnv<'e, 'a> {
-    env: &'e mut Environment<'a>,
-    rounds: &'e AtomicUsize,
-}
-
-impl LookupEnvironment for CountingEnv<'_, '_> {
-    fn look_up_one(
-        &mut self,
-        key: &SkyKey,
-        callback: &mut dyn QueryDepCallback,
-    ) -> Result<bool, Interrupted> {
-        self.rounds.fetch_add(1, Ordering::SeqCst);
-        self.env.look_up_one(key, callback)
-    }
-    fn look_up_batch(
-        &mut self,
-        keys: &[SkyKey],
-        callbacks: &mut dyn BatchCallback,
-    ) -> Result<Vec<bool>, Interrupted> {
-        self.rounds.fetch_add(1, Ordering::SeqCst);
-        self.env.look_up_batch(keys, callbacks)
-    }
-    fn look_up_previously_requested(
-        &mut self,
-        keys: &[SkyKey],
-        callbacks: &mut dyn BatchCallback,
-    ) -> Result<Vec<bool>, Interrupted> {
-        self.env.look_up_previously_requested(keys, callbacks)
+/// Runs `body` as Java runs a `SkyFunction` with compute state: `body` is one run of the
+/// function (its state lives outside it); when it returns null, or throws with keep_going, while
+/// deps it requested are deferred, the deferred deps are completed (Java: the function is restarted
+/// when they are done) and it runs again. A dep in error without keep_going, or in a cycle (Java's
+/// `depErrorKey`), ends the run with the body's result: Java does not restart the function then
+/// (error bubbling).
+fn as_java_function<T>(
+    env: &mut Environment<'_>,
+    mut body: impl FnMut(&mut Environment<'_>) -> Result<Option<T>, ComputeError>,
+) -> Result<Option<T>, ComputeError> {
+    loop {
+        let result = body(env);
+        let restart = match &result {
+            Ok(None) => true,
+            Err(ComputeError::Exception(_)) => env.keep_going(),
+            _ => false,
+        };
+        if !(restart && env.has_deferred()) {
+            return result;
+        }
+        if env.has_dep_error_key() {
+            // A dep in error or in a cycle without keep_going: Java's function is not restarted
+            // and its undone deps are not enqueued.
+            return result;
+        }
+        env.complete_deferred().map_err(ComputeError::Interrupted)?;
+        if env.values_missing() {
+            return Ok(None);
+        }
     }
 }
 
 type Factory = Arc<dyn Fn() -> Box<dyn StateMachine<'static>> + Send + Sync>;
 
 /// `defineRootMachine`: the function of "root" drives the machine and has value DONE. Returns
-/// the rounds of its first run (Java: the restart count).
+/// the restart count (the runs that returned null).
 fn define_root_machine(tester: &Tester, factory: Factory) -> Arc<AtomicUsize> {
-    let rounds = Arc::new(AtomicUsize::new(0));
-    let first_run_rounds = rounds.clone();
-    let runs = Arc::new(AtomicUsize::new(0));
+    let restart_count = Arc::new(AtomicUsize::new(0));
+    let count = restart_count.clone();
     tester.set_builder("root", move |_, env| {
-        let run = runs.fetch_add(1, Ordering::SeqCst);
-        let counter = AtomicUsize::new(0);
+        // Java: env.getState(() -> new StateMachineWrapper(rootMachineSupplier.get())).
         let mut driver = Driver::new(factory());
-        let done = driver
-            .drive(&mut CountingEnv {
-                env,
-                rounds: &counter,
-            })
-            .map_err(ComputeError::Interrupted)?;
-        if run == 0 {
-            first_run_rounds.store(counter.load(Ordering::SeqCst), Ordering::SeqCst);
-        }
-        Ok(done.then(|| DONE_VALUE.to_owned()))
+        as_java_function(env, |env| {
+            if !driver.drive(env).map_err(ComputeError::Interrupted)? {
+                count.fetch_add(1, Ordering::SeqCst);
+                return Ok(None);
+            }
+            Ok(Some(DONE_VALUE.to_owned()))
+        })
     });
-    rounds
+    restart_count
 }
 
-/// `evalMachine`: evaluates the root machine (no keep_going) and returns its rounds.
+/// `evalMachine`: evaluates the root machine (no keep_going) and returns its restart count.
 fn eval_machine(tester: Arc<Tester>, factory: Factory) -> usize {
     let rounds = define_root_machine(&tester, factory);
     let ev = tester_evaluator(tester);
@@ -255,13 +250,15 @@ fn parallel_submachines_interleave_their_lookups_round_by_round() {
             }
         }
         let mut driver = Driver::new(example_with_submachines(Default::default()));
-        let done = driver
-            .drive(&mut Recording {
-                env,
-                requests: &order,
-            })
-            .map_err(ComputeError::Interrupted)?;
-        Ok(done.then(|| DONE_VALUE.to_owned()))
+        as_java_function(env, |env| {
+            let done = driver
+                .drive(&mut Recording {
+                    env,
+                    requests: &order,
+                })
+                .map_err(ComputeError::Interrupted)?;
+            Ok(done.then(|| DONE_VALUE.to_owned()))
+        })
     });
     let ev = tester_evaluator(tester);
     assert!(!eval(&ev, false, 4, &[k("root")]).has_error());
@@ -277,13 +274,98 @@ fn parallel_submachines_interleave_their_lookups_round_by_round() {
 
 // Java: src/test/java/com/google/devtools/build/skyframe/StateMachineTest.java:309 StateMachineTest.parallelSubmachines_shorteningBothPathsReducesRestarts
 #[test]
-#[ignore = "counts the restarts saved by values already done (A1, B3); Blaze's evaluator does not restart, and the rounds stay those of a fresh graph (3)"]
-fn parallel_submachines_shortening_both_paths_reduces_restarts() {}
+fn parallel_submachines_shortening_both_paths_reduces_restarts() {
+    let tester = tester_with_common_entries();
+    let sinks: [SkyValueSink; 6] = Default::default();
+    let for_factory = sinks.clone();
+    let factory: Factory = Arc::new(move || example_with_submachines(for_factory.clone()));
+    let restarts = define_root_machine(&tester, factory);
+    let ev = tester_evaluator(tester);
+
+    // Shortens both paths by 1, but at different execution steps.
+    assert_eq!(
+        eval(&ev, false, 4, &[k("A1")])
+            .get(&T("A1"))
+            .as_deref()
+            .map(String::as_str),
+        Some("A1")
+    );
+    assert_eq!(
+        eval(&ev, false, 4, &[k("B3")])
+            .get(&T("B3"))
+            .as_deref()
+            .map(String::as_str),
+        Some("B3")
+    );
+
+    assert_eq!(
+        eval(&ev, false, 4, &[k("root")])
+            .get(&T("root"))
+            .as_deref()
+            .map(String::as_str),
+        Some(DONE_VALUE)
+    );
+    assert_eq!(restarts.load(Ordering::SeqCst), 2);
+
+    let got: Vec<Option<String>> = sinks.iter().map(SkyValueSink::get).collect();
+    let want: Vec<Option<String>> = ["A1", "A2", "A3", "B1", "B2", "B3"]
+        .iter()
+        .map(|s| Some((*s).to_owned()))
+        .collect();
+    assert_eq!(got, want);
+}
 
 // Java: src/test/java/com/google/devtools/build/skyframe/StateMachineTest.java:335 StateMachineTest.unhandledException
 #[test]
-#[ignore = "observes the restart that reveals A1's error before B2 is requested and the state machine re-instantiated in error bubbling; Blaze's driver sees A1's error in the round of B1 and goes on to B2 as Java does when the values are done"]
-fn unhandled_exception() {}
+fn unhandled_exception() {
+    for keep_going in [false, true] {
+        let tester = tester_with_common_entries();
+        tester
+            .unset_constant_value(k("A1"))
+            .set_has_error("A1", true);
+        let sinks: [SkyValueSink; 6] = Default::default();
+        let for_factory = sinks.clone();
+        let instantiation_count = Arc::new(AtomicUsize::new(0));
+        let instantiations = instantiation_count.clone();
+        let factory: Factory = Arc::new(move || {
+            instantiations.fetch_add(1, Ordering::SeqCst);
+            example_with_submachines(for_factory.clone())
+        });
+        let restart_count = define_root_machine(&tester, factory);
+        let ev = tester_evaluator(tester);
+        let result = eval(&ev, keep_going, 4, &[k("root")]);
+        assert!(
+            result.get_error(&k("root")).is_some(),
+            "keep_going={keep_going}: {result:?}"
+        );
+
+        assert_eq!(
+            restart_count.load(Ordering::SeqCst),
+            2,
+            "keep_going={keep_going}"
+        );
+        let [a1, _a2, _a3, b1, b2, _b3] = &sinks;
+        assert!(a1.get().is_none());
+        if keep_going {
+            // On restart, all values are processed before failing, so B1 is observed after
+            // restarting and after A1's unhandled error.
+            assert_eq!(b1.get().as_deref(), Some("B1"));
+        }
+        // In noKeepGoing, error bubbling resets the state cache and B1 is sometimes observed on
+        // the first pass by a re-instantiated state machine. However, B1 can be slow and there is
+        // no guarantee that it is available.
+
+        assert!(b2.get().is_none(), "keep_going={keep_going}");
+
+        if keep_going {
+            assert_eq!(instantiation_count.load(Ordering::SeqCst), 1);
+        } else {
+            // The state cache is dropped in noKeepGoing during error bubbling, resulting in a
+            // new instantiation of the state machine.
+            assert_eq!(instantiation_count.load(Ordering::SeqCst), 2);
+        }
+    }
+}
 
 // Java: src/test/java/com/google/devtools/build/skyframe/StateMachineTest.java:377 StateMachineTest.handledException
 #[test]
@@ -364,12 +446,12 @@ fn value_or_exception_producer_propagates_values() {
     let c = called.clone();
     tester.set_builder("root", move |_, env| {
         let mut producer = string_or_exception_producer(c.clone());
-        match producer.try_produce_value(env) {
+        as_java_function(env, |env| match producer.try_produce_value(env) {
             Ok(None) => Ok(None),
             Ok(Some(_)) => Ok(Some(DONE_VALUE.to_owned())),
             Err(ProduceError::Interrupted) => Err(ComputeError::Interrupted(Interrupted)),
             Err(ProduceError::Exception(e)) => panic!("Unexpecteded exception: {e}"),
-        }
+        })
     });
     let ev = tester_evaluator(tester);
     let result = eval(&ev, false, 4, &[k("root")]);
@@ -382,13 +464,115 @@ fn value_or_exception_producer_propagates_values() {
 
 // Java: src/test/java/com/google/devtools/build/skyframe/StateMachineTest.java:465 StateMachineTest.valueOrExceptionProducer_propagatesExceptions
 #[test]
-#[ignore = "its first run expects null (a restart is needed for A1) and its second the exception; Blaze's function runs once and the producer throws at once"]
-fn value_or_exception_producer_propagates_exceptions() {}
+fn value_or_exception_producer_propagates_exceptions() {
+    for keep_going in [false, true] {
+        let tester = tester_with_common_entries();
+        tester
+            .unset_constant_value(k("A1"))
+            .set_has_error("A1", true);
+        let called = Arc::new(AtomicBool::new(false));
+        let has_restarted = Arc::new(AtomicBool::new(false));
+        let (c, restarted) = (called.clone(), has_restarted.clone());
+        tester.set_builder("root", move |_, env| {
+            let mut producer = string_or_exception_producer(c.clone());
+            as_java_function(env, |env| {
+                if !restarted.swap(true, Ordering::SeqCst) {
+                    // The first call returns null because a restart is needed to compute the
+                    // requested key.
+                    match producer.try_produce_value(env) {
+                        Ok(None) => {}
+                        Ok(Some(v)) => panic!("expected null, got {v}"),
+                        Err(ProduceError::Interrupted) => {
+                            return Err(ComputeError::Interrupted(Interrupted));
+                        }
+                        Err(ProduceError::Exception(e)) => panic!("Unexpecteded exception: {e}"),
+                    }
+                    return Ok(None);
+                }
+                assert!(matches!(
+                    producer.try_produce_value(env),
+                    Err(ProduceError::Exception(_))
+                ));
+                Ok(Some(DONE_VALUE.to_owned()))
+            })
+        });
+        let ev = tester_evaluator(tester);
+        let result = eval(&ev, keep_going, 4, &[k("root")]);
+        if keep_going {
+            assert_eq!(
+                result.get(&T("root")).as_deref().map(String::as_str),
+                Some(DONE_VALUE)
+            );
+            assert!(!result.has_error());
+        } else {
+            assert!(result.get(&T("root")).is_none());
+            has_singleton_error_that(&result);
+        }
+        assert!(called.load(Ordering::SeqCst), "keep_going={keep_going}");
+    }
+}
 
 // Java: src/test/java/com/google/devtools/build/skyframe/StateMachineTest.java:527 StateMachineTest.valueOrExceptionProducer_throwsExceptionsEvenWithIncompleteDeps
 #[test]
-#[ignore = "primes A2 in a first run that returns null, then expects A1 not to be available in the second run; Blaze's requests compute A1 (no restart)"]
-fn value_or_exception_producer_throws_exceptions_even_with_incomplete_deps() {}
+fn value_or_exception_producer_throws_exceptions_even_with_incomplete_deps() {
+    let tester = tester_with_common_entries();
+    tester
+        .unset_constant_value(k("A2"))
+        .set_has_error("A2", true);
+    let has_restarted = Arc::new(AtomicBool::new(false));
+    let got_error = Arc::new(AtomicBool::new(false));
+    let (restarted, got) = (has_restarted.clone(), got_error.clone());
+    tester.set_builder("root", move |_, env| {
+        // `TwoLookupProducer`: A1 (whose value must not arrive) and A2.
+        let mut producer: Option<ValueOrExceptionProducer<'static, String, SomeErrorException>> =
+            None;
+        as_java_function(env, |env| {
+            // Primes KEY_A2, making the error available.
+            if !restarted.swap(true, Ordering::SeqCst) {
+                assert!(
+                    env.get_value_dyn(&k("A2"))
+                        .map_err(ComputeError::Interrupted)?
+                        .is_none()
+                );
+                return Ok(None);
+            }
+            let producer = producer.get_or_insert_with(|| {
+                ValueOrExceptionProducer::new(|sink| {
+                    state(move |tasks| {
+                        tasks.look_up(k("A1"), |_| panic!("should not be reachable"));
+                        let s = sink.clone();
+                        tasks.look_up_or_throw(
+                            k("A2"),
+                            |e: &SkyError| e.downcast_ref::<SomeErrorException>().cloned(),
+                            move |r| match r {
+                                Ok(v) => s.set_value(string_of(&v)),
+                                Err(e) => s.set_exception(e),
+                            },
+                        );
+                        done()
+                    })
+                })
+            });
+            // At this point, KEY_A2 is available but KEY_A1 is not. The state machine is in an
+            // incomplete state, but throws the exception anyway.
+            match producer.try_produce_value(env) {
+                Err(ProduceError::Exception(e)) => {
+                    got.store(true, Ordering::SeqCst);
+                    Err(SkyFunctionException::persistent(e).into())
+                }
+                Err(ProduceError::Interrupted) => Err(ComputeError::Interrupted(Interrupted)),
+                Ok(v) => panic!("expected SomeErrorException, got {v:?}"),
+            }
+        })
+    });
+    // keepGoing must be false below, otherwise the state machine will be run a second time when
+    // KEY_A1 becomes available.
+    let ev = tester_evaluator(tester);
+    let result = eval(&ev, false, 4, &[k("root")]);
+    assert!(got_error.load(Ordering::SeqCst));
+    assert!(result.get(&T("root")).is_none());
+    has_singleton_error_that(&result);
+}
 
 /// The exceptions of the two- and three-exception producers (Java `SomeErrorException1..3`).
 #[derive(Clone, Debug, PartialEq)]
@@ -403,6 +587,8 @@ impl fmt::Display for SomeErrorN {
         write!(f, "{self:?}")
     }
 }
+
+impl std::error::Error for SomeErrorN {}
 
 /// `StringOrException2Producer` (with `exception3_key`, `StringOrException3Producer`): one
 /// lookup per key; an error of key n is exception n; SUCCESS if there is none.
@@ -443,7 +629,7 @@ fn define_producer_root(
 ) {
     tester.set_builder("root", move |_, env| {
         let mut producer = make();
-        match producer.try_produce_value(env) {
+        as_java_function(env, |env| match producer.try_produce_value(env) {
             Ok(None) => Ok(None),
             Ok(Some(v)) => {
                 assert_eq!(v, SUCCESS_VALUE);
@@ -451,7 +637,7 @@ fn define_producer_root(
             }
             Err(ProduceError::Interrupted) => Err(ComputeError::Interrupted(Interrupted)),
             Err(ProduceError::Exception(e)) => panic!("Unexpecteded exception: {e}"),
-        }
+        })
     });
 }
 
@@ -472,8 +658,74 @@ fn value_or_exception2_producer_propagates_values() {
 
 // Java: src/test/java/com/google/devtools/build/skyframe/StateMachineTest.java:627 StateMachineTest.valueOrException2Producer_propagatesExceptions
 #[test]
-#[ignore = "its first run expects null (a restart is needed) and its second the exception; Blaze's function runs once"]
-fn value_or_exception2_producer_propagates_exceptions() {}
+fn value_or_exception2_producer_propagates_exceptions() {
+    for true_for_exception1 in [false, true] {
+        for keep_going in [false, true] {
+            let error_key = if true_for_exception1 { "A1" } else { "B1" };
+            let expected = move |e: &SomeErrorN| {
+                if true_for_exception1 {
+                    matches!(e, SomeErrorN::One(_))
+                } else {
+                    matches!(e, SomeErrorN::Two(_))
+                }
+            };
+            propagates_exceptions_case(&["A1", "B1"], error_key, keep_going, expected);
+        }
+    }
+}
+
+/// The body of `valueOrException2Producer_propagatesExceptions` and
+/// `valueOrException3Producer_propagatesExceptions`: the first run returns null (a restart is
+/// needed), the second throws the exception of `error_key`.
+fn propagates_exceptions_case(
+    keys: &'static [&'static str],
+    error_key: &'static str,
+    keep_going: bool,
+    expected: impl Fn(&SomeErrorN) -> bool + Send + Sync + 'static,
+) {
+    let tester = tester_with_common_entries();
+    tester
+        .unset_constant_value(k(error_key))
+        .set_has_error(error_key, true);
+    let has_restarted = Arc::new(AtomicBool::new(false));
+    let restarted = has_restarted.clone();
+    let expected = Arc::new(expected);
+    tester.set_builder("root", move |_, env| {
+        let mut producer = string_or_exception_n_producer(keys);
+        let expected = expected.clone();
+        as_java_function(env, |env| {
+            if !restarted.swap(true, Ordering::SeqCst) {
+                match producer.try_produce_value(env) {
+                    Ok(None) => {}
+                    Ok(Some(v)) => panic!("expected null, got {v}"),
+                    Err(ProduceError::Interrupted) => {
+                        return Err(ComputeError::Interrupted(Interrupted));
+                    }
+                    Err(ProduceError::Exception(e)) => panic!("Unexpecteded exception: {e}"),
+                }
+                return Ok(None);
+            }
+            match producer.try_produce_value(env) {
+                Err(ProduceError::Exception(e)) => assert!(expected(&e), "{e}"),
+                other => panic!("expected an exception, got {:?}", other.map_err(|_| ())),
+            }
+            Ok(Some(DONE_VALUE.to_owned()))
+        })
+    });
+    let ev = tester_evaluator(tester);
+    let result = eval(&ev, keep_going, 4, &[k("root")]);
+    if keep_going {
+        assert_eq!(
+            result.get(&T("root")).as_deref().map(String::as_str),
+            Some(DONE_VALUE),
+            "{error_key}"
+        );
+        assert!(!result.has_error());
+    } else {
+        assert!(result.get(&T("root")).is_none());
+        has_singleton_error_that(&result);
+    }
+}
 
 /// `StringOrException2ProducerWithSingleLookup`: one lookup of A1 with two exception classes,
 /// then a state that sets SUCCESS without an exception and records it ran.
@@ -524,8 +776,93 @@ fn value_or_exception2_producer_single_lookup_propagates_values_and_invokes_run_
 
 // Java: src/test/java/com/google/devtools/build/skyframe/StateMachineTest.java:736 StateMachineTest.valueOrException2Producer_singleLookup_propagatesExceptionsAndInvokesRunAfter
 #[test]
-#[ignore = "its first run expects null (a restart is needed) and its second the exception; Blaze's function runs once"]
-fn value_or_exception2_producer_single_lookup_propagates_exceptions_and_invokes_run_after() {}
+fn value_or_exception2_producer_single_lookup_propagates_exceptions_and_invokes_run_after() {
+    for exception in [
+        SomeErrorN::One("Exception 1".into()),
+        SomeErrorN::Two("Exception 2".into()),
+    ] {
+        single_lookup_propagates_exceptions_case(2, exception);
+    }
+}
+
+/// `StringOrException2ProducerWithSingleLookup` / `StringOrException3ProducerWithSingleLookup`:
+/// one lookup of A1 that handles the first `classes` exception classes, then a state that sets
+/// SUCCESS without an exception and records it ran.
+fn string_or_exception_n_producer_with_single_lookup(
+    classes: u8,
+    called: Arc<AtomicBool>,
+) -> ValueOrExceptionProducer<'static, String, SomeErrorN> {
+    ValueOrExceptionProducer::new(move |sink| {
+        state(move |tasks| {
+            let s = sink.clone();
+            tasks.look_up_or_throw(
+                k("A1"),
+                move |e: &SkyError| {
+                    e.downcast_ref::<SomeErrorN>()
+                        .filter(|e| match e {
+                            SomeErrorN::One(_) => true,
+                            SomeErrorN::Two(_) => classes >= 2,
+                            SomeErrorN::Three(_) => classes >= 3,
+                        })
+                        .cloned()
+                },
+                move |r| match r {
+                    Ok(v) => s.set_value(string_of(&v)),
+                    Err(e) => s.set_exception(e),
+                },
+            );
+            next(move |_| {
+                if sink.get_exception().is_none() {
+                    sink.set_value(SUCCESS_VALUE.to_owned());
+                }
+                called.store(true, Ordering::SeqCst);
+                done()
+            })
+        })
+    })
+}
+
+/// The body of the two single-lookup exception tests: A1 throws `exception`; the first run of
+/// root returns null (a restart is needed), the second throws it; no keep_going.
+fn single_lookup_propagates_exceptions_case(classes: u8, exception: SomeErrorN) {
+    let tester = tester_with_common_entries();
+    let thrown = exception.clone();
+    tester
+        .unset_constant_value(k("A1"))
+        .set_builder("A1", move |_, _| {
+            Err(SkyFunctionException::persistent(thrown.clone()).into())
+        });
+    let has_restarted = Arc::new(AtomicBool::new(false));
+    let called = Arc::new(AtomicBool::new(false));
+    let (restarted, c) = (has_restarted.clone(), called.clone());
+    tester.set_builder("root", move |_, env| {
+        let mut producer = string_or_exception_n_producer_with_single_lookup(classes, c.clone());
+        let exception = exception.clone();
+        as_java_function(env, |env| {
+            if !restarted.swap(true, Ordering::SeqCst) {
+                match producer.try_produce_value(env) {
+                    Ok(None) => {}
+                    Ok(Some(v)) => panic!("expected null, got {v}"),
+                    Err(ProduceError::Interrupted) => {
+                        return Err(ComputeError::Interrupted(Interrupted));
+                    }
+                    Err(ProduceError::Exception(e)) => panic!("Unexpecteded exception: {e}"),
+                }
+                return Ok(None);
+            }
+            match producer.try_produce_value(env) {
+                Err(ProduceError::Exception(e)) => assert_eq!(e, exception),
+                other => panic!("expected an exception, got {:?}", other.map_err(|_| ())),
+            }
+            Ok(Some(DONE_VALUE.to_owned()))
+        })
+    });
+    let ev = tester_evaluator(tester);
+    let result = eval(&ev, false, 4, &[k("root")]);
+    assert!(result.get(&T("root")).is_none());
+    has_singleton_error_that(&result);
+    assert!(called.load(Ordering::SeqCst));
+}
 
 // Java: src/test/java/com/google/devtools/build/skyframe/StateMachineTest.java:818 StateMachineTest.valueOrException3Producer_propagatesValues
 #[test]
@@ -546,8 +883,19 @@ fn value_or_exception3_producer_propagates_values() {
 
 // Java: src/test/java/com/google/devtools/build/skyframe/StateMachineTest.java:862 StateMachineTest.valueOrException3Producer_propagatesExceptions
 #[test]
-#[ignore = "its first run expects null (a restart is needed) and its second the exception; Blaze's function runs once"]
-fn value_or_exception3_producer_propagates_exceptions() {}
+fn value_or_exception3_producer_propagates_exceptions() {
+    // Java `ValueOrException3ExceptionCase`: ONE (A1), TWO (A2), THREE (A3).
+    for (error_key, ordinal) in [("A1", 1u8), ("A2", 2), ("A3", 3)] {
+        for keep_going in [false, true] {
+            let expected = move |e: &SomeErrorN| match e {
+                SomeErrorN::One(_) => ordinal == 1,
+                SomeErrorN::Two(_) => ordinal == 2,
+                SomeErrorN::Three(_) => ordinal == 3,
+            };
+            propagates_exceptions_case(&["A1", "A2", "A3"], error_key, keep_going, expected);
+        }
+    }
+}
 
 // Java: src/test/java/com/google/devtools/build/skyframe/StateMachineTest.java:943 StateMachineTest.valueOrException3Producer_singleLookup_propagatesValues
 #[test]
@@ -571,8 +919,15 @@ fn value_or_exception3_producer_single_lookup_propagates_values() {
 
 // Java: src/test/java/com/google/devtools/build/skyframe/StateMachineTest.java:966 StateMachineTest.valueOrException3Producer_singleLookup_propagatesExceptionsAndExecuteRunAfter
 #[test]
-#[ignore = "its first run expects null (a restart is needed) and its second the exception; Blaze's function runs once"]
-fn value_or_exception3_producer_single_lookup_propagates_exceptions_and_execute_run_after() {}
+fn value_or_exception3_producer_single_lookup_propagates_exceptions_and_execute_run_after() {
+    for exception in [
+        SomeErrorN::One("Exception 1".into()),
+        SomeErrorN::Two("Exception 2".into()),
+        SomeErrorN::Three("Exception 3".into()),
+    ] {
+        single_lookup_propagates_exceptions_case(3, exception);
+    }
+}
 
 // -------------------- Helpers for lookupValue_matrix / lookupErrors_matrix --------------------
 

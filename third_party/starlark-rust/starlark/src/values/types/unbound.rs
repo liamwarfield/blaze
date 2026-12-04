@@ -77,17 +77,30 @@ impl UnboundValue {
         args: &Arguments<'v, '_>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> crate::Result<Value<'v>> {
+        // BLAZE PATCH 0089 (review re-check 54, O89-1): a field the type declares as an
+        // attribute is a value (`Eval.evalDot`), and the call calls it
+        // (`Starlark.getStarlarkCallable`: "'T' object is not callable" for a value that is not
+        // callable); the arguments are not dropped.
+        if let UnboundValue::Attr(a) = self { // BLAZE PATCH 0089
+            let value = a.invoke(this, eval.heap())?; // BLAZE PATCH 0089
+            return value.invoke_with_loc(Some(span), args, eval); // BLAZE PATCH 0089
+        } // BLAZE PATCH 0089
         eval.with_call_stack(
             self.to_frozen_value().to_value(),
             Some(span),
             |eval| match self {
                 // BLAZE PATCH 0089: Java's order of the argument checks, as a bound method's.
-                UnboundValue::Method(m) => m.function.invoke(eval, this, args).map_err(|e| { // BLAZE PATCH 0089
+                UnboundValue::Method(m) => { // BLAZE PATCH 0094
+                    crate::values::function::java_disabled_named( // BLAZE PATCH 0094
+                        &m.docs, args, &m.name, Some(this.get_type()), eval.heap(), // BLAZE PATCH 0094
+                    )?; // BLAZE PATCH 0094
+                    m.function.invoke(eval, this, args).map_err(|e| { // BLAZE PATCH 0089
                     crate::values::function::java_argument_order( // BLAZE PATCH 0089
                         e, &m.docs, args, &m.name, Some(this.get_type()), eval.heap(), // BLAZE PATCH 0089
                     ) // BLAZE PATCH 0089
-                }), // BLAZE PATCH 0089
-                UnboundValue::Attr(a) => a.invoke(this, eval.heap()),
+                    }) // BLAZE PATCH 0089
+                } // BLAZE PATCH 0094
+                UnboundValue::Attr(_) => unreachable!("handled above"), // BLAZE PATCH 0089
             },
         )
     }

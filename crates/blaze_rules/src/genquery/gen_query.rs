@@ -547,6 +547,7 @@ impl AbstractFileWriteAction for QueryResultAction {
     // Java: com/google/devtools/build/lib/rules/genquery/GenQuery.java:366 GenQuery.QueryResultAction.newDeterministicWriter
     fn new_deterministic_writer(
         &self,
+        _ctx: Option<&dyn blaze_actions::analysis::actions::abstract_file_write_action::FileWriteExecutionContext>,
     ) -> Result<Box<dyn DeterministicWriter + '_>, NewDeterministicWriterError> {
         // GenQueryResultWriter
         Ok(Box::new(GenQueryResultWriter(&self.result)))
@@ -753,8 +754,8 @@ impl blaze_exec::actions::ExecutableAction for QueryResultAction {
         blaze_exec::analysis::actions::abstract_file_write_action::execute_file_write(
             self,
             ctx,
-            || {
-                self.new_deterministic_writer().map_err(|e| match e {
+            |ctx| {
+                self.new_deterministic_writer(ctx).map_err(|e| match e {
                     NewDeterministicWriterError::Interrupted => {
                         blaze_exec::actions::ExecException::Interrupted
                     }

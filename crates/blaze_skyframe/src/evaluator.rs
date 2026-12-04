@@ -5,7 +5,7 @@
 use crate::differencer::{
     Delta, Diff, Differencer, Injectable, RecordingDifferencer, SequencedRecordingDifferencer,
 };
-use crate::environment::{BubbleErrorInfo, EnvState, Environment, PendingDep};
+use crate::environment::{BubbleErrorInfo, DeferredDep, EnvState, Environment, PendingDep};
 use crate::evaluation_result::EvaluationResult;
 use crate::event_filter::EventFilter;
 use crate::graph_inconsistency_receiver::{GraphInconsistencyReceiver, Inconsistency};
@@ -1729,8 +1729,6 @@ impl<'e> Run<'e> {
                 }
             }
         }
-        // Root workers started at the request of stalled threads, beyond `workers`.
-        let mut requested_workers = 0;
         std::thread::scope(|scope| {
             let start_worker = || {
                 self.spawn(scope, move || {
@@ -1744,6 +1742,35 @@ impl<'e> Run<'e> {
                     self.ev.unregister_thread();
                     self.permits.release();
                 })
+            };
+            // A root worker a parked thread asked for (`request_root_worker_if_roots_left`): its
+            // thread is reserved while it lives, and given back when it ends, so that the batch
+            // helpers of the threads still at work can be had again under the thread cap.
+            let start_requested_worker = || {
+                /// Gives back a requested worker's reserved thread however the worker ends.
+                struct Reserved<'e>(&'e Evaluator);
+                impl Drop for Reserved<'_> {
+                    fn drop(&mut self) {
+                        self.0.release_threads(1);
+                    }
+                }
+                self.ev.force_reserve_threads(1);
+                let spawned = self.spawn(scope, move || {
+                    let _reserved = Reserved(self.ev);
+                    let _done = RootWorker(self);
+                    let _exit = ThreadExit {
+                        run: self,
+                        join: None,
+                    };
+                    self.permits.acquire();
+                    self.drain_root_queue();
+                    self.ev.unregister_thread();
+                    self.permits.release();
+                });
+                if spawned.is_err() {
+                    self.ev.release_threads(1);
+                }
+                spawned
             };
             let mut handles = vec![];
             for _ in 0..workers {
@@ -1775,9 +1802,7 @@ impl<'e> Run<'e> {
                 if requested > 0 {
                     drop(running);
                     for _ in 0..requested {
-                        self.ev.force_reserve_threads(1);
-                        requested_workers += 1;
-                        match start_worker() {
+                        match start_requested_worker() {
                             Ok(h) => handles.push(h),
                             Err(e) => {
                                 *self.running_root_workers.lock() -= 1;
@@ -1811,7 +1836,7 @@ impl<'e> Run<'e> {
                 }
             }
         });
-        self.ev.release_threads(workers + requested_workers);
+        self.ev.release_threads(workers);
         #[cfg(test)]
         ACTIVITY_FOR_TESTING
             .lock()
@@ -1836,26 +1861,38 @@ impl<'e> Run<'e> {
         if let Some(join) = join {
             join.fetch_sub(1, Ordering::SeqCst);
         }
+        if activity.running == 0 && !self.some_parked_condition_met(&activity) {
+            self.request_root_worker_if_roots_left(&mut activity);
+        }
         self.release_gate_if_quiescent(&activity);
         #[cfg(test)]
         self.snapshot_activity_for_testing(&activity, "exited");
     }
 
     /// This thread parks in `parked` (it holds no permit from now on). With roots left that no
-    /// worker has taken, it first has a root worker started for them (Java: a queued root is
-    /// taken by any free thread; here a parked thread frees none).
+    /// worker has taken, a stalled key's thread has a root worker started for them, so that the
+    /// analysis of the other roots, whose conclusion gives the go-ahead, goes on beside it (as the
+    /// thread that took a stalled root worker's roots did); any other park does so only when it
+    /// leaves no thread running (Java: a queued root is taken by any free thread; here a parked
+    /// thread frees none, and the roots must not wait for a thread that never comes). "Leaves no
+    /// thread running" is exact: no thread runs and no parked thread's condition is met (the
+    /// rule of the quiescence release, see [`Activity`]), so a thread about to run again does not
+    /// cause a request.
     fn park(&self, parked: Parked) -> u64 {
         if self.ctx.stall_gate.is_none() {
             return 0;
         }
-        self.request_root_worker_if_roots_left();
         let mut activity = self.activity.lock();
         activity.running = activity.running.saturating_sub(1);
+        let is_gate = matches!(parked, Parked::Gate);
         let token = activity.next_token;
         activity.next_token += 1;
         activity
             .parked
             .insert(token, (std::thread::current().id(), parked));
+        if is_gate || activity.running == 0 && !self.some_parked_condition_met(&activity) {
+            self.request_root_worker_if_roots_left(&mut activity);
+        }
         self.release_gate_if_quiescent(&activity);
         #[cfg(test)]
         self.snapshot_activity_for_testing(&activity, "parked");
@@ -1863,19 +1900,19 @@ impl<'e> Run<'e> {
     }
 
     /// Asks the evaluating thread (`evaluate_roots`) for one more root worker when roots are
-    /// left that no worker has taken. The worker is joined by the evaluating thread, never by
-    /// the thread that asked: that thread holds the claims of the keys on its stack, and a root
-    /// the worker evaluates may need one of them.
-    fn request_root_worker_if_roots_left(&self) {
-        // Lock order: the root workers' count, then the root queue, then the activity.
-        let mut running_root_workers = self.running_root_workers.lock();
+    /// left that no worker has taken (`activity` is this run's, locked by the caller). The worker
+    /// is joined by the evaluating thread, never by the thread that asked: that thread holds the
+    /// claims of the keys on its stack, and a root the worker evaluates may need one of them.
+    fn request_root_worker_if_roots_left(&self, activity: &mut Activity) {
+        // Lock order: the activity, then the root queue, then the root workers' count.
         if self.root_queue.lock().is_empty() {
             return;
         }
         // Counted as running from now on, so that the evaluation is not quiescent before the
         // worker has started and taken the roots.
+        activity.running += 1;
+        let mut running_root_workers = self.running_root_workers.lock();
         *running_root_workers += 1;
-        self.thread_started();
         self.root_worker_requests.fetch_add(1, Ordering::SeqCst);
         self.root_workers_done.notify_all();
     }
@@ -1896,33 +1933,45 @@ impl<'e> Run<'e> {
     /// (see [`Activity`]). Called under the activity lock at every transition that lowers
     /// `running`. Lock order: activity, then the root queue, the gate's state, a node's lock.
     fn release_gate_if_quiescent(&self, activity: &Activity) {
-        use crate::stall_gate::StallGateState;
         let Some(gate) = &self.ctx.stall_gate else {
             return;
         };
+        #[cfg(test)]
+        if gate.release_disabled_for_testing.load(Ordering::SeqCst) {
+            return;
+        }
         if activity.running != 0 || !self.root_queue.lock().is_empty() {
             return;
         }
-        let mut stalled = false;
-        for (_, parked) in activity.parked.values() {
-            let condition_met = match parked {
-                Parked::Gate => {
-                    stalled = true;
-                    gate.state() != StallGateState::Closed
-                }
-                Parked::Node(node, _, seen) => {
-                    let state = node.lock();
-                    seen.load(Ordering::SeqCst) || state.outcome.is_some()
-                }
-                Parked::Join(running) => running.load(Ordering::SeqCst) == 0,
-            };
-            if condition_met {
-                return;
-            }
+        if self.some_parked_condition_met(activity) {
+            return;
         }
-        if stalled {
+        if activity
+            .parked
+            .values()
+            .any(|(_, parked)| matches!(parked, Parked::Gate))
+        {
             gate.release_without_go_ahead();
         }
+    }
+
+    /// Whether a parked thread's condition is met (the gate is not closed, the node has an
+    /// outcome or its waiter has seen one, a joined thread has ended): that thread runs again
+    /// without any other thread's help. `activity` is locked by the caller.
+    fn some_parked_condition_met(&self, activity: &Activity) -> bool {
+        use crate::stall_gate::StallGateState;
+        activity.parked.values().any(|(_, parked)| match parked {
+            Parked::Gate => self
+                .ctx
+                .stall_gate
+                .as_ref()
+                .is_some_and(|gate| gate.state() != StallGateState::Closed),
+            Parked::Node(node, _, seen) => {
+                let state = node.lock();
+                seen.load(Ordering::SeqCst) || state.outcome.is_some()
+            }
+            Parked::Join(running) => running.load(Ordering::SeqCst) == 0,
+        })
     }
 
     /// The activity of this evaluation for the stall gate's watchdog.
@@ -2027,8 +2076,9 @@ impl<'e> Run<'e> {
         // `--invocation_id`: `BUILD_ID` is unchanged, so a dirty BuildDriverKey is checked
         // dep by dep without running its function, reaches a dirty completion key, and no
         // driver posts the analysis conclusion that gives the go-ahead.) The wait wakes up
-        // at intervals only to see an abort or an interrupt, and, as a watchdog, panics if
-        // the evaluation makes no progress for ten minutes while it is not quiescent.
+        // at intervals only to see an abort or an interrupt, and, as a watchdog, crashes the
+        // evaluation if for ten minutes no thread ran and no node finished while it is not
+        // quiescent.
         // Java: com/google/devtools/build/lib/concurrent/MultiExecutorQueueVisitor.java:101 MultiExecutorQueueVisitor.execute
         #[cfg(not(test))]
         let watchdog: std::time::Duration = std::time::Duration::from_secs(600);
@@ -2049,8 +2099,12 @@ impl<'e> Run<'e> {
             {
                 break state;
             }
+            // Progress: a node finished, or a thread of the evaluation runs (a node that takes
+            // longer than the watchdog's time is a valid build; review round 5, R5-4). The
+            // watchdog fires only when no thread has run and nothing finished for its whole time
+            // although the evaluation is not quiescent, which the exact rule rules out.
             let completions = self.completions.load(Ordering::SeqCst);
-            if completions != last_completions {
+            if completions != last_completions || self.activity.lock().running > 0 {
                 last_completions = completions;
                 last_progress = std::time::Instant::now();
             } else if last_progress.elapsed() > watchdog {
@@ -2524,16 +2578,64 @@ impl<'e> Run<'e> {
             return None;
         }
 
-        let outcome = self.resolve(key, node, env, r);
-        let mut state = node.lock();
-        if state.restart_requested && !state.entry.is_done() {
-            // An undone dep found while the function's deps were registered at commit
-            // (`maybeHandleRegisteringNewlyDiscoveredDepsForDoneEntry`): nothing was committed.
-            state.restart_requested = false;
-            return None;
+        // The end of a function that deferred deps (`Environment::lookup_deferring`) and did not
+        // complete them: in Java its run ended with them not done, which only an error without
+        // keep_going ends without a restart.
+        let deferred = env.deferred_deps();
+        if !deferred.is_empty() {
+            let keys: Vec<&SkyKey> = deferred.iter().map(|(k, _)| k).collect();
+            match &r {
+                Ok(Some(_)) => check_state!(
+                    false,
+                    "Evaluation of {:?} returned a value while the deps it deferred were not \
+                     completed (Environment::complete_deferred): {:?}",
+                    key,
+                    keys
+                ),
+                // Java: null with a child error and no keep_going fails the evaluation with that
+                // error and enqueues nothing (AbstractParallelEvaluator.java:625-684).
+                Ok(None) => check_state!(
+                    env.has_dep_error_key(),
+                    "Evaluation of {:?} returned null while the deps it deferred were not \
+                     completed and no dep is in error: Java restarts it when they are done; \
+                     call Environment::complete_deferred first: {:?}",
+                    key,
+                    keys
+                ),
+                // Java does not let a function complete with a thrown error while values are
+                // missing in keep_going, but restarts it (AbstractParallelEvaluator.java:482-487).
+                Err(ComputeError::Exception(_)) => check_state!(
+                    !self.ctx.keep_going,
+                    "Evaluation of {:?} threw with keep_going while the deps it deferred were not \
+                     completed: Java restarts it when they are done; complete them before \
+                     throwing: {:?}",
+                    key,
+                    keys
+                ),
+                Err(ComputeError::Interrupted(_)) => {}
+            }
         }
-        state.restart_requested = false;
-        state.undone_dep = None;
+        let outcome = self.resolve(key, node, env, r);
+        {
+            let mut state = node.lock();
+            if state.restart_requested && !state.entry.is_done() {
+                // An undone dep found while the function's deps were registered at commit
+                // (`maybeHandleRegisteringNewlyDiscoveredDepsForDoneEntry`): nothing was
+                // committed. The run again takes the unstarted claims of deferred deps.
+                state.restart_requested = false;
+                return None;
+            }
+            state.restart_requested = false;
+            state.undone_dep = None;
+        }
+        if !deferred.is_empty() {
+            let kind = if self.ev.interrupted.load(Ordering::SeqCst) {
+                DoneKind::Interrupted
+            } else {
+                DoneKind::Aborted
+            };
+            self.release_deferred_claims(&deferred, kind);
+        }
         Some(outcome)
     }
 
@@ -3262,6 +3364,21 @@ impl<'e> Run<'e> {
         }
     }
 
+    /// Releases the claims that registering deferred deps took (`register_deferred_deps`) and
+    /// that nobody started: the node ends in flight with `kind` as its outcome, as a node Java
+    /// enqueued and whose evaluation never ran because the evaluation stopped first (an error
+    /// without keep_going, an interrupt). A claim another thread took is that thread's.
+    fn release_deferred_claims(&self, deferred: &[(SkyKey, Arc<Node>)], kind: DoneKind) {
+        for (_key, dep_node) in deferred {
+            let mut state = dep_node.lock();
+            if self.take_unstarted_claim(&mut state) {
+                drop(state);
+                dep_node.publish_outcome(Arc::new(DoneEntry::undone(kind)));
+                self.completions.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+
     /// Removes from the node the deps the function requested that were not done when it read
     /// them (Java: `SkyFunctionEnvironment.removeUndoneNewlyRequestedDeps`).
     ///
@@ -3273,17 +3390,26 @@ impl<'e> Run<'e> {
     ///
     /// Returns the deps taken back (for [`Run::never_evaluated`], if the node commits).
     // Java: com/google/devtools/build/skyframe/SkyFunctionEnvironment.java:853 SkyFunctionEnvironment.removeUndoneNewlyRequestedDeps
+    ///
+    /// With `only_deferred`, only the deps the function deferred and did not complete
+    /// (`Environment::lookup_deferring`): Java never registered them, as its function returned
+    /// null with a child error before they were enqueued (AbstractParallelEvaluator.java:625-684).
     fn remove_undone_newly_requested_deps(
         &self,
         sky_key: &SkyKey,
         node: &Arc<Node>,
         st: &mut EnvState,
+        only_deferred: bool,
     ) -> HashSet<SkyKey> {
         let undone: Vec<SkyKey> = {
             let requested = st.requested.lock();
             st.deps
                 .get_all_elements_as_iterable()
-                .filter(|k| requested.get(*k).is_some_and(|e| e.is_undone_view()))
+                .filter(|k| {
+                    requested.get(*k).is_some_and(|e| {
+                        e.is_undone_view() && (!only_deferred || e.kind == DoneKind::Pending)
+                    })
+                })
                 .cloned()
                 .collect()
         };
@@ -3409,7 +3535,7 @@ impl<'e> Run<'e> {
             }
             // PORT: `nodeEntry.hasUnsignaledDeps()` is only true with partial reevaluation.
             let taken_back = if !keep_going && values_missing {
-                self.remove_undone_newly_requested_deps(key, node, &mut st)
+                self.remove_undone_newly_requested_deps(key, node, &mut st, false)
             } else {
                 HashSet::new()
             };
@@ -3546,6 +3672,13 @@ impl<'e> Run<'e> {
                 node.lock().entry,
                 child_error_key
             );
+            // Deps the function deferred and did not complete: Java's function returned null
+            // before they were enqueued, and they are never registered (`newDeps` are added
+            // only on the path below this one). Take their registrations back.
+            if !st.deferred.is_empty() {
+                let taken_back = self.remove_undone_newly_requested_deps(key, node, &mut st, true);
+                self.undone_deps_of_committed.lock().extend(taken_back);
+            }
             // We encountered a child error in noKeepGoing mode, so we want to fail fast. But we
             // first need to add the edge between the current node and the child error it
             // requested so that error bubbling can occur. Note that this edge will subsequently
@@ -4101,6 +4234,150 @@ impl<'e> Run<'e> {
         dfs(self.ev, w, me, my_stack.len() - 1, me, &mut HashSet::new())
     }
 
+    /// Registers the node `requester` with deps that were not done when its function requested
+    /// them with `Environment::lookup_deferring`, without evaluating them: the node becomes a
+    /// reverse dep of each, a dep that is done by now signals it, and a dep that needs scheduling
+    /// is claimed by this thread and left unstarted (any thread that needs it first evaluates it,
+    /// `take_unstarted_claim`).
+    // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:171 Evaluate.enqueueChild
+    pub(crate) fn register_deferred_deps(&self, requester: &Requester<'_>, deps: &[PendingDep]) {
+        let mut done_versions: Vec<(&SkyKey, Version)> = vec![];
+        for dep in deps {
+            let listened_call = self.ev.graph.listeners_for_testing.is_installed().then(|| {
+                if requester.old_deps.contains(&dep.key) {
+                    crate::graph_listener::EventType::CheckIfDone
+                } else {
+                    crate::graph_listener::EventType::AddReverseDep
+                }
+            });
+            if let Some(listened_call) = listened_call {
+                self.ev.graph.listeners_for_testing.notify(
+                    &dep.key,
+                    listened_call,
+                    crate::graph_listener::Order::Before,
+                    Context::Key(requester.key.clone()),
+                );
+            }
+            let mut dep_state = dep.node.lock();
+            let dependency_state = if requester.old_deps.contains(&dep.key) {
+                dep_state
+                    .entry
+                    .check_if_done_for_dirty_reverse_dep(requester.key.clone())
+            } else {
+                dep_state
+                    .entry
+                    .add_reverse_dep_and_check_if_done(Some(requester.key.clone()))
+            };
+            match dependency_state {
+                DependencyState::Done => {
+                    done_versions.push((&dep.key, dep_state.entry.get_version()));
+                    drop(dep_state);
+                }
+                DependencyState::NeedsScheduling => {
+                    dep_state.claim();
+                    dep_state.claimed_not_started = true;
+                    drop(dep_state);
+                    // Java: evaluatorContext.getVisitor().enqueueEvaluation(child, skyKey).
+                    self.enqueue_evaluation(&dep.key);
+                }
+                DependencyState::AlreadyEvaluating => drop(dep_state),
+            }
+            if let Some(listened_call) = listened_call {
+                self.ev.graph.listeners_for_testing.notify(
+                    &dep.key,
+                    listened_call,
+                    crate::graph_listener::Order::After,
+                    Context::Key(requester.key.clone()),
+                );
+            }
+        }
+        for (dep_key, version) in done_versions {
+            notify_graph_listener!(
+                self.ev.graph,
+                requester.key,
+                Signal,
+                Before,
+                Context::Key(dep_key.clone())
+            );
+            requester
+                .node
+                .lock()
+                .entry
+                .signal_dep(version, Some(dep_key));
+            notify_graph_listener!(
+                self.ev.graph,
+                requester.key,
+                Signal,
+                After,
+                Context::Key(dep_key.clone())
+            );
+        }
+    }
+
+    /// Evaluates (or waits for) deps that [`Run::register_deferred_deps`] registered the node
+    /// `requester` with: the restart of a function that deferred them. A dep done by now is
+    /// read; an unstarted claim is taken and evaluated; a dep another thread evaluates is waited
+    /// for. A dep with none of these (it finished and was rewound since) has nothing evaluating
+    /// it: it reads as [`DoneKind::Pending`] and the node's function runs again
+    /// (`restart_requested`).
+    pub(crate) fn eval_registered_deps(
+        &self,
+        deferred: &[DeferredDep],
+        requester: &Requester<'_>,
+    ) -> Vec<Requested> {
+        let eval_one = |i: usize| self.eval_registered_dep(&deferred[i], requester);
+        if deferred.len() <= 1 || self.parallelism() <= 1 {
+            return (0..deferred.len()).map(eval_one).collect();
+        }
+        let keys: Vec<SkyKey> = deferred.iter().map(|d| d.key.clone()).collect();
+        let pending: Vec<usize> = (0..deferred.len())
+            .filter(|&i| deferred[i].node.snapshot().is_none())
+            .collect();
+        self.eval_batch(&keys, pending, &eval_one)
+    }
+
+    fn eval_registered_dep(&self, d: &DeferredDep, requester: &Requester<'_>) -> Requested {
+        let mut state = d.node.lock();
+        // Java's function got null for the dep: it was not done when asked for.
+        if let Some(snapshot) = state.snapshot.clone() {
+            return Requested {
+                entry: snapshot,
+                was_done: false,
+            };
+        }
+        if self.take_unstarted_claim(&mut state) {
+            drop(state);
+            let entry = if DEPTH.with(Cell::get) >= self.ctx.max_inline_depth {
+                self.compute_on_fresh_thread(&d.key, &d.node)
+            } else {
+                self.compute_claimed(&d.key, &d.node)
+            };
+            return Requested {
+                entry,
+                was_done: false,
+            };
+        }
+        if let Some(outcome) = state.outcome.clone() {
+            return Requested {
+                entry: outcome,
+                was_done: false,
+            };
+        }
+        if state.owner.is_some() {
+            drop(state);
+            return Requested {
+                entry: self.wait_for(&d.key, &d.node, Some(requester.key)),
+                was_done: false,
+            };
+        }
+        drop(state);
+        requester.node.lock().restart_requested = true;
+        Requested {
+            entry: Arc::new(DoneEntry::undone(DoneKind::Pending)),
+            was_done: false,
+        }
+    }
+
     /// Computes several keys, spreading unstarted ones over helper threads. `requester` as in
     /// [`Run::eval_dep`].
     pub(crate) fn eval_keys(
@@ -4108,14 +4385,27 @@ impl<'e> Run<'e> {
         keys: &[SkyKey],
         requester: Option<&Requester<'_>>,
     ) -> Vec<Requested> {
+        let eval_one = |i: usize| self.eval_dep(&keys[i], requester);
         if keys.len() <= 1 || self.parallelism() <= 1 {
-            return keys.iter().map(|k| self.eval_dep(k, requester)).collect();
+            return (0..keys.len()).map(eval_one).collect();
         }
         // Already-done keys need no thread.
-        let mut results: Vec<Option<Requested>> = keys.iter().map(|_| None).collect();
         let pending: Vec<usize> = (0..keys.len())
             .filter(|&i| !self.ev.is_done(&keys[i]))
             .collect();
+        self.eval_batch(keys, pending, &eval_one)
+    }
+
+    /// The parallel part of [`Run::eval_keys`] and [`Run::eval_registered_deps`]: `eval_one(i)`
+    /// evaluates (or waits for) `keys[i]` for the requester; `pending` are the indices of the
+    /// keys that were not done, the others are handled first, on this thread, in order.
+    fn eval_batch(
+        &self,
+        keys: &[SkyKey],
+        pending: Vec<usize>,
+        eval_one: &(dyn Fn(usize) -> Requested + Sync),
+    ) -> Vec<Requested> {
+        let mut results: Vec<Option<Requested>> = keys.iter().map(|_| None).collect();
         let helper_count = if pending.len() <= 1 {
             0
         } else {
@@ -4127,14 +4417,14 @@ impl<'e> Run<'e> {
         if helper_count == 0 {
             // One key, or the thread cap is reached: evaluate inline, in order.
             for (i, r) in results.iter_mut().enumerate() {
-                *r = Some(self.eval_dep(&keys[i], requester));
+                *r = Some(eval_one(i));
             }
             return results.into_iter().map(|r| r.expect("filled")).collect();
         }
         // Done keys are registered (and signal the requester) on this thread, in order.
         for (i, r) in results.iter_mut().enumerate() {
             if !pending.contains(&i) {
-                *r = Some(self.eval_dep(&keys[i], requester));
+                *r = Some(eval_one(i));
             }
         }
         // The current thread computes the first pending key itself; helpers and the current
@@ -4164,17 +4454,17 @@ impl<'e> Run<'e> {
         };
         if closes_cycle {
             self.ev.release_threads(helper_count);
-            for i in pending {
-                results[i] = Some(self.eval_dep(&keys[i], requester));
+            for &i in &pending {
+                results[i] = Some(eval_one(i));
             }
             return results.into_iter().map(|r| r.expect("filled")).collect();
         }
         let drain = |queue: &Mutex<VecDeque<(usize, SkyKey)>>| {
             loop {
-                let Some((i, k)) = queue.lock().pop_front() else {
+                let Some((i, _key)) = queue.lock().pop_front() else {
                     break;
                 };
-                let r = self.eval_dep(&k, requester);
+                let r = eval_one(pending[1 + i]);
                 *rest_results[i].lock() = Some(r);
             }
         };
@@ -4208,7 +4498,7 @@ impl<'e> Run<'e> {
                 }
             }
             let first = pending[0];
-            results[first] = Some(self.eval_dep(&keys[first], requester));
+            results[first] = Some(eval_one(first));
             drain(&queue);
             // Give back the permit while the helpers finish.
             self.permits.release();

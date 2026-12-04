@@ -981,7 +981,7 @@ fn test_glob_with_io_errors() {
     let ex = t.get_package_exception("pkg");
     assert!(
         ex.get_message().contains(&format!(
-            "error globbing [globs/**] op=FILES: {dir} (Permission denied)"
+            "error globbing [globs/**] op=FILES: [unix_jni.cc:562] {dir} (Permission denied)"
         )),
         "{}",
         ex.get_message()

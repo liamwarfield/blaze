@@ -98,6 +98,12 @@ pub struct AnalysisServices {
     /// already loaded in the graph, read without a dependency edge; set by `blaze_sky_top` once
     /// its evaluator exists.
     pub prerequisite_packages: std::sync::OnceLock<PrerequisitePackageFunction>,
+    /// Java `SkyframeExecutor.cpuBoundSemaphore` as `sync` sets it for the command
+    /// (`getUpdatedSkyFunctionsSemaphore`): a semaphore limiting the in-flight computations of
+    /// the CPU-bound SkyFunctions (CONFIGURED_TARGET, PACKAGE, EVAL_MACRO); `None` when
+    /// `--experimental_oom_sensitive_skyfunctions_semaphore_size` is 0.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:473 SkyframeExecutor.cpuBoundSemaphore
+    pub cpu_bound_semaphore: Option<Arc<blaze_util::semaphore::Semaphore>>,
 }
 
 /// Java `PrerequisitePackageFunction.getExistingPackage`: the done package of the graph, if any.
@@ -157,6 +163,18 @@ pub struct WorkspaceStatusValue {
     pub actions: Vec<blaze_actions::ActionRef>,
     pub stable_artifact: blaze_actions::Artifact,
     pub volatile_artifact: blaze_actions::Artifact,
+}
+
+/// Registers the value's `debugPrint` for `blaze dump --skyframe=value`.
+pub fn register_workspace_status_value_debug_print() {
+    blaze_skyframe::dump::register_to_string::<WorkspaceStatusValue>(|value| {
+        // Java's class has no `toString` (`BasicActionLookupValue.getStringHelper` is not one), so
+        // `Object.toString`.
+        crate::java_hash_codes::object_to_string(
+            "com.google.devtools.build.lib.skyframe.WorkspaceStatusValue",
+            value,
+        )
+    });
 }
 
 impl AnalysisServices {

@@ -8,7 +8,7 @@ use blaze_actions::ActionLookupKeyRef;
 use blaze_build_config::build_configuration_value::BuildConfigurationValue;
 use blaze_protos::failure_details::FailureDetail;
 use blaze_sky_exec::analysis_seam::ConfiguredTargetView;
-use blaze_util::{check_state, unported};
+use blaze_util::check_state;
 use blaze_vfs::{Path, PathFragment};
 use indexmap::{IndexMap, IndexSet};
 
@@ -39,6 +39,9 @@ pub trait DetailedExitCodeView: Send + Sync + fmt::Debug + fmt::Display {
 
     // Java: com/google/devtools/build/lib/util/DetailedExitCode.java:54 DetailedExitCode.getFailureDetail
     fn get_failure_detail(&self) -> Option<&FailureDetail>;
+
+    // Java: com/google/devtools/build/lib/util/DetailedExitCode.java:40 DetailedExitCode.getExitCode
+    fn get_exit_code(&self) -> blaze_util::ExitCode;
 
     fn as_any(&self) -> &dyn Any;
 }
@@ -414,6 +417,24 @@ pub enum LocalFileType {
 }
 
 impl LocalFileType {
+    /// The same constant of blaze_bep's `LocalFileType`.
+    pub fn to_bep(self) -> blaze_bep::buildeventstream::LocalFileType {
+        use blaze_bep::buildeventstream::LocalFileType as B;
+        match self {
+            LocalFileType::OUTPUT_FILE => B::OutputFile,
+            LocalFileType::OUTPUT_DIRECTORY => B::OutputDirectory,
+            LocalFileType::OUTPUT_SYMLINK => B::OutputSymlink,
+            LocalFileType::SUCCESSFUL_TEST_OUTPUT => B::SuccessfulTestOutput,
+            LocalFileType::FAILED_TEST_OUTPUT => B::FailedTestOutput,
+            LocalFileType::COVERAGE_OUTPUT => B::CoverageOutput,
+            LocalFileType::QUERY_OUTPUT => B::QueryOutput,
+            LocalFileType::STDOUT => B::Stdout,
+            LocalFileType::STDERR => B::Stderr,
+            LocalFileType::LOG => B::Log,
+            LocalFileType::PERFORMANCE_LOG => B::PerformanceLog,
+        }
+    }
+
     // Java: com/google/devtools/build/lib/buildeventstream/BuildEvent.java:67 LocalFileType.isOutput
     pub fn is_output(self) -> bool {
         self == LocalFileType::OUTPUT_FILE
@@ -549,9 +570,45 @@ impl BuildToolLogCollection {
         &self.future_uris
     }
 
+    /// `new BuildToolLogs(directValues, futureUris, localFiles)`.
+    ///
+    /// PORT: this module's `LocalFile` types are converted to blaze_bep's; a URI whose future
+    /// failed is kept as the failure's text (`BuildToolLogs.with_failed_uris`).
     // Java: com/google/devtools/build/lib/buildtool/BuildResult.java:355 BuildToolLogCollection.toEvent
-    pub fn to_event(&self) -> ! {
+    pub fn to_event(&self) -> blaze_bep::buildeventstream::BuildToolLogs {
+        use blaze_bep::buildeventstream as bep;
         check_state!(self.frozen);
-        unported!("BuildToolLogs")
+        bep::BuildToolLogs::new(
+            self.direct_values.clone(),
+            self.future_uris
+                .iter()
+                .filter_map(|(name, uri)| {
+                    uri.as_ref()
+                        .ok()
+                        .map(|uri| (name.clone(), Some(uri.clone())))
+                })
+                .collect(),
+            self.local_files
+                .iter()
+                .map(|entry| bep::LogFileEntry {
+                    name: entry.name.clone(),
+                    local_file: bep::LocalFile::with_compression(
+                        entry.local_file.path.clone(),
+                        entry.local_file.type_.to_bep(),
+                        match entry.local_file.compression {
+                            LocalFileCompression::NONE => bep::LocalFileCompression::None,
+                            LocalFileCompression::GZIP => bep::LocalFileCompression::Gzip,
+                        },
+                        None,
+                    ),
+                })
+                .collect(),
+        )
+        .with_failed_uris(
+            self.future_uris
+                .iter()
+                .filter_map(|(_, uri)| uri.as_ref().err().cloned())
+                .collect(),
+        )
     }
 }

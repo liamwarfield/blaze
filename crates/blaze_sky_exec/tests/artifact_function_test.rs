@@ -19,6 +19,80 @@ use indexmap::IndexMap;
 struct NoAnalysis;
 
 impl AnalysisSeam for NoAnalysis {
+    fn get_top_level_aspects(
+        &self,
+        key: &blaze_actions::ActionLookupKeyRef,
+        _env: &mut blaze_skyframe::Environment<'_>,
+    ) -> Result<
+        Option<Vec<std::sync::Arc<dyn blaze_sky_exec::analysis_seam::ConfiguredAspectView>>>,
+        blaze_skyframe::ComputeError,
+    > {
+        unreachable!("NoAnalysis (artifact tests): no top-level aspects ({key})")
+    }
+
+    fn get_configured_aspect(
+        &self,
+        key: &blaze_actions::ActionLookupKeyRef,
+        _env: &mut blaze_skyframe::Environment<'_>,
+    ) -> Result<
+        Option<std::sync::Arc<dyn blaze_sky_exec::analysis_seam::ConfiguredAspectView>>,
+        blaze_skyframe::ComputeError,
+    > {
+        unreachable!("NoAnalysis (artifact tests): no aspects ({key})")
+    }
+
+    fn announce_top_level_configured_target_analyzed(
+        &self,
+        _configured_target: &std::sync::Arc<
+            dyn blaze_sky_exec::analysis_seam::ConfiguredTargetView,
+        >,
+        _post_target_configured: bool,
+        _env: &mut blaze_skyframe::Environment<'_>,
+    ) -> Result<Option<std::sync::Arc<dyn blaze_events::Postable>>, blaze_skyframe::ComputeError>
+    {
+        unreachable!("NoAnalysis (artifact tests): not a build with merged analysis and execution")
+    }
+
+    fn announce_top_level_aspect_analyzed(
+        &self,
+        _key: &blaze_sky_exec::keys::BuildDriverKey,
+        _env: &mut blaze_skyframe::Environment<'_>,
+    ) -> Result<Option<()>, blaze_skyframe::ComputeError> {
+        unreachable!("NoAnalysis (artifact tests): not a build with merged analysis and execution")
+    }
+
+    fn determine_test_type(
+        &self,
+        _configured_target: &std::sync::Arc<
+            dyn blaze_sky_exec::analysis_seam::ConfiguredTargetView,
+        >,
+        _env: &mut blaze_skyframe::Environment<'_>,
+    ) -> blaze_sky_exec::keys::TestType {
+        unreachable!("NoAnalysis (artifact tests): not a build with merged analysis and execution")
+    }
+
+    fn is_configured_target_compatible(
+        &self,
+        _configured_target: &std::sync::Arc<
+            dyn blaze_sky_exec::analysis_seam::ConfiguredTargetView,
+        >,
+        _is_explicitly_requested: bool,
+        _skip_incompatible_explicit_targets: bool,
+        _checked_for_platform_compatibility: &mut bool,
+        _env: &mut blaze_skyframe::Environment<'_>,
+    ) -> Result<Option<bool>, blaze_skyframe::ComputeError> {
+        unreachable!("NoAnalysis (artifact tests): not a build with merged analysis and execution")
+    }
+
+    fn top_level_target_skipped_event(
+        &self,
+        _configured_target: &std::sync::Arc<
+            dyn blaze_sky_exec::analysis_seam::ConfiguredTargetView,
+        >,
+    ) -> std::sync::Arc<dyn blaze_events::Postable> {
+        unreachable!("NoAnalysis (artifact tests): not a build with merged analysis and execution")
+    }
+
     fn get_action_lookup_value(
         &self,
         _key: &ActionLookupKeyRef,

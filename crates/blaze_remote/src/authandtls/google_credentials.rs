@@ -172,7 +172,7 @@ pub fn from_stream(json: &[u8]) -> io::Result<Arc<GoogleCredentials>> {
         "authorized_user" => GoogleCredentials::user_from_json(object),
         "service_account" => GoogleCredentials::service_account_from_json(object),
         "impersonated_service_account" => GoogleCredentials::impersonated_from_json(object),
-        "external_account" => GoogleCredentials::external_account_from_json(object),
+        "external_account" => GoogleCredentials::external_account_from_json(object, &entries),
         "external_account_authorized_user" => {
             GoogleCredentials::external_account_authorized_user_from_json(object)
         }
@@ -542,8 +542,9 @@ struct IdentityPoolCredentialSource {
 #[derive(Clone)]
 enum SubjectTokenLocation {
     File(String),
-    /// The URL and the headers of the request, in the JSON file's order.
-    Url(String, Vec<(String, String)>),
+    /// The URL and the headers of the request (`credentialSource.headers`: the `HashMap`'s
+    /// entries, in its iteration order, with the values as parsed).
+    Url(String, Vec<(String, google_json::JavaJson)>),
 }
 
 /// A `GoogleCredentials` (`OAuth2Credentials`): an account, its scopes and quota project, and the
@@ -594,8 +595,11 @@ impl GoogleCredentials {
     /// A value of the wrong JSON type is the `ClassCastException` of its cast; the checks of the
     /// constructors throw `IllegalArgumentException` / `NullPointerException`, runtime exceptions.
     // Java: com/google/auth/oauth2/ExternalAccountCredentials.java ExternalAccountCredentials.fromJson
+    /// `raw` is the file's object as the library's parser gave it (the credential source's
+    /// header values keep their Java types and number texts).
     fn external_account_from_json(
         json: &serde_json::Map<String, serde_json::Value>,
+        raw: &[(String, google_json::JavaJson)],
     ) -> io::Result<Arc<GoogleCredentials>> {
         let optional_string = cast_string;
         let optional_map = cast_map;
@@ -642,6 +646,13 @@ impl GoogleCredentials {
             (
                 ExternalCredentialSource::IdentityPool(identity_pool_credential_source(
                     &credential_source,
+                    raw.iter()
+                        .rev()
+                        .find(|(key, _)| key == "credential_source")
+                        .and_then(|(_, value)| match value {
+                            google_json::JavaJson::Object(entries) => Some(entries.as_slice()),
+                            _ => None,
+                        }),
                 )?),
                 workforce_pool_user_project,
             )
@@ -1826,7 +1837,10 @@ fn executable_response(
     process_builder
         .args(&components[1..])
         .envs(environment.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-        .stdin(std::process::Stdio::inherit())
+        // ProcessBuilder's default stdin is a pipe from the parent (Redirect.PIPE), which the
+        // library never writes or closes: it stays open while the process runs (the
+        // `ChildStdin` lives in `process` until this function returns).
+        .stdin(std::process::Stdio::piped())
         .stdout(writer.try_clone()?)
         .stderr(writer);
     let mut process = process_builder.spawn().map_err(|e| {
@@ -2170,16 +2184,11 @@ fn aws_sign(
     let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
     // URI.create(url).normalize()
     let uri = JavaUri::create(url).map_err(|e| illegal_argument(e.to_string()))?;
-    let raw_path = uri.get_raw_path().unwrap_or("").to_string();
-    if raw_path
-        .split('/')
-        .any(|segment| segment == "." || segment == "..")
-    {
-        blaze_util::unported!(
-            "AwsRequestSigner.<init>",
-            "URI.normalize() of a path with dot segments"
-        );
-    }
+    // normalize(): an opaque URI or an empty path is kept; the path otherwise normalized.
+    let raw_path = match uri.get_raw_path() {
+        Some(path) if !uri.is_opaque() && !path.is_empty() => java_uri_normalize_path(path),
+        other => other.unwrap_or("").to_string(),
+    };
     let host = uri.get_host().unwrap_or("").to_string();
     // getCanonicalHeaders: a HashMap (host, x-amz-date, x-amz-security-token, the additional
     // headers lower case), iterated in its order.
@@ -2321,6 +2330,188 @@ fn gson_string(s: &str) -> String {
     out
 }
 
+/// `java.net.URI.normalize(String)`: a path without empty segments (`//`), without `.`
+/// segments and without `..` segments that follow a segment other than `..`; a trailing slash
+/// is kept; a relative result whose first segment holds a `:` gets a leading `.` segment.
+// Java: java/net/URI.java:2568 URI.normalize
+// Java: java/net/URI.java:2324 URI.needsNormalization
+// Java: java/net/URI.java:2381 URI.split
+// Java: java/net/URI.java:2430 URI.join
+// Java: java/net/URI.java:2473 URI.removeDots
+// Java: java/net/URI.java:2530 URI.maybeAddLeadingDot
+fn java_uri_normalize_path(ps: &str) -> String {
+    let chars: Vec<char> = ps.chars().collect();
+    // needsNormalization
+    let ns = {
+        let mut normal = true;
+        let mut ns = 0usize;
+        let end = chars.len() as isize - 1;
+        let mut p: isize = 0;
+        while p <= end && chars[p as usize] == '/' {
+            p += 1;
+        }
+        if p > 1 {
+            normal = false;
+        }
+        while p <= end {
+            let at = |i: isize| chars[i as usize];
+            if at(p) == '.'
+                && (p == end
+                    || at(p + 1) == '/'
+                    || (at(p + 1) == '.' && (p + 1 == end || at(p + 2) == '/')))
+            {
+                normal = false;
+            }
+            ns += 1;
+            while p <= end {
+                let c = at(p);
+                p += 1;
+                if c != '/' {
+                    continue;
+                }
+                while p <= end && at(p) == '/' {
+                    normal = false;
+                    p += 1;
+                }
+                break;
+            }
+        }
+        if normal {
+            return ps.to_string();
+        }
+        ns
+    };
+    let mut path = chars;
+    let end = path.len() as isize - 1;
+    // split
+    let mut segs: Vec<isize> = vec![0; ns];
+    {
+        let mut p: isize = 0;
+        let mut i = 0;
+        while p <= end && path[p as usize] == '/' {
+            path[p as usize] = '\0';
+            p += 1;
+        }
+        while p <= end {
+            segs[i] = p;
+            i += 1;
+            p += 1;
+            while p <= end {
+                let c = path[p as usize];
+                p += 1;
+                if c != '/' {
+                    continue;
+                }
+                path[(p - 1) as usize] = '\0';
+                while p <= end && path[p as usize] == '/' {
+                    path[p as usize] = '\0';
+                    p += 1;
+                }
+                break;
+            }
+        }
+        assert_eq!(i, ns, "InternalError");
+    }
+    // removeDots
+    {
+        let at = |path: &[char], i: isize| path[i as usize];
+        let mut i = 0usize;
+        while i < ns {
+            let mut dots = 0;
+            loop {
+                let p = segs[i];
+                if at(&path, p) == '.' {
+                    if p == end || at(&path, p + 1) == '\0' {
+                        dots = 1;
+                        break;
+                    } else if at(&path, p + 1) == '.' && (p + 1 == end || at(&path, p + 2) == '\0')
+                    {
+                        dots = 2;
+                        break;
+                    }
+                }
+                i += 1;
+                if i >= ns {
+                    break;
+                }
+            }
+            if i >= ns || dots == 0 {
+                break;
+            }
+            if dots == 1 {
+                segs[i] = -1;
+            } else {
+                let mut j = i as isize - 1;
+                while j >= 0 && segs[j as usize] == -1 {
+                    j -= 1;
+                }
+                if j >= 0 {
+                    let q = segs[j as usize];
+                    let is_dot_dot =
+                        at(&path, q) == '.' && at(&path, q + 1) == '.' && at(&path, q + 2) == '\0';
+                    if !is_dot_dot {
+                        segs[i] = -1;
+                        segs[j as usize] = -1;
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+    // maybeAddLeadingDot
+    if path[0] != '\0' {
+        let mut f = 0;
+        while f < ns && segs[f] < 0 {
+            f += 1;
+        }
+        if f < ns && f != 0 {
+            let mut p = segs[f] as usize;
+            while p < path.len() && path[p] != ':' && path[p] != '\0' {
+                p += 1;
+            }
+            if p < path.len() && path[p] != '\0' {
+                path[0] = '.';
+                path[1] = '\0';
+                segs[0] = 0;
+            }
+        }
+    }
+    // join
+    let mut p: isize = 0;
+    if path[0] == '\0' {
+        path[0] = '/';
+        p = 1;
+    }
+    for &q0 in &segs {
+        let mut q = q0;
+        if q == -1 {
+            continue;
+        }
+        if p == q {
+            while p <= end && path[p as usize] != '\0' {
+                p += 1;
+            }
+            if p <= end {
+                path[p as usize] = '/';
+                p += 1;
+            }
+        } else if p < q {
+            while q <= end && path[q as usize] != '\0' {
+                path[p as usize] = path[q as usize];
+                p += 1;
+                q += 1;
+            }
+            if q <= end {
+                path[p as usize] = '/';
+                p += 1;
+            }
+        } else {
+            panic!("InternalError");
+        }
+    }
+    path[..p as usize].iter().collect()
+}
+
 /// `URLEncoder.encode(s, "UTF-8")`: letters, digits and `.-*_` kept, a space as `+`, every
 /// other byte of the UTF-8 encoding as `%XX`.
 // Java: java/net/URLEncoder.java URLEncoder.encode
@@ -2340,10 +2531,12 @@ fn url_encoder_encode(s: &str) -> String {
 
 /// `IdentityPoolCredentialSource(credentialSourceMap)`.
 // Java: com/google/auth/oauth2/IdentityPoolCredentialSource.java IdentityPoolCredentialSource.<init>
+///
+/// `raw` is the credential source as the library's parser gave it, for the header values.
 fn identity_pool_credential_source(
     map: &serde_json::Map<String, serde_json::Value>,
+    raw: Option<&[(String, google_json::JavaJson)]>,
 ) -> io::Result<IdentityPoolCredentialSource> {
-    use serde_json::Value;
     if map.contains_key("file") && map.contains_key("url") {
         return Err(illegal_argument(
             "Only one credential source type can be set, either file or url.",
@@ -2363,17 +2556,26 @@ fn identity_pool_credential_source(
     let Some(location) = location else {
         unreachable!("the key is in the map")
     };
+    // (Map<String, String>) map.get("headers"): an unchecked cast, so the values keep the types
+    // the parser gave them; `if (headersMap != null && !headersMap.isEmpty())`, `headers = new
+    // HashMap<>(); headers.putAll(headersMap)`.
     let mut headers = Vec::new();
-    // (Map<String, String>) map.get("headers"); the values are cast where they are used.
-    if let Some(h) = cast_map(map, "headers")? {
-        for (name, value) in h {
-            match value {
-                Value::String(v) => headers.push((name.clone(), v.clone())),
-                _ => blaze_util::unported!(
-                    "UrlIdentityPoolSubjectTokenSupplier.getSubjectToken",
-                    "a credential source header value that is not a string"
-                ),
+    if cast_map(map, "headers")?.is_some_and(|h| !h.is_empty()) {
+        let raw_headers = raw
+            .and_then(|entries| entries.iter().rev().find(|(key, _)| key == "headers"))
+            .map(|(_, value)| value);
+        if let Some(google_json::JavaJson::Object(entries)) = raw_headers {
+            use blaze_util::java_hash_map::{JavaHashTable, JavaStringKey};
+            let mut hash_map: JavaHashTable<JavaStringKey, google_json::JavaJson> =
+                JavaHashTable::new();
+            hash_map.presize_for_put_all(entries.len());
+            for (name, value) in entries {
+                hash_map.put(JavaStringKey(name.clone()), value.clone());
             }
+            headers = hash_map
+                .iter()
+                .map(|(name, value)| (name.0.clone(), value.clone()))
+                .collect();
         }
     }
     let mut subject_token_field_name = None;
@@ -2490,20 +2692,33 @@ fn retrieve_subject_token(source: &IdentityPoolCredentialSource) -> io::Result<S
                     "Invalid credential location. The file at {location} does not exist."
                 )));
             }
-            // Every IOException of reading and parsing is rethrown with one message.
+            // Every IOException of reading and parsing is rethrown with one message; a runtime
+            // exception (the parser's, the cast's) is not caught.
             std::fs::read(location)
                 .and_then(|content| parse_subject_token(&content, source))
-                .map_err(|_| {
-                    io_exception(
-                        "Error when attempting to read the subject token from the credential file.",
-                    )
+                .map_err(|e| {
+                    if google_json::is_runtime_exception(&e) {
+                        e
+                    } else {
+                        io_exception(
+                            "Error when attempting to read the subject token from the credential file.",
+                        )
+                    }
                 })
         }
         SubjectTokenLocation::Url(url, request_headers) => {
+            // `headers.putAll(credentialSource.headers)` runs before the `try`: its runtime
+            // exceptions are not caught.
+            let headers = url_source_headers(request_headers)?;
             let fetch = || -> io::Result<String> {
                 let url = JavaUri::create(url).map_err(|e| io_exception(e.to_string()))?;
-                let headers = url_source_headers(request_headers);
-                let (head, content) = http_request("GET", &url, &headers, None, DEFAULT_TIMEOUT)?;
+                let (head, content) = http_request_with_client_headers(
+                    "GET",
+                    &url,
+                    headers.clone(),
+                    None,
+                    DEFAULT_TIMEOUT,
+                )?;
                 if !(200..300).contains(&head.code) {
                     return Err(io_exception(http_response_exception_message(
                         &head, &content, "GET", &url,
@@ -2512,6 +2727,9 @@ fn retrieve_subject_token(source: &IdentityPoolCredentialSource) -> io::Result<S
                 parse_subject_token(&content, source)
             };
             fetch().map_err(|e| {
+                if google_json::is_runtime_exception(&e) {
+                    return e;
+                }
                 io_exception(format!(
                     "Error getting subject token from metadata server: {}",
                     java_message(&e)
@@ -2539,64 +2757,405 @@ fn parse_subject_token(
             "Invalid subject token field name. No subject token was found.",
         )),
         Some(serde_json::Value::String(s)) => Ok(s.clone()),
-        Some(_) => blaze_util::unported!(
-            "FileIdentityPoolSubjectTokenSupplier.parseToken",
-            "a subject token field that is not a string (Java: ClassCastException)"
-        ),
+        // (String) fileContents.get(subjectTokenFieldName)
+        Some(other) => Err(google_json::runtime_exception(
+            google_json::CLASS_CAST_EXCEPTION,
+            google_json::class_cast_message(other, "java.lang.String"),
+        )),
     }
 }
 
-/// The headers of the URL credential source's request: `new HashMap<>()` filled from the
-/// file's map, then put into an `HttpHeaders`, whose names it does not declare are stored lower
-/// case in the order of the `HashMap`'s iteration.
-// Java: com/google/auth/oauth2/UrlIdentityPoolSubjectTokenSupplier.java UrlIdentityPoolSubjectTokenSupplier.getSubjectToken
-fn url_source_headers(headers: &[(String, String)]) -> Vec<(String, String)> {
-    /// The names `HttpHeaders` declares (its `@Key` fields).
-    const DECLARED: [&str; 27] = [
-        "Accept",
-        "Accept-Encoding",
-        "Age",
-        "Authorization",
-        "Cache-Control",
-        "Content-Encoding",
-        "Content-Length",
-        "Content-MD5",
-        "Content-Range",
-        "Content-Type",
-        "Cookie",
-        "Date",
-        "ETag",
-        "Expires",
-        "If-Match",
-        "If-Modified-Since",
-        "If-None-Match",
-        "If-Range",
-        "If-Unmodified-Since",
-        "Last-Modified",
-        "Location",
-        "MIME-Version",
-        "Range",
-        "Retry-After",
-        "User-Agent",
-        "WWW-Authenticate",
-        "Warning",
-    ];
-    if let Some((name, _)) = headers
-        .iter()
-        .find(|(n, _)| DECLARED.iter().any(|d| d.eq_ignore_ascii_case(n)))
-    {
-        blaze_util::unported!(
-            "UrlIdentityPoolSubjectTokenSupplier.getSubjectToken",
-            "a credential source header that HttpHeaders declares ({name})"
-        );
+/// A field `HttpHeaders` declares (its `@Key` fields): the header name, the Java field name, and
+/// whether a setter of the field takes a `String` (`setAge` and `setContentLength` take a
+/// `Long`; `warning` has no setter). Every field is a `java.util.List`.
+// Java: com/google/api/client/http/HttpHeaders.java HttpHeaders
+struct DeclaredHeader {
+    key: &'static str,
+    field: &'static str,
+    string_setter: bool,
+}
+
+const DECLARED_HEADERS: [DeclaredHeader; 27] = [
+    DeclaredHeader {
+        key: "Accept",
+        field: "accept",
+        string_setter: true,
+    },
+    DeclaredHeader {
+        key: "Accept-Encoding",
+        field: "acceptEncoding",
+        string_setter: true,
+    },
+    DeclaredHeader {
+        key: "Authorization",
+        field: "authorization",
+        string_setter: true,
+    },
+    DeclaredHeader {
+        key: "Cache-Control",
+        field: "cacheControl",
+        string_setter: true,
+    },
+    DeclaredHeader {
+        key: "Content-Encoding",
+        field: "contentEncoding",
+        string_setter: true,
+    },
+    DeclaredHeader {
+        key: "Content-Length",
+        field: "contentLength",
+        string_setter: false,
+    },
+    DeclaredHeader {
+        key: "Content-MD5",
+        field: "contentMD5",
+        string_setter: true,
+    },
+    DeclaredHeader {
+        key: "Content-Range",
+        field: "contentRange",
+        string_setter: true,
+    },
+    DeclaredHeader {
+        key: "Content-Type",
+        field: "contentType",
+        string_setter: true,
+    },
+    DeclaredHeader {
+        key: "Cookie",
+        field: "cookie",
+        string_setter: true,
+    },
+    DeclaredHeader {
+        key: "Date",
+        field: "date",
+        string_setter: true,
+    },
+    DeclaredHeader {
+        key: "ETag",
+        field: "etag",
+        string_setter: true,
+    },
+    DeclaredHeader {
+        key: "Expires",
+        field: "expires",
+        string_setter: true,
+    },
+    DeclaredHeader {
+        key: "If-Modified-Since",
+        field: "ifModifiedSince",
+        string_setter: true,
+    },
+    DeclaredHeader {
+        key: "If-Match",
+        field: "ifMatch",
+        string_setter: true,
+    },
+    DeclaredHeader {
+        key: "If-None-Match",
+        field: "ifNoneMatch",
+        string_setter: true,
+    },
+    DeclaredHeader {
+        key: "If-Unmodified-Since",
+        field: "ifUnmodifiedSince",
+        string_setter: true,
+    },
+    DeclaredHeader {
+        key: "If-Range",
+        field: "ifRange",
+        string_setter: true,
+    },
+    DeclaredHeader {
+        key: "Last-Modified",
+        field: "lastModified",
+        string_setter: true,
+    },
+    DeclaredHeader {
+        key: "Location",
+        field: "location",
+        string_setter: true,
+    },
+    DeclaredHeader {
+        key: "MIME-Version",
+        field: "mimeVersion",
+        string_setter: true,
+    },
+    DeclaredHeader {
+        key: "Range",
+        field: "range",
+        string_setter: true,
+    },
+    DeclaredHeader {
+        key: "Retry-After",
+        field: "retryAfter",
+        string_setter: true,
+    },
+    DeclaredHeader {
+        key: "User-Agent",
+        field: "userAgent",
+        string_setter: true,
+    },
+    DeclaredHeader {
+        key: "Warning",
+        field: "warning",
+        string_setter: false,
+    },
+    DeclaredHeader {
+        key: "WWW-Authenticate",
+        field: "authenticate",
+        string_setter: true,
+    },
+    DeclaredHeader {
+        key: "Age",
+        field: "age",
+        string_setter: false,
+    },
+];
+
+/// The Java class of a parsed JSON value (`getClass().getName()`).
+fn java_class_of(value: &google_json::JavaJson) -> &'static str {
+    use google_json::JavaJson;
+    match value {
+        JavaJson::String(_) => "java.lang.String",
+        JavaJson::Number(_) => "java.math.BigDecimal",
+        JavaJson::Boolean(_) => "java.lang.Boolean",
+        JavaJson::Array(_) => "java.util.ArrayList",
+        JavaJson::Object(_) => "com.google.api.client.util.ArrayMap",
+        JavaJson::Null => "java.lang.Object",
     }
-    // new HashMap<>(), then putAll(credentialSource.headers)
-    let mut map = blaze_util::java_hash_map::JavaHashMap::new();
-    map.put_map_entries(headers);
-    map.into_entries()
-        .into_iter()
-        .map(|(name, value)| (name.to_lowercase(), value))
-        .collect()
+}
+
+/// `new BigDecimal(text).toString()`: the unscaled value and the scale of the JSON number's
+/// text, printed plainly when the scale is not negative and the adjusted exponent is at least
+/// -6, else in scientific notation.
+// Java: java/math/BigDecimal.java BigDecimal.<init>(String)
+// Java: java/math/BigDecimal.java BigDecimal.layoutChars
+fn big_decimal_to_string(text: &str) -> String {
+    let (negative, rest) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let (mantissa, exponent) = match rest.find(['e', 'E']) {
+        Some(i) => (&rest[..i], rest[i + 1..].parse::<i64>().unwrap_or(0)),
+        None => (rest, 0),
+    };
+    let (int_part, frac_part) = match mantissa.find('.') {
+        Some(i) => (&mantissa[..i], &mantissa[i + 1..]),
+        None => (mantissa, ""),
+    };
+    let scale = frac_part.len() as i64 - exponent;
+    let digits = format!("{int_part}{frac_part}");
+    let coeff = digits.trim_start_matches('0');
+    let coeff = if coeff.is_empty() { "0" } else { coeff };
+    let sign = if negative && coeff != "0" { "-" } else { "" };
+    let adjusted = -scale + (coeff.len() as i64 - 1);
+    if scale == 0 {
+        return format!("{sign}{coeff}");
+    }
+    if scale > 0 && adjusted >= -6 {
+        let len = coeff.len() as i64;
+        if len > scale {
+            let point = (len - scale) as usize;
+            return format!("{sign}{}.{}", &coeff[..point], &coeff[point..]);
+        }
+        return format!("{sign}0.{}{coeff}", "0".repeat((scale - len) as usize));
+    }
+    let mut out = format!("{sign}{}", &coeff[..1]);
+    if coeff.len() > 1 {
+        out.push('.');
+        out.push_str(&coeff[1..]);
+    }
+    if adjusted != 0 {
+        out.push('E');
+        if adjusted > 0 {
+            out.push('+');
+        }
+        out.push_str(&adjusted.to_string());
+    }
+    out
+}
+
+/// `String.valueOf(value)` of a parsed JSON value: a `BigDecimal`'s text, `Boolean.toString`,
+/// `AbstractCollection.toString` of a list (`[a, b]`), `AbstractMap.toString` of an `ArrayMap`
+/// (`{k=v}`), and `Object.toString` of the null sentinel.
+///
+/// The null sentinel is `Data.nullOf(Object.class)`, one `new Object()` per JVM, whose
+/// `toString()` is `java.lang.Object@` and its identity hash code in hex: a value Java does not
+/// fix; here it is a hash fixed for the life of the process.
+// Java: java/lang/String.java String.valueOf
+// Java: java/util/AbstractCollection.java AbstractCollection.toString
+// Java: java/util/AbstractMap.java AbstractMap.toString
+fn java_to_string_of(value: &google_json::JavaJson) -> String {
+    use google_json::JavaJson;
+    match value {
+        JavaJson::String(s) => s.clone(),
+        JavaJson::Number(text) => big_decimal_to_string(text),
+        JavaJson::Boolean(b) => b.to_string(),
+        JavaJson::Array(items) => format!(
+            "[{}]",
+            items
+                .iter()
+                .map(java_to_string_of)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        JavaJson::Object(entries) => format!(
+            "{{{}}}",
+            entries
+                .iter()
+                .map(|(k, v)| format!("{k}={}", java_to_string_of(v)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        JavaJson::Null => {
+            static NULL_OBJECT_HASH: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+            let hash = NULL_OBJECT_HASH.get_or_init(|| {
+                // A non-zero 31-bit value, as identity hash codes are.
+                let seed = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(1, |d| d.subsec_nanos() ^ std::process::id());
+                (seed & 0x7fff_ffff).max(1)
+            });
+            format!("java.lang.Object@{hash:x}")
+        }
+    }
+}
+
+/// The headers `HttpHeaders` sends for the URL credential source's request (before
+/// `HttpRequest.execute` adds the `User-Agent` suffix): `new HttpHeaders()` (`Accept-Encoding:
+/// gzip`), then `headers.putAll(credentialSource.headers)` in the `HashMap`'s order. A name it
+/// declares (case-insensitively) goes to its field: through the field's `String` setter for a
+/// string (a one-element list), else straight into the `List` field, which takes only a list
+/// (`Field.set` throws `IllegalArgumentException` for any other value); any other name is
+/// stored lower case, with its value as parsed.
+///
+/// Returns the declared fields (`@Key` name, the list) in the order of their lower-case names,
+/// and the other headers in insertion order, as `HttpHeaders.entrySet()` iterates them.
+// Java: com/google/auth/oauth2/UrlIdentityPoolSubjectTokenSupplier.java UrlIdentityPoolSubjectTokenSupplier.getSubjectToken
+// Java: com/google/api/client/util/GenericData.java:115 GenericData.set
+// Java: com/google/api/client/util/FieldInfo.java:226 FieldInfo.setValue
+// Java: com/google/api/client/util/FieldInfo.java:265 FieldInfo.setFieldValue
+// Java: jdk/internal/reflect/FieldAccessorImpl.java FieldAccessorImpl.getSetMessage
+fn url_source_headers(
+    headers: &[(String, google_json::JavaJson)],
+) -> io::Result<HttpHeadersValues> {
+    use google_json::JavaJson;
+    let mut values = HttpHeadersValues::default();
+    // acceptEncoding = new ArrayList<String>(Collections.singleton("gzip"))
+    values.declared.insert(
+        "accept-encoding".to_string(),
+        vec![JavaJson::String("gzip".to_string())],
+    );
+    for (name, value) in headers {
+        // ClassInfo.getFieldInfo: name.toLowerCase(Locale.US)
+        let lower = name.to_lowercase();
+        let declared = DECLARED_HEADERS
+            .iter()
+            .find(|d| d.key.to_lowercase() == lower);
+        match declared {
+            Some(declared) => {
+                let list = match value {
+                    JavaJson::String(_) if declared.string_setter => vec![value.clone()],
+                    // setAuthorization(List<String>) or Field.set: the list as parsed.
+                    JavaJson::Array(items) => items.clone(),
+                    other => {
+                        return Err(google_json::runtime_exception(
+                            google_json::ILLEGAL_ARGUMENT_EXCEPTION,
+                            format!(
+                                "Can not set java.util.List field com.google.api.client.http.HttpHeaders.{} to {}",
+                                declared.field,
+                                java_class_of(other)
+                            ),
+                        ));
+                    }
+                };
+                values.declared.insert(lower, list);
+            }
+            None => match values.unknown.iter_mut().find(|(n, _)| *n == lower) {
+                // ArrayMap.put: a key keeps its place.
+                Some(entry) => entry.1 = value.clone(),
+                None => values.unknown.push((lower, value.clone())),
+            },
+        }
+    }
+    Ok(values)
+}
+
+/// The values of an `HttpHeaders`: the declared fields that are set, by lower-case name, and
+/// the other headers (lower-case names) in insertion order.
+#[derive(Clone, Default)]
+struct HttpHeadersValues {
+    /// `ClassInfo.names`: sorted (`String.compareTo`; the names are ASCII).
+    declared: std::collections::BTreeMap<String, Vec<google_json::JavaJson>>,
+    unknown: Vec<(String, google_json::JavaJson)>,
+}
+
+impl HttpHeadersValues {
+    /// `HttpRequest.execute`'s `User-Agent`: `headers.getUserAgent()` (the first element of the
+    /// field's list, cast to `String`), then the library's suffix appended, or the suffix alone.
+    // Java: com/google/api/client/http/HttpRequest.java:913 HttpRequest.execute
+    // Java: com/google/api/client/http/HttpHeaders.java:991 HttpHeaders.getFirstHeaderValue
+    fn add_user_agent(&mut self) -> io::Result<()> {
+        use google_json::JavaJson;
+        let user_agent = match self.declared.get("user-agent") {
+            None => USER_AGENT.to_string(),
+            Some(list) => match list.first() {
+                // ArrayList.get(0) of an empty list
+                None => {
+                    return Err(google_json::runtime_exception(
+                        google_json::INDEX_OUT_OF_BOUNDS_EXCEPTION,
+                        "Index 0 out of bounds for length 0",
+                    ));
+                }
+                Some(JavaJson::String(original)) => format!("{original} {USER_AGENT}"),
+                Some(other) => {
+                    return Err(google_json::runtime_exception(
+                        google_json::CLASS_CAST_EXCEPTION,
+                        google_json::class_cast_message_of(other, "java.lang.String"),
+                    ));
+                }
+            },
+        };
+        self.declared
+            .insert("user-agent".to_string(), vec![JavaJson::String(user_agent)]);
+        Ok(())
+    }
+
+    /// `HttpHeaders.serializeHeaders`: the declared fields under their `@Key` names, then the
+    /// other headers; a list gives one header per element; the null sentinel is skipped; every
+    /// value is `toString()`.
+    // Java: com/google/api/client/http/HttpHeaders.java:896 HttpHeaders.serializeHeaders
+    // Java: com/google/api/client/http/HttpHeaders.java:826 HttpHeaders.addHeader
+    fn serialize(&self) -> Vec<(String, String)> {
+        use google_json::JavaJson;
+        let mut out = Vec::new();
+        let mut add = |name: &str, value: &JavaJson| {
+            if !matches!(value, JavaJson::Null) {
+                out.push((name.to_string(), java_to_string_of(value)));
+            }
+        };
+        for (lower, list) in &self.declared {
+            let key = DECLARED_HEADERS
+                .iter()
+                .find(|d| d.key.to_lowercase() == *lower)
+                .map_or(lower.as_str(), |d| d.key);
+            for value in list {
+                add(key, value);
+            }
+        }
+        for (name, value) in &self.unknown {
+            match value {
+                JavaJson::Array(items) => {
+                    for item in items {
+                        add(name, item);
+                    }
+                }
+                other => add(name, other),
+            }
+        }
+        out
+    }
 }
 
 /// `OAuthException.createFromHttpResponseException(e)`: the error response's `error`,
@@ -3662,6 +4221,35 @@ fn http_request(
     body: Option<&[u8]>,
     connect_timeout: Duration,
 ) -> io::Result<(ResponseHead, Vec<u8>)> {
+    let (conn, target, host_header) = http_connect(url, connect_timeout)?;
+    // HttpHeaders.serializeHeaders writes the declared header fields in the order of their names
+    // (`Accept-Encoding`, `Authorization`, `User-Agent`), then the headers set by a name it does
+    // not declare, in the order set; NetHttpRequest adds `Content-Type` after them. The oracle's
+    // request of an `impersonated_service_account` key (`scripts/remote/gauth-probe` case
+    // `impersonated`) has `Authorization` between `Accept-Encoding` and `User-Agent`.
+    // Java: com/google/api/client/http/HttpHeaders.java HttpHeaders.serializeHeaders
+    let is_authorization = |name: &str| name.eq_ignore_ascii_case("Authorization");
+    let mut header_lines: Vec<(String, String)> =
+        vec![("Accept-Encoding".to_string(), "gzip".to_string())];
+    header_lines.extend(
+        extra_headers
+            .iter()
+            .filter(|(n, _)| is_authorization(n))
+            .cloned(),
+    );
+    header_lines.push(("User-Agent".to_string(), USER_AGENT.to_string()));
+    header_lines.extend(
+        extra_headers
+            .iter()
+            .filter(|(n, _)| !is_authorization(n))
+            .cloned(),
+    );
+    send_http_request(conn, method, &target, &host_header, header_lines, body)
+}
+
+/// Connects to the URL's host (TLS for `https`): the connection, the request target and the
+/// `Host` header's value.
+fn http_connect(url: &JavaUri, connect_timeout: Duration) -> io::Result<(Conn, String, String)> {
     let scheme = url.get_scheme().unwrap_or("http").to_ascii_lowercase();
     let host = url.get_host().unwrap_or("").to_string();
     let default_port = if scheme == "https" { 443 } else { 80 };
@@ -3687,7 +4275,7 @@ fn http_request(
     let tcp = TcpStream::connect_timeout(&address, connect_timeout)?;
     tcp.set_read_timeout(Some(DEFAULT_TIMEOUT))?;
     tcp.set_write_timeout(Some(DEFAULT_TIMEOUT))?;
-    let mut conn = if scheme == "https" {
+    let conn = if scheme == "https" {
         let config = crate::authandtls::google_auth_utils::default_tls_client_config(&host)
             .map_err(io::Error::other)?;
         let server_name = ServerName::try_from(host.clone()).map_err(io::Error::other)?;
@@ -3711,25 +4299,114 @@ fn http_request(
     } else {
         format!("{host}:{port}")
     };
-    // HttpHeaders.serializeHeaders writes the declared header fields in the order of their names
-    // (`Accept-Encoding`, `Authorization`, `User-Agent`), then the headers set by a name it does
-    // not declare, in the order set; NetHttpRequest adds `Content-Type` after them. The oracle's
-    // request of an `impersonated_service_account` key (`scripts/remote/gauth-probe` case
-    // `impersonated`) has `Authorization` between `Accept-Encoding` and `User-Agent`.
-    // Java: com/google/api/client/http/HttpHeaders.java HttpHeaders.serializeHeaders
-    let is_authorization = |name: &str| name.eq_ignore_ascii_case("Authorization");
+    Ok((conn, target, host_header))
+}
+
+/// `http_request` with the headers of an `HttpHeaders` the caller filled
+/// ([`url_source_headers`]): `execute` adds the `User-Agent` suffix and serializes them.
+// Java: com/google/api/client/http/HttpRequest.java:913 HttpRequest.execute
+fn http_request_with_client_headers(
+    method: &str,
+    url: &JavaUri,
+    mut headers: HttpHeadersValues,
+    body: Option<&[u8]>,
+    connect_timeout: Duration,
+) -> io::Result<(ResponseHead, Vec<u8>)> {
+    headers.add_user_agent()?;
+    let header_lines = headers.serialize();
+    // NetHttpRequest.addHeader → HttpURLConnection.addRequestProperty runs before the connection
+    // is made: its IllegalArgumentException comes first.
+    for (name, value) in &header_lines {
+        check_message_header(name, value)?;
+    }
+    let (conn, target, host_header) = http_connect(url, connect_timeout)?;
+    send_http_request(conn, method, &target, &host_header, header_lines, body)
+}
+
+/// `HttpURLConnection.checkMessageHeader(key, value)`: no LF or ':' in the name; an LF in the
+/// value only when a space or a tab follows it.
+// Java: sun/net/www/protocol/http/HttpURLConnection.java:542 HttpURLConnection.checkMessageHeader
+fn check_message_header(key: &str, value: &str) -> io::Result<()> {
+    if key.contains('\n') || key.contains(':') {
+        return Err(illegal_argument(format!(
+            "Illegal character(s) in message header field: {key}"
+        )));
+    }
+    let bytes = value.as_bytes();
+    let mut index = value.find('\n');
+    while let Some(i) = index {
+        let next = i + 1;
+        if next < bytes.len() && (bytes[next] == b' ' || bytes[next] == b'\t') {
+            index = value[next..].find('\n').map(|j| next + j);
+            continue;
+        }
+        return Err(illegal_argument(format!(
+            "Illegal character(s) in message header value: {value}"
+        )));
+    }
+    Ok(())
+}
+
+/// `HttpURLConnection.isRestrictedHeader(key, value)` (`sun.net.http.allowRestrictedHeaders`
+/// is not set): a restricted header the caller adds is dropped silently.
+// Java: sun/net/www/protocol/http/HttpURLConnection.java:470 HttpURLConnection.isRestrictedHeader
+fn is_restricted_header(key: &str, value: &str) -> bool {
+    const RESTRICTED: [&str; 11] = [
+        "access-control-request-headers",
+        "access-control-request-method",
+        "connection",
+        "content-length",
+        "content-transfer-encoding",
+        "host",
+        "keep-alive",
+        "origin",
+        "trailer",
+        "transfer-encoding",
+        "upgrade",
+    ];
+    let key = key.to_lowercase();
+    if RESTRICTED.contains(&key.as_str()) || key == "via" {
+        // Allow "Connection: close".
+        return !(key == "connection" && value.eq_ignore_ascii_case("close"));
+    }
+    key.starts_with("sec-")
+}
+
+/// Writes the request and reads the response: the caller's headers (`addRequestProperty`,
+/// restricted ones dropped), then what `HttpURLConnection.writeRequests` adds when not set
+/// (`Host`, `Accept`, `Connection`; names compared case-insensitively).
+// Java: sun/net/www/protocol/http/HttpURLConnection.java:2983 HttpURLConnection.addRequestProperty
+// Java: sun/net/www/protocol/http/HttpURLConnection.java HttpURLConnection.writeRequests
+fn send_http_request(
+    mut conn: Conn,
+    method: &str,
+    target: &str,
+    host_header: &str,
+    header_lines: Vec<(String, String)>,
+    body: Option<&[u8]>,
+) -> io::Result<(ResponseHead, Vec<u8>)> {
+    let header_lines: Vec<(String, String)> = header_lines
+        .into_iter()
+        .filter(|(name, value)| !is_restricted_header(name, value))
+        .collect();
+    let is_set = |name: &str| {
+        header_lines
+            .iter()
+            .any(|(n, _)| n.eq_ignore_ascii_case(name))
+    };
     let mut request = format!("{method} {target} HTTP/1.1\r\n");
-    request.push_str("Accept-Encoding: gzip\r\n");
-    for (name, value) in extra_headers.iter().filter(|(n, _)| is_authorization(n)) {
+    for (name, value) in &header_lines {
         request.push_str(&format!("{name}: {value}\r\n"));
     }
-    request.push_str(&format!("User-Agent: {USER_AGENT}\r\n"));
-    for (name, value) in extra_headers.iter().filter(|(n, _)| !is_authorization(n)) {
-        request.push_str(&format!("{name}: {value}\r\n"));
+    if !is_set("Host") {
+        request.push_str(&format!("Host: {host_header}\r\n"));
     }
-    request.push_str(&format!("Host: {host_header}\r\n"));
-    request.push_str("Accept: */*\r\n");
-    request.push_str("Connection: keep-alive\r\n");
+    if !is_set("Accept") {
+        request.push_str("Accept: */*\r\n");
+    }
+    if !is_set("Connection") {
+        request.push_str("Connection: keep-alive\r\n");
+    }
     if let Some(body) = body {
         request.push_str(&format!("Content-Length: {}\r\n", body.len()));
     }
@@ -3793,6 +4470,41 @@ mod tests {
             metrics_header: String::new(),
         };
         (source, account)
+    }
+
+    /// Not in the Java tests (review finding GC-4): the executable's stdin is a pipe that the
+    /// parent keeps open and never writes (ProcessBuilder's default `Redirect.PIPE`), so a read
+    /// of it waits (here until `read -t 1` times out, exit status above 128) instead of seeing
+    /// the server's stdin.
+    #[test]
+    fn executable_stdin_is_an_open_pipe() {
+        let dir = tempfile::tempdir().unwrap();
+        let allowed = |name: &str| {
+            (name == "GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES").then(|| "1".to_string())
+        };
+        let log = dir.path().join("log");
+        let (source, account) = executable_account(
+            dir.path(),
+            &format!(
+                "read -t 1 line; echo \"read=$? stdin=$(readlink /proc/self/fd/0 | cut -d: -f1)\" > {}\necho '{{\"version\":1,\"success\":true,\"token_type\":\"urn:ietf:params:oauth:token-type:jwt\",\"id_token\":\"t\"}}'",
+                log.display()
+            ),
+            None,
+        );
+        assert_eq!(
+            retrieve_executable_subject_token(&source, &account, &allowed).unwrap(),
+            "t"
+        );
+        let logged = std::fs::read_to_string(&log).unwrap();
+        let status: i32 = logged
+            .trim()
+            .strip_prefix("read=")
+            .and_then(|r| r.split(' ').next())
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(status > 128, "{logged}");
+        assert!(logged.trim().ends_with("stdin=pipe"), "{logged}");
     }
 
     /// Not in the Java tests: the executable credential source, as the oracle runs it
@@ -4518,7 +5230,10 @@ mod tests {
             ExternalCredentialSource::IdentityPool(IdentityPoolCredentialSource {
                 location: SubjectTokenLocation::Url(
                     format!("http://127.0.0.1:{port}/subject"),
-                    vec![("Metadata".to_string(), "True".to_string())],
+                    vec![(
+                        "Metadata".to_string(),
+                        google_json::JavaJson::String("True".to_string()),
+                    )],
                 ),
                 subject_token_field_name: None,
             });
@@ -4674,18 +5389,168 @@ mod tests {
             oauth_exception_from_response(br#"{"error":"invalid_request"}"#).to_string(),
             "Error code invalid_request"
         );
-        // "a" (hash 97) and "b" (98) in a table of 4: buckets 1 and 2, whatever the order given;
-        // the names not declared by HttpHeaders are lower case.
-        let pair = |k: &str| (k.to_string(), String::new());
+        // The names not declared by HttpHeaders are lower case, in the order given (the
+        // HashMap's order is the credential source's, see identity_pool_credential_source).
+        let pair = |k: &str| (k.to_string(), google_json::JavaJson::String(String::new()));
+        let line = |k: &str, v: &str| (k.to_string(), v.to_string());
         assert_eq!(
-            url_source_headers(&[pair("b"), pair("A")]),
-            vec![pair("a"), pair("b")]
+            url_source_headers(&[pair("b"), pair("A")])
+                .unwrap()
+                .serialize(),
+            vec![
+                line("Accept-Encoding", "gzip"),
+                line("b", ""),
+                line("a", "")
+            ]
         );
-        // "Aa" and "BB" have the same hash: insertion order within the bucket.
+    }
+
+    /// Not in the Java tests: the URL credential source's request with headers of every JSON
+    /// type, names `HttpHeaders` declares and names `HttpURLConnection` restricts, as the
+    /// oracle sends it (`scripts/remote/gauth-probe` case `external-url-hdr`, token endpoint's
+    /// log): the declared fields sorted, the others lower case in the `HashMap`'s order, numbers
+    /// as `BigDecimal.toString`, lists one header per element, nulls skipped, `Host` and
+    /// `Sec-*` dropped, `Connection: close` kept, no default `Accept`.
+    #[test]
+    fn url_source_headers_as_the_library_and_the_jdk_send_them() {
+        use std::io::BufRead as _;
+        let source = br#"{"url": "http://127.0.0.1:1/subject", "headers": {"Metadata": "True", "X-Num": 1.50, "X-Exp": 1e-7, "X-Big": 12e2, "X-Arr": ["a", 2, true, null], "X-Obj": {"k": 1e3, "j": [1]}, "X-Null": null, "Accept": "text/plain", "Host": "evil", "Connection": "close", "Sec-Probe": "s", "User-Agent": "probe-ua", "If-Match": ["m1", "m2"], "x-bool": false}}"#;
+        let raw = google_json::parse_generic_json(source).unwrap();
+        let map: serde_json::Map<String, serde_json::Value> =
+            raw.iter().map(|(k, v)| (k.clone(), v.to_serde())).collect();
+        let credential_source = identity_pool_credential_source(&map, Some(&raw)).unwrap();
+        let SubjectTokenLocation::Url(_, headers) = &credential_source.location else {
+            panic!("a url source");
+        };
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request = String::new();
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" || line.is_empty() {
+                    break;
+                }
+                request.push_str(&line);
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                .unwrap();
+            request
+        });
+        let url = JavaUri::create(&format!("http://127.0.0.1:{port}/subject")).unwrap();
+        let (head, content) = http_request_with_client_headers(
+            "GET",
+            &url,
+            url_source_headers(headers).unwrap(),
+            None,
+            DEFAULT_TIMEOUT,
+        )
+        .unwrap();
+        assert_eq!((head.code, content.as_slice()), (200, &b"ok"[..]));
         assert_eq!(
-            url_source_headers(&[pair("BB"), pair("Aa")]),
-            vec![pair("bb"), pair("aa")]
+            server.join().unwrap(),
+            format!(
+                "GET /subject HTTP/1.1\r\n\
+                 Accept: text/plain\r\n\
+                 Accept-Encoding: gzip\r\n\
+                 If-Match: m1\r\n\
+                 If-Match: m2\r\n\
+                 User-Agent: probe-ua Google-HTTP-Java-Client/1.44.2 (gzip)\r\n\
+                 x-arr: a\r\n\
+                 x-arr: 2\r\n\
+                 x-arr: true\r\n\
+                 x-exp: 1E-7\r\n\
+                 x-big: 1.2E+3\r\n\
+                 metadata: True\r\n\
+                 connection: close\r\n\
+                 x-obj: {{k=1E+3, j=[1]}}\r\n\
+                 x-bool: false\r\n\
+                 x-num: 1.50\r\n\
+                 Host: 127.0.0.1:{port}\r\n"
+            )
         );
+    }
+
+    /// Not in the Java tests: what the library throws for these headers before any connection,
+    /// as the oracle crashes with them (`scripts/remote/gauth-probe` cases `external-url-iae`,
+    /// `external-url-warn`, `external-url-uaempty`; `server/jvm.out`), and the class cast of a
+    /// subject token field that is not a string (`external-file-cce`).
+    #[test]
+    fn url_source_headers_fail_as_the_library_fails() {
+        use google_json::JavaJson;
+        let fail = |name: &str, value: JavaJson| {
+            let mut headers = url_source_headers(&[(name.to_string(), value)])?;
+            headers.add_user_agent()
+        };
+        let message = |r: io::Result<()>| {
+            let e = r.unwrap_err();
+            let runtime = google_json::as_runtime_exception(&e).expect("a runtime exception");
+            format!("{}: {}", runtime.class, runtime.message)
+        };
+        assert_eq!(
+            message(fail("Accept-Encoding", JavaJson::Number("5".to_string()))),
+            "java.lang.IllegalArgumentException: Can not set java.util.List field com.google.api.client.http.HttpHeaders.acceptEncoding to java.math.BigDecimal"
+        );
+        assert_eq!(
+            message(fail("Warning", JavaJson::String("w".to_string()))),
+            "java.lang.IllegalArgumentException: Can not set java.util.List field com.google.api.client.http.HttpHeaders.warning to java.lang.String"
+        );
+        assert_eq!(
+            message(fail("User-Agent", JavaJson::Array(Vec::new()))),
+            "java.lang.IndexOutOfBoundsException: Index 0 out of bounds for length 0"
+        );
+        let source = IdentityPoolCredentialSource {
+            location: SubjectTokenLocation::File(String::new()),
+            subject_token_field_name: Some("id_token".to_string()),
+        };
+        assert_eq!(
+            message(parse_subject_token(br#"{"id_token": 1}"#, &source).map(|_| ())),
+            "java.lang.ClassCastException: class java.math.BigDecimal cannot be cast to class java.lang.String (java.math.BigDecimal and java.lang.String are in module java.base of loader 'bootstrap')"
+        );
+    }
+
+    /// `URI.normalize()` of paths: the expected values are the JDK's
+    /// (`URI.create("https://h" + path).normalize().getRawPath()`, and `new URI(null, null,
+    /// path, null)` for the relative ones), run for these cases.
+    #[test]
+    fn java_uri_normalize_path_is_javas() {
+        for (path, expected) in [
+            ("/a/./b/../c", "/a/c"),
+            ("//a//b/", "/a/b/"),
+            ("/x//./y/..//z", "/x/z"),
+            ("/../a", "/../a"),
+            ("a/../b:c", "./b:c"),
+            ("/a/b/..", "/a/"),
+            ("/a/.", "/a/"),
+            ("/a/b", "/a/b"),
+            ("a/b/../../..", ".."),
+            ("/", "/"),
+        ] {
+            assert_eq!(java_uri_normalize_path(path), expected, "{path}");
+        }
+    }
+
+    #[test]
+    fn big_decimal_to_string_is_javas() {
+        for (text, expected) in [
+            ("1.50", "1.50"),
+            ("1e-7", "1E-7"),
+            ("12e2", "1.2E+3"),
+            ("1e3", "1E+3"),
+            ("0.000001", "0.000001"),
+            ("0.0000001", "1E-7"),
+            ("-0.00", "0.00"),
+            ("123", "123"),
+            ("-12.5e1", "-125"),
+            ("0e5", "0E+5"),
+            ("1E+2", "1E+2"),
+        ] {
+            assert_eq!(big_decimal_to_string(text), expected, "{text}");
+        }
     }
 
     #[test]

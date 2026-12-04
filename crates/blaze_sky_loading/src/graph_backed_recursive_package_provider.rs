@@ -357,12 +357,38 @@ impl RecursivePackageProvider for GraphBackedRecursivePackageProvider {
             let pkg_value = downcast::<PackageValue>(value.clone()).expect("a PackageValue");
             pkg_results.push((pkg_id, pkg_value.get_package().clone()));
         }
-        // PORT: skipped, logging ("Unable to find %s in the batch lookup of %s").
         let unknown_keys: Vec<SkyKey> = pkg_keys
             .iter()
             .filter(|k| !packages.iter().any(|(pk, _)| pk == *k))
             .cloned()
             .collect();
+        // Java: com/google/devtools/build/lib/skyframe/GraphBackedRecursivePackageProvider.java:181 GraphBackedRecursivePackageProvider.bulkGetPackages (:196)
+        if !unknown_keys.is_empty() {
+            // A Java `Set<SkyKey>`'s `toString()`: the package identifiers' `toString()` in
+            // brackets.
+            let set_string = |keys: &mut dyn Iterator<Item = &SkyKey>| {
+                let items: Vec<String> = keys
+                    .map(|k| {
+                        k.downcast::<PackageKey>()
+                            .expect("a PACKAGE key")
+                            .0
+                            .to_string()
+                    })
+                    .collect();
+                format!("[{}]", items.join(", "))
+            };
+            blaze_util::server_logger::warning(
+                "com.google.devtools.build.lib.skyframe.GraphBackedRecursivePackageProvider",
+                "bulkGetPackages",
+                &format!(
+                    "Unable to find {} in the batch lookup of {}. Successfully looked up {}",
+                    set_string(&mut unknown_keys.iter()),
+                    set_string(&mut pkg_keys.iter()),
+                    set_string(&mut packages.iter().map(|(k, _)| k)),
+                ),
+                None,
+            );
+        }
         for (key, exception) in self.graph.get_missing_and_exceptions(&unknown_keys) {
             let pkg_identifier = key
                 .downcast::<PackageKey>()

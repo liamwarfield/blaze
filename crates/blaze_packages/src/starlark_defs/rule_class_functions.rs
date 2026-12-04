@@ -2056,7 +2056,7 @@ fn create_rule<'v>(
             let semantics = ThreadContext::get(eval)?.semantics.clone();
             builder.set_implicit_outputs_function(ImplicitOutputsFunction::StarlarkWithCallback {
                 callback: p.handle,
-                semantics: Some(semantics),
+                semantics,
             });
             pending.push(p);
         } else {

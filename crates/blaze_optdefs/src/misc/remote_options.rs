@@ -954,8 +954,15 @@ impl PartialEq for Scrubber {
 
 impl OptionScalar for Scrubber {
     // Java: Object.toString (`Scrubber` does not override it): the class name and identity hash.
+    // The identity hash is an address-derived stand-in (root's ruling of 2026-12-03: it differs
+    // between two oracle runs too).
+    // Java (JDK): java/lang/Object.java Object.toString
     fn java_to_string(&self) -> String {
-        blaze_util::unported!("Scrubber.toString (Object.toString: identity hash)")
+        let address = std::sync::Arc::as_ptr(&self.config) as usize as u64;
+        format!(
+            "com.google.devtools.build.lib.remote.Scrubber@{:x}",
+            ((address >> 4) ^ (address >> 36)) as u32 & 0x7fff_ffff
+        )
     }
 }
 
@@ -995,9 +1002,10 @@ pub fn parse_scrubbing_config(
         Ok(text) => text,
         Err(e) => match e.error_len() {
             Some(n) => return Err(format!("Input length = {n}")),
-            None => blaze_util::unported!(
-                "Scrubber.parse (MalformedInputException of a truncated UTF-8 sequence at the end of the file)"
-            ),
+            // A sequence cut off by the end of the file: the decoder reports the bytes left
+            // over (oracle's JDK: `abc\xe2\x82` gives "Input length = 2").
+            // Java (JDK): sun/nio/cs/StreamDecoder.java StreamDecoder.implRead
+            None => return Err(format!("Input length = {}", bytes.len() - e.valid_up_to())),
         },
     };
     let mut builder = Config::default();
@@ -1173,6 +1181,44 @@ impl RemoteOptions {
 mod tests {
     use super::*;
     use crate::misc::test_support::{check_options_class, parse};
+
+    /// `Files.newBufferedReader` of malformed UTF-8 (the oracle's JDK: `ReadUtf8.java` in
+    /// work/sweep-2/charsets): an invalid sequence and a sequence cut off by the end of the
+    /// file both give "Input length = <bytes of the sequence>".
+    #[test]
+    fn scrubbing_config_malformed_utf8_lengths() {
+        let dir = std::env::temp_dir().join(format!("scrub-utf8-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (bytes, want) in [
+            (&b"abc\xe2\x82"[..], "Input length = 2"),
+            (&b"abc\xe2"[..], "Input length = 1"),
+            (&b"abc\xf0\x9f\x98"[..], "Input length = 3"),
+            (&b"abc\xff"[..], "Input length = 1"),
+        ] {
+            let path = dir.join("config");
+            std::fs::write(&path, bytes).unwrap();
+            assert_eq!(
+                parse_scrubbing_config(path.to_str().unwrap())
+                    .err()
+                    .as_deref(),
+                Some(want),
+                "{bytes:?}"
+            );
+        }
+        std::fs::remove_file(dir.join("config")).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn scrubber_to_string_is_object_to_string() {
+        let s = Scrubber {
+            config: std::sync::Arc::new(Default::default()),
+        };
+        assert!(
+            s.java_to_string()
+                .starts_with("com.google.devtools.build.lib.remote.Scrubber@")
+        );
+    }
 
     #[test]
     fn options_class_matches_java() {

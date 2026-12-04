@@ -11,6 +11,7 @@ pub mod executor_setup;
 pub mod expanded_spawn_log_context;
 pub mod io;
 pub mod local;
+pub mod module_output_service;
 pub mod remote_action_file_system;
 pub mod rewound_action_synchronizer;
 pub mod runfiles_tree_updater;

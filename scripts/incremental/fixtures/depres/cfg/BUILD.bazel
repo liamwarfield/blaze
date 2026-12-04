@@ -1,0 +1,18 @@
+load("//defs:rules.bzl", "flag")
+
+package(default_visibility = ["//visibility:public"])
+
+flag(
+    name = "flag",
+    build_setting_default = "default",
+)
+
+flag(
+    name = "mode",
+    build_setting_default = "off",
+)
+
+config_setting(
+    name = "is_on",
+    flag_values = {":mode": "on"},
+)

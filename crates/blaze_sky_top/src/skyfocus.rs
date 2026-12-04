@@ -626,6 +626,10 @@ pub fn prepare_active_directories(
             let mut curr_path = Some(file_state_key.argument().get_root_relative_path().clone());
             while let Some(path) = curr_path {
                 let package_id = PackageIdentifier::create(MAIN.clone(), path.clone());
+                // packageManager.isPackage(eventHandler, id) is
+                // `getBuildFileForPackage(packageName) != null` (deleted packages, then the
+                // package path with the syscall cache; no ignored-prefix check in either).
+                // Java: com/google/devtools/build/lib/skyframe/SkyframePackageManager.java:90 SkyframePackageManager.isPackage
                 if package_manager
                     .get_build_file_for_package(&package_id)
                     .is_some()
@@ -764,8 +768,9 @@ pub fn execute(
 /// `SkyframeExecutor.runSkyfocus(topLevelTargets, activeDirectoriesMatcher, reporter,
 /// actionCache, options)`, at the end of a successful build.
 ///
-/// PORT: `--experimental_skyfocus_dump_post_gc_stats` needs the JVM's heap after `System.gc()`;
-/// Blaze has no garbage collector and fails loudly when it is set. `System.gc()` and
+/// PORT: not applicable, 2026-12-04 (docs/not-ported.md): `--experimental_skyfocus_dump_post_gc_stats`
+/// reports the JVM heap before and after focusing (`System.gc()`, `getHeapSize`); Blaze accepts
+/// the flag, leaves the `Heap` line out and warns once. `System.gc()` and
 /// `PooledInterner.shrinkAll()` (memory only) have no port.
 // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4687 SkyframeExecutor.runSkyfocus
 pub fn run_skyfocus(
@@ -783,10 +788,14 @@ pub fn run_skyfocus(
     let evaluator = executor.get_evaluator();
     let before_node_count = evaluator.get_values().len() as i64;
     if skyfocus_state.options().dump_post_gc_stats {
-        blaze_util::unported!(
-            "SkyframeExecutor.getHeapSize",
-            "--experimental_skyfocus_dump_post_gc_stats reports the JVM heap after System.gc()"
-        );
+        // PORT: not applicable, 2026-12-04, see docs/not-ported.md ("What Blaze does at such a
+        // site"): the before and after `Heap` readings (getHeapSize after System.gc()) are left
+        // out; the node and action-cache metric lines stay.
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4700 SkyframeExecutor.runSkyfocus
+        reporter.handle(&Event::warn(
+            "--experimental_skyfocus_dump_post_gc_stats has no effect in Blaze: it reports the JVM \
+             heap after a garbage collection",
+        ));
     }
     let before_action_cache_entries = action_cache.map_or(0, |c| c.size() as i64);
     let dump_keys_option = skyfocus_state.options().dump_keys;
@@ -857,6 +866,9 @@ pub fn run_skyfocus(
             );
         }
     }
+    // if (dumpPostGcStats) reportMetricChange(reporter, "Heap", ...): left out.
+    // PORT: not applicable, 2026-12-04, see docs/not-ported.md (the warning above).
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4787 SkyframeExecutor.runSkyfocus
 }
 
 /// `reportMetricChange(eventHandler, prefix, before, after, Long::toString)`.

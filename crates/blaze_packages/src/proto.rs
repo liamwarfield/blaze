@@ -78,14 +78,8 @@ fn sequence_elements<'v>(v: Value<'v>, heap: Heap<'v>) -> Option<Vec<Value<'v>>>
     }
     // Java: net/starlark/java/eval/RangeList.java (`implements Sequence<StarlarkInt>`)
     if v.get_type() == "range" {
-        return match v.iterate(heap) {
-            Ok(it) => Some(it.collect()),
-            Err(e) => blaze_util::unported!(
-                "Proto.TextEncoder.field",
-                "a range that cannot be iterated: {}",
-                bare_message(&e)
-            ),
-        };
+        // A range always iterates (starlark-rust's `Range::iterate` returns the range itself).
+        return Some(v.iterate(heap).expect("a range always iterates").collect());
     }
     None
 }
@@ -166,12 +160,13 @@ fn java_double_to_decimal(abs: f64) -> (String, i32) {
     if !e_form.contains('.') {
         e_form = format!("{abs:.1e}");
     }
-    let Some((mantissa, exponent)) = e_form.split_once('e') else {
-        blaze_util::unported!("StarlarkFloat.format", "no exponent in {}", e_form)
-    };
-    let Ok(exponent) = exponent.parse::<i32>() else {
-        blaze_util::unported!("StarlarkFloat.format", "exponent of {}", e_form)
-    };
+    // `{:e}` of a finite double always has a mantissa, an `e` and a decimal exponent.
+    let (mantissa, exponent) = e_form
+        .split_once('e')
+        .expect("the LowerExp format of a finite double has an exponent");
+    let exponent: i32 = exponent
+        .parse()
+        .expect("the LowerExp exponent of a finite double is a decimal integer");
     let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
     (digits, exponent)
 }
@@ -258,11 +253,11 @@ impl<'v> TextEncoder<'v> {
     // Java: com/google/devtools/build/lib/packages/Proto.java:123 Proto.TextEncoder.message
     fn message(&mut self, x: Value<'v>) -> EvalResult {
         if self.depth >= MAX_DEPTH {
-            blaze_util::unported!(
-                "Proto.TextEncoder.message",
-                "structs nested deeper than {} (Java recurses until StackOverflowError)",
-                MAX_DEPTH
-            );
+            // Java recurses without a limit and nothing catches the StackOverflowError: it
+            // crashes the server (BugReport.handleCrash). PORT: the depth where Java's stack runs
+            // out depends on the JVM's stack size; Blaze stops at MAX_DEPTH, before its own
+            // stack would.
+            panic!("java.lang.StackOverflowError");
         }
         self.depth += 1;
         let r = self.message_inner(x);

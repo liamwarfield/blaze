@@ -1,7 +1,8 @@
-//! Port of `OsPathPolicy` and `UnixOsPathPolicy`.
+//! Port of `OsPathPolicy`, `UnixOsPathPolicy` and `WindowsOsPathPolicy`.
 //!
-//! Only the Unix policy is ported. `WindowsOsPathPolicy` (drive letters, backslash separators,
-//! case-insensitivity) is Windows-only and deliberately not ported: Blaze targets Linux x86-64.
+//! The host policy is Unix (Blaze runs on Linux). The Windows policy serves
+//! `PathFragment.createForOs(path, WINDOWS)` (`PathFragment::create_for_os`), which a Linux
+//! server reaches through a C++ toolchain whose execution platform is Windows.
 
 /// Path is normalized.
 // Java: com/google/devtools/build/lib/vfs/OsPathPolicy.java:24 OsPathPolicy.NORMALIZED
@@ -183,5 +184,242 @@ impl OsPathPolicy for UnixOsPathPolicy {
     // Java: com/google/devtools/build/lib/vfs/UnixOsPathPolicy.java:105 UnixOsPathPolicy.postProcessPathStringForExecution
     fn post_process_path_string_for_execution(&self, callable_path_string: &str) -> String {
         callable_path_string.to_owned()
+    }
+}
+
+/// `OsPathPolicy.getFilePathOs(os)`: the Unix policy for every OS but Windows (Java's comment:
+/// "We *should* use a case-insensitive policy for OS.DARWIN, but we currently don't handle this");
+/// for Windows, `WindowsOsPathPolicy.CROSS_PLATFORM_INSTANCE`, since the host is never Windows
+/// (`os == OS.getCurrent()` is false).
+// Java: com/google/devtools/build/lib/vfs/OsPathPolicy.java:77 OsPathPolicy.getFilePathOs
+pub fn get_file_path_os(windows: bool) -> &'static dyn OsPathPolicy {
+    if !windows {
+        return &HOST_POLICY;
+    }
+    &WINDOWS_CROSS_PLATFORM_INSTANCE
+}
+
+/// `WindowsOsPathPolicy.NEEDS_SHORT_PATH_NORMALIZATION`.
+// Java: com/google/devtools/build/lib/vfs/WindowsOsPathPolicy.java:32 WindowsOsPathPolicy.NEEDS_SHORT_PATH_NORMALIZATION
+pub const NEEDS_SHORT_PATH_NORMALIZATION: i32 = NEEDS_NORMALIZE + 1;
+
+/// How a Windows policy resolves 8.3 short path segments (`ShortPathResolver`).
+// Java: com/google/devtools/build/lib/vfs/WindowsOsPathPolicy.java:39 WindowsOsPathPolicy.ShortPathResolver
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShortPathResolver {
+    /// `DefaultShortPathResolver`: `WindowsPathOperations.getLongPath` on a Windows host, the path
+    /// itself on any other host. PORT: Blaze's host is never Windows, so the path itself; the
+    /// Windows-host branch (a JNI call) is not ported.
+    Default,
+    /// `CrossPlatformShortPathResolver`: the path itself (short paths can only be resolved on a
+    /// Windows host).
+    CrossPlatform,
+}
+
+impl ShortPathResolver {
+    // Java: com/google/devtools/build/lib/vfs/WindowsOsPathPolicy.java:45 WindowsOsPathPolicy.DefaultShortPathResolver.resolveShortPath
+    // Java: com/google/devtools/build/lib/vfs/WindowsOsPathPolicy.java:60 WindowsOsPathPolicy.CrossPlatformShortPathResolver.resolveShortPath
+    fn resolve_short_path(self, path: &str) -> String {
+        path.to_owned()
+    }
+}
+
+/// `WindowsOsPathPolicy.INSTANCE`.
+pub static WINDOWS_INSTANCE: WindowsOsPathPolicy = WindowsOsPathPolicy {
+    short_path_resolver: ShortPathResolver::Default,
+};
+/// `WindowsOsPathPolicy.CROSS_PLATFORM_INSTANCE`.
+pub static WINDOWS_CROSS_PLATFORM_INSTANCE: WindowsOsPathPolicy = WindowsOsPathPolicy {
+    short_path_resolver: ShortPathResolver::CrossPlatform,
+};
+
+/// `WindowsPathOperations.isShortPath(segment)`: whether a segment could be a Windows 8.3 short
+/// path: `segment.length() <= 12`, it matches `^(.{1,6})~([0-9]{1,6})(\..{0,3}){0,1}` as a whole,
+/// and the first match's groups 1 and 2 are shorter than 8 together. The groups are those of
+/// the first match in the regex's backtracking order (greedy groups, longest first).
+// Java: com/google/devtools/build/lib/windows/WindowsPathOperations.java:45 WindowsPathOperations.isShortPath
+pub fn is_short_path(segment: &str) -> bool {
+    // Java counts UTF-16 units; `.` matches any char but a line terminator.
+    let chars: Vec<char> = segment.chars().collect();
+    if segment.encode_utf16().count() > 12 {
+        return false;
+    }
+    let dot_ok = |c: char| !matches!(c, '\n' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}');
+    for g1 in (1..=6usize).rev() {
+        if g1 >= chars.len() || chars[g1] != '~' || !chars[..g1].iter().all(|&c| dot_ok(c)) {
+            continue;
+        }
+        let digits_end = (g1 + 1..chars.len())
+            .take_while(|&i| chars[i].is_ascii_digit())
+            .count();
+        for g2 in (1..=digits_end.min(6)).rev() {
+            let rest = &chars[g1 + 1 + g2..];
+            // (\..{0,3}){0,1} and the end of the input.
+            let rest_ok = rest.is_empty()
+                || (rest[0] == '.' && rest.len() <= 4 && rest[1..].iter().all(|&c| dot_ok(c)));
+            if rest_ok {
+                return g1 + g2 < 8;
+            }
+        }
+    }
+    false
+}
+
+/// The Windows path policy (Java `WindowsOsPathPolicy`): `/` and `\` are separators, a drive
+/// letter with `:/` makes a path absolute (the letter upper-cased), and 8.3 short path segments
+/// are resolved by the policy's [`ShortPathResolver`].
+// Java: com/google/devtools/build/lib/vfs/WindowsOsPathPolicy.java:24 WindowsOsPathPolicy
+#[derive(Debug, Clone, Copy)]
+pub struct WindowsOsPathPolicy {
+    short_path_resolver: ShortPathResolver,
+}
+
+impl WindowsOsPathPolicy {
+    // Java: com/google/devtools/build/lib/vfs/WindowsOsPathPolicy.java:73 WindowsOsPathPolicy.<init>
+    pub const fn new(short_path_resolver: ShortPathResolver) -> Self {
+        WindowsOsPathPolicy {
+            short_path_resolver,
+        }
+    }
+
+    // Java: com/google/devtools/build/lib/vfs/WindowsOsPathPolicy.java:187 WindowsOsPathPolicy.isDriveLetter
+    fn is_drive_letter(c: u8) -> bool {
+        c.is_ascii_alphabetic()
+    }
+}
+
+impl OsPathPolicy for WindowsOsPathPolicy {
+    // Java: com/google/devtools/build/lib/vfs/WindowsOsPathPolicy.java:78 WindowsOsPathPolicy.needsToNormalize
+    fn needs_to_normalize(&self, path: &str) -> i32 {
+        let bytes = path.as_bytes();
+        let n = bytes.len();
+        let mut normalization_level = NORMALIZED;
+        let mut dot_count = 0;
+        let mut prev_char: u8 = 0;
+        let mut segment_begin_index = 0; // The start index of the current path index
+        let mut segment_has_short_path_char = false; // Triggers more expensive short path test
+        for (i, &c) in bytes.iter().enumerate() {
+            if self.is_separator(c) {
+                if c == b'\\' {
+                    normalization_level = normalization_level.max(NEEDS_NORMALIZE);
+                }
+                // No need to check for '\\' here because that already causes normalization
+                if prev_char == b'/' {
+                    normalization_level = normalization_level.max(NEEDS_NORMALIZE);
+                }
+                if dot_count == 1 || dot_count == 2 {
+                    normalization_level = normalization_level.max(NEEDS_NORMALIZE);
+                }
+                if segment_has_short_path_char && is_short_path(&path[segment_begin_index..i]) {
+                    normalization_level = normalization_level.max(NEEDS_SHORT_PATH_NORMALIZATION);
+                }
+                segment_begin_index = i + 1;
+                segment_has_short_path_char = false;
+            } else if c == b'~' {
+                // This path segment might be a Windows short path segment
+                segment_has_short_path_char = true;
+            }
+            dot_count = if c == b'.' { dot_count + 1 } else { 0 };
+            prev_char = c;
+        }
+        if segment_has_short_path_char && is_short_path(&path[segment_begin_index..]) {
+            normalization_level = normalization_level.max(NEEDS_SHORT_PATH_NORMALIZATION);
+        }
+        if (n > 1 && self.is_separator(prev_char)) || dot_count == 1 || dot_count == 2 {
+            normalization_level = normalization_level.max(NEEDS_NORMALIZE);
+        }
+        normalization_level
+    }
+
+    // Java: com/google/devtools/build/lib/vfs/WindowsOsPathPolicy.java:124 WindowsOsPathPolicy.needsToNormalizeSuffix
+    fn needs_to_normalize_suffix(&self, normalized_suffix: &str) -> i32 {
+        // On Windows, all bets are off because of short paths, so we have to check the entire
+        // string
+        self.needs_to_normalize(normalized_suffix)
+    }
+
+    // Java: com/google/devtools/build/lib/vfs/WindowsOsPathPolicy.java:130 WindowsOsPathPolicy.normalize
+    fn normalize(&self, path: &str, normalization_level: i32) -> String {
+        if normalization_level == NORMALIZED {
+            return path.to_owned();
+        }
+        let resolved;
+        let path = if normalization_level == NEEDS_SHORT_PATH_NORMALIZATION {
+            resolved = self.short_path_resolver.resolve_short_path(path);
+            resolved.as_str()
+        } else {
+            path
+        };
+        // WINDOWS_PATH_SPLITTER: Splitter.onPattern("[\\\\/]+").omitEmptyStrings()
+        let mut segments: Vec<&str> = path.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
+        let drive_str_length = self.get_drive_str_length(path);
+        let is_absolute = drive_str_length > 0;
+        let segment_skip_count = if is_absolute && drive_str_length > 1 {
+            1
+        } else {
+            0
+        };
+
+        let mut sb = String::with_capacity(path.len());
+        if is_absolute {
+            let c = path.as_bytes()[0];
+            if self.is_separator(c) {
+                sb.push('/');
+            } else {
+                // Character.toUpperCase of a drive letter (ASCII).
+                sb.push(c.to_ascii_uppercase() as char);
+                sb.push_str(":/");
+            }
+        }
+        let segment_count = remove_relative_paths(&mut segments, segment_skip_count, is_absolute);
+        for segment in &segments[..segment_count] {
+            sb.push_str(segment);
+            sb.push('/');
+        }
+        if segment_count > 0 {
+            sb.pop();
+        }
+        sb
+    }
+
+    // Java: com/google/devtools/build/lib/vfs/WindowsOsPathPolicy.java:167 WindowsOsPathPolicy.getDriveStrLength
+    fn get_drive_str_length(&self, path: &str) -> usize {
+        let bytes = path.as_bytes();
+        let n = bytes.len();
+        if n == 0 {
+            return 0;
+        }
+        let c0 = bytes[0];
+        if self.is_separator(c0) {
+            return 1;
+        }
+        if n < 3 {
+            return 0;
+        }
+        let c1 = bytes[1];
+        let c2 = bytes[2];
+        if Self::is_drive_letter(c0) && c1 == b':' && self.is_separator(c2) {
+            return 3;
+        }
+        0
+    }
+
+    // Java: com/google/devtools/build/lib/vfs/WindowsOsPathPolicy.java:192 WindowsOsPathPolicy.isSeparator
+    fn is_separator(&self, c: u8) -> bool {
+        c == b'/' || c == b'\\'
+    }
+
+    // Java: com/google/devtools/build/lib/vfs/WindowsOsPathPolicy.java:197 WindowsOsPathPolicy.additionalSeparator
+    fn additional_separator(&self) -> u8 {
+        b'\\'
+    }
+
+    // Java: com/google/devtools/build/lib/vfs/WindowsOsPathPolicy.java:202 WindowsOsPathPolicy.postProcessPathStringForExecution
+    fn post_process_path_string_for_execution(&self, callable_path_string: &str) -> String {
+        // On Windows, .bat scripts (and possibly others) cannot be executed with forward slashes
+        // in the path. Since backslashes are the standard path separator on Windows, we replace
+        // all forward slashes with backslashes instead of trying to enumerate these special
+        // cases.
+        callable_path_string.replace('/', "\\")
     }
 }

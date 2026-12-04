@@ -5,9 +5,12 @@
 //! `waitForAndReuseOutputs`) is a second `impl RemoteExecutionService` block in
 //! `remote_execution_service_download.rs`.
 //!
-//! PORT: `OutputService` is not ported. The struct has no field for it and the code behaves as
-//! with no output service; each place says so. `wasRewound` (action rewinding) is set after
-//! construction ([`RemoteExecutionService::set_was_rewound`]).
+//! The `outputService` field is the `BazelOutputService` when the command has one
+//! (`--experimental_remote_output_service`), set after construction
+//! ([`RemoteExecutionService::with_bazel_output_service`]); `None` is the `RemoteOutputService`,
+//! whose part here is the remote output checker and the injection of the outputs that are not
+//! downloaded. `wasRewound` (action rewinding) is set after construction
+//! ([`RemoteExecutionService::set_was_rewound`]).
 
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashSet};
@@ -446,7 +449,9 @@ pub struct RemoteExecutionService {
     pub(crate) build_interrupted: Arc<AtomicBool>,
 
     pub(crate) remote_output_checker: Option<Arc<RemoteOutputChecker>>,
-    // PORT: `outputService` is not ported (no output service).
+    /// `outputService` when it is a `BazelOutputService` (`outputService instanceof
+    /// BazelOutputService`).
+    pub(crate) bazel_output_service: Option<Arc<crate::bazel_output_service::BazelOutputService>>,
     pub(crate) scrubber: Option<Arc<Scrubber>>,
     pub(crate) known_missing_cas_digests: Arc<Mutex<HashSet<Digest>>>,
     /// Integration seams (see `crate::hooks`).
@@ -1107,6 +1112,7 @@ impl RemoteExecutionService {
             shutdown: AtomicBool::new(false),
             build_interrupted: Arc::new(AtomicBool::new(false)),
             remote_output_checker,
+            bazel_output_service: None,
             scrubber,
             known_missing_cas_digests,
             hooks: crate::hooks::RemoteHooks::new(),
@@ -1145,6 +1151,16 @@ impl RemoteExecutionService {
 
     pub fn with_hooks(mut self, hooks: crate::hooks::RemoteHooks) -> RemoteExecutionService {
         self.hooks = hooks;
+        self
+    }
+
+    /// The constructor's `outputService` when it is a `BazelOutputService`.
+    // Java: com/google/devtools/build/lib/remote/RemoteExecutionService.java:265 RemoteExecutionService.<init>
+    pub fn with_bazel_output_service(
+        mut self,
+        output_service: Option<Arc<crate::bazel_output_service::BazelOutputService>>,
+    ) -> RemoteExecutionService {
+        self.bazel_output_service = output_service;
         self
     }
 

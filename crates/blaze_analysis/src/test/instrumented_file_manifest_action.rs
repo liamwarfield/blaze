@@ -152,6 +152,7 @@ impl AbstractFileWriteAction for InstrumentedFileManifestAction {
     // Java: com/google/devtools/build/lib/analysis/test/InstrumentedFileManifestAction.java:55 InstrumentedFileManifestAction.newDeterministicWriter
     fn new_deterministic_writer(
         &self,
+        _ctx: Option<&dyn blaze_actions::analysis::actions::abstract_file_write_action::FileWriteExecutionContext>,
     ) -> Result<Box<dyn DeterministicWriter + '_>, NewDeterministicWriterError> {
         Ok(Box::new(FnDeterministicWriter(|out: &mut dyn Write| {
             // new OutputStreamWriter(out, ISO_8859_1)
@@ -231,7 +232,7 @@ mod tests {
             create_artifact("foo/manifest"),
         );
         let bytes = action
-            .new_deterministic_writer()
+            .new_deterministic_writer(None)
             .unwrap()
             .get_bytes()
             .unwrap();

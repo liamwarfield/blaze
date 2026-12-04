@@ -88,24 +88,24 @@ impl ArgsCompiledValue {
     /// BLAZE PATCH 0082: whether Java's frame location must be recorded after each argument
     /// (`Evaluator::java_arg_marks`): an argument after the first may run a call, so the
     /// location when an argument is added is not the one after all of them.
-    fn java_needs_marks(&self) -> bool { // BLAZE PATCH 0082
+    fn java_needs_marks(&self, bc: &BcWriter) -> bool { // BLAZE PATCH 0082
         let all = self.pos_named.iter().chain(&self.args).chain(&self.kwargs); // BLAZE PATCH 0082
-        all.skip(1).any(|e| !java_no_effect(&e.node)) // BLAZE PATCH 0082
+        all.skip(1).any(|e| !java_no_effect(&e.node, bc)) // BLAZE PATCH 0082
     } // BLAZE PATCH 0082
 
     /// BLAZE PATCH 0089: whether evaluating some argument may be observed (an effect, an error,
     /// a call that moves the frame's location).
-    fn java_observable(&self) -> bool { // BLAZE PATCH 0089
+    fn java_observable(&self, bc: &BcWriter) -> bool { // BLAZE PATCH 0089
         let mut all = self.pos_named.iter().chain(&self.args).chain(&self.kwargs); // BLAZE PATCH 0089
-        all.any(|e| !java_no_effect(&e.node)) // BLAZE PATCH 0089
+        all.any(|e| !java_no_effect(&e.node, bc)) // BLAZE PATCH 0089
     } // BLAZE PATCH 0089
 
     /// BLAZE PATCH 0089: for each argument in source order, whether a later one may be observed.
-    fn java_observable_after(&self) -> Vec<bool> { // BLAZE PATCH 0089
+    fn java_observable_after(&self, bc: &BcWriter) -> Vec<bool> { // BLAZE PATCH 0089
         let all: Vec<&IrSpanned<ExprCompiled>> = // BLAZE PATCH 0089
             self.pos_named.iter().chain(&self.args).chain(&self.kwargs).collect(); // BLAZE PATCH 0089
         (0..all.len()) // BLAZE PATCH 0089
-            .map(|k| all[k + 1..].iter().any(|e| !java_no_effect(&e.node))) // BLAZE PATCH 0089
+            .map(|k| all[k + 1..].iter().any(|e| !java_no_effect(&e.node, bc))) // BLAZE PATCH 0089
             .collect() // BLAZE PATCH 0089
     } // BLAZE PATCH 0089
 
@@ -117,11 +117,11 @@ impl ArgsCompiledValue {
         bc: &mut BcWriter, // BLAZE PATCH 0082
         k: impl FnOnce(BcCallArgsFull<Symbol>, &mut BcWriter), // BLAZE PATCH 0082
     ) { // BLAZE PATCH 0082
-        if let Some((call, callee)) = call.filter(|_| self.java_needs_marks()) { // BLAZE PATCH 0089
+        if let Some((call, callee)) = call.filter(|_| self.java_needs_marks(bc)) { // BLAZE PATCH 0089
             let mark = |bc: &mut BcWriter| bc.write_instr::<InstrJavaArgMark>(call, ()); // BLAZE PATCH 0082
             // BLAZE PATCH 0089: Java's errors of adding the arguments so far, before a later
             // argument that may be observed.
-            let after = self.java_observable_after(); // BLAZE PATCH 0089
+            let after = self.java_observable_after(bc); // BLAZE PATCH 0089
             let npos = self.pos_named.len() - self.names.len(); // BLAZE PATCH 0089
             let check = |bc: &mut BcWriter, args: BcCallArgsFull<Symbol>| { // BLAZE PATCH 0089
                 let file_span = bc.alloc_file_span(call); // BLAZE PATCH 0089
@@ -235,7 +235,7 @@ impl IrSpanned<CallCompiled> {
         let file_span = bc.alloc_file_span(span);
         let callee: JavaCalleeArg = (None, Some(fun), None); // BLAZE PATCH 0089
         // BLAZE PATCH 0089: a constant that is not callable fails before the arguments.
-        if !fun.to_value().java_is_callable() && args.java_observable() { // BLAZE PATCH 0092
+        if !fun.to_value().java_is_callable() && args.java_observable(bc) { // BLAZE PATCH 0092
             bc.write_instr::<InstrJavaCallee>(span, (callee.clone(), file_span)); // BLAZE PATCH 0089
         } // BLAZE PATCH 0089
         if let Some(fun) = FrozenValueTyped::<FrozenDef>::new(fun) {
@@ -292,7 +292,7 @@ impl IrSpanned<CallCompiled> {
             // BLAZE PATCH 0089: the method's lookup and callable check before the arguments
             // (Java `evalCall` evaluates `x.m` first).
             let callee: JavaCalleeArg = (None, None, Some((this, symbol.clone()))); // BLAZE PATCH 0089
-            if args.java_observable() { // BLAZE PATCH 0089
+            if args.java_observable(bc) { // BLAZE PATCH 0089
                 bc.write_instr::<InstrJavaCallee>(span, (callee.clone(), file_span)); // BLAZE PATCH 0089
             } // BLAZE PATCH 0089
             let known_method = get_known_method(symbol.as_str());
@@ -371,7 +371,7 @@ impl IrSpanned<CallCompiled> {
                     self.fun.write_bc_cb(bc, |fun, bc| {
                         // BLAZE PATCH 0089: the callable check before the arguments.
                         let callee: JavaCalleeArg = (Some(fun), None, None); // BLAZE PATCH 0089
-                        if self.args.java_observable() { // BLAZE PATCH 0089
+                        if self.args.java_observable(bc) { // BLAZE PATCH 0089
                             bc.write_instr::<InstrJavaCallee>(span, (callee.clone(), file_span)); // BLAZE PATCH 0089
                         } // BLAZE PATCH 0089
                         Self::write_args(span, callee, &self.args, bc, |args, bc| match args { // BLAZE PATCH 0089
@@ -391,11 +391,15 @@ impl IrSpanned<CallCompiled> {
     }
 }
 
-/// BLAZE PATCH 0082: an argument whose evaluation cannot be observed (a constant or a variable).
-fn java_no_effect(e: &ExprCompiled) -> bool { // BLAZE PATCH 0082
+/// BLAZE PATCH 0082: an argument whose evaluation cannot be observed (a constant or a local known
+/// to be assigned).
+fn java_no_effect(e: &ExprCompiled, bc: &BcWriter) -> bool { // BLAZE PATCH 0082
     match e { // BLAZE PATCH 0082
-        ExprCompiled::Value(_) | ExprCompiled::Local(_) => true, // BLAZE PATCH 0082
-        ExprCompiled::Steps(_, e) => java_no_effect(&e.node), // BLAZE PATCH 0082
+        ExprCompiled::Value(_) => true, // BLAZE PATCH 0082
+        // A local not known to be assigned fails when read ("local variable 'y' is referenced
+        // before assignment"; review re-check 54, O89-2).
+        ExprCompiled::Local(l) => bc.try_definitely_assigned(*l).is_some(), // BLAZE PATCH 0089
+        ExprCompiled::Steps(_, e) => java_no_effect(&e.node, bc), // BLAZE PATCH 0082
         _ => false, // BLAZE PATCH 0082
     } // BLAZE PATCH 0082
 } // BLAZE PATCH 0082

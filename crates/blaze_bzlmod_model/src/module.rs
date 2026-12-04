@@ -213,10 +213,18 @@ impl PartialEq for InterimModule {
             && self.deps == other.deps
             && self.original_deps == other.original_deps
             && self.nodep_deps == other.nodep_deps
-            // PORT: Java compares registries with equals(); IndexRegistry has identity equality
-            // and Skyframe holds one instance per URL, so comparing URLs is equivalent.
-            && self.registry.as_ref().map(|r| r.get_url())
-                == other.registry.as_ref().map(|r| r.get_url())
+            // `Objects.equals(getRegistry(), ...)`: no Registry class overrides equals, so two
+            // registries are equal only when they are the same object. RegistryFunction makes a
+            // new one each time it runs (its key is the URL, its value a NotComparableSkyValue,
+            // and it reads the workspace lockfile), so after the lockfile changes the module
+            // resolution value compares unequal and everything below it is evaluated again
+            // (oracle: the second identical command in a fresh output base, server-5
+            // probe-sev.sh).
+            && match (&self.registry, &other.registry) {
+                (Some(a), Some(b)) => std::ptr::addr_eq(Arc::as_ptr(a), Arc::as_ptr(b)),
+                (None, None) => true,
+                _ => false,
+            }
     }
 }
 

@@ -315,7 +315,35 @@ pub fn produce_dependency_map(
             &context,
             sink.clone(),
         ));
-        driver.drive(env)?;
+        // PORT: one iteration is one Skyframe run of ConfiguredTargetFunction, whose compute
+        // state keeps the driver (`state.dependencyMapProducer`). Java returns null when a lookup
+        // is not done and runs again when the deps are done; here the deferred deps are completed
+        // (`complete_deferred`) and the driver is driven again. The accepted error is thrown at
+        // once by the code after the drive (DependencyResolver.java:752 ff, the caller), except
+        // with keep_going, where Java's evaluator does not let a function complete with values
+        // missing and runs it again first (AbstractParallelEvaluator.java:482-487).
+        // Java: com/google/devtools/build/lib/skyframe/DependencyResolver.java:670 DependencyResolver.computeDependencies (:729)
+        loop {
+            driver.drive(env)?;
+            let has_error = sink.dependency_map_error.borrow().is_some();
+            if env.has_deferred() && (!has_error || env.keep_going()) {
+                if env.has_dep_error_key() {
+                    // Java: a dep in error or in a cycle without keep_going sets depErrorKey; the
+                    // function returns null and is not restarted, and its undone deps are not
+                    // enqueued (AbstractParallelEvaluator.java:625-684). The engine takes the
+                    // deferred deps back.
+                    break;
+                }
+                env.complete_deferred()?;
+                if env.values_missing() {
+                    // Java restarts the function only when its deps are done: a deferred dep in
+                    // error without keep_going, or in a cycle, ends the run (error bubbling).
+                    break;
+                }
+                continue;
+            }
+            break;
+        }
     }
     Ok(Some(DependencyMapOutcome {
         dependency_map: sink.dependency_map.borrow_mut().take(),

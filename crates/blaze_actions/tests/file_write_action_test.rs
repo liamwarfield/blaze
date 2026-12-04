@@ -213,7 +213,7 @@ fn setup() -> (FileWriteAction, Artifact) {
 /// What `execute` writes: the bytes of the deterministic writer.
 fn written_bytes(action: &dyn AbstractFileWriteAction) -> Vec<u8> {
     action
-        .new_deterministic_writer()
+        .new_deterministic_writer(None)
         .unwrap()
         .get_bytes()
         .unwrap()
@@ -529,7 +529,7 @@ fn file_contents_are_internal_string_bytes() {
         assert_eq!(action.is_compressed(), compressed);
         assert_eq!(action.get_file_contents(), contents);
         let out = action
-            .new_deterministic_writer()
+            .new_deterministic_writer(None)
             .unwrap()
             .get_bytes()
             .unwrap();

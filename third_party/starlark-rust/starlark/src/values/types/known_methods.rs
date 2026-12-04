@@ -56,6 +56,9 @@ impl KnownMethod {
         args: &Arguments<'v, '_>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> crate::Result<Value<'v>> {
+        crate::values::function::java_disabled_named( // BLAZE PATCH 0094
+            &self.method.docs, args, &self.method.name, Some(this.get_type()), eval.heap(), // BLAZE PATCH 0094
+        )?; // BLAZE PATCH 0094
         self.imp.invoke(eval, this, args).map_err(|e| { // BLAZE PATCH 0062
             crate::values::function::java_argument_order( // BLAZE PATCH 0062
                 e, &self.method.docs, args, &self.method.name, Some(this.get_type()), eval.heap(), // BLAZE PATCH 0062

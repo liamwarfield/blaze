@@ -128,6 +128,80 @@ fn get_prerequisites(
     Ok(result)
 }
 
+/// A native `JavaOutput` (a record implementing `JavaOutputApi`, a `StructApi`), as Starlark
+/// sees it.
+// Java: com/google/devtools/build/lib/rules/java/JavaOutput.java:47 JavaOutput
+// Java: com/google/devtools/build/lib/starlarkbuildapi/java/JavaOutputApi.java:25 JavaOutputApi
+#[derive(Debug, ProvidesStaticType, NoSerialize, Allocative)]
+pub struct JavaOutputValue(#[allocative(skip)] pub super::java_output::JavaOutput);
+
+starlark_simple_value!(JavaOutputValue);
+
+impl fmt::Display for JavaOutputValue {
+    /// `StarlarkValue.repr`'s default: the record overrides neither `repr` nor `StructApi` does.
+    // Java: net/starlark/java/eval/StarlarkValue.java:50 StarlarkValue.repr
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("<unknown object com.google.devtools.build.lib.rules.java.JavaOutput>")
+    }
+}
+
+/// The struct fields of `JavaOutputApi`, in Java's (sorted) `dir` order.
+const JAVA_OUTPUT_FIELDS: [&str; 12] = [
+    "class_jar",
+    "compile_jar",
+    "compile_jdeps",
+    "generated_class_jar",
+    "generated_source_jar",
+    "header_compilation_jar",
+    "ijar",
+    "jdeps",
+    "manifest_proto",
+    "native_headers_jar",
+    "source_jar",
+    "source_jars",
+];
+
+/// `Starlark.type`: the `@StarlarkBuiltin` of `StructApi`, "struct".
+#[starlark_value(type = "struct")]
+impl<'v> StarlarkValue<'v> for JavaOutputValue {
+    // Java: com/google/devtools/build/lib/starlarkbuildapi/java/JavaOutputApi.java:27 JavaOutputApi.getClassJar
+    fn get_attr(&self, attribute: &str, heap: Heap<'v>) -> Option<Value<'v>> {
+        let file = |a: Option<&blaze_actions::Artifact>| match a {
+            Some(a) => heap.alloc(
+                blaze_actions::analysis::starlark::starlark_file::StarlarkFile::new(a.clone()),
+            ),
+            None => Value::new_none(),
+        };
+        let output = &self.0;
+        Some(match attribute {
+            "class_jar" => file(Some(output.get_class_jar())),
+            // Java: com/google/devtools/build/lib/starlarkbuildapi/java/JavaOutputApi.java:31 JavaOutputApi.getIJar
+            "ijar" => file(output.get_i_jar()),
+            "compile_jar" => file(output.get_compile_jar()),
+            "header_compilation_jar" => file(output.get_header_compilation_jar()),
+            "compile_jdeps" => file(output.get_compile_jdeps()),
+            "generated_class_jar" => file(output.get_generated_class_jar()),
+            "generated_source_jar" => file(output.get_generated_source_jar()),
+            "native_headers_jar" => file(output.get_native_headers_jar()),
+            "manifest_proto" => file(output.get_manifest_proto()),
+            "jdeps" => file(output.get_jdeps()),
+            // Java: com/google/devtools/build/lib/starlarkbuildapi/java/JavaOutputApi.java:110 JavaOutputApi.getSrcJar
+            "source_jar" => file(output.get_src_jar().as_ref()),
+            // Java: com/google/devtools/build/lib/starlarkbuildapi/java/JavaOutputApi.java:119 JavaOutputApi.getSrcJarsStarlark
+            "source_jars" => depset_value(heap, &output.get_src_jars_starlark()),
+            _ => return None,
+        })
+    }
+
+    fn has_attr(&self, attribute: &str, _heap: Heap<'v>) -> bool {
+        JAVA_OUTPUT_FIELDS.contains(&attribute)
+    }
+
+    fn dir_attr(&self) -> Vec<String> {
+        JAVA_OUTPUT_FIELDS.iter().map(|s| s.to_string()).collect()
+    }
+}
+
 /// A native `JavaPluginInfo` (Java's `AutoValue_JavaPluginInfo`), as Starlark sees it.
 // Java: com/google/devtools/build/lib/rules/java/JavaPluginInfo.java:48 JavaPluginInfo
 #[derive(Debug, ProvidesStaticType, NoSerialize, Allocative)]
@@ -156,16 +230,16 @@ impl<'v> StarlarkValue<'v> for JavaPluginInfoValue {
                 Some(heap.alloc(JavaPluginDataValue(self.0.api_generating_plugins().clone())))
             }
             // Java: com/google/devtools/build/lib/starlarkbuildapi/java/JavaPluginInfoApi.java:84 JavaPluginInfoApi.getJavaOutputs
+            // (The flag alias, the only creator of a native JavaPluginInfo, merges without Java
+            // outputs, so the list is empty there; the getter is Java's for any info.)
             "java_outputs" => {
-                if !self.0.get_java_outputs().is_empty() {
-                    // Native JavaOutput values are not Starlark values in Blaze; the flag alias
-                    // (the only creator of native JavaPluginInfo) has none.
-                    blaze_util::unported!(
-                        "JavaPluginInfo.getJavaOutputs",
-                        "native JavaOutput values"
-                    );
-                }
-                Some(starlark::values::list::alloc_immutable_list(heap, &[]))
+                let outputs: Vec<Value<'v>> = self
+                    .0
+                    .get_java_outputs()
+                    .iter()
+                    .map(|output| heap.alloc(JavaOutputValue(output.clone())))
+                    .collect();
+                Some(starlark::values::list::alloc_immutable_list(heap, &outputs))
             }
             _ => None,
         }

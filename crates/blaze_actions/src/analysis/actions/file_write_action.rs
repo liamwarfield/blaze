@@ -390,6 +390,9 @@ impl AbstractFileWriteAction for FileWriteAction {
 
     fn new_deterministic_writer(
         &self,
+        _ctx: Option<
+            &dyn crate::analysis::actions::abstract_file_write_action::FileWriteExecutionContext,
+        >,
     ) -> Result<Box<dyn DeterministicWriter + '_>, NewDeterministicWriterError> {
         match &self.kind {
             // Java: com/google/devtools/build/lib/analysis/actions/FileWriteAction.java:271 RegularFileWriteAction.newDeterministicWriter
@@ -452,27 +455,89 @@ fn gzip(data: &[u8]) -> Vec<u8> {
     out
 }
 
-/// `new GZIPInputStream(new ByteArrayInputStream(compressed), GZIP_BYTES_BUFFER)` read to the
-/// end, for the streams [`gzip`] writes (no optional header fields, single member).
-// Java: java/util/zip/GZIPInputStream.java GZIPInputStream.readHeader/read/readTrailer
-fn gunzip(compressed: &[u8]) -> io::Result<Vec<u8>> {
-    if compressed.len() < 18 || compressed[0] != 0x1f || compressed[1] != 0x8b {
+/// `GZIPInputStream.readHeader`: checks the member header at the start of `input` and returns
+/// its length (the optional extra field, file name and comment skipped, the header CRC checked).
+/// Java's `EOFException` (no message) is an `UnexpectedEof` error without text.
+// Java: java.base/java/util/zip/GZIPInputStream.java:192 GZIPInputStream.readHeader (JDK 21 source)
+fn gzip_read_header(input: &[u8]) -> io::Result<usize> {
+    const GZIP_MAGIC: u32 = 0x8b1f;
+    const FHCRC: u32 = 2;
+    const FEXTRA: u32 = 4;
+    const FNAME: u32 = 8;
+    const FCOMMENT: u32 = 16;
+    let eof = || io::Error::from(io::ErrorKind::UnexpectedEof);
+    let mut pos = 0usize;
+    // Java: GZIPInputStream.java:291 readUByte
+    let mut read_u_byte = |pos: &mut usize| -> io::Result<u32> {
+        let b = *input.get(*pos).ok_or_else(eof)?;
+        *pos += 1;
+        Ok(b as u32)
+    };
+    // Java: GZIPInputStream.java:283 readUShort
+    let read_u_short = |pos: &mut usize,
+                        read_u_byte: &mut dyn FnMut(&mut usize) -> io::Result<u32>|
+     -> io::Result<u32> {
+        let b = read_u_byte(pos)?;
+        Ok((read_u_byte(pos)? << 8) | b)
+    };
+    // Java: GZIPInputStream.java:310 skipBytes
+    let skip_bytes = |pos: &mut usize, n: usize| -> io::Result<()> {
+        if input.len() - *pos < n {
+            return Err(eof());
+        }
+        *pos += n;
+        Ok(())
+    };
+    // Check header magic
+    if read_u_short(&mut pos, &mut read_u_byte)? != GZIP_MAGIC {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "Not in GZIP format",
         ));
     }
-    if compressed[2] != 8 {
+    // Check compression method
+    if read_u_byte(&mut pos)? != 8 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "Unsupported compression method",
         ));
     }
-    if compressed[3] != 0 {
-        // PORT: only the header GZIPOutputStream writes (FLG=0) is supported.
-        blaze_util::unported!("GZIPInputStream.readHeader", "gzip header flags");
+    // Read flags
+    let flg = read_u_byte(&mut pos)?;
+    // Skip MTIME, XFL, and OS fields
+    skip_bytes(&mut pos, 6)?;
+    // Skip optional extra field
+    if flg & FEXTRA == FEXTRA {
+        let m = read_u_short(&mut pos, &mut read_u_byte)?;
+        skip_bytes(&mut pos, m as usize)?;
     }
-    let body = &compressed[10..];
+    // Skip optional file name
+    if flg & FNAME == FNAME {
+        while read_u_byte(&mut pos)? != 0 {}
+    }
+    // Skip optional file comment
+    if flg & FCOMMENT == FCOMMENT {
+        while read_u_byte(&mut pos)? != 0 {}
+    }
+    // Check optional header CRC (the CRC32 of the header bytes read so far)
+    if flg & FHCRC == FHCRC {
+        let v = zlib::crc32(&input[..pos]) & 0xffff;
+        if read_u_short(&mut pos, &mut read_u_byte)? != v {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Corrupt GZIP header",
+            ));
+        }
+    }
+    Ok(pos)
+}
+
+/// `new GZIPInputStream(new ByteArrayInputStream(compressed), GZIP_BYTES_BUFFER)` read to the
+/// end, for the streams [`gzip`] writes (no optional header fields, single member).
+// Java: java/util/zip/GZIPInputStream.java GZIPInputStream.readHeader/read/readTrailer
+fn gunzip(compressed: &[u8]) -> io::Result<Vec<u8>> {
+    let header_len = gzip_read_header(compressed)?;
+    let body = &compressed[header_len..];
     let (data, consumed) = zlib::inflate_raw(body, GZIP_BYTES_BUFFER)?;
     let trailer = &body[consumed..];
     if trailer.len() < 8 {
@@ -684,5 +749,35 @@ mod tests {
         assert_eq!(&z[..10], &[0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff]);
         assert_eq!(gunzip(&z).unwrap(), data.as_bytes());
         assert_eq!(gunzip(&gzip(b"")).unwrap(), b"");
+    }
+
+    /// `GZIPInputStream.readHeader` with the optional header fields. Expected: JDK 25's
+    /// `GZIPInputStream` on the same bytes (`~/.cache/blaze/work/debugger-fix/gzip/Gz.java`).
+    #[test]
+    fn gunzip_optional_header_fields() {
+        let hex = |s: &str| -> Vec<u8> {
+            (0..s.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+                .collect()
+        };
+        let data = b"hello gzip header\n".to_vec();
+        // FHCRC | FEXTRA | FNAME | FCOMMENT, then FNAME and FEXTRA alone.
+        for case in [
+            "1f8b081e00000000000304005859313266696c652e747874006120636f6d6d656e7400df68cb48cdc9c95748afca2c50c8484d4c492de202005b8883c712000000",
+            "1f8b08080000000000036e00cb48cdc9c95748afca2c50c8484d4c492de202005b8883c712000000",
+            "1f8b08040000000000030300616263cb48cdc9c95748afca2c50c8484d4c492de202005b8883c712000000",
+        ] {
+            assert_eq!(gunzip(&hex(case)).unwrap(), data, "{case}");
+        }
+        // java.util.zip.ZipException: Corrupt GZIP header
+        let e = gunzip(&hex(
+            "1f8b0802000000000003a677cb48cdc9c95748afca2c50c8484d4c492de202005b8883c712000000",
+        ))
+        .unwrap_err();
+        assert_eq!(e.to_string(), "Corrupt GZIP header");
+        // java.io.EOFException (no message): the file name is not terminated.
+        let e = gunzip(&hex("1f8b0808000000000000616263")).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::UnexpectedEof);
     }
 }

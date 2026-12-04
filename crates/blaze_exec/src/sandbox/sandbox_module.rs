@@ -397,7 +397,11 @@ impl SandboxModule {
         // PORT: skipped, darwin only (DarwinSandboxedSpawnRunner).
 
         if windows_sandbox_supported {
-            blaze_util::unported!("WindowsSandboxedSpawnRunner", "windows only");
+            // PORT: not applicable, 2026-12-04 (docs/not-ported.md): Bazel registers the
+            // `windows-sandbox` strategy (WindowsSandboxedSpawnRunner), which runs only on
+            // Windows; the flag would change how actions run and cannot be honoured, so the
+            // command fails with an option error naming it.
+            return Err(io::Error::other(WindowsSandboxNotApplicable));
         }
 
         if process_wrapper_supported
@@ -595,6 +599,20 @@ impl SandboxModule {
 /// `setup` fails: `"Failed to initialize sandbox: <message>"`, `Sandbox.Code.INITIALIZATION_FAILURE`.
 // Java: com/google/devtools/build/lib/sandbox/SandboxModule.java:152 SandboxModule.registerSpawnStrategies
 pub fn initialization_failure_detail(e: &io::Error) -> FailureDetail {
+    // PORT: not applicable, 2026-12-04 (docs/not-ported.md): an option error (exit code 2).
+    if let Some(not_applicable) = e
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<WindowsSandboxNotApplicable>())
+    {
+        return FailureDetail {
+            message: not_applicable.to_string(),
+            category: Some(failure_detail::Category::Command(
+                blaze_protos::failure_details::Command {
+                    code: blaze_protos::failure_details::command::Code::OptionsParseFailure as i32,
+                },
+            )),
+        };
+    }
     FailureDetail {
         message: format!("Failed to initialize sandbox: {}", e),
         category: Some(failure_detail::Category::Sandbox(
@@ -717,4 +735,45 @@ fn windows_sandbox_is_available(
     // PORT: skipped, tracing (Java log) (on non-zero exit: "Windows sandbox binary at %s returned non-zero
     // exit code %d and output %s").
     exit_code == 0
+}
+
+/// `--experimental_use_windows_sandbox` found the Windows sandbox usable: the strategy Bazel
+/// would register runs only on Windows (docs/not-ported.md, ruling of 2026-12-04).
+// PORT: not applicable, 2026-12-04 (docs/not-ported.md)
+#[derive(Debug)]
+pub struct WindowsSandboxNotApplicable;
+
+impl std::fmt::Display for WindowsSandboxNotApplicable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "--experimental_use_windows_sandbox cannot be honoured in Blaze: the Windows sandbox \
+             runs only on Windows",
+        )
+    }
+}
+
+impl std::error::Error for WindowsSandboxNotApplicable {}
+
+#[cfg(test)]
+mod not_applicable_tests {
+    use super::*;
+
+    /// The ruling of 2026-12-04 (docs/not-ported.md): where Bazel registers the Windows sandbox,
+    /// an option error naming `--experimental_use_windows_sandbox` (exit code 2); any other
+    /// setup failure stays Bazel's `INITIALIZATION_FAILURE`.
+    #[test]
+    fn windows_sandbox_is_an_option_error() {
+        let detail = initialization_failure_detail(&io::Error::other(WindowsSandboxNotApplicable));
+        assert_eq!(
+            detail.message,
+            "--experimental_use_windows_sandbox cannot be honoured in Blaze: the Windows sandbox \
+             runs only on Windows"
+        );
+        assert_eq!(
+            blaze_util::DetailedExitCode::get_numeric_exit_code(&detail),
+            2
+        );
+        let other = initialization_failure_detail(&io::Error::other("disk"));
+        assert_eq!(other.message, "Failed to initialize sandbox: disk");
+    }
 }

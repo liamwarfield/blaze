@@ -15,6 +15,7 @@ blaze_skyframe = { path = "../blaze_skyframe" }
 blaze_sky_top = { path = "../blaze_sky_top" }
 blaze_actions = { path = "../blaze_actions" }
 blaze_analysis = { path = "../blaze_analysis" }
+blaze_build_config = { path = "../blaze_build_config" }
 blaze_exec = { path = "../blaze_exec" }
 blaze_sky_exec = { path = "../blaze_sky_exec" }
 blaze_shell = { path = "../blaze_shell" }

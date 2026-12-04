@@ -995,8 +995,4 @@ mod tests {
         assert!(info.get_instrumented_files().is_empty());
         assert!(info.get_coverage_environment().is_empty());
     }
-
-    #[test]
-    #[ignore = "needs a RuleContext with --collect_code_coverage (InstrumentedFilesCollectorTest)"]
-    fn collect_with_coverage() {}
 }

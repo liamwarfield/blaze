@@ -41,9 +41,22 @@ impl CustomExitCodePublisher {
         let path = ABRUPT_EXIT_CODE_FILE_PATH.lock().clone();
         if let Some(path) = path {
             // Files.deleteIfExists.
-            // PORT: skipped, logging ("Deleted old abrupt exit status file", "Failed to delete
-            // old abrupt exit status file").
-            let _ = std::fs::remove_file(&path);
+            const CLASS: &str = "com.google.devtools.build.lib.util.CustomExitCodePublisher";
+            match std::fs::remove_file(&path) {
+                Ok(()) => blaze_util::server_logger::info(
+                    CLASS,
+                    "maybeDeleteAbruptExitStatusFile",
+                    "Deleted old abrupt exit status file",
+                ),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                // PORT: the cause is the I/O error's text (Java prints the exception's trace).
+                Err(e) => blaze_util::server_logger::warning(
+                    CLASS,
+                    "maybeDeleteAbruptExitStatusFile",
+                    "Failed to delete old abrupt exit status file",
+                    Some(&format!("java.io.IOException: {e}")),
+                ),
+            }
         }
     }
 

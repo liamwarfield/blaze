@@ -11,6 +11,7 @@ blaze_util = { path = "../blaze_util" }
 blaze_options = { path = "../blaze_options" }
 blaze_cmdline = { path = "../blaze_cmdline" }
 blaze_vfs = { path = "../blaze_vfs" }
+blaze_shell = { path = "../blaze_shell" }
 # The parsed `--experimental_remote_scrubbing_config` (remote_scrubbing.proto, TextFormat).
 blaze_protos = { path = "../blaze_protos" }
 # `--experimental_tool_command_line` as a base64 proto (Guava BaseEncoding.base64()).
@@ -18,3 +19,5 @@ base64.workspace = true
 prost.workspace = true
 # getpwuid for the JVM's user.home (common/options_utils.rs).
 libc.workspace = true
+# java.net.IDN.toASCII: nameprep (RFC 3491, the RFC 3454 tables) of a non-ASCII domain label.
+stringprep = "0.1"

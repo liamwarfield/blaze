@@ -99,6 +99,10 @@ fn getxattr_of_a_missing_file_is_the_native_error() {
     let e = fs.get_fast_digest(&path).unwrap_err();
     assert_eq!(
         e.to_string(),
-        format!("{} (No such file or directory)", missing.display())
+        // getxattr_common's POST_EXCEPTION_FROM_ERRNO (unix_jni.cc:1041).
+        format!(
+            "[unix_jni.cc:1041] {} (No such file or directory)",
+            missing.display()
+        )
     );
 }

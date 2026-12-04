@@ -55,11 +55,11 @@ pub struct RemoteModuleContributions {
     /// `RemoteModule.executorInit`: `builder.setActionExecutionSalt(computeActionExecutionSalt(
     /// remoteOptions))`; `None` keeps the executor's salt.
     pub action_execution_salt: Option<String>,
-    /// The command's output service is `RemoteOutputService` (`RemoteModule.setup` created it):
-    /// its `getOutputChecker()` (the `RemoteOutputChecker`), which the action cache checker and
-    /// `SkyframeActionExecutor.checkActionCache` use, and its
-    /// `shouldStoreRemoteOutputMetadataInActionCache()` is true. `None`: `LocalOutputService`
-    /// (`OutputChecker.TRUST_LOCAL_ONLY`, no remote metadata in the action cache).
+    /// `outputService.getOutputChecker()` of the remote module's output service, which the action
+    /// cache checker and `SkyframeActionExecutor.checkActionCache` use: the `RemoteOutputChecker`
+    /// of a `RemoteOutputService` (see [`RemoteModuleContributions::has_remote_output_service`]),
+    /// or `TRUST_ALL` for a `BazelOutputService` ([`RemoteModuleContributions::output_service`]).
+    /// `None`: `LocalOutputService` (`OutputChecker.TRUST_LOCAL_ONLY`).
     // Java: com/google/devtools/build/lib/remote/RemoteOutputService.java:182 RemoteOutputService.shouldStoreRemoteOutputMetadataInActionCache
     // Java: com/google/devtools/build/lib/remote/RemoteOutputService.java:187 RemoteOutputService.getOutputChecker
     pub output_checker: Option<Arc<dyn crate::actions::OutputChecker>>,
@@ -77,6 +77,18 @@ pub struct RemoteModuleContributions {
     /// (`RemoteRewoundActionSynchronizer` with `--rewind_lost_inputs`); `None` is `NOOP`.
     pub rewound_action_synchronizer:
         Option<Arc<dyn crate::exec::rewound_action_synchronizer::RewoundActionSynchronizer>>,
+    /// The module's output service when it is not `RemoteOutputService`:
+    /// `BazelOutputService` (`--experimental_remote_output_service`), see
+    /// [`ModuleOutputService`](crate::exec::module_output_service::ModuleOutputService). It is
+    /// registered as the context `Arc<dyn ModuleOutputService>`, which the output metadata
+    /// stores ask for fast digests (`outputService.getXattrProvider(syscallCache)`). `None`: the
+    /// default output services.
+    // Java: com/google/devtools/build/lib/remote/RemoteModule.java:1336 RemoteModule.getOutputService
+    pub output_service: Option<Arc<dyn crate::exec::module_output_service::ModuleOutputService>>,
+    /// `request.getBuildOptions().finalizeActions` (`--output_tree_tracking`), which
+    /// `ExecutionTool` hands to the output service's `startBuild`.
+    // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:503 ExecutionTool.startBuildAndDetermineModifiedOutputFiles
+    pub finalize_actions: bool,
 }
 
 /// `SkyframeActionExecutor.rewindingEnabled()` / `invocationRetriesEnabled()` and the
@@ -108,6 +120,15 @@ impl fmt::Debug for LostInputsPolicy {
 }
 
 impl RemoteModuleContributions {
+    /// Whether the command's output service is the `RemoteOutputService` (an output checker and
+    /// no module output service). Its `shouldStoreRemoteOutputMetadataInActionCache()` is true;
+    /// the `BazelOutputService` and `LocalOutputService` keep OutputService's default, false.
+    // Java: com/google/devtools/build/lib/remote/RemoteOutputService.java:182 RemoteOutputService.shouldStoreRemoteOutputMetadataInActionCache
+    // Java: com/google/devtools/build/lib/vfs/OutputService.java:128 OutputService.shouldStoreRemoteOutputMetadataInActionCache
+    pub fn has_remote_output_service(&self) -> bool {
+        self.output_checker.is_some() && self.output_service.is_none()
+    }
+
     /// `RemoteModule.registerActionContexts` and the action-context part of `executorInit`: the
     /// spawn cache replaces `SpawnCache.NO_CACHE` (the last registration of a context type
     /// wins), the prefetcher and the remote output tree are registered as contexts.
@@ -160,6 +181,14 @@ impl RemoteModuleContributions {
                     Arc<dyn crate::exec::action_execution_context::ActionFinalizer>,
                 >(),
                 Arc::new(finalizer.clone()),
+            );
+        }
+        if let Some(output_service) = &self.output_service {
+            register(
+                std::any::TypeId::of::<
+                    Arc<dyn crate::exec::module_output_service::ModuleOutputService>,
+                >(),
+                Arc::new(output_service.clone()),
             );
         }
     }

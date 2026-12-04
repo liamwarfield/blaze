@@ -622,10 +622,11 @@ fn reconstruct(project: &str) {
                 let summary = TestSummaryEvent {
                     label: label_of(&t.label),
                     configuration_checksum: t.configuration.as_ref().unwrap().id.clone(),
-                    status: match ts.overall_status {
-                        1 => BlazeTestStatus::Passed,
-                        _ => unimplemented!("test status {}", ts.overall_status),
-                    },
+                    // The inverse of BuildEventStreamerUtils.bepStatus: the two enums number
+                    // their values alike (TOOL_HALTED_BEFORE_TESTING is
+                    // BLAZE_HALTED_BEFORE_TESTING).
+                    status: BlazeTestStatus::try_from(ts.overall_status)
+                        .unwrap_or_else(|_| panic!("test status {}", ts.overall_status)),
                     num_cached: ts.total_num_cached,
                     total_runs: ts.total_run_count,
                     num_attempts: ts.attempt_count,

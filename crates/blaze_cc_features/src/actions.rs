@@ -218,9 +218,80 @@ impl OS {
 /// Java: `PathFragment.createForOs(path, os)`.
 // Java: com/google/devtools/build/lib/vfs/PathFragment.java:129 PathFragment.createForOs
 pub fn path_fragment_create_for_os(path: &str, os: OS) -> PathFragment {
-    match os {
-        OS::WINDOWS => blaze_util::unported!("PathFragment.createForOs(WINDOWS)"),
-        // PORT: every non-Windows OS uses the Unix path policy, as in Java.
-        _ => PathFragment::create(path),
+    // Java: com/google/devtools/build/lib/vfs/OsPathPolicy.java:77 OsPathPolicy.getFilePathOs (the
+    // Windows policy for WINDOWS, the Unix one for every other OS).
+    PathFragment::create_for_os(path, os == OS::WINDOWS)
+}
+
+#[cfg(test)]
+mod create_for_os_tests {
+    use super::{OS, path_fragment_create_for_os};
+
+    /// `PathFragment.createForOs(path, os)` as the oracle's jar prints it (path string,
+    /// isAbsolute, isEmpty, segmentCount): `toolFromStarlark`'s tool path for a Windows and a
+    /// Linux execution platform (~/.cache/blaze/work/debugger-fix/winpath/WinPath.java, JDK 25
+    /// on the oracle's A-server.jar).
+    #[test]
+    fn tool_path_for_the_exec_os() {
+        let rows: &[(OS, &str, &str, bool, bool, usize)] = &[
+            (OS::WINDOWS, "C:/foo/bar", "C:/foo/bar", true, false, 2),
+            (OS::LINUX, "C:/foo/bar", "C:/foo/bar", false, false, 3),
+            (
+                OS::WINDOWS,
+                "C:\\foo\\bar.exe",
+                "C:/foo/bar.exe",
+                true,
+                false,
+                2,
+            ),
+            (
+                OS::LINUX,
+                "C:\\foo\\bar.exe",
+                "C:\\foo\\bar.exe",
+                false,
+                false,
+                1,
+            ),
+            (OS::WINDOWS, "c:\\Windows\\..\\x", "C:/x", true, false, 1),
+            (
+                OS::LINUX,
+                "c:\\Windows\\..\\x",
+                "c:\\Windows\\..\\x",
+                false,
+                false,
+                1,
+            ),
+            (OS::WINDOWS, "/usr/bin/gcc", "/usr/bin/gcc", true, false, 3),
+            (OS::LINUX, "/usr/bin/gcc", "/usr/bin/gcc", true, false, 3),
+            (OS::WINDOWS, "bin\\gcc.exe", "bin/gcc.exe", false, false, 2),
+            (OS::LINUX, "bin\\gcc.exe", "bin\\gcc.exe", false, false, 1),
+            (OS::WINDOWS, "a/./b/../c", "a/c", false, false, 2),
+            (OS::LINUX, "a/./b/../c", "a/c", false, false, 2),
+            (OS::WINDOWS, "\\\\", "/", true, false, 0),
+            (OS::LINUX, "\\\\", "\\\\", false, false, 1),
+            (OS::WINDOWS, "C:", "C:", false, false, 1),
+            (OS::LINUX, "C:", "C:", false, false, 1),
+            (OS::WINDOWS, "C:/", "C:/", true, false, 0),
+            (OS::LINUX, "C:/", "C:", false, false, 1),
+            (OS::WINDOWS, "x/", "x", false, false, 1),
+            (OS::LINUX, "x/", "x", false, false, 1),
+            (OS::WINDOWS, "", "", false, true, 0),
+            (OS::LINUX, "", "", false, true, 0),
+            (OS::WINDOWS, "D:foo", "D:foo", false, false, 1),
+            (OS::LINUX, "D:foo", "D:foo", false, false, 1),
+        ];
+        for &(os, path, string, absolute, empty, segments) in rows {
+            let f = path_fragment_create_for_os(path, os);
+            assert_eq!(
+                (
+                    f.get_path_string(),
+                    f.is_absolute(),
+                    f.is_empty(),
+                    f.segment_count()
+                ),
+                (string, absolute, empty, segments),
+                "{os:?} {path:?}"
+            );
+        }
     }
 }

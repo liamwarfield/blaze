@@ -2,7 +2,9 @@
 
 use std::io::{self, Write};
 
-use crate::actions::action::Action;
+use blaze_events::ExtendedEventHandler;
+
+use crate::actions::action::{Action, InputMetadataProvider};
 
 /// Like `OutputStream`-writing `Writer`, but writes the same bytes each time it is called.
 // Java: com/google/devtools/build/lib/util/DeterministicWriter.java:25 DeterministicWriter
@@ -26,6 +28,18 @@ impl<F: Fn(&mut dyn Write) -> io::Result<()>> DeterministicWriter for FnDetermin
     fn write_to(&self, out: &mut dyn Write) -> io::Result<()> {
         (self.0)(out)
     }
+}
+
+/// The parts of Java's `ActionExecutionContext` that a file write action's writer reads.
+/// `blaze_exec`'s execution context provides them (`blaze_actions` cannot name that type: the
+/// dependency goes the other way).
+// Java: com/google/devtools/build/lib/actions/ActionExecutionContext.java:50 ActionExecutionContext
+pub trait FileWriteExecutionContext {
+    // Java: com/google/devtools/build/lib/actions/ActionExecutionContext.java:354 ActionExecutionContext.getInputMetadataProvider
+    fn get_input_metadata_provider(&self) -> &dyn InputMetadataProvider;
+
+    // Java: com/google/devtools/build/lib/actions/ActionExecutionContext.java:432 ActionExecutionContext.getEventHandler
+    fn get_event_handler(&self) -> &dyn ExtendedEventHandler;
 }
 
 /// Errors of `newDeterministicWriter`: `InterruptedException`, `ExecException`.
@@ -56,11 +70,11 @@ pub trait AbstractFileWriteAction: Action {
     }
 
     /// Produce a DeterministicWriter that can write the file to an OutputStream deterministically.
+    /// `ctx` is `None` where Java passes `null` (tests of writers that do not read it).
     // Java: com/google/devtools/build/lib/analysis/actions/AbstractFileWriteAction.java:84 AbstractFileWriteAction.newDeterministicWriter
-    // PORT: the `ActionExecutionContext` parameter is not ported yet (execution is wave W6);
-    // writers that need it call `unported!`.
     fn new_deterministic_writer(
         &self,
+        ctx: Option<&dyn FileWriteExecutionContext>,
     ) -> Result<Box<dyn DeterministicWriter + '_>, NewDeterministicWriterError>;
 
     /// Whether the file write can run remotely.

@@ -298,6 +298,8 @@ pub struct CrashContext {
     args: Vec<String>,
     extra_oom_info: String,
     event_handler: Arc<dyn EventHandler>,
+    /// The Java class of `event_handler`, for [`CrashContext::java_to_string`].
+    event_handler_class: &'static str,
     return_if_crash_in_progress: bool,
 }
 
@@ -322,6 +324,7 @@ impl CrashContext {
             args: Vec::new(),
             extra_oom_info: String::new(),
             event_handler: Arc::new(SystemErrEventHandler),
+            event_handler_class: "com.google.devtools.build.lib.bugreport.CrashContext$$Lambda",
             return_if_crash_in_progress,
         }
     }
@@ -364,7 +367,25 @@ impl CrashContext {
     // Java: com/google/devtools/build/lib/bugreport/CrashContext.java:123 CrashContext.reportingTo
     pub fn reporting_to(&mut self, event_handler: Arc<dyn EventHandler>) -> &mut CrashContext {
         self.event_handler = event_handler;
+        // Its only caller, BlazeRuntime.fillInCrashContext, hands the command's Reporter.
+        self.event_handler_class = "com.google.devtools.build.lib.events.Reporter";
         self
+    }
+
+    /// `toString()`: `MoreObjects.toStringHelper` of the fields. `sendBugReport` is always true
+    /// (`withoutBugReport` is not ported).
+    /// PORT: the event handler prints as its class name; Java's `Object.toString` adds the
+    /// identity hash (text, for the end).
+    // Java: com/google/devtools/build/lib/bugreport/CrashContext.java:158 CrashContext.toString
+    pub fn java_to_string(&self) -> String {
+        format!(
+            "CrashContext{{haltJvm={}, args=[{}], sendBugReport=true, extraOomInfo={}, \
+             eventHandler={}}}",
+            self.halt_jvm,
+            self.args.join(", "),
+            self.extra_oom_info,
+            self.event_handler_class
+        )
     }
 
     // Java: com/google/devtools/build/lib/bugreport/CrashContext.java:132 CrashContext.getArgs
@@ -395,7 +416,6 @@ impl CrashContext {
     // The bug report (sent only from a released Google-internal binary) and the JVM heap dump.
     // PORT: skipped, Google-internal bug reports: CrashContext.withoutBugReport, CrashContext.shouldSendBugReport
     // PORT: skipped, JVM-only (heap dump): CrashContext.setHeapDumpPath, CrashContext.getHeapDumpPath
-    // PORT: skipped, debug output only (no caller prints it): CrashContext.toString
 }
 
 /// The narrow interface of `BugReport`'s usage of the runtime.
@@ -443,16 +463,15 @@ impl BugReport {
     /// [`CrashContext::halt`] the process exits; with [`CrashContext::keep_alive`] this returns
     /// and the caller is responsible for shutting down the server.
     ///
-    /// PORT: skipped, logging: the server log lines and `sendBugReport` (which reports to a
-    /// remote logging service only from a released Google-internal binary).
+    /// `sendBugReport` reaches `LoggingUtil.logToRemote`, which has no remote logger in Bazel:
+    /// only its java.log records remain (`blaze_util::bug_report`).
     // PORT: skipped, test support (TestType.isInTest): BugReport.getAndResetLastCrashingThrowableIfInTest
     // PORT: skipped, test support (TestType.isInTest): BugReport.maybePropagateLastCrashIfInTest
-    // PORT: skipped, Google-internal bug reports: BugReport.sendBugReportInternal, BugReport.filterArgs
-    // PORT: skipped, Google-internal bug reports: BugReport.logException, BugReport.handleCrash
+    // PORT: skipped, the arguments reach only LoggingUtil.logToRemote, which has no remote
+    // logger in Bazel (installRemoteLogger is called only by Google-internal modules): BugReport.filterArgs
     // PORT: skipped, JVM-only (heap dump on OOM): BugReport.dumpHeap
     // Google-internal bug reports go to a remote logging service from a released binary only.
-    // PORT: skipped, Google-internal bug reports: BugReporter.defaultInstance, BugReporter.logUnexpected
-    // PORT: skipped, Google-internal bug reports: BugReporter.sendBugReport
+    // BugReporter.defaultInstance, logUnexpected and sendBugReport: blaze_util::bug_report.
     // Java: com/google/devtools/build/lib/bugreport/BugReport.java:257 BugReport.handleCrash
     pub fn handle_crash(crash: &Crash, mut ctx: CrashContext) {
         let numeric_exit_code = crash
@@ -467,13 +486,30 @@ impl BugReport {
         let _guard = if ctx.return_if_crash_in_progress {
             match LOCK.try_lock() {
                 Some(g) => g,
-                // Crash already in progress, not reporting to avoid deadlock.
-                None => return,
+                None => {
+                    // logger.atSevere().withCause(throwable).log(...)
+                    blaze_util::server_logger::severe(
+                        "com.google.devtools.build.lib.bugreport.BugReport",
+                        "handleCrash",
+                        &format!(
+                            "Crash already in progress, not reporting to avoid deadlock: {}",
+                            ctx.java_to_string()
+                        ),
+                        Some(&crash.get_stack_trace_as_string()),
+                    );
+                    return;
+                }
             }
         } else {
             LOCK.lock()
         };
         let reported = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            blaze_util::server_logger::severe(
+                "com.google.devtools.build.lib.bugreport.BugReport",
+                "handleCrash",
+                &format!("Handling crash with {}", ctx.java_to_string()),
+                Some(&crash.get_stack_trace_as_string()),
+            );
             let is_oom = crash.get_detailed_exit_code().get_exit_code() == ExitCode::OOM_ERROR;
             let mut crash_msg = if is_oom {
                 // PORT: no heap dump (--heap_dump_on_oom has no JVM heap to dump).
@@ -489,8 +525,27 @@ impl BugReport {
             ctx.event_handler.handle(&Event::fatal(crash_msg));
 
             Self::emit_exit_data(crash, &ctx, numeric_exit_code, runtime.as_deref());
+            // Skip sending a bug report if the crash is an OOM - attempting an RPC while out of
+            // memory can cause issues. Also, don't try to send a bug report during a crash in a
+            // test, it will throw itself. (`ctx.shouldSendBugReport()` is always true:
+            // `withoutBugReport` is not ported.)
+            // PORT: Java's asynchronous log handler can lose these records when the JVM halts
+            // right after them (the oracle's java.log of a halting crash ends before them);
+            // here they are written.
+            if !is_oom && !blaze_util::test_type::TestType::is_in_test() {
+                blaze_util::bug_report::send_bug_report_throwable(
+                    &crash.get_stack_trace_as_string(),
+                );
+            }
         }));
         if let Err(t) = reported {
+            // logger.atSevere().withCause(t).log("Threw while crashing")
+            blaze_util::server_logger::severe(
+                "com.google.devtools.build.lib.bugreport.BugReport",
+                "handleCrash",
+                "Threw while crashing",
+                Some(&payload_message(t.as_ref())),
+            );
             let product_name = Self::get_product_name();
             let err = OutErr::system_out_err();
             err.print_err_ln(&format!(
@@ -884,6 +939,46 @@ mod tests {
     // Not a Java test: the crash text of a panic that ports a Java exception (oracle: a function
     // default of a repo rule attribute, "Caused by: net.starlark.java.eval.Starlark$
     // InvalidStarlarkValueException: invalid Starlark value: class ...").
+    // The crash's failure detail names the Java exception class a panic stands for (oracle
+    // java.log, `--starlark_cpu_profile` error then a second command: throwable_class
+    // "java.lang.IllegalStateException", message "Profiler already active"; the remote
+    // thread's gdch credentials case: "java.lang.NullPointerException").
+    #[test]
+    fn crash_failure_detail_names_the_java_exception_class() {
+        let cause = |message: &str| {
+            let detail = CrashFailureDetails::for_throwable(message);
+            let Some(Category::Crash(crash)) = detail.category else {
+                panic!("not a crash: {detail:?}");
+            };
+            let throwable = crash.causes[0].clone();
+            (throwable.throwable_class, throwable.message, detail.message)
+        };
+        assert_eq!(
+            cause("IllegalStateException: Profiler already active"),
+            (
+                "java.lang.IllegalStateException".to_owned(),
+                "Profiler already active".to_owned(),
+                "Crashed: (java.lang.IllegalStateException) Profiler already active".to_owned()
+            )
+        );
+        assert_eq!(
+            cause("java.lang.NullPointerException: Audience are not configured").0,
+            "java.lang.NullPointerException"
+        );
+        assert_eq!(
+            cause("VerifyException").0,
+            "com.google.common.base.VerifyException"
+        );
+        assert_eq!(
+            cause("index out of bounds: the len is 1"),
+            (
+                "panic".to_owned(),
+                "index out of bounds: the len is 1".to_owned(),
+                "Crashed: (panic) index out of bounds: the len is 1".to_owned()
+            )
+        );
+    }
+
     #[test]
     fn names_java_exception_class_matches_qualified_exception_names() {
         assert!(names_java_exception_class(
@@ -977,7 +1072,7 @@ mod tests {
         let expected = crash.get_detailed_exit_code().clone();
         assert_eq!(
             expected.get_failure_detail().map(|f| f.message.as_str()),
-            Some("Crashed: (panic) IllegalStateException: Crashed")
+            Some("Crashed: (java.lang.IllegalStateException) Crashed")
         );
 
         BugReport::handle_crash(&crash, CrashContext::keep_alive());

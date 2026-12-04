@@ -195,8 +195,8 @@ impl ExecutableAction for ExtraActionInfoFileWriteAction {
         &self,
         ctx: &dyn ActionExecutionContext,
     ) -> Result<ActionResult, ActionExecutionException> {
-        execute_file_write(self, ctx, || {
-            self.new_deterministic_writer().map_err(|e| match e {
+        execute_file_write(self, ctx, |ctx| {
+            self.new_deterministic_writer(ctx).map_err(|e| match e {
                 NewDeterministicWriterError::Interrupted => ExecException::Interrupted,
                 // new UserExecException(e, FailureDetail{message: nullToEmpty(e.getMessage()),
                 // spawn: {code: COMMAND_LINE_EXPANSION_FAILURE}})

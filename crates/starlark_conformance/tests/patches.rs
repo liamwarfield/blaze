@@ -4631,7 +4631,7 @@ r = [len(s), s[2], s[1:3], s.elems(), s.find("x"), s.rfind("é"), s.index("€")
         eval_mode(allowed, false),
         Ok(r#"[4, "€", "é€", ["a", "é", "€", "x"], 3, 1, 2, 0, 1, True, True, "Éa", "Éa B", 1, True, True, "A😹", "\"a😹b\"", 57851461, "😹a", "A😹 B", ["a", "b"], "a-b", True, ["a", "a😹b"]]"#.to_owned())
     );
-    let rows: [(&str, &str); 15] = [
+    let rows: [(&str, &str); 16] = [
         ("len(t)", "MethodLibrary.len"),
         ("t[1]", "StringModule.index"),
         ("t[0:2]", "StringModule.slice"),
@@ -4650,6 +4650,8 @@ r = [len(s), s[2], s[1:3], s.elems(), s.find("x"), s.rfind("é"), s.index("€")
             "MethodLibrary.len",
         ),
         ("[f for f in [len]][0](t)", "MethodLibrary.len"),
+        // Review re-check 54, O88-1: `CharMatcher.anyOf(chars)` matches UTF-16 units.
+        ("t.strip(\"\u{1f638}\")", "StringModule.strip"),
     ];
     for (op, java) in rows {
         let src: &'static str = Box::leak(format!("t = \"a😹b\"\nr = {op}\n").into_boxed_str());
@@ -4664,6 +4666,17 @@ r = [len(s), s[2], s[1:3], s.elems(), s.find("x"), s.rfind("é"), s.index("€")
         // The default mode reads the same bytes one char per byte: nothing fails.
         assert!(eval_mode(src, true).is_ok(), "{op}");
     }
+    // Review re-check 54, O88-2: nothing counts units at compile time (a `len` of a constant in
+    // a function that never runs does not fail); `strip` with characters of the BMP only is
+    // Java's result.
+    assert_eq!(
+        eval_mode("def f():\n    return len(\"a\u{1f639}\")\nr = 1\n", false),
+        Ok("1".to_owned())
+    );
+    assert_eq!(
+        eval_mode("r = \"\u{1f639}x\".strip(\"x\")\n", false),
+        Ok("\"\u{1f639}\"".to_owned())
+    );
 }
 
 /// Patch 0091: with a debugger's statement hook, Java sets the frame's location to the start of
@@ -4771,7 +4784,13 @@ mod lookup_count {
             if *attribute.key() != "f" {
                 return Ok(None);
             }
-            LOOKUPS.fetch_add(1, Ordering::SeqCst);
+            let n = LOOKUPS.fetch_add(1, Ordering::SeqCst);
+            // With a global `callees`, the n-th lookup gives its n-th element (which call used
+            // which lookup shows in the result).
+            if let Some(callees) = eval.module().get("callees") {
+                let len = callees.length()? as usize;
+                return Ok(Some(callees.at(eval.heap().alloc(n % len), eval.heap())?));
+            }
             Ok(eval.module().get("callee"))
         }
     }
@@ -4820,9 +4839,238 @@ fn patch_0093_one_lookup_of_a_called_field() {
         run("callee = sorted\nc = counting()\nr = c.f([2, 1], reverse = len(\"\") == 0)\n"),
         (Ok("[2, 1]".to_owned()), 1)
     );
+    // Review re-check 54, O93-1: a call of the same field inside the argument is another call;
+    // each looks it up once.
+    // The outer call's check looks up first (`str`), the inner call second (`len`), and the
+    // outer call uses its own lookup: `str(len("ab"))`. (Before: the inner call took the outer
+    // one's, `str("ab")`, and the outer call looked up again, `len("ab")`.)
+    assert_eq!(
+        run(
+            "callees = [str, len]\nc = counting()\ndef g():\n    return c.f(\"ab\")\nr = c.f(g())\n"
+        ),
+        (Ok("\"2\"".to_owned()), 2)
+    );
     // In a loop, each call looks it up once.
     assert_eq!(
         run("callee = str\nc = counting()\nr = [c.f(len(\"ab\")) for _ in range(3)]\n"),
         (Ok("[\"2\", \"2\", \"2\"]".to_owned()), 3)
+    );
+}
+
+mod flag_params {
+    use starlark::environment::GlobalsBuilder;
+    use starlark::starlark_module;
+
+    /// A builtin named like Java's `use_extension`, whose `isolate` parameter Java's annotation
+    /// enables only with `-experimental_isolated_extension_usages` (java_param_flags.tsv).
+    #[starlark_module]
+    pub fn globals(builder: &mut GlobalsBuilder) {
+        fn use_extension(
+            #[starlark(require = pos)] extension_bzl_file: &str,
+            #[starlark(default = "")] extension_name: &str,
+            #[starlark(require = named, default = false)] isolate: bool,
+            #[starlark(require = named, default = 0)] extra: i32,
+        ) -> anyhow::Result<String> {
+            let _ = (extension_name, isolate, extra);
+            Ok(extension_bzl_file.to_owned())
+        }
+    }
+
+    /// The semantics flag reader of the test: every flag at its default (`+`: true).
+    pub fn defaults(key: &str) -> Option<bool> {
+        key.strip_prefix('+')
+            .map(|_| true)
+            .or_else(|| key.strip_prefix('-').map(|_| false))
+    }
+}
+
+/// Patch 0094: a parameter a semantics flag disables fails when it is added
+/// (`BuiltinFunction.java:371`, "in call to F(), parameter 'P' is experimental ..."), before a
+/// later argument with an effect (review re-check 54, S3).
+#[test]
+fn patch_0094_parameter_disabled_by_a_flag() {
+    starlark::values::register_java_semantics_flag(flag_params::defaults);
+    let run = |src: &'static str| {
+        std::thread::Builder::new()
+            .stack_size(1 << 30)
+            .spawn(move || {
+                let (mut builder, _, _) = dialect::bazel_universe_builder();
+                flag_params::globals(&mut builder);
+                let globals = builder.build();
+                let ast =
+                    AstModule::parse("t.bzl", src.to_owned(), &dialect::bzl_dialect()).unwrap();
+                Module::with_temp_heap(|module| {
+                    let mut e = Evaluator::new(&module);
+                    e.eval_module(ast, &globals).map_err(|e| bare_message(&e))?;
+                    Ok::<_, String>(module.get("r").map(|v| v.to_repr()).unwrap_or_default())
+                })
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    };
+    assert_eq!(
+        run("r = use_extension(\"a\", isolate = True, extra = fail(\"later\"))\n"),
+        Err(
+            "in call to use_extension(), parameter 'isolate' is experimental and thus \
+             unavailable with the current flags. It may be enabled by setting \
+             --experimental_isolated_extension_usages"
+                .to_owned()
+        )
+    );
+    // Not given: no error.
+    assert_eq!(
+        run("r = use_extension(\"a\", extra = len(\"x\"))\n"),
+        Ok("\"a\"".to_owned())
+    );
+    // Where the frame stands (patch 0061's handler): an enclosing assignment sets it (its `=`).
+    let traceback = |src: &'static str| {
+        std::thread::Builder::new()
+            .stack_size(1 << 30)
+            .spawn(move || {
+                let (mut builder, _, _) = dialect::bazel_universe_builder();
+                flag_params::globals(&mut builder);
+                let globals = builder.build();
+                let ast =
+                    AstModule::parse("t.bzl", src.to_owned(), &dialect::bzl_dialect()).unwrap();
+                Module::with_temp_heap(|module| {
+                    let mut e = Evaluator::new(&module);
+                    let err = e.eval_module(ast, &globals).unwrap_err();
+                    blaze_starlark::error::EvalError::from_starlark(&err).to_string()
+                })
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    };
+    // The oracle (Bazel 9.3.2, MODULE.bazel with `use_extension("//:e.bzl", "e", ...)`,
+    // `~/.cache/blaze/work/debugger-fix/p94loc`): 1:5 under an assignment, also through
+    // `**kwargs`; the call's `(` (1:14) as an expression statement. Exit 48 on both sides.
+    let isolate = "Error in use_extension: in call to use_extension(), parameter 'isolate' is \
+                   experimental and thus unavailable with the current flags. It may be enabled by \
+                   setting --experimental_isolated_extension_usages";
+    for (src, at) in [
+        (
+            "ext = use_extension(\"//:e.bzl\", \"e\", isolate = True)\n",
+            "line 1, column 5",
+        ),
+        (
+            "ext = use_extension(\"//:e.bzl\", \"e\", **{\"isolate\": True})\n",
+            "line 1, column 5",
+        ),
+        (
+            "use_extension(\"//:e.bzl\", \"e\", isolate = True)\n",
+            "line 1, column 14",
+        ),
+    ] {
+        let t = traceback(src);
+        assert_eq!(
+            traceback_frames(&t),
+            [
+                format!("File \"t.bzl\", {at}, in <toplevel>"),
+                isolate.to_owned()
+            ],
+            "{src}\n{t}"
+        );
+    }
+}
+
+mod attr_field {
+    use allocative::Allocative;
+    use starlark::any::ProvidesStaticType;
+    use starlark::environment::{GlobalsBuilder, Methods, MethodsBuilder, MethodsStatic};
+    use starlark::starlark_module;
+    use starlark::starlark_simple_value;
+    use starlark::values::{NoSerialize, StarlarkValue, starlark_value};
+
+    /// A host value with a field its type declares as an attribute (`#[starlark(attribute)]`),
+    /// as Blaze's `Label.name` or `ctx.label`.
+    #[derive(Debug, ProvidesStaticType, NoSerialize, Allocative)]
+    pub struct WithAttr;
+
+    impl std::fmt::Display for WithAttr {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "with_attr")
+        }
+    }
+
+    starlark_simple_value!(WithAttr);
+
+    #[starlark_value(type = "with_attr")]
+    impl<'v> StarlarkValue<'v> for WithAttr {
+        fn get_methods() -> Option<&'static Methods> {
+            static RES: MethodsStatic = MethodsStatic::new("with_attr", methods);
+            Some(RES.methods())
+        }
+    }
+
+    #[starlark_module]
+    fn methods(builder: &mut MethodsBuilder) {
+        #[starlark(attribute)]
+        fn name<'v>(this: &WithAttr) -> anyhow::Result<String> {
+            let _ = this;
+            Ok("b".to_owned())
+        }
+    }
+
+    #[starlark_module]
+    pub fn globals(builder: &mut GlobalsBuilder) {
+        fn with_attr() -> anyhow::Result<WithAttr> {
+            Ok(WithAttr)
+        }
+    }
+}
+
+/// Patch 0089, review re-check 54, O89-1: a field the type declares as an attribute is a value
+/// (`Eval.evalDot`) and calling it calls that value: a string is not callable, before any
+/// argument (oracle: `Label("//a:b").name(pr("arg"))` fails "'string' object is not callable",
+/// nothing printed). Before, the arguments were dropped and the field's value returned.
+#[test]
+fn patch_0089_called_attribute_field() {
+    struct Collect(std::cell::RefCell<Vec<String>>);
+    impl starlark::PrintHandler for Collect {
+        fn println(&self, text: &str) -> starlark::Result<()> {
+            self.0.borrow_mut().push(text.to_owned());
+            Ok(())
+        }
+    }
+    let run = |src: &'static str| {
+        std::thread::Builder::new()
+            .stack_size(1 << 30)
+            .spawn(move || {
+                let (mut builder, _, _) = dialect::bazel_universe_builder();
+                attr_field::globals(&mut builder);
+                let globals = builder.build();
+                let ast =
+                    AstModule::parse("t.bzl", src.to_owned(), &dialect::bzl_dialect()).unwrap();
+                let printed = Collect(Default::default());
+                let r = Module::with_temp_heap(|module| {
+                    let mut e = Evaluator::new(&module);
+                    e.set_print_handler(&printed);
+                    e.eval_module(ast, &globals).map_err(|e| bare_message(&e))?;
+                    Ok::<_, String>(module.get("r").map(|v| v.to_repr()).unwrap_or_default())
+                });
+                (r, printed.0.into_inner())
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    };
+    let not_callable = Err("'string' object is not callable".to_owned());
+    assert_eq!(
+        run("r = with_attr().name(print(\"arg\"))\n"),
+        (not_callable.clone(), vec![])
+    );
+    assert_eq!(
+        run("r = with_attr().name()\n"),
+        (not_callable.clone(), vec![])
+    );
+    assert_eq!(
+        run("r = with_attr().name(print(\"arg\"), y = print(\"y\"))\n"),
+        (not_callable, vec![])
+    );
+    assert_eq!(
+        run("r = with_attr().name\n"),
+        (Ok("\"b\"".to_owned()), vec![])
     );
 }

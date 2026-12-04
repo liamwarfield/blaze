@@ -45,7 +45,8 @@ use crate::globs::{GlobsKey, globs_function};
 use crate::ignored_subdirectories::{IgnoredSubdirectoriesKey, ignored_subdirectories_function};
 use crate::local_repository_lookup::{LocalRepositoryLookupKey, local_repository_lookup_function};
 use crate::package_function::{
-    self, PackageFunction, PackageFunctionConfig, PackageKey, SkyframePackageLocator,
+    self, GlobbingStrategy, PackageFunction, PackageFunctionConfig, PackageKey,
+    SkyframePackageLocator,
 };
 use crate::package_lookup::{
     CrossRepositoryLabelViolationStrategy, PackageLookupFunction, PackageLookupKey,
@@ -129,6 +130,14 @@ pub struct LoadingFunctionsConfig {
     pub package_factory: Option<Arc<PackageFactory>>,
     /// Java `--show_loading_progress`.
     pub show_loading_progress: bool,
+    /// Java `SkyframeExecutor.getGlobbingStrategy()`, the strategy PACKAGE is built with.
+    /// The default is `SINGLE_GLOBS_HYBRID` (state kept for incrementality).
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:760 SkyframeExecutor.skyFunctions
+    pub globbing_strategy: GlobbingStrategy,
+    /// Java `SkyframeExecutor.cpuBoundSemaphore`, handed to PACKAGE and EVAL_MACRO
+    /// (SkyframeExecutor.java:835, :841); `None` (Java's empty `AtomicReference`) by default.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:760 SkyframeExecutor.skyFunctions (:835, :841)
+    pub cpu_bound_semaphore: Option<Arc<blaze_util::semaphore::Semaphore>>,
     /// Java `ruleClassProvider.getConfigurationFragmentMap().keySet()`.
     /// PORT: filled once the configuration fragments are ported (blaze_config).
     pub fragment_names: Vec<String>,
@@ -192,6 +201,8 @@ impl LoadingFunctionsConfig {
             }),
             rule_class_provider,
             show_loading_progress: false,
+            globbing_strategy: GlobbingStrategy::default(),
+            cpu_bound_semaphore: None,
             fragment_names: bazel_fragment_names(),
             external_files_knowledge: Arc::default(),
             tsgm: None,
@@ -353,10 +364,12 @@ pub fn register_loading_functions(
         config.bazel_starlark_environment.clone(),
         config.external_repos.clone(),
     );
-    let eval_macro_function = config
-        .package_factory
-        .clone()
-        .map(|package_factory| crate::package_pieces::EvalMacroFunction { package_factory });
+    let eval_macro_function = config.package_factory.clone().map(|package_factory| {
+        crate::package_pieces::EvalMacroFunction {
+            package_factory,
+            cpu_bound_semaphore: config.cpu_bound_semaphore.clone(),
+        }
+    });
     let package_function = config.package_factory.clone().map(|package_factory| {
         PackageFunction::new(Arc::new(PackageFunctionConfig {
             package_factory,
@@ -368,6 +381,8 @@ pub fn register_loading_functions(
             bazel_starlark_environment: config.bazel_starlark_environment.clone(),
             show_loading_progress: config.show_loading_progress,
             should_use_repo_dot_bazel: true,
+            globbing_strategy: config.globbing_strategy,
+            cpu_bound_semaphore: config.cpu_bound_semaphore.clone(),
         }))
     });
     let recursive_pkg_function = RecursivePkgFunction::new(config.directories.clone());

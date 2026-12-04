@@ -244,9 +244,91 @@ fn test_builder() {
     assert_eq!(fifty_cached.num_cached(), 50);
 }
 
+/// `BuildEventContext` mock: `pathConverter()` answers `"/path/to" + path.getPathString()`.
+struct PrefixContext;
+
+impl blaze_bep::buildeventstream::build_event_context::PathConverter for PrefixContext {
+    fn apply(&self, path: &Path) -> Option<String> {
+        Some(format!("/path/to{}", path.get_path_string()))
+    }
+}
+
+impl blaze_bep::buildeventstream::build_event_context::ArtifactGroupNamer for PrefixContext {
+    fn apply(
+        &self,
+        _node: &blaze_bep::buildeventstream::build_event_context::ArtifactGroupNode,
+    ) -> Option<blaze_protos::build_event_stream::build_event_id::NamedSetOfFilesId> {
+        None
+    }
+}
+
+impl blaze_bep::buildeventstream::build_event_context::BuildEventContext for PrefixContext {
+    fn path_converter(
+        &self,
+    ) -> &dyn blaze_bep::buildeventstream::build_event_context::PathConverter {
+        self
+    }
+    fn artifact_group_namer(
+        &self,
+    ) -> &dyn blaze_bep::buildeventstream::build_event_context::ArtifactGroupNamer {
+        self
+    }
+    fn get_options(
+        &self,
+    ) -> &blaze_optdefs::misc::build_event_protocol_options::BuildEventProtocolOptions {
+        unreachable!("TestSummary.asStreamProto reads only the path converter")
+    }
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/runtime/TestSummaryTest.java:252 TestSummaryTest.testAsStreamProto
 #[test]
-#[ignore = "needs the BEP port (TestSummary.asStreamProto, BuildEventContext, PathConverter)"]
-fn test_as_stream_proto() {}
+#[allow(deprecated)]
+fn test_as_stream_proto() {
+    use blaze_protos::build_event_stream::{self as bes, TestStatus};
+    // TestParams: getRuns() = 2, getShards() = 3.
+    let target = common::target_with_runs_and_shards(PATH, TARGET_NAME, 2, 3);
+    let mut builder = TestSummary::new_builder(target);
+    builder
+        .set_configuration(configuration())
+        .set_status(BlazeTestStatus::Passed)
+        .set_num_cached(NOT_CACHED)
+        .set_action_ran(true)
+        .set_ran_remotely(false)
+        .set_was_unreported_wrong_size(false);
+    let summary = builder
+        .set_status(BlazeTestStatus::Failed)
+        .add_passed_logs(&get_path_list(&["/apple"]))
+        .add_failed_logs(&get_path_list(&["/pear"]))
+        .merge_timing(1000, 300)
+        .build();
+
+    let proto = summary.as_stream_proto(&PrefixContext).unwrap();
+    let test_summary = match proto.payload {
+        Some(blaze_protos::build_event_stream::build_event::Payload::TestSummary(s)) => s,
+        other => panic!("not a test summary: {other:?}"),
+    };
+    let uri_file = |uri: &str| bes::File {
+        file: Some(bes::file::File::Uri(uri.to_string())),
+        ..Default::default()
+    };
+    assert_eq!(
+        test_summary,
+        bes::TestSummary {
+            overall_status: TestStatus::Failed as i32,
+            first_start_time_millis: 1000,
+            first_start_time: Some(blaze_bep::util::timestamp_from_millis(1000)),
+            last_stop_time_millis: 1300,
+            last_stop_time: Some(blaze_bep::util::timestamp_from_millis(1300)),
+            total_run_duration_millis: 300,
+            total_run_duration: Some(blaze_bep::util::duration_from_millis(300)),
+            run_count: 2,
+            shard_count: 3,
+            passed: vec![uri_file("/path/to/apple")],
+            failed: vec![uri_file("/path/to/pear")],
+            ..Default::default()
+        }
+    );
+}
 
 #[test]
 fn test_single_time() {

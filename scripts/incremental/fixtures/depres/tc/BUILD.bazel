@@ -1,0 +1,16 @@
+load("//defs:rules.bzl", "tc_impl")
+
+package(default_visibility = ["//visibility:public"])
+
+toolchain_type(name = "tt")
+
+tc_impl(
+    name = "tc_impl",
+    msg = "one",
+)
+
+toolchain(
+    name = "tc",
+    toolchain = ":tc_impl",
+    toolchain_type = ":tt",
+)

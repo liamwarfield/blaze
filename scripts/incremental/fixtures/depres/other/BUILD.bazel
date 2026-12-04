@@ -1,0 +1,7 @@
+load("//defs:rules.bzl", "node")
+
+node(
+    name = "o",
+    srcs = ["o.txt"],
+    target_deps = ["//pkg:a"],
+)

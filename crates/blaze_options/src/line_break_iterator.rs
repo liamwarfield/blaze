@@ -56,65 +56,30 @@ enum Category {
     Sc,
     Nd,
     No,
-    // Combining marks (U+0300 and up) are outside the characters `category` knows, which fail
-    // loudly; the variants keep `<enclosing>` written as the rules state it.
-    #[allow(dead_code)]
     Mn,
-    #[allow(dead_code)]
     Me,
     Other,
 }
 
-/// `Character.getType(c)`, reduced to the categories the rules use, for the characters whose
-/// category Blaze knows (Latin-1, General Punctuation and the characters the rules list).
+#[path = "line_break_iterator_jdk_categories.rs"]
+mod jdk_categories;
+
+/// `Character.getType(c)` of the JDK Bazel runs on, reduced to the categories the rules use.
+// Java (JDK): java/lang/Character.java Character.getType
 fn category(c: char) -> Category {
-    use Category::*;
     let u = c as u32;
-    match u {
-        0x00..=0x1f | 0x7f..=0x9f => Cc,
-        0x20 | 0xa0 => Zs,
-        0x2d => Pd,
-        0x28 | 0x5b | 0x7b => Ps,
-        0x29 | 0x5d | 0x7d => Pe,
-        0xab => Pi,
-        0xbb => Pf,
-        0x24 | 0xa2..=0xa5 => Sc,
-        0x30..=0x39 => Nd,
-        0xb2 | 0xb3 | 0xb9 | 0xbc..=0xbe => No,
-        0xad => Cf,
-        0x21..=0xff => Other,
-        // General Punctuation.
-        0x2000..=0x200a => Zs,
-        0x200b..=0x200f => Cf,
-        0x2010..=0x2015 => Pd,
-        0x2016 | 0x2017 => Other, // Po
-        0x2018 | 0x201b | 0x201c | 0x201f => Pi,
-        0x2019 | 0x201d => Pf,
-        0x201a | 0x201e => Ps,
-        0x2020..=0x2027 => Other, // Po
-        0x2028 | 0x2029 => Other, // Zl, Zp
-        0x202a..=0x202e => Cf,
-        0x202f => Zs,
-        0x2030..=0x2038 => Other, // Po
-        0x2039 => Pi,
-        0x203a => Pf,
-        0x203b..=0x2044 => Other, // Po, Pc, Sm
-        0x2045 => Ps,
-        0x2046 => Pe,
-        0x2047..=0x205e => Other, // Po, Sm, Pc
-        0x205f => Zs,
-        0x2060..=0x206f => Cf, // Cf (U+2065 is unassigned)
-        0x20a0..=0x20c0 => Sc, // Currency Symbols
-        0x2103 | 0x2105 | 0x2109 => Other,
-        0x0964 | 0x0965 | 0x066a | 0x0f0c => Other,
-        0x3001 | 0x3002 | 0x3005 => Other,
-        0xfeff => Cf,
-        0xff01 | 0xff05 | 0xff0c | 0xff0e | 0xff1a | 0xff1b | 0xff1f => Other,
-        _ => blaze_util::unported!(
-            "BreakIterator.getLineInstance",
-            "Unicode general category of U+{:04X}",
-            u
-        ),
+    let table = jdk_categories::JDK_CATEGORIES;
+    match table.binary_search_by(|&(first, last, _)| {
+        if last < u {
+            std::cmp::Ordering::Less
+        } else if first > u {
+            std::cmp::Ordering::Greater
+        } else {
+            std::cmp::Ordering::Equal
+        }
+    }) {
+        Ok(i) => table[i].2,
+        Err(_) => Category::Other,
     }
 }
 

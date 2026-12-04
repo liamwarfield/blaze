@@ -1087,9 +1087,6 @@ impl BlazeCommandDispatcher {
                 }),
             ));
         }
-        // RemoteModule.beforeCommand for the commands that do not set the remote module up
-        // themselves (crate::commands::build::build_remote::dispatcher_before_command).
-        crate::commands::build::build_remote::dispatcher_before_command(env)?;
         Ok(())
     }
 
@@ -1103,8 +1100,21 @@ impl BlazeCommandDispatcher {
         result: BlazeCommandResult,
         out_err: &OutErr,
     ) -> BlazeCommandResult {
-        // PORT: skipped, logging ("afterCommand yielded different result").
-        let _new_result = self.after_command(env, result.clone(), out_err, true);
+        let new_result = self.after_command(env, result.clone(), out_err, true);
+        // `!newResult.equals(result)`: BlazeCommandResult does not override equals, and
+        // afterCommand always returns a new result (BlazeCommandResult.withResponseExtensions),
+        // so the line is written after every early return.
+        // Java: com/google/devtools/build/lib/runtime/BlazeCommandDispatcher.java:887 BlazeCommandDispatcher.execExclusively
+        blaze_util::server_logger::warning(
+            "com.google.devtools.build.lib.runtime.BlazeCommandDispatcher",
+            "execExclusively",
+            &format!(
+                "afterCommand yielded different result: {} {}",
+                result.java_to_string(),
+                new_result.java_to_string()
+            ),
+            None,
+        );
         result
     }
 

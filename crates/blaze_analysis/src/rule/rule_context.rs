@@ -2611,11 +2611,6 @@ mod tests {
         );
     }
 
-    #[test]
-    #[ignore = "needs a loaded package, configuration and ConfiguredAttributeMapper (RuleContextTest)"]
-    fn rule_context_test() {}
-
-    #[test]
-    #[ignore = "needs analysis of BUILD files (RuleContextTest.testNestedSetFileTypeFiltering etc.)"]
-    fn test_attribute_errors_with_location() {}
+    // RuleContextTest (skyframe/RuleContextTest.java) is ported in blaze_sky_top
+    // `tests/rule_context_test.rs`.
 }

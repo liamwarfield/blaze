@@ -178,7 +178,7 @@ fn setup() -> (BinaryFileWriteAction, Artifact) {
 /// What `execute` writes: the bytes of the deterministic writer.
 fn written_bytes(action: &dyn AbstractFileWriteAction) -> Vec<u8> {
     action
-        .new_deterministic_writer()
+        .new_deterministic_writer(None)
         .unwrap()
         .get_bytes()
         .unwrap()

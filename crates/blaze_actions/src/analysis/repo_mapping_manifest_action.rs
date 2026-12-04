@@ -495,6 +495,9 @@ impl AbstractFileWriteAction for RepoMappingManifestAction {
     // Java: com/google/devtools/build/lib/analysis/RepoMappingManifestAction.java:176 RepoMappingManifestAction.newDeterministicWriter
     fn new_deterministic_writer(
         &self,
+        _ctx: Option<
+            &dyn crate::analysis::actions::abstract_file_write_action::FileWriteExecutionContext,
+        >,
     ) -> Result<Box<dyn DeterministicWriter + '_>, NewDeterministicWriterError> {
         Ok(Box::new(FnDeterministicWriter(
             move |out: &mut dyn Write| self.write_contents(out),

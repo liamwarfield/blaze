@@ -641,11 +641,11 @@ fn a_handed_on_root_gets_the_stalled_key_after_its_go_ahead() {
     );
 }
 
-/// The watchdog (review of incremental builds round 4, S4): a gate waiter that sees no progress
-/// for the watchdog's time although the evaluation is not quiescent (here `Root(1)` sleeps
-/// without finishing any node) crashes the evaluation instead of panicking on its own thread: the
-/// stalled key ends `Aborted` with an outcome, `Root(0)`'s thread is not left waiting, and
-/// `evaluate` rethrows the crash with the activity.
+/// The watchdog (review of incremental builds round 4, S4): a gate waiter that sees neither a
+/// running thread nor a finished node for the watchdog's time although the evaluation is not
+/// quiescent (the exact rule rules this out; here its release is disabled) crashes the evaluation
+/// instead of panicking on its own thread: the stalled key ends `Aborted` with an outcome,
+/// `Root(0)`'s thread is not left waiting, and `evaluate` rethrows the crash with the activity.
 #[test]
 fn the_watchdog_crashes_the_evaluation_and_ends_the_stalled_key() {
     let stalled_runs = Arc::new(AtomicUsize::new(0));
@@ -659,10 +659,7 @@ fn the_watchdog_crashes_the_evaluation_and_ends_the_stalled_key() {
                     };
                     Ok(Some((*v).clone()))
                 }
-                _ => {
-                    std::thread::sleep(Duration::from_secs(3));
-                    Ok(Some("slow".to_owned()))
-                }
+                _ => Ok(Some("done".to_owned())),
             })
             .typed_function::<Stalled, _>(move |_, _| {
                 runs.fetch_add(1, Ordering::SeqCst);
@@ -671,6 +668,8 @@ fn the_watchdog_crashes_the_evaluation_and_ends_the_stalled_key() {
             .build();
         let gate = StallGate::new();
         *gate.watchdog_for_testing.lock() = Some(Duration::from_millis(500));
+        gate.release_disabled_for_testing
+            .store(true, Ordering::SeqCst);
         let ctx = EvaluationContext {
             keep_going: false,
             parallelism: 2,
@@ -692,4 +691,161 @@ fn the_watchdog_crashes_the_evaluation_and_ends_the_stalled_key() {
         "{message}"
     );
     assert_eq!(stalled_runs.load(Ordering::SeqCst), 0);
+}
+
+/// Review round 5, R5-4: a node that runs longer than the watchdog's time while a key is
+/// stalled is a valid build, not a crash. `Root(1)` takes three watchdog periods before it gives
+/// the go-ahead; the stalled key then runs and both roots end with values.
+#[test]
+fn a_node_slower_than_the_watchdog_does_not_crash_the_evaluation() {
+    let gate = StallGate::new();
+    let g = gate.clone();
+    let values = within(60, move || {
+        let ev = EvaluatorBuilder::new()
+            .typed_function::<Root, _>({
+                let gate = g.clone();
+                move |k, env| match k.0 {
+                    0 => {
+                        let Some(v) = env.get_value(Stalled(0))? else {
+                            return Ok(None);
+                        };
+                        Ok(Some((*v).clone()))
+                    }
+                    _ => {
+                        std::thread::sleep(Duration::from_millis(1500));
+                        gate.go_ahead();
+                        Ok(Some("slow".to_owned()))
+                    }
+                }
+            })
+            .typed_function::<Stalled, _>(|_, _| Ok(Some("ran".to_owned())))
+            .build();
+        *g.watchdog_for_testing.lock() = Some(Duration::from_millis(500));
+        let ctx = EvaluationContext {
+            keep_going: false,
+            parallelism: 2,
+            stall_gate: Some(g.clone()),
+            ..EvaluationContext::default()
+        };
+        let r = ev
+            .evaluate(&[SkyKey::new(Root(0)), SkyKey::new(Root(1))], &ctx)
+            .unwrap();
+        [0, 1].map(|i| r.get(&Root(i)).map(|v| (*v).clone()))
+    });
+    assert_eq!(gate.state(), StallGateState::Open);
+    assert_eq!(values, [Some("ran".to_owned()), Some("slow".to_owned())]);
+}
+
+// -------------------------------------------------------------------------------------------
+// Review of incremental builds round 5, R5-1: with many roots, threads parked on a shared node
+// must not start root workers that keep the thread cap reserved, or the batch helpers of the
+// thread at work are never had and its batch runs one key at a time.
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Leaf(u32);
+impl Key for Leaf {
+    type Value = String;
+    const FUNCTION: SkyFunctionName = SkyFunctionName("STALL_TEST_LEAF");
+    const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Hermetic;
+}
+
+/// Gate open from the start (`--experimental_skymeld_analysis_overlap_percentage=100`, the
+/// default), 30 roots that all need `Shared(0)`, 4 compute permits, a cap of 8 threads.
+/// `Shared(0)` waits until the other roots are parked on it, then asks for two leaves in one
+/// batch; each leaf waits (30 s at most) for the other to start. Counts, not times: no more
+/// threads run the roots than the permits allow (no key stalls, so a parked root does not start
+/// another worker while a thread runs), and the two leaves were in flight at once (the batch got
+/// a helper under the cap).
+#[test]
+fn parked_roots_leave_the_batch_helpers_their_threads() {
+    use parking_lot::Condvar;
+    use std::collections::HashSet;
+    let root_threads: Arc<Mutex<HashSet<std::thread::ThreadId>>> = Arc::default();
+    let parked_roots = Arc::new(AtomicUsize::new(0));
+    let rendezvous: Arc<(Mutex<usize>, Condvar)> = Arc::default();
+    let met = Arc::new(AtomicUsize::new(0));
+    let gate = StallGate::new();
+    gate.go_ahead();
+    let (root_thread_count, values_ok) = within(120, {
+        let root_threads = root_threads.clone();
+        let parked_roots = parked_roots.clone();
+        let rendezvous = rendezvous.clone();
+        let met = met.clone();
+        let gate = gate.clone();
+        move || {
+            let ev = EvaluatorBuilder::new()
+                .typed_function::<Root, _>({
+                    let root_threads = root_threads.clone();
+                    let parked_roots = parked_roots.clone();
+                    move |_, env| {
+                        root_threads.lock().insert(std::thread::current().id());
+                        parked_roots.fetch_add(1, Ordering::SeqCst);
+                        let Some(v) = env.get_value(Shared(0))? else {
+                            return Ok(None);
+                        };
+                        Ok(Some((*v).clone()))
+                    }
+                })
+                .typed_function::<Shared, _>({
+                    let parked_roots = parked_roots.clone();
+                    move |_, env| {
+                        // Until the roots the permits allow have asked for this key.
+                        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+                        while parked_roots.load(Ordering::SeqCst) < 4
+                            && std::time::Instant::now() < deadline
+                        {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        let keys = [SkyKey::new(Leaf(0)), SkyKey::new(Leaf(1))];
+                        let values = env.get_values_and_exceptions(&keys)?;
+                        if env.values_missing() {
+                            return Ok(None);
+                        }
+                        let _ = values;
+                        Ok(Some("shared".to_owned()))
+                    }
+                })
+                .typed_function::<Leaf, _>({
+                    let rendezvous = rendezvous.clone();
+                    let met = met.clone();
+                    move |_, _| {
+                        let (arrived, cv) = &*rendezvous;
+                        let mut arrived = arrived.lock();
+                        *arrived += 1;
+                        cv.notify_all();
+                        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+                        while *arrived < 2 && std::time::Instant::now() < deadline {
+                            cv.wait_until(&mut arrived, deadline);
+                        }
+                        if *arrived >= 2 {
+                            met.fetch_add(1, Ordering::SeqCst);
+                        }
+                        Ok(Some("leaf".to_owned()))
+                    }
+                })
+                .build();
+            let ctx = EvaluationContext {
+                keep_going: true,
+                parallelism: 4,
+                max_threads: 8,
+                stall_gate: Some(gate.clone()),
+                ..EvaluationContext::default()
+            };
+            let roots: Vec<SkyKey> = (0..30).map(|i| SkyKey::new(Root(i))).collect();
+            let r = ev.evaluate(&roots, &ctx).unwrap();
+            let values_ok =
+                (0..30).all(|i| r.get(&Root(i)).map(|v| (*v).clone()).as_deref() == Some("shared"));
+            (root_threads.lock().len(), values_ok)
+        }
+    });
+    assert!(values_ok, "every root has the shared value");
+    assert!(
+        root_thread_count <= 4,
+        "{root_thread_count} threads ran the roots: parked roots started root workers"
+    );
+    assert_eq!(
+        met.load(Ordering::SeqCst),
+        2,
+        "the batch's two leaves were not in flight at once: the batch got no helper"
+    );
 }

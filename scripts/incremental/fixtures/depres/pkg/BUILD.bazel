@@ -1,0 +1,25 @@
+load("//defs:rules.bzl", "leaf", "plain")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "x.txt",
+    "y.txt",
+])
+
+leaf(name = "a")
+
+leaf(name = "b")
+
+plain(name = "c")
+
+leaf(name = "d")
+
+leaf(name = "s")
+
+plain(name = "tool")
+
+alias(
+    name = "al",
+    actual = ":b",
+)

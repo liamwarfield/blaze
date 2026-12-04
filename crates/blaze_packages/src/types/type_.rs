@@ -290,10 +290,11 @@ impl Type {
         heap: Option<Heap<'v>>,
     ) -> Result<AttrValue, ConversionException> {
         // A native `Map` that is not a dict (`Starlark.type` "Map": Bazel's `existing_rule` views)
-        // makes its entries on a heap. A BUILD file's attribute values are converted without one
-        // (`selectable_convert`); the converted value keeps none of them, so a temporary heap
-        // serves.
-        if heap.is_none() && x.get_type() == "Map" {
+        // makes its entries on a heap, and starlark-rust iterates a `range` only with one. A
+        // BUILD file's attribute values and REPO.bazel's `repo()` arguments (frozen, in
+        // RepoPackageArgsFunction) are converted without one; the converted value keeps none of
+        // the values made, so a temporary heap serves.
+        if heap.is_none() && matches!(x.get_type(), "Map" | "range") {
             return Heap::temp(|temp| {
                 convert_on_temporary_heap(self, x, what, label_converter, temp)
             });

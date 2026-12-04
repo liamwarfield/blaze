@@ -119,6 +119,7 @@ pub(crate) fn process_request(
         env.reporter.clone(),
         env.relative_working_directory.clone(),
         &post_processor,
+        env.tracks_state_for_incrementality,
     );
     let build_tool = match env.build_event_hooks {
         Some(hooks) => build_tool.with_build_event_hooks(hooks),

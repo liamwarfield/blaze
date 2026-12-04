@@ -2,7 +2,6 @@
 //! with `ConfiguredTarget.getProvidersDictForQuery` of each configured target class (the
 //! `providers()` function of the cquery dialect).
 
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -58,6 +57,60 @@ use crate::post_analysis_query_environment::NamedThreadSafeOutputFormatterCallba
 /// calls on its outer instance).
 type ConfigurationLookup =
     Rc<dyn Fn(&BuildConfigurationKey) -> Option<Arc<BuildConfigurationValue>>>;
+
+/// `CqueryThreadsafeCallback.getConfiguration` of the formatter whose format function is running.
+type GetConfiguration<'a> =
+    dyn Fn(&BuildConfigurationKey) -> Option<Arc<BuildConfigurationValue>> + 'a;
+
+thread_local! {
+    /// The formatter's `getConfiguration` while its format function runs on this thread (the
+    /// thread payload must own its data; the formatter borrows the Skyframe executor).
+    static CURRENT_GET_CONFIGURATION: std::cell::Cell<Option<*const GetConfiguration<'static>>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Runs `body` with `get_configuration` as the formatter's `getConfiguration` on this thread.
+fn with_get_configuration<R>(
+    get_configuration: &GetConfiguration<'_>,
+    body: impl FnOnce() -> R,
+) -> R {
+    struct Restore(Option<*const GetConfiguration<'static>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CURRENT_GET_CONFIGURATION.with(|c| c.set(self.0));
+        }
+    }
+    let pointer: *const GetConfiguration<'_> = get_configuration;
+    // SAFETY: the transmute changes only the trait object's lifetime bound (`'_` to `'static`);
+    // the pointer's address and vtable are unchanged. It is sound to dereference the result in
+    // `current_get_configuration` because:
+    // 1. The pointer is stored only in `CURRENT_GET_CONFIGURATION`, a thread-local, so only this
+    //    thread can read it.
+    // 2. It is stored here, before `body` runs, and `Restore` puts back the previous value when
+    //    this function returns or unwinds; so whenever the thread-local holds it, this call of
+    //    `with_get_configuration` is still on the stack.
+    // 3. `get_configuration` is a shared borrow held for this whole call, so its referent lives
+    //    (and is not mutated through a unique borrow) whenever the pointer is reachable (2).
+    // 4. `current_get_configuration` is the only reader; it dereferences the value present at
+    //    the time of the call and keeps no copy. The `ConfigurationLookup` in the thread payload
+    //    (which may outlive the call) holds no pointer: it reads the thread-local each time, and
+    //    outside a call finds `None` (the `expect` panics) instead of a stale pointer.
+    // 5. Nested calls (none today) save and restore in stack order, so (2) holds for each level.
+    let pointer: *const GetConfiguration<'static> = unsafe { std::mem::transmute(pointer) };
+    let _restore = Restore(CURRENT_GET_CONFIGURATION.with(|c| c.replace(Some(pointer))));
+    body()
+}
+
+/// The running formatter's `getConfiguration(key)`.
+fn current_get_configuration(key: &BuildConfigurationKey) -> Option<Arc<BuildConfigurationValue>> {
+    let pointer = CURRENT_GET_CONFIGURATION
+        .with(|c| c.get())
+        .expect("CqueryDialectGlobals called outside the format function of a cquery formatter");
+    // SAFETY: by points 2 and 3 of the argument in `with_get_configuration`, a pointer found in
+    // the thread-local belongs to a `with_get_configuration` call still on this thread's stack,
+    // whose `get_configuration` borrow is alive; calling it through `&` needs nothing more.
+    unsafe { (*pointer)(key) }
+}
 
 /// The thread payload through which the natives of `CqueryDialectGlobals` reach the formatter.
 struct CqueryDialectPayload {
@@ -385,7 +438,6 @@ pub struct StarlarkOutputFormatterCallback<'a> {
     format_fn: OwnedFrozenValue,
     starlark_semantics: Arc<StarlarkSemantics>,
     globals: Globals,
-    skyframe_executor: &'a SkyframeExecutor,
     event_handler: Arc<dyn ExtendedEventHandler>,
 }
 
@@ -415,7 +467,8 @@ impl<'a> StarlarkOutputFormatterCallback<'a> {
     // Java: com/google/devtools/build/lib/query2/cquery/StarlarkOutputFormatterCallback.java:128 StarlarkOutputFormatterCallback.<init>
     pub fn new(
         base: CqueryThreadsafeCallback<'a>,
-        skyframe_executor: &'a SkyframeExecutor,
+        // Java passes it to `super(...)`; `base` holds it.
+        _skyframe_executor: &'a SkyframeExecutor,
         starlark_semantics: &StarlarkSemantics,
         workspace: &blaze_vfs::Path,
     ) -> Result<Self, QueryException> {
@@ -563,7 +616,6 @@ impl<'a> StarlarkOutputFormatterCallback<'a> {
             format_fn,
             starlark_semantics,
             globals,
-            skyframe_executor,
             event_handler,
         })
     }
@@ -597,30 +649,49 @@ fn starlark_exception(prefix: &str, e: &EvalError) -> QueryException {
 }
 
 /// `Files.readAllBytes(Paths.get(file))`; the error is the `IOException`'s message.
+///
+/// The JDK opens the file, then reads it. An error of the open is
+/// `UnixException.translateToIOException(file)`: `NoSuchFileException(file)` and
+/// `AccessDeniedException(file)` (message: the path as given); for `ELOOP`
+/// `FileSystemException(file, null, strerror + " or unable to access attributes of symbolic
+/// link")`; for any other errno `FileSystemException(file, null, strerror)`, whose message is
+/// `"<file>: <reason>"`. An error of the read is a plain `IOException(strerror)` (a directory opens
+/// and fails to read: "Is a directory"). Oracle (`~/.cache/blaze/work/query-6/starlark-file`):
+/// "failed to read Is a directory", "failed to read loop1: Too many levels of symbolic links or
+/// unable to access attributes of symbolic link", "failed to read afile/x: Not a directory",
+/// "failed to read <name>: File name too long".
+// Java: net/starlark/java/syntax/ParserInput.java:62 ParserInput.readFile
 fn read_file(workspace: &blaze_vfs::Path, file: &str) -> Result<Vec<u8>, String> {
+    use std::io::Read;
     let resolved = if file.starts_with('/') {
         file.to_owned()
     } else {
         format!("{}/{}", workspace.get_path_string(), file)
     };
-    match std::fs::read(blaze_util::string_encoding::internal_to_platform(&resolved)) {
-        Ok(bytes) => Ok(bytes),
-        // NoSuchFileException(file) and AccessDeniedException(file): the message is the path as
-        // given.
-        Err(e)
-            if matches!(
-                e.kind(),
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
-            ) =>
-        {
-            Err(file.to_owned())
-        }
-        Err(e) => blaze_util::unported!(
-            "ParserInput.readFile",
-            "IOException message for {}: {}",
-            file,
-            e
-        ),
+    let errno = |e: &std::io::Error| e.raw_os_error().unwrap_or(0);
+    let mut opened =
+        match std::fs::File::open(blaze_util::string_encoding::internal_to_platform(&resolved)) {
+            Ok(opened) => opened,
+            Err(e) if errno(&e) == libc::ENOENT || errno(&e) == libc::EACCES => {
+                return Err(file.to_owned());
+            }
+            Err(e) if errno(&e) == libc::ELOOP => {
+                return Err(format!(
+                    "{file}: {} or unable to access attributes of symbolic link",
+                    blaze_shell::java_process::strerror(errno(&e))
+                ));
+            }
+            Err(e) => {
+                return Err(format!(
+                    "{file}: {}",
+                    blaze_shell::java_process::strerror(errno(&e))
+                ));
+            }
+        };
+    let mut bytes = Vec::new();
+    match opened.read_to_end(&mut bytes) {
+        Ok(_) => Ok(bytes),
+        Err(e) => Err(blaze_shell::java_process::strerror(errno(&e))),
     }
 }
 
@@ -642,21 +713,6 @@ impl Callback<CqueryNode> for StarlarkOutputFormatterCallback<'_> {
 impl OutputFormatterCallback<CqueryNode> for StarlarkOutputFormatterCallback<'_> {
     // Java: com/google/devtools/build/lib/query2/cquery/StarlarkOutputFormatterCallback.java:222 StarlarkOutputFormatterCallback.processOutput
     fn process_output(&self, partial_result: &[CqueryNode]) -> Result<(), OutputFormatterError> {
-        // CqueryThreadsafeCallback.getConfiguration, as the inner class CqueryDialectGlobals
-        // calls it. PORT: the thread payload must own its data, so the lookup is a map of the
-        // configurations in the graph (every configuration a configured target of the graph
-        // has); Java looks the key up in Skyframe, which finds the same value.
-        let mut configurations: HashMap<
-            BuildConfigurationKey,
-            Option<Arc<BuildConfigurationValue>>,
-        > = HashMap::new();
-        for key in self.skyframe_executor.get_transitive_configuration_keys() {
-            if let Some(config_key) = key.downcast::<BuildConfigurationKey>() {
-                let value = self.base.get_configuration(Some(config_key));
-                configurations.insert(config_key.clone(), value);
-            }
-        }
-        let configurations = Rc::new(configurations);
         for target in partial_result {
             // Java passes the CqueryNode itself: a ConfiguredTarget (a StarlarkValue), or an
             // AspectKey (with --experimental_explicit_aspects), a plain Java object that Starlark
@@ -673,38 +729,33 @@ impl OutputFormatterCallback<CqueryNode> for StarlarkOutputFormatterCallback<'_>
                 self.starlark_semantics.clone(),
                 Arc::new(StderrPrint),
             );
-            let configurations = configurations.clone();
-            let lookup: ConfigurationLookup =
-                Rc::new(
-                    move |key: &BuildConfigurationKey| match configurations.get(key) {
-                        Some(c) => c.clone(),
-                        None => blaze_util::unported!(
-                            "CqueryThreadsafeCallback.getConfiguration",
-                            "configuration {:?} is not in the graph",
-                            key
-                        ),
-                    },
-                );
+            // CqueryThreadsafeCallback.getConfiguration, as the inner class CqueryDialectGlobals
+            // calls it (configCache.computeIfAbsent(key, skyframeExecutor.getConfiguration)).
+            let lookup: ConfigurationLookup = Rc::new(current_get_configuration);
             let ctx = ctx.with_payload(CqueryDialectPayload {
                 get_configuration: lookup,
             });
             let semantics = self.starlark_semantics.clone();
             let _ = &self.globals;
             // Invoke formatFn with `target` argument.
-            let result = with_evaluator(&ctx, None, &EvalOptions::default(), |module, eval| {
-                let f = frozen_into(module, &self.format_fn);
-                let arg = match (ct, target) {
-                    (Some(ct), _) => target_to_starlark(ct, module.heap(), &semantics),
-                    (None, CqueryNode::AspectKey(key)) => {
-                        aspect_key_to_starlark(key, module.heap())
-                    }
-                    (None, CqueryNode::ConfiguredTarget(_)) => unreachable!(),
-                };
-                let res = eval
-                    .eval_function(f, &[arg], &[])
-                    .map_err(|e| EvalError::from_starlark(&e))?;
-                // Starlark.str(result, thread.getSemantics())
-                Ok(res.to_str())
+            let get_configuration =
+                |key: &BuildConfigurationKey| self.base.get_configuration(Some(key));
+            let result = with_get_configuration(&get_configuration, || {
+                with_evaluator(&ctx, None, &EvalOptions::default(), |module, eval| {
+                    let f = frozen_into(module, &self.format_fn);
+                    let arg = match (ct, target) {
+                        (Some(ct), _) => target_to_starlark(ct, module.heap(), &semantics),
+                        (None, CqueryNode::AspectKey(key)) => {
+                            aspect_key_to_starlark(key, module.heap())
+                        }
+                        (None, CqueryNode::ConfiguredTarget(_)) => unreachable!(),
+                    };
+                    let res = eval
+                        .eval_function(f, &[arg], &[])
+                        .map_err(|e| EvalError::from_starlark(&e))?;
+                    // Starlark.str(result, thread.getSemantics())
+                    Ok(res.to_str())
+                })
             });
             match result {
                 Ok(s) => self.base.add_result(s),

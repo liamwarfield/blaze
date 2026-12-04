@@ -1,0 +1,42 @@
+load("//defs:rules.bzl", "failing", "node")
+
+failing(name = "bad")
+
+failing(name = "bad2")
+
+node(
+    name = "m1",
+    target_deps = [
+        ":bad",
+        "//pkg:nonexistent",
+    ],
+)
+
+node(
+    name = "m2",
+    target_deps = [
+        ":bad2",
+        ":bad",
+    ],
+)
+
+node(
+    name = "m3",
+    target_deps = [
+        "//de2:bad",
+        "//pkg:nonexistent",
+    ],
+)
+
+node(
+    name = "m4",
+    target_deps = ["//pkg:nonexistent"],
+)
+
+node(
+    name = "m5",
+    target_deps = [
+        "//pkg:nonexistent",
+        "//de2:bad",
+    ],
+)

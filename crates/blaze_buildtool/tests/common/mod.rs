@@ -78,6 +78,11 @@ pub struct StubTarget {
 }
 
 impl ConfiguredTargetView for StubTarget {
+    /// Not an alias.
+    fn get_actual(&self) -> Option<std::sync::Arc<dyn ConfiguredTargetView>> {
+        None
+    }
+
     // PORT (harness/test): the target has no BUILD file; a fixed location.
     fn get_location(&self) -> blaze_events::location::Location {
         blaze_events::location::Location::from_file_line_column("/BUILD", 1, 1)
@@ -124,6 +129,25 @@ pub fn target(path: &str, target_name: &str) -> Arc<dyn ConfiguredTargetView> {
         checksum: "abcdef".to_string(),
         shards: 1,
         runs: 0,
+        runs_detects_flakes: false,
+        timeout: TestTimeout::SHORT,
+        test_status_artifacts: Vec::new(),
+    })
+}
+
+/// [`target`] whose `TestParams` return `runs` and `shards`.
+#[allow(dead_code)]
+pub fn target_with_runs_and_shards(
+    path: &str,
+    target_name: &str,
+    runs: i32,
+    shards: i32,
+) -> Arc<dyn ConfiguredTargetView> {
+    Arc::new(StubTarget {
+        label: Label::create(path, target_name).unwrap(),
+        checksum: "abcdef".to_string(),
+        shards,
+        runs,
         runs_detects_flakes: false,
         timeout: TestTimeout::SHORT,
         test_status_artifacts: Vec::new(),

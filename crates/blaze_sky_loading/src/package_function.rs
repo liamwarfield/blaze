@@ -515,7 +515,7 @@ enum Packageoid {
 /// What PACKAGE is constructed with (Java `PackageFunction.Builder` settings).
 // PORT: skipped, the function's parameters are the fields of PackageFunctionConfig: PackageFunction.newBuilder, PackageFunction.setPackageFactory, PackageFunction.setPackageLocator
 // PORT: skipped, the function's parameters are the fields of PackageFunctionConfig: PackageFunction.setShowLoadingProgress, PackageFunction.setNumPackagesSuccessfullyLoaded
-// PORT: skipped, the function's parameters are the fields of PackageFunctionConfig: PackageFunction.setPackageProgress, PackageFunction.setShouldUseRepoDotBazel, PackageFunction.setGlobbingStrategy
+// PORT: skipped, the function's parameters are the fields of PackageFunctionConfig: PackageFunction.setPackageProgress, PackageFunction.setShouldUseRepoDotBazel
 // PORT: skipped, MULTIPLE_GLOB_HYBRID is never selected at the pin (SequencedSkyframeExecutor.Builder.globUnderSingleDep is always true): PackageFunctionWithMultipleGlobDeps.handleGlobDepsAndPropagateFilesystemExceptions
 // PORT: skipped, MULTIPLE_GLOB_HYBRID is never selected at the pin (SequencedSkyframeExecutor.Builder.globUnderSingleDep is always true): SkyframeHybridGlobber.getGlobDepsRequested
 // PORT: skipped, MULTIPLE_GLOB_HYBRID is never selected at the pin (SequencedSkyframeExecutor.Builder.globUnderSingleDep is always true): SkyframeHybridGlobber.getGlobKey
@@ -527,9 +527,6 @@ enum Packageoid {
 // PORT: skipped, MULTIPLE_GLOB_HYBRID is never selected at the pin (SequencedSkyframeExecutor.Builder.globUnderSingleDep is always true): HybridToken.getGlobMatches
 // PORT: skipped, MULTIPLE_GLOB_HYBRID is never selected at the pin (SequencedSkyframeExecutor.Builder.globUnderSingleDep is always true): PackageFunctionWithMultipleGlobDeps.makeGlobber
 // PORT: skipped, MULTIPLE_GLOB_HYBRID is never selected at the pin (SequencedSkyframeExecutor.Builder.globUnderSingleDep is always true): PackageFunctionWithMultipleGlobDeps.newLoadedPackage
-// PORT: skipped, NON_SKYFRAME globbing (--notrack_incremental_state); Blaze globs through GLOBS nodes there too: the same packages, only the graph has GLOBS nodes Java has not: PackageFunctionWithoutGlobDeps.handleGlobDepsAndPropagateFilesystemExceptions
-// PORT: skipped, NON_SKYFRAME globbing (--notrack_incremental_state); Blaze globs through GLOBS nodes there too: the same packages, only the graph has GLOBS nodes Java has not: PackageFunctionWithoutGlobDeps.makeGlobber
-// PORT: skipped, NON_SKYFRAME globbing (--notrack_incremental_state); Blaze globs through GLOBS nodes there too: the same packages, only the graph has GLOBS nodes Java has not: PackageFunctionWithoutGlobDeps.newLoadedPackage
 // PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.makePreinjectedDiff
 // PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.close
 // PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.loadPackage
@@ -610,6 +607,28 @@ pub struct PackageFunctionConfig {
     pub show_loading_progress: bool,
     /// Java `shouldUseRepoDotBazel` (true in Bazel).
     pub should_use_repo_dot_bazel: bool,
+    /// Java `globbingStrategy` (`SkyframeExecutor.getGlobbingStrategy()`).
+    // Java: com/google/devtools/build/lib/skyframe/PackageFunction.java:1595 PackageFunction.Builder.setGlobbingStrategy
+    pub globbing_strategy: GlobbingStrategy,
+    /// Java `cpuBoundSemaphore` (`SkyframeExecutor.cpuBoundSemaphore`, the same one EVAL_MACRO
+    /// gets): `None` when there is none.
+    // Java: com/google/devtools/build/lib/skyframe/PackageFunction.java:1608 PackageFunction.Builder.setCpuBoundSemaphore
+    pub cpu_bound_semaphore: Option<Arc<blaze_util::semaphore::Semaphore>>,
+}
+
+/// Ways that PACKAGE can perform globbing (Java `PackageFunction.GlobbingStrategy`).
+// Java: com/google/devtools/build/lib/skyframe/PackageFunction.java:276 PackageFunction.GlobbingStrategy
+// PORT: skipped, MULTIPLE_GLOB_HYBRID is never selected at the pin (SequencedSkyframeExecutor.Builder.globUnderSingleDep is always true): PackageFunction.GlobbingStrategy.MULTIPLE_GLOB_HYBRID
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum GlobbingStrategy {
+    /// Globs are resolved through one GLOBS dependency holding all globs of the BUILD file
+    /// (`PackageFunctionWithSingleGlobsDep`). The builder's default.
+    // Java: com/google/devtools/build/lib/skyframe/PackageFunction.java:1533 PackageFunction.Builder.globbingStrategy
+    #[default]
+    SingleGlobsHybrid,
+    /// Globs are resolved by the non-Skyframe globber, with no Skyframe dependencies
+    /// (`PackageFunctionWithoutGlobDeps`); only when state is not kept for incrementality.
+    NonSkyframe,
 }
 
 /// A SkyFunction which computes a [`PackageValue`] given a [`PackageKey`] (Java
@@ -620,9 +639,34 @@ pub struct PackageFunction {
     config: Arc<PackageFunctionConfig>,
 }
 
-// Java: com/google/devtools/build/lib/skyframe/PackageFunctionWithSingleGlobsDep.java:213 PackageFunctionWithSingleGlobsDep.newLoadedPackage
+/// The globber `makeGlobber` returns, by globbing strategy.
+enum PackageGlobber {
+    /// Java `PackageFunctionWithSingleGlobsDep.GlobsGlobber`.
+    Globs(Arc<GlobsGlobber>),
+    /// Java `NonSkyframeGlobber` (`PackageFunctionWithoutGlobDeps`).
+    NonSkyframe(Arc<NonSkyframeGlobber>),
+}
+
+impl PackageGlobber {
+    fn as_globber(&self) -> Arc<dyn Globber> {
+        match self {
+            PackageGlobber::Globs(g) => g.clone(),
+            PackageGlobber::NonSkyframe(g) => g.clone(),
+        }
+    }
+
+    /// `nonSkyframeGlobber.getGlobFilesystemOperationCost()`.
+    // Java: com/google/devtools/build/lib/skyframe/PackageFunction.java:1001 PackageFunction.loadPackage (:1251)
+    fn glob_filesystem_operation_cost(&self) -> i64 {
+        match self {
+            PackageGlobber::Globs(g) => g.non_skyframe_globber.get_glob_filesystem_operation_cost(),
+            PackageGlobber::NonSkyframe(g) => g.get_glob_filesystem_operation_cost(),
+        }
+    }
+}
+
 /// A loaded package and its globber (Java `LoadedPackageWithGlobRequests`).
-// Java: com/google/devtools/build/lib/skyframe/PackageFunctionWithSingleGlobsDep.java:83 PackageFunctionWithSingleGlobsDep.LoadedPackageWithGlobRequests
+// Java: com/google/devtools/build/lib/skyframe/PackageFunctionWithSingleGlobsDep.java:84 PackageFunctionWithSingleGlobsDep.LoadedPackageWithGlobRequests
 struct LoadedPackage {
     builder: TargetDefinitionContext,
     glob_requests: Vec<GlobRequest>,
@@ -815,13 +859,37 @@ impl PackageFunction {
         }
 
         let contains_errors = pkg_builder.contains_errors();
-        self.handle_glob_deps_and_propagate_filesystem_exceptions(
-            package_id,
-            package_lookup_value.get_root(),
-            &loaded_package.glob_requests,
-            env,
-            contains_errors,
-        )??;
+        // PORT: one iteration is one Skyframe run of Java's function from here. The GLOBS request
+        // is deferred when GLOBS is not done (Java's getValueOrThrow returns null), so that the
+        // error of non-Skyframe globbing is thrown before GLOBS is evaluated, as in Java. Where
+        // Java's function returns null (or throws with keep_going and values missing, which its
+        // evaluator does not let complete, AbstractParallelEvaluator.java:482-487) and is
+        // restarted with the loaded package in its compute state, the deferred GLOBS is completed
+        // (`complete_deferred`) and the request made again.
+        loop {
+            self.handle_glob_deps_and_propagate_filesystem_exceptions(
+                package_id,
+                package_lookup_value.get_root(),
+                &loaded_package.glob_requests,
+                env,
+                contains_errors,
+            )??;
+            let restart = env.has_deferred()
+                && (pfe_from_non_skyframe_globbing.is_none() || env.keep_going());
+            if restart {
+                if env.has_dep_error_key() {
+                    // A dep in error or in a cycle without keep_going: Java's function returns
+                    // null and is not restarted (AbstractParallelEvaluator.java:625-684).
+                    return Ok(None);
+                }
+                env.complete_deferred()?;
+                if env.values_missing() {
+                    return Ok(None);
+                }
+                continue;
+            }
+            break;
+        }
 
         if let Some(pfe) = pfe_from_non_skyframe_globbing {
             // Throw before checking for missing values, since this may be our last chance to throw
@@ -962,6 +1030,7 @@ impl PackageFunction {
                 non_finalizer_package_pieces_value
                     .main_repository_mapping
                     .clone(),
+                self.config.cpu_bound_semaphore.clone(),
                 /* generator_map= */ None,
                 Some(*config_setting_visibility_policy),
                 /* globber= */ None,
@@ -1082,8 +1151,32 @@ impl PackageFunction {
         }
     }
 
-    // Java: com/google/devtools/build/lib/skyframe/PackageFunctionWithSingleGlobsDep.java:174 PackageFunctionWithSingleGlobsDep.handleGlobDepsAndPropagateFilesystemExceptions
+    // Java: com/google/devtools/build/lib/skyframe/PackageFunction.java:333 PackageFunction.handleGlobDepsAndPropagateFilesystemExceptions
     fn handle_glob_deps_and_propagate_filesystem_exceptions(
+        &self,
+        package_identifier: &PackageIdentifier,
+        package_root: &Root,
+        glob_requests: &[GlobRequest],
+        env: &mut Environment<'_>,
+        package_was_in_error: bool,
+    ) -> Result<Result<(), ComputeError>, Interrupted> {
+        match self.config.globbing_strategy {
+            GlobbingStrategy::SingleGlobsHybrid => self
+                .handle_globs_dep_and_propagate_filesystem_exceptions(
+                    package_identifier,
+                    package_root,
+                    glob_requests,
+                    env,
+                    package_was_in_error,
+                ),
+            // No-op for non-Skyframe globbing.
+            // Java: com/google/devtools/build/lib/skyframe/PackageFunctionWithoutGlobDeps.java:75 PackageFunctionWithoutGlobDeps.handleGlobDepsAndPropagateFilesystemExceptions
+            GlobbingStrategy::NonSkyframe => Ok(Ok(())),
+        }
+    }
+
+    // Java: com/google/devtools/build/lib/skyframe/PackageFunctionWithSingleGlobsDep.java:175 PackageFunctionWithSingleGlobsDep.handleGlobDepsAndPropagateFilesystemExceptions
+    fn handle_globs_dep_and_propagate_filesystem_exceptions(
         &self,
         package_identifier: &PackageIdentifier,
         package_root: &Root,
@@ -1104,15 +1197,19 @@ impl PackageFunction {
             Io(IOException),
             BuildFileNotFound(NoSuchPackageException),
         }
-        let caught = env.get_value_or_throw_with(globs_key, |e| {
-            if let Some(e) = e.downcast_ref::<IOException>() {
-                Some(Caught::Io(e.clone()))
-            } else {
-                e.downcast_ref::<NoSuchPackageException>()
-                    .filter(|e| e.kind() == NoSuchPackageKind::BuildFileNotFound)
-                    .map(|e| Caught::BuildFileNotFound(e.clone()))
-            }
-        })?;
+        // PORT: deferred when GLOBS is not done (Java's request returns null); see the caller.
+        let globs_sky_key = SkyKey::new(globs_key.clone());
+        let caught = env
+            .lookup_deferring(std::slice::from_ref(&globs_sky_key))?
+            .get_or_throw_with(&globs_key, |e| {
+                if let Some(e) = e.downcast_ref::<IOException>() {
+                    Some(Caught::Io(e.clone()))
+                } else {
+                    e.downcast_ref::<NoSuchPackageException>()
+                        .filter(|e| e.kind() == NoSuchPackageKind::BuildFileNotFound)
+                        .map(|e| Caught::BuildFileNotFound(e.clone()))
+                }
+            });
         let message = match caught {
             Ok(_) => return Ok(Ok(())),
             Err(Caught::BuildFileNotFound(e)) => e.get_message(),
@@ -1352,9 +1449,8 @@ impl PackageFunction {
             )),
             self.config.package_locator.clone(),
         );
-        // Java: com/google/devtools/build/lib/skyframe/PackageFunction.java:984 PackageFunction.makeGlobber
-        // Java: com/google/devtools/build/lib/skyframe/PackageFunctionWithSingleGlobsDep.java:204 PackageFunctionWithSingleGlobsDep.makeGlobber
-        let globber = Arc::new(GlobsGlobber::new(non_skyframe_globber));
+        // Java: com/google/devtools/build/lib/skyframe/PackageFunction.java:985 PackageFunction.makeGlobber
+        let globber = self.make_globber(non_skyframe_globber);
 
         let generator_map = match &compiled {
             CompiledBuildFile::Ok { generator_map, .. } => Some(generator_map.clone()),
@@ -1374,9 +1470,10 @@ impl PackageFunction {
                 &semantics,
                 repository_mapping.clone(),
                 main_repository_mapping.clone(),
+                self.config.cpu_bound_semaphore.clone(),
                 generator_map,
                 Some(*config_setting_visibility_policy),
-                Some(globber.clone() as Arc<dyn Globber>),
+                Some(globber.as_globber()),
             ),
             Some(package_piece_id) => package_factory.new_package_piece_for_build_file_builder(
                 package_piece_id.clone(),
@@ -1390,9 +1487,10 @@ impl PackageFunction {
                 &semantics,
                 repository_mapping.clone(),
                 main_repository_mapping.clone(),
+                self.config.cpu_bound_semaphore.clone(),
                 generator_map,
                 Some(*config_setting_visibility_policy),
-                Some(globber.clone() as Arc<dyn Globber>),
+                Some(globber.as_globber()),
             ),
         };
 
@@ -1470,18 +1568,56 @@ impl PackageFunction {
         // long loadTimeNanos = Math.max(BlazeClock.nanoTime() - startTimeNanos, 0L)
         // Java: com/google/devtools/build/lib/skyframe/PackageFunction.java:1248 PackageFunction.loadPackage
         let load_time_nanos = i64::try_from(start_time.elapsed().as_nanos()).unwrap_or(i64::MAX);
-        // Java: com/google/devtools/build/lib/skyframe/PackageFunction.java:1265 PackageFunction.newLoadedPackage
+        // Java: com/google/devtools/build/lib/skyframe/PackageFunction.java:1266 PackageFunction.newLoadedPackage
+        let metrics = blaze_packages::package::package_loading_listener::Metrics {
+            load_time_nanos,
+            glob_filesystem_operation_cost: globber.glob_filesystem_operation_cost(),
+        };
+        Ok(Some(Self::new_loaded_package(
+            pkg_builder,
+            &globber,
+            metrics,
+        )))
+    }
+
+    /// The globber of a package: the GLOBS-recording globber for `SINGLE_GLOBS_HYBRID`, the
+    /// non-Skyframe globber itself for `NON_SKYFRAME`.
+    // Java: com/google/devtools/build/lib/skyframe/PackageFunction.java:985 PackageFunction.makeGlobber
+    fn make_globber(&self, non_skyframe_globber: NonSkyframeGlobber) -> PackageGlobber {
+        match self.config.globbing_strategy {
+            // Java: com/google/devtools/build/lib/skyframe/PackageFunctionWithSingleGlobsDep.java:205 PackageFunctionWithSingleGlobsDep.makeGlobber
+            GlobbingStrategy::SingleGlobsHybrid => {
+                PackageGlobber::Globs(Arc::new(GlobsGlobber::new(non_skyframe_globber)))
+            }
+            // Java: com/google/devtools/build/lib/skyframe/PackageFunctionWithoutGlobDeps.java:85 PackageFunctionWithoutGlobDeps.makeGlobber
+            GlobbingStrategy::NonSkyframe => {
+                PackageGlobber::NonSkyframe(Arc::new(non_skyframe_globber))
+            }
+        }
+    }
+
+    // Java: com/google/devtools/build/lib/skyframe/PackageFunction.java:1266 PackageFunction.newLoadedPackage
+    fn new_loaded_package(
+        builder: TargetDefinitionContext,
+        globber: &PackageGlobber,
+        metrics: blaze_packages::package::package_loading_listener::Metrics,
+    ) -> LoadedPackage {
         // Java: com/google/devtools/build/lib/skyframe/PackageFunction.java:349 PackageFunction.LoadedPackage.<init>
-        Ok(Some(LoadedPackage {
-            builder: pkg_builder,
-            glob_requests: globber.get_glob_requests(),
-            metrics: blaze_packages::package::package_loading_listener::Metrics {
-                load_time_nanos,
-                glob_filesystem_operation_cost: globber
-                    .non_skyframe_globber
-                    .get_glob_filesystem_operation_cost(),
+        match globber {
+            // Java: com/google/devtools/build/lib/skyframe/PackageFunctionWithSingleGlobsDep.java:214 PackageFunctionWithSingleGlobsDep.newLoadedPackage
+            PackageGlobber::Globs(globber) => LoadedPackage {
+                builder,
+                glob_requests: globber.get_glob_requests(),
+                metrics,
             },
-        }))
+            // Java: com/google/devtools/build/lib/skyframe/PackageFunctionWithoutGlobDeps.java:94 PackageFunctionWithoutGlobDeps.newLoadedPackage
+            // Java: com/google/devtools/build/lib/skyframe/PackageFunctionWithoutGlobDeps.java:68 PackageFunctionWithoutGlobDeps.LoadedPackageWithoutDeps
+            PackageGlobber::NonSkyframe(_) => LoadedPackage {
+                builder,
+                glob_requests: Vec::new(),
+                metrics,
+            },
+        }
     }
 
     /// Executes the compiled BUILD file into `pkg_builder` (Java

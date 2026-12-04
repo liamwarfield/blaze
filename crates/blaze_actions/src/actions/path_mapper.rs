@@ -6,7 +6,6 @@
 
 use std::fmt;
 
-use blaze_collect::command_line_item::{DEFAULT, ExceptionlessMapFn};
 use blaze_vfs::PathFragment;
 
 use super::artifact::Artifact;
@@ -79,6 +78,21 @@ impl fmt::Display for MappedArtifactRoot {
     }
 }
 
+/// The map fn `PathMapper.getMapFn` returns (Java `ExceptionlessMapFn<Object>`, applied to any
+/// value of a command line). The source at the pin returns one of two instances, `MapFn.DEFAULT`
+/// (`PathMapper.getMapFn`'s default) and `StrippingPathMapper`'s `structuredArgStripper`; no
+/// other `PathMapper`, in the main source or the tests, overrides `getMapFn`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PathMapperMapFn {
+    /// `CommandLineItem.MapFn.DEFAULT`: `CommandLineItem.expandToCommandLine(object)`.
+    // Java: com/google/devtools/build/lib/actions/CommandLineItem.java MapFn.DEFAULT
+    Default,
+    /// `structuredArgStripper`: a `String` stripped by the mapper's `argStripper` (its
+    /// `mapHeuristically`), any other object `CommandLineItem.expandToCommandLine(object)`.
+    // Java: com/google/devtools/build/lib/analysis/actions/StrippingPathMapper.java:101 StrippingPathMapper.<init>
+    StructuredArgStripper,
+}
+
 /// Support for mapping config parts of exec paths in an action's command line as well as when
 /// staging its inputs and outputs for execution, with the general aim of making the action
 /// cache-friendly across configurations.
@@ -120,13 +134,8 @@ pub trait PathMapper: Send + Sync {
     /// Returns a `MapFn` that can be applied to an object to obtain its mapped string
     /// representation, given the flag that precedes it (if any).
     // Java: com/google/devtools/build/lib/actions/PathMapper.java:145 PathMapper.getMapFn
-    // PORT: Java returns an `ExceptionlessMapFn<Object>`; command lines here expand artifacts and
-    // strings, so the map fn is over artifacts.
-    fn get_map_fn(
-        &self,
-        _previous_flag: Option<&str>,
-    ) -> &'static dyn ExceptionlessMapFn<Artifact> {
-        &DEFAULT
+    fn get_map_fn(&self, _previous_flag: Option<&str>) -> PathMapperMapFn {
+        PathMapperMapFn::Default
     }
 
     /// Heuristically maps all path-like strings in the given argument.

@@ -230,10 +230,53 @@ impl fmt::Debug for AspectValue {
 }
 
 impl fmt::Display for AspectValue {
+    /// `MoreObjects.toStringHelper(this)`: the class's simple name and the fields of
+    /// `getStringHelper`. `TransitiveInfoProviderMapImpl` has no `toString` (`Object.toString`).
     // Java: com/google/devtools/build/lib/analysis/AspectValue.java:139 AspectValue.toString
+    // Java: com/google/devtools/build/lib/analysis/AspectValue.java:134 AspectValue.getStringHelper
+    // Java: com/google/devtools/build/lib/analysis/AspectValue.java:177 AspectValue.AspectValueWithTransitivePackages.getStringHelper
+    // Java: com/google/devtools/build/lib/actions/BasicActionLookupValue.java:38 BasicActionLookupValue.getStringHelper
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(self, f)
+        let actions: Vec<String> = self.actions.iter().map(|a| a.to_string_java()).collect();
+        let aspect = match self.aspect.read().as_ref() {
+            // Java: com/google/devtools/build/lib/packages/Aspect.java:114 Aspect.toString
+            Some(a) => format!("Aspect {}", a.get_descriptor()),
+            None => "null".to_owned(),
+        };
+        let providers = match self.providers.read().as_ref() {
+            Some(p) => crate::java_hash_codes::object_to_string(
+                "com.google.devtools.build.lib.analysis.TransitiveInfoProviderMapImpl",
+                &**p,
+            ),
+            None => "null".to_owned(),
+        };
+        write!(
+            f,
+            "{}{{actions=[{}], aspect={aspect}, providers={providers}",
+            self.java_class_simple_name(),
+            actions.join(", ")
+        )?;
+        if self.with_transitive_packages {
+            let key = match self.key.read().as_ref() {
+                Some(k) => k.to_string(),
+                None => "null".to_owned(),
+            };
+            let transitive_packages = match self.transitive_packages.read().as_ref() {
+                None => "null".to_owned(),
+                // `NestedSet.toString` of `Package.Metadata` records: the elements here are
+                // blaze_actions' `RepoMappingPackageMetadata`, which keeps only the package
+                // identifier, the repository mapping and the source root of the record.
+                Some(_) => blaze_util::unported!("Package.Metadata.toString"),
+            };
+            write!(f, ", key={key}, transitivePackages={transitive_packages}")?;
+        }
+        f.write_str("}")
     }
+}
+
+/// Registers the value's `debugPrint` for `blaze dump --skyframe=value` (its `toString`).
+pub fn register_debug_print() {
+    blaze_skyframe::dump::register_to_string::<AspectValue>(|v| v.to_string());
 }
 
 /// Port of `src/test/java/.../analysis/AspectValueTest.java`. Expected values come from the Java
@@ -253,17 +296,66 @@ mod tests {
     use crate::aspect_key_creator::{AspectKey, AspectKeyCreator};
     use crate::configured_target_key::ConfiguredTargetKey;
 
-    /// Java `TestAspects.ATTRIBUTE_ASPECT` / `EXTRA_ATTRIBUTE_ASPECT` (singleton native aspect
-    /// classes; key creation never reads their definitions).
+    /// Java `TestAspects.ATTRIBUTE_ASPECT` (`AttributeAspect`) and `EXTRA_ATTRIBUTE_ASPECT`
+    /// (`new ExtraAttributeAspect("//extra", false)`): singleton native aspect classes, named by
+    /// `getName()`.
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:579 TestAspects.ATTRIBUTE_ASPECT
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:409 TestAspects.EXTRA_ATTRIBUTE_ASPECT
     struct TestAspectClass(&'static str);
+
+    /// `ExtraAttributeAspect.getName()` of `EXTRA_ATTRIBUTE_ASPECT`: `"%s_%s_%s"` of the class's
+    /// simple name, the dep label's canonical form and `applyToFiles`.
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:470 TestAspects.ExtraAttributeAspect.getName
+    const EXTRA_ATTRIBUTE_ASPECT_NAME: &str = "ExtraAttributeAspect_//extra:extra_false";
 
     impl NativeAspectClass for TestAspectClass {
         fn get_name(&self) -> &str {
             self.0
         }
 
+        // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:626 TestAspects.AttributeAspect.getDefinition
+        // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:475 TestAspects.ExtraAttributeAspect.getDefinition
         fn get_definition(&self, _aspect_parameters: &AspectParameters) -> Arc<AspectDefinition> {
-            blaze_util::unported!("TestAspects.getDefinition")
+            use blaze_packages::aspect::aspect_propagation_edges_supplier::create_for_attr_aspects;
+            let aspect_class = AspectClass::Native(Arc::new(TestAspectClass(self.0)));
+            let mut builder = AspectDefinition::builder(aspect_class);
+            if self.0 == EXTRA_ATTRIBUTE_ASPECT_NAME {
+                // .add(attr("$dep", LABEL).value(depLabel)).applyToFiles(applyToFiles)
+                // .advertiseProvider(ImmutableList.of(forKey(PROVIDER.getKey())))
+                let dep_label = Label::parse_canonical("//extra").unwrap();
+                builder.add_builder(
+                    blaze_packages::attribute::attribute::attr(
+                        "$dep",
+                        blaze_packages::types::Type::Label,
+                    )
+                    .value(Some(blaze_packages::types::AttrValue::Label(dep_label))),
+                );
+                builder.apply_to_files(false);
+                // ExtraAttributeAspect.PROVIDER: key (keyForBuild(FAKE_LABEL), "Provider").
+                builder.advertise_provider(&[
+                    blaze_packages::rule_class::StarlarkProviderIdentifier::for_key(
+                        blaze_packages::rule_class::ProviderKey::Starlark {
+                            extension_label: Label::parse_canonical("//fake/label.bzl").unwrap(),
+                            exported_name: "Provider".to_owned(),
+                        },
+                    ),
+                ]);
+            } else {
+                // .propagateToAttributes(createAttrAspects(ImmutableList.of("foo")))
+                let supplier = starlark::environment::Module::with_temp_heap(|module| {
+                    let attr_aspects = module
+                        .heap()
+                        .alloc(starlark::values::list::AllocList(["foo"]));
+                    create_for_attr_aspects(
+                        attr_aspects,
+                        None,
+                        &Arc::new(blaze_starlark::StarlarkSemantics::default()),
+                    )
+                    .unwrap_or_else(|e| panic!("IllegalStateException: {e}"))
+                });
+                builder.propagate_to_attributes(supplier);
+            }
+            builder.build()
         }
 
         fn as_any(&self) -> &dyn Any {
@@ -355,7 +447,7 @@ mod tests {
             Arc::new(TestAspectClass("AttributeAspect"));
         let a1 = AspectClass::Native(attribute_aspect.clone());
         let a1b = AspectClass::Native(attribute_aspect);
-        let a2 = AspectClass::Native(Arc::new(TestAspectClass("ExtraAttributeAspect")));
+        let a2 = AspectClass::Native(Arc::new(TestAspectClass(EXTRA_ATTRIBUTE_ASPECT_NAME)));
 
         // label: //a:l1 or //a:l2
         // baseConfiguration: target or exec

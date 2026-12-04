@@ -380,7 +380,6 @@ pub fn configure_targets(
         // Report an AnalysisFailureEvent to BEP for the top-level targets with discoverable
         // action conflicts, then finally throw if evaluation is --nokeep_going.
         for action_lookup_key in &ct_and_aspect_keys {
-            eprintln!("EXEC6DEBUG key {} error_free {} conflicts {:?}", action_lookup_key, top_level_action_conflict_report.is_error_free(action_lookup_key), action_conflicts.entries().map(|(a, _)| a.pretty_print()).collect::<Vec<_>>());
             if !top_level_action_conflict_report.is_error_free(action_lookup_key) {
                 let Some(conflict_exception) =
                     top_level_action_conflict_report.get_conflict_exception(action_lookup_key)
@@ -1278,7 +1277,19 @@ fn evaluate_build_driver_keys(
         stall_gate: Some(stall_gate),
         ..blaze_skyframe::EvaluationContext::default()
     };
-    skyframe_executor.get_evaluator().evaluate(&roots, &ctx)
+    let evaluated = skyframe_executor.get_evaluator().evaluate(&roots, &ctx);
+    if evaluated.is_err() {
+        // The InterruptedException `evaluate` throws leaves the command thread's interrupt status
+        // clear: `awaitTermination` consumes it (`Thread.interrupted()`) before it throws, so the
+        // finalizations of the interrupted build (the output service's FinalizeBuild) run
+        // uninterrupted. The evaluator's flag mirrors that status.
+        // PORT: belongs in `Evaluator::evaluate` (every `Err(Interrupted)` it returns); made here
+        // for the merged evaluation until the engine does it.
+        // Java: com/google/devtools/build/lib/concurrent/AbstractQueueVisitor.java:588 AbstractQueueVisitor.awaitTermination
+        blaze_shell::thread_interrupt::interrupted();
+        skyframe_executor.get_evaluator().clear_interrupt();
+    }
+    evaluated
 }
 
 /// Performs analysis & execution of the CTs and aspects with Skyframe.
@@ -2249,50 +2260,5 @@ mod should_check_for_conflicts_tests {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    // Java: src/test/java/com/google/devtools/build/lib/buildtool/OutputArtifactConflictTest.java
-    // PORT: these are BuildIntegrationTestCase tests (they build scratch workspaces with a real
-    // BlazeRuntime); the harness is not ported. The cases are compared with the oracle end to end
-    // by the probe scenario scripts/w4/scenarios/top-conflicts.
-
-    #[test]
-    #[ignore = "needs BuildIntegrationTestCase; see scripts/w4/scenarios/top-conflicts (steps 14 to 20)"]
-    fn test_artifact_prefix() {
-        unimplemented!("not ported: OutputArtifactConflictTest.testArtifactPrefix")
-    }
-
-    #[test]
-    #[ignore = "needs BuildIntegrationTestCase; see scripts/w4/scenarios/top-conflicts (steps 3 and 29)"]
-    fn test_conflict_error_and_analysis_error() {
-        unimplemented!("not ported: OutputArtifactConflictTest.testConflictErrorAndAnalysisError")
-    }
-
-    #[test]
-    #[ignore = "needs BuildIntegrationTestCase; see scripts/w4/scenarios/top-conflicts (steps 1 to 7)"]
-    fn unused_actions_still_conflict() {
-        unimplemented!("not ported: OutputArtifactConflictTest.unusedActionsStillConflict")
-    }
-
-    #[test]
-    #[ignore = "needs BuildIntegrationTestCase; see scripts/w4/scenarios/top-conflicts (steps 1 to 7)"]
-    fn test_multiple_conflict_errors() {
-        unimplemented!("not ported: OutputArtifactConflictTest.testMultipleConflictErrors")
-    }
-
-    #[test]
-    #[ignore = "needs BuildIntegrationTestCase; see scripts/w4/scenarios/top-conflicts (step 16)"]
-    fn test_two_conflicting_targets_keep_going_behavior_differences() {
-        unimplemented!(
-            "not ported: OutputArtifactConflictTest.testTwoConflictingTargets_keepGoing_behaviorDifferences"
-        )
-    }
-
-    #[test]
-    #[ignore = "needs BuildIntegrationTestCase; see scripts/w4/scenarios/top-conflicts (steps 23 to 26)"]
-    fn dependency_has_conflict_keep_going_both_top_level_targets_fail() {
-        unimplemented!(
-            "not ported: OutputArtifactConflictTest.dependencyHasConflict_keepGoing_bothTopLevelTargetsFail"
-        )
-    }
-}
+// OutputArtifactConflictTest (src/test/java/com/google/devtools/build/lib/buildtool) is ported in
+// blaze_buildtool_testing `tests/output_artifact_conflict_test.rs`.

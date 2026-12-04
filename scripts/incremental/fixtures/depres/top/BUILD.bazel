@@ -1,0 +1,68 @@
+load("//defs:rules.bzl", "node")
+
+node(
+    name = "top",
+    srcs = select({
+        "//cfg:is_on": ["//pkg:x.txt"],
+        "//conditions:default": ["//pkg:y.txt"],
+    }) + ["in.txt"],
+    exec_dep = "//pkg:tool",
+    none_dep = "//pkg:c",
+    split_dep = "//pkg:s",
+    starlark_dep = "//pkg:d",
+    target_deps = [
+        "//pkg:a",
+        "//pkg:al",
+    ],
+)
+
+node(
+    name = "top2",
+    srcs = select({
+        "//cfg:is_on": ["//pkg:x.txt"],
+        "//conditions:default": ["//pkg:y.txt"],
+    }) + ["in.txt"],
+    exec_dep = "//pkg:tool",
+    none_dep = "//pkg:c",
+    split_dep = "//pkg:s",
+    starlark_dep = "//pkg:d",
+    target_deps = [
+        "//pkg:a",
+        "//pkg:al",
+    ],
+)
+
+node(
+    name = "top3",
+    srcs = select({
+        "//cfg:is_on": ["//pkg:x.txt"],
+        "//conditions:default": ["//pkg:y.txt"],
+    }) + ["in.txt"],
+    exec_dep = "//pkg:tool",
+    none_dep = "//pkg:c",
+    split_dep = "//pkg:s",
+    starlark_dep = "//pkg:d",
+    target_deps = [
+        "//pkg:a",
+        "//pkg:al",
+    ],
+)
+
+node(
+    name = "t1",
+    none_dep = "//pkg:c",
+    target_deps = ["//pkg:a"],
+)
+
+node(
+    name = "t1b",
+    none_dep = "//pkg:c",
+    target_deps = ["//pkg:a"],
+)
+
+node(
+    name = "t1c",
+    none_dep = "//pkg:c",
+    target_deps = ["//pkg:a"],
+)
+

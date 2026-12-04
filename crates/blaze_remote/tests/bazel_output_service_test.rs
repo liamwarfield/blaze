@@ -11,9 +11,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use blaze_actions::{
-    ActionLookupKey, ActionLookupKeyRef, Artifact, ArtifactOwner, ArtifactRoot, RootType,
-};
+use blaze_actions::{ActionLookupKey, ActionLookupKeyRef, Artifact, ArtifactRoot, RootType};
 use blaze_cmdline::Label;
 use blaze_exec::actions::action_adapters::artifact_input;
 use blaze_exec::actions::cache::output_metadata_store::{
@@ -284,7 +282,7 @@ impl Fixture {
         );
         let _unused = service
             .start_build(
-                &uuid::Uuid::new_v4(),
+                &uuid::Uuid::new_v4().to_string(),
                 "workspace",
                 /* finalize_actions= */ true,
             )

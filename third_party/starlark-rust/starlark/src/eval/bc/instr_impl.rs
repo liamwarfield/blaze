@@ -1747,7 +1747,7 @@ fn call_method_common<'v>(
 ) -> crate::Result<()> {
     eval.report_forward_progress()?;
     // BLAZE PATCH 0093: the field looked up before the arguments (patch 0089), not again.
-    let method = match java_method_lookup(eval, this, symbol) { // BLAZE PATCH 0093
+    let method = match java_method_lookup(eval, this, symbol, span) { // BLAZE PATCH 0093
         Some(v) => { // BLAZE PATCH 0093
             eval.java_method_lookups.pop(); // BLAZE PATCH 0093
             MemberOrValue::Value(v) // BLAZE PATCH 0093
@@ -1982,6 +1982,7 @@ fn java_resolve_callee<'v>( // BLAZE PATCH 0089
     eval: &mut Evaluator<'v, '_, '_>, // BLAZE PATCH 0089
     frame: BcFramePtr<'v>, // BLAZE PATCH 0089
     callee: &JavaCalleeArg, // BLAZE PATCH 0089
+    call: &FrameSpan, // BLAZE PATCH 0093
 ) -> crate::Result<JavaCallee<'v>> { // BLAZE PATCH 0089
     Ok(match callee { // BLAZE PATCH 0089
         (Some(f), _, _) => JavaCallee::Value(frame.get_bc_slot(*f)), // BLAZE PATCH 0089
@@ -1989,10 +1990,15 @@ fn java_resolve_callee<'v>( // BLAZE PATCH 0089
         (_, _, Some((this, symbol))) => { // BLAZE PATCH 0089
             let this = frame.get_bc_slot(*this); // BLAZE PATCH 0089
             // BLAZE PATCH 0093: a field already looked up for this call.
-            if let Some(v) = java_method_lookup(eval, this, symbol) { // BLAZE PATCH 0093
+            if let Some(v) = java_method_lookup(eval, this, symbol, call) { // BLAZE PATCH 0093
                 return Ok(JavaCallee::Value(v)); // BLAZE PATCH 0093
             } // BLAZE PATCH 0093
             match get_attr_hashed_raw(this, symbol, eval)? { // BLAZE PATCH 0089
+                // Review re-check 54, O89-1: a field the type declares as an attribute is a value
+                // (`Eval.evalDot`), called as any value is.
+                MemberOrValue::Member(crate::values::types::unbound::UnboundValue::Attr(a)) => { // BLAZE PATCH 0089
+                    JavaCallee::Value(a.invoke(this, eval.heap())?) // BLAZE PATCH 0089
+                } // BLAZE PATCH 0089
                 MemberOrValue::Member(m) => JavaCallee::Member(this, m), // BLAZE PATCH 0089
                 MemberOrValue::Value(v) => JavaCallee::Value(v), // BLAZE PATCH 0089
             } // BLAZE PATCH 0089
@@ -2007,9 +2013,12 @@ fn java_method_lookup<'v>( // BLAZE PATCH 0093
     eval: &Evaluator<'v, '_, '_>, // BLAZE PATCH 0093
     this: Value<'v>, // BLAZE PATCH 0093
     symbol: &Symbol, // BLAZE PATCH 0093
+    call: &FrameSpan, // BLAZE PATCH 0093
 ) -> Option<Value<'v>> { // BLAZE PATCH 0093
+    // Matched by the call's site too (review re-check 54, O93-1): a call of the same field
+    // inside an argument is another call.
     match eval.java_method_lookups.last() { // BLAZE PATCH 0093
-        Some((t, s, v)) if t.ptr_eq(this) && s == symbol => Some(*v), // BLAZE PATCH 0093
+        Some((t, s, at, v)) if t.ptr_eq(this) && s == symbol && *at == call.span => Some(*v), // BLAZE PATCH 0093
         _ => None, // BLAZE PATCH 0093
     } // BLAZE PATCH 0093
 } // BLAZE PATCH 0093
@@ -2029,14 +2038,14 @@ impl InstrNoFlowImpl for InstrJavaCalleeImpl { // BLAZE PATCH 0089
         _ip: BcPtrAddr, // BLAZE PATCH 0089
         (callee, span): &(JavaCalleeArg, FrozenAnyValue<FrameSpan>), // BLAZE PATCH 0089
     ) -> crate::Result<()> { // BLAZE PATCH 0089
-        let JavaCallee::Value(f) = java_resolve_callee(eval, frame, callee)? else { // BLAZE PATCH 0089
+        let JavaCallee::Value(f) = java_resolve_callee(eval, frame, callee, span.as_ref())? else { // BLAZE PATCH 0089
             return Ok(()); // BLAZE PATCH 0089
         }; // BLAZE PATCH 0089
         // BLAZE PATCH 0093: a method resolved through `get_attr` is kept for the call.
         if let (_, _, Some((this, symbol))) = callee { // BLAZE PATCH 0093
             let this = frame.get_bc_slot(*this); // BLAZE PATCH 0093
-            if java_method_lookup(eval, this, symbol).is_none() { // BLAZE PATCH 0093
-                eval.java_method_lookups.push((this, symbol.clone(), f)); // BLAZE PATCH 0093
+            if java_method_lookup(eval, this, symbol, span.as_ref()).is_none() { // BLAZE PATCH 0093
+                eval.java_method_lookups.push((this, symbol.clone(), span.as_ref().span, f)); // BLAZE PATCH 0093
             } // BLAZE PATCH 0093
         } // BLAZE PATCH 0093
         if f.java_is_callable() { // BLAZE PATCH 0092
@@ -2073,7 +2082,7 @@ impl InstrNoFlowImpl for InstrJavaArgCheckImpl { // BLAZE PATCH 0089
         _ip: BcPtrAddr, // BLAZE PATCH 0089
         (callee, args, span): &(JavaCalleeArg, BcCallArgsFull<Symbol>, FrozenAnyValue<FrameSpan>), // BLAZE PATCH 0089
     ) -> crate::Result<()> { // BLAZE PATCH 0089
-        let resolved = java_resolve_callee(eval, frame, callee)?; // BLAZE PATCH 0089
+        let resolved = java_resolve_callee(eval, frame, callee, span.as_ref())?; // BLAZE PATCH 0089
         let arguments = Arguments(args.pop_from_stack(frame)); // BLAZE PATCH 0089
         let heap = eval.heap(); // BLAZE PATCH 0089
         let builtin = |docs: &crate::docs::DocItem, name: &str, receiver: Option<&str>| { // BLAZE PATCH 0089

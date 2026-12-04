@@ -90,6 +90,12 @@ pub struct TargetDefinitionContext {
     pub(crate) io_exception_detailed_exit_code: Option<DetailedExitCode>,
     /// Used by glob(); `None` where glob() is disallowed.
     pub(crate) globber: Option<Arc<dyn Globber>>,
+    /// Java `cpuBoundSemaphore` (TargetDefinitionContext.java:115): held while the BUILD file
+    /// runs, released while a glob runs.
+    // PORT: set by the `PackageFactory` method that creates the builder (Java passes it through
+    // the builders' constructors); `None` for builders created elsewhere, as Java's tests pass
+    // null.
+    pub(crate) cpu_bound_semaphore: Option<Arc<blaze_util::semaphore::Semaphore>>,
     /// Environment to its group.
     pub(crate) environment_groups: HashMap<Label, Arc<EnvironmentGroup>>,
     pub(crate) generator_map: IndexMap<Location, String>,
@@ -232,6 +238,7 @@ impl TargetDefinitionContext {
             initializer_label_converter: None,
             piece: None,
             built_piece: None,
+            cpu_bound_semaphore: None,
         };
         if !abstract_builder {
             return context;
@@ -525,6 +532,11 @@ impl TargetDefinitionContext {
     // Java: com/google/devtools/build/lib/packages/TargetDefinitionContext.java:511 TargetDefinitionContext.getGlobber
     pub fn get_globber(&self) -> Option<&Arc<dyn Globber>> {
         self.globber.as_ref()
+    }
+
+    // Java: com/google/devtools/build/lib/packages/TargetDefinitionContext.java:766 TargetDefinitionContext.getCpuBoundSemaphore
+    pub fn get_cpu_bound_semaphore(&self) -> Option<&Arc<blaze_util::semaphore::Semaphore>> {
+        self.cpu_bound_semaphore.as_ref()
     }
 
     // Java: com/google/devtools/build/lib/packages/TargetDefinitionContext.java:519 TargetDefinitionContext.simplifyUnconditionalSelectsInRuleAttrs

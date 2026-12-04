@@ -57,8 +57,25 @@ pub fn write_full_thread_dump(
     product: &str,
     threads: &[blaze_util::thread_dumper::DumpedThread],
 ) -> std::io::Result<()> {
+    write_full_thread_dump_header(out, product)?;
+    write_full_thread_dump_threads(out, threads)
+}
+
+/// The dump's header ("Full thread dump <product>:" and an empty line), flushed.
+pub fn write_full_thread_dump_header(
+    out: &mut dyn std::io::Write,
+    product: &str,
+) -> std::io::Result<()> {
     writeln!(out, "Full thread dump {product}:")?;
     writeln!(out)?;
+    out.flush()
+}
+
+/// The dump's threads, after [`write_full_thread_dump_header`].
+pub fn write_full_thread_dump_threads(
+    out: &mut dyn std::io::Write,
+    threads: &[blaze_util::thread_dumper::DumpedThread],
+) -> std::io::Result<()> {
     for thread in threads {
         writeln!(out, "\"{}\" #{} nid={}", thread.name, thread.id, thread.id)?;
         writeln!(out, "   java.lang.Thread.State: {}", thread.state)?;
@@ -117,11 +134,21 @@ fn install_quit_handler() {
                     return;
                 }
                 // The dump goes to the process's stdout (a server's jvm.out), and the process
-                // goes on.
+                // goes on. PORT: HotSpot prints the whole dump within milliseconds, at a
+                // safepoint. Collecting the threads here takes longer (the first dump of a process
+                // reads the binary's debug information to name the frames, about a second), so
+                // the header is written and flushed first: a reader that looks for the dump right
+                // after the signal (client_test.sh#test_sigquit greps "Full thread dump" as soon
+                // as the command it interrupted returns) finds it, and the threads follow.
+                {
+                    let stdout = std::io::stdout();
+                    let mut out = stdout.lock();
+                    let _ = write_full_thread_dump_header(&mut out, &thread_dump_product());
+                }
                 if let Ok(threads) = blaze_util::thread_dumper::collect_threads() {
                     let stdout = std::io::stdout();
                     let mut out = stdout.lock();
-                    let _ = write_full_thread_dump(&mut out, &thread_dump_product(), &threads);
+                    let _ = write_full_thread_dump_threads(&mut out, &threads);
                 }
             }
         })

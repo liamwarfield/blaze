@@ -211,7 +211,12 @@ fn test_write_command_line_without_tree_artifact_expansion() {
         create_normal_command_line(),
         false,
     );
-    let writer = action.new_deterministic_writer().unwrap();
+    let provider = FakeActionInputFileCache {
+        tree: f.tree_artifact.clone(),
+        children: Vec::new(),
+    };
+    let ctx = TestContext::new(provider);
+    let writer = action.new_deterministic_writer(Some(&ctx)).unwrap();
     let content = String::from_utf8(writer.get_bytes().unwrap()).unwrap();
     assert_eq!(content.trim(), "--flag1\n--flag2\n--flag3\nvalue1\nvalue2");
 }
@@ -221,6 +226,35 @@ fn test_write_command_line_without_tree_artifact_expansion() {
 struct FakeActionInputFileCache {
     tree: Artifact,
     children: Vec<Artifact>,
+}
+
+/// Java: `ParamFileWriteActionTest.actionExecutionContext()`: the parts of the context the
+/// writer reads (its input metadata provider; a reporter for events).
+struct TestContext<P> {
+    provider: P,
+    events: blaze_events::StoredEventHandler,
+}
+
+impl<P> TestContext<P> {
+    fn new(provider: P) -> Self {
+        TestContext {
+            provider,
+            events: blaze_events::StoredEventHandler::new(),
+        }
+    }
+}
+
+impl<P: InputMetadataProvider>
+    blaze_actions::analysis::actions::abstract_file_write_action::FileWriteExecutionContext
+    for TestContext<P>
+{
+    fn get_input_metadata_provider(&self) -> &dyn InputMetadataProvider {
+        &self.provider
+    }
+
+    fn get_event_handler(&self) -> &dyn blaze_events::ExtendedEventHandler {
+        &self.events
+    }
 }
 
 impl InputMetadataProvider for FakeActionInputFileCache {
@@ -248,9 +282,8 @@ fn test_write_command_line_with_tree_artifact_expansion_default() {
             Artifact::create_tree_output_str(&f.tree_artifact, "artifacts/treeFileArtifact2"),
         ],
     };
-    let writer = action
-        .new_deterministic_writer_with_input_metadata_provider(&provider)
-        .unwrap();
+    let ctx = TestContext::new(provider);
+    let writer = action.new_deterministic_writer(Some(&ctx)).unwrap();
     let content = String::from_utf8(writer.get_bytes().unwrap()).unwrap();
     assert_eq!(
         content.trim(),

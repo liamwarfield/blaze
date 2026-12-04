@@ -7,6 +7,7 @@
 //!
 //! Not ported: serialization codecs, interning, `InMemoryFileSystem`, globbing, xattrs.
 
+mod delete_trees_below;
 pub mod detailed_io_exception;
 pub mod digest_hash_function;
 pub mod dirent;

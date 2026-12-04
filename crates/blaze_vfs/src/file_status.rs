@@ -34,6 +34,8 @@ pub trait StatMetadata: std::any::Any + Send + Sync + std::fmt::Debug {
     fn hash_dyn(&self, state: &mut dyn std::hash::Hasher);
     /// The metadata itself, for a downcast to its type.
     fn as_any(&self) -> &dyn std::any::Any;
+    /// `getMetadata().toString()` (a `FileArtifactValue`'s Java `toString`).
+    fn java_to_string(&self) -> String;
 }
 
 /// The status of a file (Java `FileStatus`, data as in `UnixFileStatus`).

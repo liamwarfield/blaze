@@ -298,27 +298,50 @@ pub fn apply_transition(
 ) -> Produced<Result<IndexMap<String, BuildConfigurationKey>, TransitionApplierError>> {
     let sink = Rc::new(ApplyTransitionSink::default());
     let platforms = platform_value_provider(env);
-    let complete = {
-        let mut driver = Driver::new(TransitionApplier::new(
-            label.clone(),
-            from_configuration.clone(),
-            transition.clone(),
-            services,
-            sink.clone(),
-            event_handler,
-            platforms,
-            /* run_after= */ None,
-        ));
-        driver.drive(env)?
-    };
-    if let Some(error) = sink.error.borrow_mut().take() {
-        return Ok(Some(Err(error)));
-    }
-    if !complete {
-        return Ok(None);
-    }
-    match sink.configurations.borrow_mut().take() {
-        Some(configurations) => Ok(Some(Ok(configurations))),
-        None => Ok(None),
+    let mut driver = Driver::new(TransitionApplier::new(
+        label.clone(),
+        from_configuration.clone(),
+        transition.clone(),
+        services,
+        sink.clone(),
+        event_handler,
+        platforms,
+        /* run_after= */ None,
+    ));
+    // PORT: one iteration is one Skyframe run of the enclosing function, whose compute state
+    // keeps the driver. Java returns null when a lookup is not done and runs again when the deps
+    // are done; here the deferred deps are completed (`complete_deferred`) and the driver is
+    // driven again. An accepted error is thrown at once (the enclosing function's code after its
+    // drive), except with keep_going, where Java's evaluator does not let a function complete
+    // with values missing and runs it again first (AbstractParallelEvaluator.java:482-487).
+    loop {
+        let complete = driver.drive(env)?;
+        let has_error = sink.error.borrow().is_some();
+        if env.has_deferred() && (!has_error || env.keep_going()) {
+            if env.has_dep_error_key() {
+                // Java: a dep in error or in a cycle without keep_going sets depErrorKey; the
+                // function returns null and is not restarted, and its undone deps are not
+                // enqueued (AbstractParallelEvaluator.java:625-684). The engine takes the
+                // deferred deps back.
+                return Ok(None);
+            }
+            env.complete_deferred()?;
+            if env.values_missing() {
+                // Java restarts the function only when its deps are done: a deferred dep in
+                // error without keep_going, or in a cycle, ends the run (error bubbling).
+                return Ok(None);
+            }
+            continue;
+        }
+        if let Some(error) = sink.error.borrow_mut().take() {
+            return Ok(Some(Err(error)));
+        }
+        if !complete {
+            return Ok(None);
+        }
+        return match sink.configurations.borrow_mut().take() {
+            Some(configurations) => Ok(Some(Ok(configurations))),
+            None => Ok(None),
+        };
     }
 }

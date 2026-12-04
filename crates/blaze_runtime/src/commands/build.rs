@@ -852,6 +852,10 @@ fn run_build_with_bep(
         relative_working_directory: env.get_relative_working_directory().clone(),
         build_request_options: build_request_options.clone(),
         execution_options: execution_options.clone(),
+        include_scanning_parallelism: options_or_default::<
+            blaze_optdefs::misc::include_scanning_options::IncludeScanningOptions,
+        >(options)
+        .include_scanning_parallelism,
         extra_action_top_level_only: options
             .get_options::<blaze_optdefs::command::analysis_options::AnalysisOptions>()
             .map(|o| o.extra_action_top_level_only)
@@ -918,6 +922,7 @@ fn run_build_with_bep(
         reporter.clone(),
         env.get_relative_working_directory().clone(),
         &post_processor,
+        env.tracks_state_for_incrementality(),
     )
     .with_execution_phase(&execution_phase);
     // BuildTool.dumpSkyframeStateAfterBuild (--experimental_aquery_dump_after_build_format).
@@ -929,6 +934,26 @@ fn run_build_with_bep(
                 blaze_optdefs::misc::build_event_protocol_options::BuildEventProtocolOptions,
             >(options)
             .streaming_log_file_uploads,
+            // runtime.getBuildEventArtifactUploaderFactoryMap()
+            //     .select(besOptions.buildEventUploadStrategy).create(env)
+            //     .startUpload(LocalFileType.PERFORMANCE_LOG, /* inputSupplier= */ null)
+            // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:790 BuildTool.dumpSkyframeStateAfterBuild
+            start_streaming_upload: {
+                let factory = build_remote::command_build_event_artifact_uploader_factory(
+                    remote,
+                    options_or_default::<
+                        blaze_optdefs::misc::build_event_protocol_options::BuildEventProtocolOptions,
+                    >(options)
+                    .build_event_upload_strategy
+                    .as_deref(),
+                );
+                Box::new(move || {
+                    factory.create().start_upload(
+                        blaze_bep::buildeventstream::build_event::LocalFileType::PerformanceLog,
+                        None,
+                    )
+                })
+            },
         };
     let build_tool = build_tool.with_aquery_dump_after_build(&aquery_dump_after_build);
     // BuildTool.processRequest(request, validator, ...): RunCommand's TargetValidator.
@@ -1617,7 +1642,8 @@ impl ExecutionToolConstruction<'_> {
     /// `new ExecutionTool(env, request)`, and `init()`: `getExecutor()` creates the
     /// `BlazeExecutor` (here the prepared execution state, `check_execution_tool_created`).
     ///
-    /// PORT: skipped, ExecutionTool.shutdown and the executorCreated call of getExecutor notify ExecutorLifecycleListeners, whose only implementation at the pin, IncludeScanningModule, is not ported (include scanning stops with unported!).
+    /// The executor lifecycle listeners are IncludeScanningModule's, the only implementation at
+    /// the pin: see `RuntimeExecutionPhase::executor_created`.
     // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:171 ExecutionTool.<init>
     // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:239 ExecutionTool.init
     // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:216 ExecutionTool.getExecutor
@@ -1933,6 +1959,9 @@ struct RuntimeExecutionPhase {
     relative_working_directory: PathFragment,
     build_request_options: BuildRequestOptions,
     execution_options: ExecutionOptions,
+    /// `--experimental_include_scanning_parallelism` (IncludeScanningModule's
+    /// `IncludeScanningOptions`, a build command option).
+    include_scanning_parallelism: i32,
     /// `--experimental_extra_action_top_level_only` (`AnalysisOptions`).
     extra_action_top_level_only: bool,
     /// `--experimental_extra_action_filter` (`AnalysisOptions`).
@@ -1995,6 +2024,34 @@ struct RuntimeExecutionPhase {
 }
 
 impl RuntimeExecutionPhase {
+    /// `ExecutorLifecycleListener.executorCreated` of IncludeScanningModule's
+    /// `IncludeScannerLifecycleManager` (the only listener at the pin, added by the module's
+    /// `executorInit` for every build): the include scanning pool it configures, and its log line.
+    /// PORT: only the log line: the pools and the `IncludeScannerSupplier` belong to include
+    /// scanning (`blaze_rules::includescanning`), which is not ported yet.
+    // Java: com/google/devtools/build/lib/includescanning/IncludeScanningModule.java:325 IncludeScanningModule.IncludeScannerLifecycleManager.executorCreated
+    fn executor_created(&self) {
+        const CLASS: &str = "com.google.devtools.build.lib.includescanning.IncludeScanningModule$IncludeScannerLifecycleManager";
+        // useAsyncExecution(env): BuildRequestOptions.useAsyncExecution (virtual threads, no line).
+        if self.build_request_options.use_async_execution {
+            return;
+        }
+        let threads = self.include_scanning_parallelism;
+        if threads > 0 {
+            blaze_util::server_logger::info(
+                CLASS,
+                "executorCreated",
+                &format!("Include scanning configured to use a pool with {threads} threads"),
+            );
+        } else {
+            blaze_util::server_logger::info(
+                CLASS,
+                "executorCreated",
+                "Include scanning configured to use a direct executor",
+            );
+        }
+    }
+
     /// The `IncrementalPackageRoots` part of `ExecutionTool.prepareForExecution`: eagerly plants
     /// the symlinks to the single source root's entries, registers the roots on the event bus
     /// (they plant the external repositories as top-level targets finish their analysis) and
@@ -2500,7 +2557,6 @@ impl ExecutionPhase for RuntimeExecutionPhase {
         // (prepare_incremental_package_roots).
         // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:620 ExecutionTool.executeBuild
         // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:615 ExecutionTool.prepare
-        // PORT: skipped, ExecutionTool.logDeleteTreeFailure: logging only (Java log).
         // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:1011 ExecutionTool.getExecRoot
         let exec_root = state.config.exec_root.clone();
         let planted = exec_root.create_directory_and_parents().and_then(|_| {
@@ -2535,9 +2591,13 @@ impl ExecutionPhase for RuntimeExecutionPhase {
         // step writes to the server log or the console in between.
         // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:384 ExecutionTool.executeBuild
         state
-            .prepare_for_execution_phase(&*reporter, &|| {
-                skyframe_executor.detect_modified_output_files()
-            })
+            .prepare_for_execution_phase(
+                &*reporter,
+                &|| self.executor_created(),
+                &|modified_output_files| {
+                    skyframe_executor.detect_modified_output_files(modified_output_files)
+                },
+            )
             .map_err(|message| execution_tool_error(&message))?;
         set_salt_and_delete_actions_if_changed(skyframe_executor);
         // RemoteModule.executorInit's RemoteLeaseExtension, now that the evaluator and the action
@@ -3046,7 +3106,12 @@ impl ExecutionPhase for RuntimeExecutionPhase {
             .get_successful_targets()
             .map_or(0, |targets| targets.len())
             == analyzed_targets.len();
-        blaze_buildtool::buildtool::execution_tool::finalize_build(is_build_successful);
+        // A failure of the output service's finalizeBuild is thrown from the finally block of
+        // executeBuild, in place of the build's own failure.
+        state
+            .prepared
+            .finalize_build(&state.config, is_build_successful)
+            .map_err(output_service_finalize_build_error)?;
 
         if let Some(execution_error) = execution_error {
             return Err(execution_error);
@@ -3151,7 +3216,7 @@ impl ExecutionPhase for RuntimeExecutionPhase {
         error: Option<
             &blaze_sky_top::analysis_and_execution_phase_runner::AnalysisAndExecutionError,
         >,
-    ) {
+    ) -> Result<(), BuildToolError> {
         let state = skyframe_executor
             .get_execution()
             .expect("IllegalStateException: the executor was created without execution");
@@ -3199,8 +3264,11 @@ impl ExecutionPhase for RuntimeExecutionPhase {
         }
 
         // ExecutionTool.nonCatastrophicFinalizations
-        // PORT: skipped, env.recordLastExecutionTime() (only read by the Google-internal
-        // ExecutionTool logging).
+        // PORT: skipped, env.recordLastExecutionTime(): its range is read only by
+        // detectModifiedOutputFiles, to count the outputs modified during the previous build
+        // into ExecutionFinishedEvent.outputModifiedFilesDuringPreviousBuild, and no subscriber
+        // reads that field at the pin (MetricsCollector.onExecutionComplete reads the artifact
+        // metrics only; BuildSummaryStatsModule.executionPhaseFinish ignores the event).
         self.announce_leaving_dir_if_emacs(&state.config.exec_root);
         if build_completed {
             reporter.handle(&Event::progress("Building complete."));
@@ -3254,14 +3322,19 @@ impl ExecutionPhase for RuntimeExecutionPhase {
             );
         // Finalize the output service last if required, so that if we do throw an exception, we
         // know that all the other code has already run.
-        // informedOutputServiceToStartTheBuild: set by prepareForExecution (`start_build`), which
-        // every executing build ran.
+        // informedOutputServiceToStartTheBuild: set when prepareForExecution's startBuild
+        // returned (see `PreparedExecution::finalize_build`). Its AbruptExitException is thrown
+        // from the finally block of buildTargetsWithMergedAnalysisExecution, in place of the
+        // build's own failure.
         // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:575 ExecutionTool.nonCatastrophicFinalizations
         let is_build_successful = build_result
             .get_successful_targets()
             .map_or(0, |targets| targets.len())
             == analyzed_targets.len();
-        blaze_buildtool::buildtool::execution_tool::finalize_build(is_build_successful);
+        state
+            .prepared
+            .finalize_build(&state.config, is_build_successful)
+            .map_err(output_service_finalize_build_error)
     }
 }
 
@@ -3299,7 +3372,8 @@ fn count_test_actions<'a>(
 /// coverage hook (`get_coverage_report_artifacts`), where the event is posted.
 // Java: com/google/devtools/build/lib/buildtool/AnalysisAndExecutionPhaseRunner.java:291 AnalysisAndExecutionPhaseRunner.TopLevelTargetAnalysisWatcher
 // Java: com/google/devtools/build/lib/buildtool/AnalysisAndExecutionPhaseRunner.java:297 AnalysisAndExecutionPhaseRunner.TopLevelTargetAnalysisWatcher.<init>
-// PORT: skipped, see above: AnalysisAndExecutionPhaseRunner.TopLevelTargetAnalysisWatcher.handleKnownCoverageArtifacts
+// Java: com/google/devtools/build/lib/buildtool/AnalysisAndExecutionPhaseRunner.java:344 AnalysisAndExecutionPhaseRunner.TopLevelTargetAnalysisWatcher.handleKnownCoverageArtifacts
+// (ported where the event is posted: `remote.coverage_artifacts_known` in the coverage hook)
 struct TopLevelTargetAnalysisWatcher {
     remote: Option<Arc<build_remote::RemoteSupport>>,
     /// `request::getTopLevelArtifactContext`'s output groups.
@@ -3360,9 +3434,13 @@ impl blaze_sky_top::skyframe_build_view::SkymeldExecutionHooks for RuntimeExecut
         // configureResourceManager.
         if let Some(state) = skyframe_executor.get_execution() {
             state
-                .prepare_for_execution_phase(&*self.reporter, &|| {
-                    skyframe_executor.detect_modified_output_files()
-                })
+                .prepare_for_execution_phase(
+                    &*self.reporter,
+                    &|| self.executor_created(),
+                    &|modified_output_files| {
+                        skyframe_executor.detect_modified_output_files(modified_output_files)
+                    },
+                )
                 .map_err(|message| execution_tool_error(&message))?;
         }
         set_salt_and_delete_actions_if_changed(skyframe_executor);
@@ -4265,6 +4343,18 @@ mod tests {
 /// An `AbruptExitException` of `ExecutionTool` (its constructor or `prepareForExecution`) as the
 /// build's error.
 // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:999 BuildTool.processRequest
+/// The `AbruptExitException` of the output service's `finalizeBuild` (`EXECUTION_UNKNOWN`, the
+/// failure detail's exit code), as the build's error.
+// Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:578 ExecutionTool.nonCatastrophicFinalizations
+fn output_service_finalize_build_error(
+    e: blaze_exec::exec::spawn_strategy_registry::AbruptExitException,
+) -> BuildToolError {
+    BuildToolError::Exit(match e.exit_code {
+        Some(code) => blaze_query_engine::DetailedExitCode::of_exit_code(code, e.failure_detail),
+        None => blaze_query_engine::DetailedExitCode::of(e.failure_detail),
+    })
+}
+
 fn execution_tool_error(message: &str) -> BuildToolError {
     let failure_detail = crate::commands::query::execution_tool_failure_detail(message);
     BuildToolError::Exit(blaze_query_engine::DetailedExitCode::of_exit_code(

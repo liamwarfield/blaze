@@ -950,3 +950,105 @@ fn action_cache_can_be_null() {
         strings(&["hello", "hello/BUILD", "hello/x.txt"])
     );
 }
+
+/// The failure of a build refused by `handleSkyfocusVerificationSet`: exit 2, Skyfocus
+/// `NON_ACTIVE_DIRECTORIES_CHANGE`, Java's message naming `changed` (absolute paths, sorted).
+fn assert_refused(t: &mut BuildIntegrationTestCase, targets: &[&str], changed: &[&str]) {
+    t.clear_events();
+    let result = t.build_target(targets).clone();
+    assert_eq!(result.get_exit_code().get_numeric_exit_code(), 2);
+    let detail = result.get_failure_detail().expect("a failure detail");
+    match detail.category.as_ref() {
+        Some(blaze_protos::failure_details::failure_detail::Category::Skyfocus(s)) => assert_eq!(
+            s.code,
+            blaze_protos::failure_details::skyfocus::Code::NonActiveDirectoriesChange as i32
+        ),
+        other => panic!("not a Skyfocus failure: {other:?}"),
+    }
+    let workspace = t.get_workspace().display().to_string();
+    let mut expected = "Skyfocus detected changes outside of the active directories. These \
+                        files/directories must be added to the active directories.\n"
+        .to_owned();
+    for path in changed {
+        expected.push_str(&format!("{workspace}/{path}\n"));
+    }
+    assert_eq!(detail.message, expected);
+}
+
+// Review 2026-12-03 depres-skyfocus, P2-1: after a frontier violation every later command finds
+// the same difference and is refused until `clean`, as the oracle does
+// (`~/.cache/blaze/work/review-depres-skyfocus/run-sf2.sh`, records `out-oracle/sf2`: exit 0,
+// then 2, 2, 2, 2 naming only `pkg/x.txt` (an edit of `top/in.txt`, inside, and of `pkg/y.txt`,
+// outside the build, add nothing), then after `clean` exit 0 with "Focusing on").
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4136 SkyframeExecutor.handleChangedFiles
+#[test]
+fn frontier_violation_is_refused_until_clean() {
+    let mut t = set_up();
+    t.add_options(&["--experimental_active_directories=top,top/BUILD,top/in.txt"]);
+    t.write("pkg/BUILD", &["exports_files(['x.txt', 'y.txt'])"]);
+    t.write("pkg/x.txt", &["x"]);
+    t.write("pkg/y.txt", &["y"]);
+    t.write("top/in.txt", &["in"]);
+    t.write(
+        "top/BUILD",
+        &[r#"genrule(
+    name = "top",
+    srcs = ["in.txt", "//pkg:x.txt"],
+    outs = ["top.out"],
+    cmd = "cat $(SRCS) > $@",
+)"#],
+    );
+    build_target(&mut t, &["//top:top"]);
+    assert!(has_event(&t, "Focusing on"));
+    let focused = state(&t);
+    assert!(!focused.verification_set.is_empty());
+
+    t.write("pkg/x.txt", &["x", "x edit A"]);
+    for _ in 0..3 {
+        assert_refused(&mut t, &["//top:top"], &["pkg/x.txt"]);
+        // The kept graph and the Skyfocus state are as before the command.
+        assert_eq!(state(&t).active_directories, focused.active_directories);
+        assert_eq!(state(&t).verification_set, focused.verification_set);
+    }
+
+    t.write("top/in.txt", &["in", "in edit A"]);
+    assert_refused(&mut t, &["//top:top"], &["pkg/x.txt"]);
+
+    t.write("pkg/y.txt", &["y", "y edit A"]);
+    t.write("pkg/x.txt", &["x", "x edit A", "x edit B"]);
+    assert_refused(&mut t, &["//top:top"], &["pkg/x.txt"]);
+
+    t.run_command("clean", &[]);
+    build_target(&mut t, &["//top:top"]);
+    assert!(has_event(&t, "Focusing on"));
+    assert_contents(&t, "in\nin edit A\nx\nx edit A\nx edit B", "//top:top");
+}
+
+// docs/not-ported.md, 2026-12-04: `--experimental_skyfocus_dump_post_gc_stats` reports the JVM
+// heap (SkyframeExecutor.java:4700, :4787). Blaze accepts it, warns once and focuses as without
+// it; the metric lines of `--experimental_skyfocus_dump_keys` stay, the `Heap` line is left out.
+#[test]
+fn dump_post_gc_stats_warns_and_focuses() {
+    let mut t = set_up();
+    t.add_options(&[
+        "--experimental_active_directories=hello",
+        "--experimental_skyfocus_dump_post_gc_stats",
+        "--experimental_skyfocus_dump_keys=count",
+    ]);
+    t.write("hello/x.txt", &["x"]);
+    t.write("hello/BUILD", &[ONE_SRC]);
+    build_target(&mut t, &["//hello/..."]);
+    let warning = "--experimental_skyfocus_dump_post_gc_stats has no effect in Blaze: it reports \
+                   the JVM heap after a garbage collection";
+    assert_eq!(
+        t.events()
+            .iter()
+            .filter(|e| e.get_message() == warning)
+            .count(),
+        1
+    );
+    assert!(has_event(&t, "Focusing on"));
+    assert!(has_event(&t, "Node count: "));
+    assert!(!has_event(&t, "Heap: "));
+    assert!(state(&t).enabled);
+}

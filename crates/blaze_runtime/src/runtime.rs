@@ -504,7 +504,15 @@ impl BlazeRuntime {
             // Register the signal handler.
             let interrupted_server = rpc_server.clone();
             sigint_handler = Some(InterruptSignalHandler::new(move |_| {
-                // PORT: skipped, logging ("User interrupt").
+                // logger.atSevere().log("User interrupt"), in `run()` of the anonymous
+                // InterruptSignalHandler, BlazeRuntime$3 of the pinned server jar (javap).
+                // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:1246 BlazeRuntime.serverMain
+                blaze_util::server_logger::severe(
+                    "com.google.devtools.build.lib.runtime.BlazeRuntime$3",
+                    "run",
+                    "User interrupt",
+                    None,
+                );
                 interrupted_server.interrupt();
             }));
 

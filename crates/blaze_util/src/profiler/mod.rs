@@ -1,9 +1,10 @@
 //! Port of `com/google/devtools/build/lib/profiler` (the profiler that writes
 //! `command.profile.gz`; decisions.md 2026-11-19, profiling ruling (3)).
 //!
-//! `MemoryProfiler` is ported with the D15 process figures (`memory_profiler`). PORT: skipped,
-//! memory instrumentation: `profiler/memory` (the allocation tracker). Skipped, JVM only:
-//! `GoogleAutoProfilerUtils` (Google-internal logging) and the JVM heap and GC collectors of
+//! `MemoryProfiler` is ported with the D15 process figures (`memory_profiler`);
+//! `GoogleAutoProfilerUtils` (the "Spent <n> milliseconds doing ..." lines of `java.log`) is
+//! `google_auto_profiler_utils`. PORT: skipped, memory instrumentation: `profiler/memory` (the
+//! allocation tracker). Skipped, JVM only: the JVM heap and GC collectors of
 //! `CollectLocalResourceUsage`. `CollectLocalResourceUsage` itself needs the worker metrics, the
 //! resource manager and `/proc/meminfo` parsing of higher crates and lives in `blaze_runtime`.
 
@@ -13,6 +14,7 @@
 
 pub mod auto_profiler;
 pub mod counter_series;
+pub mod google_auto_profiler_utils;
 pub mod java_hash_order;
 pub mod json_profile;
 pub mod json_trace_file_writer;

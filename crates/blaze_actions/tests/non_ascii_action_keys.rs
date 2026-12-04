@@ -520,7 +520,7 @@ fn compressed_file_write_contents_bytes() {
         assert_eq!(action.is_compressed(), compressed, "{name}");
         use blaze_actions::analysis::actions::abstract_file_write_action::AbstractFileWriteAction;
         let out = action
-            .new_deterministic_writer()
+            .new_deterministic_writer(None)
             .unwrap()
             .get_bytes()
             .unwrap();

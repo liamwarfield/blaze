@@ -46,7 +46,6 @@ use blaze_optdefs::misc::repository_options::RepositoryOptions;
 use blaze_options::{Options, OptionsParser};
 use blaze_packages::package::Package;
 use blaze_packages::target::Target;
-use blaze_sky_analysis::producers::errors::ConfiguredTargetFunctionException;
 use blaze_sky_loading::directories::LoadingDirectories;
 use blaze_sky_loading::package_function::{PackageKey, PackageValue, SkyframePackageLocator};
 use blaze_sky_loading::package_manager::{
@@ -169,10 +168,10 @@ struct ConfigurationState {
 // PORT: skipped, returns null in Bazel (no .bzl inlining): SkyframeExecutor.getBzlLoadFunctionForInliningPackageAndWorkspaceNodes
 // PORT: skipped, checks that the server reuses one executor; Blaze builds one per command: SkyframeExecutor.setActive SkyframeExecutor.checkActive
 // PORT: skipped, the only output service besides the default is the remote one, rejected loudly (crate::unported_options): SkyframeExecutor.setOutputService
-// PORT: skipped, no caller at the pin: SkyframeExecutor.wasAnalysisCacheCleared SkyframeExecutor.clearLoadedPackages SkyframeExecutor.getUpdatedSkyFunctionsSemaphore SkyframeExecutor.hasDiffAwareness
+// PORT: skipped, no caller at the pin: SkyframeExecutor.wasAnalysisCacheCleared SkyframeExecutor.clearLoadedPackages SkyframeExecutor.hasDiffAwareness
+// PORT: not ported yet (pending root, 2026-12-04; see blaze_sky_analysis configured_target_function.rs): the CPU-bound semaphore, which `sync` resets per command: SkyframeExecutor.getUpdatedSkyFunctionsSemaphore
 // PORT: skipped, only caller is IncludeScanningModule (C++ include scanning), which Bazel does not enable: SkyframeExecutor.evaluateSkyKeyForExecutionSetup
 // PORT: skipped, Blaze has no SkyframeBuildView object; its functions take the executor: SkyframeExecutor.BuildViewProvider.getSkyframeBuildView SkyframeExecutor.getSkyframeBuildView
-// PORT: skipped, Blaze has one strategy, SINGLE_GLOBS_HYBRID (Bazel never sets globUnderSingleDep); NON_SKYFRAME under --notrack_incremental_state globs through GLOBS nodes too (package_function.rs PORT - skipped lines): SkyframeExecutor.getGlobbingStrategy
 // PORT: skipped, returns null in Bazel: SkyframeExecutor.getForcedSingleSourceRootIfNoExecrootSymlinkCreation
 // PORT: skipped, Blaze injects precomputed values with Evaluator::inject: SkyframeExecutor.injectable
 // PORT: skipped, only a remote output checker initializes the tracker (remote output service, rejected loudly; artifact_function.rs note): SkyframeExecutor.getConsumedArtifactsTracker SkyframeExecutor.initializeConsumedArtifactsTracker SkyframeExecutor.getEphemeralCheckIfOutputConsumed
@@ -481,6 +480,19 @@ impl SkyframeExecutor {
         );
         let repo_contents_cache_path = repository_functions.repo_contents_cache_path.clone();
         loading_config.repo_contents_cache_path = repo_contents_cache_path.clone();
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2999 SkyframeExecutor.sync
+        // (cpuBoundSemaphore.set(getUpdatedSkyFunctionsSemaphore(options))): one instance per
+        // command, shared by PACKAGE, EVAL_MACRO (SkyframeExecutor.java:835, :841) and
+        // CONFIGURED_TARGET (the analysis services below).
+        let cpu_bound_semaphore = get_updated_sky_functions_semaphore(options);
+        loading_config.cpu_bound_semaphore = cpu_bound_semaphore.clone();
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:833 SkyframeExecutor.skyFunctions
+        // (PackageFunction.builder().setGlobbingStrategy(getGlobbingStrategy())).
+        loading_config.globbing_strategy = get_globbing_strategy(
+            incremental
+                .as_ref()
+                .is_none_or(|i| i.state.tracks_state_for_incrementality()),
+        );
         // Java: syncPackageLoading(packageOptions, ...): the package path, the deleted packages
         // and --show_loading_progress, then (below) the precomputed values of
         // preparePackageLoading.
@@ -566,6 +578,7 @@ impl SkyframeExecutor {
         builder = register_target_pattern_phase_functions(builder);
         // `dump --skyframe=value` printer of TARGET_PATTERN_PHASE.
         crate::target_pattern_phase::register_debug_print();
+        crate::action_lookup_conflict_finding_function::register_debug_print();
         // Java: ProjectFilesLookupFunction (SkyFunctions.PROJECT_FILES_LOOKUP) and
         // ProjectFunction (SkyFunctions.PROJECT).
         builder = crate::project::register(builder);
@@ -622,6 +635,8 @@ impl SkyframeExecutor {
                 extra_action_filter: parking_lot::RwLock::new(None),
                 base_target_prerequisites_supplier: std::sync::OnceLock::new(),
                 prerequisite_packages: std::sync::OnceLock::new(),
+                // The command's semaphore (above).
+                cpu_bound_semaphore: cpu_bound_semaphore.clone(),
             });
             let platforms: SharedPlatformValueProvider = Arc::new(
                 blaze_sky_analysis::platform::PlatformFunction::new(services.clone()),
@@ -824,7 +839,11 @@ impl SkyframeExecutor {
                     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4170 SkyframeExecutor.handleSkyfocusVerificationSet
                     if let Some(message) = skyfocus.violation.take() {
                         drop(skyfocus);
-                        drop(evaluator);
+                        // The exception leaves Java's evaluator and skyfocusState as they were
+                        // (nothing was invalidated): the graph is given back as an executor's
+                        // drop gives it back, so the next command finds the same difference and
+                        // refuses again, until `clean` (review 2026-12-03 depres-skyfocus, P2-1).
+                        handle.state().clone().put_back(handle, evaluator);
                         return Err(SkyframeExecutorCreationError::Skyfocus(message));
                     }
                 }
@@ -1056,18 +1075,24 @@ impl SkyframeExecutor {
     /// outputService.getOutputChecker(), fsvcThreads)` of `ExecutionTool.prepareForExecution`
     /// (see [`crate::incremental::SkyframeIncrementalState::detect_modified_output_files`]).
     // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:305 ExecutionTool.prepareForExecution
-    pub fn detect_modified_output_files(&self) {
+    pub fn detect_modified_output_files(&self, modified_output_files: &blaze_vfs::ModifiedFileSet) {
         let Some(handle) = &self.incremental else {
             return;
         };
         let output_checker = self
             .get_execution()
             .and_then(|state| state.config.remote.output_checker.clone());
+        // outputService.getBatchStatter() (and its XattrProvider): a module's output service.
+        let output_service = self
+            .get_execution()
+            .and_then(|state| state.config.remote.output_service.clone());
         handle.command().state.detect_modified_output_files(
             self.get_evaluator(),
             handle.command(),
             &self.options,
+            modified_output_files,
             output_checker.as_deref(),
+            output_service.as_deref(),
         );
     }
 
@@ -1274,7 +1299,12 @@ impl SkyframeExecutor {
         &self,
         event_handler: Arc<dyn ExtendedEventHandler>,
     ) -> Result<Vec<blaze_actions::Artifact>, Interrupted> {
-        // PORT: skipped, profiling ("SkyframeExecutor.getWorkspaceStatusArtifact").
+        // Java: com/google/devtools/build/lib/profiler/Profiler.java:864 Profiler.profile
+        let _c = blaze_util::profiler::Profiler::instance().profile(
+            blaze_util::profiler::ProfilerTask::INFO,
+            "SkyframeExecutor.getWorkspaceStatusArtifact",
+        );
+        // Should already be present, unless the user didn't request any targets for analysis.
         let key = blaze_analysis::analysis_services::WorkspaceStatusKey;
         let result = self.evaluate(
             &[SkyKey::new(key)],
@@ -2203,15 +2233,12 @@ impl TopLevelActionConflictReport {
             .get_error(&SkyKey::new(self.key(k)))
             .unwrap_or_else(|| panic!("NullPointerException: no error for {:?}", k));
         // `e instanceof ActionConflictException`. A conflict inside one target reaches the
-        // top-level key as the cause of ConfiguredTargetFunction's UnreportedException.
+        // top-level key as the cause of ConfiguredTargetFunction's UnreportedException; one in an
+        // aspect as the cause of AspectFunction's or ToplevelStarlarkAspectFunction's exception
+        // (the errored child whose exception the conflict-finding node took).
         error_info
             .get_exception()
-            .and_then(|e| {
-                e.downcast_ref::<ActionConflictException>().or_else(|| {
-                    e.downcast_ref::<ConfiguredTargetFunctionException>()
-                        .and_then(|e| e.as_action_conflict())
-                })
-            })
+            .and_then(|e| crate::skyframe_error_processor::action_conflict_of(&**e))
             .cloned()
     }
 }
@@ -2717,6 +2744,46 @@ impl blaze_actions::actions::artifact_factory::PackageRootLookup for DonePackage
 /// The `--action_env` variables in order: `name=value` sets, `name` inherits (`None`), `=name`
 /// removes.
 // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3071 SkyframeExecutor.getActionEnvFromOptions
+/// The globbing strategy of PACKAGE: SINGLE_GLOBS_HYBRID when the executor tracks state for
+/// incrementality (`globUnderSingleDep` is always true at the pin, so MULTIPLE_GLOB_HYBRID is
+/// never chosen), NON_SKYFRAME otherwise (`--notrack_incremental_state`). An executor without
+/// the server's incremental state (test harnesses) tracks it: Java's `trackIncrementalState`
+/// starts true.
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1261 SkyframeExecutor.getGlobbingStrategy
+fn get_globbing_strategy(
+    tracks_state_for_incrementality: bool,
+) -> blaze_sky_loading::package_function::GlobbingStrategy {
+    if tracks_state_for_incrementality {
+        // globUnderSingleDep ? SINGLE_GLOBS_HYBRID : MULTIPLE_GLOB_HYBRID
+        return blaze_sky_loading::package_function::GlobbingStrategy::SingleGlobsHybrid;
+    }
+    blaze_sky_loading::package_function::GlobbingStrategy::NonSkyframe
+}
+
+/// Determines the updated `cpuBoundSemaphore` from the provided options: a semaphore of
+/// `--experimental_oom_sensitive_skyfunctions_semaphore_size` permits, none when it is 0, and
+/// the executor's initial one (`new Semaphore(DEFAULT_SEMAPHORE_SIZE)`, the available
+/// processors) when the command has no `AnalysisOptions`.
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3022 SkyframeExecutor.getUpdatedSkyFunctionsSemaphore
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:472 SkyframeExecutor.DEFAULT_SEMAPHORE_SIZE
+fn get_updated_sky_functions_semaphore(
+    options: &OptionsParser,
+) -> Option<Arc<blaze_util::semaphore::Semaphore>> {
+    let Some(analysis_options) =
+        options.get_options::<blaze_optdefs::command::analysis_options::AnalysisOptions>()
+    else {
+        // Leaves as-is.
+        return Some(Arc::new(blaze_util::semaphore::Semaphore::new(
+            blaze_optdefs::common::local_host_capacity::available_processors(),
+        )));
+    };
+    let new_size = analysis_options.oom_sensitive_sky_functions_semaphore_size;
+    if new_size == 0 {
+        return None;
+    }
+    Some(Arc::new(blaze_util::semaphore::Semaphore::new(new_size)))
+}
+
 fn get_action_env_from_options(
     opt: Option<&blaze_optdefs::fragment::core_options::CoreOptions>,
 ) -> indexmap::IndexMap<String, Option<String>> {

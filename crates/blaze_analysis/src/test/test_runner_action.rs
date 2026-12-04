@@ -833,16 +833,3 @@ impl CommandAction for TestRunnerAction {
         expanded_args_from_action(self)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    // Ports of src/test/java/com/google/devtools/build/lib/analysis/test/TestRunnerActionTest.java
-    // need a configured test target.
-    #[test]
-    #[ignore = "needs analysis of a cc_test (TestRunnerActionTest)"]
-    fn test_runner_action_key_matches_oracle() {}
-
-    #[test]
-    #[ignore = "needs analysis of a sharded test (TestActionBuilderTest.testShardedTestOutputs)"]
-    fn test_sharded_test_outputs() {}
-}

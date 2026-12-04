@@ -286,6 +286,10 @@ fn binding_name(e: &crate::Error) -> Option<(String, bool)> { // BLAZE PATCH 008
         if rest.starts_with(" got value of type ") { // BLAZE PATCH 0082
             return Some((param.to_owned(), true)); // BLAZE PATCH 0082
         } // BLAZE PATCH 0082
+        // A parameter disabled by a flag, given by name (patch 0094).
+        if rest.starts_with(" is ") { // BLAZE PATCH 0094
+            return Some((param.to_owned(), false)); // BLAZE PATCH 0094
+        } // BLAZE PATCH 0094
     } // BLAZE PATCH 0082
     let rest = text.strip_suffix('\'').unwrap_or(&text); // BLAZE PATCH 0082
     let rest = match rest.find(" got ") { // BLAZE PATCH 0082

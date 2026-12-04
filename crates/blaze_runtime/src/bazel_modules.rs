@@ -503,7 +503,7 @@ impl BlazeModule for BazelDiffAwarenessModule {
 /// RemoteModule provides distributed cache and remote execution for Bazel.
 /// PORT: not ported (serverInit's "remote" build event artifact uploader factory and repository
 /// remote helpers factory; globalInit, getFileSystemForBuildArtifacts, workspaceInit,
-/// beforeCommand, the afterAnalysis hooks, afterCommand, registerSpawnStrategies,
+/// the afterAnalysis hooks, afterCommand, registerSpawnStrategies,
 /// registerActionContexts, executorInit, getOutputService). The module only acts when a disk
 /// cache, remote cache, remote executor, remote output service or remote downloader is
 /// requested, and each of those fails loudly (`crate::unported_options` and
@@ -545,6 +545,17 @@ impl BlazeModule for RemoteModule {
     // Java: com/google/devtools/build/lib/remote/RemoteModule.java:1341 RemoteModule.getCommonCommandOptions
     fn get_common_command_options(&self) -> Vec<OptionsClassRef> {
         vec![RemoteOptions::class(), AuthAndTLSOptions::class()]
+    }
+
+    /// In the dispatcher's loop over the modules, in this module's place: its events (the
+    /// "Invocation ID" line) go to the stored handler that is replayed once the UI is set up,
+    /// and a crash here comes before the command's output is set up.
+    // Java: com/google/devtools/build/lib/remote/RemoteModule.java:403 RemoteModule.beforeCommand
+    fn before_command(
+        &self,
+        env: &mut CommandEnvironment,
+    ) -> Result<(), crate::module::AbruptExitException> {
+        crate::commands::build::build_remote::dispatcher_before_command(env)
     }
 }
 

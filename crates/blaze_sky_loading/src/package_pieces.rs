@@ -527,6 +527,9 @@ pub fn macro_instance_function(
 // Java: com/google/devtools/build/lib/skyframe/EvalMacroFunction.java:63 EvalMacroFunction
 pub struct EvalMacroFunction {
     pub package_factory: Arc<PackageFactory>,
+    /// Java `cpuBoundSemaphore` (the same one PACKAGE gets).
+    // Java: com/google/devtools/build/lib/skyframe/EvalMacroFunction.java:63 EvalMacroFunction.<init>
+    pub cpu_bound_semaphore: Option<Arc<blaze_util::semaphore::Semaphore>>,
 }
 
 impl EvalMacroFunction {
@@ -599,6 +602,7 @@ impl EvalMacroFunction {
             key.get_parent_identifier().clone(),
             &semantics,
             package_declarations_value.main_repository_mapping.clone(),
+            self.cpu_bound_semaphore.clone(),
             existing_rules_map_for_finalizer,
         );
         match non_finalizer_package_pieces_value {

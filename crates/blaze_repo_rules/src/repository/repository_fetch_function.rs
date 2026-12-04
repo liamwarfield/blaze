@@ -397,7 +397,12 @@ impl RepositoryFetchFunction {
             }));
         }
 
-        // PORT: skipped, profiling (ProfilerTask.REPOSITORY_FETCH).
+        // try (SilentCloseable c =
+        //     Profiler.instance().profile(ProfilerTask.REPOSITORY_FETCH, repositoryName.toString()))
+        let _fetching = blaze_util::profiler::Profiler::instance().profile(
+            blaze_util::profiler::ProfilerTask::REPOSITORY_FETCH,
+            &repository_name.to_string(),
+        );
         let repo_root = get_external_repository_directory(self.directories())
             .get_relative_str(repository_name.get_name());
 
@@ -1034,7 +1039,14 @@ impl RepositoryFetchFunction {
                 // This rule is mainly executed for its side effect. Nevertheless, the return
                 // value is of importance, as it provides information on how the call has to be
                 // modified to be a reproducible rule.
-                // PORT: skipped, profiling (ProfilerTask.STARLARK_REPOSITORY_FN).
+                // try (SilentCloseable c = Profiler.instance().profile(
+                //     ProfilerTask.STARLARK_REPOSITORY_FN, repoDefinition::name))
+                // around the call. PORT: the span also covers building the `repository_ctx`
+                // value, which call_implementation does on the thread that calls the function.
+                let _calling = blaze_util::profiler::Profiler::instance().profile(
+                    blaze_util::profiler::ProfilerTask::STARLARK_REPOSITORY_FN,
+                    &repo_definition.name,
+                );
                 let ctx_name = repo_definition.name.clone();
                 let ctx_os = context.base.get_os();
                 let ctx_identifying_string = context.base.identifying_string_for_logging.clone();

@@ -1183,6 +1183,21 @@ impl ConfiguredTargetView for SkyframeConfiguredTargetView {
         self.configured_target.get_original_label()
     }
 
+    /// The view of `AliasConfiguredTarget.getActual()`, with this view's configuration mnemonic
+    /// (the alias and the target it points to share the configuration).
+    // Java: com/google/devtools/build/lib/rules/AliasConfiguredTarget.java:230 AliasConfiguredTarget.getActual
+    fn get_actual(&self) -> Option<Arc<dyn ConfiguredTargetView>> {
+        if !matches!(self.configured_target, ConfiguredTarget::Alias(_)) {
+            return None;
+        }
+        Some(Arc::new(SkyframeConfiguredTargetView {
+            configured_target: self.configured_target.get_actual(),
+            transitive_packages: None,
+            configuration_mnemonic: self.configuration_mnemonic.clone(),
+            location: None,
+        }))
+    }
+
     // Java: com/google/devtools/build/lib/analysis/configuredtargets/AbstractConfiguredTarget.java:55 AbstractConfiguredTarget.getConfigurationChecksum
     fn get_configuration_checksum(&self) -> Option<String> {
         self.configured_target.get_configuration_checksum()

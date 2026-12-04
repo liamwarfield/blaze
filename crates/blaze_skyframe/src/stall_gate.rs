@@ -41,6 +41,9 @@ pub struct StallGate {
     /// Test hook: this gate's watchdog (see `Run::stall_until_go_ahead`).
     #[cfg(test)]
     pub(crate) watchdog_for_testing: Mutex<Option<Duration>>,
+    /// Test hook: the quiescence release is not made (the state the watchdog guards against).
+    #[cfg(test)]
+    pub(crate) release_disabled_for_testing: std::sync::atomic::AtomicBool,
 }
 
 impl StallGate {
@@ -53,6 +56,8 @@ impl StallGate {
             cv: Condvar::new(),
             #[cfg(test)]
             watchdog_for_testing: Mutex::new(None),
+            #[cfg(test)]
+            release_disabled_for_testing: std::sync::atomic::AtomicBool::new(false),
         })
     }
 

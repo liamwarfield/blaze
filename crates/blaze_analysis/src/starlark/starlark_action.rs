@@ -66,9 +66,10 @@ const SUBSTITUTIONS: &str = "substitutions";
 fn api_error(e: ActionApiError) -> starlark::Error {
     match e {
         ActionApiError::Eval(message) => errorf(message),
-        ActionApiError::Interrupted(_) => {
-            blaze_util::unported!("InterruptedException thrown by an ActionApi getter")
-        }
+        // Java propagates the getter's InterruptedException out of the evaluation. starlark-rust
+        // has no such error: the evaluation stops as a cancelled one (blaze_starlark
+        // `EvalErrorKind::Cancelled`), which `evalRule` propagates as the interruption.
+        ActionApiError::Interrupted(_) => errorf("Evaluation cancelled"),
     }
 }
 

@@ -77,14 +77,16 @@ impl blaze_util::java_hash_map::JavaHashKey for JavaPath {
 
     // Java: com/google/devtools/build/lib/vfs/Path.java:237 Path.compareTo
     fn compare_comparable(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        if !std::ptr::addr_eq(
-            std::sync::Arc::as_ptr(self.0.get_file_system()),
-            std::sync::Arc::as_ptr(other.0.get_file_system()),
-        ) {
-            blaze_util::unported!(
-                "Path.compareTo",
-                "paths of two file systems are ordered by the file systems' identity hash codes"
-            );
+        // If they are on different file systems, the file system decides the ordering: Java
+        // compares `System.identityHashCode` of the two, a value fixed for the object's life
+        // but not by the program; here the address of the file system, fixed for its life.
+        let this_file_system = std::sync::Arc::as_ptr(self.0.get_file_system()) as *const ();
+        let other_file_system = std::sync::Arc::as_ptr(other.0.get_file_system()) as *const ();
+        if !std::ptr::eq(this_file_system, other_file_system) {
+            let ordering = (this_file_system as usize).cmp(&(other_file_system as usize));
+            if ordering != std::cmp::Ordering::Equal {
+                return Some(ordering);
+            }
         }
         Some(
             self.0
@@ -1225,9 +1227,9 @@ impl RemoteExecutionService {
             .as_ref()
             .expect("NullPointerException: combinedCache can't be null");
 
-        // PORT: the output service is not ported: `hasBazelOutputService` is false, here and in
-        // `should_download`, and the branches for it are left out. Java takes the
-        // `RemoteActionFileSystem` of the spawn here; see `inject_remote_file`.
+        // Java takes the `RemoteActionFileSystem` of the spawn here (without a
+        // BazelOutputService); see `inject_remote_file`.
+        let has_bazel_output_service = self.bazel_output_service.is_some();
 
         let progress_status_listener = RemoteExecutionService::progress_status_listener(action);
         let mut context: RemoteActionExecutionContext<'_> =
@@ -1309,14 +1311,20 @@ impl RemoteExecutionService {
                 ));
                 download_files.push(Some(file));
             } else {
-                self.inject_remote_file(
-                    action,
-                    file.path().as_fragment(),
-                    DigestUtil::to_binary_digest(file.digest()),
-                    file.digest().size_bytes,
-                    expiration_time,
-                    is_in_memory_output_file,
-                )?;
+                if has_bazel_output_service {
+                    // downloadsBuilder.add(immediateFuture(file)): staged below.
+                    downloads_builder.push(Box::pin(std::future::ready(Ok(()))));
+                    download_files.push(Some(file));
+                } else {
+                    self.inject_remote_file(
+                        action,
+                        file.path().as_fragment(),
+                        DigestUtil::to_binary_digest(file.digest()),
+                        file.digest().size_bytes,
+                        expiration_time,
+                        is_in_memory_output_file,
+                    )?;
+                }
 
                 if is_in_memory_output_file {
                     let in_memory_output_path =
@@ -1384,6 +1392,10 @@ impl RemoteExecutionService {
                         remote_path_resolver,
                     ));
                     download_files.push(Some(file));
+                } else if has_bazel_output_service {
+                    // downloadsBuilder.add(immediateFuture(file)): staged below.
+                    downloads_builder.push(Box::pin(std::future::ready(Ok(()))));
+                    download_files.push(Some(file));
                 } else {
                     self.inject_remote_file(
                         action,
@@ -1443,12 +1455,21 @@ impl RemoteExecutionService {
             }
         }
 
-        self.move_outputs_to_final_location(
-            finished_downloads
+        if let Some(bazel_output_service) = &self.bazel_output_service {
+            // TODO(chiwang): Stage directories directly
+            let files: Vec<(Path, Digest)> = finished_downloads
                 .iter()
-                .map(|output_file| output_file.path()),
-            &real_to_tmp_path,
-        )?;
+                .map(|file| (file.path().clone(), file.digest().clone()))
+                .collect();
+            bazel_output_service.stage_artifacts(&files)?;
+        } else {
+            self.move_outputs_to_final_location(
+                finished_downloads
+                    .iter()
+                    .map(|output_file| output_file.path()),
+                &real_to_tmp_path,
+            )?;
+        }
 
         let mut symlinks_in_directories: Vec<&SymlinkMetadata> = Vec::new();
         for (_, directory) in metadata.directories() {
@@ -1746,8 +1767,9 @@ impl RemoteExecutionService {
         exec_path: &PathFragment,
         tree_root_exec_path: Option<&PathFragment>,
     ) -> bool {
-        // PORT: the output service is not ported, so `outputService instanceof
-        // BazelOutputService` is false.
+        if self.bazel_output_service.is_some() {
+            return false;
+        }
 
         // In case the action failed, download all outputs. It might be helpful for debugging and
         // there is no point in injecting output metadata of a failed action.

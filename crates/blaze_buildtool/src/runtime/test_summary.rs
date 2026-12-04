@@ -11,7 +11,7 @@ use blaze_events::{Mode, Postable};
 use blaze_protos::blaze::test_case::{Status as TestCaseStatus, Type as TestCaseType};
 use blaze_protos::blaze::{BlazeTestStatus, FailedTestCasesStatus, TestCase};
 use blaze_sky_exec::analysis_seam::TestParams;
-use blaze_util::{check_state, unported};
+use blaze_util::check_state;
 use blaze_vfs::Path;
 
 use crate::buildtool::build_result::{
@@ -739,9 +739,41 @@ impl TestSummary {
         }
     }
 
+    /// This summary as the build event it is in Java (`TestSummary implements
+    /// BuildEventWithOrderConstraint`): the values its `asStreamProto` reads.
+    // Java: com/google/devtools/build/lib/runtime/TestSummary.java:63 TestSummary
+    pub fn to_build_event(&self) -> blaze_bep::runtime::test_summary_event::TestSummaryEvent {
+        let test_params = get_test_params(self.get_target());
+        blaze_bep::runtime::test_summary_event::TestSummaryEvent {
+            label: self.get_label(),
+            configuration_checksum: self
+                .get_target()
+                .get_configuration_checksum()
+                .unwrap_or_else(|| panic!("NullPointerException: configuration checksum")),
+            status: self.get_status(),
+            num_cached: self.get_num_cached(),
+            total_runs: self.total_runs(),
+            num_attempts: self.get_num_attempts(),
+            runs: test_params.runs,
+            shards: test_params.shards,
+            first_start_time_millis: self.get_first_start_time_millis(),
+            last_stop_time_millis: self.get_last_stop_time_millis(),
+            total_run_duration_millis: self.get_total_run_duration_millis(),
+            passed_logs: self.get_passed_logs().to_vec(),
+            failed_logs: self.get_failed_logs().to_vec(),
+        }
+    }
+
     // Java: com/google/devtools/build/lib/runtime/TestSummary.java:661 TestSummary.asStreamProto
-    pub fn as_stream_proto(&self) -> ! {
-        unported!("TestSummary.asStreamProto")
+    pub fn as_stream_proto(
+        &self,
+        converters: &dyn blaze_bep::buildeventstream::build_event_context::BuildEventContext,
+    ) -> Result<
+        blaze_protos::build_event_stream::BuildEvent,
+        blaze_bep::buildeventstream::build_event::Interrupted,
+    > {
+        use blaze_bep::buildeventstream::build_event::BuildEvent;
+        self.to_build_event().as_stream_proto(converters)
     }
 }
 

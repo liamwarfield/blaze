@@ -1,0 +1,119 @@
+%s	[ab]
+%S	[AB]
+x%sy%sz%s	[xabyCdze]
+%2$s	[Cd]
+%2$s-%1$s	[Cd-ab]
+%<s	MissingFormatArgumentException: Format specifier '%<s'
+%s%<s	[abab]
+%5s|	[   ab|]
+%-5s|	[ab   |]
+%.1s|	[a|]
+%5.1s|	[    a|]
+%-5.1s|	[a    |]
+%-s	MissingFormatWidthException: %-s
+%#s	FormatFlagsConversionMismatchException: Conversion = s, Flags = #
+%+s	FormatFlagsConversionMismatchException: Conversion = s, Flags = +
+%0s	FormatFlagsConversionMismatchException: Conversion = s, Flags = 0
+% s	FormatFlagsConversionMismatchException: Conversion = s, Flags =  
+%,s	FormatFlagsConversionMismatchException: Conversion = s, Flags = ,
+%(s	FormatFlagsConversionMismatchException: Conversion = s, Flags = (
+%b	[true]
+%B	[TRUE]
+%5b|	[ true|]
+%h	[c21]
+%H	[C21]
+%c	IllegalFormatConversionException: c != java.lang.String
+%d	IllegalFormatConversionException: d != java.lang.String
+%x	IllegalFormatConversionException: x != java.lang.String
+%f	IllegalFormatConversionException: f != java.lang.String
+%e	IllegalFormatConversionException: e != java.lang.String
+%g	IllegalFormatConversionException: g != java.lang.String
+%a	IllegalFormatConversionException: a != java.lang.String
+%o	IllegalFormatConversionException: o != java.lang.String
+%tY	IllegalFormatConversionException: Y != java.lang.String
+%TY	IllegalFormatConversionException: Y != java.lang.String
+%%	[%]
+%5%|	[    %|]
+%-5%|	[%    |]
+%.2%	IllegalFormatPrecisionException: 2
+%n	[\n]
+%5n	IllegalFormatWidthException: 5
+%q	UnknownFormatConversionException: Conversion = 'q'
+%	UnknownFormatConversionException: Conversion = '%'
+%4$s	MissingFormatArgumentException: Format specifier '%4$s'
+%0$s	IllegalFormatArgumentIndexException: Illegal format argument index = 0
+%10$s	MissingFormatArgumentException: Format specifier '%10$s'
+%1$-4s|	[ab  |]
+%3$S	[E]
+%-#s	MissingFormatWidthException: %-#s
+%bx%s	[truexCd]
+%+ X	IllegalFormatFlagsException: Flags = '^+ '
+%-0d	MissingFormatWidthException: %-0d
+%05s	FormatFlagsConversionMismatchException: Conversion = s, Flags = 0
+%00s	DuplicateFormatFlagsException: Flags = '0'
+%T	UnknownFormatConversionException: Conversion = 'T'
+%t5	UnknownFormatConversionException: Conversion = 't'
+%5	UnknownFormatConversionException: Conversion = '5'
+%.s	UnknownFormatConversionException: Conversion = '.'
+%<%	IllegalFormatFlagsException: Flags = '<'
+%99999999999$s	IllegalFormatArgumentIndexException: Format argument index: (not representable as int)
+%99999999999s	IllegalFormatWidthException: -2147483648
+%.99999999999s	IllegalFormatPrecisionException: -2147483648
+%X	IllegalFormatConversionException: x != java.lang.String
+%C	IllegalFormatConversionException: c != java.lang.String
+%E	IllegalFormatConversionException: e != java.lang.String
+%-c	MissingFormatWidthException: %-c
+%.2c	IllegalFormatPrecisionException: 2
+%#x	IllegalFormatConversionException: x != java.lang.String
+%,d	IllegalFormatConversionException: d != java.lang.String
+%-d	MissingFormatWidthException: %-d
+%tq	UnknownFormatConversionException: Conversion = 'tq'
+%.1tY	IllegalFormatPrecisionException: 1
+%-tY	MissingFormatWidthException: %-tY
+%#tY	FormatFlagsConversionMismatchException: Conversion = Y, Flags = #
+%#b	FormatFlagsConversionMismatchException: Conversion = b, Flags = #
+%#h	FormatFlagsConversionMismatchException: Conversion = h, Flags = #
+%2$s%<S	[CdCD]
+%<s%s	MissingFormatArgumentException: Format specifier '%<s'
+%s%2$s%s	[abCdCd]
+%b%<b	[truetrue]
+%-%	MissingFormatWidthException: %-%
+%-n	IllegalFormatFlagsException: Flags = '-'
+%,%	IllegalFormatFlagsException: Flags = ','
+%(d	IllegalFormatConversionException: d != java.lang.String
+%-5S|	[AB   |]
+%.1S|	[A|]
+%x%q	UnknownFormatConversionException: Conversion = 'q'
+%3$s%4$s%q	UnknownFormatConversionException: Conversion = 'q'
+%s%s%s%s	MissingFormatArgumentException: Format specifier '%s'
+%-+s	MissingFormatWidthException: %-+s
+%+-s	MissingFormatWidthException: %-+s
+%--s	DuplicateFormatFlagsException: Flags = '-'
+% +d	IllegalFormatFlagsException: Flags = '+ '
+%.1%	IllegalFormatPrecisionException: 1
+%-<s	MissingFormatWidthException: %-<s
+%-<5s|	MissingFormatArgumentException: Format specifier '%-<5s'
+%#5.0s|	FormatFlagsConversionMismatchException: Conversion = s, Flags = #
+%,5s	FormatFlagsConversionMismatchException: Conversion = s, Flags = ,
+%tH%n	IllegalFormatConversionException: H != java.lang.String
+%Tz	IllegalFormatConversionException: z != java.lang.String
+%2$-3.1S|	[C  |]
+%0d	MissingFormatWidthException: %0d
+%-05d	IllegalFormatFlagsException: Flags = '-0'
+%5c	IllegalFormatConversionException: c != java.lang.String
+%5x	IllegalFormatConversionException: x != java.lang.String
+%,x	FormatFlagsConversionMismatchException: Conversion = x, Flags = ,
+%#o	IllegalFormatConversionException: o != java.lang.String
+%(x	IllegalFormatConversionException: x != java.lang.String
+%+ e	IllegalFormatFlagsException: Flags = '+ '
+%0e	MissingFormatWidthException: %0e
+%, e	FormatFlagsConversionMismatchException: Conversion = e, Flags = ,
+%-e	MissingFormatWidthException: %-e
+%#g	FormatFlagsConversionMismatchException: Conversion = g, Flags = #
+%,a	FormatFlagsConversionMismatchException: Conversion = a, Flags = ,
+%(a	FormatFlagsConversionMismatchException: Conversion = a, Flags = (
+%-5.3e	IllegalFormatConversionException: e != java.lang.String
+%t	UnknownFormatConversionException: Conversion = 't'
+%a	IllegalFormatConversionException: a != java.lang.String
+%A	IllegalFormatConversionException: a != java.lang.String
+%h|%H|%5.2h|	[c21|881|   65|]

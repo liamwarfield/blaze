@@ -221,6 +221,20 @@ pub trait BuildEventArtifactUploader: Send + Sync {
         self.upload(local_file_map)
     }
 
+    /// Initiate a streaming upload to the remote storage.
+    ///
+    /// If `input_supplier` is `None`, the caller is expected to write to the
+    /// [`UploadContext::output_stream`]. No uploader at the pin overrides the interface's
+    /// default, [`UploadContext::empty_upload`] (`EMPTY_UPLOAD`).
+    // Java: com/google/devtools/build/lib/buildeventstream/BuildEventArtifactUploader.java:64 BuildEventArtifactUploader.startUpload
+    fn start_upload(
+        &self,
+        _file_type: LocalFileType,
+        _input_supplier: Option<Box<dyn Fn() -> std::io::Result<Box<dyn std::io::Read>> + Send>>,
+    ) -> UploadContext {
+        UploadContext::empty_upload()
+    }
+
     // The remote uploads of an event are plain values (`BuildEvent::remote_uploads`, and the
     // failed one `BuildEvent::remote_upload_failure`), so there is nothing to wait for; the file
     // transport fails the event on a failed one, as `Futures.allAsList` does.
@@ -233,6 +247,28 @@ pub trait BuildEventArtifactUploader: Send + Sync {
     /// `ReferenceCounted.release()`: the last release frees the uploader's resources.
     // Java: io/netty/util/ReferenceCounted.java ReferenceCounted.release
     fn release(&self) {}
+}
+
+/// The context of a streaming upload (`BuildEventArtifactUploader.UploadContext`): the stream to
+/// write the upload's content to and the URI of the uploaded file.
+// Java: com/google/devtools/build/lib/buildeventstream/BuildEventArtifactUploader.java:47 BuildEventArtifactUploader.UploadContext
+pub struct UploadContext {
+    /// `getOutputStream()`.
+    pub output_stream: Box<dyn std::io::Write + Send>,
+    /// `uriFuture()`, resolved: the URI, or the exception the future failed with.
+    pub uri: Result<String, std::io::Error>,
+}
+
+impl UploadContext {
+    /// `EMPTY_UPLOAD`: a null output stream (`ByteStreams.nullOutputStream()`) and a URI future
+    /// that failed with `new IOException("No available uploader")`.
+    // Java: com/google/devtools/build/lib/buildeventstream/BuildEventArtifactUploader.java:69 BuildEventArtifactUploader.EMPTY_UPLOAD
+    pub fn empty_upload() -> UploadContext {
+        UploadContext {
+            output_stream: Box::new(std::io::sink()),
+            uri: Err(std::io::Error::other("No available uploader")),
+        }
+    }
 }
 
 /// An uploader that simply turns paths into local file URIs.

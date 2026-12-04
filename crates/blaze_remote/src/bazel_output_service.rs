@@ -12,7 +12,7 @@
 //! (`RemoteModule.setup` keeps its `unported!` until the integration of
 //! `startBuild` / `finalizeAction` / `finalizeBuild` / `clean` / the batch statter / the xattr
 //! provider).
-// Java: com/google/devtools/build/lib/remote/BazelOutputService.java BazelOutputService
+// Java: com/google/devtools/build/lib/remote/BazelOutputService.java:76 BazelOutputService
 
 use std::io;
 use std::sync::{Arc, Mutex};
@@ -67,9 +67,9 @@ pub type PathSupplier = Arc<dyn Fn() -> Path + Send + Sync>;
 
 /// What `getBatchStatter()` gives for one path (Java's `FileStatusWithDigest` records): a file
 /// with its digest, a symlink with its target, or a directory.
-// Java: com/google/devtools/build/lib/remote/BazelOutputService.java BazelOutputService.BazelOutputServiceFile
-// Java: com/google/devtools/build/lib/remote/BazelOutputService.java BazelOutputService.BazelOutputServiceSymlink
-// Java: com/google/devtools/build/lib/remote/BazelOutputService.java BazelOutputService.BazelOutputServiceDirectory
+// Java: com/google/devtools/build/lib/remote/BazelOutputService.java:509 BazelOutputService.BazelOutputServiceFile
+// Java: com/google/devtools/build/lib/remote/BazelOutputService.java:557 BazelOutputService.BazelOutputServiceSymlink
+// Java: com/google/devtools/build/lib/remote/BazelOutputService.java:605 BazelOutputService.BazelOutputServiceDirectory
 #[derive(Debug, Clone, PartialEq)]
 pub enum BazelOutputServiceStat {
     /// `BazelOutputServiceFile(digest)`: `getSize()` is the digest's size, `getDigest()` its
@@ -98,7 +98,7 @@ struct BuildState {
 }
 
 /// Output service implementation for the remote build without local output service daemon.
-// Java: com/google/devtools/build/lib/remote/BazelOutputService.java BazelOutputService
+// Java: com/google/devtools/build/lib/remote/BazelOutputService.java:76 BazelOutputService
 pub struct BazelOutputService {
     output_base_id: String,
     exec_root_supplier: PathSupplier,
@@ -158,7 +158,7 @@ fn execution_failure(
 }
 
 impl BazelOutputService {
-    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java BazelOutputService.<init>
+    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:96 BazelOutputService.<init>
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         output_base: &Path,
@@ -205,8 +205,8 @@ impl BazelOutputService {
     /// `computeFinalizeArtifactsRequestArtifactWithoutPathSize`: the size of an artifact with
     /// the path "p" and the locator of the digest of `{1}`, plus an overhead of 7 (the path's
     /// own bytes are added per artifact).
-    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java BazelOutputService.computeStageArtifactsRequestArtifactWithoutPathSize
-    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java BazelOutputService.computeFinalizeArtifactsRequestArtifactWithoutPathSize
+    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:334 BazelOutputService.computeStageArtifactsRequestArtifactWithoutPathSize
+    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:408 BazelOutputService.computeFinalizeArtifactsRequestArtifactWithoutPathSize
     fn compute_request_artifact_without_path_size(digest_util: &DigestUtil, stage: bool) -> i32 {
         let overhead = 7;
         let locator = Some(file_artifact_locator(&digest_util.compute(&[1])));
@@ -226,17 +226,17 @@ impl BazelOutputService {
         overhead + size as i32
     }
 
-    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java BazelOutputService.shutdown
+    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:127 BazelOutputService.shutdown
     pub fn shutdown(&self) {
         self.channel.release();
     }
 
-    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java BazelOutputService.getFileSystemName
+    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:132 BazelOutputService.getFileSystemName
     pub fn get_file_system_name(&self, _output_base_file_system_name: &str) -> String {
         "BazelOutputService".to_string()
     }
 
-    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java BazelOutputService.canCreateSymlinkTree
+    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:722 BazelOutputService.canCreateSymlinkTree
     pub fn can_create_symlink_tree(&self) -> bool {
         false
     }
@@ -262,7 +262,7 @@ impl BazelOutputService {
 
     /// `prepareOutputPath(outputPath, target)`: the output path becomes a symlink to `target`
     /// (a directory there is deleted first).
-    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java BazelOutputService.prepareOutputPath
+    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:136 BazelOutputService.prepareOutputPath
     fn prepare_output_path(
         output_path: &Path,
         target: &PathFragment,
@@ -286,7 +286,7 @@ impl BazelOutputService {
 
     /// `constructOutputPathTarget(outputPathPrefix, response)`: the prefix joined with the
     /// response's relative suffix (or the absolute suffix when there is no prefix).
-    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java BazelOutputService.constructOutputPathTarget
+    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:157 BazelOutputService.constructOutputPathTarget
     fn construct_output_path_target(
         output_path_prefix: &PathFragment,
         response: &StartBuildResponse,
@@ -329,10 +329,12 @@ impl BazelOutputService {
     /// `startBuild(buildId, workspaceName, eventHandler, finalizeActions)`: StartBuild, then the
     /// output path planted as a symlink to the server's output path; everything is modified, or
     /// deleted when the server's initial contents are of another build than the last one.
-    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java BazelOutputService.startBuild
+    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:203 BazelOutputService.startBuild
+    ///
+    /// `build_id` is the build's `UUID` as a string (Java's `buildId.toString()`).
     pub fn start_build(
         &self,
-        build_id: &uuid::Uuid,
+        build_id: &str,
         _workspace_name: &str,
         finalize_actions: bool,
     ) -> Result<ModifiedFileSet, AbruptExitException> {
@@ -413,7 +415,7 @@ impl BazelOutputService {
     /// request has at least one file); every file must be staged.
     ///
     /// PORT: Java takes `List<FileMetadata>` and reads only `path()` and `digest()`.
-    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java BazelOutputService.stageArtifacts
+    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:285 BazelOutputService.stageArtifacts
     pub fn stage_artifacts(&self, files: &[(Path, Digest)]) -> io::Result<()> {
         let output_path = (self.output_path_supplier)();
         let build_id = self
@@ -480,7 +482,7 @@ impl BazelOutputService {
 
     /// `finalizeBuild(buildSuccessful)`: FinalizeBuild; the build's state is cleared whatever
     /// the outcome.
-    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java BazelOutputService.finalizeBuild
+    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:369 BazelOutputService.finalizeBuild
     pub fn finalize_build(&self, build_successful: bool) -> Result<(), AbruptExitException> {
         let build_id = self
             .state
@@ -520,7 +522,7 @@ impl BazelOutputService {
     /// is sent even when it is empty.
     ///
     /// PORT: Java takes the `Action` and reads only `getOutputs()`.
-    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java BazelOutputService.finalizeAction
+    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:429 BazelOutputService.finalizeAction
     pub fn finalize_action(
         &self,
         outputs: &[ActionInputRef],
@@ -578,7 +580,7 @@ impl BazelOutputService {
     /// `getBatchStatter()`'s `batchStat(paths)`: one BatchStat request for the exec paths under
     /// the output path (or its target); the others (and the paths the server does not know)
     /// are `None`.
-    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java BazelOutputService.getBatchStatter
+    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:654 BazelOutputService.getBatchStatter
     pub fn batch_stat(
         &self,
         paths: &[PathFragment],
@@ -643,7 +645,7 @@ impl BazelOutputService {
 
     /// `clean()`: Clean of the output base's state on the server; a failure is an
     /// `EnvironmentalExecException` (`UNEXPECTED_EXCEPTION`).
-    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java BazelOutputService.clean
+    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:733 BazelOutputService.clean
     pub fn clean(&self) -> Result<(), EnvironmentalExecException> {
         let request = CleanRequest {
             output_base_id: self.output_base_id.clone(),
@@ -672,7 +674,7 @@ impl BazelOutputService {
 
     /// `getXattrProvider(delegate).getFastDigest(path)`: for a path under the output path (or its
     /// target), a BatchStat of it; a path the server does not know is FileNotFoundException.
-    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java BazelOutputService.getXattrProvider
+    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:770 BazelOutputService.getXattrProvider
     pub fn get_fast_digest(&self, path: &Path) -> io::Result<FastDigest> {
         let output_path = (self.output_path_supplier)();
         let (build_id, output_path_target) = {
@@ -768,7 +770,7 @@ fn stat_of(stat: &batch_stat_response::Stat) -> io::Result<Option<BazelOutputSer
 }
 
 /// `finalizeAction`'s local class: the request being filled and its size.
-// Java: com/google/devtools/build/lib/remote/BazelOutputService.java BazelOutputService.finalizeAction.RequestSizeLimitingActionFinalizer
+// Java: com/google/devtools/build/lib/remote/BazelOutputService.java:435 BazelOutputService.finalizeAction.RequestSizeLimitingActionFinalizer
 struct RequestSizeLimitingActionFinalizer<'a> {
     service: &'a BazelOutputService,
     builder: FinalizeArtifactsRequest,
@@ -780,7 +782,7 @@ struct RequestSizeLimitingActionFinalizer<'a> {
 }
 
 impl RequestSizeLimitingActionFinalizer<'_> {
-    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java RequestSizeLimitingActionFinalizer.addArtifact
+    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:447 RequestSizeLimitingActionFinalizer.addArtifact
     fn add_artifact(&mut self, output: &ActionInputRef) -> Result<(), IoOrInterruptedException> {
         blaze_util::check_state!(
             !output
@@ -824,7 +826,7 @@ impl RequestSizeLimitingActionFinalizer<'_> {
         Ok(())
     }
 
-    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java RequestSizeLimitingActionFinalizer.sendPendingRequest
+    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:467 RequestSizeLimitingActionFinalizer.sendPendingRequest
     fn send_pending_request(&mut self) -> Result<(), IoOrInterruptedException> {
         let _unused: FinalizeArtifactsResponse = self.service.call(
             methods::FINALIZE_ARTIFACTS,
@@ -834,5 +836,89 @@ impl RequestSizeLimitingActionFinalizer<'_> {
         self.builder.artifacts.clear();
         self.request_size = self.initial_request_size;
         Ok(())
+    }
+}
+
+impl blaze_exec::exec::module_output_service::ModuleOutputService for BazelOutputService {
+    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:132 BazelOutputService.getFileSystemName
+    fn get_file_system_name(&self, output_base_file_system_name: &str) -> String {
+        BazelOutputService::get_file_system_name(self, output_base_file_system_name)
+    }
+
+    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:203 BazelOutputService.startBuild
+    fn start_build(
+        &self,
+        build_id: &str,
+        workspace_name: &str,
+        finalize_actions: bool,
+    ) -> Result<ModifiedFileSet, AbruptExitException> {
+        BazelOutputService::start_build(self, build_id, workspace_name, finalize_actions)
+    }
+
+    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:369 BazelOutputService.finalizeBuild
+    fn finalize_build(&self, build_successful: bool) -> Result<(), AbruptExitException> {
+        BazelOutputService::finalize_build(self, build_successful)
+    }
+
+    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:733 BazelOutputService.clean
+    fn clean(&self) -> Result<(), blaze_exec::actions::ExecException> {
+        BazelOutputService::clean(self).map_err(blaze_exec::actions::ExecException::Environmental)
+    }
+
+    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:654 BazelOutputService.getBatchStatter
+    fn batch_stat(
+        &self,
+        exec_paths: &[PathFragment],
+    ) -> io::Result<Vec<Option<blaze_exec::exec::module_output_service::OutputServiceFileStatus>>>
+    {
+        use blaze_exec::exec::module_output_service::OutputServiceFileStatus;
+        Ok(BazelOutputService::batch_stat(self, exec_paths)?
+            .into_iter()
+            .map(|stat| {
+                stat.map(|stat| match stat {
+                    // getDigest(): DigestUtil.toBinaryDigest(digest); getSize():
+                    // digest.getSizeBytes().
+                    BazelOutputServiceStat::File(digest) => OutputServiceFileStatus::File {
+                        digest: DigestUtil::to_binary_digest(&digest),
+                        size: digest.size_bytes,
+                    },
+                    BazelOutputServiceStat::Symlink(target) => {
+                        OutputServiceFileStatus::Symlink { target }
+                    }
+                    BazelOutputServiceStat::Directory => OutputServiceFileStatus::Directory,
+                })
+            })
+            .collect())
+    }
+
+    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:770 BazelOutputService.getXattrProvider
+    fn get_fast_digest(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
+        match BazelOutputService::get_fast_digest(self, path)? {
+            // super.getFastDigest(path): the delegate, the syscall cache (the path's own).
+            FastDigest::Delegate => path.get_fast_digest(),
+            FastDigest::Answer(digest) => Ok(digest),
+        }
+    }
+}
+
+/// `finalizeAction(action, outputMetadataStore)` as the executor calls it with
+/// `--experimental_remote_output_service`'s `finalizeActions`.
+// Java: com/google/devtools/build/lib/remote/BazelOutputService.java:429 BazelOutputService.finalizeAction
+impl blaze_exec::exec::action_execution_context::ActionFinalizer for BazelOutputService {
+    fn finalize_action(
+        &self,
+        _action: &dyn blaze_exec::actions::ActionExecutionMetadata,
+        outputs: &[ActionInputRef],
+        output_metadata_store: &dyn OutputMetadataStore,
+    ) -> Result<(), blaze_exec::exec::action_execution_context::SpawnCacheError> {
+        use blaze_exec::exec::action_execution_context::SpawnCacheError;
+        BazelOutputService::finalize_action(self, outputs, output_metadata_store).map_err(|e| {
+            match e {
+                IoOrInterruptedException::Io(e) => SpawnCacheError::Io(e),
+                IoOrInterruptedException::Interrupted(_) => {
+                    SpawnCacheError::Exec(blaze_exec::actions::ExecException::Interrupted)
+                }
+            }
+        })
     }
 }

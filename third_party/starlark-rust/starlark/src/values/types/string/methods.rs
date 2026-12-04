@@ -850,6 +850,14 @@ pub(crate) fn string_methods(builder: &mut MethodsBuilder) {
         eval: &mut Evaluator<'v, '_, '_>, // BLAZE PATCH 0034
     ) -> anyhow::Result<StringValue<'v>> {
         let chars = chars.into_option(); // BLAZE PATCH 0046
+        // BLAZE PATCH 0088 (review re-check 54, O88-1): Java's `CharMatcher.anyOf(chars)` matches
+        // UTF-16 units, so a character outside the BMP in both strings can match by one of its
+        // surrogates.
+        if let Some(c) = chars // BLAZE PATCH 0088
+            && c.as_bytes().iter().any(|b| *b >= 0xF0) // BLAZE PATCH 0088
+        { // BLAZE PATCH 0088
+            super::str_type::java_utf16_check(eval, this.as_str(), "StringModule.lstrip"); // BLAZE PATCH 0088
+        } // BLAZE PATCH 0088
         let res = this.trim_start_matches(java_strip_matcher(chars, eval)); // BLAZE PATCH 0034
         if res.len() == this.len() {
             Ok(this)
@@ -1132,6 +1140,14 @@ pub(crate) fn string_methods(builder: &mut MethodsBuilder) {
         eval: &mut Evaluator<'v, '_, '_>, // BLAZE PATCH 0034
     ) -> anyhow::Result<StringValue<'v>> {
         let chars = chars.into_option(); // BLAZE PATCH 0046
+        // BLAZE PATCH 0088 (review re-check 54, O88-1): Java's `CharMatcher.anyOf(chars)` matches
+        // UTF-16 units, so a character outside the BMP in both strings can match by one of its
+        // surrogates.
+        if let Some(c) = chars // BLAZE PATCH 0088
+            && c.as_bytes().iter().any(|b| *b >= 0xF0) // BLAZE PATCH 0088
+        { // BLAZE PATCH 0088
+            super::str_type::java_utf16_check(eval, this.as_str(), "StringModule.rstrip"); // BLAZE PATCH 0088
+        } // BLAZE PATCH 0088
         let res = this.trim_end_matches(java_strip_matcher(chars, eval)); // BLAZE PATCH 0034
         if res.len() == this.len() {
             Ok(this)
@@ -1333,6 +1349,14 @@ pub(crate) fn string_methods(builder: &mut MethodsBuilder) {
         eval: &mut Evaluator<'v, '_, '_>, // BLAZE PATCH 0034
     ) -> anyhow::Result<StringValue<'v>> {
         let chars = chars.into_option(); // BLAZE PATCH 0046
+        // BLAZE PATCH 0088 (review re-check 54, O88-1): Java's `CharMatcher.anyOf(chars)` matches
+        // UTF-16 units, so a character outside the BMP in both strings can match by one of its
+        // surrogates.
+        if let Some(c) = chars // BLAZE PATCH 0088
+            && c.as_bytes().iter().any(|b| *b >= 0xF0) // BLAZE PATCH 0088
+        { // BLAZE PATCH 0088
+            super::str_type::java_utf16_check(eval, this.as_str(), "StringModule.strip"); // BLAZE PATCH 0088
+        } // BLAZE PATCH 0088
         let res = this.trim_matches(java_strip_matcher(chars, eval)); // BLAZE PATCH 0034
         if res.len() == this.len() {
             Ok(this)

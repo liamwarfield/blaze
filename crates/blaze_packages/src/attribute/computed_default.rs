@@ -231,29 +231,29 @@ pub struct StarlarkComputedDefaultTemplate {
     /// Sorted.
     dependencies: Vec<String>,
     /// Java `StarlarkCallbackHelper.starlarkSemantics`: the semantics of the thread that defined
-    /// the callback. Set with [`StarlarkComputedDefaultTemplate::with_semantics`].
-    semantics: Option<Arc<StarlarkSemantics>>,
+    /// the callback.
+    semantics: Arc<StarlarkSemantics>,
 }
 
 impl StarlarkComputedDefaultTemplate {
     // Java: com/google/devtools/build/lib/packages/Attribute.java:1375 Attribute.StarlarkComputedDefaultTemplate.<init>
-    pub fn new(type_: Type, dependencies: Vec<String>, callback: StarlarkCallable) -> Self {
+    /// `semantics`: the semantics the callback runs with (Java `new
+    /// StarlarkCallbackHelper(callback, thread.getSemantics())`).
+    // Java: com/google/devtools/build/lib/packages/StarlarkCallbackHelper.java:52 StarlarkCallbackHelper.<init>
+    pub fn new(
+        type_: Type,
+        dependencies: Vec<String>,
+        callback: StarlarkCallable,
+        semantics: Arc<StarlarkSemantics>,
+    ) -> Self {
         let mut dependencies = dependencies;
         dependencies.sort();
         StarlarkComputedDefaultTemplate {
             type_,
             callback,
             dependencies,
-            semantics: None,
+            semantics,
         }
-    }
-
-    /// Sets the semantics the callback runs with (Java `new StarlarkCallbackHelper(callback,
-    /// thread.getSemantics())`). Required before rules are created.
-    // Java: com/google/devtools/build/lib/packages/StarlarkCallbackHelper.java:52 StarlarkCallbackHelper.<init>
-    pub fn with_semantics(mut self, semantics: Arc<StarlarkSemantics>) -> Self {
-        self.semantics = Some(semantics);
-        self
     }
 
     pub fn get_type(&self) -> Type {
@@ -382,11 +382,7 @@ impl StarlarkComputedDefaultTemplate {
         event_handler: &dyn EventHandler,
         attr_values: Vec<(String, AttrValue)>,
     ) -> Result<Option<AttrValue>, String> {
-        let Some(semantics) = &self.semantics else {
-            blaze_util::unported!(
-                "StarlarkComputedDefaultTemplate without semantics (call with_semantics)"
-            )
-        };
+        let semantics = &self.semantics;
         // Java: com/google/devtools/build/lib/packages/StarlarkCallbackHelper.java:64 StarlarkCallbackHelper.call
         // Java: StarlarkCallbackHelper.buildArgumentList: one positional argument per parameter,
         // looked up in the struct of attribute values.
@@ -596,11 +592,8 @@ impl LateBoundDefault {
         (self.default_value_evaluator)(rule)
     }
 
-    /// Resolves the value from the configuration fragment (analysis phase).
-    // Java: com/google/devtools/build/lib/packages/Attribute.java:1675 Attribute.LateBoundDefault.resolve
-    pub fn resolve(&self) -> Option<AttrValue> {
-        blaze_util::unported!("Attribute.LateBoundDefault.resolve")
-    }
+    // `resolve(rule, attributes, input)` runs in the analysis phase, where the configuration
+    // fragments are: blaze_sky_analysis::late_bound_defaults.
 }
 
 /// Java `StarlarkAttrModule.StarlarkMaterializer`: the Starlark materializer function of a
@@ -711,6 +704,28 @@ fn attr_value_java_hash_code(value: Option<&AttrValue>) -> i32 {
     fn starlark_int_hash(v: i32) -> i32 {
         0x316c5239i32.wrapping_mul(v) ^ 0x67c4a7d5
     }
+    // Java: net/starlark/java/eval/StarlarkInt.java:266 StarlarkInt.Int64.hashCode
+    // Java: net/starlark/java/eval/StarlarkInt.java:306 StarlarkInt.Big.hashCode
+    fn starlark_wide_int_hash(i: &num_bigint::BigInt) -> i32 {
+        // StarlarkInt.of(BigInteger): an Int64 when bitLength() < 64, which is when it fits a
+        // long.
+        if let Ok(v) = i64::try_from(i) {
+            // Long.hashCode(v): (int) (v ^ (v >>> 32)).
+            let long_hash = (v ^ ((v as u64) >> 32) as i64) as i32;
+            return 0x67c4a7d5i32.wrapping_mul(long_hash) ^ (0xee914a1bu32 as i32);
+        }
+        // BigInteger.hashCode(): over the magnitude's 32-bit words, most significant first,
+        // `hashCode = (int) (31 * hashCode + (mag[i] & LONG_MASK))`, times the signum.
+        let (sign, words) = i.to_u32_digits();
+        let mut hash: i32 = 0;
+        for word in words.iter().rev() {
+            hash = (31i64 * i64::from(hash) + i64::from(*word)) as i32;
+        }
+        if sign == num_bigint::Sign::Minus {
+            hash = hash.wrapping_neg();
+        }
+        (0xee914a1bu32 as i32).wrapping_mul(hash) ^ 0x6406918f
+    }
     let Some(value) = value else {
         return 0;
     };
@@ -719,12 +734,8 @@ fn attr_value_java_hash_code(value: Option<&AttrValue>) -> i32 {
         AttrValue::String(s) => s.java_hash_code(),
         // `Type.INTEGER`: StarlarkInt (Int32).
         AttrValue::Int(i) => starlark_int_hash(*i),
-        // Only an aspect parameter set on the command line holds one (AttrValue::WideInt);
-        // computed defaults depend on rule attributes, which Type.INTEGER limits to 32 bits.
-        AttrValue::WideInt(i) => blaze_util::unported!(
-            "Attribute.ComputationStrategy.computeValuesForAllCombinations",
-            "the hashCode() of the StarlarkInt {i} beyond 32 bits in a rule attribute"
-        ),
+        // A StarlarkInt beyond 32 bits: `Int64` or `Big`.
+        AttrValue::WideInt(i) => starlark_wide_int_hash(i),
         // `Type.BOOLEAN`: java.lang.Boolean.hashCode() is 1231 for true and 1237 for false.
         AttrValue::Bool(b) => {
             if *b {
@@ -1050,9 +1061,13 @@ fn cast_callback_result(type_: Type, result: Value<'_>) -> Result<Option<AttrVal
             };
             if ok { Ok(Some(out)) } else { Err(mismatch()) }
         }
-        _ => blaze_util::unported!(
-            "StarlarkComputedDefaultTemplate result",
-            "of type {}",
+        // `type.cast(result)` of a type whose values are no Starlark value a function returns
+        // (only label types take a function default: StarlarkAttrModule.createAttribute): the
+        // cast throws.
+        // PORT: the exception's message is the JVM's ("class X cannot be cast to class Y").
+        _ => panic!(
+            "ClassCastException: a {} cannot be cast to the type {}",
+            result.get_type(),
             type_
         ),
     }
@@ -1061,6 +1076,25 @@ fn cast_callback_result(type_: Type, result: Value<'_>) -> Result<Option<AttrVal
 #[cfg(test)]
 mod java_hash_order_tests {
     use super::*;
+
+    // StarlarkInt.of(new BigInteger(x)).hashCode() for ints beyond 32 bits, printed by JDK 25
+    // with the oracle's A-server.jar on the class path (server-5 java/WideIntHash.java).
+    #[test]
+    fn wide_int_hash_codes_are_starlark_ints() {
+        for (x, expected) in [
+            ("2147483648", 1855015451),
+            ("-2147483649", 1855015451),
+            ("9223372036854775807", 1855015451),
+            ("-9223372036854775808", 1855015451),
+            ("9223372036854775808", -469331569),
+            ("-9223372036854775809", -177724310),
+            ("99999999999999999999", 939874370),
+            ("-99999999999999999999", -939874372),
+        ] {
+            let value = AttrValue::WideInt(x.parse().unwrap());
+            assert_eq!(attr_value_java_hash_code(Some(&value)), expected, "{x}");
+        }
+    }
 
     // The expected hash codes and orders were printed by the JDK 25 that Bazel 9.3.2 embeds, with
     // the pinned server jar on the class path, for

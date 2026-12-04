@@ -211,7 +211,7 @@ pub struct Evaluator<'v, 'a, 'e> {
     /// 0089's check), kept for that call (receiver, name, value): a host `get_attr` may have a
     /// cost or an effect (Java's `ctx.outputs` creates the default executable on read), so the
     /// call does not look it up again. Traced by the GC.
-    pub(crate) java_method_lookups: Vec<(Value<'v>, crate::collections::symbol::symbol::Symbol, Value<'v>)>, // BLAZE PATCH 0093
+    pub(crate) java_method_lookups: Vec<(Value<'v>, crate::collections::symbol::symbol::Symbol, crate::eval::runtime::frozen_file_span::FrozenFileSpan, Value<'v>)>, // BLAZE PATCH 0093
     /// BLAZE PATCH 0082: the frame's location (`java_frame_call`) after each argument of the
     /// calls whose arguments are being evaluated, each call's list after a `Begin`.
     pub(crate) java_arg_marks: Vec<crate::eval::runtime::java_call::JavaArgMark>, // BLAZE PATCH 0082
@@ -991,7 +991,7 @@ impl<'v, 'a, 'e: 'a> Evaluator<'v, 'a, 'e> {
             }
         }
         self.call_stack.trace(tracer);
-        for (this, _, value) in &mut self.java_method_lookups { // BLAZE PATCH 0093
+        for (this, _, _, value) in &mut self.java_method_lookups { // BLAZE PATCH 0093
             crate::values::Trace::trace(this, tracer); // BLAZE PATCH 0093
             crate::values::Trace::trace(value, tracer); // BLAZE PATCH 0093
         } // BLAZE PATCH 0093

@@ -165,7 +165,42 @@ foo_test(
 
 // Java: src/test/java/com/google/devtools/build/lib/packages/TestTargetUtilsTest.java:181 TestTargetUtilsTest.testSkyframeExpandTestSuites
 #[test]
-#[ignore = "needs a direct evaluation of TestsForTargetPatternValue keys on the test harness's evaluator"]
 fn test_skyframe_expand_test_suites() {
-    unimplemented!("TestsForTargetPatternValue.key(suiteLabels) evaluated with keep_going=false")
+    let mut t = BuildViewTestCase::new();
+    let (test1, test2, test1b) = create_targets(&mut t);
+    let suite = t.get_target("//tests:smallTests").unwrap();
+    assert_expanded_suites_skyframe(&mut t, &[&test1, &test2], &[&test1, &test2]);
+    assert_expanded_suites_skyframe(&mut t, &[&test1, &test2], &[&suite]);
+    assert_expanded_suites_skyframe(
+        &mut t,
+        &[&test1, &test2, &test1b],
+        &[&test1, &suite, &test1b],
+    );
+    // The large test if returned as filtered from the test_suite rule, but should still be in the
+    // result set as it's explicitly added.
+    assert_expanded_suites_skyframe(&mut t, &[&test1, &test2, &test1b], &[&test1b, &suite]);
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/packages/TestTargetUtilsTest.java:203 TestTargetUtilsTest.assertExpandedSuitesSkyframe
+fn assert_expanded_suites_skyframe(
+    t: &mut BuildViewTestCase,
+    expected: &[&Target],
+    suites: &[&Target],
+) {
+    use crate::target_pattern_phase::TestsForTargetPatternKey;
+    use blaze_skyframe::SkyKey;
+    let expected_labels: BTreeSet<String> =
+        expected.iter().map(|t| t.get_label().to_string()).collect();
+    let suite_labels: indexmap::IndexSet<blaze_cmdline::Label> =
+        suites.iter().map(|t| t.get_label().clone()).collect();
+    let key = TestsForTargetPatternKey::key(suite_labels);
+    // EvaluationContext: keepGoing false (parallelism 1 in Java; the harness's thread count
+    // here, which does not change the value).
+    let result = t.evaluate(&[SkyKey::new(key.clone())], /* keep_going= */ false);
+    let actual = result.get(&key).expect("TestsForTargetPatternValue");
+    let actual = actual.get_labels();
+    assert!(!actual.has_error());
+    let actual_labels: BTreeSet<String> =
+        actual.get_targets().iter().map(|l| l.to_string()).collect();
+    assert_eq!(actual_labels, expected_labels);
 }

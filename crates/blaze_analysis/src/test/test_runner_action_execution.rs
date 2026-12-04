@@ -202,7 +202,7 @@ impl ExecutableAction
         blaze_exec::analysis::actions::abstract_file_write_action::execute_file_write(
             self,
             ctx,
-            || file_write_writer(self),
+            |ctx| file_write_writer(self, ctx),
         )
     }
 }
@@ -217,7 +217,7 @@ impl ExecutableAction for crate::test::baseline_coverage_action::BaselineCoverag
         blaze_exec::analysis::actions::abstract_file_write_action::execute_file_write(
             self,
             ctx,
-            || file_write_writer(self),
+            |ctx| file_write_writer(self, ctx),
         )
     }
 }
@@ -225,25 +225,18 @@ impl ExecutableAction for crate::test::baseline_coverage_action::BaselineCoverag
 /// `newDeterministicWriter(ctx)` of the coverage file writes (their writers do not read the
 /// context and throw nothing).
 fn file_write_writer<
+    'a,
     A: blaze_actions::analysis::actions::abstract_file_write_action::AbstractFileWriteAction,
 >(
-    action: &A,
+    action: &'a A,
+    ctx: Option<&dyn blaze_actions::analysis::actions::abstract_file_write_action::FileWriteExecutionContext>,
 ) -> Result<
-    Box<dyn blaze_actions::analysis::actions::abstract_file_write_action::DeterministicWriter + '_>,
+    Box<dyn blaze_actions::analysis::actions::abstract_file_write_action::DeterministicWriter + 'a>,
     blaze_exec::actions::ExecException,
 > {
     use blaze_actions::analysis::actions::abstract_file_write_action::NewDeterministicWriterError;
-    action.new_deterministic_writer().map_err(|e| match e {
+    action.new_deterministic_writer(ctx).map_err(|e| match e {
         NewDeterministicWriterError::Interrupted => blaze_exec::actions::ExecException::Interrupted,
         NewDeterministicWriterError::Exec(m) => panic!("unexpected ExecException: {m}"),
     })
-}
-
-#[cfg(test)]
-mod tests {
-    // TestRunnerActionTest (src/test/java/com/google/devtools/build/lib/analysis/test) needs a
-    // configured cc_test; the execution half is validated end to end by blaze-test-replay.
-    #[test]
-    #[ignore = "needs analysis of a cc_test (TestRunnerActionTest.testExecuteUnconditionally*)"]
-    fn execution_action_matches_analysis_action() {}
 }

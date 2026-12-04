@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use blaze_collect::command_line_item::MapFnError;
 use blaze_collect::{NestedSet, NestedSetBuilder, Order};
-use blaze_util::{Fingerprint, unported};
+use blaze_util::Fingerprint;
 use indexmap::IndexMap;
 
 use crate::actions::action::{
@@ -296,30 +296,18 @@ impl AbstractFileWriteAction for ParameterFileWriteAction {
     // Java: com/google/devtools/build/lib/analysis/actions/ParameterFileWriteAction.java:196 ParameterFileWriteAction.newDeterministicWriter
     fn new_deterministic_writer(
         &self,
+        ctx: Option<
+            &dyn crate::analysis::actions::abstract_file_write_action::FileWriteExecutionContext,
+        >,
     ) -> Result<Box<dyn DeterministicWriter + '_>, NewDeterministicWriterError> {
-        // PORT: the trait method has no `ActionExecutionContext` (see
-        // `AbstractFileWriteAction::new_deterministic_writer`). Without tree artifact inputs the
-        // provider is never consulted for tree metadata, so the expansion runs without one. With
-        // inputs the caller must hand over the context's provider through
-        // `new_deterministic_writer_with_input_metadata_provider`.
-        if !self.get_inputs().is_empty() {
-            unported!("ActionExecutionContext.getInputMetadataProvider");
-        }
-        self.deterministic_writer(None)
+        // Java: Preconditions.checkNotNull(ctx.getInputMetadataProvider()); tree artifacts in the
+        // command line are expanded to the children the provider gives.
+        let ctx = ctx.expect("NullPointerException: ActionExecutionContext");
+        self.deterministic_writer(Some(ctx.get_input_metadata_provider()))
     }
 }
 
 impl ParameterFileWriteAction {
-    /// `newDeterministicWriter(ctx)` with `ctx.getInputMetadataProvider()`: tree artifacts in the
-    /// command line are expanded to the children the provider gives.
-    // Java: com/google/devtools/build/lib/analysis/actions/ParameterFileWriteAction.java:196 ParameterFileWriteAction.newDeterministicWriter
-    pub fn new_deterministic_writer_with_input_metadata_provider(
-        &self,
-        input_metadata_provider: &dyn InputMetadataProvider,
-    ) -> Result<Box<dyn DeterministicWriter + '_>, NewDeterministicWriterError> {
-        self.deterministic_writer(Some(input_metadata_provider))
-    }
-
     // Java: com/google/devtools/build/lib/analysis/actions/ParameterFileWriteAction.java:196 ParameterFileWriteAction.newDeterministicWriter
     fn deterministic_writer(
         &self,

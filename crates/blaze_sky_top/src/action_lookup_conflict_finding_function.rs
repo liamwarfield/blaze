@@ -47,6 +47,29 @@ pub static ACTION_CONFLICTS: Precomputed<ActionConflictsValue> =
 #[derive(Clone, Debug)]
 pub struct ActionConflictsValue(pub Arc<ActionConflicts>);
 
+/// `dump --skyframe=value` of [`ACTION_CONFLICTS`]: `ImmutableMap.toString` (`{action=exception,
+/// ...}`, the action's `toString`, the exception's `Throwable.toString`: its class and message).
+// Java: com/google/devtools/build/lib/skyframe/PrecomputedValue.java:136 PrecomputedValue.toString
+// Java: com/google/devtools/build/lib/actions/AbstractAction.java:321 AbstractAction.toString
+pub fn register_debug_print() {
+    blaze_skyframe::dump::register_precomputed_to_string::<ActionConflictsValue>(|conflicts| {
+        let entries: Vec<String> = conflicts
+            .0
+            .entries()
+            .map(|(action, exception)| {
+                // PORT: `WithAspectKeyInfo` (Skymeld's aspect conflicts) is not ported (see
+                // ActionConflictException); every exception is of the base class.
+                format!(
+                    "{}=com.google.devtools.build.lib.actions.ActionConflictException: {}",
+                    action.to_string_java(),
+                    exception.get_message()
+                )
+            })
+            .collect();
+        format!("{{{}}}", entries.join(", "))
+    });
+}
+
 impl PartialEq for ActionConflictsValue {
     /// `ImmutableMap.equals` (`Maps.equalsImpl`): the same keys (actions by identity) with equal
     /// values, in any order.

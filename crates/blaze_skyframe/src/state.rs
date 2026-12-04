@@ -342,9 +342,12 @@ impl LookupEnvironment for Environment<'_> {
     ) -> Result<bool, Interrupted> {
         // Java: ConsumerLookup: env.getValue(key); ValueOrExceptionLookup: getValueOrThrow(key,
         // classes), which throws only the classes the lookup handles.
-        let result = self.get_value_or_throw_dyn_with(key, |e| {
-            callback.try_handle_exception(key, e).then_some(())
-        })?;
+        // PORT: a key that is not done is registered and deferred (`lookup_deferring`), as
+        // Java's request returns null for it: the lookup stays pending, and the caller of `drive`
+        // completes the deferred deps (`complete_deferred`) where Java's function restarts.
+        let result = self
+            .lookup_deferring(std::slice::from_ref(key))?
+            .get_or_throw_dyn_with(key, |e| callback.try_handle_exception(key, e).then_some(()));
         match result {
             Ok(Some(value)) => {
                 callback.accept_value(key, value);
@@ -360,7 +363,8 @@ impl LookupEnvironment for Environment<'_> {
         keys: &[SkyKey],
         callbacks: &mut dyn BatchCallback,
     ) -> Result<Vec<bool>, Interrupted> {
-        let result = self.get_values_and_exceptions(keys)?;
+        // PORT: keys that are not done are deferred (see `look_up_one`).
+        let result = self.lookup_deferring(keys)?;
         Ok(query_each(&result, keys, callbacks))
     }
 

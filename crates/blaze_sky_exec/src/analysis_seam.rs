@@ -77,6 +77,11 @@ pub trait ConfiguredTargetView: Send + Sync + fmt::Debug {
         self.get_label()
     }
 
+    /// `getActual()` of an alias: the view of the target it points to. `None` when this view is
+    /// not an alias (Java's `getActual()` returns the target itself).
+    // Java: com/google/devtools/build/lib/analysis/ConfiguredTarget.java:96 ConfiguredTarget.getActual
+    fn get_actual(&self) -> Option<Arc<dyn ConfiguredTargetView>>;
+
     /// The configuration checksum of `getConfigurationKey()`, `None` for source files and other
     /// targets without a configuration.
     fn get_configuration_checksum(&self) -> Option<String>;
@@ -101,9 +106,7 @@ pub trait ConfiguredTargetView: Send + Sync + fmt::Debug {
 
     /// `ConfiguredTargetAndData.getLocation()`: the target's location.
     // Java: com/google/devtools/build/lib/skyframe/ConfiguredTargetAndData.java ConfiguredTargetAndData.getLocation
-    fn get_location(&self) -> blaze_events::location::Location {
-        blaze_util::unported!("ConfiguredTargetAndData.getLocation (view without its target)")
-    }
+    fn get_location(&self) -> blaze_events::location::Location;
 
     /// `getMnemonic()` of the target's `BuildConfigurationValue` when the view knows it (the
     /// `TestAnalyzedEvent` the build driver posts carries it).
@@ -164,15 +167,11 @@ pub trait ConfiguredAspectView: Send + Sync {
     fn get_output_groups(&self) -> IndexMap<String, NestedSet<Artifact>>;
 
     /// The `AspectKey` itself (the key of the `AspectCompletionKey`).
-    fn get_aspect_key(&self) -> ActionLookupKeyRef {
-        blaze_util::unported!("ConfiguredAspectView.get_aspect_key (AspectKey of the view)")
-    }
+    fn get_aspect_key(&self) -> ActionLookupKeyRef;
 
     /// `AspectValue.getWritesOutputToMasterLog()` (`AspectCompleteEvent`).
     // Java: com/google/devtools/build/lib/analysis/AspectValue.java:105 AspectValue.getWritesOutputToMasterLog
-    fn get_writes_output_to_master_log(&self) -> bool {
-        blaze_util::unported!("AspectValue.getWritesOutputToMasterLog (view)")
-    }
+    fn get_writes_output_to_master_log(&self) -> bool;
 
     /// `AspectValue.getProvider(ExtraActionArtifactsProvider.class)`, as for
     /// [`ConfiguredTargetView::get_extra_action_artifacts_provider`].
@@ -207,10 +206,8 @@ pub trait AnalysisSeam: Send + Sync {
     fn get_top_level_aspects(
         &self,
         key: &ActionLookupKeyRef,
-        _env: &mut Environment<'_>,
-    ) -> Result<Option<Vec<Arc<dyn ConfiguredAspectView>>>, ComputeError> {
-        blaze_util::unported!("AnalysisSeam.get_top_level_aspects", "{key}")
-    }
+        env: &mut Environment<'_>,
+    ) -> Result<Option<Vec<Arc<dyn ConfiguredAspectView>>>, ComputeError>;
 
     /// `env.getValue(aspectKey)` as an aspect view (`CompletionFunction
     /// .getValueAndArtifactsToBuild` with an `AspectCompletionKey`). `Ok(None)` when missing.
@@ -218,10 +215,8 @@ pub trait AnalysisSeam: Send + Sync {
     fn get_configured_aspect(
         &self,
         key: &ActionLookupKeyRef,
-        _env: &mut Environment<'_>,
-    ) -> Result<Option<Arc<dyn ConfiguredAspectView>>, ComputeError> {
-        blaze_util::unported!("AnalysisSeam.get_configured_aspect", "{key}")
-    }
+        env: &mut Environment<'_>,
+    ) -> Result<Option<Arc<dyn ConfiguredAspectView>>, ComputeError>;
 
     /// `env.getValueOrThrow(actionLookupKey, AbstractSaneAnalysisException.class)` of
     /// `BuildDriverFunction.compute`: the analyzed top-level value of a configured-target or a
@@ -265,23 +260,19 @@ pub trait AnalysisSeam: Send + Sync {
     // Java: com/google/devtools/build/lib/skyframe/BuildDriverFunction.java:415 BuildDriverFunction.announceTopLevelConfiguredTargetAnalyzed
     fn announce_top_level_configured_target_analyzed(
         &self,
-        _configured_target: &Arc<dyn ConfiguredTargetView>,
-        _post_target_configured: bool,
-        _env: &mut Environment<'_>,
-    ) -> Result<Option<Arc<dyn blaze_events::Postable>>, ComputeError> {
-        blaze_util::unported!("AnalysisSeam.announce_top_level_configured_target_analyzed")
-    }
+        configured_target: &Arc<dyn ConfiguredTargetView>,
+        post_target_configured: bool,
+        env: &mut Environment<'_>,
+    ) -> Result<Option<Arc<dyn blaze_events::Postable>>, ComputeError>;
 
     /// `announceTopLevelAspectAnalyzed` (once per key): the `ToplevelAspectsIdentifiedEvent`, then
     /// an `AspectConfiguredEvent` and an `AspectAnalyzedEvent` per aspect.
     // Java: com/google/devtools/build/lib/skyframe/BuildDriverFunction.java:449 BuildDriverFunction.announceTopLevelAspectAnalyzed
     fn announce_top_level_aspect_analyzed(
         &self,
-        _key: &crate::keys::BuildDriverKey,
-        _env: &mut Environment<'_>,
-    ) -> Result<Option<()>, ComputeError> {
-        blaze_util::unported!("AnalysisSeam.announce_top_level_aspect_analyzed")
-    }
+        key: &crate::keys::BuildDriverKey,
+        env: &mut Environment<'_>,
+    ) -> Result<Option<()>, ComputeError>;
 
     /// `shouldCheckForConflictWithTraversal.get()`: the build's conflict checking mode is
     /// `WITH_TRAVERSAL`.
@@ -306,11 +297,9 @@ pub trait AnalysisSeam: Send + Sync {
     // Java: com/google/devtools/build/lib/skyframe/BuildDriverFunction.java:723 BuildDriverFunction.TestTypeResolver.determineTestType
     fn determine_test_type(
         &self,
-        _configured_target: &Arc<dyn ConfiguredTargetView>,
-        _env: &mut Environment<'_>,
-    ) -> crate::keys::TestType {
-        blaze_util::unported!("AnalysisSeam.determine_test_type")
-    }
+        configured_target: &Arc<dyn ConfiguredTargetView>,
+        env: &mut Environment<'_>,
+    ) -> crate::keys::TestType;
 
     /// `isConfiguredTargetCompatible`: `Ok(Some(compatible))`, `Ok(None)` when a value is missing,
     /// or the `BuildDriverFunctionException(TargetCompatibilityCheckException)` to throw.
@@ -319,24 +308,20 @@ pub trait AnalysisSeam: Send + Sync {
     // Java: com/google/devtools/build/lib/skyframe/BuildDriverFunction.java:523 BuildDriverFunction.isConfiguredTargetCompatible
     fn is_configured_target_compatible(
         &self,
-        _configured_target: &Arc<dyn ConfiguredTargetView>,
-        _is_explicitly_requested: bool,
-        _skip_incompatible_explicit_targets: bool,
-        _checked_for_platform_compatibility: &mut bool,
-        _env: &mut Environment<'_>,
-    ) -> Result<Option<bool>, ComputeError> {
-        blaze_util::unported!("AnalysisSeam.is_configured_target_compatible")
-    }
+        configured_target: &Arc<dyn ConfiguredTargetView>,
+        is_explicitly_requested: bool,
+        skip_incompatible_explicit_targets: bool,
+        checked_for_platform_compatibility: &mut bool,
+        env: &mut Environment<'_>,
+    ) -> Result<Option<bool>, ComputeError>;
 
     /// `TopLevelTargetSkippedEvent.create(configuredTarget)` (the event lives in the analysis
     /// crates).
     // Java: com/google/devtools/build/lib/skyframe/TopLevelStatusEvents.java:92 TopLevelStatusEvents.TopLevelTargetSkippedEvent.create
     fn top_level_target_skipped_event(
         &self,
-        _configured_target: &Arc<dyn ConfiguredTargetView>,
-    ) -> Arc<dyn blaze_events::Postable> {
-        blaze_util::unported!("AnalysisSeam.top_level_target_skipped_event")
-    }
+        configured_target: &Arc<dyn ConfiguredTargetView>,
+    ) -> Arc<dyn blaze_events::Postable>;
 
     /// `extraActionFilterSupplier.get().isIncluded(ownerLabel)`: the
     /// `--experimental_extra_action_filter` of the current build applied to an extra action

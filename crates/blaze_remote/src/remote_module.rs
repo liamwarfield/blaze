@@ -190,6 +190,24 @@ pub struct RemoteModule {
     disk_cache_gc_idle_task: Option<crate::disk::DiskCacheGarbageCollectorIdleTask>,
     /// `remoteDownloader`, as the factory that builds it (see [`RemoteDownloaderFactory`]).
     remote_downloader: Option<Arc<RemoteDownloaderFactory>>,
+    /// `outputService` when `setup` created a `BazelOutputService`
+    /// (`--experimental_remote_output_service`); `None` is the `RemoteOutputService` (modelled
+    /// by the other fields).
+    output_service: Option<Arc<crate::bazel_output_service::BazelOutputService>>,
+}
+
+/// `RemoteModule.lastBuildId`: the command id of the server's previous command, which
+/// `BazelOutputService` compares with the build id of the output path's initial contents.
+///
+/// PORT: Java's module lives with the server and keeps it in a field; Blaze builds the module
+/// per command, so the field is this process-wide cell ([`set_last_build_id`]).
+static LAST_BUILD_ID: parking_lot::Mutex<Option<String>> = parking_lot::Mutex::new(None);
+
+/// `lastBuildId = env.getCommandId().toString()` of `afterCommand`, which runs for every command
+/// (`RemoteOptions` is a common command option).
+// Java: com/google/devtools/build/lib/remote/RemoteModule.java:1121 RemoteModule.afterCommand
+pub fn set_last_build_id(command_id: &str) {
+    *LAST_BUILD_ID.lock() = Some(command_id.to_string());
 }
 
 /// `remoteDownloader = new GrpcRemoteDownloader(..., env.getHttpDownloader(), ...)` and
@@ -368,6 +386,7 @@ impl RemoteModule {
             build_event_artifact_uploader_factory: None,
             disk_cache_gc_idle_task: None,
             remote_downloader: None,
+            output_service: None,
         };
         // PORT: `knownMissingCasDigests` survives across commands in the Bazel server (cleared
         // by `clean`); one command per process here.
@@ -427,7 +446,6 @@ impl RemoteModule {
     // Java: com/google/devtools/build/lib/remote/RemoteModule.java:1432 RemoteModule.getActionContextProvider
     // PORT: skipped, test seams of the Java tests (the Rust tests build the module's channels and executor through RemoteModuleEnvironment): RemoteModule.getExecutorService, RemoteModule.getRepositoryRemoteHelpersFactoryDelegate
     // PORT: skipped, the module's lookups of BlockWaitingModule and CredentialModule: Blaze runs the after-command task and reads the credential cache without module lookups (see after_command and remote_module::create_credentials): RemoteModule.workspaceInit
-    // PORT: skipped, the output service is chosen where the executor is set up (blaze_buildtool execution_tool::start_build: RemoteOutputService when the module gave the executor an output checker): RemoteModule.getOutputService
     pub fn get_action_context_provider(&self) -> Option<&RemoteActionContextProvider> {
         self.action_context_provider.as_ref()
     }
@@ -435,6 +453,17 @@ impl RemoteModule {
     /// `remoteOutputChecker`.
     pub fn get_remote_output_checker(&self) -> Option<&Arc<RemoteOutputChecker>> {
         self.remote_output_checker.as_ref()
+    }
+
+    /// `getOutputService()` when it is the `BazelOutputService` `setup` created
+    /// (`--experimental_remote_output_service`). `None`: the module's output service is the
+    /// `RemoteOutputService` (when a cache is enabled), which the executor's setup models with
+    /// the module's output checker and output tree (blaze_buildtool `execution_tool`).
+    // Java: com/google/devtools/build/lib/remote/RemoteModule.java:1335 RemoteModule.getOutputService
+    pub fn get_bazel_output_service(
+        &self,
+    ) -> Option<&Arc<crate::bazel_output_service::BazelOutputService>> {
+        self.output_service.as_ref()
     }
 
     /// The remote output tree into which `RemoteExecutionService.downloadOutputs` injects the
@@ -489,9 +518,11 @@ impl RemoteModule {
             ),
         );
         self.action_input_fetcher = Some(fetcher.clone());
-        // RemoteOutputService.setActionInputFetcher(actionInputFetcher, graph).
+        // RemoteOutputService.setActionInputFetcher(actionInputFetcher, graph), when the output
+        // service is a RemoteOutputService (`executorInit`).
+        // Java: com/google/devtools/build/lib/remote/RemoteModule.java:1296 RemoteModule.executorInit
         // Java: com/google/devtools/build/lib/remote/RemoteOutputService.java:73 RemoteOutputService.setActionInputFetcher
-        if self.rewind_lost_inputs {
+        if self.rewind_lost_inputs && self.output_service.is_none() {
             let synchronizer = Arc::new(
                 crate::remote_rewound_action_synchronizer::RemoteRewoundActionSynchronizer::new(
                     fetcher.clone()
@@ -715,7 +746,10 @@ impl RemoteModule {
         let remote_options_arc_for = |o: &RemoteOptions| Arc::new(o.clone());
 
         // PORT: the remote output tree (see `get_remote_output_tree`) is created for a build
-        // that enables a cache, unless the integrator provides its own injector.
+        // that enables a cache, unless the integrator provides its own injector. It stands for
+        // the action file systems of `RemoteOutputService`; the `BazelOutputService` of
+        // `--experimental_remote_output_service` has none (`actionFileSystemType()` is
+        // `DISABLED`, OutputService.java:197).
         let mut hooks = hooks;
         let skyframe_delete_by_function_name = hooks.skyframe_delete_by_function_name.clone();
         let channel_factory: Arc<dyn crate::hooks::ChannelFactory> = hooks
@@ -724,13 +758,16 @@ impl RemoteModule {
             .unwrap_or_else(|| Arc::new(crate::hooks::GoogleChannelFactory));
         let any_cache =
             enable_disk_cache || enable_http_cache || enable_grpc_cache || enable_remote_execution;
-        if any_cache && hooks.remote_output_injector.is_none() {
+        if any_cache
+            && is_null_or_empty(&remote_options.remote_output_service)
+            && hooks.remote_output_injector.is_none()
+        {
             let tree = Arc::new(RemoteOutputTree::new());
             hooks.remote_output_injector = Some(tree.clone());
             self.remote_output_tree = Some(tree);
         }
 
-        let provider_env = ProviderEnvironment {
+        let mut provider_env = ProviderEnvironment {
             reporter: reporter.clone(),
             exec_root: exec_root.clone(),
             working_directory: working_directory.clone(),
@@ -741,6 +778,7 @@ impl RemoteModule {
             experimental_sibling_repository_layout,
             scrubber: scrubber.clone(),
             hooks,
+            output_service: None,
         };
 
         if !enable_disk_cache
@@ -870,11 +908,56 @@ impl RemoteModule {
         let download_idle_timeout =
             Some(remote_options.remote_grpc_download_idle_timeout).filter(|d| !d.is_zero());
 
+        // Java: com/google/devtools/build/lib/remote/RemoteModule.java:657 RemoteModule.setup
         if !is_null_or_empty(&remote_options.remote_output_service) {
-            blaze_util::unported!(
-                "RemoteModule.setup (--experimental_remote_output_service: BazelOutputService)"
+            let remote_output_service = remote_options
+                .remote_output_service
+                .clone()
+                .unwrap_or_default();
+            let bazel_output_service_channel = create_channel(
+                &*channel_factory,
+                &remote_options_arc_for(&remote_options),
+                // Don't use auth flags for remote output service
+                &AuthAndTLSOptions::default(),
+                /* headers_interceptor= */ None,
+                /* logging_interceptor= */ None,
+                download_idle_timeout,
+                &remote_grpc_service_config,
+                &remote_output_service,
+                /* proxy= */ None,
+                reporter.clone(),
+                /* remote_server_capabilities= */ None,
+                digest_util.get_digest_function(),
+                ServerCapabilitiesRequirement::None,
             );
+            let exec_root_for_supplier = exec_root.clone();
+            // directories.getOutputPath(workspaceName): the exec root's
+            // getRelativeOutputPath() (`<product>-out`).
+            // Java: com/google/devtools/build/lib/analysis/BlazeDirectories.java:201 BlazeDirectories.getOutputPath
+            // Java: com/google/devtools/build/lib/analysis/BlazeDirectories.java:248 BlazeDirectories.getRelativeOutputPath
+            let output_path = exec_root.get_relative_str(&format!("{product_name}-out"));
+            let service = Arc::new(crate::bazel_output_service::BazelOutputService::new(
+                &output_base,
+                Arc::new(move || exec_root_for_supplier.clone()),
+                Arc::new(move || output_path.clone()),
+                &digest_util,
+                remote_options.remote_cache.clone().unwrap_or_default(),
+                remote_options.remote_instance_name.clone(),
+                remote_options
+                    .remote_output_service_output_path_prefix
+                    .clone(),
+                RemoteOptions::MAX_OUTBOUND_MESSAGE_SIZE,
+                execution_options.verbose_failures,
+                retrier.clone(),
+                bazel_output_service_channel,
+                LAST_BUILD_ID.lock().clone(),
+            ));
+            provider_env.output_service = Some(service.clone());
+            self.output_service = Some(service);
         }
+        // else: `outputService = new RemoteOutputService(env.getDirectories(),
+        // rewindLostInputs)`, which Blaze models with the module's output checker and output
+        // tree (see `get_bazel_output_service`).
 
         // Verifying that the blobs referenced by a disk cache action result are present locally
         // turns most disk cache hits into misses when Build without the Bytes is enabled, as
@@ -983,7 +1066,7 @@ impl RemoteModule {
                 target,
                 remote_options_arc.remote_proxy.as_deref(),
                 reporter.clone(),
-                rsc.clone(),
+                Some(rsc.clone()),
                 digest_util.get_digest_function(),
                 requirement,
             )
@@ -1243,6 +1326,7 @@ impl RemoteModule {
         self.remote_output_checker = None;
         self.action_input_fetcher = None;
         self.rewound_action_synchronizer = None;
+        self.output_service = None;
         // buildEventArtifactUploaderFactoryDelegate.reset()
         self.build_event_artifact_uploader_factory = None;
 
@@ -1365,7 +1449,7 @@ fn create_channel(
     target: &str,
     proxy: Option<&str>,
     reporter: Arc<dyn ExtendedEventHandler>,
-    remote_server_capabilities: Arc<RemoteServerCapabilities>,
+    remote_server_capabilities: Option<Arc<RemoteServerCapabilities>>,
     digest_function: digest_function::Value,
     requirement: ServerCapabilitiesRequirement,
 ) -> ReferenceCountedChannel {
@@ -1405,49 +1489,56 @@ fn create_channel(
     };
 
     // Java: com/google/devtools/build/lib/remote/GoogleChannelConnectionFactory.java:106 GoogleChannelConnectionFactory.getAndVerifyServerCapabilities
+    // `checkNotNull(remoteServerCapabilities).get(channel)`: a channel without one (the
+    // remote output service's, whose requirement is NONE) never verifies its capabilities.
     let options = remote_options.clone();
-    let fetcher: CapabilitiesFetcher = Arc::new(move |channel: ReferenceCountedChannel| {
-        let remote_server_capabilities = remote_server_capabilities.clone();
-        let options = options.clone();
-        let reporter = reporter.clone();
-        Box::pin(async move {
-            // `future.addListener(s::close, directExecutor())`: the task ends when the
-            // verification has its result.
-            let s = Profiler::instance().profile_info("getAndVerifyServerCapabilities");
-            let verified: io::Result<_> = async {
-                let server_capabilities = remote_server_capabilities.get(&channel).await?;
-                let result = check_client_server_compatibility(
-                    &server_capabilities,
-                    &options,
-                    digest_function,
-                    requirement,
-                );
-                for warning in result.get_warnings() {
-                    reporter.handle(&Event::warn(warning.clone()));
-                }
-                let errors = result.get_errors();
-                for error in errors.iter().take(errors.len().saturating_sub(1)) {
-                    reporter.handle(&Event::error(error.clone()));
-                }
-                if let Some(last_error_message) = errors.last() {
-                    return Err(io::Error::other(last_error_message.clone()));
-                }
-                Ok(server_capabilities)
-            }
-            .await;
-            drop(s);
-            // Java: onFailure(error): serverCapabilities.setException(
-            //     new RemoteExecutionCapabilitiesException(cause))
-            verified.map_err(|error| {
-                if is_interrupted(&error) {
-                    error
-                } else {
-                    RemoteExecutionCapabilitiesException::new(capabilities_failure_cause(error))
-                        .into()
-                }
+    let fetcher =
+        remote_server_capabilities.map(|remote_server_capabilities| -> CapabilitiesFetcher {
+            Arc::new(move |channel: ReferenceCountedChannel| {
+                let remote_server_capabilities = remote_server_capabilities.clone();
+                let options = options.clone();
+                let reporter = reporter.clone();
+                Box::pin(async move {
+                    // `future.addListener(s::close, directExecutor())`: the task ends when the
+                    // verification has its result.
+                    let s = Profiler::instance().profile_info("getAndVerifyServerCapabilities");
+                    let verified: io::Result<_> = async {
+                        let server_capabilities = remote_server_capabilities.get(&channel).await?;
+                        let result = check_client_server_compatibility(
+                            &server_capabilities,
+                            &options,
+                            digest_function,
+                            requirement,
+                        );
+                        for warning in result.get_warnings() {
+                            reporter.handle(&Event::warn(warning.clone()));
+                        }
+                        let errors = result.get_errors();
+                        for error in errors.iter().take(errors.len().saturating_sub(1)) {
+                            reporter.handle(&Event::error(error.clone()));
+                        }
+                        if let Some(last_error_message) = errors.last() {
+                            return Err(io::Error::other(last_error_message.clone()));
+                        }
+                        Ok(server_capabilities)
+                    }
+                    .await;
+                    drop(s);
+                    // Java: onFailure(error): serverCapabilities.setException(
+                    //     new RemoteExecutionCapabilitiesException(cause))
+                    verified.map_err(|error| {
+                        if is_interrupted(&error) {
+                            error
+                        } else {
+                            RemoteExecutionCapabilitiesException::new(capabilities_failure_cause(
+                                error,
+                            ))
+                            .into()
+                        }
+                    })
+                })
             })
-        })
-    });
+        });
 
     let channel = ReferenceCountedChannel::new(
         managed.channel,
@@ -1455,7 +1546,7 @@ fn create_channel(
         managed.tls,
         managed.interceptors,
         managed.max_inbound_message_size,
-        Some(fetcher),
+        fetcher,
     )
     .with_transport_lifecycle(managed.transport_lifecycle.clone())
     // Java: com/google/devtools/build/lib/remote/ReferenceCountedChannel.java:70 ReferenceCountedChannel.<init>
@@ -1524,6 +1615,9 @@ fn capabilities_failure_cause(error: io::Error) -> io::Error {
 
 /// The values `RemoteActionContextProvider` reads from the `CommandEnvironment`.
 struct ProviderEnvironment {
+    /// `outputService` when it is a `BazelOutputService` (`RemoteActionContextProvider
+    /// .outputService` and the `RemoteExecutionService`'s).
+    output_service: Option<Arc<crate::bazel_output_service::BazelOutputService>>,
     reporter: Arc<dyn ExtendedEventHandler>,
     exec_root: Path,
     working_directory: Path,
@@ -1677,7 +1771,8 @@ impl RemoteActionContextProvider {
                 self.known_missing_cas_digests.clone(),
                 self.env.scrubber.clone(),
             )
-            .with_hooks(self.env.hooks.clone()),
+            .with_hooks(self.env.hooks.clone())
+            .with_bazel_output_service(self.env.output_service.clone()),
         );
         // PORT: `env.getEventBus().register(remoteExecutionService)`: the integrator calls
         // `on_build_interrupted` / `on_build_complete` (see `RemoteExecutionService`).
@@ -1773,6 +1868,10 @@ impl RemoteActionContextProvider {
                     remote_executor.close();
                 }
             }
+        }
+
+        if let Some(bazel_output_service) = &self.env.output_service {
+            bazel_output_service.shutdown();
         }
     }
 }

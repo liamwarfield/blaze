@@ -832,7 +832,7 @@ mod blaze_command_dispatcher_test {
 
         let out_err = RecordingOutErr::new();
         let next = exec(&dispatch, &["bar"], "pid=2", &out_err);
-        let reason = "bazel is crashing: Crashed: (panic) IllegalStateException: test crash";
+        let reason = "bazel is crashing: Crashed: (java.lang.IllegalStateException) test crash";
         assert_eq!(
             next.get_detailed_exit_code(),
             &command_failure(reason, failure_details::command::Code::PreviouslyShutdown)

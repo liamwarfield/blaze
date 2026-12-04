@@ -113,6 +113,16 @@ impl PartialEq for CoverageReportActions {
     }
 }
 
+/// `dump --skyframe=value` of the precomputed value: `"<BuildVariable " + actions + ">"` with
+/// `ImmutableList.toString` of the actions (`AbstractAction.toString` each).
+// Java: com/google/devtools/build/lib/skyframe/PrecomputedValue.java:136 PrecomputedValue.toString
+pub fn register_debug_print() {
+    blaze_skyframe::dump::register_precomputed_to_string::<CoverageReportActions>(|actions| {
+        let items: Vec<String> = actions.0.iter().map(|a| a.to_string_java()).collect();
+        format!("[{}]", items.join(", "))
+    });
+}
+
 // Java: com/google/devtools/build/lib/skyframe/CoverageReportFunction.java:33 CoverageReportFunction.COVERAGE_REPORT_KEY
 pub static COVERAGE_REPORT_ACTIONS: Precomputed<CoverageReportActions> =
     Precomputed::new("coverage_report_actions");

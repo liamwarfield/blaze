@@ -22,10 +22,16 @@ use std::sync::Arc;
 use blaze_cmdline::{Label, PackageIdentifier};
 use blaze_events::{Event, StoredEventHandler};
 use blaze_packages::exceptions::{NoSuchPackageException, NoSuchPackageKind, PackageLoadingCode};
+use blaze_packages::package::GlobberOperation;
 use blaze_packages::package::Package;
-use blaze_skyframe::{EvaluationResult, SkyKey};
+use blaze_skyframe::{EvaluationResult, SkyKey, WalkableGraph};
+use blaze_vfs::{PathFragment, Root, RootedPath};
 
-use crate::package_function::PackageKey;
+use crate::directory_listing::DirectoryListingKey;
+use crate::file::FileKey;
+use crate::globs::{GlobRequest, GlobsKey, GlobsValue};
+use crate::package_function::{GlobbingStrategy, PackageKey};
+use crate::package_lookup::PackageLookupKey;
 use crate::test_util::{FakeRepos, TestSetup, evaluate};
 use crate::tests::package_loading_test_case::{
     PackageLoadingTestCase, assert_contains_event, assert_does_not_contain_event,
@@ -1499,6 +1505,294 @@ fn package_with_macro_name_conflict_package_from_package_pieces() {
     }
 }
 
+// Java: PackageFunctionTest.testNonSkyframeGlobbingEncountersSymlinkCycleAndThrowsIOException
+// (`globUnderSingleDep = true`; MULTIPLE_GLOB_HYBRID is not ported). The harness evaluates from
+// scratch each time, so the reload after the BUILD file change is a second clean load; Java's
+// `stubStatError` applies only to `globUnderSingleDep = false`.
+#[test]
+fn test_non_skyframe_globbing_encounters_symlink_cycle_and_throws_io_exception() {
+    let mut t = PackageLoadingTestCase::new();
+    let expected = format!("Symlink cycle: {}", t.workspace_path("foo/cycle"));
+    for error in
+        non_skyframe_globbing_encounters_symlink_cycle(&mut t, GlobbingStrategy::SingleGlobsHybrid)
+    {
+        // The result is a *non-transient* Skyframe error.
+        assert!(!error.is_transitively_transient(), "{error:?}");
+        // And that error is a NoSuchPackageException
+        let e = error
+            .exception_as::<NoSuchPackageException>()
+            .expect("a NoSuchPackageException");
+        // With a useful error message,
+        assert!(
+            e.get_message().contains(&expected),
+            "{:?} does not contain {expected:?}",
+            e.get_message()
+        );
+    }
+}
+
+/// [`test_non_skyframe_globbing_encounters_symlink_cycle_and_throws_io_exception`] with the
+/// `NON_SKYFRAME` strategy (`--notrack_incremental_state`), which Java's test does not
+/// parameterize. There is no GLOBS error to prefer, so the error is the non-Skyframe globber's
+/// (PackageFunction.java:556-562: a cause that is neither a DetailedIOException nor a
+/// SkyframeGlobbingIOException is TRANSIENT). Expected message: the oracle,
+/// `build --notrack_incremental_state //cyc:all` (ws-oracle/cyc): "no such package 'cyc': error
+/// globbing [cycle/**/foo.txt] op=FILES: [unix_jni.cc:382] <ws>/cyc/cycle (Too many levels of
+/// symbolic links)", the same as with `--track_incremental_state`.
+#[test]
+fn non_skyframe_strategy_encounters_symlink_cycle_and_throws_io_exception() {
+    let mut t = PackageLoadingTestCase::new();
+    let expected = format!(
+        "no such package 'foo': error globbing [cycle/**/foo.txt] op=FILES: [unix_jni.cc:382] {} \
+         (Too many levels of symbolic links)",
+        t.workspace_path("foo/cycle")
+    );
+    for error in
+        non_skyframe_globbing_encounters_symlink_cycle(&mut t, GlobbingStrategy::NonSkyframe)
+    {
+        assert!(error.is_transitively_transient(), "{error:?}");
+        let e = error
+            .exception_as::<NoSuchPackageException>()
+            .expect("a NoSuchPackageException");
+        assert_eq!(e.get_message(), expected);
+    }
+}
+
+/// The same symlink cycle with the default strategy and without keep_going (the oracle's
+/// `build --nobuild //cyc:all`, ws-oracle/cyc; and the sweep thread's je-probe): the non-Skyframe
+/// globbing error is thrown while GLOBS is not done yet, so GLOBS is never evaluated and no
+/// "circular symlinks detected" is printed. Oracle: "no such package 'cyc': error globbing
+/// [cycle/**/foo.txt] op=FILES: [unix_jni.cc:382] <ws>/cyc/cycle (Too many levels of symbolic
+/// links)". (With keep_going, Java's evaluator runs PACKAGE again once GLOBS is done, and GLOBS's
+/// "Symlink issue" error wins: the test above.)
+#[test]
+fn symlink_cycle_under_a_glob_without_keep_going_throws_the_non_skyframe_error() {
+    let t = PackageLoadingTestCase::new();
+    t.scratch_file("foo/BUILD", &["glob(['cycle/**/foo.txt'])"]);
+    t.setup.scratch.symlink(&t.setup.ws("foo/cycle"), "cycle");
+    let (result, events) = t.evaluate_package("foo");
+    let error = result
+        .get_error(&SkyKey::new(key("foo")))
+        .expect("an error for //foo");
+    let e = error
+        .exception_as::<NoSuchPackageException>()
+        .expect("a NoSuchPackageException");
+    assert_eq!(
+        e.get_message(),
+        format!(
+            "no such package 'foo': error globbing [cycle/**/foo.txt] op=FILES: [unix_jni.cc:382] \
+             {} (Too many levels of symbolic links)",
+            t.workspace_path("foo/cycle")
+        )
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| e.get_message().contains("circular symlinks detected")),
+        "{events:?}"
+    );
+}
+
+/// The cpu-bound semaphore (Java `SkyframeExecutor.cpuBoundSemaphore`, handed to PACKAGE):
+/// `PackageFactory.executeBuildFile` holds one permit while the BUILD file runs and `native.glob`
+/// gives it back while it globs (`StarlarkNativeModule.runGlobOperation`). With one permit, a
+/// package that globs loads (a glob that kept the permit would block nobody here, but the
+/// count must balance), and every load, successful or not, gives the permit back.
+#[test]
+fn cpu_bound_semaphore_is_released_after_each_package() {
+    let mut t = PackageLoadingTestCase::new();
+    let semaphore = Arc::new(blaze_util::semaphore::Semaphore::new(1));
+    t.setup.config.cpu_bound_semaphore = Some(semaphore.clone());
+    t.scratch_file(
+        "globs/BUILD",
+        &["filegroup(name = 'fg', srcs = glob(['*.txt']))"],
+    );
+    t.scratch_file("globs/a.txt", &[]);
+    t.scratch_file("broken/BUILD", &["fail('broken')"]);
+    t.scratch_file("cycle/BUILD", &["glob(['cycle/**/foo.txt'])"]);
+    t.setup.scratch.symlink(&t.setup.ws("cycle/cycle"), "cycle");
+
+    let pkg = t.get_package_without_errors("globs");
+    assert_eq!(pkg.label_list_attr("fg", "srcs"), ["//globs:a.txt"]);
+    assert_eq!(semaphore.available_permits(), 1);
+
+    let (result, _) = t.evaluate_package("broken");
+    assert!(
+        result
+            .get(&key("broken"))
+            .map(|v| v.get_package().contains_errors())
+            .unwrap_or(true)
+    );
+    assert_eq!(semaphore.available_permits(), 1);
+
+    let (result, _) = t.evaluate_package("cycle");
+    assert!(result.has_error());
+    assert_eq!(semaphore.available_permits(), 1);
+}
+
+/// Loads `//foo`, whose glob meets a directory symlink cycle, twice (the second time after a BUILD
+/// file change) in keep-going mode with `strategy`, and returns the package's error each time.
+fn non_skyframe_globbing_encounters_symlink_cycle(
+    t: &mut PackageLoadingTestCase,
+    strategy: GlobbingStrategy,
+) -> Vec<blaze_skyframe::ErrorInfo> {
+    t.setup.config.globbing_strategy = strategy;
+    // When a package's BUILD file and the relevant filesystem state is such that non-Skyframe
+    // globbing will encounter an IOException due to a directory symlink cycle,
+    t.scratch_file("foo/BUILD", &["glob(['cycle/**/foo.txt'])"]);
+    t.setup.scratch.symlink(&t.setup.ws("foo/cycle"), "cycle");
+    let pkg_key = SkyKey::new(key("foo"));
+    let mut errors = Vec::new();
+    for build in [
+        "glob(['cycle/**/foo.txt'])",
+        "glob(['cycle/**/foo.txt']) # dummy comment to force package loading",
+    ] {
+        t.scratch_file("foo/BUILD", &[build]);
+        // Then, when we evaluate the PackageValue node for the Package in keepGoing mode,
+        let (result, _) = t.evaluate_package_keep_going("foo");
+        errors.push(
+            result
+                .get_error(&pkg_key)
+                .expect("an error for //foo")
+                .clone(),
+        );
+    }
+    errors
+}
+
+// Java: PackageFunctionTest.testGlobbingSkyframeDependencyStructure (MONOLITHIC_PACKAGE,
+// `globUnderSingleDep = true`; MULTIPLE_GLOB_HYBRID is not ported).
+#[test]
+fn test_globbing_skyframe_dependency_structure() {
+    let t = PackageLoadingTestCase::new();
+    let pkg_root = Root::from_path(t.setup.workspace().clone());
+    t.scratch_file(
+        "foo/BUILD",
+        &["glob(['dir/*.sh'])", "subpackages(include = ['subpkg/**'])"],
+    );
+    t.scratch_file("foo/dir/bar.sh", &[]);
+    t.scratch_file("foo/dir/baz.sh", &[]);
+    t.scratch_file("foo/subpkg/BUILD", &[]);
+
+    let pkg_key = SkyKey::new(key("foo"));
+    let evaluator = t.setup.evaluator();
+    let events = Arc::new(StoredEventHandler::new());
+    evaluate(&evaluator, vec![pkg_key.clone()], true, events);
+
+    // The package subgraph with single Globs node looks like this:
+    // PKG["foo"]
+    //  |- GLOBS[["dir/*.sh", FILES], ["subpkg/**", SUBPACKAGES]]
+    //      |- FILE["foo/dir"]
+    //      |- DIRECTORY_LISTING["foo/dir"]
+    //      |- PACKAGE_LOOKUP["foo/dir"]
+    //      |- FILE["foo/subdir"]
+    //      |- PACKAGE_LOOKUP["foo/subdir"]
+    let globs_key = SkyKey::new(GlobsKey::key(
+        PackageIdentifier::create_in_main_repo_str("foo"),
+        pkg_root.clone(),
+        [
+            GlobRequest::create("dir/*.sh", GlobberOperation::Files).unwrap(),
+            GlobRequest::create("subpkg/**", GlobberOperation::Subpackages).unwrap(),
+        ],
+    ));
+    assert!(
+        evaluator.get_direct_deps(&pkg_key).contains(&globs_key),
+        "{:?}",
+        evaluator.get_direct_deps(&pkg_key)
+    );
+
+    let globs_value = evaluator
+        .get_value(&globs_key)
+        .expect("a GLOBS value")
+        .downcast::<GlobsValue>()
+        .unwrap_or_else(|_| panic!("a GlobsValue"));
+    let mut matches: Vec<String> = globs_value
+        .get_matches()
+        .iter()
+        .map(|m| m.get_path_string().to_owned())
+        .collect();
+    matches.sort();
+    assert_eq!(matches, ["dir/bar.sh", "dir/baz.sh", "subpkg"]);
+    let globs_direct_deps = evaluator.get_direct_deps(&globs_key);
+    let rooted =
+        |rel: &str| RootedPath::to_rooted_path(pkg_root.clone(), &PathFragment::create(rel));
+    for expected in [
+        SkyKey::new(DirectoryListingKey::key(rooted("foo/dir"))),
+        SkyKey::new(FileKey::key(rooted("foo/dir"))),
+        SkyKey::new(FileKey::key(rooted("foo/subpkg"))),
+        SkyKey::new(PackageLookupKey::key(
+            PackageIdentifier::create_in_main_repo_str("foo/dir"),
+        )),
+        SkyKey::new(PackageLookupKey::key(
+            PackageIdentifier::create_in_main_repo_str("foo/subpkg"),
+        )),
+    ] {
+        assert!(
+            globs_direct_deps.contains(&expected),
+            "{expected:?} not in {globs_direct_deps:?}"
+        );
+    }
+}
+
+/// With the `NON_SKYFRAME` strategy (`--notrack_incremental_state`; Java
+/// `PackageFunctionWithoutGlobDeps`) the package's globs are done by the non-Skyframe globber
+/// alone: PACKAGE requests no GLOBS node, and the package is the same.
+#[test]
+fn non_skyframe_strategy_requests_no_globs_node() {
+    let mut t = PackageLoadingTestCase::new();
+    t.scratch_file(
+        "foo/BUILD",
+        &[
+            "filegroup(name = 'fg', srcs = glob(['dir/*.sh']))",
+            "subpackages(include = ['subpkg/**'])",
+        ],
+    );
+    t.scratch_file("foo/dir/bar.sh", &[]);
+    t.scratch_file("foo/dir/baz.sh", &[]);
+    t.scratch_file("foo/subpkg/BUILD", &[]);
+    let pkg_key = SkyKey::new(key("foo"));
+    let has_globs = |evaluator: &blaze_skyframe::Evaluator| {
+        evaluator
+            .get_values()
+            .keys()
+            .any(|k| k.function_name() == crate::sky_functions::GLOBS)
+    };
+
+    for strategy in [
+        GlobbingStrategy::SingleGlobsHybrid,
+        GlobbingStrategy::NonSkyframe,
+    ] {
+        t.setup.config.globbing_strategy = strategy;
+        let evaluator = t.setup.evaluator();
+        let events = Arc::new(StoredEventHandler::new());
+        let result = evaluate(&evaluator, vec![pkg_key.clone()], false, events);
+        assert!(!result.has_error(), "{result:?}");
+        let pkg = result.get(&key("foo")).unwrap().get_package().clone();
+        assert!(!pkg.contains_errors());
+        assert_srcs(
+            &crate::tests::package_loading_test_case::LoadedPackage {
+                package: pkg,
+                events: Vec::new(),
+            },
+            "fg",
+            &["//foo:dir/bar.sh", "//foo:dir/baz.sh"],
+        );
+        assert_eq!(
+            has_globs(&evaluator),
+            strategy == GlobbingStrategy::SingleGlobsHybrid,
+            "{strategy:?}"
+        );
+        assert_eq!(
+            evaluator
+                .get_direct_deps(&pkg_key)
+                .iter()
+                .any(|k| k.function_name() == crate::sky_functions::GLOBS),
+            strategy == GlobbingStrategy::SingleGlobsHybrid,
+            "{strategy:?}"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Not ported yet.
 // ---------------------------------------------------------------------------------------------
@@ -1526,6 +1820,4 @@ ignored! {
     test_package_loading_error_on_io_exception_reading_build_file: "needs a file system whose read fails with an IOException (Java CustomInMemoryFs.throwExceptionOnGetInputStream); the harness runs on the real file system",
     test_package_loading_error_on_io_exception_reading_bzl_file: "needs a file system whose read fails with an IOException (Java CustomInMemoryFs.throwExceptionOnGetInputStream); the harness runs on the real file system",
     very_broken_package_posts_done_to_progress_receiver: "asserts on SkyframeExecutor.getPackageProgressReceiver().progressState(), which the harness does not expose",
-    test_non_skyframe_globbing_encounters_symlink_cycle_and_throws_io_exception: "needs the choice of non-Skyframe globbing (Java parameterizes globUnderSingleDep) and its symlink cycle IOException text",
-    test_globbing_skyframe_dependency_structure: "needs graph inspection of the GLOB / GLOBS dependencies of the PACKAGE node",
 }

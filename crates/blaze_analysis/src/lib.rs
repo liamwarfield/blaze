@@ -57,6 +57,7 @@ pub mod config;
 pub mod configuredtargets;
 pub mod constraints;
 pub mod extra;
+pub mod java_hash_codes;
 pub mod platform;
 pub mod providers;
 pub mod rule;

@@ -15,6 +15,11 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+/// The entry of a deferred dep in an environment's `requested` map (Java's `NULL_MARKER` for a
+/// dep that was not done).
+static PENDING: std::sync::LazyLock<Arc<DoneEntry>> =
+    std::sync::LazyLock::new(|| Arc::new(DoneEntry::undone(DoneKind::Pending)));
+
 /// The result of `getValueOrThrow`: the value (`None` if unavailable), or the dependency's
 /// exception of the requested type.
 pub type ValueOrThrow<V, E> = Result<Option<V>, E>;
@@ -61,32 +66,39 @@ pub(crate) struct EnvState {
     pub(crate) aborted_dep: bool,
     pub(crate) in_cycle_dep: bool,
     pub(crate) interrupted_dep: bool,
+    /// The deps requested with [`Environment::lookup_deferring`] that were not done: registered
+    /// with the node (reverse dep added, child scheduled), not evaluated yet. Emptied by
+    /// [`Environment::complete_deferred`].
+    pub(crate) deferred: Vec<DeferredDep>,
 }
+
+/// A dep that was not done when the function requested it with
+/// [`Environment::lookup_deferring`]: Java's `NULL_MARKER`, after which the node is registered as
+/// a reverse dep of the dep and the dep is enqueued (`enqueueChild`), and the function's run
+/// ends when it returns.
+pub(crate) struct DeferredDep {
+    pub(crate) key: SkyKey,
+    pub(crate) node: Arc<Node>,
+}
+
+/// What Java's `StateInformingSkyFunctionEnvironment` calls before and after a fetch.
+// Java: com/google/devtools/build/lib/skyframe/StateInformingSkyFunctionEnvironment.java:169 StateInformingSkyFunctionEnvironment.Informee
+pub type Informee<'a> = Box<dyn FnMut() -> Result<(), Interrupted> + Send + 'a>;
 
 /// What a function sees while computing.
 // Java: com/google/devtools/build/skyframe/SkyFunctionEnvironment.java:72 SkyFunctionEnvironment
-// PORT: skipped, partial reevaluation is not ported (lib.rs): SkyFunction.LookupEnvironment.getLookupHandleForPreviouslyRequestedDeps, SkyFunctionEnvironment.getLookupHandleForPreviouslyRequestedDeps, SkyFunctionEnvironment.wasNewlyRequestedDepNullForPartialReevaluation
+// PORT: skipped, partial reevaluation is not ported (lib.rs): SkyFunctionEnvironment.getLookupHandleForPreviouslyRequestedDeps, SkyFunctionEnvironment.wasNewlyRequestedDepNullForPartialReevaluation
 // PORT: skipped, max transitive source versions are not ported (lib.rs); no Bazel function reads them: SkyFunction.getMaxTransitiveSourceVersionToInjectForNonHermeticFunction, SkyFunction.Environment.injectVersionForNonHermeticFunction, SkyFunction.Environment.getMaxTransitiveSourceVersionSoFar, SkyFunctionEnvironment.injectVersionForNonHermeticFunction, SkyFunctionEnvironment.maybeUpdateMaxTransitiveSourceVersion, SkyFunctionEnvironment.getMaxTransitiveSourceVersionSoFar
 // PORT: skipped, functions run on the evaluator's threads and block in get_value (no executor to hand out): SkyFunction.Environment.getParallelEvaluationExecutor, SkyFunctionEnvironment.getParallelEvaluationExecutor
 // PORT: skipped, the parallel evaluator's restart bookkeeping (deps of earlier runs, batch prefetch, null markers, done-building checks); the blocking evaluator requests each dep once during the only run (evaluator.rs): SkyFunctionEnvironment.checkActive, SkyFunctionEnvironment.setValue, SkyFunctionEnvironment.maybeGetValueFromErrorOrDeps, SkyFunctionEnvironment.getPreviouslyRequestedDepValue, SkyFunctionEnvironment.endDepGroup, SkyFunctionEnvironment.getValueOrNullMarker
-// PORT: skipped, (as above): SkyFunctionEnvironment.shouldKeepGoingWhenEvaluatingDep, SkyFunctionEnvironment.queryDep, SkyFunctionEnvironment.getDepErrorKey, SkyFunctionEnvironment.doneBuilding, SkyFunctionEnvironment.getNewlyRequestedDeps, SkyFunctionEnvironment.addTemporaryDirectDepsTo
+// PORT: skipped, (as above): SkyFunctionEnvironment.shouldKeepGoingWhenEvaluatingDep, SkyFunctionEnvironment.getDepErrorKey, SkyFunctionEnvironment.doneBuilding, SkyFunctionEnvironment.getNewlyRequestedDeps, SkyFunctionEnvironment.addTemporaryDirectDepsTo
 // PORT: skipped, (as above; transience and child errors are folded in evaluator.rs when the node completes): SkyFunctionEnvironment.isAnyDirectDepErrorTransitivelyTransient, SkyFunctionEnvironment.isAnyNewlyRequestedDepErrorTransitivelyTransient, SkyFunctionEnvironment.getChildErrorInfos, SkyFunctionEnvironment.ensurePreviouslyRequestedDepsFetched, SkyFunctionEnvironment.toString
 // PORT: skipped, (as above): SkyFunctionEnvironment.UndonePreviouslyRequestedDeps.getDepKeys, SkyFunctionEnvironment.SkipsBatchPrefetch.<init>, SkyFunctionEnvironment.SkipsBatchPrefetch.batchPrefetch, SkyFunctionEnvironment.SkipsBatchPrefetch.getPreviouslyRequestedDepValue, SkyFunctionEnvironment.SkipsBatchPrefetch.lookupRequestedDep, SkyFunctionEnvironment.SkipsBatchPrefetch.processDepEntry, SkyFunctionEnvironment.SkipsBatchPrefetch.ensurePreviouslyRequestedDepsFetched, SkyFunctionEnvironment.SkipsBatchPrefetch.wasNewlyRequestedDepNullForPartialReevaluation
 // PORT: skipped, used only by BzlLoadFunction's inlining, never enabled at the pin (bzl_load.rs): RecordingSkyFunctionEnvironment.<init>, RecordingSkyFunctionEnvironment.recordDep, RecordingSkyFunctionEnvironment.recordDeps, RecordingSkyFunctionEnvironment.noteException, RecordingSkyFunctionEnvironment.getDelegate, RecordingSkyFunctionEnvironment.getValue, RecordingSkyFunctionEnvironment.getValueOrThrow
 // PORT: skipped, (as above): RecordingSkyFunctionEnvironment.valuesMissing, RecordingSkyFunctionEnvironment.getValuesAndExceptions, RecordingSkyFunctionEnvironment.getListener, RecordingSkyFunctionEnvironment.inErrorBubbling, RecordingSkyFunctionEnvironment.getTemporaryDirectDeps, RecordingSkyFunctionEnvironment.injectVersionForNonHermeticFunction, RecordingSkyFunctionEnvironment.registerDependencies
 // PORT: skipped, (as above): RecordingSkyFunctionEnvironment.dependOnFuture, RecordingSkyFunctionEnvironment.getLookupHandleForPreviouslyRequestedDeps, RecordingSkyFunctionEnvironment.getState, RecordingSkyFunctionEnvironment.getMaxTransitiveSourceVersionSoFar
-// PORT: skipped, the state-machine library exists to let a SkyFunction survive Skyframe restarts; the blocking evaluator has no restarts (a request computes or waits for its value), so no Blaze function drives a state machine: the producers are straight-line functions (blaze_sky_analysis producers/, toolchains/; blaze_sky_loading globs.rs), whose request order is compared with the Java state machines in ~/.cache/blaze/work/config-cluster/producer-order.md (root, 2026-12-03): StateMachine.Tasks.enqueue, StateMachine.Tasks.lookUp
-// PORT: skipped, (as above): Driver.<init>, Driver.drive, Driver.addReady, Driver.addLookup, Driver.toString
-// PORT: skipped, (as above): TaskTreeNode.<init>, TaskTreeNode.enqueue, TaskTreeNode.lookUp, TaskTreeNode.run, TaskTreeNode.signalChildDoneAndEnqueueIfReady, TaskTreeNode.toString
-// PORT: skipped, (as above): Lookup.<init>, Lookup.key, Lookup.doLookup, Lookup.acceptValue, Lookup.acceptValueInternal, Lookup.tryHandleException, Lookup.tryHandleExceptionInternal, Lookup.toString
-// PORT: skipped, (as above): Lookup.ConsumerLookup.<init>, Lookup.ConsumerLookup.doLookup, Lookup.ConsumerLookup.acceptValueInternal, Lookup.ConsumerLookup.tryHandleExceptionInternal, Lookup.ValueOrExceptionLookup.<init>, Lookup.ValueOrExceptionLookup.doLookup, Lookup.ValueOrExceptionLookup.acceptValueInternal, Lookup.ValueOrExceptionLookup.tryHandleExceptionInternal
-// PORT: skipped, (as above): Lookup.ValueOrException2Lookup.<init>, Lookup.ValueOrException2Lookup.doLookup, Lookup.ValueOrException2Lookup.acceptValueInternal, Lookup.ValueOrException2Lookup.tryHandleExceptionInternal, Lookup.ValueOrException3Lookup.<init>, Lookup.ValueOrException3Lookup.doLookup, Lookup.ValueOrException3Lookup.acceptValueInternal, Lookup.ValueOrException3Lookup.tryHandleExceptionInternal
-// PORT: skipped, (as above): EnvironmentForUtilities.<init>, EnvironmentForUtilities.ResultProvider.getValueOrException, EnvironmentForUtilities.getValue, EnvironmentForUtilities.getValueOrThrow, EnvironmentForUtilities.getValuesAndExceptions, EnvironmentForUtilities.getLookupHandleForPreviouslyRequestedDeps, EnvironmentForUtilities.getOrThrow, EnvironmentForUtilities.queryDep
-// PORT: skipped, (as above): ValueOrExceptionProducer.tryProduceValue, ValueOrExceptionProducer.setValue, ValueOrExceptionProducer.setException, ValueOrExceptionProducer.getException, ValueOrException2Producer.tryProduceValue, ValueOrException2Producer.setValue, ValueOrException2Producer.setException1, ValueOrException2Producer.getException1, ValueOrException2Producer.setException2, ValueOrException2Producer.getException2
-// PORT: skipped, (as above): ValueOrException3Producer.tryProduceValue, ValueOrException3Producer.setValue, ValueOrException3Producer.setException1, ValueOrException3Producer.getException1, ValueOrException3Producer.setException2, ValueOrException3Producer.getException2, ValueOrException3Producer.setException3, ValueOrException3Producer.getException3
-// PORT: skipped, (as above): StateMachineEvaluatorForTesting.<init>, StateMachineEvaluatorForTesting.run, StateMachineEvaluatorForTesting.evaluate
 // PORT: skipped, partial reevaluation is not ported (lib.rs; it exists for restarts as well): PartialReevaluationMailbox.<init>, PartialReevaluationMailbox.from, PartialReevaluationMailbox.signal, PartialReevaluationMailbox.enqueuedNotByDeps, PartialReevaluationMailbox.getMail, PartialReevaluationMailbox.Mail.kind, PartialReevaluationMailbox.Mail.freshlyInitialized, PartialReevaluationMailbox.Mail.empty, PartialReevaluationMailbox.Mail.causes, PartialReevaluationMailbox.Mail.ofFreshlyInitialized, PartialReevaluationMailbox.Mail.ofEmpty, PartialReevaluationMailbox.Mail.ofCauses, PartialReevaluationMailbox.Causes.<init>, PartialReevaluationMailbox.Causes.create
-// PORT: skipped, GlobsFunction wraps its environment so that concurrent state machines can share it; here the GLOBS state machines run on the function's thread and use the environment directly (blaze_sky_loading globs.rs): ConcurrentSkyFunctionEnvironment.<init>, ConcurrentSkyFunctionEnvironment.getValue, ConcurrentSkyFunctionEnvironment.getValueOrThrow, ConcurrentSkyFunctionEnvironment.getValuesAndExceptions, ConcurrentSkyFunctionEnvironment.getLookupHandleForPreviouslyRequestedDeps, ConcurrentSkyFunctionEnvironment.getOrThrow, ConcurrentSkyFunctionEnvironment.queryDep
+// PORT: skipped, GlobsFunction wraps its environment so that concurrent state machines can share it; here the drivers of the GLOBS state machines run one after the other on the function's thread and use the environment directly (blaze_sky_loading globs.rs): ConcurrentSkyFunctionEnvironment.<init>, ConcurrentSkyFunctionEnvironment.getValue, ConcurrentSkyFunctionEnvironment.getValueOrThrow, ConcurrentSkyFunctionEnvironment.getValuesAndExceptions, ConcurrentSkyFunctionEnvironment.getLookupHandleForPreviouslyRequestedDeps, ConcurrentSkyFunctionEnvironment.getOrThrow, ConcurrentSkyFunctionEnvironment.queryDep
 // PORT: skipped, repository rules and module extensions run on the function's thread and block in get_value instead of on a worker thread with a restartable environment (blaze_repo_rules env_handle.rs): WorkerSkyFunctionEnvironment.<init>, WorkerSkyFunctionEnvironment.valuesMissing, WorkerSkyFunctionEnvironment.getValuesAndExceptions, WorkerSkyFunctionEnvironment.getOrThrow, WorkerSkyFunctionEnvironment.queryDep, WorkerSkyFunctionEnvironment.getValue, WorkerSkyFunctionEnvironment.getValueOrThrow
 // PORT: skipped, (as above): WorkerSkyFunctionEnvironment.getListener, WorkerSkyFunctionEnvironment.post, WorkerSkyFunctionEnvironment.registerDependencies, WorkerSkyFunctionEnvironment.inErrorBubbling, WorkerSkyFunctionEnvironment.dependOnFuture, WorkerSkyFunctionEnvironment.getLookupHandleForPreviouslyRequestedDeps, WorkerSkyFunctionEnvironment.getState, WorkerSkyFunctionEnvironment.getMaxTransitiveSourceVersionSoFar
 // PORT: skipped, (as above): WorkerSkyKeyComputeState.WorkerCallable.call, WorkerSkyKeyComputeState.startOrContinueWork, WorkerSkyKeyComputeState.getOrStartWorker, WorkerSkyKeyComputeState.signalForFreshEnv, WorkerSkyKeyComputeState.close
@@ -110,6 +122,9 @@ pub struct Environment<'a> {
     previously_requested_deps: GroupedDeps,
     // Java: com/google/devtools/build/skyframe/SkyFunctionEnvironment.java:112 encounteredErrorDuringBubbling
     encountered_error_during_bubbling: bool,
+    /// See [`Environment::set_fetch_informees`].
+    pre_fetch: Option<Informee<'a>>,
+    post_fetch: Option<Informee<'a>>,
 }
 
 impl<'a> Environment<'a> {
@@ -137,6 +152,7 @@ impl<'a> Environment<'a> {
                 aborted_dep: false,
                 in_cycle_dep: false,
                 interrupted_dep: false,
+                deferred: vec![],
             },
             values_missing: Arc::new(AtomicBool::new(false)),
             listener: EnvListener {
@@ -149,6 +165,8 @@ impl<'a> Environment<'a> {
             bubble_error_info,
             previously_requested_deps,
             encountered_error_during_bubbling: false,
+            pre_fetch: None,
+            post_fetch: None,
         }
     }
 
@@ -280,7 +298,7 @@ impl<'a> Environment<'a> {
     }
 
     pub(crate) fn into_parts(self) -> (EnvState, bool, EnvListener<'a>) {
-        let missing = self.values_missing.load(Ordering::SeqCst);
+        let missing = self.values_missing();
         (self.st, missing, self.listener)
     }
 
@@ -317,8 +335,47 @@ impl<'a> Environment<'a> {
 
     /// Java: Environment.valuesMissing
     // Java: com/google/devtools/build/skyframe/AbstractSkyFunctionEnvironment.java:101 AbstractSkyFunctionEnvironment.valuesMissing
+    ///
+    /// A dep requested with [`Environment::lookup_deferring`] that was not done counts as missing
+    /// until [`Environment::complete_deferred`].
     pub fn values_missing(&self) -> bool {
-        self.values_missing.load(Ordering::SeqCst)
+        self.values_missing.load(Ordering::SeqCst) || !self.st.deferred.is_empty()
+    }
+
+    /// Whether the evaluation is keep_going (`--keep_going`). A function that requested deps
+    /// with [`Environment::lookup_deferring`] and throws must, with keep_going, complete them
+    /// first: Java does not let a function complete with a thrown error while values are
+    /// missing, but waits for them and restarts it (AbstractParallelEvaluator.java:482-487).
+    // Java: com/google/devtools/build/skyframe/ParallelEvaluatorContext.java:144 ParallelEvaluatorContext.keepGoing
+    pub fn keep_going(&self) -> bool {
+        self.run.ctx.keep_going
+    }
+
+    /// Whether deps requested with [`Environment::lookup_deferring`] wait for
+    /// [`Environment::complete_deferred`].
+    pub fn has_deferred(&self) -> bool {
+        !self.st.deferred.is_empty()
+    }
+
+    /// Java: `getDepErrorKey() != null`: without keep_going, a dep this function requested is in
+    /// error or in a cycle (set where its value is processed, SkyFunctionEnvironment.java:650-659,
+    /// together with values missing). Java's evaluator then fails the evaluation with that
+    /// child's error when the function returns null, and never enqueues the deps that were not
+    /// done (AbstractParallelEvaluator.java:640). A function with deps deferred
+    /// ([`Environment::lookup_deferring`]) returns `None` then without completing them: the
+    /// engine takes their registrations back and releases their claims.
+    // Java: com/google/devtools/build/skyframe/SkyFunctionEnvironment.java:800 SkyFunctionEnvironment.getDepErrorKey
+    pub fn has_dep_error_key(&self) -> bool {
+        self.st.dep_error.is_some()
+    }
+
+    /// The deps deferred and not completed (for the evaluator's end-of-function rules).
+    pub(crate) fn deferred_deps(&self) -> Vec<(SkyKey, Arc<Node>)> {
+        self.st
+            .deferred
+            .iter()
+            .map(|d| (d.key.clone(), d.node.clone()))
+            .collect()
     }
 
     /// Whether this function is being re-run by `ParallelEvaluator.bubbleErrorUp`: the
@@ -523,7 +580,7 @@ impl<'a> Environment<'a> {
                 }
             }
         }
-        let entries = self.lookup(&missing_keys);
+        let entries = self.lookup_or_defer(&missing_keys, false)?;
         {
             let mut requested = self.st.requested.lock();
             for (k, e) in missing_keys.iter().zip(entries) {
@@ -545,6 +602,142 @@ impl<'a> Environment<'a> {
             in_error_bubbling: self.in_error_bubbling(),
             values_missing: self.values_missing.clone(),
         })
+    }
+
+    /// `getValuesAndExceptions` as Java's evaluator answers it: a dep that is not done is not
+    /// evaluated. It reads as missing (`get` gives `None`, [`Environment::values_missing`] is
+    /// true) and is registered with the node in the request's group, as Java registers the deps
+    /// of a run that returns null (`addTemporaryDirectDepsTo`, `enqueueChild`): the node becomes
+    /// a reverse dep of it, and a dep that needs scheduling is scheduled (claimed by this thread
+    /// and not started; any thread that needs it first evaluates it, see the evaluator's
+    /// `take_unstarted_claim`). The function then runs the code Java runs before it returns null
+    /// and calls [`Environment::complete_deferred`], which is the restart: the deferred deps are
+    /// evaluated (or waited for), and requests read their values.
+    ///
+    /// A function that used this must complete the deferred deps before it returns a value or
+    /// `None`, and, with keep_going ([`Environment::keep_going`]), before it throws; without
+    /// keep_going it may throw with deps deferred (Java's error with lookups pending): the
+    /// deferred deps are then removed from the node and their unstarted claims released.
+    /// During error bubbling nothing is computed and this is
+    /// [`Environment::get_values_and_exceptions`].
+    ///
+    /// PORT: Java's lookups never compute; this engine's [`Environment::get_values_and_exceptions`]
+    /// evaluates a dep that is not done during the request. This form is Java's request for the
+    /// callers whose code after a missing lookup must run before the dep is evaluated (the
+    /// state-machine driver, `Driver.drive`).
+    // Java: com/google/devtools/build/skyframe/SkyFunctionEnvironment.java:560 SkyFunctionEnvironment.getValuesAndExceptions
+    // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:693 Evaluate.run
+    pub fn lookup_deferring(
+        &mut self,
+        dep_keys: &[SkyKey],
+    ) -> Result<SkyframeLookupResult, Interrupted> {
+        if self.bubble_error_info.is_some() {
+            return self.get_values_and_exceptions(dep_keys);
+        }
+        self.check_external_interrupt()?;
+        let mut in_request: HashSet<SkyKey> = HashSet::new();
+        let mut missing_keys: Vec<SkyKey> = vec![];
+        {
+            let requested = self.st.requested.lock();
+            for k in dep_keys {
+                self.check_not_error_transience(k);
+                if !in_request.insert(k.clone()) {
+                    continue; // Duplicate key in this request.
+                }
+                if !requested.contains_key(k) {
+                    missing_keys.push(k.clone());
+                }
+            }
+        }
+        let entries = self.lookup_or_defer(&missing_keys, true)?;
+        {
+            let mut requested = self.st.requested.lock();
+            for (k, e) in missing_keys.iter().zip(entries) {
+                requested.insert(k.clone(), e);
+            }
+        }
+        let mut processed: HashSet<&SkyKey> = HashSet::new();
+        for k in dep_keys {
+            if !processed.insert(k) {
+                continue;
+            }
+            let entry = self.st.requested.lock()[k].clone();
+            self.process_dep_value(k, &entry);
+        }
+        Ok(SkyframeLookupResult {
+            requested: self.st.requested.clone(),
+            keep_going: self.run.ctx.keep_going,
+            in_error_bubbling: self.in_error_bubbling(),
+            values_missing: self.values_missing.clone(),
+        })
+    }
+
+    /// The restart of a function that requested deps with [`Environment::lookup_deferring`]:
+    /// evaluates the deferred deps (or waits for them), in parallel as a request does, and makes
+    /// their values what requests and earlier [`SkyframeLookupResult`]s read. Their group was
+    /// recorded when they were requested; nothing is grouped again (Java's restarted function
+    /// reads them as previously requested deps). Values missing is then what Java's restarted
+    /// run sees: a deferred dep in a cycle, or in error without keep_going, is missing.
+    ///
+    /// A deferred dep that finished and was rewound before this call has nothing evaluating it:
+    /// it stays missing, and the node's function runs again (Java: the dep's signal re-enqueues
+    /// the node, whose previously requested dep is then not done, AbstractParallelEvaluator.java
+    /// :796).
+    // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:749 Evaluate.run
+    // Java: com/google/devtools/build/skyframe/SkyFunctionEnvironment.java:234 SkyFunctionEnvironment.batchPrefetch
+    pub fn complete_deferred(&mut self) -> Result<(), Interrupted> {
+        if self.st.deferred.is_empty() {
+            return Ok(());
+        }
+        self.check_external_interrupt()?;
+        let deferred = std::mem::take(&mut self.st.deferred);
+        let blocks = deferred.iter().any(|d| d.node.snapshot().is_none());
+        if blocks && let Some(pre_fetch) = &mut self.pre_fetch {
+            pre_fetch()?;
+        }
+        let entries = {
+            let requester = Requester {
+                key: self.key,
+                node: self.node,
+                old_deps: &self.st.old_deps,
+            };
+            self.run.eval_registered_deps(&deferred, &requester)
+        };
+        for (d, r) in deferred.iter().zip(entries) {
+            let entry = self.run.entry_seen_in_normal_evaluation(r);
+            if entry.kind == DoneKind::Pending {
+                // Rewound since it was requested: see above.
+                self.values_missing.store(true, Ordering::SeqCst);
+            }
+            self.st
+                .requested
+                .lock()
+                .insert(d.key.clone(), entry.clone());
+            self.process_dep_value(&d.key, &entry);
+        }
+        if blocks && let Some(post_fetch) = &mut self.post_fetch {
+            post_fetch()?;
+        }
+        Ok(())
+    }
+
+    /// Sets what runs before and after a request of this function blocks: a request that
+    /// evaluates a dep that is not done or waits for it ([`Environment::get_values_and_exceptions`],
+    /// `get_value` and the other requests), and [`Environment::complete_deferred`]. A request
+    /// that finds its deps done calls neither.
+    ///
+    /// PORT: Java's `ConfiguredTargetFunction` wraps the environment in a
+    /// `StateInformingSkyFunctionEnvironment` that releases the CPU-bound semaphore before every
+    /// fetch and acquires it again after; Bazel turns that off
+    /// (`shouldUnblockCpuWorkWhenFetchingDeps` is false, SequencedSkyframeExecutor.java:197)
+    /// because a Java request never blocks: the semaphore is released when the function returns
+    /// null and acquired when it runs again. A request here blocks where Java's function would
+    /// return null, so the informees run exactly there, which is when Java's function does not
+    /// hold the semaphore.
+    // Java: com/google/devtools/build/lib/skyframe/StateInformingSkyFunctionEnvironment.java:42 StateInformingSkyFunctionEnvironment.getValue
+    pub fn set_fetch_informees(&mut self, pre_fetch: Informee<'a>, post_fetch: Informee<'a>) {
+        self.pre_fetch = Some(pre_fetch);
+        self.post_fetch = Some(post_fetch);
     }
 
     /// A result over every dep this environment has requested, without requesting any.
@@ -614,10 +807,17 @@ impl<'a> Environment<'a> {
     /// entry in `bubbleErrorInfo`, else its done value in the graph, else missing (`NULL_MARKER`).
     // Java: com/google/devtools/build/skyframe/SkyFunctionEnvironment.java:494 SkyFunctionEnvironment.lookupRequestedDep
     // Java: com/google/devtools/build/skyframe/SkyFunctionEnvironment.java:601 SkyFunctionEnvironment.processDepEntry
-    fn lookup(&mut self, keys: &[SkyKey]) -> Vec<Arc<DoneEntry>> {
+    ///
+    /// With `defer` (see [`Environment::lookup_deferring`]), a dep that is not done is registered
+    /// with the node but not evaluated, and reads as [`DoneKind::Pending`].
+    fn lookup_or_defer(
+        &mut self,
+        keys: &[SkyKey],
+        defer: bool,
+    ) -> Result<Vec<Arc<DoneEntry>>, Interrupted> {
         if let Some(bubble_error_info) = self.bubble_error_info {
             self.st.deps.append_group(keys.to_vec());
-            return keys
+            return Ok(keys
                 .iter()
                 .map(|k| {
                     bubble_error_info
@@ -626,10 +826,10 @@ impl<'a> Environment<'a> {
                         .or_else(|| self.run.ev.committed_entry(k))
                         .unwrap_or_else(|| Arc::new(DoneEntry::undone(DoneKind::Aborted)))
                 })
-                .collect();
+                .collect());
         }
         if keys.is_empty() {
-            return vec![];
+            return Ok(vec![]);
         }
         let mut entries: Vec<Option<Arc<DoneEntry>>> = Vec::with_capacity(keys.len());
         let mut nodes: Vec<Arc<Node>> = Vec::with_capacity(keys.len());
@@ -671,7 +871,7 @@ impl<'a> Environment<'a> {
                     .zip(nodes)
                     .map(|(key, node)| PendingDep { key, node }),
             );
-            return entries.into_iter().map(|e| e.expect("done")).collect();
+            return Ok(entries.into_iter().map(|e| e.expect("done")).collect());
         }
         // A dep is not done. Java's function gets null for it and returns null, and the deps it
         // requested are registered (`addTemporaryDirectDepsTo`, `enqueueChild`): the earlier
@@ -700,12 +900,45 @@ impl<'a> Environment<'a> {
             }
         }
         self.run.register_done_deps(&requester, &done_in_group);
+        if defer {
+            // Java: the function got null for these and its run ends when it returns; the
+            // evaluator then registers the node with them and enqueues them (`enqueueChild`).
+            let undone_deps: Vec<PendingDep> = undone
+                .iter()
+                .map(|&i| PendingDep {
+                    key: keys[i].clone(),
+                    node: nodes[i].clone(),
+                })
+                .collect();
+            self.run.register_deferred_deps(&requester, &undone_deps);
+            for dep in undone_deps {
+                self.st.deferred.push(DeferredDep {
+                    key: dep.key,
+                    node: dep.node,
+                });
+            }
+            for &i in &undone {
+                entries[i] = Some(PENDING.clone());
+            }
+            return Ok(entries.into_iter().map(|e| e.expect("filled")).collect());
+        }
         let undone_keys: Vec<SkyKey> = undone.iter().map(|&i| keys[i].clone()).collect();
+        if let Some(pre_fetch) = &mut self.pre_fetch {
+            pre_fetch()?;
+        }
+        let requester = Requester {
+            key: self.key,
+            node: self.node,
+            old_deps: &self.st.old_deps,
+        };
         let results = self.run.eval_keys(&undone_keys, Some(&requester));
         for (&i, r) in undone.iter().zip(results) {
             entries[i] = Some(self.run.entry_seen_in_normal_evaluation(r));
         }
-        entries.into_iter().map(|e| e.expect("filled")).collect()
+        if let Some(post_fetch) = &mut self.post_fetch {
+            post_fetch()?;
+        }
+        Ok(entries.into_iter().map(|e| e.expect("filled")).collect())
     }
 
     /// Java: `lookupRequestedDep` + `processDepEntry`/`processDepValue` for a single key.
@@ -717,7 +950,7 @@ impl<'a> Environment<'a> {
             Some(e) => e,
             None => {
                 let e = self
-                    .lookup(std::slice::from_ref(key))
+                    .lookup_or_defer(std::slice::from_ref(key), false)?
                     .pop()
                     .expect("one entry per key");
                 self.st.requested.lock().insert(key.clone(), e.clone());
@@ -730,13 +963,17 @@ impl<'a> Environment<'a> {
 
     // Java: com/google/devtools/build/skyframe/SkyFunctionEnvironment.java:613 SkyFunctionEnvironment.processDepValue
     fn process_dep_value(&mut self, dep_key: &SkyKey, entry: &DoneEntry) {
+        if entry.kind == DoneKind::Pending {
+            // Deferred: missing until the restart (`values_missing` counts the deferred deps).
+            return;
+        }
         if entry.is_undone_view() {
             self.values_missing.store(true, Ordering::SeqCst);
             match entry.kind {
                 DoneKind::Aborted => self.st.aborted_dep = true,
                 DoneKind::InCycle => self.st.in_cycle_dep = true,
                 DoneKind::Interrupted => self.st.interrupted_dep = true,
-                DoneKind::Committed | DoneKind::Bubbled => {}
+                DoneKind::Committed | DoneKind::Bubbled | DoneKind::Pending => {}
             }
             return;
         }
@@ -852,6 +1089,10 @@ fn unwrap_or_throw<T>(
     values_missing: &AtomicBool,
     catch: impl FnOnce(&SkyError) -> Option<T>,
 ) -> Result<Option<SkyValue>, T> {
+    if entry.kind == DoneKind::Pending {
+        // Deferred: missing until the restart (`Environment::values_missing` counts it).
+        return Ok(None);
+    }
     if entry.is_undone_view() {
         values_missing.store(true, Ordering::SeqCst);
         return Ok(None);

@@ -429,6 +429,8 @@ pub struct PreparedExecution {
     tool: std::sync::OnceLock<ConstructedExecutionTool>,
     /// Set by [`PreparedExecution::prepare_for_execution_phase`].
     phase: std::sync::OnceLock<PreparedPhase>,
+    /// `informedOutputServiceToStartTheBuild`: the output service's `startBuild` returned.
+    informed_output_service_to_start_the_build: AtomicBool,
 }
 
 /// What `ExecutionTool.<init>` builds.
@@ -601,7 +603,8 @@ impl PreparedExecution {
         &self,
         config: &ExecutionToolConfig,
         reporter: &dyn ExtendedEventHandler,
-        detect_modified_output_files: &dyn Fn(),
+        executor_created: &dyn Fn(),
+        detect_modified_output_files: &dyn Fn(&blaze_vfs::ModifiedFileSet),
     ) -> Result<(), String> {
         let tool = self
             .tool
@@ -626,9 +629,13 @@ impl PreparedExecution {
             }
             contexts.log_action_contexts();
         }
+        // getExecutor(): `executorLifecycleListener.executorCreated()` of each listener the
+        // modules' executorInit added.
+        // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:216 ExecutionTool.getExecutor
+        executor_created();
         // outputService.startBuild(...) (startBuildAndDetermineModifiedOutputFiles), before the
         // action log directory is created under the output path.
-        start_build(config)?;
+        let modified_output_files = self.start_build_and_determine_modified_output_files(config)?;
         create_action_log_directory(config)?;
 
         let mut action_cache: Option<Arc<dyn ActionCache>> = None;
@@ -653,10 +660,10 @@ impl PreparedExecution {
             execution_options.test_check_up_to_date || action_cache_options.test_check_up_to_date,
             execution_options.check_up_to_date || action_cache_options.check_up_to_date,
         );
-        // outputService.getProxyMetadataFactory() is NO_PROXIES for LocalOutputService and
-        // RemoteOutputService; outputService.shouldStoreRemoteOutputMetadataInActionCache() is
-        // true for RemoteOutputService (the remote module's output service) only.
-        let store_output_metadata = config.remote.output_checker.is_some();
+        // outputService.getProxyMetadataFactory() is NO_PROXIES for every output service at the
+        // pin; outputService.shouldStoreRemoteOutputMetadataInActionCache() is true for
+        // RemoteOutputService (the remote module's output service) only.
+        let store_output_metadata = config.remote.has_remote_output_service();
         let mut action_cache_checker = ActionCacheChecker::new(
             action_cache.clone(),
             Arc::new(ArtifactFactoryResolver(
@@ -679,7 +686,7 @@ impl PreparedExecution {
         let action_cache_checker = Arc::new(action_cache_checker);
         // skyframeExecutor.drainChangedFiles(); skyframeExecutor.detectModifiedOutputFiles(...).
         // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:305 ExecutionTool.prepareForExecution
-        detect_modified_output_files();
+        detect_modified_output_files(&modified_output_files);
         let contexts = tool
             .contexts
             .lock()
@@ -870,7 +877,7 @@ pub fn prepare_for_execution_with_action_cache(
     let constructed = prepared.construct_with(config, &mut sandbox_module, Some(register_contexts));
     prepared.sandbox_module = sandbox_module;
     constructed?;
-    prepared.prepare_for_execution_phase(config, &*reporter, &|| {})?;
+    prepared.prepare_for_execution_phase(config, &*reporter, &|| {}, &|_| {})?;
     Ok(prepared)
 }
 
@@ -991,6 +998,7 @@ pub fn create_execution(
         action_cache_options: Mutex::new(Some(action_cache_options)),
         tool: std::sync::OnceLock::new(),
         phase: std::sync::OnceLock::new(),
+        informed_output_service_to_start_the_build: AtomicBool::new(false),
     })
 }
 
@@ -1001,15 +1009,16 @@ pub fn create_execution(
 /// left by another output service. An `Err` is Java's `AbruptExitException` with
 /// `Execution.Code.LOCAL_OUTPUT_DIRECTORY_SYMLINK_FAILURE`.
 ///
-/// PORT: the returned `ModifiedFileSet` (`EVERYTHING_MODIFIED` for both) is not used: Blaze has
-/// no incremental output-file checking. The product name is "bazel" (the relative output path is
-/// `bazel-out`).
+/// Both return `ModifiedFileSet.EVERYTHING_MODIFIED` (the caller's). The product name is "bazel"
+/// (the relative output path is `bazel-out`). A module's output service
+/// ([`RemoteModuleContributions::output_service`]) is
+/// [`PreparedExecution::start_build_and_determine_modified_output_files`]'s.
 // Java: com/google/devtools/build/lib/remote/RemoteOutputService.java:124 RemoteOutputService.startBuild
 // Java: com/google/devtools/build/lib/vfs/LocalOutputService.java:58 LocalOutputService.startBuild
-fn start_build(config: &ExecutionToolConfig) -> Result<(), String> {
+fn start_local_or_remote_output_service_build(config: &ExecutionToolConfig) -> Result<(), String> {
     // Java: com/google/devtools/build/lib/analysis/BlazeDirectories.java:248 BlazeDirectories.getRelativeOutputPath
     let output_path = config.exec_root.get_relative_str("bazel-out");
-    if config.remote.output_checker.is_some() {
+    if config.remote.has_remote_output_service() {
         // One of the responsibilities of OutputService.startBuild() is that it ensures the output
         // path is valid. If the previous OutputService redirected the output path to a remote
         // location, we must undo this.
@@ -1042,13 +1051,72 @@ fn start_build(config: &ExecutionToolConfig) -> Result<(), String> {
     Ok(())
 }
 
-/// `outputService.finalizeBuild(buildSuccessful)` of the command's output service (see
-/// [`start_build`]): both `RemoteOutputService` and `LocalOutputService` leave it empty
-/// (`BazelOutputService`, the only one that acts, fails at setup: `RemoteModule.setup`).
-// Java: com/google/devtools/build/lib/remote/RemoteOutputService.java:158 RemoteOutputService.finalizeBuild
-// Java: com/google/devtools/build/lib/vfs/LocalOutputService.java:89 LocalOutputService.finalizeBuild
-pub fn finalize_build(_build_successful: bool) {
-    // Intentionally left empty.
+impl PreparedExecution {
+    /// `startBuildAndDetermineModifiedOutputFiles(request.getId(), outputService)`: the output
+    /// service's `startBuild` (see [`start_local_or_remote_output_service_build`] for the default
+    /// output services), under the profiler task "outputService.startBuild". The rest of the
+    /// method (`NOTHING_MODIFIED` without `--experimental_check_output_files` unless the output
+    /// tree is to be treated as deleted) is the incremental state's, which reads the package
+    /// options. An `Err` is the `AbruptExitException`'s message (see blaze_runtime's
+    /// `execution_tool_failure_detail` for its code).
+    // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:493 ExecutionTool.startBuildAndDetermineModifiedOutputFiles
+    fn start_build_and_determine_modified_output_files(
+        &self,
+        config: &ExecutionToolConfig,
+    ) -> Result<blaze_vfs::ModifiedFileSet, String> {
+        let modified_output_files = {
+            let _c =
+                blaze_util::profiler::Profiler::instance().profile_info("outputService.startBuild");
+            let modified_output_files = match &config.remote.output_service {
+                Some(output_service) => output_service
+                    .start_build(
+                        &config.command_id,
+                        // env.getWorkspaceName(): the exec root is `<output_base>/execroot/<name>`.
+                        config.exec_root.get_base_name(),
+                        config.remote.finalize_actions,
+                    )
+                    .map_err(|e| e.failure_detail.message)?,
+                None => {
+                    start_local_or_remote_output_service_build(config)?;
+                    blaze_vfs::ModifiedFileSet::EVERYTHING_MODIFIED
+                }
+            };
+            self.informed_output_service_to_start_the_build
+                .store(true, Ordering::SeqCst);
+            modified_output_files
+        };
+        // `if (!request.getPackageOptions().checkOutputFiles)`: the incremental state applies it
+        // (it reads the package options), keeping EVERYTHING_DELETED ("Do not skip output
+        // invalidation if the output tree is empty: this can happen after it's cleaned or
+        // corrupted").
+        Ok(modified_output_files)
+    }
+
+    /// `if (informedOutputServiceToStartTheBuild) env.getOutputService().finalizeBuild(
+    /// isBuildSuccessful)`, last in `nonCatastrophicFinalizations`: the default output services
+    /// leave it empty (`RemoteOutputService.finalizeBuild`, `LocalOutputService.finalizeBuild`);
+    /// a module's output service ([`RemoteModuleContributions::output_service`]) may fail with an
+    /// `AbruptExitException`, which replaces the build's own failure.
+    // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:578 ExecutionTool.nonCatastrophicFinalizations
+    // Java: com/google/devtools/build/lib/remote/RemoteOutputService.java:158 RemoteOutputService.finalizeBuild
+    // Java: com/google/devtools/build/lib/vfs/LocalOutputService.java:89 LocalOutputService.finalizeBuild
+    pub fn finalize_build(
+        &self,
+        config: &ExecutionToolConfig,
+        build_successful: bool,
+    ) -> Result<(), AbruptExitException> {
+        if !self
+            .informed_output_service_to_start_the_build
+            .load(Ordering::SeqCst)
+        {
+            return Ok(());
+        }
+        match &config.remote.output_service {
+            Some(output_service) => output_service.finalize_build(build_successful),
+            // Intentionally left empty.
+            None => Ok(()),
+        }
+    }
 }
 
 /// Creates the directory for the actions' stdout/stderr files, deleting an existing one.
@@ -1062,7 +1130,7 @@ fn create_action_log_directory(config: &ExecutionToolConfig) -> Result<Path, Str
     if directory.exists()
         && let Err(e) = directory.delete_tree()
     {
-        // PORT: logDeleteTreeFailure (logging) is not ported.
+        log_delete_tree_failure(&directory, "action output directory", &e);
         return Err(format!("Couldn't delete action output directory: {e}"));
     }
 
@@ -1070,6 +1138,49 @@ fn create_action_log_directory(config: &ExecutionToolConfig) -> Result<Path, Str
         return Err(format!("Couldn't create action output directory: {e}"));
     }
     Ok(directory)
+}
+
+/// The server log lines of a failed `deleteTree`: the failure, then what the directory holds.
+/// PORT: each cause is the I/O error's text (Java prints the exception's trace).
+// Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:642 ExecutionTool.logDeleteTreeFailure
+fn log_delete_tree_failure(
+    directory: &Path,
+    description: &str,
+    delete_tree_failure: &std::io::Error,
+) {
+    const CLASS: &str = "com.google.devtools.build.lib.buildtool.ExecutionTool";
+    const METHOD: &str = "logDeleteTreeFailure";
+    blaze_util::server_logger::warning(
+        CLASS,
+        METHOD,
+        &format!("Failed to delete {description} '{directory}'"),
+        Some(&format!("java.io.IOException: {delete_tree_failure}")),
+    );
+    if directory.exists() {
+        match directory.get_directory_entries() {
+            Ok(entries) => {
+                let mut directory_details =
+                    format!("'{directory}' contains {} entries:", entries.len());
+                for entry in &entries {
+                    directory_details.push_str(&format!(" '{}'", entry.get_base_name()));
+                }
+                blaze_util::server_logger::warning(CLASS, METHOD, &directory_details, None);
+            }
+            Err(e) => blaze_util::server_logger::warning(
+                CLASS,
+                METHOD,
+                &format!("'{directory}' exists but could not be read"),
+                Some(&format!("java.io.IOException: {e}")),
+            ),
+        }
+    } else {
+        blaze_util::server_logger::warning(
+            CLASS,
+            METHOD,
+            &format!("'{directory}' does not exist"),
+            None,
+        );
+    }
 }
 
 /// Determines an execution filter based on the --check_up_to_date and --check_tests_up_to_date

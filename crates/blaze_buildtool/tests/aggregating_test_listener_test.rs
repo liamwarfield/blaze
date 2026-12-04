@@ -53,6 +53,12 @@ impl DetailedExitCodeView for Code {
     fn get_failure_detail(&self) -> Option<&FailureDetail> {
         self.0.as_ref()
     }
+    fn get_exit_code(&self) -> blaze_util::ExitCode {
+        match &self.0 {
+            None => blaze_util::ExitCode::SUCCESS,
+            Some(failure_detail) => blaze_util::DetailedExitCode::get_exit_code_of(failure_detail),
+        }
+    }
     fn as_any(&self) -> &dyn Any {
         self
     }

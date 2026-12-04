@@ -139,6 +139,9 @@ impl AbstractFileWriteAction for BinaryFileWriteAction {
     // Java: com/google/devtools/build/lib/analysis/actions/BinaryFileWriteAction.java:71 BinaryFileWriteAction.newDeterministicWriter
     fn new_deterministic_writer(
         &self,
+        _ctx: Option<
+            &dyn crate::analysis::actions::abstract_file_write_action::FileWriteExecutionContext,
+        >,
     ) -> Result<Box<dyn DeterministicWriter + '_>, NewDeterministicWriterError> {
         Ok(Box::new(FnDeterministicWriter(|out: &mut dyn Write| {
             let mut input = self.source.open_stream()?;

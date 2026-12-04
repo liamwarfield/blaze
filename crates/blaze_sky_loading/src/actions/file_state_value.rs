@@ -716,6 +716,9 @@ mod regular_file_with_metadata_tests {
         fn as_any(&self) -> &dyn std::any::Any {
             self
         }
+        fn java_to_string(&self) -> String {
+            format!("Remote{{size={}}}", self.size)
+        }
     }
 
     fn value(digest: &[u8], size: i64) -> FileStateValue {

@@ -143,8 +143,12 @@ impl RemoteHooks {
             Some(injector) => {
                 injector.inject_remote_file(path, digest, size, expiration_time, in_memory_output)
             }
-            None => blaze_util::unported!(
-                "RemoteExecutionService.downloadOutputs (no RemoteActionFileSystem and no remote output injector: RemoteModule::before_command sets the injector whenever a cache is enabled, and outputs are only downloaded with one; unreachable in a build)"
+            // The spawn has no `RemoteActionFileSystem` (and no injector stands for one):
+            // `checkState(actionFileSystem instanceof RemoteActionFileSystem, "expected the
+            // ActionFileSystem to be a RemoteActionFileSystem")`.
+            // Java: com/google/devtools/build/lib/remote/RemoteExecutionService.java:1238 RemoteExecutionService.downloadOutputs
+            None => panic!(
+                "IllegalStateException: expected the ActionFileSystem to be a RemoteActionFileSystem"
             ),
         }
     }

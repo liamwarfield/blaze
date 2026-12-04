@@ -20,7 +20,7 @@ use blaze_protos::analysis::CqueryResult;
 use blaze_protos::build::bazel::remote::execution::v2::{Digest, OutputFile};
 use blaze_protos::build_event_stream::BuildEvent;
 use blaze_protos::descriptors::pool;
-use blaze_protos::dynamic_message::{DynamicMessage, UnknownField, UnknownFieldSet};
+use blaze_protos::dynamic_message::{DynamicMessage, UnknownField, UnknownFieldSet, Value};
 use blaze_protos::text_format::{
     self, InvalidEscapeSequenceException, default_format_printer, escape_bytes,
     escape_double_quotes_and_backslashes, escape_text, get_parser, parse_int32, parse_int64,
@@ -835,3 +835,77 @@ fn test_recursion_limit_with_any() {}
 #[test]
 #[ignore = "needs the protobuf-java test protos (proto2_unittest.TestAllTypes and friends: edition-2023 files; the descriptor pool holds the proto2/proto3 files Blaze compiles)"]
 fn test_recursion_limit_with_top_level_any() {}
+
+/// A hexadecimal literal in a double or float field: `Double.parseDouble` and
+/// `Float.parseFloat` (`FloatingDecimal.parseHexString`) of the oracle's JDK 25, as raw bits.
+#[test]
+fn hex_floating_point_literals_round_as_java() {
+    let cases: [(&str, u64, u32); 33] = [
+        ("0x1p0", 0x3ff0000000000000, 0x3f800000),
+        ("0x1.8p1", 0x4008000000000000, 0x40400000),
+        ("-0x1.8p1", 0xc008000000000000, 0xc0400000),
+        ("0X.8P1", 0x3ff0000000000000, 0x3f800000),
+        ("0x1.p-2", 0x3fd0000000000000, 0x3e800000),
+        ("0x0.0p5", 0x0, 0x0),
+        ("-0x0p0", 0x8000000000000000, 0x80000000),
+        ("0x1.fffffffffffffp1023", 0x7fefffffffffffff, 0x7f800000),
+        ("0x1.fffffffffffff8p1023", 0x7ff0000000000000, 0x7f800000),
+        ("0x1p1024", 0x7ff0000000000000, 0x7f800000),
+        ("0x1p-1022", 0x10000000000000, 0x0),
+        ("0x1p-1074", 0x1, 0x0),
+        ("0x1p-1075", 0x0, 0x0),
+        ("0x1.0000000000001p-1075", 0x1, 0x0),
+        ("0x0.0000000000001p-1022", 0x1, 0x0),
+        ("0x1.00000000000008p0", 0x3ff0000000000000, 0x3f800000),
+        ("0x1.00000000000018p0", 0x3ff0000000000002, 0x3f800000),
+        (
+            "0x1.000000000000080000001p0",
+            0x3ff0000000000001,
+            0x3f800000,
+        ),
+        ("0x123456789abcdef0123p-20", 0x43323456789abcdf, 0x5991a2b4),
+        ("0x1p2147483647", 0x7ff0000000000000, 0x7f800000),
+        ("0x1p2147483648", 0x7ff0000000000000, 0x7f800000),
+        ("-0x1p-2147483648", 0x8000000000000000, 0x80000000),
+        ("0x00001.0p0d", 0x3ff0000000000000, 0x3f800000),
+        ("0x1.000001p0f", 0x3ff0000010000000, 0x3f800000),
+        ("0x1.0000018p0", 0x3ff0000018000000, 0x3f800001),
+        ("0x1p-149", 0x36a0000000000000, 0x1),
+        ("0x1p-150", 0x3690000000000000, 0x0),
+        ("0x1.000001p-150", 0x3690000010000000, 0x1),
+        ("0x1.fffffep127", 0x47efffffe0000000, 0x7f7fffff),
+        ("0x1.ffffffp127", 0x47effffff0000000, 0x7f800000),
+        ("0x1p128", 0x47f0000000000000, 0x7f800000),
+        ("0x1.fffffefp-127", 0x380fffffef000000, 0x800000),
+        ("0xffffffp-150", 0x380fffffe0000000, 0x800000),
+    ];
+    let double_value: &'static _ = pool()
+        .find_message_type_by_name("google.protobuf.DoubleValue")
+        .expect("DoubleValue");
+    let float_value: &'static _ = pool()
+        .find_message_type_by_name("google.protobuf.FloatValue")
+        .expect("FloatValue");
+    for (literal, double_bits, float_bits) in cases {
+        let mut d = DynamicMessage::new(double_value);
+        get_parser()
+            .merge_dynamic(&format!("value: {literal}"), &mut d)
+            .unwrap_or_else(|e| panic!("{literal}: {e}"));
+        let got = match d.get_all_fields().first().map(|(_, v)| v.first()) {
+            Some(Some(Value::Double(v))) => v.to_bits(),
+            // A zero is the default value, which is not set.
+            None => 0,
+            other => panic!("{literal}: {other:?}"),
+        };
+        assert_eq!(got, double_bits, "double {literal}");
+        let mut f = DynamicMessage::new(float_value);
+        get_parser()
+            .merge_dynamic(&format!("value: {literal}"), &mut f)
+            .unwrap_or_else(|e| panic!("{literal}: {e}"));
+        let got = match f.get_all_fields().first().map(|(_, v)| v.first()) {
+            Some(Some(Value::Float(v))) => v.to_bits(),
+            None => 0,
+            other => panic!("{literal}: {other:?}"),
+        };
+        assert_eq!(got, float_bits, "float {literal}");
+    }
+}

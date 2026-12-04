@@ -369,8 +369,6 @@ impl Converter for CredentialHelperOptionConverter {
 /// `java.net.IDN.toASCII(input, IDN.USE_STD3_ASCII_RULES)`. The error is the message of Java's
 /// `IllegalArgumentException`.
 ///
-/// PORT: only ASCII labels are ported; a non-ASCII label needs nameprep (RFC 3491) and Punycode
-/// (RFC 3492) and fails loudly.
 fn idn_to_ascii_std3(input: &str) -> Result<String, String> {
     // Java: IDN.isRootLabel
     if matches!(input, "." | "\u{3002}" | "\u{FF0E}" | "\u{FF61}") {
@@ -402,32 +400,195 @@ fn idn_to_ascii_std3(input: &str) -> Result<String, String> {
 
 // Java: java/net/IDN.java IDN.toASCIIInternal (USE_STD3_ASCII_RULES set)
 fn idn_to_ascii_label(label: &str) -> Result<String, String> {
-    if !label.is_ascii() {
-        blaze_util::unported!("IDN.toASCII (non-ASCII domain names: nameprep and Punycode)");
-    }
-    if label.is_empty() {
+    // step 1: check if the input contains only ASCII
+    let is_ascii = label.is_ascii();
+    // step 2: perform nameprep (RFC 3491) on a non-ASCII label
+    let dest: String = if !is_ascii {
+        match stringprep::nameprep(label) {
+            Ok(prepared) => prepared.into_owned(),
+            // new IllegalArgumentException(ParseException): the message is the ParseException's
+            // toString. PORT: the stringprep crate reports an unassigned code point as a
+            // prohibited one, so such a label gets the prohibited-code-point text; the text is
+            // only the cause of the option error, which is not printed.
+            Err(e) => {
+                return Err(if e.to_string().contains("bidirectional") {
+                    format!(
+                        "java.text.ParseException: The input does not conform to the rules for \
+                         BiDi code points.{label}"
+                    )
+                } else {
+                    format!(
+                        "java.text.ParseException: A prohibited code point was found in the \
+                         input{label}"
+                    )
+                });
+            }
+        }
+    } else {
+        label.to_owned()
+    };
+    if dest.is_empty() {
         return Err("Empty label is not a legal name".into());
     }
-    // isNonLDHAsciiCodePoint
-    if label
-        .bytes()
-        .any(|c| !(c.is_ascii_alphanumeric() || c == b'-'))
+    // step 3: Apply STD3 rules (isNonLDHAsciiCodePoint looks at the ASCII code points only)
+    if dest
+        .chars()
+        .any(|c| c.is_ascii() && !(c.is_ascii_alphanumeric() || c == '-'))
     {
         return Err("Contains non-LDH ASCII characters".into());
     }
-    if label.starts_with('-') || label.ends_with('-') {
+    if dest.starts_with('-') || dest.ends_with('-') {
         return Err("Has leading or trailing hyphen".into());
     }
-    if label.len() > 63 {
+    let mut dest = dest;
+    if !is_ascii && !dest.is_ascii() {
+        // step 5: verify the sequence does not begin with the ACE prefix
+        if dest
+            .get(..4)
+            .is_some_and(|p| p.eq_ignore_ascii_case("xn--"))
+        {
+            return Err("The input starts with the ACE Prefix".into());
+        }
+        // step 6: encode the sequence with punycode, lower-case it and prepend the ACE prefix
+        dest = format!("xn--{}", punycode_encode(&dest).to_ascii_lowercase());
+    }
+    // step 8: the length must be in the range 1 to 63 (UTF-16 units; ASCII here)
+    if dest.encode_utf16().count() > 63 {
         return Err("The label in the input is too long".into());
     }
-    Ok(label.to_string())
+    Ok(dest)
+}
+
+/// Punycode (RFC 3492) of `input`'s code points, without the ACE prefix.
+// Java (JDK): sun/net/idn/Punycode.java Punycode.encode
+fn punycode_encode(input: &str) -> String {
+    const BASE: u32 = 36;
+    const TMIN: u32 = 1;
+    const TMAX: u32 = 26;
+    const SKEW: u32 = 38;
+    const DAMP: u32 = 700;
+    const INITIAL_BIAS: u32 = 72;
+    const INITIAL_N: u32 = 0x80;
+    fn adapt(mut delta: u32, num_points: u32, first: bool) -> u32 {
+        delta = if first { delta / DAMP } else { delta / 2 };
+        delta += delta / num_points;
+        let mut k = 0;
+        while delta > ((BASE - TMIN) * TMAX) / 2 {
+            delta /= BASE - TMIN;
+            k += BASE;
+        }
+        k + (BASE - TMIN + 1) * delta / (delta + SKEW)
+    }
+    fn digit(d: u32) -> char {
+        (if d < 26 {
+            b'a' + d as u8
+        } else {
+            b'0' + (d - 26) as u8
+        }) as char
+    }
+    let code_points: Vec<u32> = input.chars().map(u32::from).collect();
+    let mut out: String = input.chars().filter(char::is_ascii).collect();
+    let basic = out.len() as u32;
+    let mut handled = basic;
+    if basic > 0 {
+        out.push('-');
+    }
+    let (mut n, mut delta, mut bias) = (INITIAL_N, 0u32, INITIAL_BIAS);
+    while (handled as usize) < code_points.len() {
+        let m = code_points
+            .iter()
+            .copied()
+            .filter(|&c| c >= n)
+            .min()
+            .expect("a code point left");
+        delta += (m - n) * (handled + 1);
+        n = m;
+        for &c in &code_points {
+            if c < n {
+                delta += 1;
+            }
+            if c == n {
+                let mut q = delta;
+                let mut k = BASE;
+                loop {
+                    let t = if k <= bias {
+                        TMIN
+                    } else if k >= bias + TMAX {
+                        TMAX
+                    } else {
+                        k - bias
+                    };
+                    if q < t {
+                        break;
+                    }
+                    out.push(digit(t + (q - t) % (BASE - t)));
+                    q = (q - t) / (BASE - t);
+                    k += BASE;
+                }
+                out.push(digit(q));
+                bias = adapt(delta, handled + 1, handled == basic);
+                delta = 0;
+                handled += 1;
+            }
+        }
+        delta += 1;
+        n += 1;
+    }
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::misc::test_support::{check_options_class, parse};
+
+    /// `IDN.toASCII(s, USE_STD3_ASCII_RULES)` of the oracle's JDK (`Idn.java` in
+    /// work/sweep-2/charsets).
+    #[test]
+    fn idn_to_ascii_matches_java() {
+        for (input, want) in [
+            ("b\u{fc}cher.de", Ok("xn--bcher-kva.de")),
+            ("M\u{fc}nchen", Ok("xn--mnchen-3ya")),
+            ("\u{65e5}\u{672c}\u{8a9e}.jp", Ok("xn--wgv71a119e.jp")),
+            ("stra\u{df}e.de", Ok("strasse.de")),
+            ("a\u{ad}b.com", Ok("ab.com")),
+            ("EXAMPLE.com", Ok("EXAMPLE.com")),
+            ("\u{c4}\u{d6}\u{dc}", Ok("xn--4ca0bs")),
+            ("\u{3b1}\u{3b2}\u{3b3}", Ok("xn--mxacd")),
+            ("\u{ff21}\u{ff22}.com", Ok("ab.com")),
+            ("cafe\u{301}", Ok("xn--caf-dma")),
+            (
+                "\u{627}\u{644}\u{639}\u{631}\u{628}\u{64a}\u{629}",
+                Ok("xn--mgbcd4a2b0d2b"),
+            ),
+            ("xn--\u{fc}", Err("The input starts with the ACE Prefix")),
+            ("\u{fc}-", Err("Has leading or trailing hyphen")),
+            ("a_b\u{fc}", Err("Contains non-LDH ASCII characters")),
+            (
+                "a\u{2028}b",
+                Err(
+                    "java.text.ParseException: A prohibited code point was found in the inputa\u{2028}b",
+                ),
+            ),
+            (
+                "\u{5d0}a",
+                Err(
+                    "java.text.ParseException: The input does not conform to the rules for BiDi code points.\u{5d0}a",
+                ),
+            ),
+        ] {
+            assert_eq!(
+                idn_to_ascii_std3(input).as_deref(),
+                want.map_err(str::to_owned).as_deref(),
+                "{input:?}"
+            );
+        }
+        let long: String = std::iter::repeat_n('\u{fc}', 58).collect();
+        assert_eq!(
+            idn_to_ascii_std3(&long),
+            Err("The label in the input is too long".to_owned())
+        );
+    }
 
     #[test]
     fn options_class_matches_java() {

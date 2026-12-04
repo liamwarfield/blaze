@@ -123,6 +123,7 @@ impl AbstractFileWriteAction for BaselineCoverageAction {
     // Java: com/google/devtools/build/lib/analysis/test/BaselineCoverageAction.java:69 BaselineCoverageAction.newDeterministicWriter
     fn new_deterministic_writer(
         &self,
+        _ctx: Option<&dyn blaze_actions::analysis::actions::abstract_file_write_action::FileWriteExecutionContext>,
     ) -> Result<Box<dyn DeterministicWriter + '_>, NewDeterministicWriterError> {
         Ok(Box::new(FnDeterministicWriter(|out: &mut dyn Write| {
             // new PrintWriter(out): the server's default charset (ISO-8859-1).
@@ -163,7 +164,7 @@ mod tests {
         );
         assert_eq!(action.get_mnemonic(), "BaselineCoverage");
         let bytes = action
-            .new_deterministic_writer()
+            .new_deterministic_writer(None)
             .unwrap()
             .get_bytes()
             .unwrap();

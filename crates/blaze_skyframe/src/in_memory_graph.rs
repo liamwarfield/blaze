@@ -34,6 +34,12 @@ pub(crate) enum DoneKind {
     /// Java: the node is in or above a cycle and never finished. The cycle detector commits it
     /// (keep_going) or it stays in flight.
     InCycle,
+    /// Java: the dep was not done when the function requested it (`NULL_MARKER`), and the
+    /// function's run ends there: the dep is registered and enqueued, and its value is the
+    /// restarted function's. Only in the `requested` map of an environment, for a dep requested
+    /// with `Environment::lookup_deferring` until `Environment::complete_deferred` (the
+    /// restart) replaces it; never a node's outcome.
+    Pending,
 }
 
 /// What a requester sees of a node: Java's `NodeEntry.getValueMaybeWithMetadata` of a done node
@@ -112,7 +118,7 @@ impl DoneEntry {
     pub(crate) fn is_undone_view(&self) -> bool {
         matches!(
             self.kind,
-            DoneKind::Aborted | DoneKind::Interrupted | DoneKind::InCycle
+            DoneKind::Aborted | DoneKind::Interrupted | DoneKind::InCycle | DoneKind::Pending
         )
     }
 

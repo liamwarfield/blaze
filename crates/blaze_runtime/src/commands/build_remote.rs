@@ -473,6 +473,8 @@ fn init_repo_helpers_and_overlay_fs(
 // Java: com/google/devtools/build/lib/remote/RemoteModule.java:1098 RemoteModule.afterCommand
 pub(crate) fn reset_repo_helpers_and_overlay_fs(env: &CommandEnvironment) {
     blaze_remote::remote_module::end_command_for_last_remote_output_checker();
+    // lastBuildId = env.getCommandId().toString()
+    blaze_remote::remote_module::set_last_build_id(&env.get_command_id().to_string());
     blaze_repo_rules::repository::remote_helpers::reset_repository_remote_helpers_factory();
     // The command's DelegatingDownloader ends with the command.
     blaze_repo_rules::repository::remote_helpers::set_remote_downloader(None);
@@ -641,6 +643,17 @@ pub(crate) fn dispatcher_before_command(
     }
 }
 
+/// `env.getOutputService()` of a command [`dispatcher_before_command`] set up (`clean`), when it is
+/// the `BazelOutputService` of `--experimental_remote_output_service`.
+// Java: com/google/devtools/build/lib/remote/RemoteModule.java:1335 RemoteModule.getOutputService
+pub(crate) fn dispatcher_bazel_output_service()
+-> Option<Arc<blaze_remote::bazel_output_service::BazelOutputService>> {
+    DISPATCHER_MODULE
+        .lock()
+        .as_ref()
+        .and_then(|module| module.get_bazel_output_service().cloned())
+}
+
 /// `RemoteModule.afterCommand` for a command [`dispatcher_before_command`] set up: the module's
 /// `afterCommand` (its `AbruptExitException`, which the dispatcher reports as it reports the
 /// other modules'), or, with the placeholder provider, `afterCommandTask`'s deletion of the
@@ -686,6 +699,21 @@ pub(crate) fn build_event_artifact_uploader_factory_map(
             }),
         )
         .build()
+}
+
+/// `runtime.getBuildEventArtifactUploaderFactoryMap().select(strategy)` for a command: the
+/// factory of the uploader the command creates with `.create(env)` (`BuildTool
+/// .dumpSkyframeStateAfterBuild` and `dumpSkyframeMemory` under
+/// `--experimental_stream_log_file_uploads`, then `.startUpload(LocalFileType
+/// .PERFORMANCE_LOG, null)`). `remote` is the command's [`RemoteSupport`] (`None` without a remote
+/// option), `strategy` `--experimental_build_event_upload_strategy`.
+// Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java BlazeRuntime.getBuildEventArtifactUploaderFactoryMap
+// Java: com/google/devtools/build/lib/runtime/BuildEventArtifactUploaderFactoryMap.java:33 BuildEventArtifactUploaderFactoryMap.select
+pub(crate) fn command_build_event_artifact_uploader_factory(
+    remote: Option<&Arc<RemoteSupport>>,
+    strategy: Option<&str>,
+) -> Arc<dyn BuildEventArtifactUploaderFactory> {
+    build_event_artifact_uploader_factory_map(remote).select(strategy)
 }
 
 /// `RemoteModule.BuildEventArtifactUploaderFactoryDelegate`.
@@ -883,6 +911,16 @@ impl RemoteSupport {
         let action_input_prefetcher = module
             .get_action_input_fetcher()
             .map(|f| f.clone() as Arc<dyn ActionInputPrefetcher>);
+        // `outputService` is the BazelOutputService of --experimental_remote_output_service, else
+        // the RemoteOutputService (the output checker, the finalizer and the rewound action
+        // synchronizer below). executorInit gives the RemoteOutputService its checker and
+        // fetcher only (`outputService instanceof RemoteOutputService`); the BazelOutputService
+        // keeps OutputService's defaults: getOutputChecker() is TRUST_ALL,
+        // shouldStoreRemoteOutputMetadataInActionCache() is false and there is no action file
+        // system.
+        // Java: com/google/devtools/build/lib/remote/RemoteModule.java:1296 RemoteModule.executorInit
+        // Java: com/google/devtools/build/lib/vfs/OutputService.java:132 OutputService.getOutputChecker
+        let bazel_output_service = module.get_bazel_output_service().cloned();
         RemoteModuleContributions {
             remote_spawn_strategy: Some(remote_spawn_strategy),
             spawn_cache: Some(provider.get_spawn_cache()),
@@ -904,9 +942,16 @@ impl RemoteSupport {
             // Java: com/google/devtools/build/lib/remote/RemoteModule.java:1241 RemoteModule.executorInit
             // Java: com/google/devtools/build/lib/remote/RemoteOutputService.java:64 RemoteOutputService.<init>
             // Java: com/google/devtools/build/lib/remote/RemoteOutputService.java:69 RemoteOutputService.setRemoteOutputChecker
-            output_checker: module
-                .get_remote_output_checker()
-                .map(|c| c.clone() as Arc<dyn blaze_exec::actions::OutputChecker>),
+            // BazelOutputService.getOutputChecker(): OutputService's default, TRUST_ALL.
+            // Java: com/google/devtools/build/lib/actions/OutputChecker.java:21 OutputChecker.TRUST_ALL
+            output_checker: if bazel_output_service.is_some() {
+                Some(Arc::new(blaze_exec::actions::action_cache_checker::TrustAll)
+                    as Arc<dyn blaze_exec::actions::OutputChecker>)
+            } else {
+                module
+                    .get_remote_output_checker()
+                    .map(|c| c.clone() as Arc<dyn blaze_exec::actions::OutputChecker>)
+            },
             // SkyframeActionExecutor: `if (finalizeActions) outputService.finalizeAction(..)`;
             // RemoteOutputService.finalizeAction calls the action input fetcher's.
             // Java: com/google/devtools/build/lib/remote/RemoteOutputService.java:170 RemoteOutputService.finalizeAction
@@ -958,7 +1003,12 @@ impl RemoteSupport {
             // leaseService.finalizeAction(); `setLeaseService(leaseService)` when there is one.
             // Java: com/google/devtools/build/lib/remote/RemoteOutputService.java:81 RemoteOutputService.setLeaseService
             // Java: com/google/devtools/build/lib/remote/RemoteOutputService.java:170 RemoteOutputService.finalizeAction
-            action_finalizer: if finalize_actions {
+            // BazelOutputService.finalizeAction (FinalizeArtifacts).
+            // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:429 BazelOutputService.finalizeAction
+            action_finalizer: if finalize_actions && let Some(service) = &bazel_output_service {
+                Some(service.clone()
+                    as Arc<dyn blaze_exec::exec::action_execution_context::ActionFinalizer>)
+            } else if finalize_actions {
                 let fetcher = module.get_action_input_fetcher().map(|f| {
                     f.clone()
                         as Arc<dyn blaze_exec::exec::action_execution_context::ActionFinalizer>
@@ -974,6 +1024,12 @@ impl RemoteSupport {
             } else {
                 None
             },
+            // RemoteModule.getOutputService(): the BazelOutputService.
+            // Java: com/google/devtools/build/lib/remote/RemoteModule.java:1335 RemoteModule.getOutputService
+            output_service: bazel_output_service.map(|service| {
+                service as Arc<dyn blaze_exec::exec::module_output_service::ModuleOutputService>
+            }),
+            finalize_actions,
         }
     }
 

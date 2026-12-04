@@ -208,9 +208,15 @@ pub fn package_loading_code_exit_code(code: i32) -> i32 {
         15..=30 => 1,
         31 => 36,
         32 | 33 => 1,
-        _ => blaze_util::unported!(
-            "DetailedExitCode.getNumericExitCode",
-            "PackageLoading code {code}"
+        // Every value of the enum is above (failure_details.proto). Another number is an
+        // unrecognized value of the proto3 enum, whose descriptor has no options, so
+        // getNumericExitCode's checkArgument throws.
+        // PORT: the `%s` is protobuf-java's placeholder descriptor; printed here as the number
+        // (text, for the end).
+        // Java: com/google/devtools/build/lib/util/DetailedExitCode.java:127 DetailedExitCode.getNumericExitCode
+        _ => panic!(
+            "IllegalArgumentException: Enum value {code} of failure_details.PackageLoading.Code has no \
+             FailureDetails.metadata"
         ),
     }
 }
@@ -221,9 +227,15 @@ pub fn target_patterns_code_exit_code(code: i32) -> i32 {
         0 => 37,
         1 | 2 => 2,
         3..=19 => 1,
-        _ => blaze_util::unported!(
-            "DetailedExitCode.getNumericExitCode",
-            "TargetPatterns code {code}"
+        // Every value of the enum is above (failure_details.proto). Another number is an
+        // unrecognized value of the proto3 enum, whose descriptor has no options, so
+        // getNumericExitCode's checkArgument throws.
+        // PORT: the `%s` is protobuf-java's placeholder descriptor; printed here as the number
+        // (text, for the end).
+        // Java: com/google/devtools/build/lib/util/DetailedExitCode.java:127 DetailedExitCode.getNumericExitCode
+        _ => panic!(
+            "IllegalArgumentException: Enum value {code} of failure_details.TargetPatterns.Code has no \
+             FailureDetails.metadata"
         ),
     }
 }

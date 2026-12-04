@@ -1,0 +1,32 @@
+load("//defs:rules.bzl", "failing", "node")
+
+failing(
+    name = "bad",
+    visibility = ["//visibility:public"],
+)
+
+failing(name = "bad2")
+
+node(
+    name = "missing",
+    target_deps = [
+        "//pkg:nonexistent",
+        ":bad",
+    ],
+)
+
+node(
+    name = "nopkg",
+    target_deps = [
+        "//nosuchpkg:x",
+        ":bad",
+    ],
+)
+
+node(
+    name = "badtwo",
+    target_deps = [
+        ":bad",
+        ":bad2",
+    ],
+)

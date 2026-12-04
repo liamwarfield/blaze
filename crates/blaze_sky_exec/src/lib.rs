@@ -30,6 +30,7 @@ pub mod analysis_seam;
 pub mod artifact_function;
 pub mod build_driver_function;
 pub mod completion_function;
+pub mod debug_print;
 pub mod discovery_env;
 pub mod events;
 pub mod keys;
@@ -65,6 +66,8 @@ pub fn register_execution_functions(
     seam: Arc<dyn AnalysisSeam>,
     unrunnable_test_reporter: Option<Arc<UnrunnableTestReporter>>,
 ) -> EvaluatorBuilder {
+    // The values' debugPrint for `dump --skyframe=value`.
+    debug_print::register_debug_prints();
     let completion_executor = executor.clone();
     // new ArtifactFunction(..., actionExecutor, ...): the closure registered below.
     // Java: com/google/devtools/build/lib/skyframe/ArtifactFunction.java:116 ArtifactFunction.<init>

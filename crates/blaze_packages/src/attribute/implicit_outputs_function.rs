@@ -42,7 +42,7 @@ pub enum ImplicitOutputsFunction {
     /// semantics of the thread that defined it (Java `StarlarkCallbackHelper.starlarkSemantics`).
     StarlarkWithCallback {
         callback: StarlarkCallable,
-        semantics: Option<Arc<blaze_starlark::StarlarkSemantics>>,
+        semantics: Arc<blaze_starlark::StarlarkSemantics>,
     },
     /// Java `StarlarkImplicitOutputsFunctionWithMap`: `outputs = {"key": "template"}`.
     StarlarkWithMap(Vec<(String, String)>),
@@ -146,7 +146,7 @@ impl ImplicitOutputsFunction {
             ImplicitOutputsFunction::StarlarkWithCallback {
                 callback,
                 semantics,
-            } => starlark_callback_outputs(callback, semantics.as_ref(), event_handler, map),
+            } => starlark_callback_outputs(callback, semantics, event_handler, map),
             // Java: com/google/devtools/build/lib/packages/ImplicitOutputsFunction.java:142 ImplicitOutputsFunction.StarlarkImplicitOutputsFunctionWithMap.calculateOutputs
             ImplicitOutputsFunction::StarlarkWithMap(output_map) => {
                 let mut builder: Vec<(String, String)> = Vec::new();
@@ -481,16 +481,11 @@ impl ParsedTemplate {
 // Java: com/google/devtools/build/lib/packages/ImplicitOutputsFunction.java:87 ImplicitOutputsFunction.StarlarkImplicitOutputsFunctionWithCallback.calculateOutputs
 fn starlark_callback_outputs(
     callback: &StarlarkCallable,
-    semantics: Option<&Arc<blaze_starlark::StarlarkSemantics>>,
+    semantics: &Arc<blaze_starlark::StarlarkSemantics>,
     event_handler: &dyn EventHandler,
     map: &dyn AttributeMap,
 ) -> Result<Vec<(String, String)>, EvalException> {
     use crate::attribute::Attribute;
-    let Some(semantics) = semantics else {
-        blaze_util::unported!(
-            "StarlarkImplicitOutputsFunctionWithCallback without semantics (set by rule())"
-        )
-    };
     // Java: HashMap<String, Object> attrValues; configurable attributes are left out (we don't
     // know which value they might take since we don't yet have a build configuration).
     let mut attr_values: Vec<(String, Option<AttrValue>)> = Vec::new();

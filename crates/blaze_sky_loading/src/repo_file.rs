@@ -417,20 +417,18 @@ pub fn repo_package_args_function(
         get_display_name_for_repo(repository_name, main_repo_mapping.repository_mapping());
 
     let mut pkg_args_builder = PackageArgs::builder();
+    // Java: `new LabelConverter(pkgId, repositoryMappingValue.repositoryMapping())`; the mapping of
+    // a NOT_FOUND value is null, and `Label.PackageContext.of` (an AutoValue) rejects it.
+    let Some(repository_mapping) = repository_mapping_value.repository_mapping().cloned() else {
+        panic!("NullPointerException: Null repoMapping");
+    };
+    let label_converter = LabelConverter::new(
+        &PackageIdentifier::create(repository_name.clone(), PathFragment::empty_fragment()),
+        repository_mapping,
+    );
     let result = match repo_file_value.package_args_map() {
         None => Ok(()),
         Some(args) => {
-            let Some(repository_mapping) = repository_mapping_value.repository_mapping().cloned()
-            else {
-                // Java passes a null mapping to the LabelConverter.
-                blaze_util::unported!(
-                    "RepoPackageArgsFunction.compute without a repository mapping"
-                )
-            };
-            let label_converter = LabelConverter::new(
-                &PackageIdentifier::create(repository_name.clone(), PathFragment::empty_fragment()),
-                repository_mapping,
-            );
             let dict = DictRef::from_value(args.value()).expect("repo() kwargs are a dict");
             dict.iter().try_for_each(|(k, v)| {
                 let key = k.unpack_str().expect("repo() kwarg names are strings");

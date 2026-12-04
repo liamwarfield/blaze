@@ -57,6 +57,8 @@ impl BcNativeFunction {
         args: &Arguments<'v, '_>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> crate::Result<Value<'v>> {
+        let f = self.fun.as_ref(); // BLAZE PATCH 0094
+        crate::values::function::java_disabled_named(&f.docs, args, &f.name, None, eval.heap())?; // BLAZE PATCH 0094
         self.imp.invoke(eval, args).map_err(|e| { // BLAZE PATCH 0062
             let f = self.fun.as_ref(); // BLAZE PATCH 0062
             crate::values::function::java_argument_order(e, &f.docs, args, &f.name, None, eval.heap()) // BLAZE PATCH 0062

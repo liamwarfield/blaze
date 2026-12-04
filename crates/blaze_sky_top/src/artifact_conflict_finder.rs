@@ -345,33 +345,289 @@ pub fn find_artifact_prefix_conflicts(
 
 #[cfg(test)]
 mod tests {
-    // Java: src/test/java/com/google/devtools/build/lib/actions/MapBasedActionGraphTest.java
-    // PORT: the tests register `TestAction`s (lib/actions/util/TestAction.java) over artifacts
-    // made by `ActionsTestUtil`; neither test helper is ported.
+    //! Port of `src/test/java/com/google/devtools/build/lib/actions/MapBasedActionGraphTest.java`,
+    //! with the parts of its helpers it uses (`TestAction`, `ActionsTestUtil.createArtifact`,
+    //! `NULL_ARTIFACT_OWNER`, `NULL_ACTION_OWNER`).
 
-    #[test]
-    #[ignore = "needs TestAction and ActionsTestUtil.createArtifact (actions test utilities)"]
-    fn test_smoke() {
-        unimplemented!("not ported: MapBasedActionGraphTest.testSmoke")
+    use std::sync::Arc;
+
+    use blaze_actions::actions::action::{
+        AbstractAction, Action, ComputeKeyError, InputMetadataProvider,
+    };
+    use blaze_actions::actions::action_lookup::ActionLookupKey;
+    use blaze_actions::actions::action_owner::{ActionOwner, BuildConfigurationEvent};
+    use blaze_actions::{
+        ActionKeyContext, ActionLookupKeyRef, ActionRef, Artifact, ArtifactRoot, RootType,
+    };
+    use blaze_collect::{NestedSet, NestedSetBuilder, Order};
+    use blaze_vfs::{DigestHashFunction, Path, PathFragment, UnixFileSystem};
+
+    use super::{MapBasedActionGraph, RegisterActionError};
+
+    /// `ActionsTestUtil.NULL_ARTIFACT_OWNER`.
+    // Java: src/test/java/com/google/devtools/build/lib/actions/util/ActionsTestUtil.java NULL_ARTIFACT_OWNER
+    #[derive(Debug)]
+    struct NullArtifactOwner;
+
+    impl std::fmt::Display for NullArtifactOwner {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("NULL_ARTIFACT_OWNER")
+        }
     }
 
-    #[test]
-    #[ignore = "needs TestAction and ActionsTestUtil.createArtifact (actions test utilities)"]
-    fn test_no_action_conflict_when_unregistering_shared_action() {
-        unimplemented!(
-            "not ported: MapBasedActionGraphTest.testNoActionConflictWhenUnregisteringSharedAction"
+    impl ActionLookupKey for NullArtifactOwner {
+        fn get_label(&self) -> Option<blaze_cmdline::Label> {
+            Some(blaze_cmdline::Label::parse_canonical("//null/action:owner").unwrap())
+        }
+        fn get_configuration_checksum(&self) -> Option<String> {
+            None
+        }
+        fn function_name(&self) -> &'static str {
+            "NULL_ARTIFACT_OWNER"
+        }
+        fn key_equals(&self, other: &dyn ActionLookupKey) -> bool {
+            other.as_any().is::<NullArtifactOwner>()
+        }
+        fn key_hash(&self) -> u64 {
+            1
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    /// `ActionsTestUtil.NULL_ACTION_OWNER`.
+    // Java: src/test/java/com/google/devtools/build/lib/actions/util/ActionsTestUtil.java:421 ActionsTestUtil.NULL_ACTION_OWNER
+    fn null_action_owner() -> ActionOwner {
+        ActionOwner::create_dummy(
+            Some(blaze_cmdline::Label::parse_canonical("//null/action:owner").unwrap()),
+            blaze_events::location::Location::new("dummy-file", 0, 0),
+            /* target_kind= */ "dummy-kind",
+            /* build_configuration_mnemonic= */ "dummy-configuration-mnemonic",
+            /* configuration_checksum= */ "dummy-configuration",
+            // new BuildConfigurationEvent(BuildEventId.getDefaultInstance(),
+            // BuildEvent.getDefaultInstance())
+            Some(BuildConfigurationEvent {
+                event_id: String::new(),
+                configuration: Default::default(),
+            }),
+            /* is_tool_configuration= */ false,
+            Some(blaze_actions::actions::platform_info::empty_platform_info()),
+            /* aspect_descriptors= */ Vec::new(),
+            /* exec_properties= */ indexmap::IndexMap::new(),
         )
     }
 
-    #[test]
-    #[ignore = "needs TestAction and ActionsTestUtil.createArtifact (actions test utilities)"]
-    fn test_shared_action_stress_test() {
-        unimplemented!("not ported: MapBasedActionGraphTest.testSharedActionStressTest")
+    /// `new TestAction(TestAction.NO_EFFECT, inputs, outputs)` (all inputs mandatory), with
+    /// `isShareable()` overridden where a test's anonymous subclass does.
+    // Java: src/test/java/com/google/devtools/build/lib/actions/util/TestAction.java:79 TestAction.<init>
+    #[derive(Debug)]
+    struct TestAction {
+        base: AbstractAction,
+        shareable: Option<bool>,
+        /// `getClass().getName()`: `TestAction`, or the test's anonymous subclass.
+        java_class: &'static str,
     }
 
+    impl TestAction {
+        fn new(inputs: NestedSet<Artifact>, outputs: Vec<Artifact>) -> ActionRef {
+            Self::with_shareable(
+                inputs,
+                outputs,
+                None,
+                "com.google.devtools.build.lib.actions.util.TestAction",
+            )
+        }
+
+        fn with_shareable(
+            inputs: NestedSet<Artifact>,
+            outputs: Vec<Artifact>,
+            shareable: Option<bool>,
+            java_class: &'static str,
+        ) -> ActionRef {
+            Arc::new(TestAction {
+                base: AbstractAction::new(null_action_owner(), inputs, outputs),
+                shareable,
+                java_class,
+            })
+        }
+    }
+
+    impl Action for TestAction {
+        fn abstract_action(&self) -> &AbstractAction {
+            &self.base
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        // Java: src/test/java/com/google/devtools/build/lib/actions/util/TestAction.java:176 TestAction.getMnemonic
+        fn get_mnemonic(&self) -> String {
+            "Test".to_owned()
+        }
+        fn java_class_name(&self) -> Option<&'static str> {
+            Some(self.java_class)
+        }
+        fn is_shareable(&self) -> bool {
+            self.shareable.unwrap_or(true)
+        }
+        // Java: src/test/java/com/google/devtools/build/lib/actions/util/TestAction.java:167 TestAction.computeKey
+        fn compute_key(
+            &self,
+            _action_key_context: &ActionKeyContext,
+            _input_metadata_provider: Option<&dyn InputMetadataProvider>,
+            fp: &mut blaze_util::Fingerprint,
+        ) -> Result<(), ComputeKeyError> {
+            // fp.addPaths(Artifact.asSortedPathFragments(...)): addInt(size), then each path.
+            let mut add_paths = |artifacts: &[Artifact]| {
+                let mut paths: Vec<PathFragment> = artifacts
+                    .iter()
+                    .map(|a| a.get_exec_path().clone())
+                    .collect();
+                paths.sort();
+                fp.add_int(paths.len() as i32);
+                for path in &paths {
+                    fp.add_string(path.get_path_string());
+                }
+            };
+            add_paths(&self.get_outputs());
+            add_paths(&self.get_inputs().to_list());
+            Ok(())
+        }
+    }
+
+    /// `ActionsTestUtil.createArtifact(ArtifactRoot.asDerivedRoot(execRoot, OUTPUT, segment),
+    /// path)`: a derived artifact owned by `NULL_ARTIFACT_OWNER`.
+    fn create_artifact(exec_root: &Path, out_segment: &str, path: &Path) -> Artifact {
+        let root = ArtifactRoot::as_derived_root(exec_root, RootType::OUTPUT, &[out_segment]);
+        let exec_path = root
+            .get_exec_path()
+            .get_relative(&root.get_root().relativize(path));
+        Artifact::create_derived_artifact(
+            root,
+            exec_path,
+            ActionLookupKeyRef::new(NullArtifactOwner),
+        )
+    }
+
+    fn file_system_root() -> Path {
+        let fs = UnixFileSystem::create(DigestHashFunction::Sha256);
+        Path::create(PathFragment::create("/"), &fs)
+    }
+
+    fn empty_set() -> NestedSet<Artifact> {
+        NestedSetBuilder::empty_set(Order::STABLE_ORDER)
+    }
+
+    fn register(graph: &mut MapBasedActionGraph<'_>, action: &ActionRef) {
+        match graph.register_action(action) {
+            Ok(()) => {}
+            Err(RegisterActionError::ActionConflict(e)) => panic!("ActionConflictException: {e}"),
+            Err(RegisterActionError::Interrupted) => panic!("InterruptedException"),
+        }
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/actions/MapBasedActionGraphTest.java:47 MapBasedActionGraphTest.testSmoke
     #[test]
-    #[ignore = "needs TestAction and ActionsTestUtil.createArtifact (actions test utilities)"]
+    fn test_smoke() {
+        let action_key_context = ActionKeyContext::new();
+        let mut action_graph = MapBasedActionGraph::new(&action_key_context);
+        let exec_root = file_system_root();
+        let out_segment = "root";
+        let root = exec_root.get_child(out_segment);
+        let path = root.get_relative(&PathFragment::create("foo"));
+        let output = create_artifact(&exec_root, out_segment, &path);
+        let action = TestAction::new(empty_set(), vec![output]);
+        register(&mut action_graph, &action);
+        let path = root.get_relative(&PathFragment::create("bar"));
+        let output = create_artifact(&exec_root, out_segment, &path);
+        let action2 = TestAction::new(empty_set(), vec![output]);
+        register(&mut action_graph, &action);
+        register(&mut action_graph, &action2);
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/actions/MapBasedActionGraphTest.java:76 MapBasedActionGraphTest.testNoActionConflictWhenUnregisteringSharedAction
+    #[test]
+    fn test_no_action_conflict_when_unregistering_shared_action() {
+        let action_key_context = ActionKeyContext::new();
+        let mut action_graph = MapBasedActionGraph::new(&action_key_context);
+        let exec_root = file_system_root();
+        let root = exec_root.get_child("root");
+        let path = root.get_relative(&PathFragment::create("foo"));
+        let output = create_artifact(&exec_root, "root", &path);
+        let action = TestAction::new(empty_set(), vec![output.clone()]);
+        register(&mut action_graph, &action);
+        let other_action = TestAction::new(empty_set(), vec![output]);
+        register(&mut action_graph, &other_action);
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/actions/MapBasedActionGraphTest.java:180 MapBasedActionGraphTest.testSharedActionStressTest
+    // PORT: Java's `ActionRegisterer` registers from 200 threads of an `AbstractQueueVisitor`
+    // into a concurrent graph; Blaze's `MapBasedActionGraph` is single-threaded (`&mut self`, its
+    // callers own it), so the same 10,000 registrations (half of them an action already
+    // registered, half a new shareable action with the same output) run on one thread. The
+    // choice of `Math.random() < 0.5` is a fixed linear congruential sequence here.
+    #[test]
+    fn test_shared_action_stress_test() {
+        let action_key_context = ActionKeyContext::new();
+        let mut graph = MapBasedActionGraph::new(&action_key_context);
+        let exec_root = file_system_root();
+        let root = exec_root.get_child("root");
+        let path = root.get_child("foo");
+        let output = create_artifact(&exec_root, "root", &path);
+        let mut all_actions: Vec<ActionRef> =
+            vec![TestAction::new(empty_set(), vec![output.clone()])];
+        let mut seed: u64 = 0x5DEECE66D;
+        let mut action_count = 0;
+        // doRandom(), then each registration's doRandom(), until 10,000 registrations.
+        loop {
+            action_count += 1;
+            if action_count > 10000 {
+                break;
+            }
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let action = if (seed >> 33) % 2 == 0 {
+                all_actions[0].clone()
+            } else {
+                let action = TestAction::new(empty_set(), vec![output.clone()]);
+                all_actions.push(action.clone());
+                action
+            };
+            register(&mut graph, &action);
+        }
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/actions/MapBasedActionGraphTest.java:187 MapBasedActionGraphTest.testActionConflictShowsIsShareable
+    #[test]
     fn test_action_conflict_shows_is_shareable() {
-        unimplemented!("not ported: MapBasedActionGraphTest.testActionConflictShowsIsShareable")
+        let action_key_context = ActionKeyContext::new();
+        let mut action_graph = MapBasedActionGraph::new(&action_key_context);
+        let exec_root = file_system_root();
+        let out_segment = "root";
+        let root = exec_root.get_child(out_segment);
+        let path = root.get_relative(&PathFragment::create("foo"));
+        let output = create_artifact(&exec_root, out_segment, &path);
+        // The test's anonymous subclasses of TestAction (isShareable overridden).
+        let action1 = TestAction::with_shareable(
+            empty_set(),
+            vec![output.clone()],
+            Some(true),
+            "com.google.devtools.build.lib.actions.MapBasedActionGraphTest$1",
+        );
+        register(&mut action_graph, &action1);
+        let action2 = TestAction::with_shareable(
+            empty_set(),
+            vec![output],
+            Some(false),
+            "com.google.devtools.build.lib.actions.MapBasedActionGraphTest$2",
+        );
+        let thrown = match action_graph.register_action(&action2) {
+            Err(RegisterActionError::ActionConflict(e)) => e,
+            other => panic!("expected ActionConflictException, got {other:?}"),
+        };
+        // containsMatch("IsShareable: false, true")
+        let message = thrown.get_message();
+        assert!(message.contains("IsShareable: false, true"), "{message}");
     }
 }

@@ -11,16 +11,6 @@
 #![allow(clippy::mutable_key_type)]
 
 // Java classes with no Rust counterpart (each method on its own line, see docs/coverage):
-// PORT: skipped, no user in Bazel at the pin (params files of other tools): ParamsFilePreProcessor.preProcess
-// PORT: skipped, no user in Bazel at the pin (params files of other tools): ParamsFilePreProcessor.parse
-// PORT: skipped, no user in Bazel at the pin (params files of other tools): ShellQuotedParamsFilePreProcessor.parse
-// PORT: skipped, no user in Bazel at the pin (params files of other tools): UnquotedParamsFilePreProcessor.parse
-// PORT: skipped, no user in Bazel at the pin (params files of other tools): ShellQuotedParamsFilePreProcessor.<init>, ShellQuotedParamsFilePreProcessor.ShellQuotedReader.<init>, UnquotedParamsFilePreProcessor.<init>
-// PORT: skipped, no user in Bazel at the pin (params files of other tools): ShellQuotedParamsFilePreProcessor.ShellQuotedReader.read
-// PORT: skipped, no user in Bazel at the pin (params files of other tools): ShellQuotedParamsFilePreProcessor.ShellQuotedReader.unread
-// PORT: skipped, no user in Bazel at the pin (params files of other tools): ShellQuotedParamsFilePreProcessor.ShellQuotedReader.hasNext
-// PORT: skipped, no user in Bazel at the pin (params files of other tools): ShellQuotedParamsFilePreProcessor.ShellQuotedReader.close
-// PORT: skipped, no user in Bazel at the pin (params files of other tools): ShellQuotedParamsFilePreProcessor.ShellQuotedReader.readArg
 // PORT: skipped, an annotation attribute; the options! macro attribute of the same name carries it: Option.name
 // PORT: skipped, an annotation attribute; the options! macro attribute of the same name carries it: Option.abbrev
 // PORT: skipped, an annotation attribute; the options! macro attribute of the same name carries it: Option.help
@@ -61,6 +51,7 @@ mod line_break_iterator;
 pub mod option_filter_descriptions;
 pub mod options;
 pub mod options_usage;
+pub mod params_file_pre_processor;
 pub mod parsed;
 pub mod parser;
 mod parser_impl;

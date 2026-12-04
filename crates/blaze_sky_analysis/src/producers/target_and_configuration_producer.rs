@@ -445,6 +445,14 @@ pub fn apply_rule_transition(
         }
     };
 
+    // Java's sink (`TargetAndConfigurationProducer.acceptErrorMessage`, then
+    // `ConfiguredTargetFunction.State.acceptTargetAndConfigurationError`) keeps the LAST error it
+    // was given, and a configuration accepted after an error replaces the error
+    // (`acceptTargetAndConfiguration` overwrites `targetAndConfigurationResult`): after a platform
+    // error the machine goes on with the config conditions and the transition
+    // (`PlatformProducer`'s `runAfter` is `computeConfigConditions`, which does not check for an
+    // earlier error).
+    let mut last_error: Option<ErrorMessage> = None;
     let platform_info: Option<Arc<PlatformInfo>> = if unloaded_toolchain_contexts_inputs
         .target_toolchain_context_key()
         .is_some()
@@ -462,12 +470,18 @@ pub fn apply_rule_transition(
             // Java: com/google/devtools/build/lib/analysis/producers/RuleTransitionApplier.java:314 RuleTransitionApplier.acceptPlatformValue
             Some(Ok(info)) => Some(info),
             // Java: com/google/devtools/build/lib/analysis/producers/RuleTransitionApplier.java:319 RuleTransitionApplier.acceptPlatformInfoError
-            Some(Err(e)) => return Ok(Some(Err(emit_error_message(e.to_string())))),
+            // (`platformInfo` stays null).
+            Some(Err(e)) => {
+                last_error = Some(emit_error_message(e.to_string()));
+                None
+            }
         }
     } else {
         None
     };
 
+    // Every error below is the last one the sink is given (nothing follows it), and every
+    // successful end accepts a configuration, which replaces an earlier platform error.
     // Java: com/google/devtools/build/lib/analysis/producers/RuleTransitionApplier.java:221 RuleTransitionApplier.computeConfigConditions
     // TODO @aranguyen b/297077082
     let config_conditions: ConfigConditions = match produce_config_conditions(
@@ -478,7 +492,9 @@ pub fn apply_rule_transition(
         platform_info.as_deref(),
         transitive_state,
     )? {
-        None => return Ok(None),
+        // Java: the driver is incomplete; `computeTargetAndConfiguration` still throws an error
+        // the sink was given (here only the platform error can have been given).
+        None => return Ok(last_error.map(Err)),
         // Java: com/google/devtools/build/lib/analysis/producers/RuleTransitionApplier.java:242 RuleTransitionApplier.acceptConfigConditionsError
         Some(Err(e)) => return Ok(Some(Err(emit_error_message(e.get_message().to_owned())))),
         // Java: com/google/devtools/build/lib/analysis/producers/RuleTransitionApplier.java:237 RuleTransitionApplier.acceptConfigConditions
@@ -508,7 +524,9 @@ pub fn apply_rule_transition(
         &rule_transition,
         event_handler,
     )? {
-        None => return Ok(None),
+        // Java: the driver is incomplete; `computeTargetAndConfiguration` still throws an error
+        // the sink was given (here only the platform error can have been given).
+        None => return Ok(last_error.map(Err)),
         // Java: com/google/devtools/build/lib/analysis/producers/RuleTransitionApplier.java:278 RuleTransitionApplier.acceptBuildOptionsScopeFunctionError
         // Java: com/google/devtools/build/lib/analysis/producers/RuleTransitionApplier.java:294 RuleTransitionApplier.acceptTransitionError
         // Java: com/google/devtools/build/lib/analysis/producers/RuleTransitionApplier.java:299 RuleTransitionApplier.acceptOptionsParsingError
@@ -545,7 +563,9 @@ pub fn apply_rule_transition(
         &rule_transition,
         event_handler,
     )? {
-        None => return Ok(None),
+        // Java: the driver is incomplete; `computeTargetAndConfiguration` still throws an error
+        // the sink was given (here only the platform error can have been given).
+        None => return Ok(last_error.map(Err)),
         // Java: com/google/devtools/build/lib/analysis/producers/RuleTransitionApplier.java:358 RuleTransitionApplier.IdempotencyChecker.acceptBuildOptionsScopeFunctionError
         // Java: com/google/devtools/build/lib/analysis/producers/RuleTransitionApplier.java:380 RuleTransitionApplier.IdempotencyChecker.acceptTransitionError
         // Java: com/google/devtools/build/lib/analysis/producers/RuleTransitionApplier.java:385 RuleTransitionApplier.IdempotencyChecker.acceptOptionsParsingError

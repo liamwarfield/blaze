@@ -3,6 +3,7 @@
 pub mod abstract_action_input_prefetcher;
 pub mod api_version;
 pub mod authandtls;
+pub mod bazel_output_service;
 pub mod byte_stream_build_event_artifact_uploader;
 pub mod byte_stream_uploader;
 pub mod cancellable_task;
@@ -20,7 +21,6 @@ pub mod disk;
 pub mod downloader;
 pub mod execute_retrier;
 pub mod execution_status_exception;
-pub mod bazel_output_service;
 pub mod grpc;
 pub mod grpc_cache_client;
 pub mod grpc_remote_executor;

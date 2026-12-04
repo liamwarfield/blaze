@@ -220,17 +220,21 @@ impl<'a> TransitionsOutputFormatterCallback<'a> {
                 "DependencyResolver.evaluate did not complete".to_owned(),
             ));
         }
-        let Some(value) = result.get(&key) else {
-            // Java's resolver runs outside Skyframe and has no such state: a resolver node ending
-            // with neither a value nor a DependencyResolver error (which the node returns as a
-            // value) is a Skyframe cycle or catastrophe, which analysis would have reported.
-            blaze_util::unported!(
-                "CqueryTransitionResolver.dependencies",
-                "no value for {:?} (a Skyframe cycle or catastrophe, which Java cannot have): {:?}",
-                key,
-                result.get_error(&SkyKey::new(key.clone()))
-            );
-        };
+        // PORT: Java's CqueryTransitionResolver runs the DependencyResolver state machine on a
+        // driver outside Skyframe (`DependencyResolver.evaluate`); it ends with a value, an
+        // exception or "did not complete" (handled above), never with a Skyframe error. Blaze
+        // runs the resolver as a Skyframe node, which could also end with no value (a cycle or
+        // a catastrophe); the targets it resolves were analyzed without error, which rules both
+        // out, so a node without a value breaks that invariant.
+        // Java: com/google/devtools/build/lib/query2/cquery/CqueryTransitionResolver.java:157 CqueryTransitionResolver.dependencies
+        let value = result.get(&key);
+        blaze_util::check_state!(
+            value.is_some(),
+            "the transition resolver of {:?} ended without a value: {:?}",
+            key,
+            result.get_error(&SkyKey::new(key.clone()))
+        );
+        let value = value.expect("checked above");
         let (deps, transitions) = match &*value {
             CqueryTransitionResolverValue::Resolved {
                 dep_value_map,

@@ -1,5 +1,11 @@
-//! A stand-in for the Mockito `QueryEnvironment` mocks of the engine tests: only
-//! `get_functions` answers; every other method fails loudly.
+//! The Mockito `QueryEnvironment` mocks of the engine tests (`mock(QueryEnvironment.class)`,
+//! `when(env.getFunctions()).thenReturn(...)`): `get_functions` is stubbed; every other method
+//! gives Mockito's default answer.
+//!
+//! Mockito 5.20.0 (the pin's `MODULE.bazel`), `RETURNS_DEFAULTS` (`ReturnsEmptyValues`): an
+//! empty collection for a `Collection` or `Iterable`, `false` for a `boolean`, nothing for a
+//! `void` method, and `null` for any other object. A Rust trait cannot return `null`: those
+//! methods panic as the first use of the `null` would (a `NullPointerException`).
 
 #![allow(dead_code)]
 
@@ -15,13 +21,18 @@ use blaze_query_engine::{
     Setting, TargetAccessor, ThreadSafeMutableSet, TransitiveLoadFilesHelper, Uniquifier,
 };
 
+/// The `null` a Mockito mock returns for an object type, at its first use.
+fn mockito_null(method: &str) -> ! {
+    panic!("NullPointerException: {method} of a Mockito mock returned null (RETURNS_DEFAULTS)")
+}
+
 pub struct MockEnvironment {
     pub functions: Vec<Arc<dyn QueryFunction<()>>>,
 }
 
 impl QueryEnvironment<()> for MockEnvironment {
     fn get_sibling_targets_in_package(&self, _target: &()) -> Result<Vec<()>, QueryError> {
-        unimplemented!("mock")
+        Ok(Vec::new())
     }
 
     fn get_targets_matching_pattern(
@@ -30,11 +41,11 @@ impl QueryEnvironment<()> for MockEnvironment {
         _pattern: &str,
         _callback: &dyn Callback<()>,
     ) -> QueryTaskFuture<()> {
-        unimplemented!("mock")
+        mockito_null("getTargetsMatchingPattern")
     }
 
     fn get_or_create(&self, _target: &()) {
-        unimplemented!("mock")
+        ()
     }
 
     fn get_fwd_deps(
@@ -42,7 +53,7 @@ impl QueryEnvironment<()> for MockEnvironment {
         _targets: &[()],
         _context: &QueryExpressionContext<()>,
     ) -> Result<Vec<()>, InterruptedException> {
-        unimplemented!("mock")
+        Ok(Vec::new())
     }
 
     fn get_reverse_deps(
@@ -50,7 +61,7 @@ impl QueryEnvironment<()> for MockEnvironment {
         _targets: &[()],
         _context: &QueryExpressionContext<()>,
     ) -> Result<Vec<()>, InterruptedException> {
-        unimplemented!("mock")
+        Ok(Vec::new())
     }
 
     fn get_transitive_closure(
@@ -58,7 +69,7 @@ impl QueryEnvironment<()> for MockEnvironment {
         _targets: &dyn ThreadSafeMutableSet<()>,
         _context: &QueryExpressionContext<()>,
     ) -> Result<Arc<dyn ThreadSafeMutableSet<()>>, InterruptedException> {
-        unimplemented!("mock")
+        mockito_null("getTransitiveClosure")
     }
 
     fn build_transitive_closure(
@@ -67,7 +78,7 @@ impl QueryEnvironment<()> for MockEnvironment {
         _target_nodes: &dyn ThreadSafeMutableSet<()>,
         _max_depth: Option<i32>,
     ) -> Result<(), QueryError> {
-        unimplemented!("mock")
+        Ok(())
     }
 
     fn get_nodes_on_path(
@@ -76,7 +87,7 @@ impl QueryEnvironment<()> for MockEnvironment {
         _to: &(),
         _context: &QueryExpressionContext<()>,
     ) -> Result<Vec<()>, InterruptedException> {
-        unimplemented!("mock")
+        Ok(Vec::new())
     }
 
     fn eval(
@@ -85,7 +96,7 @@ impl QueryEnvironment<()> for MockEnvironment {
         _context: &QueryExpressionContext<()>,
         _callback: &dyn Callback<()>,
     ) -> QueryTaskFuture<()> {
-        unimplemented!("mock")
+        mockito_null("eval")
     }
 
     fn create_evaluate_expression<'a>(
@@ -93,19 +104,19 @@ impl QueryEnvironment<()> for MockEnvironment {
         _expr: &QueryExpression,
         _context: &QueryExpressionContext<()>,
     ) -> Box<dyn EvaluateExpression<()> + 'a> {
-        unimplemented!("mock")
+        mockito_null("createEvaluateExpression")
     }
 
     fn create_thread_safe_mutable_set(&self) -> Arc<dyn ThreadSafeMutableSet<()>> {
-        unimplemented!("mock")
+        mockito_null("createThreadSafeMutableSet")
     }
 
     fn create_uniquifier(&self) -> Box<dyn Uniquifier<()>> {
-        unimplemented!("mock")
+        mockito_null("createUniquifier")
     }
 
     fn create_min_depth_uniquifier(&self) -> Box<dyn MinDepthUniquifier<()>> {
-        unimplemented!("mock")
+        mockito_null("createMinDepthUniquifier")
     }
 
     fn handle_error(
@@ -114,13 +125,13 @@ impl QueryEnvironment<()> for MockEnvironment {
         _message: &str,
         _detailed_exit_code: Option<&DetailedExitCode>,
     ) -> Result<(), QueryException> {
-        unimplemented!("mock")
+        Ok(())
     }
 
     fn get_transitive_load_files_helper(
         &self,
     ) -> Result<Box<dyn TransitiveLoadFilesHelper<()> + '_>, QueryException> {
-        unimplemented!("mock")
+        mockito_null("getTransitiveLoadFilesHelper")
     }
 
     fn transitive_load_files(
@@ -133,15 +144,15 @@ impl QueryEnvironment<()> for MockEnvironment {
         _helper: &dyn TransitiveLoadFilesHelper<()>,
         _callback: &dyn Callback<()>,
     ) -> Result<(), QueryError> {
-        unimplemented!("mock")
+        Ok(())
     }
 
     fn get_accessor(&self) -> &dyn TargetAccessor<()> {
-        unimplemented!("mock")
+        mockito_null("getAccessor")
     }
 
     fn is_setting_enabled(&self, _setting: Setting) -> bool {
-        unimplemented!("mock")
+        false
     }
 
     fn get_functions(&self) -> Vec<Arc<dyn QueryFunction<()>>> {

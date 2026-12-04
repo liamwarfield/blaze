@@ -456,35 +456,46 @@ fn compute_platform_mapping(
         let path = file_value.real_path;
 
         // Java: FileSystemUtils.readLines(path, UTF_8); malformed input is replaced.
-        let bytes = match path.get_input_stream().and_then(|mut stream| {
-            let mut bytes = Vec::new();
-            std::io::Read::read_to_end(&mut stream, &mut bytes).map(|_| bytes)
-        }) {
-            Ok(bytes) => bytes,
-            // Java: catch (IOException e) { throw new PlatformMappingFunctionException(e); }
-            // (Transience.TRANSIENT). The message is the toString() of the Java IOException:
-            // the native file system's FileAccessException for EACCES (recorded from the
-            // oracle: "com.google.devtools.build.lib.vfs.FileAccessException: <path> (Permission
-            // denied)").
-            // Java: com/google/devtools/build/lib/skyframe/config/PlatformMappingFunction.java:357 PlatformMappingFunction.PlatformMappingFunctionException.<init>
-            // Java: com/google/devtools/build/lib/skyframe/config/PlatformMappingException.java:25 PlatformMappingException.<init>
-            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-                return Err(SkyFunctionException::new(
-                    ConfigurationError::PlatformMapping(format!(
-                        "com.google.devtools.build.lib.vfs.FileAccessException: {path} (Permission denied)"
-                    )),
-                    Transience::Transient,
-                )
-                .into());
-            }
-            Err(e) => blaze_util::unported!(
-                "PlatformMappingFunction.PlatformMappingFunctionException.<init>",
-                "IOException ({:?}) reading the platform mappings file {}: {}",
-                e.kind(),
-                path,
-                e
-            ),
+        // Java: catch (IOException e) { throw new PlatformMappingFunctionException(e); }
+        // (Transience.TRANSIENT). The message is the toString() of the Java IOException.
+        // Java: com/google/devtools/build/lib/skyframe/config/PlatformMappingFunction.java:357 PlatformMappingFunction.PlatformMappingFunctionException.<init>
+        // Java: com/google/devtools/build/lib/skyframe/config/PlatformMappingException.java:25 PlatformMappingException.<init>
+        let io_exception = |message: String| -> ComputeError {
+            SkyFunctionException::new(
+                ConfigurationError::PlatformMapping(message),
+                Transience::Transient,
+            )
+            .into()
         };
+        // Java: com/google/devtools/build/lib/vfs/DiskBackedFileSystem.java:64 DiskBackedFileSystem.getInputStream
+        // `new FileInputStream(file)` throws FileNotFoundException "<path> (<strerror>)" when the
+        // open fails for any reason; a permission error becomes a FileAccessException with that
+        // message (recorded from the oracle: "com.google.devtools.build.lib.vfs.
+        // FileAccessException: <path> (Permission denied)"; a socket: "java.io.
+        // FileNotFoundException: <path> (No such device or address)").
+        let mut stream = match path.get_input_stream() {
+            Ok(stream) => stream,
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                return Err(io_exception(format!(
+                    "com.google.devtools.build.lib.vfs.FileAccessException: {path} (Permission denied)"
+                )));
+            }
+            Err(e) => {
+                return Err(io_exception(format!("java.io.FileNotFoundException: {e}")));
+            }
+        };
+        let mut bytes = Vec::new();
+        if let Err(e) = std::io::Read::read_to_end(&mut stream, &mut bytes) {
+            // FileInputStream.read: an IOException whose message is the strerror text
+            // (JNU_ThrowIOExceptionWithLastError, "Read error" without one).
+            let text = e.to_string();
+            let message = match text.rfind(" (os error ") {
+                Some(i) if e.raw_os_error().is_some() => text[..i].to_owned(),
+                _ if e.raw_os_error().is_none() => "Read error".to_owned(),
+                _ => text,
+            };
+            return Err(io_exception(format!("java.io.IOException: {message}")));
+        }
         let text = blaze_util::string_encoding::java_new_string_utf8(&bytes);
         let lines = java_read_lines(&text);
 
@@ -531,7 +542,7 @@ fn compute_build_configuration_key(
     key: &BuildConfigurationKeyValueKey,
     env: &mut Environment<'_>,
 ) -> Result<Option<BuildConfigurationKey>, ComputeError> {
-    build_configuration_key_producer(key.build_options(), key.producer_label(), env)
+    build_configuration_key_producer(key.build_options(), /* label= */ None, env)
 }
 
 /// `BuildConfigurationKeyFunction.compute` for `options`: drives a
@@ -539,30 +550,58 @@ fn compute_build_configuration_key(
 /// sink collected, as a persistent `SkyFunctionException` of that cause
 /// (`BuildConfigurationKeyFunctionException`). `Ok(None)`: the driver is not complete.
 ///
-/// `label` is the producer's label: `BuildConfigurationKeyFunction` passes null; Blaze carries the
-/// label of the analysis producers in the key (`BuildConfigurationKeyValueKey::producer_label`).
+/// `label` is the producer's label (`BuildConfigurationKeyFunction` passes null).
 pub fn build_configuration_key_producer(
     options: &Arc<BuildOptions>,
     label: Option<&Label>,
     env: &mut Environment<'_>,
 ) -> Result<Option<BuildConfigurationKey>, ComputeError> {
-    let sink = Rc::new(BuildConfigurationKeyFunctionSink::default());
     let platforms = client(env).platforms.clone();
-    let complete = {
-        let mut driver = Driver::new(BuildConfigurationKeyMapProducer::new(
-            sink.clone(),
-            /* run_after= */ None,
-            IndexMap::from([(BUILD_OPTIONS_MAP_SINGLETON_KEY.to_owned(), options.clone())]),
-            label.cloned(),
-            platforms,
-        ));
-        driver.drive(env)?
-    };
-    sink.check_errors()?;
-    if !complete {
-        return Ok(None);
+    // PORT: one iteration is one Skyframe run of Java's function, which keeps no compute state:
+    // a restarted run builds a new sink and driver and looks everything up again (as previously
+    // requested deps). Java returns null when a lookup is not done; here the function completes
+    // the deferred deps (`complete_deferred`) and runs again.
+    loop {
+        let sink = Rc::new(BuildConfigurationKeyFunctionSink::default());
+        let complete = {
+            let mut driver = Driver::new(BuildConfigurationKeyMapProducer::new(
+                sink.clone(),
+                /* run_after= */ None,
+                IndexMap::from([(BUILD_OPTIONS_MAP_SINGLETON_KEY.to_owned(), options.clone())]),
+                label.cloned(),
+                platforms.clone(),
+            ));
+            driver.drive(env)?
+        };
+        // Check for exceptions before returning whether to restart.
+        let errors = sink.check_errors();
+        // A throw with keep_going waits for the deferred deps and the function runs again (Java's
+        // evaluator does not let it complete with values missing,
+        // AbstractParallelEvaluator.java:482-487).
+        if (errors.is_err() && env.keep_going() || errors.is_ok() && !complete)
+            && env.has_deferred()
+        {
+            if env.has_dep_error_key() {
+                // Java: a dep in error or in a cycle without keep_going sets depErrorKey; the
+                // function returns null and is not restarted, and its undone deps are not
+                // enqueued (AbstractParallelEvaluator.java:625-684). The engine takes the
+                // deferred deps back.
+                return Ok(None);
+            }
+            env.complete_deferred()?;
+            if env.values_missing() {
+                // Java restarts the function only when its deps are done: a deferred dep in
+                // error without keep_going, or in a cycle, ends the run (error bubbling).
+                return Ok(None);
+            }
+            continue;
+        }
+        errors?;
+        if !complete {
+            return Ok(None);
+        }
+        return Ok(Some(sink.get_key()));
     }
-    Ok(Some(sink.get_key()))
 }
 
 /// Java `BuildConfigurationKeyFunction.Sink`.

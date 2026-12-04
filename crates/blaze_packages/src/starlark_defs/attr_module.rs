@@ -596,8 +596,12 @@ fn create_attribute<'v>(
             let (parameter_names, _) = function_parameters(default_value);
             let semantics = blaze_starlark::ThreadContext::get(eval)?.semantics.clone();
             builder.value_starlark_computed_default(Arc::new(
-                StarlarkComputedDefaultTemplate::new(type_, parameter_names, callback.handle)
-                    .with_semantics(semantics),
+                StarlarkComputedDefaultTemplate::new(
+                    type_,
+                    parameter_names,
+                    callback.handle,
+                    semantics,
+                ),
             ));
             pending.push(callback);
         } else if let Some(late_bound) = late_bound_default_of(default_value) {

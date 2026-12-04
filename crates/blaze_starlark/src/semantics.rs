@@ -206,6 +206,126 @@ impl StarlarkSemantics {
     }
 }
 
+impl StarlarkSemantics {
+    /// `StarlarkSemantics.getBool(key)` of a boolean key named in Java's form, the flag name with
+    /// its default as a prefix (`+name`: true by default, `-name`: false); `None` for a name that
+    /// is not a boolean key here.
+    // Java: net/starlark/java/eval/StarlarkSemantics.java:74 StarlarkSemantics.getBool
+    pub fn get_bool_key(&self, key: &str) -> Option<bool> {
+        let name = key.strip_prefix(['+', '-'])?;
+        Some(match name {
+            "incompatible_stop_exporting_language_modules" => {
+                self.incompatible_stop_exporting_language_modules
+            }
+            "incompatible_disable_autoloads_in_main_repo" => {
+                self.incompatible_disable_autoloads_in_main_repo
+            }
+            "experimental_builtins_dummy" => self.experimental_builtins_dummy,
+            "experimental_bzl_visibility" => self.experimental_bzl_visibility,
+            "experimental_single_package_toolchain_binding" => {
+                self.experimental_single_package_toolchain_binding
+            }
+            "allow_experimental_loads" => self.allow_experimental_loads,
+            "check_bzl_visibility" => self.check_bzl_visibility,
+            "experimental_enable_android_migration_apis" => {
+                self.experimental_enable_android_migration_apis
+            }
+            "experimental_enable_first_class_macros" => self.experimental_enable_first_class_macros,
+            "experimental_enable_scl_dialect" => self.experimental_enable_scl_dialect,
+            "experimental_isolated_extension_usages" => self.experimental_isolated_extension_usages,
+            "incompatible_no_implicit_watch_label" => self.incompatible_no_implicit_watch_label,
+            "incompatible_stop_exporting_build_file_path" => {
+                self.incompatible_stop_exporting_build_file_path
+            }
+            "experimental_google_legacy_api" => self.experimental_google_legacy_api,
+            "experimental_platforms_api" => self.experimental_platforms_api,
+            "experimental_cc_shared_library" => self.experimental_cc_shared_library,
+            "experimental_repo_remote_exec" => self.experimental_repo_remote_exec,
+            "experimental_disable_external_package" => self.experimental_disable_external_package,
+            "experimental_sibling_repository_layout" => self.experimental_sibling_repository_layout,
+            "incompatible_allow_tags_propagation" => self.incompatible_allow_tags_propagation,
+            "incompatible_always_check_depset_elements" => {
+                self.incompatible_always_check_depset_elements
+            }
+            "incompatible_disable_target_default_provider_fields" => {
+                self.incompatible_disable_target_default_provider_fields
+            }
+            "incompatible_disallow_empty_glob" => self.incompatible_disallow_empty_glob,
+            "incompatible_package_group_has_public_syntax" => {
+                self.incompatible_package_group_has_public_syntax
+            }
+            "incompatible_fix_package_group_reporoot_syntax" => {
+                self.incompatible_fix_package_group_reporoot_syntax
+            }
+            "incompatible_no_attr_license" => self.incompatible_no_attr_license,
+            "incompatible_no_implicit_file_export" => self.incompatible_no_implicit_file_export,
+            "incompatible_no_rule_outputs_param" => self.incompatible_no_rule_outputs_param,
+            "incompatible_run_shell_command_string" => self.incompatible_run_shell_command_string,
+            "internal_starlark_flag_test_canary" => self.internal_starlark_flag_test_canary,
+            "incompatible_do_not_split_linking_cmdline" => {
+                self.incompatible_do_not_split_linking_cmdline
+            }
+            "incompatible_use_cc_configure_from_rules_cc" => {
+                self.incompatible_use_cc_configure_from_rules_cc
+            }
+            "incompatible_unambiguous_label_stringification" => {
+                self.incompatible_unambiguous_label_stringification
+            }
+            "incompatible_java_info_merge_runtime_module_flags" => {
+                self.incompatible_java_info_merge_runtime_module_flags
+            }
+            "incompatible_disable_starlark_host_transitions" => {
+                self.incompatible_disable_starlark_host_transitions
+            }
+            "incompatible_disable_objc_library_transition" => {
+                self.incompatible_disable_objc_library_transition
+            }
+            "add_go_exec_groups_to_binary_rules" => self.add_go_exec_groups_to_binary_rules,
+            "incompatible_fail_on_unknown_attributes" => {
+                self.incompatible_fail_on_unknown_attributes
+            }
+            "incompatible_enable_proto_toolchain_resolution" => {
+                self.incompatible_enable_proto_toolchain_resolution
+            }
+            "incompatible_disable_non_executable_java_binary" => {
+                self.incompatible_disable_non_executable_java_binary
+            }
+            "experimental_rule_extension_api" => self.experimental_rule_extension_api,
+            "experimental_dormant_deps" => self.experimental_dormant_deps,
+            "experimental_starlark_type_syntax" => self.experimental_starlark_type_syntax,
+            "experimental_starlark_type_checking" => self.experimental_starlark_type_checking,
+            "experimental_starlark_types" => self.experimental_starlark_types,
+            "incompatible_enable_deprecated_label_apis" => {
+                self.incompatible_enable_deprecated_label_apis
+            }
+            "incompatible_disallow_ctx_resolve_tools" => {
+                self.incompatible_disallow_ctx_resolve_tools
+            }
+            "incompatible_simplify_unconditional_selects_in_rule_attrs" => {
+                self.incompatible_simplify_unconditional_selects_in_rule_attrs
+            }
+            "incompatible_check_external_repo_source_dir_package_boundary" => {
+                self.incompatible_check_external_repo_source_dir_package_boundary
+            }
+            "experimental_enable_starlark_set" => self.experimental_enable_starlark_set,
+            "incompatible_locations_prefers_executable" => {
+                self.incompatible_locations_prefers_executable
+            }
+            "internal_starlark_utf_8_byte_strings" => self.internal_starlark_utf_8_byte_strings,
+            "experimental_repository_ctx_execute_wasm" => {
+                self.experimental_repository_ctx_execute_wasm
+            }
+            "incompatible_resolve_select_keys_eagerly" => {
+                self.incompatible_resolve_select_keys_eagerly
+            }
+            "force_starlark_stack_trace" => self.force_starlark_stack_trace,
+            "allow_recursion" => self.allow_recursion,
+            "count_computation_steps" => self.count_computation_steps,
+            _ => return None,
+        })
+    }
+}
+
 impl Default for StarlarkSemantics {
     fn default() -> Self {
         StarlarkSemantics {
@@ -589,4 +709,35 @@ impl StarlarkSemantics {
         "incompatible_resolve_select_keys_eagerly",
         "force_starlark_stack_trace",
     ];
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The keys of `java_param_flags.tsv` (patch 0094) read the command's flags, whatever the
+    /// default prefix; a name that is not a boolean key is `None`.
+    #[test]
+    fn get_bool_key_reads_the_flag_by_its_java_key() {
+        let mut s = StarlarkSemantics::default();
+        assert_eq!(
+            s.get_bool_key("-experimental_isolated_extension_usages"),
+            Some(false)
+        );
+        s.set_flag("experimental_isolated_extension_usages", "true")
+            .unwrap();
+        assert_eq!(
+            s.get_bool_key("-experimental_isolated_extension_usages"),
+            Some(true)
+        );
+        for key in [
+            "-experimental_repo_remote_exec",
+            "-incompatible_no_rule_outputs_param",
+            "-experimental_dormant_deps",
+        ] {
+            assert_eq!(s.get_bool_key(key), Some(false), "{key}");
+        }
+        assert_eq!(s.get_bool_key("-experimental_builtins_bzl_path"), None);
+        assert_eq!(s.get_bool_key("no_prefix"), None);
+    }
 }

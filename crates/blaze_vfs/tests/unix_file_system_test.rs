@@ -92,7 +92,8 @@ fn missing_file_errors_follow_native_format() {
     assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
     assert_eq!(
         err.to_string(),
-        format!("{} (No such file or directory)", missing)
+        // NativePosixFiles.stat throws from StatCommon (unix_jni.cc:382).
+        format!("[unix_jni.cc:382] {} (No such file or directory)", missing)
     );
     assert!(missing.stat_if_found(Symlinks::Follow).unwrap().is_none());
     assert!(!missing.delete().unwrap());

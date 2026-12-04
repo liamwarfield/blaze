@@ -6,9 +6,9 @@
 //! `blaze_buildtool` (it reads actions and test summaries) and is reached through
 //! [`UiStateTrackerView`]; the refresh logic, the update thread, curses redraws and the
 //! `@Subscribe` methods that only touch the handler and the tracker are here. The subscriber that
-//! unpacks the build's events is `blaze_buildtool::runtime::ui_event_subscriber`. A handler made
-//! without a tracker (`UiEventHandler::new`, before `set_state_tracker`) fails loudly where Java
-//! would consult the tracker.
+//! unpacks the build's events is `blaze_buildtool::runtime::ui_event_subscriber`. Java's constructor
+//! makes the tracker; here every caller hands it over with `set_state_tracker` right after
+//! `UiEventHandler::new`, and a handler without one panics where Java would consult it.
 //!
 //! Formatting facts from the Java:
 //! - An event prints as `<timestamp?><colour>KIND: <reset><location>: <message>` and then a
@@ -26,7 +26,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{OnceLock, Weak};
 
-use blaze_util::unported;
 use parking_lot::{Mutex, RwLock};
 
 use crate::event::Event;
@@ -555,10 +554,16 @@ impl UiEventHandler {
         *self.state_tracker.write() = Some(state_tracker);
     }
 
+    /// `stateTracker`. Java's constructor always makes one; here the caller hands it over right
+    /// after `new` (the tracker's crate is above this one), so a handler without one is a
+    /// construction-order bug.
     fn state_tracker(&self, method: &str) -> Arc<dyn UiStateTrackerView> {
         match self.state_tracker.read().clone() {
             Some(tracker) => tracker,
-            None => unported!(method, "UiEventHandler without a UiStateTracker"),
+            None => panic!(
+                "UiEventHandler.{method}: the state tracker is set with set_state_tracker right \
+                 after UiEventHandler::new"
+            ),
         }
     }
 

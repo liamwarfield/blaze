@@ -852,6 +852,7 @@ fn call_parent<'v>(
         this,
         eval,
     );
+    // finally { ... }
     if parent.get_starlark_parent().is_some() && !ctx.super_called.get() {
         ctx.context.handle.borrow_mut().rule_error(&format!(
             "in {} rule: 'super' was not called.",
@@ -859,6 +860,11 @@ fn call_parent<'v>(
         ));
     }
     *ctx.rule_class_under_evaluation.borrow_mut() = previous_class_under_evaluation;
+    // The InterruptedException of evalRule propagates out of callParent: the evaluation stays
+    // cancelled.
+    let Ok(raw_providers) = raw_providers else {
+        return Err(errorf("Evaluation cancelled"));
+    };
 
     let Some(raw_providers) = raw_providers else {
         return Err(errorf("Error evaluating parent rule."));
@@ -1858,10 +1864,9 @@ fn ctx_methods(builder: &mut MethodsBuilder) {
         // Create a thin wrapper around the toolchain collection, to expose the Starlark API.
         match rc.get_toolchain_contexts() {
             Some(toolchain_contexts) => Ok(StarlarkExecGroupCollection::create(toolchain_contexts)),
-            None => blaze_util::unported!(
-                "StarlarkExecGroupCollection.create",
-                "rule context without toolchain contexts"
-            ),
+            // AutoValue_StarlarkExecGroupCollection's constructor rejects a null collection with
+            // an uncaught NullPointerException.
+            None => panic!("NullPointerException: Null toolchainCollection"),
         }
     }
 

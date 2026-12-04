@@ -126,6 +126,114 @@ impl SkyFunction for ConfiguredTargetFunction {
     }
 }
 
+/// The CPU-bound semaphore's permit of one computation (Java `cpuBoundSemaphore` around
+/// `DependencyResolver.evaluate` and the rest of `compute`).
+struct CpuBoundPermit {
+    semaphore: Arc<blaze_util::semaphore::Semaphore>,
+    /// Whether the permit is held now (a blocking request releases it).
+    held: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// `logger.atInfo().atMostEvery(10, TimeUnit.SECONDS)` of `maybeAcquireSemaphoreWithLogging`.
+static SEMAPHORE_WAIT_LOG_RATE: blaze_util::rate_limit::RateLimitPeriod =
+    blaze_util::rate_limit::RateLimitPeriod::new(10, blaze_util::rate_limit::TimeUnit::SECONDS);
+
+/// Acquires a permit of `semaphore`, and logs at INFO, at most every 10 seconds, a wait of more
+/// than 5 milliseconds.
+// Java: com/google/devtools/build/lib/skyframe/ConfiguredTargetFunction.java:175 ConfiguredTargetFunction.maybeAcquireSemaphoreWithLogging
+fn acquire_semaphore_with_logging(
+    semaphore: &blaze_util::semaphore::Semaphore,
+    key: &str,
+) -> Result<(), blaze_skyframe::Interrupted> {
+    let stopwatch = std::time::Instant::now();
+    semaphore
+        .acquire(&blaze_shell::thread_interrupt::interrupted)
+        .map_err(|_| blaze_skyframe::Interrupted)?;
+    let elapsed_time = stopwatch.elapsed().as_millis();
+    if elapsed_time > 5
+        && let Some(skipped) = SEMAPHORE_WAIT_LOG_RATE.check(std::time::Instant::now())
+    {
+        blaze_util::server_logger::info(
+            "com.google.devtools.build.lib.skyframe.ConfiguredTargetFunction",
+            "maybeAcquireSemaphoreWithLogging",
+            &format!(
+                "Spent {elapsed_time} milliseconds waiting for lock acquisition for {key}{}",
+                SEMAPHORE_WAIT_LOG_RATE.log_context(skipped)
+            ),
+        );
+    }
+    Ok(())
+}
+
+impl CpuBoundPermit {
+    /// `maybeAcquireSemaphoreWithLogging(key)`: `None` when there is no semaphore.
+    fn acquire(
+        semaphore: Option<Arc<blaze_util::semaphore::Semaphore>>,
+        key: &str,
+    ) -> Result<Option<CpuBoundPermit>, blaze_skyframe::Interrupted> {
+        let Some(semaphore) = semaphore else {
+            return Ok(None);
+        };
+        if let Err(e) = acquire_semaphore_with_logging(&semaphore, key) {
+            // The InterruptedException is thrown inside compute's `try`: its `finally` releases
+            // the semaphore although no permit was acquired.
+            // Java: com/google/devtools/build/lib/skyframe/ConfiguredTargetFunction.java:409 ConfiguredTargetFunction.compute
+            semaphore.release();
+            return Err(e);
+        }
+        Ok(Some(CpuBoundPermit {
+            semaphore,
+            held: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        }))
+    }
+
+    /// A request that blocks releases the permit before and acquires it again after: Java's
+    /// function returns null there (`compute`'s `finally` releases the semaphore) and acquires it
+    /// again when it is restarted (`StateInformingSkyFunctionEnvironment`'s preFetch/postFetch
+    /// in the blocking evaluator).
+    // Java: com/google/devtools/build/lib/skyframe/ConfiguredTargetFunction.java:188 ConfiguredTargetFunction.maybeReleaseSemaphore
+    // Java: com/google/devtools/build/lib/skyframe/StateInformingSkyFunctionEnvironment.java:42 StateInformingSkyFunctionEnvironment.getValue
+    fn install_fetch_informees(&self, env: &mut Environment<'_>, key: &str) {
+        use std::sync::atomic::Ordering;
+        let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let pre_fetch = {
+            let semaphore = self.semaphore.clone();
+            let held = self.held.clone();
+            let released = released.clone();
+            Box::new(move || {
+                if held.swap(false, Ordering::SeqCst) {
+                    released.store(true, Ordering::SeqCst);
+                    semaphore.release();
+                }
+                Ok(())
+            })
+        };
+        let post_fetch = {
+            let semaphore = self.semaphore.clone();
+            let held = self.held.clone();
+            let key = key.to_owned();
+            Box::new(move || {
+                if released.swap(false, Ordering::SeqCst) {
+                    acquire_semaphore_with_logging(&semaphore, &key)?;
+                    held.store(true, Ordering::SeqCst);
+                }
+                Ok(())
+            })
+        };
+        env.set_fetch_informees(pre_fetch, post_fetch);
+    }
+}
+
+impl Drop for CpuBoundPermit {
+    // finally { maybeReleaseSemaphore(); }
+    // Java: com/google/devtools/build/lib/skyframe/ConfiguredTargetFunction.java:188 ConfiguredTargetFunction.maybeReleaseSemaphore
+    fn drop(&mut self) {
+        if self.held.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            self.semaphore.release();
+        }
+    }
+}
+
 impl ConfiguredTargetFunction {
     fn compute_typed(
         &self,
@@ -133,9 +241,10 @@ impl ConfiguredTargetFunction {
         env: &mut Environment<'_>,
     ) -> Result<Option<Arc<ConfiguredTargetValue>>, ComputeError> {
         let services = &*self.services;
-        // PORT: remote analysis caching (RemoteAnalysisCachingDependenciesProvider) and the
-        // CPU-bound semaphore are not ported.
-        // PORT: skipped, scheduling only (the CPU-bound semaphore, off unless set by a flag of the evaluator, and its log line): ConfiguredTargetFunction.maybeAcquireSemaphoreWithLogging, ConfiguredTargetFunction.maybeReleaseSemaphore
+        // The SkyKey of the computation, as `maybeAcquireSemaphoreWithLogging` logs it.
+        let key_string = configured_target_key.to_string();
+        // PORT: remote analysis caching (RemoteAnalysisCachingDependenciesProvider) is out of
+        // scope.
         // Java's `State` (a SkyKeyComputeState kept across restarts) is the local
         // `DependencyResolverState` below and the result of `compute_target_and_configuration`:
         // `acceptTargetAndConfiguration` sets `targetAndConfiguration` and the key
@@ -146,7 +255,7 @@ impl ConfiguredTargetFunction {
         // Java: com/google/devtools/build/lib/skyframe/ConfiguredTargetFunction.java:233 ConfiguredTargetFunction.State.acceptTargetAndConfigurationDelegatedValue
         // Java: com/google/devtools/build/lib/skyframe/ConfiguredTargetFunction.java:238 ConfiguredTargetFunction.State.acceptTargetAndConfigurationError
         // PORT: skipped, remote analysis caching (out of scope): ConfiguredTargetFunction.State.getRetrievalContext
-        // PORT: skipped, the environment wrapper only releases and reacquires that semaphore around dependency fetches (scheduling, nothing a build shows): StateInformingSkyFunctionEnvironment.<init> StateInformingSkyFunctionEnvironment.getValue StateInformingSkyFunctionEnvironment.getValueOrThrow StateInformingSkyFunctionEnvironment.valuesMissing StateInformingSkyFunctionEnvironment.getValuesAndExceptions StateInformingSkyFunctionEnvironment.getListener StateInformingSkyFunctionEnvironment.inErrorBubbling
+        // PORT: skipped, unused in Bazel (`shouldUnblockCpuWorkWhenFetchingDeps` is false in SequencedSkyframeExecutor.java:197), the environment wrapper that releases and reacquires that semaphore around dependency fetches: StateInformingSkyFunctionEnvironment.<init> StateInformingSkyFunctionEnvironment.getValue StateInformingSkyFunctionEnvironment.getValueOrThrow StateInformingSkyFunctionEnvironment.valuesMissing StateInformingSkyFunctionEnvironment.getValuesAndExceptions StateInformingSkyFunctionEnvironment.getListener StateInformingSkyFunctionEnvironment.inErrorBubbling
         // PORT: skipped, same wrapper: StateInformingSkyFunctionEnvironment.getTemporaryDirectDeps StateInformingSkyFunctionEnvironment.injectVersionForNonHermeticFunction StateInformingSkyFunctionEnvironment.registerDependencies StateInformingSkyFunctionEnvironment.dependOnFuture StateInformingSkyFunctionEnvironment.getLookupHandleForPreviouslyRequestedDeps StateInformingSkyFunctionEnvironment.getState StateInformingSkyFunctionEnvironment.getMaxTransitiveSourceVersionSoFar StateInformingSkyFunctionEnvironment.Informee.inform
         let mut state = DependencyResolverState::new(self.store_transitive_packages);
         state
@@ -168,6 +277,15 @@ impl ConfiguredTargetFunction {
             .clone()
             .expect("targetAndConfiguration");
         let mut prereqs = DependencyResolver::new(target_and_configuration.clone());
+        // `DependencyResolver.evaluate` starts with `semaphoreLocker.acquireSemaphore()`
+        // (`maybeAcquireSemaphoreWithLogging`), inside compute's `try` whose `finally` releases
+        // the semaphore (the guard). A request that blocks releases the permit and acquires it
+        // again after (see `CpuBoundPermit::install_fetch_informees`).
+        // Java: com/google/devtools/build/lib/skyframe/DependencyResolver.java:367 DependencyResolver.evaluate
+        let _permit = CpuBoundPermit::acquire(services.cpu_bound_semaphore.clone(), &key_string)?;
+        if let Some(permit) = &_permit {
+            permit.install_fetch_informees(env, &key_string);
+        }
         // Perform all analysis through dependency evaluation.
         match prereqs.evaluate(&mut state, &configured_target_key, services, env) {
             Ok(false) => return Ok(None),

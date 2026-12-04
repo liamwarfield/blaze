@@ -729,6 +729,13 @@ impl SkyframeIncrementalState {
         self.inner.lock().kept.is_some()
     }
 
+    /// `tracksStateForIncrementality()`: the `trackIncrementalState` that
+    /// `decideKeepIncrementalState` set for the current command.
+    // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:461 SequencedSkyframeExecutor.tracksStateForIncrementality
+    pub fn tracks_state_for_incrementality(&self) -> bool {
+        self.inner.lock().track_incremental_state
+    }
+
     /// Whether an executor's graph goes to the next executor (of this command and of later
     /// ones): the mode keeps graphs and the current command tracks incremental state.
     pub fn passes_graph_between_executors(&self) -> bool {
@@ -1193,7 +1200,9 @@ impl SkyframeIncrementalState {
         evaluator: &Evaluator,
         command: &IncrementalCommand,
         options: &OptionsParser,
+        modified_output_files: &ModifiedFileSet,
         output_checker: Option<&dyn blaze_exec::actions::action_cache_checker::OutputChecker>,
+        output_service: Option<&dyn blaze_exec::exec::module_output_service::ModuleOutputService>,
     ) {
         {
             let mut inner = self.inner.lock();
@@ -1202,7 +1211,14 @@ impl SkyframeIncrementalState {
             }
             inner.outputs_checked_command = Some(command.command_token);
         }
-        Self::detect_modified_output_files_in(evaluator, command, options, output_checker);
+        Self::detect_modified_output_files_in(
+            evaluator,
+            command,
+            options,
+            modified_output_files,
+            output_checker,
+            output_service,
+        );
     }
 
     // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:481 SequencedSkyframeExecutor.detectModifiedOutputFiles
@@ -1210,20 +1226,25 @@ impl SkyframeIncrementalState {
         evaluator: &Evaluator,
         command: &IncrementalCommand,
         options: &OptionsParser,
+        modified_output_files: &ModifiedFileSet,
         output_checker: Option<&dyn blaze_exec::actions::action_cache_checker::OutputChecker>,
+        output_service: Option<&dyn blaze_exec::exec::module_output_service::ModuleOutputService>,
     ) {
-        // ExecutionTool.prepareForExecution: `startBuildAndDetermineModifiedOutputFiles`;
-        // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:493 ExecutionTool.startBuildAndDetermineModifiedOutputFiles
-        // without an output service and with --experimental_check_output_files the modified set is
-        // EVERYTHING_MODIFIED, without it NOTHING_MODIFIED.
+        // The end of ExecutionTool.startBuildAndDetermineModifiedOutputFiles: what the output
+        // service's startBuild returned, or NOTHING_MODIFIED without
+        // --experimental_check_output_files unless it is to be treated as deleted ("Do not skip
+        // output invalidation if the output tree is empty: this can happen after it's cleaned or
+        // corrupted").
+        // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:507 ExecutionTool.startBuildAndDetermineModifiedOutputFiles
         let check_output_files = options
             .get_options::<PackageOptions>()
             .is_none_or(|o| o.check_output_files);
-        let modified_output_files = if check_output_files {
-            ModifiedFileSet::EVERYTHING_MODIFIED
-        } else {
-            ModifiedFileSet::nothing_modified()
-        };
+        let modified_output_files =
+            if !check_output_files && !modified_output_files.treat_everything_as_deleted() {
+                ModifiedFileSet::nothing_modified()
+            } else {
+                modified_output_files.clone()
+            };
         struct Receiver;
         impl blaze_sky_exec::output_checker::ModifiedOutputsReceiver for Receiver {
             // PORT: Java counts the files for its metrics (modifiedFiles, outputDirtyFiles);
@@ -1236,8 +1257,9 @@ impl SkyframeIncrementalState {
                 MODIFIED_FILES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }
         }
-        let dirty = blaze_sky_exec::output_checker::get_dirty_action_values(
+        let dirty = blaze_sky_exec::output_checker::get_dirty_action_values_with_output_service(
             &evaluator.get_values(),
+            output_service,
             &modified_output_files,
             output_checker.unwrap_or(&blaze_exec::actions::action_cache_checker::TrustLocalOnly),
             &Receiver,

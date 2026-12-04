@@ -43,6 +43,15 @@ impl GrpcStatus {
     }
 
     fn from_tonic(status: &tonic::Status) -> Self {
+        if Self::connection_error_kind(status) == Some(std::io::ErrorKind::ConnectionReset) {
+            // PORT: the peer reset the connection (it died with unread bytes in its socket, as
+            // the JVM does when it halts while the client's frames are still unread): grpc-c++
+            // reports UNAVAILABLE with the text of the failed read.
+            return GrpcStatus {
+                code: tonic::Code::Unavailable as i32,
+                message: "recvmsg:Connection reset by peer".to_string(),
+            };
+        }
         if Self::is_connection_closed(status) {
             // PORT: a call whose connection was closed by the peer (the server process died)
             // ends in grpc-c++ with UNAVAILABLE (14) and the transport's text "Socket closed"
@@ -63,6 +72,14 @@ impl GrpcStatus {
 
     /// Whether the call failed because the peer closed the connection (EOF on the socket).
     fn is_connection_closed(status: &tonic::Status) -> bool {
+        matches!(
+            Self::connection_error_kind(status),
+            Some(std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::UnexpectedEof)
+        )
+    }
+
+    /// The kind of the I/O error of the connection that failed the call, if any.
+    fn connection_error_kind(status: &tonic::Status) -> Option<std::io::ErrorKind> {
         let mut source: Option<&(dyn std::error::Error + 'static)> =
             std::error::Error::source(status);
         while let Some(e) = source {
@@ -71,14 +88,11 @@ impl GrpcStatus {
                 None => e.downcast_ref::<std::io::Error>(),
             };
             if let Some(io) = io {
-                return matches!(
-                    io.kind(),
-                    std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::UnexpectedEof
-                );
+                return Some(io.kind());
             }
             source = e.source();
         }
-        false
+        None
     }
 
     /// The status of a deadline that expired on the client.

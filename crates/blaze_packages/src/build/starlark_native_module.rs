@@ -76,7 +76,7 @@ fn operation_name(op: GlobberOperation) -> &'static str {
 
 /// Runs a glob through the package's globber; I/O errors are reported on the package and
 /// yield no matches.
-// Java: com/google/devtools/build/lib/packages/StarlarkNativeModule.java:119 StarlarkNativeModule.runGlobOperation
+// Java: com/google/devtools/build/lib/packages/StarlarkNativeModule.java:833 StarlarkNativeModule.runGlobOperation
 fn run_glob_operation(
     eval: &Evaluator<'_, '_, '_>,
     what: &str,
@@ -85,8 +85,42 @@ fn run_glob_operation(
     operation: GlobberOperation,
     allow_empty: bool,
 ) -> starlark::Result<Vec<String>> {
-    // PORT: the cpu-bound semaphore is not ported (single build per process). The payload
-    // borrow is released while globbing: a Skyframe-backed globber requests dependencies.
+    // PORT: the payload borrow is released while globbing: a Skyframe-backed globber requests
+    // dependencies.
+    let cpu_semaphore = TargetDefinitionContext::from_or_fail_allow_build_only(eval, what)
+        .map_err(eval_err)?
+        .get_cpu_bound_semaphore()
+        .cloned();
+    if let Some(cpu_semaphore) = &cpu_semaphore {
+        // Throwing exceptions inside the try block before this release could lead to the
+        // semaphore being acquired more times than it is released.
+        cpu_semaphore.release();
+    }
+    let outcome =
+        run_glob_operation_released(eval, what, includes, excludes, operation, allow_empty);
+    // finally
+    if let Some(cpu_semaphore) = &cpu_semaphore
+        && cpu_semaphore
+            .acquire(&blaze_shell::thread_interrupt::interrupted)
+            .is_err()
+    {
+        // Java's InterruptedException from `acquire()` (see the Interrupted arm below).
+        return Err(eval_err("Evaluation cancelled"));
+    }
+    outcome
+}
+
+/// The `try` block of [`run_glob_operation`] (and its `catch` clauses), run while the cpu-bound
+/// semaphore is released.
+// Java: com/google/devtools/build/lib/packages/StarlarkNativeModule.java:833 StarlarkNativeModule.runGlobOperation
+fn run_glob_operation_released(
+    eval: &Evaluator<'_, '_, '_>,
+    what: &str,
+    includes: &[String],
+    excludes: &[String],
+    operation: GlobberOperation,
+    allow_empty: bool,
+) -> starlark::Result<Vec<String>> {
     let globber = TargetDefinitionContext::from_or_fail_allow_build_only(eval, what)
         .map_err(eval_err)?
         .get_globber()

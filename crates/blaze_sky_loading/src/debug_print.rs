@@ -175,9 +175,10 @@ fn ignored_subdirectories_value_to_string(value: &IgnoredSubdirectoriesValue) ->
 fn file_state_value_to_string(value: &FileStateValue) -> String {
     match value {
         // Java: com/google/devtools/build/lib/actions/FileStateValue.java:505 RegularFileStateValueWithMetadata.toString
-        FileStateValue::RegularFileWithMetadata(_) => blaze_util::unported!(
-            "FileStateValue.RegularFileStateValueWithMetadata.toString",
-            "the toString of the FileArtifactValue"
+        // `MoreObjects.toStringHelper(this).add("metadata", metadata)`.
+        FileStateValue::RegularFileWithMetadata(m) => format!(
+            "RegularFileStateValueWithMetadata{{metadata={}}}",
+            m.get_metadata().java_to_string()
         ),
         // The other variants' Display is Java's toString (prettyPrint, or toStringHelper for
         // RegularFileStateValueWithDigest and RegularFileStateValueWithContentsProxy).
@@ -278,8 +279,10 @@ fn repo_file_value_to_string(value: &RepoFileValue) -> String {
 }
 
 /// `Object.toString` of a Starlark value held in a Java collection: a `String` itself, a
-/// `Boolean` as `true`/`false`, `StarlarkInt` in decimal, `None` as `None`, and the containers
-/// (`StarlarkList`, `Tuple`, `Dict`), whose `toString` is `Starlark.repr`.
+/// `Boolean` as `true`/`false`, `StarlarkInt` in decimal, `None` as `None`, the containers
+/// (`StarlarkList`, `Tuple`, `Dict`, `StarlarkSet`) and floats as `Starlark.repr`, a builtin as
+/// its name, a `range` as a Java list. Other values (a function, a struct) cannot be
+/// written in a REPO.bazel file.
 fn java_to_string_of_starlark_value(v: starlark::values::Value) -> String {
     if let Some(s) = v.unpack_str() {
         s.to_owned()
@@ -287,8 +290,35 @@ fn java_to_string_of_starlark_value(v: starlark::values::Value) -> String {
         b.to_string()
     } else if v.is_none() {
         "None".to_owned()
-    } else if matches!(v.get_type(), "int" | "list" | "tuple" | "dict") {
+    } else if matches!(
+        v.get_type(),
+        "int" | "list" | "tuple" | "dict" | "set" | "float"
+    ) {
+        // StarlarkInt.toString; StarlarkList, Tuple, Dict and StarlarkSet.toString are
+        // Starlark.repr; StarlarkFloat.toString is format('g'), which is also its repr.
+        // Java: net/starlark/java/eval/StarlarkFloat.java:51 StarlarkFloat.toString
+        // Java: net/starlark/java/eval/StarlarkSet.java:225 StarlarkSet.toString
         v.to_repr()
+    } else if v.get_type() == "builtin_function_or_method" {
+        // BuiltinFunction.toString: the method name.
+        // Java: net/starlark/java/eval/BuiltinFunction.java:206 BuiltinFunction.toString
+        v.callable_name()
+    } else if v.get_type() == "range" {
+        // RangeList extends AbstractList: AbstractCollection.toString, its elements (ints) in
+        // brackets (oracle: `repo(features = range(3))` prints `[0, 1, 2]`).
+        // Java (JDK): java/util/AbstractCollection.java AbstractCollection.toString
+        starlark::values::Heap::temp(|heap| {
+            // SAFETY: only the lifetime changes, as in blaze_packages' `convert_on_temporary_heap`:
+            // `v` is alive for the whole call, and the strings made keep no value of `heap`.
+            let v = unsafe {
+                std::mem::transmute::<starlark::values::Value<'_>, starlark::values::Value<'_>>(v)
+            };
+            let items: Vec<String> = v
+                .iterate(heap)
+                .map(|it| it.map(|e| e.to_repr()).collect())
+                .unwrap_or_default();
+            format!("[{}]", items.join(", "))
+        })
     } else {
         blaze_util::unported!(
             "Object.toString",
@@ -775,4 +805,55 @@ fn repo_package_args_value_to_string(v: &crate::repo_file::RepoPackageArgsValue)
         .into_iter()
         .fold(1i32, |h, f| h.wrapping_mul(1_000_003) ^ f);
     format!("{CLASS}@{:x}", hash as u32)
+}
+
+#[cfg(test)]
+mod file_state_value_tests {
+    use std::sync::Arc;
+
+    use blaze_vfs::StatMetadata;
+
+    use super::file_state_value_to_string;
+    use crate::actions::file_state_value::{FileStateMetadata, FileStateValue};
+
+    /// A remote file's metadata, printed as Java's `RemoteFileArtifactValue.toString`
+    /// (blaze_exec's `FileArtifactValue` prints it so).
+    #[derive(Debug)]
+    struct RemoteMetadata;
+
+    impl StatMetadata for RemoteMetadata {
+        fn get_size(&self) -> i64 {
+            3
+        }
+        fn get_digest(&self) -> Option<Vec<u8>> {
+            Some(vec![0xab, 0xcd])
+        }
+        fn get_contents_proxy(&self) -> Option<(i64, i64, i64)> {
+            None
+        }
+        fn eq_dyn(&self, other: &dyn StatMetadata) -> bool {
+            other.as_any().is::<RemoteMetadata>()
+        }
+        fn hash_dyn(&self, _state: &mut dyn std::hash::Hasher) {}
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn java_to_string(&self) -> String {
+            "RemoteFileArtifactValue{digest=abcd, size=3, locationIndex=0}".to_owned()
+        }
+    }
+
+    /// `RegularFileStateValueWithMetadata.toString`: `toStringHelper(this).add("metadata", ...)`.
+    // Java: com/google/devtools/build/lib/actions/FileStateValue.java:505 RegularFileStateValueWithMetadata.toString
+    #[test]
+    fn regular_file_with_metadata_prints_its_metadata() {
+        let value = FileStateValue::RegularFileWithMetadata(FileStateMetadata::new(Arc::new(
+            RemoteMetadata,
+        )));
+        assert_eq!(
+            file_state_value_to_string(&value),
+            "RegularFileStateValueWithMetadata{metadata=RemoteFileArtifactValue{digest=abcd, \
+             size=3, locationIndex=0}}"
+        );
+    }
 }

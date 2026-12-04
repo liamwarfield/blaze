@@ -19,93 +19,19 @@
 
 use blaze_analysis::aspect_key_creator::{AspectKey, TopLevelAspectsKey};
 use blaze_analysis::configured_target_key::ConfiguredTargetKey;
-use blaze_cmdline::{Label, PackageIdentifier, RepositoryName};
+use blaze_cmdline::Label;
 use blaze_packages::aspect::{
     AspectClass, AspectDescriptor, AspectParameters, StarlarkAspectClass,
 };
 use blaze_query_engine::java_concurrent_hash_map::java_internal_string_hash_code;
 pub use blaze_sky_exec::keys::BuildDriverKey;
 
-/// `String.hashCode()` of an internal string: Bazel holds names as Latin-1 strings of their
-/// UTF-8 bytes, and so does Blaze (`blaze_util::string_encoding`: one char `<= U+00FF` per byte),
-/// so each char is one UTF-16 unit, the byte. Checked against the oracle with non-ASCII target
-/// names (review round 2, C-4).
-// Java: java/lang/String.java String.hashCode
-pub fn string_hash_code(s: &str) -> i32 {
-    let mut h: i32 = 0;
-    for c in s.chars() {
-        let mut units = [0u16; 2];
-        for unit in c.encode_utf16(&mut units) {
-            h = h.wrapping_mul(31).wrapping_add(*unit as i32);
-        }
-    }
-    h
-}
-
-/// `HashCodes.hashObjects(o1, ..., on)` (`Arrays.hashCode` of the hash codes; null is 0).
-// Java: com/google/devtools/build/lib/util/HashCodes.java:46 HashCodes.hashObjects
-fn hash_objects(hashes: &[i32]) -> i32 {
-    let mut result: i32 = 1;
-    for h in hashes {
-        result = result.wrapping_mul(31).wrapping_add(*h);
-    }
-    result
-}
-
-/// `Boolean.hashCode(b)`.
-fn boolean_hash_code(b: bool) -> i32 {
-    if b { 1231 } else { 1237 }
-}
-
-/// `RepositoryName.hashCode()`: `hashObjects(name, contextRepoIfNotVisible,
-/// didYouMeanSuffix)`.
-///
-/// PORT: the repository of a top-level target is visible (`contextRepoIfNotVisible` and
-/// `didYouMeanSuffix` are null): a target in a repository that is not visible fails to load.
-// Java: com/google/devtools/build/lib/cmdline/RepositoryName.java:167 RepositoryName.<init>
-fn repository_name_hash_code(repository: &RepositoryName) -> i32 {
-    hash_objects(&[string_hash_code(repository.get_name()), 0, 0])
-}
-
-/// `PackageIdentifier.hashCode()`: `hashObjects(repository, pkgName)`; a `PathFragment` hashes
-/// as its normalized path string.
-// Java: com/google/devtools/build/lib/cmdline/PackageIdentifier.java:142 PackageIdentifier.<init>
-fn package_identifier_hash_code(package_identifier: &PackageIdentifier) -> i32 {
-    hash_objects(&[
-        repository_name_hash_code(package_identifier.get_repository()),
-        string_hash_code(package_identifier.get_package_fragment().get_path_string()),
-    ])
-}
-
-/// `Label.hashCode()`: `hashCode(name, packageIdentifier)`.
-// Java: com/google/devtools/build/lib/cmdline/Label.java:642 Label.hashCode
-pub fn label_hash_code(label: &Label) -> i32 {
-    let result = 31i32.wrapping_add(string_hash_code(label.get_name()));
-    31i32
-        .wrapping_mul(result)
-        .wrapping_add(package_identifier_hash_code(label.get_package_identifier()))
-}
-
-/// `ConfiguredTargetKey.hashCode()`: `computeHashCode(label, configurationKey,
-/// executionPlatformLabel, shouldApplyRuleTransition)`. `BuildConfigurationKey.hashCode()` is
-/// `options.hashCode()`, `31 + checksum().hashCode()`.
-// Java: com/google/devtools/build/lib/skyframe/ConfiguredTargetKey.java:320 ConfiguredTargetKey.computeHashCode
-// Java: com/google/devtools/build/lib/analysis/config/BuildOptions.java:284 BuildOptions.hashCode
-pub fn configured_target_key_hash_code(key: &ConfiguredTargetKey) -> i32 {
-    let configuration_key_hash = key.get_configuration_key().map_or(0, |c| {
-        31i32.wrapping_add(string_hash_code(c.get_options_checksum()))
-    });
-    let mut hash_code = hash_objects(&[
-        label_hash_code(key.get_label()),
-        configuration_key_hash,
-        key.get_execution_platform_label()
-            .map_or(0, label_hash_code),
-    ]);
-    if !key.should_apply_rule_transition() {
-        hash_code = !hash_code;
-    }
-    hash_code
-}
+// The hash codes of strings, labels and configured target keys are blaze_analysis's (shared with
+// the `Actions` provider).
+pub use blaze_analysis::java_hash_codes::{
+    boolean_hash_code, configured_target_key_hash_code, hash_objects, label_hash_code,
+    string_hash_code,
+};
 
 /// The components of the `TopLevelArtifactContext` record besides the output groups (part of
 /// the keys since review round 3: `blaze_sky_exec::keys`).

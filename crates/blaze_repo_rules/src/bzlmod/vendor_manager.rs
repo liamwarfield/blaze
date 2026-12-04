@@ -38,7 +38,12 @@ pub fn vendor_repos(
     }
 
     for repo in repos_to_vendor {
-        // PORT: skipped, profiling (ProfilerTask.REPOSITORY_VENDOR).
+        // try (SilentCloseable c =
+        //     Profiler.instance().profile(ProfilerTask.REPOSITORY_VENDOR, repo.toString()))
+        let _vendoring = blaze_util::profiler::Profiler::instance().profile(
+            blaze_util::profiler::ProfilerTask::REPOSITORY_VENDOR,
+            &repo.to_string(),
+        );
         let repo_under_external = external_repo_root.get_child(repo.get_name());
         let repo_under_vendor = vendor_directory.get_child(repo.get_name());
         // This could happen when running the vendor command twice without changing anything.

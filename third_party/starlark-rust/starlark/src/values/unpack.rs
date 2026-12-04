@@ -411,6 +411,74 @@ pub(crate) fn java_param_type_error_message(
     java_allowed_types(function, param, ty)
 }
 
+/// BLAZE PATCH 0094: the parameters a semantics flag enables or disables
+/// (`@Param(enableOnlyWithFlag, disableWithFlag)`, ParamDescriptor's `conditionalCheck`), per
+/// (method, parameter): (receiver as in [`JAVA_PARAM_TYPES`], enabling flag, disabling flag), the
+/// StarlarkSemantics keys with their `+`/`-` default, printed from the oracle's server jar
+/// (`scripts/java-param-types/run "" flags`).
+static JAVA_PARAM_FLAGS: std::sync::LazyLock< // BLAZE PATCH 0094
+    std::collections::HashMap<(&'static str, &'static str), Vec<(&'static str, &'static str, &'static str)>>, // BLAZE PATCH 0094
+> = std::sync::LazyLock::new(|| { // BLAZE PATCH 0094
+    let mut m: std::collections::HashMap<_, Vec<_>> = std::collections::HashMap::new(); // BLAZE PATCH 0094
+    for line in include_str!("java_param_flags.tsv").lines() { // BLAZE PATCH 0094
+        let cols: Vec<&str> = line.split('\t').collect(); // BLAZE PATCH 0094
+        if let [receiver, method, param, enable, disable] = cols[..] { // BLAZE PATCH 0094
+            m.entry((method, param)).or_default().push((receiver, enable, disable)); // BLAZE PATCH 0094
+        } // BLAZE PATCH 0094
+    } // BLAZE PATCH 0094
+    m // BLAZE PATCH 0094
+}); // BLAZE PATCH 0094
+
+/// BLAZE PATCH 0094: whether the table has a parameter of the builtin `function` (any receiver).
+pub(crate) fn java_param_flag_function(function: &str) -> bool { // BLAZE PATCH 0094
+    static FUNCTIONS: std::sync::LazyLock<Vec<&'static str>> = std::sync::LazyLock::new(|| { // BLAZE PATCH 0094
+        let mut v: Vec<&'static str> = JAVA_PARAM_FLAGS.keys().map(|(m, _)| *m).collect(); // BLAZE PATCH 0094
+        v.sort_unstable(); // BLAZE PATCH 0094
+        v.dedup(); // BLAZE PATCH 0094
+        v // BLAZE PATCH 0094
+    }); // BLAZE PATCH 0094
+    FUNCTIONS.iter().any(|m| *m == function) // BLAZE PATCH 0094
+} // BLAZE PATCH 0094
+
+/// BLAZE PATCH 0094: the value of a boolean StarlarkSemantics key (`+name` / `-name`: the
+/// default) for the running evaluation, `None` when there is none; installed by the embedder.
+pub type JavaSemanticsFlag = fn(&str) -> Option<bool>; // BLAZE PATCH 0094
+
+static JAVA_SEMANTICS_FLAG: std::sync::RwLock<Option<JavaSemanticsFlag>> = // BLAZE PATCH 0094
+    std::sync::RwLock::new(None); // BLAZE PATCH 0094
+
+/// BLAZE PATCH 0094: installs the embedder's reader of semantics flags.
+pub fn register_java_semantics_flag(reader: JavaSemanticsFlag) { // BLAZE PATCH 0094
+    *JAVA_SEMANTICS_FLAG.write().unwrap() = Some(reader); // BLAZE PATCH 0094
+} // BLAZE PATCH 0094
+
+/// BLAZE PATCH 0094: Java's "disabled" phrase for the parameter `param` of the builtin
+/// `function` (of a value of type `receiver`) when a semantics flag disables it for the running
+/// evaluation (`ParamDescriptor.isEnabled` false: `getDisabledErrorMessage`), `None` when it is
+/// enabled or not known.
+// Java: net/starlark/java/eval/ParamDescriptor.java:168 ParamDescriptor.isEnabled
+// Java: net/starlark/java/eval/ParamDescriptor.java:177 ParamDescriptor.getDisabledErrorMessage
+// Java: net/starlark/java/eval/StarlarkSemantics.java:197 StarlarkSemantics.isFeatureEnabledBasedOnTogglingFlags
+pub(crate) fn java_param_disabled(function: &str, receiver: Option<&str>, param: &str) -> Option<String> { // BLAZE PATCH 0094
+    let entries = JAVA_PARAM_FLAGS.get(&(function, param))?; // BLAZE PATCH 0094
+    let own = receiver.unwrap_or(""); // BLAZE PATCH 0094
+    let (_, enable, disable) = entries.iter().find(|(rc, _, _)| *rc == own)?; // BLAZE PATCH 0094
+    let reader = (*JAVA_SEMANTICS_FLAG.read().unwrap())?; // BLAZE PATCH 0094
+    if !enable.is_empty() { // BLAZE PATCH 0094
+        return (!reader(enable)?).then(|| format!( // BLAZE PATCH 0094
+            "experimental and thus unavailable with the current flags. It may be enabled by setting --{}", // BLAZE PATCH 0094
+            &enable[1..] // BLAZE PATCH 0094
+        )); // BLAZE PATCH 0094
+    } // BLAZE PATCH 0094
+    if !disable.is_empty() { // BLAZE PATCH 0094
+        return reader(disable)?.then(|| format!( // BLAZE PATCH 0094
+            "deprecated and will be removed soon. It may be temporarily re-enabled by setting --{}=false", // BLAZE PATCH 0094
+            &disable[1..] // BLAZE PATCH 0094
+        )); // BLAZE PATCH 0094
+    } // BLAZE PATCH 0094
+    None // BLAZE PATCH 0094
+} // BLAZE PATCH 0094
+
 /// BLAZE PATCH 0062 (round 3): a test of Java's `instanceof` for a class name of the table that
 /// is not a Starlark type name and that only the embedder knows (Bazel's provider interfaces:
 /// `Info`, `NativeInfo`, `Provider`, `structure`); `None` for a name it does not know.

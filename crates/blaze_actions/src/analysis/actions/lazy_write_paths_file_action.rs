@@ -122,6 +122,9 @@ impl AbstractFileWriteAction for LazyWritePathsFileAction {
     // Java: com/google/devtools/build/lib/analysis/actions/LazyWritePathsFileAction.java:61 LazyWritePathsFileAction.newDeterministicWriter
     fn new_deterministic_writer(
         &self,
+        _ctx: Option<
+            &dyn crate::analysis::actions::abstract_file_write_action::FileWriteExecutionContext,
+        >,
     ) -> Result<Box<dyn DeterministicWriter + '_>, NewDeterministicWriterError> {
         Ok(Box::new(FnDeterministicWriter(|out: &mut dyn Write| {
             // Java: `out.write(StringUnsafe.getInternalStringBytes(getContents()))`.

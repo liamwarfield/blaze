@@ -573,64 +573,377 @@ impl TemplateContext for LocationTemplateContext {
 
 #[cfg(test)]
 mod tests {
-    // Ports of src/test/java/com/google/devtools/build/lib/analysis/LocationExpanderTest.java
-    // (the parts that do not need a RuleContext).
+    // Ports of src/test/java/com/google/devtools/build/lib/analysis/LocationExpanderTest.java and
+    // LocationFunctionTest.java (with their helper LocationFunctionBuilder.java).
     use super::*;
+    use blaze_actions::analysis::workspace_status_action::BUILD_INFO_KEY;
+    use blaze_actions::{ActionLookupKeyRef, ArtifactOwner, ArtifactRoot, RootType};
+    use blaze_cmdline::RepositoryName;
+    use blaze_vfs::{DigestHashFunction, Path, Root, UnixFileSystem};
     use parking_lot::Mutex;
 
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/LocationExpanderTest.java:32 LocationExpanderTest.Capture
     #[derive(Default)]
     struct Capture {
-        errors: Mutex<Vec<String>>,
+        warns_or_errors: Mutex<Vec<String>>,
     }
 
     impl RuleErrorConsumer for Capture {
-        fn rule_warning(&self, _m: &str) {}
-        fn rule_error(&self, m: &str) {
-            self.errors.lock().push(m.to_owned());
+        fn rule_warning(&self, message: &str) {
+            self.warns_or_errors.lock().push(format!("WARN: {message}"));
         }
-        fn attribute_warning(&self, _a: &str, _m: &str) {}
-        fn attribute_error(&self, _a: &str, m: &str) {
-            self.errors.lock().push(m.to_owned());
+        fn rule_error(&self, message: &str) {
+            self.warns_or_errors
+                .lock()
+                .push(format!("ERROR: {message}"));
+        }
+        fn attribute_warning(&self, attr_name: &str, message: &str) {
+            self.warns_or_errors
+                .lock()
+                .push(format!("WARN-{attr_name}: {message}"));
+        }
+        fn attribute_error(&self, attr_name: &str, message: &str) {
+            self.warns_or_errors
+                .lock()
+                .push(format!("ERROR-{attr_name}: {message}"));
         }
         fn has_errors(&self) -> bool {
-            !self.errors.lock().is_empty()
+            !self.warns_or_errors.lock().is_empty()
         }
     }
 
-    fn make_expander<'a>(capture: &'a Capture, functions: &[(&str, &str)]) -> LocationExpander<'a> {
-        // A fake function returning "PREFIX(arg)" through a location map over no artifacts is
-        // not expressible; test the scanning with an empty function table and with unknown
-        // function names.
-        let _ = functions;
+    /// Java `LocationFunctionBuilder`.
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/LocationFunctionBuilder.java:36 LocationFunctionBuilder
+    struct LocationFunctionBuilder {
+        root: Label,
+        multiple: bool,
+        path_type: PathType,
+        label_map: LocationMap,
+    }
+
+    impl LocationFunctionBuilder {
+        fn new(root_label: &str, multiple: bool) -> Self {
+            LocationFunctionBuilder {
+                root: Label::parse_canonical(root_label).unwrap(),
+                multiple,
+                path_type: PathType::Location,
+                label_map: HashMap::new(),
+            }
+        }
+
+        fn build(self) -> LocationFunction {
+            let map = Arc::new(self.label_map);
+            LocationFunction::new(
+                self.root,
+                Arc::new(move || map.clone()),
+                self.path_type,
+                self.multiple,
+            )
+        }
+
+        fn set_path_type(mut self, path_type: PathType) -> Self {
+            self.path_type = path_type;
+            self
+        }
+
+        fn add(mut self, label: &str, paths: &[&str]) -> Self {
+            self.label_map.insert(
+                Label::parse_canonical(label).unwrap(),
+                paths.iter().map(|p| make_artifact(p)).collect(),
+            );
+            self
+        }
+    }
+
+    /// `LocationFunctionBuilder.makeArtifact`: under `/exec/out` a derived artifact of the
+    /// output root `/exec/out`, else a source artifact of the source root `/exec`.
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/LocationFunctionBuilder.java:67 LocationFunctionBuilder.makeArtifact
+    fn make_artifact(path: &str) -> Artifact {
+        let fs = UnixFileSystem::create(DigestHashFunction::Sha256);
+        let exec = Path::create(PathFragment::create("/exec"), &fs);
+        let path = Path::create(PathFragment::create(path), &fs);
+        if path.get_path_string().starts_with("/exec/out") {
+            let root = ArtifactRoot::as_derived_root(&exec, RootType::OUTPUT, &["out"]);
+            // ActionsTestUtil.createArtifact(root, path): the path relative to the root.
+            // PORT: the owner is BUILD_INFO_KEY for ActionsTestUtil.NULL_ARTIFACT_OWNER (an
+            // action lookup key that location expansion never reads).
+            let exec_path = root
+                .get_exec_path()
+                .get_relative(&root.get_root().relativize(&path));
+            Artifact::create_derived_artifact(
+                root,
+                exec_path,
+                ActionLookupKeyRef::new(BUILD_INFO_KEY),
+            )
+        } else {
+            let root = ArtifactRoot::as_source_root(Root::from_path(exec));
+            let exec_path = root
+                .get_exec_path()
+                .get_relative(&root.get_root().relativize(&path));
+            Artifact::new_source_artifact(root, exec_path, ArtifactOwner::NullOwner)
+        }
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/LocationExpanderTest.java:61 LocationExpanderTest.makeExpander
+    fn make_expander(capture: &Capture) -> LocationExpander<'_> {
+        let f1 = LocationFunctionBuilder::new("//a", false)
+            .set_path_type(PathType::Location)
+            .add("//a", &["/exec/src/a"])
+            .build();
+        let f2 = LocationFunctionBuilder::new("//b", true)
+            .set_path_type(PathType::Location)
+            .add("//b", &["/exec/src/b"])
+            .build();
         LocationExpander::new(
             capture,
-            IndexMap::new(),
+            IndexMap::from([("location".to_owned(), f1), ("locations".to_owned(), f2)]),
             blaze_cmdline::repository_mapping::EMPTY.clone(),
             "workspace".to_owned(),
         )
     }
 
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/LocationExpanderTest.java:83 LocationExpanderTest.expand
+    fn expand(input: &str) -> String {
+        let capture = Capture::default();
+        make_expander(&capture).expand(input)
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/LocationExpanderTest.java:87 LocationExpanderTest.noExpansion
     #[test]
     fn no_expansion() {
-        let c = Capture::default();
-        let e = make_expander(&c, &[]);
-        assert_eq!(e.expand("foo"), "foo");
-        assert!(!c.has_errors());
+        assert_eq!(expand("abc"), "abc");
     }
 
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/LocationExpanderTest.java:92 LocationExpanderTest.oneOrMore
     #[test]
-    fn unknown_function_left_alone() {
-        let c = Capture::default();
-        let e = make_expander(&c, &[]);
-        assert_eq!(e.expand("$(foo bar) $(baz"), "$(foo bar) $(baz");
-        assert!(!c.has_errors());
+    fn one_or_more() {
+        assert_eq!(expand("$(location a)"), "src/a");
+        assert_eq!(expand("$(locations b)"), "src/b");
+        assert_eq!(expand("---$(location a)---"), "---src/a---");
     }
 
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/LocationExpanderTest.java:99 LocationExpanderTest.twoInOne
     #[test]
-    #[ignore = "needs a RuleContext with prerequisites (LocationExpanderTest.location)"]
-    fn location() {}
+    fn two_in_one() {
+        assert_eq!(expand("$(location a) $(locations b)"), "src/a src/b");
+    }
 
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/LocationExpanderTest.java:104 LocationExpanderTest.notAFunction
     #[test]
-    #[ignore = "needs a RuleContext with prerequisites (LocationExpanderTest.locations)"]
-    fn locations() {}
+    fn not_a_function() {
+        assert_eq!(expand("$(locationz a)"), "$(locationz a)");
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/LocationExpanderTest.java:109 LocationExpanderTest.missingClosingParen
+    #[test]
+    fn missing_closing_paren() {
+        let capture = Capture::default();
+        let value = make_expander(&capture).expand("foo $(location a");
+        // In case of an error, no location expansion is performed.
+        assert_eq!(value, "foo $(location a");
+        assert_eq!(
+            *capture.warns_or_errors.lock(),
+            ["ERROR: unterminated $(location) expression"]
+        );
+    }
+
+    // In case of errors, the exact return value is unspecified. However, we don't want to
+    // accidentally change the behavior even in this unspecified case - that's why I added a test
+    // here.
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/LocationExpanderTest.java:121 LocationExpanderTest.noExpansionOnError
+    #[test]
+    fn no_expansion_on_error() {
+        let capture = Capture::default();
+        let value = make_expander(&capture).expand("foo $(location a) $(location a");
+        assert_eq!(value, "foo $(location a) $(location a");
+        assert_eq!(
+            *capture.warns_or_errors.lock(),
+            ["ERROR: unterminated $(location) expression"]
+        );
+    }
+
+    /// `RepositoryMapping.create(ImmutableMap.of("<apparent>", RepositoryName.create("<canonical>")),
+    /// RepositoryName.MAIN)`.
+    fn mapping(apparent: &str, canonical: &str) -> RepositoryMapping {
+        RepositoryMapping::create(
+            [(apparent, RepositoryName::create(canonical).unwrap())],
+            blaze_cmdline::repository_name::MAIN.clone(),
+        )
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/LocationExpanderTest.java:129 LocationExpanderTest.expansionWithRepositoryMapping
+    #[test]
+    fn expansion_with_repository_mapping() {
+        let f1 = LocationFunctionBuilder::new("//a", false)
+            .set_path_type(PathType::Location)
+            .add("@bar//a", &["/exec/src/a"])
+            .build();
+        let capture = Capture::default();
+        let location_expander = LocationExpander::new(
+            &capture,
+            IndexMap::from([("location".to_owned(), f1)]),
+            mapping("foo", "bar"),
+            "workspace".to_owned(),
+        );
+        let value = location_expander.expand("$(location @foo//a)");
+        assert_eq!(value, "src/a");
+    }
+
+    /// `func.apply(arg, RepositoryMapping.EMPTY, null)` (the workspace name is only read for
+    /// RLOCATION paths).
+    fn apply(func: &LocationFunction, arg: &str) -> Result<String, String> {
+        func.apply(arg, &blaze_cmdline::repository_mapping::EMPTY, "")
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/LocationFunctionTest.java:33 LocationFunctionTest.absoluteAndRelativeLabels
+    #[test]
+    fn absolute_and_relative_labels() {
+        let func = LocationFunctionBuilder::new("//foo", false)
+            .add("//foo", &["/exec/src/bar"])
+            .build();
+        assert_eq!(apply(&func, "//foo").unwrap(), "src/bar");
+        assert_eq!(apply(&func, ":foo").unwrap(), "src/bar");
+        assert_eq!(apply(&func, "foo").unwrap(), "src/bar");
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/LocationFunctionTest.java:42 LocationFunctionTest.pathUnderExecRootUsesDotSlash
+    #[test]
+    fn path_under_exec_root_uses_dot_slash() {
+        let func = LocationFunctionBuilder::new("//foo", false)
+            .add("//foo", &["/exec/bar"])
+            .build();
+        assert_eq!(apply(&func, "//foo").unwrap(), "./bar");
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/LocationFunctionTest.java:49 LocationFunctionTest.noSuchLabel
+    #[test]
+    fn no_such_label() {
+        let func = LocationFunctionBuilder::new("//foo", false).build();
+        assert_eq!(
+            apply(&func, "//bar").unwrap_err(),
+            "label '//bar:bar' in $(location) expression is not a declared prerequisite of this \
+             rule"
+        );
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/LocationFunctionTest.java:62 LocationFunctionTest.emptyList
+    #[test]
+    fn empty_list() {
+        let func = LocationFunctionBuilder::new("//foo", false)
+            .add("//foo", &[])
+            .build();
+        assert_eq!(
+            apply(&func, "//foo").unwrap_err(),
+            "label '//foo:foo' in $(location) expression expands to no files"
+        );
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/LocationFunctionTest.java:73 LocationFunctionTest.tooMany
+    #[test]
+    fn too_many() {
+        let func = LocationFunctionBuilder::new("//foo", false)
+            .add("//foo", &["/exec/1", "/exec/2"])
+            .build();
+        assert_eq!(
+            apply(&func, "//foo").unwrap_err(),
+            "label '//foo:foo' in $(location) expression expands to more than one file, please \
+             use $(locations //foo:foo) instead.  Files (at most 5 shown) are: [./1, ./2]"
+        );
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/LocationFunctionTest.java:88 LocationFunctionTest.noSuchLabelMultiple
+    #[test]
+    fn no_such_label_multiple() {
+        let func = LocationFunctionBuilder::new("//foo", true).build();
+        assert_eq!(
+            apply(&func, "//bar").unwrap_err(),
+            "label '//bar:bar' in $(locations) expression is not a declared prerequisite of this \
+             rule"
+        );
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/LocationFunctionTest.java:101 LocationFunctionTest.fileWithSpace
+    #[test]
+    fn file_with_space() {
+        let func = LocationFunctionBuilder::new("//foo", false)
+            .add("//foo", &["/exec/file/with space"])
+            .build();
+        assert_eq!(apply(&func, "//foo").unwrap(), "'file/with space'");
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/LocationFunctionTest.java:108 LocationFunctionTest.multipleFiles
+    #[test]
+    fn multiple_files() {
+        let func = LocationFunctionBuilder::new("//foo", true)
+            .add("//foo", &["/exec/foo/bar", "/exec/out/foo/foobar"])
+            .build();
+        assert_eq!(apply(&func, "//foo").unwrap(), "foo/bar foo/foobar");
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/LocationFunctionTest.java:117 LocationFunctionTest.filesWithSpace
+    #[test]
+    fn files_with_space() {
+        let func = LocationFunctionBuilder::new("//foo", true)
+            .add(
+                "//foo",
+                &["/exec/file/with space", "/exec/file/with spaces "],
+            )
+            .build();
+        assert_eq!(
+            apply(&func, "//foo").unwrap(),
+            "'file/with space' 'file/with spaces '"
+        );
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/LocationFunctionTest.java:127 LocationFunctionTest.execPath
+    #[test]
+    fn exec_path() {
+        let func = LocationFunctionBuilder::new("//foo", true)
+            .set_path_type(PathType::Exec)
+            .add("//foo", &["/exec/bar", "/exec/out/foobar"])
+            .build();
+        assert_eq!(apply(&func, "//foo").unwrap(), "./bar out/foobar");
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/LocationFunctionTest.java:137 LocationFunctionTest.rlocationPath
+    #[test]
+    fn rlocation_path() {
+        let func = LocationFunctionBuilder::new("//foo", true)
+            .set_path_type(PathType::Rlocation)
+            .add("//foo", &["/exec/bar", "/exec/out/foobar"])
+            .build();
+        assert_eq!(
+            func.apply(
+                "//foo",
+                &blaze_cmdline::repository_mapping::EMPTY,
+                "workspace"
+            )
+            .unwrap(),
+            "workspace/bar workspace/foobar"
+        );
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/LocationFunctionTest.java:147 LocationFunctionTest.locationFunctionWithMappingReplace
+    #[test]
+    fn location_function_with_mapping_replace() {
+        let func = LocationFunctionBuilder::new("//foo", false)
+            .add("@b//foo", &["/exec/src/bar"])
+            .build();
+        assert_eq!(
+            func.apply("@a//foo", &mapping("a", "b"), "").unwrap(),
+            "src/bar"
+        );
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/LocationFunctionTest.java:156 LocationFunctionTest.locationFunctionWithMappingIgnoreRepo
+    #[test]
+    fn location_function_with_mapping_ignore_repo() {
+        let func = LocationFunctionBuilder::new("//foo", false)
+            .add("@@potato//foo", &["/exec/src/bar"])
+            .build();
+        assert_eq!(
+            func.apply("@@potato//foo", &mapping("a", "b"), "").unwrap(),
+            "src/bar"
+        );
+    }
 }

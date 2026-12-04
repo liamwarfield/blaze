@@ -199,10 +199,11 @@ impl CommonmarkHtmlWriter {
                         ));
                         self.alt_text = Some((String::new(), 0));
                     }
-                    other => blaze_util::unported!(
-                        "Markdown.renderToHtml",
-                        "CommonMark node {:?} (an extension Bazel does not enable)",
-                        other
+                    // Footnotes, definition lists, tables, strikethrough, super- and subscript and
+                    // metadata blocks are extensions: pulldown-cmark emits them only with their
+                    // `Options` flag, and commonmark-java without extensions has no such node.
+                    other => unreachable!(
+                        "pulldown-cmark emitted {other:?} without the extension enabled"
                     ),
                 },
                 Event::End(tag) => match tag {
@@ -244,10 +245,10 @@ impl CommonmarkHtmlWriter {
                     TagEnd::Emphasis => self.tag("/em", &[], false),
                     TagEnd::Strong => self.tag("/strong", &[], false),
                     TagEnd::Link => self.tag("/a", &[], false),
-                    other => blaze_util::unported!(
-                        "Markdown.renderToHtml",
-                        "CommonMark node end {:?}",
-                        other
+                    // TagEnd::Image is handled with the alt text above; the others end the
+                    // extension nodes (see the start of a node).
+                    other => unreachable!(
+                        "pulldown-cmark emitted the end {other:?} without the extension enabled"
                     ),
                 },
                 Event::Text(t) => self.text(&t),
@@ -268,8 +269,10 @@ impl CommonmarkHtmlWriter {
                     self.tag("hr", &[], true);
                     self.line();
                 }
+                // Math, footnote references and task list markers are extensions (see the
+                // start of a node).
                 other => {
-                    blaze_util::unported!("Markdown.renderToHtml", "CommonMark event {:?}", other)
+                    unreachable!("pulldown-cmark emitted {other:?} without the extension enabled")
                 }
             }
         }

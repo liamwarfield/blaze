@@ -83,6 +83,11 @@ impl ActionLookupValue for Target {
 }
 
 impl ConfiguredTargetView for Target {
+    /// Not an alias.
+    fn get_actual(&self) -> Option<std::sync::Arc<dyn ConfiguredTargetView>> {
+        None
+    }
+
     // PORT (harness/test): the target has no BUILD file; a fixed location.
     fn get_location(&self) -> blaze_events::location::Location {
         blaze_events::location::Location::from_file_line_column("/BUILD", 1, 1)
@@ -116,6 +121,90 @@ impl ConfiguredTargetView for Target {
 struct Seam(IndexMap<ActionLookupKeyRef, Arc<Target>>);
 
 impl AnalysisSeam for Seam {
+    fn get_top_level_aspects(
+        &self,
+        key: &blaze_actions::ActionLookupKeyRef,
+        _env: &mut blaze_skyframe::Environment<'_>,
+    ) -> Result<
+        Option<Vec<std::sync::Arc<dyn blaze_sky_exec::analysis_seam::ConfiguredAspectView>>>,
+        blaze_skyframe::ComputeError,
+    > {
+        unreachable!("the test seam (action execution only): no top-level aspects ({key})")
+    }
+
+    fn get_configured_aspect(
+        &self,
+        key: &blaze_actions::ActionLookupKeyRef,
+        _env: &mut blaze_skyframe::Environment<'_>,
+    ) -> Result<
+        Option<std::sync::Arc<dyn blaze_sky_exec::analysis_seam::ConfiguredAspectView>>,
+        blaze_skyframe::ComputeError,
+    > {
+        unreachable!("the test seam (action execution only): no aspects ({key})")
+    }
+
+    fn announce_top_level_configured_target_analyzed(
+        &self,
+        _configured_target: &std::sync::Arc<
+            dyn blaze_sky_exec::analysis_seam::ConfiguredTargetView,
+        >,
+        _post_target_configured: bool,
+        _env: &mut blaze_skyframe::Environment<'_>,
+    ) -> Result<Option<std::sync::Arc<dyn blaze_events::Postable>>, blaze_skyframe::ComputeError>
+    {
+        unreachable!(
+            "the test seam (action execution only): not a build with merged analysis and execution"
+        )
+    }
+
+    fn announce_top_level_aspect_analyzed(
+        &self,
+        _key: &blaze_sky_exec::keys::BuildDriverKey,
+        _env: &mut blaze_skyframe::Environment<'_>,
+    ) -> Result<Option<()>, blaze_skyframe::ComputeError> {
+        unreachable!(
+            "the test seam (action execution only): not a build with merged analysis and execution"
+        )
+    }
+
+    fn determine_test_type(
+        &self,
+        _configured_target: &std::sync::Arc<
+            dyn blaze_sky_exec::analysis_seam::ConfiguredTargetView,
+        >,
+        _env: &mut blaze_skyframe::Environment<'_>,
+    ) -> blaze_sky_exec::keys::TestType {
+        unreachable!(
+            "the test seam (action execution only): not a build with merged analysis and execution"
+        )
+    }
+
+    fn is_configured_target_compatible(
+        &self,
+        _configured_target: &std::sync::Arc<
+            dyn blaze_sky_exec::analysis_seam::ConfiguredTargetView,
+        >,
+        _is_explicitly_requested: bool,
+        _skip_incompatible_explicit_targets: bool,
+        _checked_for_platform_compatibility: &mut bool,
+        _env: &mut blaze_skyframe::Environment<'_>,
+    ) -> Result<Option<bool>, blaze_skyframe::ComputeError> {
+        unreachable!(
+            "the test seam (action execution only): not a build with merged analysis and execution"
+        )
+    }
+
+    fn top_level_target_skipped_event(
+        &self,
+        _configured_target: &std::sync::Arc<
+            dyn blaze_sky_exec::analysis_seam::ConfiguredTargetView,
+        >,
+    ) -> std::sync::Arc<dyn blaze_events::Postable> {
+        unreachable!(
+            "the test seam (action execution only): not a build with merged analysis and execution"
+        )
+    }
+
     fn get_action_lookup_value(
         &self,
         key: &ActionLookupKeyRef,

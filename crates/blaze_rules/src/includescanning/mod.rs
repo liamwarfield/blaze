@@ -63,9 +63,12 @@ pub fn include_scanning_context(
     let include_scanner_supplier = Arc::new(IncludeScannerSupplier::new(
         output_path,
         exec_root,
-        artifact_factory,
+        artifact_factory.clone(),
     ));
-    include_scanner_supplier.init(IncludeParser::new(Some(Hints::new(HintsRules::empty()))));
+    include_scanner_supplier.init(IncludeParser::new(Some(Hints::new(
+        HintsRules::empty(),
+        Some(artifact_factory.clone()),
+    ))));
     let context: Arc<dyn CppIncludeScanningContext> =
         Arc::new(CppIncludeScanningContextImpl::new(include_scanner_supplier));
     (

@@ -872,29 +872,60 @@ pub fn globs_function(
     let ignored_subdirectories = ignored_subdirectories.as_ignored_subdirectories();
 
     let state = GlobsState::default();
-    let mut all_complete = true;
-    for glob_request in globs_key.get_glob_requests() {
-        // TODO(b/290998109): Support non-empty subdir when replacing Glob with Globs in
-        // IncludeParser.
-        let mut driver = Driver::new(new_glob_computation(
-            globs_key,
-            glob_request,
-            ignored_subdirectories,
-            &state,
-        ));
-        if !driver.drive(env)? {
-            all_complete = false;
+    let mut glob_drivers: Vec<Driver<'_>> = globs_key
+        .get_glob_requests()
+        .iter()
+        .map(|glob_request| {
+            // TODO(b/290998109): Support non-empty subdir when replacing Glob with Globs in
+            // IncludeParser.
+            Driver::new(new_glob_computation(
+                globs_key,
+                glob_request,
+                ignored_subdirectories,
+                &state,
+            ))
+        })
+        .collect();
+
+    // PORT: one iteration is one Skyframe run of Java's function. Java returns null when a lookup
+    // is not done, keeps the drivers in its compute state and runs again when the deps are done;
+    // here the function completes the deferred deps (`complete_deferred`) and drives again.
+    loop {
+        let mut all_complete = true;
+        for driver in &mut glob_drivers {
+            if !driver.drive(env)? {
+                all_complete = false;
+            }
         }
-    }
 
-    let error = state.error.borrow_mut().take();
-    if !all_complete {
-        handle_exceptions(error)?;
-        return Ok(None);
-    }
+        if !all_complete {
+            // Java: GlobException.handleExceptions(state.error); return null. A throw with
+            // keep_going waits for the deferred deps and the function runs again (Java's
+            // evaluator does not let it complete with values missing,
+            // AbstractParallelEvaluator.java:482-487).
+            if env.has_deferred() && (state.error.borrow().is_none() || env.keep_going()) {
+                if env.has_dep_error_key() {
+                    // Java: a dep in error or in a cycle without keep_going sets depErrorKey; the
+                    // function returns null and is not restarted, and its undone deps are not
+                    // enqueued (AbstractParallelEvaluator.java:625-684). The engine takes the
+                    // deferred deps back.
+                    return Ok(None);
+                }
+                env.complete_deferred()?;
+                if env.values_missing() {
+                    // Java restarts the function only when its deps are done: a deferred dep in
+                    // error without keep_going, or in a cycle, ends the run (error bubbling).
+                    return Ok(None);
+                }
+                continue;
+            }
+            handle_exceptions(state.error.borrow_mut().take())?;
+            return Ok(None);
+        }
 
-    handle_exceptions(error)?;
-    Ok(Some(GlobsValue::new(std::mem::take(
-        &mut *state.matchings.borrow_mut(),
-    ))))
+        handle_exceptions(state.error.borrow_mut().take())?;
+        return Ok(Some(GlobsValue::new(std::mem::take(
+            &mut *state.matchings.borrow_mut(),
+        ))));
+    }
 }

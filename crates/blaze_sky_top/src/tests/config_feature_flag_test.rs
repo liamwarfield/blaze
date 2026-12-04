@@ -294,7 +294,6 @@ fn config_feature_flag_provider_validates_values_using_allowed_values_attribute(
 
 // Java: ConfigFeatureFlagTest.configFeatureFlagProvider_valueValidationIsPossibleFromStarlark
 #[test]
-#[ignore = "needs BazelEvaluationTestCase evaluating expressions over a StarlarkRuleContext (ev.update(\"ruleContext\", createRuleContext(...)))"]
 fn config_feature_flag_provider_value_validation_is_possible_from_starlark() {
     let mut t = new_test_case();
     t.scratch.file(
@@ -329,14 +328,39 @@ config_feature_flag(
 )
 "#],
     );
-    let _wrapper = t
-        .get_configured_target("//test:wrapper")
-        .expect("//test:wrapper");
-    // Java: provider = "ruleContext.attr.flag[config_common.FeatureFlagInfo]"; is_valid_value is
-    // True for 'default', 'configured', 'other' and False for 'absent', 'conFigured', '  other'.
-    unimplemented!(
-        "ev.update(\"ruleContext\", createRuleContext(\"//test:wrapper\")); ev.eval(...)"
-    );
+    // ev.update("config_common", new ConfigStarlarkCommon()): `config_common` is among the
+    // fixture's predeclared .bzl symbols.
+    let results = t.with_rule_context_eval("//test:wrapper", |ev| {
+        let provider = "ruleContext.attr.flag[config_common.FeatureFlagInfo]";
+        [
+            "default",
+            "configured",
+            "other",
+            "absent",
+            "conFigured",
+            "  other",
+        ]
+        .map(|value| {
+            ev.eval(&[&format!("{provider}.is_valid_value('{value}')")])
+                .unwrap()
+                .unpack_bool()
+                .expect("(Boolean)")
+        })
+    });
+    let [
+        is_default_valid,
+        is_configured_valid,
+        is_other_valid,
+        is_absent_valid,
+        is_incorrect_capitalization_valid,
+        is_incorrect_spacing_valid,
+    ] = results;
+    assert!(is_default_valid);
+    assert!(is_configured_valid);
+    assert!(is_other_valid);
+    assert!(!is_absent_valid);
+    assert!(!is_incorrect_capitalization_valid);
+    assert!(!is_incorrect_spacing_valid);
 }
 
 // Java: ConfigFeatureFlagTest.configFeatureFlagProvider_usesDefaultValueIfConfigurationDoesntSetValue

@@ -71,6 +71,19 @@ impl JavaJson {
 /// through `serde_json`) to `target` (a class of `java.base`, such as `java.lang.String`), as
 /// the JDK 25 of the pin writes it.
 // Java: java/lang/ClassCastException (hotspot SharedRuntime::generate_class_cast_message)
+/// [`class_cast_message`] of a value as the library's parser gave it.
+pub(crate) fn class_cast_message_of(value: &JavaJson, target: &str) -> String {
+    let (class, in_java_base) = match value {
+        JavaJson::String(_) => ("java.lang.String", true),
+        JavaJson::Number(_) => ("java.math.BigDecimal", true),
+        JavaJson::Boolean(_) => ("java.lang.Boolean", true),
+        JavaJson::Array(_) => ("java.util.ArrayList", true),
+        JavaJson::Object(_) => ("com.google.api.client.util.ArrayMap", false),
+        JavaJson::Null => ("java.lang.Object", true),
+    };
+    class_cast_text(class, in_java_base, target)
+}
+
 pub(crate) fn class_cast_message(value: &serde_json::Value, target: &str) -> String {
     use serde_json::Value;
     let (class, in_java_base) = match value {
@@ -121,6 +134,7 @@ pub(crate) const ILLEGAL_ARGUMENT_EXCEPTION: &str = "java.lang.IllegalArgumentEx
 pub(crate) const ILLEGAL_STATE_EXCEPTION: &str = "java.lang.IllegalStateException";
 pub(crate) const NULL_POINTER_EXCEPTION: &str = "java.lang.NullPointerException";
 pub(crate) const NUMBER_FORMAT_EXCEPTION: &str = "java.lang.NumberFormatException";
+pub(crate) const INDEX_OUT_OF_BOUNDS_EXCEPTION: &str = "java.lang.IndexOutOfBoundsException";
 pub(crate) const STRING_INDEX_OUT_OF_BOUNDS_EXCEPTION: &str =
     "java.lang.StringIndexOutOfBoundsException";
 

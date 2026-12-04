@@ -1465,18 +1465,9 @@ impl BzlLoadFunction {
         else {
             return Ok(None);
         };
-        // Java returns the (possibly null) mapping of a NOT_FOUND value as is.
-        Ok(Some(
-            repository_mapping_value
-                .repository_mapping()
-                .cloned()
-                .unwrap_or_else(|| {
-                    blaze_util::unported!(
-                        "BzlLoadFunction.getRepositoryMapping (null mapping of a repository \
-                         that was not found)"
-                    )
-                }),
-        ))
+        // Java returns the null mapping of a NOT_FOUND value as is; the caller then returns null
+        // (as for a missing dependency), and the evaluator finds no missing dependency.
+        Ok(repository_mapping_value.repository_mapping().cloned())
     }
 
     // Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:803 BzlLoadFunction.getMainRepositoryMapping

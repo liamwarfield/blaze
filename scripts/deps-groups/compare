@@ -142,7 +142,10 @@ def main(argv):
     def fresh_ws():
         if os.path.isdir(ws):
             shutil.rmtree(ws)
-        shutil.copytree(template, ws, ignore=shutil.ignore_patterns("bazel-*"))
+        # symlinks=True: a workspace may hold symlink loops (glob cases); copy them as links.
+        shutil.copytree(
+            template, ws, symlinks=True, ignore=shutil.ignore_patterns("bazel-*")
+        )
 
     fresh_ws()
     dumps = {"oracle": parse(run_side(ORACLE, work, "oracle", command, pre, touch))}

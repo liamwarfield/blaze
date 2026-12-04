@@ -2263,7 +2263,13 @@ impl ExternalContext {
             }
         }
 
-        // PORT: skipped, profiling (STARLARK_REPOSITORY_FN "remote").
+        // try (SilentCloseable c = Profiler.instance().profile(
+        //     ProfilerTask.STARLARK_REPOSITORY_FN, () -> profileArgsDesc("remote", arguments)))
+        // Java: com/google/devtools/build/lib/bazel/repository/starlark/StarlarkBaseExternalContext.java:1902 StarlarkBaseExternalContext.executeRemote
+        let _remote_execute = blaze_util::profiler::Profiler::instance().profile_with(
+            blaze_util::profiler::ProfilerTask::STARLARK_REPOSITORY_FN,
+            || profile_args_desc("remote", &arguments),
+        );
         let execution_properties = self
             .get_remote_exec_properties()
             .map_err(|e| eval_error(e.to_string()))?;
@@ -2435,6 +2441,13 @@ impl ExternalContext {
         StarlarkBaseExternalContext::create_directory(&working_directory_path)
             .map_err(repository_function_exception)?;
 
+        // try (SilentCloseable c = Profiler.instance().profile(
+        //     ProfilerTask.STARLARK_REPOSITORY_FN, () -> profileArgsDesc("local", fargs)))
+        // Java: com/google/devtools/build/lib/bazel/repository/starlark/StarlarkBaseExternalContext.java:2096 StarlarkBaseExternalContext.execute
+        let _local_execute = blaze_util::profiler::Profiler::instance().profile_with(
+            blaze_util::profiler::ProfilerTask::STARLARK_REPOSITORY_FN,
+            || profile_args_desc("local", &args),
+        );
         let result =
             StarlarkExecutionResult::builder(self.base.os_object.get_environment_variables())
                 .add_arguments(args)
@@ -3136,4 +3149,29 @@ pub fn wasm_methods(builder: &mut MethodsBuilder) {
             }
         }
     }
+}
+
+/// `MAX_PROFILE_ARGS_LEN`.
+// Java: com/google/devtools/build/lib/bazel/repository/starlark/StarlarkBaseExternalContext.java:154 StarlarkBaseExternalContext.MAX_PROFILE_ARGS_LEN
+const MAX_PROFILE_ARGS_LEN: usize = 512;
+
+/// The profile task's description of an `execute`: `<method>:` and the arguments, each after a
+/// space, cut at [`MAX_PROFILE_ARGS_LEN`] (Java string lengths: UTF-16 units) with `...`.
+// Java: com/google/devtools/build/lib/bazel/repository/starlark/StarlarkBaseExternalContext.java:1947 StarlarkBaseExternalContext.profileArgsDesc
+fn profile_args_desc(method: &str, args: &[String]) -> String {
+    let mut b: Vec<u16> = method.encode_utf16().collect();
+    b.push(u16::from(b':'));
+    let sep = " ";
+    for arg in args {
+        let sep_arg: Vec<u16> = sep.encode_utf16().chain(arg.encode_utf16()).collect();
+        let remaining_len = MAX_PROFILE_ARGS_LEN.saturating_sub(b.len());
+        if sep_arg.len() <= remaining_len {
+            b.extend_from_slice(&sep_arg);
+        } else {
+            b.extend_from_slice(&sep_arg[..remaining_len]);
+            b.extend("...".encode_utf16());
+            break;
+        }
+    }
+    String::from_utf16_lossy(&b)
 }

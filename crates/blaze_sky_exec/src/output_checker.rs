@@ -6,9 +6,10 @@
 //! `ActionExecutionValue`. Java shards the values over a fixed thread pool; here the actions are
 //! checked by a scoped pool of at most `num_threads` threads, in no particular order, and the
 //! result is sorted by the order of the scanned map's iteration. The check is not interruptible.
-// PORT: skipped, the remote output service has no `BatchStat` either (null), see below: RemoteOutputService.getBatchStatter
-//! Bazel's local output service has no `BatchStat` (`getBatchStatter()` returns null), so
-//! `batchStatJob` is not ported; `outputStatJob` is.
+//! Bazel's local and remote output services have no `BatchStat` (`getBatchStatter()` returns
+//! null): their outputs are checked by `outputStatJob`. A module's output service
+//! (`BazelOutputService`) has one: [`get_dirty_action_values_with_output_service`] then checks
+//! the outputs by `batchStatJob`.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
@@ -44,6 +45,36 @@ pub trait ModifiedOutputsReceiver: Sync {
 // Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:210 FilesystemValueChecker.getDirtyActionValues
 pub fn get_dirty_action_values(
     values_map: &HashMap<SkyKey, SkyValue>,
+    modified_output_files: &ModifiedFileSet,
+    output_checker: &dyn OutputChecker,
+    modified_outputs_receiver: &dyn ModifiedOutputsReceiver,
+    tsgm: Option<&TimestampGranularityMonitor>,
+    num_threads: usize,
+) -> Vec<SkyKey> {
+    get_dirty_action_values_with_output_service(
+        values_map,
+        None,
+        modified_output_files,
+        output_checker,
+        modified_outputs_receiver,
+        tsgm,
+        num_threads,
+    )
+}
+
+/// [`get_dirty_action_values`] of a command whose output service is a module's:
+/// `batch_statter` is its `getBatchStatter()` and its `getXattrProvider(syscallCache)` is the
+/// `XattrProvider` of the checks (`xattrProviderOverrider`). `None` is the local and remote
+/// output services (no `BatchStat`, the syscall cache).
+///
+/// PORT: Java groups the action values into `availableProcessors() * 4` shards at random
+/// (`ThreadLocalRandom`) and runs one job per shard; with a `BatchStat`, each shard is one
+/// `batchStatJob` (one BatchStat request), so the requests' grouping of the paths is random in
+/// Java. Here the shards are dealt in turn in the scan order of the map.
+// Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:213 FilesystemValueChecker.getDirtyActionValues
+pub fn get_dirty_action_values_with_output_service(
+    values_map: &HashMap<SkyKey, SkyValue>,
+    batch_statter: Option<&dyn blaze_exec::exec::module_output_service::ModuleOutputService>,
     modified_output_files: &ModifiedFileSet,
     output_checker: &dyn OutputChecker,
     modified_outputs_receiver: &dyn ModifiedOutputsReceiver,
@@ -86,35 +117,36 @@ pub fn get_dirty_action_values(
         });
 
     let dirty_keys: Mutex<HashSet<SkyKey>> = Mutex::new(HashSet::new());
-    let next = AtomicUsize::new(0);
-    let threads = num_threads.max(1).min(action_keys.len().max(1));
-    std::thread::scope(|scope| {
-        for _ in 0..threads {
-            scope.spawn(|| {
-                // Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:443 FilesystemValueChecker.outputStatJob
-                loop {
-                    let i = next.fetch_add(1, Ordering::SeqCst);
-                    let Some((key, value)) = action_keys.get(i) else {
-                        break;
-                    };
-                    let dirty = match value.downcast_ref::<ActionExecutionValue>() {
-                        None => true,
-                        Some(value) => action_value_is_dirty_with_direct_system_calls(
-                            value,
-                            tsgm,
-                            output_checker,
-                            known_modified_output_files,
-                            sorted_known_modified_output_files.as_deref(),
-                            modified_outputs_receiver,
-                        ),
-                    };
-                    if dirty {
-                        dirty_keys.lock().unwrap().insert((*key).clone());
-                    }
+    // `xattrProviderOverrider.getXattrProvider(syscallCache)`: the output service's.
+    let service_xattr_provider = batch_statter.map(ServiceXattrProvider);
+    let context = OutputStatContext {
+        tsgm,
+        output_checker,
+        xattr_provider: service_xattr_provider
+            .as_ref()
+            .map(|p| p as &dyn blaze_vfs::syscall_cache::XattrProvider),
+        known_modified_output_files,
+        sorted_known_modified_output_files: sorted_known_modified_output_files.as_deref(),
+        modified_outputs_receiver,
+    };
+    match batch_statter {
+        Some(batch_statter) => {
+            // int numShards = Runtime.getRuntime().availableProcessors() * 4;
+            let num_shards = std::thread::available_parallelism().map_or(1, |n| n.get()) * 4;
+            let mut shards: Vec<Vec<(&SkyKey, &SkyValue)>> = vec![Vec::new(); num_shards];
+            for (i, entry) in action_keys.iter().enumerate() {
+                shards[i % num_shards].push(*entry);
+            }
+            std::thread::scope(|scope| {
+                for shard in shards.iter().filter(|s| !s.is_empty()) {
+                    let context = &context;
+                    let dirty_keys = &dirty_keys;
+                    scope.spawn(move || batch_stat_job(dirty_keys, shard, batch_statter, context));
                 }
             });
         }
-    });
+        None => output_stat_job(&dirty_keys, &action_keys, num_threads, &context),
+    }
     let dirty_keys = dirty_keys.into_inner().unwrap();
     let result: Vec<SkyKey> = action_keys
         .into_iter()
@@ -147,6 +179,189 @@ pub fn get_dirty_action_values(
         );
     }
     result
+}
+
+/// What the stat jobs of one `getDirtyActionValues` share.
+struct OutputStatContext<'a> {
+    tsgm: Option<&'a TimestampGranularityMonitor>,
+    output_checker: &'a dyn OutputChecker,
+    /// `xattrProviderOverrider.getXattrProvider(syscallCache)`; `None` is the syscall cache.
+    xattr_provider: Option<&'a dyn blaze_vfs::syscall_cache::XattrProvider>,
+    known_modified_output_files: Option<&'a IndexSet<PathFragment>>,
+    sorted_known_modified_output_files: Option<&'a [PathFragment]>,
+    modified_outputs_receiver: &'a dyn ModifiedOutputsReceiver,
+}
+
+/// `outputService.getXattrProvider(delegate)` of the output service whose `BatchStat` is used.
+// Java: com/google/devtools/build/lib/vfs/OutputService.java:262 OutputService.getXattrProvider
+struct ServiceXattrProvider<'a>(
+    &'a dyn blaze_exec::exec::module_output_service::ModuleOutputService,
+);
+
+impl blaze_vfs::syscall_cache::XattrProvider for ServiceXattrProvider<'_> {
+    fn get_fast_digest(&self, path: &blaze_vfs::Path) -> std::io::Result<Option<Vec<u8>>> {
+        self.0.get_fast_digest(path)
+    }
+}
+
+/// The `outputStatJob`s of the action values, as a pool of at most `num_threads` threads that
+/// check one action value at a time.
+// Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:443 FilesystemValueChecker.outputStatJob
+fn output_stat_job(
+    dirty_keys: &Mutex<HashSet<SkyKey>>,
+    action_keys: &[(&SkyKey, &SkyValue)],
+    num_threads: usize,
+    context: &OutputStatContext<'_>,
+) {
+    let next = AtomicUsize::new(0);
+    let threads = num_threads.max(1).min(action_keys.len().max(1));
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::SeqCst);
+                    let Some((key, value)) = action_keys.get(i) else {
+                        break;
+                    };
+                    let dirty = match value.downcast_ref::<ActionExecutionValue>() {
+                        None => true,
+                        Some(value) => {
+                            action_value_is_dirty_with_direct_system_calls(value, context)
+                        }
+                    };
+                    if dirty {
+                        dirty_keys.lock().unwrap().insert((*key).clone());
+                    }
+                }
+            });
+        }
+    });
+}
+
+/// `batchStatJob`: one `BatchStat` of the output files of the shard's action values (and of
+/// their tree artifacts' children and archived representations); a failed `BatchStat` falls back
+/// to the shard's `outputStatJob`. The tree artifacts' directories are listed directly.
+///
+/// PORT: java-hash-order. Java collects the files in a `HashMap` (the request lists them in its
+/// iteration order); here they are in the order of the shard's values and of their outputs.
+// Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:313 FilesystemValueChecker.batchStatJob
+fn batch_stat_job(
+    dirty_keys: &Mutex<HashSet<SkyKey>>,
+    shard: &[(&SkyKey, &SkyValue)],
+    batch_statter: &dyn blaze_exec::exec::module_output_service::ModuleOutputService,
+    context: &OutputStatContext<'_>,
+) {
+    // fileToKeyAndValue: each file with its key and the value it last had (Java reads it back
+    // with actionValue.getExistingFileArtifactValue(artifact)).
+    let mut file_to_key_and_value: indexmap::IndexMap<Artifact, (&SkyKey, FileArtifactValue)> =
+        indexmap::IndexMap::new();
+    let mut tree_artifacts_to_key_and_value: indexmap::IndexMap<
+        Artifact,
+        (&SkyKey, &ActionExecutionValue),
+    > = indexmap::IndexMap::new();
+    let known = context.known_modified_output_files;
+    for (key, value) in shard {
+        let Some(action_value) = value.downcast_ref::<ActionExecutionValue>() else {
+            dirty_keys.lock().unwrap().insert((*key).clone());
+            continue;
+        };
+        for (artifact, value) in action_value.get_all_file_values() {
+            if !artifact.is_runfiles_tree() && should_check_file(known, artifact) {
+                file_to_key_and_value.insert(artifact.clone(), (*key, value.clone()));
+            }
+        }
+        for (tree_artifact, tree) in action_value.get_all_tree_artifact_values() {
+            for (child, child_value) in &tree.child_values {
+                // A tree's children are TreeFileArtifacts (blaze_actions artifacts).
+                let child = as_blaze_artifact(child).expect("TreeFileArtifact");
+                if should_check_file(known, child) {
+                    file_to_key_and_value.insert(child.clone(), (*key, child_value.clone()));
+                }
+            }
+            if let Some((archived, archived_value)) = &tree.archived_representation {
+                let archived = as_blaze_artifact(archived).expect("ArchivedTreeArtifact");
+                if should_check_file(known, archived) {
+                    file_to_key_and_value.insert(archived.clone(), (*key, archived_value.clone()));
+                }
+            }
+            if should_check_tree_artifact(context.sorted_known_modified_output_files, tree_artifact)
+            {
+                tree_artifacts_to_key_and_value.insert(tree_artifact.clone(), (*key, action_value));
+            }
+        }
+    }
+
+    let artifacts: Vec<&Artifact> = file_to_key_and_value.keys().collect();
+    let paths: Vec<PathFragment> = artifacts
+        .iter()
+        .map(|a| a.get_exec_path().clone())
+        .collect();
+    let stats = match batch_statter.batch_stat(&paths) {
+        Ok(stats) => stats,
+        Err(e) => {
+            // The batch statter's failures are IOExceptions (the gRPC failures of the output
+            // service wrapped in `new IOException(e)`), whose message is the error's.
+            blaze_util::server_logger::warning(
+                "com.google.devtools.build.lib.skyframe.FilesystemValueChecker",
+                "lambda$batchStatJob$0",
+                "Unable to process batch stat, falling back to individual stats",
+                Some(&format!("java.io.IOException: {e}")),
+            );
+            output_stat_job(dirty_keys, shard, 1, context);
+            return;
+        }
+    };
+
+    blaze_util::check_state!(
+        artifacts.len() == stats.len(),
+        "artifacts.size() == {} stats.size() == {}",
+        artifacts.len(),
+        stats.len()
+    );
+    for (i, artifact) in artifacts.iter().enumerate() {
+        let stat = stats[i].as_ref();
+        let (key, last_known_data) = &file_to_key_and_value[*artifact];
+        match crate::skyframe_action_executor::file_artifact_value_from_output_service_stat(
+            artifact,
+            stat,
+            context.xattr_provider,
+            context.tsgm,
+        ) {
+            Ok(new_data) => {
+                if new_data.could_be_modified_since(last_known_data) {
+                    // stat.getLastChangeTime(): the output service's FileStatusWithDigest records
+                    // throw UnsupportedOperationException, which falls back to -1.
+                    let maybe_modified_time = -1;
+                    context
+                        .modified_outputs_receiver
+                        .report_modified_output_file(maybe_modified_time, artifact);
+                    dirty_keys.lock().unwrap().insert((*key).clone());
+                }
+            }
+            Err(_) => {
+                // This is an unexpected failure getting a digest or symlink target.
+                context
+                    .modified_outputs_receiver
+                    .report_modified_output_file(-1, artifact);
+                dirty_keys.lock().unwrap().insert((*key).clone());
+            }
+        }
+    }
+
+    // Unfortunately, there exists no facility to batch list directories.
+    // We must use direct filesystem calls.
+    for (artifact, (key, action_value)) in &tree_artifacts_to_key_and_value {
+        let tree = action_value
+            .get_tree_artifact_value(artifact)
+            .expect("the tree artifact's value");
+        if tree_artifact_is_dirty(artifact, tree) {
+            // Count the changed directory as one "file".
+            context
+                .modified_outputs_receiver
+                .report_modified_output_file(get_best_effort_modified_time(artifact), artifact);
+            dirty_keys.lock().unwrap().insert((*key).clone());
+        }
+    }
 }
 
 /// The exec paths of the files present now under a tree artifact's directory, against the local
@@ -193,17 +408,20 @@ fn tree_artifact_is_dirty(artifact: &Artifact, value: &TreeArtifactValue) -> boo
 
 // Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:527 FilesystemValueChecker.artifactIsDirtyWithDirectSystemCalls
 fn artifact_is_dirty_with_direct_system_calls(
-    tsgm: Option<&TimestampGranularityMonitor>,
-    output_checker: &dyn OutputChecker,
-    known_modified_output_files: Option<&IndexSet<PathFragment>>,
+    context: &OutputStatContext<'_>,
     file: &Artifact,
     last_known_data: &FileArtifactValue,
-    modified_outputs_receiver: &dyn ModifiedOutputsReceiver,
 ) -> bool {
-    if file.is_runfiles_tree() || !should_check_file(known_modified_output_files, file) {
+    let output_checker = context.output_checker;
+    let modified_outputs_receiver = context.modified_outputs_receiver;
+    if file.is_runfiles_tree() || !should_check_file(context.known_modified_output_files, file) {
         return false;
     }
-    match crate::skyframe_action_executor::file_artifact_value_for_output_check(file, tsgm) {
+    match crate::skyframe_action_executor::file_artifact_value_for_output_check(
+        file,
+        context.xattr_provider,
+        context.tsgm,
+    ) {
         Ok(file_metadata) => {
             // Remote metadata may record that the file has been materialized in the local
             // filesystem as a requested top-level output without its generating action having
@@ -263,22 +481,13 @@ fn artifact_is_dirty_with_direct_system_calls(
 // Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:582 FilesystemValueChecker.actionValueIsDirtyWithDirectSystemCalls
 fn action_value_is_dirty_with_direct_system_calls(
     action_value: &ActionExecutionValue,
-    tsgm: Option<&TimestampGranularityMonitor>,
-    output_checker: &dyn OutputChecker,
-    known_modified_output_files: Option<&IndexSet<PathFragment>>,
-    sorted_known_modified_output_files: Option<&[PathFragment]>,
-    modified_outputs_receiver: &dyn ModifiedOutputsReceiver,
+    context: &OutputStatContext<'_>,
 ) -> bool {
+    let sorted_known_modified_output_files = context.sorted_known_modified_output_files;
+    let modified_outputs_receiver = context.modified_outputs_receiver;
     let mut is_dirty = false;
     for (artifact, value) in action_value.get_all_file_values() {
-        if artifact_is_dirty_with_direct_system_calls(
-            tsgm,
-            output_checker,
-            known_modified_output_files,
-            artifact,
-            value,
-            modified_outputs_receiver,
-        ) {
+        if artifact_is_dirty_with_direct_system_calls(context, artifact, value) {
             is_dirty = true;
         }
     }
@@ -287,14 +496,7 @@ fn action_value_is_dirty_with_direct_system_calls(
         for (child, child_value) in &tree.child_values {
             // A tree's children are TreeFileArtifacts (blaze_actions artifacts).
             let child = as_blaze_artifact(child).expect("TreeFileArtifact");
-            if artifact_is_dirty_with_direct_system_calls(
-                tsgm,
-                output_checker,
-                known_modified_output_files,
-                child,
-                child_value,
-                modified_outputs_receiver,
-            ) {
+            if artifact_is_dirty_with_direct_system_calls(context, child, child_value) {
                 is_dirty = true;
             }
         }
@@ -304,12 +506,9 @@ fn action_value_is_dirty_with_direct_system_calls(
                 .as_ref()
                 .is_some_and(|(archived, archived_value)| {
                     artifact_is_dirty_with_direct_system_calls(
-                        tsgm,
-                        output_checker,
-                        known_modified_output_files,
+                        context,
                         as_blaze_artifact(archived).expect("ArchivedTreeArtifact"),
                         archived_value,
-                        modified_outputs_receiver,
                     )
                 });
 
@@ -518,9 +717,10 @@ mod tests {
         for output in outputs {
             // fileArtifactValueFromArtifact(output, stat, NO_CACHE, null), then
             // createFromInjectedDigest(noDigest, path.getDigest()).
-            let no_digest =
-                crate::skyframe_action_executor::file_artifact_value_for_output_check(output, None)
-                    .unwrap();
+            let no_digest = crate::skyframe_action_executor::file_artifact_value_for_output_check(
+                output, None, None,
+            )
+            .unwrap();
             let path = output.get_path();
             let with_digest = FileArtifactValue::create_for_normal_file(
                 Some(path.get_digest().unwrap()),
@@ -658,17 +858,17 @@ mod tests {
 
     // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:1294 FilesystemValueCheckerTest.testDirtyActionsBatchStat
     #[test]
-    #[ignore = "@Ignore(\"b/154337187\") in Java; BatchStat is not ported (Bazel's local output service has none)"]
+    #[ignore = "@Ignore(\"b/154337187\") in Java"]
     fn test_dirty_actions_batch_stat() {}
 
     // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:1314 FilesystemValueCheckerTest.testDirtyActionsBatchStatWithDigest
     #[test]
-    #[ignore = "@Ignore(\"b/154337187\") in Java; BatchStat is not ported (Bazel's local output service has none)"]
+    #[ignore = "@Ignore(\"b/154337187\") in Java"]
     fn test_dirty_actions_batch_stat_with_digest() {}
 
     // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:1333 FilesystemValueCheckerTest.testDirtyActionsBatchStatFallback
     #[test]
-    #[ignore = "@Ignore(\"b/154337187\") in Java; BatchStat is not ported (Bazel's local output service has none)"]
+    #[ignore = "@Ignore(\"b/154337187\") in Java"]
     fn test_dirty_actions_batch_stat_fallback() {}
 
     // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:1525 FilesystemValueCheckerTest.testRemoteArtifactMaterializedAsToplevelOutputThenDeleted
@@ -829,9 +1029,10 @@ mod tests {
 
     // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:199 FilesystemValueCheckerTest.createMetadataFromFileSystem
     fn metadata_from_file_system(artifact: &Artifact) -> FileArtifactValue {
-        let no_digest =
-            crate::skyframe_action_executor::file_artifact_value_for_output_check(artifact, None)
-                .unwrap();
+        let no_digest = crate::skyframe_action_executor::file_artifact_value_for_output_check(
+            artifact, None, None,
+        )
+        .unwrap();
         FileArtifactValue::create_for_normal_file(
             Some(artifact.get_path().get_digest().unwrap()),
             no_digest.get_contents_proxy(),

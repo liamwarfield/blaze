@@ -142,6 +142,7 @@ pub use unpack::java_not_callable_error; // BLAZE PATCH 0092
 pub use unpack::{JavaInterfaceMatcher, register_java_interface_matcher}; // BLAZE PATCH 0062 (round 3)
 #[doc(hidden)]
 pub use unpack::java_param_accepts; // BLAZE PATCH 0062 (round 3)
+pub use unpack::{JavaSemanticsFlag, register_java_semantics_flag}; // BLAZE PATCH 0094
 mod unpack_and_discard;
 pub(crate) mod value_of;
 pub(crate) mod value_of_unchecked;

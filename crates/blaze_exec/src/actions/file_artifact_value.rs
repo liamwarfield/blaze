@@ -888,4 +888,7 @@ impl blaze_vfs::StatMetadata for FileArtifactValue {
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
+    fn java_to_string(&self) -> String {
+        crate::actions::cache::metadata_digest_utils::file_artifact_value_to_string(self)
+    }
 }

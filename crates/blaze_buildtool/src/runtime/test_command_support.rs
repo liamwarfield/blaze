@@ -56,6 +56,11 @@ impl DetailedExitCodeView for DetailedExitCode {
         DetailedExitCode::get_failure_detail(self)
     }
 
+    // Java: com/google/devtools/build/lib/util/DetailedExitCode.java:40 DetailedExitCode.getExitCode
+    fn get_exit_code(&self) -> ExitCode {
+        DetailedExitCode::get_exit_code(self)
+    }
+
     fn as_any(&self) -> &dyn Any {
         self
     }
@@ -78,22 +83,9 @@ impl DetailedExitCodeFactory for UtilDetailedExitCodes {
 }
 
 /// `detailedExitCode.getExitCode()` of a [`DetailedExitCodeRef`].
-///
-/// PORT: a [`DetailedExitCodeRef`] made by [`UtilDetailedExitCodes`] (or holding a
-/// `blaze_util::DetailedExitCode`) carries its `ExitCode`; any other implementation must carry a
-/// `FailureDetail` (whose metadata gives the code) or be a success.
 // Java: com/google/devtools/build/lib/util/DetailedExitCode.java:40 DetailedExitCode.getExitCode
 pub fn get_exit_code(code: &DetailedExitCodeRef) -> ExitCode {
-    if let Some(code) = code.as_any().downcast_ref::<DetailedExitCode>() {
-        return code.get_exit_code();
-    }
-    if let Some(failure_detail) = code.get_failure_detail() {
-        return DetailedExitCode::get_exit_code_of(failure_detail);
-    }
-    if code.is_success() {
-        return ExitCode::SUCCESS;
-    }
-    blaze_util::unported!("DetailedExitCode.justExitCode (exit code of a foreign DetailedExitCode)")
+    code.get_exit_code()
 }
 
 /// `BuildConfigurationValue` as `TestAnalyzedEvent` carries it (see

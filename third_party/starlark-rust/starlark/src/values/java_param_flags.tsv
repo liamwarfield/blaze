@@ -1,0 +1,5 @@
+	repository_rule	remotable	-experimental_repo_remote_exec	
+	rule	outputs		-incompatible_no_rule_outputs_param
+	use_extension	isolate	-experimental_isolated_extension_usages	
+attr	label	materializer	-experimental_dormant_deps	
+attr	label_list	materializer	-experimental_dormant_deps	

@@ -128,6 +128,7 @@ impl AbstractFileWriteAction for ExtraActionInfoFileWriteAction {
     // Java: com/google/devtools/build/lib/analysis/extra/ExtraActionInfoFileWriteAction.java:62 ExtraActionInfoFileWriteAction.newDeterministicWriter
     fn new_deterministic_writer(
         &self,
+        _ctx: Option<&dyn blaze_actions::analysis::actions::abstract_file_write_action::FileWriteExecutionContext>,
     ) -> Result<Box<dyn DeterministicWriter + '_>, NewDeterministicWriterError> {
         let bytes = match self
             .shadowed_action

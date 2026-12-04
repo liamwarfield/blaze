@@ -2006,8 +2006,8 @@ enum JavaFloatingLiteral {
     /// A decimal literal without its type suffix, in a form Rust's parsers read (both round
     /// correctly to nearest, as Java does).
     Decimal(String),
-    /// A hexadecimal literal.
-    Hex,
+    /// A hexadecimal literal (the trimmed string, sign and suffix included).
+    Hex(String),
 }
 
 /// `Double.parseDouble(s)`.
@@ -2022,7 +2022,7 @@ fn java_parse_double(s: &str) -> Result<f64, NumberFormatException> {
             }
         }
         JavaFloatingLiteral::Decimal(d) => d.parse::<f64>().expect("validated decimal"),
-        JavaFloatingLiteral::Hex => unimplemented!("Java: FloatingDecimal.parseHexString"),
+        JavaFloatingLiteral::Hex(h) => parse_hex_string(&h, &DOUBLE_FORMAT),
     })
 }
 
@@ -2038,8 +2038,158 @@ fn java_parse_float(s: &str) -> Result<f32, NumberFormatException> {
             }
         }
         JavaFloatingLiteral::Decimal(d) => d.parse::<f32>().expect("validated decimal"),
-        JavaFloatingLiteral::Hex => unimplemented!("Java: FloatingDecimal.parseHexString"),
+        JavaFloatingLiteral::Hex(h) => parse_hex_string(&h, &FLOAT_FORMAT) as f32,
     })
+}
+
+/// The binary format a hexadecimal literal is rounded to (its exponent bias is
+/// `max_exponent`).
+struct BinaryFormat {
+    /// Significand bits, the implicit one included (`SIGNIFICAND_WIDTH`).
+    significand_width: i64,
+    /// The exponent of the smallest normal value (`MIN_EXPONENT`).
+    min_exponent: i64,
+    /// `MAX_EXPONENT`.
+    max_exponent: i64,
+}
+
+const DOUBLE_FORMAT: BinaryFormat = BinaryFormat {
+    significand_width: 53,
+    min_exponent: -1022,
+    max_exponent: 1023,
+};
+
+const FLOAT_FORMAT: BinaryFormat = BinaryFormat {
+    significand_width: 24,
+    min_exponent: -126,
+    max_exponent: 127,
+};
+
+/// `FloatingDecimal.parseHexString(s).doubleValue()` (or `floatValue()` with
+/// [`FLOAT_FORMAT`]; the result is then exactly a float): the value of a literal that matches
+/// `HexFloatPattern.VALUE`, rounded to nearest even in `format`. An exponent that overflows
+/// `int` (`Integer.parseInt`) gives an infinity (positive exponent) or a zero (negative one),
+/// signed like the significand.
+// Java: jdk/internal/math/FloatingDecimal.java FloatingDecimal.parseHexString (JDK)
+fn parse_hex_string(s: &str, format: &BinaryFormat) -> f64 {
+    let b = s.as_bytes();
+    let mut i = 0;
+    let is_negative = b[0] == b'-';
+    if b[0] == b'-' || b[0] == b'+' {
+        i += 1;
+    }
+    i += 2; // "0x"
+    // The significand's digits without the point, and how many follow the point.
+    let mut digits: Vec<u8> = Vec::new();
+    let mut right_digits: i64 = 0;
+    let mut after_point = false;
+    while b[i] != b'p' && b[i] != b'P' {
+        if b[i] == b'.' {
+            after_point = true;
+        } else {
+            digits.push((b[i] as char).to_digit(16).expect("a hex digit") as u8);
+            if after_point {
+                right_digits += 1;
+            }
+        }
+        i += 1;
+    }
+    i += 1;
+    let signed_zero = if is_negative { -0.0 } else { 0.0 };
+    let signed_infinity = if is_negative {
+        f64::NEG_INFINITY
+    } else {
+        f64::INFINITY
+    };
+    // stripLeadingZeros: only zeros in the significand is a properly signed zero.
+    let first = digits.iter().position(|&d| d != 0);
+    let Some(first) = first else {
+        return signed_zero;
+    };
+    let digits = &digits[first..];
+    let positive_exponent = b[i] != b'-';
+    if b[i] == b'-' || b[i] == b'+' {
+        i += 1;
+    }
+    let exponent_digits: String = b[i..]
+        .iter()
+        .take_while(|c| c.is_ascii_digit())
+        .map(|&c| c as char)
+        .collect();
+    let Ok(unsigned_raw_exponent) = exponent_digits.parse::<i32>() else {
+        // Integer.parseInt overflowed: the signs decide.
+        return if positive_exponent {
+            signed_infinity
+        } else {
+            signed_zero
+        };
+    };
+    let raw_exponent = if positive_exponent {
+        i64::from(unsigned_raw_exponent)
+    } else {
+        -i64::from(unsigned_raw_exponent)
+    };
+    // The value is digits * 2^(raw_exponent - 4 * right_digits); its leading one is at bit
+    // `exponent` (the normalized binary exponent).
+    let leading_bits = 4 - i64::from(digits[0].leading_zeros() - 4);
+    let bit_length = leading_bits + 4 * (digits.len() as i64 - 1);
+    let exponent = raw_exponent - 4 * right_digits + bit_length - 1;
+    if exponent > format.max_exponent {
+        return signed_infinity;
+    }
+    // How many of the leading bits the result keeps: all significand bits for a normal value,
+    // fewer for a subnormal one.
+    let keep = if exponent >= format.min_exponent {
+        format.significand_width
+    } else {
+        exponent - format.min_exponent + format.significand_width
+    };
+    if keep < 0 {
+        // Below half the smallest subnormal value.
+        return signed_zero;
+    }
+    let bit = |n: i64| -> bool {
+        // Bit n of the significand counted from its leading one (0).
+        if n >= bit_length {
+            return false;
+        }
+        let from_low = bit_length - 1 - n;
+        let digit = digits[digits.len() - 1 - (from_low / 4) as usize];
+        (digit >> (from_low % 4)) & 1 == 1
+    };
+    let mut q: u64 = 0;
+    for n in 0..keep {
+        q = (q << 1) | u64::from(bit(n));
+    }
+    let round = bit(keep);
+    let sticky = (keep + 1..bit_length).any(bit);
+    // Round to nearest even.
+    if round && (sticky || q & 1 == 1) {
+        q += 1;
+    }
+    let raw_bits: u64 = if exponent >= format.min_exponent {
+        let (mut exponent, mut q) = (exponent, q);
+        if q == 1u64 << format.significand_width {
+            exponent += 1;
+            q >>= 1;
+        }
+        if exponent > format.max_exponent {
+            return signed_infinity;
+        }
+        let significand_mask = (1u64 << (format.significand_width - 1)) - 1;
+        (((exponent + format.max_exponent) as u64) << (format.significand_width - 1))
+            | (q & significand_mask)
+    } else {
+        // A subnormal value: the significand field is q (a carry into the implicit bit makes
+        // the smallest normal value).
+        q
+    };
+    let magnitude = if format.significand_width == FLOAT_FORMAT.significand_width {
+        f64::from(f32::from_bits(raw_bits as u32))
+    } else {
+        f64::from_bits(raw_bits)
+    };
+    if is_negative { -magnitude } else { magnitude }
 }
 
 /// Whether `Double.parseDouble(s)` / `Float.parseFloat(s)` accept `s`
@@ -2075,7 +2225,7 @@ fn java_parse_floating(s: &str) -> Result<JavaFloatingLiteral, NumberFormatExcep
         };
     } else if c == b'0' && b.len() > i + 1 && (b[i + 1] == b'x' || b[i + 1] == b'X') {
         return if is_java_hex_float(&b[i + 2..]) {
-            Ok(JavaFloatingLiteral::Hex)
+            Ok(JavaFloatingLiteral::Hex(t.to_string()))
         } else {
             Err(err())
         };

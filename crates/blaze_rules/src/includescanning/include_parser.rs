@@ -40,18 +40,129 @@ pub enum RuleType {
     IncludeAngle,
 }
 
+impl RuleType {
+    /// `Type.valueOf(name)`.
+    fn value_of(name: &str) -> Result<RuleType, String> {
+        match name {
+            "PATH" => Ok(RuleType::Path),
+            "FILE" => Ok(RuleType::File),
+            "INCLUDE_QUOTE" => Ok(RuleType::IncludeQuote),
+            "INCLUDE_ANGLE" => Ok(RuleType::IncludeAngle),
+            // Enum.valueOf: IllegalArgumentException("No enum constant " + canonical name).
+            other => Err(format!(
+                "No enum constant com.google.devtools.build.lib.includescanning.IncludeParser.Rule.Type.{other}"
+            )),
+        }
+    }
+}
+
+impl fmt::Display for RuleType {
+    /// The Java enum constant's name.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            RuleType::Path => "PATH",
+            RuleType::File => "FILE",
+            RuleType::IncludeQuote => "INCLUDE_QUOTE",
+            RuleType::IncludeAngle => "INCLUDE_ANGLE",
+        })
+    }
+}
+
+/// What the constructors of a [`Rule`] throw.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum RuleError {
+    /// `PatternSyntaxException`, with its message.
+    PatternSyntax(String),
+    /// `IllegalArgumentException`, with its message.
+    IllegalArgument(String),
+}
+
 /// Immutable object representation of the four columns making up a single Rule in a Hints set.
 ///
-/// PORT: skipped, Bazel's `IncludeScanningModule.getIncludeHintsFilename()` returns null, so no INCLUDE_HINTS file is parsed: Hints.getRules, Rule.toString
-///
-/// PORT: no rule is ever created: Bazel's `IncludeScanningModule.getIncludeHintsFilename()`
-/// returns null, so the hints are always [`HintsRules::empty`] (`Hints.getRules`, which parses an
-/// INCLUDE_HINTS file, and `IncludeHintsFunction` are not ported). The fields are kept so that
-/// the loops over the rules read as in Java.
+/// No build reaches a rule at the pin: Bazel's `IncludeScanningModule.getIncludeHintsFilename()`
+/// returns null (`IncludeScanningModule.java:90`, no override), so the module's hints are
+/// [`HintsRules::empty`]. The rules are ported all the same (root's ruling of 2026-12-04).
 // Java: com/google/devtools/build/lib/includescanning/IncludeParser.java:111 IncludeParser.Rule
 #[derive(Clone, Debug)]
 pub struct Rule {
     rule_type: RuleType,
+    pattern: blaze_util::java_regex::Pattern,
+    find_root: String,
+    find_filter: Option<String>,
+}
+
+impl Rule {
+    // Java: com/google/devtools/build/lib/includescanning/IncludeParser.java:124 Rule.<init>
+    fn new(
+        rule_type: &str,
+        pattern: &str,
+        find_root: &str,
+        find_filter: Option<&str>,
+    ) -> Result<Rule, RuleError> {
+        // Type.valueOf(type.trim().toUpperCase())
+        let rule_type = RuleType::value_of(&java_trim(rule_type).to_uppercase())
+            .map_err(RuleError::IllegalArgument)?;
+        // Pattern.compile("^" + pattern + "$")
+        let pattern = blaze_util::java_regex::Pattern::compile_with_syntax_exception(
+            &format!("^{pattern}$"),
+            0,
+        )
+        .map_err(|e| RuleError::PatternSyntax(e.get_message()))?;
+        Ok(Rule {
+            rule_type,
+            pattern,
+            find_root: find_root.replace('\\', "$"),
+            find_filter: find_filter.map(str::to_owned),
+        })
+    }
+
+    // Java: com/google/devtools/build/lib/includescanning/IncludeParser.java:131 Rule.<init>
+    fn new_without_filter(
+        rule_type: &str,
+        pattern: &str,
+        find_root: &str,
+    ) -> Result<Rule, RuleError> {
+        let rule = Rule::new(rule_type, pattern, find_root, None)?;
+        // Preconditions.checkArgument(type is INCLUDE_QUOTE or INCLUDE_ANGLE, this)
+        if rule.rule_type != RuleType::IncludeQuote && rule.rule_type != RuleType::IncludeAngle {
+            return Err(RuleError::IllegalArgument(rule.to_string()));
+        }
+        Ok(rule)
+    }
+}
+
+impl fmt::Display for Rule {
+    // Java: com/google/devtools/build/lib/includescanning/IncludeParser.java:138 Rule.toString
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} {} {} {}",
+            self.rule_type,
+            self.pattern.pattern(),
+            self.find_root,
+            self.find_filter.as_deref().unwrap_or("null")
+        )
+    }
+}
+
+/// `String.trim()`: removes the chars `<= ' '` at both ends.
+fn java_trim(s: &str) -> &str {
+    s.trim_matches(|c: char| c <= ' ')
+}
+
+/// `Pattern.compile("\\s+").split(line)`: `\s` is `[ \t\n\x0B\f\r]`; trailing empty strings
+/// are dropped (`split(input, 0)`).
+fn split_on_whitespace(line: &str) -> Vec<&str> {
+    let is_ws = |c: char| matches!(c, ' ' | '\t' | '\n' | '\x0B' | '\x0C' | '\r');
+    let mut tokens: Vec<&str> = line.split(is_ws).collect();
+    // Runs of whitespace are one separator: drop the empty strings between them, but keep a
+    // leading empty string (Java keeps it when the input starts with a separator).
+    let leading_empty = tokens.first().is_some_and(|t| t.is_empty()) && line.len() > 0;
+    tokens.retain(|t| !t.is_empty());
+    if leading_empty {
+        tokens.insert(0, "");
+    }
+    tokens
 }
 
 /// `SkyValue` encapsulating the source-state-dependent part of [`Hints`].
@@ -71,10 +182,23 @@ impl HintsRules {
 /// This class is a representation of the INCLUDE_HINTS file. The hints file contains
 /// regexp-based rules to help this simple include scanner cope with computed includes, which
 /// would otherwise require a full preprocessor with symbol support.
+///
+/// The hints file is read, line by line, into a list of rules each of which encapsulates a line
+/// of four columns: `"file"|"path"  match-pattern  find-root  find-filter` (or three columns,
+/// `"include_quote"|"include_angle"  match-pattern  inclusion`).
 // Java: com/google/devtools/build/lib/includescanning/IncludeParser.java:182 IncludeParser.Hints
-#[derive(Debug)]
 pub struct Hints {
     rules: Vec<Rule>,
+    artifact_factory:
+        Option<std::sync::Arc<blaze_actions::actions::artifact_factory::ArtifactFactory>>,
+    /// `fileLevelHintsCache`: `getHintedInclusionsLegacy` by artifact.
+    file_level_hints_cache: parking_lot::Mutex<std::collections::HashMap<Artifact, Vec<Artifact>>>,
+}
+
+impl fmt::Debug for Hints {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Hints").field("rules", &self.rules).finish()
+    }
 }
 
 impl Hints {
@@ -84,31 +208,116 @@ impl Hints {
 
     /// Constructs a hint set for a given INCLUDE_HINTS file to read.
     ///
-    /// PORT: `syscallCache` and `artifactFactory` are read only when a rule matches.
+    /// PORT: Java's `syscallCache` field is the command's `env.getSyscallCache()`, the same cache
+    /// the executor gives every `ActionExecutionContext` (`SkyframeExecutor.setSyscallCache`); the
+    /// lookups that use it take it from the context (see
+    /// [`Hints::get_file_level_hinted_inclusions_legacy`]). `artifact_factory` is `None` only in
+    /// tests that never expand a FILE rule.
     // Java: com/google/devtools/build/lib/includescanning/IncludeParser.java:205 Hints.<init>
-    pub fn new(hints_rules: HintsRules) -> Hints {
+    pub fn new(
+        hints_rules: HintsRules,
+        artifact_factory: Option<
+            std::sync::Arc<blaze_actions::actions::artifact_factory::ArtifactFactory>,
+        >,
+    ) -> Hints {
         Hints {
             rules: hints_rules.rules,
+            artifact_factory,
+            file_level_hints_cache: parking_lot::Mutex::new(std::collections::HashMap::new()),
         }
     }
 
+    /// `Hints.getRules(hintsFile)`: the rules of an INCLUDE_HINTS file; the error is the
+    /// `IOException`'s message.
+    // Java: com/google/devtools/build/lib/includescanning/IncludeParser.java:211 Hints.getRules
+    pub fn get_rules(hints_file: &blaze_vfs::Path) -> Result<HintsRules, String> {
+        let mut bytes = Vec::new();
+        // hintsFile.getInputStream(): FileInputStream's FileNotFoundException("<path> (<reason>)").
+        let read = hints_file
+            .get_input_stream()
+            .and_then(|mut is| is.read_to_end(&mut bytes));
+        if let Err(e) = read {
+            let reason = match e.raw_os_error() {
+                Some(errno) => blaze_shell::java_process::strerror(errno),
+                None => e.to_string(),
+            };
+            return Err(format!("{hints_file} ({reason})"));
+        }
+        // CharStreams.readLines(new InputStreamReader(is, UTF_8)): lines end at \n, \r\n or \r.
+        let text = blaze_util::string_encoding::java_new_string_utf8(&bytes);
+        let mut rules: Vec<Rule> = Vec::new();
+        for line in java_read_lines(&text) {
+            let line = java_trim(line);
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let tokens = split_on_whitespace(line);
+            let rule = if tokens.len() == 3 {
+                Rule::new_without_filter(tokens[0], tokens[1], tokens[2])
+            } else if tokens.len() == 4 {
+                // ALLOWED_PATTERN: "^\\(*" + ALLOWED_PREFIX + ".*"
+                let allowed = blaze_util::java_regex::Pattern::compile(
+                    &format!("^\\(*{}.*", Self::ALLOWED_PREFIX),
+                    0,
+                )
+                .expect("ALLOWED_PATTERN compiles");
+                if !allowed.matches(tokens[1]) {
+                    return Err(format!(
+                        "Illegal hint regex on: {line}\n{} does not match only paths in {}",
+                        tokens[1],
+                        Self::ALLOWED_PREFIX
+                    ));
+                }
+                Rule::new(tokens[0], tokens[1], tokens[2], Some(tokens[3]))
+            } else {
+                return Err(format!("Malformed hint line: {line}"));
+            };
+            match rule {
+                Ok(rule) => rules.push(rule),
+                Err(RuleError::PatternSyntax(message)) => {
+                    return Err(format!("Malformed hint regex on: {line}\n  {message}"));
+                }
+                Err(RuleError::IllegalArgument(message)) => {
+                    return Err(format!("Invalid type on: {line}\n  {message}"));
+                }
+            }
+        }
+        Ok(HintsRules { rules })
+    }
+
     /// Returns the "file" type hinted inclusions for a given path, caching results by path.
+    ///
+    /// `syscall_cache` is Java's `Hints.syscallCache` (see [`Hints::new`]).
     // Java: com/google/devtools/build/lib/includescanning/IncludeParser.java:248 Hints.getFileLevelHintedInclusionsLegacy
-    pub fn get_file_level_hinted_inclusions_legacy(&self, path: &Artifact) -> Vec<Artifact> {
+    pub fn get_file_level_hinted_inclusions_legacy(
+        &self,
+        path: &Artifact,
+        syscall_cache: &std::sync::Arc<dyn blaze_vfs::syscall_cache::SyscallCache>,
+    ) -> Vec<Artifact> {
         if !path
             .get_exec_path_string()
             .starts_with(Self::ALLOWED_PREFIX)
         {
             return Vec::new();
         }
-        // fileLevelHintsCache.get(path) -> getHintedInclusionsLegacy(path)
-        self.get_hinted_inclusions_legacy(path)
+        // fileLevelHintsCache.get(path): computed once per artifact.
+        if let Some(cached) = self.file_level_hints_cache.lock().get(path) {
+            return cached.clone();
+        }
+        let hints = self.get_hinted_inclusions_legacy(path, syscall_cache);
+        self.file_level_hints_cache
+            .lock()
+            .entry(path.clone())
+            .or_insert(hints)
+            .clone()
     }
 
     /// Returns the "path" type hinted inclusions for the given paths.
     ///
-    /// PORT: the Skyframe lookups (`ContainingPackageLookupValue`, `GlobValue`) happen only for a
-    /// matching PATH rule; without rules no key is requested.
+    /// PORT: a matching PATH rule needs two Skyframe reads Java makes through the action's
+    /// environment (`ContainingPackageLookupValue`, then `GlobValue` keys); the discovery
+    /// environment of blaze_exec has no such reads yet, so a matching PATH rule fails loudly
+    /// (asked of root, 2026-12-04). No build reaches a rule at the pin (see [`Rule`]).
     // Java: com/google/devtools/build/lib/includescanning/IncludeParser.java:262 Hints.getPathLevelHintedInclusions
     pub fn get_path_level_hinted_inclusions(&self, paths: &[PathFragment]) -> Vec<Artifact> {
         let path_strings: Vec<&str> = paths
@@ -123,9 +332,12 @@ impl Hints {
             if rule.rule_type != RuleType::Path {
                 continue;
             }
+            if !path_strings.iter().any(|p| rule.pattern.matches(p)) {
+                continue;
+            }
             blaze_util::unported!(
                 "IncludeParser.Hints.getPathLevelHintedInclusions",
-                "include hints rules (Bazel never reads an INCLUDE_HINTS file)"
+                "the ContainingPackageLookupValue and GlobValue reads of a matching PATH rule ({rule})"
             );
         }
         // env.getValuesAndExceptions(rulePaths) with no keys; hints == null.
@@ -135,33 +347,153 @@ impl Hints {
     /// Performs the work of matching a given path against the hints and returns the expanded
     /// paths.
     // Java: com/google/devtools/build/lib/includescanning/IncludeParser.java:396 Hints.getHintedInclusionsLegacy
-    fn get_hinted_inclusions_legacy(&self, _artifact: &Artifact) -> Vec<Artifact> {
+    fn get_hinted_inclusions_legacy(
+        &self,
+        artifact: &Artifact,
+        syscall_cache: &std::sync::Arc<dyn blaze_vfs::syscall_cache::SyscallCache>,
+    ) -> Vec<Artifact> {
+        const CLASS: &str = "com.google.devtools.build.lib.includescanning.IncludeParser$Hints";
+        const METHOD: &str = "getHintedInclusionsLegacy";
+        let path_string = artifact.get_exec_path().get_path_string();
+        let source_root = artifact.get_root().get_root();
+        // Delay creation until we know we need one. Use a TreeSet to make sure that the results
+        // are sorted with a stable order and unique.
+        let mut hints: Option<std::collections::BTreeSet<blaze_vfs::Path>> = None;
         for rule in &self.rules {
             if rule.rule_type != RuleType::File {
                 continue;
             }
-            blaze_util::unported!(
-                "IncludeParser.Hints.getHintedInclusionsLegacy",
-                "include hints rules (Bazel never reads an INCLUDE_HINTS file)"
+            if !rule.pattern.matches(path_string) {
+                continue;
+            }
+            let hints = hints.get_or_insert_with(std::collections::BTreeSet::new);
+            // m.replaceFirst(rule.findRoot): an exception of a bad replacement is not caught.
+            let relative_path = rule
+                .pattern
+                .replace_first(path_string, &rule.find_root)
+                .unwrap_or_else(|e| panic!("{e}"));
+            if !relative_path.starts_with(Self::ALLOWED_PREFIX) {
+                blaze_util::server_logger::warning(
+                    CLASS,
+                    METHOD,
+                    &format!(
+                        "Path {relative_path} to search after substitution does not start with {}",
+                        Self::ALLOWED_PREFIX
+                    ),
+                    None,
+                );
+                continue;
+            }
+            let root = source_root.get_relative(&PathFragment::create(&relative_path));
+            // new UnixGlob.Builder(root, syscallCache).addPattern(rule.findFilter).glob()
+            let mut builder = blaze_packages::build::unix_glob::UnixGlobBuilder::new(
+                root,
+                std::sync::Arc::new(SyscallCacheFilesystemOps(syscall_cache.clone())),
             );
+            builder.add_pattern(
+                rule.find_filter
+                    .as_deref()
+                    .expect("a FILE rule has a filter"),
+            );
+            match builder.glob() {
+                Ok(paths) => hints.extend(paths),
+                // catch (UnixGlob.BadPattern | IOException e)
+                Err(e) => blaze_util::server_logger::warning(
+                    CLASS,
+                    METHOD,
+                    "Error in hint expansion",
+                    Some(&e.to_string()),
+                ),
+            }
         }
-        Vec::new()
+        let Some(hints) = hints.filter(|h| !h.is_empty()) else {
+            return Vec::new();
+        };
+        // Transform paths into source artifacts (all hints must be to source artifacts).
+        let artifact_factory = self
+            .artifact_factory
+            .as_ref()
+            .expect("NullPointerException: Hints.artifactFactory");
+        hints
+            .iter()
+            .map(|hint| {
+                artifact_factory.get_source_artifact(&source_root.relativize(hint), source_root)
+            })
+            .collect()
     }
 
     // Java: com/google/devtools/build/lib/includescanning/IncludeParser.java:454 Hints.getHintedInclusions
-    fn get_hinted_inclusions(&self, _path: &Artifact) -> Vec<Inclusion> {
+    fn get_hinted_inclusions(&self, path: &Artifact) -> Vec<Inclusion> {
+        let path_string = path.get_exec_path_string();
+        // Delay creation until we know we need one. Use a LinkedHashSet to make sure that the
+        // results are sorted with a stable order and unique.
+        let mut hints: indexmap::IndexSet<Inclusion> = indexmap::IndexSet::new();
         for rule in &self.rules {
             if rule.rule_type != RuleType::IncludeAngle && rule.rule_type != RuleType::IncludeQuote
             {
                 continue;
             }
-            blaze_util::unported!(
-                "IncludeParser.Hints.getHintedInclusions",
-                "include hints rules (Bazel never reads an INCLUDE_HINTS file)"
-            );
+            if !rule.pattern.matches(path_string) {
+                continue;
+            }
+            hints.insert(Inclusion::create(
+                &rule.find_root,
+                if rule.rule_type == RuleType::IncludeQuote {
+                    Kind::Quote
+                } else {
+                    Kind::Angle
+                },
+            ));
         }
-        Vec::new()
+        hints.into_iter().collect()
     }
+}
+
+/// `SyscallCache` as `UnixGlob.FilesystemOps` (Java's `SyscallCache extends FilesystemOps`): its
+/// `statIfFound(path)` follows symlinks (`SyscallCache.java:61`), its `readdir` does not.
+struct SyscallCacheFilesystemOps(std::sync::Arc<dyn blaze_vfs::syscall_cache::SyscallCache>);
+
+impl blaze_packages::build::unix_glob::FilesystemOps for SyscallCacheFilesystemOps {
+    fn stat_if_found(
+        &self,
+        path: &blaze_vfs::Path,
+    ) -> std::io::Result<Option<blaze_vfs::FileStatus>> {
+        self.0.stat_if_found(path, blaze_vfs::Symlinks::Follow)
+    }
+
+    fn readdir(&self, path: &blaze_vfs::Path) -> std::io::Result<Vec<blaze_vfs::Dirent>> {
+        self.0.readdir(path)
+    }
+}
+
+/// `CharStreams.readLines`: the lines of `text`, each ending at `\n`, `\r\n` or `\r` (without
+/// it); no empty last line after a final terminator.
+fn java_read_lines(text: &str) -> Vec<&str> {
+    let mut lines = Vec::new();
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\n' => {
+                lines.push(&text[start..i]);
+                start = i + 1;
+            }
+            b'\r' => {
+                lines.push(&text[start..i]);
+                if i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
+                    i += 1;
+                }
+                start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    if start < bytes.len() {
+        lines.push(&text[start..]);
+    }
+    lines
 }
 
 /// The format of the #include in the source file -- quoted, angle bracket, etc.
@@ -651,8 +983,177 @@ fn file_system_supports_input_discovery(ctx: &dyn ActionExecutionContext) -> boo
 mod tests {
     use super::*;
 
+    // Include hints. Java has no unit test that feeds hint rules (no build reaches them at the
+    // pin, see `Rule`); these check the ported Java directly.
+    mod hints {
+        use super::*;
+        use blaze_actions::actions::artifact_factory::ArtifactFactory;
+        use blaze_actions::{ArtifactOwner, ArtifactRoot};
+        use blaze_vfs::{DigestHashFunction, FileSystemExt, Root, UnixFileSystem};
+        use std::io::Write;
+
+        /// A temporary directory with `files` (relative path, contents) written under it.
+        fn temp_dir(name: &str, files: &[(&str, &str)]) -> blaze_vfs::Path {
+            let fs = UnixFileSystem::create(DigestHashFunction::Sha256);
+            let dir = fs
+                .get_path(std::env::temp_dir().to_str().expect("utf-8 temp dir"))
+                .get_relative_str(&format!("blaze_rules_hints_{}_{name}", std::process::id()));
+            let _ = dir.delete_tree();
+            for (path, contents) in files {
+                let file = dir.get_relative_str(path);
+                file.get_parent_directory()
+                    .expect("parent")
+                    .create_directory_and_parents()
+                    .expect("mkdir");
+                file.get_output_stream()
+                    .expect("open")
+                    .write_all(contents.as_bytes())
+                    .expect("write");
+            }
+            dir
+        }
+
+        fn rules(name: &str, text: &str) -> Result<HintsRules, String> {
+            let dir = temp_dir(name, &[("INCLUDE_HINTS", text)]);
+            let result = Hints::get_rules(&dir.get_relative_str("INCLUDE_HINTS"));
+            let _ = dir.delete_tree();
+            result
+        }
+
+        fn strings(rules: &HintsRules) -> Vec<String> {
+            rules.rules.iter().map(|r| r.to_string()).collect()
+        }
+
+        // Java: com/google/devtools/build/lib/includescanning/IncludeParser.java:211 Hints.getRules
+        #[test]
+        fn get_rules_reads_rules_and_skips_comments() {
+            let rules = rules(
+                "read",
+                "# a comment\n\n  include_quote  third_party/foo/.*\\.h  bar.h\r\n\
+                 FILE third_party/(.*)\\.cc third_party/\\1_hdrs *.h\rpath third_party/x y z",
+            )
+            .expect("rules");
+            assert_eq!(
+                strings(&rules),
+                [
+                    "INCLUDE_QUOTE ^third_party/foo/.*\\.h$ bar.h null",
+                    "FILE ^third_party/(.*)\\.cc$ third_party/$1_hdrs *.h",
+                    "PATH ^third_party/x$ y z",
+                ]
+            );
+        }
+
+        #[test]
+        fn get_rules_errors() {
+            assert_eq!(
+                rules("malformed", "file third_party/x").unwrap_err(),
+                "Malformed hint line: file third_party/x"
+            );
+            assert_eq!(
+                rules("illegal", "file src/x a b").unwrap_err(),
+                "Illegal hint regex on: file src/x a b\nsrc/x does not match only paths in \
+                 third_party/"
+            );
+            assert_eq!(
+                rules("type", "bogus third_party/x a b").unwrap_err(),
+                "Invalid type on: bogus third_party/x a b\n  No enum constant \
+                 com.google.devtools.build.lib.includescanning.IncludeParser.Rule.Type.BOGUS"
+            );
+            // Three columns are only for INCLUDE_QUOTE and INCLUDE_ANGLE:
+            // checkArgument(..., this) with the rule's toString.
+            assert_eq!(
+                rules("three", "file third_party/x a").unwrap_err(),
+                "Invalid type on: file third_party/x a\n  FILE ^third_party/x$ a null"
+            );
+            assert!(
+                rules("regex", "file third_party/( a b")
+                    .unwrap_err()
+                    .starts_with("Malformed hint regex on: file third_party/( a b\n  ")
+            );
+        }
+
+        fn source_artifact(root: &blaze_vfs::Path, exec_path: &str) -> Artifact {
+            Artifact::new_source_artifact(
+                ArtifactRoot::as_source_root(Root::from_path(root.clone())),
+                PathFragment::create(exec_path),
+                ArtifactOwner::NullOwner,
+            )
+        }
+
+        // Java: com/google/devtools/build/lib/includescanning/IncludeParser.java:454 Hints.getHintedInclusions
+        #[test]
+        fn include_rules_add_inclusions_of_their_kind_once() {
+            let hints = Hints::new(
+                rules(
+                    "include",
+                    "include_quote third_party/foo/.*\\.h bar.h\n\
+                     include_angle third_party/foo/a\\.h sys/baz.h\n\
+                     include_quote third_party/foo/.* bar.h\n\
+                     include_quote third_party/other/.* other.h",
+                )
+                .expect("rules"),
+                None,
+            );
+            let root = temp_dir("include_root", &[]);
+            let inclusions =
+                hints.get_hinted_inclusions(&source_artifact(&root, "third_party/foo/a.h"));
+            assert_eq!(
+                inclusions,
+                [
+                    Inclusion::create("bar.h", Kind::Quote),
+                    Inclusion::create("sys/baz.h", Kind::Angle),
+                ]
+            );
+        }
+
+        // Java: com/google/devtools/build/lib/includescanning/IncludeParser.java:396 Hints.getHintedInclusionsLegacy
+        #[test]
+        fn file_rules_glob_below_the_substituted_root() {
+            let root = temp_dir(
+                "file",
+                &[
+                    ("third_party/a_hdrs/y.h", ""),
+                    ("third_party/a_hdrs/x.h", ""),
+                    ("third_party/a_hdrs/z.txt", ""),
+                    ("third_party/a.cc", ""),
+                ],
+            );
+            let hints = Hints::new(
+                rules(
+                    "file_rules",
+                    "file third_party/(.*)\\.cc third_party/\\1_hdrs *.h\n\
+                     file third_party/(.*)\\.cc src/\\1 *.h",
+                )
+                .expect("rules"),
+                Some(std::sync::Arc::new(ArtifactFactory::new(
+                    root.get_relative_str("execroot_parent"),
+                    "bazel-out",
+                ))),
+            );
+            let cache = blaze_vfs::syscall_cache::no_cache();
+            let source = source_artifact(&root, "third_party/a.cc");
+            let hinted: Vec<String> = hints
+                .get_file_level_hinted_inclusions_legacy(&source, &cache)
+                .iter()
+                .map(|a| a.get_exec_path_string().to_owned())
+                .collect();
+            // Sorted by path; the second rule's root does not start with third_party/ (a log line).
+            assert_eq!(hinted, ["third_party/a_hdrs/x.h", "third_party/a_hdrs/y.h"]);
+            // Outside ALLOWED_PREFIX nothing is looked up.
+            assert!(
+                hints
+                    .get_file_level_hinted_inclusions_legacy(
+                        &source_artifact(&root, "src/a.cc"),
+                        &cache
+                    )
+                    .is_empty()
+            );
+            let _ = root.delete_tree();
+        }
+    }
+
     fn parser() -> IncludeParser {
-        IncludeParser::new(Some(Hints::new(HintsRules::empty())))
+        IncludeParser::new(Some(Hints::new(HintsRules::empty(), None)))
     }
 
     fn inc(name: &str, kind: Kind) -> Option<Inclusion> {

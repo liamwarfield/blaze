@@ -787,13 +787,6 @@ pub fn rule_configured_target_base(rule_context: &RuleContext) -> ConfiguredTarg
     }
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    #[ignore = "needs a RuleContext over a loaded rule (RuleConfiguredTargetBuilderTest)"]
-    fn build_adds_file_and_files_to_run_providers() {}
-}
-
 /// The `RuleContext`-based helpers of `analysis/Allowlist.java`.
 pub mod allowlist {
     use blaze_cmdline::Label;

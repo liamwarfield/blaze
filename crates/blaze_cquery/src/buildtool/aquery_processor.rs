@@ -466,6 +466,11 @@ pub struct DumpSkyframeStateAfterBuild {
     pub output_base: blaze_vfs::Path,
     /// `besOptions.streamingLogFileUploads` (`--experimental_stream_log_file_uploads`).
     pub streaming_log_file_uploads: bool,
+    /// `runtime.getBuildEventArtifactUploaderFactoryMap().select(besOptions.buildEventUploadStrategy)
+    /// .create(env).startUpload(LocalFileType.PERFORMANCE_LOG, /* inputSupplier= */ null)`, made
+    /// by the command, which has the uploader factories.
+    pub start_streaming_upload:
+        Box<dyn Fn() -> blaze_bep::buildeventstream::artifact_uploader::UploadContext>,
 }
 
 // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:834 BuildTool.getDefaultOutputFileName
@@ -488,39 +493,64 @@ impl blaze_sky_top::build_tool::AqueryDumpAfterBuild for DumpSkyframeStateAfterB
         format: &str,
         output_file_path_fragment: Option<&blaze_vfs::PathFragment>,
     ) -> Result<(), String> {
-        let local_output_file_path = match output_file_path_fragment {
+        // UploadContext streamingContext = null; Path localOutputFilePath = null;
+        let mut streaming_context: Option<
+            blaze_bep::buildeventstream::artifact_uploader::UploadContext,
+        > = None;
+        let local_output_file_path: Option<blaze_vfs::Path> = match output_file_path_fragment {
             None => {
                 let output_file_name = get_default_output_file_name(format);
                 if self.streaming_log_file_uploads {
-                    blaze_util::unported!(
-                        "BuildTool.dumpSkyframeStateAfterBuild",
-                        "--experimental_stream_log_file_uploads (BuildEventArtifactUploader \
-                         streaming of {})",
-                        output_file_name
-                    );
+                    streaming_context = Some((self.start_streaming_upload)());
+                    None
+                } else {
+                    Some(self.output_base.get_relative_str(output_file_name))
                 }
-                self.output_base.get_relative_str(output_file_name)
             }
-            Some(fragment) => self.output_base.get_relative(fragment),
+            Some(fragment) => Some(self.output_base.get_relative(fragment)),
         };
 
-        self.reporter.handle(&blaze_events::Event::info(format!(
-            "Writing aquery dump to {local_output_file_path}"
-        )));
-        // PORT: getReporter().post(new StartingAqueryDumpAfterBuildEvent(localOutputFilePath,
-        // outputFileName)) is not posted: no module of Bazel subscribes to it.
+        match &local_output_file_path {
+            Some(path) => self.reporter.handle(&blaze_events::Event::info(format!(
+                "Writing aquery dump to {path}"
+            ))),
+            None => self
+                .reporter
+                .handle(&blaze_events::Event::info("Streaming aquery dump.")),
+        }
+        // PORT: getReporter().post(new StartingAqueryDumpAfterBuildEvent(...)) is not posted: no
+        // module of Bazel subscribes to it.
 
-        // initOutputStream(streamingContext, localOutputFilePath)
+        // initOutputStream(streamingContext, localOutputFilePath): the upload's stream, or the
+        // file's.
         // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:844 BuildTool.initOutputStream
-        let output_stream = match local_output_file_path.get_output_stream() {
-            Ok(s) => s,
-            Err(e) => blaze_util::unported!(
-                "BuildTool.dumpSkyframeStateAfterBuild",
-                "PostExecutionDumpException(IOException) message for {}: {}",
-                local_output_file_path,
-                e
-            ),
-        };
+        let output_stream: Box<dyn std::io::Write> =
+            match (streaming_context, &local_output_file_path) {
+                (Some(context), _) => context.output_stream,
+                (None, Some(local_output_file_path)) => {
+                    match local_output_file_path.get_output_stream() {
+                        Ok(s) => s,
+                        // The file system's error already carries FileOutputStream's message,
+                        // `<path> (<strerror>)` (blaze_vfs `posix_error`); a raw OS error is formatted so.
+                        // `catch (IOException e) { throw new PostExecutionDumpException(e); }` takes the
+                        // cause's `toString()` as its message. Oracle: "java.io.FileNotFoundException:
+                        // <output base>/nodir/x.proto (No such file or directory)", "... (Is a directory)"
+                        // (`~/.cache/blaze/work/query-6/starlark-file/aquery-dump.sh`).
+                        // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:578 BuildTool.buildTargets
+                        Err(e) => {
+                            let message = match e.raw_os_error() {
+                                Some(errno) => format!(
+                                    "{local_output_file_path} ({})",
+                                    blaze_shell::java_process::strerror(errno)
+                                ),
+                                None => e.to_string(),
+                            };
+                            return Err(format!("java.io.FileNotFoundException: {message}"));
+                        }
+                    }
+                }
+                (None, None) => unreachable!("no streaming context means a local file"),
+            };
         let output: OutputStream = std::rc::Rc::new(std::cell::RefCell::new(
             std::io::BufWriter::new(output_stream),
         ));
@@ -562,13 +592,28 @@ impl blaze_sky_top::build_tool::AqueryDumpAfterBuild for DumpSkyframeStateAfterB
             Ok(())
         })();
         let flushed = output.borrow_mut().flush();
+        // catch (CommandLineExpansionException | IOException | TemplateExpansionException e)
+        // { throw new PostExecutionDumpException(e); }: the message is the cause's toString().
+        // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:577 BuildTool.buildTargets
         match result.and(flushed.map_err(ActionGraphDumpError::Io)) {
             Ok(()) => Ok(()),
-            Err(e) => blaze_util::unported!(
-                "BuildTool.dumpSkyframeStateAfterBuild",
-                "PostExecutionDumpException(e) message (Throwable.toString of the cause): {}",
-                e
+            Err(ActionGraphDumpError::CommandLineExpansion(message)) => Err(format!(
+                "com.google.devtools.build.lib.actions.CommandLineExpansionException: {message}"
+            )),
+            Err(ActionGraphDumpError::TemplateExpansion(_)) => Err(
+                "com.google.devtools.build.lib.analysis.actions.TemplateExpansionException: \
+                 Failed to expand template"
+                    .to_owned(),
             ),
+            // Throwable.toString: the class name, then ": " and the message when there is one.
+            Err(ActionGraphDumpError::Io(e)) => {
+                Err(blaze_shell::java_process::java_io_exception_to_string(&e))
+            }
+            // dumpSkyframeState rethrows an interruption unchecked; nothing catches it.
+            // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:656 SequencedSkyframeExecutor.dumpSkyframeState
+            Err(ActionGraphDumpError::Interrupted) => {
+                panic!("IllegalStateException: No interruption in sequenced evaluation")
+            }
         }
     }
 }

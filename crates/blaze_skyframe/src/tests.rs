@@ -2230,6 +2230,7 @@ impl MemoizingTester {
 }
 
 mod build_reusing_test;
+mod deferring_lookup_test;
 mod eager_invalidator_test;
 mod engine_test;
 mod graph_test;

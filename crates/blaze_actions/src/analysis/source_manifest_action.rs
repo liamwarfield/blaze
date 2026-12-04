@@ -7,8 +7,8 @@ use std::sync::{Arc, OnceLock};
 
 use blaze_collect::{NestedSet, NestedSetBuilder, Order};
 use blaze_events::{Event, EventKind};
+use blaze_util::Fingerprint;
 use blaze_util::string_encoding::latin1_encode_lossy;
-use blaze_util::{Fingerprint, unported};
 use blaze_vfs::PathFragment;
 use indexmap::IndexMap;
 
@@ -518,17 +518,53 @@ impl Action for SourceManifestAction {
 
 impl AbstractFileWriteAction for SourceManifestAction {
     // Java: com/google/devtools/build/lib/analysis/SourceManifestAction.java:233 SourceManifestAction.newDeterministicWriter
-    // PORT: needs the ActionExecutionContext (event handler, input metadata provider): wave W6.
-    // [`SourceManifestAction::compute_execution_runfiles_inputs`] holds the context-free part.
     fn new_deterministic_writer(
         &self,
+        ctx: Option<
+            &dyn crate::analysis::actions::abstract_file_write_action::FileWriteExecutionContext,
+        >,
     ) -> Result<Box<dyn DeterministicWriter + '_>, NewDeterministicWriterError> {
-        unported!("SourceManifestAction.newDeterministicWriter")
+        // Java dereferences `ctx` (`ctx.getEventHandler()`).
+        let ctx = ctx.expect("NullPointerException: ActionExecutionContext");
+        let inputs = self.compute_execution_runfiles_inputs();
+        // eventHandler.replayOn(ctx.getEventHandler())
+        for event in &inputs.events {
+            ctx.get_event_handler().handle(event);
+        }
+        if inputs.seen_nested_runfiles_tree {
+            // Java: `throw new UserExecException(failureDetail)` with this message and
+            // `Analysis.Code.INVALID_RUNFILES_TREE`; the caller that turns the error into an
+            // `ExecException` (blaze_exec) sets the code.
+            return Err(NewDeterministicWriterError::Exec(
+                INVALID_RUNFILES_TREE_MESSAGE.to_owned(),
+            ));
+        }
+        Ok(Box::new(SourceManifestWriter {
+            action: self,
+            runfiles_inputs: inputs.runfiles_inputs,
+        }))
     }
 
     // Java: com/google/devtools/build/lib/analysis/SourceManifestAction.java:258 SourceManifestAction.isRemotable
     fn is_remotable(&self) -> bool {
         self.is_remotable_impl()
+    }
+}
+
+/// The writer of [`SourceManifestAction::new_deterministic_writer`].
+struct SourceManifestWriter<'a> {
+    action: &'a SourceManifestAction,
+    runfiles_inputs: RunfilesMapping,
+}
+
+impl DeterministicWriter for SourceManifestWriter<'_> {
+    // Java: com/google/devtools/build/lib/analysis/SourceManifestAction.java:284 SourceManifestAction.newDeterministicWriter (lambda)
+    // PORT: Java's `writeFile(out, runfilesInputs, ctx.getInputMetadataProvider())` reads the
+    // targets of unresolved symlink artifacts from their metadata; `write_file` reads them from
+    // the file system, which for local execution holds the target the metadata was computed
+    // from.
+    fn write_to(&self, out: &mut dyn Write) -> io::Result<()> {
+        self.action.write_file(out, &self.runfiles_inputs)
     }
 }
 

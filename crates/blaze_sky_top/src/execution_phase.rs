@@ -89,11 +89,13 @@ impl ExecutionState {
     pub fn prepare_for_execution_phase(
         &self,
         reporter: &dyn ExtendedEventHandler,
-        detect_modified_output_files: &dyn Fn(),
+        executor_created: &dyn Fn(),
+        detect_modified_output_files: &dyn Fn(&blaze_vfs::ModifiedFileSet),
     ) -> Result<(), String> {
         self.prepared.prepare_for_execution_phase(
             &self.config,
             reporter,
+            executor_created,
             detect_modified_output_files,
         )?;
         // Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:1044 CommandEnvironment.getFileCache

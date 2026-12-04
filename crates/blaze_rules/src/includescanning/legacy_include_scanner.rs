@@ -628,12 +628,14 @@ impl IncludeVisitor<'_> {
         // Process include hints
         let scanner = self.scanner;
         if let Some(hints) = scanner.parser.get_hints() {
+            // Hints.syscallCache: the executor's cache, as the context has it (see Hints::new).
+            let syscall_cache = self.action_execution_context.get_syscall_cache();
             // Follow "path" hints.
             self.process_bulk_async(path_hints, includes);
             // Follow "file" hints for the primary sources.
             for source in sources {
                 self.process_file_level_hints_async(
-                    &hints.get_file_level_hinted_inclusions_legacy(source),
+                    &hints.get_file_level_hinted_inclusions_legacy(source, &syscall_cache),
                     includes,
                 );
             }
@@ -645,7 +647,7 @@ impl IncludeVisitor<'_> {
                 let mut adjacent: IndexSet<Artifact> = IndexSet::new();
                 for include in &frontier {
                     self.process_file_level_hints_async(
-                        &hints.get_file_level_hinted_inclusions_legacy(include),
+                        &hints.get_file_level_hinted_inclusions_legacy(include, &syscall_cache),
                         &mut adjacent,
                     );
                 }

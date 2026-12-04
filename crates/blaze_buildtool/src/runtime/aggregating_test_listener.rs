@@ -12,7 +12,7 @@ use blaze_optdefs::command::execution_options::ExecutionOptions;
 use blaze_optdefs::command::test_summary_options::TestSummaryOptions;
 use blaze_protos::blaze::BlazeTestStatus;
 use blaze_protos::failure_details::{self, FailureDetail, failure_detail::Category};
-use blaze_util::{check_state, unported};
+use blaze_util::check_state;
 use parking_lot::Mutex;
 
 use super::terminal_test_result_notifier::TestResultNotifier;
@@ -166,11 +166,9 @@ impl AggregatingTestListener {
         // actual target.
         let mut aggregators = self.aggregators.lock();
         aggregators.entry(as_key(target)).or_insert_with(|| {
-            if is_alias(target) {
-                unported!("ConfiguredTarget.getActual");
-            }
             Arc::new(TestResultAggregator::new(
-                target.clone(), // In case target is an alias.
+                // target.getActual(): in case target is an alias.
+                target.get_actual().unwrap_or_else(|| target.clone()),
                 build_configuration_value,
                 self.new_policy(),
                 is_skipped,

@@ -515,13 +515,20 @@ fn sky_key_java_hash_code(key: &SkyKey) -> i32 {
     if let Some(k) = key.downcast::<ConfiguredTargetKey>() {
         return java_hash_code_of_configured_target_key(k);
     }
-    if let Some(k) = key.downcast::<AspectKey>() {
-        return aspect_key_java_hash_code(k, &java_class_identity_hash_code);
-    }
-    blaze_util::unported!(
-        "SkyKey.hashCode",
-        "Java hash code of the query node key {:?}",
+    let aspect_key = key.downcast::<AspectKey>();
+    // PORT: Java hashes the `ActionLookupKey` of a `CqueryNode` (`getLookupKey()`), whose only
+    // implementations are `ConfiguredTarget` (its `ConfiguredTargetKey`) and `AspectKey` (itself),
+    // so no other key reaches `hashCode()` here. Blaze's query sets are keyed by a dynamic
+    // `SkyKey` (made by `lookup_key_to_sky_key` from that lookup key), so its type is checked.
+    // Java: com/google/devtools/build/lib/query2/common/CqueryNode.java:33 CqueryNode.getLookupKey
+    blaze_util::check_state!(
+        aspect_key.is_some(),
+        "the key of a query node is neither a ConfiguredTargetKey nor an AspectKey: {:?}",
         key
+    );
+    aspect_key_java_hash_code(
+        aspect_key.expect("checked above"),
+        &java_class_identity_hash_code,
     )
 }
 
@@ -665,96 +672,71 @@ pub fn delegating_walkable_graph_map_order<K: PartialEq, V>(
 /// the elements whose Java hash code is known (`Some`). The other elements only count for the
 /// growth of the table.
 ///
-/// When every hash code is known, this is the shared port of `HashMap`
-/// (`blaze_util::java_hash_map`, tree bins included; the keys are of classes that are not
-/// `Comparable`). Otherwise `HashMap.resize` keeps the relative order of the nodes of a bin and
-/// `putVal` appends, so the iteration order is the insertion order stably sorted by the bin
-/// index in the final table, whose length depends only on the number of elements, unless a bin
-/// reaches 9 nodes (`treeifyBin`). Whether that happens depends on the unknown hash codes, so
-/// this fails loudly as soon as the elements of unknown hash code could make a bin that long.
+/// The shared port of `HashMap` (`blaze_util::java_hash_map`, tree bins included; the keys are
+/// of classes that are not `Comparable`). An element of unknown hash code is a
+/// `count_unplaced_put`: it does not change the relative order of the known ones unless a bin
+/// could reach 9 nodes with it, where the shared table fails loudly (review 2026-12-03 ports-52a,
+/// HM-2).
 // Java (JDK): java/util/HashMap.java HashMap.putVal
 fn java_hash_set_order_of_known<K: PartialEq + Clone + std::fmt::Debug>(
     elements: Vec<(K, Option<i32>)>,
     class_name: &impl Fn(&K) -> &'static str,
 ) -> Vec<K> {
-    if elements.iter().all(|(_, hash_code)| hash_code.is_some()) {
-        let mut distinct: Vec<(K, i32)> = Vec::new();
-        for (element, hash_code) in elements {
-            // HashSet.add: an element already present changes nothing.
-            if !distinct.iter().any(|(e, _)| *e == element) {
-                distinct.push((element, hash_code.expect("known")));
-            }
+    /// A key distinct by position, with its Java hash code and class name.
+    struct ClassIndexKey {
+        hash_code: i32,
+        class_name: &'static str,
+        index: usize,
+    }
+    impl PartialEq for ClassIndexKey {
+        fn eq(&self, other: &Self) -> bool {
+            self.index == other.index
         }
-        return blaze_util::java_hash_map::java_hash_map_order_distinct_with_class(
-            distinct.into_iter().map(|(e, h)| (h, class_name(&e), e)),
-        );
     }
-    const TREEIFY_THRESHOLD: usize = 8;
-    // HashMap.hash: (h = key.hashCode()) ^ (h >>> 16)
-    fn hash(h: i32) -> usize {
-        let h = h as u32;
-        (h ^ (h >> 16)) as usize
+    impl Eq for ClassIndexKey {}
+    impl blaze_util::java_hash_map::JavaHashKey for ClassIndexKey {
+        fn java_hash_code(&self) -> i32 {
+            self.hash_code
+        }
+        fn compare_comparable(&self, _other: &Self) -> Option<std::cmp::Ordering> {
+            None
+        }
+        fn java_class_name(&self) -> &str {
+            self.class_name
+        }
     }
-    let mut table_size: usize = 16;
-    let mut size: usize = 0;
-    let mut unknown: usize = 0;
     let mut seen: Vec<K> = Vec::new();
-    let mut known: Vec<(K, usize)> = Vec::new();
-    let mut bin_counts: Vec<usize> = vec![0; table_size];
+    let mut slots: Vec<Option<K>> = Vec::new();
+    let mut table: blaze_util::java_hash_map::JavaHashTable<ClassIndexKey, ()> =
+        blaze_util::java_hash_map::JavaHashTable::new();
     for (element, hash_code) in elements {
         // HashSet.add: an element already present changes nothing.
         if seen.contains(&element) {
             continue;
         }
+        seen.push(element.clone());
         match hash_code {
-            Some(h) => {
-                let h = hash(h);
-                let index = h & (table_size - 1);
-                bin_counts[index] += 1;
-                if bin_counts[index] + unknown > TREEIFY_THRESHOLD {
-                    blaze_util::unported!(
-                        "SkyKey.hashCode",
-                        "iteration order of a HashSet<SkyKey> in which {} keys share a bin with \
-                         possibly {} keys of unported hashCode (adding {:?})",
-                        bin_counts[index],
-                        unknown,
-                        element
-                    );
-                }
-                seen.push(element.clone());
-                known.push((element, h));
+            Some(hash_code) => {
+                let index = slots.len();
+                let class_name = class_name(&element);
+                slots.push(Some(element));
+                table.put(
+                    ClassIndexKey {
+                        hash_code,
+                        class_name,
+                        index,
+                    },
+                    (),
+                );
             }
-            None => {
-                unknown += 1;
-                if let Some(max) = bin_counts.iter().max()
-                    && max + unknown > TREEIFY_THRESHOLD
-                {
-                    blaze_util::unported!(
-                        "SkyKey.hashCode",
-                        "iteration order of a HashSet<SkyKey> with {} keys of unported hashCode \
-                         (adding {:?})",
-                        unknown,
-                        element
-                    );
-                }
-                seen.push(element);
-            }
-        }
-        // if (++size > threshold) resize();  (threshold is 0.75 * table length)
-        size += 1;
-        if size > table_size * 3 / 4 {
-            table_size *= 2;
-            bin_counts = vec![0; table_size];
-            for (_, h) in &known {
-                bin_counts[h & (table_size - 1)] += 1;
-            }
+            None => table.count_unplaced_put(),
         }
     }
-    let mut bins: Vec<Vec<K>> = (0..table_size).map(|_| Vec::new()).collect();
-    for (element, h) in known {
-        bins[h & (table_size - 1)].push(element);
-    }
-    bins.into_iter().flatten().collect()
+    let order: Vec<usize> = table.keys().map(|k| k.index).collect();
+    order
+        .into_iter()
+        .map(|i| slots[i].take().expect("each key once"))
+        .collect()
 }
 
 /// An `ActionLookupKey` with its Java `hashCode()` (the key type of the query sets).
@@ -3010,7 +2992,7 @@ mod tests {
     // A bin of 9 nodes makes java.util.HashMap resize or build a tree; whether the elements of
     // unknown hash code produce one cannot be told, so the order is refused.
     #[test]
-    #[should_panic(expected = "SkyKey.hashCode")]
+    #[should_panic(expected = "HashMap.TreeNode.putTreeVal")]
     fn java_hash_set_order_of_known_refuses_possible_tree_bins() {
         java_hash_set_order_of_known((0..9).map(|e: i32| (e, None)).collect(), &one_class);
     }

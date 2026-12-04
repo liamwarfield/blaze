@@ -11,7 +11,7 @@ pub mod transports;
 
 pub use artifact_uploader::{
     BuildEventArtifactUploader, JavaThrowable, LocalFilesArtifactUploader, PathConverterFuture,
-    PathConverterPromise, UploadFailure,
+    PathConverterPromise, UploadContext, UploadFailure,
 };
 pub use build_completing_event::{BuildCompletingEvent, BuildToolLogs, FetchEvent, LogFileEntry};
 pub use build_event::{

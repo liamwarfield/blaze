@@ -841,18 +841,29 @@ fn new_netty_channel_builder(
             // used (`DnsNameResolver`'s constructor drops it). The name's host and port are
             // connected to, the port defaulting as above.
             // Java: io/grpc/internal/DnsNameResolverProvider.java DnsNameResolverProvider.newNameResolver
+            // `Preconditions.checkNotNull(targetUri.getPath(), "targetPath")` (an opaque target
+            // such as `dns:host` has no path: NullPointerException("targetPath")), then
+            // `checkArgument(targetPath.startsWith("/"), "the path component (%s) of the target
+            // (%s) must start with '/'", ...)`. Thrown while the channel is built, they are the
+            // failure of the channel's connection (oracle: "WARNING: Remote Cache: Failed to
+            // connect to 'dns:foo': targetPath" and "... to 'dns://server': the path component ()
+            // of the target (dns://server) must start with '/'", the build going on locally).
             Some(_) => {
-                let path = blaze_repo_fetch::uri::JavaUri::create(target_url)
-                    .ok()
-                    .and_then(|uri| uri.get_path())
-                    .unwrap_or_default();
+                let uri = blaze_repo_fetch::uri::JavaUri::create(target_url).ok();
+                let Some(path) = uri.as_ref().and_then(|uri| uri.get_path()) else {
+                    return Err(failed_to_connect(target_url, "targetPath"));
+                };
                 match path.strip_prefix('/') {
                     Some(name) => name.to_string(),
-                    None => blaze_util::unported!(
-                        "DnsNameResolverProvider.newNameResolver (IllegalArgumentException: the path component of the target must start with '/')",
-                        "{}",
-                        target_url
-                    ),
+                    None => {
+                        return Err(failed_to_connect(
+                            target_url,
+                            format!(
+                                "the path component ({path}) of the target ({}) must start with '/'",
+                                uri.as_ref().map_or(target_url, |uri| uri.as_str())
+                            ),
+                        ));
+                    }
                 }
             }
             None => target_url.to_string(),
@@ -884,8 +895,8 @@ fn new_netty_channel_builder(
 /// build event service pass the `CredentialHelperCredentials` of `GoogleAuthUtils.newCredentials`
 /// (with the Google credentials as its fallback), whose asynchronous `getRequestMetadata` is the
 /// synchronous one (`Credentials.blockingGetToCallback`). `newGoogleCallCredentials`, the one
-/// path that would pass `GoogleCredentials` directly, has no caller in Bazel
-/// ([`new_google_call_credentials`] is `unported!`).
+/// path that would pass `GoogleCredentials` directly, has no caller in Bazel (ruled dead,
+/// 2026-12-04).
 // Java: io/grpc/auth/GoogleAuthLibraryCallCredentials.java GoogleAuthLibraryCallCredentials
 pub struct GoogleAuthLibraryCallCredentials {
     creds: Arc<dyn Credentials>,
@@ -915,23 +926,7 @@ impl CallCredentials for GoogleAuthLibraryCallCredentials {
     }
 }
 
-/// Create a new [`CallCredentials`] object from the authentication flags, or `None` if no flags
-/// are set.
-///
-/// Fails in case the credentials can't be constructed.
-// Java: com/google/devtools/build/lib/authandtls/GoogleAuthUtils.java:262 GoogleAuthUtils.newGoogleCallCredentials
-pub fn new_google_call_credentials(
-    _options: &AuthAndTLSOptions,
-) -> io::Result<Option<Arc<dyn CallCredentials>>> {
-    // No caller in Bazel at the pin. Here grpc-auth would get the Google credentials
-    // themselves, for which `GoogleAuthLibraryCallCredentials` checks the channel's security
-    // level and converts a service account without scopes to JWT access credentials; neither
-    // is ported.
-    blaze_util::unported!(
-        "GoogleAuthLibraryCallCredentials.<init>",
-        "GoogleCredentials passed to grpc-auth directly (requirePrivacy, JwtHelper.tryServiceAccountToJwt)"
-    )
-}
+// PORT: skipped, no caller at the pin (GoogleAuthUtils.java:262 newGoogleCallCredentials; ruled 2026-12-04)
 
 /// Create a new [`CallCredentialsProvider`] object from [`Credentials`] or return
 /// [`NO_CREDENTIALS`] if it is `None`.
@@ -1153,5 +1148,32 @@ pub fn new_credentials_from_netrc(
             netrc_file.get_path_string(),
             e.get_message()
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Not in the Java tests: a `dns:` target that grpc-java's `DnsNameResolverProvider` refuses
+    /// fails the channel with the texts the oracle prints (`--remote_cache=dns:foo`,
+    /// `--remote_cache=dns://server`: "WARNING: Remote Cache: Failed to connect to ...").
+    #[test]
+    fn dns_target_without_a_rooted_path_fails_as_grpc_java_fails() {
+        let message = |target: &str| {
+            new_netty_channel_builder(target, None, false)
+                .err()
+                .expect("refused")
+                .to_string()
+        };
+        assert_eq!(
+            message("dns:foo"),
+            "Failed to connect to 'dns:foo': targetPath"
+        );
+        assert_eq!(
+            message("dns://server"),
+            "Failed to connect to 'dns://server': the path component () of the target (dns://server) must start with '/'"
+        );
+        assert!(new_netty_channel_builder("dns:/127.0.0.1:1", None, false).is_ok());
     }
 }

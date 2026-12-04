@@ -423,8 +423,25 @@ impl CriticalPathComputer {
         for input in action.get_inputs().to_list().iter() {
             self.add_artifact_dependency(component, input, finish_time_nanos);
         }
-        // PORT: skipped, logging: the warning for a negative duration ("Negative duration time
-        // for [...]") goes to the server log.
+        // Duration.ofNanos(finish - start).compareTo(Duration.ofMillis(-5)) < 0: see the note in
+        // Clock.nanoTime about non increasing subsequent nanoTime calls.
+        if finish_time_nanos.wrapping_sub(start_time_nanos) < -5_000_000 {
+            // logger.atWarning().withStackTrace(StackSize.MEDIUM): the record carries Flogger's
+            // LogSiteStackTrace. PORT: its JVM frames have no Rust equivalent; the cause line
+            // is written without them.
+            blaze_util::server_logger::warning(
+                "com.google.devtools.build.lib.metrics.criticalpath.CriticalPathComputer",
+                "finalizeActionStat",
+                &format!(
+                    "Negative duration time for [{}] {} with start: {}, finish: {}.",
+                    action.get_mnemonic(),
+                    action.get_primary_output(),
+                    start_time_nanos,
+                    finish_time_nanos
+                ),
+                Some("com.google.common.flogger.LogSiteStackTrace: MEDIUM"),
+            );
+        }
         component.finish_action_execution(start_time_nanos, finish_time_nanos, finalize_reason);
         // maxCriticalPath.accumulateAndGet(component, SELECT_LONGER_COMPONENT)
         let mut max = self.max_critical_path.lock();

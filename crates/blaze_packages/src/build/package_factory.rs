@@ -117,7 +117,6 @@ impl PackageFactory {
 
     /// A builder for the package `package_id` (also used by PACKAGE to create empty packages
     /// in case of error before BUILD execution).
-    // PORT: the cpu-bound semaphore is not ported (single build per process).
     // Java: com/google/devtools/build/lib/packages/PackageFactory.java:215 PackageFactory.newPackageBuilder
     pub fn new_package_builder(
         &self,
@@ -128,11 +127,12 @@ impl PackageFactory {
         starlark_semantics: &StarlarkSemantics,
         repository_mapping: RepositoryMapping,
         main_repository_mapping: RepositoryMapping,
+        cpu_bound_semaphore: Option<Arc<blaze_util::semaphore::Semaphore>>,
         generator_map: Option<IndexMap<Location, String>>,
         config_setting_visibility_policy: Option<ConfigSettingVisibilityPolicy>,
         globber: Option<Arc<dyn Globber>>,
     ) -> TargetDefinitionContext {
-        Package::new_package_builder(
+        let mut builder = Package::new_package_builder(
             self.package_settings,
             package_id,
             filename,
@@ -152,7 +152,10 @@ impl PackageFactory {
             /* enable_name_conflict_checking= */ true,
             /* track_full_macro_information= */ true,
             self.package_validator.get_package_limits(),
-        )
+        );
+        // Java passes cpuBoundSemaphore to the builder's constructor.
+        builder.cpu_bound_semaphore = cpu_bound_semaphore;
+        builder
     }
 
     /// A builder for a package assembled from package pieces (lazy macro expansion).
@@ -163,6 +166,7 @@ impl PackageFactory {
         declarations: Arc<crate::package::PackageDeclarations>,
         starlark_semantics: &StarlarkSemantics,
         main_repository_mapping: RepositoryMapping,
+        cpu_bound_semaphore: Option<Arc<blaze_util::semaphore::Semaphore>>,
         generator_map: Option<IndexMap<Location, String>>,
         config_setting_visibility_policy: Option<ConfigSettingVisibilityPolicy>,
         globber: Option<Arc<dyn Globber>>,
@@ -171,7 +175,7 @@ impl PackageFactory {
         // PORT: Java passes configSettingVisibilityPolicy here but the metadata (from the BUILD
         // file piece) already carries it; Package.newPackageFromPackagePiecesBuilder ignores it.
         let _ = config_setting_visibility_policy;
-        TargetDefinitionContext::new_package_from_package_pieces_builder(
+        let mut builder = TargetDefinitionContext::new_package_from_package_pieces_builder(
             self.package_settings,
             metadata,
             declarations,
@@ -184,7 +188,10 @@ impl PackageFactory {
             /* track_full_macro_information= */ true,
             self.package_validator.get_package_limits(),
             build_file,
-        )
+        );
+        // Java passes cpuBoundSemaphore to the builder's constructor.
+        builder.cpu_bound_semaphore = cpu_bound_semaphore;
+        builder
     }
 
     /// A builder for the BUILD file piece of a package (lazy macro expansion).
@@ -198,11 +205,12 @@ impl PackageFactory {
         starlark_semantics: &StarlarkSemantics,
         repository_mapping: RepositoryMapping,
         main_repository_mapping: RepositoryMapping,
+        cpu_bound_semaphore: Option<Arc<blaze_util::semaphore::Semaphore>>,
         generator_map: Option<IndexMap<Location, String>>,
         config_setting_visibility_policy: Option<ConfigSettingVisibilityPolicy>,
         globber: Option<Arc<dyn Globber>>,
     ) -> TargetDefinitionContext {
-        TargetDefinitionContext::new_package_piece_for_build_file_builder(
+        let mut builder = TargetDefinitionContext::new_package_piece_for_build_file_builder(
             self.package_settings,
             package_piece_id,
             filename,
@@ -222,7 +230,10 @@ impl PackageFactory {
             /* enable_name_conflict_checking= */ true,
             /* track_full_macro_information= */ true,
             self.package_validator.get_package_limits(),
-        )
+        );
+        // Java passes cpuBoundSemaphore to the builder's constructor.
+        builder.cpu_bound_semaphore = cpu_bound_semaphore;
+        builder
     }
 
     /// A builder for the piece of one symbolic macro (lazy macro expansion).
@@ -235,9 +246,10 @@ impl PackageFactory {
         parent_identifier: crate::package::PackagePieceIdentifier,
         starlark_semantics: &StarlarkSemantics,
         main_repository_mapping: RepositoryMapping,
+        cpu_bound_semaphore: Option<Arc<blaze_util::semaphore::Semaphore>>,
         existing_rules_map_for_finalizer: Option<IndexMap<String, Arc<crate::target::Rule>>>,
     ) -> TargetDefinitionContext {
-        TargetDefinitionContext::new_package_piece_for_macro_builder(
+        let mut builder = TargetDefinitionContext::new_package_piece_for_macro_builder(
             metadata,
             declarations,
             macro_,
@@ -248,7 +260,10 @@ impl PackageFactory {
             /* track_full_macro_information= */ true,
             self.package_validator.get_package_limits(),
             existing_rules_map_for_finalizer,
-        )
+        );
+        // Java passes cpuBoundSemaphore to the builder's constructor.
+        builder.cpu_bound_semaphore = cpu_bound_semaphore;
+        builder
     }
 
     /// Enforces `--max_computation_steps` on a package piece. (Java does not run the package
@@ -355,7 +370,6 @@ impl PackageFactory {
     /// (Java `executeBuildFile`). Evaluation errors are recorded on the builder (an error event
     /// and "contains errors"), as in Java. `transitive_loads` and `transitive_bzl_digest` are
     /// what Java's `setLoads(loadedModules)` derives from the loaded modules.
-    // PORT: the cpu-bound semaphore is not ported (single build per process).
     // Java: com/google/devtools/build/lib/packages/PackageFactory.java:472 PackageFactory.executeBuildFile
     pub fn execute_build_file(
         &self,
@@ -391,20 +405,38 @@ impl PackageFactory {
             );
         }
 
-        let result = self.execute_build_file_impl(
-            ctx,
-            build_file_program,
-            globals,
-            loaded_modules,
-            transitive_loads,
-            transitive_bzl_digest,
-            opts,
-        );
+        let cpu_semaphore = with_builder(ctx, |b| b.get_cpu_bound_semaphore().cloned());
+        // try { cpuSemaphore.acquire(); executeBuildFileImpl(...); }
+        let result = match &cpu_semaphore {
+            Some(cpu_semaphore)
+                if cpu_semaphore
+                    .acquire(&blaze_shell::thread_interrupt::interrupted)
+                    .is_err() =>
+            {
+                Err(BuildFileInterrupted)
+            }
+            _ => self.execute_build_file_impl(
+                ctx,
+                build_file_program,
+                globals,
+                loaded_modules,
+                transitive_loads,
+                transitive_bzl_digest,
+                opts,
+            ),
+        };
         if let Some(globber) = &globber {
+            // catch (InterruptedException e) { globber.onInterrupt(); throw e; }
             if result.is_err() {
                 globber.on_interrupt();
             }
+            // finally { globber.onCompletion(); ...
             globber.on_completion();
+        }
+        // ... if (cpuSemaphore != null) cpuSemaphore.release(); } (also after an interrupted
+        // acquire, as Java's finally does).
+        if let Some(cpu_semaphore) = &cpu_semaphore {
+            cpu_semaphore.release();
         }
         result
     }

@@ -1,6 +1,8 @@
 //! Port of `com.google.devtools.build.lib.unix.UnixFileSystem` using `std` instead of JNI.
 //!
-//! Error messages follow the native layer (`unix_jni.cc` `PostException`): `<path> (<strerror>)`.
+//! Error messages follow the native layer (`unix_jni.cc` `POST_EXCEPTION_FROM_ERRNO` and
+//! `PostException`): `[unix_jni.cc:<line>] <path> (<strerror>)`; a `java.io` stream's open error
+//! has no prefix.
 //!
 //! Paths, directory entry names and symlink targets are Bazel's internal strings (one char per
 //! byte): each system call gets the path's bytes ([`os`], Java
@@ -65,7 +67,49 @@ const EEXIST: i32 = 17;
 const EINVAL: i32 = 22;
 const EISDIR: i32 = 21;
 
-/// Formats an OS error the way Bazel's JNI layer does: `<message> (<strerror>)`.
+/// The source line of each `POST_EXCEPTION_FROM_ERRNO` in `unix_jni.cc` at the pin: the native
+/// function's exception message starts with `[unix_jni.cc:<line>] ` (`FILE_BASENAME` and
+/// `__LINE__`).
+// Java: (native) src/main/native/unix_jni.cc:151 POST_EXCEPTION_FROM_ERRNO
+pub(crate) mod jni_line {
+    // Java: (native) src/main/native/unix_jni.cc:262 Java_com_google_devtools_build_lib_unix_NativePosixFiles_readlink
+    pub const READLINK: u32 = 262;
+    // Java: (native) src/main/native/unix_jni.cc:281 Java_com_google_devtools_build_lib_unix_NativePosixFiles_chmod
+    pub const CHMOD: u32 = 281;
+    /// `link_common`, of `symlink` and `link`.
+    // Java: (native) src/main/native/unix_jni.cc:297 link_common
+    pub const LINK_COMMON: u32 = 297;
+    /// `StatCommon`, of `stat` and `lstat`.
+    // Java: (native) src/main/native/unix_jni.cc:382 StatCommon
+    pub const STAT_COMMON: u32 = 382;
+    // Java: (native) src/main/native/unix_jni.cc:444 Java_com_google_devtools_build_lib_unix_NativePosixFiles_utimensat
+    pub const UTIMENSAT: u32 = 444;
+    // Java: (native) src/main/native/unix_jni.cc:471 Java_com_google_devtools_build_lib_unix_NativePosixFiles_mkdir
+    pub const MKDIR: u32 = 471;
+    /// `readdir`: `opendir` failed.
+    // Java: (native) src/main/native/unix_jni.cc:562 Java_com_google_devtools_build_lib_unix_NativePosixFiles_readdir
+    pub const READDIR_OPENDIR: u32 = 562;
+    /// `readdir`: `readdir` failed.
+    // Java: (native) src/main/native/unix_jni.cc:581 Java_com_google_devtools_build_lib_unix_NativePosixFiles_readdir
+    pub const READDIR_READDIR: u32 = 581;
+    // Java: (native) src/main/native/unix_jni.cc:638 Java_com_google_devtools_build_lib_unix_NativePosixFiles_rename
+    pub const RENAME: u32 = 638;
+    // Java: (native) src/main/native/unix_jni.cc:660 Java_com_google_devtools_build_lib_unix_NativePosixFiles_remove
+    pub const REMOVE: u32 = 660;
+    // Java: (native) src/main/native/unix_jni.cc:1041 getxattr_common
+    pub const GETXATTR_COMMON: u32 = 1041;
+}
+
+/// The error of a `NativePosixFiles` function: `POST_EXCEPTION_FROM_ERRNO` at `line` of
+/// `unix_jni.cc`, so `[unix_jni.cc:<line>] <message> (<strerror>)`.
+// Java: (native) src/main/native/unix_jni.cc:151 POST_EXCEPTION_FROM_ERRNO
+pub(crate) fn native_error(line: u32, message: &str, e: io::Error) -> io::Error {
+    posix_error(&format!("[unix_jni.cc:{line}] {message}"), e)
+}
+
+/// Formats an OS error the way Bazel's JNI layer does: `<message> (<strerror>)`. Without a
+/// `[unix_jni.cc:<line>] ` prefix it is also the text of `java.io`'s `FileNotFoundException`
+/// (`FileInputStream`, `FileOutputStream`: `<path> (<strerror>)`).
 // Java: (native) src/main/native/unix_jni.cc PostException
 pub(crate) fn posix_error(message: &str, e: io::Error) -> io::Error {
     let text = e.to_string();
@@ -174,7 +218,7 @@ impl UnixFileSystem {
             // getxattr() syscall is not supported by the underlying filesystem (it returned
             // ENOTSUP). Per method contract, treat this as ENODATA.
             Err(e) if e.raw_os_error() == Some(libc::ENOTSUP) => Ok(None),
-            Err(e) => Err(posix_error(path_name, e)),
+            Err(e) => Err(native_error(jni_line::GETXATTR_COMMON, path_name, e)),
             Ok(value) => Ok(value),
         }
     }
@@ -266,7 +310,7 @@ impl FileSystem for UnixFileSystem {
         {
             Ok(()) => return Ok(true), // successfully created
             Err(e) if e.raw_os_error() == Some(EEXIST) => {}
-            Err(e) => return Err(posix_error(path.get_path_string(), e)),
+            Err(e) => return Err(native_error(jni_line::MKDIR, path.get_path_string(), e)),
         }
         if self.is_directory(path, false) {
             Ok(false) // directory already existed
@@ -319,8 +363,24 @@ impl FileSystem for UnixFileSystem {
         match result {
             Ok(()) => Ok(true),
             Err(e) if is_not_found(&e) => Ok(false),
-            Err(e) => Err(posix_error(name, e)),
+            Err(e) => Err(native_error(jni_line::REMOVE, name, e)),
         }
+    }
+
+    // Java: com/google/devtools/build/lib/unix/UnixFileSystem.java:422 UnixFileSystem.deleteTreesBelow
+    fn delete_trees_below(&self, dir: &PathFragment) -> io::Result<()> {
+        if self.is_directory(dir, false) {
+            let start_time = Profiler::nano_time_maybe();
+            let result = crate::delete_trees_below::delete_trees_below(dir.get_path_string());
+            // finally: profiler.logSimpleTask(startTime, ProfilerTask.VFS_DELETE, dir.toString())
+            Profiler::instance().log_simple_task(
+                start_time,
+                ProfilerTask::VFS_DELETE,
+                dir.get_path_string(),
+            );
+            result?;
+        }
+        Ok(())
     }
 
     // Java: com/google/devtools/build/lib/unix/UnixFileSystem.java:356 UnixFileSystem.getLastModifiedTime
@@ -362,7 +422,11 @@ impl FileSystem for UnixFileSystem {
         // alive for the call.
         let rc = unsafe { libc::utimensat(libc::AT_FDCWD, c_name.as_ptr(), times.as_ptr(), 0) };
         if rc != 0 {
-            return Err(posix_error(name, io::Error::last_os_error()));
+            return Err(native_error(
+                jni_line::UTIMENSAT,
+                name,
+                io::Error::last_os_error(),
+            ));
         }
         Ok(())
     }
@@ -391,7 +455,7 @@ impl FileSystem for UnixFileSystem {
         // finally: profiler.logSimpleTask(startTime, ProfilerTask.VFS_STAT, name)
         Profiler::instance().log_simple_task(start_time, ProfilerTask::VFS_STAT, name);
         m.map(|m| FileStatus::from_metadata(&m))
-            .map_err(|e| posix_error(name, e))
+            .map_err(|e| native_error(jni_line::STAT_COMMON, name, e))
     }
 
     // Java: com/google/devtools/build/lib/unix/UnixFileSystem.java:164 UnixFileSystem.statIfFound
@@ -427,7 +491,7 @@ impl FileSystem for UnixFileSystem {
             os(target_fragment.get_safe_path_string()),
             os(link_path.get_path_string()),
         )
-        .map_err(|e| posix_error(link_path.get_path_string(), e))
+        .map_err(|e| native_error(jni_line::LINK_COMMON, link_path.get_path_string(), e))
     }
 
     // Java: com/google/devtools/build/lib/unix/UnixFileSystem.java:311 UnixFileSystem.readSymbolicLink
@@ -439,7 +503,7 @@ impl FileSystem for UnixFileSystem {
             Err(e) if e.raw_os_error() == Some(EINVAL) => {
                 Err(NotASymlinkException::new_error(path))
             }
-            Err(e) => Err(posix_error(name, e)),
+            Err(e) => Err(native_error(jni_line::READLINK, name, e)),
         }
     }
 
@@ -454,8 +518,10 @@ impl FileSystem for UnixFileSystem {
         let start_time = Profiler::nano_time_maybe();
         let result = (|| {
             let mut result = Vec::new();
-            for entry in fs::read_dir(os(name)).map_err(|e| posix_error(name, e))? {
-                let entry = entry.map_err(|e| posix_error(name, e))?;
+            for entry in fs::read_dir(os(name))
+                .map_err(|e| native_error(jni_line::READDIR_OPENDIR, name, e))?
+            {
+                let entry = entry.map_err(|e| native_error(jni_line::READDIR_READDIR, name, e))?;
                 result.push(from_os(&entry.file_name()));
             }
             Ok(result)
@@ -510,7 +576,7 @@ impl FileSystem for UnixFileSystem {
     fn chmod(&self, path: &PathFragment, mode: u32) -> io::Result<()> {
         let name = path.get_path_string();
         fs::set_permissions(os(name), fs::Permissions::from_mode(mode))
-            .map_err(|e| posix_error(name, e))
+            .map_err(|e| native_error(jni_line::CHMOD, name, e))
     }
 
     // Java: com/google/devtools/build/lib/vfs/DiskBackedFileSystem.java:64 DiskBackedFileSystem.getInputStream
@@ -547,7 +613,8 @@ impl FileSystem for UnixFileSystem {
             os(target_path.get_path_string()),
         )
         .map_err(|e| {
-            posix_error(
+            native_error(
+                jni_line::RENAME,
                 &format!(
                     "{} -> {}",
                     source_path.get_path_string(),
@@ -570,7 +637,7 @@ impl FileSystem for UnixFileSystem {
             os(original_path.get_path_string()),
             os(link_path.get_path_string()),
         )
-        .map_err(|e| posix_error(link_path.get_path_string(), e))
+        .map_err(|e| native_error(jni_line::LINK_COMMON, link_path.get_path_string(), e))
     }
 }
 
@@ -585,9 +652,15 @@ impl UnixFileSystem {
     ) -> io::Result<Vec<Dirent>> {
         let name = path.get_path_string();
         let mut result = Vec::new();
-        for entry in fs::read_dir(os(name)).map_err(|e| posix_error(name, e))? {
-            let entry = entry.map_err(|e| posix_error(name, e))?;
-            let file_type = entry.file_type().map_err(|e| posix_error(name, e))?;
+        for entry in
+            fs::read_dir(os(name)).map_err(|e| native_error(jni_line::READDIR_OPENDIR, name, e))?
+        {
+            let entry = entry.map_err(|e| native_error(jni_line::READDIR_READDIR, name, e))?;
+            // PORT: Java takes the type from the entry's d_type; std looks a DT_UNKNOWN entry up
+            // with lstat, whose error is reported as readdir's.
+            let file_type = entry
+                .file_type()
+                .map_err(|e| native_error(jni_line::READDIR_READDIR, name, e))?;
             let child = from_os(&entry.file_name());
             // std resolves an unknown d_type with lstat, so "UNKNOWN" here means special file.
             let native_type = if file_type.is_file() {
@@ -635,7 +708,7 @@ impl UnixFileSystem {
         match m {
             Ok(m) => Ok(Some(FileStatus::from_metadata(&m))),
             Err(e) => {
-                let e = posix_error(name, e);
+                let e = native_error(jni_line::STAT_COMMON, name, e);
                 if is_not_found(&e) { Ok(None) } else { Err(e) }
             }
         }

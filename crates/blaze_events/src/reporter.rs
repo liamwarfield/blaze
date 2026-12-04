@@ -3,7 +3,6 @@
 use std::io;
 use std::sync::{Arc, Weak};
 
-use blaze_util::unported;
 use parking_lot::{Mutex, RwLock};
 
 use crate::event::Event;
@@ -167,6 +166,11 @@ impl Reporter {
         self.error_with_cause(location, message, /* error= */ None);
     }
 
+    /// `error(location, message, error)`: the error event, then `error.printStackTrace` on
+    /// [`Reporter::get_out_err`]'s error stream.
+    ///
+    /// `error`'s `Display` is Java's `Throwable.toString()` (`<class>: <message>`), and its
+    /// `source()` chain is the `getCause()` chain.
     // Java: com/google/devtools/build/lib/events/Reporter.java:178 Reporter.error
     pub fn error_with_cause(
         &self,
@@ -175,10 +179,8 @@ impl Reporter {
         error: Option<&dyn std::error::Error>,
     ) {
         self.handle(&Event::error_at(location, message));
-        if error.is_some() {
-            // Java prints the Throwable's JVM stack trace to getOutErr().getErrorStream(); that
-            // text has no Rust equivalent yet.
-            unported!("Throwable.printStackTrace");
+        if let Some(error) = error {
+            print_stack_trace(error, self.get_out_err());
         }
     }
 
@@ -339,6 +341,23 @@ impl OutputStream for ReporterStream {
     }
 }
 
+/// `Throwable.printStackTrace(new PrintStream(out))`: the throwable's `toString()` line, then
+/// `Caused by: <toString>` for each cause, one `println` (one write) per line.
+///
+/// PORT: not applicable, 2026-12-04 (root's ruling): the `\tat <frame>` lines and the
+/// `... N more` lines of a JVM stack trace are not written; Rust errors carry no JVM frames.
+/// Rust errors have no suppressed exceptions, so no `Suppressed:` lines.
+// Java (JDK): java/lang/Throwable.java Throwable.printStackTrace
+fn print_stack_trace(error: &dyn std::error::Error, out_err: &OutErr) {
+    out_err.print_err_ln(&error.to_string());
+    // Throwable.printEnclosedStackTrace with the caption "Caused by: ".
+    let mut cause = error.source();
+    while let Some(c) = cause {
+        out_err.print_err_ln(&format!("Caused by: {c}"));
+        cause = c.source();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -375,6 +394,57 @@ mod tests {
         reporter.handle(&Event::warn_at(None, "ignore-me").with_tag(Some("good")));
 
         assert_eq!(vec![interesting], collector.iter().collect::<Vec<_>>());
+    }
+
+    /// `error(location, message, throwable)`: the error event, then the throwable's toString and
+    /// its causes as STDERR events, one per line, without JVM frames (root's ruling, 2026-12-04).
+    #[test]
+    fn error_with_cause_prints_the_cause_chain_without_frames() {
+        #[derive(Debug)]
+        struct Throwable(&'static str, Option<Box<Throwable>>);
+        impl std::fmt::Display for Throwable {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(self.0)
+            }
+        }
+        impl std::error::Error for Throwable {
+            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+                self.1.as_deref().map(|c| c as _)
+            }
+        }
+        let reporter = Reporter::new(None);
+        let collector = Arc::new(EventCollector::new());
+        reporter.add_handler(collector.clone());
+        let error = Throwable(
+            "java.io.IOException: outer",
+            Some(Box::new(Throwable(
+                "java.io.FileNotFoundException: /x (Permission denied)",
+                None,
+            ))),
+        );
+        reporter.error_with_cause(None, "Could not dump Starlark memory", Some(&error));
+        let got: Vec<(EventKind, String)> = collector
+            .iter()
+            .map(|e| (e.get_kind(), e.get_message().into_owned()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (
+                    EventKind::Error,
+                    "Could not dump Starlark memory".to_string()
+                ),
+                (
+                    EventKind::Stderr,
+                    "java.io.IOException: outer\n".to_string()
+                ),
+                (
+                    EventKind::Stderr,
+                    "Caused by: java.io.FileNotFoundException: /x (Permission denied)\n"
+                        .to_string()
+                ),
+            ]
+        );
     }
 
     // Java: src/test/java/com/google/devtools/build/lib/events/ReporterTest.java ReporterTest.reporterCollectsEvents

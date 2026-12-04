@@ -123,3 +123,23 @@ fn check() -> usize {
 fn mnemonic_check() {
     assert_eq!(check(), 9);
 }
+
+/// A mnemonic with chars outside Latin-1 (a Unicode string, e.g. from `json.decode`): Java tests
+/// each UTF-16 unit with `Character.isLetterOrDigit`, so a letter outside the BMP (two surrogate
+/// units) is rejected. Expected: the oracle's embedded JDK 25.0.2
+/// (`~/.cache/blaze/work/debugger-fix/letterdigit/Mn.java`).
+#[test]
+fn mnemonic_check_outside_latin1() {
+    for (mnemonic, valid) in [
+        ("A\u{3b1}", true),
+        ("A\u{663}", true),
+        ("A\u{1f600}", false),
+        ("A\u{b2}", false),
+        ("A\u{2163}", false),
+        ("A\u{4e2d}", true),
+        ("A\u{1d400}", false),
+        ("A\u{b85}", true),
+    ] {
+        assert_eq!(is_valid_mnemonic(mnemonic), valid, "{mnemonic:?}");
+    }
+}

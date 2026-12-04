@@ -93,6 +93,27 @@ struct TestModule {
     collector: Arc<EventCollector>,
     hooks: Arc<Mutex<Vec<BeforeCommandHook>>>,
     build_result_listener: Arc<Mutex<Option<Arc<BuildResultListener>>>>,
+    last_configuration: Arc<Mutex<Option<LastConfiguration>>>,
+}
+
+/// The top-level configuration of the last build (`runtimeWrapper.getConfiguration()`).
+type LastConfiguration =
+    Arc<blaze_build_config::build_configuration_value::BuildConfigurationValue>;
+
+/// Records the configuration of each build's `TopLevelConfigurationEvent` (Java's
+/// `BlazeRuntimeWrapper` takes it from the build's `BuildResult.getBuildConfiguration()`).
+// Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BlazeRuntimeWrapper.java:549 BlazeRuntimeWrapper.executeBuild
+struct LastConfigurationRecorder(Arc<Mutex<Option<LastConfiguration>>>);
+
+impl blaze_events::EventBus for LastConfigurationRecorder {
+    fn post(&self, event: Arc<dyn blaze_events::Postable>) {
+        if let Some(e) = blaze_sky_exec::events::downcast_event::<
+            blaze_sky_top::build_view::TopLevelConfigurationEvent,
+        >(&event)
+        {
+            *self.0.lock() = Some(e.configuration.clone());
+        }
+    }
 }
 
 impl BlazeModule for TestModule {
@@ -110,6 +131,10 @@ impl BlazeModule for TestModule {
         let listener = Arc::new(BuildResultListener::default());
         env.get_event_bus().register(listener.clone());
         *self.build_result_listener.lock() = Some(listener);
+        env.get_event_bus()
+            .register(Arc::new(LastConfigurationRecorder(
+                self.last_configuration.clone(),
+            )));
         let hooks: Vec<BeforeCommandHook> = self.hooks.lock().clone();
         for hook in hooks {
             hook(env);
@@ -132,6 +157,8 @@ pub struct BuildIntegrationTestCase {
     hooks: Arc<Mutex<Vec<BeforeCommandHook>>>,
     /// The `BuildResultListener` of the last command (see [`TestModule`]).
     build_result_listener: Arc<Mutex<Option<Arc<BuildResultListener>>>>,
+    /// The top-level configuration of the last build (see [`TestModule`]).
+    last_configuration: Arc<Mutex<Option<LastConfiguration>>>,
     /// The stdout and stderr of the last command.
     out_err: RecordingOutErr,
     last_result: Option<BlazeCommandResult>,
@@ -273,6 +300,7 @@ impl BuildIntegrationTestCase {
         let hooks: Arc<Mutex<Vec<BeforeCommandHook>>> = Arc::new(Mutex::new(Vec::new()));
         let build_result_listener: Arc<Mutex<Option<Arc<BuildResultListener>>>> =
             Arc::new(Mutex::new(None));
+        let last_configuration: Arc<Mutex<Option<LastConfiguration>>> = Arc::new(Mutex::new(None));
         let mut modules = blaze_runtime::bazel_modules::bazel_modules();
         // Java's `BuildIntegrationTestCase.getRuntimeBuilder` adds the repository module
         // (`AnalysisMock.getBazelRepositoryModule`) but not `BazelLockFileModule` (which only
@@ -286,6 +314,7 @@ impl BuildIntegrationTestCase {
             collector: collector.clone(),
             hooks: hooks.clone(),
             build_result_listener: build_result_listener.clone(),
+            last_configuration: last_configuration.clone(),
         }));
         let args = vec![
             format!("--install_base={}", install_base.display()),
@@ -315,6 +344,7 @@ impl BuildIntegrationTestCase {
             collector,
             hooks,
             build_result_listener,
+            last_configuration,
             out_err: RecordingOutErr::new(),
             last_result: None,
             _dir: dir,
@@ -596,20 +626,30 @@ impl BuildIntegrationTestCase {
     }
 
     /// `getArtifacts(target)`: the files to build of the target's configured target in the
-    /// configuration of the last build.
+    /// configuration of the last build (`getFilesToBuild(getConfiguredTarget(target))`).
     ///
     /// PORT: Java asks Skyframe for the configured target of `target` in
-    /// `getTargetConfiguration()` (the configuration of the last build's top-level targets);
-    /// here it is the configured target the last build analyzed for `target` (its
-    /// `BuildResultListener`), the same node for a top-level target.
+    /// `getTargetConfiguration()` (`getConfiguredTargetForTesting`, which evaluates it if it is
+    /// not in the graph); here it is the configured target the last build analyzed for `target`
+    /// (its `BuildResultListener`), and otherwise the value of the key of `target` in the last
+    /// build's top-level configuration in the graph the server kept (a target whose analysis
+    /// succeeded but which the build did not count as analyzed, e.g. for an action conflict).
+    /// A target in neither is not evaluated here: the test fails.
     // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:743 BuildIntegrationTestCase.getArtifacts
+    // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:784 BuildIntegrationTestCase.getConfiguredTarget
     pub fn get_artifacts(&self, target: &str) -> Vec<Artifact> {
         let configured_target = self
             .get_build_result_listener()
             .get_analyzed_targets()
             .into_iter()
             .find(|ct| ct.get_label().to_string() == target)
-            .unwrap_or_else(|| panic!("{target} was not analyzed by the last build"));
+            .or_else(|| self.get_configured_target_from_kept_graph(target))
+            .unwrap_or_else(|| {
+                panic!(
+                    "{target} was not analyzed by the last build and has no configured target in \
+                     its configuration in the kept graph"
+                )
+            });
         configured_target
             .get_provider::<FileProvider>()
             .expect("FileProvider")
@@ -617,6 +657,32 @@ impl BuildIntegrationTestCase {
             .to_list()
             .as_ref()
             .clone()
+    }
+
+    /// The configured target of `target` in the last build's top-level configuration, from the
+    /// graph the server kept.
+    fn get_configured_target_from_kept_graph(
+        &self,
+        target: &str,
+    ) -> Option<blaze_analysis::configured_target::ConfiguredTarget> {
+        let configuration_key = self.last_configuration.lock().as_ref()?.get_key();
+        let graph = self.get_kept_evaluator()?;
+        graph
+            .get_done_values()
+            .into_iter()
+            .find_map(|(key, value)| {
+                let ct_key =
+                    key.downcast::<blaze_analysis::configured_target_key::ConfiguredTargetKey>()?;
+                if ct_key.get_label().to_string() != target
+                    || ct_key.get_configuration_key() != Some(&configuration_key)
+                {
+                    return None;
+                }
+                value
+                    .downcast::<blaze_analysis::configured_target_value::ConfiguredTargetValue>()
+                    .ok()
+                    .map(|v| v.get_configured_target())
+            })
     }
 
     /// `getGeneratingAction(artifact)`: `getActionGraph().getGeneratingAction(artifact)`, the

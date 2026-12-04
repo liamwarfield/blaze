@@ -48,11 +48,11 @@ use crate::providers::default_info::{DefaultInfo, FrozenDefaultInfo};
 use crate::providers::file_provider::RunfilesProvider;
 use crate::providers::required_config_fragments_provider::RequiredConfigFragmentsProvider;
 use crate::providers::run_environment_info::RunEnvironmentInfo;
+use crate::rule::RuleContext;
 use crate::rule::rule_configured_target_builder::{
     RuleConfiguredTargetBuildError, RuleConfiguredTargetBuilder,
 };
 use crate::rule::rule_error_consumer::RuleErrorConsumer;
-use crate::rule::{RuleContext, RuleErrorException};
 
 /// What the Starlark branch of `ConfiguredTargetFactory.createRule` produces.
 pub struct StarlarkRuleOutcome {
@@ -104,7 +104,7 @@ pub fn build_rule(
         .take_payload::<AnalysisThreadPayload>()
         .expect("the analysis payload is only taken here");
     let rule_context: &mut RuleContext = cell.into_inner();
-    let evaluated = evaluated.map_err(CreateConfiguredTargetError::RuleError)?;
+    let evaluated = evaluated?;
 
     // Java registered each action as it was created; build them now that their Starlark values
     // are frozen, in the same order.
@@ -171,7 +171,7 @@ fn evaluate(
     thread: &ThreadContext,
     handle: RuleContextHandle,
     rule_class: &Arc<RuleClass>,
-) -> Result<Evaluated, RuleErrorException> {
+) -> Result<Evaluated, CreateConfiguredTargetError> {
     let opts = EvalOptions::default();
     Module::with_temp_heap(|module| {
         // PORT: Blaze-only (decision D7, amended 2026-11-26): the rule's providers and actions
@@ -219,7 +219,15 @@ fn evaluate(
                 .expect("ctx");
 
             // TODO(bazel-team): maybe merge with RuleConfiguredTargetBuilder?
-            let raw = eval_rule(handle, rule_class, ctx_value, &mut eval);
+            let raw = match eval_rule(handle, rule_class, ctx_value, &mut eval) {
+                Ok(raw) => raw,
+                Err(EvalRuleInterrupted) => {
+                    // The InterruptedException propagates out of createRule after its
+                    // `finally { ruleContext.close(); }`.
+                    ctx.close();
+                    return Err(CreateConfiguredTargetError::Interrupted);
+                }
+            };
             // TODO(b/268525292): isDefaultExecutableCreated is set to True when
             // ctx.outputs.executable is accessed in the implementation. This fragile mechanism
             // should be revised and removed
@@ -261,6 +269,10 @@ fn evaluate(
     })
 }
 
+/// `evalRule` threw `InterruptedException` (the implementation's evaluation was cancelled).
+#[derive(Debug)]
+pub(crate) struct EvalRuleInterrupted;
+
 /// Evaluates the rule's implementation function and returns what it returns (raw providers).
 ///
 /// If there were errors during the evaluation or the type of the returned object is obviously
@@ -274,7 +286,7 @@ pub(crate) fn eval_rule<'v>(
     rule_class: &RuleClass,
     starlark_rule_context: Value<'v>,
     eval: &mut Evaluator<'v, '_, '_>,
-) -> Option<Value<'v>> {
+) -> Result<Option<Value<'v>>, EvalRuleInterrupted> {
     // TODO(blaze-team): expect_failure attribute is special for all rule classes, but it should
     // be special only for analysis tests
     let expect_failure = match rule_context
@@ -297,6 +309,11 @@ pub(crate) fn eval_rule<'v>(
         Err(e) => {
             // An error occurred during the rule.implementation call
             let ex = EvalError::from_starlark(&e);
+            // Java catches only `Starlark.UncheckedEvalException | EvalException`: an
+            // InterruptedException (here a cancelled evaluation) propagates.
+            if ex.kind == blaze_starlark::error::EvalErrorKind::Cancelled {
+                return Err(EvalRuleInterrupted);
+            }
 
             // If the error was expected by an analysis test, return None, to produce an empty
             // target.
@@ -307,7 +324,7 @@ pub(crate) fn eval_rule<'v>(
                 let pattern = blaze_util::java_regex::Pattern::compile(&expect_failure, 0)
                     .unwrap_or_else(|e| panic!("PatternSyntaxException: {e}"));
                 if pattern.matches(&ex.message) {
-                    return Some(Value::new_none());
+                    return Ok(Some(Value::new_none()));
                 }
             }
 
@@ -319,13 +336,13 @@ pub(crate) fn eval_rule<'v>(
             rule_context
                 .borrow_mut()
                 .rule_error(&format!("\n{}", ex.message_with_stack()));
-            return None;
+            return Ok(None);
         }
     };
 
     // Errors already reported?
     if rule_context.borrow().has_errors() {
-        return None;
+        return Ok(None);
     }
 
     // Wrong result type?
@@ -334,7 +351,7 @@ pub(crate) fn eval_rule<'v>(
             "Rule should return a struct or a list, but got {}",
             providers_raw.get_type()
         ));
-        return None;
+        return Ok(None);
     }
 
     // Did the Starlark implementation function fail to fail as expected?
@@ -342,10 +359,10 @@ pub(crate) fn eval_rule<'v>(
         rule_context
             .borrow_mut()
             .rule_error(&format!("Expected failure not found: {expect_failure}"));
-        return None;
+        return Ok(None);
     }
 
-    Some(providers_raw)
+    Ok(Some(providers_raw))
 }
 
 /// The location of the rule class's implementation function (Java

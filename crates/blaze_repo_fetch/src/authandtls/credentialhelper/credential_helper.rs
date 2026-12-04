@@ -43,7 +43,11 @@ impl CredentialHelper {
         environment: &CredentialHelperEnvironment,
         uri: &JavaUri,
     ) -> Result<GetCredentialsResponse, IoException> {
-        // PORT: skipped, profiling (prof.profile(CREDENTIAL_HELPER, "calling credential helper")).
+        // try (SilentCloseable c = prof.profile(CREDENTIAL_HELPER, "calling credential helper"))
+        let _calling = blaze_util::profiler::Profiler::instance().profile(
+            blaze_util::profiler::ProfilerTask::CREDENTIAL_HELPER,
+            "calling credential helper",
+        );
         let path = self.path.get_path_string();
 
         let process = match self.spawn_subprocess(environment, &["get"]) {

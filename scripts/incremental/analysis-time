@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""Wall time of a cold `build --nobuild` on a corpus project, for two or more binaries.
+
+usage: scripts/incremental/analysis-time help
+       scripts/incremental/analysis-time run --project P --binary B1 --binary B2 [...]
+                                          [--runs N] [--name NAME] [--keep]
+
+For each run (default 3) and each binary, in alternating order (B1, B2, B1, B2, ...), it starts
+a fresh server on a fresh output user root, runs `build --nobuild` with the project's targets
+(corpus/projects.json, first command, excluded patterns removed), shuts the server down, and
+records the client's wall time and the "INFO: Elapsed time" line. The repository cache is the
+shared one (~/.cache/blaze/repo-cache), so no download happens; module resolution, repository
+fetches from the cache, loading and analysis are timed.
+
+The project checkout (~/.cache/blaze/corpus/<P>, read-only) is copied once to
+~/.cache/blaze/work/i3/analysis-time/<NAME>/ws without bazel-* entries. Output user roots are
+~/.cache/blaze/work/i3/analysis-time/<NAME>/ur-<i>-<j>, each deleted after its run unless
+--keep; the workspace copy is kept for reuse.
+
+Every server gets --max_idle_secs=60 --nohome_rc --nosystem_rc and --jobs=4; Blaze binaries
+(any path not under ~/.cache/blaze/oracle) run with BLAZE_SERVER_MODE=daemon. The tool refuses
+to run while root's suite unit root-suite-* is active. It prints one line per run and a
+median per binary.
+"""
+import json
+import os
+import re
+import shutil
+import statistics
+import subprocess
+import sys
+import time
+
+HOME = os.path.expanduser("~")
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+ROOT = os.path.join(HOME, ".cache/blaze/work/i3/analysis-time")
+REPO_CACHE = os.path.join(HOME, ".cache/blaze/repo-cache")
+
+
+def suite_active():
+    out = subprocess.run(["systemctl", "--user", "list-units", "--state=active", "--no-legend",
+                          "root-suite-*"], capture_output=True, text=True).stdout
+    return bool(out.strip())
+
+
+def remove(path):
+    if os.path.isdir(path):
+        subprocess.run(["chmod", "-R", "u+w", path], capture_output=True)
+        shutil.rmtree(path)
+
+
+def main():
+    args = sys.argv[1:]
+    if not args or args[0] in ("help", "-h", "--help") or args[0] != "run":
+        print(__doc__)
+        return 0 if args and args[0] in ("help", "-h", "--help") else 2
+    opts = {"--binary": []}
+    i = 1
+    while i < len(args):
+        a = args[i]
+        if a == "--keep":
+            opts[a] = True
+            i += 1
+        elif a == "--binary":
+            opts[a].append(args[i + 1])
+            i += 2
+        else:
+            opts[a] = args[i + 1]
+            i += 2
+    project = opts.get("--project")
+    binaries = opts["--binary"]
+    if not project or len(binaries) < 1:
+        print(__doc__)
+        return 2
+    runs = int(opts.get("--runs", 3))
+    name = opts.get("--name", project)
+    if suite_active():
+        print("analysis-time: root's suite is active; not running")
+        return 3
+    projects = json.load(open(os.path.join(REPO, "corpus/projects.json")))["projects"]
+    spec = projects[project]
+    command = spec["commands"][0]
+    targets = [t for t in command[1:] if t not in spec.get("excluded", {})]
+    src = os.path.expanduser(spec["checkout"])
+    base = os.path.join(ROOT, name)
+    ws = os.path.join(base, "ws")
+    if not os.path.isdir(ws):
+        shutil.copytree(src, ws, symlinks=True,
+                        ignore=lambda d, names: [n for n in names
+                                                 if n.startswith("bazel-") or n == ".git"])
+    times = {b: [] for b in binaries}
+    for r in range(runs):
+        for j, binary in enumerate(binaries):
+            if suite_active():
+                print("analysis-time: root's suite became active; stopping")
+                return 3
+            ur = os.path.join(base, "ur-%d-%d" % (r, j))
+            remove(ur)
+            env = {"HOME": HOME, "PATH": "/usr/bin:/bin"}
+            if "/.cache/blaze/oracle" not in binary:
+                env["BLAZE_SERVER_MODE"] = "daemon"
+            startup = [binary, "--output_user_root=" + ur, "--max_idle_secs=60", "--nohome_rc",
+                       "--nosystem_rc"]
+            cmd = startup + ["build", "--nobuild", "--jobs=4", "--color=no", "--curses=no",
+                             "--repository_cache=" + REPO_CACHE] + targets
+            t0 = time.monotonic()
+            p = subprocess.run(cmd, cwd=ws, env=env, capture_output=True, text=True, timeout=1800)
+            wall = time.monotonic() - t0
+            subprocess.run(startup + ["shutdown"], cwd=ws, env=env, capture_output=True,
+                           timeout=300)
+            m = re.search(r"INFO: Elapsed time: ([0-9.]+)s", p.stderr)
+            analyzed = re.search(r"INFO: Analyzed .*", p.stderr)
+            print("run %d %s: exit %d, wall %.1fs, elapsed %s | %s" % (
+                r, binary, p.returncode, wall, m.group(1) if m else "-",
+                analyzed.group(0) if analyzed else "-"), flush=True)
+            times[binary].append(wall)
+            if "--keep" not in opts:
+                remove(ur)
+    for b in binaries:
+        print("median wall %.1fs over %d runs: %s" % (statistics.median(times[b]), runs, b))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

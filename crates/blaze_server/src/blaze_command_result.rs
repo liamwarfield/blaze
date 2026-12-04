@@ -184,9 +184,38 @@ impl PartialEq for BlazeCommandResult {
     }
 }
 
-/// PORT: Java's `toString` (`MoreObjects.toStringHelper`) prints protos with their text format,
-/// which no caller depends on; the fields are printed with Rust's `Debug`.
-// Java: com/google/devtools/build/lib/runtime/BlazeCommandResult.java:97 BlazeCommandResult.toString
+impl BlazeCommandResult {
+    /// Java `toString()`: `MoreObjects.toStringHelper` of the exit code, the failure detail and
+    /// the exec request (protobuf text format, or `null`), the shutdown flag and the response
+    /// extensions (`[` text formats `]`).
+    // Java: com/google/devtools/build/lib/runtime/BlazeCommandResult.java:97 BlazeCommandResult.toString
+    pub fn java_to_string(&self) -> String {
+        let failure_detail = match self.get_failure_detail() {
+            Some(fd) => blaze_protos::text_format::message_to_string(fd),
+            None => "null".to_owned(),
+        };
+        let exec_description = match &self.exec_description {
+            Some(request) => blaze_protos::text_format::message_to_string(request),
+            None => "null".to_owned(),
+        };
+        let response_extensions: Vec<String> = self
+            .response_extensions
+            .iter()
+            .map(blaze_protos::text_format::message_to_string)
+            .collect();
+        format!(
+            "BlazeCommandResult{{exitCode={}, failureDetail={}, execDescription={}, shutdown={}, \
+             responseExtensions=[{}]}}",
+            self.get_exit_code(),
+            failure_detail,
+            exec_description,
+            self.shutdown,
+            response_extensions.join(", ")
+        )
+    }
+}
+
+/// The fields with Rust's `Debug` (see [`BlazeCommandResult::java_to_string`] for Java's text).
 impl fmt::Debug for BlazeCommandResult {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("BlazeCommandResult")

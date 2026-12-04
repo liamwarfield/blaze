@@ -396,6 +396,25 @@ pub enum EvaluationKind {
     Calls,
 }
 
+/// Installs (once per process) the reader starlark-rust's patch 0094 uses for the parameters a
+/// semantics flag enables or disables (Java's `ParamDescriptor.isEnabled`): the boolean key of
+/// the running evaluation's StarlarkSemantics (its `ThreadContext`, the evaluator's extra).
+fn install_java_semantics_flag_reader() {
+    static INSTALL: std::sync::Once = std::sync::Once::new();
+    INSTALL.call_once(|| starlark::values::register_java_semantics_flag(read_java_semantics_flag));
+}
+
+/// The value of the boolean semantics key `key` (`+name` / `-name`) for the evaluation running on
+/// this thread, `None` outside an evaluation or for a key that is not a boolean one.
+// Java: net/starlark/java/eval/StarlarkSemantics.java:197 StarlarkSemantics.isFeatureEnabledBasedOnTogglingFlags
+fn read_java_semantics_flag(key: &str) -> Option<bool> {
+    starlark::eval::with_current_extra(|extra| {
+        extra
+            .and_then(|e| e.downcast_ref::<crate::thread::ThreadContext>())
+            .and_then(|cx| cx.semantics.get_bool_key(key))
+    })
+}
+
 /// The one constructor of Blaze's evaluators (every crate creates its evaluators here; the test
 /// `every_evaluator_is_made_by_new_evaluator` checks the tree). Like a Java `StarlarkThread`,
 /// each one is seen by the process-wide tools:
@@ -410,6 +429,7 @@ pub fn new_evaluator<'v, 'a, 'e>(
     kind: EvaluationKind,
     opts: Option<&EvalOptions>,
 ) -> Evaluator<'v, 'a, 'e> {
+    install_java_semantics_flag_reader();
     let mut eval = Evaluator::new(module);
     crate::cpu_profiler::install_hook(&mut eval);
     match kind {

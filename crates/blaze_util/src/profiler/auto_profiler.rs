@@ -123,10 +123,21 @@ impl Drop for AutoProfiler {
 }
 
 // Java: com/google/devtools/build/lib/profiler/AutoProfiler.java:148 AutoProfiler.ProfilingElapsedTimeReceiver
-struct ProfilingElapsedTimeReceiver {
+pub(crate) struct ProfilingElapsedTimeReceiver {
     start_time_nanos: i64,
     description: String,
     profiler_task_type: ProfilerTask,
+}
+
+impl ProfilingElapsedTimeReceiver {
+    // Java: com/google/devtools/build/lib/profiler/AutoProfiler.java:153 AutoProfiler.ProfilingElapsedTimeReceiver.<init>
+    pub(crate) fn new(description: String, profiler_task_type: ProfilerTask) -> Self {
+        ProfilingElapsedTimeReceiver {
+            start_time_nanos: Profiler::nano_time_maybe(),
+            description,
+            profiler_task_type,
+        }
+    }
 }
 
 impl ElapsedTimeReceiver for ProfilingElapsedTimeReceiver {

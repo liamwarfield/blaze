@@ -26,7 +26,7 @@ pub struct NumberFormatException(pub String);
 /// expression `int(s, base)`.
 ///
 /// PORT: Java's `StarlarkInt` is unbounded; a value beyond 64 bits fails loudly
-/// (`unported!("StarlarkInt.parse")`).
+/// (`unported!("StarlarkInt.parse")`; the oracle accepts `--//ud:i=99999999999999999999`).
 pub fn starlark_int_parse(s: &str, base: i32) -> Result<i64, NumberFormatException> {
     let string_for_errors = s;
     let mut base = base;
@@ -105,24 +105,14 @@ pub fn starlark_int_parse(s: &str, base: i32) -> Result<i64, NumberFormatExcepti
     let mut magnitude: i128 = 0;
     let mut beyond_64_bits = false;
     for c in digits.chars() {
-        // Character.digit accepts no Latin-1 char beyond ASCII (U+00B2, U+00B3, U+00B9 and
-        // U+00BC-U+00BE are numeric to Rust but not digits to Java): they are invalid literals.
-        let digit = if c.is_ascii() {
-            match c.to_digit(base as u32) {
-                Some(d) => d,
-                None => return Err(invalid_literal()),
-            }
-        } else if (c as u32 > 0xff && c.is_numeric()) || ('\u{ff21}'..='\u{ff5a}').contains(&c) {
-            // PORT: Character.digit also accepts non-ASCII Unicode digits and fullwidth
-            // letters; only ASCII digits are ported.
-            blaze_util::unported!(
-                "Character.digit",
-                "non-ASCII digit {:?} in integer {:?}",
-                c,
-                string_for_errors
-            )
-        } else {
-            return Err(invalid_literal());
+        // Long.parseLong and BigInteger read UTF-16 units: a char beyond the BMP is two
+        // surrogates, which are no digits.
+        let digit = match u16::try_from(c as u32)
+            .ok()
+            .and_then(|unit| java_character_digit(unit, base as u32))
+        {
+            Some(d) => d,
+            None => return Err(invalid_literal()),
         };
         if !beyond_64_bits {
             magnitude = magnitude * i128::from(base) + i128::from(digit);
@@ -140,6 +130,40 @@ pub fn starlark_int_parse(s: &str, base: i32) -> Result<i64, NumberFormatExcepti
         );
     }
     Ok(value as i64)
+}
+
+/// The first code point of each run of ten decimal digits (general category Nd) in the Basic
+/// Multilingual Plane, in Unicode 16.0, the version of the JDK 25 that the pinned Bazel embeds.
+/// Generated with Python 3.14's `unicodedata` (also Unicode 16.0): every Nd code point below
+/// U+10000 is one of these runs, and its digit value is its offset in the run.
+const BMP_DECIMAL_DIGIT_ZEROS: [u16; 37] = [
+    0x0030, 0x0660, 0x06F0, 0x07C0, 0x0966, 0x09E6, 0x0A66, 0x0AE6, 0x0B66, 0x0BE6, 0x0C66, 0x0CE6,
+    0x0D66, 0x0DE6, 0x0E50, 0x0ED0, 0x0F20, 0x1040, 0x1090, 0x17E0, 0x1810, 0x1946, 0x19D0, 0x1A80,
+    0x1A90, 0x1B50, 0x1BB0, 0x1C40, 0x1C50, 0xA620, 0xA8D0, 0xA900, 0xA9D0, 0xA9F0, 0xAA50, 0xABF0,
+    0xFF10,
+];
+
+/// Java `Character.digit(char ch, int radix)`: the value of `ch` in `radix` (a decimal digit,
+/// a Latin letter A-Z or a-z, or a fullwidth Latin letter), or `None` (Java -1) when `ch` has
+/// none or it is not below `radix`.
+// Java (JDK): java/lang/Character.java Character.digit
+fn java_character_digit(ch: u16, radix: u32) -> Option<u32> {
+    if !(2..=36).contains(&radix) {
+        return None;
+    }
+    let unit = u32::from(ch);
+    let value = match unit {
+        0x41..=0x5A => unit - 0x41 + 10,
+        0x61..=0x7A => unit - 0x61 + 10,
+        0xFF21..=0xFF3A => unit - 0xFF21 + 10,
+        0xFF41..=0xFF5A => unit - 0xFF41 + 10,
+        _ => BMP_DECIMAL_DIGIT_ZEROS
+            .iter()
+            .map(|&zero| u32::from(zero))
+            .find(|&zero| (zero..zero + 10).contains(&unit))
+            .map(|zero| unit - zero)?,
+    };
+    (value < radix).then_some(value)
 }
 
 // Java: com/google/devtools/build/lib/analysis/config/CoreOptionConverters.java:76 CoreOptionConverters.BUILD_SETTING_CONVERTERS
@@ -279,6 +303,48 @@ mod tests {
         assert_eq!(err("0x"), "invalid base-16 literal: \"0x\"");
         assert_eq!(err("0xg"), "invalid base-16 literal: \"0xg\"");
         assert_eq!(err("0b2"), "invalid base-2 literal: \"0b2\"");
+    }
+
+    // Expected: the oracle (`cquery //ud:i --//ud:i=<v>` on an int build setting,
+    // ~/.cache/blaze/work/config-cluster/ws-oracle/ud) rejects every non-ASCII value: `١٢`,
+    // `１２`, `0xＦＦ`, `ＦＦ`, `𝟙`, `²`, `꘣` all give "'<v>' is not a int". The command line is
+    // an internal string (one char per byte), and no Latin-1 char is a digit to Character.digit.
+    #[test]
+    fn starlark_int_parse_non_ascii_command_line_values() {
+        for v in ["١٢", "１２", "ＦＦ", "𝟙", "²", "꘣"] {
+            let internal = blaze_util::string_encoding::unicode_to_internal(v);
+            assert_eq!(
+                err(&internal),
+                format!(
+                    "invalid base-10 literal: {}",
+                    blaze_starlark::printer::quote(&internal)
+                ),
+                "{v}"
+            );
+        }
+        let internal = blaze_util::string_encoding::unicode_to_internal("0xＦＦ");
+        assert_eq!(
+            err(&internal),
+            format!(
+                "invalid base-16 literal: {}",
+                blaze_starlark::printer::quote(&internal)
+            )
+        );
+    }
+
+    // Java `Character.digit(char, radix)` on the units the table and the letter ranges cover.
+    #[test]
+    fn java_character_digit_ranges() {
+        assert_eq!(java_character_digit(u16::from(b'7'), 10), Some(7));
+        assert_eq!(java_character_digit(u16::from(b'z'), 36), Some(35));
+        assert_eq!(java_character_digit(u16::from(b'z'), 35), None);
+        assert_eq!(java_character_digit(0x0663, 10), Some(3)); // ARABIC-INDIC DIGIT THREE
+        assert_eq!(java_character_digit(0xFF19, 10), Some(9)); // FULLWIDTH DIGIT NINE
+        assert_eq!(java_character_digit(0xFF26, 16), Some(15)); // FULLWIDTH LATIN CAPITAL F
+        assert_eq!(java_character_digit(0xFF46, 16), Some(15)); // FULLWIDTH LATIN SMALL F
+        assert_eq!(java_character_digit(0x00B2, 10), None); // SUPERSCRIPT TWO (No)
+        assert_eq!(java_character_digit(0xD835, 10), None); // a high surrogate
+        assert_eq!(java_character_digit(u16::from(b'5'), 1), None);
     }
 
     #[test]

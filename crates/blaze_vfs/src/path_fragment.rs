@@ -87,6 +87,14 @@ impl PathFragment {
         Self::create_internal(path, OS)
     }
 
+    /// `createForOs(path, os)` with the OS given as whether it is Windows (every other OS has the
+    /// Unix policy, as in Java): a fragment of a path of a Windows execution platform on this
+    /// Linux host, normalized by Windows' rules (`\` separators, `C:/` drives).
+    // Java: com/google/devtools/build/lib/vfs/PathFragment.java:129 PathFragment.createForOs
+    pub fn create_for_os(path: &str, windows: bool) -> PathFragment {
+        Self::create_internal(path, crate::os_path_policy::get_file_path_os(windows))
+    }
+
     // Java: com/google/devtools/build/lib/vfs/PathFragment.java:133 PathFragment.createInternal
     fn create_internal(path: &str, os_path_policy: &dyn OsPathPolicy) -> PathFragment {
         if path.is_empty() {
@@ -103,14 +111,13 @@ impl PathFragment {
     }
 
     // Java: com/google/devtools/build/lib/vfs/PathFragment.java:146 PathFragment.makePathFragment
-    // PORT: skipped, the subclasses are the `drive_str_length` field (0 relative, 1 Unix absolute; Windows is not ported): PathFragment.getDriveStrLength
+    // PORT: skipped, the subclasses are the `drive_str_length` field (0 RelativePathFragment, 1 UnixStyleAbsolutePathFragment, 3 WindowsStyleAbsolutePathFragment): PathFragment.getDriveStrLength
     fn make_path_fragment(normalized_path: Arc<str>, drive_str_length: usize) -> PathFragment {
         match drive_str_length {
-            0 | 1 => PathFragment {
+            0 | 1 | 3 => PathFragment {
                 normalized_path,
                 drive_str_length: drive_str_length as u8,
             },
-            // 3 would be WindowsStyleAbsolutePathFragment, which is not ported.
             _ => panic!(
                 "normalizedPath: {}, driveStrLength: {}",
                 normalized_path, drive_str_length

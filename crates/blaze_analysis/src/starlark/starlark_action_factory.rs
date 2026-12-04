@@ -34,6 +34,7 @@ use blaze_actions::analysis::actions::substitution::Substitution;
 use blaze_actions::analysis::actions::symlink_action::SymlinkAction;
 use blaze_actions::analysis::actions::template_expansion_action::TemplateExpansionAction;
 use blaze_actions::analysis::starlark::args::{build_args, is_args, new_args, snapshot_args};
+use blaze_actions::analysis::starlark::starlark_file::with_stored_path_mapper;
 use blaze_actions::analysis::starlark::starlark_file::{
     StarlarkFile, StarlarkFileRoot, artifact_from_value,
 };
@@ -1132,9 +1133,10 @@ fn register_starlark_action<'v>(
 // Java: com/google/common/collect/RegularImmutableMap.java:239 RegularImmutableMap.checkNoConflictInKeyBucket
 // Java: com/google/common/collect/ImmutableMap.java:380 ImmutableMap.conflictException
 // Java: com/google/devtools/build/lib/analysis/actions/Substitution.java:129 Substitution.toString
-fn check_no_duplicate_substitution_keys(
+fn check_no_duplicate_substitution_keys<'v>(
     substitutions: &[Substitution],
-    computed_substitutions: Value,
+    computed_substitutions: Value<'v>,
+    eval: &mut Evaluator<'v, '_, '_>,
 ) -> starlark::Result<()> {
     let mut entries: Vec<(String, Option<String>)> = substitutions
         .iter()
@@ -1146,19 +1148,41 @@ fn check_no_duplicate_substitution_keys(
         )
         .expect("a TemplateDict"),
     );
-    let entry_string = |(key, value): &(String, Option<String>)| match value {
-        Some(value) => format!("{key}=Substitution({key} -> {value})"),
-        None => blaze_util::unported!(
-            "Substitution.toString",
-            "the value of a computed substitution ({key}) in a duplicate key error"
-        ),
-    };
+    let fixed = substitutions.len();
     for (i, entry) in entries.iter().enumerate() {
-        if let Some(earlier) = entries[..i].iter().find(|e| e.0 == entry.0) {
+        if let Some(j) = entries[..i].iter().position(|e| e.0 == entry.0) {
+            // `Substitution.toString()` of both entries: "Substitution(key -> getValueUnchecked())".
+            // A computed substitution's value is computed here (its `map_each` runs), and an
+            // EvalException of it becomes the unchecked IllegalStateException.
+            // Java: com/google/devtools/build/lib/analysis/actions/Substitution.java:45 Substitution.getValueUnchecked
+            let mut computed: Option<Vec<Substitution>> = None;
+            let mut entry_string = |index: usize| -> String {
+                let (key, value) = &entries[index];
+                let value = match value {
+                    Some(value) => value.clone(),
+                    None => {
+                        let computed = computed.get_or_insert_with(|| {
+                            blaze_actions::analysis::starlark::template_dict::get_all_unfrozen(
+                                computed_substitutions,
+                                eval,
+                            )
+                            .expect("a TemplateDict")
+                        });
+                        match computed[index - fixed].get_value() {
+                            Ok(value) => value,
+                            Err(e) => panic!(
+                                "java.lang.IllegalStateException: \
+                                 net.starlark.java.eval.EvalException: {e}"
+                            ),
+                        }
+                    }
+                };
+                format!("{key}=Substitution({key} -> {value})")
+            };
+            let earlier = entry_string(j);
+            let later = entry_string(i);
             return Err(errorf(format!(
-                "Multiple entries with same key: {} and {}",
-                entry_string(earlier),
-                entry_string(entry)
+                "Multiple entries with same key: {earlier} and {later}"
             )));
         }
     }
@@ -2061,7 +2085,7 @@ fn actions_methods(builder: &mut MethodsBuilder) {
                 // Java: the substitutions of `((TemplateDict) computedSubstitutions).getAll()`
                 // are put into the action's list here, so `add` / `add_joined` called afterwards
                 // do not reach this action: a copy of the TemplateDict as it is now is kept.
-                check_no_duplicate_substitution_keys(&substitutions_builder, computed)?;
+                check_no_duplicate_substitution_keys(&substitutions_builder, computed, eval)?;
                 let snapshot = snapshot_template_dict(computed, eval.heap());
                 PendingAction::TemplateExpansion {
                     owner,
@@ -2722,13 +2746,44 @@ pub(crate) fn actions_for_created_actions<'v>(
             }
             ViewOf::Built(action) => action,
             ViewOf::Spawn(mut builder, command_line) => {
+                let (owner, configuration) = {
+                    let rule_context = handle.borrow();
+                    (
+                        rule_context
+                            .get_action_owner_for(builder.get_exec_group())
+                            .expect("NullPointerException: no action owner for the exec group"),
+                        rule_context.get_spawn_action_configuration(),
+                    )
+                };
+                // Java runs a `map_each` when the view's `argv` is read, with the path mapper of
+                // `getArguments` (`PathMappers.create(this, ...)`) stored for the callback, so
+                // `File.path` there is mapped. That mapper depends on the action's inputs,
+                // outputs, mnemonic and execution info, which the builder holds without the
+                // `Args`: it is the mapper of an action built from a copy of the builder.
+                let path_mapper = {
+                    let mut probe = builder.copy_for_view();
+                    for part in &command_line {
+                        if let CommandLinePart::Strings(strings) = part {
+                            probe.add_command_line(command_line::of(strings.clone()));
+                        }
+                    }
+                    let probe = probe.build(owner.clone(), &*configuration);
+                    blaze_actions::analysis::actions::path_mappers::create(
+                        &probe,
+                        probe.get_output_paths_mode(),
+                        probe.is_starlark_action(),
+                        /* input_metadata_provider= */ None,
+                    )
+                };
                 for part in command_line {
                     match part {
                         CommandLinePart::Strings(strings) => {
                             builder.add_command_line(command_line::of(strings));
                         }
                         CommandLinePart::Args(index) => {
-                            let built = unfrozen_args(index, eval, &mut || main_repo_mapping())?;
+                            let built = with_stored_path_mapper(path_mapper.as_ref(), || {
+                                unfrozen_args(index, eval, &mut || main_repo_mapping())
+                            })?;
                             builder.add_command_line_with_param_file(
                                 built.command_line,
                                 built.param_file_info,
@@ -2736,11 +2791,6 @@ pub(crate) fn actions_for_created_actions<'v>(
                         }
                     }
                 }
-                let rule_context = handle.borrow();
-                let owner = rule_context
-                    .get_action_owner_for(builder.get_exec_group())
-                    .expect("NullPointerException: no action owner for the exec group");
-                let configuration = rule_context.get_spawn_action_configuration();
                 Arc::new(builder.build(owner, &*configuration))
             }
             ViewOf::ParameterFileWrite {
@@ -2751,10 +2801,39 @@ pub(crate) fn actions_for_created_actions<'v>(
                 mnemonic,
                 unmodified_execution_requirements,
             } => {
-                let built = unfrozen_args(args, eval, &mut || main_repo_mapping())?;
                 let configuration = handle.borrow().get_spawn_action_configuration();
                 let execution_info = configuration
                     .modified_execution_info(&unmodified_execution_requirements, &mnemonic);
+                // As for a spawn above: the view's `content` runs `map_each` with the mapper of
+                // `getFileContents` (`PathMappers.create(this, ...)`), which depends on the
+                // action's inputs (the `Args`' directories), output, mnemonic and execution info.
+                let path_mapper = {
+                    let directories = keep_alive_get(eval, args)
+                        .expect("the Args copy is kept alive")
+                        .downcast_ref::<blaze_actions::analysis::starlark::args::MutableArgs>()
+                        .expect("the copy of an Args is a mutable Args")
+                        .get_directory_artifacts();
+                    let probe = ParameterFileWriteAction::with_inputs(
+                        owner.clone(),
+                        NestedSetBuilder::wrap(Order::STABLE_ORDER, directories),
+                        output.clone(),
+                        command_line::of(Vec::new()),
+                        blaze_actions::actions::parameter_file::ParameterFileType::SHELL_QUOTED,
+                        is_executable,
+                        &mnemonic,
+                        &execution_info,
+                        configuration.get_output_paths_mode(),
+                    );
+                    blaze_actions::analysis::actions::path_mappers::create(
+                        &probe,
+                        configuration.get_output_paths_mode(),
+                        /* is_starlark_action= */ false,
+                        /* input_metadata_provider= */ None,
+                    )
+                };
+                let built = with_stored_path_mapper(path_mapper.as_ref(), || {
+                    unfrozen_args(args, eval, &mut || main_repo_mapping())
+                })?;
                 Arc::new(ParameterFileWriteAction::with_inputs(
                     owner,
                     NestedSetBuilder::wrap(Order::STABLE_ORDER, built.directory_artifacts),
@@ -3109,7 +3188,6 @@ mod resource_set_builder_tests {
     }
 
     #[test]
-    #[ignore = "starlark-rust's own arity error text differs from Java's (accepted core-language text, docs/decisions.md); the failure itself is checked by incorrect_signature_fails"]
     fn test_create_starlark_action_arguments_with_resource_set_incorrect_signature() {
         let b = builder(
             "def get_resources(os):\n  return {\"cpu\": 1, \"memory\": 2, \"local_test\": \"hi\"}\n",

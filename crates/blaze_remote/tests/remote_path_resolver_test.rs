@@ -21,7 +21,9 @@ use blaze_vfs::{DigestHashFunction, FileSystemExt, Path, PathFragment, UnixFileS
 use indexmap::IndexMap;
 
 /// `mock(SpawnExecutionContext.class)` with `getInputMapping` stubbed as in `setup()`. The
-/// methods that return references are not stubbed in Java either (a mock returns null).
+/// methods that return references are not stubbed in Java either: Mockito's `RETURNS_DEFAULTS`
+/// answers `null` for them (`InputMetadataProvider`, `FileOutErr`, and `ImmutableMap`, which is
+/// not one of the collection types it answers empty for). See [`mockito_null`].
 struct MockSpawnExecutionContext {
     input: ActionInputRef,
 }
@@ -38,7 +40,7 @@ impl SpawnExecutionContext for MockSpawnExecutionContext {
         Ok(())
     }
     fn get_input_metadata_provider(&self) -> &dyn InputMetadataProvider {
-        unimplemented!("not stubbed: getInputMetadataProvider")
+        mockito_null("getInputMetadataProvider")
     }
     fn lock_output_files(
         &self,
@@ -55,7 +57,7 @@ impl SpawnExecutionContext for MockSpawnExecutionContext {
         blaze_util::java_duration::JavaDuration::ZERO
     }
     fn get_file_out_err(&self) -> &FileOutErr {
-        unimplemented!("not stubbed: getFileOutErr")
+        mockito_null("getFileOutErr")
     }
     // Java: RemotePathResolverTest.setup (the `thenAnswer` of `getInputMapping`)
     fn get_input_mapping(
@@ -72,8 +74,18 @@ impl SpawnExecutionContext for MockSpawnExecutionContext {
     }
     fn report(&self, _progress: ProgressStatus) {}
     fn get_client_env(&self) -> &IndexMap<String, String> {
-        unimplemented!("not stubbed: getClientEnv")
+        mockito_null("getClientEnv")
     }
+}
+
+/// The `null` an unstubbed method of a Mockito mock returns. A Rust reference cannot be null, so
+/// the call stands for the null's first use, a `NullPointerException` (no test calls these
+/// methods).
+// Java: org/mockito/internal/stubbing/defaultanswers/ReturnsEmptyValues.java ReturnsEmptyValues.answer
+fn mockito_null(method: &str) -> ! {
+    panic!(
+        "NullPointerException: mock(SpawnExecutionContext.class).{method}() returned null (not stubbed)"
+    )
 }
 
 struct Fixture {

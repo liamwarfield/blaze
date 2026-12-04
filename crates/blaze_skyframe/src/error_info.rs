@@ -21,6 +21,37 @@ pub struct ErrorInfo {
     has_value: bool,
 }
 
+/// PORT: Java compares the exceptions' classes and messages ("most exceptions don't implement
+/// equality"). A Rust error object has no class to read; its `Debug` text, which for a derived
+/// `Debug` starts with the type's name and lists its fields, stands for the class, and its
+/// `Display` text is the message.
+// Java: com/google/devtools/build/skyframe/ErrorInfo.java:131 ErrorInfo.equals
+impl PartialEq for ErrorInfo {
+    fn eq(&self, other: &ErrorInfo) -> bool {
+        if self.cycles != other.cycles {
+            return false;
+        }
+        // Don't check the specific exception as most exceptions don't implement equality but at
+        // least check their types and messages are the same.
+        match (&self.exception, &other.exception) {
+            (None, None) => {}
+            (Some(a), Some(b)) if std::sync::Arc::ptr_eq(a, b) => {}
+            (Some(a), Some(b)) => {
+                if format!("{a:?}") != format!("{b:?}") {
+                    return false;
+                }
+                if a.to_string() != b.to_string() {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+        self.is_directly_transient == other.is_directly_transient
+            && self.is_transitively_transient == other.is_transitively_transient
+            && self.is_catastrophic == other.is_catastrophic
+    }
+}
+
 impl ErrorInfo {
     /// Create an ErrorInfo from a `ReifiedSkyFunctionException`.
     // Java: com/google/devtools/build/skyframe/ErrorInfoManager.java:22 ErrorInfoManager.fromException

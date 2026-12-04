@@ -48,27 +48,35 @@ const GUID: &str = "ebd6fce3-093e-45ee-adb6-bf513b602f0d";
 /// (`tests/data/map_each_probe/expected.txt`).
 // Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:1258 SpawnAction.Builder.setMnemonic
 pub fn is_valid_mnemonic(mnemonic: &str) -> bool {
-    !mnemonic.is_empty() && mnemonic.chars().all(java_is_letter_or_digit_latin1)
+    !mnemonic.is_empty() && mnemonic.chars().all(java_is_letter_or_digit)
 }
 
-/// Java `Character.isLetterOrDigit(char)` for a char of an internal string (`<= U+00FF`): the
-/// letters of Latin-1 (general categories Lu, Ll, Lo) and the ASCII digits. The other Latin-1
-/// characters with a numeric value (`²`, `³`, `¹`, `¼`, `½`, `¾`) are category No, which is not
-/// a digit for Java.
-// Java (JDK): java.base/java/lang/Character.java Character.isLetterOrDigit
-fn java_is_letter_or_digit_latin1(c: char) -> bool {
-    match c {
-        '0'..='9' | 'A'..='Z' | 'a'..='z' => true,
-        '\u{aa}' | '\u{b5}' | '\u{ba}' => true,
-        '\u{c0}'..='\u{d6}' | '\u{d8}'..='\u{f6}' | '\u{f8}'..='\u{ff}' => true,
-        '\u{0}'..='\u{ff}' => false,
-        // Not a char of an internal string.
-        _ => blaze_util::unported!(
-            "Character.isLetterOrDigit",
-            "char U+{:04X} is not a char of an internal string",
-            c as u32
-        ),
+/// Java `CharMatcher.javaLetterOrDigit()`: `Character.isLetterOrDigit(char)` of each UTF-16 unit.
+/// A char outside the BMP is two surrogate units, which are not letters (category Cs). The BMP
+/// units that are letters or digits, as ranges, were printed by the oracle's embedded JDK 25.0.2
+/// (`~/.cache/blaze/work/debugger-fix/letterdigit/LetterOrDigit.java`; the system JDK 25.0.5
+/// prints the same table).
+// Java (JDK): java.base/java/lang/Character.java Character.isLetterOrDigit(char)
+fn java_is_letter_or_digit(c: char) -> bool {
+    static RANGES: std::sync::LazyLock<Vec<(u32, u32)>> = std::sync::LazyLock::new(|| {
+        include_str!("java_letter_or_digit_bmp.txt")
+            .lines()
+            .map(|line| {
+                let (start, end) = line.split_once(' ').expect("START END");
+                (
+                    u32::from_str_radix(start, 16).expect("hex"),
+                    u32::from_str_radix(end, 16).expect("hex"),
+                )
+            })
+            .collect()
+    });
+    let c = c as u32;
+    if c > 0xFFFF {
+        return false;
     }
+    let ranges = &*RANGES;
+    let i = ranges.partition_point(|&(_, end)| end < c);
+    ranges.get(i).is_some_and(|&(start, _)| start <= c)
 }
 
 /// PORT: `ResourceSet`/`ResourceSetOrBuilder` belong to the execution layer (wave W6); they are
@@ -1377,11 +1385,15 @@ impl SpawnActionBuilder {
                     args.add(s);
                     self.executable_args = Some(args);
                 }
-                ExecutableArg::ShellCommand(_) => blaze_util::unported!(
-                    "SpawnAction.Builder.addExecutableArguments(ShellCommand)",
-                    "unreachable: addExecutableArguments has no caller in Bazel's code (only \
-                     tests, which never combine it with setShellCommand)"
-                ),
+                // `addObject(shellCommand)`: an object that is no `CommandLineItem` expands to
+                // its `toString()` (`CommandLineItem.expandToCommandLine`), the `CommandLine`'s
+                // arguments joined by spaces. The command is immutable, so the string is the
+                // same whenever Java would compute it.
+                ExecutableArg::ShellCommand(c) => {
+                    let mut args = CustomCommandLine::builder();
+                    args.add(c.to_string_java());
+                    self.executable_args = Some(args);
+                }
             }
         }
         let args = self
@@ -1480,4 +1492,36 @@ pub(crate) fn create_inputs(inputs_lists: &[NestedSet<Artifact>]) -> NestedSet<A
 /// `CommandLine.of`, re-exported for builders.
 pub fn flat_command_line(args: Vec<String>) -> CommandLineRef {
     command_line::of(args)
+}
+
+#[cfg(test)]
+mod executable_arguments_tests {
+    use blaze_vfs::PathFragment;
+
+    use super::SpawnActionBuilder;
+
+    /// `setShellCommand(sh, command, pad)` then `addExecutableArguments("x", "y")`: Java's
+    /// `CustomCommandLine.builder().addObject(shellCommand).addAll(arguments)` gives the shell
+    /// command as one argument, its `toString()`. Expected: the oracle's jar
+    /// (`~/.cache/blaze/work/debugger-fix/shellcmd/ShellCmdProbe.java`, JDK 25).
+    #[test]
+    fn shell_command_then_executable_arguments() {
+        for (pad, want) in [
+            (false, ["/bin/bash -c echo $1", "x", "y"]),
+            (true, ["/bin/bash -c echo $1 ", "x", "y"]),
+        ] {
+            let mut b = SpawnActionBuilder::new();
+            b.set_shell_command(
+                &PathFragment::create("/bin/bash"),
+                "echo $1".to_owned(),
+                pad,
+            );
+            b.add_executable_arguments(&["x", "y"]);
+            assert_eq!(
+                b.build_command_lines().all_arguments().unwrap(),
+                want.map(str::to_owned),
+                "pad={pad}"
+            );
+        }
+    }
 }

@@ -16,6 +16,14 @@ pub fn register_debug_prints() {
         blaze_skyframe::dump::register_to_string::<UnloadedToolchainContextImpl>(
             unloaded_toolchain_context_to_string,
         );
+        // The precomputed coverage report actions (CoverageReportFunction.COVERAGE_REPORT_KEY).
+        crate::coverage_report_value::register_debug_print();
+        // CONFIGURED_TARGET and BUILD_INFO.
+        crate::configured_target_value::register_debug_print();
+        crate::analysis_services::register_workspace_status_value_debug_print();
+        // ASPECT, LOAD_ASPECTS and TOP_LEVEL_ASPECTS.
+        crate::aspect_value::register_debug_print();
+        crate::aspect_key_creator::register_debug_prints();
     });
 }
 

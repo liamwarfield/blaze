@@ -45,9 +45,18 @@ pub fn resolve_actual(
                 StarlarkOptionValue::Str(_) => "string",
                 StarlarkOptionValue::List(_) => "list",
                 StarlarkOptionValue::Label(_) => "Label",
-                // PORT: Starlark.type of a FeatureFlagValue class (not a Starlark value).
-                StarlarkOptionValue::FeatureFlag(v) =>
-                    blaze_util::unported!("Starlark.type", "FeatureFlagValue {}", v),
+                // Starlark.type(x) = classType(x.getClass()): a FeatureFlagValue is no Starlark
+                // value and has no @StarlarkBuiltin, so it is the class's simple name (the record
+                // SetValue, the enums DefaultValue and UnknownValue, whose constants have no body).
+                // Java: net/starlark/java/eval/Starlark.java:413 Starlark.classType
+                StarlarkOptionValue::FeatureFlag(v) => match v {
+                    blaze_build_config::feature_flag_value::FeatureFlagValue::SetValue(_) =>
+                        "SetValue",
+                    blaze_build_config::feature_flag_value::FeatureFlagValue::DefaultValue =>
+                        "DefaultValue",
+                    blaze_build_config::feature_flag_value::FeatureFlagValue::UnknownValue =>
+                        "UnknownValue",
+                },
                 StarlarkOptionValue::StarlarkObject { type_name, .. } => type_name.as_str(),
             }
         ),

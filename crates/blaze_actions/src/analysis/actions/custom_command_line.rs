@@ -19,8 +19,8 @@ use std::sync::Arc;
 
 use blaze_cmdline::{Label, RepositoryMapping};
 use blaze_collect::NestedSet;
-use blaze_collect::command_line_item::{DefaultMapFn, ExceptionlessMapFn, MapFn, MapFnError};
-use blaze_util::{Fingerprint, check_argument, unported};
+use blaze_collect::command_line_item::{ExceptionlessMapFn, MapFn, MapFnError};
+use blaze_util::{Fingerprint, check_argument};
 use blaze_vfs::PathFragment;
 use indexmap::IndexMap;
 
@@ -28,7 +28,7 @@ use crate::actions::action::{CommandLineError, InputMetadataProvider};
 use crate::actions::action_key_context::ActionKeyContext;
 use crate::actions::artifact::Artifact;
 use crate::actions::command_line::CommandLine;
-use crate::actions::path_mapper::{NOOP, OutputPathsMode, PathMapper};
+use crate::actions::path_mapper::{NOOP, OutputPathsMode, PathMapper, PathMapperMapFn};
 use crate::actions::single_string_arg_formatter;
 
 // UUIDs as (least significant bits, most significant bits), the order `Fingerprint.addUUID`
@@ -251,45 +251,21 @@ impl VectorArgElement for Label {
 }
 
 /// Java `pathMapper.getMapFn(previousFlag)` applied to an arbitrary value.
-///
-/// PORT: the Rust `PathMapper::get_map_fn` is typed over artifacts. `MapFn.DEFAULT` expands any
-/// value. `StrippingPathMapper`'s `structuredArgStripper` strips a `String` with its
-/// `argStripper`, which is the mapper's `mapHeuristically`, and expands anything else with
-/// `CommandLineItem.expandToCommandLine`.
 fn apply_path_mapper_map_fn<T: VectorArgElement>(
-    map_fn: &dyn ExceptionlessMapFn<Artifact>,
+    map_fn: PathMapperMapFn,
     path_mapper: &dyn PathMapper,
     object: &T,
     out: &mut Vec<String>,
 ) {
-    if map_fn.class_name() == std::any::type_name::<DefaultMapFn>() {
-        out.push(object.expand_item_to_command_line());
-        return;
-    }
-    if map_fn.class_name()
-        == std::any::type_name::<super::stripping_path_mapper::StructuredArgStripper>()
-    {
+    match map_fn {
+        // Java: args.accept(CommandLineItem.expandToCommandLine(object))
+        PathMapperMapFn::Default => out.push(object.expand_item_to_command_line()),
         // Java: object instanceof String str ? argStripper.strip(str)
         //       : CommandLineItem.expandToCommandLine(object)
-        match object.as_java_string() {
+        PathMapperMapFn::StructuredArgStripper => match object.as_java_string() {
             Some(str) => out.push(path_mapper.map_heuristically(str)),
             None => out.push(object.expand_item_to_command_line()),
-        }
-        return;
-    }
-    match object.as_action_input() {
-        Some(artifact) => {
-            let result = map_fn.expand_to_command_line(artifact, &mut |s: &str| {
-                out.push(s.to_string());
-            });
-            if let Err(e) = result {
-                panic!("IllegalStateException: ExceptionlessMapFn threw: {e}");
-            }
-        }
-        None => unported!(
-            "PathMapper.getMapFn",
-            "a map fn of an unknown path mapper applied to a non-artifact value"
-        ),
+        },
     }
 }
 
@@ -915,7 +891,8 @@ fn format_arg_eval(arguments: &[Obj], mut argi: usize, builder: &mut Vec<String>
         args.push(arguments[argi].expand_to_command_line());
         argi += 1;
     }
-    builder.push(java_string_format(format_str, &args));
+    // Java: String.format(formatStr, args)
+    builder.push(super::java_formatter::java_string_format(format_str, &args));
     argi
 }
 
@@ -935,86 +912,6 @@ fn format_arg_add_to_fingerprint(
         argi += 1;
     }
     argi
-}
-
-/// Java `String.format(formatStr, args)` where every argument is a `String`.
-///
-/// PORT: supports the conversions that are meaningful for string arguments without flags, width
-/// or precision: `%s`, `%S`, `%%`, `%n` and explicit indices (`%2$s`). Anything else is
-/// `unported!`.
-fn java_string_format(format_str: &str, args: &[String]) -> String {
-    let bytes = format_str.as_bytes();
-    let mut out = String::with_capacity(format_str.len());
-    let mut ordinary_index = 0usize;
-    let mut i = 0usize;
-    let mut literal_start = 0usize;
-    while i < bytes.len() {
-        if bytes[i] != b'%' {
-            i += 1;
-            continue;
-        }
-        out.push_str(&format_str[literal_start..i]);
-        let spec_start = i;
-        i += 1;
-        // Optional explicit argument index: digits followed by '$'.
-        let digits_start = i;
-        while i < bytes.len() && bytes[i].is_ascii_digit() {
-            i += 1;
-        }
-        let mut explicit_index: Option<usize> = None;
-        if i > digits_start && i < bytes.len() && bytes[i] == b'$' {
-            explicit_index = Some(format_str[digits_start..i].parse::<usize>().unwrap_or(0));
-            i += 1;
-        } else if i > digits_start {
-            unported!(
-                "String.format",
-                "width in format specifier {:?}",
-                &format_str[spec_start..]
-            );
-        }
-        if i >= bytes.len() {
-            panic!("UnknownFormatConversionException: Conversion = '%'");
-        }
-        let conversion = bytes[i];
-        i += 1;
-        match conversion {
-            b'%' if explicit_index.is_none() => out.push('%'),
-            b'n' if explicit_index.is_none() => out.push('\n'),
-            b's' | b'S' => {
-                let index = match explicit_index {
-                    Some(0) => panic!(
-                        "IllegalFormatArgumentIndexException: Illegal format argument index = 0"
-                    ),
-                    Some(n) => n - 1,
-                    None => {
-                        let n = ordinary_index;
-                        ordinary_index += 1;
-                        n
-                    }
-                };
-                let arg = match args.get(index) {
-                    Some(a) => a,
-                    None => panic!(
-                        "MissingFormatArgumentException: Format specifier '{}'",
-                        &format_str[spec_start..i]
-                    ),
-                };
-                if conversion == b'S' {
-                    out.push_str(&arg.to_uppercase());
-                } else {
-                    out.push_str(arg);
-                }
-            }
-            _ => unported!(
-                "String.format",
-                "format specifier {:?}",
-                &format_str[spec_start..i.min(format_str.len())]
-            ),
-        }
-        literal_start = i;
-    }
-    out.push_str(&format_str[literal_start..]);
-    out
 }
 
 // Java: com/google/devtools/build/lib/analysis/actions/CustomCommandLine.java:584 PrefixArg.push

@@ -540,7 +540,8 @@ pub trait ExecutionPhase {
     /// the result's targets, and `nonCatastrophicFinalizations(result, actionCache,
     /// explanationHandler, buildCompleted)` ("Show results"). `error` is what the merged phase
     /// threw (a catastrophic `BuildFailedException` sets the result's catastrophe, as
-    /// `processRequest` does).
+    /// `processRequest` does). An `Err` (the output service's `finalizeBuild`) is thrown from the
+    /// finally block in place of `error`.
     // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:664 BuildTool.buildTargetsWithMergedAnalysisExecution
     fn merged_finalizations(
         &self,
@@ -548,7 +549,7 @@ pub trait ExecutionPhase {
         skyframe_executor: &SkyframeExecutor,
         build_completed: bool,
         error: Option<&crate::analysis_and_execution_phase_runner::AnalysisAndExecutionError>,
-    );
+    ) -> Result<(), BuildToolError>;
 }
 
 /// Validates the targets of a build request before building begins (`run`: exactly one
@@ -677,6 +678,9 @@ pub struct BuildTool<'a> {
     /// `ExecutionTool` it creates); blaze_runtime's build command reads it after
     /// `process_request` returned.
     analysis_and_execution_entered: std::sync::atomic::AtomicBool,
+    /// `env.getSkyframeExecutor().tracksStateForIncrementality()` for this command (the
+    /// command environment decides it, `--track_incremental_state` and `--batch`).
+    tracks_state_for_incrementality: bool,
 }
 
 impl<'a> BuildTool<'a> {
@@ -686,6 +690,7 @@ impl<'a> BuildTool<'a> {
         reporter: Arc<dyn ExtendedEventHandler>,
         relative_working_directory: PathFragment,
         post_processor: &'a dyn AnalysisPostProcessor,
+        tracks_state_for_incrementality: bool,
     ) -> Self {
         BuildTool {
             skyframe_executor,
@@ -697,6 +702,7 @@ impl<'a> BuildTool<'a> {
             build_event_hooks: None,
             aquery_dump_after_build: None,
             analysis_and_execution_entered: std::sync::atomic::AtomicBool::new(false),
+            tracks_state_for_incrementality,
         }
     }
 
@@ -734,6 +740,17 @@ impl<'a> BuildTool<'a> {
         self
     }
 
+    /// `--experimental_skyframe_memory_dump`: `Err` is the message of the
+    /// `PostExecutionDumpException`.
+    // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:705 BuildTool.dumpSkyframeMemory
+    fn dump_skyframe_memory(&self, format: &str) -> Result<(), String> {
+        dump_skyframe_memory(
+            self.tracks_state_for_incrementality,
+            format,
+            self.reporter.as_ref(),
+        )
+    }
+
     /// The crux of the build system: performs loading and analysis (and runs the post
     /// processor) for the targets of the request. Returns the command's detailed exit code.
     // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:892 BuildTool.processRequest
@@ -745,13 +762,21 @@ impl<'a> BuildTool<'a> {
                 // request.getBuildOptions().skyframeMemoryDump != null) dumpSkyframeMemory(...):
                 // Bazel's executor is the sequenced one.
                 // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:922 BuildTool.processRequest
-                if request.get_build_options().skyframe_memory_dump.is_some() {
-                    // PORT: SkyframeMemoryDumper measures the Java objects of the graph; the
-                    // dump (`skyframe_memory.json` in the output base) cannot be reproduced.
-                    blaze_util::unported!(
-                        "BuildTool.dumpSkyframeMemory",
-                        "--experimental_skyframe_memory_dump"
-                    );
+                if let Some(format) = &request.get_build_options().skyframe_memory_dump
+                    && let Err(message) = self.dump_skyframe_memory(format)
+                {
+                    // catch (PostExecutionDumpException e): reportExceptionError(e)
+                    // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:991 BuildTool.processRequest
+                    self.reporter.handle(&Event::error(message.clone()));
+                    return DetailedExitCode::of(FailureDetail {
+                        message,
+                        category: Some(Category::ActionQuery(
+                            blaze_protos::failure_details::ActionQuery {
+                                code: blaze_protos::failure_details::action_query::Code::SkyframeStateAfterExecution
+                                    as i32,
+                            },
+                        )),
+                    });
                 }
                 DetailedExitCode::success()
             }
@@ -1161,7 +1186,7 @@ impl<'a> BuildTool<'a> {
             self.skyframe_executor,
             build_completed,
             analysis_and_execution_result.as_ref().err(),
-        );
+        )?;
 
         let analysis_and_execution_result = match analysis_and_execution_result {
             Ok(result) => result,
@@ -1387,5 +1412,69 @@ mod tests {
             d.get_failure_detail().and_then(|f| f.category.as_ref()),
             Some(Category::PackageLoading(p)) if p.code == 11
         ));
+    }
+}
+
+/// `--experimental_skyframe_memory_dump`: `Err` is the message of the
+/// `PostExecutionDumpException`. `tracks_state_for_incrementality`:
+/// `env.getSkyframeExecutor().tracksStateForIncrementality()`.
+// Java: com/google/devtools/build/lib/buildtool/BuildTool.java:705 BuildTool.dumpSkyframeMemory
+fn dump_skyframe_memory(
+    tracks_state_for_incrementality: bool,
+    format: &str,
+    reporter: &dyn ExtendedEventHandler,
+) -> Result<(), String> {
+    if !tracks_state_for_incrementality {
+        return Err(
+            "Skyframe memory dump requested, but incremental state is not tracked".to_owned(),
+        );
+    }
+    for flag in format.split(',') {
+        match flag {
+            // JSON is the only format we support, no need to note it explicitly
+            "json" | "notransient" | "noconfig" | "noprecomputed" | "noworkspacestatus" => {}
+            _ => return Err(format!("Unknown flag: '{flag}'")),
+        }
+    }
+    // PORT: not applicable, 2026-12-04 (docs/not-ported.md): SkyframeMemoryDumper.dumpFull sizes
+    // the JVM objects reachable from each node (ObjectGraphTraverser walks their fields by
+    // reflection, MemoryAccountant sums the objects' sizes). The flag is accepted, no
+    // `skyframe_memory.json` is written, and one warning says so.
+    reporter.handle(&Event::warn(
+        "--experimental_skyframe_memory_dump has no effect in Blaze: it reports the sizes of JVM \
+         objects",
+    ));
+    Ok(())
+}
+
+#[cfg(test)]
+mod skyframe_memory_dump_tests {
+    use blaze_events::{EventKind, StoredEventHandler};
+
+    use super::dump_skyframe_memory;
+
+    /// The ruling of 2026-12-04 (docs/not-ported.md): Bazel's checks, then one warning and no
+    /// dump.
+    #[test]
+    fn checks_then_one_warning() {
+        let events = StoredEventHandler::new();
+        assert_eq!(
+            dump_skyframe_memory(false, "json", &events),
+            Err("Skyframe memory dump requested, but incremental state is not tracked".to_owned())
+        );
+        assert_eq!(
+            dump_skyframe_memory(true, "json,bogus", &events),
+            Err("Unknown flag: 'bogus'".to_owned())
+        );
+        assert!(events.is_empty());
+        assert_eq!(dump_skyframe_memory(true, "json,noconfig", &events), Ok(()));
+        let collected = events.get_events();
+        assert_eq!(collected.len(), 1);
+        assert_eq!(collected[0].get_kind(), EventKind::Warning);
+        assert_eq!(
+            collected[0].get_message(),
+            "--experimental_skyframe_memory_dump has no effect in Blaze: it reports the sizes of \
+             JVM objects"
+        );
     }
 }
