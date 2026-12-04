@@ -145,7 +145,7 @@ console text exactly Bazel's, but as the last thing. Rules and the crate-to-thre
 | `#[ignore]` in `crates/` | 1,300 |
 | Needed Java without a port, at `2a0c6b0` (`scripts/coverage/java-map build` on a `git archive` of the commit; output in `~/.cache/blaze/work/root-runs/map-54/`) | about 4.1k lines: 416 in 15 untouched files, about 3.7k inside 535 unmarked methods of 204 partly ported files |
 | The same map's other classes, not counted above | remote analysis caching 13.1k lines (out of scope, ruling of 11-19); JVM-only 49 files; other operating systems 32 files; Starlark interpreter (starlark-rust by decision) 91 files |
-| Methods marked `PORT: skipped` (they count as marked in the map; 1,481 comments in `crates/`) | 2,855; to be audited against today's rulings (skips for logging, tracing, profiling and incremental state were allowed by the first contract and are not any more) |
+| `PORT: skipped` comments (1,484 at `2a0c6b0`), audited (docs/reviews/2026-12-03-audit-port-skips.md) | 119 hide observable behaviour (3 S1, 70 S2, 46 S3; nearly all a profile task or a `java.log` line) and 23 are unsure: all now sites of their crate's owner; 1,342 valid |
 
 ## Waiting on the user
 
@@ -216,6 +216,7 @@ exact but last.
 | `print()` of an unfrozen `Args`; `ctx.created_actions()` | 1 (at 2a0c6b0) | `Args` PASS; `created_actions()` STOP: CA-1 (`map_each` results unmapped under `--experimental_output_paths=strip`) |
 | Starlark step counting (interpreter patch 0074) | 1 (at ebfc600) | PASS |
 | Dependency resolution on the state-machine driver | 1 (at 2a0c6b0) | STOP: P1-1 (a lookup that is pending in Java is done in Blaze: a second error block); open P1-2 |
+| Audit of `PORT: skipped` comments | 1 (at 2a0c6b0) | STOP: SK-1, SK-2 (profile tasks missing from the default profile), SK-3 (a `java.log` line) |
 | Skyfocus | 1 (at 2a0c6b0) | STOP: P2-1 (after a frontier violation only the first build is refused) |
 
 Open items the reviewers left as non-blocking are listed at the end of each report.

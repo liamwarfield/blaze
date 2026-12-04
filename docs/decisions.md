@@ -1660,3 +1660,21 @@ Each entry: date, decision, why, who decided.
   its sites. Consequence: checkpoint 54 is not a candidate for the server as default or for
   a referee recording; its suite figures stand as measured (the suite's builds have few
   top-level targets), with this finding named beside them. Root.
+- 2026-12-03, 23:43. The audit of skip comments at `2a0c6b0`
+  (docs/reviews/2026-12-03-audit-port-skips.md; rows in
+  `~/.cache/blaze/work/skip-audit/skips.tsv`): 1,484 `PORT: skipped` comments; 863 valid as
+  structure, 379 valid as dead (all 338 dead-type comments checked by script, 83 names by
+  hand: 80 hold), 100 valid as platform or JVM, **119 hide observable behaviour**, 23 unsure.
+  Verdict STOP on three that change a default build's profile or `java.log`: SK-1 (no
+  profile task for the workspace status artifact), SK-2 (no REPOSITORY_FETCH profile task),
+  SK-3 (`executorCreated` never notified, a `java.log` line missing). The auditor asked
+  whether profile and `java.log` content wait for the end like console text. Root's ruling:
+  no. The user's "console text last" covers work whose only result is wording; these rows
+  are Java that was skipped under a contract clause since withdrawn, which is unported code,
+  the user's first priority, and each is a few lines. The 119 rows and the 23 unsure ones are
+  sites of the owning thread from now (the brief's new section; blaze_server and blaze_bes to
+  Server 2, blaze_vfs to the sweep thread); a false or stale skip reason is corrected even
+  where the skip stays. Limits the auditor names: 996 rows were classified from the comment
+  alone, about 40 comments saying "built per command" were not checked against today's
+  engine (to the incremental thread), S2 and S3 rows were not each confirmed on the oracle.
+  Root.
