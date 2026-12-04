@@ -5,9 +5,10 @@ Layout (all outside the repo):
   ~/.cache/blaze/upstream-tests/outer-root     output_user_root of the outer (harness) Bazel
   ~/.cache/blaze/upstream-tests/repo-cache     repository cache of the outer Bazel (prepare fills it)
   ~/.cache/blaze/upstream-tests/test-repo-caches/<stamp>/  per run: prepared/ (a reflink
-                                               snapshot of repo-cache's downloads) and actions/
+                                               snapshot of repo-cache's downloads) and slots/
                                                (one private REPOSITORY_CACHE per test action, made
-                                               by the --run_under wrapper; see TEST_CACHE_DOC)
+                                               by the --run_under wrapper; see TEST_CACHE_DOC;
+                                               runs before harness batch C named it actions/)
   ~/.cache/blaze/upstream-tests/run-under/repository-cache  that wrapper (rewritten per run)
   ~/.cache/blaze/upstream-tests/install-bases  shared inner install bases, one per binary sha256
   ~/.cache/blaze/upstream-tests/manifest.json  the test targets (written by `prepare`)
@@ -244,7 +245,7 @@ download into a cache hit, so the request the test waits for never comes and the
 
 So each test action gets its own copy: the outer `bazel test` runs every test through
 --run_under=<STATE>/run-under/repository-cache, a wrapper that makes
-test-repo-caches/<stamp>/actions/<random>/content_addressable as a reflink copy (btrfs: no data
+test-repo-caches/<stamp>/slots/<random>/content_addressable as a reflink copy (btrfs: no data
 is copied; 0.05 s for the 701 entries, warm) of the run's snapshot of the outer cache's downloads
 (test-repo-caches/<stamp>/prepared, itself a reflink copy of repo-cache/content_addressable
 taken under the outer lock and then made read-only; the action's copy is made writable as it
@@ -257,6 +258,11 @@ line) runs to its end as without the wrapper. The repo contents cache (<cache>/c
 empty in every copy, as before. Nothing a test writes reaches another test action (another
 shard, target or run), and the outer cache is never written by a test. Copies left by tests
 that were SIGKILLed are deleted at the run's end, and by the next run.
+The copies' directory is named slots/, a word no test at the pin greps for: the copy's path is
+the inner bazelrc's --repository_cache, which `--announce_rc` prints, and ui_test's
+test_version_nobuild_announce_rc fails on any output line containing "action" (until harness
+batch C the directory was actions/, so that function failed on every binary). Run directories
+left by older harnesses may still have actions/; they are counted and deleted the same way.
 Every wrapper call appends one line (target, shard, copy) to test-repo-caches/<stamp>/
 actions.log, which `run` copies into the results directory and checks against the BEP's test
 attempts. A failure of the wrapper prints a line starting with REPO_CACHE_WRAPPER_ERROR and
@@ -275,8 +281,8 @@ RUN_UNDER_SCRIPT = """\
 # test's exit code on. Trapped signals return to their defaults in the test.
 trap : TERM INT HUP QUIT
 prepared={prepared}
-actions={actions}
-d=$(mktemp -d "$actions/a.XXXXXXXX") || {{ echo "REPO_CACHE_WRAPPER_ERROR: mktemp in $actions failed" >&2; exit 1; }}
+slots={slots}
+d=$(mktemp -d "$slots/a.XXXXXXXX") || {{ echo "REPO_CACHE_WRAPPER_ERROR: mktemp in $slots failed" >&2; exit 1; }}
 # The snapshot is read-only; --no-preserve=mode makes this copy writable as it is created
 # (directories 755, files 644 under umask 022), at no extra cost.
 if ! cp -a --no-preserve=mode --reflink=always "$prepared/content_addressable" "$d/content_addressable"; then
@@ -302,10 +308,18 @@ exit $rc
 """
 
 
+# The directory of the per-action copies. Not "actions": the copy's path reaches test output
+# through `--announce_rc` (see TEST_CACHE_DOC). LEGACY_SLOTS is its name before harness batch C,
+# still counted when an old run directory is deleted.
+SLOTS = "slots"
+LEGACY_SLOTS = "actions"
+
+
 def test_cache_paths(stamp):
-    """(run directory, prepared snapshot, actions directory, actions log) of one run."""
+    """(run directory, prepared snapshot, slots directory (the per-action copies), actions log)
+    of one run."""
     run_dir = os.path.join(TEST_CACHES, stamp)
-    return (run_dir, os.path.join(run_dir, "prepared"), os.path.join(run_dir, "actions"),
+    return (run_dir, os.path.join(run_dir, "prepared"), os.path.join(run_dir, SLOTS),
             os.path.join(run_dir, "actions.log"))
 
 
@@ -323,11 +337,12 @@ def remove_test_caches(stamp=None, check=True):
     left, ok = 0, True
     names = [stamp] if stamp else (os.listdir(TEST_CACHES) if os.path.isdir(TEST_CACHES) else [])
     for name in names:
-        run_dir, _, actions, _ = test_cache_paths(name)
+        run_dir, _, slots, _ = test_cache_paths(name)
         if not os.path.isdir(run_dir):
             continue
-        if os.path.isdir(actions):
-            left += len(os.listdir(actions))
+        for d in (slots, os.path.join(run_dir, LEGACY_SLOTS)):
+            if os.path.isdir(d):
+                left += len(os.listdir(d))
         ok = _rmtree(run_dir, check) and ok
     return left, ok
 
@@ -337,8 +352,8 @@ def setup_test_cache(stamp):
     outer_lock. Returns a description for the run record; exits if the snapshot cannot be made
     as a reflink copy (the per-action copies need it)."""
     remove_test_caches()  # leftovers of a run that was killed
-    run_dir, prepared, actions, log = test_cache_paths(stamp)
-    os.makedirs(actions)
+    run_dir, prepared, slots, log = test_cache_paths(stamp)
+    os.makedirs(slots)
     src = os.path.join(REPO_CACHE, "content_addressable")
     os.makedirs(prepared)
     r = subprocess.run(["cp", "-a", "--reflink=always", src, os.path.join(prepared,
@@ -354,7 +369,7 @@ def setup_test_cache(stamp):
     open(log, "w").close()
     os.makedirs(os.path.dirname(RUN_UNDER), exist_ok=True)
     text = RUN_UNDER_SCRIPT.format(mark=PATCH_MARK, stamp=stamp, prepared=prepared,
-                                   actions=actions, log=log)
+                                   slots=slots, log=log)
     tmp = RUN_UNDER + ".tmp-%d" % os.getpid()
     with open(tmp, "w") as f:
         f.write(text)

@@ -8,6 +8,7 @@ import sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ut_common as u  # noqa: E402
+from categories import NOT_APPLICABLE  # noqa: E402
 
 RESULTS = u.RESULTS
 
@@ -30,7 +31,20 @@ For every name that passes in <base>:
 Names that do not pass in <base> but pass in <new> are `new`. Names on the base's flaky list
 are reported separately and never count as lost; a summary's vacuous and excluded targets are
 ignored. Exit 1 if anything is lost or absent.
---all prints every lost/absent/new name (default: first 50 of each).
+
+not-applicable: the functions in NOT_APPLICABLE (categories.py: they need a JVM, the user's
+ruling of 2026-12-03) are their own class, like the flaky list: never retained, lost, absent
+or new, and out of the denominator. The totals line says how many baseline names were counted
+and how many taken out ("2,871 of 2,891 baseline functions counted; 20 not applicable"). A
+target all of whose baseline functions are not applicable leaves the target denominator too; a
+target with some of them that did not pass in <new> is retained when every other baseline
+function of it passes there and none of its other functions fails (pass or skip; printed as
+PARTLY-NA). When <base> is a summary (a baseline), every name in
+NOT_APPLICABLE must be in its passing list, or compare stops with an error (so the list cannot
+rot). A listed function that passes in <new> is printed as a warning ("listed not applicable
+but passes"; the entry is stale).
+--all prints every lost/absent/new name (default: first 50 of each), and the not-applicable
+names with their status in <new>.
 
 The header names each side's mode (suite, filtered, per-function; see `run help`), how many of
 the manifest's default-selection targets it ran, and whether any of its runs was incomplete.
@@ -53,6 +67,10 @@ C2 and C3 of docs/reviews/2026-11-27-audit-harness-b.md):
       (`git show HEAD:scripts/upstream-tests/<file>`).
   --baseline also requires the run's memory note to show `high +0` and `oom_kill +0` for the
       agents' slice (question 6 of that audit).
+  NA  no function of NOT_APPLICABLE passes in the label (else it is printed as "listed not
+      applicable but passes": the entry is stale and has to go). Before anything else, every
+      name of NOT_APPLICABLE has to be in the passing list of the committed baseline
+      (corpus/upstream-tests/oracle-9.3.2-v2.json), or check stops with an error.
 Exit 0 when every label meets them, 1 otherwise.
 """
 
@@ -100,6 +118,41 @@ def load(arg):
     sys.exit("unrecognised results file: " + path)
 
 
+BASELINE = os.path.join(u.REPO, "corpus/upstream-tests/oracle-9.3.2-v2.json")
+
+
+def stale_not_applicable(passing, flaky):
+    """The names of NOT_APPLICABLE that a baseline (its pass map and flaky set) does not list
+    as passing."""
+    return sorted(n for n in NOT_APPLICABLE if passing.get(n) != "pass" or n in flaky)
+
+
+def require_not_applicable_in(passing, flaky, path):
+    bad = stale_not_applicable(passing, flaky)
+    if bad:
+        sys.exit("error: %d name(s) of NOT_APPLICABLE (categories.py) are not in the passing list"
+                 " of %s:\n  %s" % (len(bad), path, "\n  ".join(bad)))
+
+
+def not_applicable_targets(base, flaky):
+    """(targets all of whose baseline functions are not applicable, {target: its baseline
+    functions that are not}) over the targets that pass in <base> and have listed functions."""
+    fns = {}
+    for name, st in base.items():
+        if "#" in name and st == "pass" and name not in flaky:
+            fns.setdefault(name.split("#", 1)[0], []).append(name)
+    full, rest = set(), {}
+    for label in {n.split("#", 1)[0] for n in NOT_APPLICABLE}:
+        if base.get(label) != "pass" or label in flaky:
+            continue
+        others = [n for n in fns.get(label, []) if n not in NOT_APPLICABLE]
+        if others:
+            rest[label] = sorted(others)
+        else:
+            full.add(label)
+    return full, rest
+
+
 def committed_sha256(name):
     """sha256 of scripts/upstream-tests/<name> as committed at HEAD, or None."""
     import hashlib
@@ -125,6 +178,8 @@ def check(argv):
     labels = [a for a in argv if not a.startswith("--")]
     if not labels:
         sys.exit("usage: compare check <label|results.json> ... [--baseline]")
+    bpass, bflaky, _, _, _, _, _ = load(BASELINE)
+    require_not_applicable_in(bpass, bflaky, BASELINE)
     committed = {n: committed_sha256(n) for n in ("run", "ut_common.py")}
     bad_any = False
     for arg in labels:
@@ -163,8 +218,13 @@ def check(argv):
                                "agents' slice memory delta %s" % mem))
             problems += ["run %s: %s" % (r.get("stamp"), why) for ok, why in checks if not ok]
         c3 = not problems
-        print("%s: C2 %s, C3 %s%s" % (arg, "ok" if c2 else "NOT MET", "ok" if c3 else "NOT MET",
-                                      " (with --baseline)" if baseline else ""))
+        na_passes = sorted(n for n in NOT_APPLICABLE
+                           if (d.get("functions", {}).get(n) or {}).get("status") == "pass")
+        print("%s: C2 %s, C3 %s, NA %s%s" % (
+            arg, "ok" if c2 else "NOT MET", "ok" if c3 else "NOT MET",
+            "ok" if not na_passes else "NOT MET", " (with --baseline)" if baseline else ""))
+        for k in na_passes:
+            print("  NA warning: %s is listed not applicable but passes" % k)
         for k in log_passes:
             fn = k.split("#", 1)[1]
             print("  C2 log pass %s" % k)
@@ -172,7 +232,7 @@ def check(argv):
                 print("      " + line)
         for p in problems:
             print("  C3 " + p)
-        bad_any = bad_any or not (c2 and c3)
+        bad_any = bad_any or not (c2 and c3) or bool(na_passes)
     return 1 if bad_any else 0
 
 
@@ -183,7 +243,10 @@ def main(argv):
     if argv[0] == "check":
         return check(argv[1:])
     base, flaky, ignored, bpath, bline, _, _ = load(argv[0])
+    if bline.startswith("summary"):
+        require_not_applicable_in(base, flaky, bpath)
     new, _, _, npath, nline, ntargets, rerun = load(argv[1])
+    na_full, na_rest = not_applicable_targets(base, flaky)
     only = argv[argv.index("--only") + 1] if "--only" in argv else None
     limit = None if "--all" in argv else 50
 
@@ -194,12 +257,16 @@ def main(argv):
             return "#" in n
         return True
 
-    retained, lost, absent, added, flaky_seen = [], [], [], [], []
+    retained, lost, absent, added, flaky_seen, na_seen, partly = [], [], [], [], [], [], []
     for name, st in sorted(base.items()):
         if not keep(name):
             continue
         cur = new.get(name)
         if name in flaky:
+            continue
+        if name in NOT_APPLICABLE or name in na_full:
+            if st == "pass":
+                na_seen.append((name, cur))
             continue
         if st != "pass":
             if cur == "pass":
@@ -209,13 +276,22 @@ def main(argv):
             lost.append((name, "build_fail (target did not build)"))
         elif cur is None or cur in ("not_run", "not_found"):
             absent.append(name)
+        elif cur != "pass" and name in na_rest and all(
+                new.get(n) == "pass" for n in na_rest[name]) and all(
+                v in ("pass", "skip") for k, v in new.items() if k.startswith(name + "#")
+                and k not in NOT_APPLICABLE and k not in flaky):
+            # Judged on its functions that are not on the list: each baseline one passes, and
+            # no other one fails (a skip, e.g. a Windows-only case, does not fail a target).
+            retained.append(name)
+            partly.append((name, cur, len(na_rest[name]),
+                           sum(1 for n in NOT_APPLICABLE if n.startswith(name + "#"))))
         elif cur != "pass":
             lost.append((name, cur))
         else:
             retained.append(name)
     for name, st in sorted(new.items()):
         if keep(name) and name not in base and name not in ignored and name not in flaky \
-                and st == "pass":
+                and name not in NOT_APPLICABLE and name not in na_full and st == "pass":
             added.append(name)
     flaky_seen = [(n, new.get(n)) for n in sorted(flaky) if keep(n)]
     print("base %s\n     %s\nnew  %s\n     %s" % (bpath, bline, npath, nline))
@@ -226,8 +302,11 @@ def main(argv):
 
         def n(xs):
             return sum(1 for x in xs if ("#" in (x[0] if isinstance(x, tuple) else x)) == isf)
-        print("%-9s retained %d  lost %d  absent %d  new %d  flaky-in-base %d" % (
-            kind, n(retained), n(lost), n(absent), n(added), n(flaky_seen)))
+        print("%-9s retained %d  lost %d  absent %d  new %d  flaky-in-base %d  not-applicable %d"
+              % (kind, n(retained), n(lost), n(absent), n(added), n(flaky_seen), n(na_seen)))
+        total = n(retained) + n(lost) + n(absent) + n(na_seen)
+        print("          {:,} of {:,} baseline {} counted; {:,} not applicable".format(
+            total - n(na_seen), total, kind, n(na_seen)))
     reruns = []
     if rerun and only != "targets":
         fns = rerun.get("functions", {})
@@ -250,6 +329,16 @@ def main(argv):
         print("  NEW    %s" % name)
     for name, st in reruns[:limit]:
         print("  RERUN  %s -> %s" % (name, st))
+    for name, st, k, m in partly[:limit]:
+        print("  PARTLY-NA %s -> %s; retained on its other %d baseline functions (all pass;"
+              " %d not applicable)" % (name, st, k, m))
+    if limit is None:
+        for name, st in na_seen:
+            print("  N/A    %s -> %s" % (name, st))
+    for name in sorted(NOT_APPLICABLE):
+        if keep(name) and new.get(name) == "pass":
+            print("  WARNING %s is listed not applicable but passes (stale entry in "
+                  "categories.NOT_APPLICABLE)" % name)
     return 1 if lost or absent else 0
 
 

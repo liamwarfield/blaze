@@ -79,3 +79,85 @@ VACUOUS = {
     "//src/test/shell/bazel:bazel_java_test_no_windows": "never calls run_suite (upstream)",
     "//src/test/shell/bazel:cc_import_starlark_test": "run_suite commented out (upstream)",
 }
+
+# Not applicable to a binary without a JVM (the user's ruling of 2026-12-03, docs/decisions.md:
+# "It's fine to remove the JVM bound functions"). `compare` reports these names in their own
+# class `not-applicable`: never retained, lost, absent or new, and out of the denominators. A
+# target all of whose baseline functions are listed leaves the target denominator; a target
+# with some of them is judged on the rest. Every name must be in the baseline summary's passing
+# list (checked at start), and one that passes in a result is reported as a stale entry.
+# Lines are of the pinned source, src/test/...
+_DGE = ("shell/integration/discard_graph_edges_test.sh:51 runs the JDK's jmap -histo:live on "
+        "the server's pid and counts Java classes")
+NOT_APPLICABLE = {
+    "//src/test/shell/integration:discard_graph_edges_test#test_packages_cleared":
+        _DGE + " (:209 in prepare_histogram, :244 counts PackageValue, Module, "
+        "RuleConfiguredTarget and InMemoryNodeEntry instances)",
+    "//src/test/shell/integration:discard_graph_edges_test#test_packages_cleared_nobatch":
+        _DGE + " (:386 runs test_packages_cleared, which reads a jmap histogram, :209)",
+    "//src/test/shell/integration:discard_graph_edges_test"
+    "#test_packages_cleared_implicit_noincrementality_data":
+        _DGE + " (:396 runs test_packages_cleared, which reads a jmap histogram, :209)",
+    "//src/test/shell/integration:discard_graph_edges_test"
+    "#test_actions_not_deleted_after_execution":
+        _DGE + " (:412, counting GenRuleAction instances)",
+    "//src/test/shell/integration:discard_graph_edges_test"
+    "#test_rules_with_no_actions_deleted_if_not_top_level":
+        _DGE + " (:440 and :448, counting RuleConfiguredTargetValue instances)",
+    "//src/test/shell/integration:discard_graph_edges_test"
+    "#test_aspects_with_no_actions_deleted_if_not_top_level":
+        _DGE + " (:473 and :481, counting AspectValue instances)",
+    "//src/test/shell/integration:nonincremental_builds_test"
+    "#test_inmemory_state_present_after_build":
+        "shell/integration/nonincremental_builds_test.sh:115 runs jmap -histo:live on the "
+        "server's pid and expects the Java classes GenRuleAction and InMemoryNodeEntry (:118)",
+    "//src/test/shell/integration:nonincremental_builds_test"
+    "#test_inmemory_state_absent_after_build_with_nokeep_state":
+        "shell/integration/nonincremental_builds_test.sh:129 and :134 run jmap -histo:live on "
+        "the server's pid and expect no GenRuleAction or InMemoryNodeEntry instances (:137)",
+    "//src/test/shell/integration:discard_analysis_cache_test"
+    "#test_aspect_and_configured_target_cleared":
+        "shell/integration/discard_analysis_cache_test.sh:185, :197 and :215 run jmap "
+        "-histo:live on the server's pid and count RuleConfiguredTarget and Aspect instances",
+    "//src/test/shell/integration:dump_test#test_memory_summary":
+        "shell/integration/dump_test.sh:60 runs `dump --memory=deep,summary`, which measures "
+        "the objects a node retains by walking the JVM heap (ObjectGraphTraverser, Java "
+        "reflection)",
+    "//src/test/shell/integration:dump_test#test_memory_shallow":
+        "shell/integration/dump_test.sh:81 runs `dump --memory=shallow,count` and expects the "
+        "Java class count \"net.starlark.java.eval.Module\": 1 from the JVM heap walk",
+    "//src/test/shell/integration:dump_test#test_memory_full":
+        "shell/integration/dump_test.sh:97 and :101 run `dump --memory=full` and expect the "
+        "Java class count \"com.google.devtools.build.lib.skyframe.PackageValue\": 1 (:103)",
+    "//src/test/shell/integration:dump_test#test_memory_needle":
+        "shell/integration/dump_test.sh:112 and :114 run `dump --memory=...,needle=<Java class>`"
+        " and expect a heap path to com.google.devtools.build.lib.packages.Package",
+    "//src/test/shell/integration:dump_test#test_memory_transitive":
+        "shell/integration/dump_test.sh:133 runs `dump --memory=transitive,count` and expects "
+        "the Java class count InputFileConfiguredTarget: 2 from the JVM heap walk",
+    "//src/test/shell/integration:dump_test#test_memory_after_build":
+        "shell/integration/dump_test.sh:145 builds with --experimental_skyframe_memory_dump, "
+        "which BuildTool.java:922 hands to SkyframeMemoryDumper, a reflection walk over the "
+        "JVM objects each Skyframe node retains",
+    "//src/test/shell/bazel:command_profiler_test#test_alloc_profiler_enabled":
+        "shell/bazel/command_profiler_test.sh:57 builds with --experimental_command_profile="
+        "alloc, which starts async-profiler's JVM allocation profiling into a JFR file "
+        "(CommandProfilerModule.java:110, :159); the test checks the file (:60)",
+    "//src/test/shell/bazel:command_profiler_test#test_lock_profiler_enabled":
+        "shell/bazel/command_profiler_test.sh:57 builds with --experimental_command_profile="
+        "lock, which starts async-profiler's Java monitor-contention profiling into a JFR file "
+        "(CommandProfilerModule.java:110, :159); the test checks the file (:60)",
+    "//src/test/shell/integration:client_test#test_local_startup_timeout":
+        "shell/integration/client_test.sh:579 starts the server with --host_jvm_args="
+        "-agentlib:jdwp=...,suspend=y, a JVM debug agent that stops the server until a "
+        "debugger attaches, to make the client time out",
+    "//src/test/shell/integration:bazel_java_test#test_server_javabase":
+        "shell/integration/bazel_java_test.sh:40 passes --server_javabase=<dir> and expects the "
+        "client to start <dir>/bin/java as the server; :48 expects `info` java-home to be the "
+        "embedded JDK",
+    "//src/test/py/bazel:remote_repo_contents_cache_test"
+    "#RemoteRepoContentsCacheTest.testMemoryPressureRestartDuringCachedFetch":
+        "py/bazel/bzlmod/remote_repo_contents_cache_test.py:2092-2096 shrinks the JVM heap "
+        "(--host_jvm_args=-Xmx512m) so that minor GC events drop Skyframe state "
+        "(--skyframe_high_water_mark_*), and :2116 expects the fetch restart that drop causes",
+}

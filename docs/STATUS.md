@@ -1,6 +1,6 @@
 # Status
 
-Updated 2026-12-03, 23:18 (root). **Running again on the user's word** (goal: complete the
+Updated 2026-12-04, 00:50 (root). **Running again on the user's word** (goal: complete the
 port). Numbers cite their evidence; history is in `git log` and `docs/decisions.md`.
 
 ## Where things stand
@@ -88,6 +88,13 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
   | `ebfc600` (checkpoint 51) | `blaze-ebfc600` | 171 | 2,744 (111 of the 147 not retained pass in server mode) |
   | `ebfc600` (checkpoint 51), server mode | `blaze-ebfc600-daemon` | 200 | 2,855 (36 lost: 9 porting defects assigned, 4 the declared gap of ruling D16 (X.509 v1 test certificates), 23 that inspect or drive the JVM) |
   | `2a0c6b0` (checkpoint 54), server mode | `blaze-2a0c6b0-daemon` | 204 | 2,866 (25 lost: 4 the declared gap of ruling D16, 21 that inspect or drive the JVM, one of them (`test_sigquit`) ported and failing in the full run, assigned; this checkpoint has the review finding R5-1, builds of 30 or more top-level targets not parallel; 11 gained and 0 lost against checkpoint 51) |
+  | `2a0c6b0` (checkpoint 54) | `blaze-2a0c6b0` | 173 | 2,748 (4 gained and 0 lost against checkpoint 51) |
+
+  With the 20 JVM-bound functions out of the denominator (the user's ruling; harness batch C,
+  audited, installed 2026-12-04; recounts of the two labels above, not runs under the new
+  scripts): server mode 2,866 of 2,871 functions and 209 of 212 targets; one process 2,748
+  of 2,871 and 175 of 212. Three of the 20 are doubtful by the audit and named in
+  docs/upstream-tests.md.
 
   Failures of the last runs by family: `~/.cache/blaze/work/root-runs/8ecc520-failures/by-family.tsv`
   (one process) and `8ecc520-daemon-failures/by-family.tsv` (server mode).

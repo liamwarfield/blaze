@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Unit tests of scripts/upstream-tests (parsing, classification, rerun planning, compare's rerun
-line, the repository-cache wrapper, dry runs). Usage: python3 -B scripts/upstream-tests/test_run.py
+line, the repository-cache wrapper, dry runs, the not-applicable list, --test-filter checks). Usage: python3 -B scripts/upstream-tests/test_run.py
 [help | unittest arguments]. Writes only under a temporary directory in
 ~/.cache/blaze/work/upstream-tests-unit (deleted at the end)."""
 
@@ -46,11 +46,18 @@ def sh_block(name, ok, body="some output"):
 
 
 class Tmp(unittest.TestCase):
+    # The compare tests use small made-up baselines, without the real NOT_APPLICABLE names;
+    # NotApplicableTest sets its own list.
+    NA = {}
+
     def setUp(self):
         os.makedirs(WORK, exist_ok=True)
         self.dir = tempfile.mkdtemp(dir=WORK)
+        self.old_na = compare.NOT_APPLICABLE
+        compare.NOT_APPLICABLE = self.NA
 
     def tearDown(self):
+        compare.NOT_APPLICABLE = self.old_na
         subprocess.run(["chmod", "-R", "u+w", self.dir], check=False)
         shutil.rmtree(self.dir)
 
@@ -486,11 +493,11 @@ class WrapperTest(Tmp):
     def test_private_copy_and_exit_code(self):
         prepared = os.path.join(self.dir, "prepared")
         entry = self.write("prepared/content_addressable/sha256/ab/file", "APPLE\n")
-        actions = os.path.join(self.dir, "actions")
-        os.makedirs(actions)
+        slots = os.path.join(self.dir, "slots")
+        os.makedirs(slots)
         log = os.path.join(self.dir, "actions.log")
         wrapper = self.write("wrapper", u.RUN_UNDER_SCRIPT.format(
-            mark=u.PATCH_MARK, stamp="S", prepared=prepared, actions=actions, log=log))
+            mark=u.PATCH_MARK, stamp="S", prepared=prepared, slots=slots, log=log))
         os.chmod(wrapper, 0o755)
         srcdir = os.path.join(self.dir, "runfiles")
         test = self.write("runfiles/_main/pkg/t", "#!/bin/bash\n"
@@ -506,19 +513,20 @@ class WrapperTest(Tmp):
         exe, args, cache = r.stdout.strip().split("|")
         self.assertEqual(exe, test)
         self.assertEqual(args, "--x y")
-        self.assertTrue(cache.startswith(actions + "/a."))
+        self.assertTrue(cache.startswith(slots + "/a."))
+        self.assertNotIn("action", cache[len(self.dir):])  # ui_test greps output for it
         self.assertEqual(open(entry).read(), "APPLE\n")  # the prepared file is untouched
-        self.assertEqual(os.listdir(actions), [])  # the copy is deleted
+        self.assertEqual(os.listdir(slots), [])  # the copy is deleted
         self.assertEqual(open(log).read().split()[:2], ["//pkg:t", "0"])
 
     def test_read_only_snapshot_gives_a_writable_copy(self):
         prepared = os.path.join(self.dir, "prepared")
         entry = self.write("prepared/content_addressable/sha256/ab/file", "APPLE\n")
         subprocess.run(["chmod", "-R", "a-w", prepared], check=True)
-        actions = os.path.join(self.dir, "actions")
-        os.makedirs(actions)
+        slots = os.path.join(self.dir, "slots")
+        os.makedirs(slots)
         wrapper = self.write("wrapper", u.RUN_UNDER_SCRIPT.format(
-            mark=u.PATCH_MARK, stamp="S", prepared=prepared, actions=actions,
+            mark=u.PATCH_MARK, stamp="S", prepared=prepared, slots=slots,
             log=os.path.join(self.dir, "actions.log")))
         os.chmod(wrapper, 0o755)
         test = self.write("t", "#!/bin/bash\nset -e\nc=$REPOSITORY_CACHE/content_addressable\n"
@@ -531,7 +539,7 @@ class WrapperTest(Tmp):
         self.assertEqual(open(entry).read(), "APPLE\n")
         self.assertEqual(os.listdir(os.path.join(prepared, "content_addressable", "sha256")),
                          ["ab"])
-        self.assertEqual(os.listdir(actions), [])
+        self.assertEqual(os.listdir(slots), [])
 
     def test_setup_makes_the_snapshot_read_only(self):
         old = (u.REPO_CACHE, u.TEST_CACHES, u.RUN_UNDER)
@@ -554,7 +562,7 @@ class WrapperTest(Tmp):
         log = os.path.join(self.dir, "actions.log")
         wrapper = self.write("wrapper", u.RUN_UNDER_SCRIPT.format(
             mark=u.PATCH_MARK, stamp="S", prepared=os.path.join(self.dir, "none"),
-            actions=self.dir, log=log))
+            slots=self.dir, log=log))
         os.chmod(wrapper, 0o755)
         r = subprocess.run([wrapper, "/bin/true"], capture_output=True, text=True)
         self.assertEqual(r.returncode, 1)
@@ -582,10 +590,10 @@ echo "not reached"
         os.chmod(test, 0o755)
         prepared = os.path.join(self.dir, sub, "prepared")
         self.write(sub + "/prepared/content_addressable/sha256/ab/file", "x")
-        actions = os.path.join(self.dir, sub, "actions")
-        os.makedirs(actions)
+        slots = os.path.join(self.dir, sub, "slots")
+        os.makedirs(slots)
         wrapper = self.write(sub + "/wrapper", u.RUN_UNDER_SCRIPT.format(
-            mark=u.PATCH_MARK, stamp="S", prepared=prepared, actions=actions,
+            mark=u.PATCH_MARK, stamp="S", prepared=prepared, slots=slots,
             log=os.path.join(self.dir, sub, "actions.log")))
         os.chmod(wrapper, 0o755)
         out = os.path.join(self.dir, sub, "out")
@@ -607,7 +615,7 @@ echo "not reached"
         self.assertTrue(os.path.exists(env["STARTED"]), "the test did not start")
         p.send_signal(signal.SIGTERM)  # Bazel's timeout: SIGTERM to test-setup.sh
         text, _ = p.communicate(timeout=60)
-        return p.returncode, text, os.path.exists(env["MARK"]), os.listdir(actions)
+        return p.returncode, text, os.path.exists(env["MARK"]), os.listdir(slots)
 
     def test_handler_finishes_through_the_wrapper(self):
         rc_d, text_d, mark_d, _ = self.run_setup(False)
@@ -693,6 +701,7 @@ class SummarizeTest(Tmp):
     def setUp(self):
         super().setUp()
         self.summarize = load_tool("summarize")
+        self.summarize.NOT_APPLICABLE = {}
         self.old = (u.RESULTS, u.load_manifest)
         u.RESULTS = self.dir
         u.load_manifest = lambda: {"tests": [
@@ -732,6 +741,293 @@ class SummarizeTest(Tmp):
         self.label("r2", "pass", "pass", cache=None)
         with self.assertRaises(SystemExit):
             self.summarize.main(["r1", "r2", "--out", os.path.join(self.dir, "v2.json")])
+
+
+class NotApplicableTest(Tmp):
+    """C1: categories.NOT_APPLICABLE in compare, compare check and summarize."""
+    NA = {"//p:t#test_c": "needs a JVM", "//p:u#test_x": "needs a JVM"}
+
+    def base(self, extra=None):
+        fns = {"//p:t": ["test_a", "test_b", "test_c"], "//p:u": ["test_x"]}
+        fns.update(extra or {})
+        return self.write("base.json", json.dumps({"passing": {
+            "targets": ["//p:t", "//p:u"], "functions": fns}}))
+
+    def new(self, results):
+        return self.write("new.json", json.dumps({
+            "mode": "suite", "runs": [], "targets": {}, "functions": {}, "results": results}))
+
+    def compare(self, *args):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = compare.main(list(args))
+        return rc, out.getvalue()
+
+    def test_own_class_and_denominators(self):
+        rc, text = self.compare(self.base(), self.new({
+            "//p:t": "fail", "//p:t#test_a": "pass", "//p:t#test_b": "pass",
+            "//p:t#test_c": "fail", "//p:u": "fail", "//p:u#test_x": "fail"}))
+        self.assertEqual(rc, 0, text)
+        self.assertIn("functions retained 2  lost 0  absent 0  new 0  flaky-in-base 0"
+                      "  not-applicable 2", text)
+        self.assertIn("2 of 4 baseline functions counted; 2 not applicable", text)
+        # //p:u has only listed functions: out of the target denominator; //p:t is judged on
+        # test_a and test_b.
+        self.assertIn("targets   retained 1  lost 0  absent 0  new 0  flaky-in-base 0"
+                      "  not-applicable 1", text)
+        self.assertIn("1 of 2 baseline targets counted; 1 not applicable", text)
+        self.assertIn("PARTLY-NA //p:t -> fail; retained on its other 2 baseline functions", text)
+        self.assertNotIn("N/A ", text)  # only with --all
+        self.assertIn("N/A    //p:t#test_c -> fail", self.compare(
+            self.base(), self.new({"//p:t#test_c": "fail"}), "--all")[1])
+
+    def test_thousands_in_the_totals_line(self):
+        many = {"//p:m": ["test_%04d" % i for i in range(1200)]}
+        results = {"//p:m#test_%04d" % i: "pass" for i in range(1200)}
+        text = self.compare(self.base(many), self.new(results))[1]
+        self.assertIn("1,202 of 1,204 baseline functions counted; 2 not applicable", text)
+
+    def test_target_with_another_failure_is_lost(self):
+        rc, text = self.compare(self.base(), self.new({
+            "//p:t": "fail", "//p:t#test_a": "pass", "//p:t#test_b": "fail",
+            "//p:t#test_c": "fail", "//p:u": "pass", "//p:u#test_x": "pass"}))
+        self.assertEqual(rc, 1)
+        self.assertIn("LOST   //p:t -> fail", text)
+        self.assertIn("LOST   //p:t#test_b -> fail", text)
+        self.assertNotIn("test_c -> fail", text)
+
+    def test_target_with_a_failing_new_function_is_lost(self):
+        text = self.compare(self.base(), self.new({
+            "//p:t": "fail", "//p:t#test_a": "pass", "//p:t#test_b": "pass",
+            "//p:t#test_new": "fail", "//p:t#test_win": "skip"}))[1]
+        self.assertIn("LOST   //p:t -> fail", text)
+
+    def test_skip_does_not_fail_the_target(self):
+        text = self.compare(self.base(), self.new({
+            "//p:t": "fail", "//p:t#test_a": "pass", "//p:t#test_b": "pass",
+            "//p:t#test_c": "fail", "//p:t#test_win": "skip"}))[1]
+        self.assertIn("PARTLY-NA //p:t", text)
+
+    def test_unmeasured_target_stays_absent(self):
+        text = self.compare(self.base(), self.new({"//p:t": "not_run"}))[1]
+        self.assertIn("ABSENT //p:t\n", text)
+
+    def test_name_missing_from_the_baseline_is_an_error(self):
+        base = self.write("b2.json", json.dumps({"passing": {
+            "targets": [], "functions": {"//p:t": ["test_a", "test_c"]}}}))
+        with self.assertRaises(SystemExit) as e:
+            self.compare(base, self.new({}))
+        self.assertIn("//p:u#test_x", str(e.exception))
+
+    def test_flaky_name_is_not_in_the_passing_list(self):
+        base = self.write("b3.json", json.dumps({
+            "passing": {"targets": [], "functions": {"//p:t": ["test_c"], "//p:u": ["test_x"]}},
+            "flaky": {"targets": [], "functions": ["//p:t#test_c"]}}))
+        with self.assertRaises(SystemExit):
+            self.compare(base, self.new({}))
+
+    def test_results_base_is_not_checked(self):
+        base = self.write("r.json", json.dumps({
+            "mode": "suite", "runs": [], "targets": {}, "functions": {},
+            "results": {"//p:t#test_a": "pass", "//p:t#test_c": "fail"}}))
+        rc, text = self.compare(base, self.new({"//p:t#test_a": "pass"}))
+        self.assertEqual(rc, 0, text)
+        self.assertIn("1 of 1 baseline functions counted; 0 not applicable", text)
+
+    def test_listed_name_that_passes_is_a_warning(self):
+        text = self.compare(self.base(), self.new({"//p:t#test_c": "pass"}))[1]
+        self.assertIn("WARNING //p:t#test_c is listed not applicable but passes", text)
+        self.assertNotIn("NEW    //p:t#test_c", text)
+
+    def check(self, functions):
+        label = self.write("l/results.json", json.dumps({
+            "runs": [{"stamp": "S", "complete": True, "outer_exit": 3, "oom_kills": 0,
+                      "repo_cache": {"mode": "per-action reflink copy", "wrapper_errors": 0,
+                                     "wrapper_calls": 1, "test_attempts": 1},
+                      "scripts_sha256": {"run": "R", "ut_common.py": "U"}}],
+            "functions": functions}))
+        old = compare.committed_sha256, compare.BASELINE
+        compare.committed_sha256 = lambda n: {"run": "R", "ut_common.py": "U"}[n]
+        compare.BASELINE = self.base()
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                rc = compare.check([label])
+        finally:
+            compare.committed_sha256, compare.BASELINE = old
+        return rc, out.getvalue()
+
+    def test_check_fails_on_a_listed_pass(self):
+        rc, text = self.check({"//p:t#test_c": {"status": "pass", "source": "xml"}})
+        self.assertEqual(rc, 1)
+        self.assertIn("NA NOT MET", text)
+        self.assertIn("//p:t#test_c is listed not applicable but passes", text)
+        self.assertEqual(self.check({"//p:t#test_c": {"status": "fail"}})[0], 0)
+
+    def test_check_refuses_a_rotten_list(self):
+        compare.NOT_APPLICABLE = dict(self.NA, **{"//p:gone#test_y": "x"})
+        with self.assertRaises(SystemExit):
+            self.check({})
+
+    def test_real_list_is_in_the_committed_baseline(self):
+        compare.NOT_APPLICABLE = self.old_na
+        passing, flaky, _, _, _, _, _ = compare.load(compare.BASELINE)
+        self.assertEqual(compare.stale_not_applicable(passing, flaky), [])
+        self.assertEqual(len(self.old_na), 20)
+        for name, why in self.old_na.items():
+            self.assertRegex(name, r"^//src/test/[\w/]+:\w+#[\w.]+$")
+            self.assertTrue(why and why.count(". ") == 0 and not why.endswith("."), name)
+
+
+class SummarizeNotApplicableTest(Tmp):
+    def setUp(self):
+        super().setUp()
+        self.summarize = load_tool("summarize")
+        self.old = (u.RESULTS, u.load_manifest)
+        u.RESULTS = self.dir
+        u.load_manifest = lambda: {"tests": [
+            {"label": "//p:a", "suite": "shell", "tags": [], "srcs": []},
+            {"label": "//p:b", "suite": "shell", "tags": [], "srcs": []}]}
+        for name in ("r1", "r2"):
+            self.write(name + "/results.json", json.dumps({
+                "label": name, "mode": "suite", "binary_sha256": "B",
+                "runs": [{"stamp": "S", "wall_s": 1, "complete": True,
+                          "scripts_sha256": {"run": "R"}, "repo_cache": {"mode": "m"}}],
+                "targets": {"//p:a": {"status": "pass", "shards": []},
+                            "//p:b": {"status": "pass", "shards": []}},
+                "functions": {"//p:a#test_x": {"status": "pass"},
+                              "//p:a#test_y": {"status": "pass"},
+                              "//p:b#test_z": {"status": "pass"}}}))
+
+    def tearDown(self):
+        u.RESULTS, u.load_manifest = self.old
+        super().tearDown()
+
+    def test_counts_and_list(self):
+        self.summarize.NOT_APPLICABLE = {"//p:a#test_x": "jvm", "//p:b#test_z": "jvm"}
+        out = os.path.join(self.dir, "v.json")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.summarize.main(["r1", "r2", "--out", out])
+        d = json.load(open(out))
+        c = d["counts"]["shell"]
+        self.assertEqual(c["functions"]["pass"], 3)
+        self.assertEqual((c["functions"]["not_applicable"], c["functions"]["pass_counted"]),
+                         (2, 1))
+        self.assertEqual((c["targets"]["not_applicable"], c["targets"]["pass_counted"]), (1, 1))
+        self.assertEqual(d["not_applicable"]["targets"], ["//p:b"])
+        self.assertIn("test_x", d["passing"]["functions"]["//p:a"])  # stays in passing
+
+    def test_listed_name_that_does_not_pass_is_refused(self):
+        self.summarize.NOT_APPLICABLE = {"//p:a#test_gone": "jvm"}
+        with self.assertRaises(SystemExit):
+            self.summarize.main(["r1", "r2", "--out", os.path.join(self.dir, "v.json")])
+
+
+class SlotsTest(Tmp):
+    """C2: the per-action copies' directory name reaches test output (--announce_rc)."""
+
+    def test_no_test_greps_for_the_word(self):
+        self.assertNotIn("action", u.SLOTS)
+        self.assertNotIn("action", u.test_cache_paths("S")[2][len(u.TEST_CACHES):])
+        root = os.path.join(u.PRISTINE_SRC, "src/test")
+        if not os.path.isdir(root):
+            self.skipTest("no pinned source")
+        r = subprocess.run(["grep", "-rli", "--", u.SLOTS, root], capture_output=True,
+                           text=True)
+        self.assertEqual(r.stdout, "")
+
+    def test_old_and_new_directories_are_counted_and_deleted(self):
+        old = u.TEST_CACHES
+        u.TEST_CACHES = os.path.join(self.dir, "caches")
+        try:
+            os.makedirs(os.path.join(u.TEST_CACHES, "S1", "actions", "a.1"))
+            os.makedirs(os.path.join(u.TEST_CACHES, "S2", "slots", "a.2"))
+            os.makedirs(os.path.join(u.TEST_CACHES, "S2", "slots", "a.3"))
+            self.assertEqual(u.remove_test_caches(), (3, True))
+            self.assertEqual(os.listdir(u.TEST_CACHES), [])
+        finally:
+            u.TEST_CACHES = old
+
+
+class TestFilterTest(Tmp):
+    """C3: --test-filter is matched the way unittest.bash and absltest read it."""
+    SH = {"label": "//p:t", "suite": "shell", "srcs": ["t.sh"]}
+    PY = {"label": "//p:p", "suite": "py", "srcs": ["p_test.py"]}
+    SH_NAMES = ["test_dump_after", "test_query_after", "test_switch", "test_downloads_toplevel",
+                "test_downloads_toplevel_change"]
+    PY_NAMES = ["FooTest.testLost_build", "FooTest.testMaterialized", "BarTest.testLost"]
+
+    def test_shell_separator_is_colon(self):
+        sel = run.filter_selection
+        self.assertEqual(sel(self.SH, "test_dump_after:test_query_after", self.SH_NAMES),
+                         ["test_dump_after", "test_query_after"])
+        for bad in ("test_dump_after|test_query_after", "test_dump_after,test_query_after",
+                    "test_downloads_toplevel$|test_downloads_toplevel_change", "^test_switch$",
+                    "test_switch test_dump_after"):
+            self.assertEqual(sel(self.SH, bad, self.SH_NAMES), [], bad)
+
+    def test_shell_globs_match_the_whole_name(self):
+        sel = run.filter_selection
+        self.assertEqual(sel(self.SH, "test_downloads_toplevel", self.SH_NAMES),
+                         ["test_downloads_toplevel"])
+        self.assertEqual(sel(self.SH, "test_downloads*", self.SH_NAMES),
+                         ["test_downloads_toplevel", "test_downloads_toplevel_change"])
+        self.assertEqual(sel(self.SH, "switch", self.SH_NAMES), [])
+        self.assertEqual(sel(self.SH, "test_s?itch::", self.SH_NAMES), ["test_switch"])
+        self.assertIsNone(sel(self.SH, "@(test_switch|test_dump_after)", self.SH_NAMES))
+
+    def test_py_is_whitespace_and_substring(self):
+        sel = run.filter_selection
+        self.assertEqual(sel(self.PY, "FooTest.testLost_build", self.PY_NAMES),
+                         ["FooTest.testLost_build"])
+        self.assertEqual(sel(self.PY, "testLost", self.PY_NAMES),
+                         ["FooTest.testLost_build", "BarTest.testLost"])
+        self.assertEqual(sel(self.PY, "testMaterialized BarTest", self.PY_NAMES),
+                         ["FooTest.testMaterialized", "BarTest.testLost"])
+        self.assertEqual(sel(self.PY, "*.FooTest.testLost_*", self.PY_NAMES),
+                         ["FooTest.testLost_build"])
+        self.assertEqual(sel(self.PY, "FooTest.testLost_build:BarTest.testLost", self.PY_NAMES),
+                         [])
+
+    def test_check_filter_drops_and_refuses(self):
+        old = run.source_functions
+        run.source_functions = lambda t: self.SH_NAMES if t is self.SH else self.PY_NAMES
+        try:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                kept = run.check_filter([self.SH, self.PY], "testLost")
+            self.assertEqual(kept, [self.PY])
+            self.assertIn("selects none of the 5 test functions of //p:t", out.getvalue())
+            with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
+                run.check_filter([self.SH], "test_switch|test_dump_after")
+            run.source_functions = lambda t: []
+            self.assertEqual(run.check_filter([self.SH], "anything"), [self.SH])
+        finally:
+            run.source_functions = old
+
+    def test_args_do_not_matter(self):
+        # discard_graph_edges_test passes args = ["$(JAVABASE)"] (src/test/shell/integration/
+        # BUILD); the filters of the runs i3-b32-dge and -dge2 selected nothing because of
+        # their separators, and the ':' form selects the four functions.
+        t = {"label": "//src/test/shell/integration:discard_graph_edges_test", "suite": "shell",
+             "srcs": ["discard_graph_edges_test.sh"]}
+        names = run.source_functions(t)
+        if not names:
+            self.skipTest("no copy of the pinned source at %s" % u.SRC)
+        four = ["test_dump_after_discard_incrementality_data",
+                "test_query_after_discard_incrementality_data", "test_switch_back_and_forth",
+                "test_clean_after_discard_incrementality_data"]
+        for sep in ("|", ","):
+            self.assertEqual(run.filter_selection(t, sep.join(four), names), [])
+        self.assertEqual(sorted(run.filter_selection(t, ":".join(four), names)), sorted(four))
+
+    def test_found_no_tests(self):
+        a = self.write("a/test.log", "** 0 / 0 tests passed. ****\\n** No tests found. *****\\n")
+        b = self.write("b/test.log", "** test_x ****\\nPASSED: test_x\\n")
+        rel = lambda p: os.path.relpath(p, self.dir)
+        self.assertTrue(run.found_no_tests(self.dir, [{"log": rel(a)}, {"log": rel(a)}]))
+        self.assertFalse(run.found_no_tests(self.dir, [{"log": rel(a)}, {"log": rel(b)}]))
+        self.assertFalse(run.found_no_tests(self.dir, [{"log": None}]))
 
 
 class DryRunTest(unittest.TestCase):

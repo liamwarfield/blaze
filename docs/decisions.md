@@ -1711,3 +1711,13 @@ Each entry: date, decision, why, who decided.
   analysis thread (`getGlobbingStrategy` and the wiring); `RuleTransitionApplier` is ported
   (36 tests); SK-1 is ported. The one-process suite run of checkpoint 54 started at 00:01
   after 20 minutes of waiting for a quiet machine. Root.
+- 2026-12-04, 00:47. Checkpoint 54 with one process per command (`blaze-2a0c6b0`, 00:01 to
+  00:46, `compare check` met): 173 of 213 targets, 2,748 of 2,891 functions; 4 gained and 0
+  lost against checkpoint 51. Harness batch C installed after the run ended: the six files
+  and the README have the audited hashes (K1), `test_run.py` 86 passed. Recounts with the
+  installed `compare`: server mode 2,866 of 2,871 counted functions (209 of 212 targets),
+  one process 2,748 of 2,871 (175 of 212); every partly listed target checked per shard
+  (K4), no warning. Still owed from the audit: a full run under the installed scripts before
+  a figure with the new denominator is more than a recount (K2; at the next checkpoint), and
+  one oracle run of `ui_test` for the renamed cache directory (K5). The implementer's report
+  is docs/reviews/2026-12-04-harness-batch-c.md. Root.

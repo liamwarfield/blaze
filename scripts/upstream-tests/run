@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -69,7 +70,18 @@ Selection (combined with AND; default: every non-excluded test in the manifest):
   --shard I/N                the I-th (1-based) of N round-robin slices of the sorted selection
   --include-excluded         also run excluded tests (manual, binary-variant, source-artifact,
                              self-build; see EXCLUDED in ut_common.py)
-  --test-filter F            pass --test_filter=F (run some functions only; mode "filtered")
+  --test-filter F            pass --test_filter=F (run some functions only; mode "filtered").
+                             The test frameworks read it, not Bazel: unittest.bash (shell)
+                             splits F on ':' and matches each part as a bash glob against the
+                             whole function name, so '|', ',', '$' and '^' are literal
+                             characters ('test_a:test_b', not 'test_a|test_b'); absltest (py)
+                             splits F on whitespace and matches each part against
+                             __main__.Class.method (a part without '*' as a substring). Before
+                             the run, F is matched that way against each selected target's
+                             source functions; a target where it selects nothing is not run
+                             (a warning names it), and a run where it selects nothing anywhere
+                             is refused. An invocation whose every shard reports that the
+                             filter selected no test is recorded as not_found, not fail.
 
 Modes (results.json "mode"; one label holds one mode, a run of another mode into it is refused):
   suite         (default) each target runs whole, sharded as upstream has it. Target and
@@ -587,6 +599,12 @@ def shard_functions(label, shards, results_dir, allowed=None, filt=None):
 NO_TESTS = re.compile(r"\*\* No tests found\. \*|^Ran 0 tests|NO TESTS RAN", re.M)
 
 
+def found_no_tests(results_dir, shards):
+    """Whether every shard log of an invocation says the filter selected no test."""
+    logs = [sh["log"] for sh in shards if sh.get("log")]
+    return bool(logs) and all(NO_TESTS.search(_read(results_dir, l)) for l in logs)
+
+
 def _read(results_dir, rel):
     try:
         return open(os.path.join(results_dir, rel), "rb").read().decode("utf-8", "replace")
@@ -776,6 +794,57 @@ def source_functions(test):
         else:
             names += [a or b for a, b in SH_FN.findall(text)]
     return list(dict.fromkeys(names))
+
+
+# How the test frameworks read --test_filter (TESTBRIDGE_TEST_ONLY); Bazel only passes it on.
+# unittest.bash (src/test/shell/unittest.bash:133-142, :755-772 at the pin): split on ':', each
+# part matched with `[[ "$t" = $f ]]`, a bash glob over the whole name (extglob on, as always
+# inside [[ ]]). A target's BUILD `args` do not interfere: they become TESTS only when they
+# start with test_ (:118-131), and a filter then wins (:135-139); unittest.bash prints its
+# "Passing test names in arguments (--test_arg) is deprecated" warning for any args, which is
+# harmless. absltest (_setup_filtering): shlex.split, each part passed to unittest's -k, which
+# fnmatches "*part*" (or the part itself when it has a '*') against
+# "<module>.<Class>.<method>"; the test file runs as __main__.
+SH_EXTGLOB = re.compile(r"[?*+@!]\(")
+
+
+def filter_selection(test, filt, names):
+    """The names (from source_functions) that --test_filter=filt selects in this target, or
+    None when the harness cannot tell (a shell pattern with extglob or a backslash)."""
+    if any(s.endswith(".py") for s in test["srcs"]):
+        try:
+            parts = shlex.split(filt)
+        except ValueError:
+            return None
+        globs = [p if "*" in p else "*%s*" % p for p in parts]
+        return [n for n in names if any(fnmatch.fnmatchcase("__main__." + n, g) for g in globs)]
+    parts = filt.split(":")
+    if any(SH_EXTGLOB.search(p) or "\\" in p for p in parts):
+        return None
+    return [n for n in names if any(p and fnmatch.fnmatchcase(n, p) for p in parts)]
+
+
+def check_filter(sel, filt):
+    """Drops (with a warning) the targets where --test-filter selects none of the functions
+    their sources define; exits when that leaves none. Targets whose functions the harness
+    cannot read, or whose selection it cannot tell, are kept."""
+    kept = []
+    for t in sel:
+        names = source_functions(t)
+        got = filter_selection(t, filt, names) if names else None
+        if got == []:
+            py = any(s.endswith(".py") for s in t["srcs"])
+            print("warning: --test-filter %r selects none of the %d test functions of %s (%s);"
+                  " it is not run" % (filt, len(names), t["label"], (
+                      "absltest splits the filter on whitespace and matches each part against "
+                      "__main__.Class.method" if py else
+                      "unittest.bash splits the filter on ':' and matches each part as a bash glob"
+                      " against the whole name; '|', ',', '$' and '^' are literal")))
+            continue
+        kept.append(t)
+    if not kept:
+        sys.exit("refused: --test-filter %r selects no test function in any selected target" % filt)
+    return kept
 
 
 def inner(argv):
@@ -1241,6 +1310,8 @@ def run_main(argv, list_only):
     if not os.access(binary, os.X_OK):
         sys.exit("not an executable: " + binary)
     mode = "per-function" if a.per_function else ("filtered" if a.test_filter else "suite")
+    if mode == "filtered":
+        sel = check_filter(sel, a.test_filter)
 
     plan_items = []
     if a.per_function:
@@ -1394,6 +1465,9 @@ def locked_run(a, argv, sel, manifest, mode, plan_items, binary, sha, flags, res
             for label, rec in new_targets.items():
                 rec.pop("functions", None)
                 rec.update({"filter": a.test_filter, "run": stamp, "k": 0, "complete": complete})
+                if rec["status"] == "fail" and found_no_tests(results_dir, rec.get("shards", [])):
+                    rec["status"] = "not_found"
+                    rec["error"] = "the filter selected no test in any shard"
                 invs.append(dict(rec, label=label))
         else:
             for it in missing:

@@ -9,7 +9,8 @@ import sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ut_common as u  # noqa: E402
-from categories import CATEGORY_DOC, FLAKY_DOC, OVERRIDES, PATTERNS, VACUOUS  # noqa: E402
+from categories import (CATEGORY_DOC, FLAKY_DOC, NOT_APPLICABLE, OVERRIDES, PATTERNS,  # noqa: E402
+                        VACUOUS)
 
 USAGE = """\
 usage: scripts/upstream-tests/summarize <label-run1> <label-run2> [<label-run3> ...] [--out FILE]
@@ -33,6 +34,13 @@ The pass, flaky and fail lists come from the given runs only; nothing (no earlie
 no results.json "flaky" key, no rerun result) is carried over. The summary records each run's
 scripts' sha256 and tests' repository cache mode under "harness". Check every run with
 `scripts/upstream-tests/compare check --baseline <labels>` first.
+Not applicable (NOT_APPLICABLE in categories.py: functions that need a JVM, the user's ruling
+of 2026-12-03): they stay in "passing" (the oracle passes them, and `compare` checks the list
+against it), are listed under "not_applicable" with their reason, and the counts give them
+apart: per suite, functions "not_applicable" and "pass_counted" (pass minus not applicable),
+targets "not_applicable" (passing targets all of whose passing functions are listed) and
+"pass_counted". summarize refuses runs in which a listed name does not pass in every run, so
+the list cannot rot.
 """
 
 
@@ -147,21 +155,33 @@ def main(argv):
             # unittest.bash lost the report) counts as not passing there.
             flaky_f.append(name)
 
+    passing_names = {l + "#" + f for l, fs in pass_f.items() for f in fs}
+    stale = sorted(n for n in NOT_APPLICABLE if n not in passing_names)
+    if stale:
+        sys.exit("refused: %d name(s) of NOT_APPLICABLE (categories.py) do not pass in every run:"
+                 "\n  %s" % (len(stale), "\n  ".join(stale)))
+    na_targets = {l for l in pass_t if l in pass_f
+                  and all(l + "#" + f in NOT_APPLICABLE for f in pass_f[l])}
+
     def suite_counts(suite):
         labels = [l for l, t in tests.items() if t["suite"] == suite]
         excluded = [l for l in labels if u.excluded_reason(tests[l])]
         fn = [n for n in funcs if n.split("#")[0] in labels and n.split("#")[0] in ran_all]
         fpass = sum(len(v) for k, v in pass_f.items() if k in labels)
         fflaky = sum(1 for n in flaky_f if n.split("#")[0] in labels)
+        fna = sum(1 for n in NOT_APPLICABLE if n.split("#")[0] in labels)
+        tpass = sum(1 for l in pass_t if l in labels)
+        tna = sum(1 for l in na_targets if l in labels)
         return {
             "targets": {"in_scope": len(labels), "excluded": len(excluded),
                         "run": sum(1 for l in labels if l in ran_all),
-                        "pass": sum(1 for l in pass_t if l in labels),
+                        "pass": tpass, "not_applicable": tna, "pass_counted": tpass - tna,
                         "vacuous": sum(1 for l in vacuous if l in labels),
                         "flaky": sum(1 for l in flaky_t if l in labels),
                         "fail": sum(1 for l in fail_t if l in labels)},
             "functions": {"seen": len(fn), "pass": fpass, "flaky": fflaky,
-                          "not_pass": len(fn) - fpass - fflaky},
+                          "not_pass": len(fn) - fpass - fflaky, "not_applicable": fna,
+                          "pass_counted": fpass - fna},
         }
 
     by_cat = {}
@@ -195,6 +215,10 @@ def main(argv):
         "flaky": {"targets": flaky_t, "functions": flaky_f,
                   "why": {l: FLAKY_DOC.get(l, "") for l in flaky_t}},
         "passing": {"targets": pass_t, "functions": {k: sorted(v) for k, v in sorted(pass_f.items())}},
+        "not_applicable": {"functions": dict(sorted(NOT_APPLICABLE.items())),
+                           "targets": sorted(na_targets),
+                           "rule": "in passing, but out of every denominator (categories.py "
+                                   "NOT_APPLICABLE: needs a JVM)"},
     }
     os.makedirs(os.path.dirname(out), exist_ok=True)
     json.dump(summary, open(out, "w"), indent=1, sort_keys=False)

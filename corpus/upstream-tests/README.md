@@ -27,7 +27,12 @@ to reach.
   the `--run_under` wrapper
   `~/.cache/blaze/upstream-tests/run-under/repository-cache` and deleted when the test returns.
   Nothing a test writes reaches another shard, target or run (`TEST_CACHE_DOC` in
-  `ut_common.py`). Before that, tests shared one writable cache across runs; it had kept
+  `ut_common.py`). The copies live in `test-repo-caches/<stamp>/slots/` (harness batch C;
+  before, `actions/`): the copy's path is the inner bazelrc's `--repository_cache`, which
+  `--announce_rc` prints, and `ui_test#test_version_nobuild_announce_rc` fails on any output
+  containing "action", so it failed on every binary, the oracle included. `grep -rli slots`
+  over the pinned `src/test` finds nothing. Old run directories with `actions/` are counted and
+  deleted as before. Before that, tests shared one writable cache across runs; it had kept
   1,479 test downloads in the outer cache since 2026-11-18, which `prepare clean-cache`
   found and removed (the outer build uses the other 701, exactly what `prepare` downloaded).
   The baseline `oracle-9.3.2.json` below was recorded under that shared cache. Tests also get
@@ -138,6 +143,32 @@ vacuous (macOS-only), and one is `path_mapping_test` (needs clang).
 
 `compare` never counts a flaky name as lost.
 
+### Not applicable (20 functions)
+
+By the user's ruling of 2026-12-03 ("It's fine to remove the JVM bound functions"),
+`NOT_APPLICABLE` in `scripts/upstream-tests/categories.py` names 20 baseline functions that
+cannot pass on a binary without a JVM, each with the line of the test that needs it:
+`discard_graph_edges_test` (6), `nonincremental_builds_test` (2) and
+`discard_analysis_cache_test` (1) count Java objects with `jmap -histo:live`; `dump_test`'s six
+`test_memory_*` read the JVM heap walk of `dump --memory` and
+`--experimental_skyframe_memory_dump`; `command_profiler_test`'s alloc and lock profilers are
+JVM allocation and monitor profiling; `client_test#test_local_startup_timeout` suspends the
+server with a JVM debug agent; `bazel_java_test#test_server_javabase` uses
+`--server_javabase`; `remote_repo_contents_cache_test#...testMemoryPressureRestartDuringCachedFetch`
+drops state on JVM garbage-collection events.
+
+They stay in the baseline's `passing` list (the oracle passes them). `compare` reports them in
+their own class `not-applicable`, like the flaky list: never retained, lost, absent or new, and
+out of the denominator, which the totals line states ("2,871 of 2,891 baseline functions
+counted; 20 not applicable"). A target all of whose baseline functions are listed leaves the
+target denominator (`dump_test`); a target with some of them is retained when its other
+baseline functions pass and none of its other functions fails (`PARTLY-NA` line). A listed
+name missing from a baseline summary's passing list stops `compare`, `compare check` (against
+`oracle-9.3.2-v2.json`) and `summarize`, so the list cannot rot. A listed function that passes
+in a result is printed as "listed not applicable but passes" and fails `compare check`.
+`summarize` records the list under `not_applicable` and gives per suite `not_applicable` and
+`pass_counted` beside `pass`.
+
 ## Running it against Blaze
 
 ```sh
@@ -157,7 +188,16 @@ label, each passing `compare check --baseline <label>`, then
 sha256 and the cache mode; it refuses runs measured under different harnesses.
 
 `run help` lists the selection flags: `--suite`, `--file`, `--target`, `--targets-file`, `--tag`,
-`--exclude-tag`, `--shard I/N` and `--test-filter`. Results go to
+`--exclude-tag`, `--shard I/N` and `--test-filter`. The test frameworks read `--test-filter`,
+not Bazel: unittest.bash splits it on `:` and matches each part as a bash glob against the
+whole function name (`test_a:test_b`; `test_a|test_b`, `test_a,test_b` and `test_a$` select
+nothing), absltest splits it on whitespace and matches each part against
+`__main__.Class.method` (a part without `*` as a substring). `run` checks the filter against
+each target's source functions first: a target where it selects nothing is not run (with a
+warning), a filter that selects nothing anywhere is refused, and an invocation in which every
+shard reports "No tests found" is recorded as `not_found`. (A target's BUILD `args`, as in
+`discard_graph_edges_test`, do not matter; unittest.bash's warning about test names in
+arguments is harmless.) Results go to
 `~/.cache/blaze/upstream-test-results/<label>/results.json`, with one entry per target
 (`//pkg:name`) and per function (`//pkg:name#test_fn`, or `#Class.method` for py). Each entry
 has a status, duration and log path. Logs are copied under `logs/`. Partial runs into the same

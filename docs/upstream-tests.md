@@ -245,6 +245,30 @@
 >   fails in the full run ("Full thread dump" not found in `server/jvm.out`); assigned to the
 >   server thread. No other porting defect is among the 25.
 >
+> **Checkpoint 54 with one process per command** (`blaze-2a0c6b0`, 2026-12-04 00:01 to 00:46,
+> against `oracle-9.3.2-v2.json`; `compare check` met): **173 of 213 targets, 2,748 of 2,891
+> functions** (140 lost, 3 absent). Against `blaze-ebfc600`: 4 gained (the cpu and wall
+> command profilers, `--starlark_cpu_profile`, the aspect function), 0 lost.
+>
+> **The not-applicable list** (harness batch C, installed 2026-12-04 after its audit,
+> docs/reviews/2026-12-04-audit-harness-c.md; the user's ruling of 2026-12-03): 20 baseline
+> functions that inspect or drive the JVM are counted in a class of their own and leave the
+> denominator, which becomes 2,871 functions and 212 targets. Three of the 20 are doubtful by
+> the audit (`dump_test#test_memory_summary`, `dump_test#test_memory_after_build`,
+> `command_profiler_test#test_alloc_profiler_enabled`: their assertions are format-only, yet
+> a faithful port cannot pass them; only a Blaze-native substitute could). Recounts of the
+> two labels of checkpoint 54 with the installed `compare` (`categories.py` and `compare` of
+> the commit that installs batch C). They are recounts of runs made by the previous harness,
+> not figures of a run under the installed scripts (audit condition K2):
+>
+> | Label | Functions, of 2,891 | Functions, of 2,871 counted | Targets, of 213 | Targets, of 212 counted |
+> | --- | ---: | ---: | ---: | ---: |
+> | `blaze-2a0c6b0-daemon` (server mode) | 2,866 | 2,866 (5 lost: 4 of ruling D16, `test_sigquit`) | 204 | 209 |
+> | `blaze-2a0c6b0` (one process) | 2,748 | 2,748 (120 lost, 3 absent) | 173 | 175 |
+>
+> Every partly listed target of both labels was checked per shard (condition K4): each
+> failing shard holds a failing listed function; `compare` prints no warning.
+>
 > **Checkpoint 51 with one process per command** (`blaze-ebfc600`, 2026-12-03 18:01 to 18:47,
 > 2,759 s, against `oracle-9.3.2-v2.json`; `compare check` met, `high +0`, `oom_kill +0`):
 > **171 of 213 targets, 2,744 of 2,891 functions** (144 lost, 3 absent). Against the bridge
