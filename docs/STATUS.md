@@ -166,17 +166,24 @@ console text exactly Bazel's, but as the last thing. Rules and the crate-to-thre
 | --- | ---: | ---: | ---: | ---: |
 | `unported!(` in `crates/` (334 in production code and 60 in test code at 23:27, by the sweep thread's census) | 394 | 300 | 198 | 171 |
 | `unimplemented!(` in `crates/` (test mocks of Java interfaces, but for 6 in blaze_protos at 23:27) | 183 | 147 | 143 | 128 |
-| `#[ignore]` in `crates/` (tests of ported classes that do not run; being audited at `2e043e0`, report `docs/reviews/2026-12-04-audit-ignored-tests.md` when done) | 1,300 | | | 1,366 |
+| Ignored tests (tests of ported classes that do not run). The `grep` count of `#[ignore]` is shown; the audit at `2e043e0` counted 1,515 tests with macros expanded, of which 197 are ruled not applicable | 1,300 | | 1,374 | 1,366 |
 
 Crates at zero sites in the working tree at 06:21: blaze_query, blaze_query_engine, blaze_cquery,
 blaze_starlarkdocextract, blaze_actions, blaze_cc_features, blaze_shell, blaze_buildtool,
 blaze_remote, blaze_options, blaze_optdefs, blaze_bep, blaze_events, blaze_protos, blaze_vfs.
 Most left (`unported!`): blaze_exec 33, blaze_analysis 23, blaze_packages 19, blaze_sky_top 18,
 blaze_runtime 13, blaze_repo_rules 10. `unimplemented!`: blaze_skyframe 104 (test mocks),
-blaze_packages 11, blaze_exec 9. The ignored tests grow as test classes are ported with
-placeholders; the largest groups by stated reason are test protos of protobuf-java (81),
-partial reevaluation (77), `MockRule` (35), runfiles test pieces (33) and the in-process
-build driver (38).
+blaze_packages 11, blaze_exec 9. 
+Ignored tests, by the audit of 2026-12-04 at `2e043e0`
+(docs/reviews/2026-12-04-audit-ignored-tests.md, **STOP** on three S2 findings: a
+mistranscribed expectation behind an ignore, seventeen ignores over known differences from
+Java, and 114 Java tests of six ported classes with neither port nor placeholder): of 1,515,
+635 need nothing built (69 duplicates of tests running elsewhere, 292 whose named blocker
+exists, 274 unwritten), 202 wait on one test rule class provider (`MockRule`, `TestAspects`,
+test fragments; nothing of it exists; the query thread builds it), 106 on the restart model,
+83 are protobuf-java's text-format tests, and 197 are ruled not applicable (docs/not-ported.md,
+"Tests ruled not applicable"; root refused 11 of the proposals). The work is handed out in
+the threads' brief (section of 06:42).
 
 | Other measures | |
 | --- | --- |
@@ -265,6 +272,7 @@ exact but last.
 | `print()` of an unfrozen `Args`; `ctx.created_actions()` | 2 (at 8a38014) | PASS |
 | Starlark step counting (interpreter patch 0074) | 1 (at ebfc600) | PASS |
 | Audit: every site removed since checkpoint 54 without a plain port (240 sites) | 1 (at 2e043e0) | PASS (three S2 assigned: a cast Java catches, a guessed nesting limit in `proto.encode_text`, a silent fileset branch) |
+| Audit: every ignored test (1,515) | 1 (at 2e043e0) | STOP: S2-1 (an expectation mistranscribed from Java, the ignore blaming Java), S2-2 (seventeen ignores over known differences from Java; one an S1 candidate, a test.xml Java accepts and Blaze rejects), S2-3 (114 Java tests of six ported classes with neither port nor placeholder) |
 | Remote output service; Semaphore, rate limiter, `java.util.Formatter`, CPU-bound semaphore | 1 (at 8a38014) | PASS (open: F1.1, F1.2, F4.1, F4.2) |
 | Interrupts (status after an interrupted evaluation; during Starlark evaluation); SIGQUIT dump | 2 (at 2e043e0) | STOP on new cases: I1-1 (a cancelled evaluation printed as a Starlark error in four more places), I1-2 (SIGINT during a cquery `format` function crashes the server; its step limit is not ported); F2.1 as reported is fixed |
 | Native error prefix, native tree deletion, `WindowsOsPathPolicy` | 2 (at 2e043e0) | PASS |
