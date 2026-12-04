@@ -1411,3 +1411,16 @@ Each entry: date, decision, why, who decided.
   checkpoint cannot run tests. (2) On an unchanged second build Blaze invalidates FILE keys
   of external repositories, of bazel_tools and of the main root's module files, which a Java
   test asserts never happens; with the incremental thread. Root.
+- 2026-12-03, 19:52. Disk fell to 37 GB free: the keeper unit had reached its
+  eight-hour limit at 18:28 and `target/` grew to 109 GB; root ran `scripts/clean-target`
+  (84 GB free after) and restarted the keeper with a 24-hour limit. The interpreter-patch
+  owner reports P82-1 and P82-2 fixed (the place of a builtin's argument error now comes from
+  what ran; one traceback frame; every traceback of the 566-case corpus identical to the
+  oracle's, 697 of 697, against 686 at checkpoint 51) and patch 0087 (`len` and `type` push
+  a call-stack entry under a hook). Ruling on `--internal_starlark_utf_8_byte_strings=false`,
+  replacing the earlier one, since a reviewed comparison case of ours sets it: the flag stays
+  accepted; with it false, only an operation whose result depends on UTF-16 code units on a
+  string holding a character outside the BMP fails loudly. The analysis thread reports P-9
+  fixed (`print()` of an unfrozen `Args` with `map_each`; 25 targets identical),
+  `--experimental_record_skyframe_metrics` ported, and 50 cases of
+  `StarlarkRuleContextTest` ported. Root.
