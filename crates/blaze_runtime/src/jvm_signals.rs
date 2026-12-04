@@ -9,8 +9,12 @@
 //!   `EPIPE` (an `IOException`) and never kills the process. This matters for the gRPC server,
 //!   whose socket writes (hyper/h2, vectored without `MSG_NOSIGNAL`) would otherwise kill the
 //!   server when a client goes away.
-//! - `SIGQUIT`: HotSpot prints a thread dump to stdout (`jvm.out`) and continues. Blaze has no
-//!   thread dump; the handler does nothing, so the process continues as the JVM does.
+//! - `SIGQUIT`: HotSpot prints a thread dump to stdout (`jvm.out` for a server) and continues:
+//!   the "Signal Dispatcher" thread writes "Full thread dump <VM>:" and every thread with its
+//!   stack ([`write_full_thread_dump`]). PORT: declared deviation: the header names Blaze and its
+//!   version instead of the JVM, and the threads are Blaze's own, with their kernel ids, the
+//!   names Blaze gave them (cut to 15 bytes by Linux) and their Rust stacks
+//!   (`blaze_util::thread_dumper`).
 //! - `SIGTERM`, `SIGHUP`, `SIGINT` (each unless ignored when the process starts, as HotSpot
 //!   leaves an ignored shutdown signal ignored): HotSpot's `Terminator` calls
 //!   `Shutdown.exit(128 + signal)`:
@@ -26,6 +30,93 @@ use std::sync::atomic::{AtomicI32, Ordering};
 
 /// The write end of the pipe the terminating-signal handler writes to.
 static TERMINATE_PIPE_WRITE: AtomicI32 = AtomicI32::new(-1);
+
+/// The write end of the pipe the SIGQUIT handler writes to (the JVM's "Signal Dispatcher"
+/// thread reads it and prints the thread dump).
+static QUIT_PIPE_WRITE: AtomicI32 = AtomicI32::new(-1);
+
+/// Wakes the "Signal Dispatcher" thread. Only async-signal-safe calls.
+extern "C" fn on_quit(_signal: libc::c_int) {
+    let fd = QUIT_PIPE_WRITE.load(Ordering::SeqCst);
+    if fd >= 0 {
+        let byte = 0u8;
+        // SAFETY: write(2) is async-signal-safe; the buffer is one valid byte.
+        unsafe {
+            libc::write(fd, (&raw const byte).cast::<libc::c_void>(), 1);
+        }
+    }
+}
+
+/// HotSpot's thread dump on SIGQUIT (`VM_PrintThreads`): the "Full thread dump" header, then
+/// each thread: `"<name>" #<id> nid=<id>`, its `java.lang.Thread.State`, its frames
+/// (`\tat <frame>`) and an empty line. `product` names the program and its version (see the
+/// module's note).
+// Java (JDK): hotspot/share/runtime/threads.cpp Threads::print_on
+pub fn write_full_thread_dump(
+    out: &mut dyn std::io::Write,
+    product: &str,
+    threads: &[blaze_util::thread_dumper::DumpedThread],
+) -> std::io::Result<()> {
+    writeln!(out, "Full thread dump {product}:")?;
+    writeln!(out)?;
+    for thread in threads {
+        writeln!(out, "\"{}\" #{} nid={}", thread.name, thread.id, thread.id)?;
+        writeln!(out, "   java.lang.Thread.State: {}", thread.state)?;
+        for frame in &thread.frames {
+            writeln!(out, "\tat {frame}")?;
+        }
+        writeln!(out)?;
+    }
+    out.flush()
+}
+
+/// The program and version the dump's header names: Blaze and its release name.
+fn thread_dump_product() -> String {
+    format!(
+        "Blaze ({})",
+        crate::version_info::BlazeVersionInfo::instance().get_release_name()
+    )
+}
+
+/// Starts the "Signal Dispatcher" thread and installs the SIGQUIT handler that wakes it.
+fn install_quit_handler() {
+    let mut fds: [libc::c_int; 2] = [-1, -1];
+    // SAFETY: `fds` is a valid array of two ints.
+    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+        panic!(
+            "IllegalStateException: pipe2: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+    let (read_fd, write_fd) = (fds[0], fds[1]);
+    QUIT_PIPE_WRITE.store(write_fd, Ordering::SeqCst);
+    std::thread::Builder::new()
+        .name("Signal Dispatcher".to_owned())
+        .spawn(move || {
+            loop {
+                let mut byte: u8 = 0;
+                // SAFETY: reads one byte into a valid buffer.
+                let n = unsafe { libc::read(read_fd, (&raw mut byte).cast::<libc::c_void>(), 1) };
+                if n < 0
+                    && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+                {
+                    continue;
+                }
+                if n <= 0 {
+                    return;
+                }
+                // The dump goes to the process's stdout (a server's jvm.out), and the process
+                // goes on.
+                if let Ok(threads) = blaze_util::thread_dumper::collect_threads() {
+                    let stdout = std::io::stdout();
+                    let mut out = stdout.lock();
+                    let _ = write_full_thread_dump(&mut out, &thread_dump_product(), &threads);
+                }
+            }
+        })
+        .unwrap_or_else(|e| panic!("OutOfMemoryError: unable to create native thread: {e}"));
+    set_handler(libc::SIGQUIT, on_quit);
+}
 
 extern "C" fn do_nothing(_signal: libc::c_int) {}
 
@@ -58,7 +149,7 @@ pub fn install() {
     static INSTALL: Once = Once::new();
     INSTALL.call_once(|| {
         set_handler(libc::SIGPIPE, do_nothing);
-        set_handler(libc::SIGQUIT, do_nothing);
+        install_quit_handler();
 
         let mut fds: [libc::c_int; 2] = [-1, -1];
         // SAFETY: `fds` is a valid array of two ints.
@@ -148,5 +239,29 @@ pub fn run_all_shutdown_hooks() {
         if let Err(payload) = result {
             blaze_exec::worker::shutdown_hooks::report_hook_panic(&*payload);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Not a Java test: the shape of the SIGQUIT dump that `client_test.sh#test_sigquit` greps
+    // ("Full thread dump"), on this process's own threads.
+    #[test]
+    fn full_thread_dump_names_blaze_and_lists_every_thread() {
+        let worker = std::thread::Builder::new()
+            .name("dump-me".to_owned())
+            .spawn(|| std::thread::sleep(std::time::Duration::from_millis(500)))
+            .unwrap();
+        let threads = blaze_util::thread_dumper::collect_threads().unwrap();
+        let mut out = Vec::new();
+        write_full_thread_dump(&mut out, &thread_dump_product(), &threads).unwrap();
+        worker.join().unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let first = text.lines().next().unwrap();
+        assert!(first.starts_with("Full thread dump Blaze ("), "{first}");
+        assert!(text.contains("\"dump-me\" #"), "{text}");
+        assert!(text.contains("   java.lang.Thread.State: "), "{text}");
     }
 }

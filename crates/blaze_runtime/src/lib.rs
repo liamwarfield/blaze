@@ -28,6 +28,7 @@ pub mod collect_local_resource_usage;
 pub mod command;
 pub mod command_environment;
 pub mod execution_graph_module;
+pub mod thread_dump_module;
 mod command_name_cache_impl;
 pub mod custom_exit_code_publisher;
 pub mod directories;

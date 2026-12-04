@@ -242,6 +242,7 @@ impl ExternalFilesHelper {
     /// Returns the path of the repo contents cache directory, or `None` if the repo contents cache
     /// is disabled. Fetched repos may be materialized as symlinks into this directory.
     // Java: com/google/devtools/build/lib/skyframe/ExternalFilesHelper.java:122 ExternalFilesHelper.getRepoContentsCachePath
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2757 SkyframeExecutor.getRepoContentsCachePath
     pub fn get_repo_contents_cache_path(&self) -> Option<&Path> {
         self.repo_contents_cache_path.as_ref()
     }

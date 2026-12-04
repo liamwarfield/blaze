@@ -83,7 +83,10 @@ impl Worker {
             .local_addr()
             .unwrap()
             .port();
-        let name = format!("rewinding-test-{port}");
+        // The process id keeps the units and directories of concurrent test processes (a suite
+        // run beside a focused run) apart, so that a check or cleanup of one run never touches
+        // another run's worker.
+        let name = format!("rewinding-test-{}-{port}", std::process::id());
         let unit = format!("blaze-remote-worker-{name}");
         let home = PathBuf::from(std::env::var_os("HOME").expect("HOME"));
         let dir = home

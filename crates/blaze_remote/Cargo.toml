@@ -39,6 +39,9 @@ zstd.workspace = true
 flate2.workspace = true
 uuid.workspace = true
 base64.workspace = true
+# RS256 signing of the JWT assertion of a service account (google-auth); the version rustls
+# already brings in.
+ring = "0.17"
 tonic.workspace = true
 tonic-prost.workspace = true
 tokio.workspace = true

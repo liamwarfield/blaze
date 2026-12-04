@@ -147,9 +147,11 @@ pub struct SkyframePackageLocator {
 
 impl CachingPackageLocator for SkyframePackageLocator {
     // Java: com/google/devtools/build/lib/skyframe/SkyframePackageManager.java:103 SkyframePackageManager.getBuildFileForPackage
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2878 SkyframeExecutor.SkyframePackageLoader.getBuildFile
     fn get_build_file_for_package(&self, package_name: &PackageIdentifier) -> Option<Path> {
         // Note that this method needs to be thread-safe, as it is currently used concurrently by
         // legacy blaze code.
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2945 SkyframeExecutor.SkyframePackageLoader.isPackageDeleted
         if self.deleted_packages.read().contains(package_name) {
             return None;
         }
@@ -837,12 +839,18 @@ impl PackageFunction {
             pkg_builder
                 .get_local_event_handler()
                 .replay_on(env.listener());
-            self.config
+            if let Err(e) = self
+                .config
                 .package_factory
                 .after_done_loading_package_piece(
                     &pkg_piece,
                     &starlark_builtins_value.starlark_semantics,
-                );
+                )
+            {
+                // catch (InvalidPackagePieceException e) {
+                //   throw new PackageFunctionException(e, Transience.PERSISTENT); }
+                return Err(SkyFunctionException::new(e, Transience::Persistent).into());
+            }
             return Ok(Some(Packageoid::PieceForBuildFile(
                 PackagePieceValueForBuildFile {
                     for_build_file: pkg_piece,

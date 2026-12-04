@@ -883,6 +883,76 @@ impl TargetDefinitionContext {
         self.computation_steps
     }
 
+    /// The step count and limit a thread that starts evaluating for this context starts from
+    /// (Java's updater constructor), for [`blaze_starlark::eval::EvalOptions::computation_steps`];
+    /// pass it to [`Self::close_started_thread`] when the thread stops.
+    // Java: com/google/devtools/build/lib/packages/TargetDefinitionContext.java:255 TargetDefinitionContext.updateStartedThreadComputationSteps
+    // Java: com/google/devtools/build/lib/packages/TargetDefinitionContext.java:278 TargetDefinitionContext.StartedThreadComputationStepUpdater.<init>
+    pub fn update_started_thread_computation_steps(
+        &self,
+    ) -> std::sync::Arc<blaze_starlark::eval::ComputationSteps> {
+        // Initialize the thread's computation step count to the context's total computation step
+        // count.
+        let mut thread_max_execution_steps = self
+            .package_limits
+            .max_starlark_computation_steps_per_package;
+        if thread_max_execution_steps < i64::MAX {
+            // StarlarkThread.setMaxExecutionSteps(limit) throws if we hit limit, but we want to
+            // allow hitting the limit (but not going over).
+            thread_max_execution_steps += 1;
+        }
+        std::sync::Arc::new(blaze_starlark::eval::ComputationSteps::new(
+            self.computation_steps as u64,
+            // Long.MAX_VALUE: the thread never reaches it (u64::MAX: no limit).
+            if thread_max_execution_steps == i64::MAX {
+                u64::MAX
+            } else {
+                thread_max_execution_steps as u64
+            },
+        ))
+    }
+
+    // Java: com/google/devtools/build/lib/packages/TargetDefinitionContext.java:295 TargetDefinitionContext.StartedThreadComputationStepUpdater.close
+    pub fn close_started_thread(&mut self, steps: &blaze_starlark::eval::ComputationSteps) {
+        self.set_computation_steps(steps.executed() as i64);
+    }
+
+    /// A thread pauses (an eagerly expanded symbolic macro runs on its own thread): the context
+    /// takes over the thread's count `thread_executed_steps`.
+    // Java: com/google/devtools/build/lib/packages/TargetDefinitionContext.java:264 TargetDefinitionContext.updatePausedThreadComputationSteps
+    // Java: com/google/devtools/build/lib/packages/TargetDefinitionContext.java:312 TargetDefinitionContext.PausedThreadComputationStepUpdater.<init>
+    pub fn update_paused_thread_computation_steps(&mut self, thread_executed_steps: u64) {
+        self.set_computation_steps(thread_executed_steps as i64);
+    }
+
+    /// The paused thread resumes: the steps to add to its count (`thread.incrementExecutedSteps`)
+    /// so that it continues from the context's count.
+    // Java: com/google/devtools/build/lib/packages/TargetDefinitionContext.java:320 TargetDefinitionContext.PausedThreadComputationStepUpdater.close
+    pub fn close_paused_thread(&self, thread_executed_steps: u64) -> u64 {
+        blaze_util::check_state!(
+            thread_executed_steps as i64 <= self.computation_steps,
+            "previously paused thread computation steps = {} cannot be greater than currently \
+             recorded computation steps = {}",
+            thread_executed_steps,
+            self.computation_steps
+        );
+        (self.computation_steps - thread_executed_steps as i64) as u64
+    }
+
+    /// Sets the context's computation step count from the computation step count of the current
+    /// thread.
+    // Java: com/google/devtools/build/lib/packages/TargetDefinitionContext.java:338 TargetDefinitionContext.setComputationSteps
+    fn set_computation_steps(&mut self, thread_computation_steps: i64) {
+        blaze_util::check_state!(
+            thread_computation_steps >= self.computation_steps,
+            "currently running thread computation steps = {} cannot be less than previously \
+             recorded computation steps = {}",
+            thread_computation_steps,
+            self.computation_steps
+        );
+        self.computation_steps = thread_computation_steps;
+    }
+
     /// Fails with the recorded I/O error, if any, before the package is built.
     // Java: com/google/devtools/build/lib/packages/TargetDefinitionContext.java:820 TargetDefinitionContext.beforeBuild
     // Java: com/google/devtools/build/lib/packages/Package.java:1287 Package.Builder.beforeBuild
@@ -1255,9 +1325,6 @@ fn join_english_list(items: &[String]) -> String {
     crate::attribute::string_util::join_english_list(items)
 }
 
-// PORT: skipped, starlark-rust does not count Java's executed steps; `--max_computation_steps` stops with unported! (PackageFactory): TargetDefinitionContext.updateStartedThreadComputationSteps, TargetDefinitionContext.updatePausedThreadComputationSteps
-// PORT: skipped, starlark-rust does not count Java's executed steps; `--max_computation_steps` stops with unported! (PackageFactory): TargetDefinitionContext.close, TargetDefinitionContext.setComputationSteps
-// PORT: skipped, the step updaters of the same counting (see above): TargetDefinitionContext.StartedThreadComputationStepUpdater.<init>, TargetDefinitionContext.PausedThreadComputationStepUpdater.<init>
 // PORT: skipped, the BUILD thread's blaze_starlark ThreadContext generates the identity tokens: TargetDefinitionContext.getSymbolGenerator
 // PORT: skipped, memory interning of list attribute values (no output depends on it): TargetDefinitionContext.getListInterner, TargetDefinitionContext.intern
 // PORT: skipped, packages load on the evaluator's workers without Java's CPU-bound semaphore (throughput only): TargetDefinitionContext.getCpuBoundSemaphore

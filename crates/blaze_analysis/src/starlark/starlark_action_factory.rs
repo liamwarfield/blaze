@@ -1120,6 +1120,51 @@ fn register_starlark_action<'v>(
     )
 }
 
+/// `substitutionsBuilder.buildOrThrow()` of `expand_template`: the substitutions of
+/// `substitutions` and then those of `computed_substitutions.getAll()`, in that order, must have
+/// distinct keys; the first key that repeats an earlier one fails with Guava's message (the
+/// earlier entry, then the repeated key with its new value; a value prints as
+/// `Substitution.toString`), which `expand_template` reports as its error.
+///
+/// PORT: the value of a computed substitution (`add_joined`) is computed when the action runs;
+/// printing one in this message would compute it here, which is not ported.
+// Java: com/google/devtools/build/lib/analysis/starlark/StarlarkActionFactory.java:1240 StarlarkActionFactory.expandTemplate
+// Java: com/google/common/collect/RegularImmutableMap.java:239 RegularImmutableMap.checkNoConflictInKeyBucket
+// Java: com/google/common/collect/ImmutableMap.java:380 ImmutableMap.conflictException
+// Java: com/google/devtools/build/lib/analysis/actions/Substitution.java:129 Substitution.toString
+fn check_no_duplicate_substitution_keys(
+    substitutions: &[Substitution],
+    computed_substitutions: Value,
+) -> starlark::Result<()> {
+    let mut entries: Vec<(String, Option<String>)> = substitutions
+        .iter()
+        .map(|s| (s.get_key().to_owned(), s.get_value().ok()))
+        .collect();
+    entries.extend(
+        blaze_actions::analysis::starlark::template_dict::substitution_entries(
+            computed_substitutions,
+        )
+        .expect("a TemplateDict"),
+    );
+    let entry_string = |(key, value): &(String, Option<String>)| match value {
+        Some(value) => format!("{key}=Substitution({key} -> {value})"),
+        None => blaze_util::unported!(
+            "Substitution.toString",
+            "the value of a computed substitution ({key}) in a duplicate key error"
+        ),
+    };
+    for (i, entry) in entries.iter().enumerate() {
+        if let Some(earlier) = entries[..i].iter().find(|e| e.0 == entry.0) {
+            return Err(errorf(format!(
+                "Multiple entries with same key: {} and {}",
+                entry_string(earlier),
+                entry_string(entry)
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Rejects a `def` that is not its module's global of the same name (a nested def or a
 /// lambda).
 // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkActionFactory.java:1077 StarlarkActionFactory.validateIsTopLevelStarlarkFunction
@@ -1134,14 +1179,18 @@ fn validate_is_top_level_starlark_function<'v>(
     // This unfortunately disallows such trivially safe non-global
     // functions as "lambda x: x".
     // See https://github.com/bazelbuild/bazel/issues/12701.
-    if !blaze_starlark::defining_module::is_global_of_defining_module(function, eval) {
-        // Java: "to avoid unintended retention of analysis data structures, the function
-        // (declared at %s) must be declared by a top-level def statement", fn.getLocation().
-        // starlark-rust exposes no declaration location of a function value.
-        blaze_util::unported!(
-            "StarlarkFunction.getLocation",
-            "location of a non-top-level resource_set function"
-        );
+    // fn.getModule().getGlobal(fn.getName()) != fn
+    // Java: net/starlark/java/eval/StarlarkFunction.java:91 StarlarkFunction.isGlobal
+    if starlark::eval::DefModule::is_global(function, eval) == Some(false) {
+        // fn.getLocation(): the `def`'s name or the `lambda` keyword.
+        // Java: net/starlark/java/eval/StarlarkFunction.java:172 StarlarkFunction.getLocation
+        let location = starlark::eval::DefModule::callable_location(function)
+            .map(|span| blaze_starlark::Location::of_span_start(&span))
+            .unwrap_or_else(blaze_starlark::Location::builtin);
+        return Err(starlark::Error::new_other(anyhow::anyhow!(
+            "to avoid unintended retention of analysis data structures, the function (declared \
+             at {location}) must be declared by a top-level def statement"
+        )));
     }
     Ok(())
 }
@@ -2012,10 +2061,7 @@ fn actions_methods(builder: &mut MethodsBuilder) {
                 // Java: the substitutions of `((TemplateDict) computedSubstitutions).getAll()`
                 // are put into the action's list here, so `add` / `add_joined` called afterwards
                 // do not reach this action: a copy of the TemplateDict as it is now is kept.
-                // PORT: Java also rejects a key that repeats one of `substitutions` here
-                // ("Multiple entries with same key: ..."); the keys of a TemplateDict can only
-                // be read once it is frozen, so that case is reported (loudly) by
-                // `finish_pending_actions`.
+                check_no_duplicate_substitution_keys(&substitutions_builder, computed)?;
                 let snapshot = snapshot_template_dict(computed, eval.heap());
                 PendingAction::TemplateExpansion {
                     owner,
@@ -2670,11 +2716,9 @@ pub(crate) fn finish_pending_actions(
                         .iter()
                         .any(|s| s.get_key() == substitution.get_key())
                     {
-                        // Java: ImmutableMap.Builder.buildOrThrow throws IllegalArgumentException
-                        // ("Multiple entries with same key: ...") when expand_template runs.
-                        blaze_util::unported!(
-                            "StarlarkActionFactory.expandTemplate",
-                            "duplicate substitution key {} from computed_substitutions",
+                        panic!(
+                            "IllegalStateException: duplicate substitution key {} (checked by \
+                             expand_template)",
                             substitution.get_key()
                         );
                     }

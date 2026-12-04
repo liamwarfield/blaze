@@ -2,7 +2,7 @@
 """Checks that a persistent Blaze server reuses its graph for a no-op rebuild.
 
 usage: scripts/incremental/reuse-check help
-       scripts/incremental/reuse-check run [--blaze B] [--scenario basic|cc-test|all]
+       scripts/incremental/reuse-check run [--blaze B] [--scenario basic|cc-test|exec-reload|merged-target|all]
                                            [--disk-cache] [--keep]
 
 Runs each scenario (default: all) on one daemon server per scenario (BLAZE_SERVER_MODE=daemon,
@@ -26,6 +26,26 @@ Scenarios:
            linux-sandbox"), the build after it runs nothing ("1 process: 1 internal."), the
            second test is "(cached) PASSED" ("1 process: 1 action cache hit, 1 internal.").
            Module resolution reads the registry hashes of brotli's lockfile (no network).
+
+  exec-reload  two genrules with tools (the exec transition, a Starlark transition of
+           @_builtins); `build`, then MODULE.bazel and an input edited, `build
+           --compilation_mode=opt` (the analysis cache is discarded), `build` again. The
+           regression of checkpoints 49-50 (2026-12-03): a memo kept across commands held the
+           exec transition of a freed builtins module, and the third command crashed the server
+           (SIGSEGV in StarlarkDefinedConfigTransition.evaluate_with_attrs). Expected: the
+           oracle's process lines; the second build's "Analyzed" line is not checked (the oracle
+           loads 1 package and configures 6 targets, Blaze reloads 5 packages and configures 12
+           after a MODULE.bazel edit: an open difference), the third build's is.
+           A crashed server ("Server terminated abruptly", exit 36/37) is a failure in every
+           scenario.
+
+  merged-target  the reviewer's sequence q4 of round 3 (S1-D, S1-E): a rule `c` whose deps carry
+           an aspect (merged targets) reads `d[DefaultInfo].files` and keeps
+           `d[OutputGroupInfo]` in a provider that `e` reads in the next command; `build //m:c`,
+           `build //m:e`, an edit of m/BUILD, `build //m:c //m:e`; c.list and e.list must hold
+           the oracle's lines (f1.txt ... f6.txt; f1.asp,f1.txt ... f6.asp,f6.txt). Before the
+           fix the merged target's `DefaultInfo` and merged `OutputGroupInfo` lived on heaps
+           nobody owned: wrong names (S1-D) or a server crash (S1-E).
 
 A rewound action without a remote cache is not covered: rewinding needs lost inputs, which only
 remote or build-without-the-bytes outputs give (scripts/incremental/seq-probe has those).
@@ -58,6 +78,56 @@ TEST_RULE = """def _t_impl(ctx):
 
 t_test = rule(_t_impl, test = True, attrs = {"data": attr.label(allow_single_file = True)})
 """
+
+EXEC_RELOAD_BUILD = (
+    'genrule(name = "g", srcs = ["in.txt"], outs = ["out.txt"], tools = ["tool.sh"], '
+    'cmd = "sh $(location tool.sh) > $@; cat $< >> $@")\n'
+    'genrule(name = "h", outs = ["h.txt"], tools = [":g"], cmd = "cat $(location :g) > $@")\n'
+)
+
+# The reviewer's sequence q4 of round 3 (2026-12-03, ~/.cache/blaze/work/review-i3-3/probe.py).
+M_BZL = """
+def _asp_impl(target, ctx):
+    out = ctx.actions.declare_file(target.label.name + ".asp")
+    ctx.actions.write(out, "x")
+    return [OutputGroupInfo(asp_out = depset([out]))]
+
+asp = aspect(_asp_impl)
+
+G = provider(fields = ["og"])
+
+def _f_impl(ctx):
+    out = ctx.actions.declare_file(ctx.label.name + ".txt")
+    ctx.actions.write(out, ctx.label.name)
+    return [DefaultInfo(files = depset([out])), OutputGroupInfo(base_out = depset([out]))]
+
+f = rule(_f_impl)
+
+def _c_impl(ctx):
+    infos = [d[DefaultInfo] for d in ctx.attr.deps]
+    pad = [str(i) * 50 for i in range(2000)]
+    names = [",".join([x.basename for x in i.files.to_list()]) for i in infos]
+    out = ctx.actions.declare_file(ctx.label.name + ".list")
+    ctx.actions.write(out, "\\n".join(names) + "\\n")
+    return [DefaultInfo(files = depset([out])), G(og = [d[OutputGroupInfo] for d in ctx.attr.deps])]
+
+c = rule(_c_impl, attrs = {"deps": attr.label_list(aspects = [asp])})
+
+def _e_impl(ctx):
+    pad = [str(i) * 50 for i in range(2000)]
+    names = [",".join([x.basename for x in og.asp_out.to_list() + og.base_out.to_list()]) for og in ctx.attr.dep[G].og]
+    out = ctx.actions.declare_file(ctx.label.name + ".list")
+    ctx.actions.write(out, "\\n".join(names) + "\\n")
+    return [DefaultInfo(files = depset([out]))]
+
+e = rule(_e_impl, attrs = {"dep": attr.label()})
+"""
+M_BUILD = ('load("//:m.bzl", "c", "e", "f")\n'
+           + "".join('f(name = "f%d")\n' % i for i in range(1, 7))
+           + 'c(name = "c", deps = [%s])\n' % ", ".join('":f%d"' % i for i in range(1, 7))
+           + 'e(name = "e", dep = ":c")\n')
+C_LIST = "".join("f%d.txt\n" % i for i in range(1, 7))
+E_LIST = "".join("f%d.asp,f%d.txt\n" % (i, i) for i in range(1, 7))
 
 # name: (files, [(command, args, lines its output must contain)]); expectations from the oracle.
 SCENARIOS = {
@@ -98,6 +168,31 @@ SCENARIOS = {
                               "INFO: 1 process: 1 action cache hit, 1 internal.",
                               "(cached) PASSED"])],
     ),
+    "merged-target": (
+        {"MODULE.bazel": "", "BUILD": "", "m.bzl": M_BZL, "m/BUILD": M_BUILD},
+        [("build", ["//m:c"], []),
+         ("file", {"bazel-bin/m/c.list": C_LIST}, []),
+         ("build", ["//m:e"], []),
+         ("file", {"bazel-bin/m/e.list": E_LIST}, []),
+         ("edit", {"m/BUILD": M_BUILD + "# edit\n"}, []),
+         ("build", ["//m:c", "//m:e"], []),
+         ("file", {"bazel-bin/m/c.list": C_LIST, "bazel-bin/m/e.list": E_LIST}, [])],
+    ),
+    "exec-reload": (
+        {
+            "MODULE.bazel": "",
+            "pkg/BUILD": EXEC_RELOAD_BUILD,
+            "pkg/tool.sh": "#!/bin/sh\necho tool\n",
+            "pkg/in.txt": "x\n",
+        },
+        [("build", ["//..."], []),
+         ("edit", {"MODULE.bazel": "# changed\n", "pkg/in.txt": "y\n"}, []),
+         ("build", ["--compilation_mode=opt", "//..."],
+          ["INFO: 4 processes: 1 internal, 3 linux-sandbox."]),
+         ("build", ["//..."],
+          ["INFO: Analyzed 2 targets (0 packages loaded, 2 targets configured).",
+           "INFO: 3 processes: 1 action cache hit, 1 internal, 2 linux-sandbox."])],
+    ),
 }
 
 
@@ -134,6 +229,23 @@ def run_scenario(name, blaze, disk_cache):
     failures = []
     try:
         for i, (command, args, expected) in enumerate(commands):
+            if command == "edit":
+                for rel, text in args.items():
+                    write(os.path.join(ws, rel), text)
+                print("%s %d edit: %s" % (name, i + 1, ", ".join(sorted(args))))
+                continue
+            if command == "file":
+                # An output's contents (expectations from the oracle).
+                for rel, text in args.items():
+                    try:
+                        got = open(os.path.join(ws, rel)).read()
+                    except OSError:
+                        got = None
+                    print("%s %d file %s: %r" % (name, i + 1, rel, got))
+                    if got != text:
+                        failures.append("%s step %d: %s is %r, the oracle's is %r" % (
+                            name, i + 1, rel, got, text))
+                continue
             p = subprocess.run(startup + [command, "--jobs=4", "--color=no", "--curses=no",
                                           "--repository_cache=" + REPO_CACHE] + extra + args,
                                cwd=ws, env=env, capture_output=True, timeout=900)
@@ -142,6 +254,9 @@ def run_scenario(name, blaze, disk_cache):
             lines = [l for l in err.splitlines() if l.startswith("INFO: Analyzed")
                      or l.startswith("INFO:") and "process" in l]
             print("%s %d %s: exit %d: %s" % (name, i + 1, command, p.returncode, " | ".join(lines)))
+            if p.returncode in (36, 37) or "Server terminated abruptly" in err:
+                failures.append("%s command %d (%s): the server crashed (exit %d)" % (
+                    name, i + 1, command, p.returncode))
             if p.returncode != 0:
                 failures.append("%s command %d (%s) exited %d: %s" % (
                     name, i + 1, command, p.returncode,

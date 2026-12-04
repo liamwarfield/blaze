@@ -109,7 +109,7 @@ impl DirtyBuildingState {
     }
 
     /// Used to track already registered deps when there is a reset on a node's initial build.
-    // Java: com/google/devtools/build/skyframe/IncrementalInMemoryNodeEntry.java:493 ResetInitialBuildingState.<init>
+    // Java: com/google/devtools/build/skyframe/IncrementalInMemoryNodeEntry.java:492 ResetInitialBuildingState.<init>
     pub(crate) fn new_reset_initial_building_state(
         reset_deps: IndexSet<SkyKey>,
     ) -> DirtyBuildingState {
@@ -122,7 +122,7 @@ impl DirtyBuildingState {
 
     /// Used to track already registered deps when there is a reset on a node's incremental
     /// build.
-    // Java: com/google/devtools/build/skyframe/IncrementalInMemoryNodeEntry.java:518 ResetIncrementalBuildingState.<init>
+    // Java: com/google/devtools/build/skyframe/IncrementalInMemoryNodeEntry.java:516 ResetIncrementalBuildingState.<init>
     pub(crate) fn new_reset_incremental_building_state(
         last_build_direct_deps: GroupedDeps,
         last_build_value: ValueWithMetadata,
@@ -145,7 +145,7 @@ impl DirtyBuildingState {
     /// The state of a non-incremental node that was previously done but was rewound
     /// (`RewoundNonIncrementalBuildingState`, an `InitialBuildingState`): stores the previously
     /// built value for the sole purpose of servicing `toValue`.
-    // Java: com/google/devtools/build/skyframe/NonIncrementalInMemoryNodeEntry.java:292 RewoundNonIncrementalBuildingState.<init>
+    // Java: com/google/devtools/build/skyframe/NonIncrementalInMemoryNodeEntry.java:290 RewoundNonIncrementalBuildingState.<init>
     pub(crate) fn new_rewound_non_incremental_building_state(
         rewound_value: ValueWithMetadata,
     ) -> DirtyBuildingState {
@@ -229,7 +229,7 @@ impl DirtyBuildingState {
     // Java: com/google/devtools/build/skyframe/DirtyBuildingState.java:115 DirtyBuildingState.getLastBuildValue
     // Java: com/google/devtools/build/skyframe/InitialBuildingState.java:42 InitialBuildingState.getLastBuildValue
     // Java: com/google/devtools/build/skyframe/IncrementalInMemoryNodeEntry.java:463 IncrementalBuildingState.getLastBuildValue
-    // Java: com/google/devtools/build/skyframe/NonIncrementalInMemoryNodeEntry.java:297 RewoundNonIncrementalBuildingState.getLastBuildValue
+    // Java: com/google/devtools/build/skyframe/NonIncrementalInMemoryNodeEntry.java:295 RewoundNonIncrementalBuildingState.getLastBuildValue
     pub(crate) fn get_last_build_value(&self) -> Option<&ValueWithMetadata> {
         match &self.kind {
             DirtyBuildingStateKind::Initial => self.rewound_value.as_ref(),
@@ -249,6 +249,7 @@ impl DirtyBuildingState {
 
     /// Returns true if this state has information about a previously built version.
     // Java: com/google/devtools/build/skyframe/DirtyBuildingState.java:139 DirtyBuildingState.isIncremental
+    // Java: com/google/devtools/build/skyframe/IncrementalInMemoryNodeEntry.java:458 IncrementalInMemoryNodeEntry.IncrementalBuildingState.isIncremental
     pub(crate) fn is_incremental(&self) -> bool {
         match &self.kind {
             DirtyBuildingStateKind::Initial => false,
@@ -502,14 +503,15 @@ impl DirtyBuildingState {
             )?,
         }
         if let Some(reset_deps) = &self.reset_deps {
-            // Java: com/google/devtools/build/skyframe/IncrementalInMemoryNodeEntry.java:505 ResetInitialBuildingState.getStringHelper
+            // Java: com/google/devtools/build/skyframe/IncrementalInMemoryNodeEntry.java:504 ResetInitialBuildingState.getStringHelper
+            // Java: com/google/devtools/build/skyframe/IncrementalInMemoryNodeEntry.java:535 IncrementalInMemoryNodeEntry.ResetIncrementalBuildingState.getStringHelper
             write!(f, ", resetDeps={reset_deps:?}")?;
         }
         Ok(())
     }
 
     /// The fields `RewoundNonIncrementalBuildingState` adds after those of its superclass.
-    // Java: com/google/devtools/build/skyframe/NonIncrementalInMemoryNodeEntry.java:302 RewoundNonIncrementalBuildingState.getStringHelper
+    // Java: com/google/devtools/build/skyframe/NonIncrementalInMemoryNodeEntry.java:300 RewoundNonIncrementalBuildingState.getStringHelper
     pub(crate) fn fmt_rewound_value(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.rewound_value {
             Some(rewound_value) => write!(f, ", rewoundValue={rewound_value:?}"),

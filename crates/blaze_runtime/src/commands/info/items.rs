@@ -690,6 +690,16 @@ env_info_item!(
     }
 );
 
+/// `Runtime.version().toString()` of the server (ruling D15: the version of the JDK Bazel's
+/// server runs on, from its `release` file), for the thread dumps' header
+/// (`crate::thread_dump_module`).
+pub(crate) fn server_runtime_version(env: &CommandEnvironment) -> String {
+    JdkRelease::read(env)
+        .runtime_version()
+        .unwrap_or("unknown")
+        .to_owned()
+}
+
 /// The `release` file of the JDK Bazel's server runs on (`<java.home>/release`), as
 /// `KEY="value"` pairs.
 ///

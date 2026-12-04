@@ -19,7 +19,7 @@ use crate::directories::BlazeDirectories;
 // with the repository functions of `blaze_repo_rules::setup` and the workspace status of
 // `blaze_actions`), keeping only its graph between commands:
 // PORT: skipped, executor built per command: WorkspaceBuilder.build, WorkspaceBuilder.setSkyframeExecutorFactory
-// PORT: skipped, executor built per command: WorkspaceBuilder.setSyscallCache, WorkspaceBuilder.getSyscallCacheInitialCapacity
+// PORT: skipped, a sizing hint of the cache's maps: WorkspaceBuilder.getSyscallCacheInitialCapacity
 // PORT: skipped, executor built per command: WorkspaceBuilder.addSkyFunction, WorkspaceBuilder.addSkyFunctions
 // PORT: skipped, executor built per command: WorkspaceBuilder.setRepoContentsCachePathSupplier
 // PORT: skipped, executor built per command: WorkspaceBuilder.setSkyKeyStateReceiver
@@ -31,6 +31,8 @@ pub struct WorkspaceBuilder {
     diff_awareness_factories:
         Vec<std::sync::Arc<dyn blaze_sky_loading::diff_awareness::DiffAwarenessFactory>>,
     allow_external_repositories: bool,
+    /// Java `syscallCache` (`None`: a `DefaultSyscallCache`, made by the server's state).
+    syscall_cache: Option<std::sync::Arc<dyn blaze_vfs::syscall_cache::SyscallCache>>,
     /// Java `workspaceStatusActionFactory`. PORT: `None` is the factory of
     /// `BazelWorkspaceStatusModule` (made where it is used, blaze_analysis `analysis_services`).
     workspace_status_action_factory: Option<
@@ -46,6 +48,7 @@ impl Default for WorkspaceBuilder {
             diff_awareness_factories: Vec::new(),
             // The field's default in Java (WorkspaceBuilder.java line 65).
             allow_external_repositories: true,
+            syscall_cache: None,
             workspace_status_action_factory: None,
         }
     }
@@ -71,6 +74,16 @@ impl WorkspaceBuilder {
     // Java: com/google/devtools/build/lib/runtime/WorkspaceBuilder.java:224 WorkspaceBuilder.allowExternalRepositories
     pub fn allow_external_repositories(&mut self, allow_external_repositories: bool) -> &mut Self {
         self.allow_external_repositories = allow_external_repositories;
+        self
+    }
+
+    // Java: com/google/devtools/build/lib/runtime/WorkspaceBuilder.java:188 WorkspaceBuilder.setSyscallCache
+    pub fn set_syscall_cache(
+        &mut self,
+        syscall_cache: std::sync::Arc<dyn blaze_vfs::syscall_cache::SyscallCache>,
+    ) -> &mut Self {
+        blaze_util::check_state!(self.syscall_cache.is_none(), "Set twice");
+        self.syscall_cache = Some(syscall_cache);
         self
     }
 
@@ -127,6 +140,7 @@ impl BlazeWorkspace {
     // Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:156 BlazeWorkspace.<init>
     pub fn new(directories: BlazeDirectories, builder: WorkspaceBuilder) -> Self {
         let allow_external_repositories = builder.allow_external_repositories;
+        let syscall_cache = builder.syscall_cache;
         let ws = BlazeWorkspace {
             directories,
             workspace_status_action_factory: builder.workspace_status_action_factory,
@@ -142,6 +156,9 @@ impl BlazeWorkspace {
         // here the state that outlives commands holds it for each command's executor.
         ws.incremental_state
             .set_allow_external_repositories(allow_external_repositories);
+        if let Some(syscall_cache) = syscall_cache {
+            ws.incremental_state.set_syscall_cache(syscall_cache);
+        }
         if ws.directories.in_workspace() {
             ws.write_output_base_readme_file();
             ws.write_do_not_build_here_files();
@@ -219,12 +236,10 @@ impl BlazeWorkspace {
     }
 
     /// Removes in-memory and on-disk action caches.
-    /// PORT: the in-memory action cache does not exist yet; the on-disk directories are deleted
-    /// as in Java.
     // Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:371 BlazeWorkspace.clearCaches
     pub fn clear_caches(&self) -> std::io::Result<()> {
-        // actionCache = null
-        crate::idle_tasks::note_persistent_action_cache_dropped();
+        // if (actionCache != null) actionCache.clear(); actionCache = null;
+        blaze_buildtool::buildtool::execution_tool::clear_persistent_action_cache();
         self.get_action_cache_directory().delete_tree()?;
         self.get_corrupted_action_cache_directory().delete_tree()?;
         self.get_action_cache_tmp_directory().delete_tree()?;

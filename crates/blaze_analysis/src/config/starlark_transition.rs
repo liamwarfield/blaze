@@ -103,7 +103,7 @@ impl fmt::Debug for StarlarkBuildSettingsDetailsKey {
 
 impl Key for StarlarkBuildSettingsDetailsKey {
     type Value = StarlarkBuildSettingsDetailsValue;
-    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkBuildSettingsDetailsValue.java:101 StarlarkBuildSettingsDetailsValue.Key.functionName
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkBuildSettingsDetailsValue.java:102 StarlarkBuildSettingsDetailsValue.Key.functionName
     const FUNCTION: SkyFunctionName = STARLARK_BUILD_SETTINGS_DETAILS;
     // Java: com/google/devtools/build/lib/skyframe/SkyFunctions.java:117 SkyFunctions.STARLARK_BUILD_SETTINGS_DETAILS (createHermetic)
     const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Hermetic;
@@ -289,7 +289,9 @@ fn convert_starlark_option(
         }
         other => blaze_util::unported!(
             "StarlarkTransition.validateAndCheckIfAtDefault",
-            "build setting of type {}",
+            "build setting of type {}: unreachable, Java creates build settings only of the types \
+             above (BuildSetting.create: INTEGER, BOOLEAN, STRING, STRING_LIST and STRING_SET in \
+             StarlarkConfig.java:38-64, NODEP_LABEL in LabelBuildSettings.java:97)",
             other
         ),
     }
@@ -319,9 +321,14 @@ fn starlark_type_of(value: &StarlarkOptionValue) -> std::borrow::Cow<'static, st
             // (RegularImmutableSet, LinkedHashSet, ...), which is not tracked.
             // Java: net/starlark/java/eval/StarlarkSet.java StarlarkSet (`set`).
             JavaCollectionClass::StarlarkSet => "set",
-            JavaCollectionClass::Set => {
-                blaze_util::unported!("Starlark.classType", "java.util.Set")
-            }
+            JavaCollectionClass::Set => blaze_util::unported!(
+                "Starlark.classType",
+                "java.util.Set: unreachable, a Java Set is the value only of a STRING_SET build \
+                 setting (StringSetConverter, Type.SetType.convert, StarlarkOptionsParser and \
+                 FunctionTransitionUtil.applyTransition build it for such a setting), whose \
+                 conversion accepts it; the type is printed only for a value that fails its \
+                 setting's conversion"
+            ),
         },
         StarlarkOptionValue::StarlarkObject { .. } => unreachable!("returned above"),
     })
@@ -620,8 +627,10 @@ fn unalias(options: BuildOptions, alias_to_actual: &IndexMap<Label, Label>) -> B
 /// PORT: one instance per build arena ([`StarlarkTransitionCache::get`]; `blaze_util::build_arena`,
 /// decision D7): Java's instance belongs to the `SkyframeBuildView` and is cleared at every
 /// `clearLegacyData` (each command that resets the evaluator, as the first Blaze server does),
-/// at `clearAnalysisCache` and at `clearInvalidatedActionLookupKeys`; the server releases the
-/// arena after every command. Java's soft-valued Caffeine caches become plain maps.
+/// at `clearAnalysisCache` and at `clearInvalidatedActionLookupKeys`. The instance is per
+/// command (`ArenaSlot::PER_COMMAND`: emptied at `end_command`), since its keys are addresses
+/// of the per-command `ConvertedTransitions`. Java's soft-valued Caffeine caches become plain
+/// maps.
 // Java: com/google/devtools/build/lib/analysis/config/StarlarkTransitionCache.java:49 StarlarkTransitionCache
 #[derive(Default)]
 pub struct StarlarkTransitionCache {
@@ -900,6 +909,7 @@ mod tests {
         let object = |repr: &str, type_name: &str| StarlarkOptionValue::StarlarkObject {
             repr: repr.to_owned(),
             type_name: type_name.to_owned(),
+            java: Default::default(),
         };
         let err = |type_: Type, value: StarlarkOptionValue, what: &str| {
             convert_starlark_option(type_, &value, what).unwrap_err().0

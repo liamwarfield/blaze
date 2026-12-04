@@ -43,16 +43,49 @@ pub struct PanicRecord {
 impl PanicRecord {
     /// `thread '<name>' panicked at <location>:` and the message: the first lines of Rust's own
     /// panic report (what tools grep for), then the backtrace.
+    ///
+    /// A panic that ports a Java exception and names its class (`<package>.<Class>: <message>`,
+    /// for example `net.starlark.java.eval.Starlark$InvalidStarlarkValueException: ...`) starts
+    /// with that text, as Java's `Throwable.toString()` does, without the Rust header.
     fn stack_trace(&self) -> String {
+        let backtrace = short_backtrace(&self.backtrace.to_string());
+        if names_java_exception_class(&self.message) {
+            return format!("{}\nstack backtrace:\n{}", self.message, backtrace);
+        }
         format!(
             "thread '{}' panicked at {}:\n{}\nstack backtrace:\n{}",
-            self.thread,
-            self.location,
-            self.message,
-            short_backtrace(&self.backtrace.to_string())
+            self.thread, self.location, self.message, backtrace
         )
     }
 }
+
+/// Whether `message` begins with a fully qualified Java exception class name and ": " (or is only
+/// that name): `Throwable.toString()` of a ported exception.
+fn names_java_exception_class(message: &str) -> bool {
+    let first_line = message.lines().next().unwrap_or("");
+    let class = first_line.split_once(": ").map_or(first_line, |(c, _)| c);
+    let Some((package, simple)) = class.rsplit_once('.') else {
+        return false;
+    };
+    !package.is_empty()
+        && package.split('.').all(|p| {
+            p.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+                && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+        && simple
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_uppercase())
+        && simple
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+}
+
+/// The prefix of a crash message that Skyframe made from a function's panic
+/// (`AbstractParallelEvaluator.Evaluate.prepareCrashMessage`), which Java throws as a
+/// `java.lang.RuntimeException` (its `toString()` prints the class first).
+// Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:810 Evaluate.prepareCrashMessage
+const SKYFRAME_CRASH_CONTEXT: &str = "Unrecoverable error while evaluating node ";
 
 /// The frames of `backtrace` (its `Display` text) from the panicking function to the thread's
 /// entry, as Rust's own short backtrace: without the frames of the panic machinery and this hook
@@ -248,7 +281,13 @@ impl Crash {
             .message
             .strip_suffix(&format!("\nCaused by: {}", record.message))
             .unwrap_or(&self.message);
-        format!("{}\nCaused by: {}", context, record.stack_trace())
+        // new RuntimeException(prepareCrashMessage(...), re): "java.lang.RuntimeException: <msg>".
+        let class = if context.starts_with(SKYFRAME_CRASH_CONTEXT) {
+            "java.lang.RuntimeException: "
+        } else {
+            ""
+        };
+        format!("{class}{context}\nCaused by: {}", record.stack_trace())
     }
 }
 
@@ -752,7 +791,7 @@ mod tests {
         let lines: Vec<&str> = fatal[2].lines().collect();
         assert_eq!(
             lines[1],
-            "Unrecoverable error while evaluating node 'K' (requested by nodes )"
+            "java.lang.RuntimeException: Unrecoverable error while evaluating node 'K' (requested by nodes )"
         );
         assert!(
             lines[2].starts_with("Caused by: thread 'skyframe-evaluator' panicked at crates/"),
@@ -760,6 +799,29 @@ mod tests {
             lines[2]
         );
         assert_eq!(lines[3], "blaze: not ported yet: Baz.qux");
+    }
+
+    // Not a Java test: the crash text of a panic that ports a Java exception (oracle: a function
+    // default of a repo rule attribute, "Caused by: net.starlark.java.eval.Starlark$
+    // InvalidStarlarkValueException: invalid Starlark value: class ...").
+    #[test]
+    fn names_java_exception_class_matches_qualified_exception_names() {
+        assert!(names_java_exception_class(
+            "net.starlark.java.eval.Starlark$InvalidStarlarkValueException: invalid Starlark \
+             value: class com.google.devtools.build.lib.packages.Attribute$StarlarkComputedDefaultTemplate"
+        ));
+        assert!(names_java_exception_class(
+            "java.lang.IllegalStateException"
+        ));
+        assert!(!names_java_exception_class(
+            "IllegalStateException: on a worker"
+        ));
+        assert!(!names_java_exception_class(
+            "blaze: not ported yet: Baz.qux"
+        ));
+        assert!(!names_java_exception_class(
+            "index out of bounds: the len is 3"
+        ));
     }
 
     #[test]

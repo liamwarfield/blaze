@@ -84,6 +84,13 @@ pub enum JavaObject {
     StarlarkObject {
         repr: String,
         type_name: String,
+        /// The value of a `StarlarkFloat`, for a composed transition whose next element reads it
+        /// (`Starlark.fromJava` passes the float itself); `None` for any other object.
+        float: Option<f64>,
+        /// Any other object, frozen with the transition function's result
+        /// (`call_frozen_and_freeze`), for the same purpose: the next transition of a composition
+        /// sees the object itself.
+        object: Option<starlark::values::OwnedFrozenValue>,
     },
 }
 
@@ -112,10 +119,12 @@ impl PartialEq for JavaObject {
                 StarlarkObject {
                     repr: a,
                     type_name: ta,
+                    ..
                 },
                 StarlarkObject {
                     repr: b,
                     type_name: tb,
+                    ..
                 },
             ) => a == b && ta == tb,
             _ => false,
@@ -472,6 +481,23 @@ impl<'v> StarlarkValue<'v> for JavaObjectValue {
 /// `Starlark.fromJava(x, mutability)`: `None` when the object is not Starlark-convertible
 /// (`InvalidStarlarkValueException`).
 pub fn from_java<'v>(x: &JavaObject, heap: starlark::values::Heap<'v>) -> Option<Value<'v>> {
+    from_java_with(x, heap, None)
+}
+
+/// [`from_java`] into `module`, which can also hold an object a previous transition of a
+/// composition returned ([`JavaObject::StarlarkObject`] with its frozen object).
+pub fn from_java_in<'v>(
+    x: &JavaObject,
+    module: &starlark::environment::Module<'v>,
+) -> Option<Value<'v>> {
+    from_java_with(x, module.heap(), Some(module))
+}
+
+fn from_java_with<'v>(
+    x: &JavaObject,
+    heap: starlark::values::Heap<'v>,
+    module: Option<&starlark::environment::Module<'v>>,
+) -> Option<Value<'v>> {
     match x {
         JavaObject::Null => Some(Value::new_none()),
         JavaObject::Bool(b) => Some(Value::new_bool(*b)),
@@ -492,7 +518,7 @@ pub fn from_java<'v>(x: &JavaObject, heap: starlark::values::Heap<'v>) -> Option
         JavaObject::StarlarkList(l) => {
             let mut elems = Vec::with_capacity(l.len());
             for e in l {
-                elems.push(from_java(e, heap)?);
+                elems.push(from_java_with(e, heap, module)?);
             }
             Some(heap.alloc(AllocList(elems)))
         }
@@ -500,7 +526,7 @@ pub fn from_java<'v>(x: &JavaObject, heap: starlark::values::Heap<'v>) -> Option
         JavaObject::Tuple(l) => {
             let mut elems = Vec::with_capacity(l.len());
             for e in l {
-                elems.push(from_java(e, heap)?);
+                elems.push(from_java_with(e, heap, module)?);
             }
             Some(heap.alloc(starlark::values::tuple::AllocTuple(elems)))
         }
@@ -521,9 +547,29 @@ pub fn from_java<'v>(x: &JavaObject, heap: starlark::values::Heap<'v>) -> Option
             starlark::values::set::alloc_set(heap, elems).ok()
         }
         JavaObject::Other(_) => None,
+        // Reached when a transition of a composition (`t1.and_then(t2)`, validated once at the
+        // end) set a Starlark setting to such an object and the next one reads it: Java passes the
+        // object itself (oracle: `t2` sees `struct(x = 1)`). Blaze keeps only its repr and type
+        // (`to_java_object`); passing the value on needs it frozen and owned by the configuration.
+        JavaObject::StarlarkObject { float: Some(f), .. } => {
+            Some(heap.alloc(starlark::values::float::StarlarkFloat(*f)))
+        }
+        JavaObject::StarlarkObject {
+            object: Some(object),
+            ..
+        } => match module {
+            Some(module) => Some(blaze_starlark::eval::frozen_into(module, object)),
+            None => blaze_util::unported!(
+                "Starlark.fromJava",
+                "a {} outside a transition call: unreachable, such an object is a build setting's \
+                 value only between the transitions of one composition",
+                x.starlark_type()
+            ),
+        },
         JavaObject::StarlarkObject { type_name, .. } => blaze_util::unported!(
             "Starlark.fromJava",
-            "a {} kept as its repr (it never reaches a configuration)",
+            "a {} that a previous transition of a composition set as a build setting's value \
+             (Blaze keeps such an object as its repr only)",
             type_name
         ),
     }
@@ -587,6 +633,15 @@ fn check_valid<'v>(x: &JavaObject, heap: starlark::values::Heap<'v>) -> Option<V
 
 /// Converts a Starlark value returned by a transition function to the Java object Bazel sees.
 pub fn to_java_object(v: Value) -> JavaObject {
+    to_java_object_owned(v, None)
+}
+
+/// [`to_java_object`] of a value frozen in `owner`'s heap: another object keeps a frozen handle
+/// (see [`JavaObject::StarlarkObject`]).
+pub fn to_java_object_owned(
+    v: Value,
+    owner: Option<&starlark::values::OwnedFrozenValue>,
+) -> JavaObject {
     if v.is_none() {
         return JavaObject::Null;
     }
@@ -606,25 +661,42 @@ pub fn to_java_object(v: Value) -> JavaObject {
         return JavaObject::StarlarkValue(o.0.clone());
     }
     if let Some(list) = ListRef::from_value(v) {
-        return JavaObject::StarlarkList(list.iter().map(to_java_object).collect());
+        return JavaObject::StarlarkList(
+            list.iter()
+                .map(|e| to_java_object_owned(e, owner))
+                .collect(),
+        );
     }
     if let Some(tuple) = TupleRef::from_value(v) {
-        return JavaObject::Tuple(tuple.content().iter().map(|e| to_java_object(*e)).collect());
+        return JavaObject::Tuple(
+            tuple
+                .content()
+                .iter()
+                .map(|e| to_java_object_owned(*e, owner))
+                .collect(),
+        );
     }
     if let Some(dict) = DictRef::from_value(v) {
         let mut entries = Vec::new();
         for (k, val) in dict.iter() {
-            entries.push((to_java_object(k), to_java_object(val)));
+            entries.push((
+                to_java_object_owned(k, owner),
+                to_java_object_owned(val, owner),
+            ));
         }
         return JavaObject::Map(entries);
     }
     if let Some(set) = starlark::values::set::SetRef::from_value(v) {
-        return JavaObject::Set(set.iter().map(to_java_object).collect());
+        return JavaObject::Set(set.iter().map(|e| to_java_object_owned(e, owner)).collect());
     }
     // Any other Starlark value: Java keeps the object.
     JavaObject::StarlarkObject {
         repr: v.to_repr(),
         type_name: v.get_type().to_string(),
+        float: v
+            .downcast_ref::<starlark::values::float::StarlarkFloat>()
+            .map(|f| f.0),
+        object: owner.and_then(|owner| v.unpack_frozen().map(|f| owner.map(|_| f))),
     }
 }
 
@@ -1317,6 +1389,9 @@ pub struct StarlarkDefinedConfigTransition {
     /// build arena generation that keeps the heap (`blaze_util::build_arena`); every read checks
     /// it, so a transition kept past a release fails loudly. `None`: the handles own their heap.
     arena_stamp: Option<blaze_util::build_arena::ArenaStamp>,
+    /// For handles held without their heap: the liveness stamp of the heap that keeps them
+    /// (debug builds; `UNKNOWN` otherwise).
+    heap_stamp: blaze_starlark::heap_stamp::HeapStamp,
 }
 
 impl fmt::Debug for StarlarkDefinedConfigTransition {
@@ -1350,6 +1425,7 @@ impl StarlarkDefinedConfigTransition {
             implementation,
             data,
             arena_stamp: None,
+            heap_stamp: blaze_starlark::heap_stamp::HeapStamp::UNKNOWN,
         })
     }
 
@@ -1357,25 +1433,32 @@ impl StarlarkDefinedConfigTransition {
     /// implementation (the loading phase's `blaze_config` value): `object` is the frozen
     /// transition value, `implementation` its frozen implementation function.
     // W4-analysis: added for applying rule/attribute transitions (crates/blaze_analysis/DESIGN.md).
+    ///
+    /// `heap_stamp` names the heap that keeps both values alive (debug builds; see
+    /// `blaze_starlark::heap_stamp`), checked at every read like the arena stamp.
     pub fn from_parts(
         object: OwnedFrozenValue,
         implementation: OwnedFrozenValue,
         data: TransitionData,
+        heap_stamp: blaze_starlark::heap_stamp::HeapStamp,
     ) -> Self {
         StarlarkDefinedConfigTransition {
             object,
             implementation,
             data: Arc::new(data),
-            // The caller makes both handles without an owner (keep-alive in the build arena).
+            // The caller makes both handles without an owner (see the caller's SAFETY note).
             arena_stamp: Some(blaze_util::build_arena::ArenaStamp::current()),
+            heap_stamp,
         }
     }
 
-    /// Panics if the build arena that keeps an unowned transition's heap was released.
+    /// Panics if the build arena, or (debug builds) the module heap, that keeps an unowned
+    /// transition's values was released.
     fn check_arena(&self) {
         if let Some(stamp) = self.arena_stamp {
             stamp.check("StarlarkDefinedConfigTransition");
         }
+        self.heap_stamp.check("StarlarkDefinedConfigTransition");
     }
 
     pub fn object(&self) -> &OwnedFrozenValue {
@@ -1600,7 +1683,10 @@ impl StarlarkDefinedConfigTransition {
         let print_events = Arc::new(blaze_starlark::thread::CollectingEvents::default());
         let result = blaze_starlark::eval::run_on_evaluation_thread(|| {
             let ctx = ThreadContext::new(Phase::Analysis, semantics.clone(), print_events.clone());
-            blaze_starlark::eval::call_frozen(
+            // PORT: the result is frozen, so that an object the function returns for a build
+            // setting (a struct, ...) can reach the next transition of a composition, as Java's
+            // object does (`and_then`; JavaObject::StarlarkObject).
+            blaze_starlark::eval::call_frozen_and_freeze(
                 self.implementation(),
                 &ctx,
                 &blaze_starlark::eval::EvalOptions::default(),
@@ -1611,7 +1697,7 @@ impl StarlarkDefinedConfigTransition {
                         .map(|(k, v, _)| {
                             (
                                 k.as_str(),
-                                from_java(v, heap).expect("convertible after fallback"),
+                                from_java_in(v, module).expect("convertible after fallback"),
                             )
                         })
                         .collect();
@@ -1620,8 +1706,8 @@ impl StarlarkDefinedConfigTransition {
                     let attr = attr_object.alloc(heap);
                     (vec![dict, attr], vec![])
                 },
-                |res, _module, _eval| Ok(Self::extract_result(res)),
             )
+            .map(|frozen| Self::extract_result(frozen.value(), &frozen))
         });
         // Java: com/google/devtools/build/lib/events/Event.java:425 Event.makeDebugPrintHandler
         for event in print_events.take() {
@@ -1788,19 +1874,22 @@ impl StarlarkDefinedConfigTransition {
         }
     }
 
-    fn extract_result(res: Value) -> ExtractedResult {
+    fn extract_result(res: Value, owner: &starlark::values::OwnedFrozenValue) -> ExtractedResult {
         if res.downcast_ref::<NoneType>().is_some() {
             return ExtractedResult::None;
         }
         if let Some(dict) = DictRef::from_value(res) {
             let mut entries = Vec::new();
             for (k, v) in dict.iter() {
-                entries.push((to_java_object(k), to_java_object(v)));
+                entries.push((
+                    to_java_object_owned(k, Some(owner)),
+                    to_java_object_owned(v, Some(owner)),
+                ));
             }
             return ExtractedResult::Dict(entries);
         }
         if ListRef::from_value(res).is_some() || TupleRef::from_value(res).is_some() {
-            return match to_java_object(res) {
+            return match to_java_object_owned(res, Some(owner)) {
                 JavaObject::StarlarkList(items) | JavaObject::Tuple(items) => {
                     ExtractedResult::List(items)
                 }
@@ -1938,5 +2027,26 @@ fn java_class_of(value: &JavaObject) -> String {
             format!("class {:?}", v)
         }
         other => format!("class {}", other.starlark_type()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A float a transition set as a Starlark setting's value reaches the next transition of a
+    /// composition as the float itself (oracle: `t1.and_then(t2)` with `t1` returning 1.5, `t2`
+    /// prints `1.5 (float)`); a struct is kept as its repr only.
+    #[test]
+    fn float_object_round_trips_through_from_java() {
+        starlark::environment::Module::with_temp_heap(|module| {
+            let heap = module.heap();
+            let java = to_java_object(heap.alloc(starlark::values::float::StarlarkFloat(1.5)));
+            assert_eq!(java.starlark_type(), "float");
+            assert_eq!(java.starlark_repr(), "1.5");
+            let back = from_java(&java, heap).expect("a float");
+            assert_eq!(back.to_repr(), "1.5");
+            assert_eq!(back.get_type(), "float");
+        });
     }
 }

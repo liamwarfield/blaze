@@ -74,12 +74,23 @@ impl Key for ErrorTransienceKey {
 /// A value that represents "error transience", i.e. anything which may have caused an unexpected
 /// failure.
 // Java: com/google/devtools/build/skyframe/ErrorTransienceValue.java:22 ErrorTransienceValue
+// PORT: skipped, a value is compared only through its key's `Key::values_equal`, which is false for ErrorTransienceKey (the trait's default): the value is never equal to anything, itself included, as Java's equals says; no code hashes values (Java's hashCode throws): ErrorTransienceValue.hashCode, ErrorTransienceValue.equals
 #[derive(Debug)]
 pub struct ErrorTransienceValue;
 
 /// `ErrorTransienceValue.KEY` as a [`SkyKey`].
 pub static ERROR_TRANSIENCE_KEY: LazyLock<SkyKey> =
     LazyLock::new(|| SkyKey::new(ErrorTransienceKey));
+
+/// The more severe of two ways undone deps ended (interrupted, then aborted, then in a cycle), as
+/// a node whose deps ended in several ways ends.
+fn worse_undone_kind(a: Option<DoneKind>, b: DoneKind) -> DoneKind {
+    match (a, b) {
+        (Some(DoneKind::Interrupted), _) | (_, DoneKind::Interrupted) => DoneKind::Interrupted,
+        (Some(DoneKind::Aborted), _) | (_, DoneKind::Aborted) => DoneKind::Aborted,
+        _ => b,
+    }
+}
 
 /// Counting semaphore for compute permits.
 struct Permits {
@@ -98,6 +109,10 @@ impl Permits {
     fn release(&self) {
         *self.available.lock() += 1;
         self.cv.notify_one();
+    }
+    /// Whether no thread holds a permit (`total` is the evaluation's parallelism).
+    fn all_available(&self, total: usize) -> bool {
+        *self.available.lock() >= total
     }
 }
 
@@ -272,6 +287,10 @@ struct IncrementalState {
     /// Null until the first incremental evaluation completes. Always null when not keeping
     /// edges.
     last_graph_version: Option<IntVersion>,
+    // Java: com/google/devtools/build/skyframe/AbstractInMemoryMemoizingEvaluator.java:94 AbstractInMemoryMemoizingEvaluator.latestTopLevelEvaluations
+    pub(crate) latest_top_level_evaluations: IndexSet<SkyKey>,
+    // Java: com/google/devtools/build/skyframe/AbstractInMemoryMemoizingEvaluator.java:96 AbstractInMemoryMemoizingEvaluator.rememberTopLevelEvaluations
+    pub(crate) remember_top_level_evaluations: bool,
 }
 
 /// The memoizing evaluator: functions and the graph.
@@ -444,6 +463,8 @@ impl EvaluatorBuilder {
                 differencer: SequencedRecordingDifferencer::new(),
                 invalidator_state: InvalidationState::dirtying(),
                 last_graph_version: None,
+                latest_top_level_evaluations: IndexSet::new(),
+                remember_top_level_evaluations: false,
             }),
             waits: Mutex::new(WaitGraph::default()),
             client: self.client,
@@ -552,6 +573,28 @@ impl EvaluatorBuilder {
 }
 
 impl Evaluator {
+    // Java: com/google/devtools/build/skyframe/AbstractInMemoryMemoizingEvaluator.java:238 AbstractInMemoryMemoizingEvaluator.skyfocusSupported
+    pub fn skyfocus_supported(&self) -> bool {
+        true
+    }
+
+    // Java: com/google/devtools/build/skyframe/AbstractInMemoryMemoizingEvaluator.java:233 AbstractInMemoryMemoizingEvaluator.rememberTopLevelEvaluations
+    pub fn remember_top_level_evaluations(&self, remember: bool) {
+        self.incremental.lock().remember_top_level_evaluations = remember;
+    }
+
+    /// `getLatestTopLevelEvaluations()`, in the order the keys were first evaluated (Java: a
+    /// `HashSet`).
+    // Java: com/google/devtools/build/skyframe/AbstractInMemoryMemoizingEvaluator.java:505 AbstractInMemoryMemoizingEvaluator.getLatestTopLevelEvaluations
+    pub fn get_latest_top_level_evaluations(&self) -> IndexSet<SkyKey> {
+        self.incremental.lock().latest_top_level_evaluations.clone()
+    }
+
+    // Java: com/google/devtools/build/skyframe/AbstractInMemoryMemoizingEvaluator.java:510 AbstractInMemoryMemoizingEvaluator.cleanupLatestTopLevelEvaluations
+    pub fn cleanup_latest_top_level_evaluations(&self) {
+        self.incremental.lock().latest_top_level_evaluations = IndexSet::new();
+    }
+
     /// `getInMemoryGraph()`, as a handle that outlives this evaluator's ownership of the graph.
     // Java: com/google/devtools/build/skyframe/InMemoryMemoizingEvaluator.java:196 InMemoryMemoizingEvaluator.getInMemoryGraph
     pub fn in_memory_graph_handle(&self) -> crate::in_memory_graph::InMemoryGraphHandle {
@@ -717,10 +760,17 @@ impl Evaluator {
             graph_version,
         };
 
-        // PORT: Skyfocus (rememberTopLevelEvaluations) is not ported.
         {
             let mut inc = self.incremental.lock();
             let inc = &mut *inc;
+            // Only remember roots for Skyfocus if we're tracking incremental states by keeping
+            // edges.
+            if self.keep_edges && inc.remember_top_level_evaluations {
+                // Remember the top level evaluation of the build invocation for post-build
+                // consumption.
+                inc.latest_top_level_evaluations
+                    .extend(roots.iter().cloned());
+            }
             // Mark for removal any nodes from the previous evaluation that were still inflight
             // or were rewound but did not complete successfully. When the invalidator runs, it
             // will delete the reverse transitive closure.
@@ -1258,6 +1308,9 @@ pub(crate) struct Run<'e> {
     interrupt_delivered: AtomicBool,
     /// The roots no worker has taken yet (and whether each was done before the evaluation).
     root_queue: Mutex<VecDeque<(SkyKey, bool)>>,
+    /// The number of nodes whose computation ended in this evaluation (the stall gate's
+    /// quiescence test, see [`Run::stall_until_go_ahead`]).
+    completions: std::sync::atomic::AtomicU64,
     /// Root workers still running, for the evaluating thread to wait on.
     running_root_workers: Mutex<usize>,
     root_workers_done: Condvar,
@@ -1311,6 +1364,7 @@ impl<'e> Run<'e> {
             jobs_stopped: AtomicBool::new(false),
             interrupt_delivered: AtomicBool::new(false),
             root_queue: Mutex::new(VecDeque::new()),
+            completions: std::sync::atomic::AtomicU64::new(0),
             running_root_workers: Mutex::new(0),
             root_workers_done: Condvar::new(),
             undone_deps_of_committed: Mutex::new(vec![]),
@@ -1679,6 +1733,20 @@ impl<'e> Run<'e> {
             } else {
                 None
             };
+            // Java's evaluation quiesces when nothing but the queued stallable runnables is
+            // left: they never run (no analysis can conclude any more, so no go-ahead comes) and
+            // the evaluation ends with their parents not done. The blocking engine's form:
+            // no thread holds a compute permit (every thread is stalled, waits for a node or
+            // for its helpers), no root is left to start, and no node has finished its
+            // computation for QUIESCENCE_POLLS polls in a row; then the waiters are let go
+            // without running. (Example: a server's second build with the same
+            // `--invocation_id`: `BUILD_ID` is unchanged, so a dirty BuildDriverKey is checked
+            // dep by dep without running its function, reaches a dirty completion key, and no
+            // driver posts the analysis conclusion that gives the go-ahead.)
+            // Java: com/google/devtools/build/lib/concurrent/MultiExecutorQueueVisitor.java:101 MultiExecutorQueueVisitor.execute
+            const QUIESCENCE_POLLS: u32 = 10;
+            let mut quiet_polls = 0u32;
+            let mut last_completions = self.completions.load(Ordering::SeqCst);
             let state = loop {
                 let state = gate.wait(IN_FLIGHT_INTERRUPT_POLL);
                 if state != StallGateState::Closed
@@ -1686,6 +1754,19 @@ impl<'e> Run<'e> {
                     || self.ev.interrupted.load(Ordering::SeqCst)
                 {
                     break state;
+                }
+                let completions = self.completions.load(Ordering::SeqCst);
+                if completions == last_completions
+                    && self.root_queue.lock().is_empty()
+                    && self.permits.all_available(self.parallelism())
+                {
+                    quiet_polls += 1;
+                    if quiet_polls >= QUIESCENCE_POLLS {
+                        gate.release_without_go_ahead();
+                    }
+                } else {
+                    quiet_polls = 0;
+                    last_completions = completions;
                 }
             };
             self.permits.acquire();
@@ -1836,7 +1917,7 @@ impl<'e> Run<'e> {
                 if self.take_unstarted_claim(&mut state) {
                     drop(state);
                     notify_after();
-                    self.enqueue_evaluation(key);
+                    // The registration that claimed it enqueued it (`register_done_deps`).
                     let entry = if DEPTH.with(Cell::get) >= self.ctx.max_inline_depth {
                         self.compute_on_fresh_thread(key, &node)
                     } else {
@@ -1947,6 +2028,7 @@ impl<'e> Run<'e> {
             s.pop();
         }
         node.publish_outcome(outcome.clone());
+        self.completions.fetch_add(1, Ordering::SeqCst);
         outcome
     }
 
@@ -2019,6 +2101,14 @@ impl<'e> Run<'e> {
         loop {
             if let Some(outcome) = self.evaluate_node_once(key, node) {
                 return outcome;
+            }
+            // An undone dep found at the registration of this node's deps ended undone: it will
+            // not signal the node (see `NodeState::undone_dep`).
+            if let Some(kind) = node.lock().undone_dep.take() {
+                if kind == DoneKind::Interrupted {
+                    self.saw_interrupt.store(true, Ordering::SeqCst);
+                }
+                return Arc::new(DoneEntry::awaiting_deps(kind));
             }
             if self.ev.interrupted.load(Ordering::SeqCst) {
                 self.saw_interrupt.store(true, Ordering::SeqCst);
@@ -2153,6 +2243,7 @@ impl<'e> Run<'e> {
             return None;
         }
         state.restart_requested = false;
+        state.undone_dep = None;
         Some(outcome)
     }
 
@@ -2722,6 +2813,12 @@ impl<'e> Run<'e> {
                         Some(std::slice::from_ref(&dep.key)),
                         Inconsistency::BuildingParentFoundUndoneChild,
                     );
+                if tri_state == DependencyState::NeedsScheduling {
+                    // Java: evaluatorContext.getVisitor().enqueueEvaluation(depKey, null)
+                    // (AbstractParallelEvaluator.java:1130), at the registration: the progress
+                    // bookkeeping; whoever needs the dep first evaluates it (`take_unstarted_claim`).
+                    self.enqueue_evaluation(&dep.key);
+                }
                 versions.push(None);
                 undone.push((dep, tri_state));
                 if let Some(listened_call) = listened_call {
@@ -2783,8 +2880,17 @@ impl<'e> Run<'e> {
             // which signals the node when it is done, and the node's thread runs its function
             // again (`NodeState::restart_requested`).
             requester.node.lock().restart_requested = true;
+            let mut undone_kind: Option<DoneKind> = None;
             for (dep, dependency_state) in undone {
-                self.eval_undone_dep(&dep.key, &dep.node, dependency_state, requester.key);
+                if let Some(kind) =
+                    self.eval_undone_dep(&dep.key, &dep.node, dependency_state, requester.key)
+                {
+                    undone_kind = Some(worse_undone_kind(undone_kind, kind));
+                }
+            }
+            if let Some(kind) = undone_kind {
+                let mut state = requester.node.lock();
+                state.undone_dep = Some(worse_undone_kind(state.undone_dep, kind));
             }
             return false;
         }
@@ -2823,47 +2929,43 @@ impl<'e> Run<'e> {
         node: &Arc<Node>,
         dependency_state: DependencyState,
         requester: &SkyKey,
-    ) -> Arc<DoneEntry> {
+    ) -> Option<DoneKind> {
+        let undone_kind = |entry: Arc<DoneEntry>| entry.is_undone_view().then_some(entry.kind);
         let mut state = node.lock();
         match dependency_state {
-            // `register_done_deps` claimed a dep that needs scheduling and left the claim
-            // unstarted. If it still is, this thread evaluates the dep now; if a thread that needed
-            // it took it meanwhile (this thread re-entrantly, or another one), the dep is being
-            // evaluated or has an outcome, and this thread waits for it like any requester.
-            DependencyState::NeedsScheduling if self.take_unstarted_claim(&mut state) => {
+            // `register_done_deps` claimed a dep that needs scheduling (and enqueued it) and left
+            // the claim unstarted. If it still is, this thread evaluates the dep now. A dep that
+            // answered ALREADY_EVALUATING may hold another registration's unstarted claim: this
+            // thread evaluates it as well.
+            DependencyState::NeedsScheduling | DependencyState::AlreadyEvaluating
+                if self.take_unstarted_claim(&mut state) =>
+            {
                 drop(state);
-                // Java: evaluatorContext.getVisitor().enqueueEvaluation(depKey, null).
-                self.enqueue_evaluation(key);
-                if DEPTH.with(Cell::get) >= self.ctx.max_inline_depth {
+                undone_kind(if DEPTH.with(Cell::get) >= self.ctx.max_inline_depth {
                     self.compute_on_fresh_thread(key, node)
                 } else {
                     self.compute_claimed(key, node)
-                }
+                })
             }
             DependencyState::NeedsScheduling | DependencyState::AlreadyEvaluating => {
-                if dependency_state == DependencyState::AlreadyEvaluating
-                    && self.take_unstarted_claim(&mut state)
-                {
-                    // Another node's `register_done_deps` claimed it and has not started it.
-                    drop(state);
-                    self.enqueue_evaluation(key);
-                    return if DEPTH.with(Cell::get) >= self.ctx.max_inline_depth {
-                        self.compute_on_fresh_thread(key, node)
-                    } else {
-                        self.compute_claimed(key, node)
-                    };
-                }
+                // The answer of the registration can be out of date by now (this thread may have
+                // evaluated earlier undone deps inline): the dep has an outcome (done, or ended
+                // in this evaluation), or a thread owns it and is evaluating it, and this thread
+                // waits for it like any requester; or it has neither, because it finished and was
+                // dirtied again (rewound) since the answer, and nothing evaluates it now. Then
+                // there is nothing to wait for: the node runs again (`restart_requested`), and its
+                // next request of the dep registers anew (`eval_dep`).
+                // PORT: blocking engine. Java enqueues the dep at the registration and consults
+                // nothing later (AbstractParallelEvaluator.java:1127-1131); the requester is
+                // signalled when the dep is done.
                 if let Some(outcome) = state.outcome.clone() {
-                    return outcome;
+                    return undone_kind(outcome);
                 }
-                check_state!(
-                    state.owner.is_some(),
-                    "node in flight from an earlier evaluation: {:?} {:?}",
-                    key,
-                    state.entry
-                );
+                if state.owner.is_none() {
+                    return None;
+                }
                 drop(state);
-                self.wait_for(key, node, Some(requester))
+                undone_kind(self.wait_for(key, node, Some(requester)))
             }
             DependencyState::Done => unreachable!("an undone dep"),
         }

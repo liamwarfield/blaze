@@ -3383,6 +3383,7 @@ def outer():
 comp(3)
 outer()
 r = [f(y) for y in [7]]
+r2 = [h for h in [f]][0](8)
 "#;
             let ast =
                 AstModule::parse("t.bzl", program.to_owned(), &dialect::bzl_dialect()).unwrap();
@@ -3400,6 +3401,8 @@ r = [f(y) for y in [7]]
                     "p=3,k=5,a=[13],b=[3],c=[5] || top: ",
                     "v=[1] |  | x=[1],inner=<function inner> || top: ",
                     "v=7 || top: y=7",
+                    // The call's `(` is outside the comprehension (review round 3 R3-1).
+                    "v=8 || top: ",
                 ]
             );
         })
@@ -3739,12 +3742,11 @@ def churn(n):
     return [[i, str(i), {"k": i}] for i in range(n)]
 "#;
             let settings = [(false, false), (true, false), (false, true), (true, true)];
-            let noop = |_: starlark::codemap::FileSpanRef,
-                        _: bool,
-                        e: &mut Evaluator<'_, '_, '_>| {
-                let _ = e.locals_of_call_stack_frames();
-                let _ = e.locals_of_module_top_level();
-            };
+            let noop =
+                |_: starlark::codemap::FileSpanRef, _: bool, e: &mut Evaluator<'_, '_, '_>| {
+                    let _ = e.locals_of_call_stack_frames();
+                    let _ = e.locals_of_module_top_level();
+                };
             let libs: Vec<_> = settings
                 .iter()
                 .map(|&(hook, steps)| {
@@ -3811,4 +3813,638 @@ r = (r1, r2, r3, len(big) + len(big2) + len(big3))
         .unwrap()
         .join()
         .unwrap();
+}
+
+/// Patch 0080: Java parses a subscript's key with `parseExpr` (Parser.java:819): `x[a, b]` is
+/// `x[(a, b)]`, in an index, an assignment and an augmented assignment, with any number of
+/// elements, also as a slice's start; no trailing comma. Oracle (BUILD files q1 to q4 of the
+/// round-3 response): `("a", "b", "c", "ax", 3)`, "got tuple for start index, want int",
+/// "Trailing comma is allowed only in parenthesized tuples.", "got tuple for list index, want
+/// int" (at the `=`, BUILD:5:9).
+#[test]
+fn patch_0080_tuple_subscript_key() {
+    assert_eq!(
+        eval(
+            "d = {(1, 2): \"a\", (3, 4, 5): \"b\"}\nr1 = d[1, 2]\nr2 = d[3, 4, 5]\nd[6, 7] = \"c\"\nd[1, 2] += \"x\"\nr = (r1, r2, d[6, 7], d[1, 2], len(d))"
+        ),
+        Ok(r#"("a", "b", "c", "ax", 3)"#.into())
+    );
+    assert_eq!(
+        eval("r = [1, 2, 3][1, 2:3]"),
+        Err("got tuple for start index, want int".into())
+    );
+    assert_eq!(
+        eval("r = (1, 2)[1,]"),
+        Err("Trailing comma is allowed only in parenthesized tuples.".into())
+    );
+    assert_eq!(
+        eval("y = [1, 2]\ny[0, 1] = 3"),
+        Err("got tuple for list index, want int".into())
+    );
+    // Type expressions keep `dict[K, V]`.
+    assert_eq!(
+        eval_with_type_syntax("def f(x: dict[str, int]) -> int:\n    return 1\nr = f({})"),
+        Ok("1".into())
+    );
+}
+
+mod function_probe {
+    use starlark::environment::GlobalsBuilder;
+    use starlark::eval::DefModule;
+    use starlark::eval::Evaluator;
+    use starlark::starlark_module;
+    use starlark::values::Value;
+
+    /// `fn_info(f)`: "global=<bool> at=<line>:<col>" from patch 0081's API.
+    #[starlark_module]
+    pub fn globals(builder: &mut GlobalsBuilder) {
+        fn fn_info<'v>(f: Value<'v>, eval: &mut Evaluator<'v, '_, '_>) -> anyhow::Result<String> {
+            let global = DefModule::is_global(f, eval);
+            let at = DefModule::callable_location(f).map(|s| {
+                let p = s.resolve_span().begin;
+                format!("{}:{}", p.line + 1, p.column + 1)
+            });
+            Ok(format!("global={global:?} at={at:?}"))
+        }
+    }
+}
+
+/// Patch 0081: Java `StarlarkFunction.isGlobal()` (`module.getGlobal(getName()) == this`) and
+/// `getLocation()` for a function value, while its module executes and once frozen: a top-level
+/// `def` is global; a lambda, a nested `def` and a function bound under another name are not
+/// global under that name (the `def`'s own name decides); the location is the `def`'s name or
+/// the `lambda` keyword (patch 0024); a builtin has none (`Location.BUILTIN`).
+#[test]
+fn patch_0081_function_is_global_and_location() {
+    std::thread::Builder::new()
+        .stack_size(1 << 30)
+        .spawn(|| {
+            use starlark::eval::ReturnFileLoader;
+            let (mut builder, _, _) = dialect::bazel_universe_builder();
+            function_probe::globals(&mut builder);
+            let globals = builder.build();
+            let lib = "def top():\n    def nested():\n        pass\n    return nested\n\nlam = lambda: 1\nalias = top\nlive = [fn_info(top), fn_info(lam), fn_info(top()), fn_info(len)]\n";
+            let frozen = Module::with_temp_heap(|module| {
+                let mut e = Evaluator::new(&module);
+                let ast =
+                    AstModule::parse("lib.bzl", lib.to_owned(), &dialect::bzl_dialect()).unwrap();
+                e.eval_module(ast, &globals).unwrap();
+                assert_eq!(
+                    module.get("live").unwrap().to_repr(),
+                    r#"["global=Some(true) at=Some(\"1:5\")", "global=Some(false) at=Some(\"6:7\")", "global=Some(false) at=Some(\"2:9\")", "global=None at=None"]"#
+                );
+                drop(e);
+                module.freeze()
+            })
+            .unwrap();
+            let modules = std::collections::HashMap::from([("lib.bzl", &frozen)]);
+            let loader = ReturnFileLoader { modules: &modules };
+            Module::with_temp_heap(|module| {
+                let mut e = Evaluator::new(&module);
+                e.set_loader(&loader);
+                let ast = AstModule::parse(
+                    "b.bzl",
+                    "load(\"lib.bzl\", \"top\", \"lam\", \"alias\")\nr = [fn_info(top), fn_info(lam), fn_info(alias), fn_info(top())]\n".to_owned(),
+                    &dialect::bzl_dialect(),
+                )
+                .unwrap();
+                e.eval_module(ast, &globals).unwrap();
+                assert_eq!(
+                    module.get("r").unwrap().to_repr(),
+                    r#"["global=Some(true) at=Some(\"1:5\")", "global=Some(false) at=Some(\"6:7\")", "global=Some(true) at=Some(\"1:5\")", "global=Some(false) at=Some(\"2:9\")"]"#
+                );
+            });
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// Patch 0081 against the oracle: Bazel's `Args.add_all(map_each = f)` and
+/// `ctx.actions.map_directory(implementation = f)` refuse a function that is not global with
+/// "the [map_each] function (declared at defs.bzl:L:C) must be declared by a top-level def
+/// statement" (oracle, `~/.cache/blaze/work/debugger-fix/fn/ws`: the lambda at 7:20, the nested
+/// `def` at 5:9; no error for the top-level `def`). Same layout here.
+#[test]
+fn patch_0081_oracle_map_each_and_map_directory_rows() {
+    let program = r#"def top(x):
+    return x
+
+def _impl(ctx):
+    def nested(x):
+        return x
+    f = {"lambda": lambda x: x, "nested": nested, "top": top}
+    return [fn_info(f["lambda"]), fn_info(f["nested"]), fn_info(f["top"])]
+
+r = _impl(None)
+"#;
+    std::thread::Builder::new()
+        .stack_size(1 << 30)
+        .spawn(move || {
+            let (mut builder, _, _) = dialect::bazel_universe_builder();
+            function_probe::globals(&mut builder);
+            let globals = builder.build();
+            let ast =
+                AstModule::parse("defs.bzl", program.to_owned(), &dialect::bzl_dialect()).unwrap();
+            Module::with_temp_heap(|module| {
+                let mut e = Evaluator::new(&module);
+                e.eval_module(ast, &globals).unwrap();
+                assert_eq!(
+                    module.get("r").unwrap().to_repr(),
+                    r#"["global=Some(false) at=Some(\"7:20\")", "global=Some(false) at=Some(\"5:9\")", "global=Some(true) at=Some(\"1:5\")"]"#
+                );
+            });
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// Patch 0074: the ten step-count programs of debugger review round 3 (`~/.cache/blaze/work/
+/// review-ev1-debugger-3/ws`, packages p1 to p10; the oracle's counts from
+/// `--max_computation_steps=1`): assignments and augmented assignments with every target,
+/// unpacking, short-circuits, conditional expressions, unary operators, slices, `%`, string
+/// folding, docstrings, expression statements, `;`, one-line `if`, `x[a, b]` (patch 0080), and
+/// top-level comprehensions and loads of a BUILD file.
+#[test]
+fn patch_0074_computation_steps_review_rows() {
+    let cases: &[(&'static str, &'static str, u64)] = &[
+        (
+            r##"def f():
+    a = 1
+    a += 2
+    a -= 1
+    l = [1, 2, 3]
+    l[0] += 5
+    l[a - 1] *= 2
+    l += [4]
+    d = {"k": 1}
+    d["k"] += 1
+    d["j"] = a
+    x, y = a, 2
+    x, y = y, x
+    (p, q), r = (1, 2), 3
+    [s, t] = [x, y]
+    l[0], l[1] = l[1], l[0]
+    return x + y + p + q + r + s + t
+"##,
+            r##"load(":m.bzl", "f")
+f()
+"##,
+            87,
+        ), // p1
+        (
+            r##"def f():
+    a = 3
+    b = 0
+    c = a < 5 and a > 1
+    d = b and a
+    e = b or a or c
+    g = a and b and c
+    h = not a
+    i = a not in [1, 2]
+    j = a != b
+    k = a if b else -a
+    m = (a if a else b) if (b or a) else None
+    n = - -a
+    o = +a
+    p = ~a
+    q = a == 3 or b == 1
+    r = None
+    s = True and False
+    t = 1.5 * 2
+    u = a in (1, 2, 3)
+    v = not (a and b)
+    return k
+"##,
+            r##"load(":m.bzl", "f")
+f()
+"##,
+            94,
+        ), // p2
+        (
+            r##"def f():
+    s = "hello world"
+    a = s[:]
+    b = s[1:]
+    c = s[:2]
+    d = s[::2]
+    e = s[1:5:2]
+    g = s[-1]
+    h = s[1:-1][0]
+    i = "%s" % s
+    j = "%s-%d" % (s, 3)
+    k = "a" + "b"
+    l = "a" + "b" + "c"
+    m = "a" + ("b" + "c")
+    n = ("a") + "b"
+    o = s + "a" + "b"
+    p = "a" + "b" + s
+    r = "%s" % ("a" + "b")
+    t = ("a" + "b") * 2
+    u = [1, 2, 3][1:][0]
+    v = (1, 2)[0]
+    w = {"x": [1, 2]}["x"][1]
+    return k + l + m
+"##,
+            r##"load(":m.bzl", "f")
+f()
+"##,
+            107,
+        ), // p3
+        (
+            r##"def g(x, y = 1 + 1):
+    return x + y
+
+def f():
+    h = lambda v, w = 2 * 3: v * w
+    k = lambda: 7
+    def inner(z = g(1), *args, **kwargs):
+        return z + len(args) + len(kwargs)
+    total = 0
+    for i in [1, 2]:
+        def loop_fn(q = i + 1):
+            return q
+        total += loop_fn()
+    r = sorted([3, 1, 2], key = lambda v: -v)
+    m = (lambda a: a + 1)(2)
+    return g(1) + h(2) + k() + inner() + inner(1, 2, 3, n = 4) + total + r[0] + m
+"##,
+            r##"load(":m.bzl", "f")
+f()
+"##,
+            129,
+        ), // p4
+        (
+            r##"def f():
+    n = 0
+    d = {}
+    for i in range(4):
+        if i == 0:
+            continue
+        elif i == 1:
+            pass
+        elif i == 2:
+            n += i
+        else:
+            break
+        n += 1
+    for a, (b, c) in [(1, (2, 3)), (4, (5, 6))]:
+        n += a + b + c
+    for d["k"] in [7, 8]:
+        n += d["k"]
+    l = [0, 0]
+    for l[n - n] in (1, 2):
+        pass
+    for e in []:
+        n += 1
+    for k in {"x": 1, "y": 2}:
+        n += len(k)
+    for z in [1, 2, 3]:
+        if z == 2:
+            return n
+    return 0
+"##,
+            r##"load(":m.bzl", "f")
+f()
+"##,
+            155,
+        ), // p5
+        (
+            r##"def f():
+    a = [1, 2, 3]
+    b = [0, 1]
+    c = [x * 2 for x in a]
+    d = [x for x in a if x != 2]
+    e = [x + y for x in a if x for y in b if y if x != y]
+    g = {k: v for k, v in [(1, 2), (3, 4)]}
+    h = {x: [y for y in b] for x in a if x > 1}
+    i = [(x, y) for x, y in [(1, 2)]]
+    j = [x for x in []]
+    k = [z for z in [w for w in a]]
+    m = {}
+    n = [1 for m["k"] in a]
+    o = [x for x in range(3) if x if x > 1]
+    return len(c) + len(d) + len(e) + len(g) + len(h) + len(i) + len(j) + len(k) + len(n) + len(o)
+"##,
+            r##"load(":m.bzl", "f")
+f()
+"##,
+            195,
+        ), // p6
+        (
+            r##"def add(a, b = 2, *args, **kwargs):
+    return a + b + len(args) + len(kwargs)
+
+def ident(x):
+    return x
+
+def f():
+    l = [3, 1, 2]
+    a = len(l)
+    b = max(1, 2, len(l))
+    c = add(1)
+    d = add(1, 2)
+    e = add(1, b = 3)
+    g = add(*l)
+    h = add(1, **{"k": 1})
+    i = add(1, 2, 3, *l, **{"k": l})
+    j = "a,b".split(",")
+    k = "x".upper().lower().strip()
+    m = "x".upper
+    n = m()
+    o = ident(ident)(ident(4))
+    p = ",".join([str(x) for x in l])
+    q = {"a": 1}.get("a", 0)
+    r = dict(a = 1, b = [2])
+    s = l.index(1)
+    t = "{}-{}".format(a, b)
+    return a + b + c
+"##,
+            r##"load(":m.bzl", "f")
+f()
+"##,
+            207,
+        ), // p7
+        (
+            r##"def noop():
+    """Doc."""
+    pass
+
+def early(x):
+    if x: return
+    x = 1; y = 2
+    return
+
+def f():
+    """Docstring
+    of f."""
+    1
+    []
+    "s"
+    noop()
+    early(1)
+    early(0)
+    a = 1; b = 2; c = a + b
+    if a: b = 3
+    if not a: b = 4
+    else: b = 5
+    x = noop() == None
+    return c
+"##,
+            r##"load(":m.bzl", "f")
+f()
+"##,
+            63,
+        ), // p8
+        (
+            r##"def f():
+    d = {(1, 2): 3, 4: 5}
+    a = d[1, 2]
+    b = d[(1, 2)]
+    c = d[4]
+    d[5, 6] = 7
+    d[1, 2] += 1
+    e = d[1, 2] if (1, 2) in d else 0
+    return a + b + c + e
+"##,
+            r##"load(":m.bzl", "f")
+f()
+"##,
+            60,
+        ), // p9
+        (
+            r##"K = 2 * 3
+
+def f(x):
+    return x + K
+"##,
+            r##"load(":m.bzl", "K", "f")
+load(":m.bzl", g = "f")
+X = [f(i) for i in range(3) if i]
+Y = g(1) + K if K else 0
+Z = "%s" % (X,)
+[f(z) for z in X]
+W = {k: f(k) for k in X}
+"##,
+            77,
+        ), // p10
+    ];
+    for (bzl, build, steps) in cases {
+        assert_eq!(build_file_steps(bzl, build), *steps, "{bzl}\n{build}");
+    }
+}
+
+/// The source text of the location the caller's frame gets for the error of the call `call` in
+/// `def f(): return CALL` (Bazel prints that call's `(`).
+fn binding_error_frame_text(call: &'static str) -> String {
+    std::thread::Builder::new()
+        .stack_size(1 << 30)
+        .spawn(move || {
+            let globals = dialect::bazel_universe();
+            let src = format!("def f():\n    return {call}\n\nf()\n");
+            let ast = AstModule::parse("t.bzl", src, &dialect::bzl_dialect()).unwrap();
+            Module::with_temp_heap(|module| {
+                let mut e = Evaluator::new(&module);
+                let err = e.eval_module(ast, &globals).unwrap_err();
+                let frames = &err.call_stack().frames;
+                let callee = frames.last().expect("the builtin's frame");
+                callee
+                    .location
+                    .as_ref()
+                    .expect("call site")
+                    .source_span()
+                    .to_owned()
+            })
+        })
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+/// Patch 0082: a builtin's argument type error (raised while Java adds that argument, in a call
+/// with named arguments and no enclosing statement that sets the location) leaves the caller's
+/// frame at the `(` of the last call completed in the arguments added so far, else at the
+/// call's own `(` (Java `Eval.evalCall`; review 2026-12-03-map-directory-metrics M-5). Oracle
+/// (`~/.cache/blaze/work/debugger-fix/m5/ws`, cases c1 to c12): column 37 (`str(` of c1), 22
+/// (c2, a positional argument), 18 (c3: the failing argument comes before the call), 38 (c4, a
+/// method), line 4 column 22 (c5, a call spanning lines), 53 (c8, the last of two calls);
+/// positional-only calls (c6) and assignments (c10, the `=`) are unchanged.
+#[test]
+fn patch_0082_builtin_binding_error_frame_location() {
+    assert_eq!(
+        binding_error_frame_text("sorted([1], reverse = str(1))"),
+        "str(1)"
+    );
+    assert_eq!(
+        binding_error_frame_text("sorted(str(1), reverse = \"no\")"),
+        "str(1)"
+    );
+    assert_eq!(
+        binding_error_frame_text(
+            "sorted([1], reverse = \"no\", key = (lambda x: x) if str(1) else None)"
+        ),
+        "sorted([1], reverse = \"no\", key = (lambda x: x) if str(1) else None)"
+    );
+    assert_eq!(
+        binding_error_frame_text("\"a b\".split(maxsplit = str(1))"),
+        "str(1)"
+    );
+    assert_eq!(
+        binding_error_frame_text("sorted(\n        [1],\n        reverse = str(\n            1))"),
+        "str(\n            1)"
+    );
+    assert_eq!(
+        binding_error_frame_text("sorted([1], reverse = len(str(1)) and str(2))"),
+        "str(2)"
+    );
+    // Positional only: the call's own `(` (Java sets it after the arguments).
+    assert_eq!(binding_error_frame_text("range(str(1))"), "range(str(1))");
+}
+
+/// Patch 0083: "'T' object is not callable" is raised before the call sets the frame's
+/// location (Java `Eval.evalCall`, `Starlark.getStarlarkCallable`), so the frame stands where it
+/// was: at its last call, else at its function's own location (the start of the file for the
+/// top level, a `def`'s name). Java's recorded runs (tests/data/interp `err_ev_not_callable*`,
+/// `err_misc_bool_none_call`): 1:1 (`x = 1`), 1:6 (`print(1)`), 1:5 (`def f`), 1:1, 1:1.
+#[test]
+fn patch_0083_not_callable_at_the_frame_location() {
+    let at = |src: &'static str| {
+        let (line, column, text, _) = error_span(src);
+        (line, column, text)
+    };
+    assert_eq!(at("x = 1\nx()\n"), (1, 1, String::new()));
+    // From the `(` of `print(1)` (column 6) to its end.
+    assert_eq!(at("print(1)\nx = 1\nx()\n"), (1, 6, "(1)".to_owned()));
+    assert_eq!(
+        at("def f():\n    y = 2\n    return y()\nf()\n"),
+        (1, 5, "f".to_owned())
+    );
+    assert_eq!(at("\"abc\"()\n"), (1, 1, String::new()));
+    assert_eq!(at("None()\n"), (1, 1, String::new()));
+    // With an enclosing statement that sets the location, that one (the `=`).
+    assert_eq!(at("x = 1\ny = x()\n").2, "=");
+}
+
+/// Patch 0084: Java's string order (UTF-16 code units): ScriptTest `sorted.star:108` without
+/// byte strings, `sorted(["\u{fffd}", "\u{1f33f}"]) == ["\u{1f33f}", "\u{fffd}"]`; strings of
+/// one char per byte (byte strings) keep byte order.
+#[test]
+fn patch_0084_string_order() {
+    assert_eq!(
+        eval("r = sorted([\"\u{fffd}\", \"\u{1f33f}\", \"a\", \"\u{e000}\", \"\u{d7ff}\"])"),
+        Ok("[\"a\", \"\u{d7ff}\", \"\u{1f33f}\", \"\u{e000}\", \"\u{fffd}\"]".into())
+    );
+    assert_eq!(
+        eval("r = (\"\u{1f33f}\" < \"\u{fffd}\", \"\u{ff}\" < \"\u{e9}\", \"ab\" < \"abc\")"),
+        Ok("(True, False, True)".into())
+    );
+}
+
+/// Patch 0086: `range`'s parameters are typed, so a positional argument's type error comes before
+/// the arity (Java `@Param(allowedTypes = StarlarkInt)` checked as each argument is added;
+/// Java's recorded run tests/data/interp `err_call_range_type_before_arity`).
+#[test]
+fn patch_0086_range_type_before_arity() {
+    assert_eq!(
+        eval("r = range(\"a\", 2, 3, 4)"),
+        Err(
+            "in call to range(), parameter 'start_or_stop' got value of type 'string', want 'int'"
+                .into()
+        )
+    );
+    assert_eq!(
+        eval("r = range(1, \"b\")"),
+        Err("in call to range(), parameter 'stop' got value of type 'string', want 'int'".into())
+    );
+    assert_eq!(eval("r = list(range(1, 2 * 4, 3))"), Ok("[1, 4, 7]".into()));
+    assert_eq!(
+        eval("r = range(1, 2, 3, 4)"),
+        Err("range() accepts no more than 3 positional arguments but got 4".into())
+    );
+}
+
+/// Patch 0085: the call-stack hook (Java `StarlarkThread.push`/`pop`, where `CpuProfiler`
+/// samples) and Java's call stack with each frame's `fr.loc`: an entry below the top stands at
+/// the `(` of the call above it; the top entry at its last call's `(`, at a push already the call
+/// being made, else none (its own location). `sorted([3, 1])` inside a `def` gives a push and a
+/// pop of `sorted`, a builtin, after its arguments; a failing call is popped too. (`len` and
+/// `type` are compiled to intrinsics and push no entry; Java pushes one.)
+#[test]
+fn patch_0085_call_stack_hook() {
+    std::thread::Builder::new()
+        .stack_size(1 << 30)
+        .spawn(|| {
+            use starlark::eval::CallStackEvent;
+            let globals = dialect::bazel_universe();
+            let seen = std::cell::RefCell::new(Vec::<String>::new());
+            let hook = |event: CallStackEvent, eval: &Evaluator<'_, '_, '_>| {
+                let frames: Vec<String> = eval
+                    .java_call_stack()
+                    .iter()
+                    .map(|f| {
+                        let at = f.location.as_ref().map(|l| l.source_span().to_owned());
+                        format!("{}@{}", f.function.callable_name(), at.unwrap_or_default())
+                    })
+                    .collect();
+                seen.borrow_mut()
+                    .push(format!("{event:?} {}", frames.join(" ")));
+            };
+            let ast = AstModule::parse(
+                "t.bzl",
+                "def f():\n    return sorted([3, 1])\nr = f()\nsorted(1)\n".to_owned(),
+                &dialect::bzl_dialect(),
+            )
+            .unwrap();
+            Module::with_temp_heap(|module| {
+                let mut e = Evaluator::new(&module);
+                e.set_call_stack_hook(Some(&hook));
+                let err = e.eval_module(ast, &globals).unwrap_err();
+                assert!(bare_message(&err).contains("sorted"), "{err}");
+                assert!(e.java_call_stack().is_empty());
+            });
+            assert_eq!(
+                *seen.borrow(),
+                [
+                    "BeforePush None@()",
+                    "BeforePush None@() f@([3, 1])",
+                    "BeforePop None@() f@([3, 1]) sorted@",
+                    "BeforePop None@() f@([3, 1])",
+                    "BeforePush None@(1)",
+                    "BeforePop None@(1) sorted@",
+                ]
+            );
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// Patch 0085: a hook boxed as `dyn for<'v, 'a, 'e> Fn(CallStackEvent, &Evaluator<'v, 'a, 'e>)`
+/// (no `'e: 'a` bound, as Blaze's CPU profiler keeps it) can read the call stack.
+#[test]
+fn patch_0085_boxed_hook_reads_the_call_stack() {
+    use starlark::eval::CallStackEvent;
+    type Hook = Box<dyn for<'v, 'a, 'e> Fn(CallStackEvent, &Evaluator<'v, 'a, 'e>) + Send + Sync>;
+    let depth = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = depth.clone();
+    let hook: Hook = Box::new(move |_, eval| {
+        let frames = eval.java_call_stack();
+        let entries = eval.call_stack_entries();
+        assert_eq!(frames.len(), entries.len());
+        seen.fetch_max(frames.len(), std::sync::atomic::Ordering::Relaxed);
+    });
+    let globals = dialect::bazel_universe();
+    let ast = AstModule::parse(
+        "t.bzl",
+        "def f():\n    return sorted([2, 1])\nr = f()\n".to_owned(),
+        &dialect::bzl_dialect(),
+    )
+    .unwrap();
+    Module::with_temp_heap(|module| {
+        let mut e = Evaluator::new(&module);
+        e.set_call_stack_hook(Some(&*hook));
+        e.eval_module(ast, &globals).unwrap();
+    });
+    assert_eq!(depth.load(std::sync::atomic::Ordering::Relaxed), 3);
 }

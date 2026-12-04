@@ -16,7 +16,7 @@ use blaze_cmdline::EvalException;
 use blaze_cmdline::label_constants::EXTERNAL_RUNFILES_PATH_PREFIX;
 use blaze_collect::command_line_item::{ExceptionlessMapFn, MapFn, MapFnError};
 use blaze_collect::{NestedSet, NestedSetBuilder, Order};
-use blaze_util::{Fingerprint, check_argument, check_state, unported};
+use blaze_util::{Fingerprint, check_argument, check_state};
 use blaze_vfs::PathFragment;
 use indexmap::{IndexMap, IndexSet};
 use parking_lot::RwLock;
@@ -1208,48 +1208,8 @@ impl RunfilesBuilder {
         self
     }
 
-    /// Adds the runfiles for a particular target and visits the transitive closure of "srcs",
-    /// "deps" and "data", collecting all of their respective runfiles.
-    // Java: com/google/devtools/build/lib/analysis/Runfiles.java:669 Runfiles.Builder.addRunfiles
-    // PORT: needs RuleContext and TransitiveInfoCollection (analysis lead); parameters omitted.
-    pub fn add_runfiles(&mut self) -> &mut Self {
-        unported!("Runfiles.Builder.addRunfiles")
-    }
-
-    /// Adds the files specified by a mapping from the transitive info collection to the
-    /// runfiles. Dependencies in `srcs` and `deps` are considered.
-    // Java: com/google/devtools/build/lib/analysis/Runfiles.java:684 Runfiles.Builder.add
-    // PORT: needs RuleContext and TransitiveInfoCollection (analysis lead); parameters omitted.
-    pub fn add(&mut self) -> &mut Self {
-        unported!("Runfiles.Builder.add")
-    }
-
-    /// Collects runfiles from data dependencies of a target.
-    // Java: com/google/devtools/build/lib/analysis/Runfiles.java:699 Runfiles.Builder.addDataDeps
-    // PORT: needs RuleContext (analysis lead); parameters omitted.
-    pub fn add_data_deps(&mut self) -> &mut Self {
-        unported!("Runfiles.Builder.addDataDeps")
-    }
-
-    /// Collects runfiles from "srcs" and "deps" of a target.
-    // Java: com/google/devtools/build/lib/analysis/Runfiles.java:709 Runfiles.Builder.addNonDataDeps
-    // PORT: needs RuleContext (analysis lead); parameters omitted.
-    pub fn add_non_data_deps(&mut self) -> &mut Self {
-        unported!("Runfiles.Builder.addNonDataDeps")
-    }
-
-    // Java: com/google/devtools/build/lib/analysis/Runfiles.java:718 Runfiles.Builder.addTargets
-    // PORT: needs TransitiveInfoCollection and RunfilesProvider (analysis lead); parameters
-    // omitted.
-    pub fn add_targets(&mut self) -> &mut Self {
-        unported!("Runfiles.Builder.addTargets")
-    }
-
-    // Java: com/google/devtools/build/lib/analysis/Runfiles.java:724 Runfiles.Builder.addTarget
-    // PORT: needs TransitiveInfoCollection and RunfilesProvider (analysis lead); parameters
-    // omitted. `addTargetIncludingFileTargets`, `addTargetExceptFileTargets`, `getNonDataDeps`
-    // and `getPrerequisites` belong with it.
-    pub fn add_target(&mut self) -> &mut Self {
-        unported!("Runfiles.Builder.addTarget")
-    }
+    // The builder methods that read a RuleContext or TransitiveInfoCollections (`addRunfiles`,
+    // `add`, `addDataDeps`, `addNonDataDeps`, `addTargets`, `addTarget`,
+    // `addTargetExceptFileTargets`, `addTargetIncludingFileTargets`) are functions over this
+    // builder in blaze_analysis (`rule/runfiles_util.rs`), which can name those types.
 }

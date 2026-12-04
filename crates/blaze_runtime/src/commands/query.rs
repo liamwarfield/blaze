@@ -98,6 +98,7 @@ impl Drop for PostGraphStatsAfterCommand<'_> {
         let graph_stats = self.0.get_evaluator().post_logging_stats();
         if let Some(metrics) = &self.1 {
             metrics.skyframe_graph_stats(&graph_stats);
+            metrics.record_skyframe_stats(self.0.get_evaluator());
         }
     }
 }
@@ -341,6 +342,13 @@ fn create_skyframe_executor_internal(
                     }
                 }
             }
+            // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4217 SkyframeExecutor.handleSkyfocusVerificationSet
+            SkyframeExecutorCreationError::Skyfocus(message) => FailureDetail {
+                message: message.clone(),
+                category: Some(Category::Skyfocus(failure_details::Skyfocus {
+                    code: failure_details::skyfocus::Code::NonActiveDirectoriesChange as i32,
+                })),
+            },
             // Java: BazelRepositoryModule.beforeCommand / BzlmodConfig errors (caches, overrides).
             SkyframeExecutorCreationError::ExternalRepos(message) => {
                 return BlazeCommandResult::detailed_exit_code(DetailedExitCode::of_exit_code(

@@ -131,7 +131,28 @@ impl<'v> StarlarkValue<'v> for StarlarkRunfiles {
 
     fn provide(&'v self, demand: &mut Demand<'_, 'v>) {
         demand.provide_value(DeeplyImmutable);
+        demand.provide_value(blaze_starlark::printer::DebugPrintFn(runfiles_debug_print));
     }
+}
+
+// Java: com/google/devtools/build/lib/analysis/Runfiles.java:935 Runfiles.debugPrint
+fn runfiles_debug_print<'v>(v: Value<'v>, heap: Heap<'v>) -> String {
+    let r = v
+        .downcast_ref::<StarlarkRunfiles>()
+        .expect("a Runfiles provided the debug printer");
+    let field = |name: &str| {
+        let d = r.get_attr(name, heap).expect("a runfiles field");
+        blaze_starlark::printer::debug_print(d, heap, None)
+    };
+    format!(
+        "Runfiles(empty_files = {}, files = {}, root_symlinks = {}, symlinks = {})",
+        // getEmptyFilenamesForStarlark, getArtifactsForStarlark, getRootSymlinksForStarlark,
+        // getSymlinksForStarlark
+        field("empty_filenames"),
+        field("files"),
+        field("root_symlinks"),
+        field("symlinks"),
+    )
 }
 
 /// `Depset.of(SymlinkEntry.class, set)`: a depset of `SymlinkEntry`s.

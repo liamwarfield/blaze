@@ -274,6 +274,9 @@ const ALWAYS_INVALIDATE_WHEN_CHANGED: [&str; 2] = [
 /// `changed_option` (declared by `affected_options_class`) from `old_value` to `new_value` must
 /// discard the analysis cache, given the new top-level `options`.
 // Java: com/google/devtools/build/lib/analysis/test/TestConfiguration.java:57 TestConfiguration.SHOULD_INVALIDATE_FOR_OPTION_DIFF
+// Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:425 ConfiguredRuleClassProvider.Builder.setShouldInvalidateCacheForOptionDiff
+// Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:804 ConfiguredRuleClassProvider.shouldInvalidateCacheForOptionDiff
+// PORT: skipped, a test-only override; no ported test calls it: ConfiguredRuleClassProvider.Builder.overrideShouldInvalidateCacheForOptionDiffForTesting
 pub fn should_invalidate_for_option_diff(
     options: &BuildOptions,
     affected_options_class: crate::fragment_options_class::FragmentOptionsClass,

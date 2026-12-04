@@ -256,6 +256,15 @@ impl fmt::Debug for FactsValue {
     }
 }
 
+// Print the contents for debugging purposes.
+// Java: com/google/devtools/build/lib/bazel/bzlmod/Facts.java:163 Facts.debugPrint
+fn facts_debug_print<'v>(v: Value<'v>, _heap: Heap<'v>) -> String {
+    let f = v
+        .downcast_ref::<FactsValue>()
+        .expect("a Facts provided the debug printer");
+    format!("Facts({})", facts_repr(&f.facts))
+}
+
 impl fmt::Display for FactsValue {
     // Don't leak the contents to Starlark.
     // Java: com/google/devtools/build/lib/bazel/bzlmod/Facts.java:157 Facts.repr
@@ -271,14 +280,9 @@ impl<'v> StarlarkValue<'v> for FactsValue {
         Some(RES.methods())
     }
 
-    // Print the contents for debugging purposes.
-    // PORT: Java's `debugPrint` (used by `print()`); starlark-rust's `print()` uses `str()`, so
-    // `str(facts)` also shows the contents here (Java: the opaque repr).
     // Java: com/google/devtools/build/lib/bazel/bzlmod/Facts.java:163 Facts.debugPrint
-    fn collect_str(&self, collector: &mut String) {
-        collector.push_str("Facts(");
-        collector.push_str(&facts_repr(&self.facts));
-        collector.push(')');
+    fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
+        demand.provide_value(blaze_starlark::printer::DebugPrintFn(facts_debug_print));
     }
 
     // Java: com/google/devtools/build/lib/bazel/bzlmod/Facts.java:132 Facts.getIndex

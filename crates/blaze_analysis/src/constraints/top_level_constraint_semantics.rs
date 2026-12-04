@@ -126,6 +126,20 @@ pub struct TargetLookupException {
     pub failure_detail: FailureDetail,
 }
 
+/// A checked exception of the constraint checks, or the `InterruptedException` their Java
+/// methods declare (which propagates to `BuildTool`: "build interrupted", exit code 8).
+#[derive(Clone, Debug)]
+pub enum OrInterrupted<E> {
+    Exception(E),
+    Interrupted,
+}
+
+impl<E> From<E> for OrInterrupted<E> {
+    fn from(e: E) -> Self {
+        OrInterrupted::Exception(e)
+    }
+}
+
 /// Looks up a `Target` by its label.
 ///
 /// PORT: Java's `getTarget` returns the target, and `ConstraintSemantics.getEnvironmentGroup`
@@ -139,7 +153,7 @@ pub trait TargetLookup {
     fn get_target(
         &self,
         label: &Label,
-    ) -> Result<Option<(Target, Vec<Arc<EnvironmentGroup>>)>, TargetLookupException>;
+    ) -> Result<Option<(Target, Vec<Arc<EnvironmentGroup>>)>, OrInterrupted<TargetLookupException>>;
 }
 
 /// For Exceptions that arise during the compatibility checking of a target.
@@ -255,7 +269,8 @@ impl<'a> TopLevelConstraintSemantics<'a> {
         build_configuration_value: Option<&BuildConfigurationValue>,
         target_lookup: &dyn TargetLookup,
         event_handler: &dyn ExtendedEventHandler,
-    ) -> Result<Option<EnvironmentCompatibility>, TargetCompatibilityCheckException> {
+    ) -> Result<Option<EnvironmentCompatibility>, OrInterrupted<TargetCompatibilityCheckException>>
+    {
         // TODO(bazel-team): support file targets (they should apply package-default
         // constraints).
         let Some(build_configuration_value) = build_configuration_value else {
@@ -270,13 +285,14 @@ impl<'a> TopLevelConstraintSemantics<'a> {
             Ok(target) => target.expect(
                 "NullPointerException: targetLookup.getTarget(configuredTarget.getLabel())",
             ),
-            Err(e) => {
+            Err(OrInterrupted::Exception(e)) => {
                 event_handler.handle(&Event::error(format!(
                     "Unable to get target from package when checking environment restrictions. {}",
                     e.message
                 )));
                 return Ok(Some(EnvironmentCompatibility::compatible()));
             }
+            Err(OrInterrupted::Interrupted) => return Err(OrInterrupted::Interrupted),
         };
 
         match target.0.get_associated_rule() {
@@ -384,7 +400,7 @@ impl<'a> TopLevelConstraintSemantics<'a> {
         ) -> Option<std::sync::Arc<BuildConfigurationValue>>,
         target_lookup: &dyn TargetLookup,
         event_handler: &dyn ExtendedEventHandler,
-    ) -> Result<Vec<ConfiguredTarget>, ViewCreationFailedException> {
+    ) -> Result<Vec<ConfiguredTarget>, OrInterrupted<ViewCreationFailedException>> {
         let mut bad_targets: Vec<ConfiguredTarget> = Vec::new();
         // Maps targets that are missing *explicitly* required environments to the set of
         // environments they're missing. These targets trigger a ViewCreationFailedException,
@@ -404,7 +420,8 @@ impl<'a> TopLevelConstraintSemantics<'a> {
                 event_handler,
             ) {
                 Ok(c) => c.expect("NullPointerException: compatibilityWithTargetEnvironment"),
-                Err(e) => {
+                Err(OrInterrupted::Interrupted) => return Err(OrInterrupted::Interrupted),
+                Err(OrInterrupted::Exception(e)) => {
                     // new ViewCreationFailedException(e.getMessage(), e.getFailureDetail(), e):
                     // the message is combineMessages(message, cause).
                     // Java: com/google/devtools/build/lib/analysis/ViewCreationFailedException.java:49 ViewCreationFailedException.combineMessages
@@ -413,10 +430,10 @@ impl<'a> TopLevelConstraintSemantics<'a> {
                     } else {
                         format!("{}: {}", e.get_message(), e.get_message())
                     };
-                    return Err(ViewCreationFailedException {
+                    return Err(OrInterrupted::Exception(ViewCreationFailedException {
                         message,
                         failure_detail: e.get_failure_detail().clone(),
-                    });
+                    }));
                 }
             };
             if compatibility.is_compatible() {
@@ -440,7 +457,7 @@ impl<'a> TopLevelConstraintSemantics<'a> {
         if !exception_inducing_targets.is_empty() {
             let bad_targets_user_message =
                 get_bad_targets_user_message(&exception_inducing_targets);
-            return Err(ViewCreationFailedException {
+            return Err(OrInterrupted::Exception(ViewCreationFailedException {
                 message: bad_targets_user_message.clone(),
                 failure_detail: FailureDetail {
                     message: bad_targets_user_message,
@@ -448,7 +465,7 @@ impl<'a> TopLevelConstraintSemantics<'a> {
                         code: failure_details::analysis::Code::TargetsMissingEnvironments as i32,
                     })),
                 },
-            });
+            }));
         }
         Ok(bad_targets)
     }
@@ -525,7 +542,7 @@ fn get_missing_environments(
     top_level_target: &ConfiguredTarget,
     expected_environment_labels: &[Label],
     target_lookup: &dyn TargetLookup,
-) -> Result<Option<Vec<MissingEnvironment>>, TargetCompatibilityCheckException> {
+) -> Result<Option<Vec<MissingEnvironment>>, OrInterrupted<TargetCompatibilityCheckException>> {
     // Convert expected environment labels to actual environments.
     let mut expected_environments_builder = EnvironmentCollectionBuilder::new();
     for env_label in expected_environment_labels {
@@ -535,7 +552,12 @@ fn get_missing_environments(
                 e.failure_detail,
             )
         };
-        let Some((env, groups)) = target_lookup.get_target(env_label).map_err(invalid)? else {
+        let lookup = match target_lookup.get_target(env_label) {
+            Ok(lookup) => lookup,
+            Err(OrInterrupted::Exception(e)) => return Err(invalid(e).into()),
+            Err(OrInterrupted::Interrupted) => return Err(OrInterrupted::Interrupted),
+        };
+        let Some((env, groups)) = lookup else {
             // Missing value.
             return Ok(None);
         };

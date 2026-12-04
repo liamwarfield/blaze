@@ -31,7 +31,7 @@ use crate::actions::command_lines::{CommandLineAndParamFileInfo, CommandLines};
 use crate::actions::execution_requirements;
 use crate::actions::param_file_info::ParamFileInfo;
 use crate::actions::path_mapper::{OutputPathsMode, PathMapper};
-use crate::analysis::actions::custom_command_line::CustomCommandLine;
+use crate::analysis::actions::custom_command_line::{CustomCommandLine, CustomCommandLineBuilder};
 use crate::analysis::actions::path_mappers;
 
 // Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:101 SpawnAction.GUID
@@ -318,6 +318,7 @@ impl SpawnAction {
         self.resource_set_builder.as_ref()
     }
 
+    // PORT: skipped, a test-only accessor no ported test calls: SpawnAction.getPossibleInputsForTesting
     // Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:511 SpawnAction.getIncompleteEnvironmentForTesting
     pub fn get_incomplete_environment_for_testing(&self) -> IndexMap<String, String> {
         self.get_environment().get_fixed_env()
@@ -413,7 +414,7 @@ impl SpawnAction {
 
     /// The inputs `getSpawnForExtraActionSpawnInfo()` gives its spawn: `getInputs()`, or for an
     /// `EnhancedStarlarkAction` all its Starlark inputs (after its shadowed action's inputs).
-    // Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:329 SpawnAction.getSpawnForExtraActionSpawnInfo
+    // Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:334 SpawnAction.getSpawnForExtraActionSpawnInfo
     // Java: com/google/devtools/build/lib/analysis/actions/StarlarkAction.java:443 EnhancedStarlarkAction.getSpawnForExtraActionSpawnInfo
     fn get_inputs_for_extra_action_spawn_info(&self) -> NestedSet<Artifact> {
         match &self.class {
@@ -821,7 +822,7 @@ pub struct SpawnActionBuilder {
     #[allow(dead_code)]
     pub(crate) execute_unconditionally: bool,
     executable_arg: Option<ExecutableArg>,
-    executable_args: Option<Vec<String>>,
+    executable_args: Option<CustomCommandLineBuilder>,
     command_lines: Vec<CommandLineAndParamFileInfo>,
     progress_message: Option<String>,
     mnemonic: String,
@@ -908,6 +909,7 @@ impl SpawnActionBuilder {
     /// context.getConfiguration())`; the analysis layer resolves the owner for
     /// [`Self::get_exec_group`] and calls this.
     // Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:674 SpawnAction.Builder.build
+    // Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:680 SpawnAction.Builder.build
     pub fn build(
         &self,
         owner: ActionOwner,
@@ -924,7 +926,7 @@ impl SpawnActionBuilder {
                 }
             }
         } else if let Some(executable_args) = &self.executable_args {
-            result.add_command_line(self.executable_args_command_line(executable_args));
+            result.add_command_line(Arc::new(executable_args.build()));
         }
         for pair in &self.command_lines {
             result.add_command_line_and_param_file_info(pair.clone());
@@ -936,15 +938,6 @@ impl SpawnActionBuilder {
             &self.environment,
         );
         self.build_spawn_action(owner, command_lines, Some(configuration), env)
-    }
-
-    /// `executableArgs.build()` (a `CustomCommandLine` of plain strings).
-    fn executable_args_command_line(&self, executable_args: &[String]) -> CommandLineRef {
-        let mut b = CustomCommandLine::builder();
-        for a in executable_args {
-            b.add(a.clone());
-        }
-        Arc::new(b.build())
     }
 
     // Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:697 SpawnAction.Builder.buildForActionTemplate
@@ -998,7 +991,7 @@ impl SpawnActionBuilder {
                 .executable_args
                 .as_ref()
                 .expect("NullPointerException: executableArgs");
-            result.add_command_line(self.executable_args_command_line(args));
+            result.add_command_line(Arc::new(args.build()));
         }
         for pair in &self.command_lines {
             result.add_command_line(Arc::clone(&pair.command_line));
@@ -1161,6 +1154,8 @@ impl SpawnActionBuilder {
     }
 
     // Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:815 SpawnAction.Builder.addTransitiveTools
+    // `addTool(FilesToRunProvider tool)` is `addTransitiveTools(tool.getFilesToRun())`; callers do that.
+    // Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:814 SpawnAction.Builder.addTool
     pub fn add_transitive_tools(&mut self, artifacts: &NestedSet<Artifact>) -> &mut Self {
         self.tools_builder.add_transitive(artifacts);
         self
@@ -1268,7 +1263,7 @@ impl SpawnActionBuilder {
     }
 
     /// Sets the executable as an artifact.
-    // Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:987 SpawnAction.Builder.setExecutable
+    // Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:1000 SpawnAction.Builder.setExecutable
     pub fn set_executable(&mut self, executable: Artifact) -> &mut Self {
         self.add_tool(executable.clone());
         self.executable_arg = Some(ExecutableArg::Str(ensure_callable(&executable)));
@@ -1277,7 +1272,10 @@ impl SpawnActionBuilder {
     }
 
     /// Sets the executable from a `FilesToRunProvider`: its executable and its files to run.
-    // Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:987 SpawnAction.Builder.setExecutable
+    // (The TransitiveInfoCollection overload is `setExecutable(target.getProvider(FilesToRunProvider))`;
+    // callers pass the target's provider.)
+    // Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:1015 SpawnAction.Builder.setExecutable
+    // Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:1028 SpawnAction.Builder.setExecutable
     pub fn set_executable_files_to_run(
         &mut self,
         executable: Option<Artifact>,
@@ -1288,6 +1286,29 @@ impl SpawnActionBuilder {
         self.executable_args = None;
         // Java: addTool(FilesToRunProvider) = addTransitiveTools(tool.getFilesToRun()).
         self.add_transitive_tools(files_to_run)
+    }
+
+    /// Sets the executable to be a java class executed from the given deploy jar. The deploy jar
+    /// is automatically added to the action inputs.
+    ///
+    /// This method is similar to [`Self::set_executable_files_to_run`] in that it overrides any
+    /// previous executable settings.
+    // Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:1065 SpawnAction.Builder.setJarExecutable
+    pub fn set_jar_executable(
+        &mut self,
+        java_executable: PathFragment,
+        deploy_jar: Artifact,
+        jvm_args: NestedSet<String>,
+    ) -> &mut Self {
+        let mut args = CustomCommandLine::builder();
+        args.add_path(java_executable)
+            .add_all_nested_set(jvm_args)
+            .add("-jar")
+            .add_exec_path(deploy_jar.clone());
+        self.executable_args = Some(args);
+        self.executable_arg = None;
+        self.tools_builder.add(deploy_jar);
+        self
     }
 
     /// Sets the executable as a String.
@@ -1317,11 +1338,14 @@ impl SpawnActionBuilder {
     }
 
     /// Sets the executable to a shell command (already split into an argv).
-    // Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:1088 SpawnAction.Builder.setShellCommand
+    // Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:1099 SpawnAction.Builder.setShellCommand
     pub fn set_shell_command_argv(&mut self, command: Vec<String>, pad: bool) -> &mut Self {
-        let mut args = command;
+        let mut args = CustomCommandLine::builder();
+        for a in command {
+            args.add(a);
+        }
         if pad {
-            args.push(String::new());
+            args.add("");
         }
         self.executable_args = Some(args);
         self.executable_arg = None;
@@ -1333,19 +1357,26 @@ impl SpawnActionBuilder {
     pub fn add_executable_arguments(&mut self, arguments: &[&str]) -> &mut Self {
         if let Some(arg) = self.executable_arg.take() {
             match arg {
-                ExecutableArg::Str(s) => self.executable_args = Some(vec![s]),
-                ExecutableArg::ShellCommand(_) => {
-                    blaze_util::unported!(
-                        "SpawnAction.Builder.addExecutableArguments(ShellCommand)"
-                    )
+                // `CustomCommandLine.builder().addObject(executableArg)`.
+                ExecutableArg::Str(s) => {
+                    let mut args = CustomCommandLine::builder();
+                    args.add(s);
+                    self.executable_args = Some(args);
                 }
+                ExecutableArg::ShellCommand(_) => blaze_util::unported!(
+                    "SpawnAction.Builder.addExecutableArguments(ShellCommand)",
+                    "unreachable: addExecutableArguments has no caller in Bazel's code (only \
+                     tests, which never combine it with setShellCommand)"
+                ),
             }
         }
         let args = self
             .executable_args
             .as_mut()
             .expect("NullPointerException: executableArgs");
-        args.extend(arguments.iter().map(|s| s.to_string()));
+        for a in arguments {
+            args.add(*a);
+        }
         self
     }
 
@@ -1361,7 +1392,7 @@ impl SpawnActionBuilder {
 
     /// Adds a delegate to compute the command line at a later time, optionally spilled to a
     /// params file.
-    // Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:1131 SpawnAction.Builder.addCommandLine
+    // Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:1150 SpawnAction.Builder.addCommandLine
     pub fn add_command_line_with_param_file(
         &mut self,
         command_line: CommandLineRef,
@@ -1376,6 +1407,12 @@ impl SpawnActionBuilder {
 
     /// Sets the progress message.
     // Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:1163 SpawnAction.Builder.setProgressMessage
+    // The formatted overloads keep a lazy `OnDemandString` that `String.format`s the pattern with
+    // its subjects when read; callers here pass the formatted text (the same string).
+    // Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:1178 SpawnAction.Builder.setProgressMessage
+    // Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:1199 SpawnAction.Builder.setProgressMessage
+    // Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:1222 SpawnAction.Builder.setProgressMessage
+    // Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:1240 SpawnAction.Builder.setProgressMessage
     pub fn set_progress_message(&mut self, progress_message: impl Into<String>) -> &mut Self {
         self.progress_message = Some(progress_message.into());
         self

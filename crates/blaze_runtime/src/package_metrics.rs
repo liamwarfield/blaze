@@ -413,6 +413,11 @@ impl PackageMetricsRecorder for ExtremaPackageMetricsRecorder {
                 &state.largest_packages.get_extreme_elements(),
                 |m| m.num_targets.unwrap_or(0) as i64,
             );
+            // PORT: a server counts the steps of every command, as Java does. A process that runs
+            // one command (no server, no java.log of its own) counts them only when the command
+            // asks for them beyond this default record (StarlarkSemantics.counts_computation_steps:
+            // `--max_computation_steps`, or package metrics options other than the defaults;
+            // root's ruling of 2026-12-03); otherwise every package has 0 steps here.
             log_if_non_empty(
                 "Packages with most computation steps",
                 &state

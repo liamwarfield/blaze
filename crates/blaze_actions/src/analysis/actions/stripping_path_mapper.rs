@@ -14,13 +14,12 @@
 use std::collections::HashMap;
 
 use blaze_collect::command_line_item::{ExceptionlessMapFn, MapFn, MapFnError};
-use blaze_util::unported;
 use blaze_vfs::PathFragment;
 
 use crate::actions::action::{Action, InputMetadataProvider};
 use crate::actions::artifact::Artifact;
 use crate::actions::artifact_root::ArtifactRoot;
-use crate::actions::command_line::ArgChunk;
+use crate::actions::command_line::{ArgChunk, SimpleArgChunk};
 use crate::actions::path_mapper::{FileRoot, MappedArtifactRoot, PathMapper};
 
 // Java: com/google/devtools/build/lib/analysis/actions/StrippingPathMapper.java:88 StrippingPathMapper.GUID
@@ -141,6 +140,7 @@ impl StrippingPathMapper {
     fn is_supported(&self, artifact: &Artifact) -> bool {
         // PORT: every action input reaching a Rust path mapper is an Artifact; a
         // `BasicActionInput` or `VirtualActionInput` (checked with isOutputPath in Java) does not.
+        // PORT: skipped, (as above) its only use is for those inputs: StrippingPathMapper.isOutputPath
         artifact.is_derived_artifact_instance()
     }
 }
@@ -198,11 +198,14 @@ impl PathMapper for StrippingPathMapper {
         {
             return chunk;
         }
-        unported!(
-            "StrippingPathMapper.mapCustomStarlarkArgs",
-            "CustomStarlarkArgsIterator for the Android Starlark actions ({})",
-            self.mnemonic
-        )
+        // TODO: b/327187486 - This materializes strings when totalArgLength() is called. Can it
+        //  compute the total arg length without creating garbage strings?
+        // `new SimpleArgChunk(() -> new CustomStarlarkArgsIterator(args.iterator(), argStripper))`:
+        // every iteration of the chunk gives the same strings, so they are computed once.
+        let args = chunk.arguments(self);
+        Box::new(SimpleArgChunk::new(
+            CustomStarlarkArgsIterator::new(args.into_iter(), &self.arg_stripper).collect(),
+        ))
     }
 
     // Java: com/google/devtools/build/lib/analysis/actions/StrippingPathMapper.java:204 StrippingPathMapper.getMapFn
@@ -260,6 +263,58 @@ fn map_output_path(exec_path: &PathFragment, output_root: &PathFragment) -> Path
 }
 
 /// Utility class to strip output path configuration prefixes from arbitrary strings.
+/// Strips output path prefixes from the argument after one of [`STARLARK_ARGS_TO_STRIP`] (an
+/// argument name; the next argument is its value).
+// Java: com/google/devtools/build/lib/analysis/actions/StrippingPathMapper.java:239 StrippingPathMapper.CustomStarlarkArgsIterator
+struct CustomStarlarkArgsIterator<'s, I: Iterator<Item = String>> {
+    args: I,
+    arg_stripper: &'s StringStripper,
+    strip_next: bool,
+}
+
+/// Add your favorite arg to custom-process here. When Bazel finds one of these in the argument
+/// list (an argument name), it strips output path prefixes from the following argument (the
+/// argument value).
+// Java: com/google/devtools/build/lib/analysis/actions/StrippingPathMapper.java:243 StrippingPathMapper.CustomStarlarkArgsIterator.STARLARK_ARGS_TO_STRIP
+const STARLARK_ARGS_TO_STRIP: [&str; 9] = [
+    "--mainData",
+    "--primaryData",
+    "--directData",
+    "--data",
+    "--resources",
+    "--mergeeManifests",
+    "--library",
+    "-i",
+    "--input",
+];
+
+impl<'s, I: Iterator<Item = String>> CustomStarlarkArgsIterator<'s, I> {
+    // Java: com/google/devtools/build/lib/analysis/actions/StrippingPathMapper.java:259 StrippingPathMapper.CustomStarlarkArgsIterator.<init>
+    fn new(args: I, arg_stripper: &'s StringStripper) -> Self {
+        CustomStarlarkArgsIterator {
+            args,
+            arg_stripper,
+            strip_next: false,
+        }
+    }
+}
+
+impl<I: Iterator<Item = String>> Iterator for CustomStarlarkArgsIterator<'_, I> {
+    type Item = String;
+
+    // `hasNext()` is `args.hasNext()`: the end of `args` ends this iterator.
+    // Java: com/google/devtools/build/lib/analysis/actions/StrippingPathMapper.java:265 StrippingPathMapper.CustomStarlarkArgsIterator.hasNext
+    // Java: com/google/devtools/build/lib/analysis/actions/StrippingPathMapper.java:270 StrippingPathMapper.CustomStarlarkArgsIterator.next
+    fn next(&mut self) -> Option<String> {
+        let mut next = self.args.next()?;
+        if self.strip_next {
+            next = self.arg_stripper.strip(&next);
+        }
+        self.strip_next = STARLARK_ARGS_TO_STRIP.contains(&next.as_str());
+        Some(next)
+    }
+}
+
 // Java: com/google/devtools/build/lib/analysis/actions/StrippingPathMapper.java:281 StrippingPathMapper.StringStripper
 #[derive(Debug)]
 struct StringStripper {
@@ -404,6 +459,39 @@ mod tests {
         assert_eq!(
             s.strip("/path/to/compiler bazel-out"),
             "/path/to/compiler bazel-out"
+        );
+    }
+
+    /// `mapCustomStarlarkArgs` of the Android Starlark actions: the value after one of the
+    /// argument names of STARLARK_ARGS_TO_STRIP is stripped, nothing else is.
+    #[test]
+    fn custom_starlark_args_strip_the_value_after_a_listed_name() {
+        let stripper = StringStripper::new("bazel-out");
+        let args: Vec<String> = [
+            "--mainData",
+            "bazel-out/k8-fastbuild/bin/res:bazel-out/k8-opt/bin/m.xml",
+            "--output",
+            "bazel-out/k8-fastbuild/bin/out.apk",
+            "-i",
+            "bazel-out/k8-fastbuild/bin/in.jar",
+            "--data",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let mapped: Vec<String> =
+            CustomStarlarkArgsIterator::new(args.into_iter(), &stripper).collect();
+        assert_eq!(
+            mapped,
+            [
+                "--mainData",
+                "bazel-out/cfg/bin/res:bazel-out/cfg/bin/m.xml",
+                "--output",
+                "bazel-out/k8-fastbuild/bin/out.apk",
+                "-i",
+                "bazel-out/cfg/bin/in.jar",
+                "--data",
+            ]
         );
     }
 

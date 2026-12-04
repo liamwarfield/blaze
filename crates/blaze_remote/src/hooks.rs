@@ -81,6 +81,47 @@ pub struct RemoteHooks {
     #[allow(clippy::type_complexity)]
     pub skyframe_delete_by_function_name:
         Option<Arc<dyn Fn(Arc<dyn Fn(&str) -> bool + Send + Sync>) + Send + Sync>>,
+    /// `RemoteModule.setChannelFactory(channelFactory)` (`@VisibleForTesting`): the factory of
+    /// the module's gRPC channels. `None`: the module's own (`GoogleAuthUtils.newChannel`).
+    // Java: com/google/devtools/build/lib/remote/RemoteModule.java:1428 RemoteModule.setChannelFactory
+    pub channel_factory: Option<Arc<dyn ChannelFactory>>,
+}
+
+/// A factory interface for creating a managed channel.
+// Java: com/google/devtools/build/lib/remote/ChannelFactory.java:24 ChannelFactory
+pub trait ChannelFactory: Send + Sync {
+    // Java: com/google/devtools/build/lib/remote/ChannelFactory.java:25 ChannelFactory.newChannel
+    fn new_channel(
+        &self,
+        target: &str,
+        proxy: Option<&str>,
+        options: &blaze_optdefs::misc::auth_and_tls_options::AuthAndTLSOptions,
+        interceptors: Option<Vec<Arc<dyn crate::grpc::channel::ClientInterceptor>>>,
+        service_config: Option<&serde_json::Map<String, serde_json::Value>>,
+    ) -> io::Result<crate::authandtls::google_auth_utils::ManagedChannel>;
+}
+
+/// `RemoteModule.channelFactory`'s default: `GoogleAuthUtils.newChannel(...)`.
+// Java: com/google/devtools/build/lib/remote/RemoteModule.java:162 RemoteModule.channelFactory
+pub struct GoogleChannelFactory;
+
+impl ChannelFactory for GoogleChannelFactory {
+    fn new_channel(
+        &self,
+        target: &str,
+        proxy: Option<&str>,
+        options: &blaze_optdefs::misc::auth_and_tls_options::AuthAndTLSOptions,
+        interceptors: Option<Vec<Arc<dyn crate::grpc::channel::ClientInterceptor>>>,
+        service_config: Option<&serde_json::Map<String, serde_json::Value>>,
+    ) -> io::Result<crate::authandtls::google_auth_utils::ManagedChannel> {
+        crate::authandtls::google_auth_utils::new_channel(
+            target,
+            proxy,
+            options,
+            interceptors,
+            service_config,
+        )
+    }
 }
 
 impl RemoteHooks {

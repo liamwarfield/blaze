@@ -51,6 +51,10 @@ pub enum EventType {
     Remove,
 }
 
+// PORT: skipped, the delegating entry exists for NotifyingHelper.NotifyingNodeEntry, whose events the engine emits itself at each call site (`notify_graph_listener!`, gated on an installed listener); every method only forwards to the delegate: DelegatingNodeEntry.getDelegate, DelegatingNodeEntry.getValue, DelegatingNodeEntry.getValueMaybeWithMetadata, DelegatingNodeEntry.toValue, DelegatingNodeEntry.getErrorInfo, DelegatingNodeEntry.getInProgressReverseDeps, DelegatingNodeEntry.setValue, DelegatingNodeEntry.addReverseDepAndCheckIfDone, DelegatingNodeEntry.checkIfDoneForDirtyReverseDep, DelegatingNodeEntry.signalDep, DelegatingNodeEntry.markClean, DelegatingNodeEntry.forceRebuild, DelegatingNodeEntry.getVersion, DelegatingNodeEntry.getMaxTransitiveSourceVersion
+// PORT: skipped, (as above): DelegatingNodeEntry.setTemporaryMaxTransitiveSourceVersion, DelegatingNodeEntry.getLifecycleState, DelegatingNodeEntry.getNextDirtyDirectDeps, DelegatingNodeEntry.getAllDirectDepsForIncompleteNode, DelegatingNodeEntry.getAllRemainingDirtyDirectDeps, DelegatingNodeEntry.getAllReverseDepsForNodeBeingDeleted, DelegatingNodeEntry.markRebuilding, DelegatingNodeEntry.getTemporaryDirectDeps, DelegatingNodeEntry.noDepsLastBuild, DelegatingNodeEntry.removeUnfinishedDeps, DelegatingNodeEntry.resetEvaluationFromScratch, DelegatingNodeEntry.getResetDirectDeps, DelegatingNodeEntry.addSingletonTemporaryDirectDep, DelegatingNodeEntry.addTemporaryDirectDepGroup
+// PORT: skipped, (as above): DelegatingNodeEntry.addTemporaryDirectDepsInGroups, DelegatingNodeEntry.isReadyToEvaluate, DelegatingNodeEntry.hasUnsignaledDeps, DelegatingNodeEntry.isDone, DelegatingNodeEntry.getDirectDeps, DelegatingNodeEntry.hasAtLeastOneDep, DelegatingNodeEntry.removeReverseDep, DelegatingNodeEntry.removeReverseDepsFromDoneEntryDueToDeletion, DelegatingNodeEntry.getReverseDepsForDoneEntry, DelegatingNodeEntry.isDirty, DelegatingNodeEntry.isChanged, DelegatingNodeEntry.markDirty, DelegatingNodeEntry.addExternalDep
+
 /// Whether the given event is about to happen or has just happened. For some events, both will
 /// be published, for others, only one.
 // Java: src/test/java/com/google/devtools/build/skyframe/NotifyingHelper.java:197 NotifyingHelper.Order
@@ -70,6 +74,8 @@ pub enum Reason {
     Prefetch,
     /// The nodes of a rewind graph, which the evaluator marks dirty.
     Rewinding,
+    /// The nodes the invalidator deletes or dirties, and the deps of a deleted node.
+    Invalidation,
 }
 
 /// A pair of [`DirtyType`] and a bit saying whether the dirtying was successful, emitted to the

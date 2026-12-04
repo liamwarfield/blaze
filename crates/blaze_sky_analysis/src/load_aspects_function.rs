@@ -128,11 +128,14 @@ fn get_top_level_aspects(
                 // PORT: keep-alive (decision D7, amended 2026-11-26): the module's heap is kept
                 // in the build arena for the callable `LOAD_ASPECTS` holds.
                 blaze_sky_loading::bzl_load::keep_bzl_heap_alive(starlark_aspect.owner());
-                // SAFETY: the module's frozen heap is kept in the build arena (above), which
+                // SAFETY: the module's frozen heap is kept in the build arena (`KeptBzlHeaps`,
+                // above), which
                 // outlives this evaluator and its graph, the holders of the callable (see
                 // `StarlarkCallable`).
-                let callable =
-                    StarlarkCallable::new(unsafe { starlark_aspect.unchecked_frozen_value() });
+                let callable = StarlarkCallable::of_owned(
+                    unsafe { starlark_aspect.unchecked_frozen_value() },
+                    &starlark_aspect,
+                );
                 if let Err(e) = builder.add_starlark_aspect(callable) {
                     // PORT: `Event.error(e.getInnermostLocation(), e.getMessageWithStack())`;
                     // the EvalException `AspectsList` raises carries neither a location nor a

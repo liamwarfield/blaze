@@ -1,11 +1,16 @@
-//! The order in which the Skymeld path runs exclusive tests:
-//! `SkyframeBuildView.getExclusiveTests` iterates `mainEvaluationResult.values()`, the values of
-//! the `HashMap` of `EvaluationResult.Builder`, so the tests run in Java hash order of their
-//! `BuildDriverKey`s.
+//! The iteration order of the `HashMap`s of Java's `EvaluationResult`, where Bazel's output
+//! depends on it: the values of the Skymeld evaluation (`SkyframeBuildView.getExclusiveTests`
+//! iterates `mainEvaluationResult.values()`, so exclusive tests run in Java hash order of their
+//! `BuildDriverKey`s), and the error map of an evaluation (`SkyframeErrorProcessor.processErrors`
+//! iterates `result.errorMap()`: which top-level key a cycle is reported under, the order of the
+//! keep-going warnings and the failure detail chosen among equally important errors), on the
+//! analysis and Skymeld paths (`skyframe_error_processor::error_map_in_java_order`) and after the
+//! execution without Skymeld (blaze_runtime `commands/build.rs`).
 //!
-//! PORT: java-hash-order. This module reproduces the `hashCode()` of `BuildDriverKey` from its
-//! parts (`Objects.hash(actionLookupKey, topLevelArtifactContext, explicitlyRequested)`) and the
-//! iteration order of the evaluator's result map (see [`evaluation_result_values_order`]).
+//! PORT: java-hash-order. This module reproduces the `hashCode()` of the keys from their parts
+//! (`ConfiguredTargetKey`, `BuildDriverKey`, `TargetCompletionKey`, `TestCompletionKey`, with
+//! `Label`, `PackageIdentifier`, `RepositoryName`, `TopLevelArtifactContext`) and the iteration
+//! order of the evaluator's result maps (see [`evaluation_result_values_order`]).
 //! Checked against the oracle with `scripts/tests/compare` (the cases with exclusive tests) and,
 //! for the hash codes and the table size, in the oracle's server with jdb.
 
@@ -13,8 +18,10 @@ use blaze_analysis::configured_target_key::ConfiguredTargetKey;
 use blaze_cmdline::{Label, PackageIdentifier, RepositoryName};
 use blaze_sky_exec::keys::BuildDriverKey;
 
-/// `String.hashCode()` of an internal string (one char per UTF-16 unit; internal strings hold
-/// only chars `<= U+00FF`).
+/// `String.hashCode()` of an internal string: Bazel holds names as Latin-1 strings of their
+/// UTF-8 bytes, and so does Blaze (`blaze_util::string_encoding`: one char `<= U+00FF` per byte),
+/// so each char is one UTF-16 unit, the byte. Checked against the oracle with non-ASCII target
+/// names (review round 2, C-4).
 // Java: java/lang/String.java String.hashCode
 pub fn string_hash_code(s: &str) -> i32 {
     let mut h: i32 = 0;

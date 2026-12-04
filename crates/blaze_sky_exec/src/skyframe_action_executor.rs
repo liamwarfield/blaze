@@ -179,6 +179,7 @@ pub struct SkyframeActionExecutorConfig {
     pub exec_root: Path,
     /// `<output_base>/action_outs`, where action stdout/stderr buffers live
     /// (`ActionLogBufferPathGenerator`).
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1819 SkyframeExecutor.setActionOutputRoot
     pub action_out_dir: Path,
     /// `<output_base>/external` (Java `directories.getOutputBase().getRelative(
     /// LabelConstants.EXTERNAL_PATH_PREFIX)`), which `SkyframeExecutor.skyFunctions` hands
@@ -186,6 +187,7 @@ pub struct SkyframeActionExecutorConfig {
     pub external_directory: Path,
     pub reporter: Arc<dyn ExtendedEventHandler>,
     pub contexts: ActionContexts,
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1814 SkyframeExecutor.setClientEnv
     pub client_env: IndexMap<String, String>,
     pub keep_going: bool,
     pub verbose_failures: bool,
@@ -611,7 +613,7 @@ impl Postable for CachedActionEvent {}
 // PORT: skipped, the only ImportantOutputHandler of Bazel (RemoteImportantOutputHandler) does nothing for a large stdout/stderr (LostImportantOutputHandlerModule is a test module): SkyframeActionExecutor.informImportantOutputHandlerIfNecessary
 // PORT: skipped, no reader at the pin outside the executor: SkyframeActionExecutor.getOutputService SkyframeActionExecutor.getActionInputPrefetcher
 // PORT: skipped, the target completion reads --experimental_publish_target_summary from the BEP options itself (blaze_runtime commands/bep.rs): SkyframeActionExecutor.publishTargetSummaries
-// PORT: skipped, the output metadata store digests through the file system, whose UnixFileSystem reads --unix_digest_hash_attribute_name (OutputService.getXattrProvider's default is the syscall cache over it): SkyframeActionExecutor.getXattrProvider
+// PORT: skipped, the output metadata store digests through the file system: OutputService.getXattrProvider(syscallCache) is the syscall cache, whose getFastDigest is XattrProvider's default, the path's own (DefaultSyscallCache and SingleFileSystemSyscallCache do not override it; UnixFileSystem reads --unix_digest_hash_attribute_name): SkyframeActionExecutor.getXattrProvider
 pub struct SkyframeActionExecutor {
     /// The artifact metrics of the build (`BuildMetrics.artifactMetrics`).
     artifact_metrics: crate::metadata_consumer_for_metrics::ArtifactMetricsConsumers,
@@ -666,6 +668,9 @@ pub struct SkyframeActionExecutor {
     memoizing_evaluator_graph: RwLock<Option<std::sync::Weak<dyn blaze_skyframe::WalkableGraph>>>,
     /// See [`SkyframeActionExecutor::set_timestamp_granularity_monitor`].
     tsgm: OnceLock<Arc<TimestampGranularityMonitor>>,
+    /// `syscallCache` (see [`SkyframeActionExecutor::set_syscall_cache`]).
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:193 SkyframeActionExecutor.syscallCache
+    syscall_cache: OnceLock<Arc<dyn blaze_vfs::syscall_cache::SyscallCache>>,
     /// Java: `buildActionMap`. Shared actions (same primary output) execute once; the entry
     /// records the `ActionLookupData` of the action that runs (`ActionExecutionState
     /// .actionLookupData`).
@@ -748,6 +753,7 @@ impl SkyframeActionExecutor {
             per_build_file_cache: OnceLock::new(),
             memoizing_evaluator_graph: RwLock::new(None),
             tsgm: OnceLock::new(),
+            syscall_cache: OnceLock::new(),
             build_action_map: Mutex::new(HashMap::new()),
             had_execution_error: AtomicBool::new(false),
             action_uniquifier: AtomicU64::new(0),
@@ -1213,6 +1219,7 @@ impl SkyframeActionExecutor {
 
     /// `rewindingEnabled()`: `--rewind_lost_inputs`.
     // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:440 SkyframeActionExecutor.rewindingEnabled
+    // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:342 SequencedSkyframeExecutor.rewindingEnabled
     pub fn rewinding_enabled(&self) -> bool {
         self.lost_inputs_policy
             .as_ref()
@@ -1489,6 +1496,24 @@ impl SkyframeActionExecutor {
     /// `ActionOutputMetadataStore`). Set once per executor.
     pub fn set_timestamp_granularity_monitor(&self, tsgm: Arc<TimestampGranularityMonitor>) {
         let _ = self.tsgm.set(tsgm);
+    }
+
+    /// The `SkyframeExecutor`'s syscall cache (Java: a constructor argument; set once per
+    /// executor, `SyscallCache.NO_CACHE` until then).
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:280 SkyframeActionExecutor.<init>
+    pub fn set_syscall_cache(
+        &self,
+        syscall_cache: Arc<dyn blaze_vfs::syscall_cache::SyscallCache>,
+    ) {
+        let _ = self.syscall_cache.set(syscall_cache);
+    }
+
+    /// The syscall cache the action contexts get (`getContext(..., syscallCache, ...)`).
+    pub fn get_syscall_cache(&self) -> Arc<dyn blaze_vfs::syscall_cache::SyscallCache> {
+        self.syscall_cache
+            .get()
+            .cloned()
+            .unwrap_or_else(blaze_vfs::syscall_cache::no_cache)
     }
 
     /// `actionFileSystemType().inMemoryFileSystem()`: the output service's file system type is
@@ -4972,6 +4997,11 @@ fn action_exec_root(
 }
 
 impl ActionExecutionContext for ActionExecutionContextImpl<'_> {
+    // Java: com/google/devtools/build/lib/actions/ActionExecutionContext.java:529 ActionExecutionContext.getSyscallCache
+    fn get_syscall_cache(&self) -> Arc<dyn blaze_vfs::syscall_cache::SyscallCache> {
+        self.executor.get_syscall_cache()
+    }
+
     // Java: com/google/devtools/build/lib/actions/ActionExecutionContext.java:516 ActionExecutionContext.getEnvironmentForDiscoveringInputs
     fn with_environment_for_discovering_inputs(
         &self,

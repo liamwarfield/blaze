@@ -451,18 +451,21 @@ impl MacroClass {
         // TODO: #19922 - Technically the embedded SymbolGenerator field should use a different
         // key than the one in the main BUILD thread, but that'll be fixed when we change the type
         // to PackagePiece.Builder.
+        // try (var updater = targetDefinitionContext.updateStartedThreadComputationSteps(thread))
+        let computation_steps = target_definition_context.update_started_thread_computation_steps();
         let thread = thread.with_payload(target_definition_context);
         let implementation = macro_
             .get_macro_class()
             .get_implementation()
             .to_owned_frozen_value();
         let macro_name = macro_.get_name().to_owned();
-        // PORT: Java's updateStartedThreadComputationSteps accounting is skipped (starlark-rust
-        // does not count Java's steps; see PackageFactory.executeBuildFileImpl).
         let result = blaze_starlark::eval::call_frozen(
             &implementation,
             &thread,
-            &EvalOptions::default(),
+            &EvalOptions {
+                computation_steps: Some(computation_steps.clone()),
+                ..EvalOptions::default()
+            },
             |module| {
                 let heap = module.heap();
                 let mut kwargs: Vec<(String, Value)> = Vec::new();
@@ -494,6 +497,7 @@ impl MacroClass {
         let mut target_definition_context = thread
             .take_payload::<TargetDefinitionContext>()
             .expect("the macro thread context holds the package builder");
+        target_definition_context.close_started_thread(&computation_steps);
         let result = match result {
             Ok(()) => Ok(()),
             // from either call() or non-None return

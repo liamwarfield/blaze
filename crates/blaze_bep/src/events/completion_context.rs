@@ -74,6 +74,7 @@ impl ImportantInputMap {
 /// when its action file system is enabled: with the remote output service that is a
 /// `RemoteActionFileSystem` over the important inputs (`RemoteOutputService.java:220`), through
 /// which an output that exists only remotely is found. Not ported.
+// PORT: skipped, the completion path resolver stays IDENTITY (above); a remote-only output still gets its bytestream:// URI in the BEP (scripts/remote/gaps-probe bep-minimal: equal on both sides, 2026-12-03): RemoteOutputService.supportsPathResolverForArtifactValues, RemoteOutputService.createPathResolverForArtifactValues
 // Java: com/google/devtools/build/lib/actions/CompletionContext.java:32 CompletionContext
 #[derive(Clone, Debug, Default)]
 pub struct CompletionContext {

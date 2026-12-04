@@ -155,8 +155,12 @@ fn maybe_verify_target_is_executable(
     let input_path = get_input_path(ctx, &primary_input);
 
     // Source artifacts are probably in the syscall cache. Generated artifacts are probably not.
-    // PORT: the syscall cache is not ported; the stat goes to the file system.
-    match input_path.stat_if_found(Symlinks::Follow) {
+    let syscall_cache = if primary_input.is_source_artifact() {
+        ctx.get_syscall_cache()
+    } else {
+        blaze_vfs::syscall_cache::no_cache()
+    };
+    match syscall_cache.stat_if_found(&input_path, Symlinks::Follow) {
         Ok(stat) => {
             let stat = match stat {
                 Some(s) if s.is_file() => s,

@@ -104,6 +104,11 @@ pub struct SandboxModule {
 static SERVER_FIELDS: LazyLock<parking_lot::Mutex<(Option<Path>, Option<TreeDeleterKind>)>> =
     LazyLock::new(|| parking_lot::Mutex::new((None, None)));
 
+/// Whether the running command made a `SandboxModule` (a build's execution setup), whose
+/// `afterCommand` then runs instead of the server's ([`SandboxModule::after_command_for_server`]).
+static COMMAND_HAS_EXECUTION_MODULE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 impl SandboxModule {
     pub fn new() -> SandboxModule {
         let (sandbox_base, tree_deleter) = SERVER_FIELDS.lock().clone();
@@ -146,6 +151,8 @@ impl SandboxModule {
         // We can't assert that env is null because the Blaze runtime does not guarantee that
         // afterCommand() will be called if the command fails due to, e.g. a syntax error.
         self.env = Some(env.clone());
+        // The server's afterCommand is this module's (see after_command_for_server).
+        COMMAND_HAS_EXECUTION_MODULE.store(true, std::sync::atomic::Ordering::SeqCst);
         // PORT: event bus registration dropped; `clean_starting` is called directly.
 
         // Don't attempt cleanup unless the executor is initialized.
@@ -520,6 +527,42 @@ impl SandboxModule {
 
         // PORT: event bus unregistration dropped.
         self.env = None;
+    }
+
+    /// The server's `beforeCommand`: a new command, whose afterCommand is the server's until a
+    /// build's execution setup makes a `SandboxModule` ([`Self::before_command`]).
+    pub fn before_command_for_server() {
+        COMMAND_HAS_EXECUTION_MODULE.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// `afterCommand()` of the server's module in a command that set up no execution (every
+    /// command whose options include `SandboxOptions`: `build --nobuild`, `info`, `clean`, ...):
+    /// nothing was registered and nothing is to be cleaned, so only the tree deleter's idle
+    /// threads are set. A command that set up execution ran [`Self::after_command`] instead.
+    /// `async_tree_delete_threads` is `--experimental_sandbox_async_tree_delete_idle_threads`,
+    /// `None` when the command has no `SandboxOptions` (Java: 0).
+    // Java: com/google/devtools/build/lib/sandbox/SandboxModule.java:436 SandboxModule.afterCommand
+    pub fn after_command_for_server(async_tree_delete_threads: Option<i32>) {
+        if COMMAND_HAS_EXECUTION_MODULE.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        let async_tree_delete_threads = async_tree_delete_threads.unwrap_or(0);
+        // If asynchronous deletions were requested, they may still be ongoing so let them be.
+        if async_tree_delete_threads > 0
+            && let (_, Some(TreeDeleterKind::Asynchronous(d))) = &*SERVER_FIELDS.lock()
+        {
+            d.set_threads(async_tree_delete_threads);
+        }
+    }
+
+    /// `blazeShutdown()` / `blazeShutdownOnCrash()` of the server's module: shuts down the
+    /// server's tree deleter (see [`SERVER_FIELDS`]).
+    // Java: com/google/devtools/build/lib/sandbox/SandboxModule.java:493 SandboxModule.blazeShutdown
+    // Java: com/google/devtools/build/lib/sandbox/SandboxModule.java:498 SandboxModule.blazeShutdownOnCrash
+    pub fn shutdown_for_server() {
+        let mut module = SandboxModule::new();
+        module.common_shutdown();
+        *SERVER_FIELDS.lock() = (module.sandbox_base.clone(), None);
     }
 
     // Java: com/google/devtools/build/lib/sandbox/SandboxModule.java:477 SandboxModule.commonShutdown

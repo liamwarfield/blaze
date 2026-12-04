@@ -14,7 +14,7 @@ use crate::lockfile::{
     BazelLockFileValue, LockFileModuleExtension, LockFileModuleExtensionWithFactors,
     LockfileModuleExtensionMetadata,
 };
-use crate::module::{AbridgedModule, InterimModule, ModuleOverride};
+use crate::module::{AbridgedModule, InterimModule, Module, ModuleOverride};
 use crate::module_extension::{ModuleExtensionUsage, ModuleExtensionUsageProxy, RepoOverride, Tag};
 use crate::repo_spec::{AttributeValue, AttributeValues, RepoSpec};
 
@@ -392,4 +392,111 @@ mod tests {
     fn byte_arrays_print_signed() {
         assert_eq!(java_byte_array(&[87, 0xfe, 0xad]), "[87, -2, -83]");
     }
+}
+
+/// `Module{name=.., version=.., key=.., repoName=.., executionPlatformsToRegister=[..],
+/// toolchainsToRegister=[..], extensionUsages=[..], flagAliases={..}, deps={..},
+/// repoSpec=..}` (AutoValue: `ModuleBase`'s properties, then `Module`'s).
+// Java: com/google/devtools/build/lib/bazel/bzlmod/Module.java:37 Module
+pub fn module(m: &Module) -> String {
+    format!(
+        "Module{{name={}, version={}, key={}, repoName={}, executionPlatformsToRegister={}, \
+         toolchainsToRegister={}, extensionUsages={}, flagAliases={}, deps={}, repoSpec={}}}",
+        m.name,
+        m.version,
+        m.key,
+        m.repo_name,
+        java_list(m.execution_platforms_to_register.iter().cloned()),
+        java_list(m.toolchains_to_register.iter().cloned()),
+        java_list(m.extension_usages.iter().map(module_extension_usage)),
+        java_map(m.flag_aliases.iter().map(|(k, v)| (k.clone(), v.clone()))),
+        java_map(m.deps.iter().map(|(k, d)| (k.clone(), d.to_string()))),
+        m.repo_spec
+            .as_ref()
+            .map_or_else(|| "null".to_owned(), repo_spec)
+    )
+}
+
+/// Guava `Table.toString()`: `rowMap().toString()`.
+fn java_table<
+    R: std::hash::Hash + Eq + Clone + std::fmt::Debug,
+    C: std::hash::Hash + Eq + Clone + std::fmt::Debug,
+    V: Clone,
+>(
+    table: &crate::dep_graph::Table<R, C, V>,
+    row: impl Fn(&R) -> String,
+    column: impl Fn(&C) -> String,
+    value: impl Fn(&V) -> String,
+) -> String {
+    java_map(table.row_key_set().map(|r| {
+        let cells = table.row(r).expect("a row key has a row");
+        (
+            row(r),
+            java_map(cells.iter().map(|(c, v)| (column(c), value(v)))),
+        )
+    }))
+}
+
+/// `BazelDepGraphValue{depGraph={..}, canonicalRepoNameLookup={..}, abridgedModules=[..],
+/// extensionUsagesTable={..}, extensionUniqueNames={..}, repoOverrides={..}}`.
+// Java: com/google/devtools/build/lib/bazel/bzlmod/BazelDepGraphValue.java:36 BazelDepGraphValue
+pub fn bazel_dep_graph_value(v: &crate::dep_graph::BazelDepGraphValue) -> String {
+    format!(
+        "BazelDepGraphValue{{depGraph={}, canonicalRepoNameLookup={}, abridgedModules={}, \
+         extensionUsagesTable={}, extensionUniqueNames={}, repoOverrides={}}}",
+        java_map(v.dep_graph.iter().map(|(k, m)| (k.to_string(), module(m)))),
+        java_map(
+            v.canonical_repo_name_lookup
+                .iter()
+                .map(|(r, k)| (r.to_string(), k.to_string()))
+        ),
+        java_list(v.abridged_modules.iter().map(abridged_module)),
+        java_table(
+            &v.extension_usages_table,
+            |id| id.to_string(),
+            |k| k.to_string(),
+            module_extension_usage
+        ),
+        java_map(
+            v.extension_unique_names
+                .iter()
+                .map(|(id, n)| (id.to_string(), n.clone()))
+        ),
+        java_table(
+            &v.repo_overrides,
+            |id| id.to_string(),
+            |n| n.clone(),
+            |r| r.to_string()
+        ),
+    )
+}
+
+/// `BazelModuleResolutionValue{resolvedDepGraph={..}, unprunedDepGraph={..},
+/// registryFileHashes={..}, selectedYankedVersions={..}}`.
+// Java: com/google/devtools/build/lib/bazel/bzlmod/BazelModuleResolutionValue.java:32 BazelModuleResolutionValue
+pub fn bazel_module_resolution_value(v: &crate::resolution::BazelModuleResolutionValue) -> String {
+    format!(
+        "BazelModuleResolutionValue{{resolvedDepGraph={}, unprunedDepGraph={}, \
+         registryFileHashes={}, selectedYankedVersions={}}}",
+        java_map(
+            v.resolved_dep_graph
+                .iter()
+                .map(|(k, m)| (k.to_string(), module(m)))
+        ),
+        java_map(
+            v.unpruned_dep_graph
+                .iter()
+                .map(|(k, m)| (k.to_string(), interim_module(m)))
+        ),
+        java_map(
+            v.registry_file_hashes
+                .iter()
+                .map(|(k, c)| (k.clone(), java_optional(c.as_ref().map(|c| c.to_string()))))
+        ),
+        java_map(
+            v.selected_yanked_versions
+                .iter()
+                .map(|(k, s)| (k.to_string(), s.clone()))
+        ),
+    )
 }

@@ -46,12 +46,12 @@ struct ConfigurationField {
 }
 
 /// Every `@StarlarkConfigurationField` of Bazel's fragments.
-// Java: com/google/devtools/build/lib/analysis/test/CoverageConfiguration.java:86 CoverageConfiguration.outputGenerator
-// Java: com/google/devtools/build/lib/rules/apple/AppleConfiguration.java:320 AppleConfiguration.getXcodeConfigLabel
-// Java: com/google/devtools/build/lib/rules/cpp/CppConfiguration.java:309 CppConfiguration
-// Java: com/google/devtools/build/lib/rules/java/JavaConfiguration.java:236 JavaConfiguration
-// Java: com/google/devtools/build/lib/bazel/rules/python/BazelPythonConfiguration.java:124 BazelPythonConfiguration.getPythonTop
-// Java: com/google/devtools/build/lib/rules/android/AndroidConfiguration.java:1386 AndroidConfiguration
+// Java: com/google/devtools/build/lib/analysis/test/CoverageConfiguration.java:90 CoverageConfiguration.outputGenerator
+// Java: com/google/devtools/build/lib/rules/apple/AppleConfiguration.java:325 AppleConfiguration.getXcodeConfigLabel
+// Java: com/google/devtools/build/lib/rules/cpp/CppConfiguration.java:51 CppConfiguration
+// Java: com/google/devtools/build/lib/rules/java/JavaConfiguration.java:46 JavaConfiguration
+// Java: com/google/devtools/build/lib/bazel/rules/python/BazelPythonConfiguration.java:127 BazelPythonConfiguration.getPythonTop
+// Java: com/google/devtools/build/lib/rules/android/AndroidConfiguration.java:46 AndroidConfiguration
 const CONFIGURATION_FIELDS: &[ConfigurationField] = &[
     field("coverage", "CoverageConfiguration", "output_generator"),
     ConfigurationField {
@@ -94,36 +94,36 @@ const CONFIGURATION_FIELDS: &[ConfigurationField] = &[
         "legacy_main_dex_list_generator",
     ),
     field("android", "AndroidConfiguration", "optimizing_dexer"),
-    // Java: com/google/devtools/build/lib/rules/objc/J2ObjcConfiguration.java:100 J2ObjcConfiguration.getDeadCodeReport
+    // Java: com/google/devtools/build/lib/rules/objc/J2ObjcConfiguration.java:106 J2ObjcConfiguration.deadCodeReport
     field("j2objc", "J2ObjcConfiguration", "dead_code_report"),
-    // Java: com/google/devtools/build/lib/rules/proto/ProtoConfiguration.java:188 ProtoConfiguration.protoCompiler
+    // Java: com/google/devtools/build/lib/rules/proto/ProtoConfiguration.java:193 ProtoConfiguration.protoCompiler
     proto_field("proto_compiler", "@bazel_tools//tools/proto:protoc"),
-    // Java: com/google/devtools/build/lib/rules/proto/ProtoConfiguration.java:197 ProtoConfiguration.protoToolchainForJava
+    // Java: com/google/devtools/build/lib/rules/proto/ProtoConfiguration.java:202 ProtoConfiguration.protoToolchainForJava
     proto_field(
         "proto_toolchain_for_java",
         "@bazel_tools//tools/proto:java_toolchain",
     ),
-    // Java: com/google/devtools/build/lib/rules/proto/ProtoConfiguration.java:206 ProtoConfiguration.protoToolchainForJ2objc
+    // Java: com/google/devtools/build/lib/rules/proto/ProtoConfiguration.java:211 ProtoConfiguration.protoToolchainForJ2objc
     proto_field(
         "proto_toolchain_for_j2objc",
         "@bazel_tools//tools/j2objc:j2objc_proto_toolchain",
     ),
-    // Java: com/google/devtools/build/lib/rules/proto/ProtoConfiguration.java:215 ProtoConfiguration.protoToolchainForJavaLite
+    // Java: com/google/devtools/build/lib/rules/proto/ProtoConfiguration.java:220 ProtoConfiguration.protoToolchainForJavaLite
     proto_field(
         "proto_toolchain_for_java_lite",
         "@bazel_tools//tools/proto:javalite_toolchain",
     ),
-    // Java: com/google/devtools/build/lib/rules/proto/ProtoConfiguration.java:224 ProtoConfiguration.protoToolchainForCc
+    // Java: com/google/devtools/build/lib/rules/proto/ProtoConfiguration.java:229 ProtoConfiguration.protoToolchainForCc
     proto_field(
         "proto_toolchain_for_cc",
         "@bazel_tools//tools/proto:cc_toolchain",
     ),
-    // Java: com/google/devtools/build/lib/rules/python/PythonConfiguration.java:147 PythonConfiguration.getNativeRulesAllowlist
+    // Java: com/google/devtools/build/lib/rules/python/PythonConfiguration.java:151 PythonConfiguration.getNativeRulesAllowlist
     field("py", "PythonConfiguration", "native_rules_allowlist"),
 ];
 
 /// A `ProtoConfiguration` field with its `defaultLabel` (Java `ProtoConstants`).
-// Java: com/google/devtools/build/lib/rules/proto/ProtoConstants.java:44 ProtoConstants
+// Java: com/google/devtools/build/lib/rules/proto/ProtoConstants.java:25 ProtoConstants
 const fn proto_field(name: &'static str, default_label: &'static str) -> ConfigurationField {
     ConfigurationField {
         fragment: "proto",
@@ -163,13 +163,13 @@ starlark_simple_value!(StarlarkLateBoundDefault);
 
 impl StarlarkLateBoundDefault {
     /// Java `getFragmentName()`.
-    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkLateBoundDefault.java:107 StarlarkLateBoundDefault.getFragmentName
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkLateBoundDefault.java:111 StarlarkLateBoundDefault.getFragmentName
     pub fn get_fragment_name(&self) -> &str {
         &self.fragment_name
     }
 
     /// Java `getFragmentFieldName()`.
-    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkLateBoundDefault.java:115 StarlarkLateBoundDefault.getFragmentFieldName
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkLateBoundDefault.java:119 StarlarkLateBoundDefault.getFragmentFieldName
     pub fn get_fragment_field_name(&self) -> &str {
         &self.fragment_field_name
     }
@@ -200,7 +200,8 @@ impl StarlarkLateBoundDefault {
 
     /// Java `forConfigurationField(fragmentClass, fragmentFieldName, toolsRepository)`; the
     /// fragment is given by its Starlark name.
-    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkLateBoundDefault.java:228 StarlarkLateBoundDefault.forConfigurationField
+    // PORT: skipped, the cache of the fields found by reflection, per fragment class and tools repository: the fields are the constant CONFIGURATION_FIELDS table, and a late-bound default is built per call (it carries no identity Java code compares): StarlarkLateBoundDefault.CacheKey.<init>, StarlarkLateBoundDefault.CacheKey.equals, StarlarkLateBoundDefault.CacheKey.hashCode
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkLateBoundDefault.java:229 StarlarkLateBoundDefault.forConfigurationField
     pub fn for_configuration_field(
         fragment: &str,
         fragment_field_name: &str,
@@ -210,6 +211,8 @@ impl StarlarkLateBoundDefault {
             .iter()
             .find(|f| f.fragment == fragment && f.name == fragment_field_name)
         else {
+            // `throw new InvalidConfigurationFieldException(message)`: the error is its message.
+            // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkLateBoundDefault.java:134 StarlarkLateBoundDefault.InvalidConfigurationFieldException.<init>
             return Err(format!(
                 "invalid configuration field name '{fragment_field_name}' on fragment \
                  '{fragment}'"
@@ -231,7 +234,7 @@ impl StarlarkLateBoundDefault {
 }
 
 impl fmt::Display for StarlarkLateBoundDefault {
-    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkLateBoundDefault.java:121 StarlarkLateBoundDefault.repr
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkLateBoundDefault.java:124 StarlarkLateBoundDefault.repr
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "<late-bound default>")
     }
@@ -323,7 +326,7 @@ pub fn register_bazel_build_api_globals(builder: &mut GlobalsBuilder) {
         Ok(NoneType)
     }
 
-    // Java: com/google/devtools/build/lib/analysis/starlark/BazelBuildApiGlobals.java:102 BazelBuildApiGlobals.configurationField
+    // Java: com/google/devtools/build/lib/analysis/starlark/BazelBuildApiGlobals.java:97 BazelBuildApiGlobals.configurationField
     fn configuration_field<'v>(
         fragment: &str,
         name: &str,

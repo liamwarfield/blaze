@@ -62,7 +62,7 @@ fn label(l: Option<&Label>) -> Option<AttrValue> {
 }
 
 /// Java `lateBoundDefault.resolve(rule, attributes, input)`.
-// Java: com/google/devtools/build/lib/packages/Attribute.java:1675 Attribute.LateBoundDefault.resolve
+// Java: com/google/devtools/build/lib/packages/Attribute.java:1594 Attribute.LateBoundDefault.resolve
 pub fn resolve(
     late_bound_default: &LateBoundDefault,
     rule: Option<&Rule>,
@@ -73,7 +73,7 @@ pub fn resolve(
         // `LateBoundDefault.alwaysNull()` and defaults whose resolver is not named.
         if late_bound_default.kind() == blaze_packages::attribute::LateBoundDefaultKind::AlwaysNull
         {
-            // Java: com/google/devtools/build/lib/packages/Attribute.java:1700 Attribute.AlwaysNullLateBoundDefault.resolve
+            // Java: com/google/devtools/build/lib/packages/Attribute.java:1594 Attribute.AlwaysNullLateBoundDefault.resolve
             return None;
         }
         blaze_util::unported!(
@@ -105,7 +105,7 @@ pub fn resolve(
                 .get_coverage_support()
                 .clone(),
         )),
-        // Java: com/google/devtools/build/lib/analysis/BaseRuleClasses.java:140 BaseRuleClasses.COVERAGE_REPORT_GENERATOR_CONFIGURATION_RESOLVER
+        // Java: com/google/devtools/build/lib/analysis/BaseRuleClasses.java:142 BaseRuleClasses.COVERAGE_REPORT_GENERATOR_CONFIGURATION_RESOLVER
         "BaseRuleClasses.coverageReportGeneratorAttribute" => {
             label(input.fragment::<CoverageConfiguration>().report_generator())
         }
@@ -189,18 +189,18 @@ pub fn resolve(
 
 /// Java `StarlarkLateBoundDefault.resolve`: invokes the fragment's
 /// `@StarlarkConfigurationField(name = field_name)` method.
-// Java: com/google/devtools/build/lib/analysis/starlark/StarlarkLateBoundDefault.java:57 StarlarkLateBoundDefault.resolve
+// Java: com/google/devtools/build/lib/analysis/starlark/StarlarkLateBoundDefault.java:58 StarlarkLateBoundDefault.resolve
 fn resolve_configuration_field(
     fragment: &str,
     field_name: &str,
     input: LateBoundInput<'_>,
 ) -> Option<AttrValue> {
     match (fragment, field_name) {
-        // Java: com/google/devtools/build/lib/analysis/test/CoverageConfiguration.java:86 CoverageConfiguration.outputGenerator
+        // Java: com/google/devtools/build/lib/analysis/test/CoverageConfiguration.java:90 CoverageConfiguration.outputGenerator
         ("coverage", "output_generator") => {
             label(input.fragment::<CoverageConfiguration>().output_generator())
         }
-        // Java: com/google/devtools/build/lib/rules/apple/AppleConfiguration.java:320 AppleConfiguration.getXcodeConfigLabel
+        // Java: com/google/devtools/build/lib/rules/apple/AppleConfiguration.java:325 AppleConfiguration.getXcodeConfigLabel
         ("apple", "xcode_config_label") => label(Some(
             input
                 .fragment::<AppleConfiguration>()
@@ -209,78 +209,90 @@ fn resolve_configuration_field(
         ("cpp", _) => {
             let cpp = input.fragment::<CppConfiguration>();
             match field_name {
-                // Java: com/google/devtools/build/lib/rules/cpp/CppConfiguration.java:309 CppConfiguration.getFdoZipper
+                // Java: com/google/devtools/build/lib/rules/cpp/CppConfiguration.java:310 CppConfiguration.getFdoZipper
                 "zipper" => cpp.get_fdo_zipper().map(AttrValue::Label),
-                // Java: com/google/devtools/build/lib/rules/cpp/CppConfiguration.java:424 CppConfiguration.customMalloc
+                // Java: com/google/devtools/build/lib/rules/cpp/CppConfiguration.java:428 CppConfiguration.customMalloc
                 "custom_malloc" => label(cpp.custom_malloc()),
-                // Java: com/google/devtools/build/lib/rules/cpp/CppConfiguration.java:632 CppConfiguration.getFdoOptimizeLabel
+                // Java: com/google/devtools/build/lib/rules/cpp/CppConfiguration.java:633 CppConfiguration.getFdoOptimizeLabel
                 "fdo_optimize" => label(cpp.get_fdo_optimize_label()),
-                // Java: com/google/devtools/build/lib/rules/cpp/CppConfiguration.java:683 CppConfiguration.getFdoPrefetchHintsLabel
+                // Java: com/google/devtools/build/lib/rules/cpp/CppConfiguration.java:692 CppConfiguration.getFdoPrefetchHintsLabel
                 "fdo_prefetch_hints" => label(cpp.get_fdo_prefetch_hints_label()),
-                // Java: com/google/devtools/build/lib/rules/cpp/CppConfiguration.java:696 CppConfiguration.getFdoProfileLabel
+                // Java: com/google/devtools/build/lib/rules/cpp/CppConfiguration.java:312 CppConfiguration.getFdoProfileLabel
                 "fdo_profile" => label(cpp.get_fdo_profile_label()),
-                // Java: com/google/devtools/build/lib/rules/cpp/CppConfiguration.java:701 CppConfiguration.getCSFdoProfileLabel
+                // Java: com/google/devtools/build/lib/rules/cpp/CppConfiguration.java:704 CppConfiguration.getCSFdoProfileLabel
                 "cs_fdo_profile" => label(cpp.get_cs_fdo_profile_label()),
-                // Java: com/google/devtools/build/lib/rules/cpp/CppConfiguration.java:709 CppConfiguration.getPropellerOptimizeLabel
+                // Java: com/google/devtools/build/lib/rules/cpp/CppConfiguration.java:712 CppConfiguration.getPropellerOptimizeLabel
                 "propeller_optimize" => label(cpp.get_propeller_optimize_label()),
-                // Java: com/google/devtools/build/lib/rules/cpp/CppConfiguration.java:720 CppConfiguration.getXFdoProfileLabel
+                // Java: com/google/devtools/build/lib/rules/cpp/CppConfiguration.java:315 CppConfiguration.getXFdoProfileLabel
                 "xbinary_fdo" => label(cpp.get_x_fdo_profile_label()),
-                // Java: com/google/devtools/build/lib/rules/cpp/CppConfiguration.java:733 CppConfiguration.getMemProfProfileLabel
+                // Java: com/google/devtools/build/lib/rules/cpp/CppConfiguration.java:314 CppConfiguration.getMemProfProfileLabel
                 "memprof_profile" => label(cpp.get_mem_prof_profile_label()),
-                // Java: com/google/devtools/build/lib/rules/cpp/CppConfiguration.java:756 CppConfiguration.getLibcTopLabel
+                // Java: com/google/devtools/build/lib/rules/cpp/CppConfiguration.java:757 CppConfiguration.getLibcTopLabel
                 "libc_top" => label(cpp.get_libc_top_label()),
-                // Java: com/google/devtools/build/lib/rules/cpp/CppConfiguration.java:958 CppConfiguration.getProtoProfilePath
+                // Java: com/google/devtools/build/lib/rules/cpp/CppConfiguration.java:959 CppConfiguration.getProtoProfilePath
                 "proto_profile_path" => label(cpp.get_proto_profile_path()),
-                other => blaze_util::unported!("CppConfiguration configuration field", "{}", other),
+                other => blaze_util::unported!(
+                    "StarlarkLateBoundDefault.resolve",
+                    "{}: unreachable: configuration_field() accepts only the fields of the CONFIGURATION_FIELDS table (blaze_packages bzl_globals.rs, every @StarlarkConfigurationField of Bazel's fragments), and each has an arm here; Java rejects any other name when the attribute is defined (StarlarkLateBoundDefault.forConfigurationField, InvalidConfigurationFieldException)",
+                    other
+                ),
             }
         }
         ("java", _) => {
             let java = input.fragment::<JavaConfiguration>();
             match field_name {
-                // Java: com/google/devtools/build/lib/rules/java/JavaConfiguration.java:236 JavaConfiguration.getJavaLauncherLabel
+                // Java: com/google/devtools/build/lib/rules/java/JavaConfiguration.java:241 JavaConfiguration.getJavaLauncherLabel
                 "launcher" => label(java.get_java_launcher_label()),
-                // Java: com/google/devtools/build/lib/rules/java/JavaConfiguration.java:246 JavaConfiguration.getProguardBinary
+                // Java: com/google/devtools/build/lib/rules/java/JavaConfiguration.java:251 JavaConfiguration.getProguardBinary
                 "proguard_top" => label(java.get_proguard_binary()),
-                // Java: com/google/devtools/build/lib/rules/java/JavaConfiguration.java:305 JavaConfiguration.getBytecodeOptimizerLabel
+                // Java: com/google/devtools/build/lib/rules/java/JavaConfiguration.java:309 JavaConfiguration.getBytecodeOptimizerLabel
                 "bytecode_optimizer" => label(java.get_bytecode_optimizer_label()),
-                // Java: com/google/devtools/build/lib/rules/java/JavaConfiguration.java:319 JavaConfiguration.getBytecodeOptimizerLabelForJavaToolchain
+                // Java: com/google/devtools/build/lib/rules/java/JavaConfiguration.java:323 JavaConfiguration.getBytecodeOptimizerLabelForJavaToolchain
                 "java_toolchain_bytecode_optimizer" => {
                     label(java.get_bytecode_optimizer_label_for_java_toolchain())
                 }
-                // Java: com/google/devtools/build/lib/rules/java/JavaConfiguration.java:332 JavaConfiguration.getLocalJavaOptimizationConfiguration
+                // Java: com/google/devtools/build/lib/rules/java/JavaConfiguration.java:334 JavaConfiguration.getLocalJavaOptimizationConfiguration
                 "local_java_optimization_configuration" => {
                     label(java.get_local_java_optimization_configuration())
                 }
                 other => {
-                    blaze_util::unported!("JavaConfiguration configuration field", "{}", other)
+                    blaze_util::unported!(
+                        "StarlarkLateBoundDefault.resolve",
+                        "{}: unreachable: configuration_field() accepts only the fields of the CONFIGURATION_FIELDS table (blaze_packages bzl_globals.rs, every @StarlarkConfigurationField of Bazel's fragments), and each has an arm here; Java rejects any other name when the attribute is defined (StarlarkLateBoundDefault.forConfigurationField, InvalidConfigurationFieldException)",
+                        other
+                    )
                 }
             }
         }
-        // Java: com/google/devtools/build/lib/bazel/rules/python/BazelPythonConfiguration.java:124 BazelPythonConfiguration.getPythonTop
+        // Java: com/google/devtools/build/lib/bazel/rules/python/BazelPythonConfiguration.java:127 BazelPythonConfiguration.getPythonTop
         ("bazel_py", "python_top") => label(
             input
                 .fragment::<BazelPythonConfiguration>()
                 .get_python_top(),
         ),
-        // Java: com/google/devtools/build/lib/rules/objc/J2ObjcConfiguration.java:100 J2ObjcConfiguration.getDeadCodeReport
+        // Java: com/google/devtools/build/lib/rules/objc/J2ObjcConfiguration.java:106 J2ObjcConfiguration.deadCodeReport
         ("j2objc", "dead_code_report") => {
             label(input.fragment::<J2ObjcConfiguration>().dead_code_report())
         }
         ("proto", _) => {
             let proto = input.fragment::<ProtoConfiguration>();
             match field_name {
-                // Java: com/google/devtools/build/lib/rules/proto/ProtoConfiguration.java:188 ProtoConfiguration.protoCompiler
+                // Java: com/google/devtools/build/lib/rules/proto/ProtoConfiguration.java:193 ProtoConfiguration.protoCompiler
                 "proto_compiler" => label(proto.proto_compiler()),
-                // Java: com/google/devtools/build/lib/rules/proto/ProtoConfiguration.java:197 ProtoConfiguration.protoToolchainForJava
+                // Java: com/google/devtools/build/lib/rules/proto/ProtoConfiguration.java:202 ProtoConfiguration.protoToolchainForJava
                 "proto_toolchain_for_java" => label(proto.proto_toolchain_for_java()),
-                // Java: com/google/devtools/build/lib/rules/proto/ProtoConfiguration.java:206 ProtoConfiguration.protoToolchainForJ2objc
+                // Java: com/google/devtools/build/lib/rules/proto/ProtoConfiguration.java:211 ProtoConfiguration.protoToolchainForJ2objc
                 "proto_toolchain_for_j2objc" => label(proto.proto_toolchain_for_j2objc()),
-                // Java: com/google/devtools/build/lib/rules/proto/ProtoConfiguration.java:215 ProtoConfiguration.protoToolchainForJavaLite
+                // Java: com/google/devtools/build/lib/rules/proto/ProtoConfiguration.java:220 ProtoConfiguration.protoToolchainForJavaLite
                 "proto_toolchain_for_java_lite" => label(proto.proto_toolchain_for_java_lite()),
-                // Java: com/google/devtools/build/lib/rules/proto/ProtoConfiguration.java:224 ProtoConfiguration.protoToolchainForCc
+                // Java: com/google/devtools/build/lib/rules/proto/ProtoConfiguration.java:229 ProtoConfiguration.protoToolchainForCc
                 "proto_toolchain_for_cc" => label(proto.proto_toolchain_for_cc()),
                 other => {
-                    blaze_util::unported!("ProtoConfiguration configuration field", "{}", other)
+                    blaze_util::unported!(
+                        "StarlarkLateBoundDefault.resolve",
+                        "{}: unreachable: configuration_field() accepts only the fields of the CONFIGURATION_FIELDS table (blaze_packages bzl_globals.rs, every @StarlarkConfigurationField of Bazel's fragments), and each has an arm here; Java rejects any other name when the attribute is defined (StarlarkLateBoundDefault.forConfigurationField, InvalidConfigurationFieldException)",
+                        other
+                    )
                 }
             }
         }
@@ -294,18 +306,27 @@ fn resolve_configuration_field(
                 // Java: com/google/devtools/build/lib/rules/android/AndroidConfiguration.java:1399 AndroidConfiguration.getOptimizingDexer
                 "optimizing_dexer" => label(android.get_optimizing_dexer()),
                 other => {
-                    blaze_util::unported!("AndroidConfiguration configuration field", "{}", other)
+                    blaze_util::unported!(
+                        "StarlarkLateBoundDefault.resolve",
+                        "{}: unreachable: configuration_field() accepts only the fields of the CONFIGURATION_FIELDS table (blaze_packages bzl_globals.rs, every @StarlarkConfigurationField of Bazel's fragments), and each has an arm here; Java rejects any other name when the attribute is defined (StarlarkLateBoundDefault.forConfigurationField, InvalidConfigurationFieldException)",
+                        other
+                    )
                 }
             }
         }
-        // Java: com/google/devtools/build/lib/rules/python/PythonConfiguration.java:147 PythonConfiguration.getNativeRulesAllowlist
+        // Java: com/google/devtools/build/lib/rules/python/PythonConfiguration.java:151 PythonConfiguration.getNativeRulesAllowlist
         ("py", "native_rules_allowlist") => label(
             input
                 .fragment::<PythonConfiguration>()
                 .get_native_rules_allowlist(),
         ),
         (fragment, field) => {
-            blaze_util::unported!("StarlarkLateBoundDefault.resolve", "{}.{}", fragment, field)
+            blaze_util::unported!(
+                "StarlarkLateBoundDefault.resolve",
+                "{}.{}: unreachable: configuration_field() accepts only the fields of the CONFIGURATION_FIELDS table (blaze_packages bzl_globals.rs, every @StarlarkConfigurationField of Bazel's fragments), and each has an arm here; Java rejects any other name when the attribute is defined (StarlarkLateBoundDefault.forConfigurationField, InvalidConfigurationFieldException)",
+                fragment,
+                field
+            )
         }
     }
 }

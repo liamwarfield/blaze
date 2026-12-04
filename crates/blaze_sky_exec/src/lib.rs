@@ -58,6 +58,7 @@ use crate::test_completion_function::UnrunnableTestReporter;
 /// `RECURSIVE_FILESYSTEM_TRAVERSAL`, `TARGET_COMPLETION`, `ASPECT_COMPLETION`,
 /// `TEST_COMPLETION`, `BUILD_DRIVER`) on `builder`.
 // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:760 SkyframeExecutor.skyFunctions
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:988 SkyframeExecutor.newActionExecutionFunction
 pub fn register_execution_functions(
     builder: EvaluatorBuilder,
     executor: Arc<SkyframeActionExecutor>,
@@ -85,6 +86,7 @@ pub fn register_execution_functions(
             traversal_executor.get_external_directory().clone(),
         ),
     );
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:967 SkyframeExecutor.newBuildDriverFunction
     let build_driver = Arc::new(build_driver_function::BuildDriverFunction::new(seam));
     builder
         // ActionExecutionFunction may return a `Reset` (action rewinding), so it is registered

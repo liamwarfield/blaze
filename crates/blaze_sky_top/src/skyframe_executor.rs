@@ -136,6 +136,10 @@ pub enum SkyframeExecutorCreationError {
     /// `ExecutionTool.<init>` / `prepareForExecution` failed (an `AbruptExitException`).
     #[error("{0}")]
     Execution(String),
+    /// `SkyframeExecutor.handleSkyfocusVerificationSet` threw (an `AbruptExitException` with
+    /// `Skyfocus.Code.NON_ACTIVE_DIRECTORIES_CHANGE`).
+    #[error("{0}")]
+    Skyfocus(String),
     /// `setBaselineConfiguration` was interrupted while it loaded the exec transition's .bzl file
     /// (Java's `InterruptedException`).
     #[error("build interrupted")]
@@ -146,6 +150,42 @@ pub enum SkyframeExecutorCreationError {
 struct ConfigurationState {
     client: Arc<ConfigurationEnvironment>,
 }
+
+// The methods of Java's `SkyframeExecutor` and `SequencedSkyframeExecutor` that Blaze does not need,
+// by reason (query-6 classification, ~/.cache/blaze/work/query-6/executor-methods.tsv).
+// PORT: skipped, Blaze injects precomputed values with Evaluator::inject / EvaluatorBuilder::inject (no RecordingDifferencer object): SequencedSkyframeExecutor.injectable
+// PORT: skipped, test-only accessor of the Java executor; Blaze tests use blaze_sky_top::testing::BuildViewTestCase and the multi-command fixture: SequencedSkyframeExecutor.getDifferencerForTesting SkyframeExecutor.prepareBuildingForTestingOnly SkyframeExecutor.handleDiffsForTesting SkyframeExecutor.getRuleClassProviderForTesting SkyframeExecutor.getPackageSettingsForTesting SkyframeExecutor.getBlazeDirectoriesForTesting SkyframeExecutor.getActionExecutionStatusReporterForTesting SkyframeExecutor.clearEmittedEventStateForTesting
+// PORT: skipped, test-only accessor of the Java executor; Blaze tests use blaze_sky_top::testing::BuildViewTestCase and the multi-command fixture: SkyframeExecutor.invalidateFilesUnderPathForTesting SkyframeExecutor.invalidateFilesUnderPathForTestingImpl SkyframeExecutor.getConfiguredTargetForTesting SkyframeExecutor.getEvaluationContextForTesting
+// PORT: skipped, heap only - --discard_analysis_cache drops analysis nodes mid-build; Blaze keeps them and the next command deletes the same nodes (skyframe_build_view.rs analysis_finished_callback note): SequencedSkyframeExecutor.clearAnalysisCacheImpl SequencedSkyframeExecutor.dropConfiguredTargetsNow SkyframeExecutor.DiscardType.discardsAnalysis SkyframeExecutor.DiscardType.discardsLoading SkyframeExecutor.discardPreExecutionCache SkyframeExecutor.processDiscardAndDetermineRemoval SkyframeExecutor.hasActions SkyframeExecutor.trackDiscardAnalysisCache
+// PORT: skipped, heap only - --discard_analysis_cache drops analysis nodes mid-build; Blaze keeps them and the next command deletes the same nodes (skyframe_build_view.rs analysis_finished_callback note): SkyframeExecutor.clearAnalysisCache SkyframeExecutor.clearAnalysisCacheImpl SkyframeExecutor.dropConfiguredTargetsNow
+// PORT: skipped, SequencedSkyframeExecutor.Builder - Blaze builds the executor per command from SkyframeExecutorInputs and LoadingFunctionsConfig (blaze_sky_top skyframe_executor.rs, blaze_sky_loading skyframe_executor.rs); each builder setting is an input field there: SequencedSkyframeExecutor.builder SequencedSkyframeExecutor.Builder SequencedSkyframeExecutor.Builder.build SequencedSkyframeExecutor.Builder.setPkgFactory SequencedSkyframeExecutor.Builder.setFileSystem SequencedSkyframeExecutor.Builder.setDirectories SequencedSkyframeExecutor.Builder.setActionKeyContext SequencedSkyframeExecutor.Builder.setIgnoredSubdirectories
+// PORT: skipped, SequencedSkyframeExecutor.Builder - Blaze builds the executor per command from SkyframeExecutorInputs and LoadingFunctionsConfig (blaze_sky_top skyframe_executor.rs, blaze_sky_loading skyframe_executor.rs); each builder setting is an input field there: SequencedSkyframeExecutor.Builder.setBugReporter SequencedSkyframeExecutor.Builder.setExtraSkyFunctions SequencedSkyframeExecutor.Builder.setWorkspaceStatusActionFactory SequencedSkyframeExecutor.Builder.setDiffAwarenessFactories SequencedSkyframeExecutor.Builder.setWorkspaceInfoFromDiffReceiver SequencedSkyframeExecutor.Builder.allowExternalRepositories SequencedSkyframeExecutor.Builder.setRepoContentsCachePathSupplier SequencedSkyframeExecutor.Builder.setCrossRepositoryLabelViolationStrategy
+// PORT: skipped, SequencedSkyframeExecutor.Builder - Blaze builds the executor per command from SkyframeExecutorInputs and LoadingFunctionsConfig (blaze_sky_top skyframe_executor.rs, blaze_sky_loading skyframe_executor.rs); each builder setting is an input field there: SequencedSkyframeExecutor.Builder.setBuildFilesByPriority SequencedSkyframeExecutor.Builder.setActionOnIOExceptionReadingBuildFile SequencedSkyframeExecutor.Builder.setActionOnFilesystemErrorCodeLoadingBzlFile SequencedSkyframeExecutor.Builder.setShouldUseRepoDotBazel SequencedSkyframeExecutor.Builder.setSkyframeExecutorConsumerOnInit SequencedSkyframeExecutor.Builder.setSkyKeyStateReceiver SequencedSkyframeExecutor.Builder.setSyscallCache SequencedSkyframeExecutor.Builder.setGlobUnderSingleDep
+// PORT: skipped, SequencedSkyframeExecutor.Builder - Blaze builds the executor per command from SkyframeExecutorInputs and LoadingFunctionsConfig (blaze_sky_top skyframe_executor.rs, blaze_sky_loading skyframe_executor.rs); each builder setting is an input field there: SequencedSkyframeExecutor.Builder.setDiffCheckNotificationOptions
+// PORT: skipped, remote analysis caching, out of scope (decisions.md 2026-11-19): SkyframeExecutor.getAndIncrementAnalysisCount SkyframeExecutor.getRemoteAnalysisCachingDependenciesProvider SkyframeExecutor.setRemoteAnalysisCachingDependenciesProvider SkyframeExecutor.getRemoteAnalysisCachingState SkyframeExecutor.syncRemoteAnalysisCachingState SkyframeExecutor.invalidateWithExternalService SkyframeExecutor.isRemoteAnalysisCachingEnabled SkyframeExecutor.noteCommandStart
+// PORT: skipped, needs an OutputService with supportsPathResolverForArtifactValues (the remote output service, rejected loudly): SkyframeExecutor.PathResolverFactoryImpl.createPathResolverForArtifactValues
+// PORT: skipped, Version.minimal() - Blaze evaluators version every node from the graph version; no BaselineOptions-specific version: SkyframeExecutor.getMinimalVersionForBaselineOptionsFunction
+// PORT: skipped, registered in Java, but with SINGLE_GLOBS_HYBRID nothing requests GLOB (globs.rs PORT - skipped lines): SkyframeExecutor.newGlobFunction
+// PORT: skipped, returns null in Bazel (no .bzl inlining): SkyframeExecutor.getBzlLoadFunctionForInliningPackageAndWorkspaceNodes
+// PORT: skipped, checks that the server reuses one executor; Blaze builds one per command: SkyframeExecutor.setActive SkyframeExecutor.checkActive
+// PORT: skipped, the only output service besides the default is the remote one, rejected loudly (crate::unported_options): SkyframeExecutor.setOutputService
+// PORT: skipped, no caller at the pin: SkyframeExecutor.wasAnalysisCacheCleared SkyframeExecutor.clearLoadedPackages SkyframeExecutor.getUpdatedSkyFunctionsSemaphore SkyframeExecutor.hasDiffAwareness
+// PORT: skipped, only caller is IncludeScanningModule (C++ include scanning), which Bazel does not enable: SkyframeExecutor.evaluateSkyKeyForExecutionSetup
+// PORT: skipped, Blaze has no SkyframeBuildView object; its functions take the executor: SkyframeExecutor.BuildViewProvider.getSkyframeBuildView SkyframeExecutor.getSkyframeBuildView
+// PORT: skipped, Blaze has one strategy, SINGLE_GLOBS_HYBRID (Bazel never sets globUnderSingleDep); NON_SKYFRAME under --notrack_incremental_state globs through GLOBS nodes too (package_function.rs PORT - skipped lines): SkyframeExecutor.getGlobbingStrategy
+// PORT: skipped, returns null in Bazel: SkyframeExecutor.getForcedSingleSourceRootIfNoExecrootSymlinkCreation
+// PORT: skipped, Blaze injects precomputed values with Evaluator::inject: SkyframeExecutor.injectable
+// PORT: skipped, only a remote output checker initializes the tracker (remote output service, rejected loudly; artifact_function.rs note): SkyframeExecutor.getConsumedArtifactsTracker SkyframeExecutor.initializeConsumedArtifactsTracker SkyframeExecutor.getEphemeralCheckIfOutputConsumed
+// PORT: skipped, the event handler is passed to each evaluation (one executor per command): SkyframeExecutor.setEventBus
+// PORT: skipped, empty in Bazel: SkyframeExecutor.setTopLevelConfiguration
+// PORT: skipped, only caller is SkyframeBuilder (non-Skymeld execution of artifacts) - Blaze runs it through buildArtifacts (marked): SkyframeExecutor.evaluateSkyKeysWithExecution
+// PORT: skipped, enableAnalysis bookkeeping, not ported (skyframe_build_view.rs note): SkyframeExecutor.EnableAnalysisScope SkyframeExecutor.EnableAnalysisScope.close
+// PORT: skipped, forwards to the build view receiver (ActionLookupValueProgressReceiver), which does not override deleted - a no-op: SkyframeExecutor.SkyframeProgressReceiver.deleted
+// PORT: skipped, only feeds the SkyKeyStateReceiver profiling hook (NULL_INSTANCE in Bazel): SkyframeExecutor.SkyframeProgressReceiver.stateStarting SkyframeExecutor.SkyframeProgressReceiver.stateEnding
+// PORT: skipped, the identity in Bazel (an override point): SkyframeExecutor.getPathForModifiedFileSet
+// PORT: skipped, JVM only - HighWaterMarkLimiter on MemoryPressureEvent (bazel_modules.rs PORT - skipped line): SkyframeExecutor.dropUnnecessaryTemporarySkyframeState
+// PORT: skipped, SkyKeyStateReceiver is a profiling hook; Bazel sets SkyKeyStateReceiver.NULL_INSTANCE: SkyframeExecutor.SkyKeyStateReceiver.computationStarted SkyframeExecutor.SkyKeyStateReceiver.computationEnded SkyframeExecutor.SkyKeyStateReceiver.evaluated SkyframeExecutor.SkyKeyStateReceiver.makeThreadStateReceiver
+// PORT: skipped, JVM heap after System.gc() (--experimental_skyfocus_dump_post_gc_stats fails loudly in skyfocus.rs): SkyframeExecutor.getHeapSize
 
 /// The `SkyframeExecutor` of one command.
 // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:369 SkyframeExecutor
@@ -212,6 +252,12 @@ fn to_std_path(p: &Path) -> PathBuf {
 }
 
 impl SkyframeExecutor {
+    /// The server state this executor's graph belongs to (`None` for an executor made without
+    /// one: tests, `--batch` without a kept graph).
+    pub fn incremental_state(&self) -> Option<&Arc<crate::incremental::SkyframeIncrementalState>> {
+        self.incremental.as_ref().map(|handle| handle.state())
+    }
+
     /// `clearSyscallCache()`.
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2454 SkyframeExecutor.clearSyscallCache
     pub fn clear_syscall_cache(&self) {
@@ -246,6 +292,7 @@ impl SkyframeExecutor {
     /// `skyFunctions()`, `syncPackageLoading` / `preparePackageLoading` and, for commands that
     /// analyze, `setBaselineConfiguration`).
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:760 SkyframeExecutor.skyFunctions
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1127 SkyframeExecutor.init
     pub fn create(
         inputs: SkyframeExecutorInputs,
     ) -> Result<SkyframeExecutor, SkyframeExecutorCreationError> {
@@ -312,7 +359,27 @@ impl SkyframeExecutor {
         // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1722 SkyframeExecutor.sync
         // getEffectiveStarlarkSemantics(buildLanguageOptions): the full
         // BuildLanguageOptions.toStarlarkSemantics.
-        let starlark_semantics = blaze_build_config::top_level::starlark_semantics_from(options);
+        let mut starlark_semantics =
+            blaze_build_config::top_level::starlark_semantics_from(options);
+        // Java's StarlarkThread always counts computation steps. PORT (root's ruling of
+        // 2026-12-03): Blaze compiles them in every command of a server, whose java.log shows the
+        // counts (blaze_starlark::semantics::count_computation_steps_by_default), and in a
+        // process that runs one command only when the count is read: `--max_computation_steps`,
+        // or package metrics requested beyond the default top-10 log (`--log_top_n_packages`
+        // other than 10, `--record_metrics_for_all_packages`,
+        // `--experimental_publish_package_metrics_in_bep`). Counting costs about 5% of a
+        // `build --nobuild` of re2.
+        let package_metrics = options
+            .get_options::<blaze_optdefs::misc::package_metrics_module::PackageMetricsModuleOptions>()
+            .unwrap_or_else(
+                Options::<blaze_optdefs::misc::package_metrics_module::PackageMetricsModuleOptions>::get_defaults,
+            );
+        // (`--max_computation_steps` turns counting on by itself: counts_computation_steps.)
+        starlark_semantics.count_computation_steps =
+            blaze_starlark::semantics::count_computation_steps_by_default()
+                || package_metrics.number_of_packages_to_track != 10
+                || package_metrics.enable_all_metrics
+                || package_metrics.publish_package_metrics_in_bep;
         let digest_function = inputs.output_base.get_file_system().get_digest_function();
 
         let directories = LoadingDirectories {
@@ -428,15 +495,22 @@ impl SkyframeExecutor {
         // by the server; a new one for an executor without server state) seen through
         // `new SingleFileSystemSyscallCache(syscallCache, runtime.getFileSystem())`.
         // Java: com/google/devtools/build/lib/runtime/WorkspaceBuilder.java:114 WorkspaceBuilder.build
-        let default_syscall_cache = match &incremental {
-            Some(incremental) => incremental.state.syscall_cache(),
-            None => Arc::new(blaze_vfs::syscall_cache::DefaultSyscallCache::new()),
-        };
+        let default_syscall_cache: Arc<dyn blaze_vfs::syscall_cache::SyscallCache> =
+            match &incremental {
+                Some(incremental) => incremental.state.syscall_cache(),
+                None => Arc::new(blaze_vfs::syscall_cache::DefaultSyscallCache::new()),
+            };
         loading_config.syscall_cache =
             Arc::new(blaze_vfs::syscall_cache::SingleFileSystemSyscallCache::new(
                 default_syscall_cache,
                 directories.get_output_base().get_file_system().clone(),
             ));
+        // Java: BazelRepositoryModule.beforeCommand
+        // `repositoryFetchFunction.setSyscallCache(env.getSyscallCache())`.
+        // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:296 BazelRepositoryModule.beforeCommand
+        repository_functions
+            .services
+            .set_syscall_cache(loading_config.syscall_cache.clone());
         // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:707 SkyframeExecutor.<init>
         // `this.pkgFactory.setSyscallCache(this.syscallCache)`.
         if let Some(package_factory) = &loading_config.package_factory {
@@ -468,6 +542,7 @@ impl SkyframeExecutor {
                 .unwrap_or_default(),
         );
         // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2994 SkyframeExecutor.sync
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3087 SkyframeExecutor.setActionEnv
         // (getActionEnvFromOptions(options.getOptions(CoreOptions.class))).
         builder = blaze_sky_loading::precomputed::ACTION_ENV.set(
             builder,
@@ -484,6 +559,8 @@ impl SkyframeExecutor {
         builder =
             blaze_repo_rules::registration::inject_repo_precomputed(builder, &repo_precomputed);
         builder = register_target_pattern_phase_functions(builder);
+        // `dump --skyframe=value` printer of TARGET_PATTERN_PHASE.
+        crate::target_pattern_phase::register_debug_print();
         // Java: ProjectFilesLookupFunction (SkyFunctions.PROJECT_FILES_LOOKUP) and
         // ProjectFunction (SkyFunctions.PROJECT).
         builder = crate::project::register(builder);
@@ -580,13 +657,7 @@ impl SkyframeExecutor {
             // `dump --skyframe=value` printers of the analysis values.
             blaze_analysis::toolchains::dump_values::register_debug_prints();
             blaze_sky_analysis::toolchains::dump_values::register_debug_prints();
-            // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1537 SkyframeExecutor.setBaselineConfiguration
-            builder = blaze_build_config::skyframe::BASELINE_CONFIGURATION
-                .set(builder, client.baseline_configuration.get());
-            if client.baseline_exec_configuration.is_set() {
-                builder = blaze_build_config::skyframe::BASELINE_EXEC_CONFIGURATION
-                    .set(builder, client.baseline_exec_configuration.get());
-            }
+            // setBaselineConfiguration: injected once the evaluator is built and synced (below).
             // Java: SkyFunctions.FLAG_SET (FlagSetFunction), requested by Project.applySclConfig.
             builder = blaze_sky_analysis::flag_set_function::register(builder);
             // Java: SkyFunctions.PARSED_FLAGS (ParsedFlagsFunction), requested by
@@ -682,6 +753,11 @@ impl SkyframeExecutor {
                         .executor
                         .set_timestamp_granularity_monitor(incremental.tsgm.clone());
                 }
+                // Java: SkyframeExecutor.java:726 `new SkyframeActionExecutor(..., syscallCache, ...)`.
+                state
+                    .prepared
+                    .executor
+                    .set_syscall_cache(loading_config.syscall_cache.clone());
                 execution = Some(state);
             }
             analysis_services = Some(services);
@@ -695,8 +771,20 @@ impl SkyframeExecutor {
         // PORT: installed only for a command that executes: it forwards only to the execution
         // progress receiver (see SkyframeProgressReceiver), and a receiver makes the evaluator
         // hand every node's direct deps to it.
-        let progress_receiver =
-            Arc::new(crate::skyframe_progress_receiver::SkyframeProgressReceiver::new());
+        let mut progress_receiver =
+            crate::skyframe_progress_receiver::SkyframeProgressReceiver::new(
+                incremental
+                    .as_ref()
+                    .map(|incremental| incremental.state.action_count_by_mnemonic())
+                    .unwrap_or_default(),
+            );
+        // The build view's conflict-check inputs outlive the command on a server
+        // (`SkyframeBuildView` is the server's): every executor's receiver feeds the same state.
+        if let Some(incremental) = &incremental {
+            progress_receiver = progress_receiver
+                .with_action_lookup_state(incremental.state.action_lookup_progress_state());
+        }
+        let progress_receiver = Arc::new(progress_receiver);
         // Over a graph kept across commands the analysis counts come from this receiver too
         // (see `skyframe_build_view::EvaluatedCounts`).
         if execution.is_some() || incremental.is_some() {
@@ -732,10 +820,38 @@ impl SkyframeExecutor {
                     );
                 let evaluator = Arc::new(evaluator);
                 incremental.state.attach(&handle, &evaluator);
+                {
+                    let mut skyfocus = incremental.state.skyfocus();
+                    // Java has one evaluator per server: once prepareForSkyfocus asked it to
+                    // remember its top-level evaluations, it does for the later commands.
+                    if skyfocus.remember_top_level_evaluations {
+                        evaluator.remember_top_level_evaluations(true);
+                    }
+                    // handleSkyfocusVerificationSet threw out of this sync (SkyframeExecutor.sync).
+                    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4170 SkyframeExecutor.handleSkyfocusVerificationSet
+                    if let Some(message) = skyfocus.violation.take() {
+                        drop(skyfocus);
+                        drop(evaluator);
+                        return Err(SkyframeExecutorCreationError::Skyfocus(message));
+                    }
+                }
                 (evaluator, Some(handle))
             }
             None => (Arc::new(builder.build()), None),
         };
+        // setBaselineConfiguration runs after syncPackageLoading (InfoCommand's configuration
+        // supplier, BuildView.update): the baseline reaches the graph after handleDiffs' file
+        // system scan, so the configuration nodes it changes are dirtied by the next evaluation,
+        // not counted out of the scan (oracle: `info` after `query` scans 662 done values).
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1537 SkyframeExecutor.setBaselineConfiguration
+        if let Some(state) = &configuration {
+            blaze_build_config::skyframe::BASELINE_CONFIGURATION
+                .set_on(&evaluator, state.client.baseline_configuration.get());
+            if state.client.baseline_exec_configuration.is_set() {
+                blaze_build_config::skyframe::BASELINE_EXEC_CONFIGURATION
+                    .set_on(&evaluator, state.client.baseline_exec_configuration.get());
+            }
+        }
         if let Some(state) = &configuration
             && !state.client.baseline_exec_configuration.is_set()
         {
@@ -903,6 +1019,8 @@ impl SkyframeExecutor {
     /// PORT: Java collects the transitive packages of the top-level targets; Blaze takes every
     /// package loaded in the command's evaluator (a superset: the symlink forest then also links
     /// packages only loaded for target pattern expansion).
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2401 SkyframeExecutor.getPackageRoots
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2421 SkyframeExecutor.collectPackageRoots
     pub fn get_package_roots(&self) -> IndexMap<PackageIdentifier, blaze_vfs::Root> {
         let mut roots: Vec<(PackageIdentifier, blaze_vfs::Root)> = Vec::new();
         for key in self.evaluator.get_all_keys_for_testing() {
@@ -971,6 +1089,7 @@ impl SkyframeExecutor {
     }
 
     /// `getDigestFunction()`.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2776 SkyframeExecutor.getDigestFunction
     pub fn get_digest_function(&self) -> DigestHashFunction {
         self.digest_function
     }
@@ -993,6 +1112,7 @@ impl SkyframeExecutor {
     }
 
     /// `getActionKeyContext()`.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2771 SkyframeExecutor.getActionKeyContext
     pub fn get_action_key_context(&self) -> Option<&Arc<ActionKeyContext>> {
         self.analysis_services
             .as_ref()
@@ -1119,6 +1239,7 @@ impl SkyframeExecutor {
     /// Evaluates `roots` (Java `SkyframeExecutor.evaluate(roots, keepGoing, numThreads,
     /// eventHandler)`).
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2228 SkyframeExecutor.evaluate
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2251 SkyframeExecutor.evaluateSkyKeys
     pub fn evaluate(
         &self,
         roots: &[SkyKey],
@@ -1157,6 +1278,7 @@ impl SkyframeExecutor {
 
     /// Returns the main repository's mapping, evaluating it if needed.
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3420 SkyframeExecutor.getMainRepoMapping
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3415 SkyframeExecutor.getMainRepoMapping
     pub fn get_main_repo_mapping(
         &self,
         keep_going: bool,
@@ -1223,6 +1345,7 @@ impl SkyframeExecutor {
     }
 
     /// The package locator of the command (Java `pkgLocator.get()`).
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1624 SkyframeExecutor.getPackagePathEntries
     pub fn get_package_locator(&self) -> &PathPackageLocator {
         &self.pkg_locator
     }
@@ -1335,6 +1458,7 @@ impl SkyframeExecutor {
     /// Loads the given target patterns without applying any filters (such as removing non-test
     /// targets if `--build_tests_only` is set).
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3156 SkyframeExecutor.loadTargetPatternsWithoutFilters
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2075 SkyframeExecutor.targetPatterns
     pub fn load_target_patterns_without_filters(
         &self,
         event_handler: Arc<dyn ExtendedEventHandler>,
@@ -1615,6 +1739,7 @@ impl SkyframeExecutor {
     /// Returns the configuration of an already mapped key (Java `getConfiguration(eventHandler,
     /// configurationKey)`).
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1930 SkyframeExecutor.getConfiguration
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2143 SkyframeExecutor.getConfigurations
     pub fn get_configuration_for_key(
         &self,
         event_handler: Arc<dyn ExtendedEventHandler>,
@@ -2257,6 +2382,7 @@ impl EventHandler for ErrorSensing<'_> {
 }
 
 /// `EvaluationContext` for an analysis evaluation.
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4403 SkyframeExecutor.newEvaluationContextBuilder
 pub fn analysis_evaluation_context(
     keep_going: bool,
     event_handler: Arc<dyn ExtendedEventHandler>,

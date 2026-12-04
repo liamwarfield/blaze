@@ -590,7 +590,14 @@ fn starlark_info_creation_location(info: Value) -> Option<String> {
     if let Some(d) = DefaultInfo::from_value(info) {
         return Some(d.get_creation_location().to_string());
     }
-    // PORT: blaze_starlark's StarlarkInfo does not record its creation location.
+    // Java: com/google/devtools/build/lib/packages/StarlarkInfo.java:48 StarlarkInfo.getCreationLocation
+    if let Some(i) = blaze_starlark::structs::StarlarkInfo::from_value(info)
+        && let Some(location) = i.creation_location()
+    {
+        return Some(location.to_string());
+    }
+    // PORT: an instance Blaze creates without a location (native code; Java mostly passes
+    // Location.BUILTIN there) or a native info.
     blaze_util::unported!("StarlarkInfo.getCreationLocation")
 }
 
@@ -605,13 +612,24 @@ fn get_provider_key(info: Value) -> Result<ProviderKey, String> {
             // TODO(adonovan): report separate error events at distinct locations:
             //  "cannot return non-exported provider" (at location of instantiation), and
             //  "provider definition not at top level" (at location of definition).
-            let loc = starlark_info_creation_location(info).unwrap_or_default();
-            // Java: "(Provider defined at %s.)" with provider.getLocation()
-            let _ = loc;
-            blaze_util::unported!(
-                "StarlarkRuleConfiguredTargetUtil.getProviderKey",
-                "the rule implementation function returned an instance of an unnamed provider"
-            )
+            // An unexported provider is a StarlarkProvider (the native ones are exported).
+            let provider_location = blaze_starlark::structs::StarlarkInfo::from_value(info)
+                .and_then(|i| {
+                    blaze_packages::starlark_defs::provider::StarlarkProvider::from_value(
+                        i.provider(),
+                    )
+                })
+                .map(|p| p.get_location().to_string())
+                .expect("an unexported provider is a StarlarkProvider");
+            // infoError(info, ...): "%s: %s" with info.getCreationLocation().
+            // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleConfiguredTargetUtil.java:331 StarlarkRuleConfiguredTargetUtil.infoError
+            let creation_location = starlark_info_creation_location(info)
+                .expect("the creation location of a StarlarkInfo");
+            Err(format!(
+                "{creation_location}: The rule implementation function returned an instance of \
+                 an unnamed provider. A provider becomes named by being assigned to a global \
+                 variable in a .bzl file. (Provider defined at {provider_location}.)"
+            ))
         }
     }
 }

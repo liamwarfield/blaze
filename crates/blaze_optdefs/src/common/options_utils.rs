@@ -125,7 +125,7 @@ fn convert_options_path_fragment(path: &str) -> PathFragment {
 /// Java (JDK 25): java.base/unix/native/libjava/java_props_md.c GetJavaProperties: `pw_dir` of
 /// `getpwuid(getuid())`; if that is missing, empty or one character long, a non-empty `$HOME`
 /// instead; with neither, `pw_dir` if there is one, else "?".
-pub(crate) fn user_home() -> String {
+pub fn user_home() -> String {
     // SAFETY: getpwuid returns NULL or a pointer to a passwd entry valid until the next call;
     // pw_dir is copied out at once.
     let pw_dir: Option<Vec<u8>> = unsafe {

@@ -256,7 +256,7 @@ impl CommandLineItem for ArgValue {
             ArgValue::Artifact(a) => a.expand_to_command_line(),
             // Java: com/google/devtools/build/lib/cmdline/Label.java:757 Label.expandToCommandLine
             ArgValue::Label(l) => l.get_canonical_form(),
-            // Java: com/google/devtools/build/lib/actions/ArtifactRoot.java:290 ArtifactRoot.expandToCommandLine
+            // Java: com/google/devtools/build/lib/actions/ArtifactRoot.java:307 ArtifactRoot.expandToCommandLine
             ArgValue::FileRoot(FileRoot::Artifact(r)) => r.expand_to_command_line(),
             // MappedArtifactRoot is not a CommandLineItem: toString().
             // Java: com/google/devtools/build/lib/actions/PathMapper.java:264 MappedArtifactRoot.toString
@@ -345,7 +345,7 @@ const HAS_FORMAT_JOINED: i32 = 1 << 9;
 const HAS_TERMINATE_WITH: i32 = 1 << 10;
 const HAS_SINGLE_ARG: i32 = 1 << 11;
 
-// Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:171 VectorArg UUIDs
+// Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:150 VectorArg UUIDs
 const EXPAND_DIRECTORIES_UUID: &str = "9d7520d2-a187-11e8-98d0-529269fb1459";
 const UNIQUIFY_UUID: &str = "7f494c3e-faea-4498-a521-5d3bc6ee19eb";
 const OMIT_IF_EMPTY_UUID: &str = "923206f1-6474-4a8f-b30f-4dd3143622e6";
@@ -432,6 +432,7 @@ impl Entry {
 // interned VectorArg (`mapEachGlobalFunction`) to save one array slot. Both are memory
 // optimizations with no observable effect (the fingerprint does not depend on them); here the
 // `map_each` callable is always stored in the arguments array after the VectorArg.
+// PORT: skipped, the interning (see above; VectorArg is built where the arguments are pushed, and its equality and hash serve only the interner): StarlarkCustomCommandLine.VectorArg.create, StarlarkCustomCommandLine.VectorArg.intern, StarlarkCustomCommandLine.VectorArg.equals, StarlarkCustomCommandLine.VectorArg.hashCode
 #[derive(Clone, Debug)]
 struct VectorArg {
     features: i32,
@@ -504,56 +505,67 @@ impl VectorArgBuilder {
         VectorArgBuilder::new(None, Some(nested_set), t)
     }
 
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:685 StarlarkCustomCommandLine.VectorArg.Builder.setLocation
     pub fn set_location(mut self, location: Location) -> Self {
         self.location = Some(location);
         self
     }
 
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:691 StarlarkCustomCommandLine.VectorArg.Builder.setArgName
     pub fn set_arg_name(mut self, arg_name: impl Into<String>) -> Self {
         self.arg_name = Some(arg_name.into());
         self
     }
 
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:697 StarlarkCustomCommandLine.VectorArg.Builder.setExpandDirectories
     pub fn set_expand_directories(mut self, expand_directories: bool) -> Self {
         self.expand_directories = expand_directories;
         self
     }
 
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:703 StarlarkCustomCommandLine.VectorArg.Builder.setMapEach
     pub fn set_map_each(mut self, map_each: OwnedFrozenValue) -> Self {
         self.map_each = Some(map_each);
         self
     }
 
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:709 StarlarkCustomCommandLine.VectorArg.Builder.setFormatEach
     pub fn set_format_each(mut self, format: impl Into<String>) -> Self {
         self.format_each = Some(format.into());
         self
     }
 
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:715 StarlarkCustomCommandLine.VectorArg.Builder.setBeforeEach
     pub fn set_before_each(mut self, before_each: impl Into<String>) -> Self {
         self.before_each = Some(before_each.into());
         self
     }
 
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:721 StarlarkCustomCommandLine.VectorArg.Builder.setJoinWith
     pub fn set_join_with(mut self, join_with: impl Into<String>) -> Self {
         self.join_with = Some(join_with.into());
         self
     }
 
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:727 StarlarkCustomCommandLine.VectorArg.Builder.setFormatJoined
     pub fn set_format_joined(mut self, format_joined: impl Into<String>) -> Self {
         self.format_joined = Some(format_joined.into());
         self
     }
 
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:733 StarlarkCustomCommandLine.VectorArg.Builder.omitIfEmpty
     pub fn omit_if_empty(mut self, omit_if_empty: bool) -> Self {
         self.omit_if_empty = omit_if_empty;
         self
     }
 
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:739 StarlarkCustomCommandLine.VectorArg.Builder.uniquify
     pub fn uniquify(mut self, uniquify: bool) -> Self {
         self.uniquify = uniquify;
         self
     }
 
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:745 StarlarkCustomCommandLine.VectorArg.Builder.setTerminateWith
     pub fn set_terminate_with(mut self, terminate_with: impl Into<String>) -> Self {
         self.terminate_with = Some(terminate_with.into());
         self
@@ -1085,9 +1097,11 @@ fn expand_directories(
                 };
                 expanded_values.extend(children.into_iter().map(ArgValue::Artifact));
             } else if artifact.is_fileset() {
-                // Java: VectorArg.expandFileset needs InputMetadataProvider.getFileset, a
-                // FilesetOutputTree and StarlarkCustomCommandLine.FilesetSymlinkFile.
-                unported!("StarlarkCustomCommandLine.VectorArg.expandFileset");
+                // Java: VectorArg.expandFileset (with StarlarkCustomCommandLine.FilesetSymlinkFile).
+                unported!(
+                    "StarlarkCustomCommandLine.VectorArg.expandFileset",
+                    "unreachable in Bazel: a fileset artifact needs a rule class whose OutputFile.Kind is FILESET, and nothing in Bazel sets one (RuleClass.Builder.setOutputFileKind has no caller; OutputFile.java:123: only supported for a non-open-sourced fileset rule)"
+                );
             } else {
                 panic!("AssertionError: Unknown artifact type.");
             }
@@ -1186,6 +1200,8 @@ impl Builder {
 //
 // PORT: Java's subclass `StarlarkCustomCommandLineWithIndexes` (used for `flag_per_line`) is the
 // `Some(arg_start_indexes)` case of this struct.
+// Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:1002 StarlarkCustomCommandLine.StarlarkCustomCommandLineWithIndexes.<init>
+// PORT: skipped, the arguments are a Vec read directly (an unmodifiable view in Java): StarlarkCustomCommandLine.rawArgsAsList
 pub struct StarlarkCustomCommandLine {
     /// Java `Object[] arguments`, possibly ending with the main `RepositoryMapping`.
     arguments: Vec<Entry>,
@@ -1310,6 +1326,8 @@ impl StarlarkCustomCommandLine {
 }
 
 impl CommandLine for StarlarkCustomCommandLine {
+    // `expand()` is `expand(null, PathMapper.NOOP)`: callers pass those arguments.
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:915 StarlarkCustomCommandLine.expand
     // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:920 StarlarkCustomCommandLine.expand
     fn expand(
         &self,
@@ -1764,6 +1782,7 @@ impl Drop for ProviderScope {
 
 /// Adapts a `map_each` function to `CommandLineItem.MapFn` for nested set fingerprinting.
 // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:1190 CommandLineItemMapEachAdaptor
+// PORT: skipped, the adaptor does not keep the input metadata provider after the fingerprint (it is borrowed for that call only), so there is nothing to clear: StarlarkCustomCommandLine.CommandLineItemMapEachAdaptor.clearInputMetadataProvider
 //
 // PORT: Java creates one adaptor per fingerprint computation; the fingerprint cache keys its
 // memo tables by adaptor equality (same callable instance, same `hasInputMetadataProvider`, same
@@ -1943,7 +1962,9 @@ impl ParametrizedMapFn for CommandLineItemMapEachAdaptor {
 
 // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:1322 FilesetSymlinkFile
 // PORT: not ported; it is only created by fileset expansion (`VectorArg.expandFileset`), which
-// calls `unported!`.
+// is unreachable in Bazel (no rule class has the FILESET output kind; see `expand_directories`).
+// PORT: skipped, (as above): StarlarkCustomCommandLine.FilesetSymlinkFile.getDirnameForStarlark, StarlarkCustomCommandLine.FilesetSymlinkFile.getFilename, StarlarkCustomCommandLine.FilesetSymlinkFile.getExtension, StarlarkCustomCommandLine.FilesetSymlinkFile.getOwnerLabel, StarlarkCustomCommandLine.FilesetSymlinkFile.getRootForStarlark, StarlarkCustomCommandLine.FilesetSymlinkFile.isSourceArtifact, StarlarkCustomCommandLine.FilesetSymlinkFile.isDirectory
+// PORT: skipped, (as above): StarlarkCustomCommandLine.FilesetSymlinkFile.isSymlink, StarlarkCustomCommandLine.FilesetSymlinkFile.getRunfilesPathString, StarlarkCustomCommandLine.FilesetSymlinkFile.getExecPathStringForStarlark, StarlarkCustomCommandLine.FilesetSymlinkFile.getTreeRelativePathString, StarlarkCustomCommandLine.FilesetSymlinkFile.expandToCommandLine, StarlarkCustomCommandLine.FilesetSymlinkFile.repr
 
 // ---------------------------------------------------------------------------------------------
 // Preprocessed command lines
@@ -1988,6 +2009,14 @@ fn len(s: &str) -> i32 {
 }
 
 impl PreprocessedArg {
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:1408 StarlarkCustomCommandLine.PreprocessedArg.toIterable
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:1408 StarlarkCustomCommandLine.PreprocessedStringArg.toIterable
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:1408 StarlarkCustomCommandLine.PreprocessedArtifactArg.toIterable
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:1408 StarlarkCustomCommandLine.PreprocessedSingleFormattedArg.toIterable
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:1408 StarlarkCustomCommandLine.PreprocessedSingleFormattedArtifactArg.toIterable
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:1408 StarlarkCustomCommandLine.UnjoinedPreprocessedVectorArg.toIterable
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:1408 StarlarkCustomCommandLine.JoinedPreprocessedVectorArg.toIterable
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:1408 StarlarkCustomCommandLine.GroupedPreprocessedArgs.toIterable
     fn to_iterable(&self, path_mapper: &dyn PathMapper) -> Vec<String> {
         match self {
             PreprocessedArg::String(arg) => vec![arg.clone()],
@@ -2022,6 +2051,9 @@ impl PreprocessedArg {
                 match before_each {
                     None => list,
                     // Java: BeforeEachIterator
+                    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:1761 StarlarkCustomCommandLine.BeforeEachIterator.<init>
+                    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:1767 StarlarkCustomCommandLine.BeforeEachIterator.hasNext
+                    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:1772 StarlarkCustomCommandLine.BeforeEachIterator.next
                     Some(before_each) => {
                         let mut out = Vec::with_capacity(list.len() * 2);
                         for s in list {
@@ -2072,6 +2104,14 @@ impl PreprocessedArg {
         }
     }
 
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:1410 StarlarkCustomCommandLine.PreprocessedArg.numArgs
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:1410 StarlarkCustomCommandLine.PreprocessedStringArg.numArgs
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:1410 StarlarkCustomCommandLine.PreprocessedArtifactArg.numArgs
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:1410 StarlarkCustomCommandLine.PreprocessedSingleFormattedArg.numArgs
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:1410 StarlarkCustomCommandLine.PreprocessedSingleFormattedArtifactArg.numArgs
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:1410 StarlarkCustomCommandLine.UnjoinedPreprocessedVectorArg.numArgs
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:1410 StarlarkCustomCommandLine.JoinedPreprocessedVectorArg.numArgs
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:1410 StarlarkCustomCommandLine.GroupedPreprocessedArgs.numArgs
     fn num_args(&self) -> i32 {
         match self {
             PreprocessedArg::UnjoinedVector {
@@ -2083,6 +2123,14 @@ impl PreprocessedArg {
         }
     }
 
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:1412 StarlarkCustomCommandLine.PreprocessedArg.totalArgLength
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:1412 StarlarkCustomCommandLine.PreprocessedStringArg.totalArgLength
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:1412 StarlarkCustomCommandLine.PreprocessedArtifactArg.totalArgLength
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:1412 StarlarkCustomCommandLine.PreprocessedSingleFormattedArg.totalArgLength
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:1412 StarlarkCustomCommandLine.PreprocessedSingleFormattedArtifactArg.totalArgLength
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:1412 StarlarkCustomCommandLine.UnjoinedPreprocessedVectorArg.totalArgLength
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:1412 StarlarkCustomCommandLine.JoinedPreprocessedVectorArg.totalArgLength
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:1412 StarlarkCustomCommandLine.GroupedPreprocessedArgs.totalArgLength
     fn total_arg_length(&self, path_mapper: &dyn PathMapper) -> i32 {
         match self {
             PreprocessedArg::String(arg) => len(arg) + 1,
@@ -2225,15 +2273,18 @@ impl PreprocessedCommandLineBuilder {
         }
     }
 
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:1450 StarlarkCustomCommandLine.PreprocessedCommandLine.Builder.addPreprocessedArg
     fn add_preprocessed_arg(&mut self, arg: PreprocessedArg) {
         self.num_args += arg.num_args();
         self.preprocessed_args.push(arg);
     }
 
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:1455 StarlarkCustomCommandLine.PreprocessedCommandLine.Builder.addString
     fn add_string(&mut self, string: String) {
         self.add_preprocessed_arg(PreprocessedArg::String(string));
     }
 
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:1459 StarlarkCustomCommandLine.PreprocessedCommandLine.Builder.addArg
     fn add_arg(&mut self, arg: Expanded) {
         match arg {
             Expanded::String(string) => self.add_preprocessed_arg(PreprocessedArg::String(string)),
@@ -2243,6 +2294,7 @@ impl PreprocessedCommandLineBuilder {
         }
     }
 
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:1468 StarlarkCustomCommandLine.PreprocessedCommandLine.Builder.addLineForFlagPerLine
     fn add_line_for_flag_per_line(&mut self, line: PreprocessedCommandLineBuilder) {
         let group = line.preprocessed_args;
         if line.num_args < 2 {
@@ -2254,6 +2306,7 @@ impl PreprocessedCommandLineBuilder {
         }
     }
 
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:1479 StarlarkCustomCommandLine.PreprocessedCommandLine.Builder.build
     fn build(self) -> PreprocessedCommandLine {
         PreprocessedCommandLine {
             preprocessed_args: self.preprocessed_args,

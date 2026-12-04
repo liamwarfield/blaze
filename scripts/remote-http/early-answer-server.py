@@ -13,6 +13,10 @@ MODE snappy: a store whose GET answers carry `Content-Encoding: snappy` (the fra
             the stream identifier, then uncompressed-data chunks of at most 65536 bytes with a
             zero checksum, then one compressed chunk of a literal and a copy for the last bytes).
 MODE snappy-bad: snappy, with a reserved unskippable chunk (type 0x02) after the identifier.
+MODE drain: a PUT to /cas/ with Content-Length > 256 KiB is answered 403 (keep-alive) at once;
+            then the whole body is read (Content-Length bytes) and the connection serves on; the
+            next request line on it is logged as `next request ok` or `bad request line`
+            (round-10 finding 3: is the channel left mid-body?).
 MODE slow: a store that reads the body of a PUT at 64 KiB per second (logs when the client
             closes the connection, or when the body is complete, in seconds after the head).
 With CERT_PEM and KEY_PEM the server speaks TLS. Every request is logged to LOG (method, path, length, authorization),
@@ -67,7 +71,14 @@ def serve(c):
             line = f.readline()
             if not line:
                 return
-            method, path, _ = line.decode().split(" ", 2)
+            parts = line.decode("latin-1").split(" ", 2)
+            if len(parts) != 3 or not parts[2].startswith("HTTP/1.1"):
+                note(f"  bad request line {line[:40]!r}")
+                return
+            if getattr(local, "after_drain", False):
+                note("  next request ok")
+                local.after_drain = False
+            method, path, _ = parts
             hdr = {}
             while True:
                 h = f.readline().decode().strip()
@@ -77,13 +88,33 @@ def serve(c):
                 hdr[k.strip().lower()] = v.strip()
             n = int(hdr.get("content-length", "0"))
             auth = hdr.get("authorization", "")
-            note(f"{method} {path} len={n} auth={auth!r}")
+            quota = hdr.get("x-goog-user-project")
+            note(f"{method} {path} len={n} auth={auth!r}" + (f" quota={quota!r}" if quota else ""))
             big = method == "PUT" and n > (1 << 20)
             if mode == "early" and big and path.startswith("/cas/"):
                 c.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 6\r\n\r\nnope!\n")
                 note("  answered 403 before the body")
                 time.sleep(30)
                 return
+            if mode == "drain" and method == "PUT" and n > (1 << 18) and path.startswith("/cas/"):
+                c.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 6\r\n\r\nnope!\n")
+                note("  answered 403 before the body")
+                c.settimeout(5)
+                got = 0
+                try:
+                    while got < n:
+                        piece = f.read1(min(65536, n - got))
+                        if not piece:
+                            break
+                        got += len(piece)
+                except socket.timeout:
+                    pass
+                c.settimeout(None)
+                note(f"  drained {got} of {n} body bytes")
+                if got < n:
+                    return
+                local.after_drain = True
+                continue
             if mode == "auth" and auth != "Bearer good":
                 if big:
                     c.sendall(UNAUTHORIZED)

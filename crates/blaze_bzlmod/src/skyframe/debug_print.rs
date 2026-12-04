@@ -1,9 +1,9 @@
 //! `SkyValue.debugPrint` (the Java `toString` that `blaze dump --skyframe=value` prints) of the
 //! bzlmod values whose Java text is deterministic. See `blaze_skyframe::dump::dump_values`.
 //!
-//! Not registered (left to fail loudly): `BAZEL_DEP_GRAPH` and `BAZEL_MODULE_RESOLUTION`. The
-//! `MODULE_FILE` value of a module from a registry prints the registry's identity hash code
-//! (`InterimModule.registry`; see `java_to_string::interim_module`).
+//! The `MODULE_FILE` value of a module from a registry, `BAZEL_MODULE_RESOLUTION` and `REGISTRY`
+//! print the registry's identity hash code (`InterimModule.registry`; see
+//! `java_to_string::interim_module`).
 
 use std::sync::Once;
 
@@ -29,6 +29,20 @@ pub fn register_debug_prints() {
         register_to_string::<SingleExtensionValue>(single_extension_value_to_string);
         register_to_string::<BazelLockFileValue>(bazel_lock_file_value);
         register_to_string::<ModuleFileValue>(module_file_value_to_string);
+        register_to_string::<blaze_bzlmod_model::dep_graph::BazelDepGraphValue>(
+            blaze_bzlmod_model::java_to_string::bazel_dep_graph_value,
+        );
+        register_to_string::<blaze_bzlmod_model::resolution::BazelModuleResolutionValue>(
+            blaze_bzlmod_model::java_to_string::bazel_module_resolution_value,
+        );
+        // The REGISTRY value: an IndexRegistry, which does not override toString
+        // (Object.toString: the identity hash code, as in `interim_module`).
+        // Java: com/google/devtools/build/lib/bazel/bzlmod/IndexRegistry.java IndexRegistry
+        register_to_string::<std::sync::Arc<dyn blaze_bzlmod_model::Registry>>(|r| {
+            let address = std::sync::Arc::as_ptr(r) as *const () as usize as u64;
+            let identity_hash = ((address >> 4) ^ (address >> 36)) as u32 & 0x7fff_ffff;
+            format!("com.google.devtools.build.lib.bazel.bzlmod.IndexRegistry@{identity_hash:x}")
+        });
         // The values of this crate's precomputed variables (`<BuildVariable ...>`).
         // Java: java/lang/Enum.java Enum.toString
         register_precomputed_to_string::<LockfileMode>(|m| {

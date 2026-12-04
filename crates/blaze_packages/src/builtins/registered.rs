@@ -50,6 +50,10 @@ fn stop_exporting_language_modules(s: &StarlarkSemantics) -> bool {
 
 impl RuleClassProviderRegistrations {
     /// Bazel 9.3.2's registrations.
+    // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:315 ConfiguredRuleClassProvider.Builder.addBuildFileToplevel
+    // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:324 ConfiguredRuleClassProvider.Builder.addStarlarkBootstrap
+    // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:341 ConfiguredRuleClassProvider.Builder.addStarlarkBuiltinsInternal
+    // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:814 ConfiguredRuleClassProvider.createRegisteredBzlToplevels
     pub fn bazel() -> RuleClassProviderRegistrations {
         let build_file = StarlarkEnv::new();
         let mut bzl = StarlarkEnv::new();

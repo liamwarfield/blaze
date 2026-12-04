@@ -329,6 +329,9 @@ impl ActionContextRegistry for DerivedActionExecutionContext<'_> {
 }
 
 impl ActionExecutionContext for DerivedActionExecutionContext<'_> {
+    fn get_syscall_cache(&self) -> std::sync::Arc<dyn blaze_vfs::syscall_cache::SyscallCache> {
+        self.inner.get_syscall_cache()
+    }
     fn get_exec_root(&self) -> &Path {
         self.inner.get_exec_root()
     }

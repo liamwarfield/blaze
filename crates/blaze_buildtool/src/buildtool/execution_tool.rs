@@ -575,7 +575,12 @@ pub fn prepare_for_execution_with_action_cache(
 
     let mut action_cache: Option<Arc<dyn ActionCache>> = None;
     if action_cache_options.use_action_cache {
-        let cache = get_or_load_action_cache(&config.output_base, &*reporter)?;
+        // ExecutionTool.getOrLoadActionCache wraps the IOException.
+        // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:897 ExecutionTool.getOrLoadActionCache
+        let cache =
+            get_or_load_persistent_action_cache(&config.output_base, &*reporter).map_err(|e| {
+                format!("Couldn't create action cache: {e}. If error persists, use 'bazel clean'.")
+            })?;
         cache.reset_statistics();
         action_cache = Some(cache);
     }
@@ -692,7 +697,13 @@ pub fn prepare_for_execution_with_action_cache(
     // Java: com/google/devtools/build/lib/runtime/NoSpawnCacheModule.java:25 NoSpawnCacheModule.registerActionContexts
     contexts.spawn_cache = Some(blaze_exec::exec::action_execution_context::no_cache());
     {
-        let no_cache = contexts.spawn_cache.clone();
+        // NoSpawnCacheModule registers SpawnCache.NO_CACHE (an anonymous class: its simple name
+        // is empty) before RemoteModule registers its RemoteSpawnCache.
+        // Java: com/google/devtools/build/lib/runtime/NoSpawnCacheModule.java:30 NoSpawnCacheModule.registerActionContexts
+        contexts.note_java_registration(
+            "interface com.google.devtools.build.lib.exec.SpawnCache",
+            "",
+        );
         let mut spawn_cache = contexts.spawn_cache.take();
         let mut registered = Vec::new();
         config
@@ -700,17 +711,11 @@ pub fn prepare_for_execution_with_action_cache(
             .register_action_contexts(&mut spawn_cache, &mut |type_id, ctx| {
                 registered.push((type_id, ctx))
             });
-        // The SpawnCache registration's Java names: NoSpawnCacheModule's `SpawnCache.NO_CACHE`
-        // (an anonymous class: its simple name is empty), or RemoteModule's RemoteSpawnCache.
-        // PORT: without remote options Java's RemoteModule still registers a placeholder
-        // RemoteSpawnCache (RemoteModule.java:528, createForPlaceholder); Blaze keeps NO_CACHE.
-        let replaced = match (&no_cache, &spawn_cache) {
-            (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
-            _ => true,
-        };
+        // RemoteModule's RemoteSpawnCache: with remote caching or execution, or its placeholder
+        // without (RemoteModule.java:529, createForPlaceholder).
         contexts.note_java_registration(
             "interface com.google.devtools.build.lib.exec.SpawnCache",
-            if replaced { "RemoteSpawnCache" } else { "" },
+            "RemoteSpawnCache",
         );
         contexts.spawn_cache = spawn_cache;
         for (type_id, ctx) in registered {
@@ -902,26 +907,69 @@ fn check_up_to_date_filter_from_options(
     })
 }
 
-/// `BlazeWorkspace.actionCache != null`: whether this server would hold the action cache in
-/// memory (set when a command loads it here; `blaze_runtime` clears it where Java sets the field
-/// to null and reads it in the action cache garbage collection idle task).
+/// `BlazeWorkspace.actionCache`: the action cache the server holds in memory between commands,
+/// with the output base it belongs to (a server has one output base; in-process test runtimes of
+/// other output bases do not share it). `None` until a command loads it, and again where Java
+/// sets the field to null (`clearCaches`, `initCommand` under `--nouse_action_cache`).
 ///
-/// PORT: Blaze loads the action cache from disk in every command instead of keeping it in the
-/// workspace; this records what Java's field would be.
+/// PORT: Java's field lives in the server's `BlazeWorkspace`; `blaze_buildtool` cannot reach
+/// `blaze_runtime`'s workspace, so the field is process-wide here (one workspace per server).
 // Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:99 BlazeWorkspace.actionCache
-pub static PERSISTENT_ACTION_CACHE_LOADED: AtomicBool = AtomicBool::new(false);
+static PERSISTENT_ACTION_CACHE: std::sync::Mutex<Option<(Path, Arc<dyn ActionCache>)>> =
+    std::sync::Mutex::new(None);
+
+/// `getPersistentActionCache()`: the action cache of `output_base` if this server holds it.
+// Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:409 BlazeWorkspace.getPersistentActionCache
+pub fn get_persistent_action_cache(output_base: &Path) -> Option<Arc<dyn ActionCache>> {
+    PERSISTENT_ACTION_CACHE
+        .lock()
+        .unwrap()
+        .as_ref()
+        .filter(|(base, _)| base == output_base)
+        .map(|(_, cache)| cache.clone())
+}
+
+/// `actionCache != null` for the server's own output base (the only one a server holds).
+pub fn is_persistent_action_cache_loaded() -> bool {
+    PERSISTENT_ACTION_CACHE.lock().unwrap().is_some()
+}
+
+/// `actionCache = cache` (the action cache garbage collector's trimmed cache).
+pub fn set_persistent_action_cache(output_base: &Path, cache: Arc<dyn ActionCache>) {
+    *PERSISTENT_ACTION_CACHE.lock().unwrap() = Some((output_base.clone(), cache));
+}
+
+/// `actionCache = null` (`initCommand` under `--nouse_action_cache`: "Drop the action cache
+/// reference to save memory since we don't need it for this build").
+// Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:349 BlazeWorkspace.initCommand
+pub fn drop_persistent_action_cache() {
+    *PERSISTENT_ACTION_CACHE.lock().unwrap() = None;
+}
+
+/// `clearCaches`' in-memory part: `if (actionCache != null) actionCache.clear(); actionCache =
+/// null;`.
+// Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:371 BlazeWorkspace.clearCaches
+pub fn clear_persistent_action_cache() {
+    if let Some((_, cache)) = PERSISTENT_ACTION_CACHE.lock().unwrap().take() {
+        cache.clear();
+    }
+}
 
 /// Get action cache if present or reload it from the on-disk cache
 /// (`BlazeWorkspace.getOrLoadPersistentActionCache`: `<output_base>/action_cache`, with
-/// `action_cache.bad` and `action_cache.tmp`).
-///
-/// PORT: Blaze runs one command per server process, so the cache is always loaded from disk.
+/// `action_cache.bad` and `action_cache.tmp`), kept for the server's later commands.
 // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:897 ExecutionTool.getOrLoadActionCache
 // Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:387 BlazeWorkspace.getOrLoadPersistentActionCache
-fn get_or_load_action_cache(
+pub fn get_or_load_persistent_action_cache(
     output_base: &Path,
     reporter: &dyn ExtendedEventHandler,
-) -> Result<Arc<dyn ActionCache>, String> {
+) -> std::io::Result<Arc<dyn ActionCache>> {
+    let mut held = PERSISTENT_ACTION_CACHE.lock().unwrap();
+    if let Some((base, cache)) = held.as_ref()
+        && base == output_base
+    {
+        return Ok(cache.clone());
+    }
     // try (AutoProfiler p = profiledAndLogged("Loading action cache", ProfilerTask.INFO))
     let _logged = LoadingActionCacheLogged(Instant::now());
     match CompactPersistentActionCache::create(
@@ -932,12 +980,11 @@ fn get_or_load_action_cache(
         reporter as &dyn EventHandler,
     ) {
         Ok(cache) => {
-            PERSISTENT_ACTION_CACHE_LOADED.store(true, Ordering::SeqCst);
-            Ok(Arc::new(cache))
+            let cache: Arc<dyn ActionCache> = Arc::new(cache);
+            *held = Some((output_base.clone(), cache.clone()));
+            Ok(cache)
         }
-        Err(e) => Err(format!(
-            "Couldn't create action cache: {e}. If error persists, use 'bazel clean'."
-        )),
+        Err(e) => Err(e),
     }
 }
 
@@ -959,8 +1006,11 @@ pub fn evaluate_build_driver_keys(
     reporter: Arc<dyn ExtendedEventHandler>,
 ) -> Result<ExecutionPhaseResult, Interrupted> {
     let start = Instant::now();
-    let mut roots: Vec<SkyKey> = build_driver_keys.iter().cloned().map(SkyKey::new).collect();
-    roots.extend(additional_artifacts.iter().map(artifact_key));
+    // Java's roots: Iterables.concat(Artifact.keys(artifactsToBuild), targetKeys, aspectKeys,
+    // testKeys): the artifacts (here the workspace status ones) first.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1964 SkyframeExecutor.buildArtifacts
+    let mut roots: Vec<SkyKey> = additional_artifacts.iter().map(artifact_key).collect();
+    roots.extend(build_driver_keys.iter().cloned().map(SkyKey::new));
     let ctx = EvaluationContext {
         keep_going: config.keep_going,
         parallelism: config.jobs,

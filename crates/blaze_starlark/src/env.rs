@@ -156,7 +156,7 @@ fn register_print_fail(builder: &mut GlobalsBuilder) {
         let mut msg = args
             .items
             .iter()
-            .map(|x| debug_print(*x, cx))
+            .map(|x| debug_print(*x, eval.heap(), cx))
             .collect::<Vec<_>>()
             .join(sep);
         if cx.is_some_and(|c| c.semantics.internal_starlark_flag_test_canary) {
@@ -197,14 +197,14 @@ fn register_print_fail(builder: &mut GlobalsBuilder) {
             if need_sep {
                 out.push_str(sep);
             }
-            out.push_str(&debug_print(m, cx));
+            out.push_str(&debug_print(m, eval.heap(), cx));
             need_sep = true;
         }
         for a in &args.items {
             if need_sep {
                 out.push_str(sep);
             }
-            out.push_str(&debug_print(*a, cx));
+            out.push_str(&debug_print(*a, eval.heap(), cx));
             need_sep = true;
         }
         let e = if include_stack {

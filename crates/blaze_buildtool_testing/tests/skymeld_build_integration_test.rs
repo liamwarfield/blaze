@@ -471,6 +471,13 @@ fn sequential_builds_verify_nodes_are_done(merged_analysis_execution: bool) {
     t.t.add_options(&[&format!(
         "--experimental_merged_skyframe_analysis_execution={merged_analysis_execution}"
     )]);
+    // PORT: Java's mock MODULE.bazel has no bazel_dep, so its lockfiles equal the empty one and
+    // are never written (BazelLockFileModule.afterCommand writes them only when they change).
+    // This fixture's MODULE.bazel depends on `platforms` from the registry, so the first build
+    // would create MODULE.bazel.lock (workspace and output base), and the next one would see both
+    // files changed and dirty everything that depends on them. Without a lockfile, as in Java's
+    // environment, the builds change only what Java's do (`build_id`).
+    t.t.add_options(&["--lockfile_mode=off"]);
     t.t.write("hello/x.txt", &["x"]);
     t.t.write(
         "hello/BUILD",

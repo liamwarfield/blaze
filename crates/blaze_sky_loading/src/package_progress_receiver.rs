@@ -130,6 +130,7 @@ impl LoadingPhaseStartedEvent {
     }
 
     // Java: com/google/devtools/build/lib/skyframe/LoadingPhaseStartedEvent.java:34 LoadingPhaseStartedEvent.getPackageProgressReceiver
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3138 SkyframeExecutor.getPackageProgressReceiver
     pub fn get_package_progress_receiver(&self) -> &'static PackageProgressReceiver {
         self.package_progress
     }

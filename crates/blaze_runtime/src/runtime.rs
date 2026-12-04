@@ -447,6 +447,10 @@ impl BlazeRuntime {
         args: &[String],
     ) -> i32 {
         let mut sigint_handler: Option<InterruptSignalHandler> = None;
+        // PORT: Java's StarlarkThread always counts computation steps, and a server's java.log
+        // shows them: every command of a server counts (root's ruling of 2026-12-03; see
+        // blaze_starlark::semantics::set_count_computation_steps_by_default).
+        blaze_starlark::semantics::set_count_computation_steps_by_default(true);
         let result = (|| -> Result<i32, NewRuntimeError> {
             let rpc_server_ref: Arc<OnceLock<Arc<GrpcServerImpl>>> = Arc::new(OnceLock::new());
             let prepare_for_abrupt_shutdown: Arc<dyn Fn() + Send + Sync> = {

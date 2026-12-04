@@ -26,4 +26,6 @@ tempfile.workspace = true
 
 [dev-dependencies]
 blaze_buildtool = { path = "../blaze_buildtool" }
+blaze_vfs = { path = "../blaze_vfs" }
+blaze_cmdline = { path = "../blaze_cmdline" }
 serde_json.workspace = true

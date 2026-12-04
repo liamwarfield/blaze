@@ -78,6 +78,7 @@ fn run_as_child_if_requested() {
     match op.as_str() {
         "lock" => child_lock(&args),
         "client" => child_client(&args),
+        "client_with_daemonize" => child_client_with_daemonize(&args),
         other => panic!("unknown child op '{}'", other),
     }
 }
@@ -119,6 +120,75 @@ fn child_client(args: &[String]) -> ! {
     );
     let code = blaze_client::main(argv, &server, &test_archive());
     std::process::exit(code)
+}
+
+/// Child op "client_with_daemonize": as "client", with an install archive that has a stand-in
+/// `daemonize` ([`STAND_IN_DAEMONIZE`]), so that a client in a server mode
+/// (`BLAZE_SERVER_MODE`, set by the parent) starts a server process.
+fn child_client_with_daemonize(args: &[String]) -> ! {
+    let dir = &args[0];
+    assert!(change_directory(&join_path(dir, "workspace")));
+    let mut argv = vec![
+        "blaze".to_string(),
+        "--ignore_all_rc_files".to_string(),
+        format!("--output_user_root={}", join_path(dir, "root")),
+        format!("--output_base={}", join_path(dir, "output_base")),
+    ];
+    argv.extend(args[1..].iter().cloned());
+    let server = ProbeServer::new(
+        &output_base_lock_path(dir),
+        &install_base_lock_path(dir),
+        /* emit= */ true,
+        0,
+    );
+    let code = blaze_client::main(argv, &server, &test_archive_with_daemonize());
+    std::process::exit(code)
+}
+
+/// A shell stand-in for the install base's `daemonize` (src/main/tools/daemonize.c): with
+/// `-l <log> -p <pid file> [-a] [-c <cgroup>] [-s <wrapper>] -- <exe> <args>...` it starts the
+/// server in the background with its output in the log, writes its pid and exits 0. The
+/// client's socket (the server's liveness, `SocketBlazeServerStartup`) is inherited by the
+/// server.
+const STAND_IN_DAEMONIZE: &str = "#!/bin/sh
+    while [ $# -gt 0 ]; do
+    case \"$1\" in
+    -l) log=$2; shift 2;;
+    -p) pid=$2; shift 2;;
+    -c|-s) shift 2;;
+    -a) shift;;
+    --) shift; break;;
+    *) shift;;
+    esac
+    done
+    \"$@\" > \"$log\" 2>&1 < /dev/null &
+    echo $! > \"$pid\"
+";
+
+/// [`test_archive`] with [`STAND_IN_DAEMONIZE`] as `daemonize`.
+fn test_archive_with_daemonize() -> EmbeddedArchive {
+    let members: Vec<(&str, Vec<u8>)> = vec![
+        ("embedded_tools/jdk/bin/java", b"#!/bin/sh\n".to_vec()),
+        ("daemonize", STAND_IN_DAEMONIZE.as_bytes().to_vec()),
+        ("install_base_key", INSTALL_MD5.as_bytes().to_vec()),
+    ];
+    let encoder = zstd::stream::write::Encoder::new(Vec::new(), 3).unwrap();
+    let mut builder = tar::Builder::new(encoder);
+    for (path, data) in &members {
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Regular);
+        header.set_size(data.len() as u64);
+        header.set_mode(0o755);
+        builder.append_data(&mut header, *path, &data[..]).unwrap();
+    }
+    let data = builder.into_inner().unwrap().finish().unwrap();
+    EmbeddedArchive::new(
+        data,
+        members.iter().map(|(path, _)| path.to_string()).collect(),
+        INSTALL_MD5,
+        "test-label",
+        "A-server.jar",
+    )
 }
 
 /// A command that re-executes this test binary for `test_name` only, as a child with `op`.
@@ -1233,4 +1303,80 @@ fn client_rejects_host_jvm_args_trust_store() {
     );
     assert_eq!(Some(0), client.code, "{}", client.describe());
     assert_eq!(Some("info"), client.values(ARG).first().map(String::as_str));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Server startup timeout
+
+// Java: src/test/shell/integration/client_test.sh:573 test_local_startup_timeout
+// PORT: the Java test stalls the server with a JVM debug agent
+// (`--host_jvm_args=-agentlib:jdwp=...,suspend=y`), which Blaze's server ignores (it has no
+// JVM). Here the server never comes up because it is a stand-in: in the `jvm` server mode the
+// server executable is `<server_javabase>/bin/java`, a script that sleeps. The client gives up
+// after --local_startup_timeout_secs=1 (blaze.cc ConnectOrDie: "couldn't connect to server
+// (<pid>) after 1 seconds.", INTERNAL_ERROR).
+#[test]
+fn test_local_startup_timeout() {
+    run_as_child_if_requested();
+    let _serial = serial();
+    let dir = ClientDir::new();
+    let javabase = join_path(&dir.dir, "javabase");
+    std::fs::create_dir_all(join_path(&javabase, "bin")).unwrap();
+    let java = join_path(&javabase, "bin/java");
+    std::fs::write(&java, "#!/bin/sh\nexec sleep 30\n").unwrap();
+    std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let javabase_arg = format!("--server_javabase={javabase}");
+    let args = [
+        dir.dir.as_str(),
+        javabase_arg.as_str(),
+        "--local_startup_timeout_secs=1",
+        "info",
+    ];
+    let start = std::time::Instant::now();
+    let child = child_command("test_local_startup_timeout", "client_with_daemonize", &args)
+        .env("BLAZE_SERVER_MODE", "jvm")
+        .spawn()
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    let elapsed = start.elapsed();
+    let client = ChildOutput {
+        pid: 0,
+        code: output.status.code(),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    };
+    // The stalled server: stop it.
+    if let Ok(pid) = std::fs::read_to_string(dir.server_file("server.pid.txt")) {
+        if let Ok(pid) = pid.trim().parse::<i32>() {
+            // SAFETY: kill(2) of the stand-in server this test started.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+    }
+    assert_eq!(
+        Some(exit_code::INTERNAL_ERROR),
+        client.code,
+        "{}",
+        client.describe()
+    );
+    assert!(
+        client
+            .stderr
+            .contains("Starting local Bazel server (test-label) and connecting to it..."),
+        "{}",
+        client.describe()
+    );
+    assert!(
+        client
+            .stderr
+            .contains("FATAL: couldn't connect to server ("),
+        "{}",
+        client.describe()
+    );
+    assert!(
+        client.stderr.contains(") after 1 seconds.\n"),
+        "{}",
+        client.describe()
+    );
+    assert!(elapsed < std::time::Duration::from_secs(20), "{elapsed:?}");
 }

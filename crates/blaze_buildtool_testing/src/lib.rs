@@ -251,7 +251,7 @@ impl BuildIntegrationTestCase {
     /// it writes into the workspace; here `@bazel_tools` is the install base's. The shared
     /// repository cache, `--color=no` and `--curses=no` are added (no terminal).
     // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:655 BuildIntegrationTestCase.setupOptions
-    fn setup_options(&mut self) {
+    pub fn setup_options(&mut self) {
         self.reset_options();
         self.add_options(&[
             // Set visibility to public so that test cases don't have to bother with visibility
@@ -534,6 +534,26 @@ impl BuildIntegrationTestCase {
             .to_list()
             .as_ref()
             .clone()
+    }
+
+    /// `getGeneratingAction(artifact)`: `getActionGraph().getGeneratingAction(artifact)`, the
+    /// action at the artifact's generating action key in the value of its action lookup key
+    /// (also an `ActionTemplateExpansionKey`, for the outputs of an expanded template). `None`
+    /// when the graph has no such value.
+    ///
+    /// PORT: Java's action graph is the server's Skyframe graph; here it is the graph the last
+    /// command left for the next one ([`BuildIntegrationTestCase::get_kept_evaluator`]).
+    // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:707 BuildIntegrationTestCase.getGeneratingAction
+    pub fn get_generating_action(&self, artifact: &Artifact) -> Option<blaze_actions::ActionRef> {
+        let graph = self
+            .get_kept_evaluator()
+            .expect("the server kept no Skyframe graph");
+        let key = artifact.get_generating_action_key();
+        let actions = blaze_runtime::commands::print_action::owner_actions(
+            &*graph,
+            key.get_action_lookup_key(),
+        )?;
+        actions.get(key.get_action_index() as usize).cloned()
     }
 
     /// `directories.getExecRoot(workspaceName)`.

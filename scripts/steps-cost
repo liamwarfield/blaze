@@ -1,0 +1,60 @@
+#!/bin/bash
+# Measures the cost of compiling Java's computation steps (interpreter patch 0074) on loading.
+# usage: scripts/steps-cost <blaze binary> <outdir> [project...]
+#        scripts/steps-cost help
+# Projects: re2 (target //:re2), workerd (//src/workerd/server:workerd), workerd-query (loading
+# only: `query 'deps(//src/workerd/server:workerd)'` instead of build --nobuild, in the workerd
+# copy; workerd's analysis needs about 20G, see MEM); default re2 and workerd. Each runs in
+# a private rsync of the read-only checkout ~/.cache/blaze/corpus/<project> (minus .git, bazel-*)
+# at <outdir>/ws-<project>, output user root <outdir>/root-<project>. One warm-up
+# `build --nobuild` (fetches repositories, untimed), then alternately, 3 times each:
+#   off  shutdown; build --nobuild <target>
+#   on   shutdown; build --nobuild <target> --max_computation_steps=9223372036854775807
+# (a limit that is never reached, but turns counting on: StarlarkSemantics.counts_computation_steps).
+# Every command starts a new server, so each run loads every package and .bzl from scratch.
+# Prints and writes <outdir>/results.tsv: project, mode, run, wall seconds, exit code; and the
+# java.log record "Packages with most computation steps" of the last run of each mode (0 steps
+# when counting is off). Startup options --max_idle_secs=60; command
+# --repository_cache=~/.cache/blaze/repo-cache --lockfile_mode=off (build: --jobs=4 --symlink_prefix=/).
+# Runs under systemd-run --user (MemoryMax=$MEM, default 12G, in the agents' CPU slice).
+set -u
+if [ "${1:-}" = help ] || [ $# -lt 2 ]; then sed -n 2,19p "$0"; exit 0; fi
+bin=$(readlink -f "$1"); out=$(readlink -m "$2"); shift 2
+projects=("$@"); [ ${#projects[@]} -eq 0 ] && projects=(re2 workerd)
+mkdir -p "$out"
+exec systemd-run --user --collect --wait --pipe -q --expand-environment=no -p MemoryMax=${MEM:-12G} -p MemorySwapMax=0 \
+  /bin/bash -c '
+set -u
+bin=$1; out=$2; shift 2
+res=$out/results.tsv; printf "project\tmode\trun\tseconds\texit\n" > $res
+for p in "$@"; do
+  cmd=(build --nobuild); src=$p
+  case $p in
+    re2) target=//:re2 ;;
+    workerd) target=//src/workerd/server:workerd ;;
+    workerd-query) target="deps(//src/workerd/server:workerd)"; cmd=(query --output=label); src=workerd ;;
+    *) echo "unknown project $p"; exit 2 ;;
+  esac
+  ws=$out/ws-$p; root=$out/root-$p
+  rsync -a --delete --exclude=.git --exclude="bazel-*" $HOME/.cache/blaze/corpus/$src/ $ws/
+  cd $ws
+  b() { env -i HOME=$HOME PATH=/usr/bin:/bin USER=$USER $bin --nohome_rc --nosystem_rc --output_user_root=$root --max_idle_secs=60 "$@"; }
+  common=(--repository_cache=$HOME/.cache/blaze/repo-cache --lockfile_mode=off --color=no --curses=no)
+  [ "${cmd[0]}" = build ] && common+=(--jobs=4 --symlink_prefix=/)
+  b "${cmd[@]}" "${common[@]}" "$target" > $out/$p-warmup.log 2>&1; echo "$p warm-up exit $?"
+  for run in 1 2 3; do
+    for mode in off on; do
+      extra=(); [ $mode = on ] && extra=(--max_computation_steps=9223372036854775807)
+      b shutdown > /dev/null 2>&1
+      t0=$(date +%s.%N)
+      b "${cmd[@]}" "${common[@]}" "${extra[@]}" "$target" > $out/$p-$mode-$run.log 2>&1; rc=$?
+      t1=$(date +%s.%N)
+      secs=$(echo "$t1 - $t0" | bc)
+      printf "%s\t%s\t%s\t%.2f\t%s\n" $p $mode $run $secs $rc | tee -a $res
+      log=$(ls -t $root/*/java.log.* 2>/dev/null | head -1)
+      [ -n "$log" ] && grep -m1 -A3 "most computation steps" $log > $out/$p-$mode-steps.txt
+    done
+  done
+  b shutdown > /dev/null 2>&1
+done
+' steps-cost "$bin" "$out" "${projects[@]}"

@@ -37,6 +37,30 @@ pub fn register_debug_prints() {
         register_to_string::<FileValue>(file_value_to_string);
         register_to_string::<RepositoryDirectoryValue>(repository_directory_value_to_string);
         register_to_string::<ProjectFilesLookupValue>(project_files_lookup_value_to_string);
+        register_to_string::<crate::package_lookup::PackageLookupValue>(|v| {
+            identity_to_string(package_lookup_value_class(v), v)
+        });
+        register_to_string::<crate::directory_listing::DirectoryListingValue>(|v| {
+            use crate::directory_listing::DirectoryListingValue as D;
+            let class = match v {
+                D::Regular(_) => "com.google.devtools.build.lib.skyframe.DirectoryListingValue$RegularDirectoryListingValue",
+                D::DifferentRealPath { .. } => "com.google.devtools.build.lib.skyframe.DirectoryListingValue$DifferentRealPathDirectoryListingValue",
+            };
+            identity_to_string(class, v)
+        });
+        register_to_string::<crate::bzl_load::BzlLoadValue>(|v| {
+            identity_to_string("com.google.devtools.build.lib.skyframe.BzlLoadValue", v)
+        });
+        register_to_string::<crate::starlark_builtins::StarlarkBuiltinsValue>(|v| {
+            identity_to_string("com.google.devtools.build.lib.skyframe.StarlarkBuiltinsValue", v)
+        });
+        register_to_string::<crate::target_pattern_function::TargetPatternValue>(|v| {
+            identity_to_string("com.google.devtools.build.lib.skyframe.TargetPatternValue", v)
+        });
+        register_to_string::<crate::globs::GlobsValue>(globs_value_to_string);
+        register_to_string::<crate::repo_file::RepoPackageArgsValue>(|v| {
+            repo_package_args_value_to_string(v)
+        });
         register_to_string::<RepositoryMappingValue>(repository_mapping_value_to_string);
         register_to_string::<RepoFileValue>(repo_file_value_to_string);
         // The values of this crate's precomputed variables (`<BuildVariable ...>`).
@@ -619,4 +643,136 @@ mod starlark_semantics_tests {
 fn identity_hash_code(address: *const ()) -> u32 {
     let address = address as usize as u64;
     ((address >> 4) ^ (address >> 36)) as u32 & 0x7fff_ffff
+}
+
+/// `Object.toString()` of a value whose hash code is (or depends on) an identity hash code: the
+/// class name and [`identity_hash_code`]. PackageLookupValue's and DirectoryListingValue's own
+/// `hashCode()` mix in enum hash codes (`BuildFileName`, `Dirent.Type`), which are identity hash
+/// codes too; the oracle prints different hashes for the same values in two runs.
+// Java (JDK): java/lang/Object.java Object.toString
+fn identity_to_string<T>(class: &str, value: &T) -> String {
+    format!(
+        "{class}@{:x}",
+        identity_hash_code(value as *const T as *const ())
+    )
+}
+
+/// The Java class of a `PackageLookupValue`.
+// Java: com/google/devtools/build/lib/skyframe/PackageLookupValue.java:47 PackageLookupValue
+fn package_lookup_value_class(v: &crate::package_lookup::PackageLookupValue) -> &'static str {
+    use crate::package_lookup::PackageLookupValue as P;
+    match v {
+        P::Success { .. } => {
+            "com.google.devtools.build.lib.skyframe.PackageLookupValue$SuccessfulPackageLookupValue"
+        }
+        P::NoBuildFile => {
+            "com.google.devtools.build.lib.skyframe.PackageLookupValue$NoBuildFilePackageLookupValue"
+        }
+        P::InvalidName { .. } => {
+            "com.google.devtools.build.lib.skyframe.PackageLookupValue$InvalidNamePackageLookupValue"
+        }
+        P::IncorrectRepositoryReference { .. } => {
+            "com.google.devtools.build.lib.skyframe.PackageLookupValue$IncorrectRepositoryReferencePackageLookupValue"
+        }
+        P::DeletedPackage => {
+            "com.google.devtools.build.lib.skyframe.PackageLookupValue$DeletedPackageLookupValue"
+        }
+        P::NoRepository { .. } => {
+            "com.google.devtools.build.lib.skyframe.PackageLookupValue$NoRepositoryPackageLookupValue"
+        }
+    }
+}
+
+/// `Object.toString()` of a `GlobsValue`, which overrides `hashCode()`: `matches.hashCode()`,
+/// the sum of the matches' `PathFragment.hashCode()` (`normalizedPath.hashCode()`).
+// Java: com/google/devtools/build/lib/skyframe/GlobsValue.java:60 GlobsValue.hashCode
+// Java: com/google/devtools/build/lib/vfs/PathFragment.java:501 PathFragment.hashCode
+fn globs_value_to_string(v: &crate::globs::GlobsValue) -> String {
+    let hash = v
+        .get_matches()
+        .iter()
+        .map(|p| {
+            blaze_query_engine::java_concurrent_hash_map::java_internal_string_hash_code(
+                p.get_path_string(),
+            )
+        })
+        .fold(0i32, i32::wrapping_add);
+    format!(
+        "com.google.devtools.build.lib.skyframe.GlobsValue@{:x}",
+        hash as u32
+    )
+}
+
+/// `Object.toString()` of a `RepoPackageArgsValue`, which overrides `hashCode()`:
+/// `packageArgs.hashCode()`, `PackageArgs`' AutoValue hash. A default visibility
+/// (`RuleVisibility.hashCode` hashes `getClass()`) or a license with types (an `EnumSet`'s hash
+/// sums the enum constants') makes Java's hash an identity hash code; the value then prints
+/// [`identity_hash_code`].
+// Java: com/google/devtools/build/lib/skyframe/RepoPackageArgsFunction.java:52 RepoPackageArgsValue.hashCode
+// Java: com/google/devtools/build/lib/packages/PackageArgs.java:36 PackageArgs
+fn repo_package_args_value_to_string(v: &crate::repo_file::RepoPackageArgsValue) -> String {
+    use blaze_query_engine::java_concurrent_hash_map::{
+        JavaHashCode, java_internal_string_hash_code,
+    };
+    const CLASS: &str =
+        "com.google.devtools.build.lib.skyframe.RepoPackageArgsFunction$RepoPackageArgsValue";
+    let args = v.get_package_args();
+    if args.default_visibility().is_some()
+        || args
+            .license()
+            .is_some_and(|l| !l.get_license_types().is_empty())
+    {
+        return identity_to_string(CLASS, v);
+    }
+    let string = |s: &str| java_internal_string_hash_code(s);
+    // Set.hashCode(): the sum; List.hashCode(): 31 * h + e from 1.
+    let label_set = |labels: &indexmap::IndexSet<blaze_cmdline::Label>| {
+        labels
+            .iter()
+            .map(|l| l.java_hash_code())
+            .fold(0i32, i32::wrapping_add)
+    };
+    let label_list = |labels: &[blaze_cmdline::Label]| {
+        labels.iter().fold(1i32, |h, l| {
+            h.wrapping_mul(31).wrapping_add(l.java_hash_code())
+        })
+    };
+    let string_set = |set: &std::collections::BTreeSet<String>| {
+        set.iter().map(|s| string(s)).fold(0i32, i32::wrapping_add)
+    };
+    // FeatureSet is a record: 31 * result + component hash, from 0.
+    let features = args.features();
+    let features_hash = string_set(&features.on)
+        .wrapping_mul(31)
+        .wrapping_add(string_set(&features.off));
+    // License.hashCode(): licenseTypes.hashCode() * 43 + exceptions.hashCode() (no types here).
+    let license_hash = args.license().map_or(0, |l| {
+        l.get_exceptions()
+            .iter()
+            .map(|e| e.java_hash_code())
+            .fold(0i32, i32::wrapping_add)
+    });
+    let fields = [
+        0, // defaultVisibility: null (see above)
+        args.default_test_only()
+            .map_or(0, |b| if b { 1231 } else { 1237 }),
+        args.default_deprecation().map_or(0, string),
+        features_hash,
+        license_hash,
+        args.default_compatible_with().map_or(0, label_set),
+        args.default_restricted_to().map_or(0, label_set),
+        args.default_package_metadata().map_or(0, label_list),
+        args.transitive_visibility()
+            .map_or(0, |l| l.java_hash_code()),
+        if args.is_default_hdrs_check_set() {
+            string(args.get_default_hdrs_check())
+        } else {
+            0
+        },
+    ];
+    // AutoValue: h = 1; then h *= 1000003; h ^= field.
+    let hash = fields
+        .into_iter()
+        .fold(1i32, |h, f| h.wrapping_mul(1_000_003) ^ f);
+    format!("{CLASS}@{:x}", hash as u32)
 }

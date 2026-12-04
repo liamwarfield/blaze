@@ -66,11 +66,14 @@ impl FileLoader for LoadMap {
     fn load(&self, path: &str) -> starlark::Result<FrozenModule> {
         // With the debugger, the names its statements bound in the module this command
         // (`debug::module_for_load`).
-        self.modules.get(path).map(crate::debug::module_for_load).ok_or_else(|| {
-            // Callers resolve every load first; reaching this is a Blaze bug.
-            starlark::Error::new_other(anyhow::anyhow!(
-                "internal error: load '{path}' was not resolved before evaluation"
-            ))
-        })
+        self.modules
+            .get(path)
+            .map(crate::debug::module_for_load)
+            .ok_or_else(|| {
+                // Callers resolve every load first; reaching this is a Blaze bug.
+                starlark::Error::new_other(anyhow::anyhow!(
+                    "internal error: load '{path}' was not resolved before evaluation"
+                ))
+            })
     }
 }

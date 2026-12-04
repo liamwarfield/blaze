@@ -50,7 +50,7 @@ pub enum RuleConfiguredTargetBuildError {
 
 /// A marker provider of targets analyzed under `evaluatingForAnalysisTest` (Java
 /// `RuleConfiguredTargetBuilder.TransitiveLabelsInfo`).
-// Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:668 RuleConfiguredTargetBuilder.TransitiveLabelsInfo
+// Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:675 RuleConfiguredTargetBuilder.TransitiveLabelsInfo
 #[derive(Clone, Debug)]
 pub struct TransitiveLabelsInfo {
     labels: NestedSet<blaze_cmdline::Label>,
@@ -76,7 +76,7 @@ impl TransitiveInfoProvider for TransitiveLabelsInfo {
 ///
 /// This is used to tell Bazel which `TransitiveInfoProvider`s are produced by the analysis of a
 /// configured target. For more information about analysis, see `RuleConfiguredTargetFactory`.
-// Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:84 RuleConfiguredTargetBuilder
+// Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:75 RuleConfiguredTargetBuilder
 pub struct RuleConfiguredTargetBuilder<'a> {
     rule_context: &'a RuleContext,
     providers_builder: TransitiveInfoProviderMapBuilder,
@@ -89,7 +89,7 @@ pub struct RuleConfiguredTargetBuilder<'a> {
 }
 
 impl<'a> RuleConfiguredTargetBuilder<'a> {
-    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:99 RuleConfiguredTargetBuilder.<init>
+    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:90 RuleConfiguredTargetBuilder.<init>
     pub fn new(rule_context: &'a RuleContext) -> RuleConfiguredTargetBuilder<'a> {
         RuleConfiguredTargetBuilder {
             rule_context,
@@ -104,7 +104,7 @@ impl<'a> RuleConfiguredTargetBuilder<'a> {
 
     /// Constructs the RuleConfiguredTarget instance based on the values set for this Builder.
     /// Returns `Ok(None)` if there were rule errors reported.
-    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:108 RuleConfiguredTargetBuilder.build
+    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:99 RuleConfiguredTargetBuilder.build
     pub fn build(mut self) -> Result<Option<ConfiguredTarget>, RuleConfiguredTargetBuildError> {
         let rule_context = self.rule_context;
         let configuration = rule_context.get_configuration().clone();
@@ -337,7 +337,7 @@ impl<'a> RuleConfiguredTargetBuilder<'a> {
             }
         }
 
-        // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:286 RuleConfiguredTargetBuilder.build
+        // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:99 RuleConfiguredTargetBuilder.build
         if let Some(conflict_finder) = rule_context.get_conflict_finder() {
             for action in &actions {
                 conflict_finder
@@ -357,12 +357,12 @@ impl<'a> RuleConfiguredTargetBuilder<'a> {
         ))))
     }
 
-    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:297 RuleConfiguredTargetBuilder.propagateValidationActionOutputGroup
+    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:294 RuleConfiguredTargetBuilder.propagateValidationActionOutputGroup
     fn propagate_validation_action_output_group(&self) -> bool {
         !self.rule_context.get_rule().is_analysis_test()
     }
 
-    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:301 RuleConfiguredTargetBuilder.handleAllowlistChecker
+    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:110 RuleConfiguredTargetBuilder.handleAllowlistChecker
     fn handle_allowlist_checker(
         &self,
         allowlist_checker: &blaze_packages::rule_class::AllowlistChecker,
@@ -394,7 +394,7 @@ impl<'a> RuleConfiguredTargetBuilder<'a> {
     }
 
     // TODO(blaze-team): Simplify the conditional logic and make it easier to understand.
-    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:333 RuleConfiguredTargetBuilder.maybeAddRequiredConfigFragmentsProvider
+    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:143 RuleConfiguredTargetBuilder.maybeAddRequiredConfigFragmentsProvider
     fn maybe_add_required_config_fragments_provider(&mut self) {
         if self
             .rule_context
@@ -409,7 +409,7 @@ impl<'a> RuleConfiguredTargetBuilder<'a> {
         }
     }
 
-    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:341 RuleConfiguredTargetBuilder.transitiveLabels
+    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:228 RuleConfiguredTargetBuilder.transitiveLabels
     fn transitive_labels(&self) -> NestedSet<blaze_cmdline::Label> {
         let mut nested_set_builder = NestedSetBuilder::stable_order();
         let attributes = self.rule_context.attributes();
@@ -431,7 +431,7 @@ impl<'a> RuleConfiguredTargetBuilder<'a> {
         nested_set_builder.build()
     }
 
-    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:359 RuleConfiguredTargetBuilder.propagateTransitiveValidationOutputGroups
+    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:176 RuleConfiguredTargetBuilder.propagateTransitiveValidationOutputGroups
     fn propagate_transitive_validation_output_groups(&mut self) {
         if self
             .output_group_builders
@@ -482,7 +482,7 @@ impl<'a> RuleConfiguredTargetBuilder<'a> {
 
     /// Collects the validation output groups of direct dependencies (excluding tools and
     /// implicit dependencies).
-    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:385 RuleConfiguredTargetBuilder.collectTransitiveValidationOutputGroups
+    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:383 RuleConfiguredTargetBuilder.collectTransitiveValidationOutputGroups
     pub fn collect_transitive_validation_output_groups(
         rule_context: &RuleContext,
         include_attribute: &dyn Fn(&str) -> bool,
@@ -518,7 +518,7 @@ impl<'a> RuleConfiguredTargetBuilder<'a> {
         }
     }
 
-    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:412 RuleConfiguredTargetBuilder.buildFilesToRun
+    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:152 RuleConfiguredTargetBuilder.buildFilesToRun
     fn build_files_to_run(
         &self,
         runfiles_trees: &NestedSet<Artifact>,
@@ -554,6 +554,8 @@ impl<'a> RuleConfiguredTargetBuilder<'a> {
         }
         // PORT: `ruleContext.getRuleClassProvider().getConstraintSemantics()` is always
         // RuleContextConstraintSemantics in Bazel.
+        // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:371 ConfiguredRuleClassProvider.Builder.setConstraintSemantics
+        // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:862 ConfiguredRuleClassProvider.getConstraintSemantics
         let supported_environments =
             RuleContextConstraintSemantics::get_supported_environments(self.rule_context);
         if let Some(supported_environments) = supported_environments {
@@ -573,7 +575,7 @@ impl<'a> RuleConfiguredTargetBuilder<'a> {
         }
     }
 
-    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:445 RuleConfiguredTargetBuilder.initializeTestProvider
+    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:195 RuleConfiguredTargetBuilder.initializeTestProvider
     fn initialize_test_provider(
         &self,
         files_to_run_provider: &Arc<FilesToRunProvider>,
@@ -616,7 +618,7 @@ impl<'a> RuleConfiguredTargetBuilder<'a> {
     }
 
     /// Adds a native provider keyed by its class.
-    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:494 RuleConfiguredTargetBuilder.addProvider
+    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:135 RuleConfiguredTargetBuilder.addProvider
     pub fn add_provider<P: TransitiveInfoProvider>(&mut self, provider: P) -> &mut Self {
         self.providers_builder.add_native(provider);
         self
@@ -629,7 +631,7 @@ impl<'a> RuleConfiguredTargetBuilder<'a> {
     }
 
     /// Add multiple providers with given values.
-    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:507 RuleConfiguredTargetBuilder.addProviders
+    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:528 RuleConfiguredTargetBuilder.addProviders
     pub fn add_providers(
         &mut self,
         providers: &crate::provider_map::TransitiveInfoProviderMap,
@@ -641,7 +643,7 @@ impl<'a> RuleConfiguredTargetBuilder<'a> {
     /// Adds a "declared provider" defined in Starlark to the rule. Use this method for declared
     /// providers defined in Starlark. `OutputGroupInfo` is merged into the builder's output
     /// groups.
-    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:519 RuleConfiguredTargetBuilder.addStarlarkDeclaredProvider
+    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:543 RuleConfiguredTargetBuilder.addStarlarkDeclaredProvider
     pub fn add_starlark_declared_provider(&mut self, provider: OwnedFrozenValue) -> &mut Self {
         let key = info_provider_key(provider.value()).unwrap_or_else(|| {
             panic!(
@@ -664,7 +666,7 @@ impl<'a> RuleConfiguredTargetBuilder<'a> {
     }
 
     /// Adds "declared providers" defined in native code to the rule.
-    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:537 RuleConfiguredTargetBuilder.addNativeDeclaredProviders
+    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:565 RuleConfiguredTargetBuilder.addNativeDeclaredProviders
     pub fn add_native_declared_providers(
         &mut self,
         providers: impl IntoIterator<Item = OwnedFrozenValue>,
@@ -676,13 +678,13 @@ impl<'a> RuleConfiguredTargetBuilder<'a> {
     }
 
     /// Adds a "declared provider" defined in native code to the rule.
-    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:548 RuleConfiguredTargetBuilder.addNativeDeclaredProvider
+    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:185 RuleConfiguredTargetBuilder.addNativeDeclaredProvider
     pub fn add_native_declared_provider(&mut self, provider: OwnedFrozenValue) -> &mut Self {
         self.providers_builder.put_info(provider);
         self
     }
 
-    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:555 RuleConfiguredTargetBuilder.containsProviderKey
+    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:590 RuleConfiguredTargetBuilder.containsProviderKey
     pub fn contains_provider_key(
         &self,
         provider_key: &blaze_packages::rule_class::ProviderKey,
@@ -690,14 +692,14 @@ impl<'a> RuleConfiguredTargetBuilder<'a> {
         self.providers_builder.contains_info(provider_key)
     }
 
-    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:559 RuleConfiguredTargetBuilder.containsLegacyKey
+    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:598 RuleConfiguredTargetBuilder.containsLegacyKey
     pub fn contains_legacy_key(&self, legacy_id: &str) -> bool {
         self.providers_builder
             .contains(&ProviderMapKey::Legacy(legacy_id.to_owned()))
     }
 
     /// Add a Starlark transitive info. The provider value must be safe.
-    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:566 RuleConfiguredTargetBuilder.addStarlarkTransitiveInfo
+    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:604 RuleConfiguredTargetBuilder.addStarlarkTransitiveInfo
     pub fn add_starlark_transitive_info(
         &mut self,
         name: &str,
@@ -708,7 +710,7 @@ impl<'a> RuleConfiguredTargetBuilder<'a> {
     }
 
     /// Set the runfiles support for executable targets.
-    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:573 RuleConfiguredTargetBuilder.setRunfilesSupport
+    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:611 RuleConfiguredTargetBuilder.setRunfilesSupport
     pub fn set_runfiles_support(
         &mut self,
         runfiles_support: Option<Arc<RunfilesSupport>>,
@@ -719,7 +721,7 @@ impl<'a> RuleConfiguredTargetBuilder<'a> {
         self
     }
 
-    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:581 RuleConfiguredTargetBuilder.addTestActionTools
+    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:619 RuleConfiguredTargetBuilder.addTestActionTools
     pub fn add_test_action_tools(&mut self, tools: &[Artifact]) -> &mut Self {
         self.additional_test_action_tools
             .extend(tools.iter().cloned());
@@ -727,13 +729,13 @@ impl<'a> RuleConfiguredTargetBuilder<'a> {
     }
 
     /// Set the files to build.
-    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:588 RuleConfiguredTargetBuilder.setFilesToBuild
+    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:626 RuleConfiguredTargetBuilder.setFilesToBuild
     pub fn set_files_to_build(&mut self, files_to_build: NestedSet<Artifact>) -> &mut Self {
         self.files_to_build = files_to_build;
         self
     }
 
-    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:593 RuleConfiguredTargetBuilder.getOutputGroupBuilder
+    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:631 RuleConfiguredTargetBuilder.getOutputGroupBuilder
     fn get_output_group_builder(&mut self, name: &str) -> &mut NestedSetBuilder<Artifact> {
         self.output_group_builders
             .entry(name.to_owned())
@@ -741,7 +743,7 @@ impl<'a> RuleConfiguredTargetBuilder<'a> {
     }
 
     /// Adds a set of files to an output group.
-    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:606 RuleConfiguredTargetBuilder.addOutputGroup
+    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:158 RuleConfiguredTargetBuilder.addOutputGroup
     pub fn add_output_group(&mut self, name: &str, artifacts: &NestedSet<Artifact>) -> &mut Self {
         self.get_output_group_builder(name)
             .add_transitive(artifacts);
@@ -749,14 +751,14 @@ impl<'a> RuleConfiguredTargetBuilder<'a> {
     }
 
     /// Adds a file to an output group.
-    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:613 RuleConfiguredTargetBuilder.addOutputGroup
+    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:158 RuleConfiguredTargetBuilder.addOutputGroup
     pub fn add_output_group_artifact(&mut self, name: &str, artifact: Artifact) -> &mut Self {
         self.get_output_group_builder(name).add(artifact);
         self
     }
 
     /// Adds multiple output groups.
-    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:620 RuleConfiguredTargetBuilder.addOutputGroups
+    // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:658 RuleConfiguredTargetBuilder.addOutputGroups
     pub fn add_output_groups(
         &mut self,
         groups: &indexmap::IndexMap<String, NestedSet<Artifact>>,
@@ -837,7 +839,7 @@ pub mod allowlist {
         )
     }
 
-    // Java: com/google/devtools/build/lib/analysis/Allowlist.java:99 Allowlist.fetchPackageSpecificationProvider
+    // Java: com/google/devtools/build/lib/analysis/Allowlist.java:90 Allowlist.fetchPackageSpecificationProvider
     pub fn fetch_package_specification_provider(
         rule_context: &RuleContext,
         allowlist_name: &str,
@@ -847,7 +849,7 @@ pub mod allowlist {
         )
     }
 
-    // Java: com/google/devtools/build/lib/analysis/Allowlist.java:108 Allowlist.fetchPackageSpecificationProviderOrNull
+    // Java: com/google/devtools/build/lib/analysis/Allowlist.java:103 Allowlist.fetchPackageSpecificationProviderOrNull
     pub fn fetch_package_specification_provider_or_null(
         rule_context: &RuleContext,
         allowlist_name: &str,
@@ -873,7 +875,7 @@ pub mod allowlist {
         None
     }
 
-    // Java: com/google/devtools/build/lib/analysis/Allowlist.java:136 Allowlist.getAttributeNameFromAllowlistName
+    // Java: com/google/devtools/build/lib/analysis/Allowlist.java:50 Allowlist.getAttributeNameFromAllowlistName
     fn get_attribute_name_from_allowlist_name(allowlist_name: &str) -> [String; 2] {
         [
             format!("$whitelist_{allowlist_name}"),

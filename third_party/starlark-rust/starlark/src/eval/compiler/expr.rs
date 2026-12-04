@@ -1338,6 +1338,8 @@ impl<'v, 'a, 'e> Compiler<'v, 'a, 'e, '_> {
                     star: None, // BLAZE PATCH 0061
                     star_star: None, // BLAZE PATCH 0061
                     positional_only: true, // BLAZE PATCH 0061
+                    // The first `(` after the called expression (comments skipped).
+                    lparen: self.java_token(left.span.end(), expr.span.end(), "("), // BLAZE PATCH 0085
                 }; // BLAZE PATCH 0061
                 for a in args.args.iter() { // BLAZE PATCH 0061
                     let at = |n: u32| { // BLAZE PATCH 0061
@@ -1381,15 +1383,6 @@ impl<'v, 'a, 'e> Compiler<'v, 'a, 'e, '_> {
                 let (array, index0, index1) = &**array_index0_index1;
                 let array = self.expr(array)?;
                 let index0 = self.expr(index0)?;
-                // BLAZE PATCH 0074: Java's key `a, b` is a tuple expression: its step comes
-                // right before its first element's.
-                let index0 = match index0.node { // BLAZE PATCH 0074
-                    ExprCompiled::Steps(n, inner) => IrSpanned { // BLAZE PATCH 0074
-                        span: index0.span, // BLAZE PATCH 0074
-                        node: ExprCompiled::Steps(n + 1, inner), // BLAZE PATCH 0074
-                    }, // BLAZE PATCH 0074
-                    node => IrSpanned { span: index0.span, node }, // BLAZE PATCH 0074
-                }; // BLAZE PATCH 0074
                 let index1 = self.expr(index1)?;
                 ExprCompiled::index2(array, index0, index1)
             }

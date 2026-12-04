@@ -45,7 +45,7 @@ use crate::actions::parameter_file::ParameterFileType;
 use crate::actions::single_string_arg_formatter;
 
 use super::starlark_custom_command_line::{self, ArgValue, VectorArgBuilder};
-use super::starlark_file::StarlarkFile;
+use super::starlark_file::{StarlarkFile, StarlarkFileRoot};
 
 fn err(msg: impl Into<String>) -> starlark::Error {
     let msg: String = msg.into();
@@ -353,8 +353,6 @@ impl<'v> AllocValue<'v> for MutableArgs<'v> {
     }
 }
 
-// PORT: Java `Args.debugPrint` (used by `print(args)`) expands the command line; starlark-rust
-// has no separate debug-print hook (`print` uses `str`), so `print(args)` shows the repr.
 #[starlark_value(type = "Args")]
 impl<'v> StarlarkValue<'v> for MutableArgs<'v> {
     fn get_methods() -> Option<&'static Methods> {
@@ -365,6 +363,11 @@ impl<'v> StarlarkValue<'v> for MutableArgs<'v> {
     // Java: com/google/devtools/build/lib/analysis/starlark/Args.java:68 Args.repr
     fn collect_repr(&self, collector: &mut String) {
         collector.push_str(ARGS_REPR);
+    }
+
+    // Java: com/google/devtools/build/lib/analysis/starlark/Args.java:73 Args.debugPrint
+    fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
+        demand.provide_value(blaze_starlark::printer::DebugPrintFn(args_debug_print));
     }
 }
 
@@ -379,6 +382,11 @@ impl<'v> StarlarkValue<'v> for FrozenMutableArgs {
 
     fn collect_repr(&self, collector: &mut String) {
         collector.push_str(ARGS_REPR);
+    }
+
+    // Java: com/google/devtools/build/lib/analysis/starlark/Args.java:73 Args.debugPrint
+    fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
+        demand.provide_value(blaze_starlark::printer::DebugPrintFn(args_debug_print));
     }
 }
 
@@ -620,63 +628,191 @@ impl FrozenMutableArgs {
         main_repo_mapping_supplier: &mut dyn FnMut() -> RepositoryMapping,
     ) -> CommandLineRef {
         let state = &self.state;
-        let to_arg_value = |v: FrozenValue| ArgValue::from_frozen_value(owner, v.to_value());
-        let mut builder =
-            starlark_custom_command_line::Builder::new(state.starlark_semantics.clone());
-        for item in &state.items {
-            match item {
-                ArgsItem::RecordArgStart => {
-                    builder.record_arg_start();
-                }
-                ArgsItem::Add(v) => {
-                    builder.add(to_arg_value(*v));
-                }
-                ArgsItem::AddString(s) => {
-                    builder.add(s.clone());
-                }
-                ArgsItem::AddFormatted(v, format) => {
-                    builder.add_formatted(to_arg_value(*v), format.clone());
-                }
-                ArgsItem::AddVector(vector) => {
-                    let vector_arg = match &vector.values {
-                        VectorValues::List(values) => VectorArgBuilder::from_list(
-                            values.iter().map(|v| to_arg_value(*v)).collect(),
-                        ),
-                        VectorValues::Depset {
-                            depset,
-                            element_type,
-                        } => {
-                            let d = Depset::from_value(depset.to_value()).expect("depset");
-                            let nested_set = d
-                                .to_nested_set(&mut |v: Value| -> starlark::Result<ArgValue> {
-                                    Ok(ArgValue::from_frozen_value(owner, v))
-                                })
-                                .expect("depset elements are hashable");
-                            VectorArgBuilder::from_nested_set(nested_set, element_type)
-                        }
-                    };
-                    let vector_arg = vector_arg
-                        .set_location(vector.location.clone())
-                        .set_arg_name_opt(vector.arg_name.clone())
-                        .set_expand_directories(vector.expand_directories)
-                        .set_format_each_opt(vector.format_each.clone())
-                        .set_before_each_opt(vector.before_each.clone())
-                        .set_join_with_opt(vector.join_with.clone())
-                        .set_format_joined_opt(vector.format_joined.clone())
-                        .omit_if_empty(vector.omit_if_empty)
-                        .uniquify(vector.uniquify)
-                        .set_terminate_with_opt(vector.terminate_with.clone())
-                        .set_map_each_opt(vector.map_each.map(|f| owner.map(|_| f)));
-                    builder.add_vector_arg(vector_arg);
-                }
-            }
-        }
         let main_repo_mapping = if state.may_stringify_external_label {
             Some(main_repo_mapping_supplier())
         } else {
             None
         };
-        builder.build(state.flag_per_line, main_repo_mapping)
+        build_command_line(
+            state,
+            &|v: &FrozenValue| v.to_value(),
+            &|v: Value| ArgValue::from_frozen_value(owner, v),
+            &|f: &FrozenValue| owner.map(|_| *f),
+            main_repo_mapping,
+        )
+    }
+}
+
+/// `MutableArgs.build` over the recorded calls of `state`: `to_value` reads a recorded value,
+/// `to_arg_value` makes it a command line value, `map_each` makes a `map_each` function callable
+/// from the command line.
+// Java: com/google/devtools/build/lib/analysis/starlark/Args.java:602 MutableArgs.build
+fn build_command_line<'v, V>(
+    state: &ArgsState<V>,
+    to_value: &dyn Fn(&V) -> Value<'v>,
+    to_arg_value: &dyn Fn(Value<'v>) -> ArgValue,
+    map_each: &dyn Fn(&V) -> OwnedFrozenValue,
+    main_repo_mapping: Option<RepositoryMapping>,
+) -> CommandLineRef {
+    let mut builder = starlark_custom_command_line::Builder::new(state.starlark_semantics.clone());
+    for item in &state.items {
+        match item {
+            ArgsItem::RecordArgStart => {
+                builder.record_arg_start();
+            }
+            ArgsItem::Add(v) => {
+                builder.add(to_arg_value(to_value(v)));
+            }
+            ArgsItem::AddString(s) => {
+                builder.add(s.clone());
+            }
+            ArgsItem::AddFormatted(v, format) => {
+                builder.add_formatted(to_arg_value(to_value(v)), format.clone());
+            }
+            ArgsItem::AddVector(vector) => {
+                let vector_arg = match &vector.values {
+                    VectorValues::List(values) => VectorArgBuilder::from_list(
+                        values.iter().map(|v| to_arg_value(to_value(v))).collect(),
+                    ),
+                    VectorValues::Depset {
+                        depset,
+                        element_type,
+                    } => {
+                        let d = Depset::from_value(to_value(depset)).expect("depset");
+                        let nested_set = d
+                            .to_nested_set(&mut |v: Value<'v>| -> starlark::Result<ArgValue> {
+                                Ok(to_arg_value(v))
+                            })
+                            .expect("depset elements are hashable");
+                        VectorArgBuilder::from_nested_set(nested_set, element_type)
+                    }
+                };
+                let vector_arg = vector_arg
+                    .set_location(vector.location.clone())
+                    .set_arg_name_opt(vector.arg_name.clone())
+                    .set_expand_directories(vector.expand_directories)
+                    .set_format_each_opt(vector.format_each.clone())
+                    .set_before_each_opt(vector.before_each.clone())
+                    .set_join_with_opt(vector.join_with.clone())
+                    .set_format_joined_opt(vector.format_joined.clone())
+                    .omit_if_empty(vector.omit_if_empty)
+                    .uniquify(vector.uniquify)
+                    .set_terminate_with_opt(vector.terminate_with.clone())
+                    .set_map_each_opt(vector.map_each.as_ref().map(map_each));
+                builder.add_vector_arg(vector_arg);
+            }
+        }
+    }
+    builder.build(state.flag_per_line, main_repo_mapping)
+}
+
+/// Java `Args.debugPrint` (what `print()` shows): the arguments of the command line built with a
+/// main repo mapping supplier that returns null, joined by spaces.
+///
+/// PORT: Java builds the command line of the mutable Args as it stands. Blaze's command line holds
+/// frozen values: strings, `File`s, labels and roots are taken as they are; a frozen value (an
+/// int, a bool, a value of a loaded module, and every `map_each` function that is a top-level
+/// `def` of a loaded .bzl) is handed over with the printing thread keeping its heap alive; any
+/// other value by its Java `toString` (which is what the command line expands it to), which is
+/// exact unless a `map_each` function receives it. That last case (an unfrozen non-string value,
+/// or an unfrozen `allow_closure` function, given to `map_each` before the Args is frozen) is not
+/// ported.
+// Java: com/google/devtools/build/lib/analysis/starlark/Args.java:73 Args.debugPrint
+fn args_debug_print<'v>(v: Value<'v>, _heap: Heap<'v>) -> String {
+    /// A frozen value of a heap the printing thread keeps alive, as the command line's owned
+    /// value.
+    fn borrowed_frozen(fv: FrozenValue) -> OwnedFrozenValue {
+        // SAFETY: `fv` is reachable from the printing thread, whose heap keeps `fv`'s heap alive
+        // until the call ends; the command line built here does not outlive the call.
+        unsafe { OwnedFrozenValue::new(starlark::values::FrozenHeap::new().into_ref(), fv) }
+    }
+    /// Whether `v` reaches the command line as itself (not only as its `toString`).
+    fn converted_exactly(v: Value) -> bool {
+        v.unpack_str().is_some()
+            || v.downcast_ref::<StarlarkFile>().is_some()
+            || v.downcast_ref::<LabelValue>().is_some()
+            || v.downcast_ref::<StarlarkFileRoot>().is_some()
+            || v.unpack_frozen().is_some()
+    }
+    let command_line = if let Some(a) = v.downcast_ref::<MutableArgs>() {
+        let state = a.state.borrow();
+        for item in &state.items {
+            let ArgsItem::AddVector(vector) = item else {
+                continue;
+            };
+            if vector.map_each.is_none() {
+                continue;
+            }
+            let elements: Vec<Value<'v>> = match &vector.values {
+                VectorValues::List(values) => values.clone(),
+                VectorValues::Depset { depset, .. } => Depset::from_value(*depset)
+                    .expect("depset")
+                    .to_list()
+                    .unwrap_or_default(),
+            };
+            if let Some(e) = elements.iter().find(|e| !converted_exactly(**e)) {
+                blaze_util::unported!(
+                    "Args.debugPrint",
+                    "print() of an Args object whose map_each receives an unfrozen {} before the \
+                     Args is frozen",
+                    e.get_type()
+                );
+            }
+        }
+        build_command_line(
+            &state,
+            &|v: &Value<'v>| *v,
+            &|v: Value<'v>| {
+                if let Some(s) = v.unpack_str() {
+                    ArgValue::String(s.to_owned())
+                } else if let Some(f) = v.downcast_ref::<StarlarkFile>() {
+                    ArgValue::Artifact(f.0.clone())
+                } else if let Some(l) = v.downcast_ref::<LabelValue>() {
+                    ArgValue::Label(l.0.clone())
+                } else if let Some(r) = v.downcast_ref::<StarlarkFileRoot>() {
+                    ArgValue::FileRoot(r.0.clone())
+                } else if let Some(fv) = v.unpack_frozen() {
+                    ArgValue::Starlark(starlark_custom_command_line::StarlarkObject::new(
+                        borrowed_frozen(fv),
+                    ))
+                } else {
+                    ArgValue::String(starlark_custom_command_line::java_to_string(v))
+                }
+            },
+            &|f: &Value<'v>| match f.unpack_frozen() {
+                Some(fv) => borrowed_frozen(fv),
+                None => blaze_util::unported!(
+                    "Args.debugPrint",
+                    "print() of an Args object with an unfrozen map_each function ({}) before \
+                     the Args is frozen",
+                    f.get_type()
+                ),
+            },
+            None,
+        )
+    } else if let Some(a) = v.downcast_ref::<FrozenMutableArgs>() {
+        // The frozen values outlive this call: `v` is on a heap the printing thread holds.
+        let owner = v.unpack_frozen().map(|fv| {
+            // SAFETY: the frozen value is kept alive by the heap of the thread that prints it,
+            // and the command line does not outlive this call.
+            unsafe { OwnedFrozenValue::new(starlark::values::FrozenHeap::new().into_ref(), fv) }
+        });
+        let owner = owner.expect("a FrozenMutableArgs is a frozen value");
+        build_command_line(
+            &a.state,
+            &|v: &FrozenValue| v.to_value(),
+            &|v: Value| ArgValue::from_frozen_value(&owner, v),
+            &|f: &FrozenValue| owner.map(|_| *f),
+            None,
+        )
+    } else if let Some(a) = v.downcast_ref::<RegisteredArgs>() {
+        a.build()
+    } else {
+        unreachable!("args_debug_print of a non-Args value")
+    };
+    match command_line.arguments() {
+        Ok(arguments) => arguments.join(" "),
+        Err(e) => format!("Cannot expand command line: {e}"),
     }
 }
 
@@ -721,6 +857,11 @@ impl<'v> StarlarkValue<'v> for RegisteredArgs {
 
     fn collect_repr(&self, collector: &mut String) {
         collector.push_str(ARGS_REPR);
+    }
+
+    // Java: com/google/devtools/build/lib/analysis/starlark/Args.java:73 Args.debugPrint
+    fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
+        demand.provide_value(blaze_starlark::printer::DebugPrintFn(args_debug_print));
     }
 }
 

@@ -52,6 +52,8 @@ pub struct SingleBuildFileCache {
 impl SingleBuildFileCache {
     /// `new SingleBuildFileCache(cwd, relativeOutputPath, fs, xattrProvider)`: `exec_root` is
     /// `fs.getPath(cwd)`.
+    ///
+    /// PORT: no `xattrProvider` parameter: the `XattrProvider` is Java's syscall cache, whose `getFastDigest` is `XattrProvider`'s default, the path's own fast digest (`DefaultSyscallCache` and `SingleFileSystemSyscallCache` do not override it; see `blaze_vfs::syscall_cache`), which is what the file system gives here.
     // Java: com/google/devtools/build/lib/exec/SingleBuildFileCache.java:62 SingleBuildFileCache.<init>
     pub fn new(exec_root: Path, relative_output_path: PathFragment) -> SingleBuildFileCache {
         SingleBuildFileCache {

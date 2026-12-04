@@ -151,7 +151,12 @@ impl<'v> StarlarkValue<'v> for StructProvider {
             .into_iter()
             .map(|(k, v)| (k.as_str().to_owned(), v))
             .collect();
-        Ok(eval.heap().alloc(StarlarkInfo::new(me, fields)))
+        // StructProvider.createStruct: StarlarkInfo.create(this, kwargs,
+        // thread.getCallerLocation()).
+        let location = crate::env::caller_location(eval).unwrap_or_else(crate::Location::builtin);
+        Ok(eval
+            .heap()
+            .alloc(StarlarkInfo::new(me, fields).with_creation_location(location)))
     }
 
     fn equals(&self, other: Value<'v>) -> starlark::Result<bool> {
@@ -191,6 +196,12 @@ pub struct StarlarkInfoGen<V: starlark::values::ValueLifetimeless> {
     /// Java `StarlarkInfoWithMessage.unknownFieldError`: a format with one `%s` (the field
     /// name); `None` for a plain struct (the provider's message).
     unknown_field_error: Option<String>,
+    /// Java `StarlarkInfo.getCreationLocation()`: the `(` of the provider call that created the
+    /// instance (`thread.getCallerLocation()`); `None` where Blaze does not record it.
+    // Java: com/google/devtools/build/lib/packages/StarlarkInfo.java:71 StarlarkInfo.getCreationLocation
+    #[trace(unsafe_ignore)]
+    #[allocative(skip)]
+    creation_location: Option<crate::Location>,
 }
 
 starlark_complex_value!(pub StarlarkInfo);
@@ -227,7 +238,14 @@ impl<'v> StarlarkInfo<'v> {
             provider,
             fields,
             unknown_field_error: None,
+            creation_location: None,
         }
+    }
+
+    /// The instance created at `location` (Java's `loc` argument of `StarlarkInfo.create`).
+    pub fn with_creation_location(mut self, location: crate::Location) -> Self {
+        self.creation_location = Some(location);
+        self
     }
 
     /// Java `StarlarkInfoWithMessage.createWithCustomMessage(provider, values,
@@ -251,6 +269,11 @@ impl<'v, V: ValueLike<'v>> StarlarkInfoGen<V> {
     // Java: com/google/devtools/build/lib/packages/StarlarkInfoWithSchema.java:57 StarlarkInfoWithSchema.getProvider
     pub fn provider(&self) -> Value<'v> {
         self.provider.to_value()
+    }
+
+    /// Java `getCreationLocation()`; `None` where Blaze does not record it.
+    pub fn creation_location(&self) -> Option<&crate::Location> {
+        self.creation_location.as_ref()
     }
 
     /// Field names, sorted (Java `getFieldNames`).
@@ -330,6 +353,7 @@ impl<'v> Freeze for StarlarkInfo<'v> {
             provider: self.provider.freeze(freezer)?,
             fields: self.fields.freeze(freezer)?,
             unknown_field_error: self.unknown_field_error,
+            creation_location: self.creation_location,
         })
     }
 }
@@ -486,6 +510,7 @@ fn plus<'v, V: ValueLike<'v>>(
         provider: x.provider.to_value(),
         fields: z,
         unknown_field_error: None,
+        creation_location: None,
     }))
 }
 

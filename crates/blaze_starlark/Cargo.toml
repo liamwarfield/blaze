@@ -16,6 +16,9 @@ allocative.workspace = true
 anyhow.workspace = true
 num-bigint.workspace = true
 thiserror.workspace = true
+# cpu_profiler: the pprof profile (gzip) and the SIGPROF timer.
+flate2.workspace = true
+libc.workspace = true
 
 [dev-dependencies]
 blaze_util = { path = "../blaze_util" }

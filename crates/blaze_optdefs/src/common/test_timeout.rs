@@ -147,12 +147,28 @@ impl std::fmt::Display for TestTimeout {
 
 /// `Map<TestTimeout, Duration>` (an `EnumMap`, iterated in declaration order), the value of
 /// [`TestTimeoutConverter`].
+///
+/// The second field holds the entries of a map Java stores by heap pollution: a Starlark
+/// transition that sets `//command_line_option:test_timeout` to a non-empty dict stores the dict
+/// itself (`FunctionTransitionUtil.applyTransition`, `def.getType().isInstance`), whose keys and
+/// values are no `TestTimeout`s and `Duration`s. They are kept as their `toString()`s, in the
+/// dict's order (`ImmutableMap.copyOf`); a lookup by `TestTimeout` finds none of them (the typed
+/// map is then empty), as Java's `get` returns null.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
-pub struct TestTimeoutMap(pub BTreeMap<TestTimeout, Duration>);
+pub struct TestTimeoutMap(
+    pub BTreeMap<TestTimeout, Duration>,
+    pub Vec<(String, String)>,
+);
 
 impl OptionScalar for TestTimeoutMap {
     // Java: java/util/EnumMap.java toString (AbstractMap: `{short=PT1M, ...}`)
     fn java_to_string(&self) -> String {
+        // Java: com/google/common/collect/ImmutableMap.java ImmutableMap.toString (the polluted
+        // map: AbstractMap's form, `{k=v, ...}`).
+        if !self.1.is_empty() {
+            let parts: Vec<String> = self.1.iter().map(|(k, v)| format!("{k}={v}")).collect();
+            return format!("{{{}}}", parts.join(", "));
+        }
         let parts: Vec<String> = self
             .0
             .iter()
@@ -212,7 +228,7 @@ impl TestTimeoutConverter {
                 timeouts.insert(label, label.get_timeout());
             }
         }
-        Ok(TestTimeoutMap(timeouts))
+        Ok(TestTimeoutMap(timeouts, Vec::new()))
     }
 }
 

@@ -466,6 +466,7 @@ impl CommandEnvironment {
     /// PORT: Blaze's `SkyframeExecutor` is created by the command (one per command), so the
     /// decision and its warnings live here and the commands read the result from the environment.
     // Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:896 CommandEnvironment.decideKeepIncrementalState
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1240 SkyframeExecutor.decideKeepIncrementalState
     pub fn decide_keep_incremental_state(&mut self) {
         let common_options = self
             .options
@@ -499,6 +500,7 @@ impl CommandEnvironment {
 
     /// `getSkyframeExecutor().tracksStateForIncrementality()`.
     // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:461 SequencedSkyframeExecutor.tracksStateForIncrementality
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1256 SkyframeExecutor.tracksStateForIncrementality
     pub fn tracks_state_for_incrementality(&self) -> bool {
         self.track_incremental_state
     }
@@ -650,6 +652,7 @@ impl CommandEnvironment {
     /// The command's event bus (Java `getEventBus()`): every `Reporter::post` reaches the
     /// subscribers registered on it.
     // Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java CommandEnvironment.getEventBus
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1620 SkyframeExecutor.getEventBus
     pub fn get_event_bus(&self) -> &Arc<CommandEventBus> {
         &self.event_bus
     }

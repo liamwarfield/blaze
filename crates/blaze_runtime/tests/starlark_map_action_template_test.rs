@@ -555,6 +555,64 @@ fn assert_tree_built(t: &BuildIntegrationTestCase, root_relative_path: &str) -> 
     tree
 }
 
+/// The tree artifact `assertTreeBuilt(rootRelativePath)` returns: the artifact of that path among
+/// `getArtifacts("//test:target")`.
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkMapActionTemplateTest.java:861 StarlarkMapActionTemplateTest.assertTreeBuilt
+fn output_tree(t: &BuildIntegrationTestCase, root_relative_path: &str) -> blaze_actions::Artifact {
+    t.get_artifacts("//test:target")
+        .into_iter()
+        .find(|a| a.get_root_relative_path_string() == root_relative_path)
+        .unwrap_or_else(|| panic!("no artifact {root_relative_path}"))
+}
+
+/// `getTreeFileArtifact(tree, relativeFilePath, actionIndex)`.
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkMapActionTemplateTest.java:871 StarlarkMapActionTemplateTest.getTreeFileArtifact
+fn get_tree_file_artifact(
+    tree: &blaze_actions::Artifact,
+    relative_file_path: &str,
+    action_index: i32,
+) -> blaze_actions::Artifact {
+    // The actionIndex of the ActionTemplateExpansionKey should correspond to the actionIndex of the
+    // StarlarkMapActionTemplate instance.
+    let blaze_actions::ArtifactOwner::ActionLookupKey(owner) = tree.get_artifact_owner() else {
+        panic!("the tree's owner is an ActionLookupKey");
+    };
+    let key = blaze_actions::ActionLookupKeyRef(std::sync::Arc::new(
+        blaze_sky_exec::action_template_expansion_value::ActionTemplateExpansionValue::key(
+            owner,
+            tree.get_generating_action_key().get_action_index(),
+        ),
+    ));
+    let tree_file_artifact = blaze_actions::Artifact::create_template_expansion_output(
+        tree,
+        blaze_vfs::PathFragment::create(relative_file_path),
+        key.clone(),
+    );
+    // OTOH, the actionIndex of the TreeFileArtifact's ActionLookupData should correspond to the
+    // actionIndex of the action (created with template_ctx) that generated the file.
+    tree_file_artifact
+        .set_generating_action_key(blaze_actions::ActionLookupData::create(key, action_index));
+    tree_file_artifact
+}
+
+/// `(SpawnAction) getGeneratingAction(artifact)`.
+fn generating_spawn_action(
+    t: &BuildIntegrationTestCase,
+    artifact: &blaze_actions::Artifact,
+) -> blaze_actions::ActionRef {
+    t.get_generating_action(artifact)
+        .unwrap_or_else(|| panic!("no generating action of {artifact}"))
+}
+
+fn spawn_action(
+    action: &blaze_actions::ActionRef,
+) -> &blaze_actions::analysis::actions::spawn_action::SpawnAction {
+    action
+        .as_any()
+        .downcast_ref::<blaze_actions::analysis::actions::spawn_action::SpawnAction>()
+        .expect("ClassCastException: SpawnAction")
+}
+
 /// `assertTreeContainsFileWithContents(tree, relativePath, lines...)`.
 fn assert_tree_contains_file_with_contents(
     tree: &std::path::Path,
@@ -680,7 +738,6 @@ fn output_directories_can_be_chained_to_subsequent_map_directory_calls() {
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkMapActionTemplateTest.java:346 StarlarkMapActionTemplateTest.executionRequirementsPropagatedToExpandedActions
 #[test]
-#[ignore = "needs getGeneratingAction of an expanded tree file artifact on the build fixture"]
 fn execution_requirements_propagated_to_expanded_actions() {
     let mut t = set_up();
     t.write("test/rule_def.bzl", &[EXEC_REQ]);
@@ -690,11 +747,26 @@ fn execution_requirements_propagated_to_expanded_actions() {
         err(&t)
     );
     assert_tree_built(&t, "test/target_output_dir");
+    let output_tree = output_tree(&t, "test/target_output_dir");
+    for (index, name) in ["input_dir_f1.out", "input_dir_f2.out", "input_dir_f3.out"]
+        .into_iter()
+        .enumerate()
+    {
+        let tree_file_artifact = get_tree_file_artifact(&output_tree, name, index as i32);
+        let action = generating_spawn_action(&t, &tree_file_artifact);
+        let spawn_action = spawn_action(&action);
+        assert_eq!(
+            blaze_actions::Action::get_execution_info(spawn_action)
+                .get("local")
+                .map(String::as_str),
+            Some("1"),
+            "{name}"
+        );
+    }
 }
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkMapActionTemplateTest.java:387 StarlarkMapActionTemplateTest.actionEnvironmentPropagatedToExpandedActions
 #[test]
-#[ignore = "needs getGeneratingAction of an expanded tree file artifact on the build fixture"]
 fn action_environment_propagated_to_expanded_actions() {
     let mut t = set_up();
     t.write("test/rule_def.bzl", &[ACTION_ENV]);
@@ -704,11 +776,27 @@ fn action_environment_propagated_to_expanded_actions() {
         err(&t)
     );
     assert_tree_built(&t, "test/target_output_dir");
+    let output_tree = output_tree(&t, "test/target_output_dir");
+    for (index, name) in ["input_dir_f1.out", "input_dir_f2.out", "input_dir_f3.out"]
+        .into_iter()
+        .enumerate()
+    {
+        let tree_file_artifact = get_tree_file_artifact(&output_tree, name, index as i32);
+        let action = generating_spawn_action(&t, &tree_file_artifact);
+        let spawn_action = spawn_action(&action);
+        assert_eq!(
+            blaze_actions::Action::get_environment(spawn_action)
+                .get_fixed_env()
+                .get("SOME_ENV")
+                .map(String::as_str),
+            Some("ENV_VALUE"),
+            "{name}"
+        );
+    }
 }
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkMapActionTemplateTest.java:428 StarlarkMapActionTemplateTest.resourceSetPropagatedToExpandedActions
 #[test]
-#[ignore = "needs getGeneratingAction of an expanded tree file artifact on the build fixture"]
 fn resource_set_propagated_to_expanded_actions() {
     let mut t = set_up();
     t.write("test/rule_def.bzl", &[RESOURCE_SET]);
@@ -718,6 +806,31 @@ fn resource_set_propagated_to_expanded_actions() {
         err(&t)
     );
     assert_tree_built(&t, "test/target_output_dir");
+    let output_tree = output_tree(&t, "test/target_output_dir");
+    for index in 0..3 {
+        let output = get_tree_file_artifact(
+            &output_tree,
+            &format!("input_dir_f{}.out", index + 1),
+            index,
+        );
+        let action = generating_spawn_action(&t, &output);
+        let spawn_action = spawn_action(&action);
+        let resource_set = spawn_action
+            .get_resource_set_builder()
+            .expect("a resource_set builder")
+            .build_resource_set(blaze_shell::util::os::OS::Darwin, 2)
+            .expect("buildResourceSet");
+        // ResourceSet.create(768, 3, 0)
+        assert_eq!(
+            resource_set,
+            blaze_actions::analysis::actions::spawn_action::ResourceSet {
+                memory_mb: 768.0,
+                cpu_usage: 3.0,
+                extra_resource_usage: indexmap::IndexMap::new(),
+                local_test_count: 0,
+            }
+        );
+    }
 }
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkMapActionTemplateTest.java:469 StarlarkMapActionTemplateTest.allowedAdditionalParams
@@ -850,7 +963,6 @@ fn action_conflicts_conflicting_outputs_from_other_context() {
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkMapActionTemplateTest.java:774 StarlarkMapActionTemplateTest.implementationWithNonNoneReturnValueDisallowed
 #[test]
-#[ignore = "the error names the implementation's location (StarlarkFunction.getLocation), which starlark-rust does not expose (unported!)"]
 fn implementation_with_non_none_return_value_disallowed() {
     for (value, repr) in [
         ("1", "1"),
@@ -872,7 +984,6 @@ fn implementation_with_non_none_return_value_disallowed() {
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkMapActionTemplateTest.java:817 StarlarkMapActionTemplateTest.nonTopLevelImplementationsDisallowed
 #[test]
-#[ignore = "the error names the function's location (StarlarkFunction.getLocation), which starlark-rust does not expose (unported!)"]
 fn non_top_level_implementations_disallowed() {
     for implementation in ["non_top_level_impl", "lambda_impl"] {
         let mut t = set_up();
@@ -881,5 +992,22 @@ fn non_top_level_implementations_disallowed() {
             &[&NON_TOP_LEVEL.replace("%s", implementation)],
         );
         assert!(!t.build_target(&["//test:target"]).is_success());
+        // containsMatch("Error in map_directory: to avoid unintended retention of analysis data
+        // structures, the function \(declared at .*/test/rule_def.bzl:.*\) must be declared by
+        // a top-level def statement")
+        let e = err(&t);
+        let prefix = "Error in map_directory: to avoid unintended retention of analysis data \
+                      structures, the function (declared at ";
+        let start = e
+            .find(prefix)
+            .unwrap_or_else(|| panic!("{implementation}: {e}"));
+        let rest = &e[start + prefix.len()..];
+        let end = rest
+            .find(") must be declared by a top-level def statement")
+            .unwrap_or_else(|| panic!("{implementation}: {e}"));
+        assert!(
+            rest[..end].contains("/test/rule_def.bzl:"),
+            "{implementation}: {e}"
+        );
     }
 }

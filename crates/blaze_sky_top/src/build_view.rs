@@ -257,6 +257,19 @@ pub struct TopLevelTargetConfiguredEvent {
 
 impl blaze_events::Postable for TopLevelTargetConfiguredEvent {}
 
+/// The `finally` of `BuildView.update`'s analysis: `skyframeBuildView
+/// .clearInvalidatedActionLookupKeys()` when dropped.
+struct ClearInvalidatedActionLookupKeys<'a>(&'a SkyframeExecutor);
+
+impl Drop for ClearInvalidatedActionLookupKeys<'_> {
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:1442 SkyframeBuildView.clearInvalidatedActionLookupKeys
+    fn drop(&mut self) {
+        self.0
+            .get_progress_receiver()
+            .clear_invalidated_action_lookup_keys();
+    }
+}
+
 pub fn update(
     skyframe_executor: &SkyframeExecutor,
     loading_result: &TargetPatternPhaseValue,
@@ -360,6 +373,60 @@ pub fn update_with_execution(
             options.keep_going,
         )
         .map_err(BuildViewError::InvalidConfiguration)?;
+    // Java: com/google/devtools/build/lib/analysis/BuildView.java:282 BuildView.update
+    if let Some(incremental) = skyframe_executor.incremental_state() {
+        let mut skyfocus = incremental.skyfocus();
+        if skyfocus.state.enabled {
+            let build_config_changed = skyfocus
+                .state
+                .build_configuration
+                .as_ref()
+                .is_some_and(|c| **c != *top_level_config);
+            if build_config_changed {
+                use blaze_optdefs::command::skyfocus_options::FrontierViolationCheck;
+                let check = skyfocus
+                    .state
+                    .options
+                    .as_ref()
+                    .expect("options of an enabled SkyfocusState")
+                    .frontier_violation_check;
+                match check {
+                    FrontierViolationCheck::WARN => event_handler.handle(&Event::warn(
+                        "Skyfocus: detected changes to the build configuration, will be \
+                         discarding the analysis cache.",
+                    )),
+                    FrontierViolationCheck::STRICT => {
+                        return Err(BuildViewError::BuildTool(Box::new(
+                            crate::build_tool::BuildToolError::Exit(blaze_query_engine::DetailedExitCode::of(
+                                FailureDetail {
+                                    message: "Skyfocus: detected changes to the build \
+                                              configuration. This is not allowed in a focused \
+                                              build. Either clean to reset the build, or set \
+                                              --experimental_frontier_violation_check=warn to \
+                                              perform a full reanalysis instead of failing the \
+                                              build."
+                                        .to_owned(),
+                                    category: Some(
+                                        blaze_protos::failure_details::failure_detail::Category::Skyfocus(
+                                            blaze_protos::failure_details::Skyfocus {
+                                                code: blaze_protos::failure_details::skyfocus::Code::ConfigurationChange
+                                                    as i32,
+                                            },
+                                        ),
+                                    ),
+                                },
+                            )),
+                        )));
+                    }
+                    FrontierViolationCheck::DISABLED_FOR_TESTING => {
+                        panic!("IllegalStateException: disallowed; not in test.")
+                    }
+                }
+            }
+            skyfocus.state.build_configuration = Some(top_level_config.clone());
+            skyfocus.state.forced_rerun = build_config_changed;
+        }
+    }
     // Java: com/google/devtools/build/lib/analysis/BuildView.java:327 BuildView.update
     if let Some(execution) = execution {
         execution
@@ -378,6 +445,7 @@ pub fn update_with_execution(
     if let Some(services) = skyframe_executor.get_analysis_services() {
         services
             .artifact_factory
+            // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1750 SkyframeExecutor.setSiblingDirectoryLayout
             .set_sibling_repository_layout(top_level_config.sibling_repository_layout());
     }
 
@@ -421,6 +489,10 @@ pub fn update_with_execution(
 
     // PORT: ArtifactFactory.noteAnalysisStarting only resets incremental state.
     let mut targets_to_skip: Vec<ConfiguredTarget> = Vec::new();
+    // try { ... } finally { skyframeBuildView.clearInvalidatedActionLookupKeys(); }: the guard
+    // clears them however the analysis ends (an error returns early with `?`).
+    // Java: com/google/devtools/build/lib/analysis/BuildView.java:437 BuildView.update
+    let clear_invalidated_action_lookup_keys = ClearInvalidatedActionLookupKeys(skyframe_executor);
     // Java: com/google/devtools/build/lib/analysis/BuildView.java:382 BuildView.update
     let mut skyframe_analysis_result = if options.include_execution_phase {
         let execution = execution.unwrap_or_else(|| {
@@ -490,7 +562,7 @@ pub fn update_with_execution(
         set_artifact_roots(skyframe_executor);
         skyframe_analysis_result
     };
-    // PORT: skipped, skyframeBuildView.clearInvalidatedActionLookupKeys (incremental bookkeeping).
+    drop(clear_invalidated_action_lookup_keys);
 
     let num_targets_to_analyze = label_to_target_map.len();
     let num_successful = skyframe_analysis_result.get_configured_targets().len();
@@ -554,9 +626,12 @@ pub fn update_with_execution(
                 },
                 event_handler.as_ref(),
             )
-            .map_err(|e| BuildViewError::ViewCreationFailed {
-                message: e.message,
-                failure_detail: e.failure_detail,
+            .map_err(|e| match e {
+                blaze_analysis::constraints::top_level_constraint_semantics::OrInterrupted::Exception(e) => BuildViewError::ViewCreationFailed {
+                    message: e.message,
+                    failure_detail: e.failure_detail,
+                },
+                blaze_analysis::constraints::top_level_constraint_semantics::OrInterrupted::Interrupted => BuildViewError::Interrupted,
             })?;
         // Sets.union(checkTargetEnvironmentRestrictions(..), platformRestrictions.targetsToSkip())
         targets_to_skip = bad_environment_targets;
@@ -992,7 +1067,9 @@ impl TargetLookup for SkyframeTargetLookup<'_> {
             Target,
             Vec<Arc<blaze_packages::target::environment_group::EnvironmentGroup>>,
         )>,
-        TargetLookupException,
+        blaze_analysis::constraints::top_level_constraint_semantics::OrInterrupted<
+            TargetLookupException,
+        >,
     > {
         let package = match self
             .skyframe_executor
@@ -1014,14 +1091,13 @@ impl TargetLookup for SkyframeTargetLookup<'_> {
                             failure_detail: crate::skyframe_error_processor::packages_failure_detail(
                                 &e.get_detailed_exit_code(),
                             ),
-                        });
+                        }
+                        .into());
                     }
+                    // InterruptedException propagates out of BuildView.update: BuildTool reports
+                    // "build interrupted" (exit code 8).
                     Err(blaze_sky_loading::package_manager::NoSuchPackageOrInterrupted::Interrupted) => {
-                        blaze_util::unported!(
-                            "TopLevelConstraintSemantics.getOrLoadTarget",
-                            "interrupted while loading {}",
-                            label
-                        )
+                        return Err(blaze_analysis::constraints::top_level_constraint_semantics::OrInterrupted::Interrupted);
                     }
                 }
             }
@@ -1034,7 +1110,8 @@ impl TargetLookup for SkyframeTargetLookup<'_> {
                     failure_detail: crate::skyframe_error_processor::packages_failure_detail(
                         &e.get_detailed_exit_code(),
                     ),
-                });
+                }
+                .into());
             }
         };
         let groups = package

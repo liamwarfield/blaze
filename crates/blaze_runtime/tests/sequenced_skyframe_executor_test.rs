@@ -4,7 +4,8 @@
 //! PORT: Java's test drives one `SequencedSkyframeExecutor` directly. Blaze builds an executor per
 //! command and keeps the graph between commands (blaze_sky_top `incremental`), so:
 //! - `sync(labels)` (`TransitivePackageLoader.preloadTransitiveTargets`, loading only) is a
-//!   `query 'deps(...)'` command, which loads the same targets and writes no output;
+//!   `query 'deps(...)'` command with `--lockfile_mode=off`, which loads the same targets and
+//!   writes no file (Java's sync runs no command, so no lockfile is written);
 //! - `invalidateFilesUnderPathForTesting` followed by `sync` is the next command, whose sync
 //!   checks the files of the kept graph;
 //! - `skyframeExecutor.getEvaluator()` is the kept graph (`get_kept_evaluator`);
@@ -32,9 +33,7 @@ use blaze_sky_loading::filesystem_value_checker::{
 };
 use blaze_skyframe::{SkyKey, SkyValue};
 use blaze_util::io::timestamp_granularity_monitor::TimestampGranularityMonitor;
-use blaze_vfs::{
-    DigestHashFunction, FileSystemExt, PathFragment, Root, RootedPath, UnixFileSystem,
-};
+use blaze_vfs::{FileSystemExt, PathFragment, Root, RootedPath};
 
 /// `BlazeClock.instance()`.
 struct SystemClock;
@@ -51,8 +50,9 @@ impl blaze_util::profiler::Clock for SystemClock {
     }
 }
 
+/// `rootDirectory`: the workspace on the runtime's file system (paths compare by file system).
 fn root_directory(t: &BuildIntegrationTestCase) -> Root {
-    let fs = UnixFileSystem::create(DigestHashFunction::Sha256);
+    let fs = t.get_runtime().get_file_system();
     Root::from_path(fs.get_path(t.get_workspace().to_str().unwrap()))
 }
 
@@ -81,8 +81,31 @@ fn sync(t: &mut BuildIntegrationTestCase, labels: &[&str]) {
         .map(|l| format!("deps({l})"))
         .collect::<Vec<_>>()
         .join(" + ");
-    // `dispatch`: the fixture's options are build options that `query` does not accept.
-    let result = t.dispatch(&["query", &expression]);
+    // `dispatch` with the fixture's options that `query` accepts (package, loading, repository
+    // and UI options): the others are build options, which `query` rejects.
+    let mut args: Vec<String> = vec!["query".to_owned()];
+    args.extend(
+        t.get_options()
+            .iter()
+            .filter(|o| {
+                [
+                    "--default_visibility=",
+                    "--incompatible_autoload_externally=",
+                    "--repository_cache=",
+                    "--color=",
+                    "--curses=",
+                ]
+                .iter()
+                .any(|p| o.starts_with(p))
+            })
+            .cloned(),
+    );
+    // Java's `sync` runs no command, so nothing writes MODULE.bazel.lock (a command's
+    // `BazelLockFileModule.afterCommand` would, and its file node would then be dirty).
+    args.push("--lockfile_mode=off".to_owned());
+    args.push(expression);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let result = t.dispatch(&args);
     assert!(result.is_success(), "{}", t.out_err().err_as_latin1());
 }
 

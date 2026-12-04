@@ -198,10 +198,27 @@ impl<'v> StarlarkValue<'v> for FeatureConfigurationValue {
     }
 
     // Java: com/google/devtools/build/lib/rules/cpp/FeatureConfigurationForStarlark.java:55 FeatureConfigurationForStarlark.str
-    // PORT: Java's debugPrint (`print()`) has no starlark-rust hook; `print()` uses this `str`.
     fn collect_str(&self, collector: &mut String) {
         collector.push_str(&self.0.str());
     }
+
+    // Java: com/google/devtools/build/lib/rules/cpp/FeatureConfigurationForStarlark.java:65 FeatureConfigurationForStarlark.debugPrint
+    fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
+        demand.provide_value(blaze_starlark::printer::DebugPrintFn(
+            feature_configuration_debug_print,
+        ));
+    }
+}
+
+// Java: com/google/devtools/build/lib/rules/cpp/FeatureConfigurationForStarlark.java:65 FeatureConfigurationForStarlark.debugPrint
+fn feature_configuration_debug_print<'v>(
+    v: Value<'v>,
+    _heap: starlark::values::Heap<'v>,
+) -> String {
+    v.downcast_ref::<FeatureConfigurationValue>()
+        .expect("a FeatureConfiguration provided the debug printer")
+        .0
+        .debug_print()
 }
 
 #[starlark_module]

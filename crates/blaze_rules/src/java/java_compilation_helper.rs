@@ -624,19 +624,11 @@ impl<'a, 'v> JavaCompilationHelper<'a, 'v> {
             .add_input(class_jar.clone())
             .add_output(gen_class_jar.clone())
             .add_transitive_inputs(&host_javabase.java_base_inputs()?);
-        // Java: setJarExecutable(javaBinaryExecPathFragment, getGenClassJar, jvmOptions).
-        // PORT: Blaze's SpawnAction.Builder has no setJarExecutable; its executable command line
-        // is added as the first command line and the deploy jar as a tool, which builds the
-        // same command lines and tools.
-        let deploy_jar = self.get_gen_class_jar()?;
-        let mut jar_executable = CustomCommandLine::builder();
-        jar_executable
-            .add_path(host_javabase.java_binary_exec_path_fragment()?)
-            .add_all_nested_set(self.java_toolchain.get_jvm_options()?)
-            .add("-jar")
-            .add_exec_path(deploy_jar.clone());
-        builder.add_tool(deploy_jar);
-        builder.add_command_line(Arc::new(jar_executable.build()));
+        builder.set_jar_executable(
+            host_javabase.java_binary_exec_path_fragment()?,
+            self.get_gen_class_jar()?,
+            self.java_toolchain.get_jvm_options()?,
+        );
         let mut command = CustomCommandLine::builder();
         command
             .add_exec_path_with_arg("--manifest_proto", Some(manifest_proto.clone()))

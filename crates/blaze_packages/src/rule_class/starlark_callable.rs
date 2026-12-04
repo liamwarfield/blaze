@@ -17,34 +17,76 @@ use crate::starlark_defs::value_cell::StarlarkValueCell;
 /// [`crate::attribute::Attribute`] or macro class. Java stores the `StarlarkCallable` /
 /// `StarlarkFunction` object itself.
 ///
-/// Values are only ever handed out from frozen .bzl modules, whose heaps BZL_LOAD keeps in
-/// the build arena (`blaze_util::build_arena`, decision D7), so the bare [`FrozenValue`] stays
-/// valid while the arena lives. The arena outlives every handle: handles are held by rule
-/// classes, attributes, aspects and transitions, which are values of an evaluator's graph or of
-/// the evaluation running now, and the arena is released only when no evaluator exists (every
-/// `SkyframeExecutor` and every `BzlLoadFunction` holds a lease) and only by the server, after a
-/// command has ended. // PORT: keep-alive
+/// Values are only ever handed out from frozen .bzl modules, and the bare [`FrozenValue`] does
+/// not own the module's heap. What keeps that heap alive (decision D7, stages 3-4):
+/// - a module of `@_builtins`: BZL_LOAD's `KeepAlive` slot of the build arena
+///   (`blaze_sky_loading::bzl_load`), released only when no evaluator exists (every
+///   `SkyframeExecutor` and every `BzlLoadFunction` holds a lease) and only by the server, after
+///   a command has ended;
+/// - any other module: the holder of the handle's rule class, attribute, macro class or
+///   transition. A target holds its `Arc<PackageDeclarations>`, whose `module_heaps` are the
+///   heaps of the modules the package loaded (each referencing the heaps of its own loads); an
+///   analysis or aspect evaluation adds those heaps to its module's frozen heap, so providers
+///   and actions made from it keep them; a repository rule's `RepoDefinition::owned_heaps`; a
+///   top-level `--aspects` aspect, `KeptBzlHeaps` of the build arena; a handle made during an
+///   evaluation, the `BzlLoadValue` or package that evaluation holds;
+/// - a memo that copies a handle out of those holders (`ConvertedTransitions`, the exec
+///   transition's `Loaded` memo, `StarlarkTransitionCache`) is per command
+///   (`ArenaSlot::PER_COMMAND`): emptied after each command, while the command's holders are
+///   still alive. A memo kept across commands would outlive a module reloaded in a later
+///   command (the crash of checkpoints 49-50, 2026-12-03). // PORT: keep-alive
 ///
 /// The handle records the arena generation it was made in and checks it at every read, so a
 /// handle that outlived its arena (a holder that broke the rules of `blaze_util::build_arena`)
-/// is a crash with a message, not a read of freed memory.
+/// is a crash with a message, not a read of freed memory. In a debug build the handle also
+/// records the liveness stamp of the heap of the module that made it, when known
+/// (`blaze_starlark::heap_stamp`): a handle used after that module's heap was freed (a holder
+/// that broke the ownership rules above within the arena's life) panics with a message.
 #[derive(Clone, Copy)]
-pub struct StarlarkCallable(FrozenValue, blaze_util::build_arena::ArenaStamp);
+pub struct StarlarkCallable(
+    FrozenValue,
+    blaze_util::build_arena::ArenaStamp,
+    blaze_starlark::heap_stamp::HeapStamp,
+);
 
-/// Equality of the values (the stamps of two live handles are equal).
+/// Equality of the values (the stamps of two live handles are equal). Starlark equality reads
+/// both values, so both handles are checked first.
 impl PartialEq for StarlarkCallable {
     fn eq(&self, other: &Self) -> bool {
-        self.0 == other.0
+        self.raw_value() == other.raw_value()
     }
 }
 
 impl Eq for StarlarkCallable {}
 
 impl StarlarkCallable {
-    /// Wraps a value of a frozen module whose heap is kept alive (see the type docs).
+    /// Wraps a value of a frozen module whose heap is kept alive (see the type docs). The
+    /// heap is not known: only the arena stamp is checked.
     // PORT: keep-alive
     pub fn new(value: FrozenValue) -> Self {
-        StarlarkCallable(value, blaze_util::build_arena::ArenaStamp::current())
+        Self::with_heap_stamp(value, blaze_starlark::heap_stamp::HeapStamp::UNKNOWN)
+    }
+
+    /// [`StarlarkCallable::new`] for a value kept alive by the heap that `stamp` names (the
+    /// module that made the handle, or the owner of the value it was taken from).
+    // PORT: keep-alive
+    pub fn with_heap_stamp(
+        value: FrozenValue,
+        stamp: blaze_starlark::heap_stamp::HeapStamp,
+    ) -> Self {
+        StarlarkCallable(value, blaze_util::build_arena::ArenaStamp::current(), stamp)
+    }
+
+    /// [`StarlarkCallable::new`] for a value of an owned frozen value (the stamp of its owner,
+    /// if the owner is a module heap BZL_LOAD marked).
+    // PORT: keep-alive
+    pub fn of_owned(value: FrozenValue, owned: &OwnedFrozenValue) -> Self {
+        Self::with_heap_stamp(value, blaze_starlark::heap_stamp::of_owner(owned.owner()))
+    }
+
+    /// The liveness stamp of the heap that keeps the value alive (debug builds).
+    pub fn heap_stamp(&self) -> blaze_starlark::heap_stamp::HeapStamp {
+        self.2
     }
 
     /// The frozen value, resolved through a filled `starlark_defs::value_cell` cell (the
@@ -62,14 +104,17 @@ impl StarlarkCallable {
     /// made).
     pub fn raw_value(&self) -> FrozenValue {
         self.1.check("StarlarkCallable");
+        self.2.check("StarlarkCallable");
         self.0
     }
 
     /// The value as an [`OwnedFrozenValue`] for `blaze_starlark::eval::call_frozen`.
     pub fn to_owned_frozen_value(&self) -> OwnedFrozenValue {
-        // SAFETY: the value lives on a frozen heap that BZL_LOAD keeps in the build arena, which
-        // outlives every holder of the result (see the type docs; PORT: keep-alive), so an empty
-        // owner reference is sufficient.
+        // SAFETY: the value lives on a frozen heap kept alive by the holder of this handle (the
+        // builtins keep-alive of BZL_LOAD, a package's `module_heaps`, a repository definition's
+        // `owned_heaps`, `KeptBzlHeaps`: see the type docs; PORT: keep-alive), and the result is
+        // used no longer than that holder (a call during the evaluation that holds it, or a
+        // per-command memo), so an empty owner reference is sufficient.
         unsafe { OwnedFrozenValue::new(FrozenHeapRef::default(), self.value()) }
     }
 
@@ -105,5 +150,43 @@ impl StarlarkCallable {
 impl fmt::Debug for StarlarkCallable {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "StarlarkCallable({})", self.raw_value())
+    }
+}
+
+/// Not a Java test: the debug-build heap check (`blaze_starlark::heap_stamp`) of a handle whose
+/// module heap was freed while the handle was still held (the use-after-free of checkpoints
+/// 49-50, 2026-12-03, as a message instead of a read of freed memory).
+#[cfg(test)]
+mod tests {
+    use starlark::values::FrozenHeap;
+
+    use super::*;
+
+    #[test]
+    fn a_handle_checks_that_its_module_heap_is_alive() {
+        let heap = FrozenHeap::new();
+        let stamp = blaze_starlark::heap_stamp::mark(&heap);
+        let value = heap.alloc("implementation");
+        let owner = heap.into_ref();
+        blaze_starlark::heap_stamp::register_owner(&owner, stamp);
+        // SAFETY: `value` lives on `owner`'s heap.
+        let owned = unsafe { OwnedFrozenValue::new(owner.clone(), value) };
+        let handle = StarlarkCallable::of_owned(value, &owned);
+        assert_eq!(handle.heap_stamp(), stamp);
+        assert_eq!(handle.raw_value(), value);
+        drop(owned);
+        drop(owner);
+        if cfg!(debug_assertions) {
+            let read = std::panic::catch_unwind(|| handle.raw_value());
+            let message = read.expect_err("a read after the heap was freed must panic");
+            let message = message
+                .downcast_ref::<String>()
+                .cloned()
+                .unwrap_or_default();
+            assert!(
+                message.contains("the frozen heap of this value was freed"),
+                "{message}"
+            );
+        }
     }
 }

@@ -129,6 +129,44 @@ fn def_info_of(x: Value) -> Option<FrozenAnyValue<DefInfo>> { // BLAZE PATCH 007
     } // BLAZE PATCH 0073
 } // BLAZE PATCH 0073
 
+/// BLAZE PATCH 0073: the offset of the `(` of the call `span` covers (Java
+/// `CallExpression.getLparenLocation`): the first `(` after the called expression, past
+/// blanks, line continuations, comments and the `)` of a parenthesized callee; `None` when the
+/// span is no call.
+pub(crate) fn call_lparen(span: &crate::codemap::FileSpan) -> Option<u32> { // BLAZE PATCH 0073
+    use starlark_syntax::syntax::ast::ExprP; // BLAZE PATCH 0073
+    use starlark_syntax::syntax::ast::StmtP; // BLAZE PATCH 0073
+    // Parenthesized so that a call spanning lines parses; offsets shift by one.
+    let src = format!("({}\n)", span.source_span()); // BLAZE PATCH 0073
+    let ast = crate::syntax::AstModule::parse( // BLAZE PATCH 0073
+        "call", // BLAZE PATCH 0073
+        src.clone(), // BLAZE PATCH 0073
+        &crate::syntax::Dialect::AllOptionsInternal, // BLAZE PATCH 0073
+    ) // BLAZE PATCH 0073
+    .ok()?; // BLAZE PATCH 0073
+    let StmtP::Expression(e) = &ast.statement().node else { // BLAZE PATCH 0073
+        return None; // BLAZE PATCH 0073
+    }; // BLAZE PATCH 0073
+    let ExprP::Call(f, _) = &e.node else { // BLAZE PATCH 0073
+        return None; // BLAZE PATCH 0073
+    }; // BLAZE PATCH 0073
+    let from = f.span.end().get() as usize; // BLAZE PATCH 0073
+    let mut in_comment = false; // BLAZE PATCH 0073
+    for (i, c) in src[from..].char_indices() { // BLAZE PATCH 0073
+        if in_comment { // BLAZE PATCH 0073
+            in_comment = c != '\n'; // BLAZE PATCH 0073
+            continue; // BLAZE PATCH 0073
+        } // BLAZE PATCH 0073
+        match c { // BLAZE PATCH 0073
+            '#' => in_comment = true, // BLAZE PATCH 0073
+            '(' => return Some(span.span.begin().get() + (from + i - 1) as u32), // BLAZE PATCH 0073
+            c if c.is_ascii_whitespace() || c == '\\' || c == ')' => {} // BLAZE PATCH 0073
+            _ => return None, // BLAZE PATCH 0073
+        } // BLAZE PATCH 0073
+    } // BLAZE PATCH 0073
+    None // BLAZE PATCH 0073
+} // BLAZE PATCH 0073
+
 /// BLAZE PATCH 0073: Java `StarlarkThread.Frame.getLocals` of the frame of slots `frame` of the
 /// function `def_info`, standing at `position` (`None`: at a statement's start).
 fn frame_locals<'v>( // BLAZE PATCH 0073
@@ -140,11 +178,13 @@ fn frame_locals<'v>( // BLAZE PATCH 0073
     if !frame.is_inititalized() { // BLAZE PATCH 0073
         return locals; // BLAZE PATCH 0073
     } // BLAZE PATCH 0073
-    // The position as an offset in the function's file.
+    // The position as an offset in the function's file: a call's `(` (Java
+    // `CallExpression.getLparenLocation`, the frame's location while the call runs; review
+    // round 3 R3-1).
     let at = position // BLAZE PATCH 0073
         .map(|p| p.span.to_file_span()) // BLAZE PATCH 0073
         .filter(|p| p.file.filename() == def_info.codemap.filename()) // BLAZE PATCH 0073
-        .map(|p| p.span.begin().get()); // BLAZE PATCH 0073
+        .map(|p| call_lparen(&p).unwrap_or(p.span.begin().get())); // BLAZE PATCH 0073
     for (slot, name) in def_info.used.as_slice().iter().enumerate() { // BLAZE PATCH 0073
         let slot = slot as u32; // BLAZE PATCH 0073
         // A free variable is a slot copied from the enclosing function.

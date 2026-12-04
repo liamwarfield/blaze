@@ -60,25 +60,25 @@ use crate::starlark_util;
 #[derive(Clone, PartialEq, Eq)]
 pub enum BzlLoadKey {
     /// A key for loading a .bzl during package loading (BUILD evaluation).
-    // Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:206 BzlLoadValue.KeyForBuild
+    // Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:217 BzlLoadValue.KeyForBuild
     ForBuild {
         label: Label,
         is_build_prelude: bool,
     },
     /// A key for loading a .bzl during `@_builtins` evaluation. The label's repository is
     /// `@_builtins`.
-    // Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:258 BzlLoadValue.KeyForBuiltins
+    // Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:273 BzlLoadValue.KeyForBuiltins
     ForBuiltins(Label),
     /// A key for loading a .bzl to get the repo rule required by Bzlmod generated repositories.
-    // Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:290 BzlLoadValue.KeyForBzlmod
+    // Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:307 BzlLoadValue.KeyForBzlmod
     ForBzlmod(Label),
-    // Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:316 BzlLoadValue.KeyForBzlmodBootstrap
+    // Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:332 BzlLoadValue.KeyForBzlmodBootstrap
     ForBzlmodBootstrap(Label),
 }
 
 impl BzlLoadKey {
     /// Constructs a key for loading a regular .bzl file from BUILD files.
-    // Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:330 BzlLoadValue.keyForBuild
+    // Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:344 BzlLoadValue.keyForBuild
     pub fn key_for_build(label: Label) -> Self {
         BzlLoadKey::ForBuild {
             label,
@@ -87,9 +87,9 @@ impl BzlLoadKey {
     }
 
     /// Constructs a key for loading a .bzl file within the `@_builtins` pseudo-repository.
-    // Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:335 BzlLoadValue.keyForBuiltins
+    // Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:349 BzlLoadValue.keyForBuiltins
     pub fn key_for_builtins(label: Label) -> Self {
-        // Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:262 BzlLoadValue.KeyForBuiltins.<init>
+        // Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:276 BzlLoadValue.KeyForBuiltins.<init>
         blaze_util::check_argument!(
             is_builtins_repo(label.get_repository()),
             "repository name for builtins key must be '@_builtins'"
@@ -98,7 +98,7 @@ impl BzlLoadKey {
     }
 
     /// Constructs a key for loading the special prelude .bzl.
-    // Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:340 BzlLoadValue.keyForBuildPrelude
+    // Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:354 BzlLoadValue.keyForBuildPrelude
     pub fn key_for_build_prelude(label: Label) -> Self {
         BzlLoadKey::ForBuild {
             label,
@@ -107,12 +107,12 @@ impl BzlLoadKey {
     }
 
     /// Constructs a key for loading a .bzl for Bzlmod repos.
-    // Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:345 BzlLoadValue.keyForBzlmod
+    // Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:359 BzlLoadValue.keyForBzlmod
     pub fn key_for_bzlmod(label: Label) -> Self {
         BzlLoadKey::ForBzlmod(label)
     }
 
-    // Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:349 BzlLoadValue.keyForBzlmodBootstrap
+    // Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:363 BzlLoadValue.keyForBzlmodBootstrap
     pub fn key_for_bzlmod_bootstrap(label: Label) -> Self {
         blaze_util::check_argument!(
             *label.get_repository() == *BAZEL_TOOLS,
@@ -122,7 +122,7 @@ impl BzlLoadKey {
     }
 
     /// Returns the absolute label of the .bzl file to be loaded.
-    // Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:122 BzlLoadValue.Key.getLabel
+    // Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:120 BzlLoadValue.Key.getLabel
     pub fn get_label(&self) -> &Label {
         match self {
             BzlLoadKey::ForBuild { label, .. }
@@ -133,7 +133,7 @@ impl BzlLoadKey {
     }
 
     /// Returns true if this is a request for the special BUILD prelude file.
-    // Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:125 BzlLoadValue.Key.isBuildPrelude
+    // Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:123 BzlLoadValue.Key.isBuildPrelude
     pub fn is_build_prelude(&self) -> bool {
         matches!(
             self,
@@ -145,20 +145,20 @@ impl BzlLoadKey {
     }
 
     /// Returns true if this is a request for a builtins bzl file.
-    // Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:130 BzlLoadValue.Key.isBuiltins
+    // Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:128 BzlLoadValue.Key.isBuiltins
     pub fn is_builtins(&self) -> bool {
         matches!(self, BzlLoadKey::ForBuiltins(_))
     }
 
     /// Returns true if the requested file follows the .scl dialect.
-    // Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:146 BzlLoadValue.Key.isSclDialect
+    // Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:144 BzlLoadValue.Key.isSclDialect
     pub fn is_scl_dialect(&self) -> bool {
         self.get_label().get_name().ends_with(".scl")
     }
 
     /// Constructs a new key suitable for evaluating a `load()` dependency of this key's .bzl
     /// file.
-    // Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:158 BzlLoadValue.Key.getKeyForLoad
+    // Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:156 BzlLoadValue.Key.getKeyForLoad
     pub fn get_key_for_load(&self, load_label: Label) -> BzlLoadKey {
         match self {
             // Note that the returned key always has !isBuildPrelude. I.e., if the prelude file
@@ -173,7 +173,7 @@ impl BzlLoadKey {
 
     /// Constructs a BzlCompileValue key suitable for retrieving the Starlark code for this .bzl,
     /// given the Root in which to find its file.
-    // Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:164 BzlLoadValue.Key.getCompileKey
+    // Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:162 BzlLoadValue.Key.getCompileKey
     pub fn get_compile_key(&self, root: Root) -> BzlCompileKey {
         match self {
             BzlLoadKey::ForBuild {
@@ -203,7 +203,7 @@ impl BzlLoadKey {
     }
 }
 
-// Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:191 BzlLoadValue.Key.hashCode
+// Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:190 BzlLoadValue.Key.hashCode
 impl Hash for BzlLoadKey {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.class_name().hash(state);
@@ -213,7 +213,7 @@ impl Hash for BzlLoadKey {
     }
 }
 
-// Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:198 BzlLoadValue.Key.toString
+// Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:204 BzlLoadValue.Key.toString
 impl fmt::Debug for BzlLoadKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
@@ -236,7 +236,7 @@ impl Key for BzlLoadKey {
 }
 
 /// A value that represents the .bzl (or .scl) module loaded by a Starlark `load()` statement.
-// Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:53 BzlLoadValue
+// Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:57 BzlLoadValue
 #[derive(Clone)]
 pub struct BzlLoadValue {
     /// .bzl module (and indirectly, the entire load DAG).
@@ -265,7 +265,7 @@ impl fmt::Debug for BzlLoadValue {
 }
 
 impl BzlLoadValue {
-    // Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:61 BzlLoadValue.<init>
+    // Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:67 BzlLoadValue.<init>
     pub fn new(
         module: FrozenModule,
         transitive_digest: Vec<u8>,
@@ -293,25 +293,25 @@ impl BzlLoadValue {
     }
 
     /// Returns the .bzl module.
-    // Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:73 BzlLoadValue.getModule
+    // Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:79 BzlLoadValue.getModule
     pub fn get_module(&self) -> &FrozenModule {
         &self.module
     }
 
     /// Returns the digest of the .bzl module and its transitive load dependencies.
-    // Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:78 BzlLoadValue.getTransitiveDigest
+    // Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:84 BzlLoadValue.getTransitiveDigest
     pub fn get_transitive_digest(&self) -> &[u8] {
         &self.transitive_digest
     }
 
     /// Returns the visibility of this module for the purpose of `load()` statements.
-    // Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:83 BzlLoadValue.getBzlVisibility
+    // Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:89 BzlLoadValue.getBzlVisibility
     pub fn get_bzl_visibility(&self) -> &BzlVisibility {
         &self.bzl_visibility
     }
 
     /// Returns the repo mapping entries used to load this bzl file.
-    // Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:91 BzlLoadValue.getRecordedRepoMappings
+    // Java: com/google/devtools/build/lib/skyframe/BzlLoadValue.java:97 BzlLoadValue.getRecordedRepoMappings
     pub fn get_recorded_repo_mappings(&self) -> &[(RepositoryName, String, RepositoryName)] {
         &self.recorded_repo_mappings
     }
@@ -440,7 +440,7 @@ impl BzlLoadFailedException {
 // PORT: skipped, test-only: BzlLoadFunction.resetInliningCacheAndBuiltinsForTesting
 // PORT: skipped, no caller at the pin: BzlLoadFunction.getLoadsFromStarlarkFiles
 
-// Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:1564 BzlLoadFunction.whileLoadingDep
+// Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:1197 BzlLoadFunction.whileLoadingDep
 fn while_loading_dep(loc: &Location, cause: &BzlLoadFailedException) -> BzlLoadFailedException {
     // Don't chain exception cause, just incorporate the message with a prefix.
     BzlLoadFailedException::with_detailed_exit_code(
@@ -450,7 +450,7 @@ fn while_loading_dep(loc: &Location, cause: &BzlLoadFailedException) -> BzlLoadF
     )
 }
 
-// Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:1573 BzlLoadFunction.executionFailed
+// Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:1412 BzlLoadFunction.executionFailed
 pub fn execution_failed(label: &Label) -> BzlLoadFailedException {
     BzlLoadFailedException::new(
         format!(
@@ -467,7 +467,7 @@ pub fn execution_failed(label: &Label) -> BzlLoadFailedException {
     )
 }
 
-// Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:1583 BzlLoadFunction.errorFindingContainingPackage
+// Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:705 BzlLoadFunction.errorFindingContainingPackage
 fn error_finding_containing_package(
     file: &PathFragment,
     cause_message: &str,
@@ -490,7 +490,7 @@ fn error_finding_containing_package(
     )
 }
 
-// Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:1595 BzlLoadFunction.errorReadingBzl
+// Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:569 BzlLoadFunction.errorReadingBzl
 fn error_reading_bzl(file: &PathFragment, cause: &FailedIOException) -> BzlLoadFailedException {
     let error_message = format!(
         "Encountered error while reading extension file '{}': {}",
@@ -525,7 +525,7 @@ fn error_reading_bzl(file: &PathFragment, cause: &FailedIOException) -> BzlLoadF
 }
 
 // PORT: skipped, the SkyFunctionException wrapper is `SkyFunctionException::new(e, e.transience)` at the throw sites: BzlLoadFunction.BzlLoadFunctionException.<init>
-// Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:1611 BzlLoadFunction.noBuildFile
+// Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:688 BzlLoadFunction.noBuildFile
 fn no_build_file(file: &Label, reason: Option<&str>) -> BzlLoadFailedException {
     if let Some(reason) = reason {
         return BzlLoadFailedException::new(
@@ -544,7 +544,7 @@ fn no_build_file(file: &Label, reason: Option<&str>) -> BzlLoadFailedException {
     )
 }
 
-// Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:1627 BzlLoadFunction.labelCrossesPackageBoundary
+// Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:726 BzlLoadFunction.labelCrossesPackageBoundary
 fn label_crosses_package_boundary(
     label: &Label,
     containing_package_lookup_value: &ContainingPackageLookupValue,
@@ -563,7 +563,7 @@ fn label_crosses_package_boundary(
     )
 }
 
-// Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:1642 BzlLoadFunction.builtinsFailed
+// Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:631 BzlLoadFunction.builtinsFailed
 fn builtins_failed(file: &Label, cause: &BuiltinsFailedException) -> BzlLoadFailedException {
     let message = format!(
         "Internal error while loading Starlark builtins for {}: {}",
@@ -582,7 +582,7 @@ fn builtins_failed(file: &Label, cause: &BuiltinsFailedException) -> BzlLoadFail
 
 /// Returns an exception for load visibility violations. `file_description` is a string like
 /// `"module //pkg:foo.bzl"` or `"file //pkg:BUILD"`.
-// Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:1658 BzlLoadFunction.visibilityViolation
+// Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:1317 BzlLoadFunction.visibilityViolation
 pub fn visibility_violation(file_description: &str) -> BzlLoadFailedException {
     BzlLoadFailedException::new(
         format!(
@@ -637,7 +637,7 @@ fn check_valid_load_label_internal(
 
 /// Validates a label appearing in a `load()` statement (does not enforce restrictions on
 /// loading experimental .bzls).
-// Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:1043 BzlLoadFunction.checkValidLoadLabel
+// Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:1001 BzlLoadFunction.checkValidLoadLabel
 pub fn check_valid_load_label(
     label: &Label,
     starlark_semantics: &StarlarkSemantics,
@@ -654,8 +654,8 @@ pub fn check_valid_load_label(
 /// corresponding list of Labels they each resolve to. Labels are resolved relative to `base`,
 /// the file's package. If any label is malformed, the function reports one or more errors to the
 /// handler and returns `None`.
-// Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:1073 BzlLoadFunction.getLoadLabels
-// Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:1134 BzlLoadFunction.getLoadLabels
+// Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:810 BzlLoadFunction.getLoadLabels
+// Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:810 BzlLoadFunction.getLoadLabels
 // (the second overload reads the two semantics flags; PackageFunction passes them in)
 pub fn get_load_labels(
     handler: &dyn ExtendedEventHandler,
@@ -738,6 +738,7 @@ pub fn get_load_labels(
 /// Java `ConfiguredRuleClassProvider.isPackageUnderExperimental` for Bazel
 /// (`BazelPrerequisiteValidator.packageUnderExperimental`): never.
 // Java: com/google/devtools/build/lib/bazel/rules/BazelPrerequisiteValidator.java:30 BazelPrerequisiteValidator.packageUnderExperimental
+// Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:735 ConfiguredRuleClassProvider.isPackageUnderExperimental
 pub fn is_package_under_experimental(_package_identifier: &PackageIdentifier) -> bool {
     false
 }
@@ -745,7 +746,7 @@ pub fn is_package_under_experimental(_package_identifier: &PackageIdentifier) ->
 /// Checks that all (directly) requested loads are visible to the requesting file's package.
 /// Each load that is not visible is reported as an error on the event handler. If there is at
 /// least one error, [`BzlLoadFailedException`] is returned.
-// Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:1252 BzlLoadFunction.checkLoadVisibilities
+// Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:848 BzlLoadFunction.checkLoadVisibilities
 pub fn check_load_visibilities(
     requesting_package: &PackageIdentifier,
     requesting_file_description: &str,
@@ -807,8 +808,9 @@ impl blaze_util::build_arena::ArenaSlot for KeepAlive {
 
 /// Frozen .bzl heaps kept for the life of the build arena because a value leaves them by a path
 /// that does not own the heap (the top-level aspects of `--aspects`, whose `StarlarkCallable`s
-/// `LOAD_ASPECTS` holds). PORT: keep-alive (decision D7, amended 2026-11-26), bounded by the
-/// command-line aspect modules a server sees.
+/// `LOAD_ASPECTS` holds). PORT: keep-alive (decision D7, amended 2026-11-26). Not bounded by
+/// the modules: every edit of an `--aspects` file adds the heap of its new module, until the
+/// arena is released (review round 3, S2-4).
 #[derive(Default)]
 struct KeptBzlHeaps(Mutex<Vec<starlark::values::FrozenHeapRef>>);
 
@@ -841,18 +843,29 @@ fn exec_module_with_context(
     opts: &EvalOptions,
     module_context: Arc<BazelModuleContext>,
 ) -> Result<FrozenModule, EvalError> {
-    blaze_starlark::eval::exec_module_with_extra_value(
+    // Debug builds: the module's frozen heap gets a liveness sentinel, whose stamp the handles
+    // made while the module executes record (`blaze_starlark::heap_stamp`).
+    let module = blaze_starlark::eval::exec_module_with_extra_value(
         compiled,
         globals,
         loads,
         ctx,
         opts,
         move |module| {
+            blaze_starlark::heap_stamp::set_current(
+                ctx,
+                blaze_starlark::heap_stamp::mark(module.frozen_heap()),
+            );
             module
                 .heap()
                 .alloc(BazelModuleContextValue(module_context.clone()))
         },
-    )
+    )?;
+    blaze_starlark::heap_stamp::register_owner(
+        module.frozen_heap(),
+        blaze_starlark::heap_stamp::current(ctx),
+    );
+    Ok(module)
 }
 
 /// What BZL_LOAD needs from the rule class provider and the server.
@@ -880,11 +893,11 @@ pub struct BzlLoadFunction {
 
 /// Bazel's builtins package path in its source tree (Java
 /// `ruleClassProvider.getBuiltinsBzlPackagePathInSource()`).
-// Java: com/google/devtools/build/lib/bazel/rules/BazelRuleClassProvider.java:216 BazelRuleClassProvider
+// Java: com/google/devtools/build/lib/bazel/rules/BazelRuleClassProvider.java:70 BazelRuleClassProvider
 pub const BUILTINS_BZL_PACKAGE_PATH_IN_SOURCE: &str = "src/main/starlark/builtins_bzl";
 
 impl BzlLoadFunction {
-    // Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:140 BzlLoadFunction.create
+    // Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:141 BzlLoadFunction.create
     pub fn create(config: Arc<BzlLoadConfig>) -> Self {
         BzlLoadFunction {
             config,
@@ -893,7 +906,7 @@ impl BzlLoadFunction {
         }
     }
 
-    // Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:203 BzlLoadFunction.compute
+    // Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:200 BzlLoadFunction.compute
     pub fn compute(
         &self,
         key: &BzlLoadKey,
@@ -908,7 +921,7 @@ impl BzlLoadFunction {
         }
     }
 
-    // Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:549 BzlLoadFunction.computeInternal
+    // Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:362 BzlLoadFunction.computeInternal
     fn compute_internal(
         &self,
         key: &BzlLoadKey,
@@ -951,7 +964,7 @@ impl BzlLoadFunction {
 
     /// Obtain a suitable StarlarkBuiltinsValue: a real builtins value for BUILD-loaded and most
     /// bzlmod-loaded .bzl files, else an empty value that just wraps the semantics.
-    // Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:600 BzlLoadFunction.getBuiltins
+    // Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:552 BzlLoadFunction.getBuiltins
     fn get_builtins(
         &self,
         key: &BzlLoadKey,
@@ -978,7 +991,7 @@ impl BzlLoadFunction {
         }
     }
 
-    // Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:637 BzlLoadFunction.requiresBuiltinsInjection
+    // Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:635 BzlLoadFunction.requiresBuiltinsInjection
     fn requires_builtins_injection(key: &BzlLoadKey) -> bool {
         // https://github.com/bazelbuild/bazel/issues/17713
         // `@_builtins` depends on `@bazel_tools` for repo mapping, so we ignore some bzl files
@@ -986,7 +999,7 @@ impl BzlLoadFunction {
         matches!(key, BzlLoadKey::ForBuild { .. } | BzlLoadKey::ForBzlmod(_))
     }
 
-    // Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:646 BzlLoadFunction.requiresAutoloads
+    // Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:618 BzlLoadFunction.requiresAutoloads
     fn requires_autoloads(
         key: &BzlLoadKey,
         autoload_symbols: &blaze_packages::builtins::AutoloadSymbols,
@@ -1012,7 +1025,7 @@ impl BzlLoadFunction {
     /// Given a bzl key, validates that the corresponding package exists (if required) and
     /// returns the associated compile key based on the package's root. Returns `None` for a
     /// missing Skyframe dep or unspecified exception.
-    // Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:681 BzlLoadFunction.validatePackageAndGetCompileKey
+    // Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:558 BzlLoadFunction.validatePackageAndGetCompileKey
     fn validate_package_and_get_compile_key(
         &self,
         key: &BzlLoadKey,
@@ -1115,7 +1128,7 @@ impl BzlLoadFunction {
     }
 
     /// Java `InliningAndCachingGetter.getBzlCompileValue`.
-    // Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:1491 BzlLoadFunction.InliningAndCachingGetter.getBzlCompileValue
+    // Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:1448 BzlLoadFunction.InliningAndCachingGetter.getBzlCompileValue
     fn get_bzl_compile_value(
         &self,
         key: &BzlCompileKey,
@@ -1159,7 +1172,7 @@ impl BzlLoadFunction {
 
     /// Compute logic for once the compiled .bzl has been fetched and confirmed to exist (though
     /// it may have Starlark errors).
-    // Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:770 BzlLoadFunction.computeInternalWithCompiledBzl
+    // Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:580 BzlLoadFunction.computeInternalWithCompiledBzl
     fn compute_internal_with_compiled_bzl(
         &self,
         key: &BzlLoadKey,
@@ -1232,7 +1245,7 @@ impl BzlLoadFunction {
         // PORT: Blaze's BzlCompileFunction parses only (the predeclared `Globals` are built
         // here); the names, and so the errors, are the same ("the names are all we need to do
         // symbol resolution", BzlCompileFunction.java:157).
-        // Java: com/google/devtools/build/lib/skyframe/BzlCompileFunction.java:234 BzlCompileFunction.computeInline
+        // Java: com/google/devtools/build/lib/skyframe/BzlCompileFunction.java:79 BzlCompileFunction.computeInline
         {
             let globals =
                 self.get_and_digest_predeclared_environment(key, builtins, &mut Fingerprint::new());
@@ -1428,7 +1441,7 @@ impl BzlLoadFunction {
         ))))
     }
 
-    // Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:907 BzlLoadFunction.getRepositoryMapping
+    // Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:799 BzlLoadFunction.getRepositoryMapping
     fn get_repository_mapping(
         key: &BzlLoadKey,
         env: &mut Environment<'_>,
@@ -1466,7 +1479,7 @@ impl BzlLoadFunction {
         ))
     }
 
-    // Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:930 BzlLoadFunction.getMainRepositoryMapping
+    // Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:803 BzlLoadFunction.getMainRepositoryMapping
     fn get_main_repository_mapping(
         key: &BzlLoadKey,
         env: &mut Environment<'_>,
@@ -1495,7 +1508,7 @@ impl BzlLoadFunction {
     /// Computes the BzlLoadValue for all given .bzl load keys using ordinary Skyframe
     /// evaluation. `program_loads` provides the locations of the load statements in source
     /// order, for error reporting.
-    // Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:1166 BzlLoadFunction.computeBzlLoadsWithSkyframe
+    // Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:839 BzlLoadFunction.computeBzlLoadsWithSkyframe
     fn compute_bzl_loads_with_skyframe(
         env: &mut Environment<'_>,
         keys: &[BzlLoadKey],
@@ -1524,7 +1537,7 @@ impl BzlLoadFunction {
     /// and (if applicable) the injected builtins, as `Globals`. In the case that injected
     /// builtins are used, updates the given fingerprint with the digest of the `@_builtins`
     /// pseudo-repository.
-    // Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:1308 BzlLoadFunction.getAndDigestPredeclaredEnvironment
+    // Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:875 BzlLoadFunction.getAndDigestPredeclaredEnvironment
     fn get_and_digest_predeclared_environment(
         &self,
         key: &BzlLoadKey,
@@ -1587,7 +1600,7 @@ impl BzlLoadFunction {
     ///
     /// PORT: Java takes the last one from `AutoloadSymbols.getUninjectedBuildBzlEnv(repo)`; like
     /// `get_and_digest_predeclared_environment` this uses the BazelStarlarkEnvironment's.
-    // Java: com/google/devtools/build/lib/skyframe/BzlCompileFunction.java:150 BzlCompileFunction.computeInline
+    // Java: com/google/devtools/build/lib/skyframe/BzlCompileFunction.java:79 BzlCompileFunction.computeInline
     // Java: com/google/devtools/build/lib/skyframe/BzlCompileFunction.java:151 (the predeclared
     // environment of BzlCompileFunction.computeInline: scl toplevels, the builtins env, or
     // `autoloadSymbols.getUninjectedBuildBzlEnv(repository)`, which takes
@@ -1612,13 +1625,13 @@ impl BzlLoadFunction {
     /// Whether the compile environment of `key` needs `AutoloadSymbols.AUTOLOAD_SYMBOLS`: Java's
     /// BzlCompileFunction reads it only for a file that is neither `.scl` nor a builtins file
     /// (the dependency is the same).
-    // Java: com/google/devtools/build/lib/skyframe/BzlCompileFunction.java:152 BzlCompileFunction.computeInline
+    // Java: com/google/devtools/build/lib/skyframe/BzlCompileFunction.java:79 BzlCompileFunction.computeInline
     fn compile_environment_needs_autoload_symbols(key: &BzlLoadKey) -> bool {
         !key.is_scl_dialect() && !key.is_builtins()
     }
 
     /// Executes the compiled .bzl file defining the module to be loaded.
-    // Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:1378 BzlLoadFunction.executeBzlFile
+    // Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:913 BzlLoadFunction.executeBzlFile
     // Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:1419 BzlLoadFunction.execAndExport
     // (the post-assign export hook is starlark-rust's `export_as`, called on each top-level
     // assignment)

@@ -203,7 +203,50 @@ impl Write for Stream {
     }
 }
 
-type Connection = BufReader<Stream>;
+/// A connection of the pool: its reader, and what its channel's outbound buffer still holds
+/// (Netty writes it as the socket takes it, also while the channel is idle in the pool: the
+/// rest of a body after an early answer).
+struct Connection {
+    reader: BufReader<Stream>,
+    pending: Option<OutboundBuffer>,
+}
+
+impl Connection {
+    fn new(reader: BufReader<Stream>) -> Connection {
+        Connection {
+            reader,
+            pending: None,
+        }
+    }
+}
+
+impl std::ops::Deref for Connection {
+    type Target = BufReader<Stream>;
+    fn deref(&self) -> &BufReader<Stream> {
+        &self.reader
+    }
+}
+
+impl std::ops::DerefMut for Connection {
+    fn deref_mut(&mut self) -> &mut BufReader<Stream> {
+        &mut self.reader
+    }
+}
+
+impl Read for Connection {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.reader.read(buf)
+    }
+}
+
+impl BufRead for Connection {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        self.reader.fill_buf()
+    }
+    fn consume(&mut self, amount: usize) {
+        self.reader.consume(amount)
+    }
+}
 
 /// `ChannelHealthChecker.ACTIVE` on an idle connection: `channel.isActive()`, an open and
 /// connected socket. An idle Netty channel keeps reading on its event loop: what the server
@@ -220,6 +263,18 @@ fn is_open(connection: &mut Connection) -> bool {
             Stream::TlsTcp(s) => s.get_ref().set_nonblocking(nonblocking),
             Stream::Unix(s) => s.set_nonblocking(nonblocking),
             Stream::TlsUnix(s) => s.get_ref().set_nonblocking(nonblocking),
+        }
+    }
+    if let Some(mut pending) = connection.pending.take() {
+        // OP_WRITE on the idle channel: what the socket takes now goes out.
+        match with_upload_channel(connection.reader.get_mut(), |channel| {
+            pending.flush(channel)
+        }) {
+            Ok(_) => {}
+            Err(_) => return false,
+        }
+        if !pending.is_empty() {
+            connection.pending = Some(pending);
         }
     }
     if set_nonblocking(connection.get_ref(), true).is_err() {
@@ -448,7 +503,7 @@ impl Connector {
                 }
             }
         };
-        Ok(BufReader::new(stream))
+        Ok(Connection::new(BufReader::new(stream)))
     }
 }
 
@@ -1033,7 +1088,13 @@ impl HttpCacheClient {
                 .into()
         };
         let close = |e: io::Error| -> (Option<Connection>, io::Result<()>) { (None, Err(e)) };
-        if let Err(e) = write_all_flush(connection.get_mut(), request) {
+        // The request goes behind what the channel still has to write.
+        let written = match connection.pending.take() {
+            Some(pending) => write_all_flush(connection.get_mut(), &pending.into_bytes()),
+            None => Ok(()),
+        }
+        .and_then(|()| write_all_flush(connection.get_mut(), request));
+        if let Err(e) = written {
             return close(if is_timeout(&e) {
                 timeout(state)
             } else {
@@ -1092,7 +1153,8 @@ impl HttpCacheClient {
 
         let framing = body_framing(&head);
         // The body is read through the connection, which is taken back afterwards.
-        let mut body = BodyStream::new(connection, framing);
+        debug_assert!(connection.pending.is_none());
+        let mut body = BodyStream::new(connection.reader, framing);
         let mut raw = RawBody {
             body: &mut body,
             fixed_remaining: match framing {
@@ -1154,7 +1216,7 @@ impl HttpCacheClient {
         if let Err(e) = read_result {
             return close(if is_timeout(&e) { timeout(state) } else { e });
         }
-        let Some(connection) = body.into_reader() else {
+        let Some(connection) = body.into_reader().map(Connection::new) else {
             return close(ClosedChannelException.into());
         };
         // reset(ctx): the connection is closed unless the response keeps it alive; the
@@ -1288,29 +1350,24 @@ impl HttpCacheClient {
             }
         };
         // The body: `HttpChunkedInput(new ChunkedStream(data))`, sent as is (the request has a
-        // Content-Length, so the encoder adds no chunk framing). The response is read as soon as
-        // the server sends one, whatever has been written (see `write_watching`).
-        let stream = connection.get_mut();
-        let answered_early = write_watching(stream, request, idle_timeout).map_err(write_error)?
-            == Written::Answered;
-        if !answered_early {
-            let mut data = blob.get()?;
-            let mut buf = vec![0u8; 8192];
-            loop {
-                let n = match data.read(&mut buf) {
-                    Ok(0) => break,
-                    Ok(n) => n,
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(e) => return Err(e),
-                };
-                if write_watching(stream, &buf[..n], idle_timeout).map_err(write_error)?
-                    == Written::Answered
-                {
-                    break;
-                }
+        // Content-Length, so the encoder adds no chunk framing). The response is read when the
+        // event loop hears it (see `write_upload`).
+        let mut input: Option<Box<dyn Read + Send + '_>> = None;
+        let mut data = |buf: &mut [u8]| -> io::Result<usize> {
+            if input.is_none() {
+                input = Some(blob.get()?);
             }
-        }
-
+            input.as_mut().expect("opened above").read(buf)
+        };
+        let previous = connection.pending.take();
+        let pending = write_upload(
+            connection.get_mut(),
+            previous,
+            request,
+            &mut data,
+            idle_timeout,
+        )
+        .map_err(write_error)?;
         let head = match read_response_head(&mut connection) {
             Ok(head) => head,
             Err(e) => {
@@ -1326,7 +1383,8 @@ impl HttpCacheClient {
         };
         // HttpObjectAggregator: the whole body, at most 10 KiB.
         let framing = body_framing(&head);
-        let mut body = BodyStream::new(connection, framing);
+        debug_assert!(connection.pending.is_none());
+        let mut body = BodyStream::new(connection.reader, framing);
         let mut content: Vec<u8> = Vec::new();
         loop {
             let mut chunk = [0u8; 4096];
@@ -1359,7 +1417,7 @@ impl HttpCacheClient {
         {
             return Err(ClosedChannelException.into());
         }
-        let Some(connection) = body.into_reader() else {
+        let Some(connection) = body.into_reader().map(Connection::new) else {
             return Err(ClosedChannelException.into());
         };
         // `if (!HttpUtil.isKeepAlive(response)) ctx.close()`; otherwise the channel goes back to
@@ -1367,7 +1425,24 @@ impl HttpCacheClient {
         // was written: the server then reads the channel's next request as the rest of this body.
         // Java: com/google/devtools/build/lib/remote/http/HttpUploadHandler.java:66 HttpUploadHandler.channelRead0
         // Java: com/google/devtools/build/lib/remote/http/HttpCacheClient.java:360 HttpCacheClient.releaseUploadChannel
-        let kept = is_keep_alive(&head).then_some(connection);
+        let kept = if is_keep_alive(&head) {
+            let mut connection = connection;
+            let mut pending = pending;
+            // The rest of the outbound buffer goes out as the socket takes it: now, and later
+            // from the pool (`is_open`) or ahead of the channel's next request.
+            match with_upload_channel(connection.reader.get_mut(), |channel| {
+                pending.flush(channel)
+            }) {
+                Ok(_) => {
+                    connection.pending = (!pending.is_empty()).then_some(pending);
+                    Some(connection)
+                }
+                // A failed write closes the channel.
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
         // Supporting more than OK status to be compatible with nginx webdav.
         let result = if !matches!(head.code, 200 | 202 | 201 | 204) {
             let mut error_msg = format!("{} {}", head.code, head.message);
@@ -1627,15 +1702,6 @@ fn request_head(method: &str, path: &str, headers: &[(String, String)]) -> Vec<u
     blaze_util::string_encoding::latin1_encode_lossy(&head).into_owned()
 }
 
-/// How a watched write ended.
-#[derive(Debug, PartialEq, Eq)]
-enum Written {
-    /// Everything was written (and, for TLS, sent).
-    All,
-    /// The server answered (or closed the connection) before; the rest was not written.
-    Answered,
-}
-
 /// `poll(2)` of one descriptor; `Ok(0)` on timeout. `timeout` `None` waits forever.
 fn poll_fd(fd: std::os::fd::RawFd, events: i16, timeout: Option<Duration>) -> io::Result<i16> {
     let timeout_ms = match timeout {
@@ -1666,35 +1732,182 @@ fn remaining(deadline: Option<Instant>) -> Option<Duration> {
     deadline.map(|d| d.saturating_duration_since(Instant::now()))
 }
 
-/// Writes `data` on a plain socket while watching for the server's answer.
-///
-/// As Netty's `NioSocketChannel.doWrite`: the data is written as long as the socket takes it,
-/// and the channel waits for writability (`OP_WRITE`) only once a write takes nothing. (Waiting
-/// for `POLLOUT` before each write would stop at half the send buffer: Linux reports a TCP
-/// socket writable only while its free space is at least half of what is queued.) The
-/// `IdleTimeoutHandler` restarts its timer when a write completes (`IdleStateHandler`'s write
-/// listener), not on partial progress: `timeout` runs from the start of this piece.
-// Java: io/netty/channel/socket/nio/NioSocketChannel.java NioSocketChannel.doWrite
-// Java: io/netty/handler/timeout/IdleStateHandler.java IdleStateHandler.write
-fn write_watching_plain<S: Write + std::os::fd::AsRawFd>(
-    sock: &mut S,
-    set_nonblocking: &dyn Fn(&S, bool) -> io::Result<()>,
-    data: &[u8],
-    timeout: Option<Duration>,
-) -> io::Result<Written> {
-    let deadline = timeout.map(|t| Instant::now() + t);
-    set_nonblocking(sock, true)?;
-    let result = (|| {
-        let mut off = 0;
-        while off < data.len() {
-            // The event loop reads whatever the server sends while it writes.
-            if poll_fd(sock.as_raw_fd(), libc::POLLIN, Some(Duration::ZERO))? & libc::POLLIN != 0 {
-                return Ok(Written::Answered);
-            }
-            match sock.write(&data[off..]) {
+/// `WriteBufferWaterMark.DEFAULT`: a channel turns unwritable when more than the high water
+/// mark is pending in its outbound buffer, and writable again below the low one.
+const WRITE_BUFFER_LOW_WATER_MARK: usize = 32 * 1024;
+const WRITE_BUFFER_HIGH_WATER_MARK: usize = 64 * 1024;
+/// `ChannelOutboundBuffer.CHANNEL_OUTBOUND_BUFFER_ENTRY_OVERHEAD` (the default of
+/// `io.netty.transport.outboundBufferEntrySizeOverhead`), added to each message's size.
+const CHANNEL_OUTBOUND_BUFFER_ENTRY_OVERHEAD: usize = 96;
+/// `ChunkedStream.DEFAULT_CHUNK_SIZE`: the pieces `HttpChunkedInput` reads the body in.
+const UPLOAD_CHUNK_SIZE: usize = 8192;
+
+/// A channel's `ChannelOutboundBuffer`: the messages written but not yet taken by the socket,
+/// with Netty's accounting of their size and the channel's writability.
+// Java: io/netty/channel/ChannelOutboundBuffer.java ChannelOutboundBuffer
+struct OutboundBuffer {
+    entries: VecDeque<Vec<u8>>,
+    /// How much of the first entry the socket has taken.
+    written: usize,
+    pending_size: usize,
+    writable: bool,
+}
+
+impl OutboundBuffer {
+    fn new() -> OutboundBuffer {
+        OutboundBuffer {
+            entries: VecDeque::new(),
+            written: 0,
+            pending_size: 0,
+            writable: true,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// The bytes not yet written, in order.
+    fn into_bytes(mut self) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        if let Some(front) = self.entries.pop_front() {
+            bytes.extend_from_slice(&front[self.written..]);
+        }
+        for entry in self.entries {
+            bytes.extend_from_slice(&entry);
+        }
+        bytes
+    }
+
+    // Java: io/netty/channel/ChannelOutboundBuffer.java ChannelOutboundBuffer.addMessage
+    fn add(&mut self, message: Vec<u8>) {
+        if message.is_empty() {
+            return;
+        }
+        // incrementPendingOutboundBytes
+        self.pending_size += message.len() + CHANNEL_OUTBOUND_BUFFER_ENTRY_OVERHEAD;
+        if self.pending_size > WRITE_BUFFER_HIGH_WATER_MARK {
+            self.writable = false;
+        }
+        self.entries.push_back(message);
+    }
+
+    /// `NioSocketChannel.doWrite`: writes the messages as long as the socket takes them.
+    /// Returns whether a message was written completely (the `IdleStateHandler`'s write
+    /// listener).
+    // Java: io/netty/channel/socket/nio/NioSocketChannel.java NioSocketChannel.doWrite
+    // Java: io/netty/channel/ChannelOutboundBuffer.java ChannelOutboundBuffer.removeBytes
+    fn flush(&mut self, channel: &mut dyn UploadChannel) -> io::Result<bool> {
+        let mut completed = false;
+        while let Some(front) = self.entries.front() {
+            match channel.write_socket(&front[self.written..]) {
                 Ok(n) => {
-                    off += n;
-                    continue;
+                    self.written += n;
+                    if self.written == front.len() {
+                        let size = front.len();
+                        self.entries.pop_front();
+                        self.written = 0;
+                        completed = true;
+                        // decrementPendingOutboundBytes
+                        self.pending_size -= size + CHANNEL_OUTBOUND_BUFFER_ENTRY_OVERHEAD;
+                        if self.pending_size < WRITE_BUFFER_LOW_WATER_MARK {
+                            self.writable = true;
+                        }
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(completed)
+    }
+}
+
+/// The socket of an upload's channel, as the event loop drives it.
+trait UploadChannel {
+    fn fd(&self) -> std::os::fd::RawFd;
+    fn set_nonblocking(&self, nonblocking: bool) -> io::Result<()>;
+    /// What reaches the outbound buffer for `data`: the data itself, or its TLS records
+    /// (`SslHandler.wrap`).
+    fn seal(&mut self, data: &[u8]) -> io::Result<Vec<u8>>;
+    fn write_socket(&mut self, bytes: &[u8]) -> io::Result<usize>;
+    /// After the socket turned readable: whether the server answered (or closed the
+    /// connection). For TLS, records that bring no application data (a TLS 1.3 session ticket)
+    /// are no answer; plaintext that arrives stays in the connection for the response reader.
+    fn answered(&mut self) -> io::Result<bool>;
+}
+
+struct PlainChannel<'s, S: Write + std::os::fd::AsRawFd> {
+    sock: &'s mut S,
+    set_nonblocking: fn(&S, bool) -> io::Result<()>,
+}
+
+impl<S: Write + std::os::fd::AsRawFd> UploadChannel for PlainChannel<'_, S> {
+    fn fd(&self) -> std::os::fd::RawFd {
+        self.sock.as_raw_fd()
+    }
+    fn set_nonblocking(&self, nonblocking: bool) -> io::Result<()> {
+        (self.set_nonblocking)(self.sock, nonblocking)
+    }
+    fn seal(&mut self, data: &[u8]) -> io::Result<Vec<u8>> {
+        Ok(data.to_vec())
+    }
+    fn write_socket(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.sock.write(bytes)
+    }
+    fn answered(&mut self) -> io::Result<bool> {
+        Ok(true)
+    }
+}
+
+struct TlsChannel<'s, S: Read + Write + std::os::fd::AsRawFd> {
+    tls: &'s mut StreamOwned<ClientConnection, S>,
+    set_nonblocking: fn(&S, bool) -> io::Result<()>,
+}
+
+impl<S: Read + Write + std::os::fd::AsRawFd> TlsChannel<'_, S> {
+    /// `SslHandler` holds application data back (`pendingUnencryptedWrites`) until the
+    /// handshake has finished, and fails it after `handshakeTimeoutMillis` (10 s by default):
+    /// the handshake is completed here, on the non-blocking socket, before the first write.
+    // Java: io/netty/handler/ssl/SslHandler.java SslHandler.handshake
+    fn finish_handshake(&mut self) -> io::Result<()> {
+        const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+        let deadline = Some(Instant::now() + HANDSHAKE_TIMEOUT);
+        while self.tls.conn.is_handshaking() {
+            while self.tls.conn.wants_write() {
+                match self.tls.conn.write_tls(&mut self.tls.sock) {
+                    Ok(_) => {}
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(e) => return Err(e),
+                }
+            }
+            if !self.tls.conn.is_handshaking() {
+                break;
+            }
+            let events = if self.tls.conn.wants_write() {
+                libc::POLLIN | libc::POLLOUT
+            } else {
+                libc::POLLIN
+            };
+            if poll_fd(self.tls.sock.as_raw_fd(), events, remaining(deadline))? == 0 {
+                // SslHandshakeTimeoutException("handshake timed out after 10000ms")
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    errors::JavaException {
+                        class_name: "io.netty.handler.ssl.SslHandshakeTimeoutException",
+                        message: "handshake timed out after 10000ms".to_string(),
+                    },
+                ));
+            }
+            match self.tls.conn.read_tls(&mut self.tls.sock) {
+                Ok(0) => return Err(io::Error::from(io::ErrorKind::UnexpectedEof)),
+                Ok(_) => {
+                    self.tls
+                        .conn
+                        .process_new_packets()
+                        .map_err(io::Error::other)?;
                 }
                 Err(e)
                     if matches!(
@@ -1703,111 +1916,180 @@ fn write_watching_plain<S: Write + std::os::fd::AsRawFd>(
                     ) => {}
                 Err(e) => return Err(e),
             }
-            let revents = poll_fd(
-                sock.as_raw_fd(),
-                libc::POLLIN | libc::POLLOUT,
-                remaining(deadline),
-            )?;
+        }
+        Ok(())
+    }
+}
+
+impl<S: Read + Write + std::os::fd::AsRawFd> UploadChannel for TlsChannel<'_, S> {
+    fn fd(&self) -> std::os::fd::RawFd {
+        self.tls.sock.as_raw_fd()
+    }
+    fn set_nonblocking(&self, nonblocking: bool) -> io::Result<()> {
+        (self.set_nonblocking)(&self.tls.sock, nonblocking)
+    }
+    fn seal(&mut self, data: &[u8]) -> io::Result<Vec<u8>> {
+        if self.tls.conn.is_handshaking() {
+            self.finish_handshake()?;
+        }
+        self.tls.conn.writer().write_all(data)?;
+        let mut records = Vec::new();
+        while self.tls.conn.wants_write() {
+            self.tls.conn.write_tls(&mut records)?;
+        }
+        Ok(records)
+    }
+    fn write_socket(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.tls.sock.write(bytes)
+    }
+    fn answered(&mut self) -> io::Result<bool> {
+        match self.tls.conn.read_tls(&mut self.tls.sock) {
+            Ok(0) => Ok(true),
+            Ok(_) => {
+                let state = self
+                    .tls
+                    .conn
+                    .process_new_packets()
+                    .map_err(io::Error::other)?;
+                Ok(state.plaintext_bytes_to_read() > 0 || state.peer_has_closed())
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) =>
+            {
+                Ok(false)
+            }
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/// Runs `f` with the upload channel of `stream`, its socket non-blocking.
+fn with_upload_channel<T>(
+    stream: &mut Stream,
+    f: impl FnOnce(&mut dyn UploadChannel) -> io::Result<T>,
+) -> io::Result<T> {
+    fn run<T>(
+        channel: &mut dyn UploadChannel,
+        f: impl FnOnce(&mut dyn UploadChannel) -> io::Result<T>,
+    ) -> io::Result<T> {
+        channel.set_nonblocking(true)?;
+        let result = f(channel);
+        channel.set_nonblocking(false)?;
+        result
+    }
+    match stream {
+        Stream::Tcp(s) => run(
+            &mut PlainChannel {
+                sock: s,
+                set_nonblocking: TcpStream::set_nonblocking,
+            },
+            f,
+        ),
+        Stream::Unix(s) => run(
+            &mut PlainChannel {
+                sock: s,
+                set_nonblocking: UnixStream::set_nonblocking,
+            },
+            f,
+        ),
+        Stream::TlsTcp(s) => run(
+            &mut TlsChannel {
+                tls: s,
+                set_nonblocking: TcpStream::set_nonblocking,
+            },
+            f,
+        ),
+        Stream::TlsUnix(s) => run(
+            &mut TlsChannel {
+                tls: s,
+                set_nonblocking: UnixStream::set_nonblocking,
+            },
+            f,
+        ),
+    }
+}
+
+/// The upload's writes up to the server's answer, as Netty's event loop makes them:
+/// `writeAndFlush(request)`, then `ChunkedWriteHandler` flushes the body chunk by chunk
+/// ("Flush each chunk to conserve memory") while the channel is writable; when the socket is
+/// full and more than the high water mark is pending, the loop selects. In a select pass the
+/// writes come first (`OP_WRITE`: `forceFlush`, and the writability change resumes the
+/// chunks), then the reads (`OP_READ`: the response). A server that answers early is thus
+/// heard at the first pass in which the channel cannot write on; until then the body goes out
+/// as fast as the server takes it.
+///
+/// Returns the outbound buffer as it is when the answer arrived, or once the whole body is
+/// written: what it still holds goes out after the response (see [`flush_rest`]). A timeout is a
+/// `TimedOut` error: no read and no completed write within `timeout` (the `IdleTimeoutHandler`'s
+/// all-idle timer, which a completed write restarts: `IdleStateHandler`'s write listener).
+// Java: io/netty/handler/stream/ChunkedWriteHandler.java ChunkedWriteHandler.doFlush
+// Java: io/netty/channel/nio/NioEventLoop.java NioEventLoop.processSelectedKey
+// Java: com/google/devtools/build/lib/remote/http/HttpUploadHandler.java:89 HttpUploadHandler.write
+fn write_upload(
+    stream: &mut Stream,
+    pending: Option<OutboundBuffer>,
+    request: &[u8],
+    data: &mut dyn FnMut(&mut [u8]) -> io::Result<usize>,
+    timeout: Option<Duration>,
+) -> io::Result<OutboundBuffer> {
+    with_upload_channel(stream, |channel| {
+        // The request goes behind what the channel still has to write.
+        let mut out = pending.unwrap_or_else(OutboundBuffer::new);
+        let restart = || timeout.map(|t| Instant::now() + t);
+        let mut deadline = restart();
+        // writeAndFlush(request)
+        let sealed = channel.seal(request)?;
+        out.add(sealed);
+        if out.flush(channel)? {
+            deadline = restart();
+        }
+        let mut end_of_input = false;
+        let mut chunk = vec![0u8; UPLOAD_CHUNK_SIZE];
+        loop {
+            // ChunkedWriteHandler.doFlush: while the channel is writable, read a chunk and
+            // writeAndFlush it.
+            while out.writable && !end_of_input {
+                let n = loop {
+                    match data(&mut chunk) {
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                        other => break other?,
+                    }
+                };
+                if n == 0 {
+                    end_of_input = true;
+                    break;
+                }
+                let sealed = channel.seal(&chunk[..n])?;
+                out.add(sealed);
+                if out.flush(channel)? {
+                    deadline = restart();
+                }
+            }
+            if end_of_input && out.is_empty() {
+                return Ok(out);
+            }
+            let events = if out.is_empty() {
+                libc::POLLIN
+            } else {
+                libc::POLLIN | libc::POLLOUT
+            };
+            let revents = poll_fd(channel.fd(), events, remaining(deadline))?;
             if revents == 0 {
                 return Err(io::Error::from(io::ErrorKind::TimedOut));
             }
-            if revents & libc::POLLIN != 0 {
-                return Ok(Written::Answered);
+            if revents & libc::POLLOUT != 0 && out.flush(channel)? {
+                deadline = restart();
+            }
+            if revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0
+                && channel.answered()?
+            {
+                return Ok(out);
             }
         }
-        Ok(Written::All)
-    })();
-    set_nonblocking(sock, false)?;
-    result
-}
-
-/// Writes `data` on a TLS connection while watching for the server's answer: received records
-/// count as an answer once they decrypt to application data or close the connection (a TLS 1.3
-/// session ticket is not an answer). Plaintext that arrives stays in the connection for the
-/// response reader. Writes go out as long as the socket takes them, and `timeout` runs from the
-/// start of the piece, as for [`write_watching_plain`].
-fn write_watching_tls<S: Read + Write + std::os::fd::AsRawFd>(
-    tls: &mut StreamOwned<ClientConnection, S>,
-    set_nonblocking: &dyn Fn(&S, bool) -> io::Result<()>,
-    data: &[u8],
-    timeout: Option<Duration>,
-) -> io::Result<Written> {
-    let deadline = timeout.map(|t| Instant::now() + t);
-    set_nonblocking(&tls.sock, true)?;
-    let result = (|| {
-        let mut off = 0;
-        loop {
-            while off < data.len() {
-                let n = tls.conn.writer().write(&data[off..])?;
-                if n == 0 {
-                    break;
-                }
-                off += n;
-            }
-            // Write the records while the socket takes them.
-            while tls.conn.wants_write() {
-                match tls.conn.write_tls(&mut tls.sock) {
-                    Ok(_) => {}
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                    Err(e) => return Err(e),
-                }
-            }
-            let blocked = tls.conn.wants_write();
-            if !blocked && off == data.len() {
-                return Ok(Written::All);
-            }
-            // Blocked on the socket: wait for writability or an answer until the deadline.
-            // Otherwise only look for an answer.
-            let (events, wait) = if blocked {
-                (libc::POLLIN | libc::POLLOUT, remaining(deadline))
-            } else {
-                (libc::POLLIN, Some(Duration::ZERO))
-            };
-            let revents = poll_fd(tls.sock.as_raw_fd(), events, wait)?;
-            if blocked && revents == 0 {
-                return Err(io::Error::from(io::ErrorKind::TimedOut));
-            }
-            if revents & libc::POLLIN != 0 {
-                match tls.conn.read_tls(&mut tls.sock) {
-                    Ok(0) => return Ok(Written::Answered),
-                    Ok(_) => {
-                        let state = tls.conn.process_new_packets().map_err(io::Error::other)?;
-                        if state.plaintext_bytes_to_read() > 0 || state.peer_has_closed() {
-                            return Ok(Written::Answered);
-                        }
-                    }
-                    Err(e)
-                        if matches!(
-                            e.kind(),
-                            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                        ) => {}
-                    Err(e) => return Err(e),
-                }
-            }
-        }
-    })();
-    set_nonblocking(&tls.sock, false)?;
-    result
-}
-
-/// Writes part of an upload while reading for the answer, as Netty's event loop reads the
-/// response (`HttpUploadHandler.channelRead0`) while `ChunkedWriteHandler` writes the body: a
-/// server may answer (a 401, 403 or 413) before it has read the body. A timeout is a
-/// `TimedOut` error: no read or write within `timeout` (the `IdleTimeoutHandler`'s all-idle
-/// timer of the socket timeouts).
-// Java: com/google/devtools/build/lib/remote/http/HttpUploadHandler.java:54 HttpUploadHandler.channelRead0
-fn write_watching(
-    stream: &mut Stream,
-    data: &[u8],
-    timeout: Option<Duration>,
-) -> io::Result<Written> {
-    match stream {
-        Stream::Tcp(s) => write_watching_plain(s, &|s, b| s.set_nonblocking(b), data, timeout),
-        Stream::Unix(s) => write_watching_plain(s, &|s, b| s.set_nonblocking(b), data, timeout),
-        Stream::TlsTcp(s) => write_watching_tls(s, &|s, b| s.set_nonblocking(b), data, timeout),
-        Stream::TlsUnix(s) => write_watching_tls(s, &|s, b| s.set_nonblocking(b), data, timeout),
-    }
+    })
 }
 
 fn write_all_flush(stream: &mut Stream, bytes: &[u8]) -> io::Result<()> {

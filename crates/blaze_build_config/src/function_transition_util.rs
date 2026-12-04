@@ -573,18 +573,26 @@ pub fn starlark_option_to_java(v: &StarlarkOptionValue) -> JavaObject {
         StarlarkOptionValue::Int(i) => JavaObject::Int(*i),
         StarlarkOptionValue::Str(s) => JavaObject::Str(s.clone()),
         StarlarkOptionValue::Label(l) => JavaObject::Label(l.clone()),
-        // PORT: Java hands the FeatureFlagValue object to Starlark.fromJava, which rejects a
-        // non-Starlark class; not reached by any ported caller.
         StarlarkOptionValue::FeatureFlag(v) => blaze_util::unported!(
             "FunctionTransitionUtil.findStarlarkOptionValue",
-            "feature flag value {} as a transition input",
+            "feature flag value {} as a transition input: unreachable, a config_feature_flag is no \
+             build setting (its rule class has no BuildSetting), and a transition that reads or \
+             writes it fails first with \"attempting to transition on '...' which is not a build \
+             setting\" (StarlarkBuildSettingsDetailsFunction.verifyBuildSettingsAndGetAliases)",
             v
         ),
-        StarlarkOptionValue::StarlarkObject { type_name, .. } => blaze_util::unported!(
-            "FunctionTransitionUtil.findStarlarkOptionValue",
-            "a {} kept as its repr (it never reaches a configuration)",
-            type_name
-        ),
+        // The object a previous transition of a composition stored (`and_then`).
+        StarlarkOptionValue::StarlarkObject {
+            java, type_name, ..
+        } => match &java.0 {
+            Some(object) => (**object).clone(),
+            None => blaze_util::unported!(
+                "FunctionTransitionUtil.findStarlarkOptionValue",
+                "a {} without its object: unreachable, every StarlarkObject of a configuration is \
+                 made by applyTransition, which keeps the object",
+                type_name
+            ),
+        },
         StarlarkOptionValue::List(l) => {
             let items = l.iter().map(starlark_option_to_java).collect();
             match l.class() {
@@ -625,21 +633,23 @@ fn java_to_starlark_option(v: &JavaObject) -> Result<StarlarkOptionValue, Valida
                 .collect::<Result<_, _>>()?,
         ),
         // Java stores any other object as it is (`Starlark.NONE`, a `Dict`, a `StarlarkFloat`, a
-        // struct); `StarlarkTransition.validate` rejects it with the setting type's error.
-        JavaObject::Null | JavaObject::Map(_) | JavaObject::StarlarkObject { .. } => {
-            StarlarkOptionValue::StarlarkObject {
-                repr: v.starlark_repr(),
-                type_name: v.starlark_type().into_owned(),
-            }
-        }
-        other => blaze_util::unported!(
-            "FunctionTransitionUtil.applyTransition",
-            "Starlark option value {:?}",
-            other
-        ),
+        // struct, an option's Starlark value such as a `CompilationMode` read from the
+        // transition's inputs); `StarlarkTransition.validate` rejects it with the setting type's
+        // error, unless a later transition of a composition (`and_then`) replaces it first.
+        JavaObject::Null
+        | JavaObject::Map(_)
+        | JavaObject::Float(_)
+        | JavaObject::StarlarkValue(_)
+        | JavaObject::Other(_)
+        | JavaObject::StarlarkObject { .. } => StarlarkOptionValue::StarlarkObject {
+            repr: v.starlark_repr(),
+            type_name: v.starlark_type().into_owned(),
+            java: crate::build_options::StarlarkObjectJava(Some(std::sync::Arc::new(v.clone()))),
+        },
     })
 }
 
+// PORT: skipped, the private constructor of a utility class (free functions here): FunctionTransitionUtil.<init>
 // Java: com/google/devtools/build/lib/analysis/starlark/FunctionTransitionUtil.java:601 FunctionTransitionUtil.applyTransition
 /// Apply the transition dictionary to the build option, using optionInfoMap to look up the
 /// option info.
@@ -899,10 +909,17 @@ fn map_option_value(
                 (JavaObject::Str(k), JavaObject::Label(l)) => {
                     map.push((k.clone(), Some(l.clone())))
                 }
+                // Java stores the dict as it is (heap pollution: `def.getType().isInstance`), and the
+                // command crashes when the configuration's JavaConfiguration reads it (oracle, a
+                // split transition setting bytecode_optimizers to {"Opt": "//mt:leaf"}: exit 37,
+                // "ClassCastException: class java.lang.String cannot be cast to class
+                // com.google.devtools.build.lib.cmdline.Label", JavaConfiguration.<init>). Blaze
+                // fails at the same command, here.
                 _ => blaze_util::unported!(
                     "FunctionTransitionUtil.applyTransition",
-                    "a dict entry that is not String=Label for a Map<String, Label> option \
-                     (Java stores it by heap pollution)"
+                    "a dict entry that is not String=Label for a Map<String, Label> option: Java \
+                     stores it by heap pollution and crashes with a ClassCastException when \
+                     JavaConfiguration reads it (exit 37)"
                 ),
             }
         }
@@ -914,15 +931,23 @@ fn map_option_value(
         if entries.is_empty() {
             return OptionValue::new(TestTimeoutMap::default());
         }
-        blaze_util::unported!(
-            "FunctionTransitionUtil.applyTransition",
-            "a non-empty dict for a Map<TestTimeout, Duration> option (Java stores it by heap \
-             pollution)"
-        );
+        // Java stores the dict as it is (heap pollution) and the analysis succeeds (oracle: a
+        // test rule's split transition setting test_timeout to {"short": 10}, exit 0); the map's
+        // entries are never TestTimeout keys, so `getTestTimeout().get(timeout)` finds none.
+        return OptionValue::new(TestTimeoutMap(
+            std::collections::BTreeMap::new(),
+            entries
+                .iter()
+                .map(|(k, v)| (k.java_to_string(), v.java_to_string()))
+                .collect(),
+        ));
     }
     blaze_util::unported!(
         "FunctionTransitionUtil.applyTransition",
-        "a dict for a Map-typed option of another field type"
+        "a dict for a Map-typed option of another field type: unreachable, the Map-typed fields \
+         of Bazel's fragment options are JavaOptions.bytecodeOptimizers (Map<String, Label>) and \
+         TestConfiguration.TestOptions.testTimeout (Map<TestTimeout, Duration>), both handled \
+         above"
     )
 }
 

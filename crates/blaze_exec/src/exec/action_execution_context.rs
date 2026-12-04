@@ -89,7 +89,6 @@ pub fn get_context<T: Send + Sync + 'static>(
 // PORT: skipped, used only by withOverriddenRunfilesPath: ActionExecutionContext.OverriddenRunfilesPathInputMetadataProvider.<init> ActionExecutionContext.OverriddenRunfilesPathInputMetadataProvider.getInputMetadataChecked ActionExecutionContext.OverriddenRunfilesPathInputMetadataProvider.getTreeMetadata ActionExecutionContext.OverriddenRunfilesPathInputMetadataProvider.getEnclosingTreeMetadata ActionExecutionContext.OverriddenRunfilesPathInputMetadataProvider.getInput
 // PORT: skipped, used only by withOverriddenRunfilesPath: ActionExecutionContext.OverriddenRunfilesPathInputMetadataProvider.getFileset ActionExecutionContext.OverriddenRunfilesPathInputMetadataProvider.getFilesets ActionExecutionContext.OverriddenRunfilesPathInputMetadataProvider.getRunfilesMetadata ActionExecutionContext.OverriddenRunfilesPathInputMetadataProvider.getRunfilesTrees
 // PORT: skipped, the include scanner runs in the action's thread, so there is no thread state to record: ActionExecutionContext.getThreadStateReceiverForMetrics
-// PORT: skipped, the syscall cache of actions is not ported; its one reader, SymlinkAction.maybeVerifyTargetIsExecutable, stats the file directly (same answer, the cache only saves a stat): ActionExecutionContext.getSyscallCache
 /// The Skyframe reads input discovery makes through `getEnvironmentForDiscoveringInputs()`
 /// (`env.getValuesAndExceptions(keys)` and `env.valuesMissing()`), by what they read.
 ///
@@ -122,6 +121,13 @@ pub trait DiscoveryEnvironment {
 
 // Java: com/google/devtools/build/lib/actions/ActionExecutionContext.java:50 ActionExecutionContext
 pub trait ActionExecutionContext: ActionContextRegistry {
+    /// `getSyscallCache()`: the executor's syscall cache (`SyscallCache.NO_CACHE` for a context
+    /// made outside an executor).
+    // Java: com/google/devtools/build/lib/actions/ActionExecutionContext.java:529 ActionExecutionContext.getSyscallCache
+    fn get_syscall_cache(&self) -> std::sync::Arc<dyn blaze_vfs::syscall_cache::SyscallCache> {
+        blaze_vfs::syscall_cache::no_cache()
+    }
+
     /// `getEnvironmentForDiscoveringInputs()`: runs `f` with the Skyframe environment of the
     /// node that discovers the action's inputs. Only a context made for input discovery has one.
     // Java: com/google/devtools/build/lib/actions/ActionExecutionContext.java:516 ActionExecutionContext.getEnvironmentForDiscoveringInputs

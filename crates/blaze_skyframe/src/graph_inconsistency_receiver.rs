@@ -73,3 +73,5 @@ impl GraphInconsistencyReceiver for Throwing {
         );
     }
 }
+
+// PORT: skipped, Java's SequencedSkyframeExecutor keeps one evaluator and swaps the delegate per command (getGraphInconsistencyReceiverForCommand); Blaze builds the command's evaluator with the command's receiver (`EvaluatorBuilder::graph_inconsistency_receiver`, blaze_sky_top execution_phase.rs), and no caller reads the stats or resets them: DelegatingGraphInconsistencyReceiver.<init>, DelegatingGraphInconsistencyReceiver.setDelegate, DelegatingGraphInconsistencyReceiver.noteInconsistencyAndMaybeThrow, DelegatingGraphInconsistencyReceiver.getInconsistencyStats, DelegatingGraphInconsistencyReceiver.reset

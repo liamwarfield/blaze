@@ -11,8 +11,6 @@
 use std::sync::Arc;
 
 use blaze_events::{Event, EventHandler as _, OutErr};
-use blaze_exec::actions::cache::action_cache::ActionCache;
-use blaze_exec::actions::cache::compact_persistent_action_cache::CompactPersistentActionCache;
 use blaze_optdefs::command::dump_command::{DumpCommandDumpOptions, SkyframeDumpOption};
 use blaze_optdefs::common::regex_filter::RegexFilter;
 use blaze_options::{HelpVerbosity, OptionsClass};
@@ -163,11 +161,23 @@ impl DumpCommand {
             SkyframeDumpOption::FUNCTION_GRAPH => {
                 dump_function_graph(&evaluator, out, &dump_options.sky_key_filter)
             }
+            // Java: com/google/devtools/build/lib/runtime/commands/DumpCommand.java:422 DumpCommand.exec
             SkyframeDumpOption::ACTIVE_DIRECTORIES => {
-                blaze_util::unported!("SkyfocusState.dumpActiveDirectories")
+                let _ = env
+                    .get_blaze_workspace()
+                    .get_incremental_state()
+                    .skyfocus()
+                    .state
+                    .dump_active_directories(out);
             }
+            // Java: com/google/devtools/build/lib/runtime/commands/DumpCommand.java:424 DumpCommand.exec
             SkyframeDumpOption::ACTIVE_DIRECTORIES_FRONTIER_DEPS => {
-                blaze_util::unported!("SkyfocusState.dumpFrontierSet")
+                let _ = env
+                    .get_blaze_workspace()
+                    .get_incremental_state()
+                    .skyfocus()
+                    .state
+                    .dump_frontier_set(out);
             }
             SkyframeDumpOption::OFF => {}
         }
@@ -218,6 +228,7 @@ impl std::io::Write for PrintStream {
 /// PORT: Java lists the packages in the order of the graph's `ConcurrentHashMap` (hash order of
 /// the package keys); here they are sorted by package identifier (canonical form).
 // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:788 SequencedSkyframeExecutor.dumpPackages
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2961 SkyframeExecutor.SkyframePackageLoader.dumpPackages
 fn dump_packages(evaluator: &Evaluator, out: &mut PrintStream) {
     use blaze_sky_loading::package_function::PackageValue;
     let mut packages: Vec<Arc<blaze_packages::package::package::Package>> = Vec::new();
@@ -356,18 +367,12 @@ fn java_object_to_string(value: Option<&blaze_packages::types::AttrValue>) -> St
 fn dump_action_cache(env: &CommandEnvironment, out: &mut PrintStream) -> bool {
     let reporter = env.get_reporter();
     // env.getBlazeWorkspace().getOrLoadPersistentActionCache(reporter).
-    // PORT: no action cache stays loaded between commands; it is loaded from the output base.
     // Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:387 BlazeWorkspace.getOrLoadPersistentActionCache
-    let output_base = env.get_output_base();
-    match CompactPersistentActionCache::create(
-        &output_base.get_child("action_cache"),
-        &output_base.get_child("action_cache.bad"),
-        &output_base.get_child("action_cache.tmp"),
-        Arc::new(blaze_events::JavaClock),
-        reporter.as_ref() as &dyn blaze_events::EventHandler,
+    match blaze_buildtool::buildtool::execution_tool::get_or_load_persistent_action_cache(
+        env.get_output_base(),
+        reporter.as_ref(),
     ) {
         Ok(cache) => {
-            crate::idle_tasks::note_persistent_action_cache_loaded();
             cache.dump(out);
             true
         }
@@ -426,11 +431,11 @@ fn dump_rule_classes(out: &mut PrintStream) {
 // PORT: skipped, built with a struct literal (`count` and `action_count` start at 0): SkyKeyStats.<init>
 // PORT: skipped, the fields are read directly in this file: SkyKeyStats.getKey, SkyKeyStats.getName, SkyKeyStats.getCount, SkyKeyStats.getActionCount
 // PORT: skipped, no caller at the pin (getSkyframeStats counts with countWithActions): SkyKeyStats.count
-struct SkyKeyStats {
-    key: String,
-    name: String,
-    count: i64,
-    action_count: i64,
+pub(crate) struct SkyKeyStats {
+    pub(crate) key: String,
+    pub(crate) name: String,
+    pub(crate) count: i64,
+    pub(crate) action_count: i64,
 }
 
 impl SkyKeyStats {
@@ -470,7 +475,7 @@ fn sorted_by_count_desc(stats: Vec<SkyKeyStats>) -> Vec<SkyKeyStats> {
 
 /// `getSkyframeStats(eventHandler)`: the rule and aspect statistics of the graph's done values.
 // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:522 SequencedSkyframeExecutor.getSkyframeStats
-fn get_skyframe_stats(evaluator: &Evaluator) -> (Vec<SkyKeyStats>, Vec<SkyKeyStats>) {
+pub(crate) fn get_skyframe_stats(evaluator: &Evaluator) -> (Vec<SkyKeyStats>, Vec<SkyKeyStats>) {
     use blaze_analysis::configured_target::ConfiguredTarget;
     use blaze_analysis::configured_target_value::ConfiguredTargetValue;
     let mut rule_stats: indexmap::IndexMap<String, SkyKeyStats> = indexmap::IndexMap::new();

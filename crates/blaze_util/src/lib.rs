@@ -17,6 +17,8 @@ pub mod profiler;
 pub mod server_logger;
 pub mod string_encoding;
 pub mod test_type;
+pub mod thread_dump_analyzer;
+pub mod thread_dumper;
 pub mod uncaught_exception;
 
 pub use exit_code::DetailedExitCode;

@@ -1256,10 +1256,9 @@ fn create_abrupt_exit_exception(
 // PORT: skipped, no subscriber in Bazel: UpdateOptionsEvent.<init>, UpdateOptionsEvent.getOptions
 // PORT: skipped, no subscriber in Bazel: StartingAqueryDumpAfterBuildEvent.<init>, StartingAqueryDumpAfterBuildEvent.getStreamingContext
 // PORT: skipped, no subscriber in Bazel: StartingAqueryDumpAfterBuildEvent.getLocalAqueryDumpPath, StartingAqueryDumpAfterBuildEvent.getAqueryDumpName
-// The ExecutionStartingEvent of the non-merged ExecutionTool reaches its subscribers
-// (MetricsCollector.logExecutionStartingEvent, BuildSummaryStatsModule.executionPhaseStarting)
-// as direct calls (blaze_buildtool execution_tool.rs).
-// PORT: skipped, direct calls to the subscribers: ExecutionStartingEvent.<init>, ExecutionStartingEvent.getTargets
+// The ExecutionStartingEvent of the non-merged ExecutionTool is posted by the build driver
+// (commands/build.rs); MetricsSubscriber (MetricsCollector.logExecutionStartingEvent) and
+// blaze_buildtool execution_tool.rs (BuildSummaryStatsModule.executionPhaseStarting) receive it.
 
 /// `e.getMessage()` of the `ExecutionException` whose cause is the `TimeoutException` of
 /// `Futures.withTimeout`.
@@ -2456,6 +2455,10 @@ impl BepCommandSupport {
         detailed_exit_code: &blaze_util::DetailedExitCode,
         collector: &ExecutionEventCollector,
     ) {
+        // ThreadDumpModule.buildComplete: registered in its beforeCommand, before
+        // BuildSummaryStatsModule (the oracle lists the dumps before command.profile.gz).
+        // Java: com/google/devtools/build/lib/runtime/ThreadDumpModule.java:145 ThreadDumpModule.buildComplete
+        crate::thread_dump_module::build_complete(build_result.get_build_tool_log_collection());
         // Java: com/google/devtools/build/lib/runtime/BuildSummaryStatsModule.java:154 BuildSummaryStatsModule.buildComplete
         let elapsed_seconds = build_result.get_elapsed_seconds();
         build_result
@@ -3112,6 +3115,16 @@ struct MetricsShared {
     /// PORT: the timer's only reader is the `ExecutionPhaseCompleteEvent` the collector
     /// receives, so it lives with the collector.
     execution_timer: Mutex<Option<Instant>>,
+    /// The `ExecutionStartingEvent` of the path without Skymeld was received.
+    /// PORT: Blaze's path without merged analysis and execution also evaluates
+    /// `BuildDriverKey`s, which post the `TopLevelTargetPendingExecutionEvent`s that Java posts
+    /// only with Skymeld (after the `ExecutionStartingEvent`); the flag keeps them from counting
+    /// the build a second time.
+    execution_starting_event_seen: AtomicBool,
+    /// `getSkyframeStats` of the command's graph, taken where the command's evaluator reports
+    /// its graph statistics (with `--experimental_record_skyframe_metrics`; see
+    /// [`MetricsCommandSupport::record_skyframe_stats`]).
+    skyframe_stats: Mutex<Option<blaze_bep::metrics::metrics_collector::SkyframeStats>>,
 }
 
 impl MetricsCommandSupport {
@@ -3138,6 +3151,8 @@ impl MetricsCommandSupport {
             metrics,
             clock: clock.clone(),
             execution_timer: Mutex::new(None),
+            execution_starting_event_seen: AtomicBool::new(false),
+            skyframe_stats: Mutex::new(None),
         });
         // env.getEventBus().register(this)
         env.get_event_bus().register(Arc::new(MetricsSubscriber {
@@ -3208,6 +3223,14 @@ impl MetricsCommandSupport {
         }
     }
 
+    /// Whether the `ExecutionStartingEvent` of the path without Skymeld was posted (the
+    /// execution phase of `ExecutionTool.executeBuild` started).
+    pub(crate) fn execution_starting_event_seen(&self) -> bool {
+        self.shared
+            .execution_starting_event_seen
+            .load(Ordering::SeqCst)
+    }
+
     /// `SkyframeGraphStatsEvent` as the command's `MetricsCollector` receives it
     /// (`onSkyframeGraphStats`). Java posts it from `SkyframeExecutor.notifyCommandComplete` in
     /// `BlazeRuntime.afterCommand`, right before `buildtool.CommandPrecompleteEvent`, the event
@@ -3221,6 +3244,40 @@ impl MetricsCommandSupport {
         self.shared
             .metrics
             .on_skyframe_graph_stats(&skyframe_graph_stats_info(event));
+    }
+
+    /// `SkyframeExecutor.getSkyframeStats` of the command's graph, which Java's
+    /// `MetricsCollector.addSkyframeStats` reads at `CommandPrecompleteEvent` (only with
+    /// `--experimental_record_skyframe_metrics`).
+    ///
+    /// PORT: Java's evaluator at precomplete is the command's graph: kept for the next command,
+    /// or one that `afterCommand` discards later. Blaze's command graph belongs to the command's
+    /// executor, which may be gone at precomplete; the stats are taken where the executor reports
+    /// its graph statistics (the same points as [`MetricsCommandSupport::skyframe_graph_stats`]),
+    /// and the last taking wins (the dispatcher's, over the graph kept for the next command,
+    /// follows a build's own).
+    // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:522 SequencedSkyframeExecutor.getSkyframeStats
+    pub fn record_skyframe_stats(&self, evaluator: &blaze_skyframe::Evaluator) {
+        if !self.shared.metrics.records_skyframe_metrics() {
+            return;
+        }
+        let (rules, aspects) = crate::commands::dump::get_skyframe_stats(evaluator);
+        let convert = |stats: Vec<crate::commands::dump::SkyKeyStats>| {
+            stats
+                .into_iter()
+                .map(|s| blaze_bep::metrics::metrics_collector::SkyKeyStats {
+                    key: s.key,
+                    name: s.name,
+                    count: s.count,
+                    action_count: s.action_count,
+                })
+                .collect()
+        };
+        *self.shared.skyframe_stats.lock() =
+            Some(blaze_bep::metrics::metrics_collector::SkyframeStats {
+                rule_stats: convert(rules),
+                aspect_stats: convert(aspects),
+            });
     }
 
     /// `env.precompleteCommand`: `MetricsCollector.onCommandPrecompleteEvent` posts the
@@ -3261,8 +3318,16 @@ impl MetricsCommandSupport {
             // Blaze: the pending exception is thrown before the command returns.
             has_pending_exception: false,
             // getSkyframeStats is asked for only with --experimental_record_skyframe_metrics.
+            // A command that evaluated nothing on a graph (`version`, `help`) reads the server's
+            // graph in Java, empty here when none is kept: no rules and no aspects.
             skyframe_stats: &|| -> Option<SkyframeStats> {
-                blaze_util::unported!("SkyframeExecutor.getSkyframeStats")
+                Some(
+                    self.shared
+                        .skyframe_stats
+                        .lock()
+                        .clone()
+                        .unwrap_or_default(),
+                )
             },
             // PORT: remote analysis caching is not ported (no cache hits, misses or stores).
             remote_analysis_caching: RemoteAnalysisCachingFacts::default(),
@@ -3428,9 +3493,22 @@ impl EventBus for MetricsSubscriber {
             );
             return;
         }
+        if downcast_event::<blaze_buildtool::buildtool::buildevent::ExecutionStartingEvent>(&event)
+            .is_some()
+        {
+            // Java: com/google/devtools/build/lib/metrics/MetricsCollector.java:206 MetricsCollector.logExecutionStartingEvent
+            shared
+                .execution_starting_event_seen
+                .store(true, Ordering::SeqCst);
+            shared.metrics.log_execution_starting_event();
+            return;
+        }
         if downcast_event::<TopLevelTargetPendingExecutionEvent>(&event).is_some() {
-            // Java: com/google/devtools/build/lib/metrics/MetricsCollector.java:213 MetricsCollector.handleExecutionPhaseStart
-            shared.metrics.handle_execution_phase_start();
+            // Skymeld only (see `execution_starting_event_seen`).
+            if !shared.execution_starting_event_seen.load(Ordering::SeqCst) {
+                // Java: com/google/devtools/build/lib/metrics/MetricsCollector.java:213 MetricsCollector.handleExecutionPhaseStart
+                shared.metrics.handle_execution_phase_start();
+            }
         }
     }
 }

@@ -33,6 +33,9 @@ pub use runtime::arguments::Arguments;
 pub use runtime::before_stmt::BeforeStmtFunc;
 pub use runtime::before_stmt::BeforeStmtFuncDyn;
 pub use runtime::evaluator::Evaluator;
+pub use runtime::evaluator::CallStackEvent; // BLAZE PATCH 0085
+pub use runtime::evaluator::CallStackHook; // BLAZE PATCH 0085
+pub use runtime::evaluator::JavaFrame; // BLAZE PATCH 0085
 pub use runtime::file_loader::FileLoader;
 pub use runtime::file_loader::ReturnFileLoader;
 pub use runtime::params::parser::ParametersParser;
@@ -174,6 +177,8 @@ impl<'v, 'a, 'e> Evaluator<'v, 'a, 'e> {
         // Set up the world to allow evaluation (do NOT use ? from now on)
 
         self.call_stack.push(Value::new_none(), None).unwrap();
+        // BLAZE PATCH 0083: the top level starts at its own location.
+        let outer_frame_call = self.java_frame_call.take(); // BLAZE PATCH 0083
 
         // Evaluation
         let mut compiler = Compiler {
@@ -192,6 +197,7 @@ impl<'v, 'a, 'e> Evaluator<'v, 'a, 'e> {
 
         // Clean up the world, putting everything back
         self.call_stack.pop();
+        self.java_frame_call = outer_frame_call; // BLAZE PATCH 0083
 
         self.module_def_info = old_def_info;
 

@@ -196,6 +196,20 @@ impl<'a> DeletingNodeVisitor<'a> {
                 .pending_values
                 .insert((key.clone(), InvalidationType::Deleted));
         }
+        // graph.getBatch(null, Reason.INVALIDATION, unvisitedKeys): Java's notifying graph of
+        // tests tells its listener GET_BATCH for every key first.
+        // PORT: the entries are read when each key's task runs (`get_if_present` in `delete`); the
+        // in-memory graph changes only by this visitor's removals while it runs.
+        // Java: src/test/java/com/google/devtools/build/skyframe/NotifyingHelper.java:106 NotifyingHelper.NotifyingProcessableGraph.getBatch
+        for key in &unvisited_keys {
+            notify_graph_listener!(
+                self.graph,
+                key,
+                GetBatch,
+                Before,
+                crate::graph_listener::Context::Reason(crate::graph_listener::Reason::Invalidation)
+            );
+        }
         // Java executes one task per key; the work list takes them last first.
         work.extend(unvisited_keys.into_iter().rev());
     }
@@ -215,6 +229,19 @@ impl<'a> DeletingNodeVisitor<'a> {
         if self.traverse_graph {
             // Propagate deletion upwards.
             let (rdeps, direct_deps) = {
+                // Java's `NotifyingNodeEntry.getAllDirectDepsForIncompleteNode` tells the graph
+                // listener first (outside the node's lock here, so that a listener may read the
+                // graph).
+                // Java: src/test/java/com/google/devtools/build/skyframe/NotifyingHelper.java:382 NotifyingHelper.NotifyingNodeEntry.getAllDirectDepsForIncompleteNode
+                if self.graph.listeners_for_testing.is_installed() && !node.lock().entry.is_done() {
+                    notify_graph_listener!(
+                        self.graph,
+                        &key,
+                        GetAllDirectDepsForIncompleteNode,
+                        Before,
+                        crate::graph_listener::Context::Entry
+                    );
+                }
                 let mut state = node.lock();
                 let rdeps = state.entry.get_all_reverse_deps_for_node_being_deleted();
                 // Unregister this node as an rdep from its direct deps, since reverse dep edges
@@ -253,19 +280,55 @@ impl<'a> DeletingNodeVisitor<'a> {
                             .contains(&(k.clone(), InvalidationType::Deleted))
                 })
                 .collect();
+            // graph.getBatchMap(key, Reason.INVALIDATION, ...), through the notifying graph of
+            // tests.
+            // Java: src/test/java/com/google/devtools/build/skyframe/NotifyingHelper.java:138 NotifyingHelper.NotifyingProcessableGraph.getBatchMap
+            for dep_key in &filtered {
+                notify_graph_listener!(
+                    self.graph,
+                    dep_key,
+                    GetBatch,
+                    Before,
+                    crate::graph_listener::Context::Reason(
+                        crate::graph_listener::Reason::Invalidation
+                    )
+                );
+            }
             for (dep_key, dep) in self.graph.get_batch_map(&filtered) {
-                let mut dep_state = dep.lock();
-                if dep_state.entry.is_done() {
+                if dep.lock().entry.is_done() {
                     self.state.done_keys_with_rdeps_to_remove.insert(dep_key);
                     continue;
                 }
-                dep_state.entry.remove_reverse_dep(key.clone());
+                // Java: src/test/java/com/google/devtools/build/skyframe/NotifyingHelper.java:269 NotifyingHelper.NotifyingNodeEntry.removeReverseDep
+                notify_graph_listener!(
+                    self.graph,
+                    &dep_key,
+                    RemoveReverseDep,
+                    Before,
+                    crate::graph_listener::Context::Key(key.clone())
+                );
+                dep.lock().entry.remove_reverse_dep(key.clone());
+                notify_graph_listener!(
+                    self.graph,
+                    &dep_key,
+                    RemoveReverseDep,
+                    After,
+                    crate::graph_listener::Context::Key(key.clone())
+                );
             }
         }
 
         // Allow custom key-specific logic to update dirtiness status.
         self.progress_receiver.deleted(&key);
         // Actually remove the node.
+        // Java: src/test/java/com/google/devtools/build/skyframe/NotifyingInMemoryGraph.java:81 NotifyingInMemoryGraph.remove
+        notify_graph_listener!(
+            self.graph,
+            &key,
+            Remove,
+            Before,
+            crate::graph_listener::Context::Null
+        );
         self.graph.remove(&key);
 
         // Remove the node from the set and add it to global visited as the last operation.
@@ -406,6 +469,18 @@ impl<'a> DirtyingNodeVisitor<'a> {
             self.pending_visitations
                 .pending_values
                 .insert((key.clone(), invalidation_type));
+        }
+        // graph.getBatchMap(null, Reason.INVALIDATION, keysToGet), through the notifying graph of
+        // tests.
+        // Java: src/test/java/com/google/devtools/build/skyframe/NotifyingHelper.java:138 NotifyingHelper.NotifyingProcessableGraph.getBatchMap
+        for key in &keys_to_get {
+            notify_graph_listener!(
+                self.graph,
+                key,
+                GetBatch,
+                Before,
+                crate::graph_listener::Context::Reason(crate::graph_listener::Reason::Invalidation)
+            );
         }
         let entries = self.graph.get_batch_map(&keys_to_get);
         if let Some(enqueueing_key) = &enqueueing_key_for_existence_check

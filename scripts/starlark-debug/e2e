@@ -111,6 +111,7 @@ def helper(name):
     return get_g()
 
 r = [f(y) for y in [7]]
+r2 = [h for h in [f]][0](8)
 """,
     "pkg/BUILD": """\
 load(":defs.bzl", "helper")

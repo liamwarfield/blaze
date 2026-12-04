@@ -11,73 +11,21 @@
 //! memory instrumentation, incremental state kept between commands), and options that only
 //! select between ported behaviours.
 
-use blaze_optdefs::command::common_command_options::CommonCommandOptions;
-use blaze_optdefs::misc::build_event_service_options::BuildEventServiceOptions;
-use blaze_optdefs::misc::build_event_stream_options::BuildEventStreamOptions;
-use blaze_optdefs::misc::remote_options::RemoteOptions;
-
 use crate::command::CommandAnnotation;
 use crate::options_result::OptionsParsingResult;
 
 /// Fails with `unported!` when `options` asks `command` for behaviour of a module hook that is
 /// not ported. With the default value of every option this returns without effect.
+///
+/// Every hook it guarded is ported now; it stays as the place for the next one.
 pub(crate) fn check_unported_options(command: &CommandAnnotation, options: &OptionsParsingResult) {
-    let command_name = command.name();
+    let _ = (command, options);
 
-    // RemoteModule.beforeCommand: the remote cache, remote execution, the disk cache and the
-    // remote output service act on the actions a command executes; the remote downloader on the
-    // repositories a command fetches. `build`, `test`, `coverage` and `run` run the remote module
-    // (crate::commands::build::run_build); `mobile-install`, the other command that executes
-    // actions, does not yet.
-    // Java: com/google/devtools/build/lib/remote/RemoteModule.java:403 RemoteModule.beforeCommand
-    if let Some(remote_options) = options.get_options::<RemoteOptions>() {
-        // Strings.isNullOrEmpty
-        let set = |value: &Option<String>| value.as_ref().is_some_and(|v| !v.is_empty());
-        let runs_remote_module = matches!(command_name, "build" | "test" | "coverage" | "run");
-        if command.build_phase.executes() && !runs_remote_module {
-            if set(&remote_options.remote_cache) {
-                blaze_util::unported!("RemoteModule.beforeCommand", "--remote_cache");
-            }
-            if set(&remote_options.remote_executor) {
-                blaze_util::unported!("RemoteModule.beforeCommand", "--remote_executor");
-            }
-            // CombinedCacheClientFactory.isDiskCache
-            if remote_options
-                .disk_cache
-                .as_ref()
-                .is_some_and(|path| !path.0.is_empty())
-            {
-                blaze_util::unported!("RemoteModule.beforeCommand", "--disk_cache");
-            }
-            if set(&remote_options.remote_output_service) {
-                blaze_util::unported!(
-                    "RemoteModule.beforeCommand",
-                    "--experimental_remote_output_service"
-                );
-            }
-        }
-        // --experimental_remote_downloader: RemoteModule.setup builds the GrpcRemoteDownloader
-        // for every command the remote module runs for (crate::commands::build::build_remote).
-    }
+    // RemoteModule.beforeCommand: ported for every command that executes actions (build, test,
+    // coverage, run and mobile-install run the remote module: crate::commands::build::run_build).
 
-    // The Build Event Protocol of the commands whose build events are not posted yet (the
-    // module streams them: crate::bazel_modules::BazelBuildEventServiceModule).
-    // Java: com/google/devtools/build/lib/buildeventservice/BazelBuildEventServiceModule.java:189 BazelBuildEventServiceModule.ALLOWED_COMMANDS
-    if matches!(command_name, "mobile-install")
-        && let Some(o) = options.get_options::<BuildEventStreamOptions>()
-        && (!o.build_event_text_file.is_empty()
-            || !o.build_event_binary_file.is_empty()
-            || !o.build_event_json_file.is_empty()
-            || options
-                .get_options::<BuildEventServiceOptions>()
-                .is_some_and(|o| !o.bes_backend.is_empty()))
-    {
-        blaze_util::unported!(
-            "BuildEventServiceModule.beforeCommand",
-            "the build events of the {} command",
-            command_name
-        );
-    }
+    // BuildEventServiceModule.beforeCommand: ported for every command of ALLOWED_COMMANDS
+    // (crate::commands::bep).
 
     // ExecutionGraphModule.beforeCommand: ported (execution_graph_module.rs).
 
@@ -85,21 +33,16 @@ pub(crate) fn check_unported_options(command: &CommandAnnotation, options: &Opti
 
     // WorkspaceRuleModule.beforeCommand: ported (bazel_modules.rs).
 
-    if let Some(common_options) = options.get_options::<CommonCommandOptions>() {
-        // ThreadDumpModule.beforeCommand: periodic thread dumps of the server.
-        // Java: com/google/devtools/build/lib/runtime/ThreadDumpModule.java:64 ThreadDumpModule.beforeCommand
-        if common_options.enable_thread_dump {
-            blaze_util::unported!(
-                "ThreadDumpModule.beforeCommand",
-                "--experimental_enable_thread_dump"
-            );
-        }
-    }
+    // ThreadDumpModule.beforeCommand: ported (thread_dump_module.rs).
 }
 
 #[cfg(test)]
 mod tests {
+    use blaze_optdefs::command::common_command_options::CommonCommandOptions;
+    use blaze_optdefs::misc::build_event_service_options::BuildEventServiceOptions;
+    use blaze_optdefs::misc::build_event_stream_options::BuildEventStreamOptions;
     use blaze_optdefs::misc::debugging_options::DebuggingOptions;
+    use blaze_optdefs::misc::remote_options::RemoteOptions;
     use blaze_optdefs::misc::starlark_debugger_options::StarlarkDebuggerOptions;
     use blaze_options::{OptionsClass, OptionsParser};
 
@@ -151,19 +94,16 @@ mod tests {
         );
     }
 
-    #[test]
-    #[should_panic(expected = "RemoteModule.beforeCommand")]
-    fn disk_cache_fails() {
-        check_unported_options(
-            &MOBILE_INSTALL_COMMAND,
-            &parser(&["--disk_cache=/tmp/cache"]),
-        );
-    }
-
-    // build, test and run run the remote module (crate::commands::build::run_build).
+    // build, test, run and mobile-install run the remote module
+    // (crate::commands::build::run_build).
     #[test]
     fn remote_flags_are_accepted_for_build_and_test() {
-        for command in [&BUILD_COMMAND, &TEST_COMMAND, &RUN_COMMAND] {
+        for command in [
+            &BUILD_COMMAND,
+            &TEST_COMMAND,
+            &RUN_COMMAND,
+            &MOBILE_INSTALL_COMMAND,
+        ] {
             check_unported_options(command, &parser(&["--disk_cache=/tmp/cache"]));
             check_unported_options(command, &parser(&["--remote_cache=grpc://localhost:1"]));
             check_unported_options(command, &parser(&["--remote_executor=grpc://localhost:1"]));
@@ -176,12 +116,12 @@ mod tests {
         check_unported_options(&BUILD_COMMAND, &parser(&["--disk_cache="]));
     }
 
+    /// ThreadDumpModule is ported (crate::thread_dump_module).
     #[test]
-    #[should_panic(expected = "RemoteModule.beforeCommand")]
-    fn remote_cache_fails() {
+    fn thread_dump_passes() {
         check_unported_options(
-            &MOBILE_INSTALL_COMMAND,
-            &parser(&["--remote_cache=grpc://localhost:1"]),
+            &BUILD_COMMAND,
+            &parser(&["--experimental_enable_thread_dump"]),
         );
     }
 

@@ -444,6 +444,7 @@ impl CachingPackageLocator for SkyframePackageManager {
     fn get_base_name_for_loaded_package(&self, package_name: &PackageIdentifier) -> String {
         let pkg_lookup_value = self
             .evaluator
+            // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2949 SkyframeExecutor.SkyframePackageLoader.getPackageLookupValue
             .get_existing_value(&SkyKey::new(PackageLookupKey::key(package_name.clone())))
             .unwrap_or_else(|| {
                 panic!("Package should already have been visited: {}", package_name)

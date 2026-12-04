@@ -572,3 +572,158 @@ fn undone_dep_found_at_registration_requested_before_it_starts() {
         });
     }
 }
+
+/// Review EV-2 (round 5): another thread takes the claim of `b` that the registration of `top`'s
+/// deps made, finishes `b`, and rewinds it again (a second consumer of the same lost output),
+/// all while the registering thread is still evaluating `a`. When the registering thread reaches
+/// `b`, `b` has no claim, no outcome and no owner: nothing evaluates it, and the thread must not
+/// wait for it nor fail; `top` runs again and requests `b` anew.
+#[test]
+fn undone_dep_found_at_registration_finished_and_rewound_before_the_registering_thread_reaches_it()
+{
+    for run in 0..EV1_RUNS {
+        with_timeout(format!("finished-and-rewound run {run}"), || {
+            let builders = Arc::new(Builders::default());
+            let receiver = Arc::new(RecordingReceiver::default());
+            let slot: EvSlot = Arc::default();
+            let (top, a, b, c) = (r("top"), r("a"), r("b"), r("c"));
+            let second_build = Arc::new(AtomicBool::new(false));
+            let b_rewound_again = Arc::new(AtomicBool::new(false));
+            let top_calls = Arc::new(AtomicUsize::new(0));
+            builders.set_constant("b", "bVal");
+            {
+                let (second_build, b_rewound_again) =
+                    (second_build.clone(), b_rewound_again.clone());
+                builders.set("a", move |_| {
+                    if second_build.load(Ordering::SeqCst) {
+                        // The registering thread stays in `a` until `b` was taken, finished and
+                        // rewound again.
+                        await_condition("b rewound again", || {
+                            b_rewound_again.load(Ordering::SeqCst)
+                        });
+                    }
+                    Ok(Some(Arc::new("aVal".to_string()) as SkyValue))
+                });
+            }
+            let rewind_over = {
+                // `top` as set_top_rewinding_a_and_b, counting its runs.
+                let (slot, a, b, top_calls) =
+                    (slot.clone(), a.clone(), b.clone(), top_calls.clone());
+                let rewound = AtomicBool::new(false);
+                let rewind_over = Arc::new(AtomicBool::new(false));
+                let result = rewind_over.clone();
+                builders.set("top", move |env| {
+                    top_calls.fetch_add(1, Ordering::SeqCst);
+                    let a_value = env.get_value_dyn(&a)?;
+                    let b_value = env.get_value_dyn(&b)?;
+                    let (Some(a_value), Some(b_value)) = (a_value, b_value) else {
+                        return Ok(None);
+                    };
+                    if !rewound.swap(true, Ordering::SeqCst) {
+                        rewind_done_nodes(&ev_of(&slot), &[a.clone(), b.clone()]);
+                        rewind_over.store(true, Ordering::SeqCst);
+                    }
+                    Ok(Some(
+                        Arc::new(format!("{}+{}", string_of(&a_value), string_of(&b_value)))
+                            as SkyValue,
+                    ))
+                });
+                result
+            };
+            {
+                let (slot, b, b_rewound_again, top_calls) = (
+                    slot.clone(),
+                    b.clone(),
+                    b_rewound_again.clone(),
+                    top_calls.clone(),
+                );
+                let rewound_once = AtomicBool::new(false);
+                builders.set("c", move |env| {
+                    await_b_claimed(&slot, &b, &rewind_over);
+                    // Takes `b`'s claim (the registering thread is in `a`) and finishes it.
+                    let Some(b_value) = env.get_value_dyn(&b)? else {
+                        return Ok(None);
+                    };
+                    if !rewound_once.swap(true, Ordering::SeqCst) {
+                        // A second consumer of the same lost output rewinds `b` again.
+                        rewind_done_nodes(&ev_of(&slot), std::slice::from_ref(&b));
+                        b_rewound_again.store(true, Ordering::SeqCst);
+                        // Nobody requests `b` until the registering thread has passed it: `top`
+                        // runs again only after its registration loop.
+                        await_condition("top restarted", || top_calls.load(Ordering::SeqCst) >= 2);
+                    }
+                    Ok(Some(
+                        Arc::new(format!("c({})", string_of(&b_value))) as SkyValue
+                    ))
+                });
+            }
+            let ev = Arc::new(evaluator(builders, receiver.clone()));
+            slot.set(Arc::downgrade(&ev)).expect("set once");
+
+            eval(&ev, false, 2, &[a.clone(), b.clone()]);
+            second_build.store(true, Ordering::SeqCst);
+            let result = eval(&ev, false, 2, &[top.clone(), c.clone()]);
+
+            assert_eq!(result_of(&result, &c), "c(bVal)");
+            assert_eq!(result_of(&result, &top), "aVal+bVal");
+            let recorded = receiver.0.lock().clone();
+            assert!(recorded.contains(&undone_child(&top, &b)), "{recorded:?}");
+        });
+    }
+}
+
+/// Review EV-1 row (c) (round 5): a dep claimed by the registration of `top`'s deps depends on
+/// `top`. The registering thread evaluates `b` on top of `top` in its stack; `b`'s request of
+/// `top` closes a cycle, which the wait-for graph sees: `b` is in the cycle, nothing hangs and
+/// nothing is evaluated twice.
+#[test]
+fn claimed_dep_that_depends_on_its_claimer_is_in_cycle() {
+    for run in 0..EV1_RUNS {
+        with_timeout(format!("claimed-dep cycle run {run}"), || {
+            let builders = Arc::new(Builders::default());
+            let receiver = Arc::new(RecordingReceiver::default());
+            let slot: EvSlot = Arc::default();
+            let (top, a, b) = (r("top"), r("a"), r("b"));
+            let second_build = Arc::new(AtomicBool::new(false));
+            let b_calls_in_second_build = Arc::new(AtomicUsize::new(0));
+            builders.set_constant("a", "aVal");
+            {
+                let (top, second_build, b_calls) = (
+                    top.clone(),
+                    second_build.clone(),
+                    b_calls_in_second_build.clone(),
+                );
+                builders.set("b", move |env| {
+                    if !second_build.load(Ordering::SeqCst) {
+                        return Ok(Some(Arc::new("bVal".to_string()) as SkyValue));
+                    }
+                    b_calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(env
+                        .get_value_dyn(&top)?
+                        .map(|v| Arc::new(format!("b({})", string_of(&v))) as SkyValue))
+                });
+            }
+            set_top_rewinding_a_and_b(&builders, &slot, &a, &b);
+            let ev = Arc::new(evaluator(builders, receiver.clone()));
+            slot.set(Arc::downgrade(&ev)).expect("set once");
+
+            eval(&ev, false, 2, &[a.clone(), b.clone()]);
+            second_build.store(true, Ordering::SeqCst);
+            let result = eval(&ev, false, 2, std::slice::from_ref(&top));
+
+            let error = result
+                .get_error(&top)
+                .unwrap_or_else(|| panic!("top fails: {result:?}"));
+            assert!(error.get_exception().is_none(), "{result:?}");
+            let cycle_infos = error.get_cycle_info();
+            assert!(!cycle_infos.is_empty(), "{result:?}");
+            assert!(
+                cycle_infos
+                    .iter()
+                    .any(|ci| ci.get_cycle().contains(&top) && ci.get_cycle().contains(&b)),
+                "{cycle_infos:?}"
+            );
+            assert_eq!(b_calls_in_second_build.load(Ordering::SeqCst), 1);
+        });
+    }
+}

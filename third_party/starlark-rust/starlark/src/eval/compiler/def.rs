@@ -824,6 +824,52 @@ impl<'v> DefModule<'v> {
         Some(def_info.declaration_span.to_file_span())
     }
 
+    /// BLAZE PATCH 0083: the static info of a `def` or `lambda` value.
+    pub(crate) fn def_info_of_function(function: Value<'v>) -> Option<FrozenAnyValue<DefInfo>> { // BLAZE PATCH 0083
+        if let Some(f) = function.downcast_ref::<Def<'v>>() { // BLAZE PATCH 0083
+            Some(f.def_info) // BLAZE PATCH 0083
+        } else { // BLAZE PATCH 0083
+            function.downcast_ref::<FrozenDef>().map(|f| f.def_info) // BLAZE PATCH 0083
+        } // BLAZE PATCH 0083
+    } // BLAZE PATCH 0083
+
+    /// BLAZE PATCH 0081: Java `StarlarkFunction.isGlobal()`
+    /// (net/starlark/java/eval/StarlarkFunction.java:91, `module.getGlobal(getName()) == this`):
+    /// whether `function` (a `def` or `lambda`) is the global of its name in its module (a `def`
+    /// at a file's top level not rebound since; never a lambda or a nested `def`). The module is
+    /// the frozen one once frozen, else the module `eval` executes, where the function was
+    /// created. `None` for other values.
+    pub fn is_global(function: Value<'v>, eval: &Evaluator<'v, '_, '_>) -> Option<bool> { // BLAZE PATCH 0081
+        let (def_info, module) = if let Some(f) = function.downcast_ref::<Def<'v>>() { // BLAZE PATCH 0081
+            (f.def_info, f.module.load_relaxed()) // BLAZE PATCH 0081
+        } else if let Some(f) = function.downcast_ref::<FrozenDef>() { // BLAZE PATCH 0081
+            (f.def_info, f.module.load_relaxed()) // BLAZE PATCH 0081
+        } else { // BLAZE PATCH 0081
+            return None; // BLAZE PATCH 0081
+        }; // BLAZE PATCH 0081
+        let name = def_info.name.as_str(); // BLAZE PATCH 0081
+        let global = match module { // BLAZE PATCH 0081
+            Some(m) => m // BLAZE PATCH 0081
+                .names // BLAZE PATCH 0081
+                .get_name(name) // BLAZE PATCH 0081
+                .and_then(|(slot, _)| m.get_slot(slot)) // BLAZE PATCH 0081
+                .map(|v| v.to_value()), // BLAZE PATCH 0081
+            None => eval // BLAZE PATCH 0081
+                .module() // BLAZE PATCH 0081
+                .get_any_visibility(crate::collections::Hashed::new(name)) // BLAZE PATCH 0081
+                .map(|(v, _)| v), // BLAZE PATCH 0081
+        }; // BLAZE PATCH 0081
+        Some(global.is_some_and(|g| g.ptr_eq(function))) // BLAZE PATCH 0081
+    } // BLAZE PATCH 0081
+
+    /// BLAZE PATCH 0081: Java `StarlarkCallable.getLocation()` of any callable value: a `def`'s
+    /// or `lambda`'s declaration ([`DefModule::declaration_span`], Java
+    /// `StarlarkFunction.getLocation`), or a native callable's own location (patch 0066,
+    /// `StarlarkValue::callable_location`); `None` for `Location.BUILTIN` and non-callables.
+    pub fn callable_location(function: Value<'v>) -> Option<FileSpan> { // BLAZE PATCH 0081
+        Self::declaration_span(function).or_else(|| function.get_ref().callable_location()) // BLAZE PATCH 0081
+    } // BLAZE PATCH 0081
+
     /// The compiled file of the module.
     pub fn codemap(&self) -> &CodeMap {
         &self.codemap

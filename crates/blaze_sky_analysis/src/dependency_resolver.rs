@@ -808,7 +808,7 @@ impl blaze_build_config::starlark_transition::BzlFileLoader for EnvironmentBzlFi
         // arena), as StarlarkCallable requires.
         Some(
             blaze_analysis::config::transitions::starlark_defined_config_transition_of(
-                &blaze_packages::rule_class::StarlarkCallable::new(frozen),
+                &blaze_packages::rule_class::StarlarkCallable::of_owned(frozen, value),
             ),
         )
     }

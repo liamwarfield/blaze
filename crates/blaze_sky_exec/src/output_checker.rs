@@ -38,6 +38,9 @@ pub trait ModifiedOutputsReceiver: Sync {
 
 /// Returns the action values which have output files that are not in-sync with the on-disk file
 /// value (were modified externally).
+///
+/// PORT: no `xattrProviderOverrider.getXattrProvider(syscallCache)` (FilesystemValueChecker.java:398,
+/// 533): the `XattrProvider` is Java's syscall cache, whose `getFastDigest` is `XattrProvider`'s default, the path's own fast digest (`DefaultSyscallCache` and `SingleFileSystemSyscallCache` do not override it; see `blaze_vfs::syscall_cache`), which is what the file system gives here.
 // Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:210 FilesystemValueChecker.getDirtyActionValues
 pub fn get_dirty_action_values(
     values_map: &HashMap<SkyKey, SkyValue>,

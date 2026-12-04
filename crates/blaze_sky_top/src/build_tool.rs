@@ -839,6 +839,14 @@ impl<'a> BuildTool<'a> {
         // try { ... } finally { if (!catastrophe) { ... env.ensureBuildInfoPosted(); } }
         // PORT: a catastrophe (Error | RuntimeException) is a panic that unwinds past this
         // point, so the finally block runs on every return.
+        // BuildStartingEvent.create(env, request): env.determineOutputFileSystem() runs under the
+        // profiler task "Finding output file system". The name it computes
+        // (`outputService.getFileSystemName(...)`) is only read by the event's
+        // `outputFileSystem()`, which nothing reads (see blaze_bep's buildtool_events.rs), so the
+        // task is all that remains of it.
+        // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:288 BuildTool.buildTargets
+        // Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:989 CommandEnvironment.determineOutputFileSystem
+        drop(blaze_util::profiler::Profiler::instance().profile_info("Finding output file system"));
         // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:436 BuildTool.buildTargets
         if let Some(hooks) = self.build_event_hooks {
             hooks.build_starting(request);
@@ -951,6 +959,7 @@ impl<'a> BuildTool<'a> {
         self.analysis_and_execution_entered
             .store(true, std::sync::atomic::Ordering::SeqCst);
         // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:410 BuildTool.buildTargets
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1795 SkyframeExecutor.isMergedSkyframeAnalysisExecution
         if request.with_merged_analysis_and_execution_source_of_truth() {
             return self.build_targets_with_merged_analysis_execution(
                 request,

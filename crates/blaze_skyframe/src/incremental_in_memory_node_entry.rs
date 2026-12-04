@@ -576,17 +576,15 @@ impl IncrementalInMemoryNodeEntry {
 
     /// For Skyfocus only: clears out all direct dep edges of this node. It is not safe to call
     /// this otherwise.
-    ///
-    /// PORT: not ported (Skyfocus, docs/decisions.md 2026-11-19).
     // Java: com/google/devtools/build/skyframe/IncrementalInMemoryNodeEntry.java:422 IncrementalInMemoryNodeEntry.clearDirectDepsForSkyfocus
-    #[allow(dead_code)] // rewinding, Skyfocus and graph compaction are not ported
     pub(crate) fn clear_direct_deps_for_skyfocus(&mut self) {
-        blaze_util::unported!("IncrementalInMemoryNodeEntry.clearDirectDepsForSkyfocus")
+        check_state!(self.is_done(), "{:?}", self);
+        // GroupedDeps.EMPTY_COMPRESSED
+        self.direct_deps = Some(GroupedDeps::new());
     }
 
     /// Flushes pending reverse dep operations, which potentially saves memory.
     // Java: com/google/devtools/build/skyframe/IncrementalInMemoryNodeEntry.java:429 IncrementalInMemoryNodeEntry.consolidateReverseDeps
-    #[allow(dead_code)] // rewinding, Skyfocus and graph compaction are not ported
     pub(crate) fn consolidate_reverse_deps(&mut self) {
         check_state!(self.is_done(), "{:?}", self);
         ReverseDepsUtility::consolidate_data(self);

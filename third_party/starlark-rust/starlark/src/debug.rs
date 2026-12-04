@@ -19,6 +19,6 @@
 mod adapter;
 
 mod evaluate;
-mod inspect;
+pub(crate) mod inspect; // BLAZE PATCH 0083: `call_lparen`
 
 pub use adapter::*;

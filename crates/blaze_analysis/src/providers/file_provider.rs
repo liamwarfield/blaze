@@ -14,7 +14,9 @@ use blaze_starlark::structs::DeeplyImmutable;
 use blaze_util::check_argument;
 use starlark::any::ProvidesStaticType;
 use starlark::starlark_simple_value;
-use starlark::values::{Demand, Heap, NoSerialize, StarlarkValue, Value, starlark_value};
+use starlark::values::{
+    Demand, Heap, NoSerialize, StarlarkValue, Value, ValueLike, starlark_value,
+};
 
 use crate::provider_map::TransitiveInfoProvider;
 use crate::rule::depsets::{artifacts_to_depset, depset_value};
@@ -225,13 +227,49 @@ impl TransitiveInfoProvider for FilesToRunProvider {
 }
 
 impl fmt::Display for FilesToRunProvider {
-    // Java: StarlarkValue.repr default for FilesToRunProvider (no repr override).
+    // Java: StarlarkValue.repr default for FilesToRunProvider (no repr override): the runtime
+    // class's name, which is one of the two private subclasses for an executable or runfiles.
+    // Java: net/starlark/java/eval/StarlarkValue.java:50 StarlarkValue.repr
+    // Java: com/google/devtools/build/lib/analysis/FilesToRunProvider.java:123 FilesToRunProvider.SingleExecutableFilesToRunProvider
+    // Java: com/google/devtools/build/lib/analysis/FilesToRunProvider.java:136 FilesToRunProvider.FullFilesToRunProvider
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let class = match self.kind {
+            FilesToRunKind::Plain => "FilesToRunProvider",
+            FilesToRunKind::SingleExecutable => {
+                "FilesToRunProvider$SingleExecutableFilesToRunProvider"
+            }
+            FilesToRunKind::Full { .. } => "FilesToRunProvider$FullFilesToRunProvider",
+        };
         write!(
             f,
-            "<unknown object com.google.devtools.build.lib.analysis.FilesToRunProvider>"
+            "<unknown object com.google.devtools.build.lib.analysis.{class}>"
         )
     }
+}
+
+/// Java `printer.debugPrint(x, thread)` of a nullable `Artifact`: Java's `null` prints as `null`.
+fn debug_print_nullable_artifact<'v>(a: Option<&Artifact>, heap: Heap<'v>) -> String {
+    match a {
+        Some(a) => blaze_starlark::printer::debug_print(
+            heap.alloc(StarlarkFile::new(a.clone())),
+            heap,
+            None,
+        ),
+        None => "null".to_owned(),
+    }
+}
+
+// Java: com/google/devtools/build/lib/analysis/FilesToRunProvider.java:112 FilesToRunProvider.debugPrint
+fn files_to_run_debug_print<'v>(v: Value<'v>, heap: Heap<'v>) -> String {
+    let p = v
+        .downcast_ref::<FilesToRunProvider>()
+        .expect("a FilesToRunProvider provided the debug printer");
+    format!(
+        "FilesToRunProvider(executable = {}, repo_mapping_manifest = {}, runfiles_manifest = {})",
+        debug_print_nullable_artifact(p.get_executable(), heap),
+        debug_print_nullable_artifact(p.get_repo_mapping_manifest(), heap),
+        debug_print_nullable_artifact(p.get_runfiles_manifest(), heap),
+    )
 }
 
 /// The `structField` methods of `FilesToRunProviderApi`, in declaration order.
@@ -273,6 +311,9 @@ impl<'v> StarlarkValue<'v> for FilesToRunProvider {
 
     fn provide(&'v self, demand: &mut Demand<'_, 'v>) {
         demand.provide_value(DeeplyImmutable);
+        demand.provide_value(blaze_starlark::printer::DebugPrintFn(
+            files_to_run_debug_print,
+        ));
     }
 }
 
@@ -332,7 +373,22 @@ impl<'v> StarlarkValue<'v> for StarlarkFileProvider {
 
     fn provide(&'v self, demand: &mut Demand<'_, 'v>) {
         demand.provide_value(DeeplyImmutable);
+        demand.provide_value(blaze_starlark::printer::DebugPrintFn(
+            file_provider_debug_print,
+        ));
     }
+}
+
+// Java: com/google/devtools/build/lib/analysis/FileProvider.java:59 FileProvider.debugPrint
+fn file_provider_debug_print<'v>(v: Value<'v>, heap: Heap<'v>) -> String {
+    let p = v
+        .downcast_ref::<StarlarkFileProvider>()
+        .expect("a FileProvider provided the debug printer");
+    let files_to_build = depset_value(heap, &artifacts_to_depset(p.0.get_files_to_build()));
+    format!(
+        "FileProvider(files_to_build = {})",
+        blaze_starlark::printer::debug_print(files_to_build, heap, None)
+    )
 }
 
 /// Runfiles a target contributes to its dependents.

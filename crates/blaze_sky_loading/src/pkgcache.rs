@@ -164,6 +164,25 @@ impl PathPackageLocator {
         None
     }
 
+    /// Returns the path to the WORKSPACE file for this build: `WORKSPACE.bazel` or `WORKSPACE`
+    /// under the first package path entry that has one.
+    // Java: com/google/devtools/build/lib/pkgcache/PathPackageLocator.java:264 PathPackageLocator.getWorkspaceFile
+    pub fn get_workspace_file(&self, syscall_cache: &dyn SyscallCache) -> Option<Path> {
+        // TODO(bazel-team): correctness in the presence of changes to the location of the
+        //  WORKSPACE file.
+        let workspace_file = self.get_file_path(
+            &blaze_cmdline::label_constants::WORKSPACE_DOT_BAZEL_FILE_NAME,
+            syscall_cache,
+        );
+        if workspace_file.is_some() {
+            return workspace_file;
+        }
+        self.get_file_path(
+            &blaze_cmdline::label_constants::WORKSPACE_FILE_NAME,
+            syscall_cache,
+        )
+    }
+
     // Java: com/google/devtools/build/lib/pkgcache/PathPackageLocator.java:275 PathPackageLocator.getFilePath
     fn get_file_path(&self, suffix: &PathFragment, cache: &dyn SyscallCache) -> Option<Path> {
         for path_entry in &self.path_entries {

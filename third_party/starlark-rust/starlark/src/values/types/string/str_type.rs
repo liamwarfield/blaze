@@ -121,7 +121,7 @@ impl PartialOrd for StarlarkStr {
 
 impl Ord for StarlarkStr {
     fn cmp(&self, other: &Self) -> Ordering {
-        self.as_str().cmp(other.as_str())
+        java_string_cmp(self.as_str(), other.as_str()) // BLAZE PATCH 0084
     }
 }
 
@@ -274,7 +274,7 @@ impl<'v> StarlarkValue<'v> for StarlarkStr {
 
     fn compare(&self, other: Value) -> crate::Result<Ordering> {
         if let Some(other) = other.unpack_str() {
-            Ok(self.as_str().cmp(other))
+            Ok(java_string_cmp(self.as_str(), other)) // BLAZE PATCH 0084
         } else {
             ValueError::unsupported_with(self, "cmp()", other)
         }
@@ -620,3 +620,16 @@ len("😿") == 1
         Ok(())
     }
 }
+
+/// BLAZE PATCH 0084: Java's `String.compareTo` (net/starlark/java/eval/EvalUtils.java
+/// `compare`): the order of UTF-16 code units. It is UTF-8's byte order (code point order) except
+/// between a supplementary character (two surrogates, D800-DBFF first) and one of U+E000..U+FFFF:
+/// at the first differing byte, a lead byte of 0xEE or more means one of them.
+pub(crate) fn java_string_cmp(a: &str, b: &str) -> std::cmp::Ordering { // BLAZE PATCH 0084
+    let (x, y) = (a.as_bytes(), b.as_bytes()); // BLAZE PATCH 0084
+    match x.iter().zip(y).position(|(p, q)| p != q) { // BLAZE PATCH 0084
+        None => x.len().cmp(&y.len()), // BLAZE PATCH 0084
+        Some(i) if x[i] < 0xEE && y[i] < 0xEE => x[i].cmp(&y[i]), // BLAZE PATCH 0084
+        Some(_) => a.encode_utf16().cmp(b.encode_utf16()), // BLAZE PATCH 0084
+    } // BLAZE PATCH 0084
+} // BLAZE PATCH 0084

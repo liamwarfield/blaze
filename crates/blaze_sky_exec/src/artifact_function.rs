@@ -533,6 +533,7 @@ fn create_source_value(
 
     if !file_value.is_directory() || !TrackSourceDirectoriesFlag::track_source_directories() {
         // Java: com/google/devtools/build/lib/actions/FileArtifactValue.java:319 FileArtifactValue.createForSourceArtifact
+        // PORT: no `xattrProvider` argument (ArtifactFunction.java:310): the `XattrProvider` is Java's syscall cache, whose `getFastDigest` is `XattrProvider`'s default, the path's own fast digest (`DefaultSyscallCache` and `SingleFileSystemSyscallCache` do not override it; see `blaze_vfs::syscall_cache`), which is what the file system gives here.
         let is_file = file_value.is_file();
         let metadata = FileArtifactValue::create_for_source_artifact(
             &path,

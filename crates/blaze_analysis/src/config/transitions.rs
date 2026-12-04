@@ -461,6 +461,7 @@ impl ConfigurationTransition {
 
     /// Visits the Starlark transitions of this transition (Java `StarlarkTransitionVisitor`).
     // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkTransition.java:387 StarlarkTransition.StarlarkTransitionVisitor.accept
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkTransition.java:393 StarlarkTransition.StarlarkTransitionVisitor.accept
     pub fn visit_starlark(&self, visitor: &mut dyn FnMut(&StarlarkTransition)) {
         self.visit(&mut |t| {
             if let ConfigurationTransition::Starlark(s) = t {
@@ -1044,13 +1045,18 @@ pub fn starlark_defined_config_transition_of(
             .and_then(|v| v.unpack_frozen())
             .expect("a regular transition has a frozen implementation"),
     };
-    // SAFETY: both values live on frozen .bzl heaps that BZL_LOAD keeps in the build arena
-    // (PORT: keep-alive), as `StarlarkCallable::to_owned_frozen_value` relies on. The
-    // transition is held by this memo (same arena, released before the heaps) and by values of
-    // the command's evaluators (the kept graph of a server included, which holds a lease); the
-    // arena is released only once no evaluator is left. `StarlarkDefinedConfigTransition::
-    // from_parts` stamps the transition with the arena generation and checks it at every read
-    // of the object or the implementation, so a holder past a release fails loudly.
+    // SAFETY: both values live on the frozen heap of the .bzl module that defined the
+    // transition, kept alive by the holder of `transition` (PORT: keep-alive, as
+    // `StarlarkCallable::to_owned_frozen_value` relies on): for `@_builtins`, BZL_LOAD's
+    // keep-alive in the build arena; otherwise the `module_heaps` of the package of the rule or
+    // attribute that names the transition (held by the evaluation that converts it, and added
+    // to the analysis heap of the rule). The converted transition is held by this memo, which
+    // is per command (`ConvertedTransitions`, `ArenaSlot::PER_COMMAND`), and by graph values that
+    // depend on that package's value (dirtied with it, and dropped with it when the graph is).
+    // `StarlarkDefinedConfigTransition::from_parts` stamps
+    // the transition with the arena generation and checks it at every read of the object or the
+    // implementation, so a holder past an arena release fails loudly (a module freed earlier,
+    // inside the arena's life, is not detected: hence the per-command memos).
     let implementation = unsafe { OwnedFrozenValue::new(FrozenHeapRef::default(), implementation) };
     // AnalysisTestTransition.changedSettings: the dict values are Starlark objects.
     let changed_settings: Vec<(String, blaze_build_config::starlark_transition::JavaObject)> =
@@ -1084,6 +1090,7 @@ pub fn starlark_defined_config_transition_of(
             repo_mapping: data.package_context.repo_mapping().clone(),
             changed_settings,
         },
+        transition.heap_stamp(),
     ));
     let mut converted_list = converted_transitions.0.lock();
     if let Some((_, t)) = converted_list.iter().find(|(id, _)| *id == identity) {
@@ -1271,6 +1278,8 @@ pub fn find_execution_transition_factory(factory: &TransitionFactory) -> Option<
 /// `ConfigFeatureFlagTaggedTrimmingTransitionFactory(TAGGED_TRIMMING_ATTR)`), composed with
 /// `ComposingTransitionFactory.ofUnchecked`.
 // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:387 ConfiguredRuleClassProvider.Builder.addTrimmingTransitionFactory
+// Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:789 ConfiguredRuleClassProvider.getTrimmingTransitionFactory
+// PORT: skipped, a test-only override; no ported test calls it: ConfiguredRuleClassProvider.Builder.overrideTrimmingTransitionFactoryForTesting
 pub fn create_trimming_transition(rule_data: &RuleTransitionData) -> ConfigurationTransition {
     // ComposingTransitionFactory.create(t1, t2): both are rule factories, neither is
     // NoTransition.getFactory().
@@ -1444,6 +1453,8 @@ fn config_feature_flag_tagged_trimming_transition_factory_create(
 /// Java `ConfiguredRuleClassProvider.getToolchainTaggedTrimmingTransition()`
 /// (`ConfigFeatureFlagTaggedTrimmingTransition.EMPTY`, set by `ConfigRules`).
 // Java: com/google/devtools/build/lib/rules/config/ConfigRules.java:37 ConfigRules.init
+// Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:401 ConfiguredRuleClassProvider.Builder.setToolchainTaggedTrimmingTransition
+// Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:799 ConfiguredRuleClassProvider.getToolchainTaggedTrimmingTransition
 pub fn toolchain_tagged_trimming_transition() -> ConfigurationTransition {
     ConfigurationTransition::ConfigFeatureFlagTaggedTrimming {
         flags: BTreeSet::new(),

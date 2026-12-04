@@ -609,7 +609,10 @@ fn module_globals<'v>(
         None => Vec::new(),
     };
     for (name, value) in debug::debug_bindings_of_file(file) {
-        globals.push((name, blaze_starlark::eval::frozen_into(eval.module(), &value)));
+        globals.push((
+            name,
+            blaze_starlark::eval::frozen_into(eval.module(), &value),
+        ));
     }
     globals
 }
@@ -855,4 +858,105 @@ fn message_with_stack(
     callstack.extend(statement);
     error.callstack = callstack;
     error.message_with_stack()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bind_in_frozen_module;
+    use blaze_starlark::debug::{self, DebugLocation, Debugger};
+    use blaze_starlark::loader::LoadMap;
+    use starlark::environment::{FrozenModule, Module};
+    use starlark::eval::{Evaluator, FileLoader};
+    use starlark::values::list::AllocList;
+    use std::sync::Arc;
+
+    struct NoDebugger;
+
+    impl Debugger for NoDebugger {
+        fn before(&self, _: &mut Evaluator<'_, '_, '_>, _: &DebugLocation) {}
+        fn close(&self) {}
+    }
+
+    const FILE: &str = "/ws/pkg/defs.bzl";
+
+    fn defs_module() -> FrozenModule {
+        Module::with_temp_heap(|m| {
+            m.set("g", m.heap().alloc(1));
+            m.freeze()
+        })
+        .unwrap()
+    }
+
+    /// The per-command table of K-1 (ruling of 2026-12-03): a name a debugger statement binds in
+    /// a frozen module, evaluated on one thread's heap, is seen from another evaluator and by a
+    /// later `load`; rebinding one of the module's globals and binding a value that cannot be
+    /// frozen on its own are refused, and then nothing of the statement is bound.
+    #[test]
+    fn debugger_bindings_in_a_frozen_module() {
+        debug::set_debugger(Some(Arc::new(NoDebugger)));
+        let defs = defs_module();
+        debug::register_module(FILE, &defs);
+
+        // The statement `y = "s"; t = (1, "u")` evaluated on one evaluator's heap.
+        Module::with_temp_heap(|m| {
+            let g = blaze_starlark::eval::frozen_into(&m, &defs.get("g").unwrap());
+            let before = vec![("g".to_owned(), g)];
+            let after = vec![
+                ("g".to_owned(), g),
+                ("y".to_owned(), m.heap().alloc_str("s").to_value()),
+                ("t".to_owned(), m.heap().alloc((1, "u"))),
+            ];
+            assert_eq!(bind_in_frozen_module(FILE, &before, &after), Ok(()));
+        });
+
+        // Seen from another evaluator (heap), with values that outlive the first heap.
+        Module::with_temp_heap(|m| {
+            let names: Vec<String> = debug::debug_bindings_of_file(FILE)
+                .iter()
+                .map(|(n, v)| format!("{n}={}", blaze_starlark::eval::frozen_into(&m, v).to_repr()))
+                .collect();
+            assert_eq!(names, ["y=\"s\"", "t=(1, \"u\")"]);
+        });
+
+        // A later `load` reads the module with the table's names.
+        let mut loads = LoadMap::new();
+        loads.insert(":defs.bzl", defs.clone());
+        let loaded = loads.load(":defs.bzl").unwrap();
+        assert_eq!(loaded.get("y").unwrap().value().to_repr(), "\"s\"");
+        assert_eq!(loaded.get("g").unwrap().value().to_repr(), "1");
+
+        // Refused: rebinding `g`, and a list; nothing of either statement is bound.
+        Module::with_temp_heap(|m| {
+            let g = blaze_starlark::eval::frozen_into(&m, &defs.get("g").unwrap());
+            let before = vec![("g".to_owned(), g)];
+            let rebinding = vec![
+                ("g".to_owned(), m.heap().alloc(5)),
+                ("z".to_owned(), m.heap().alloc(1)),
+            ];
+            let err = bind_in_frozen_module(FILE, &before, &rebinding).unwrap_err();
+            assert!(
+                err.starts_with("Blaze does not support rebinding 'g' of the frozen module of"),
+                "{err}"
+            );
+            let list = vec![
+                ("g".to_owned(), g),
+                ("z".to_owned(), m.heap().alloc(1)),
+                ("l".to_owned(), m.heap().alloc(AllocList([1, 2]))),
+            ];
+            let err = bind_in_frozen_module(FILE, &before, &list).unwrap_err();
+            assert!(
+                err.starts_with("Blaze does not support binding 'l' to a value of type 'list'"),
+                "{err}"
+            );
+        });
+        let names: Vec<String> = debug::debug_bindings_of_file(FILE)
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect();
+        assert_eq!(names, ["y", "t"]);
+
+        // The table belongs to the command: it goes with its debugger.
+        debug::set_debugger(None);
+        assert!(debug::debug_bindings_of_file(FILE).is_empty());
+    }
 }

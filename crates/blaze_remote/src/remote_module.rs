@@ -425,7 +425,7 @@ impl RemoteModule {
 
     /// `actionContextProvider`.
     // Java: com/google/devtools/build/lib/remote/RemoteModule.java:1432 RemoteModule.getActionContextProvider
-    // PORT: skipped, test seams of the Java tests (the Rust tests build the module's channels and executor through RemoteModuleEnvironment): RemoteModule.setChannelFactory, RemoteModule.getExecutorService, RemoteModule.getRepositoryRemoteHelpersFactoryDelegate
+    // PORT: skipped, test seams of the Java tests (the Rust tests build the module's channels and executor through RemoteModuleEnvironment): RemoteModule.getExecutorService, RemoteModule.getRepositoryRemoteHelpersFactoryDelegate
     // PORT: skipped, the module's lookups of BlockWaitingModule and CredentialModule: Blaze runs the after-command task and reads the credential cache without module lookups (see after_command and remote_module::create_credentials): RemoteModule.workspaceInit
     // PORT: skipped, the output service is chosen where the executor is set up (blaze_buildtool execution_tool::start_build: RemoteOutputService when the module gave the executor an output checker): RemoteModule.getOutputService
     pub fn get_action_context_provider(&self) -> Option<&RemoteActionContextProvider> {
@@ -718,6 +718,10 @@ impl RemoteModule {
         // that enables a cache, unless the integrator provides its own injector.
         let mut hooks = hooks;
         let skyframe_delete_by_function_name = hooks.skyframe_delete_by_function_name.clone();
+        let channel_factory: Arc<dyn crate::hooks::ChannelFactory> = hooks
+            .channel_factory
+            .clone()
+            .unwrap_or_else(|| Arc::new(crate::hooks::GoogleChannelFactory));
         let any_cache =
             enable_disk_cache || enable_http_cache || enable_grpc_cache || enable_remote_execution;
         if any_cache && hooks.remote_output_injector.is_none() {
@@ -969,6 +973,7 @@ impl RemoteModule {
                       requirement: ServerCapabilitiesRequirement|
          -> ReferenceCountedChannel {
             create_channel(
+                &*channel_factory,
                 &remote_options_arc,
                 &auth_and_tls_options,
                 headers_interceptor,
@@ -1344,6 +1349,7 @@ pub fn create_credentials(
 /// lazily fetched, verified server capabilities (`GoogleChannelConnectionFactory`).
 // Java: com/google/devtools/build/lib/remote/RemoteModule.java:985 RemoteModule.createChannel
 fn create_channel(
+    channel_factory: &dyn crate::hooks::ChannelFactory,
     remote_options: &Arc<RemoteOptions>,
     auth_and_tls_options: &AuthAndTLSOptions,
     headers_interceptor: Option<Arc<dyn ClientInterceptor>>,
@@ -1381,7 +1387,7 @@ fn create_channel(
     // lazily in Java, so a failure (an unreadable `--tls_certificate`, an invalid proxy) is the
     // failure of every call made on the channel, not of the command's setup.
     // Java: com/google/devtools/build/lib/remote/GoogleChannelConnectionFactory.java:101 GoogleChannelConnectionFactory.create
-    let managed = match google_auth_utils::new_channel(
+    let managed = match channel_factory.new_channel(
         target,
         proxy,
         auth_and_tls_options,

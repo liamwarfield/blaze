@@ -539,7 +539,7 @@ impl SkyframeActionGraph<'_> {
 ///
 /// Shared by `SkyframeActionGraph::get_generating_action` and the graph reads of the rewound
 /// action synchronizer (`build_remote`).
-pub(crate) fn owner_actions(
+pub fn owner_actions(
     graph: &dyn blaze_skyframe::WalkableGraph,
     lookup_key: &blaze_actions::ActionLookupKeyRef,
 ) -> Option<Vec<ActionRef>> {

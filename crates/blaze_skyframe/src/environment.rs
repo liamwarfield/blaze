@@ -75,6 +75,17 @@ pub(crate) struct EnvState {
 // PORT: skipped, used only by BzlLoadFunction's inlining, never enabled at the pin (bzl_load.rs): RecordingSkyFunctionEnvironment.<init>, RecordingSkyFunctionEnvironment.recordDep, RecordingSkyFunctionEnvironment.recordDeps, RecordingSkyFunctionEnvironment.noteException, RecordingSkyFunctionEnvironment.getDelegate, RecordingSkyFunctionEnvironment.getValue, RecordingSkyFunctionEnvironment.getValueOrThrow
 // PORT: skipped, (as above): RecordingSkyFunctionEnvironment.valuesMissing, RecordingSkyFunctionEnvironment.getValuesAndExceptions, RecordingSkyFunctionEnvironment.getListener, RecordingSkyFunctionEnvironment.inErrorBubbling, RecordingSkyFunctionEnvironment.getTemporaryDirectDeps, RecordingSkyFunctionEnvironment.injectVersionForNonHermeticFunction, RecordingSkyFunctionEnvironment.registerDependencies
 // PORT: skipped, (as above): RecordingSkyFunctionEnvironment.dependOnFuture, RecordingSkyFunctionEnvironment.getLookupHandleForPreviouslyRequestedDeps, RecordingSkyFunctionEnvironment.getState, RecordingSkyFunctionEnvironment.getMaxTransitiveSourceVersionSoFar
+// PORT: skipped, the state-machine library exists to let a SkyFunction survive Skyframe restarts; the blocking evaluator has no restarts (a request computes or waits for its value), so no Blaze function drives a state machine: the producers are straight-line functions (blaze_sky_analysis producers/, toolchains/; blaze_sky_loading globs.rs), whose request order is compared with the Java state machines in ~/.cache/blaze/work/config-cluster/producer-order.md (root, 2026-12-03): StateMachine.Tasks.enqueue, StateMachine.Tasks.lookUp
+// PORT: skipped, (as above): Driver.<init>, Driver.drive, Driver.addReady, Driver.addLookup, Driver.toString
+// PORT: skipped, (as above): TaskTreeNode.<init>, TaskTreeNode.enqueue, TaskTreeNode.lookUp, TaskTreeNode.run, TaskTreeNode.signalChildDoneAndEnqueueIfReady, TaskTreeNode.toString
+// PORT: skipped, (as above): Lookup.<init>, Lookup.key, Lookup.doLookup, Lookup.acceptValue, Lookup.acceptValueInternal, Lookup.tryHandleException, Lookup.tryHandleExceptionInternal, Lookup.toString
+// PORT: skipped, (as above): Lookup.ConsumerLookup.<init>, Lookup.ConsumerLookup.doLookup, Lookup.ConsumerLookup.acceptValueInternal, Lookup.ConsumerLookup.tryHandleExceptionInternal, Lookup.ValueOrExceptionLookup.<init>, Lookup.ValueOrExceptionLookup.doLookup, Lookup.ValueOrExceptionLookup.acceptValueInternal, Lookup.ValueOrExceptionLookup.tryHandleExceptionInternal
+// PORT: skipped, (as above): Lookup.ValueOrException2Lookup.<init>, Lookup.ValueOrException2Lookup.doLookup, Lookup.ValueOrException2Lookup.acceptValueInternal, Lookup.ValueOrException2Lookup.tryHandleExceptionInternal, Lookup.ValueOrException3Lookup.<init>, Lookup.ValueOrException3Lookup.doLookup, Lookup.ValueOrException3Lookup.acceptValueInternal, Lookup.ValueOrException3Lookup.tryHandleExceptionInternal
+// PORT: skipped, (as above): EnvironmentForUtilities.<init>, EnvironmentForUtilities.ResultProvider.getValueOrException, EnvironmentForUtilities.getValue, EnvironmentForUtilities.getValueOrThrow, EnvironmentForUtilities.getValuesAndExceptions, EnvironmentForUtilities.getLookupHandleForPreviouslyRequestedDeps, EnvironmentForUtilities.getOrThrow, EnvironmentForUtilities.queryDep
+// PORT: skipped, (as above): ValueOrExceptionProducer.tryProduceValue, ValueOrExceptionProducer.setValue, ValueOrExceptionProducer.setException, ValueOrExceptionProducer.getException, ValueOrException2Producer.tryProduceValue, ValueOrException2Producer.setValue, ValueOrException2Producer.setException1, ValueOrException2Producer.getException1, ValueOrException2Producer.setException2, ValueOrException2Producer.getException2
+// PORT: skipped, (as above): ValueOrException3Producer.tryProduceValue, ValueOrException3Producer.setValue, ValueOrException3Producer.setException1, ValueOrException3Producer.getException1, ValueOrException3Producer.setException2, ValueOrException3Producer.getException2, ValueOrException3Producer.setException3, ValueOrException3Producer.getException3
+// PORT: skipped, (as above): StateMachineEvaluatorForTesting.<init>, StateMachineEvaluatorForTesting.run, StateMachineEvaluatorForTesting.evaluate
+// PORT: skipped, partial reevaluation is not ported (lib.rs; it exists for restarts as well): PartialReevaluationMailbox.<init>, PartialReevaluationMailbox.from, PartialReevaluationMailbox.signal, PartialReevaluationMailbox.enqueuedNotByDeps, PartialReevaluationMailbox.getMail, PartialReevaluationMailbox.Mail.kind, PartialReevaluationMailbox.Mail.freshlyInitialized, PartialReevaluationMailbox.Mail.empty, PartialReevaluationMailbox.Mail.causes, PartialReevaluationMailbox.Mail.ofFreshlyInitialized, PartialReevaluationMailbox.Mail.ofEmpty, PartialReevaluationMailbox.Mail.ofCauses, PartialReevaluationMailbox.Causes.<init>, PartialReevaluationMailbox.Causes.create
 // PORT: skipped, GlobsFunction wraps its environment so that concurrent state machines can share it; here the GLOBS state machines run on the function's thread and use the environment directly (blaze_sky_loading globs.rs): ConcurrentSkyFunctionEnvironment.<init>, ConcurrentSkyFunctionEnvironment.getValue, ConcurrentSkyFunctionEnvironment.getValueOrThrow, ConcurrentSkyFunctionEnvironment.getValuesAndExceptions, ConcurrentSkyFunctionEnvironment.getLookupHandleForPreviouslyRequestedDeps, ConcurrentSkyFunctionEnvironment.getOrThrow, ConcurrentSkyFunctionEnvironment.queryDep
 // PORT: skipped, repository rules and module extensions run on the function's thread and block in get_value instead of on a worker thread with a restartable environment (blaze_repo_rules env_handle.rs): WorkerSkyFunctionEnvironment.<init>, WorkerSkyFunctionEnvironment.valuesMissing, WorkerSkyFunctionEnvironment.getValuesAndExceptions, WorkerSkyFunctionEnvironment.getOrThrow, WorkerSkyFunctionEnvironment.queryDep, WorkerSkyFunctionEnvironment.getValue, WorkerSkyFunctionEnvironment.getValueOrThrow
 // PORT: skipped, (as above): WorkerSkyFunctionEnvironment.getListener, WorkerSkyFunctionEnvironment.post, WorkerSkyFunctionEnvironment.registerDependencies, WorkerSkyFunctionEnvironment.inErrorBubbling, WorkerSkyFunctionEnvironment.dependOnFuture, WorkerSkyFunctionEnvironment.getLookupHandleForPreviouslyRequestedDeps, WorkerSkyFunctionEnvironment.getState, WorkerSkyFunctionEnvironment.getMaxTransitiveSourceVersionSoFar
@@ -536,6 +547,37 @@ impl<'a> Environment<'a> {
         })
     }
 
+    /// A result over every dep this environment has requested, without requesting any.
+    ///
+    /// PORT: Java's `getLookupHandleForPreviouslyRequestedDeps` serves partial reevaluation (not
+    /// ported, lib.rs); the state-machine driver reads its pending lookups after a restart
+    /// through it, which this gives for the deps already requested.
+    // Java: com/google/devtools/build/skyframe/SkyFunction.java:309 SkyFunction.LookupEnvironment.getLookupHandleForPreviouslyRequestedDeps
+    pub fn get_lookup_handle_for_previously_requested_deps(&self) -> SkyframeLookupResult {
+        SkyframeLookupResult {
+            requested: self.st.requested.clone(),
+            keep_going: self.run.ctx.keep_going,
+            in_error_bubbling: self.in_error_bubbling(),
+            values_missing: self.values_missing.clone(),
+        }
+    }
+
+    /// `getValueOrThrow(key, ...)` with a caller-supplied `catch` on an untyped key.
+    pub fn get_value_or_throw_dyn_with<T>(
+        &mut self,
+        key: &SkyKey,
+        catch: impl FnOnce(&SkyError) -> Option<T>,
+    ) -> Result<ValueOrThrow<SkyValue, T>, Interrupted> {
+        let entry = self.request(key)?;
+        Ok(unwrap_or_throw(
+            &entry,
+            self.run.ctx.keep_going,
+            self.in_error_bubbling(),
+            &self.values_missing,
+            catch,
+        ))
+    }
+
     /// `getValuesAndExceptions` followed by `get` on each key, in the order of `keys`.
     pub fn get_values(&mut self, keys: &[SkyKey]) -> Result<Vec<Option<SkyValue>>, Interrupted> {
         let result = self.get_values_and_exceptions(keys)?;
@@ -943,10 +985,37 @@ impl SkyframeLookupResult {
         )
     }
 
-    /// PORT: not ported (callback form of `getOrThrow`).
+    /// Queries a dependency: calls `callback`'s `accept_value` with its value, or offers its
+    /// exception to `try_handle_exception`; returns whether the callback took a result. An
+    /// unhandled exception, or a value that is not available, marks values missing (a key this
+    /// environment never requested returns false without, as Java's bug report path).
     // Java: com/google/devtools/build/skyframe/SkyframeLookupResult.java:93 SkyframeLookupResult.queryDep
-    pub fn query_dep(&self, _key: &SkyKey) -> bool {
-        blaze_util::unported!("SkyframeLookupResult.queryDep")
+    // Java: com/google/devtools/build/skyframe/SkyFunctionEnvironment.java:683 SkyFunctionEnvironment.queryDep
+    pub fn query_dep(&self, key: &SkyKey, callback: &mut dyn QueryDepCallback) -> bool {
+        match self
+            .get_or_throw_internal(key, |e| callback.try_handle_exception(key, e).then_some(()))
+        {
+            Ok(Some(value)) => {
+                callback.accept_value(key, value);
+                true
+            }
+            Ok(None) => false,
+            Err(()) => true,
+        }
+    }
+}
+
+/// The callbacks of [`SkyframeLookupResult::query_dep`].
+// Java: com/google/devtools/build/skyframe/SkyframeLookupResult.java:102 SkyframeLookupResult.QueryDepCallback
+pub trait QueryDepCallback {
+    /// Accepts a value.
+    // Java: com/google/devtools/build/skyframe/SkyframeLookupResult.java:108 SkyframeLookupResult.QueryDepCallback.acceptValue
+    fn accept_value(&mut self, key: &SkyKey, value: SkyValue);
+
+    /// Offers an exception to this query; returns true if it was handled.
+    // Java: com/google/devtools/build/skyframe/SkyframeLookupResult.java:116 SkyframeLookupResult.QueryDepCallback.tryHandleException
+    fn try_handle_exception(&mut self, _key: &SkyKey, _e: &SkyError) -> bool {
+        false
     }
 }
 

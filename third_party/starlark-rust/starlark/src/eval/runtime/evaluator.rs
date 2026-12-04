@@ -197,6 +197,12 @@ pub struct Evaluator<'v, 'a, 'e> {
     pub(crate) utf8_byte_strings: bool, // BLAZE PATCH 0034
     /// BLAZE PATCH 0074: compile code with Java's computation steps.
     pub(crate) computation_steps_compiled: bool, // BLAZE PATCH 0074
+    /// BLAZE PATCH 0085: called before every push and pop of the call stack.
+    pub(crate) call_stack_hook: Option<CallStackHook<'a>>, // BLAZE PATCH 0085
+    /// BLAZE PATCH 0083: the call the running frame made last (Java: the frame's location,
+    /// which `Eval.evalCall` sets to each call's `(`); `None` while it has made none (it stands at
+    /// its function's own location).
+    pub(crate) java_frame_call: Option<&'static FrameSpan>, // BLAZE PATCH 0083
     /// BLAZE PATCH 0074: Java `StarlarkThread.steps`.
     pub(crate) executed_steps: u64, // BLAZE PATCH 0074
     /// BLAZE PATCH 0074: Java `StarlarkThread.stepLimit`.
@@ -240,6 +246,67 @@ fn _check_variance() {
         let _: &Evaluator<'v, 'a2, 'e> = &a;
     }
 }
+
+/// BLAZE PATCH 0085: Java's `StarlarkThread.push`/`pop` observation points (`CpuProfiler`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallStackEvent { // BLAZE PATCH 0085
+    /// Before a call's entry is pushed.
+    BeforePush, // BLAZE PATCH 0085
+    /// Before a call's entry is popped.
+    BeforePop, // BLAZE PATCH 0085
+} // BLAZE PATCH 0085
+
+/// BLAZE PATCH 0085: one entry of Java's call stack (`StarlarkThread.Frame`), see
+/// [`Evaluator::java_call_stack`].
+#[derive(Clone, Debug)]
+pub struct JavaFrame<'v> { // BLAZE PATCH 0085
+    /// The callable; for the bottom entry the value starlark-rust pushes there (`None`).
+    pub function: Value<'v>, // BLAZE PATCH 0085
+    /// Java's `fr.loc` (`None`: the callable's own location).
+    pub location: Option<FileSpan>, // BLAZE PATCH 0085
+} // BLAZE PATCH 0085
+
+/// BLAZE PATCH 0085: a hook called at [`CallStackEvent`]s with the evaluator.
+pub type CallStackHook<'a> = // BLAZE PATCH 0085
+    &'a (dyn for<'v1, 'a1, 'e1> Fn(CallStackEvent, &Evaluator<'v1, 'a1, 'e1>) + 'a); // BLAZE PATCH 0085
+
+// BLAZE PATCH 0085: without the `'e: 'a` bound, so that a `CallStackHook`
+// (`for<'v1, 'a1, 'e1>`) can call them.
+impl<'v, 'a, 'e> Evaluator<'v, 'a, 'e> { // BLAZE PATCH 0085
+    /// BLAZE PATCH 0085: every entry of the call stack, bottom first, the bottom one included,
+    /// with its function and the span of the call that pushed it (`None` for a call from native
+    /// code). Superseded by [`Evaluator::java_call_stack`] (Java's locations); kept while its
+    /// first user moves.
+    pub fn call_stack_entries(&self) -> Vec<(Value<'v>, Option<FileSpan>)> { // BLAZE PATCH 0085
+        self.call_stack // BLAZE PATCH 0085
+            .entries() // BLAZE PATCH 0085
+            .into_iter() // BLAZE PATCH 0085
+            .map(|(f, s)| (f, s.map(|s| s.span.to_file_span()))) // BLAZE PATCH 0085
+            .collect() // BLAZE PATCH 0085
+    } // BLAZE PATCH 0085
+
+    /// BLAZE PATCH 0085: Java's call stack (`StarlarkThread.Frame`s), bottom first, the bottom
+    /// entry included (the module's top level or the call from Rust, function `None`): each
+    /// entry's callable and Java's `fr.loc`. An entry below the top stands at the `(` of the call
+    /// that pushed the entry above it; the top entry at the `(` of the last call it made (patch
+    /// 0083), or `None` before its first call (Java: the callable's own location). A location
+    /// spans from the `(` to the call's end.
+    pub fn java_call_stack(&self) -> Vec<JavaFrame<'v>> { // BLAZE PATCH 0085
+        let entries = self.call_stack.entries(); // BLAZE PATCH 0085
+        let n = entries.len(); // BLAZE PATCH 0085
+        (0..n) // BLAZE PATCH 0085
+            .map(|i| { // BLAZE PATCH 0085
+                let at = if i + 1 < n { entries[i + 1].1 } else { self.java_frame_call }; // BLAZE PATCH 0085
+                JavaFrame { // BLAZE PATCH 0085
+                    function: entries[i].0, // BLAZE PATCH 0085
+                    location: at.map(|c| { // BLAZE PATCH 0085
+                        crate::eval::runtime::java_call::from_lparen(c).to_file_span() // BLAZE PATCH 0085
+                    }), // BLAZE PATCH 0085
+                } // BLAZE PATCH 0085
+            }) // BLAZE PATCH 0085
+            .collect() // BLAZE PATCH 0085
+    } // BLAZE PATCH 0085
+} // BLAZE PATCH 0085
 
 /// Just holds things that require using EvaluationCallbacksEnabled so that we can cache whether that needs to be enabled or not.
 struct EvaluationInstrumentation<'a, 'e: 'a> {
@@ -315,6 +382,8 @@ impl<'v, 'a, 'e: 'a> Evaluator<'v, 'a, 'e> {
             // --internal_starlark_utf_8_byte_strings, default true).
             utf8_byte_strings: true, // BLAZE PATCH 0034
             computation_steps_compiled: false, // BLAZE PATCH 0074
+            java_frame_call: None, // BLAZE PATCH 0083
+            call_stack_hook: None, // BLAZE PATCH 0085
             executed_steps: 0, // BLAZE PATCH 0074
             max_execution_steps: u64::MAX, // BLAZE PATCH 0074
             max_heap_size: None,
@@ -583,6 +652,7 @@ impl<'v, 'a, 'e: 'a> Evaluator<'v, 'a, 'e> {
             mut e: crate::Error,
             me: &Evaluator,
             span: Option<&'static FrameSpan>, // BLAZE PATCH 0061
+            caller_at: Option<crate::eval::runtime::java_call::FrameLocation>, // BLAZE PATCH 0083
         ) -> crate::Error {
             let fresh = e.call_stack().frames.is_empty(); // BLAZE PATCH 0061
             // Make sure we capture the call_stack before popping things off it
@@ -591,16 +661,33 @@ impl<'v, 'a, 'e: 'a> Evaluator<'v, 'a, 'e> {
             // entering the callee, where Bazel reports it.
             if fresh { // BLAZE PATCH 0061
                 if let Some(span) = span { // BLAZE PATCH 0061
-                    crate::eval::runtime::java_call::relocate(&mut e, span); // BLAZE PATCH 0061
+                    crate::eval::runtime::java_call::relocate(&mut e, span, caller_at); // BLAZE PATCH 0083
                 } // BLAZE PATCH 0061
             } // BLAZE PATCH 0061
             e
         }
 
+        // BLAZE PATCH 0083: the caller stands where it last called; the callee starts at its own
+        // location; after the call the caller stands at it (Java sets the frame's location to
+        // the call's `(` before calling).
+        let caller_call = self.java_frame_call.take(); // BLAZE PATCH 0083
+        if let Some(hook) = self.call_stack_hook { // BLAZE PATCH 0085
+            // Java sets the caller's location to the call's `(` before the push.
+            self.java_frame_call = span.or(caller_call); // BLAZE PATCH 0085
+            hook(CallStackEvent::BeforePush, self); // BLAZE PATCH 0085
+            self.java_frame_call = None; // BLAZE PATCH 0085
+        } // BLAZE PATCH 0085
         self.call_stack.push(function, span)?;
         // Must always call .pop regardless
-        let res = within(self).map_err(|e| add_diagnostics(e, self, span)); // BLAZE PATCH 0061
+        let res = within(self).map_err(|e| { // BLAZE PATCH 0083
+            let caller_at = crate::eval::runtime::java_call::frame_location(self, caller_call); // BLAZE PATCH 0083
+            add_diagnostics(e, self, span, caller_at) // BLAZE PATCH 0083
+        }); // BLAZE PATCH 0083
+        if let Some(hook) = self.call_stack_hook { // BLAZE PATCH 0085
+            hook(CallStackEvent::BeforePop, self); // BLAZE PATCH 0085
+        } // BLAZE PATCH 0085
         self.call_stack.pop();
+        self.java_frame_call = span.or(caller_call); // BLAZE PATCH 0083
         res
     }
 
@@ -1069,6 +1156,16 @@ impl<'v, 'a, 'e: 'a> Evaluator<'v, 'a, 'e> {
     pub fn set_utf8_byte_strings(&mut self, utf8_byte_strings: bool) { // BLAZE PATCH 0034
         self.utf8_byte_strings = utf8_byte_strings; // BLAZE PATCH 0034
     } // BLAZE PATCH 0034
+
+    /// BLAZE PATCH 0085: installs `hook`, called with [`CallStackEvent::BeforePush`] right before
+    /// a call's entry is pushed on the call stack and [`CallStackEvent::BeforePop`] right before
+    /// it is popped (also when the call failed): Java's `StarlarkThread.push` and `pop`
+    /// (net/starlark/java/eval/StarlarkThread.java:262, :307), where `CpuProfiler` samples. Every
+    /// call goes through them, builtins included, after its arguments are evaluated, as in Java
+    /// (`Starlark.fastcall`). `None` removes it; without a hook the cost is one check per call.
+    pub fn set_call_stack_hook(&mut self, hook: Option<CallStackHook<'a>>) { // BLAZE PATCH 0085
+        self.call_stack_hook = hook; // BLAZE PATCH 0085
+    } // BLAZE PATCH 0085
 
     /// BLAZE PATCH 0074: Java's computation steps (`StarlarkThread.steps`): code compiled by
     /// this evaluator from now on counts, while it runs on any evaluator, one step per statement

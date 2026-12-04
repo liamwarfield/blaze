@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""What a server keeps in memory after a command, oracle against Blaze (the jmap tests).
+
+usage: scripts/incremental/retained-objects help
+       scripts/incremental/retained-objects run [--blaze B] [--oracle O] [--scenario S|all]
+                                                [--keep]
+
+The upstream tests discard_graph_edges_test, nonincremental_builds_test and
+discard_analysis_cache_test count Java objects in the server with `jmap -histo:live` after (or
+during) a command. Blaze has no JVM; this tool runs the same command sequences on both sides
+and records after each command:
+
+- both sides: `dump --skyframe=count` (graph nodes per SkyFunction, and the total);
+- the oracle only: `jmap -histo:live <server pid>` (/usr/bin/jmap) counts of the classes the
+  tests grep: RuleConfiguredTarget, RuleConfiguredTargetValue, packages.Aspect, AspectValue,
+  GenRuleAction, packages.Package, IncrementalInMemoryNodeEntry,
+  NonIncrementalInMemoryNodeEntry.
+
+It prints one line per command and side with the node counts of CONFIGURED_TARGET, ASPECT,
+PACKAGE, ACTION_EXECUTION and the total (and, for the oracle, the jmap counts). The dump is
+itself a command; it runs on the same server (`--max_idle_secs=60`, `--nohome_rc`,
+`--nosystem_rc`); Blaze runs with BLAZE_SERVER_MODE=daemon. Each scenario uses a fresh
+workspace and output user root per side under ~/.cache/blaze/work/i3/retained/<scenario>/,
+deleted at the end unless --keep.
+
+Scenarios (the test function each mirrors):
+  present        nonincremental_builds_test#test_inmemory_state_present_after_build
+  nokeep         nonincremental_builds_test#test_inmemory_state_absent_after_build_with_nokeep_state
+  actions        discard_graph_edges_test#test_actions_not_deleted_after_execution
+  rules          discard_graph_edges_test#test_rules_with_no_actions_deleted_if_not_top_level
+  aspects        discard_graph_edges_test#test_aspects_with_no_actions_deleted_if_not_top_level
+  ct-aspect      discard_analysis_cache_test#test_aspect_and_configured_target_cleared (the
+                 first two steps: a build, then `clean` and `build --discard_analysis_cache`)
+The tests' counts taken during execution (discard_graph_edges_test#test_packages_cleared*, a
+genrule that runs jmap on its own server) have no equivalent here: a Blaze command cannot be
+inspected while it runs.
+"""
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+
+HOME = os.path.expanduser("~")
+ROOT = os.path.join(HOME, ".cache/blaze/work/i3/retained")
+REPO_CACHE = os.path.join(HOME, ".cache/blaze/repo-cache")
+ORACLE = os.path.join(HOME, ".cache/blaze/oracle/bazel-9.3.2-linux-x86_64")
+JMAP = "/usr/bin/jmap"
+D = "--discard_analysis_cache --notrack_incremental_state".split()
+
+GENRULE = "genrule(name = 'top', outs = ['final.out'], local = 1, cmd = 'touch $@')\n"
+RULES_BZL = ("def _empty_rule_impl(ctx):\n  return DefaultInfo()\n\n"
+             "empty_rule = rule(implementation = _empty_rule_impl)\n")
+RULES_BUILD = ('load(":defs.bzl", "empty_rule")\n'
+               'genrule(name = "top", srcs = [":empty"], outs = ["top.out"], cmd = "touch $@")\n'
+               'empty_rule(name = "empty")\n')
+ASPECTS_BZL = ("def _empty_aspect_impl(target, ctx):\n  return []\n\n"
+               "empty_aspect = aspect(implementation = _empty_aspect_impl, "
+               "attr_aspects = [\"*\"])\n")
+ASPECTS_BUILD = ('genrule(name = "top", srcs = [":dep"], outs = ["top.out"], cmd = "cp $< $@")\n'
+                 'genrule(name = "dep", outs = ["dep.out"], cmd = "touch $@")\n')
+SIMPLE_ASPECT = '''AspectInfo = provider()
+def _simple_aspect_impl(target, ctx):
+  result=[]
+  for orig_out in target[DefaultInfo].files.to_list():
+    aspect_out = ctx.actions.declare_file(orig_out.basename + ".aspect")
+    ctx.actions.write(output=aspect_out, content = "Hello from aspect for %s" % orig_out.basename)
+    result += [aspect_out]
+  result = depset(result, transitive = [src[AspectInfo].aspectouts for src in ctx.rule.attr.srcs])
+  return [OutputGroupInfo(**{"aspect-out" : result}), AspectInfo(aspectouts = result)]
+
+simple_aspect = aspect(implementation=_simple_aspect_impl, attr_aspects = ["srcs"])
+
+def _rule_impl(ctx):
+  output = ctx.outputs.out
+  ctx.actions.run_shell(inputs=[], outputs=[output], progress_message="Touching output %s" % output,
+      command="touch %s" % output.path)
+
+simple_rule = rule(implementation =_rule_impl,
+    attrs = {"srcs": attr.label_list(aspects=[simple_aspect])}, outputs={"out": "%{name}.out"})
+'''
+SIMPLE_BUILD = ('load("//foo:simpleaspect.bzl", "simple_rule")\n'
+                'simple_rule(name = "foo", srcs = [":dep"])\nsimple_rule(name = "dep", srcs = [])\n')
+
+# name: (files, [command argv lists]; "measure" after each)
+SCENARIOS = {
+    "present": ({"p/BUILD": GENRULE}, [["build", "//p:top"]]),
+    "nokeep": ({"p/BUILD": GENRULE}, [["build", "--nokeep_state_after_build", "//p:top"]]),
+    "actions": ({"foo/BUILD": GENRULE.replace("top", "foo").replace("final.out", "foo.out")},
+                [["build"] + D + ["//foo:foo"]]),
+    "rules": ({"foo/defs.bzl": RULES_BZL, "foo/BUILD": RULES_BUILD},
+              [["build"] + D + ["//foo:top", "//foo:empty"], ["build"] + D + ["//foo:top"]]),
+    "aspects": ({"foo/defs.bzl": ASPECTS_BZL, "foo/BUILD": ASPECTS_BUILD},
+                [["build"] + D + ["--aspects=foo/defs.bzl%empty_aspect", "//foo:top", "//foo:dep"],
+                 ["build"] + D + ["--aspects=foo/defs.bzl%empty_aspect", "//foo:top"]]),
+    "ct-aspect": ({"foo/simpleaspect.bzl": SIMPLE_ASPECT, "foo/BUILD": SIMPLE_BUILD},
+                  [["build", "//foo:foo"], ["clean"], ["build", "--discard_analysis_cache",
+                                                       "//foo:foo"]]),
+}
+CLASSES = [("RuleConfiguredTarget", r"\.RuleConfiguredTarget$"),
+           ("RuleConfiguredTargetValue", r"RuleConfiguredTargetValue$"),
+           ("Aspect", r"lib\.packages\.Aspect$"),
+           ("AspectValue", r"AspectValue(WithTransitivePackages)?$"),
+           ("GenRuleAction", r"GenRuleAction$"),
+           ("Package", r"devtools\.build\.lib\..*\.Package$"),
+           ("IncrementalNodeEntry", r"\.IncrementalInMemoryNodeEntry$"),
+           ("NonIncrementalNodeEntry", r"\.NonIncrementalInMemoryNodeEntry$")]
+FUNCTIONS = ["CONFIGURED_TARGET", "ASPECT", "PACKAGE", "ACTION_EXECUTION"]
+
+
+def write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(text)
+
+
+def remove(path):
+    if os.path.isdir(path):
+        subprocess.run(["chmod", "-R", "u+w", path], capture_output=True)
+        shutil.rmtree(path)
+
+
+class Side:
+    def __init__(self, name, binary, root, daemon):
+        self.name, self.binary, self.root = name, binary, root
+        self.ws, self.ur = os.path.join(root, "ws"), os.path.join(root, "ur")
+        self.env = {"HOME": HOME, "PATH": "/usr/bin:/bin"}
+        if daemon:
+            self.env["BLAZE_SERVER_MODE"] = "daemon"
+
+    def run(self, argv):
+        cmd = [self.binary, "--output_user_root=" + self.ur, "--max_idle_secs=60",
+               "--nohome_rc", "--nosystem_rc", argv[0]]
+        if argv[0] not in ("clean", "shutdown", "dump", "info"):
+            cmd += ["--repository_cache=" + REPO_CACHE, "--color=no", "--curses=no", "--jobs=4"]
+        cmd += argv[1:]
+        return subprocess.run(cmd, cwd=self.ws, env=self.env, capture_output=True, timeout=900)
+
+    def measure(self):
+        out = self.run(["dump", "--skyframe=count"]).stdout.decode("utf-8", "replace")
+        counts = {}
+        for line in out.splitlines():
+            m = re.match(r"^(\S+)\t(\d+)$", line)
+            if m:
+                counts[m.group(1)] = int(m.group(2))
+        counts["total"] = sum(counts.values())
+        result = " ".join("%s=%d" % (f, counts.get(f, 0)) for f in FUNCTIONS + ["total"])
+        if self.name == "oracle" and os.path.exists(JMAP):
+            pid = self.run(["info", "server_pid"]).stdout.decode().strip()
+            histo = subprocess.run([JMAP, "-histo:live", pid], capture_output=True,
+                                   timeout=300).stdout.decode("utf-8", "replace")
+            jm = []
+            for label, pattern in CLASSES:
+                n = 0
+                for line in histo.splitlines():
+                    parts = line.split()
+                    if len(parts) >= 4 and re.search(pattern, parts[3]):
+                        n += int(parts[1])
+                jm.append("%s=%d" % (label, n))
+            result += " | jmap " + " ".join(jm)
+        return result
+
+    def shutdown(self):
+        try:
+            self.run(["shutdown"])
+        except Exception:
+            pass
+        if os.path.isdir(self.ur):
+            for d in os.listdir(self.ur):
+                try:
+                    pid = int(open(os.path.join(self.ur, d, "server", "server.pid.txt")).read())
+                    os.kill(pid, signal.SIGKILL)
+                except Exception:
+                    pass
+
+
+def main():
+    args = sys.argv[1:]
+    if not args or args[0] in ("help", "-h", "--help"):
+        print(__doc__)
+        return 0
+    if args[0] != "run":
+        print(__doc__)
+        return 2
+    opt = lambda name, default: args[args.index(name) + 1] if name in args else default
+    blaze = opt("--blaze", os.path.join(HOME, ".cache/blaze/work/i3/bin/blaze"))
+    oracle = opt("--oracle", ORACLE)
+    scenario = opt("--scenario", "all")
+    names = list(SCENARIOS) if scenario == "all" else [scenario]
+    for name in names:
+        files, commands = SCENARIOS[name]
+        for side in (Side("oracle", oracle, os.path.join(ROOT, name, "oracle"), False),
+                     Side("blaze", blaze, os.path.join(ROOT, name, "blaze"), True)):
+            remove(side.root)
+            write(os.path.join(side.ws, "MODULE.bazel"), "")
+            for rel, text in files.items():
+                write(os.path.join(side.ws, rel), text)
+            try:
+                for argv in commands:
+                    p = side.run(argv)
+                    line = "%s %s: %s -> exit %d" % (name, side.name, " ".join(argv),
+                                                     p.returncode)
+                    if argv[0] != "clean":
+                        line += ": " + side.measure()
+                    print(line, flush=True)
+            finally:
+                side.shutdown()
+            if "--keep" not in args:
+                remove(side.root)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

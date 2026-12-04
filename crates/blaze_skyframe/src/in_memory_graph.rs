@@ -173,6 +173,12 @@ pub(crate) struct NodeState {
     /// nothing. Whoever needs it first evaluates it, the claiming thread or another
     /// ([`crate::evaluator`]'s `take_unstarted_claim`); nobody waits on such a claim.
     pub(crate) claimed_not_started: bool,
+    /// PORT: blocking engine. How an undone dep found at the registration of this node's deps
+    /// (`register_done_deps`) ended when it did not end done (in a cycle, aborted, interrupted):
+    /// such a dep never signals the node, so the node does not run again
+    /// (`restart_requested`) but ends the same way, as a node whose requested dep ended undone
+    /// (`DoneEntry::awaiting_deps`).
+    pub(crate) undone_dep: Option<DoneKind>,
 }
 
 impl NodeState {
@@ -207,6 +213,7 @@ impl Node {
                 cycle_rdeps: vec![],
                 restart_requested: false,
                 claimed_not_started: false,
+                undone_dep: None,
             }),
             done: Condvar::new(),
         })
@@ -248,6 +255,9 @@ impl Node {
         }
     }
 }
+
+// PORT: skipped, the graph interfaces: the engine has one graph type, InMemoryGraphImpl, whose methods are the in-memory implementations (get_if_present, create_if_absent, get_batch_map, remove); the reasons and size limits of the interfaces only matter for graphs that are not in memory (`Reason` survives as graph_listener::Reason, the context of GET_BATCH events): QueryableGraph.get, QueryableGraph.getBatch, QueryableGraph.getLookupHint, QueryableGraph.getBatchAsync, QueryableGraph.getBatchMap, QueryableGraph.getBatchMapWithSizeLimit, QueryableGraph.getBatchMapAsync, QueryableGraph.prefetchDeps, QueryableGraph.getAllKeysForTesting, QueryableGraph.Reason.isWalkable
+// PORT: skipped, (as above; nothing throws it in memory): QueryableGraph.NodeEntryTooBigException.<init>, QueryableGraph.NodeEntryTooBigException.getSkyKey, ProcessableGraph.remove, ProcessableGraph.createIfAbsentBatch, ProcessableGraph.createIfAbsentBatchAsync, ProcessableGraph.cancelLookups, ProcessableGraph.analyzeDepsDoneness
 
 const SHARDS: usize = 64;
 

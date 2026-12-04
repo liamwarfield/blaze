@@ -22,6 +22,9 @@ pub fn register_debug_prints() {
             module_extension_repo_mapping_entries_value_to_string,
         );
         register_to_string::<SingleExtensionUsagesValue>(single_extension_usages_value_to_string);
+        register_to_string::<crate::repository::repo_definition::RepoDefinitionValue>(
+            repo_definition_value_to_string,
+        );
         // Java: com/google/devtools/build/lib/bazel/repository/RepositoryOptions.java:421 RequireRepoExtensionMetadataMode.toString
         blaze_skyframe::dump::register_precomputed_to_string::<
             crate::precomputed::RequireRepoExtensionMetadataMode,
@@ -85,5 +88,113 @@ fn single_extension_usages_value_to_string(v: &SingleExtensionUsagesValue) -> St
                 .iter()
                 .map(|(k, r)| (k.clone(), r.to_string()))
         )
+    )
+}
+
+/// The records of `RepoDefinitionValue`: `NotFound[]`, `RepoOverride[repoPath=..]`,
+/// `Found[repoDefinition=RepoDefinition[repoRule=RepoRule[..], attrValues=.., name=..,
+/// originalName=..]]`.
+// Java: com/google/devtools/build/lib/bazel/repository/RepoDefinitionValue.java:52 RepoDefinitionValue
+// Java: com/google/devtools/build/lib/bazel/repository/RepoDefinition.java:31 RepoDefinition
+fn repo_definition_value_to_string(
+    v: &crate::repository::repo_definition::RepoDefinitionValue,
+) -> String {
+    use crate::repository::repo_definition::RepoDefinitionValue as V;
+    match v {
+        V::NotFound => "NotFound[]".to_owned(),
+        // Path.toString().
+        V::RepoOverride(path) => format!("RepoOverride[repoPath={}]", path.get_path_string()),
+        V::Found(d) => format!(
+            "Found[repoDefinition=RepoDefinition[repoRule={}, attrValues={}, name={}, \
+             originalName={}]]",
+            repo_rule_to_string(&d.repo_rule),
+            blaze_bzlmod_model::java_to_string::attribute_values(&d.attr_values),
+            d.name,
+            d.original_name.as_deref().unwrap_or("null")
+        ),
+    }
+}
+
+/// The record `RepoRule[id=.., transitiveBzlDigest=.., recordedRepoMappingEntries=.., impl=..,
+/// doc=.., attributes=[..], attributeIndices={..}, local=.., configure=.., remotable=..,
+/// environ=[..]]`.
+// Java: com/google/devtools/build/lib/bazel/repository/RepoRule.java:54 RepoRule
+fn repo_rule_to_string(r: &crate::repository::repo_rule::RepoRule) -> String {
+    use blaze_bzlmod_model::java_to_string::{java_list, java_map, java_optional};
+    // ImmutableTable.toString(): rowMap(), the rows by first appearance.
+    let mut rows: indexmap::IndexMap<String, Vec<(String, String)>> = indexmap::IndexMap::new();
+    for (from, apparent, canonical) in &r.recorded_repo_mapping_entries {
+        rows.entry(from.to_string())
+            .or_default()
+            .push((apparent.clone(), canonical.to_string()));
+    }
+    let entries = java_map(
+        rows.into_iter()
+            .map(|(from, cells)| (from, java_map(cells))),
+    );
+    format!(
+        "RepoRule[id={}, transitiveBzlDigest={}, recordedRepoMappingEntries={}, impl={}, doc={}, \
+         attributes={}, attributeIndices={}, local={}, configure={}, remotable={}, environ={}]",
+        r.id,
+        byte_string_to_string(&r.transitive_bzl_digest),
+        entries,
+        starlark_function_to_string(r.get_impl().value()),
+        java_optional(r.doc.clone()),
+        java_list(r.attributes.iter().map(|a| a.to_string())),
+        java_map(
+            r.attribute_indices
+                .iter()
+                .map(|(k, i)| (k.clone(), i.to_string()))
+        ),
+        r.local,
+        r.configure,
+        r.remotable,
+        java_list(r.environ.iter().cloned())
+    )
+}
+
+/// `ByteString.toString()`: `<ByteString@<identity hash> size=<n> contents="<escaped>">`, the
+/// contents escaped by `TextFormatEscaper.escapeBytes` and, above 50 bytes, cut to 47 and
+/// followed by `...`. The identity hash is Java's per object and per run; Blaze derives it from
+/// the bytes' address (see `blaze_sky_loading::debug_print`'s `identity_hash_code`).
+// Java: com/google/protobuf/ByteString.java ByteString.toString
+fn byte_string_to_string(bytes: &[u8]) -> String {
+    let address = bytes.as_ptr() as usize as u64;
+    let identity_hash = ((address >> 4) ^ (address >> 36)) as u32 & 0x7fff_ffff;
+    let contents = if bytes.len() <= 50 {
+        blaze_protos::text_format::escape_bytes(bytes)
+    } else {
+        format!(
+            "{}...",
+            blaze_protos::text_format::escape_bytes(&bytes[..47])
+        )
+    };
+    format!(
+        "<ByteString@{identity_hash:x} size={} contents=\"{contents}\">",
+        bytes.len()
+    )
+}
+
+/// `StarlarkFunction.toString()`: the name and the parameter names, `name(a, b)`.
+// Java: net/starlark/java/eval/StarlarkFunction.java:238 StarlarkFunction.toString
+fn starlark_function_to_string(f: starlark::values::Value<'_>) -> String {
+    let (Some(name), Some(params)) = (
+        starlark::eval::DefModule::def_name(f),
+        starlark::eval::DefModule::def_parameters(f),
+    ) else {
+        // A builtin as the implementation of a repository rule: its own toString.
+        blaze_util::unported!(
+            "StarlarkCallable.toString",
+            "a repository rule implementation that is not a def: {}",
+            f
+        );
+    };
+    format!(
+        "{name}({})",
+        params
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
     )
 }

@@ -5,13 +5,11 @@
 //! The value wraps the shared Rust `ConfiguredTarget` and holds no Starlark values, so it is a
 //! simple (frozen-safe) value. Provider instances it returns live on other frozen heaps.
 //!
-//! PORT: keep-alive. Provider values are returned with `OwnedFrozenValue::unchecked_frozen_value`:
-//! `StarlarkValue::at`/`get_attr` have no frozen heap to register the providers' heaps with.
-//! Every configured target (and so every provider heap) is held by the graph of the evaluator
-//! the rule evaluation runs in, which keeps them valid: the evaluation ends before the graph is
-//! dropped, and a frozen value that comes to point at a provider this way is itself a value of
-//! that graph (a provider of the dependent target) or held by a memo of the build arena
-//! (`blaze_util::build_arena`), which is released only after every graph is gone.
+//! Keep-alive: a provider instance is returned as a value of the evaluating heap, which records
+//! a reference to the provider's frozen heap (`Heap::access_owned_frozen_value`). The graph does
+//! not hold every provider: the `DefaultInfo` of a merged target (a dependency seen with its
+//! aspects) is built on each access (`get_default_info`), and its heap lives only as long as
+//! something refers to it.
 
 use std::fmt;
 use std::hash::Hash;
@@ -153,9 +151,10 @@ impl StarlarkTarget {
         Ok((provider_key, printable_name))
     }
 
-    fn owned_to_value<'v>(v: &OwnedFrozenValue) -> Value<'v> {
-        // SAFETY: see the module comment (keep-alive).
-        unsafe { v.unchecked_frozen_value() }.to_value()
+    /// A provider instance as a value of `heap`: the heap records a reference to the provider's
+    /// heap (see the module comment).
+    fn owned_to_value<'v>(v: &OwnedFrozenValue, heap: Heap<'v>) -> Value<'v> {
+        heap.access_owned_frozen_value(v)
     }
 
     /// Java `getValue(String name)` for the special fields.
@@ -235,23 +234,22 @@ impl StarlarkTarget {
             }
             DEFAULT_RUNFILES_FIELD => {
                 let d = default_info();
-                let info = DefaultInfo::from_value(Self::owned_to_value(&d))?;
+                let info = DefaultInfo::from_value(Self::owned_to_value(&d, heap))?;
                 Some(info.default_runfiles_value(heap))
             }
             DATA_RUNFILES_FIELD => {
                 let d = default_info();
-                let info = DefaultInfo::from_value(Self::owned_to_value(&d))?;
+                let info = DefaultInfo::from_value(Self::owned_to_value(&d, heap))?;
                 Some(info.data_runfiles_value(heap))
             }
             FILES_TO_RUN_FIELD => {
                 let d = default_info();
-                let info = DefaultInfo::from_value(Self::owned_to_value(&d))?;
+                let info = DefaultInfo::from_value(Self::owned_to_value(&d, heap))?;
                 Some(info.files_to_run_value(heap))
             }
-            OUTPUT_GROUPS_FIELD => {
-                get_info(&self.target, &OUTPUT_GROUP_INFO.key()).map(|v| Self::owned_to_value(&v))
-            }
-            _ => get_legacy(&self.target, name).map(|v| Self::owned_to_value(&v)),
+            OUTPUT_GROUPS_FIELD => get_info(&self.target, &OUTPUT_GROUP_INFO.key())
+                .map(|v| Self::owned_to_value(&v, heap)),
+            _ => get_legacy(&self.target, name).map(|v| Self::owned_to_value(&v, heap)),
         }
     }
 
@@ -384,7 +382,7 @@ impl<'v> StarlarkValue<'v> for StarlarkTarget {
         }
         let (key, printable_name) = self.select_exported_provider(index, "index")?;
         if let Some(declared_provider) = get_info(&self.target, &key) {
-            return Ok(Self::owned_to_value(&declared_provider));
+            return Ok(Self::owned_to_value(&declared_provider, heap));
         }
         Err(errorf(format!(
             "{}{} doesn't contain declared provider '{}'",
@@ -502,7 +500,7 @@ impl<'v> StarlarkValue<'v> for StarlarkTarget {
 /// `RuleConfiguredTarget.debugPrint`: what `print()` shows for a rule target: its label and the
 /// names of the provider keys it propagates (debug information only).
 // Java: com/google/devtools/build/lib/analysis/configuredtargets/RuleConfiguredTarget.java:288 RuleConfiguredTarget.debugPrint
-fn rule_target_debug_print(v: Value) -> String {
+fn rule_target_debug_print<'v>(v: Value<'v>, _heap: Heap<'v>) -> String {
     let target = v
         .downcast_ref::<StarlarkTarget>()
         .expect("a StarlarkTarget provided the debug printer");

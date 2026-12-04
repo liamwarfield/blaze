@@ -46,6 +46,10 @@ pub struct EvalOptions {
     pub max_callstack_size: usize,
     /// Set to true to interrupt the evaluation (Java `InterruptedException`).
     pub cancelled: Option<Arc<AtomicBool>>,
+    /// The computation steps of a BUILD file's or symbolic macro's thread: the count it starts
+    /// from and its limit, and where its count is left when it stops (Java's
+    /// `TargetDefinitionContext.StartedThreadComputationStepUpdater`).
+    pub computation_steps: Option<Arc<ComputationSteps>>,
 }
 
 impl Default for EvalOptions {
@@ -53,7 +57,57 @@ impl Default for EvalOptions {
         EvalOptions {
             max_callstack_size: DEFAULT_MAX_CALLSTACK,
             cancelled: None,
+            computation_steps: None,
         }
+    }
+}
+
+/// The computation steps of one evaluation (see [`EvalOptions::computation_steps`]).
+#[derive(Debug)]
+pub struct ComputationSteps {
+    /// Steps already counted for the package (`thread.incrementExecutedSteps(context's steps)`).
+    pub start: u64,
+    /// `thread.setMaxExecutionSteps(limit)`: `u64::MAX` for none.
+    pub max: u64,
+    /// The evaluator's executed steps when it stopped (`thread.getExecutedSteps()`).
+    pub executed: std::sync::atomic::AtomicU64,
+}
+
+impl ComputationSteps {
+    pub fn new(start: u64, max: u64) -> ComputationSteps {
+        ComputationSteps {
+            start,
+            max,
+            executed: std::sync::atomic::AtomicU64::new(start),
+        }
+    }
+
+    /// The count the evaluation left (`getExecutedSteps` at `close`).
+    pub fn executed(&self) -> u64 {
+        self.executed.load(Ordering::Relaxed)
+    }
+}
+
+/// Configures `eval` for Java's computation steps: compiled into the code it compiles when the
+/// semantics count them, and started from `opts`' count and limit.
+fn configure_computation_steps(eval: &mut Evaluator, ctx: &ThreadContext, opts: &EvalOptions) {
+    if ctx.semantics.counts_computation_steps() {
+        eval.enable_computation_steps();
+    }
+    if let Some(steps) = &opts.computation_steps {
+        // Java: com/google/devtools/build/lib/packages/TargetDefinitionContext.java:278 TargetDefinitionContext.StartedThreadComputationStepUpdater.<init>
+        eval.increment_executed_steps(steps.start);
+        eval.set_max_execution_steps(steps.max);
+    }
+}
+
+/// Records where `eval`'s count stopped (Java `StartedThreadComputationStepUpdater.close`, which
+/// runs also when the evaluation fails).
+fn record_computation_steps(eval: &Evaluator, opts: &EvalOptions) {
+    if let Some(steps) = &opts.computation_steps {
+        steps
+            .executed
+            .store(eval.executed_steps(), Ordering::Relaxed);
     }
 }
 
@@ -346,7 +400,9 @@ pub fn with_evaluator<R>(
 ) -> Result<R, EvalError> {
     let run = AssertUnwindSafe(|| {
         Module::with_temp_heap(|module| {
+            let cpu_profiling = crate::cpu_profiler::EvaluatorProfiling::new(None);
             let mut eval = Evaluator::new(&module);
+            cpu_profiling.install(&mut eval);
             crate::debug::install_hook_for_call(&mut eval);
             eval.extra = Some(ctx);
             if let Some(l) = loads {
@@ -360,7 +416,10 @@ pub fn with_evaluator<R>(
                 let c = c.clone();
                 eval.set_check_cancelled(Box::new(move || c.load(Ordering::Relaxed)));
             }
-            f(&module, &mut eval)
+            configure_computation_steps(&mut eval, ctx, opts);
+            let result = f(&module, &mut eval);
+            record_computation_steps(&eval, opts);
+            result
         })
     });
     std::panic::catch_unwind(run).unwrap_or_else(|p| Err(panic_error(p)))
@@ -399,7 +458,10 @@ pub fn exec_module(
     let run = AssertUnwindSafe(|| {
         Module::with_temp_heap(|module| {
             {
+                let cpu_profiling =
+                    crate::cpu_profiler::EvaluatorProfiling::new(Some(&debug_file_name));
                 let mut eval = Evaluator::new(&module);
+                cpu_profiling.install(&mut eval);
                 crate::debug::install_hook(&mut eval);
                 eval.extra = Some(ctx);
                 eval.set_loader(loads);
@@ -411,8 +473,10 @@ pub fn exec_module(
                     let c = c.clone();
                     eval.set_check_cancelled(Box::new(move || c.load(Ordering::Relaxed)));
                 }
-                eval.eval_module(ast, globals)
-                    .map_err(|e| EvalError::from_starlark(&e))?;
+                configure_computation_steps(&mut eval, ctx, opts);
+                let result = eval.eval_module(ast, globals);
+                record_computation_steps(&eval, opts);
+                result.map_err(|e| EvalError::from_starlark(&e))?;
             }
             let frozen = freeze(module)?;
             crate::debug::register_module(&debug_file_name, &frozen);
@@ -450,7 +514,10 @@ pub fn exec_module_with_extra_value(
             let extra = extra_value(&module);
             module.set_extra_value(extra);
             {
+                let cpu_profiling =
+                    crate::cpu_profiler::EvaluatorProfiling::new(Some(&debug_file_name));
                 let mut eval = Evaluator::new(&module);
+                cpu_profiling.install(&mut eval);
                 crate::debug::install_hook(&mut eval);
                 eval.extra = Some(ctx);
                 eval.set_loader(loads);
@@ -462,8 +529,10 @@ pub fn exec_module_with_extra_value(
                     let c = c.clone();
                     eval.set_check_cancelled(Box::new(move || c.load(Ordering::Relaxed)));
                 }
-                eval.eval_module(ast, globals)
-                    .map_err(|e| EvalError::from_starlark(&e))?;
+                configure_computation_steps(&mut eval, ctx, opts);
+                let result = eval.eval_module(ast, globals);
+                record_computation_steps(&eval, opts);
+                result.map_err(|e| EvalError::from_starlark(&e))?;
             }
             let frozen = freeze(module)?;
             crate::debug::register_module(&debug_file_name, &frozen);
@@ -521,7 +590,9 @@ pub fn call_frozen_and_freeze(
     let run = AssertUnwindSafe(|| {
         Module::with_temp_heap(|module| {
             {
+                let cpu_profiling = crate::cpu_profiler::EvaluatorProfiling::new(None);
                 let mut eval = Evaluator::new(&module);
+                cpu_profiling.install(&mut eval);
                 crate::debug::install_hook_for_call(&mut eval);
                 eval.extra = Some(ctx);
                 eval.set_forbid_recursion(!ctx.semantics.allow_recursion);
@@ -532,6 +603,7 @@ pub fn call_frozen_and_freeze(
                     let c = c.clone();
                     eval.set_check_cancelled(Box::new(move || c.load(Ordering::Relaxed)));
                 }
+                configure_computation_steps(&mut eval, ctx, opts);
                 let f = frozen_into(&module, function);
                 let (pos, named) = args(&module);
                 let named: Vec<(&str, Value)> =

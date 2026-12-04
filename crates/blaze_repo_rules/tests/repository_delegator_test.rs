@@ -42,6 +42,7 @@ fn setup_delegator() -> Fixture {
         install_base: root.get_child("install"),
     };
     let services = Arc::new(RepoServices {
+        syscall_cache: Default::default(),
         directories,
         repo_env: Arc::new(IndexMap::new()),
         nonstrict_repo_env: Arc::new(IndexMap::new()),

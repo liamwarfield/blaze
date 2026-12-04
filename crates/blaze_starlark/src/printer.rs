@@ -4,6 +4,7 @@
 //! `str()`/`repr()` of values are starlark-rust's (`Value::to_str` / `to_repr`); Blaze types
 //! implement `collect_repr`/`collect_str` to Bazel's format themselves.
 
+use starlark::values::Heap;
 use starlark::values::Value;
 use starlark::values::ValueLike;
 
@@ -31,17 +32,18 @@ pub fn quote(s: &str) -> String {
 }
 
 /// Provided (`StarlarkValue::provide`) by Blaze values whose Java class overrides
-/// `StarlarkValue.debugPrint`: the function that prints such a value for [`debug_print`].
+/// `StarlarkValue.debugPrint`: the function that prints such a value for [`debug_print`] (the
+/// heap is the printing thread's, for the values the printer prints in turn).
 #[derive(Clone, Copy, starlark::any::ProvidesStaticType)]
-pub struct DebugPrintFn(pub fn(Value) -> String);
+pub struct DebugPrintFn(pub for<'v> fn(Value<'v>, Heap<'v>) -> String);
 
 /// Java `Printer.debugPrint(x, thread)`: what `print()` and `fail()` show for an argument.
 /// Labels use their display form under the main repo mapping; everything else is `str(x)`.
 // Java: net/starlark/java/eval/Printer.java debugPrint; cmdline/Label.java:726 Label.debugPrint
-pub fn debug_print(x: Value, ctx: Option<&ThreadContext>) -> String {
+pub fn debug_print<'v>(x: Value<'v>, heap: Heap<'v>, ctx: Option<&ThreadContext>) -> String {
     // A value whose Java class overrides `debugPrint` (e.g. `RuleConfiguredTarget`).
     if let Some(f) = x.request_value::<DebugPrintFn>() {
-        return (f.0)(x);
+        return (f.0)(x, heap);
     }
     if let Some(l) = x.downcast_ref::<LabelValue>() {
         return l

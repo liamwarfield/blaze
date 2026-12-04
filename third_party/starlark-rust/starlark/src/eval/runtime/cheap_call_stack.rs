@@ -243,6 +243,11 @@ impl<'v> CheapCallStack<'v> {
     }
 
     /// List the entries on the stack as values
+    /// BLAZE PATCH 0085: every entry, bottom first, with its function and call-site span.
+    pub(crate) fn entries(&self) -> Vec<(Value<'v>, Option<&'static FrameSpan>)> { // BLAZE PATCH 0085
+        self.stack[..self.count].iter().map(|f| (f.function, f.span)).collect() // BLAZE PATCH 0085
+    } // BLAZE PATCH 0085
+
     pub(crate) fn to_function_values(&self) -> Vec<Value<'v>> {
         self.stack[1..self.count].map(|x| x.function)
     }

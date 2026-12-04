@@ -93,6 +93,8 @@ pub fn register_executable_actions() {
 /// SkyFunctions on `builder`.
 // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:151 ExecutionTool.<init>
 // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:600 SkyframeExecutor.skyFunctions
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1027 SkyframeExecutor.configureActionExecutor
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1978 SkyframeExecutor.prepareSkyframeActionExecutorForExecution
 pub fn prepare_execution(
     builder: EvaluatorBuilder,
     setup: ExecutionSetup,

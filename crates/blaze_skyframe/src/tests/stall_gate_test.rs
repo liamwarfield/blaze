@@ -125,3 +125,172 @@ fn an_aborting_evaluation_lets_the_stalled_key_go_without_running_it() {
     assert_eq!(stalled_runs.load(Ordering::SeqCst), 0);
     assert_eq!(gate.state(), StallGateState::Closed);
 }
+
+// -------------------------------------------------------------------------------------------
+// Evaluations that must end although no go-ahead comes (review of incremental builds round 3,
+// S1-F: a server's second build with the same `--invocation_id` hung in `StallGate::wait`).
+
+/// Runs `f` on a thread and fails the test if it has not returned after `seconds`.
+fn within<T: Send + 'static>(seconds: u64, f: impl FnOnce() -> T + Send + 'static) -> T {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    rx.recv_timeout(Duration::from_secs(seconds))
+        .unwrap_or_else(|_| panic!("the evaluation did not end within {seconds} s"))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Input(&'static str);
+impl Key for Input {
+    type Value = String;
+    const FUNCTION: SkyFunctionName = SkyFunctionName("STALL_TEST_INPUT");
+    const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Nonhermetic;
+    fn values_equal(old: &String, new: &String) -> bool {
+        old == new
+    }
+}
+
+/// A root that depends first on `Input("id")` (Java's `BUILD_ID` of a `BuildDriverKey`), then on
+/// the stallable `Stalled(0)`, which reads `Input("src")`.
+fn driver_like_evaluator(stalled_runs: Arc<AtomicUsize>) -> Evaluator {
+    EvaluatorBuilder::new()
+        .typed_function::<Root, _>(|_, env| {
+            let Some(id) = env.get_value(Input("id"))? else {
+                return Ok(None);
+            };
+            let Some(v) = env.get_value(Stalled(0))? else {
+                return Ok(None);
+            };
+            Ok(Some(format!("{id}:{v}")))
+        })
+        .typed_function::<Stalled, _>(move |_, env| {
+            stalled_runs.fetch_add(1, Ordering::SeqCst);
+            let Some(src) = env.get_value(Input("src"))? else {
+                return Ok(None);
+            };
+            Ok(Some((*src).clone()))
+        })
+        .inject(Input("id"), "u".to_owned())
+        .inject(Input("src"), "1".to_owned())
+        .build()
+}
+
+/// No roots: nothing is computed, nothing waits.
+#[test]
+fn a_gate_with_zero_roots_ends() {
+    let r = within(60, || {
+        let ev = EvaluatorBuilder::new().build();
+        let ctx = EvaluationContext {
+            stall_gate: Some(StallGate::new()),
+            ..EvaluationContext::default()
+        };
+        ev.evaluate(&[], &ctx).map(|r| r.has_error())
+    });
+    assert_eq!(r, Ok(false));
+}
+
+/// Every root is done in the kept graph (nothing changed): a closed gate is never reached.
+#[test]
+fn a_gate_with_all_roots_already_done_ends() {
+    let stalled_runs = Arc::new(AtomicUsize::new(0));
+    let runs = stalled_runs.clone();
+    let value = within(60, move || {
+        let ev = driver_like_evaluator(runs);
+        let open = StallGate::new();
+        open.go_ahead();
+        let first = EvaluationContext {
+            stall_gate: Some(open),
+            ..EvaluationContext::default()
+        };
+        ev.evaluate(&[SkyKey::new(Root(0))], &first).unwrap();
+        let second = EvaluationContext {
+            stall_gate: Some(StallGate::new()),
+            ..EvaluationContext::default()
+        };
+        let r = ev.evaluate(&[SkyKey::new(Root(0))], &second).unwrap();
+        r.get(&Root(0)).map(|v| (*v).clone())
+    });
+    assert_eq!(value.as_deref(), Some("u:1"));
+    assert_eq!(stalled_runs.load(Ordering::SeqCst), 1);
+}
+
+/// The second evaluation over a kept graph, with the first dep of the root unchanged and the
+/// input under the stallable key changed: the root is checked dep by dep without running its
+/// function, reaches the stallable key, and nothing can give the go-ahead. Java's evaluation
+/// quiesces with the queued runnable never run; here the waiter is let go without running and
+/// the evaluation ends (the root stays not done).
+#[test]
+fn a_second_evaluation_on_a_kept_graph_ends_without_the_go_ahead() {
+    let stalled_runs = Arc::new(AtomicUsize::new(0));
+    let runs = stalled_runs.clone();
+    let (has_value, gate_state) = within(60, move || {
+        let ev = driver_like_evaluator(runs);
+        let open = StallGate::new();
+        open.go_ahead();
+        let first = EvaluationContext {
+            parallelism: 2,
+            stall_gate: Some(open),
+            ..EvaluationContext::default()
+        };
+        ev.evaluate(&[SkyKey::new(Root(0))], &first).unwrap();
+        ev.inject(Input("src"), "2".to_owned());
+        let gate = StallGate::new();
+        let second = EvaluationContext {
+            parallelism: 2,
+            stall_gate: Some(gate.clone()),
+            ..EvaluationContext::default()
+        };
+        // `Input("id")` is a root that is done, as the workspace status artifacts are among
+        // the roots of the merged evaluation (with every root not done and no cycle the result
+        // would be empty, which Java's `constructResult` rejects too).
+        let r = ev
+            .evaluate(&[SkyKey::new(Root(0)), SkyKey::new(Input("id"))], &second)
+            .unwrap();
+        (r.get(&Root(0)).is_some(), gate.state())
+    });
+    assert!(!has_value);
+    assert_eq!(gate_state, StallGateState::Released);
+    // The first evaluation ran it once; the second never did.
+    assert_eq!(stalled_runs.load(Ordering::SeqCst), 1);
+}
+
+/// An evaluation aborted (first error, no keep_going) before any analysis concludes: the
+/// stalled key is let go without running, also with more than one thread.
+#[test]
+fn an_evaluation_aborted_before_any_key_concludes_ends() {
+    let stalled_runs = Arc::new(AtomicUsize::new(0));
+    let runs = stalled_runs.clone();
+    let has_error = within(60, move || {
+        let ev = EvaluatorBuilder::new()
+            .typed_function::<Root, _>(|k, env| {
+                if k.0 == 1 {
+                    // Fail only once root 0 waits at the gate.
+                    std::thread::sleep(Duration::from_millis(100));
+                    return Err(
+                        SkyFunctionException::persistent(SomeErrorException("bad".into())).into(),
+                    );
+                }
+                let Some(v) = env.get_value(Stalled(0))? else {
+                    return Ok(None);
+                };
+                Ok(Some((*v).clone()))
+            })
+            .typed_function::<Stalled, _>(move |_, _| {
+                runs.fetch_add(1, Ordering::SeqCst);
+                Ok(Some("ran".to_owned()))
+            })
+            .build();
+        let ctx = EvaluationContext {
+            keep_going: false,
+            parallelism: 4,
+            stall_gate: Some(StallGate::new()),
+            ..EvaluationContext::default()
+        };
+        ev.evaluate(&[SkyKey::new(Root(0)), SkyKey::new(Root(1))], &ctx)
+            .unwrap()
+            .has_error()
+    });
+    assert!(has_error);
+    assert_eq!(stalled_runs.load(Ordering::SeqCst), 0);
+}

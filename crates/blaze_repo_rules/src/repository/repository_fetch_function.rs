@@ -1014,6 +1014,7 @@ impl RepositoryFetchFunction {
                         repo_definition.clone(),
                         package_locator.clone(),
                         ignored_subdirectories,
+                        services.get_syscall_cache(),
                     )),
                     abort: None,
                 };

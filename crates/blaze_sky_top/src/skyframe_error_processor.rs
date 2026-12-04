@@ -473,7 +473,12 @@ pub fn process_errors_with_execution(
 /// mixes in the identity hash code of its class (`hashObjects(getClass(), getLabel())`), which
 /// differs from one Bazel server to the next (review 2026-12-02 small ports, C-1). Bazel's own
 /// order of those keys is not reproducible, so any placement is within its behaviour (root's
-/// ruling, 2026-12-03): they are kept after the other keys.
+/// ruling, 2026-12-03): they are kept after the other keys, a declared deviation. Observed
+/// (review round 2, C-3): `build -k --aspects=//asp:defs.bzl%noop //c:s //c:w //c:top2 //c:x
+/// @ext//:es` gave the same order on two new oracle servers and in a second target order
+/// (keep-going warnings `w, es, w, es, s, x, top2, top2, s, x`, the cycles of `//c:w` and `//c:s`
+/// printed through `//c:w with aspect //asp:defs.bzl%noop`): the identity hash did not vary over
+/// those two JVMs, but nothing in the Java fixes it.
 // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:320 SkyframeErrorProcessor.processErrors
 // Java: com/google/devtools/build/skyframe/EvaluationResult.java:197 EvaluationResult.Builder.mergeFrom
 pub fn error_map_in_java_order(
@@ -482,9 +487,7 @@ pub fn error_map_in_java_order(
 ) -> Vec<(SkyKey, ErrorInfo)> {
     let hash_code = |key: &SkyKey| -> Option<i32> {
         if let Some(ct_key) = key.downcast::<ConfiguredTargetKey>() {
-            return Some(crate::java_result_map_order::configured_target_key_hash_code(
-                ct_key,
-            ));
+            return Some(crate::java_result_map_order::configured_target_key_hash_code(ct_key));
         }
         if let Some(driver_key) = key.downcast::<blaze_sky_exec::keys::BuildDriverKey>() {
             return crate::java_result_map_order::build_driver_key_hash_code(

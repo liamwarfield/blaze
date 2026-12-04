@@ -31,6 +31,8 @@ use crate::rule::{RuleContext, RuleErrorConsumer};
 
 /// Java `RuleContextConstraintSemantics` (stateless).
 // Java: com/google/devtools/build/lib/analysis/constraints/RuleContextConstraintSemantics.java:76 RuleContextConstraintSemantics
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3457 SkyframeExecutor.getRuleContextConstraintSemantics
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3462 SkyframeExecutor.setRuleContextConstraintSemantics
 pub struct RuleContextConstraintSemantics;
 
 /// Java `DefaultsProvider`: provides a set of default environments for a given environment

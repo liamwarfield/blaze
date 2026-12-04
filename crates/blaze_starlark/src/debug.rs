@@ -13,8 +13,8 @@
 
 use starlark::codemap::FileSpanRef;
 use starlark::environment::{FrozenModule, Globals};
-use starlark::values::OwnedFrozenValue;
 use starlark::eval::{BeforeStmtFunc, BeforeStmtFuncDyn, Evaluator};
+use starlark::values::OwnedFrozenValue;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, RwLock};
 

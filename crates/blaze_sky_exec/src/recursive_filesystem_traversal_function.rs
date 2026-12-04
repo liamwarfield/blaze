@@ -759,8 +759,10 @@ pub struct RecursiveFilesystemTraversalFunction {
 }
 
 impl RecursiveFilesystemTraversalFunction {
-    /// PORT: the `SyscallCache` parameter is not ported (Blaze always stats; see
-    /// `FileStateValue.create`).
+    /// PORT: no `SyscallCache` parameter. Java uses it in two places: `FileStateValue.create` in
+    /// `lookUpFileInfo`'s generated-root branch, which is unreachable (see
+    /// `DirectoryArtifactTraversalRequest.isRootGenerated`), and as the `XattrProvider` of
+    /// `withDigest`, where the `XattrProvider` is Java's syscall cache, whose `getFastDigest` is `XattrProvider`'s default, the path's own fast digest (`DefaultSyscallCache` and `SingleFileSystemSyscallCache` do not override it; see `blaze_vfs::syscall_cache`), which is what the file system gives here.
     // Java: com/google/devtools/build/lib/skyframe/RecursiveFilesystemTraversalFunction.java:173 RecursiveFilesystemTraversalFunction.<init>
     pub fn new(external_directory: Path) -> RecursiveFilesystemTraversalFunction {
         RecursiveFilesystemTraversalFunction { external_directory }
@@ -1158,7 +1160,8 @@ fn to_file_info(
 /// `HasDigest.ByteStringDigest` object.
 ///
 /// PORT: Java's parameter is any `HasDigest`; every caller on the source-directory path passes a
-/// `FileStateValue` (the `FileArtifactValue` branch is for generated roots).
+/// `FileStateValue` (the `FileArtifactValue` branch is for generated roots). No `XattrProvider`
+/// parameter (see [`RecursiveFilesystemTraversalFunction::new`]).
 // Java: com/google/devtools/build/lib/skyframe/RecursiveFilesystemTraversalFunction.java:472 RecursiveFilesystemTraversalFunction.withDigest
 pub fn with_digest(fs_val: &FileStateValue, path: Option<&Path>) -> Result<HasDigest, IOException> {
     match fs_val {

@@ -11,16 +11,12 @@
 //! Java's `InvalidPathException` catches are not ported: Blaze's VFS never throws it (it comes
 //! from `java.nio` path conversion).
 //!
-//! PORT: the `SyscallCache` constructor argument is not ported; `getWorkspaceFile` stats directly
-//! (Java `SyscallCache.NO_CACHE` behaviour).
 
 use std::fmt;
 use std::io::Write;
 use std::sync::Arc;
 
 use blaze_cmdline::RepositoryName;
-use blaze_cmdline::label_constants::WORKSPACE_DOT_BAZEL_FILE_NAME;
-use blaze_cmdline::label_constants::WORKSPACE_FILE_NAME;
 use blaze_repo_fetch::decompressor::patch_util;
 use blaze_repo_fetch::decompressor::patch_util::PatchError;
 use blaze_sky_loading::ignored_subdirectories::IgnoredSubdirectories;
@@ -28,10 +24,6 @@ use blaze_sky_loading::pkgcache::PathPackageLocator;
 use blaze_starlark::label::LabelValue;
 use blaze_util::string_encoding::latin1_decode;
 use blaze_util::string_encoding::latin1_encode_lossy;
-use blaze_vfs::DirentType;
-use blaze_vfs::Path;
-use blaze_vfs::PathFragment;
-use blaze_vfs::Symlinks;
 use indexmap::IndexMap;
 use starlark::environment::MethodsBuilder;
 use starlark::eval::Evaluator;
@@ -67,6 +59,8 @@ pub struct StarlarkRepositoryContext {
     pub repo_definition: Arc<RepoDefinition>,
     pub package_locator: Arc<PathPackageLocator>,
     pub ignored_subdirectories: IgnoredSubdirectories,
+    // Java: com/google/devtools/build/lib/bazel/repository/starlark/StarlarkRepositoryContext.java:77 StarlarkRepositoryContext.syscallCache
+    pub syscall_cache: Arc<dyn blaze_vfs::syscall_cache::SyscallCache>,
 }
 
 impl StarlarkRepositoryContext {
@@ -76,11 +70,13 @@ impl StarlarkRepositoryContext {
         repo_definition: Arc<RepoDefinition>,
         package_locator: Arc<PathPackageLocator>,
         ignored_subdirectories: IgnoredSubdirectories,
+        syscall_cache: Arc<dyn blaze_vfs::syscall_cache::SyscallCache>,
     ) -> Self {
         StarlarkRepositoryContext {
             repo_definition,
             package_locator,
             ignored_subdirectories,
+            syscall_cache,
         }
     }
 
@@ -223,36 +219,6 @@ fn replace_all_literal(input: &str, literal: &str, replacement: &str) -> String 
     input.replace(literal, replacement)
 }
 
-/// Java `PathPackageLocator.getWorkspaceFile(syscallCache)`.
-// PORT: move to crates/blaze_sky_loading/src/pkgcache.rs (PathPackageLocator.getWorkspaceFile)
-// Java: com/google/devtools/build/lib/pkgcache/PathPackageLocator.java:264 PathPackageLocator.getWorkspaceFile
-fn get_workspace_file(package_locator: &PathPackageLocator) -> Option<Path> {
-    // TODO(bazel-team): correctness in the presence of changes to the location of the WORKSPACE
-    //  file.
-    let workspace_file = get_file_path(package_locator, &WORKSPACE_DOT_BAZEL_FILE_NAME);
-    if workspace_file.is_some() {
-        return workspace_file;
-    }
-    get_file_path(package_locator, &WORKSPACE_FILE_NAME)
-}
-
-// PORT: move to crates/blaze_sky_loading/src/pkgcache.rs (it has a private copy)
-// Java: com/google/devtools/build/lib/pkgcache/PathPackageLocator.java:275 PathPackageLocator.getFilePath
-fn get_file_path(package_locator: &PathPackageLocator, suffix: &PathFragment) -> Option<Path> {
-    for path_entry in package_locator.get_path_entries() {
-        let build_file = path_entry.get_relative(suffix);
-        let type_ = match build_file.stat_if_found(Symlinks::Follow) {
-            // Treat IOException as a missing file.
-            Ok(Some(stat)) => Some(stat.get_dirent_type()),
-            Ok(None) | Err(_) => None,
-        };
-        if type_ == Some(DirentType::File) || type_ == Some(DirentType::Unknown) {
-            return Some(build_file);
-        }
-    }
-    None
-}
-
 // Java: com/google/devtools/build/lib/bazel/repository/starlark/StarlarkRepositoryContext.java:174 StarlarkRepositoryContext.externalPath
 fn external_path(
     ctx: &mut ExternalContext,
@@ -273,7 +239,10 @@ fn external_path(
     {
         return Ok(starlark_path);
     }
-    let Some(workspace_file) = get_workspace_file(&repo.package_locator) else {
+    let Some(workspace_file) = repo
+        .package_locator
+        .get_workspace_file(&*repo.syscall_cache)
+    else {
         // Java: getWorkspaceFile returns null, then getParentDirectory() fails.
         panic!("java.lang.NullPointerException");
     };

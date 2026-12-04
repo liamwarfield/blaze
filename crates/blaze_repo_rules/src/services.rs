@@ -14,8 +14,11 @@ use blaze_vfs::Path;
 use indexmap::IndexMap;
 
 /// Shared configuration of the repository and module extension SkyFunctions.
-// PORT: skipped, a cache of file system calls (performance only): RepositoryFetchFunction.setSyscallCache
 pub struct RepoServices {
+    /// Java `RepositoryFetchFunction.syscallCache` (set per command by
+    /// `BazelRepositoryModule.beforeCommand`; `None` until then).
+    // Java: com/google/devtools/build/lib/bazel/repository/RepositoryFetchFunction.java:102 RepositoryFetchFunction.syscallCache
+    pub syscall_cache: std::sync::RwLock<Option<Arc<dyn blaze_vfs::syscall_cache::SyscallCache>>>,
     /// Java `BlazeDirectories` (workspace, output base, install base).
     pub directories: LoadingDirectories,
     /// Java `CommandEnvironment.getRepoEnv()` (`repoEnvSupplier`): the client environment
@@ -55,6 +58,25 @@ pub struct RepoServices {
 }
 
 impl RepoServices {
+    // Java: com/google/devtools/build/lib/bazel/repository/RepositoryFetchFunction.java:127 RepositoryFetchFunction.setSyscallCache
+    pub fn set_syscall_cache(
+        &self,
+        syscall_cache: Arc<dyn blaze_vfs::syscall_cache::SyscallCache>,
+    ) {
+        *self.syscall_cache.write().unwrap() = Some(syscall_cache);
+    }
+
+    /// The syscall cache the repository contexts get. Java passes the field, which
+    /// `BazelRepositoryModule.beforeCommand` sets before any fetch; a fetch before that (tests
+    /// without a command) gets `SyscallCache.NO_CACHE`.
+    pub fn get_syscall_cache(&self) -> Arc<dyn blaze_vfs::syscall_cache::SyscallCache> {
+        self.syscall_cache
+            .read()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(blaze_vfs::syscall_cache::no_cache)
+    }
+
     /// `<output_base>/external`.
     // Java: com/google/devtools/build/lib/bazel/repository/RepositoryUtils.java:74 RepositoryUtils.getExternalRepositoryDirectory
     pub fn external_directory(&self) -> Path {

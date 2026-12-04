@@ -239,8 +239,32 @@ pub enum StarlarkOptionValue {
     ///
     /// PORT: the object is kept as its `Starlark.repr` and `Starlark.type`, which is all that
     /// error and `toString` read; two of them are equal when both are equal. Such a value never
-    /// reaches a configuration (validation fails first).
-    StarlarkObject { repr: String, type_name: String },
+    /// reaches a configuration (validation fails first), but within a composed transition
+    /// (`t1.and_then(t2)`, validated once at the end) the next transition reads it: `java` keeps
+    /// the object for that (see [`StarlarkObjectJava`]).
+    StarlarkObject {
+        repr: String,
+        type_name: String,
+        java: StarlarkObjectJava,
+    },
+}
+
+/// The Java object of a [`StarlarkOptionValue::StarlarkObject`], for a composed transition whose
+/// next element reads it (`Starlark.fromJava` of the stored object). It takes no part in
+/// equality or hashing (the variant compares its repr and type).
+#[derive(Clone, Debug, Default)]
+pub struct StarlarkObjectJava(pub Option<std::sync::Arc<crate::starlark_transition::JavaObject>>);
+
+impl PartialEq for StarlarkObjectJava {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for StarlarkObjectJava {}
+
+impl std::hash::Hash for StarlarkObjectJava {
+    fn hash<H: std::hash::Hasher>(&self, _state: &mut H) {}
 }
 
 impl StarlarkOptionValue {

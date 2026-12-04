@@ -278,17 +278,22 @@ fn call_macro_function_impl<'v>(
     let eagerly_expand_macros = target_definition_context.eagerly_expand_macros();
     drop(target_definition_context);
     if eagerly_expand_macros && !macro_class.is_finalizer() {
-        // PORT: Java's updatePausedThreadComputationSteps accounting is skipped.
         // PORT: the builder is this thread's payload; it moves into the macro's thread while
         // the implementation runs (MacroClass.executeMacroImplementation) and comes back.
         let thread = ThreadContext::get(eval)?;
         let semantics = thread.semantics.clone();
-        let builder = thread
+        let mut builder = thread
             .clear_payload()
             .and_then(|p| p.downcast::<TargetDefinitionContext>().ok())
             .expect("the thread context holds the package builder");
+        // try (var updater = targetDefinitionContext.updatePausedThreadComputationSteps(thread))
+        builder.update_paused_thread_computation_steps(eval.executed_steps());
         let (builder, result) =
             MacroClass::execute_macro_implementation(&macro_instance, *builder, &semantics);
+        // Java: com/google/devtools/build/lib/packages/TargetDefinitionContext.java:320 TargetDefinitionContext.PausedThreadComputationStepUpdater.close
+        let resumed_steps = builder.close_paused_thread(eval.executed_steps());
+        eval.increment_executed_steps(resumed_steps);
+        let thread = ThreadContext::get(eval)?;
         thread.restore_payload(Some(builder_box(builder)));
         result.map_err(|e| EvalErrorWithStack(e).into_starlark())?;
     }

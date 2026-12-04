@@ -84,6 +84,7 @@ pub struct QueryCommandEnvironment {
     pub caching_package_locator: Arc<dyn CachingPackageLocator>,
     /// `new SkyframeTargetPatternEvaluator(env.getSkyframeExecutor())`.
     pub target_pattern_preloader: Arc<dyn TargetPatternPreloader>,
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2762 SkyframeExecutor.getQueryTransitivePackagePreloader
     /// `env.getSkyframeExecutor().getQueryTransitivePackagePreloader()`.
     pub query_transitive_package_preloader: Option<Arc<dyn QueryTransitivePackagePreloader>>,
     /// `env.getSkyframeExecutor()` as SkyQuery's `WalkableGraphFactory`.
@@ -239,6 +240,7 @@ pub fn exec_internal(
         main_repo_target_parser.get_repo_mapping().clone(),
     );
 
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2696 SkyframeExecutor.maybeGetHardcodedUniverseScope
     // PORT: env.getSkyframeExecutor().maybeGetHardcodedUniverseScope() is empty for Bazel.
     let universe_scope = get_universe_scope(query_options);
     let query_env = new_query_environment(

@@ -512,6 +512,16 @@ pub fn http_cache_tls_config(
     Ok(config)
 }
 
+/// The TLS configuration of a plain JDK HTTPS connection (the default trust store, no client
+/// certificate): what google-http-client's `NetHttpTransport` uses for the token server.
+pub(crate) fn default_tls_client_config(
+    host: &str,
+) -> Result<tokio_rustls::rustls::ClientConfig, Box<dyn std::error::Error + Send + Sync>> {
+    let mut config = rustls_client_config(host, None, None, None)?;
+    config.alpn_protocols.clear();
+    Ok(config)
+}
+
 /// `Math.toIntExact(seconds)`, whose `ArithmeticException` reaches the
 /// `catch (RuntimeException e)` of `newChannel`.
 // Java: com/google/devtools/build/lib/authandtls/GoogleAuthUtils.java:116 GoogleAuthUtils.newChannel
@@ -1032,21 +1042,49 @@ fn new_google_credentials(options: &AuthAndTLSOptions) -> io::Result<Option<Arc<
                  {google_credentials} ({reason})"
             )));
         }
-        // newGoogleCredentialsFromFile(authFile, options.googleAuthScopes):
-        // GoogleCredentials.fromStream and the token exchange of google-auth-library.
-        blaze_util::unported!(
-            "GoogleAuthUtils.newGoogleCredentialsFromFile (GoogleCredentials.fromStream: google-auth-library's credential types and token exchange)",
-            "--google_credentials={}",
-            google_credentials
-        );
+        let contents = std::fs::read(google_credentials)?;
+        return new_google_credentials_from_file(Some(&contents), &options.google_auth_scopes)
+            .map(Some);
     } else if options.use_google_default_credentials {
         // Google Application Default Credentials
-        blaze_util::unported!(
-            "GoogleAuthUtils.newGoogleCredentialsFromFile (GoogleCredentials.getApplicationDefault: google-auth-library's credential types and token exchange)",
-            "--google_default_credentials"
-        );
+        return new_google_credentials_from_file(None, &options.google_auth_scopes).map(Some);
     }
     Ok(None)
+}
+
+/// Create a new [`Credentials`] object from credential file and given authentication scopes.
+///
+/// Fails in case the credentials can't be constructed.
+// Java: com/google/devtools/build/lib/authandtls/GoogleAuthUtils.java:364 GoogleAuthUtils.newGoogleCredentialsFromFile
+pub fn new_google_credentials_from_file(
+    credentials_file: Option<&[u8]>,
+    auth_scopes: &[String],
+) -> io::Result<Arc<dyn Credentials>> {
+    use super::google_credentials;
+    let creds = (|| {
+        let mut creds = match credentials_file {
+            None => google_credentials::get_application_default()?,
+            Some(contents) => google_credentials::from_stream(contents)?,
+        };
+        if !auth_scopes.is_empty() {
+            creds = creds.create_scoped(auth_scopes);
+        }
+        Ok::<_, io::Error>(creds)
+    })();
+    match creds {
+        Ok(creds) => Ok(creds as Arc<dyn Credentials>),
+        Err(e) => Err(io_exception(format!(
+            "Failed to init auth credentials: {}",
+            {
+                // e.getMessage()
+                let message = e.to_string();
+                match message.find(" (os error ") {
+                    Some(i) => message[..i].to_string(),
+                    None => message,
+                }
+            }
+        ))),
+    }
 }
 
 /// Create a new [`Credentials`] object by parsing the .netrc file with following order to search

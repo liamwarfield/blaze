@@ -117,6 +117,7 @@ impl CachingPackageLocator for PackageManagerCachingPackageLocator {
 }
 
 /// `SkyframePackageManager.preload_target_patterns` as query's
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2766 SkyframeExecutor.newTargetPatternPreloader
 /// `pkgcache::TargetPatternPreloader` (Java `SkyframeTargetPatternEvaluator`).
 pub struct PackageManagerTargetPatternPreloader(pub Arc<SkyframePackageManager>);
 

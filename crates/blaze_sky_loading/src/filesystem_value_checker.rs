@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use blaze_cmdline::RepositoryName;
 use blaze_skyframe::{FunctionHermeticity, SkyKey, SkyValue, WalkableGraph};
 use blaze_util::io::timestamp_granularity_monitor::TimestampGranularityMonitor;
-use blaze_vfs::{Root, RootedPath, Symlinks};
+use blaze_vfs::{Root, RootedPath};
 use indexmap::{IndexMap, IndexSet};
 use parking_lot::Mutex;
 
@@ -293,7 +293,7 @@ impl SkyValueDirtinessChecker for ExternalDirtinessChecker {
     fn create_new_value(
         &self,
         _key: &SkyKey,
-        syscall_cache: &dyn SyscallCache,
+        _syscall_cache: &dyn SyscallCache,
         _tsgm: Option<&TimestampGranularityMonitor>,
     ) -> Result<SkyValue, IOException> {
         panic!("UnsupportedOperationException")

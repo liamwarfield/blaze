@@ -6,6 +6,9 @@ usage: scripts/incremental/graph-metrics help
               [--name N] [--keep] [--debug] -- CMD1 ';' CMD2 ';' ...
        scripts/incremental/graph-metrics compare BEP_ORACLE BEP_BLAZE
 
+A step `@write PATH TEXT` writes TEXT (backslash-n escapes allowed) to PATH in the side's
+workspace instead of running a command.
+
 run: copies DIR (without bazel-* and .git) to ~/.cache/blaze/work/i3/gm/<N>/<side>/ws for each
 side, runs the commands in order on one server per side (the oracle first, then Blaze with
 BLAZE_SERVER_MODE=daemon), each command with --build_event_json_file=<side>/bep-<i>.json added
@@ -195,6 +198,14 @@ def main():
                         o["--workspace"].rstrip("/") + "/", side.ws + "/"], check=True)
         try:
             for n, argv in enumerate(commands):
+                if argv[0] == "@write":
+                    # A file-system step: `@write PATH TEXT` (TEXT with \n escapes).
+                    path = os.path.join(side.ws, argv[1])
+                    os.makedirs(os.path.dirname(path), exist_ok=True)
+                    with open(path, "w") as f:
+                        f.write(argv[2].encode().decode("unicode_escape"))
+                    print("[%s] wrote %s" % (side.name, argv[1]), flush=True)
+                    continue
                 bep = os.path.join(side.root, "bep-%d.json" % n)
                 rc = side.run(argv, bep)
                 print("[%s] %s -> exit %d" % (side.name, " ".join(argv), rc), flush=True)
@@ -205,6 +216,8 @@ def main():
             print(side.jvm_out())
     status = 0
     for n, argv in enumerate(commands):
+        if argv[0] == "@write":
+            continue
         status |= compare(metrics[("oracle", n)], metrics[("blaze", n)],
                           "#%d %s" % (n, " ".join(argv[:2])))
     if "--keep" not in flags:

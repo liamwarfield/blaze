@@ -7,8 +7,6 @@
 //! (`blaze_exec`, `blaze_remote`, `blaze_repo_fetch`) sit beside it, not above it; the tasks are
 //! implemented here, where both are visible, each over the owning crate's ported collector.
 
-use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use blaze_repo_fetch::file_system_lock::{FileSystemLock, LockMode};
@@ -338,21 +336,9 @@ impl IdleTask for InstallBaseGarbageCollectorIdleTask {
     }
 }
 
-use blaze_buildtool::buildtool::execution_tool::PERSISTENT_ACTION_CACHE_LOADED;
-
-/// `actionCache = <loaded>` (`BlazeWorkspace.getOrLoadPersistentActionCache`, from
-/// `dump --action_cache`; the build's load sets the flag in `blaze_buildtool`).
-// Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:387 BlazeWorkspace.getOrLoadPersistentActionCache
-pub fn note_persistent_action_cache_loaded() {
-    PERSISTENT_ACTION_CACHE_LOADED.store(true, Ordering::SeqCst);
-}
-
-/// `actionCache = null` (`BlazeWorkspace.clearCaches`, and `createEnv` under
-/// `--nouse_action_cache`).
-// Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:371 BlazeWorkspace.clearCaches
-pub fn note_persistent_action_cache_dropped() {
-    PERSISTENT_ACTION_CACHE_LOADED.store(false, Ordering::SeqCst);
-}
+use blaze_buildtool::buildtool::execution_tool::{
+    get_persistent_action_cache, set_persistent_action_cache,
+};
 
 /// An `IdleTask` to garbage collect the action cache.
 // Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:110 BlazeWorkspace.ActionCacheGarbageCollectorIdleTask
@@ -400,26 +386,17 @@ impl IdleTask for ActionCacheGarbageCollectorIdleTask {
 
     // Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:141 ActionCacheGarbageCollectorIdleTask.run
     fn run(&self) -> Result<(), IdleTaskError> {
-        use blaze_exec::actions::cache::compact_persistent_action_cache::CompactPersistentActionCache;
         use blaze_exec::actions::cache::output_metadata_store::IoOrInterruptedException;
-        if !PERSISTENT_ACTION_CACHE_LOADED.load(Ordering::SeqCst) {
+        let Some(action_cache) = get_persistent_action_cache(&self.output_base) else {
             // Do not load the action cache just to garbage collect it.
             return Ok(());
-        }
-        // PORT: the cache Java holds in memory is the one on disk (see
-        // PERSISTENT_ACTION_CACHE_LOADED); initialization errors were reported when the command
-        // loaded it.
-        let action_cache = CompactPersistentActionCache::create(
-            &self.output_base.get_child("action_cache"),
-            &self.output_base.get_child("action_cache.bad"),
-            &self.output_base.get_child("action_cache.tmp"),
-            Arc::new(blaze_events::JavaClock),
-            blaze_events::NullEventHandler::INSTANCE,
-        )
-        .map_err(|e| IdleTaskError::IdleTask(IdleTaskException::new(e)))?;
+        };
         // Note that this reads and writes to the field in the outer class.
-        match Arc::new(action_cache).trim(self.threshold, self.max_age) {
-            Ok(_trimmed) => Ok(()),
+        match action_cache.trim(self.threshold, self.max_age) {
+            Ok(trimmed) => {
+                set_persistent_action_cache(&self.output_base, trimmed);
+                Ok(())
+            }
             Err(IoOrInterruptedException::Io(e)) => {
                 Err(IdleTaskError::IdleTask(IdleTaskException::new(e)))
             }

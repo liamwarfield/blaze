@@ -94,7 +94,9 @@ enum TopLevelStatusEventsType {
 /// resets after each `evaluateBuildDriverKeys` (`SkyframeExecutor.resetBuildDriverFunction`).
 ///
 /// PORT: the function object outlives a build (the kept graph keeps the functions), so the
-/// state lives in the build arena, which the server releases after every command.
+/// state lives in the build arena. The server releases the arena only when no graph is kept
+/// after a command; on a server that keeps its graph the state outlives the command, and is
+/// reset where Java resets it.
 #[derive(Default)]
 struct BuildDriverStates {
     /// Java: `keyToPostedEvents`. A function can run more than once for a key (after a

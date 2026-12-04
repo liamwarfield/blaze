@@ -30,10 +30,14 @@ pub struct InvalidConfigurationException {
 }
 
 impl InvalidConfigurationException {
+    /// `new InvalidConfigurationException(message)` (or `(cause)`): no detailed exit code of its
+    /// own, so `getDetailedExitCode()` gives `INVALID_CONFIGURATION` (exit code 2).
+    // Java: com/google/devtools/build/lib/analysis/config/InvalidConfigurationException.java:32 InvalidConfigurationException.<init>
+    // Java: com/google/devtools/build/lib/analysis/config/InvalidConfigurationException.java:68 InvalidConfigurationException.getDetailedExitCode
     pub fn new(message: impl Into<String>) -> Self {
         InvalidConfigurationException {
             message: message.into(),
-            code: "BUILD_CONFIGURATION_UNKNOWN",
+            code: "INVALID_CONFIGURATION",
             package_loading_code: None,
             wrapped_failure_code: None,
         }
@@ -374,5 +378,19 @@ impl FragmentFactory {
         } else {
             None
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::InvalidConfigurationException;
+
+    /// Java: an exception made without a code reports `INVALID_CONFIGURATION`
+    /// (`getDetailedExitCode`), not `BUILD_CONFIGURATION_UNKNOWN` (exit code 37).
+    #[test]
+    fn message_only_exception_has_invalid_configuration_code() {
+        let e = InvalidConfigurationException::new("bad option");
+        assert_eq!(e.get_message(), "bad option");
+        assert_eq!(e.code, "INVALID_CONFIGURATION");
     }
 }

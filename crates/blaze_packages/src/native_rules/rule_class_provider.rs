@@ -165,6 +165,7 @@ impl RuleClassProviderBuilder {
 struct ToolsEnv(RepositoryName);
 
 impl RuleDefinitionEnvironment for ToolsEnv {
+    // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:588 ConfiguredRuleClassProvider.Builder.getToolsRepository
     fn get_tools_repository(&self) -> RepositoryName {
         self.0.clone()
     }
@@ -201,6 +202,7 @@ impl Committer<'_> {
         self.commit_rule_definition(definition_class, &instance);
     }
 
+    // PORT: skipped, a rule class names its factory and analysis looks the native factory up by that name (blaze_analysis configured_rule_class_provider.rs); there is no reflective instantiation: ConfiguredRuleClassProvider.Builder.createFactory
     // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:455 ConfiguredRuleClassProvider.Builder.commitRuleDefinition
     fn commit_rule_definition(&mut self, definition_class: &str, instance: &SharedRuleDefinition) {
         let metadata = instance.get_metadata();
@@ -321,9 +323,11 @@ impl RuleDefinitionEnvironment for RuleClassProvider {
 pub fn bazel_rule_class_provider_setup(builder: &mut RuleClassProviderBuilder) {
     builder.set_tools_repository(blaze_cmdline::repository_name::BAZEL_TOOLS.clone());
     // PORT: the builtins_bzl.zip resource is the install base's embedded builtins (agent D).
+    // PORT: skipped, the builtins come from the install base (blaze_sky_loading bundled_fs.rs), and Bazel's setup never asks for dummy builtins (a test-only builder option): ConfiguredRuleClassProvider.Builder.setBuiltinsBzlZipResource, ConfiguredRuleClassProvider.Builder.useDummyBuiltinsBzl
     builder.set_builtins_bzl_package_path_in_source("src/main/starlark/builtins_bzl");
 
     // Java: BazelRuleClassProvider.RULE_SETS
+    // PORT: skipped, the interface's default (no requirement) of the rule sets that declare none; the order below satisfies every rule set's requirements: ConfiguredRuleClassProvider.RuleSet.requires
     // ConfiguredRuleClassProvider.Builder.addRuleSet initializes a rule set's `requires()` first;
     // in RULE_SETS order every requirement is already initialized, so the order below is the
     // initialization order.

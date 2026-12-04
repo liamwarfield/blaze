@@ -154,13 +154,9 @@ impl fmt::Display for SortKey {
 
 #[starlark_value(type = "sort_key")]
 impl<'v> StarlarkValue<'v> for SortKey {
-    // PORT: Java's `debugPrint` (used by `print()`); starlark-rust's `print()` uses `str()`.
     // Java: com/google/devtools/build/lib/bazel/bzlmod/TypeCheckedTag.java:66 TypeCheckedTag.SortKey.debugPrint
-    fn collect_str(&self, collector: &mut String) {
-        collector.push_str(&format!(
-            "<sort_key module={} tag={}>",
-            self.module_index, self.tag_index
-        ));
+    fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
+        demand.provide_value(blaze_starlark::printer::DebugPrintFn(sort_key_debug_print));
     }
 
     // Record equals.
@@ -311,6 +307,22 @@ impl fmt::Debug for TypeCheckedTag {
     }
 }
 
+// Java: com/google/devtools/build/lib/bazel/bzlmod/TypeCheckedTag.java:66 TypeCheckedTag.SortKey.debugPrint
+fn sort_key_debug_print<'v>(v: Value<'v>, _heap: Heap<'v>) -> String {
+    let k = v
+        .downcast_ref::<SortKey>()
+        .expect("a sort_key provided the debug printer");
+    format!("<sort_key module={} tag={}>", k.module_index, k.tag_index)
+}
+
+// Java: com/google/devtools/build/lib/bazel/bzlmod/TypeCheckedTag.java:164 TypeCheckedTag.debugPrint
+fn type_checked_tag_debug_print<'v>(v: Value<'v>, _heap: Heap<'v>) -> String {
+    let t = v
+        .downcast_ref::<TypeCheckedTag>()
+        .expect("a tag provided the debug printer");
+    format!("'{}' tag at {}", t.tag_class_name, t.location)
+}
+
 impl fmt::Display for TypeCheckedTag {
     // The default `StarlarkValue.repr`.
     // Java: net/starlark/java/eval/StarlarkValue.java:50 StarlarkValue.repr
@@ -321,13 +333,10 @@ impl fmt::Display for TypeCheckedTag {
 
 #[starlark_value(type = "bazel_module_tag")]
 impl<'v> StarlarkValue<'v> for TypeCheckedTag {
-    // PORT: Java's `debugPrint` (used by `print()` and `fail()`); starlark-rust's `print()` uses
-    // `str()`, so `str(tag)` also gives this form here.
     // Java: com/google/devtools/build/lib/bazel/bzlmod/TypeCheckedTag.java:164 TypeCheckedTag.debugPrint
-    fn collect_str(&self, collector: &mut String) {
-        collector.push_str(&format!(
-            "'{}' tag at {}",
-            self.tag_class_name, self.location
+    fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
+        demand.provide_value(blaze_starlark::printer::DebugPrintFn(
+            type_checked_tag_debug_print,
         ));
     }
 

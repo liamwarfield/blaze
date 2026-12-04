@@ -723,6 +723,7 @@ fn run_build_with_bep(
         &build_request_options,
         skyframe_executor.get_package_path().get_path_entries(),
     );
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1790 SkyframeExecutor.setMergedSkyframeAnalysisExecutionSupplier
     request.set_merged_analysis_and_execution(merged_analysis_and_execution);
     // ActionExecutionFunction's SkyframeInputMetadataProvider reads done values from the
     // evaluator (`skyframeActionExecutor.getEvaluator()`).
@@ -1049,6 +1050,37 @@ fn run_build_with_bep(
         keep_going,
         &execution_options,
     ));
+    // BuildTool.buildTargets: `if (env.getSkyframeExecutor().getSkyfocusState().enabled())`,
+    // after a successful build: Skyfocus only works at the end of a successful build.
+    // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:423 BuildTool.buildTargets
+    if detailed_exit_code.is_success() {
+        let incremental = env.get_blaze_workspace().get_incremental_state();
+        if incremental.skyfocus().state.enabled {
+            let top_level_targets: indexmap::IndexSet<blaze_cmdline::Label> = build_result
+                .get_actual_targets()
+                .unwrap_or(&[])
+                .iter()
+                .map(|t| t.get_label())
+                .collect();
+            let action_cache =
+                blaze_buildtool::buildtool::execution_tool::get_persistent_action_cache(
+                    env.get_output_base(),
+                );
+            // reporter.getOutErr().getOutputStream() (the verbose key dump).
+            let mut out: Vec<u8> = Vec::new();
+            blaze_sky_top::skyfocus::run_skyfocus(
+                &skyframe_executor,
+                incremental,
+                &top_level_targets,
+                reporter.as_ref(),
+                &mut out,
+                action_cache.as_deref(),
+            );
+            if !out.is_empty() {
+                let _ = env.get_reporter_out_err().get_output_stream().write(&out);
+            }
+        }
+    }
     // The ExecutionFinishedEvent of ExecutionTool.unconditionalExecutionPhaseFinalizations is
     // posted whenever the ExecutionTool exists (the Skymeld path constructs it when it enters
     // buildTargetsWithMergedAnalysisExecution: ExecutionToolConstruction::before_merged_analysis).
@@ -1150,9 +1182,14 @@ fn run_build_with_bep(
         bep.add_execution_log(name, path);
     }
     // ExecutionTool.unconditionalExecutionPhaseFinalizations, as the MetricsCollector receives
-    // it (posted whenever the build's ExecutionTool exists, before stopRequest).
+    // it, before stopRequest: in the `finally` of buildTargetsWithMergedAnalysisExecution, and
+    // without Skymeld in that of executeBuild, which runs only when the execution phase starts
+    // (after its ExecutionStartingEvent; not for `--nobuild` or a failed analysis).
+    // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:673 BuildTool.buildTargetsWithMergedAnalysisExecution
+    // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:483 ExecutionTool.executeBuild
     if let Some(metrics) = metrics
         && collector.executor_initialized()
+        && (merged_analysis_and_execution || metrics.execution_starting_event_seen())
     {
         metrics.unconditional_execution_phase_finalizations(
             skyframe_executor
@@ -1164,6 +1201,8 @@ fn run_build_with_bep(
     // subscribers' tool logs; without a BEP it still shuts the writer down.
     // Java: com/google/devtools/build/lib/runtime/ExecutionGraphModule.java:291 ExecutionGraphModule.buildComplete
     if bep.is_none() {
+        // Java: com/google/devtools/build/lib/runtime/ThreadDumpModule.java:145 ThreadDumpModule.buildComplete
+        crate::thread_dump_module::build_complete(build_result.get_build_tool_log_collection());
         crate::execution_graph_module::build_complete(build_result.get_build_tool_log_collection());
     }
     // The BuildCompleteEvent's BEP subscribers (BuildSummaryStatsModule's tool logs, the UI's
@@ -1201,6 +1240,7 @@ fn run_build_with_bep(
     let graph_stats = skyframe_executor.get_evaluator().post_logging_stats();
     if let Some(metrics) = metrics {
         metrics.skyframe_graph_stats(&graph_stats);
+        metrics.record_skyframe_stats(skyframe_executor.get_evaluator());
     }
     // SandboxModule.afterCommand.
     if let Some(execution) = skyframe_executor.get_execution() {
@@ -1330,13 +1370,9 @@ pub(crate) fn stop_request_without_execution(
         0,
         collector,
     ));
-    // ExecutionTool.unconditionalExecutionPhaseFinalizations, when an ExecutionTool exists. No
-    // execution state: the action executor's metrics consumers are not reached.
-    if let Some(metrics) = env.get_metrics()
-        && collector.executor_initialized()
-    {
-        metrics.unconditional_execution_phase_finalizations(None);
-    }
+    // No ExecutionTool.unconditionalExecutionPhaseFinalizations: the request has no execution
+    // phase (`--nobuild`), so executeBuild, which runs them without Skymeld, is not reached.
+    // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:483 ExecutionTool.executeBuild
     // The BuildCompleteEvent's BEP subscribers, then the BuildToolLogs event.
     if let Some(bep) = env.get_bep() {
         let detailed_exit_code = to_runtime_detailed_exit_code(detailed_exit_code.clone());
@@ -2257,6 +2293,7 @@ impl RuntimeExecutionPhase {
 
         // PORT: `runtime.getRuleClassProvider().getSymlinkDefinitions()` is empty for Bazel's
         // rule class provider.
+        // PORT: skipped, no rule set of Bazel adds a symlink definition, so the list is empty: ConfiguredRuleClassProvider.Builder.addSymlinkDefinition, ConfiguredRuleClassProvider.getSymlinkDefinitions
         create_output_directory_links(
             &[],
             &self.build_request_options,

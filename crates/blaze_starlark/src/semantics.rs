@@ -170,6 +170,40 @@ pub struct StarlarkSemantics {
     pub force_starlark_stack_trace: bool,
     /// Not a flag: Bazel unconditionally forbids recursion (StarlarkSemantics.ALLOW_RECURSION).
     pub allow_recursion: bool,
+    /// Not a flag (Blaze only): whether evaluators compile Java's computation steps
+    /// (`Evaluator::enable_computation_steps`, interpreter patch 0074). Java's `StarlarkThread`
+    /// always counts; counting is compiled into the code (every .bzl a BUILD file can call), so
+    /// it lives in the semantics, which every BZL_LOAD and BUILD evaluation depends on.
+    // PORT: on in every command of a server (java.log shows the counts), and in a process that
+    // runs one command only when the count is read (`--max_computation_steps`, requested
+    // package metrics); root's ruling of 2026-12-03. Set by SkyframeExecutor's semantics of the
+    // command.
+    pub count_computation_steps: bool,
+}
+
+/// Whether every command of this process counts computation steps (Blaze only): set by the
+/// server (`BlazeRuntime.serverMain`), whose java.log shows the counts as Java's always do
+/// (root's ruling of 2026-12-03). A process that runs one command (the in-process server,
+/// `--batch`) counts only when the command asks ([`StarlarkSemantics::count_computation_steps`]).
+static COUNT_COMPUTATION_STEPS_BY_DEFAULT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Makes every later command of this process count computation steps.
+pub fn set_count_computation_steps_by_default(on: bool) {
+    COUNT_COMPUTATION_STEPS_BY_DEFAULT.store(on, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// See [`set_count_computation_steps_by_default`].
+pub fn count_computation_steps_by_default() -> bool {
+    COUNT_COMPUTATION_STEPS_BY_DEFAULT.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+impl StarlarkSemantics {
+    /// Whether evaluators compile Java's computation steps: when `--max_computation_steps` is
+    /// set or [`StarlarkSemantics::count_computation_steps`] asks for them.
+    pub fn counts_computation_steps(&self) -> bool {
+        self.count_computation_steps || self.max_computation_steps > 0
+    }
 }
 
 impl Default for StarlarkSemantics {
@@ -241,6 +275,7 @@ impl Default for StarlarkSemantics {
             incompatible_resolve_select_keys_eagerly: false,
             force_starlark_stack_trace: false,
             allow_recursion: false,
+            count_computation_steps: false,
         }
     }
 }

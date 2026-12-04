@@ -153,15 +153,14 @@ pub(crate) fn before_command(
     // env.getBlazeWorkspace().getPersistentActionCache(), env.getBuildRequestId(),
     // env.getCommandId().toString(), actionContextProvider.getCombinedCache(),
     // remoteOptions.remoteCacheTtl): the workspace's action cache is null until a command has
-    // loaded it (Blaze records that in PERSISTENT_ACTION_CACHE_LOADED).
+    // loaded it.
     // Java: com/google/devtools/build/lib/remote/RemoteModule.java:1277 RemoteModule.executorInit
     let lease_extension_init = combined_cache
         .as_ref()
         .filter(|_| lease_extension_requested)
         .map(|combined_cache| LeaseExtensionInit {
             action_cache_present:
-                blaze_buildtool::buildtool::execution_tool::PERSISTENT_ACTION_CACHE_LOADED
-                    .load(std::sync::atomic::Ordering::SeqCst),
+                blaze_buildtool::buildtool::execution_tool::is_persistent_action_cache_loaded(),
             build_request_id: build_request_id(options),
             command_id: env.get_command_id().to_owned(),
             combined_cache: combined_cache.clone(),

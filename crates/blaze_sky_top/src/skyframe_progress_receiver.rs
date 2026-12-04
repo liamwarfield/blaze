@@ -11,22 +11,36 @@ use parking_lot::RwLock;
 /// The executor's progress receiver.
 ///
 /// The build view's progress receiver (`SkyframeBuildView.ActionLookupValueProgressReceiver`,
-/// which Java's receiver forwards `dirtied` and `evaluated` to) is folded in: its counts,
-/// `someActionLookupValueEvaluated` and `dirtiedActionLookupKeys`. The receiver is created with
-/// each command's executor, so the last two start empty in every command, as Java's do after
-/// `BuildView.update` (`clearInvalidatedActionLookupKeys`) and the evaluation's `finally`.
+/// which Java's receiver forwards `dirtied` and `evaluated` to) is folded in: its counts, and
+/// through [`ActionLookupValueProgressState`] the build view's `someActionLookupValueEvaluated`
+/// and `dirtiedActionLookupKeys`. The receiver is created with each executor (Blaze makes one or
+/// more per command); the state is the server's (every executor of every command gets the same
+/// one, so the `dirtied` of a command's sync and the `evaluated` of a `query` or `cquery` reach
+/// the next build's decision, as in Java), or the executor's own without a server.
 ///
 /// PORT: Java also tells the `SkyKeyStateReceiver` about computations, drops nodes for
 /// `--heuristically_drop_nodes` and interns labels; none of those is ported.
 /// `ignoreInvalidations` belongs to `--discard_analysis_cache` on a server and is not ported.
 // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3493 SkyframeExecutor.SkyframeProgressReceiver
 #[derive(Default)]
+// Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:243 SequencedSkyframeExecutor.newSkyframeProgressReceiver
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1171 SkyframeExecutor.newSkyframeProgressReceiver
 pub struct SkyframeProgressReceiver {
     /// This receiver is only needed for execution, so it is null otherwise.
     execution_progress_receiver: RwLock<Option<Arc<dyn EvaluationProgressReceiver>>>,
     /// The counts of `SkyframeBuildView`'s `ActionLookupValueProgressReceiver` (and of the
     /// packages loaded), read when the evaluator works over a graph kept across commands.
     evaluated_counts: parking_lot::Mutex<crate::skyframe_build_view::EvaluatedCounts>,
+    /// The build view's conflict-check inputs (see the type).
+    action_lookup_state: Arc<ActionLookupValueProgressState>,
+}
+
+/// The fields of `SkyframeBuildView` that its `ActionLookupValueProgressReceiver` sets: they live
+/// as long as the build view (the server), are set by the `dirtied` and `evaluated` callbacks of
+/// every evaluation (any command: build, query, cquery, the sync), and are cleared only where Java
+/// clears them (`clearInvalidatedActionLookupKeys`, `someActionLookupValueEvaluated = false`).
+#[derive(Default)]
+pub struct ActionLookupValueProgressState {
     /// `SkyframeBuildView.someActionLookupValueEvaluated`: used to see if checks of graph
     /// consistency need to be done after analysis.
     // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:152 SkyframeBuildView.someActionLookupValueEvaluated
@@ -38,9 +52,40 @@ pub struct SkyframeProgressReceiver {
     dirtied_action_lookup_keys: parking_lot::Mutex<std::collections::HashSet<SkyKey>>,
 }
 
+impl ActionLookupValueProgressState {
+    /// `clearInvalidatedActionLookupKeys`: clear the invalidated action lookup nodes detected
+    /// during loading and analysis phases.
+    ///
+    /// PORT: `starlarkTransitionCache.clear()` has no counterpart (the cache is per command).
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:1442 SkyframeBuildView.clearInvalidatedActionLookupKeys
+    pub fn clear_invalidated_action_lookup_keys(&self) {
+        self.dirtied_action_lookup_keys.lock().clear();
+    }
+}
+
 impl SkyframeProgressReceiver {
-    pub fn new() -> SkyframeProgressReceiver {
-        SkyframeProgressReceiver::default()
+    /// This receiver over the server's state (see [`ActionLookupValueProgressState`]); without
+    /// it the receiver has a state of its own (an executor without a server: one build per
+    /// graph).
+    pub fn with_action_lookup_state(
+        mut self,
+        action_lookup_state: Arc<ActionLookupValueProgressState>,
+    ) -> SkyframeProgressReceiver {
+        self.action_lookup_state = action_lookup_state;
+        self
+    }
+    /// `action_count_by_mnemonic` is the server's (see `EvaluatedCounts`).
+    pub fn new(
+        action_count_by_mnemonic: Arc<parking_lot::Mutex<indexmap::IndexMap<String, i32>>>,
+    ) -> SkyframeProgressReceiver {
+        SkyframeProgressReceiver {
+            evaluated_counts: parking_lot::Mutex::new(
+                crate::skyframe_build_view::EvaluatedCounts::with_action_count_by_mnemonic(
+                    action_count_by_mnemonic,
+                ),
+            ),
+            ..SkyframeProgressReceiver::default()
+        }
     }
 
     /// `executionProgressReceiver = ...` (`SkyframeExecutor.setExecutionProgressReceiver`).
@@ -63,27 +108,32 @@ impl SkyframeProgressReceiver {
 
     // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:152 SkyframeBuildView.someActionLookupValueEvaluated
     pub fn some_action_lookup_value_evaluated(&self) -> bool {
-        self.some_action_lookup_value_evaluated
+        self.action_lookup_state
+            .some_action_lookup_value_evaluated
             .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// `someActionLookupValueEvaluated = false`.
     pub fn clear_some_action_lookup_value_evaluated(&self) {
-        self.some_action_lookup_value_evaluated
+        self.action_lookup_state
+            .some_action_lookup_value_evaluated
             .store(false, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// `!dirtiedActionLookupKeys.isEmpty()`.
     pub fn has_dirtied_action_lookup_keys(&self) -> bool {
-        !self.dirtied_action_lookup_keys.lock().is_empty()
+        !self
+            .action_lookup_state
+            .dirtied_action_lookup_keys
+            .lock()
+            .is_empty()
     }
 
-    /// Clear the invalidated action lookup nodes detected during loading and analysis phases.
-    ///
-    /// PORT: `starlarkTransitionCache.clear()` has no counterpart (the cache is per command).
+    /// See [`ActionLookupValueProgressState::clear_invalidated_action_lookup_keys`].
     // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:1442 SkyframeBuildView.clearInvalidatedActionLookupKeys
     pub fn clear_invalidated_action_lookup_keys(&self) {
-        self.dirtied_action_lookup_keys.lock().clear();
+        self.action_lookup_state
+            .clear_invalidated_action_lookup_keys();
     }
 
     /// `SkyframeBuildView.resetProgressReceiver`.
@@ -104,7 +154,8 @@ impl EvaluationProgressReceiver for SkyframeProgressReceiver {
             // since it may later get re-validated. Therefore adding the key to
             // dirtiedConfiguredTargetKeys is provisional--if the key is later evaluated and the
             // value found to be clean, then we remove it from the set.
-            self.dirtied_action_lookup_keys
+            self.action_lookup_state
+                .dirtied_action_lookup_keys
                 .lock()
                 .insert(sky_key.clone());
         }
@@ -140,14 +191,18 @@ impl EvaluationProgressReceiver for SkyframeProgressReceiver {
             if !state.version_changed() {
                 // ActionLookupValue subclasses don't implement equality, so must have been marked
                 // clean.
-                self.dirtied_action_lookup_keys.lock().remove(sky_key);
+                self.action_lookup_state
+                    .dirtied_action_lookup_keys
+                    .lock()
+                    .remove(sky_key);
             } else if state.succeeded()
                 && let Some(new_value) = new_value
                 && crate::skyframe_build_view::evaluated_action_lookup_value(sky_key, new_value)
             {
                 // During multithreaded operation, this is only set to true, so no concurrency
                 // issues.
-                self.some_action_lookup_value_evaluated
+                self.action_lookup_state
+                    .some_action_lookup_value_evaluated
                     .store(true, std::sync::atomic::Ordering::SeqCst);
             }
         }

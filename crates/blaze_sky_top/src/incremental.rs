@@ -278,7 +278,21 @@ pub struct SkyframeIncrementalState {
     /// The server's `SyscallCache` (`WorkspaceBuilder`: a `DefaultSyscallCache`; each executor
     /// wraps it in a `SingleFileSystemSyscallCache` of the server's file system).
     // Java: com/google/devtools/build/lib/runtime/WorkspaceBuilder.java:107 WorkspaceBuilder.build
-    syscall_cache: Arc<blaze_vfs::syscall_cache::DefaultSyscallCache>,
+    syscall_cache: Mutex<Arc<dyn blaze_vfs::syscall_cache::SyscallCache>>,
+    /// Java `SkyframeExecutor.skyfocusState` and what goes with it (see `crate::skyfocus`).
+    skyfocus: Mutex<crate::skyfocus::SkyfocusServerState>,
+    /// The `actionCountByMnemonic` of the server's `SkyframeBuildView`: cumulative over the
+    /// server's commands (`ActionLookupValueProgressReceiver.reset` does not clear it, and the
+    /// build view outlives `clean`).
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:1466 ActionLookupValueProgressReceiver.actionCountByMnemonic
+    action_count_by_mnemonic: Arc<Mutex<indexmap::IndexMap<String, i32>>>,
+    /// The server's `SkyframeBuildView.someActionLookupValueEvaluated` and
+    /// `dirtiedActionLookupKeys`: every executor's progress receiver feeds the same state (see
+    /// `skyframe_progress_receiver::ActionLookupValueProgressState`).
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:152 SkyframeBuildView.someActionLookupValueEvaluated
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:156 SkyframeBuildView.dirtiedActionLookupKeys
+    action_lookup_progress_state:
+        Arc<crate::skyframe_progress_receiver::ActionLookupValueProgressState>,
 }
 
 /// The diff awareness of the server's package path entries.
@@ -326,6 +340,9 @@ struct Inner {
     generation: u64,
     /// The command `decideKeepIncrementalState` ran for.
     decided_command: Option<u64>,
+    /// `evaluatorNeedsReset`: set by `decideKeepIncrementalState`, applied by the next `sync`
+    /// (a command that does not sync, as `dump`, still sees the previous command's graph).
+    evaluator_needs_reset: bool,
     /// `SkyframeExecutor.lastExecutionSalt`.
     last_execution_salt: Option<String>,
     /// Blaze-only: the evaluator of the current generation while an executor holds it (Java's
@@ -409,7 +426,12 @@ impl SkyframeIncrementalState {
             mode,
             allow_external_repositories: std::sync::atomic::AtomicBool::new(true),
             external_files_knowledge: Arc::default(),
-            syscall_cache: Arc::new(blaze_vfs::syscall_cache::DefaultSyscallCache::new()),
+            syscall_cache: Mutex::new(Arc::new(
+                blaze_vfs::syscall_cache::DefaultSyscallCache::new(),
+            )),
+            skyfocus: Mutex::new(crate::skyfocus::SkyfocusServerState::default()),
+            action_count_by_mnemonic: Arc::default(),
+            action_lookup_progress_state: Arc::default(),
             diff_awareness: Mutex::new(DiffAwarenessSync {
                 manager: DiffAwarenessManager::new(diff_awareness_factories),
                 ignored_paths: IgnoredSubdirectories::empty(),
@@ -430,6 +452,7 @@ impl SkyframeIncrementalState {
                 main_repo_mapping: None,
                 generation: 0,
                 decided_command: None,
+                evaluator_needs_reset: false,
                 last_execution_salt: None,
                 handed_out: None,
                 last_pkg_locator: None,
@@ -447,9 +470,48 @@ impl SkyframeIncrementalState {
         self.external_files_knowledge.clone()
     }
 
+    /// The server's action counts by mnemonic (see the field).
+    pub fn action_count_by_mnemonic(&self) -> Arc<Mutex<indexmap::IndexMap<String, i32>>> {
+        self.action_count_by_mnemonic.clone()
+    }
+
+    /// The server's conflict-check inputs of `SkyframeBuildView` (see the field).
+    pub fn action_lookup_progress_state(
+        &self,
+    ) -> Arc<crate::skyframe_progress_receiver::ActionLookupValueProgressState> {
+        self.action_lookup_progress_state.clone()
+    }
+
+    /// The server's Skyfocus state (see `crate::skyfocus`).
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1632 SkyframeExecutor.getSkyfocusState
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1636 SkyframeExecutor.setSkyfocusState
+    pub fn skyfocus(&self) -> parking_lot::MutexGuard<'_, crate::skyfocus::SkyfocusServerState> {
+        self.skyfocus.lock()
+    }
+
+    /// The server's evaluator now: the kept graph, or the one an executor of this command holds
+    /// (Java: `memoizingEvaluator`, which outlives the commands).
+    pub fn current_evaluator(&self) -> Option<Arc<Evaluator>> {
+        let inner = self.inner.lock();
+        if let Some(kept) = &inner.kept {
+            return Some(kept.evaluator.clone());
+        }
+        inner.handed_out.as_ref().and_then(|weak| weak.upgrade())
+    }
+
     /// The server's `SyscallCache` (see the field).
-    pub fn syscall_cache(&self) -> Arc<blaze_vfs::syscall_cache::DefaultSyscallCache> {
-        self.syscall_cache.clone()
+    pub fn syscall_cache(&self) -> Arc<dyn blaze_vfs::syscall_cache::SyscallCache> {
+        self.syscall_cache.lock().clone()
+    }
+
+    /// The workspace builder's syscall cache (`WorkspaceBuilder.setSyscallCache`, used by tests),
+    /// replacing the default `DefaultSyscallCache`.
+    // Java: com/google/devtools/build/lib/runtime/WorkspaceBuilder.java:188 WorkspaceBuilder.setSyscallCache
+    pub fn set_syscall_cache(
+        &self,
+        syscall_cache: Arc<dyn blaze_vfs::syscall_cache::SyscallCache>,
+    ) {
+        *self.syscall_cache.lock() = syscall_cache;
     }
 
     /// Drops the functions (and the services and execution state they hold) of the executor that
@@ -561,7 +623,7 @@ impl SkyframeIncrementalState {
         &self,
     ) -> Option<blaze_skyframe::evaluation_stats::SkyframeGraphStatsEvent> {
         // finally { ... clearSyscallCache(); ... }
-        blaze_vfs::syscall_cache::SyscallCache::clear(&*self.syscall_cache);
+        self.syscall_cache().clear();
         let inner = self.inner.lock();
         inner
             .kept
@@ -654,6 +716,11 @@ impl SkyframeIncrementalState {
         inner.last_analysis_discarded = false;
         inner.last_top_level_build_options = None;
         inner.main_repo_mapping = None;
+        drop(inner);
+        // Java: resetEvaluator `skyfocusState = DISABLED` (and a new evaluator, which does not
+        // remember its top-level evaluations).
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1184 SkyframeExecutor.resetEvaluator
+        *self.skyfocus.lock() = crate::skyfocus::SkyfocusServerState::default();
     }
 
     /// `RegistryFunction.LAST_INVALIDATION` as `BazelRepositoryModule.getPrecomputedValues`
@@ -706,6 +773,7 @@ impl SkyframeIncrementalState {
                     track,
                 );
             }
+            Self::reset_if_needed(state, &mut inner);
         }
         let analyzed = inputs.top_level_build_options.is_some();
         let remote = remote_configured(inputs.options);
@@ -726,7 +794,12 @@ impl SkyframeIncrementalState {
             builder
         };
 
-        let kept = inner.kept.take();
+        // A command that does not track incremental state starts each executor from a new
+        // graph; its last graph is kept only for the commands that do not sync (see `put_back`).
+        let kept = inner
+            .kept
+            .take()
+            .filter(|_| Self::passes_graph(state, &inner));
         if kept.is_none() {
             debug("no kept graph");
         }
@@ -913,27 +986,40 @@ impl SkyframeIncrementalState {
         inner.track_incremental_state = track;
         // Now check if it is necessary to wipe the previous state. We do this if either the
         // previous or current command requires the build to have been isolated.
-        let evaluator_needs_reset = old_value_of_track_incremental_state
-            != inner.track_incremental_state
-            || !inner.track_incremental_state;
-        if evaluator_needs_reset {
-            // SequencedSkyframeExecutor.sync: resetEvaluator().
-            state.diff_awareness.lock().manager.reset();
-            inner.kept = None;
-            inner.generation += 1;
-            inner.handed_out = None;
-            inner.has_configuration = false;
-            inner.original_configuration_options = None;
-            inner.skyframe_analysis_was_discarded = false;
-            inner.last_analysis_discarded = false;
-            inner.last_top_level_build_options = None;
-            inner.main_repo_mapping = None;
+        if old_value_of_track_incremental_state != inner.track_incremental_state
+            || !inner.track_incremental_state
+        {
+            inner.evaluator_needs_reset = true;
         }
+        let _ = state;
+    }
+
+    /// `SequencedSkyframeExecutor.sync`: `if (evaluatorNeedsReset) { resetEvaluator();
+    /// evaluatorNeedsReset = false; }`.
+    // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:274 SequencedSkyframeExecutor.sync
+    fn reset_if_needed(state: &SkyframeIncrementalState, inner: &mut Inner) {
+        if !inner.evaluator_needs_reset {
+            return;
+        }
+        inner.evaluator_needs_reset = false;
+        debug("sync: evaluatorNeedsReset: graph reset");
+        state.diff_awareness.lock().manager.reset();
+        inner.kept = None;
+        inner.generation += 1;
+        inner.handed_out = None;
+        inner.has_configuration = false;
+        inner.original_configuration_options = None;
+        inner.skyframe_analysis_was_discarded = false;
+        inner.last_analysis_discarded = false;
+        inner.last_top_level_build_options = None;
+        inner.main_repo_mapping = None;
     }
 
     /// `invalidate(SkyFunctionName.functionIsIn(PACKAGE_LOCATOR_DEPENDENT_VALUES))`: the value
     /// types whose builders have direct access to the package locator, rather than accessing it
     /// via an explicit Skyframe dependency.
+    // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:366 SequencedSkyframeExecutor.invalidate
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1782 SkyframeExecutor.onPkgLocatorChange
     // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:352 SequencedSkyframeExecutor.PACKAGE_LOCATOR_DEPENDENT_VALUES
     // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:362 SequencedSkyframeExecutor.onPkgLocatorChange
     fn on_pkg_locator_change(evaluator: &Evaluator) {
@@ -998,6 +1084,10 @@ impl SkyframeIncrementalState {
             // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3012 SkyframeExecutor.sync
             if inner.last_analysis_discarded {
                 // dropConfiguredTargetsNow(eventHandler): handleAnalysisInvalidatingChange.
+                // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1221 SkyframeExecutor.handleAnalysisInvalidatingChange
+                state
+                    .action_lookup_progress_state
+                    .clear_invalidated_action_lookup_keys();
                 let current = inner.last_top_level_build_options.clone();
                 debug("delete: last analysis discarded");
                 evaluator.delete(|k, v| {
@@ -1010,12 +1100,14 @@ impl SkyframeIncrementalState {
             let evaluator = Self::handle_diffs(state, inner, command, evaluator, inputs)?;
 
             // handleClientEnvironmentChanges, handleRepositoryEnvironmentChanges.
+            // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3874 SkyframeExecutor.handleClientEnvironmentChanges
             inner.previous_client_environment = inject_environment_values(
                 &evaluator,
                 |name| SkyKey::new(blaze_skyframe::precomputed::ClientEnvironmentKey::key(name)),
                 inputs.client_env,
                 &inner.previous_client_environment,
             );
+            // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3884 SkyframeExecutor.handleRepositoryEnvironmentChanges
             inner.previous_repository_environment = inject_environment_values(
                 &evaluator,
                 |name| {
@@ -1162,7 +1254,7 @@ impl SkyframeIncrementalState {
                 );
                 let diff = match Self::get_diff(
                     &command.tsgm,
-                    &*state.syscall_cache,
+                    &*state.syscall_cache(),
                     modified_file_set,
                     path_entry,
                     &evaluator,
@@ -1177,12 +1269,15 @@ impl SkyframeIncrementalState {
                     }
                 };
                 // handleChangedFiles(ImmutableList.of(pathEntry), diff, 0)
-                Self::handle_changed_files(
+                if !Self::handle_changed_files(
+                    state,
                     &evaluator,
                     std::slice::from_ref(path_entry),
                     diff.values_to_invalidate,
                     diff.values_to_inject,
-                );
+                ) {
+                    return Some(evaluator);
+                }
                 diff_awareness
                     .manager
                     .mark_processed(processable_modified_file_set);
@@ -1289,17 +1384,22 @@ impl SkyframeIncrementalState {
             evaluator,
             dirty_file_state_sky_keys,
             syscall_cache,
+            // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1670 SkyframeExecutor.getSkyValueDirtinessCheckerForFiles
             &FileDirtinessChecker,
         )
     }
 
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4121 SkyframeExecutor.handleChangedFiles
+    ///
+    /// Returns false when `handleSkyfocusVerificationSet` throws: the message is kept for the
+    /// command (`SkyfocusServerState::violation`), nothing is invalidated, and the sync stops.
     fn handle_changed_files(
+        state: &SkyframeIncrementalState,
         evaluator: &Evaluator,
         diff_package_roots_under_which_to_check: &[Root],
         keys_to_be_changed_later_in_this_build: impl IntoIterator<Item = SkyKey>,
         changed_keys_with_new_values: impl IntoIterator<Item = (SkyKey, SkyValue)>,
-    ) {
+    ) -> bool {
         let keys_to_be_changed_later_in_this_build: Vec<SkyKey> =
             keys_to_be_changed_later_in_this_build.into_iter().collect();
         let changed_keys_with_new_values: Vec<(SkyKey, SkyValue)> =
@@ -1310,6 +1410,19 @@ impl SkyframeIncrementalState {
             keys_to_be_changed_later_in_this_build.len(),
             &changed_keys_with_new_values,
         );
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4136 SkyframeExecutor.handleChangedFiles
+        {
+            let mut skyfocus = state.skyfocus.lock();
+            if let Some(message) = crate::skyfocus::handle_skyfocus_verification_set(
+                &skyfocus.state,
+                keys_to_be_changed_later_in_this_build
+                    .iter()
+                    .chain(changed_keys_with_new_values.iter().map(|(k, _)| k)),
+            ) {
+                skyfocus.violation = Some(message);
+                return false;
+            }
+        }
         // modifiedFiles.addAndGet(getNumberOfModifiedFiles(...) of both key sets): FILE_STATE keys.
         // PORT: the rest of Java's counters (sources checked, incremental build monitor) are not
         // ported.
@@ -1318,11 +1431,13 @@ impl SkyframeIncrementalState {
             .chain(changed_keys_with_new_values.iter().map(|(k, _)| k))
             .filter(|k| k.function_name() == <FileStateKey as blaze_skyframe::Key>::FUNCTION)
             .count();
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4261 SkyframeExecutor.getNumberOfModifiedFiles
         MODIFIED_FILES.fetch_add(modified as i32, std::sync::atomic::Ordering::SeqCst);
         evaluator.invalidate(keys_to_be_changed_later_in_this_build);
         for (key, value) in changed_keys_with_new_values {
             evaluator.inject_dyn(key, value);
         }
+        true
     }
 
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4228 SkyframeExecutor.MAX_NUMBER_OF_CHANGED_KEYS_TO_LOG
@@ -1439,10 +1554,11 @@ impl SkyframeIncrementalState {
             // executor's SingleFileSystemSyscallCache would delegate every call to it).
             let fsvc = FilesystemValueChecker::with_syscall_cache(
                 Some(command.tsgm.clone()),
-                state.syscall_cache.clone(),
+                state.syscall_cache(),
                 fsvc_threads(inputs.options),
             );
             // getDiffPackageRootsUnderWhichToCheck
+            // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4111 SkyframeExecutor.getDiffPackageRootsUnderWhichToCheck
             let diff_package_roots_under_which_to_check: HashSet<Root> =
                 path_entries_without_diff_information
                     .iter()
@@ -1509,7 +1625,8 @@ impl SkyframeIncrementalState {
                     inputs.reporter.as_ref() as &dyn EventHandler,
                 ));
             }
-            Self::handle_changed_files(
+            if !Self::handle_changed_files(
+                state,
                 &evaluator,
                 &diff_package_roots_for_log,
                 batch_dirty_result
@@ -1520,7 +1637,9 @@ impl SkyframeIncrementalState {
                     .changed_keys_with_new_values()
                     .iter()
                     .map(|(k, v)| (k.clone(), v.clone())),
-            );
+            ) {
+                return Some(evaluator);
+            }
             // We use the knowledge gained during the graph scan that just completed. Otherwise,
             // naively, once an external file gets into the Skyframe graph, we'll
             // overly-conservatively always think the graph needs to be scanned.
@@ -1545,7 +1664,7 @@ impl SkyframeIncrementalState {
             // executor's SingleFileSystemSyscallCache would delegate every call to it).
             let fsvc = FilesystemValueChecker::with_syscall_cache(
                 Some(command.tsgm.clone()),
-                state.syscall_cache.clone(),
+                state.syscall_cache(),
                 fsvc_threads(inputs.options),
             );
             let mut external_dirty_nodes = std::collections::HashMap::new();
@@ -1566,7 +1685,8 @@ impl SkyframeIncrementalState {
                     vec![FileType::ExternalOther],
                 ),
             );
-            Self::handle_changed_files(
+            if !Self::handle_changed_files(
+                state,
                 &evaluator,
                 &[],
                 batch_dirty_result
@@ -1577,7 +1697,9 @@ impl SkyframeIncrementalState {
                     .changed_keys_with_new_values()
                     .iter()
                     .map(|(k, v)| (k.clone(), v.clone())),
-            );
+            ) {
+                return Some(evaluator);
+            }
         }
         Some(evaluator)
     }
@@ -1612,7 +1734,13 @@ impl SkyframeIncrementalState {
             debug("put_back: stale graph not kept");
             return;
         }
-        if !Self::passes_graph(self, &inner)
+        // Java keeps the evaluator of a command that does not track incremental state until
+        // the next command's `sync` resets it (`evaluatorNeedsReset`), so a command that does
+        // not sync (`dump`) still sees that graph; it is not passed between the command's own
+        // executors (see `build_evaluator`).
+        let kept_until_next_sync =
+            self.mode == KeepGraphMode::Keep && !inner.track_incremental_state;
+        if !(Self::passes_graph(self, &inner) || kept_until_next_sync)
             || inner.synced_command != Some(handle.command.command_token)
         {
             debug("put_back: graph not kept");
@@ -1687,8 +1815,32 @@ impl SkyframeIncrementalState {
             // Note that clearing the analysis cache is currently required for correctness.
             inner.original_configuration_options = Some(new_options.clone());
             // skyframeExecutor.handleAnalysisInvalidatingChange()
+            // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1221 SkyframeExecutor.handleAnalysisInvalidatingChange
+            self.action_lookup_progress_state
+                .clear_invalidated_action_lookup_keys();
             let current = Some(new_options.clone());
             debug("delete: analysis-invalidating configuration change");
+            if debug_enabled() {
+                // The delete also takes every dirty node (Java `e.isDirty() ||
+                // deletePredicate...`): list them by function, for the probes.
+                let done = evaluator.get_done_values();
+                let mut dirty: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+                for key in evaluator.get_values().into_keys() {
+                    if !done.contains_key(&key) {
+                        dirty
+                            .entry(key.function_name().0.to_owned())
+                            .or_default()
+                            .push(format!("{key:?}"));
+                    }
+                }
+                for (function, keys) in dirty {
+                    debug(&format!(
+                        "delete: dirty {function}: {} (e.g. {})",
+                        keys.len(),
+                        keys.iter().take(3).cloned().collect::<Vec<_>>().join("; ")
+                    ));
+                }
+            }
             evaluator.delete(|k, v| {
                 should_delete_on_analysis_invalidating_change(k, v, current.as_ref(), false)
             });
@@ -1837,6 +1989,8 @@ fn is_exec_config(bck: Option<&BuildConfigurationKey>) -> bool {
 /// options configuration is deleted, which is the set Java clears. An
 /// `ActionTemplateExpansionKey` is deleted unconditionally (Java keeps it when its owner is kept;
 /// it is re-evaluated, which only costs time).
+// Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:671 SequencedSkyframeExecutor.handleAnalysisInvalidatingChange
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1218 SkyframeExecutor.handleAnalysisInvalidatingChange
 // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:672 SequencedSkyframeExecutor.shouldDeleteOnAnalysisInvalidatingChange
 fn should_delete_on_analysis_invalidating_change(
     k: &SkyKey,

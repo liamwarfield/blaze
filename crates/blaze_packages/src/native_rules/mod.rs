@@ -114,6 +114,10 @@ pub trait RuleDefinitionEnvironment {
 
     /// Java `getNetworkAllowlistForTests()` (default: none).
     // Java: com/google/devtools/build/lib/analysis/RuleDefinitionEnvironment.java:50 RuleDefinitionEnvironment.getNetworkAllowlistForTests
+    // Bazel's setup never sets one (`Builder.setNetworkAllowlistForTests` is not called), so the
+    // provider and its builder answer the default.
+    // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:593 ConfiguredRuleClassProvider.Builder.getNetworkAllowlistForTests
+    // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:867 ConfiguredRuleClassProvider.getNetworkAllowlistForTests
     fn get_network_allowlist_for_tests(&self) -> Option<Label> {
         None
     }

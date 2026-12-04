@@ -510,18 +510,23 @@ impl ActionTemplate for StarlarkMapActionTemplate {
                 eval.set_forbid_recursion(!thread.semantics.allow_recursion);
                 eval.set_utf8_byte_strings(thread.semantics.utf8_byte_strings());
 
-                let mut expanded_directories: Vec<(Value, Value)> = Vec::new();
+                let mut expanded_directories: Vec<(&str, ExpandedDirectory)> = Vec::new();
                 for (key, input_directory) in &self.parts.input_directories {
                     let children = input_tree_artifacts_to_children
                         .get(input_directory)
                         .cloned()
                         .unwrap_or_default();
                     expanded_directories.push((
-                        heap.alloc(key.as_str()),
-                        heap.alloc(ExpandedDirectory::new(input_directory.clone(), children)),
+                        key.as_str(),
+                        ExpandedDirectory::new(input_directory.clone(), children),
                     ));
                 }
-                let input_directories_value = heap.alloc(AllocDict(expanded_directories));
+                // Dict.immutableCopyOf(expandedDirectories): an immutable dict (a mutation fails
+                // with "trying to mutate a frozen dict value"), on the module's frozen heap.
+                let input_directories_value = module
+                    .frozen_heap()
+                    .alloc(AllocDict(expanded_directories))
+                    .to_value();
                 let implementation =
                     blaze_starlark::eval::frozen_into(&module, &self.implementation);
                 let named: Vec<(&str, Value)> = vec![
@@ -549,15 +554,19 @@ impl ActionTemplate for StarlarkMapActionTemplate {
                         blaze_starlark::EvalError::from_starlark(&e).message_with_stack()
                     })?;
                 if !return_value.is_none() {
-                    // Java: "actions.map_directory() implementation %s at %s may not return a
-                    // non-None value (got %s)", implementation.getName(),
-                    // implementation.getLocation(), Starlark.repr(returnValue).
-                    // starlark-rust exposes no declaration location of a function value.
-                    blaze_util::unported!(
-                        "StarlarkFunction.getLocation",
-                        "location of a map_directory implementation that returned {}",
+                    // Starlark.errorf(...), caught below as an EvalException without a call
+                    // stack: getMessageWithStack() is the message.
+                    // Java: net/starlark/java/eval/EvalException.java:151 EvalException.getMessageWithStack
+                    let name = starlark::eval::DefModule::def_name(implementation)
+                        .expect("the implementation is a StarlarkFunction");
+                    let location = starlark::eval::DefModule::callable_location(implementation)
+                        .map(|span| blaze_starlark::Location::of_span_start(&span))
+                        .unwrap_or_else(blaze_starlark::Location::builtin);
+                    return Err(format!(
+                        "actions.map_directory() implementation {name} at {location} may not \
+                         return a non-None value (got {})",
                         return_value.to_repr()
-                    );
+                    ));
                 }
             }
             // context.getActions(); context.close() (the module is dropped below).

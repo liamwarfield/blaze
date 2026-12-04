@@ -258,13 +258,132 @@ fn remote_cache_capabilities(remote_module: &RemoteModule) -> CacheCapabilities 
         .unwrap()
 }
 
-#[test]
-#[ignore = "needs a channel factory seam (RemoteModule.setChannelFactory): the service config handed to ChannelFactory.newChannel is not observable"]
-fn remote_grpc_service_config_passes_remote_timeout_config_to_channel_factory() {}
+/// The test's channel factory (`initialize()`): records the service config handed over for each
+/// target, then makes the channel as the module's own factory does (Java: an in-process
+/// channel).
+#[derive(Default)]
+struct RecordingChannelFactory {
+    service_configs_by_target: parking_lot::Mutex<
+        std::collections::HashMap<String, serde_json::Map<String, serde_json::Value>>,
+    >,
+}
+
+impl blaze_remote::hooks::ChannelFactory for RecordingChannelFactory {
+    fn new_channel(
+        &self,
+        target: &str,
+        proxy: Option<&str>,
+        options: &AuthAndTLSOptions,
+        interceptors: Option<Vec<Arc<dyn blaze_remote::grpc::channel::ClientInterceptor>>>,
+        service_config: Option<&serde_json::Map<String, serde_json::Value>>,
+    ) -> io::Result<blaze_remote::authandtls::google_auth_utils::ManagedChannel> {
+        self.service_configs_by_target.lock().insert(
+            target.to_string(),
+            service_config.cloned().unwrap_or_default(),
+        );
+        blaze_remote::hooks::GoogleChannelFactory.new_channel(
+            target,
+            proxy,
+            options,
+            interceptors,
+            service_config,
+        )
+    }
+}
+
+/// `beforeCommand()` with the recording channel factory (`remoteModule.setChannelFactory`).
+fn before_command_with_factory(
+    env: &TestEnv,
+    remote_options: RemoteOptions,
+    factory: &Arc<RecordingChannelFactory>,
+) -> Result<RemoteModule, AbruptExitException> {
+    let mut environment = env.environment(remote_options);
+    environment.hooks.channel_factory =
+        Some(factory.clone() as Arc<dyn blaze_remote::hooks::ChannelFactory>);
+    RemoteModule::before_command(environment)
+}
 
 #[test]
-#[ignore = "needs a channel factory seam (RemoteModule.setChannelFactory): the service config handed to ChannelFactory.newChannel is not observable"]
-fn remote_grpc_service_config_passes_user_supplied_json_file_to_channel_factory() {}
+fn remote_grpc_service_config_passes_remote_timeout_config_to_channel_factory() {
+    let env = TestEnv::new();
+    let (mut cache_server, _cache_capabilities_impl) = create_fake_server(cache_only_caps());
+    let remote_options = parse_remote_options(&[
+        &format!("--remote_cache={}", target(&cache_server)),
+        "--remote_timeout=123s",
+    ]);
+    let factory = Arc::new(RecordingChannelFactory::default());
+
+    let remote_module = before_command_with_factory(&env, remote_options, &factory).unwrap();
+
+    assert_eq!(
+        remote_cache_capabilities(&remote_module),
+        cache_only_caps().cache_capabilities.unwrap()
+    );
+    assert_eq!(
+        factory
+            .service_configs_by_target
+            .lock()
+            .get(&target(&cache_server)),
+        Some(
+            &blaze_remote::remote_grpc_service_config::create_from_timeout(Duration::from_secs(
+                123
+            ))
+        )
+    );
+    cache_server.shutdown_now();
+}
+
+#[test]
+fn remote_grpc_service_config_passes_user_supplied_json_file_to_channel_factory() {
+    let env = TestEnv::new();
+    let (mut cache_server, _cache_capabilities_impl) = create_fake_server(cache_only_caps());
+    let remote_options = parse_remote_options(&[
+        &format!("--remote_cache={}", target(&cache_server)),
+        "--remote_grpc_service_config=service_config.json",
+    ]);
+    // scratch.file("/workspace/service_config.json", ...)
+    env.workspace().create_directory_and_parents().unwrap();
+    std::fs::write(
+        env.workspace()
+            .get_relative_str("service_config.json")
+            .get_path_string(),
+        r#"{
+  "methodConfig": [
+    {
+      "name": [{"service": "google.bytestream.ByteStream"}],
+      "timeout": "3.500s"
+    }
+  ]
+}
+"#,
+    )
+    .unwrap();
+    let factory = Arc::new(RecordingChannelFactory::default());
+
+    let remote_module = before_command_with_factory(&env, remote_options, &factory).unwrap();
+
+    assert_eq!(
+        remote_cache_capabilities(&remote_module),
+        cache_only_caps().cache_capabilities.unwrap()
+    );
+    let expected: serde_json::Value = serde_json::json!({
+        "methodConfig": [
+            {
+                "name": [{"service": "google.bytestream.ByteStream"}],
+                "timeout": "3.500s"
+            }
+        ]
+    });
+    assert_eq!(
+        factory
+            .service_configs_by_target
+            .lock()
+            .get(&target(&cache_server))
+            .map(|m| serde_json::Value::Object(m.clone())),
+        Some(expected)
+    );
+    cache_server.shutdown_now();
+}
 
 #[test]
 fn test_verify_capabilities_none() {

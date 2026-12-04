@@ -87,7 +87,7 @@ use blaze_util::io::timestamp_granularity_monitor::TimestampGranularityMonitor;
 pub mod bazel_skyframe_executor_constants {
     use super::*;
 
-    // Java: com/google/devtools/build/lib/skyframe/BazelSkyframeExecutorConstants.java:29 BazelSkyframeExecutorConstants.CROSS_REPOSITORY_LABEL_VIOLATION_STRATEGY
+    // Java: com/google/devtools/build/lib/skyframe/BazelSkyframeExecutorConstants.java:30 BazelSkyframeExecutorConstants.CROSS_REPOSITORY_LABEL_VIOLATION_STRATEGY
     pub const CROSS_REPOSITORY_LABEL_VIOLATION_STRATEGY: CrossRepositoryLabelViolationStrategy =
         CrossRepositoryLabelViolationStrategy::Error;
 
@@ -108,6 +108,7 @@ pub struct LoadingFunctionsConfig {
     /// The repo contents cache directory, if enabled (Java `ExternalFilesHelper`'s supplier).
     pub repo_contents_cache_path: Option<Path>,
     pub cross_repository_label_violation_strategy: CrossRepositoryLabelViolationStrategy,
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3143 SkyframeExecutor.getBuildFilesByPriority
     pub build_files_by_priority: Vec<BuildFileName>,
     /// Java `ruleClassProvider.getToolsRepository()`: `@bazel_tools` in Bazel.
     pub tools_repository: Option<RepositoryName>,
@@ -203,7 +204,7 @@ impl LoadingFunctionsConfig {
     /// [`register_loading_functions`] (PACKAGE reads `show_loading_progress` when it is
     /// registered), and inject the precomputed values with
     /// [`inject_loading_precomputed_with_package_options`].
-    // Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:491 BlazeWorkspace.getOrCreatePackageLocatorForCommand
+    // Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:333 BlazeWorkspace.getOrCreatePackageLocatorForCommand
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3035 SkyframeExecutor.syncPackageLoading
     pub fn sync_package_loading(&mut self, package_options: &PackageOptions) {
         // Java: BlazeWorkspace.getOrCreatePackageLocatorForCommand (the event handler is
@@ -266,6 +267,7 @@ impl LoadingFunctionsConfig {
 /// `ConfigFeatureFlagConfiguration` and `TestConfiguration`, are not in the map).
 // PORT: move to blaze_config with the fragments.
 // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:825 ConfiguredRuleClassProvider.createFragmentMap
+// Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:843 ConfiguredRuleClassProvider.getConfigurationFragmentMap
 pub fn bazel_fragment_names() -> Vec<String> {
     [
         // AndroidConfiguration (BazelRuleClassProvider.ANDROID_RULES)
@@ -312,13 +314,13 @@ pub fn register_loading_functions(
         config.repo_contents_cache_path.clone(),
         config.external_files_knowledge.clone(),
     ));
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:977 SkyframeExecutor.newFileStateFunction
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:778 SkyframeExecutor.newFileStateFunction
     let file_state_function = FileStateFunction::with_syscall_cache(
         external_files_helper.clone(),
         config.tsgm.clone(),
         config.syscall_cache.clone(),
     );
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:981 SkyframeExecutor.newDirectoryListingStateFunction
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:779 SkyframeExecutor.newDirectoryListingStateFunction
     let directory_listing_state_function = DirectoryListingStateFunction::with_syscall_cache(
         external_files_helper,
         config.syscall_cache.clone(),
@@ -336,6 +338,7 @@ pub fn register_loading_functions(
     );
     let repository_directory_function =
         RepositoryDirectoryFunction::new(config.external_repos.clone());
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1013 SkyframeExecutor.newBzlLoadFunction
     let bzl_load_function = BzlLoadFunction::create(Arc::new(BzlLoadConfig {
         bazel_starlark_environment: config.bazel_starlark_environment.clone(),
         directories: config.directories.clone(),
@@ -369,6 +372,7 @@ pub fn register_loading_functions(
     });
     let recursive_pkg_function = RecursivePkgFunction::new(config.directories.clone());
     let collect_packages_under_directory_function =
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1000 SkyframeExecutor.newCollectPackagesUnderDirectoryFunction
         CollectPackagesUnderDirectoryFunction::new(config.directories.clone());
     let prepare_deps_of_targets_under_directory_function =
         PrepareDepsOfTargetsUnderDirectoryFunction::new(config.directories.clone());
@@ -427,7 +431,7 @@ pub fn register_loading_functions(
                 },
             },
         )
-        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:807 SkyframeExecutor.skyFunctions (SkyQuery's universe)
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:760 SkyframeExecutor.skyFunctions (SkyQuery's universe)
         .function(
             <TransitiveTraversalKey as blaze_skyframe::Key>::FUNCTION,
             blaze_skyframe::Tagged {
@@ -579,15 +583,19 @@ fn inject_loading_precomputed_impl(
             .get_uninjected_build_bzl_env(),
         &starlark_semantics,
     );
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1525 SkyframeExecutor.setStarlarkSemantics
     let builder = STARLARK_SEMANTICS.set(builder, starlark_semantics);
     let builder = PATH_PACKAGE_LOCATOR.set(builder, config.pkg_locator.read().clone());
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1529 SkyframeExecutor.setAutoloadsConfiguration
     let builder = AUTOLOAD_SYMBOLS.set(builder, autoload_symbols);
     let builder = DEFAULT_VISIBILITY.set(builder, default_visibility);
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1521 SkyframeExecutor.setConfigSettingVisibilityPolicty
     let builder = CONFIG_SETTING_VISIBILITY_POLICY.set(builder, config_setting_visibility_policy);
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1533 SkyframeExecutor.setLazyMacroExpansionPackages
     let builder = LAZY_MACRO_EXPANSION_PACKAGES.set(builder, lazy_macro_expansion_packages);
     // Vendor mode is off unless the repository module (blaze_bzlmod's configuration) injected
     // the directory.
-    // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:774 BazelRepositoryModule.getPrecomputedValues
+    // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:745 BazelRepositoryModule.getPrecomputedValues
     let builder = if builder.has_injected(&blaze_skyframe::SkyKey::new(
         crate::precomputed::VENDOR_DIRECTORY.get_key(),
     )) {

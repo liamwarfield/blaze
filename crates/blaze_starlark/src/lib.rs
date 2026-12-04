@@ -14,6 +14,7 @@
 //!   [`list`] (immutable lists), [`dict`] (immutable dicts).
 //! - [`defining_module`]: the module a Starlark function was defined in.
 
+pub mod cpu_profiler;
 pub mod debug;
 pub mod defining_module;
 pub mod depset;
@@ -22,6 +23,7 @@ pub mod env;
 pub mod error;
 pub mod eval;
 pub mod file_kind;
+pub mod heap_stamp;
 pub mod json;
 pub mod label;
 pub mod list;

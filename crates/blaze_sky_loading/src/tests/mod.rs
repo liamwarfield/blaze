@@ -2,6 +2,7 @@
 
 mod bzl_compile_function_test;
 mod bzl_load_function_test;
+mod computation_steps_oracle_test;
 mod containing_package_lookup_function_test;
 mod diff_awareness_manager_test;
 mod dormant_attr_oracle_test;

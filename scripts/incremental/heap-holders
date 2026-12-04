@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""Lists the Rust types that can hold a frozen Starlark value, and where such types are stored.
+
+usage: scripts/incremental/heap-holders help
+       scripts/incremental/heap-holders run [--crates DIR] [--paths]
+
+A crude, conservative type-containment scan over crates/*/src (tests excluded), for the
+heap-ownership audit of decision D7 (docs/reviews/2026-11-26-skyframe-i3-response.md, "Heap
+ownership after D7"):
+
+1. Seeds: the starlark-rust handle types (FrozenValue, OwnedFrozenValue, FrozenHeapRef,
+   FrozenModule, FrozenRef, OwnedFrozenRef, FrozenStringValue, FrozenValueTyped) and Blaze's
+   StarlarkCallable.
+2. Every `struct`/`enum` whose body names a seed or a type already marked is marked (by type
+   name, resolved in the using crate first; a common name such as `Error` defined in several
+   crates is not followed across crates),
+   until nothing changes. Generic `XGen<V>` types instantiated with FrozenValue are covered by
+   the `FrozenX` aliases naming FrozenValue.
+3. Prints three lists:
+   - SKYVALUE: value types of Skyframe keys (`type Value = T;`) that are marked;
+   - SLOT: build-arena slots (`impl ArenaSlot for T`) that are marked, with PER_COMMAND;
+   - STATIC: `static`/`thread_local!` items whose type is marked.
+   With --paths, each marked type is printed with the field chain to a seed.
+
+The scan is by name and by text: it finds candidates, it does not prove ownership. Each
+candidate is then read by hand (the audit table).
+"""
+import os
+import re
+import sys
+
+SEEDS = {"FrozenValue", "OwnedFrozenValue", "FrozenHeapRef", "FrozenModule", "FrozenRef",
+         "OwnedFrozenRef", "FrozenStringValue", "FrozenValueTyped", "StarlarkCallable"}
+# A type name; an identifier followed by `{` or `(` is an enum variant name, not a type.
+IDENT = re.compile(r"\b[A-Z][A-Za-z0-9_]*\b(?!\s*[({])")
+
+
+def strip_comments(text):
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    return re.sub(r"//[^\n]*", "", text)
+
+
+def blocks(text):
+    """(kind, name, body, line) of struct/enum/type definitions."""
+    out = []
+    for m in re.finditer(r"\b(struct|enum|type)\s+([A-Z][A-Za-z0-9_]*)", text):
+        kind, name = m.group(1), m.group(2)
+        i = m.end()
+        # skip generics
+        depth = 0
+        while i < len(text):
+            c = text[i]
+            if c == "<":
+                depth += 1
+            elif c == ">":
+                depth -= 1
+            elif depth <= 0 and c in "{(;=":
+                break
+            i += 1
+        if i >= len(text):
+            continue
+        c = text[i]
+        line = text.count("\n", 0, m.start()) + 1
+        if c == ";":
+            out.append((kind, name, "", line))
+            continue
+        if c == "=":
+            j = text.find(";", i)
+            out.append((kind, name, text[i:j], line))
+            continue
+        open_c, close_c = ("{", "}") if c == "{" else ("(", ")")
+        depth, j = 0, i
+        while j < len(text):
+            if text[j] == open_c:
+                depth += 1
+            elif text[j] == close_c:
+                depth -= 1
+                if depth == 0:
+                    break
+            j += 1
+        body = text[i + 1:j]
+        if c == "(":  # tuple struct: may be followed by a where clause / ;
+            pass
+        out.append((kind, name, body, line))
+    return out
+
+
+def main():
+    args = sys.argv[1:]
+    if not args or args[0] in ("help", "-h", "--help"):
+        print(__doc__)
+        return 0
+    if args[0] != "run":
+        print(__doc__)
+        return 2
+    root = args[args.index("--crates") + 1] if "--crates" in args else "crates"
+    defs = {}  # name -> list of (file, line, body)
+    skyvalues, slots, statics = [], [], []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in ("tests", "target", "benches")]
+        for fn in filenames:
+            if not fn.endswith(".rs") or fn.endswith("_test.rs") or fn == "tests.rs":
+                continue
+            path = os.path.join(dirpath, fn)
+            if "/src/" not in path:
+                continue
+            text = strip_comments(open(path, errors="replace").read())
+            # drop #[cfg(test)] mod tests { ... } bodies (approximation: from the marker on)
+            k = text.find("#[cfg(test)]\nmod tests")
+            if k >= 0:
+                text = text[:k]
+            for kind, name, body, line in blocks(text):
+                defs.setdefault(name, []).append((path, line, body))
+            for m in re.finditer(r"type\s+Value\s*=\s*([A-Za-z0-9_:<>]+)\s*;", text):
+                line = text.count("\n", 0, m.start()) + 1
+                skyvalues.append((m.group(1).split("::")[-1].split("<")[0], path, line))
+            for m in re.finditer(r"impl\s+(?:[a-z_:]+::)?ArenaSlot\s+for\s+([A-Za-z0-9_]+)\s*\{", text):
+                j = text.find("\n}", m.end())
+                per_command = "PER_COMMAND: bool = true" in text[m.end():j]
+                line = text.count("\n", 0, m.start()) + 1
+                slots.append((m.group(1), path, line, per_command))
+            for m in re.finditer(r"\bstatic\s+(?:ref\s+)?(?:mut\s+)?([A-Z_0-9]+)\s*:\s*([^=;]+)", text):
+                line = text.count("\n", 0, m.start()) + 1
+                statics.append((m.group(1), m.group(2).strip(), path, line))
+    # Resolution by (crate, name): a name used in crate C means C's own type of that name if C
+    # defines one, else the type of that name if exactly one crate defines it, else every
+    # crate's type of that name that is marked unless the name is one of the common names
+    # below (an ambiguous `Error` or `Entry` is not followed).
+    common = {"Error", "Entry", "Value", "Key", "Kind", "Inner", "Data", "State", "Node", "Item",
+              "Result", "Builder", "Context", "Info", "Event", "Expr", "Stmt", "Argument",
+              "Options", "Config", "Getter", "Setter", "Child", "Children", "Elem", "Element"}
+    crate_of = lambda path: path.split(os.sep)[1] if path.startswith(root + os.sep) else path
+    by_name = {}
+    for name, ds in defs.items():
+        for path, line, body in ds:
+            by_name.setdefault(name, {}).setdefault(crate_of(path), []).append((path, line, body))
+    marked_keys = {}  # (crate, name) -> (via, file:line)
+
+    def is_marked(ident, crate):
+        if ident in SEEDS:
+            return True
+        crates = by_name.get(ident, {})
+        if crate in crates:
+            return (crate, ident) in marked_keys
+        if len(crates) == 1:
+            return (next(iter(crates)), ident) in marked_keys
+        if ident in common:
+            return False
+        return any((c, ident) in marked_keys for c in crates)
+
+    changed = True
+    while changed:
+        changed = False
+        for name, crates in by_name.items():
+            for crate, ds in crates.items():
+                if (crate, name) in marked_keys or name in SEEDS:
+                    continue
+                for path, line, body in ds:
+                    hit = next((i for i in IDENT.findall(body)
+                                if i != name and is_marked(i, crate)), None)
+                    if hit:
+                        marked_keys[(crate, name)] = (hit, "%s:%d" % (path, line))
+                        changed = True
+                        break
+    marked = {s: None for s in SEEDS}
+    for (crate, name), v in marked_keys.items():
+        marked.setdefault(name, v)
+
+    def chain(name):
+        out, seen = [name], set()
+        while marked.get(name) and name not in seen:
+            seen.add(name)
+            name = marked[name][0]
+            out.append(name)
+        return " -> ".join(out)
+
+    print("SKYVALUE (value types of Skyframe keys that can hold a frozen value):")
+    for name, path, line in sorted(set(skyvalues)):
+        if name in marked:
+            print("  %s  (%s:%d)  %s" % (name, path, line, chain(name)))
+    print("SLOT (build-arena slots that can hold a frozen value):")
+    for name, path, line, pc in sorted(slots):
+        if name in marked:
+            print("  %s%s  (%s:%d)  %s" % (name, " PER_COMMAND" if pc else "", path, line,
+                                         chain(name)))
+    print("SLOT (other build-arena slots):")
+    for name, path, line, pc in sorted(slots):
+        if name not in marked:
+            print("  %s%s  (%s:%d)" % (name, " PER_COMMAND" if pc else "", path, line))
+    print("STATIC (statics and thread-locals whose type can hold a frozen value):")
+    for name, ty, path, line in sorted(statics):
+        hit = [i for i in IDENT.findall(ty) if i in marked]
+        if hit:
+            print("  %s: %s  (%s:%d)  %s" % (name, ty[:80], path, line, chain(hit[0])))
+    if "--paths" in args:
+        print("MARKED TYPES:")
+        for name in sorted(marked):
+            if marked[name]:
+                print("  %s  %s  [%s]" % (name, chain(name), marked[name][1]))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

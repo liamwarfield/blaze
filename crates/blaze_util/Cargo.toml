@@ -23,3 +23,6 @@ serde_json.workspace = true
 indexmap.workspace = true
 # FailureDetail for DetailedExitCode (blaze_protos does not depend on blaze_util: acyclic).
 blaze_protos = { path = "../blaze_protos" }
+# ThreadDumper: other threads' stacks, captured as instruction pointers in a signal handler
+# and symbolized afterwards (std captures only the current thread).
+backtrace = "0.3"

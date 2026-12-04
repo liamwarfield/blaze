@@ -812,6 +812,8 @@ pub(crate) fn action_lookup_value_actions(
     None
 }
 
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4285 SkyframeExecutor.TransitiveActionLookupKeysCollector.collect
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4317 SkyframeExecutor.TransitiveActionLookupKeysCollector.VisitActionLookupKey.VisitActionLookupKey
 /// `SkyframeExecutor.collectActionLookupValuesInBuild` with incrementality tracked: the
 /// top-down `TransitiveActionLookupKeysCollector` over the analysis graph, from the top-level
 /// configured targets and then the top-level aspects.
@@ -914,16 +916,31 @@ pub struct EvaluatedCounts {
     configured_target_count: i32,
     action_count: i32,
     configured_target_action_count: i32,
-    action_count_by_mnemonic: IndexMap<String, i32>,
+    /// `actionCountByMnemonic`: kept for the life of the `SkyframeBuildView` (the server; `reset`
+    /// does not clear it, nor does `clean`), so shared with the server's state when the
+    /// evaluator works over a graph kept across commands.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:1466 ActionLookupValueProgressReceiver.actionCountByMnemonic
+    action_count_by_mnemonic: Arc<parking_lot::Mutex<IndexMap<String, i32>>>,
     packages_successfully_loaded: i32,
 }
 
 impl EvaluatedCounts {
+    /// Counts into the server's `actionCountByMnemonic`.
+    pub fn with_action_count_by_mnemonic(
+        action_count_by_mnemonic: Arc<parking_lot::Mutex<IndexMap<String, i32>>>,
+    ) -> EvaluatedCounts {
+        EvaluatedCounts {
+            action_count_by_mnemonic,
+            ..EvaluatedCounts::default()
+        }
+    }
+
     /// Counts one node evaluated with a new value.
     // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:1481 ActionLookupValueProgressReceiver.evaluated
     pub fn accumulate(&mut self, key: &SkyKey, value: &SkyValue) {
         let value = value.clone();
-        let action_count_by_mnemonic = &mut self.action_count_by_mnemonic;
+        let mut action_count_by_mnemonic = self.action_count_by_mnemonic.lock();
+        let action_count_by_mnemonic = &mut *action_count_by_mnemonic;
         if key.downcast::<PackageKey>().is_some() {
             // Java: com/google/devtools/build/lib/skyframe/PackageFunction.java:624 PackageFunction.compute
             if let Ok(value) = value.downcast::<PackageValue>()
@@ -969,6 +986,25 @@ impl EvaluatedCounts {
                     .to_vec()
             };
             for action in &actions {
+                *action_count_by_mnemonic
+                    .entry(action.get_mnemonic())
+                    .or_insert(0) += 1;
+            }
+            self.action_count += actions.len() as i32;
+            return;
+        }
+        if key.function_name()
+            == <blaze_sky_exec::action_template_expansion_value::ActionTemplateExpansionKey as Key>::FUNCTION
+        {
+            // An ActionLookupValue evaluated during execution (the expanded actions of a
+            // template); counted like any other.
+            let value = value
+                .downcast::<blaze_sky_exec::action_template_expansion_value::ActionTemplateExpansionValue>()
+                .unwrap_or_else(|_| panic!("ACTION_TEMPLATE_EXPANSION value of {:?}", key));
+            self.configured_object_count += 1;
+            let actions =
+                blaze_sky_exec::analysis_seam::ActionLookupValue::get_actions(&*value);
+            for action in actions {
                 *action_count_by_mnemonic
                     .entry(action.get_mnemonic())
                     .or_insert(0) += 1;
@@ -1025,6 +1061,7 @@ impl EvaluatedCounts {
             packages_successfully_loaded: self.packages_successfully_loaded,
             actions_constructed_by_mnemonic: self
                 .action_count_by_mnemonic
+                .lock()
                 .clone()
                 .into_iter()
                 .collect(),
@@ -1190,16 +1227,21 @@ fn evaluate_build_driver_keys(
         blaze_sky_exec::events::SomeExecutionStartedEvent::not_counted_in_execution_time(),
     ));
     // Iterables.concat(buildDriverCTKeys, buildDriverAspectKeys, Artifact.keys(workspaceStatusArtifacts))
-    let mut roots: Vec<SkyKey> = build_driver_ct_keys
+    // PORT: Java enqueues every root at once, and the analysis of a BuildDriverKey gives its
+    // thread back at each missing dependency, so the workspace status action runs while the
+    // drivers are analyzed (the oracle's BuildInfoEvent follows the first configuration). The
+    // blocking engine starts roots in queue order and a driver keeps its worker, so the
+    // workspace status artifacts are put first in the queue.
+    let mut roots: Vec<SkyKey> = workspace_status_artifacts
         .iter()
-        .chain(build_driver_aspect_keys)
-        .cloned()
-        .map(SkyKey::new)
+        .map(blaze_sky_exec::keys::artifact_key)
         .collect();
     roots.extend(
-        workspace_status_artifacts
+        build_driver_ct_keys
             .iter()
-            .map(blaze_sky_exec::keys::artifact_key),
+            .chain(build_driver_aspect_keys)
+            .cloned()
+            .map(SkyKey::new),
     );
     // PORT: setMergingSkyframeAnalysisExecutionPhases(true) selects Java's pools; see
     // MERGED_EVALUATION_MAX_THREADS.
@@ -1938,6 +1980,9 @@ fn get_derived_aspect_keys_for_conflict_reporting(
 ) -> Vec<AspectKey> {
     let mut aspect_keys_builder: IndexSet<AspectKey> = IndexSet::new();
     for top_level_aspects_key in top_level_aspects_keys {
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2782 SkyframeExecutor.FailureToRetrieveIntrospectedValueException.FailureToRetrieveIntrospectedValueException
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2786 SkyframeExecutor.FailureToRetrieveIntrospectedValueException.FailureToRetrieveIntrospectedValueException
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2798 SkyframeExecutor.getDoneSkyValueForIntrospection
         // skyframeExecutor.getDoneSkyValueForIntrospection(topLevelAspectsKey)
         match graph
             .get_value(&SkyKey::new(top_level_aspects_key.clone()))

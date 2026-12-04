@@ -137,7 +137,8 @@ pub type TestTypeResolver =
 /// `conflictCheckingModeInThisBuild` and `incrementalArtifactConflictFinder`.
 ///
 /// PORT: Java keeps them on the executor and hands `BuildDriverFunction` suppliers of them; here
-/// they live in the build arena (released after every command) and the seam reads them.
+/// they live in the build arena and the seam reads them. On a server that keeps its graph the
+/// arena outlives the command, as Java's executor fields do.
 struct SkymeldStates {
     test_type_resolver: parking_lot::Mutex<Option<TestTypeResolver>>,
     conflict_checking_mode_in_this_build: parking_lot::Mutex<ConflictCheckingMode>,
@@ -163,11 +164,59 @@ impl blaze_util::build_arena::ArenaSlot for SkymeldStates {
         blaze_util::build_arena::ReleaseOrder::State;
 }
 
+/// The actions of a graph value that is an `ActionLookupValue` (Java: `value instanceof
+/// ActionLookupValue alv ? alv.getActions() : none`), by the function of its key.
+pub fn action_lookup_value_actions(
+    key: &blaze_skyframe::SkyKey,
+    value: &blaze_skyframe::SkyValue,
+) -> Vec<ActionRef> {
+    let name = key.function_name().0;
+    let actions: Option<Vec<ActionRef>> = if name == CONFIGURED_TARGET.0 {
+        value
+            .clone()
+            .downcast::<ConfiguredTargetValue>()
+            .ok()
+            .map(|v| ConfiguredTargetActionLookupValue(v).get_actions().to_vec())
+    } else if name == ASPECT.0 {
+        value
+            .clone()
+            .downcast::<AspectValue>()
+            .ok()
+            .map(|v| AspectActionLookupValue(v).get_actions().to_vec())
+    } else if name == TOP_LEVEL_ASPECTS.0 {
+        value
+            .clone()
+            .downcast::<TopLevelAspectsValue>()
+            .ok()
+            .map(|v| TopLevelAspectsActionLookupValue(v).get_actions().to_vec())
+    } else if name == BUILD_INFO_FUNCTION_NAME {
+        value
+            .clone()
+            .downcast::<WorkspaceStatusValue>()
+            .ok()
+            .map(|v| WorkspaceStatusActionLookupValue(v).get_actions().to_vec())
+    } else if name == "ACTION_TEMPLATE_EXPANSION" {
+        value
+            .downcast_ref::<blaze_sky_exec::action_template_expansion_value::ActionTemplateExpansionValue>()
+            .map(|v| v.get_actions().to_vec())
+    } else if name == blaze_analysis::coverage_report_value::COVERAGE_REPORT_FUNCTION_NAME {
+        value
+            .clone()
+            .downcast::<blaze_analysis::coverage_report_value::CoverageReportValue>()
+            .ok()
+            .map(|v| CoverageReportActionLookupValue(v).get_actions().to_vec())
+    } else {
+        None
+    };
+    actions.unwrap_or_default()
+}
+
 fn skymeld_states() -> Arc<SkymeldStates> {
     blaze_util::build_arena::slot::<SkymeldStates>()
 }
 
 // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3475 SkyframeExecutor.setTestTypeResolver
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3471 SkyframeExecutor.getTestTypeResolver
 pub fn set_test_type_resolver(test_type_resolver: Option<TestTypeResolver>) {
     *skymeld_states().test_type_resolver.lock() = test_type_resolver;
 }
@@ -279,8 +328,6 @@ impl ExtendedEventHandler for DeferredListener {
 // Java: com/google/devtools/build/lib/skyframe/BuildDriverFunction.java:579 BuildDriverFunction.getTarget
 struct EnvTargetLookup<'a, 'b, 'e> {
     env: &'a std::cell::RefCell<&'b mut Environment<'e>>,
-    /// The interrupt of a lookup (Java throws `InterruptedException` through the lookup).
-    interrupted: std::cell::Cell<bool>,
 }
 
 impl blaze_analysis::constraints::top_level_constraint_semantics::TargetLookup
@@ -294,17 +341,17 @@ impl blaze_analysis::constraints::top_level_constraint_semantics::TargetLookup
             Target,
             Vec<Arc<blaze_packages::target::environment_group::EnvironmentGroup>>,
         )>,
-        blaze_analysis::constraints::top_level_constraint_semantics::TargetLookupException,
+        blaze_analysis::constraints::top_level_constraint_semantics::OrInterrupted<
+            blaze_analysis::constraints::top_level_constraint_semantics::TargetLookupException,
+        >,
     > {
         let mut env = self.env.borrow_mut();
         let package_value = match env.get_value(blaze_sky_loading::package_function::PackageKey(
             label.get_package_identifier().clone(),
         )) {
             Ok(value) => value,
-            Err(blaze_skyframe::Interrupted) => {
-                self.interrupted.set(true);
-                None
-            }
+            // Java throws InterruptedException through the lookup.
+            Err(blaze_skyframe::Interrupted) => return Err(blaze_analysis::constraints::top_level_constraint_semantics::OrInterrupted::Interrupted),
         };
         let Some(package_value) = package_value else {
             return Ok(None);
@@ -412,6 +459,7 @@ fn as_configured_target_key(key: &ActionLookupKeyRef) -> Option<&ConfiguredTarge
 
 impl AnalysisSeam for SkyframeAnalysisSeam {
     // Java: com/google/devtools/build/lib/skyframe/BuildDriverFunction.java:691 BuildDriverFunction.addArtifactsToBuilder
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3467 SkyframeExecutor.getExtraActionFilter
     fn is_extra_action_owner_included(&self, owner_label: &str) -> bool {
         match &*self.services.extra_action_filter.read() {
             Some(filter) => filter.is_included(owner_label),
@@ -714,26 +762,22 @@ impl AnalysisSeam for SkyframeAnalysisSeam {
 
         let env_cell = std::cell::RefCell::new(env);
         let listener = DeferredListener::default();
-        let (environment_compatibility, interrupted) = {
-            let target_lookup = EnvTargetLookup {
-                env: &env_cell,
-                interrupted: std::cell::Cell::new(false),
-            };
-            let environment_compatibility =
-                TopLevelConstraintSemantics::compatibility_with_target_environment(
-                    configured_target,
-                    build_configuration_value.as_deref(),
-                    &target_lookup,
-                    &listener,
-                );
-            (environment_compatibility, target_lookup.interrupted.get())
+        let environment_compatibility = {
+            let target_lookup = EnvTargetLookup { env: &env_cell };
+            TopLevelConstraintSemantics::compatibility_with_target_environment(
+                configured_target,
+                build_configuration_value.as_deref(),
+                &target_lookup,
+                &listener,
+            )
         };
         let env = env_cell.into_inner();
         listener.replay(env.listener());
-        if interrupted {
-            return Err(blaze_skyframe::Interrupted.into());
-        }
-        let environment_compatibility = environment_compatibility.map_err(throw)?;
+        let environment_compatibility = match environment_compatibility {
+            Ok(c) => c,
+            Err(blaze_analysis::constraints::top_level_constraint_semantics::OrInterrupted::Interrupted) => return Err(blaze_skyframe::Interrupted.into()),
+            Err(blaze_analysis::constraints::top_level_constraint_semantics::OrInterrupted::Exception(e)) => return Err(throw(e)),
+        };
         let Some(environment_compatibility) = environment_compatibility else {
             return Ok(None);
         };
@@ -1605,6 +1649,7 @@ pub fn build_driver_aspect_keys(
 /// evaluation (`RemoteLeaseExtension.getActionFromSkyKey`); the keys and values of
 /// [`SkyframeAnalysisSeam::get_action_lookup_value`]. `None` when the graph has no done value.
 // Java: com/google/devtools/build/lib/remote/RemoteLeaseExtension.java:230 RemoteLeaseExtension.getActionFromSkyKey
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4439 SkyframeExecutor.getExistingActionLookupValue
 pub fn get_existing_action_lookup_value(
     evaluator: &blaze_skyframe::Evaluator,
     key: &ActionLookupKeyRef,

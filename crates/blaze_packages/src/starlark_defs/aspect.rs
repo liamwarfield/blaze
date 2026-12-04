@@ -762,10 +762,10 @@ impl<'v, V: ValueLike<'v>> StarlarkDefinedAspectGen<V> {
 /// `AspectFunction.loadAspectFromBzl`: look the exported name up in the frozen .bzl module and
 /// pass the value here (`None` is Java's "is not an aspect" case).
 ///
-/// The reference is `'static` because .bzl heaps are kept in the build arena
-/// (`blaze_util::build_arena`), which outlives every evaluator and so every caller (see
-/// `StarlarkCallable`; PORT: keep-alive). The reference must not be kept past the evaluation
-/// or graph value that holds it.
+/// The reference is `'static` though nothing ties it to the module's heap: the caller holds
+/// the module (a `BzlLoadValue`, a package's `module_heaps`, or an owned value of the module)
+/// for as long as it uses the reference, as for `StarlarkCallable` (PORT: keep-alive). The
+/// reference must not be kept past the evaluation or graph value that holds the module.
 pub fn as_frozen_aspect(v: FrozenValue) -> Option<&'static FrozenStarlarkDefinedAspect> {
     StarlarkCallable::new(v)
         .value()
@@ -901,11 +901,12 @@ pub fn aspect_info_of<'v>(
 /// The keep-alive handle of an aspect global of a frozen .bzl module (`None` if the value is
 /// not an aspect). With [`as_frozen_aspect`] on the handle's value this is Java
 /// `AspectFunction.loadAspectFromBzl`'s `instanceof StarlarkDefinedAspect` check.
-// PORT: keep-alive (the module's heap is kept alive by BZL_LOAD).
+// PORT: keep-alive (the module's heap is kept alive by the holders of the handle: see
+// `StarlarkCallable`).
 pub fn aspect_handle_of(v: &starlark::values::OwnedFrozenValue) -> Option<StarlarkCallable> {
     let fv = v.value().unpack_frozen()?;
     as_frozen_aspect(fv)?;
-    Some(StarlarkCallable::new(fv))
+    Some(StarlarkCallable::of_owned(fv, v))
 }
 
 /// [`aspect_info_of`] for a frozen aspect value (Java `AspectsList.Builder.addAspect` with a

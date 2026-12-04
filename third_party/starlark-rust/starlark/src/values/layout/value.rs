@@ -910,6 +910,12 @@ impl<'v> Value<'v> {
         self.get_ref().name_for_call_stack(self)
     }
 
+    /// BLAZE PATCH 0085: the name a call-stack entry of this function shows, Java
+    /// `StarlarkCallable.getName()` (`sorted`, a `def`'s name, `lambda`, a method's name).
+    pub fn callable_name(self) -> String { // BLAZE PATCH 0085
+        self.name_for_call_stack() // BLAZE PATCH 0085
+    } // BLAZE PATCH 0085
+
     /// Convert the value to JSON.
     ///
     /// Return an error if the value or any contained value does not support conversion to JSON.

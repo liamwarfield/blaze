@@ -212,6 +212,24 @@ pub fn snapshot_template_dict<'v>(dict: Value<'v>, heap: Heap<'v>) -> Value<'v> 
     }
 }
 
+/// The substitutions of a `TemplateDict` (mutable or frozen) as `(key, value)` in insertion
+/// order: the value of a plain substitution (`add`), `None` for a computed one (`add_joined`,
+/// whose value is computed when the action runs). `None` if `dict` is not a TemplateDict.
+// Java: com/google/devtools/build/lib/analysis/starlark/TemplateDict.java:91 TemplateDict.getAll
+pub fn substitution_entries(dict: Value) -> Option<Vec<(String, Option<String>)>> {
+    fn entry<V>(item: &TemplateItem<V>) -> (String, Option<String>) {
+        match item {
+            TemplateItem::Plain { key, value } => (key.clone(), Some(value.clone())),
+            TemplateItem::Lazy { key, .. } => (key.clone(), None),
+        }
+    }
+    if let Some(d) = dict.downcast_ref::<TemplateDict>() {
+        return Some(d.substitutions.borrow().iter().map(entry).collect());
+    }
+    dict.downcast_ref::<FrozenTemplateDict>()
+        .map(|d| d.substitutions.iter().map(entry).collect())
+}
+
 /// Java `x instanceof TemplateDict`.
 pub fn is_template_dict(v: Value) -> bool {
     v.downcast_ref::<TemplateDict>().is_some() || v.downcast_ref::<FrozenTemplateDict>().is_some()

@@ -69,6 +69,7 @@ pub static CONFIG_SETTING_VISIBILITY_POLICY: Precomputed<
 
 /// `--experimental_lazy_macro_expansion_packages` (Java `PackageOptions.LazyMacroExpansionPackages`).
 // Java: com/google/devtools/build/lib/skyframe/PrecomputedValue.java:107 PrecomputedValue.LAZY_MACRO_EXPANSION_PACKAGES
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2917 SkyframeExecutor.SkyframePackageLoader.getLazyMacroExpansionPackages
 pub static LAZY_MACRO_EXPANSION_PACKAGES: Precomputed<LazyMacroExpansionPackages> =
     Precomputed::new("lazy_macro_expansion_packages");
 

@@ -190,7 +190,7 @@ fn java_instant_to_string(t: &std::time::SystemTime) -> String {
 /// `functionName + ":" + arg`; a key that is its own argument (`argument()` is `this`:
 /// `GlobsValue.Key`, `TargetPatternKey`, ...) prints only itself, and gets the function name
 /// prepended.
-fn canonical_name(key: &SkyKey) -> String {
+pub fn canonical_name(key: &SkyKey) -> String {
     let debug = format!("{key:?}");
     let prefix = format!("{}:", key.function_name().0);
     if debug.starts_with(&prefix) {

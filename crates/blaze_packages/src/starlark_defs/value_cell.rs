@@ -6,8 +6,10 @@
 //! rule()"). A `RuleClass` is built at export time (Java builds it in `export`), while its
 //! implementation function and the rest are still unfrozen values of the module being
 //! evaluated. So the builtins allocate a [`StarlarkValueCell`] on the module's frozen heap
-//! (`Evaluator::frozen_heap`, which becomes part of the frozen module and is kept alive by
-//! BZL_LOAD — PORT: keep-alive), hand out a `StarlarkCallable` pointing at the cell, and fill the
+//! (`Evaluator::frozen_heap`, which becomes part of the frozen module; who keeps that module's
+//! heap alive is listed at `StarlarkCallable`: a package's `module_heaps`, the `BzlLoadValue`,
+//! the builtins keep-alive — PORT: keep-alive), hand out a `StarlarkCallable` pointing at the
+//! cell, and fill the
 //! cell with the frozen value when the Starlark object holding the original value is frozen
 //! ([`PendingValue`]). Values that are already frozen (loaded from another .bzl) are used
 //! directly.
@@ -33,6 +35,8 @@ use starlark::values::Trace;
 use starlark::values::Value;
 use starlark::values::ValueLike;
 use starlark::values::starlark_value;
+
+use blaze_starlark::ThreadContext;
 
 use crate::rule_class::StarlarkCallable;
 
@@ -127,11 +131,19 @@ impl<'v> PendingValue<'v> {
     /// The handle for `value`: the value itself if already frozen, else a new cell on the
     /// module's frozen heap.
     pub fn new(value: Value<'v>, eval: &Evaluator<'v, '_, '_>) -> PendingValue<'v> {
+        // The module's heap (marked by BZL_LOAD) keeps the cell, and the heaps of the modules it
+        // loaded, which hold an already frozen value.
+        let stamp = ThreadContext::get(eval)
+            .map(blaze_starlark::heap_stamp::current)
+            .unwrap_or(blaze_starlark::heap_stamp::HeapStamp::UNKNOWN);
         let handle = match value.unpack_frozen() {
-            Some(fv) => StarlarkCallable::new(fv),
-            None => StarlarkCallable::new(eval.frozen_heap().alloc(StarlarkValueCell {
-                inner: OnceLock::new(),
-            })),
+            Some(fv) => StarlarkCallable::with_heap_stamp(fv, stamp),
+            None => StarlarkCallable::with_heap_stamp(
+                eval.frozen_heap().alloc(StarlarkValueCell {
+                    inner: OnceLock::new(),
+                }),
+                stamp,
+            ),
         };
         PendingValue { value, handle }
     }

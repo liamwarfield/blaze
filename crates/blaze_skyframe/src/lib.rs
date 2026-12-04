@@ -213,14 +213,16 @@ mod progress;
 mod reset;
 mod reverse_deps_utility;
 mod simple_cycle_detector;
+pub mod skyfocus_support;
 pub mod stall_gate;
+pub mod state;
 pub mod testing;
 mod value_with_metadata;
 mod version;
 mod walkable_graph;
 
 pub use cycle_info::CycleInfo;
-pub use environment::{Environment, SkyframeLookupResult, ValueOrThrow};
+pub use environment::{Environment, QueryDepCallback, SkyframeLookupResult, ValueOrThrow};
 pub use error_info::ErrorInfo;
 pub use evaluation_result::EvaluationResult;
 pub use evaluator::{

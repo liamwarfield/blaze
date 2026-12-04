@@ -115,6 +115,22 @@ pub fn get_spawn_with_env(
     )
 }
 
+/// `getSpawnForTesting()`: `getSpawnForExtraActionSpawnInfo(getInputs())`, an `ActionSpawn` of
+/// the action's arguments (all command lines, unmapped), no client environment, no additional
+/// inputs, reporting the outputs, without path mapping.
+// Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:324 SpawnAction.getSpawnForTesting
+pub fn get_spawn_for_testing(action: &SpawnAction) -> Result<SimpleSpawn, GetSpawnError> {
+    let arguments = action.get_command_lines().all_arguments()?;
+    new_action_spawn(
+        arguments,
+        action,
+        &IndexMap::new(),
+        /* additional_inputs= */ Vec::new(),
+        /* report_outputs= */ true,
+        PathMapper::NOOP,
+    )
+}
+
 // Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:391 SpawnAction.getCommandLineLimits
 fn get_command_line_limits(action: &SpawnAction) -> CommandLineLimits {
     CommandLineLimits::new(
@@ -136,6 +152,12 @@ fn new_action_spawn(
     report_outputs: bool,
     path_mapper: PathMapper,
 ) -> Result<SimpleSpawn, GetSpawnError> {
+    // The ActionSpawn's overrides are its fields here: the inputs (parent's inputs plus the
+    // additional ones), the effective environment, the outputs to report and the path mapper.
+    // Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:564 SpawnAction.ActionSpawn.getPathMapper
+    // Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:569 SpawnAction.ActionSpawn.getEnvironment
+    // Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:574 SpawnAction.ActionSpawn.getInputFiles
+    // Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:579 SpawnAction.ActionSpawn.getOutputFiles
     let mut inputs = NestedSetBuilder::<ActionInputRef>::new_builder(Order::STABLE_ORDER);
     inputs.add_transitive(&to_action_input_set(&parent.get_inputs()));
     inputs.add_all(additional_inputs);
@@ -491,6 +513,7 @@ impl ExecutableAction for SpawnAction {
         ctx: &dyn ActionExecutionContext,
     ) -> Result<ActionResult, ActionExecutionException> {
         // beforeExecute(actionExecutionContext): no-op for SpawnAction and StarlarkAction.
+        // Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:262 SpawnAction.beforeExecute
         let spawn = match get_spawn(self, ctx) {
             Ok(s) => s,
             Err(GetSpawnError::CommandLineExpansion(e)) => {

@@ -656,8 +656,13 @@ impl EvalMacroFunction {
         package_piece_builder
             .get_local_event_handler()
             .replay_on(env.listener());
-        self.package_factory
-            .after_done_loading_package_piece(&package_piece, &semantics);
+        if let Err(e) = self
+            .package_factory
+            .after_done_loading_package_piece(&package_piece, &semantics)
+        {
+            // catch (InvalidPackagePieceException e) { throw new EvalMacroFunctionException(e); }
+            return Err(PieceException::Piece(e).rethrow());
+        }
         Ok(Some(PackagePieceValueForMacro {
             for_macro: package_piece,
         }))

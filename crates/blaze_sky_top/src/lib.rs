@@ -44,6 +44,7 @@ pub mod incremental_package_roots;
 pub mod instrumentation_filter_support;
 pub mod pattern_expanding_error;
 pub mod project;
+pub mod skyfocus;
 pub mod skyframe_build_view;
 pub mod skyframe_error_processor;
 pub mod skyframe_executor;

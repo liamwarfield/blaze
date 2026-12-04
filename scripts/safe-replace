@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""safe-replace: exact-count search-and-replace edits of one source file, written safely.
+
+Usage: scripts/safe-replace <file> <spec.py>
+       scripts/safe-replace help
+
+<spec.py> defines EDITS = [(old, new, expected_count), ...]. Every `old` must occur exactly
+`expected_count` times in the file as it stands before that edit (edits apply in order). The
+result is written to <file>.safe-replace.tmp, checked to be non-empty and within the expected
+size change, then renamed over <file> (os.replace). Nothing is written if a check fails.
+"""
+import os
+import runpy
+import sys
+
+
+def main(argv):
+    if len(argv) != 3 or argv[1] in ("help", "-h", "--help"):
+        print(__doc__.strip())
+        return 0 if len(argv) == 2 and argv[1] in ("help", "-h", "--help") else 2
+    path, spec = argv[1], argv[2]
+    edits = runpy.run_path(spec)["EDITS"]
+    with open(path, encoding="utf-8") as f:
+        original = f.read()
+    text = original
+    expected_delta = 0
+    for i, (old, new, count) in enumerate(edits):
+        found = text.count(old)
+        if found != count:
+            print(f"safe-replace: edit {i}: expected {count} occurrence(s), found {found}; nothing written",
+                  file=sys.stderr)
+            return 1
+        text = text.replace(old, new)
+        expected_delta += count * (len(new) - len(old))
+    if not text.strip():
+        print("safe-replace: result is empty; nothing written", file=sys.stderr)
+        return 1
+    if len(text) - len(original) != expected_delta:
+        print("safe-replace: unexpected size change; nothing written", file=sys.stderr)
+        return 1
+    tmp = path + ".safe-replace.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    if os.path.getsize(tmp) == 0:
+        os.remove(tmp)
+        print("safe-replace: temporary file is empty; nothing written", file=sys.stderr)
+        return 1
+    os.replace(tmp, path)
+    print(f"safe-replace: {path}: {len(edits)} edit(s), {len(original)} -> {len(text)} bytes")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

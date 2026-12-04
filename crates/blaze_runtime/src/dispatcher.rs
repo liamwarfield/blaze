@@ -88,8 +88,10 @@ impl BlazeCommandDispatcher {
         }
     }
 
-    /// Makes [`Self::exec`] release the build arena after every command that ended normally,
-    /// while it still holds the command lock (see [`release_build_arena`]).
+    /// Makes [`Self::exec`] try to release the build arena after every command that ended
+    /// normally, while it still holds the command lock (see [`release_build_arena`]): the
+    /// arena is released only when no graph is kept and no evaluator holds a lease, so on a
+    /// server that keeps its graph it outlives the command.
     ///
     /// PORT: Blaze only (decision D7). The persistent server (`BlazeRuntime.serverMain`) runs
     /// many commands in one process; batch mode and the in-process server run one and never
@@ -454,7 +456,7 @@ impl BlazeCommandDispatcher {
             .get_options::<blaze_optdefs::command::build_request_options::BuildRequestOptions>()
             .is_some_and(|o| !o.use_action_cache)
         {
-            crate::idle_tasks::note_persistent_action_cache_dropped();
+            blaze_buildtool::buildtool::execution_tool::drop_persistent_action_cache();
         }
 
         // Java: com/google/devtools/build/lib/runtime/BlazeCommandDispatcher.java:363 BlazeCommandDispatcher.execExclusively
@@ -484,8 +486,58 @@ impl BlazeCommandDispatcher {
             &crate::version_info::BlazeVersionInfo::instance().get_release_name(),
         );
         crate::profiler_init::profile_starting(profiler_started_event);
-        // PORT: skipped, profiling: the Starlark CPU profiler (--starlark_cpu_profile) is not
-        // started.
+
+        // Enable Starlark CPU profiling (--starlark_cpu_profile=/tmp/foo.pprof.gz)
+        // Java: com/google/devtools/build/lib/runtime/BlazeCommandDispatcher.java:447 BlazeCommandDispatcher.execExclusively
+        let mut starlark_cpu_profile_started = false;
+        if !common_options.starlark_cpu_profile.is_empty() {
+            // createInstrumentationOutput("starlarkCpuProfile",
+            // PathFragment.create(starlarkCpuProfile), WORKING_DIRECTORY_OR_HOME, env,
+            // storedEventHandler, null, null): Bazel has no redirecting builder.
+            // Java: com/google/devtools/build/lib/runtime/InstrumentationOutputFactory.java:128 InstrumentationOutputFactory.createInstrumentationOutput
+            if common_options.redirect_local_instrumentation_output_writes {
+                stored_event_handler.handle(HandlerEvent::warn(
+                    "Redirecting to write Instrumentation Output on a different machine is not \
+                     supported. Defaulting to writing output locally.",
+                ));
+            }
+            let starlark_cpu_profile = crate::profiler_init::LocalInstrumentationOutput::new(
+                "starlarkCpuProfile",
+                env.get_working_directory()
+                    .get_relative(&blaze_vfs::PathFragment::create(
+                        &common_options.starlark_cpu_profile,
+                    )),
+                None,
+                None,
+                None,
+                false,
+            );
+            let out = match starlark_cpu_profile.create_output_stream() {
+                Ok(out) => out,
+                Err(ex) => {
+                    let message = format!(
+                        "Starlark CPU profiler: {}",
+                        crate::bazel_modules::java_io_message(&ex)
+                    );
+                    out_err.print_err_ln(&message);
+                    return create_detailed_command_result(
+                        &message,
+                        failure_details::command::Code::StarlarkCpuProfileFileInitializationFailure,
+                    );
+                }
+            };
+            match blaze_starlark::cpu_profiler::start(out, std::time::Duration::from_millis(10)) {
+                Ok(success) => starlark_cpu_profile_started = success,
+                // e.g. SIGPROF in use
+                Err(blaze_starlark::cpu_profiler::IllegalStateException(message)) => {
+                    out_err.print_err_ln(&message);
+                    return create_detailed_command_result(
+                        &message,
+                        failure_details::command::Code::StarlarkCpuProfilingInitializationFailure,
+                    );
+                }
+            }
+        }
 
         let reporter = env.get_reporter().clone();
         // OutErr.SystemPatcher systemOutErrPatcher = reporter.getOutErr().getSystemPatcher();
@@ -913,10 +965,37 @@ impl BlazeCommandDispatcher {
         {
             result = BlazeCommandResult::detailed_exit_code(module_exit_code);
         }
+
+        // Finalize the Starlark CPU profile.
+        // Java: com/google/devtools/build/lib/runtime/BlazeCommandDispatcher.java:834 BlazeCommandDispatcher.execExclusively
+        if !common_options.starlark_cpu_profile.is_empty() && starlark_cpu_profile_started {
+            if let Err(ex) = blaze_starlark::cpu_profiler::stop() {
+                let message = format!(
+                    "Starlark CPU profiler: {}",
+                    crate::bazel_modules::java_io_message(&ex)
+                );
+                env.get_reporter().handle(&Event::error(message.clone()));
+                if result.get_detailed_exit_code().is_success() {
+                    // don't clobber existing error
+                    result = create_detailed_command_result(
+                        &message,
+                        failure_details::command::Code::StarlarkCpuProfileFileWriteFailure,
+                    );
+                }
+            }
+        }
+
         // The CommandPrecompleteEvent is posted at the start of after_command (BlazeRuntime
         // .afterCommand); the commands that build post it earlier, before their remote module's
         // afterCommand (crate::commands::build::run_build).
-        let new_result = self.after_command(&mut env, result, &out_err);
+        // needToCallAfterCommand = false; runtime.afterCommand(...) inside the try, then the
+        // finally stops and clears the profiler (afterCommand's CommandPrecompleteEvent still
+        // reads the profile's times).
+        let new_result = self.after_command(&mut env, result, &out_err, false);
+        // Java: com/google/devtools/build/lib/runtime/BlazeCommandDispatcher.java:363 BlazeCommandDispatcher.execExclusively
+        if let Some(message) = crate::profiler_init::stop_and_clear_current() {
+            env.get_reporter().handle(&Event::error(message));
+        }
         // Java: com/google/devtools/build/lib/runtime/BlazeCommandDispatcher.java:363 BlazeCommandDispatcher.execExclusively
         if new_result.get_exit_code() == ExitCode::REMOTE_CACHE_EVICTED {
             let execution_options = options
@@ -955,6 +1034,39 @@ impl BlazeCommandDispatcher {
             Arc::new(move |reason: String| set_shutdown_reason(&shutdown_reason, reason)),
         );
         // PORT: skipped, eventBus.post(new CommandStartEvent()) has no subscriber at the pin: CommandStartEvent.<init>
+        // Determine if Skyfocus will run for this command: Skyfocus runs only for commands that
+        // execute actions.
+        // Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:963 CommandEnvironment.beforeCommand
+        // Throw an error if this is a command that is not guaranteed to work correctly on a
+        // focused Skyframe graph.
+        if env.get_command().build_phase.executes() {
+            prepare_for_skyfocus(env);
+        } else if env.get_command().build_phase.loads()
+            && !env
+                .get_blaze_workspace()
+                .get_incremental_state()
+                .skyfocus()
+                .state
+                .active_directories
+                .is_empty()
+        {
+            // A non-empty active directories implies a focused Skyframe state.
+            return Err(crate::module::AbruptExitException::new(
+                DetailedExitCode::of(FailureDetail {
+                    message: format!(
+                        "{} is not supported after using Skyfocus because it can return \
+                         partial/incorrect results. Run clean or shutdown and try again.",
+                        env.get_command().name()
+                    ),
+                    category: Some(failure_details::failure_detail::Category::Skyfocus(
+                        failure_details::Skyfocus {
+                            code: failure_details::skyfocus::Code::DisallowedOperationOnFocusedGraph
+                                as i32,
+                        },
+                    )),
+                }),
+            ));
+        }
         // RemoteModule.beforeCommand for the commands that do not set the remote module up
         // themselves (crate::commands::build::build_remote::dispatcher_before_command).
         crate::commands::build::build_remote::dispatcher_before_command(env)?;
@@ -972,7 +1084,7 @@ impl BlazeCommandDispatcher {
         out_err: &OutErr,
     ) -> BlazeCommandResult {
         // PORT: skipped, logging ("afterCommand yielded different result").
-        let _new_result = self.after_command(env, result.clone(), out_err);
+        let _new_result = self.after_command(env, result.clone(), out_err, true);
         result
     }
 
@@ -983,13 +1095,15 @@ impl BlazeCommandDispatcher {
         env: &mut CommandEnvironment,
         command_result: BlazeCommandResult,
         out_err: &OutErr,
+        from_finally: bool,
     ) -> BlazeCommandResult {
-        // execExclusively's finally, before it calls afterCommand: profiler might still be
-        // running when an exception is thrown before BuildCompleteEvent is emitted or
-        // BlazeModule#completeCommand() is called. So we still need to try to stop the profiler
-        // here.
+        // `from_finally`: execExclusively's finally calls afterCommand (an early return), after
+        // it stopped the profiler: profiler might still be running when an exception is thrown
+        // before BuildCompleteEvent is emitted or BlazeModule#completeCommand() is called. So we
+        // still need to try to stop the profiler here. Otherwise the caller does it after
+        // afterCommand.
         // Java: com/google/devtools/build/lib/runtime/BlazeCommandDispatcher.java:363 BlazeCommandDispatcher.execExclusively
-        if let Some(message) = crate::profiler_init::stop_and_clear_current() {
+        if from_finally && let Some(message) = crate::profiler_init::stop_and_clear_current() {
             env.get_reporter().handle(&Event::error(message));
         }
         // this.env = null
@@ -1012,6 +1126,13 @@ impl BlazeCommandDispatcher {
         // The event's subscriber is the command's MetricsCollector (MetricsModule.beforeCommand).
         if let (Some(graph_stats), Some(metrics)) = (graph_stats, env.get_metrics()) {
             metrics.skyframe_graph_stats(&graph_stats);
+            if let Some(kept) = env
+                .get_blaze_workspace()
+                .get_incremental_state()
+                .kept_evaluator()
+            {
+                metrics.record_skyframe_stats(&kept);
+            }
         }
         // Ensure deterministic ordering of doing the metrics upload before everything else that
         // happens when BuildCompleteEvent is posted.
@@ -1075,10 +1196,14 @@ impl BlazeCommandDispatcher {
             // buffers there.
             handler.after_command();
         }
-        // Some module's commandComplete() relies on the stoppage of profiler (stopped above). And
-        // it is impossible the profiler is needed after all `BlazeModule.afterCommand`s are
-        // executed.
+        // Some module's commandComplete() relies on the stoppage of profiler. And it is impossible
+        // the profiler is needed after all `BlazeModule.afterCommand`s are executed.
         // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:750 BlazeRuntime.afterCommand
+        if let Err(e) = blaze_util::profiler::Profiler::instance().stop() {
+            env.get_reporter().handle(&Event::error(format!(
+                "Error while writing profile file: {e}"
+            )));
+        }
         for module in self.runtime.get_blaze_modules() {
             let _closeable = blaze_util::profiler::Profiler::instance()
                 .profile_with(blaze_util::profiler::ProfilerTask::INFO, || {
@@ -1841,4 +1966,32 @@ fn inject_panic_on_detached_thread_if_requested(command_name: &str) {
     }
     #[cfg(not(debug_assertions))]
     let _ = command_name;
+}
+
+/// `skyframeExecutor.prepareForSkyfocus(options.getOptions(SkyfocusOptions.class), reporter,
+/// runtime.getProductName())`.
+///
+/// PORT: the package root is the workspace (Java: the first entry of the executor's package
+/// locator, which is the workspace with the default `--package_path`).
+// Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:967 CommandEnvironment.beforeCommand
+fn prepare_for_skyfocus(env: &CommandEnvironment) {
+    use blaze_optdefs::command::skyfocus_options::SkyfocusOptions;
+    let Some(options) = env.get_options().get_options::<SkyfocusOptions>() else {
+        return;
+    };
+    let incremental = env.get_blaze_workspace().get_incremental_state();
+    let evaluator = incremental.current_evaluator();
+    // Commands that execute run in a workspace (the dispatcher refuses them elsewhere).
+    let Some(workspace) = env.get_workspace() else {
+        return;
+    };
+    let package_root = blaze_vfs::Root::from_path(workspace.clone());
+    blaze_sky_top::skyfocus::prepare_for_skyfocus(
+        incremental,
+        evaluator.as_deref(),
+        &options,
+        env.get_reporter().as_ref(),
+        env.get_runtime().get_product_name(),
+        &package_root,
+    );
 }

@@ -475,9 +475,16 @@ pub(crate) fn java_argument_order<'v>(
     if !reorder {
         return e;
     }
-    let DocItem::Member(crate::docs::DocMember::Function(f)) = docs else {
-        return e;
-    };
+    // BLAZE PATCH 0086: a builtin that is also a type (`as_type`: `range`, ...) documents its
+    // parameters as the type's constructor.
+    let f = match docs { // BLAZE PATCH 0086
+        DocItem::Member(crate::docs::DocMember::Function(f)) => f, // BLAZE PATCH 0086
+        DocItem::Type(t) => match &t.constructor { // BLAZE PATCH 0086
+            Some(f) => f, // BLAZE PATCH 0086
+            None => return e, // BLAZE PATCH 0086
+        }, // BLAZE PATCH 0086
+        _ => return e, // BLAZE PATCH 0086
+    }; // BLAZE PATCH 0086
     let params = &f.params;
     let positional: Vec<&crate::docs::DocParam> =
         params.pos_only.iter().chain(&params.pos_or_named).collect();

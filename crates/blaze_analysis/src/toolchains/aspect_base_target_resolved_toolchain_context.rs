@@ -263,12 +263,10 @@ impl ToolchainAspectsProviders {
         Ok((provider_key, printable_name))
     }
 
-    /// PORT: keep-alive, as `configuredtargets::target_value`: the providers' frozen heaps are
-    /// held by the configured targets of the graph the evaluation runs in, which outlives the
-    /// evaluation and every value made from the result.
-    fn owned_to_value<'v>(v: &OwnedFrozenValue) -> Value<'v> {
-        // SAFETY: see the comment above.
-        unsafe { v.unchecked_frozen_value() }.to_value()
+    /// A provider instance as a value of `heap`, which records a reference to the provider's
+    /// heap (as `configuredtargets::target_value`).
+    fn owned_to_value<'v>(v: &OwnedFrozenValue, heap: Heap<'v>) -> Value<'v> {
+        heap.access_owned_frozen_value(v)
     }
 }
 
@@ -286,10 +284,10 @@ impl fmt::Display for ToolchainAspectsProviders {
 #[starlark_value(type = "ToolchainAspectsProviders")]
 impl<'v> StarlarkValue<'v> for ToolchainAspectsProviders {
     // Java: com/google/devtools/build/lib/analysis/AspectBaseTargetResolvedToolchainContext.java:147 AspectBaseTargetResolvedToolchainContext.ToolchainAspectsProviders.getIndex
-    fn at(&self, index: Value<'v>, _heap: Heap<'v>) -> starlark::Result<Value<'v>> {
+    fn at(&self, index: Value<'v>, heap: Heap<'v>) -> starlark::Result<Value<'v>> {
         let (key, printable_name) = self.select_exported_provider(index, "index")?;
         if let Some(declared_provider) = self.aspects_providers.get(&key) {
-            return Ok(Self::owned_to_value(declared_provider));
+            return Ok(Self::owned_to_value(declared_provider, heap));
         }
         Err(errorf(format!(
             "{self} doesn't contain declared provider '{printable_name}'"

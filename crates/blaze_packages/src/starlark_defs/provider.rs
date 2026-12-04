@@ -11,8 +11,7 @@
 //! PORT: Java's `StarlarkInfoWithSchema` stores fields in a table indexed by the schema and
 //! optimises depset fields to their `NestedSet` (`optimizeField`, a memory optimisation); Blaze
 //! stores the set fields of schemaful instances like schemaless ones (sorted by name), which is
-//! what `getFieldNames`/`getValue`/`repr` observe. The creation location of instances is not
-//! kept (blaze_starlark's `StarlarkInfo` has none).
+//! what `getFieldNames`/`getValue`/`repr` observe.
 
 use std::fmt;
 use std::hash::Hash;
@@ -677,9 +676,15 @@ impl<'v> StarlarkInfoFactory<'v> {
                 provider,
                 named_arg_map,
                 ..
-            } => Ok(eval
-                .heap()
-                .alloc(StarlarkInfo::new(provider, named_arg_map))),
+            } => {
+                // StarlarkProvider.fastcall: the instance's location is
+                // thread.getCallerLocation().
+                let location = blaze_starlark::env::caller_location(eval)
+                    .unwrap_or_else(blaze_starlark::Location::builtin);
+                Ok(eval.heap().alloc(
+                    StarlarkInfo::new(provider, named_arg_map).with_creation_location(location),
+                ))
+            }
             // Java: com/google/devtools/build/lib/packages/StarlarkInfoWithSchema.java:108 StarlarkInfoWithSchema.StarlarkInfoFactory.createFromArgs
             StarlarkInfoFactory::WithSchema {
                 provider,
@@ -701,7 +706,11 @@ impl<'v> StarlarkInfoFactory<'v> {
                     .zip(value_table)
                     .filter_map(|(k, v)| v.map(|v| (k, v)))
                     .collect();
-                Ok(eval.heap().alloc(StarlarkInfo::new(provider, set)))
+                let location = blaze_starlark::env::caller_location(eval)
+                    .unwrap_or_else(blaze_starlark::Location::builtin);
+                Ok(eval
+                    .heap()
+                    .alloc(StarlarkInfo::new(provider, set).with_creation_location(location)))
             }
         }
     }
@@ -714,7 +723,11 @@ impl<'v> StarlarkInfoFactory<'v> {
         match self {
             // Java: com/google/devtools/build/lib/packages/StarlarkInfoNoSchema.java:143 StarlarkInfoNoSchema.StarlarkInfoFactory.createFromMap
             StarlarkInfoFactory::NoSchema { provider, .. } => {
-                Ok(eval.heap().alloc(StarlarkInfo::new(provider, map)))
+                let location = blaze_starlark::env::caller_location(eval)
+                    .unwrap_or_else(blaze_starlark::Location::builtin);
+                Ok(eval
+                    .heap()
+                    .alloc(StarlarkInfo::new(provider, map).with_creation_location(location)))
             }
             // Java: com/google/devtools/build/lib/packages/StarlarkInfoWithSchema.java:119 StarlarkInfoWithSchema.StarlarkInfoFactory.createFromMap
             StarlarkInfoFactory::WithSchema { .. } => {

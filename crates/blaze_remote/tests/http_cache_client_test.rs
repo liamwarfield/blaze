@@ -1106,7 +1106,8 @@ fn upload_answered_before_body_reports_the_status(kind: ServerKind) {
         "{:?}",
         start.elapsed()
     );
-    let http_exception = errors::downcast_ref::<HttpException>(&e).expect("an HttpException");
+    let http_exception = errors::downcast_ref::<HttpException>(&e)
+        .unwrap_or_else(|| panic!("an HttpException: {e:?}"));
     assert_eq!(http_exception.status, 403);
     assert_eq!(e.to_string(), "403 Forbidden");
 }

@@ -289,11 +289,6 @@ fn test_analysis_reset_with_breakpoint() {
 
 // Java: src/test/java/com/google/devtools/build/lib/starlarkdebug/server/StarlarkDebugIntegrationTest.java:128 StarlarkDebugIntegrationTest.testAnalysisResetWithBreakpointDeletesSkyframeFileNode
 #[test]
-#[ignore = "Java observes the deleted FILE nodes as GET_BATCH events with context \
-            Reason.INVALIDATION (InvalidatingNodeVisitor.java:312, DeletingNodeVisitor's \
-            graph.getBatch); blaze_skyframe's graph_listener::Reason has no Invalidation and its \
-            DeletingNodeVisitor (invalidation.rs `enqueue`) emits no GET_BATCH event, so the \
-            injected listener (inject_listener_at_start_of_next_build) sees none"]
 fn test_analysis_reset_with_breakpoint_deletes_skyframe_file_node() {
     let mut f = Fixture::set_up();
     f.t.write("foo/BUILD", &[FOO_BUILD]);
@@ -302,5 +297,62 @@ fn test_analysis_reset_with_breakpoint_deletes_skyframe_file_node() {
         f.build_target(create_client_and_start_debugging, "//foo")
             .is_ok()
     );
-    blaze_util::unported!("graph listener: FILE keys deleted with Reason.INVALIDATION");
+
+    let deleted_files: Arc<Mutex<std::collections::HashSet<String>>> = Arc::default();
+    {
+        let deleted_files = deleted_files.clone();
+        f.t.inject_listener_at_start_of_next_build(Arc::new(
+            move |key: &blaze_skyframe::SkyKey,
+                  _type: blaze_skyframe::graph_listener::EventType,
+                  _order: blaze_skyframe::graph_listener::Order,
+                  context: &blaze_skyframe::graph_listener::Context| {
+                if key.function_name() == blaze_sky_loading::sky_functions::FILE
+                    && matches!(
+                        context,
+                        blaze_skyframe::graph_listener::Context::Reason(
+                            blaze_skyframe::graph_listener::Reason::Invalidation
+                        )
+                    )
+                {
+                    let file_key = key
+                        .downcast::<blaze_sky_loading::file::FileKey>()
+                        .expect("a FILE key");
+                    deleted_files.lock().unwrap().insert(
+                        file_key
+                            .argument()
+                            .get_root_relative_path()
+                            .get_path_string()
+                            .to_owned(),
+                    );
+                }
+            },
+        ));
+    }
+    f.t.add_options(&["--experimental_skylark_debug_reset_analysis"]);
+
+    // rebuild with non-existent breakpoint
+    let bar_build = f.t.get_workspace().join("bar/BUILD").display().to_string();
+    let result = f.build_target(
+        move |port| create_client_and_set_breakpoints(port, std::slice::from_ref(&bar_build)),
+        "//foo",
+    );
+    assert!(result.is_ok());
+    assert!(
+        deleted_files.lock().unwrap().is_empty(),
+        "{:?}",
+        deleted_files.lock().unwrap()
+    );
+
+    // rebuild with breakpoint on build file
+    let foo_build = f.t.get_workspace().join("foo/BUILD").display().to_string();
+    let result = f.build_target(
+        move |port| create_client_and_set_breakpoints(port, std::slice::from_ref(&foo_build)),
+        "//foo",
+    );
+    assert!(result.is_ok());
+    assert!(
+        deleted_files.lock().unwrap().contains("foo/BUILD"),
+        "{:?}",
+        deleted_files.lock().unwrap()
+    );
 }

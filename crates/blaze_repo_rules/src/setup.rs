@@ -666,6 +666,7 @@ pub fn prepare_repository_functions_with(
         install_base,
     };
     let services = Arc::new(RepoServices {
+        syscall_cache: Default::default(),
         directories: directories.clone(),
         repo_env: Arc::new(setup.repo_env.clone()),
         nonstrict_repo_env: Arc::new(setup.nonstrict_repo_env.clone()),

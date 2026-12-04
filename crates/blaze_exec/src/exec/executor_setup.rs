@@ -121,9 +121,14 @@ impl RemoteModuleContributions {
             crate::actions::action_execution::ActionContextRef,
         ),
     ) {
-        if let Some(cache) = &self.spawn_cache {
-            *spawn_cache = Some(cache.clone());
-        }
+        // actionContextProvider.registerSpawnCache(registryBuilder): without remote caching or
+        // execution the provider is RemoteModule's placeholder, whose RemoteSpawnCache is
+        // registered all the same.
+        // Java: com/google/devtools/build/lib/remote/RemoteActionContextProvider.java:222 RemoteActionContextProvider.registerSpawnCache
+        *spawn_cache = Some(match &self.spawn_cache {
+            Some(cache) => cache.clone(),
+            None => Arc::new(PlaceholderRemoteSpawnCache),
+        });
         if let Some(prefetcher) = &self.action_input_prefetcher {
             register(
                 std::any::TypeId::of::<Arc<dyn ActionInputPrefetcher>>(),
@@ -367,6 +372,39 @@ fn remote_module_register_spawn_strategies(
         ),
         &["remote"],
     );
+}
+
+/// `RemoteSpawnCache` of the placeholder `RemoteActionContextProvider` (no remote cache and no
+/// remote executor; RemoteModule.java:529 `createForPlaceholder`): its execution service's read
+/// and write cache policies are `CachePolicy.NO_CACHE` (`combinedCache == null`), so `lookup`
+/// returns `NO_RESULT_NO_STORE` before it builds a remote action, without a lookup, a digest or
+/// a log line.
+// Java: com/google/devtools/build/lib/remote/RemoteSpawnCache.java:53 RemoteSpawnCache
+struct PlaceholderRemoteSpawnCache;
+
+impl SpawnCache for PlaceholderRemoteSpawnCache {
+    // Java: com/google/devtools/build/lib/remote/RemoteSpawnCache.java:84 RemoteSpawnCache.lookup
+    fn lookup<'a>(
+        &self,
+        _spawn: &'a dyn Spawn,
+        _context: &'a dyn SpawnExecutionContext,
+    ) -> Result<
+        Box<dyn crate::exec::action_execution_context::CacheHandle + 'a>,
+        crate::exec::action_execution_context::SpawnCacheError,
+    > {
+        // shouldAcceptCachedResult = getReadCachePolicy(spawn).allowAnyCache(): false;
+        // shouldUploadLocalResults = getWriteCachePolicy(spawn).allowAnyCache(): false.
+        // Java: com/google/devtools/build/lib/remote/RemoteExecutionService.java:342 RemoteExecutionService.getReadCachePolicy
+        // Java: com/google/devtools/build/lib/remote/RemoteExecutionService.java:354 RemoteExecutionService.getWriteCachePolicy
+        Ok(Box::new(
+            crate::exec::action_execution_context::NoResultNoStore,
+        ))
+    }
+
+    // Java: com/google/devtools/build/lib/remote/RemoteSpawnCache.java:310 RemoteSpawnCache.usefulInDynamicExecution
+    fn useful_in_dynamic_execution(&self) -> bool {
+        false
+    }
 }
 
 /// `RemoteSpawnRunner` of the placeholder `RemoteActionContextProvider` (no remote cache and no

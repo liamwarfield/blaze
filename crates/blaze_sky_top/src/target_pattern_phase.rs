@@ -1582,3 +1582,35 @@ mod values_equal_tests {
         assert!(parent_rebuilt(key, value(&["//a:a"]), errored));
     }
 }
+
+/// Registers `TargetPatternPhaseValue`'s `debugPrint` for `dump --skyframe=value`: it does not
+/// override `toString`, so `Object.toString()` prints its own `hashCode()`,
+/// `Objects.hash(targetLabels, testsToRunLabels, hasError, hasPostExpansionError)`.
+// Java: com/google/devtools/build/lib/skyframe/TargetPatternPhaseValue.java:132 TargetPatternPhaseValue.hashCode
+pub fn register_debug_print() {
+    blaze_skyframe::dump::register_to_string::<TargetPatternPhaseValue>(|v| {
+        use blaze_query_engine::java_concurrent_hash_map::JavaHashCode;
+        // Set.hashCode(): the sum of the elements' hash codes.
+        let set_hash = |labels: &IndexSet<Label>| {
+            labels
+                .iter()
+                .map(|l| l.java_hash_code())
+                .fold(0i32, i32::wrapping_add)
+        };
+        // Boolean.hashCode().
+        let bool_hash = |b: bool| if b { 1231 } else { 1237 };
+        // Arrays.hashCode(Object[]).
+        let hash = [
+            set_hash(&v.target_labels),
+            v.tests_to_run_labels.as_ref().map_or(0, set_hash),
+            bool_hash(v.has_error),
+            bool_hash(v.has_post_expansion_error),
+        ]
+        .into_iter()
+        .fold(1i32, |h, e| h.wrapping_mul(31).wrapping_add(e));
+        format!(
+            "com.google.devtools.build.lib.skyframe.TargetPatternPhaseValue@{:x}",
+            hash as u32
+        )
+    });
+}

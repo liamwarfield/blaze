@@ -257,18 +257,36 @@ impl PackageFactory {
         &self,
         pkg_piece: &crate::package::PackagePiece,
         starlark_semantics: &StarlarkSemantics,
-    ) {
+    ) -> Result<(), crate::package::NoSuchPackagePieceException> {
         // TODO(https://github.com/bazelbuild/bazel/issues/23852): add package piece validation.
-        // PORT: starlark-rust does not count Java's computation steps (see
-        // executeBuildFileImpl), so the limit fails loudly when set.
+
+        // Enforce limit on number of compute steps in BUILD file (b/151622307).
         let max_steps = starlark_semantics.max_computation_steps;
-        if max_steps > 0 {
-            blaze_util::unported!(
-                "PackageFactory.afterDoneLoadingPackagePiece",
-                "--max_computation_steps={max_steps} for {} (StarlarkThread.getExecutedSteps)",
-                pkg_piece.get_short_description()
+        let steps = pkg_piece.get_computation_steps();
+        if max_steps > 0 && steps > max_steps {
+            let message = format!(
+                "{} took {steps} computation steps, but --max_computation_steps={max_steps}",
+                if matches!(
+                    pkg_piece.get_identifier(),
+                    crate::package::PackagePieceIdentifier::ForBuildFile(_)
+                ) {
+                    "BUILD file computation without expanding symbolic macros"
+                } else {
+                    "symbolic macro evaluation"
+                }
             );
+            // PORT: Java's InvalidPackagePieceException (a NoSuchPackagePieceException subclass
+            // that adds no behaviour) is its superclass here.
+            return Err(crate::package::NoSuchPackagePieceException::new(
+                pkg_piece.get_identifier(),
+                message.clone(),
+                Some(DetailedExitCode::package_loading(
+                    message,
+                    PackageLoadingCode::MaxComputationStepsExceeded,
+                )),
+            ));
         }
+        Ok(())
     }
 
     /// The non-Skyframe globber of a package (Java `createNonSkyframeGlobber`).
@@ -406,25 +424,24 @@ impl PackageFactory {
         // `blaze_starlark::eval::exec_module` from `ctx` (its events must replay into the
         // builder's local event handler; agent D supplies them). The rule definition
         // environment thread-local (for analysis_test) is the payload's rule class provider.
-        // Java: `pkgBuilder.updateStartedThreadComputationSteps(thread)` adds the thread's
-        // executed steps (StarlarkThread.getExecutedSteps) to the package. starlark-rust does not
-        // count Java's steps, so the package's count stays 0 and `--max_computation_steps`
-        // could never fire: fail loudly when the limit is set. (Bazel installs no package
-        // validator that reads the count.)
-        let max_steps = ctx.semantics.max_computation_steps;
-        if max_steps > 0 {
-            blaze_util::unported!(
-                "PackageFactory.afterDoneLoadingPackage",
-                "--max_computation_steps={max_steps} (StarlarkThread.getExecutedSteps)"
-            );
-        }
-        match blaze_starlark::eval::exec_module(
+        // try (var updater = pkgBuilder.updateStartedThreadComputationSteps(thread))
+        // PORT: the steps are counted only when the semantics compile them
+        // (`count_computation_steps`); otherwise the package's count stays 0.
+        let steps = with_builder(ctx, |b| b.update_started_thread_computation_steps());
+        let opts = EvalOptions {
+            max_callstack_size: opts.max_callstack_size,
+            cancelled: opts.cancelled.clone(),
+            computation_steps: Some(steps.clone()),
+        };
+        let result = blaze_starlark::eval::exec_module(
             build_file_program,
             globals,
             loaded_modules,
             ctx,
-            opts,
-        ) {
+            &opts,
+        );
+        with_builder(ctx, |b| b.close_started_thread(&steps));
+        match result {
             Ok(_module) => Ok(()),
             Err(ex) => Self::handle_eval_error(ctx, &ex),
         }

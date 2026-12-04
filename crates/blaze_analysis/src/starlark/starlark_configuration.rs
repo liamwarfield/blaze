@@ -3,7 +3,6 @@
 //! over `blaze_build_config::build_configuration_value::BuildConfigurationValue`.
 
 use std::fmt;
-use std::hash::Hash;
 use std::sync::Arc;
 
 use allocative::Allocative;
@@ -12,16 +11,14 @@ use blaze_actions::analysis::starlark::starlark_file::StarlarkFileRoot;
 use blaze_build_config::build_configuration_value::BuildConfigurationValue;
 use blaze_cmdline::repository_name::MAIN;
 use blaze_optdefs::fragment::core_options::CoreOptions;
-use blaze_starlark::structs::DeeplyImmutable;
 use starlark::any::ProvidesStaticType;
-use starlark::collections::StarlarkHasher;
 use starlark::environment::{Methods, MethodsBuilder, MethodsStatic};
 use starlark::eval::Evaluator;
 use starlark::starlark_module;
 use starlark::starlark_simple_value;
 use starlark::values::ValueLike;
 use starlark::values::dict::AllocDict;
-use starlark::values::{Demand, Heap, NoSerialize, StarlarkValue, Value, starlark_value};
+use starlark::values::{Heap, NoSerialize, StarlarkValue, Value, starlark_value};
 
 use super::util::fail_if_called_outside_default_allowlist;
 use crate::rule::artifact_roots;
@@ -82,15 +79,10 @@ impl<'v> StarlarkValue<'v> for StarlarkConfiguration {
             .is_some_and(|o| *o.0 == *self.0))
     }
 
-    // Java: com/google/devtools/build/lib/analysis/config/BuildConfigurationValue.java BuildConfigurationValue.hashCode
-    fn write_hash(&self, hasher: &mut StarlarkHasher) -> starlark::Result<()> {
-        self.0.checksum().hash(hasher);
-        Ok(())
-    }
-
-    fn provide(&'v self, demand: &mut Demand<'_, 'v>) {
-        demand.provide_value(DeeplyImmutable);
-    }
+    // Not hashable and not a legal depset element: BuildConfigurationValue does not override
+    // StarlarkValue.isImmutable (false), so Starlark.checkHashable fails with "unhashable type:
+    // 'configuration'" (starlark-rust's default `write_hash`).
+    // Java: net/starlark/java/eval/StarlarkValue.java:92 StarlarkValue.isImmutable
 }
 
 #[starlark_module]

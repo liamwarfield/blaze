@@ -67,11 +67,11 @@ use crate::toolchains::toolchain_context::ToolchainContext;
 pub type PrerequisiteMap = IndexMap<DependencyKind, Vec<ConfiguredTargetAndData>>;
 
 /// Java `RuleClass.EXEC_PROPERTIES_ATTR`.
-// Java: com/google/devtools/build/lib/packages/RuleClass.java:329 RuleClass.EXEC_PROPERTIES_ATTR
+// Java: com/google/devtools/build/lib/packages/RuleClass.java:280 RuleClass.EXEC_PROPERTIES_ATTR
 pub const EXEC_PROPERTIES_ATTR: &str = "exec_properties";
 
 /// Java `RuleClass.DEFAULT_TEST_RUNNER_EXEC_GROUP_NAME`.
-// Java: com/google/devtools/build/lib/packages/RuleClass.java:183 RuleClass.DEFAULT_TEST_RUNNER_EXEC_GROUP_NAME
+// Java: com/google/devtools/build/lib/packages/RuleClass.java:153 RuleClass.DEFAULT_TEST_RUNNER_EXEC_GROUP_NAME
 pub const DEFAULT_TEST_RUNNER_EXEC_GROUP_NAME: &str = "test";
 
 /// Java `RuleClass.CONFIG_SETTING_DEPS_ATTRIBUTE`.
@@ -91,7 +91,7 @@ pub const DEFAULT_MAKE_VARIABLE_ATTRIBUTES: [&str; 4] = [
 ];
 
 /// Bazel's universal configuration fragments (Java simple class names).
-// Java: com/google/devtools/build/lib/bazel/rules/BazelRuleClassProvider.java:235 BazelRuleClassProvider.BAZEL_SETUP
+// Java: com/google/devtools/build/lib/bazel/rules/BazelRuleClassProvider.java:224 BazelRuleClassProvider.BAZEL_SETUP
 const UNIVERSAL_FRAGMENTS: [&str; 3] = [
     "ShellConfiguration",
     "PlatformConfiguration",
@@ -182,7 +182,7 @@ impl RuleContext {
     pub const TOOLCHAIN_ATTR_NAME: &'static str = "$toolchain";
 
     /// The constructor is intentionally private to be only used by the builder.
-    // Java: com/google/devtools/build/lib/analysis/RuleContext.java:211 RuleContext.<init>
+    // Java: com/google/devtools/build/lib/analysis/RuleContext.java:212 RuleContext.<init>
     pub(crate) fn new(
         builder: &RuleContextBuilder,
         attributes: Arc<dyn AttributeMap + Send + Sync>,
@@ -336,33 +336,33 @@ impl RuleContext {
     // ---------------------------------------------------------------------------------------
     // TargetContext
 
-    // Java: com/google/devtools/build/lib/analysis/TargetContext.java:82 TargetContext.getAnalysisEnvironment
+    // Java: com/google/devtools/build/lib/analysis/TargetContext.java:80 TargetContext.getAnalysisEnvironment
     pub fn get_analysis_environment(&self) -> &Arc<CachingAnalysisEnvironment> {
         self.target_context.get_analysis_environment()
     }
 
-    // Java: com/google/devtools/build/lib/analysis/TargetContext.java:86 TargetContext.getActionKeyContext
+    // Java: com/google/devtools/build/lib/analysis/TargetContext.java:84 TargetContext.getActionKeyContext
     pub fn get_action_key_context(&self) -> &Arc<blaze_actions::ActionKeyContext> {
         self.target_context.get_action_key_context()
     }
 
-    // Java: com/google/devtools/build/lib/analysis/TargetContext.java:90 TargetContext.getTarget
+    // Java: com/google/devtools/build/lib/analysis/TargetContext.java:88 TargetContext.getTarget
     pub fn get_target(&self) -> &Target {
         self.target_context.get_target()
     }
 
-    // Java: com/google/devtools/build/lib/analysis/TargetContext.java:94 TargetContext.getLabel
+    // Java: com/google/devtools/build/lib/analysis/TargetContext.java:92 TargetContext.getLabel
     pub fn get_label(&self) -> &Label {
         self.target_context.get_label()
     }
 
-    // Java: com/google/devtools/build/lib/analysis/TargetContext.java:99 TargetContext.getPackageContext
+    // Java: com/google/devtools/build/lib/analysis/TargetContext.java:96 TargetContext.getPackageContext
     pub fn get_package_context(&self) -> blaze_cmdline::label::LabelPackageContext {
         self.target_context.get_package_context()
     }
 
     /// The configuration of this rule (never null for rules).
-    // Java: com/google/devtools/build/lib/analysis/TargetContext.java:109 TargetContext.getConfiguration
+    // Java: com/google/devtools/build/lib/analysis/TargetContext.java:107 TargetContext.getConfiguration
     pub fn get_configuration(&self) -> &Arc<BuildConfigurationValue> {
         &self.configuration
     }
@@ -380,12 +380,12 @@ impl RuleContext {
         )
     }
 
-    // Java: com/google/devtools/build/lib/analysis/TargetContext.java:113 TargetContext.getVisibility
+    // Java: com/google/devtools/build/lib/analysis/TargetContext.java:111 TargetContext.getVisibility
     pub fn get_visibility(&self) -> &Visibility {
         self.target_context.get_visibility()
     }
 
-    // Java: com/google/devtools/build/lib/analysis/TargetContext.java:118 TargetContext.getTransitiveVisibilityImposedByThisPackage
+    // Java: com/google/devtools/build/lib/analysis/TargetContext.java:116 TargetContext.getTransitiveVisibilityImposedByThisPackage
     pub fn get_transitive_visibility_imposed_by_this_package(
         &self,
     ) -> Option<&Arc<PackageSpecificationProvider>> {
@@ -393,7 +393,7 @@ impl RuleContext {
             .get_transitive_visibility_imposed_by_this_package()
     }
 
-    // Java: com/google/devtools/build/lib/analysis/TargetContext.java:128 TargetContext.findDirectPrerequisite
+    // Java: com/google/devtools/build/lib/analysis/TargetContext.java:126 TargetContext.findDirectPrerequisite
     pub fn find_direct_prerequisite(
         &self,
         label: &Label,
@@ -666,7 +666,7 @@ impl RuleContext {
     /// Returns a configuration fragment for this target. The fragment class is named by its Java
     /// simple class name and its `@StarlarkBuiltin` name, if any.
     // Java: com/google/devtools/build/lib/analysis/RuleContext.java:493 RuleContext.getFragment
-    // Java: com/google/devtools/build/lib/analysis/RuleContext.java:497 RuleContext.getFragment
+    // Java: com/google/devtools/build/lib/analysis/RuleContext.java:493 RuleContext.getFragment
     pub fn get_fragment<T: blaze_build_config::fragment::Fragment>(
         &self,
         simple_name: &str,
@@ -920,7 +920,7 @@ impl RuleContext {
     }
 
     // Java: com/google/devtools/build/lib/analysis/RuleContext.java:798 RuleContext.getUniqueDirectoryArtifact
-    // Java: com/google/devtools/build/lib/analysis/RuleContext.java:792 RuleContext.getUniqueDirectoryArtifact
+    // Java: com/google/devtools/build/lib/analysis/RuleContext.java:782 RuleContext.getUniqueDirectoryArtifact
     pub fn get_unique_directory_artifact_in(
         &self,
         unique_directory: &str,
@@ -963,7 +963,7 @@ impl RuleContext {
     /// Returns the declared provider (native and Starlark) for the given key under the specified
     /// attribute.
     // Java: com/google/devtools/build/lib/analysis/RuleContext.java:836 RuleContext.getPrerequisite
-    // Java: com/google/devtools/build/lib/analysis/RuleContext.java:842 RuleContext.getPrerequisite
+    // Java: com/google/devtools/build/lib/analysis/RuleContext.java:816 RuleContext.getPrerequisite
     pub fn get_prerequisite_info(
         &self,
         attribute_name: &str,
@@ -2199,14 +2199,14 @@ impl RuleContextBuilder {
 
     /// Returns a rule class name suitable for log messages, including an aspect name if
     /// applicable.
-    // Java: com/google/devtools/build/lib/analysis/RuleContext.java:1909 RuleContext.Builder.getRuleClassNameForLogging
+    // Java: com/google/devtools/build/lib/analysis/RuleContext.java:378 RuleContext.Builder.getRuleClassNameForLogging
     pub fn get_rule_class_name_for_logging(&self) -> String {
         Self::rule_class_name_for_logging(self.get_rule(), &self.aspects)
     }
 
     /// The body of `getRuleClassNameForLogging` (also used by the constructor, before `self`
     /// exists).
-    // Java: com/google/devtools/build/lib/analysis/RuleContext.java:1909 RuleContext.Builder.getRuleClassNameForLogging
+    // Java: com/google/devtools/build/lib/analysis/RuleContext.java:378 RuleContext.Builder.getRuleClassNameForLogging
     fn rule_class_name_for_logging(rule: &Rule, aspects: &[Aspect]) -> String {
         if aspects.is_empty() {
             return rule.get_rule_class().to_owned();
@@ -2523,6 +2523,8 @@ impl RuleContextBuilder {
         if attribute.perform_prereq_validator_check() {
             // PORT: Java calls `ruleClassProvider.getPrerequisiteValidator()`; Bazel's is
             // always `BazelPrerequisiteValidator`.
+            // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:254 ConfiguredRuleClassProvider.Builder.setPrerequisiteValidator
+            // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:725 ConfiguredRuleClassProvider.getPrerequisiteValidator
             BazelPrerequisiteValidator.validate(self, prerequisite, attribute);
         }
     }
@@ -2561,7 +2563,7 @@ impl RuleErrorConsumer for RuleContextBuilder {
 }
 
 /// Java `FileTypeSet.toString()`.
-// Java: com/google/devtools/build/lib/util/FileTypeSet.java:144 FileTypeSet.toString
+// Java: com/google/devtools/build/lib/util/FileTypeSet.java:37 FileTypeSet.toString
 // Java: com/google/devtools/build/lib/util/FileTypeSet.java:136 FileTypeSet.getExtensions
 pub fn file_type_set_to_string(set: Option<&FileTypeSet>) -> String {
     match set {

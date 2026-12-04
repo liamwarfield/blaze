@@ -97,7 +97,7 @@ pub fn bazel_modules() -> Vec<Arc<dyn BlazeModule>> {
         Arc::new(WorkerModule),
         Arc::new(CacheFileDigestsModule),
         Arc::new(StandaloneModule),
-        Arc::new(SandboxModule),
+        Arc::new(SandboxModule::default()),
         Arc::new(BuildSummaryStatsModule),
         Arc::new(DynamicExecutionModule),
         Arc::new(BazelRulesModule),
@@ -326,7 +326,7 @@ impl BlazeModule for CommandLogModule {
 
 /// `IOException.getMessage()`: Blaze's file system errors already carry Java's message; plain OS
 /// errors lose Rust's " (os error N)" suffix.
-fn java_io_message(e: &std::io::Error) -> String {
+pub(crate) fn java_io_message(e: &std::io::Error) -> String {
     let text = e.to_string();
     match text.rfind(" (os error ") {
         Some(i) if e.raw_os_error().is_some() => text[..i].to_string(),
@@ -342,6 +342,7 @@ fn get_command_log_path(output_base: &blaze_vfs::Path) -> blaze_vfs::Path {
 
 /// Module that tracks memory pressure.
 /// PORT: skipped, memory instrumentation (beforeCommand, afterCommand).
+// PORT: skipped, JVM only: HighWaterMarkLimiter clears the syscall cache (and drops temporary Skyframe state) on a MemoryPressureEvent, which MemoryPressureListener builds from the JVM's tenured-space GC notifications; Blaze has no garbage collector to notify: HighWaterMarkLimiter.<init> HighWaterMarkLimiter.handle
 // Java: com/google/devtools/build/lib/runtime/MemoryPressureModule.java:31 MemoryPressureModule
 pub struct MemoryPressureModule;
 
@@ -356,15 +357,24 @@ impl BlazeModule for MemoryPressureModule {
     }
 }
 
-/// A module that dumps thread stacks.
-/// PORT: beforeCommand, afterCommand are not ported; `--experimental_enable_thread_dump`
-/// fails loudly (`crate::unported_options`).
+/// A module that dumps thread stacks (see `crate::thread_dump_module`).
 // Java: com/google/devtools/build/lib/runtime/ThreadDumpModule.java:56 ThreadDumpModule
 pub struct ThreadDumpModule;
 
 impl BlazeModule for ThreadDumpModule {
     fn name(&self) -> &'static str {
         "ThreadDumpModule"
+    }
+
+    // Java: com/google/devtools/build/lib/runtime/ThreadDumpModule.java:64 ThreadDumpModule.beforeCommand
+    fn before_command(&self, env: &mut CommandEnvironment) -> Result<(), AbruptExitException> {
+        crate::thread_dump_module::ThreadDumpModule.before_command(env)
+    }
+
+    // Java: com/google/devtools/build/lib/runtime/ThreadDumpModule.java:160 ThreadDumpModule.afterCommand
+    fn after_command(&self) -> Result<(), AbruptExitException> {
+        crate::thread_dump_module::ThreadDumpModule.after_command();
+        Ok(())
     }
 }
 
@@ -1626,15 +1636,51 @@ impl BlazeModule for StandaloneModule {
 /// PORT: beforeCommand, registerSpawnStrategies, afterCommand are ported with the command's
 /// execution setup (`blaze_exec::sandbox::sandbox_module`, run by
 /// `blaze_buildtool::buildtool::execution_tool` and
-/// `blaze_sky_top::execution_phase::ExecutionState::after_command`). PORT: skipped,
-/// incremental: blazeShutdown, blazeShutdownOnCrash clean up what a server keeps between
-/// commands.
+/// `blaze_sky_top::execution_phase::ExecutionState::after_command`); this server-lived module
+/// runs afterCommand for commands that set up no execution and blazeShutdown /
+/// blazeShutdownOnCrash on the tree deleter the server keeps between commands.
 // Java: com/google/devtools/build/lib/sandbox/SandboxModule.java:58 SandboxModule
-pub struct SandboxModule;
+#[derive(Default)]
+pub struct SandboxModule {
+    /// `--experimental_sandbox_async_tree_delete_idle_threads` of the running command (`None`
+    /// when its options have no `SandboxOptions`), read by afterCommand.
+    async_tree_delete_threads: parking_lot::Mutex<Option<i32>>,
+}
 
 impl BlazeModule for SandboxModule {
     fn name(&self) -> &'static str {
         "SandboxModule"
+    }
+
+    // Java: com/google/devtools/build/lib/sandbox/SandboxModule.java:134 SandboxModule.beforeCommand
+    fn before_command(&self, env: &mut CommandEnvironment) -> Result<(), AbruptExitException> {
+        blaze_exec::sandbox::sandbox_module::SandboxModule::before_command_for_server();
+        *self.async_tree_delete_threads.lock() = env
+            .get_options()
+            .get_options::<SandboxOptions>()
+            .map(|o| o.async_tree_delete_idle_threads);
+        Ok(())
+    }
+
+    /// The module lives as long as the server (Java's one `SandboxModule` object): its tree
+    /// deleter is kept between commands (blaze_exec `SERVER_FIELDS`), resized after every
+    /// command, and shut down with the server.
+    // Java: com/google/devtools/build/lib/sandbox/SandboxModule.java:436 SandboxModule.afterCommand
+    fn after_command(&self) -> Result<(), AbruptExitException> {
+        blaze_exec::sandbox::sandbox_module::SandboxModule::after_command_for_server(
+            self.async_tree_delete_threads.lock().take(),
+        );
+        Ok(())
+    }
+
+    // Java: com/google/devtools/build/lib/sandbox/SandboxModule.java:493 SandboxModule.blazeShutdown
+    fn blaze_shutdown(&self) {
+        blaze_exec::sandbox::sandbox_module::SandboxModule::shutdown_for_server();
+    }
+
+    // Java: com/google/devtools/build/lib/sandbox/SandboxModule.java:498 SandboxModule.blazeShutdownOnCrash
+    fn blaze_shutdown_on_crash(&self, _exit_code: &crate::exit_code::DetailedExitCode) {
+        blaze_exec::sandbox::sandbox_module::SandboxModule::shutdown_for_server();
     }
 
     // Java: com/google/devtools/build/lib/sandbox/SandboxModule.java:106 SandboxModule.getCommandOptions
