@@ -8,6 +8,7 @@ use crate::{ErrorInfo, GroupedDeps, SkyKey, SkyValue};
 use parking_lot::Mutex;
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Receiver for various stages of the lifetime of a skyframe node evaluation.
 ///
@@ -345,6 +346,7 @@ pub(crate) struct DirtyAndInflightTrackingProgressReceiver {
 pub(crate) struct ConcurrentSet {
     shards: Vec<Mutex<HashSet<SkyKey>>>,
     hasher: std::collections::hash_map::RandomState,
+    len: AtomicUsize,
 }
 
 impl ConcurrentSet {
@@ -356,6 +358,7 @@ impl ConcurrentSet {
                 .map(|_| Mutex::new(HashSet::new()))
                 .collect(),
             hasher: Default::default(),
+            len: AtomicUsize::new(0),
         }
     }
 
@@ -369,19 +372,34 @@ impl ConcurrentSet {
         if shard.contains(key) {
             return false;
         }
-        shard.insert(key.clone())
+        let inserted = shard.insert(key.clone());
+        if inserted {
+            self.len.fetch_add(1, Ordering::Release);
+        }
+        inserted
     }
 
     pub(crate) fn remove(&self, key: &SkyKey) -> bool {
-        self.shard(key).lock().remove(key)
+        let mut shard = self.shard(key).lock();
+        let removed = shard.remove(key);
+        if removed {
+            self.len.fetch_sub(1, Ordering::Release);
+        }
+        removed
     }
 
     pub(crate) fn contains(&self, key: &SkyKey) -> bool {
+        if self.len.load(Ordering::Acquire) == 0 {
+            return false;
+        }
         self.shard(key).lock().contains(key)
     }
 
     /// A copy of the set.
     pub(crate) fn snapshot(&self) -> HashSet<SkyKey> {
+        if self.len.load(Ordering::Acquire) == 0 {
+            return HashSet::new();
+        }
         self.shards
             .iter()
             .flat_map(|s| s.lock().iter().cloned().collect::<Vec<_>>())
@@ -390,9 +408,17 @@ impl ConcurrentSet {
 
     /// Returns the set and empties it.
     pub(crate) fn take(&self) -> HashSet<SkyKey> {
+        if self.len.load(Ordering::Acquire) == 0 {
+            return HashSet::new();
+        }
         let mut all = HashSet::new();
         for s in &self.shards {
-            all.extend(std::mem::take(&mut *s.lock()));
+            let mut guard = s.lock();
+            if !guard.is_empty() {
+                let drained = std::mem::take(&mut *guard);
+                self.len.fetch_sub(drained.len(), Ordering::Release);
+                all.extend(drained);
+            }
         }
         all
     }
@@ -706,5 +732,46 @@ impl EvaluationProgressReceiver for CompoundEvaluationProgressReceiver {
     }
     fn change_pruned(&self, sky_key: &SkyKey) {
         self.0.change_pruned(sky_key);
+    }
+}
+
+#[cfg(test)]
+mod concurrent_set_tests {
+    use super::*;
+    use crate::{FunctionHermeticity, Key, SkyFunctionName};
+
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    struct TestKey(u32);
+    impl Key for TestKey {
+        type Value = ();
+        const FUNCTION: SkyFunctionName = SkyFunctionName("TEST_KEY");
+        const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Hermetic;
+    }
+
+    #[test]
+    fn concurrent_set_len_tracks_insert_remove_take() {
+        let set = ConcurrentSet::new();
+        assert!(set.snapshot().is_empty());
+        assert!(set.take().is_empty());
+
+        let k1 = SkyKey::new(TestKey(1));
+        let k2 = SkyKey::new(TestKey(2));
+        assert!(set.insert(&k1));
+        assert!(!set.insert(&k1));
+        assert!(set.insert(&k2));
+        assert!(set.contains(&k1));
+        assert!(set.contains(&k2));
+        assert_eq!(set.snapshot().len(), 2);
+
+        assert!(set.remove(&k1));
+        assert!(!set.remove(&k1));
+        assert!(!set.contains(&k1));
+        assert!(set.contains(&k2));
+
+        let taken = set.take();
+        assert_eq!(taken.len(), 1);
+        assert!(taken.contains(&k2));
+        assert!(!set.contains(&k2));
+        assert!(set.take().is_empty());
     }
 }

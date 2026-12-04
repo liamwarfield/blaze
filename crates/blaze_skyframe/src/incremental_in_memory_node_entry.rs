@@ -112,12 +112,21 @@ impl IncrementalInMemoryNodeEntry {
         true
     }
 
-    // Java: com/google/devtools/build/skyframe/IncrementalInMemoryNodeEntry.java:92 IncrementalInMemoryNodeEntry.getDirectDeps
+    // Java: com/google/devtools/build/lib/skyframe/IncrementalInMemoryNodeEntry.java:92 IncrementalInMemoryNodeEntry.getDirectDeps
     pub(crate) fn get_direct_deps(&self) -> Vec<SkyKey> {
         self.get_compressed_direct_deps_for_done_entry()
             .get_all_elements_as_iterable()
             .cloned()
             .collect()
+    }
+
+    pub(crate) fn for_each_direct_dep(&self, f: &mut dyn FnMut(&SkyKey)) {
+        for dep in self
+            .get_compressed_direct_deps_for_done_entry()
+            .get_all_elements_as_iterable()
+        {
+            f(dep);
+        }
     }
 
     // Java: com/google/devtools/build/skyframe/IncrementalInMemoryNodeEntry.java:97 IncrementalInMemoryNodeEntry.hasAtLeastOneDep

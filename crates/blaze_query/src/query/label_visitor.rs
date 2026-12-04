@@ -167,6 +167,7 @@ impl LabelVisitor {
             observer,
             error_observer: TargetEdgeErrorObserver::new(),
             queue: RefCell::new(VecDeque::new()),
+            loaded_targets: RefCell::new(HashMap::new()),
             interrupted: RefCell::new(None),
         };
         visitor.visit_targets(targets_to_visit);
@@ -199,6 +200,9 @@ struct Visitor<'a> {
     observer: &'a dyn TargetEdgeObserver,
     error_observer: TargetEdgeErrorObserver,
     queue: RefCell<VecDeque<QueuedVisit>>,
+    /// Per-visitation cache of successfully loaded targets so repeated edges to the same target
+    /// do not re-enter Skyframe `evaluate(&[PackageKey])` on every edge.
+    loaded_targets: RefCell<HashMap<Label, Target>>,
     /// Java sets the worker thread's interrupt flag; `finish` then throws.
     interrupted: RefCell<Option<InterruptedException>>,
 }
@@ -277,12 +281,21 @@ impl Visitor<'_> {
         depth: i32,
         count: i32,
     ) {
+        if let Some(target) = self.loaded_targets.borrow().get(&label).cloned() {
+            self.visit(from.as_ref(), attr.as_ref(), target, depth + 1, count);
+            return;
+        }
         match self
             .label_visitor
             .target_provider
             .get_target(self.event_handler, &label)
         {
-            Ok(target) => self.visit(from.as_ref(), attr.as_ref(), target, depth + 1, count),
+            Ok(target) => {
+                self.loaded_targets
+                    .borrow_mut()
+                    .insert(label, target.clone());
+                self.visit(from.as_ref(), attr.as_ref(), target, depth + 1, count);
+            }
             Err(GetTargetError::NoSuchThing(e)) => {
                 // @param from may be null
                 self.observe_error(from.as_ref(), &label, &e);

@@ -508,6 +508,113 @@ impl ConfigurationTransition {
 
     // PORT: skipped, no caller at the pin (documentation the interface asks implementers for): PatchTransition.reasonForOverride, SplitTransition.reasonForOverride
     // PORT: skipped, no caller at the pin: SplitTransition.equals
+    /// Like [`Self::apply`], returning shared `Arc<BuildOptions>` so no-op transitions
+    /// (`NoTransition`, `NoConfigTransition`, no-op `TestTrimming`, no-op
+    /// `ConfigFeatureFlagTaggedTrimming`, and `Composing` of them) avoid cloning all fragment
+    /// options and recomputing checksums.
+    pub fn apply_arc(
+        &self,
+        build_options: &Arc<BuildOptions>,
+        event_handler: &dyn EventHandler,
+        semantics: &Arc<StarlarkSemantics>,
+    ) -> IndexMap<String, Arc<BuildOptions>> {
+        static EMPTY_OPTIONS_ARC: std::sync::LazyLock<Arc<BuildOptions>> =
+            std::sync::LazyLock::new(|| {
+                let opts = EMPTY_OPTIONS.clone();
+                let _ = opts.checksum();
+                Arc::new(opts)
+            });
+        match self {
+            ConfigurationTransition::NoTransition => {
+                let mut m = IndexMap::with_capacity(1);
+                m.insert(PATCH_TRANSITION_KEY.to_owned(), Arc::clone(build_options));
+                return m;
+            }
+            ConfigurationTransition::NoConfigTransition => {
+                let mut m = IndexMap::with_capacity(1);
+                m.insert(
+                    PATCH_TRANSITION_KEY.to_owned(),
+                    Arc::clone(&*EMPTY_OPTIONS_ARC),
+                );
+                return m;
+            }
+            ConfigurationTransition::TestTrimming { testonly } => {
+                let is_noop = match build_options.get::<TestConfigurationTestOptions>() {
+                    None => true,
+                    Some(original_test_options) => {
+                        !original_test_options.trim_test_configuration
+                            || (original_test_options
+                                .experimental_retain_test_configuration_across_testonly
+                                && *testonly)
+                    }
+                };
+                if is_noop {
+                    let mut m = IndexMap::with_capacity(1);
+                    m.insert(PATCH_TRANSITION_KEY.to_owned(), Arc::clone(build_options));
+                    return m;
+                }
+            }
+            ConfigurationTransition::ConfigFeatureFlagTaggedTrimming { .. } => {
+                let is_noop = build_options
+                    .get::<ConfigFeatureFlagOptions>()
+                    .is_none_or(|o| !o.enforce_transitive_configs_for_config_feature_flag);
+                if is_noop {
+                    let mut m = IndexMap::with_capacity(1);
+                    m.insert(PATCH_TRANSITION_KEY.to_owned(), Arc::clone(build_options));
+                    return m;
+                }
+            }
+            ConfigurationTransition::ConfigFeatureFlagValues { .. } => {
+                if !build_options.contains(&CONFIG_FEATURE_FLAG_OPTIONS) {
+                    let mut m = IndexMap::with_capacity(1);
+                    m.insert(PATCH_TRANSITION_KEY.to_owned(), Arc::clone(build_options));
+                    return m;
+                }
+            }
+            ConfigurationTransition::Composing(t1, t2) => {
+                // Java: com/google/devtools/build/lib/analysis/config/transitions/ComposingTransitionFactory.java:169 ComposingTransition.apply
+                let transition1_output = t1.apply_arc(build_options, event_handler, semantics);
+                if transition1_output.len() == 1 {
+                    let (key1, value1) = transition1_output.into_iter().next().expect("len 1");
+                    let transition2_output = t2.apply_arc(&value1, event_handler, semantics);
+                    if key1 == PATCH_TRANSITION_KEY {
+                        return transition2_output;
+                    }
+                    let mut to_options = IndexMap::with_capacity(transition2_output.len());
+                    for (key2, value2) in transition2_output {
+                        let key = compose_keys(&key1, &key2);
+                        if to_options.contains_key(&key) {
+                            panic!(
+                                "IllegalArgumentException: Multiple entries with same key: {key}"
+                            );
+                        }
+                        to_options.insert(key, value2);
+                    }
+                    return to_options;
+                }
+                let mut to_options: IndexMap<String, Arc<BuildOptions>> = IndexMap::new();
+                for (key1, value1) in &transition1_output {
+                    let transition2_output = t2.apply_arc(value1, event_handler, semantics);
+                    for (key2, value2) in transition2_output {
+                        let key = compose_keys(key1, &key2);
+                        if to_options.contains_key(&key) {
+                            panic!(
+                                "IllegalArgumentException: Multiple entries with same key: {key}"
+                            );
+                        }
+                        to_options.insert(key, value2);
+                    }
+                }
+                return to_options;
+            }
+            _ => {}
+        }
+        self.apply(&restrict(self, build_options), event_handler, semantics)
+            .into_iter()
+            .map(|(k, v)| (k, Arc::new(v)))
+            .collect()
+    }
+
     /// Applies the transition to the options (Java `apply(BuildOptionsView, EventHandler)`).
     /// Errors are reported to `event_handler`.
     // Java: com/google/devtools/build/lib/analysis/config/transitions/ConfigurationTransition.java:71 ConfigurationTransition.apply
@@ -1469,6 +1576,26 @@ pub fn patch_toolchain_tagged_trimming(
 ) -> BuildOptions {
     let transition = toolchain_tagged_trimming_transition();
     transition.patch(&restrict(&transition, options), event_handler, semantics)
+}
+
+/// Like [`patch_toolchain_tagged_trimming`], reusing `options` directly (preserving its cached
+/// checksum) when feature-flag tagged trimming is inactive (Java returns `options.underlying()`).
+pub fn patch_toolchain_tagged_trimming_arc(
+    options: &Arc<BuildOptions>,
+    event_handler: &dyn EventHandler,
+    semantics: &Arc<StarlarkSemantics>,
+) -> Arc<BuildOptions> {
+    if options
+        .get::<ConfigFeatureFlagOptions>()
+        .is_none_or(|o| !o.enforce_transitive_configs_for_config_feature_flag)
+    {
+        return Arc::clone(options);
+    }
+    Arc::new(patch_toolchain_tagged_trimming(
+        options,
+        event_handler,
+        semantics,
+    ))
 }
 
 #[cfg(test)]

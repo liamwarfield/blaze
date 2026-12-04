@@ -600,11 +600,12 @@ impl<E: Clone + Eq + Hash> NestedSet<E> {
     /// Implementation of `to_list` for sets with > 1 element.
     // Java: com/google/devtools/build/lib/collect/nestedset/NestedSet.java:606 NestedSet.expand
     fn expand(children: &Arc<[Children<E>]>) -> Vec<E> {
-        let mut members: IndexSet<E> = IndexSet::with_capacity(128);
+        let mut out: Vec<E> = Vec::with_capacity(128);
+        let mut members: HashSet<&E> = HashSet::with_capacity(128);
         let mut sets: HashSet<usize> = HashSet::with_capacity(128);
         sets.insert(array_identity(children));
-        Self::walk(&mut sets, &mut members, children);
-        members.into_iter().collect()
+        Self::walk(&mut sets, &mut members, &mut out, children);
+        out
     }
 
     /// Performs a depth-first traversal of `children`, tracking visited arrays in `sets` and
@@ -612,10 +613,15 @@ impl<E: Clone + Eq + Hash> NestedSet<E> {
     // Java: com/google/devtools/build/lib/collect/nestedset/NestedSet.java:618 NestedSet.walk
     // PORT: Java recurses; this uses an explicit stack (same visiting order) so that deep sets
     // cannot overflow the native stack.
-    fn walk(sets: &mut HashSet<usize>, members: &mut IndexSet<E>, children: &Arc<[Children<E>]>) {
-        let mut stack: Vec<(&[Children<E>], usize)> = vec![(&children[..], 0)];
+    fn walk<'a>(
+        sets: &mut HashSet<usize>,
+        members: &mut HashSet<&'a E>,
+        out: &mut Vec<E>,
+        children: &'a Arc<[Children<E>]>,
+    ) {
+        let mut stack: Vec<(&'a [Children<E>], usize)> = vec![(&children[..], 0)];
         while let Some(top) = stack.last_mut() {
-            let array: &[Children<E>] = top.0;
+            let array: &'a [Children<E>] = top.0;
             if top.1 == array.len() {
                 stack.pop();
                 continue;
@@ -629,8 +635,8 @@ impl<E: Clone + Eq + Hash> NestedSet<E> {
                     }
                 }
                 Children::Leaf(e) => {
-                    if !members.contains(e) {
-                        members.insert(e.clone());
+                    if members.insert(e) {
+                        out.push(e.clone());
                     }
                 }
                 Children::Empty => unreachable!("EMPTY_CHILDREN is never nested"),

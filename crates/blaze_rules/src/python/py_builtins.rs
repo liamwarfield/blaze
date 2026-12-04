@@ -247,15 +247,7 @@ fn py_builtins_methods(builder: &mut MethodsBuilder) {
             ));
         };
         // Java `depset.getSet().isSingleton()`: the set's children are a single element.
-        // PORT: blaze_starlark's depset does not expose its node shape; rebuilding the NestedSet
-        // keeps the same structure (singleton nodes stay singletons), so `is_singleton` of the
-        // rebuilt set answers the same question. The element mapping only needs to be total.
-        let mut index = 0usize;
-        let set = depset.to_nested_set(&mut |_| {
-            index += 1;
-            Ok(index)
-        })?;
-        Ok(set.is_singleton())
+        Ok(depset.is_singleton())
     }
 
     /// Return true if subject matches pattern; pattern is implicitly anchored with ^ and $

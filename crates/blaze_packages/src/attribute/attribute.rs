@@ -888,8 +888,17 @@ impl AttributeBuilder {
 // PORT: skipped, derived PartialEq over the same fields (Java's cached hashCode only shortcuts equals; an Attribute is never a hash key here): Attribute.equals, Attribute.hashCode
 // PORT: skipped, no caller at the pin (RuleContext reads the String predicate, get_allowed_rule_classes_for_labels_warning): Attribute.getAllowedRuleClassObjectWarningPredicate
 // PORT: skipped, no caller at the pin: Attribute.fromRuleAndAttributesOnly
-#[derive(Debug, Clone, PartialEq)]
-pub struct Attribute {
+#[derive(Debug, Clone)]
+pub struct Attribute(Arc<AttributeInner>);
+
+impl PartialEq for Attribute {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || *self.0 == *other.0
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct AttributeInner {
     name: String,
     doc: Option<String>,
     type_: Type,
@@ -937,7 +946,7 @@ impl Attribute {
             "analysis dependent attributes require a default value that is one (and vice versa): {}",
             name
         );
-        Attribute {
+        Attribute(Arc::new(AttributeInner {
             name,
             doc,
             type_,
@@ -950,33 +959,33 @@ impl Attribute {
             allowed_values,
             required_providers,
             aspects,
-        }
+        }))
     }
 
     // Java: com/google/devtools/build/lib/packages/Attribute.java:1942 Attribute.getName
     pub fn get_name(&self) -> &str {
-        &self.name
+        &self.0.name
     }
 
     // Java: com/google/devtools/build/lib/packages/Attribute.java:1947 Attribute.getDoc
     pub fn get_doc(&self) -> Option<&str> {
-        self.doc.as_deref()
+        self.0.doc.as_deref()
     }
 
     /// The Starlark-visible name (`_foo` for `$foo` / `:foo`).
     // Java: com/google/devtools/build/lib/packages/Attribute.java:1956 Attribute.getPublicName
     pub fn get_public_name(&self) -> String {
-        Attribute::get_starlark_name(&self.name)
+        Attribute::get_starlark_name(&self.0.name)
     }
 
     // Java: com/google/devtools/build/lib/packages/Attribute.java:1965 Attribute.getType
     pub fn get_type(&self) -> Type {
-        self.type_
+        self.0.type_
     }
 
     // Java: com/google/devtools/build/lib/packages/Attribute.java:1969 Attribute.getPropertyFlag
     fn get_property_flag(&self, flag: PropertyFlag) -> bool {
-        self.property_flags.contains(&flag)
+        self.0.property_flags.contains(&flag)
     }
 
     // Java: com/google/devtools/build/lib/packages/Attribute.java:1974 Attribute.isMandatory
@@ -1041,7 +1050,7 @@ impl Attribute {
 
     // Java: com/google/devtools/build/lib/packages/Attribute.java:2049 Attribute.getTransitionFactory
     pub fn get_transition_factory(&self) -> &TransitionFactory {
-        &self.transition_factory
+        &self.0.transition_factory
     }
 
     // Java: com/google/devtools/build/lib/packages/Attribute.java:2057 Attribute.isExecutable
@@ -1092,7 +1101,7 @@ impl Attribute {
     /// Output types are excluded because of Rule#populateExplicitOutputFiles.
     // Java: com/google/devtools/build/lib/packages/Attribute.java:2101 Attribute.isConfigurable
     pub fn is_configurable(&self) -> bool {
-        self.type_.get_label_class() != LabelClass::Output
+        self.0.type_.get_label_class() != LabelClass::Output
             && !self.get_property_flag(PropertyFlag::Nonconfigurable)
     }
 
@@ -1103,13 +1112,13 @@ impl Attribute {
 
     // Java: com/google/devtools/build/lib/packages/Attribute.java:2119 Attribute.isToolDependency
     pub fn is_tool_dependency(&self) -> bool {
-        if self.type_.get_label_class() != LabelClass::Dependency {
+        if self.0.type_.get_label_class() != LabelClass::Dependency {
             return false;
         }
         if self.get_property_flag(PropertyFlag::IsToolDependency) {
             return true;
         }
-        self.transition_factory.is_tool()
+        self.0.transition_factory.is_tool()
     }
 
     // Java: com/google/devtools/build/lib/packages/Attribute.java:2137 Attribute.starlarkDefined
@@ -1120,54 +1129,55 @@ impl Attribute {
     /// Java `getAllowedRuleClassObjectPredicate().apply(ruleClass)`.
     // Java: com/google/devtools/build/lib/packages/Attribute.java:2150 Attribute.getAllowedRuleClassObjectPredicate
     pub fn get_allowed_rule_class_object_predicate(&self, rule_class: &RuleClass) -> bool {
-        self.allowed_rule_classes_for_labels
+        self.0
+            .allowed_rule_classes_for_labels
             .as_predicate_of_rule_class_object(rule_class)
     }
 
     // Java: com/google/devtools/build/lib/packages/Attribute.java:2154 Attribute.getAllowedRuleClassPredicate
     pub fn get_allowed_rule_classes_for_labels(&self) -> &RuleClassNamePredicate {
-        &self.allowed_rule_classes_for_labels
+        &self.0.allowed_rule_classes_for_labels
     }
 
     // Java: com/google/devtools/build/lib/packages/Attribute.java:2167 Attribute.getAllowedRuleClassWarningPredicate
     pub fn get_allowed_rule_classes_for_labels_warning(&self) -> &RuleClassNamePredicate {
-        &self.allowed_rule_classes_for_labels_warning
+        &self.0.allowed_rule_classes_for_labels_warning
     }
 
     // Java: com/google/devtools/build/lib/packages/Attribute.java:2171 Attribute.getRequiredProviders
     pub fn get_required_providers(&self) -> &RequiredProviders {
-        &self.required_providers
+        &self.0.required_providers
     }
 
     // Java: com/google/devtools/build/lib/packages/Attribute.java:2175 Attribute.getAllowedFileTypesPredicate
     pub fn get_allowed_file_types_predicate(&self) -> Option<&FileTypeSet> {
-        self.allowed_file_types_for_labels.as_ref()
+        self.0.allowed_file_types_for_labels.as_ref()
     }
 
     // Java: com/google/devtools/build/lib/packages/Attribute.java:2179 Attribute.getAllowedValues
     pub fn get_allowed_values(&self) -> Option<&Arc<dyn PredicateWithMessage>> {
-        self.allowed_values.as_ref().map(|a| &a.0)
+        self.0.allowed_values.as_ref().map(|a| &a.0)
     }
 
     // Java: com/google/devtools/build/lib/packages/Attribute.java:2183 Attribute.hasAspects
     pub fn has_aspects(&self) -> bool {
-        self.aspects.has_aspects()
+        self.0.aspects.has_aspects()
     }
 
     /// Returns the list of aspects required for dependencies through this attribute.
     // Java: com/google/devtools/build/lib/packages/Attribute.java:2188 Attribute.getAspects
     pub fn get_aspects(&self, rule: &crate::target::Rule) -> Vec<crate::aspect::Aspect> {
-        self.aspects.get_aspects(rule)
+        self.0.aspects.get_aspects(rule)
     }
 
     // Java: com/google/devtools/build/lib/packages/Attribute.java:2192 Attribute.getAspectsList
     pub fn get_aspects_list(&self) -> &AspectsList {
-        &self.aspects
+        &self.0.aspects
     }
 
     // Java: com/google/devtools/build/lib/packages/Attribute.java:2196 Attribute.getAspectClasses
     pub fn get_aspect_classes(&self) -> Vec<crate::aspect::AspectClass> {
-        self.aspects.get_aspect_classes()
+        self.0.aspects.get_aspect_classes()
     }
 
     // Java: com/google/devtools/build/lib/packages/Attribute.java:2200 Attribute.validateRulePropagatedAspectsParameters
@@ -1175,14 +1185,15 @@ impl Attribute {
         &self,
         rule_class: &RuleClass,
     ) -> Result<(), EvalException> {
-        self.aspects
+        self.0
+            .aspects
             .validate_rule_propagated_aspects_parameters(rule_class)
     }
 
     /// The default value; for a late-bound default, its value for `rule`.
     // Java: com/google/devtools/build/lib/packages/Attribute.java:2221 Attribute.getDefaultValue
     pub fn get_default_value(&self, rule: Option<&dyn RuleOrMacroInstance>) -> Option<AttrValue> {
-        match &self.default_value {
+        match &self.0.default_value {
             Some(AttrValue::LateBound(l)) => l.get_default(rule),
             other => other.clone(),
         }
@@ -1191,12 +1202,12 @@ impl Attribute {
     /// The default value, even if it is a computed or late-bound default.
     // Java: com/google/devtools/build/lib/packages/Attribute.java:2234 Attribute.getDefaultValueUnchecked
     pub fn get_default_value_unchecked(&self) -> Option<&AttrValue> {
-        self.default_value.as_ref()
+        self.0.default_value.as_ref()
     }
 
     // Java: com/google/devtools/build/lib/packages/Attribute.java:2238 Attribute.getLateBoundDefault
     pub fn get_late_bound_default(&self) -> Option<&Arc<LateBoundDefault>> {
-        match &self.default_value {
+        match &self.0.default_value {
             Some(AttrValue::LateBound(l)) => Some(l),
             _ => None,
         }
@@ -1205,7 +1216,7 @@ impl Attribute {
     // Java: com/google/devtools/build/lib/packages/Attribute.java:2242 Attribute.getMaterializer
     pub fn get_materializer(&self) -> &Arc<MaterializingDefault> {
         blaze_util::check_state!(self.is_materializing());
-        match &self.default_value {
+        match &self.0.default_value {
             Some(AttrValue::Materializer(m)) => m,
             _ => unreachable!(),
         }
@@ -1215,7 +1226,7 @@ impl Attribute {
     // Java: com/google/devtools/build/lib/packages/Attribute.java:2252 Attribute.hasComputedDefault
     pub fn has_computed_default(&self) -> bool {
         matches!(
-            self.default_value,
+            self.0.default_value,
             Some(AttrValue::ComputedDefault(_))
                 | Some(AttrValue::StarlarkComputedDefaultTemplate(_))
         )
@@ -1223,13 +1234,13 @@ impl Attribute {
 
     // Java: com/google/devtools/build/lib/packages/Attribute.java:2257 Attribute.isPublic
     pub fn is_public(&self) -> bool {
-        !Attribute::is_private_attribute(&self.name)
+        !Attribute::is_private_attribute(&self.0.name)
     }
 
     /// True if this attribute is an implicit dependency by the naming policy (`$name`).
     // Java: com/google/devtools/build/lib/packages/Attribute.java:2265 Attribute.isImplicit
     pub fn is_implicit(&self) -> bool {
-        Attribute::is_implicit_name(&self.name)
+        Attribute::is_implicit_name(&self.0.name)
     }
 
     /// Java static `Attribute.isImplicit(String name)`.
@@ -1240,12 +1251,12 @@ impl Attribute {
 
     // Java: com/google/devtools/build/lib/packages/Attribute.java:2281 Attribute.isLateBound
     pub fn is_late_bound(&self) -> bool {
-        matches!(self.default_value, Some(AttrValue::LateBound(_)))
+        matches!(self.0.default_value, Some(AttrValue::LateBound(_)))
     }
 
     // Java: com/google/devtools/build/lib/packages/Attribute.java:2285 Attribute.isMaterializing
     pub fn is_materializing(&self) -> bool {
-        matches!(self.default_value, Some(AttrValue::Materializer(_)))
+        matches!(self.0.default_value, Some(AttrValue::Materializer(_)))
     }
 
     /// True if an attribute named `name` is analysis-dependent (`:name`).
@@ -1279,29 +1290,29 @@ impl Attribute {
             }
             Ok(())
         }
-        let name = &self.name;
+        let name = &self.0.name;
         fail_if(
-            self.allowed_rule_classes_for_labels != any_rule(),
+            self.0.allowed_rule_classes_for_labels != any_rule(),
             format!("attribute `{name}`: can't override allowed rule classes"),
         )?;
         fail_if(
-            self.allowed_rule_classes_for_labels_warning != no_rule(),
+            self.0.allowed_rule_classes_for_labels_warning != no_rule(),
             format!("attribute `{name}`: can't override allowed rule classes"),
         )?;
         fail_if(
-            !self.transition_factory.is_no_transition(),
+            !self.0.transition_factory.is_no_transition(),
             format!("attribute `{name}`: can't override configuration transition"),
         )?;
         fail_if(
-            self.allowed_file_types_for_labels != Some(FileTypeSet::NoFile),
+            self.0.allowed_file_types_for_labels != Some(FileTypeSet::NoFile),
             format!("attribute `{name}`: can't override allowed files"),
         )?;
         fail_if(
-            !self.required_providers.accepts_any(),
+            !self.0.required_providers.accepts_any(),
             format!("attribute `{name}`: can't override required providers"),
         )?;
         fail_if(
-            self.property_flags
+            self.0.property_flags
                 != BTreeSet::from([
                     PropertyFlag::StarlarkDefined,
                     PropertyFlag::StrictLabelChecking,
@@ -1316,22 +1327,23 @@ impl Attribute {
     // Java: com/google/devtools/build/lib/packages/Attribute.java:2413 Attribute.cloneBuilder
     pub fn clone_builder(&self) -> AttributeBuilder {
         AttributeBuilder {
-            name: self.name.clone(),
-            type_: self.type_,
-            transition_factory: self.transition_factory.clone(),
-            allowed_rule_classes_for_labels: self.allowed_rule_classes_for_labels.clone(),
+            name: self.0.name.clone(),
+            type_: self.0.type_,
+            transition_factory: self.0.transition_factory.clone(),
+            allowed_rule_classes_for_labels: self.0.allowed_rule_classes_for_labels.clone(),
             allowed_rule_classes_for_labels_warning: self
+                .0
                 .allowed_rule_classes_for_labels_warning
                 .clone(),
-            allowed_file_types_for_labels: self.allowed_file_types_for_labels.clone(),
-            value: self.default_value.clone(),
-            doc: self.doc.clone(),
+            allowed_file_types_for_labels: self.0.allowed_file_types_for_labels.clone(),
+            value: self.0.default_value.clone(),
+            doc: self.0.doc.clone(),
             value_source: AttributeValueSource::Direct,
             value_set: true,
-            property_flags: self.property_flags.clone(),
-            allowed_values: self.allowed_values.clone(),
-            required_providers_builder: self.required_providers.copy_as_builder(),
-            aspects_list_builder: AspectsListBuilder::from_aspects_list(&self.aspects),
+            property_flags: self.0.property_flags.clone(),
+            allowed_values: self.0.allowed_values.clone(),
+            required_providers_builder: self.0.required_providers.copy_as_builder(),
+            aspects_list_builder: AspectsListBuilder::from_aspects_list(&self.0.aspects),
         }
     }
 
@@ -1547,13 +1559,13 @@ impl<'v> starlark::values::StarlarkValue<'v> for ReprOnlyValue {
 impl fmt::Display for Attribute {
     // Java: com/google/devtools/build/lib/packages/Attribute.java:2355 Attribute.toString
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Attribute({}, {})", self.name, self.type_)
+        write!(f, "Attribute({}, {})", self.0.name, self.0.type_)
     }
 }
 
 impl PartialOrd for Attribute {
     // Java: com/google/devtools/build/lib/packages/Attribute.java:2360 Attribute.compareTo
     fn partial_cmp(&self, other: &Attribute) -> Option<std::cmp::Ordering> {
-        Some(self.name.cmp(&other.name))
+        Some(self.0.name.cmp(&other.0.name))
     }
 }

@@ -6,7 +6,10 @@
 //! as `ctx.rule` in aspects) is kept as Rust data: the four struct values and the
 //! executable-runfiles map.
 
+use std::cell::Cell;
+use std::cmp::Ordering;
 use std::fmt;
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use allocative::Allocative;
@@ -14,21 +17,24 @@ use allocative::Allocative;
 use blaze_actions::Artifact;
 use blaze_actions::analysis::starlark::starlark_file::StarlarkFile;
 use blaze_cmdline::Label;
+use blaze_collect::NestedSet;
 use blaze_packages::attribute::attribute::Attribute;
 use blaze_packages::rule_class::declared_exec_group::is_valid_identifier;
 use blaze_packages::rule_class::rule_class::EXEC_GROUP_COMPATIBLE_WITH_ATTR;
 use blaze_packages::types::{AttrValue, LabelClass, Type};
 use blaze_starlark::label::LabelValue;
-use blaze_starlark::structs::{StarlarkInfo, StructProvider};
+use blaze_starlark::structs::{DeeplyImmutable, StarlarkInfo, StructProvider, StructureMarker};
 use indexmap::{IndexMap, IndexSet};
 use starlark::any::ProvidesStaticType;
 use starlark::environment::{Methods, MethodsBuilder, MethodsStatic};
 use starlark::starlark_module;
 use starlark::values::dict::AllocDict;
+use starlark::values::list::ListRef;
 use starlark::values::{
-    AllocValue, Freeze, FreezeResult, Freezer, FrozenHeap, FrozenValue, Heap, NoSerialize,
+    AllocValue, Demand, Freeze, FreezeResult, Freezer, FrozenHeap, FrozenValue, Heap, NoSerialize,
     OwnedFrozenValue, StarlarkValue, Trace, Tracer, Value, ValueLike, starlark_value,
 };
+use starlark_map::StarlarkHasher;
 
 use super::starlark_action_factory::{StarlarkActionContext, closed_error};
 use super::starlark_toolchain_context::{StarlarkExecGroupCollection, StarlarkToolchainContext};
@@ -79,6 +85,392 @@ pub(crate) fn alloc_struct<'v>(
     ))
 }
 
+const ERROR_MESSAGE_FOR_NO_FILES_ATTR: &str = "No attribute '%s' in files. Make sure there is a label or label_list type attribute with this name";
+
+#[inline]
+fn java_string_compare(a: &str, b: &str) -> Ordering {
+    if a.is_ascii() && b.is_ascii() {
+        a.as_bytes().cmp(b.as_bytes())
+    } else {
+        a.encode_utf16().cmp(b.encode_utf16())
+    }
+}
+
+fn unknown_files_attr_message(fields: &[(String, NestedSet<Artifact>)], name: &str) -> String {
+    let head = ERROR_MESSAGE_FOR_NO_FILES_ATTR.replacen("%s", name, 1);
+    let attrs: Vec<&str> = fields.iter().map(|(k, _)| k.as_str()).collect();
+    format!("{head}\nAvailable attributes: {}", attrs.join(", "))
+}
+
+fn materialize_files_list<'v>(set: &NestedSet<Artifact>, heap: Heap<'v>) -> Value<'v> {
+    alloc_immutable_list(
+        heap,
+        set.to_list()
+            .iter()
+            .map(|f| heap.alloc(StarlarkFile::new(f.clone())))
+            .collect(),
+    )
+}
+
+fn write_files_struct_hash(
+    fields: &[(String, NestedSet<Artifact>)],
+    hasher: &mut StarlarkHasher,
+) -> starlark::Result<()> {
+    let mut local = StarlarkHasher::new();
+    "struct".hash(&mut local);
+    for (k, set) in fields {
+        k.hash(&mut local);
+        "list".hash(&mut local);
+        for artifact in set.to_list().iter() {
+            StarlarkFile::new(artifact.clone()).write_hash(&mut local)?;
+        }
+    }
+    let h = match local.finish() {
+        0 => 1,
+        h => h,
+    };
+    h.hash(hasher);
+    Ok(())
+}
+
+fn files_struct_equals<'v>(
+    fields: &[(String, NestedSet<Artifact>)],
+    other: Value<'v>,
+) -> starlark::Result<bool> {
+    if let Some(o) = other.downcast_ref::<LazyFilesStruct<'v>>() {
+        if fields.len() != o.fields.len() {
+            return Ok(false);
+        }
+        for ((ka, sa), (kb, sb)) in fields.iter().zip(o.fields.iter()) {
+            if ka != kb || *sa.to_list() != *sb.to_list() {
+                return Ok(false);
+            }
+        }
+        return Ok(true);
+    }
+    if let Some(o) = other.downcast_ref::<ImmutableLazyFilesStruct>() {
+        if fields.len() != o.fields.len() {
+            return Ok(false);
+        }
+        for ((ka, sa), (kb, sb)) in fields.iter().zip(o.fields.iter()) {
+            if ka != kb || *sa.to_list() != *sb.to_list() {
+                return Ok(false);
+            }
+        }
+        return Ok(true);
+    }
+    if let Some(o) = StarlarkInfo::from_value(other) {
+        if o.provider().downcast_ref::<StructProvider>().is_none() {
+            return Ok(false);
+        }
+        let other_fields: Vec<(&str, Value<'v>)> = o.fields().collect();
+        if fields.len() != other_fields.len() {
+            return Ok(false);
+        }
+        for ((ka, sa), (kb, vb)) in fields.iter().zip(other_fields.iter()) {
+            if ka.as_str() != *kb {
+                return Ok(false);
+            }
+            let Some(list) = ListRef::from_value(*vb) else {
+                return Ok(false);
+            };
+            let sa_list = sa.to_list();
+            if list.len() != sa_list.len() {
+                return Ok(false);
+            }
+            for (a, b) in sa_list.iter().zip(list.iter()) {
+                let Some(bf) = b.downcast_ref::<StarlarkFile>() else {
+                    return Ok(false);
+                };
+                if a != &bf.0 {
+                    return Ok(false);
+                }
+            }
+        }
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+fn fmt_files_struct(
+    fields: &[(String, NestedSet<Artifact>)],
+    f: &mut fmt::Formatter<'_>,
+) -> fmt::Result {
+    write!(f, "struct(")?;
+    for (i, (k, set)) in fields.iter().enumerate() {
+        if i > 0 {
+            write!(f, ", ")?;
+        }
+        write!(f, "{k} = [")?;
+        for (j, artifact) in set.to_list().iter().enumerate() {
+            if j > 0 {
+                write!(f, ", ")?;
+            }
+            write!(f, "{}", StarlarkFile::new(artifact.clone()))?;
+        }
+        write!(f, "]")?;
+    }
+    write!(f, ")")
+}
+
+/// Lazy `ctx.files` struct: ports Java's `StarlarkList.lazyImmutable(files::toList)` so
+/// `PrerequisiteArtifacts::nested_set(..).to_list()` and `StarlarkFile` allocations only run
+/// when a rule actually reads `ctx.files.<attr>`.
+// Java: com/google/devtools/build/lib/analysis/starlark/StarlarkAttributesCollection.java:436 StarlarkAttributesCollection.Builder.addAttribute
+#[derive(ProvidesStaticType, NoSerialize, Allocative)]
+struct LazyFilesStruct<'v> {
+    #[allocative(skip)]
+    fields: Vec<(String, NestedSet<Artifact>)>,
+    #[allocative(skip)]
+    cache: Vec<Cell<Option<Value<'v>>>>,
+}
+
+impl<'v> LazyFilesStruct<'v> {
+    fn new(map: IndexMap<String, NestedSet<Artifact>>) -> Self {
+        let mut fields: Vec<(String, NestedSet<Artifact>)> = map.into_iter().collect();
+        fields.sort_by(|a, b| java_string_compare(&a.0, &b.0));
+        let cache = (0..fields.len()).map(|_| Cell::new(None)).collect();
+        LazyFilesStruct { fields, cache }
+    }
+
+    fn to_starlark_info(&self, heap: Heap<'v>) -> Value<'v> {
+        let materialized: Vec<(String, Value<'v>)> = self
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(i, (k, set))| {
+                let v = match self.cache[i].get() {
+                    Some(v) => v,
+                    None => {
+                        let v = materialize_files_list(set, heap);
+                        self.cache[i].set(Some(v));
+                        v
+                    }
+                };
+                (k.clone(), v)
+            })
+            .collect();
+        alloc_struct(heap, materialized, ERROR_MESSAGE_FOR_NO_FILES_ATTR)
+    }
+}
+
+impl fmt::Debug for LazyFilesStruct<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LazyFilesStruct")
+            .field("len", &self.fields.len())
+            .finish()
+    }
+}
+
+impl fmt::Display for LazyFilesStruct<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt_files_struct(&self.fields, f)
+    }
+}
+
+unsafe impl<'v> Trace<'v> for LazyFilesStruct<'v> {
+    fn trace(&mut self, tracer: &Tracer<'v>) {
+        for cell in &self.cache {
+            if let Some(mut v) = cell.get() {
+                v.trace(tracer);
+                cell.set(Some(v));
+            }
+        }
+    }
+}
+
+impl<'v> AllocValue<'v> for LazyFilesStruct<'v> {
+    fn alloc_value(self, heap: Heap<'v>) -> Value<'v> {
+        heap.alloc_complex(self)
+    }
+}
+
+impl<'v> Freeze for LazyFilesStruct<'v> {
+    type Frozen = ImmutableLazyFilesStruct;
+
+    fn freeze(self, _freezer: &Freezer) -> FreezeResult<ImmutableLazyFilesStruct> {
+        Ok(ImmutableLazyFilesStruct {
+            fields: self.fields,
+        })
+    }
+}
+
+#[starlark_value(type = "struct")]
+impl<'v> StarlarkValue<'v> for LazyFilesStruct<'v> {
+    fn get_attr(&self, attribute: &str, heap: Heap<'v>) -> Option<Value<'v>> {
+        let idx = self
+            .fields
+            .binary_search_by(|(k, _)| java_string_compare(k, attribute))
+            .ok()?;
+        if let Some(v) = self.cache[idx].get() {
+            return Some(v);
+        }
+        let v = materialize_files_list(&self.fields[idx].1, heap);
+        self.cache[idx].set(Some(v));
+        Some(v)
+    }
+
+    fn has_attr(&self, attribute: &str, _heap: Heap<'v>) -> bool {
+        self.fields
+            .binary_search_by(|(k, _)| java_string_compare(k, attribute))
+            .is_ok()
+    }
+
+    fn dir_attr(&self) -> Vec<String> {
+        self.fields.iter().map(|(k, _)| k.clone()).collect()
+    }
+
+    fn set_attr(&self, _attribute: &str, _new_value: Value<'v>) -> starlark::Result<()> {
+        Err(starlark::Error::new_other(anyhow::anyhow!(
+            "{} value does not support field assignment",
+            Self::TYPE
+        )))
+    }
+
+    fn get_attr_error_message(&self, attribute: &str) -> Option<String> {
+        Some(unknown_files_attr_message(&self.fields, attribute))
+    }
+
+    fn equals(&self, other: Value<'v>) -> starlark::Result<bool> {
+        if let Some(o) = other.downcast_ref::<LazyFilesStruct<'v>>()
+            && std::ptr::eq(self, o)
+        {
+            return Ok(true);
+        }
+        files_struct_equals(&self.fields, other)
+    }
+
+    fn write_hash(&self, hasher: &mut StarlarkHasher) -> starlark::Result<()> {
+        write_files_struct_hash(&self.fields, hasher)
+    }
+
+    fn compare(&self, other: Value<'v>) -> starlark::Result<Ordering> {
+        Err(starlark::Error::new_other(anyhow::anyhow!(
+            "unsupported comparison: struct <=> {}",
+            other.get_type()
+        )))
+    }
+
+    fn add(&self, rhs: Value<'v>, heap: Heap<'v>) -> Option<starlark::Result<Value<'v>>> {
+        let lhs = self.to_starlark_info(heap);
+        let rhs = if let Some(r) = rhs.downcast_ref::<LazyFilesStruct<'v>>() {
+            r.to_starlark_info(heap)
+        } else if let Some(r) = rhs.downcast_ref::<ImmutableLazyFilesStruct>() {
+            r.to_starlark_info(heap)
+        } else {
+            rhs
+        };
+        Some(lhs.add(rhs, heap))
+    }
+
+    fn provide(&'v self, demand: &mut Demand<'_, 'v>) {
+        demand.provide_value(StructureMarker { native_info: false });
+        demand.provide_value(DeeplyImmutable);
+    }
+}
+
+#[derive(ProvidesStaticType, NoSerialize, Allocative)]
+struct ImmutableLazyFilesStruct {
+    #[allocative(skip)]
+    fields: Vec<(String, NestedSet<Artifact>)>,
+}
+
+starlark::starlark_simple_value!(ImmutableLazyFilesStruct);
+
+impl ImmutableLazyFilesStruct {
+    fn to_starlark_info<'v>(&self, heap: Heap<'v>) -> Value<'v> {
+        let materialized: Vec<(String, Value<'v>)> = self
+            .fields
+            .iter()
+            .map(|(k, set)| (k.clone(), materialize_files_list(set, heap)))
+            .collect();
+        alloc_struct(heap, materialized, ERROR_MESSAGE_FOR_NO_FILES_ATTR)
+    }
+}
+
+impl fmt::Debug for ImmutableLazyFilesStruct {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ImmutableLazyFilesStruct")
+            .field("len", &self.fields.len())
+            .finish()
+    }
+}
+
+impl fmt::Display for ImmutableLazyFilesStruct {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt_files_struct(&self.fields, f)
+    }
+}
+
+#[starlark_value(type = "struct")]
+impl<'v> StarlarkValue<'v> for ImmutableLazyFilesStruct {
+    fn get_attr(&self, attribute: &str, heap: Heap<'v>) -> Option<Value<'v>> {
+        let idx = self
+            .fields
+            .binary_search_by(|(k, _)| java_string_compare(k, attribute))
+            .ok()?;
+        Some(materialize_files_list(&self.fields[idx].1, heap))
+    }
+
+    fn has_attr(&self, attribute: &str, _heap: Heap<'v>) -> bool {
+        self.fields
+            .binary_search_by(|(k, _)| java_string_compare(k, attribute))
+            .is_ok()
+    }
+
+    fn dir_attr(&self) -> Vec<String> {
+        self.fields.iter().map(|(k, _)| k.clone()).collect()
+    }
+
+    fn set_attr(&self, _attribute: &str, _new_value: Value<'v>) -> starlark::Result<()> {
+        Err(starlark::Error::new_other(anyhow::anyhow!(
+            "{} value does not support field assignment",
+            Self::TYPE
+        )))
+    }
+
+    fn get_attr_error_message(&self, attribute: &str) -> Option<String> {
+        Some(unknown_files_attr_message(&self.fields, attribute))
+    }
+
+    fn equals(&self, other: Value<'v>) -> starlark::Result<bool> {
+        if let Some(o) = other.downcast_ref::<ImmutableLazyFilesStruct>()
+            && std::ptr::eq(self, o)
+        {
+            return Ok(true);
+        }
+        files_struct_equals(&self.fields, other)
+    }
+
+    fn write_hash(&self, hasher: &mut StarlarkHasher) -> starlark::Result<()> {
+        write_files_struct_hash(&self.fields, hasher)
+    }
+
+    fn compare(&self, other: Value<'v>) -> starlark::Result<Ordering> {
+        Err(starlark::Error::new_other(anyhow::anyhow!(
+            "unsupported comparison: struct <=> {}",
+            other.get_type()
+        )))
+    }
+
+    fn add(&self, rhs: Value<'v>, heap: Heap<'v>) -> Option<starlark::Result<Value<'v>>> {
+        let lhs = self.to_starlark_info(heap);
+        let rhs = if let Some(r) = rhs.downcast_ref::<LazyFilesStruct<'v>>() {
+            r.to_starlark_info(heap)
+        } else if let Some(r) = rhs.downcast_ref::<ImmutableLazyFilesStruct>() {
+            r.to_starlark_info(heap)
+        } else {
+            rhs
+        };
+        Some(lhs.add(rhs, heap))
+    }
+
+    fn provide(&'v self, demand: &mut Demand<'_, 'v>) {
+        demand.provide_value(StructureMarker { native_info: false });
+        demand.provide_value(DeeplyImmutable);
+    }
+}
+
 /// Java `StarlarkAttributesCollection.Builder`.
 // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkAttributesCollection.java:179 StarlarkAttributesCollection.Builder
 pub struct StarlarkAttributesCollectionBuilder<'a, 'v> {
@@ -89,7 +481,7 @@ pub struct StarlarkAttributesCollectionBuilder<'a, 'v> {
     executable_builder: IndexMap<String, Value<'v>>,
     executable_runfiles_builder: IndexMap<Artifact, Arc<FilesToRunProvider>>,
     file_builder: IndexMap<String, Value<'v>>,
-    files_builder: IndexMap<String, Value<'v>>,
+    files_builder: IndexMap<String, NestedSet<Artifact>>,
     seen_executables: IndexSet<Artifact>,
     rule_variables_builder: IndexMap<String, String>,
 }
@@ -466,16 +858,8 @@ impl<'a, 'v> StarlarkAttributesCollectionBuilder<'a, 'v> {
 
         let files = PrerequisiteArtifacts::nested_set(self.prerequisites, a.get_name());
         // Java: files.isEmpty() ? StarlarkList.empty() : StarlarkList.lazyImmutable(files::toList)
-        // (both immutable; the lazy list is flattened here, with the same elements and order).
-        let files_value = alloc_immutable_list(
-            heap,
-            files
-                .to_list()
-                .iter()
-                .map(|f| heap.alloc(StarlarkFile::new(f.clone())))
-                .collect(),
-        );
-        self.files_builder.insert(skyname.clone(), files_value);
+        // Stored lazily in `LazyFilesStruct` and materialized on first `ctx.files.<attr>` access.
+        self.files_builder.insert(skyname.clone(), files);
 
         if a.is_executable() {
             // In a Starlark-defined rule, only LABEL type attributes (not LABEL_LIST) can have
@@ -559,12 +943,7 @@ impl<'a, 'v> StarlarkAttributesCollectionBuilder<'a, 'v> {
                 "No attribute '%s' in file. Make sure there is a label type attribute marked as \
                  'allow_single_file' with this name",
             ),
-            files_object: alloc_struct(
-                heap,
-                self.files_builder.into_iter().collect(),
-                "No attribute '%s' in files. Make sure there is a label or label_list type \
-                 attribute with this name",
-            ),
+            files_object: heap.alloc(LazyFilesStruct::new(self.files_builder)),
             executable_runfiles_map: Arc::new(self.executable_runfiles_builder),
             rule_class_name,
             rule_variables: self.rule_variables_builder,

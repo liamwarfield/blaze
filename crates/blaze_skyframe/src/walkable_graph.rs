@@ -41,6 +41,20 @@ pub trait WalkableGraph: Send + Sync {
     /// Returns the reverse dependencies of the nodes with the given keys (done nodes only).
     // Java: com/google/devtools/build/skyframe/WalkableGraph.java:93 WalkableGraph.getReverseDeps
     fn get_reverse_deps(&self, keys: &[SkyKey]) -> Vec<(SkyKey, Vec<SkyKey>)>;
+
+    /// Looks up the value and visits each direct dependency of `key` without cloning unwanted
+    /// dependency keys. Returns `None` if `key` is missing, not done, or in error.
+    fn visit_value_and_direct_deps(
+        &self,
+        key: &SkyKey,
+        visit_dep: &mut dyn FnMut(&SkyKey),
+    ) -> Option<SkyValue> {
+        let value = self.get_value(key)?;
+        for dep in self.get_direct_deps(key) {
+            visit_dep(&dep);
+        }
+        Some(value)
+    }
 }
 
 impl WalkableGraph for Evaluator {
@@ -102,6 +116,24 @@ impl WalkableGraph for Evaluator {
             key
         );
         state.entry.get_direct_deps()
+    }
+
+    fn visit_value_and_direct_deps(
+        &self,
+        key: &SkyKey,
+        visit_dep: &mut dyn FnMut(&SkyKey),
+    ) -> Option<SkyValue> {
+        let node = self.node(key)?;
+        let state = node.lock();
+        let value = state.snapshot.as_ref()?.value.clone()?;
+        check_state!(
+            state.entry.is_done(),
+            "Node {:?} (with key {:?}) isn't done yet.",
+            state.entry,
+            key
+        );
+        state.entry.for_each_direct_dep(visit_dep);
+        Some(value)
     }
 
     /// PORT: the reverse deps are the node entry's (`getReverseDepsForDoneEntry`): every node

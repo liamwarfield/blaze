@@ -28,7 +28,12 @@ pub type ResolvedToolchainsTable =
 
 /// `BuildConfigurationKey.create(CommonOptions.EMPTY_OPTIONS)`.
 pub fn empty_options_configuration_key() -> BuildConfigurationKey {
-    BuildConfigurationKey::create(Arc::new(EMPTY_OPTIONS.clone()))
+    static EMPTY_KEY: std::sync::LazyLock<BuildConfigurationKey> = std::sync::LazyLock::new(|| {
+        let opts = EMPTY_OPTIONS.clone();
+        let _ = opts.checksum();
+        BuildConfigurationKey::create(Arc::new(opts))
+    });
+    EMPTY_KEY.clone()
 }
 
 /// Details of platforms used during toolchain resolution.

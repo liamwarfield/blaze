@@ -7,7 +7,7 @@ use blaze_analysis::analysis_services::AnalysisServices;
 use blaze_analysis::config::config_conditions::ConfigConditions;
 use blaze_analysis::config::transitions::{
     ConfigurationTransition, PATCH_TRANSITION_KEY, RuleTransitionData,
-    create_rule_transition_with_trimming, patch_toolchain_tagged_trimming,
+    create_rule_transition_with_trimming, patch_toolchain_tagged_trimming_arc,
 };
 use blaze_analysis::configured_target_key::ConfiguredTargetKey;
 use blaze_analysis::configured_target_value::ConfiguredTargetValue;
@@ -620,13 +620,16 @@ fn apply_and_take_patch(
 /// auto-applied. This means toolchains don't inherit feature flags.
 // Java: com/google/devtools/build/lib/analysis/producers/RuleTransitionApplier.java:187 RuleTransitionApplier.computeToolchainConfigurationKey
 pub fn compute_toolchain_configuration_key(
-    build_options: &BuildOptions,
+    build_options: &Arc<BuildOptions>,
     services: &AnalysisServices,
     event_handler: &StoredEventHandler,
 ) -> BuildConfigurationKey {
-    let toolchain_options =
-        patch_toolchain_tagged_trimming(build_options, event_handler, &services.starlark_semantics);
-    BuildConfigurationKey::create(Arc::new(toolchain_options))
+    let toolchain_options = patch_toolchain_tagged_trimming_arc(
+        build_options,
+        event_handler,
+        &services.starlark_semantics,
+    );
+    BuildConfigurationKey::create(toolchain_options)
 }
 
 /// Java `targetAndConfiguration.getConfiguration()` of a resolved node.

@@ -4,7 +4,9 @@
 //! `PlatformMappingValue`), and the top-level configuration creation of `SkyframeExecutor`
 //! (`setBaselineConfiguration`, `createConfiguration`, `getConfiguration`).
 
+use parking_lot::RwLock;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
@@ -141,10 +143,6 @@ impl Key for PlatformMappingSkyKey {
 // Java: com/google/devtools/build/lib/skyframe/config/PlatformMappingValue.java:50 PlatformMappingValue
 /// Stores contents of a platforms/flags mapping file for transforming one `BuildOptions` into
 /// another.
-///
-/// PORT: skipped, incremental: Java memoizes `computeMapping` per input (`mappingCache`).
-// PORT: skipped, no mapping cache to clear (see above): PlatformMappingValue.clearMappingCache
-#[derive(Debug, PartialEq, Eq)]
 pub struct PlatformMappingValue {
     /// `ImmutableMap<Label, ParsedFlagsValue>` (insertion order).
     platforms_to_flags: IndexMap<Label, Arc<ParsedFlagsValue>>,
@@ -154,7 +152,30 @@ pub struct PlatformMappingValue {
     /// `ImmutableSet.of()` (no file). Java's `equals` compares the set; the classes themselves
     /// are the rule class provider's, the same in every value of a server.
     has_options_classes: bool,
+    /// Memoizes `compute_mapping` per input options checksum (Java `mappingCache`).
+    // Java: com/google/devtools/build/lib/skyframe/config/PlatformMappingValue.java:74 PlatformMappingValue.<init>
+    mapping_cache: RwLock<HashMap<String, BuildConfigurationKey>>,
 }
+
+impl fmt::Debug for PlatformMappingValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PlatformMappingValue")
+            .field("platforms_to_flags", &self.platforms_to_flags)
+            .field("flags_to_platforms", &self.flags_to_platforms)
+            .field("has_options_classes", &self.has_options_classes)
+            .finish()
+    }
+}
+
+impl PartialEq for PlatformMappingValue {
+    // Java: com/google/devtools/build/lib/skyframe/config/PlatformMappingValue.java:162 PlatformMappingValue.equals
+    fn eq(&self, other: &Self) -> bool {
+        self.platforms_to_flags == other.platforms_to_flags
+            && self.flags_to_platforms == other.flags_to_platforms
+            && self.has_options_classes == other.has_options_classes
+    }
+}
+impl Eq for PlatformMappingValue {}
 
 impl PlatformMappingValue {
     // Java: com/google/devtools/build/lib/skyframe/config/PlatformMappingValue.java:67 PlatformMappingValue.<init>
@@ -168,6 +189,7 @@ impl PlatformMappingValue {
             platforms_to_flags,
             flags_to_platforms,
             has_options_classes: true,
+            mapping_cache: RwLock::new(HashMap::new()),
         }
     }
 
@@ -179,6 +201,12 @@ impl PlatformMappingValue {
             has_options_classes: false,
             ..Self::new(IndexMap::new(), Vec::new())
         }
+    }
+
+    /// Clears the mapping cache to save memory.
+    // Java: com/google/devtools/build/lib/skyframe/config/PlatformMappingValue.java:113 PlatformMappingValue.clearMappingCache
+    pub fn clear_mapping_cache(&self) {
+        self.mapping_cache.write().clear();
     }
 
     // Java: com/google/devtools/build/lib/skyframe/config/PlatformMappingValue.java:102 PlatformMappingValue.map
@@ -194,20 +222,48 @@ impl PlatformMappingValue {
         &self,
         original_options: &BuildOptions,
     ) -> Result<BuildConfigurationKey, OptionsParsingException> {
-        self.compute_mapping(original_options)
+        let checksum = original_options.checksum();
+        if let Some(cached) = self.mapping_cache.read().get(checksum) {
+            return Ok(cached.clone());
+        }
+        let key = self.compute_mapping(original_options, None)?;
+        // Pre-populate checksum on the cached key so every hit reads OnceLock with zero work.
+        let _ = key.get_options_checksum();
+        let mut cache = self.mapping_cache.write();
+        Ok(cache.entry(checksum.to_owned()).or_insert(key).clone())
+    }
+
+    /// Same as [`Self::map`], reusing `original_options`'s `Arc` when no mapping modifies it.
+    // Java: com/google/devtools/build/lib/skyframe/config/PlatformMappingValue.java:102 PlatformMappingValue.map
+    pub fn map_arc(
+        &self,
+        original_options: &Arc<BuildOptions>,
+    ) -> Result<BuildConfigurationKey, OptionsParsingException> {
+        let checksum = original_options.checksum();
+        if let Some(cached) = self.mapping_cache.read().get(checksum) {
+            return Ok(cached.clone());
+        }
+        let key = self.compute_mapping(original_options, Some(original_options))?;
+        let _ = key.get_options_checksum();
+        let mut cache = self.mapping_cache.write();
+        Ok(cache.entry(checksum.to_owned()).or_insert(key).clone())
     }
 
     // Java: com/google/devtools/build/lib/skyframe/config/PlatformMappingValue.java:117 PlatformMappingValue.computeMapping
     fn compute_mapping(
         &self,
         original_options: &BuildOptions,
+        original_arc: Option<&Arc<BuildOptions>>,
     ) -> Result<BuildConfigurationKey, OptionsParsingException> {
+        let reuse_original = || {
+            original_arc
+                .map(Arc::clone)
+                .unwrap_or_else(|| Arc::new(original_options.clone()))
+        };
         if original_options.has_no_config() {
             // The empty configuration (produced by NoConfigTransition) is terminal: it'll never
             // change.
-            return Ok(BuildConfigurationKey::create(Arc::new(
-                original_options.clone(),
-            )));
+            return Ok(BuildConfigurationKey::create(reuse_original()));
         }
         let platform_options = original_options.get::<PlatformOptions>();
         blaze_util::check_argument!(
@@ -225,9 +281,7 @@ impl PlatformMappingValue {
                 // This can happen if the user has set the platform and any other flags that
                 // would normally be mapped from it on the command line instead of relying on
                 // the mapping.
-                return Ok(BuildConfigurationKey::create(Arc::new(
-                    original_options.clone(),
-                )));
+                return Ok(BuildConfigurationKey::create(reuse_original()));
             };
             return Ok(parsed_flags.merge_with(original_options));
         }
@@ -1471,5 +1525,42 @@ impl Hash for PlatformMappingValue {
             platform.hash(state);
             flags.hash(state);
         }
+    }
+}
+
+#[cfg(test)]
+mod mapping_cache_tests {
+    use super::*;
+
+    #[test]
+    fn platform_mapping_map_arc_caches_and_reuses_unmapped_arc() {
+        let mapping = PlatformMappingValue::empty();
+        // When `platforms` is set and not in the mapping, map_arc reuses the original Arc.
+        let mut po = PlatformOptions::default();
+        po.platforms = vec![Foreign(
+            Label::parse_canonical("//:my_platform").expect("label"),
+        )];
+        let options = Arc::new(BuildOptions::builder().add_fragment_options(&po).build());
+        let k1 = mapping.map_arc(&options).expect("map_arc");
+        let k2 = mapping.map_arc(&options).expect("map_arc cached");
+        assert!(Arc::ptr_eq(k1.get_options(), &options));
+        assert!(Arc::ptr_eq(k2.get_options(), &options));
+        assert_eq!(k1, k2);
+
+        // When `platforms` is empty, map_arc computes default platform once and caches the key.
+        let default_options = Arc::new(
+            BuildOptions::builder()
+                .add_fragment_options(&PlatformOptions::default())
+                .build(),
+        );
+        let d1 = mapping.map_arc(&default_options).expect("map_arc default");
+        let d2 = mapping
+            .map_arc(&default_options)
+            .expect("map_arc default cached");
+        assert!(Arc::ptr_eq(d1.get_options(), d2.get_options()));
+
+        mapping.clear_mapping_cache();
+        let k3 = mapping.map_arc(&options).expect("map_arc after clear");
+        assert!(Arc::ptr_eq(k3.get_options(), &options));
     }
 }

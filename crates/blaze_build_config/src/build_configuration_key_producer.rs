@@ -388,7 +388,7 @@ impl<'a, C: Clone + 'a> BuildConfigurationKeyProducer<'a, C> {
         let Some(platform_mapping_value) = self.platform_mapping_value.borrow().clone() else {
             return done(); // Error.
         };
-        match platform_mapping_value.map(&self.options) {
+        match platform_mapping_value.map_arc(&self.options) {
             Ok(key) => {
                 *self.post_platform_processed_options.borrow_mut() =
                     Some(key.get_options().clone());

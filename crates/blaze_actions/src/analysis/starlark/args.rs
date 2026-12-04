@@ -253,6 +253,11 @@ impl<V> ArgsState<V> {
     }
 }
 
+/// Distinct element type for memoizing directory artifacts per `Depset` node without colliding
+/// with `NestedSet<Artifact>` in `DepsetGen::sets`.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct CachedDirectoryArtifact(Artifact);
+
 impl<'v, V: ValueLike<'v>> ArgsState<V> {
     // Java: com/google/devtools/build/lib/analysis/starlark/Args.java:614 MutableArgs.getDirectoryArtifacts
     // PORT: Java moves the directories found in `potentialDirectoryArtifacts` into
@@ -264,11 +269,20 @@ impl<'v, V: ValueLike<'v>> ArgsState<V> {
             let Some(depset) = Depset::from_value(collection.to_value()) else {
                 continue;
             };
-            for object in depset.to_list().unwrap_or_default() {
-                if let Some(file) = object.downcast_ref::<StarlarkFile>() {
-                    if file.0.is_directory() {
-                        result.insert(file.0.clone());
-                    }
+            if depset.element_type() != "File" {
+                continue;
+            }
+            let dirs = depset
+                .to_nested_set_filtered_cached(&mut |object| {
+                    Ok(object
+                        .downcast_ref::<StarlarkFile>()
+                        .filter(|file| file.0.is_directory())
+                        .map(|file| CachedDirectoryArtifact(file.0.clone())))
+                })
+                .unwrap_or_else(|_| depset.order().empty_set());
+            if !dirs.is_empty() {
+                for dir in dirs.to_list().iter() {
+                    result.insert(dir.0.clone());
                 }
             }
         }
@@ -639,6 +653,7 @@ impl FrozenMutableArgs {
             &|v: Value| ArgValue::from_frozen_value(owner, v),
             &|f: &FrozenValue| owner.map(|_| *f),
             main_repo_mapping,
+            true,
         )
     }
 }
@@ -653,6 +668,7 @@ fn build_command_line<'v, V>(
     to_arg_value: &dyn Fn(Value<'v>) -> ArgValue,
     map_each: &dyn Fn(&V) -> OwnedFrozenValue,
     main_repo_mapping: Option<RepositoryMapping>,
+    cache_primitive_depsets: bool,
 ) -> CommandLineRef {
     let mut builder = starlark_custom_command_line::Builder::new(state.starlark_semantics.clone());
     for item in &state.items {
@@ -679,11 +695,26 @@ fn build_command_line<'v, V>(
                         element_type,
                     } => {
                         let d = Depset::from_value(to_value(depset)).expect("depset");
-                        let nested_set = d
-                            .to_nested_set(&mut |v: Value<'v>| -> starlark::Result<ArgValue> {
+                        // Primitive command-line element types convert without holding a
+                        // `FrozenHeapRef` (`ArgValue::Starlark`), so memoizing per depset node
+                        // preserves NestedSet DAG sharing (avoiding O(N^2) rebuilding and memory)
+                        // with zero risk of heap reference cycles.
+                        let nested_set = if cache_primitive_depsets
+                            && matches!(
+                                *element_type,
+                                "empty" | "string" | "File" | "Label" | "root" | "mapped_root"
+                            ) {
+                            d.to_nested_set_cached(
+                                &mut |v: Value<'v>| -> starlark::Result<ArgValue> {
+                                    Ok(to_arg_value(v))
+                                },
+                            )
+                        } else {
+                            d.to_nested_set(&mut |v: Value<'v>| -> starlark::Result<ArgValue> {
                                 Ok(to_arg_value(v))
                             })
-                            .expect("depset elements are hashable");
+                        }
+                        .expect("depset elements are hashable");
                         VectorArgBuilder::from_nested_set(nested_set, element_type)
                     }
                 };
@@ -737,6 +768,7 @@ fn args_debug_print<'v>(v: Value<'v>, eval: &mut starlark::eval::Evaluator<'v, '
             &|v: Value| ArgValue::from_frozen_value(&owner, v),
             &|f: &FrozenValue| owner.map(|_| *f),
             None,
+            true,
         )
     } else if let Some(a) = v.downcast_ref::<RegisteredArgs>() {
         a.build()
@@ -912,6 +944,7 @@ impl<'v> MutableArgs<'v> {
             },
             &|_: &Value<'v>| unreachable!("map_each functions were applied above"),
             main_repo_mapping,
+            false,
         )
     }
 

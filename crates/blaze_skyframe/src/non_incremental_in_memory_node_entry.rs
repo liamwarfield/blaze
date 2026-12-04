@@ -268,6 +268,10 @@ impl NonIncrementalInMemoryNodeEntry {
         self.unsupported()
     }
 
+    pub(crate) fn for_each_direct_dep(&self, _f: &mut dyn FnMut(&SkyKey)) {
+        self.unsupported()
+    }
+
     // Java: com/google/devtools/build/skyframe/NonIncrementalInMemoryNodeEntry.java:190 NonIncrementalInMemoryNodeEntry.getAllDirectDepsForIncompleteNode
     pub(crate) fn get_all_direct_deps_for_incomplete_node(&mut self) -> IndexSet<SkyKey> {
         self.unsupported()

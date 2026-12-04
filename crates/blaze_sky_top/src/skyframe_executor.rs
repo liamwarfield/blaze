@@ -1004,13 +1004,10 @@ impl SkyframeExecutor {
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2421 SkyframeExecutor.collectPackageRoots
     pub fn get_package_roots(&self) -> IndexMap<PackageIdentifier, blaze_vfs::Root> {
         let mut roots: Vec<(PackageIdentifier, blaze_vfs::Root)> = Vec::new();
-        for key in self.evaluator.get_all_keys_for_testing() {
-            if key.function_name() != PackageKey::FUNCTION {
-                continue;
-            }
-            let Some(value) = self.evaluator.get_existing_value(&key) else {
-                continue;
-            };
+        for (_key, value) in self
+            .evaluator
+            .get_done_values_of_function(PackageKey::FUNCTION)
+        {
             let Ok(value) = value.downcast::<PackageValue>() else {
                 continue;
             };

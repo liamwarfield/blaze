@@ -200,7 +200,7 @@ pub fn find_and_store_artifact_conflicts(
     )?;
 
     let actions_with_artifact_prefix_conflict =
-        find_artifact_prefix_conflicts(&action_graph, &artifacts);
+        find_artifact_prefix_conflicts_owned(&action_graph, artifacts);
     for (action, exception) in actions_with_artifact_prefix_conflict.entries() {
         temporary_bad_action_map.put(action, exception.clone());
     }
@@ -287,15 +287,29 @@ pub fn find_artifact_prefix_conflicts(
     action_graph: &MapBasedActionGraph<'_>,
     artifacts: &[Artifact],
 ) -> ActionConflicts {
-    // No actions in graph -- currently happens only in tests. Special-cased because .next() call
-    // below is unconditional.
     if artifacts.is_empty() {
         return ActionConflicts::new();
     }
+    find_artifact_prefix_conflicts_owned(action_graph, artifacts.to_vec())
+}
 
-    let mut artifact_array: Vec<Artifact> = artifacts.to_vec();
+fn find_artifact_prefix_conflicts_owned(
+    action_graph: &MapBasedActionGraph<'_>,
+    mut artifact_array: Vec<Artifact>,
+) -> ActionConflicts {
+    // No actions in graph -- currently happens only in tests. Special-cased because .next() call
+    // below is unconditional.
+    if artifact_array.is_empty() {
+        return ActionConflicts::new();
+    }
+
     // Arrays.parallelSort: a stable sort.
-    artifact_array.sort_by(exec_path_prefix_comparator);
+    if artifact_array.len() > 4096 {
+        use rayon::slice::ParallelSliceMut;
+        artifact_array.par_sort_by(exec_path_prefix_comparator);
+    } else {
+        artifact_array.sort_by(exec_path_prefix_comparator);
+    }
 
     // Keep deterministic ordering of bad actions.
     let mut bad_actions = ActionConflicts::new();

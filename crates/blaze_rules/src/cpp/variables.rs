@@ -69,7 +69,7 @@ pub fn to_variable_object<'v>(v: Value<'v>, heap: Heap<'v>) -> starlark::Result<
         return iterable(items.into_iter(), heap);
     }
     if let Some(d) = Depset::from_value(v) {
-        let set = d.to_nested_set(&mut |e: Value<'v>| to_variable_object(e, heap))?;
+        let set = d.to_nested_set_cached(&mut |e: Value<'v>| to_variable_object(e, heap))?;
         return Ok(VariableObject::NestedSet(set));
     }
     if let Some(s) = StarlarkInfo::from_value(v) {

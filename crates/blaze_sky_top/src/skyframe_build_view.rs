@@ -854,7 +854,7 @@ fn collect_action_lookup_values_in_build(
         "skyframeExecutor.collectActionLookupValuesInBuild",
     );
     let mut alv_traversal = ActionLookupValuesTraversal::default();
-    let mut seen: IndexSet<SkyKey> = IndexSet::new();
+    let mut seen: HashSet<SkyKey> = HashSet::new();
     // The pending subtasks of each key being visited (`invokeAll(subtasks)`), innermost last.
     let mut stack: Vec<std::vec::IntoIter<SkyKey>> = Vec::new();
     let mut roots: Vec<SkyKey> = Vec::new();
@@ -875,31 +875,37 @@ fn collect_action_lookup_values_in_build(
             continue;
         };
         // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4327 VisitActionLookupKey.compute
-        let Some(value) = walkable_graph.get_value(&key) else {
+        let mut subtasks: Vec<SkyKey> = Vec::new();
+        let Some(value) = walkable_graph.visit_value_and_direct_deps(&key, &mut |dep| {
+            // Besides PlatformFunction, the subgraph of dependencies of ActionLookupKeys never has
+            // a non-ActionLookupKey depending on an ActionLookupKey. So we can skip any other
+            // non-ActionLookupKeys in the traversal as an optimization.
+            if let Some(platform_key) = dep.downcast::<PlatformValueKey>() {
+                let mapped = SkyKey::new(PlatformFunction::configured_target_dep(
+                    &platform_key.platform_label,
+                ));
+                if !seen.contains(&mapped) {
+                    seen.insert(mapped.clone());
+                    subtasks.push(mapped);
+                }
+                return;
+            }
+            if !is_action_lookup_key(dep) {
+                return;
+            }
+            if !seen.contains(dep) {
+                let owned = dep.clone();
+                seen.insert(owned.clone());
+                subtasks.push(owned);
+            }
+        }) else {
             // The value failed to evaluate.
             continue;
         };
         alv_traversal.accumulate_key(&key, value);
-
-        let mut subtasks: Vec<SkyKey> = Vec::new();
-        for dep in walkable_graph.get_direct_deps(&key) {
-            // Besides PlatformFunction, the subgraph of dependencies of ActionLookupKeys never has
-            // a non-ActionLookupKey depending on an ActionLookupKey. So we can skip any other
-            // non-ActionLookupKeys in the traversal as an optimization.
-            let dep = match dep.downcast::<PlatformValueKey>() {
-                Some(platform_key) => SkyKey::new(PlatformFunction::configured_target_dep(
-                    &platform_key.platform_label,
-                )),
-                None => dep,
-            };
-            if !is_action_lookup_key(&dep) {
-                continue;
-            }
-            if seen.insert(dep.clone()) {
-                subtasks.push(dep);
-            }
+        if !subtasks.is_empty() {
+            stack.push(subtasks.into_iter());
         }
-        stack.push(subtasks.into_iter());
     }
     alv_traversal
 }
@@ -919,11 +925,9 @@ fn collect_action_lookup_values_in_build(
 // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:1481 ActionLookupValueProgressReceiver.evaluated
 pub fn get_evaluated_counts(evaluator: &Evaluator, time_in_ms: i64) -> AnalysisPhaseCompleteStats {
     let mut counts = EvaluatedCounts::default();
-    for key in evaluator.get_all_keys_for_testing() {
-        if let Some(value) = evaluator.get_existing_value(&key) {
-            counts.accumulate(&key, &value);
-        }
-    }
+    evaluator.for_each_done_value(|key, value| {
+        counts.accumulate(key, value);
+    });
     counts.to_stats(time_in_ms)
 }
 
@@ -961,9 +965,17 @@ impl EvaluatedCounts {
     /// Counts one node evaluated with a new value.
     // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:1481 ActionLookupValueProgressReceiver.evaluated
     pub fn accumulate(&mut self, key: &SkyKey, value: &SkyValue) {
+        let fname = key.function_name();
+        if fname != <PackageKey as Key>::FUNCTION
+            && fname != <ConfiguredTargetKey as Key>::FUNCTION
+            && fname != ASPECT
+            && fname != TOP_LEVEL_ASPECTS
+            && fname != <blaze_analysis::analysis_services::WorkspaceStatusKey as Key>::FUNCTION
+            && fname != <blaze_sky_exec::action_template_expansion_value::ActionTemplateExpansionKey as Key>::FUNCTION
+        {
+            return;
+        }
         let value = value.clone();
-        let mut action_count_by_mnemonic = self.action_count_by_mnemonic.lock();
-        let action_count_by_mnemonic = &mut *action_count_by_mnemonic;
         if key.downcast::<PackageKey>().is_some() {
             // Java: com/google/devtools/build/lib/skyframe/PackageFunction.java:624 PackageFunction.compute
             if let Ok(value) = value.downcast::<PackageValue>()
@@ -973,6 +985,8 @@ impl EvaluatedCounts {
             }
             return;
         }
+        let mut action_count_by_mnemonic = self.action_count_by_mnemonic.lock();
+        let action_count_by_mnemonic = &mut *action_count_by_mnemonic;
         if key.function_name()
             == <blaze_analysis::analysis_services::WorkspaceStatusKey as Key>::FUNCTION
         {

@@ -706,8 +706,8 @@ impl BuildOptions {
                 "0".repeat(64) // Make empty build options easy to distinguish.
             } else {
                 let mut fingerprint = Fingerprint::new();
-                for options in self.fragment_options_map.values() {
-                    fingerprint.add_string(&self.cache_key_of(options.as_ref()));
+                for (class, options) in &self.fragment_options_map {
+                    fingerprint.add_string(&Self::cache_key_of(*class, options.as_ref()));
                 }
                 fingerprint.add_string(&starlark_map_to_cache_key(&self.starlark_options_map));
                 fingerprint.add_string(&map_to_cache_key(&scopes_as_values(&self.scopes)));
@@ -719,12 +719,7 @@ impl BuildOptions {
     /// `options.cacheKey()` with the Java class name (Rust options classes only know their Rust
     /// struct name).
     // Java: com/google/devtools/common/options/OptionsBase.java:90 OptionsBase.cacheKey
-    fn cache_key_of(&self, options: &dyn OptionsBase) -> String {
-        let class = self
-            .fragment_options_map
-            .keys()
-            .find(|c| c.options_class() == options.options_class())
-            .expect("registered class");
+    fn cache_key_of(class: FragmentOptionsClass, options: &dyn OptionsBase) -> String {
         format!(
             "{}{{{}}}",
             class.get_name(),

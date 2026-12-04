@@ -17,7 +17,7 @@ use blaze_packages::types::{AttrValue, Type};
 use blaze_skyframe::{FunctionHermeticity, Key, SkyFunctionName};
 use blaze_starlark::StarlarkSemantics;
 use indexmap::{IndexMap, IndexSet};
-use parking_lot::Mutex;
+use parking_lot::RwLock;
 
 use crate::config::transitions::{ConfigurationTransition, StarlarkTransition, restrict};
 
@@ -639,9 +639,9 @@ fn unalias(options: BuildOptions, alias_to_actual: &IndexMap<Label, Label>) -> B
 // Java: com/google/devtools/build/lib/analysis/config/StarlarkTransitionCache.java:49 StarlarkTransitionCache
 #[derive(Default)]
 pub struct StarlarkTransitionCache {
-    cache: Mutex<HashMap<CacheKey, CacheValue>>,
+    cache: RwLock<HashMap<CacheKey, CacheValue>>,
     /// Cache of the set of Starlark build settings referenced by a transition.
-    starlark_build_settings_cache: Mutex<HashMap<String, IndexSet<Label>>>,
+    starlark_build_settings_cache: RwLock<HashMap<String, IndexSet<Label>>>,
 }
 
 // Java: com/google/devtools/build/lib/analysis/config/StarlarkTransitionCache.java:198 StarlarkTransitionCache.Key.<init>
@@ -660,7 +660,7 @@ struct CacheKey {
 // Java: com/google/devtools/build/lib/analysis/config/StarlarkTransitionCache.java:244 StarlarkTransitionCache.Value.<init>
 #[derive(Clone)]
 struct CacheValue {
-    result: IndexMap<String, BuildOptions>,
+    result: IndexMap<String, Arc<BuildOptions>>,
     /// Non-error events (`print()` output) of a successful transition.
     non_error_events: Option<Vec<Event>>,
 }
@@ -690,7 +690,7 @@ impl StarlarkTransitionCache {
         flags_aliases: &IndexMap<String, Label>,
     ) -> IndexSet<Label> {
         let cache_key = root.cache_key();
-        if let Some(cached_value) = self.starlark_build_settings_cache.lock().get(&cache_key) {
+        if let Some(cached_value) = self.starlark_build_settings_cache.read().get(&cache_key) {
             return cached_value.clone();
         }
 
@@ -704,7 +704,7 @@ impl StarlarkTransitionCache {
         });
 
         self.starlark_build_settings_cache
-            .lock()
+            .write()
             .insert(cache_key, key_builder.clone());
         key_builder
     }
@@ -755,22 +755,23 @@ impl StarlarkTransitionCache {
         }
     }
 
-    /// Applies a Starlark transition, possibly returning a cached result.
+    /// Applies a Starlark transition, possibly returning a cached result with shared
+    /// `Arc<BuildOptions>` values (preserving cached option checksums).
     // Java: com/google/devtools/build/lib/analysis/config/StarlarkTransitionCache.java:137 StarlarkTransitionCache.computeIfAbsent
-    pub fn compute_if_absent(
+    pub fn compute_if_absent_arc(
         &self,
         from_options: &BuildOptions,
         transition: &ConfigurationTransition,
         details: &StarlarkBuildSettingsDetailsValue,
         event_handler: &dyn ExtendedEventHandler,
         semantics: &Arc<StarlarkSemantics>,
-    ) -> Result<IndexMap<String, BuildOptions>, TransitionException> {
+    ) -> Result<IndexMap<String, Arc<BuildOptions>>, TransitionException> {
         let cache_key = CacheKey {
             transition: transition.cache_key(),
             from_options: from_options.checksum().to_owned(),
             details: format!("{details:?}"),
         };
-        let cached_result = self.cache.lock().get(&cache_key).cloned();
+        let cached_result = self.cache.read().get(&cache_key).cloned();
         if let Some(cached_result) = cached_result {
             if let Some(events) = &cached_result.non_error_events {
                 Event::replay_events_on(event_handler, events);
@@ -802,6 +803,13 @@ impl StarlarkTransitionCache {
             ));
         }
         let result = validate(transition, details, &flags_aliases, result)?;
+        let result: IndexMap<String, Arc<BuildOptions>> = result
+            .into_iter()
+            .map(|(k, opts)| {
+                let _ = opts.checksum();
+                (k, Arc::new(opts))
+            })
+            .collect();
         // If the transition errored (like bad Starlark code), this method already exited with an
         // exception so the results won't go into the cache. We still want to collect non-error
         // events like print() output.
@@ -810,20 +818,35 @@ impl StarlarkTransitionCache {
         } else {
             None
         };
-        self.cache.lock().insert(
-            cache_key,
-            CacheValue {
-                result: result.clone(),
-                non_error_events,
-            },
-        );
-        Ok(result)
+        let mut cache = self.cache.write();
+        let entry = cache.entry(cache_key).or_insert_with(|| CacheValue {
+            result: result.clone(),
+            non_error_events,
+        });
+        Ok(entry.result.clone())
+    }
+
+    /// Applies a Starlark transition, possibly returning a cached result.
+    // Java: com/google/devtools/build/lib/analysis/config/StarlarkTransitionCache.java:137 StarlarkTransitionCache.computeIfAbsent
+    pub fn compute_if_absent(
+        &self,
+        from_options: &BuildOptions,
+        transition: &ConfigurationTransition,
+        details: &StarlarkBuildSettingsDetailsValue,
+        event_handler: &dyn ExtendedEventHandler,
+        semantics: &Arc<StarlarkSemantics>,
+    ) -> Result<IndexMap<String, BuildOptions>, TransitionException> {
+        Ok(self
+            .compute_if_absent_arc(from_options, transition, details, event_handler, semantics)?
+            .into_iter()
+            .map(|(k, v)| (k, (*v).clone()))
+            .collect())
     }
 
     // Java: com/google/devtools/build/lib/analysis/config/StarlarkTransitionCache.java:187 StarlarkTransitionCache.clear
     pub fn clear(&self) {
-        self.cache.lock().clear();
-        self.starlark_build_settings_cache.lock().clear();
+        self.cache.write().clear();
+        self.starlark_build_settings_cache.write().clear();
     }
 }
 

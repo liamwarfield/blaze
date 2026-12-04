@@ -4,9 +4,11 @@
 //! SyntaxError.java (toString, Exception.getMessage), net/starlark/java/eval/EvalException.java
 //! (getMessageWithStack, formatCallStack).
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fmt;
 
-use starlark::codemap::FileSpan;
+use starlark::codemap::{CodeMapId, FileSpan, Span};
 use starlark::syntax::AstModule;
 use starlark::syntax::Dialect;
 use starlark::syntax::ast::BinOp;
@@ -51,11 +53,17 @@ impl Location {
         // starlark-rust's span of an expression excludes the parentheses around an operand
         // (`[1] + (1,)` ends before the `)`, `(1, 2)[2]` starts after the `(`): extend the text
         // over them so that it parses alone.
-        let (text, start) = match operator_offset(text) {
-            Some(_) => (text, start),
-            None => balanced_text(span).unwrap_or((text, start)),
+        let (text, start, off) = match cached_operator_offset(span.file.id(), span.span, text) {
+            Some(off) => (text, start, Some(off)),
+            None => match balanced_text(span) {
+                Some((btext, bstart)) => {
+                    let off = operator_offset(btext);
+                    (btext, bstart, off)
+                }
+                None => (text, start, None),
+            },
         };
-        match operator_offset(text) {
+        match off {
             Some(off) => {
                 let before = &text[..off];
                 let newlines = before.matches('\n').count();
@@ -72,6 +80,45 @@ impl Location {
             None => start,
         }
     }
+}
+
+struct CachedOperatorOffset {
+    text: String,
+    offset: Option<usize>,
+}
+
+const OPERATOR_OFFSET_CACHE_MAX: usize = 4096;
+
+thread_local! {
+    static OPERATOR_OFFSET_CACHE: RefCell<HashMap<(CodeMapId, Span), CachedOperatorOffset>> =
+        RefCell::new(HashMap::new());
+}
+
+fn cached_operator_offset(file_id: CodeMapId, span: Span, text: &str) -> Option<usize> {
+    if let Some(hit) = OPERATOR_OFFSET_CACHE.with(|cache| {
+        cache
+            .borrow()
+            .get(&(file_id, span))
+            .filter(|entry| entry.text == text)
+            .map(|entry| entry.offset)
+    }) {
+        return hit;
+    }
+    let offset = operator_offset(text);
+    OPERATOR_OFFSET_CACHE.with(|cache| {
+        let mut map = cache.borrow_mut();
+        if map.len() >= OPERATOR_OFFSET_CACHE_MAX {
+            map.clear();
+        }
+        map.insert(
+            (file_id, span),
+            CachedOperatorOffset {
+                text: text.to_owned(),
+                offset,
+            },
+        );
+    });
+    offset
 }
 
 impl fmt::Display for Location {

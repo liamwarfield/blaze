@@ -1200,6 +1200,7 @@ dependencies = [
  "indexmap",
  "once_cell",
  "parking_lot",
+ "rayon",
  "serde_json",
  "starlark",
  "starlark_derive",

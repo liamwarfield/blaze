@@ -245,6 +245,12 @@ impl NodeEntry for InMemoryNodeEntry {
     }
 }
 
+impl InMemoryNodeEntry {
+    pub(crate) fn for_each_direct_dep(&self, f: &mut dyn FnMut(&SkyKey)) {
+        dispatch!(self, e => e.for_each_direct_dep(f))
+    }
+}
+
 impl fmt::Debug for InMemoryNodeEntry {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         dispatch!(self, e => fmt::Debug::fmt(e, f))

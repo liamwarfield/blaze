@@ -250,6 +250,11 @@ impl<'v, V: ValueLike<'v>> DepsetGen<V> {
         matches!(self.children, DepsetChildren::Empty)
     }
 
+    // Java: com/google/devtools/build/lib/collect/nestedset/NestedSet.java:361 NestedSet.isSingleton
+    pub fn is_singleton(&self) -> bool {
+        matches!(self.children, DepsetChildren::Leaf(_))
+    }
+
     /// Java `Depset.getElementType().toString()`: "empty" or the element type name.
     // Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:292 Depset.getElementType
     // Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:441 Depset.ElementType.toString
@@ -262,6 +267,17 @@ impl<'v, V: ValueLike<'v>> DepsetGen<V> {
     /// Java `NestedSet.getApproxDepth`.
     pub fn approx_depth(&self) -> i32 {
         self.depth
+    }
+
+    /// Identity of the array this node's children resolve to, without allocating a `Vec`.
+    fn array_id(&self) -> Option<usize> {
+        match &self.children {
+            DepsetChildren::Array(_) => Some(self as *const Self as usize),
+            DepsetChildren::Shared(owner) => {
+                Depset::from_value(owner.to_value()).and_then(|d| d.array_id())
+            }
+            _ => None,
+        }
     }
 
     /// The array this node's children resolve to, with the identity of its owner, if any.
@@ -492,6 +508,64 @@ impl<'v, V: ValueLike<'v>> DepsetGen<V> {
         }
         Ok(self.sets.put(b.build()))
     }
+
+    /// Like [`DepsetGen::to_nested_set_cached`], keeping only elements for which `f` returns
+    /// `Some(e)` and memoizing the filtered `NestedSet<E>` per depset node.
+    pub fn to_nested_set_filtered_cached<
+        E: Clone + Eq + std::hash::Hash + Send + Sync + 'static,
+    >(
+        &self,
+        f: &mut dyn FnMut(Value<'v>) -> starlark::Result<Option<E>>,
+    ) -> starlark::Result<NestedSet<E>> {
+        if let Some(s) = self.sets.get::<E>() {
+            return Ok(s);
+        }
+        let mut b = NestedSetBuilder::new_builder(self.order);
+        match &self.children {
+            DepsetChildren::Empty => {}
+            DepsetChildren::Leaf(v) => {
+                if let Some(e) = f(v.to_value())? {
+                    b.add(e);
+                }
+            }
+            DepsetChildren::Shared(owner) => {
+                let owner_set = Depset::from_value(owner.to_value())
+                    .unwrap()
+                    .to_nested_set_filtered_cached(f)?;
+                if !owner_set.is_empty() {
+                    b.add_transitive(&owner_set);
+                }
+            }
+            DepsetChildren::Array(_) => {
+                let (_, array) = self.array().unwrap();
+                let mut parts = Vec::with_capacity(array.len());
+                for c in array {
+                    match c {
+                        ChildRef::Leaf(e) => {
+                            if let Some(v) = f(e)? {
+                                parts.push(NestedSetBuilder::create(self.order, [v]));
+                            }
+                        }
+                        ChildRef::Array(d) => {
+                            let sub = Depset::from_value(d)
+                                .unwrap()
+                                .to_nested_set_filtered_cached(f)?;
+                            if !sub.is_empty() {
+                                parts.push(sub);
+                            }
+                        }
+                    }
+                }
+                if self.order == Order::LINK_ORDER {
+                    parts.reverse();
+                }
+                for p in &parts {
+                    b.add_transitive(p);
+                }
+            }
+        }
+        Ok(self.sets.put(b.build()))
+    }
 }
 
 // Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:318 Depset.repr
@@ -536,8 +610,8 @@ where
         let Some(o) = Depset::from_value(other) else {
             return Ok(false);
         };
-        Ok(match (self.array(), o.array()) {
-            (Some((a, _)), Some((b, _))) => a == b,
+        Ok(match (self.array_id(), o.array_id()) {
+            (Some(a), Some(b)) => a == b,
             _ => std::ptr::eq(
                 self as *const Self as *const u8,
                 o as *const Depset as *const u8,
@@ -548,10 +622,7 @@ where
     // Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:553 Depset.hashCode
     fn write_hash(&self, hasher: &mut starlark_map::StarlarkHasher) -> starlark::Result<()> {
         use std::hash::Hash;
-        let id = self
-            .array()
-            .map(|a| a.0)
-            .unwrap_or(self as *const Self as usize);
+        let id = self.array_id().unwrap_or(self as *const Self as usize);
         id.hash(hasher);
         Ok(())
     }
@@ -659,7 +730,7 @@ impl<'v> Depset<'v> {
             items.insert_hashed(x.get_hashed()?);
         }
         // NestedSetBuilder.addTransitive: deduplicated by identity; LINK_ORDER reverses.
-        let mut trans: Vec<&'v Depset<'v>> = Vec::new();
+        let mut trans: Vec<(Value<'v>, &'v Depset<'v>)> = Vec::new();
         let mut seen: HashSet<usize> = HashSet::new();
         for x in transitive {
             let d = Depset::from_value(*x).ok_or_else(|| {
@@ -681,80 +752,61 @@ impl<'v> Depset<'v> {
             }
             // Java: DefaultNestedSetBuilder keys a LinkedHashSet by NestedSet equality (identity
             // of the children array); LinkOrderNestedSetBuilder keeps a list.
-            let id = d
-                .array()
-                .map(|a| a.0)
-                .unwrap_or(d as *const Depset as usize);
+            let id = d.array_id().unwrap_or(d as *const Depset as usize);
             if order == Order::LINK_ORDER || seen.insert(id) {
-                trans.push(d);
+                trans.push((*x, d));
             }
         }
         if order == Order::LINK_ORDER && trans.len() > 1 {
             // Java: LinkOrderNestedSetBuilder.getTransitive — reversed, then deduplicated.
             let mut out = Vec::new();
             let mut seen = HashSet::new();
-            for d in trans.iter().rev() {
-                let id = d
-                    .array()
-                    .map(|a| a.0)
-                    .unwrap_or(*d as *const Depset as usize);
+            for &(v, d) in trans.iter().rev() {
+                let id = d.array_id().unwrap_or(d as *const Depset as usize);
                 if seen.insert(id) {
-                    out.push(*d);
+                    out.push((v, d));
                 }
             }
             trans = out;
         }
-        let direct: Vec<Value<'v>> = items.into_iter().collect();
-        if direct.is_empty() && trans.is_empty() {
+        if items.is_empty() && trans.is_empty() {
             return Ok(empty_depset(order, eval));
         }
 
         // NestedSetBuilder.build: reuse a single transitive set.
-        if trans.len() == 1 && direct.len() <= 1 {
-            let c = trans[0];
+        if trans.len() == 1 && items.len() <= 1 {
+            let (val, c) = trans[0];
             if c.order() == order
-                && (direct.is_empty()
+                && (items.is_empty()
                     || c.single_leaf()
-                        .is_some_and(|l| l.equals(direct[0]).unwrap_or(false)))
+                        .is_some_and(|l| l.equals(*items.iter().next().unwrap()).unwrap_or(false)))
             {
-                return Ok(transitive
-                    .iter()
-                    .find(|v| Depset::from_value(**v).is_some_and(|d| std::ptr::eq(d, c)))
-                    .copied()
-                    .unwrap());
+                return Ok(val);
             }
         }
 
         // NestedSet.<init>(order, direct, transitive)
         let direct_order: Vec<Value<'v>> = if order == Order::LINK_ORDER {
-            direct.iter().rev().copied().collect()
+            items.iter().rev().copied().collect()
         } else {
-            direct.clone()
+            items.iter().copied().collect()
         };
         let preorder = order == Order::NAIVE_LINK_ORDER;
-        let contains_direct = |v: Value<'v>| direct.iter().any(|d| d.equals(v).unwrap_or(false));
         enum Already<'v> {
             Nothing,
             Direct,
-            Hoisted(Vec<Value<'v>>),
+            Hoisted(SmallSet<Value<'v>>),
         }
         let mut already = Already::Nothing;
         let mut children: Vec<DepsetChild<Value<'v>>> = Vec::new();
         let mut approx_depth = 0;
-        // The values of transitive depsets, to refer to their arrays.
-        let value_of = |d: &'v Depset<'v>| -> Value<'v> {
-            *transitive
-                .iter()
-                .find(|v| Depset::from_value(**v).is_some_and(|x| std::ptr::eq(x, d)))
-                .unwrap()
-        };
         for pass in 0..=1 {
-            if (pass == 0) == preorder && !direct.is_empty() {
+            if (pass == 0) == preorder && !items.is_empty() {
                 for m in &direct_order {
                     let contained = match &already {
                         Already::Nothing => false,
-                        Already::Direct => contains_direct(*m),
-                        Already::Hoisted(h) => h.iter().any(|x| x.equals(*m).unwrap_or(false)),
+                        Already::Direct => items.contains_hashed(m.get_hashed()?.as_ref()),
+                        Already::Hoisted(h) => h.contains_hashed(m.get_hashed()?.as_ref()),
                     };
                     if !contained {
                         children.push(DepsetChild::Leaf(*m));
@@ -763,24 +815,24 @@ impl<'v> Depset<'v> {
                 }
                 already = Already::Direct;
             } else if (pass == 1) == preorder && !trans.is_empty() {
-                let mut hoisted: Option<Vec<Value<'v>>> = None;
-                for d in &trans {
+                let mut hoisted: Option<SmallSet<Value<'v>>> = None;
+                for &(val, d) in &trans {
                     approx_depth = approx_depth.max(1 + d.approx_depth());
                     match &d.children {
-                        DepsetChildren::Array(_) => children.push(DepsetChild::Array(value_of(d))),
+                        DepsetChildren::Array(_) => children.push(DepsetChild::Array(val)),
                         DepsetChildren::Shared(owner) => children.push(DepsetChild::Array(*owner)),
                         DepsetChildren::Leaf(c) => {
+                            let hashed_c = c.get_hashed()?;
                             let contained = match &already {
                                 Already::Nothing => false,
-                                Already::Direct => contains_direct(*c),
-                                Already::Hoisted(h) => {
-                                    h.iter().any(|x| x.equals(*c).unwrap_or(false))
-                                }
+                                Already::Direct => items.contains_hashed(hashed_c.as_ref()),
+                                Already::Hoisted(h) => h.contains_hashed(hashed_c.as_ref()),
                             };
-                            let h = hoisted.get_or_insert_with(Vec::new);
-                            if !contained && !h.iter().any(|x| x.equals(*c).unwrap_or(false)) {
-                                h.push(*c);
-                                children.push(DepsetChild::Leaf(*c));
+                            if !contained {
+                                let h = hoisted.get_or_insert_with(SmallSet::new);
+                                if h.insert_hashed(hashed_c) {
+                                    children.push(DepsetChild::Leaf(*c));
+                                }
                             }
                         }
                         DepsetChildren::Empty => unreachable!("empty transitive sets are skipped"),

@@ -445,6 +445,45 @@ impl InMemoryGraphImpl {
             .collect()
     }
 
+    /// Done values for keys whose `function_name()` equals `function`, without cloning
+    /// unrelated keys from the graph.
+    pub(crate) fn get_done_values_of_function(
+        &self,
+        function: crate::SkyFunctionName,
+    ) -> Vec<(SkyKey, SkyValue)> {
+        let mut out = Vec::new();
+        for s in self.shards.iter() {
+            let matching: Vec<(SkyKey, Arc<Node>)> = {
+                let guard = s.lock();
+                guard
+                    .iter()
+                    .filter(|(k, _)| k.function_name() == function)
+                    .map(|(k, n)| (k.clone(), n.clone()))
+                    .collect()
+            };
+            for (k, n) in matching {
+                if let Some(v) = n.snapshot().and_then(|d| d.value.clone()) {
+                    out.push((k, v));
+                }
+            }
+        }
+        out
+    }
+
+    /// Visits every committed done node that has a value without cloning keys.
+    /// The callback must not re-enter the graph.
+    pub(crate) fn for_each_done_value(&self, mut f: impl FnMut(&SkyKey, &SkyValue)) {
+        for s in self.shards.iter() {
+            let guard = s.lock();
+            for (k, n) in guard.iter() {
+                let state = n.state.lock();
+                if let Some(v) = state.snapshot.as_ref().and_then(|d| d.value.as_ref()) {
+                    f(k, v);
+                }
+            }
+        }
+    }
+
     /// Returns the value of every node: the done value, or the last built value of a dirty node
     /// (`toValue`); nodes without one are left out.
     // Java: com/google/devtools/build/skyframe/InMemoryGraphImpl.java:248 InMemoryGraphImpl.getValues

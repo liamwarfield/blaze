@@ -160,14 +160,21 @@ impl Drop for ThreadExit<'_, '_> {
     }
 }
 
+enum WaitKeys {
+    One(SkyKey),
+    Many(HashSet<SkyKey>),
+}
+
 #[derive(Default)]
 struct WaitGraph {
     /// Keys each thread is computing, outermost first.
     stacks: HashMap<ThreadId, Vec<SkyKey>>,
+    /// Reverse index of `stacks`: each key currently on a thread's stack -> `(owner, index)`.
+    key_owners: HashMap<SkyKey, (ThreadId, usize)>,
     /// Waits of each thread, innermost last. `(frames, keys)`: the wait was made while the
     /// thread's stack had `frames` entries, so it blocks the keys at stack index `< frames`
     /// (the frame that waited and its ancestors), not frames pushed later.
-    waiting: HashMap<ThreadId, Vec<(usize, Vec<SkyKey>)>>,
+    waiting: HashMap<ThreadId, Vec<(usize, WaitKeys)>>,
 }
 
 /// Keeps track of nested set visitation and warnings for purposes of deduplication.
@@ -284,11 +291,15 @@ pub struct EvaluationContext {
 
 impl Default for EvaluationContext {
     fn default() -> Self {
+        static DEFAULT_PARALLELISM: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        let parallelism = *DEFAULT_PARALLELISM.get_or_init(|| {
+            std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(4)
+        });
         EvaluationContext {
             keep_going: false,
-            parallelism: std::thread::available_parallelism()
-                .map(|n| n.get())
-                .unwrap_or(4),
+            parallelism,
             event_handler: Arc::new(NoopEventHandler),
             store_exact_cycles: true,
             detect_cycles: true,
@@ -1194,6 +1205,21 @@ impl Evaluator {
             .collect()
     }
 
+    /// Done values of all committed nodes whose function name equals `function`, avoiding
+    /// cloning unrelated keys from the graph.
+    pub fn get_done_values_of_function(
+        &self,
+        function: SkyFunctionName,
+    ) -> Vec<(SkyKey, SkyValue)> {
+        self.graph.get_done_values_of_function(function)
+    }
+
+    /// Visits every committed done node that has a value without cloning keys or performing
+    /// per-key shard lookups. The callback must not re-enter the graph.
+    pub fn for_each_done_value(&self, f: impl FnMut(&SkyKey, &SkyValue)) {
+        self.graph.for_each_done_value(f);
+    }
+
     /// Injects a value: at the start of the next evaluation the node for `key` gets `value` and
     /// the nodes that depend on it are dirtied, unless the value equals the node's
     /// ([`Key::values_equal`]). Java: `Injectable.inject` on the evaluator's differencer.
@@ -1311,7 +1337,11 @@ impl Evaluator {
     fn unregister_thread(&self) {
         let mut w = self.waits.lock();
         let id = std::thread::current().id();
-        w.stacks.remove(&id);
+        if let Some(stack) = w.stacks.remove(&id) {
+            for k in stack {
+                w.key_owners.remove(&k);
+            }
+        }
         w.waiting.remove(&id);
     }
 
@@ -1422,6 +1452,132 @@ pub(crate) struct Requester<'a> {
     pub(crate) old_deps: &'a IndexSet<SkyKey>,
 }
 
+type PoolJob = Box<dyn FnOnce() + Send + 'static>;
+
+enum WorkerSlotState {
+    Idle,
+    Job(PoolJob),
+    Shutdown,
+}
+
+struct WorkerSlot {
+    state: Mutex<WorkerSlotState>,
+    cv: Condvar,
+}
+
+/// Cached worker thread pool scoped to one [`Run`] for [`Run::eval_batch`], eliminating
+/// repeated `pthread_create` / `pthread_join` / glibc stack-cache lock contention.
+struct BatchPool {
+    idle: Arc<Mutex<Vec<Arc<WorkerSlot>>>>,
+    all_slots: Mutex<Vec<Arc<WorkerSlot>>>,
+    handles: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    shutdown: Arc<AtomicBool>,
+    stack_size: usize,
+}
+
+impl BatchPool {
+    fn new(stack_size: usize) -> Self {
+        BatchPool {
+            idle: Arc::new(Mutex::new(Vec::new())),
+            all_slots: Mutex::new(Vec::new()),
+            handles: Mutex::new(Vec::new()),
+            shutdown: Arc::new(AtomicBool::new(false)),
+            stack_size,
+        }
+    }
+
+    fn dispatch(&self, ev: &Evaluator, job: PoolJob) -> std::io::Result<()> {
+        #[cfg(test)]
+        let test_hook_active = {
+            let mut hook = ev.spawns_before_failure_for_testing.lock();
+            if let Some(left) = &mut *hook {
+                if *left == 0 {
+                    return Err(std::io::Error::other("injected spawn failure"));
+                }
+                *left -= 1;
+                true
+            } else {
+                false
+            }
+        };
+        #[cfg(not(test))]
+        let _ = ev;
+        #[cfg(not(test))]
+        let test_hook_active = false;
+
+        if !test_hook_active && let Some(slot) = self.idle.lock().pop() {
+            let mut s = slot.state.lock();
+            *s = WorkerSlotState::Job(job);
+            slot.cv.notify_one();
+            return Ok(());
+        }
+
+        let slot = Arc::new(WorkerSlot {
+            state: Mutex::new(WorkerSlotState::Idle),
+            cv: Condvar::new(),
+        });
+        let worker_slot = slot.clone();
+        let idle = self.idle.clone();
+        let shutdown = self.shutdown.clone();
+        let handle = std::thread::Builder::new()
+            .name("skyframe-evaluator".to_string())
+            .stack_size(self.stack_size)
+            .spawn(move || {
+                let mut current = job;
+                loop {
+                    current();
+                    if shutdown.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    {
+                        let mut idle_guard = idle.lock();
+                        if shutdown.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        idle_guard.push(worker_slot.clone());
+                    }
+                    let mut s = worker_slot.state.lock();
+                    loop {
+                        match std::mem::replace(&mut *s, WorkerSlotState::Idle) {
+                            WorkerSlotState::Job(next) => {
+                                current = next;
+                                break;
+                            }
+                            WorkerSlotState::Shutdown => return,
+                            WorkerSlotState::Idle => {
+                                if shutdown.load(Ordering::SeqCst) {
+                                    return;
+                                }
+                                worker_slot.cv.wait(&mut s);
+                            }
+                        }
+                    }
+                }
+            })?;
+        self.all_slots.lock().push(slot);
+        self.handles.lock().push(handle);
+        Ok(())
+    }
+}
+
+impl Drop for BatchPool {
+    fn drop(&mut self) {
+        {
+            let mut idle_guard = self.idle.lock();
+            self.shutdown.store(true, Ordering::SeqCst);
+            idle_guard.clear();
+        }
+        for slot in self.all_slots.lock().drain(..) {
+            let mut s = slot.state.lock();
+            *s = WorkerSlotState::Shutdown;
+            slot.cv.notify_one();
+        }
+        for h in self.handles.lock().drain(..) {
+            let _ = h.join();
+        }
+    }
+}
+
 /// State of one `evaluate` call. Java: `ParallelEvaluatorContext` plus the visitor's
 /// error/abort state.
 pub(crate) struct Run<'e> {
@@ -1430,6 +1586,7 @@ pub(crate) struct Run<'e> {
     /// Java: `ParallelEvaluatorContext.getGraphVersion()`.
     pub(crate) graph_version: Version,
     permits: Permits,
+    batch_pool: BatchPool,
     /// Java: `NodeEntryVisitor.preventNewEvaluations` (first error without keep_going, or a
     /// catastrophe, or a crash).
     pub(crate) aborting: AtomicBool,
@@ -1498,6 +1655,7 @@ impl<'e> Run<'e> {
                 available: Mutex::new(ctx.parallelism.max(1)),
                 cv: Condvar::new(),
             },
+            batch_pool: BatchPool::new(ctx.thread_stack_size),
             aborting: AtomicBool::new(false),
             saw_interrupt: AtomicBool::new(false),
             jobs_stopped: AtomicBool::new(false),
@@ -1521,12 +1679,16 @@ impl<'e> Run<'e> {
     /// Evaluates a set of values.
     // Java: com/google/devtools/build/skyframe/ParallelEvaluator.java:641 ParallelEvaluator.eval
     fn eval(&self, roots: &[SkyKey]) -> Result<EvaluationResult, Interrupted> {
-        let mut seen = HashSet::new();
-        let roots: Vec<SkyKey> = roots
-            .iter()
-            .filter(|k| seen.insert((*k).clone()))
-            .cloned()
-            .collect();
+        let roots: Vec<SkyKey> = if roots.len() <= 1 {
+            roots.to_vec()
+        } else {
+            let mut seen = HashSet::with_capacity(roots.len());
+            roots
+                .iter()
+                .filter(|k| seen.insert((*k).clone()))
+                .cloned()
+                .collect()
+        };
         // Java: graph.getBatch(null, Reason.PRE_OR_POST_EVALUATION, skyKeySet)
         if self.ev.graph.listeners_for_testing.is_installed() {
             for key in &roots {
@@ -2342,7 +2504,7 @@ impl<'e> Run<'e> {
             w.waiting
                 .entry(me)
                 .or_default()
-                .push((frames, vec![key.clone()]));
+                .push((frames, WaitKeys::One(key.clone())));
         }
         self.ev.force_reserve_threads(1);
         let child_running = Arc::new(std::sync::atomic::AtomicUsize::new(1));
@@ -2392,7 +2554,10 @@ impl<'e> Run<'e> {
             let mut w = self.ev.waits.lock();
             // The claiming thread may have handed the key to this thread (depth guard).
             node.lock().owner = Some(me);
-            w.stacks.entry(me).or_default().push(key.clone());
+            let stack = w.stacks.entry(me).or_default();
+            let idx = stack.len();
+            stack.push(key.clone());
+            w.key_owners.insert(key.clone(), (me, idx));
         }
         // Java: WrappedRunnable.run: addJob, then blockNewActions, so that a thread racing to
         // interrupt the in-flight work either finds this job or this job sees the abort.
@@ -2405,8 +2570,13 @@ impl<'e> Run<'e> {
             _ => compute(true),
         };
         drop(job);
-        if let Some(s) = self.ev.waits.lock().stacks.get_mut(&me) {
-            s.pop();
+        {
+            let mut w = self.ev.waits.lock();
+            if let Some(s) = w.stacks.get_mut(&me)
+                && let Some(popped) = s.pop()
+            {
+                w.key_owners.remove(&popped);
+            }
         }
         node.publish_outcome(outcome.clone());
         self.completions.fetch_add(1, Ordering::SeqCst);
@@ -4183,7 +4353,7 @@ impl<'e> Run<'e> {
             w.waiting
                 .entry(me)
                 .or_default()
-                .push((frames, vec![key.clone()]));
+                .push((frames, WaitKeys::One(key.clone())));
             if self.find_cycle(&w, me) {
                 if let Some(v) = w.waiting.get_mut(&me) {
                     v.pop();
@@ -4206,7 +4376,7 @@ impl<'e> Run<'e> {
                 w.waiting
                     .entry(me)
                     .or_default()
-                    .push((frames, vec![key.clone()]));
+                    .push((frames, WaitKeys::One(key.clone())));
             }
         }
         self.permits.release();
@@ -4229,19 +4399,12 @@ impl<'e> Run<'e> {
     fn find_cycle(&self, w: &WaitGraph, me: ThreadId) -> bool {
         // Walk (thread, stack index) states: "the key at this index of this thread's stack
         // cannot finish until the thread's waits that block that index finish".
-        fn owner_and_index(ev: &Evaluator, w: &WaitGraph, k: &SkyKey) -> Option<(ThreadId, usize)> {
-            let node = ev.graph.get_if_present(k)?;
-            let owner = node.lock().owner?;
-            let index = w.stacks.get(&owner)?.iter().position(|s| s == k)?;
-            Some((owner, index))
-        }
-        fn dfs(
-            ev: &Evaluator,
-            w: &WaitGraph,
+        fn dfs<'a>(
+            w: &'a WaitGraph,
             t: ThreadId,
             index: usize,
             me: ThreadId,
-            seen: &mut HashSet<SkyKey>,
+            seen: &mut HashSet<&'a SkyKey>,
         ) -> bool {
             let Some(waits) = w.waiting.get(&t) else {
                 return false;
@@ -4250,15 +4413,44 @@ impl<'e> Run<'e> {
                 if *frames <= index {
                     continue; // made by a frame pushed after `index`: does not block it
                 }
-                for k in keys {
-                    let Some((owner, j)) = owner_and_index(ev, w, k) else {
-                        continue;
-                    };
-                    if owner == me {
-                        return true;
+                match keys {
+                    WaitKeys::One(k) => {
+                        let Some(&(owner, j)) = w.key_owners.get(k) else {
+                            continue;
+                        };
+                        if owner == me {
+                            return true;
+                        }
+                        if seen.insert(k) && dfs(w, owner, j, me, seen) {
+                            return true;
+                        }
                     }
-                    if seen.insert(k.clone()) && dfs(ev, w, owner, j, me, seen) {
-                        return true;
+                    WaitKeys::Many(set) => {
+                        if set.len() <= w.key_owners.len() {
+                            for k in set {
+                                let Some(&(owner, j)) = w.key_owners.get(k) else {
+                                    continue;
+                                };
+                                if owner == me {
+                                    return true;
+                                }
+                                if seen.insert(k) && dfs(w, owner, j, me, seen) {
+                                    return true;
+                                }
+                            }
+                        } else {
+                            for (k, &(owner, j)) in &w.key_owners {
+                                if !set.contains(k) {
+                                    continue;
+                                }
+                                if owner == me {
+                                    return true;
+                                }
+                                if seen.insert(k) && dfs(w, owner, j, me, seen) {
+                                    return true;
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -4267,7 +4459,7 @@ impl<'e> Run<'e> {
         let Some(my_stack) = w.stacks.get(&me).filter(|s| !s.is_empty()) else {
             return false; // nothing on this thread can be awaited by others
         };
-        dfs(self.ev, w, me, my_stack.len() - 1, me, &mut HashSet::new())
+        dfs(w, me, my_stack.len() - 1, me, &mut HashSet::new())
     }
 
     /// Registers the node `requester` with deps that were not done when its function requested
@@ -4468,117 +4660,214 @@ impl<'e> Run<'e> {
         eval_one: &(dyn Fn(usize) -> Requested + Sync),
     ) -> Vec<Requested> {
         let mut results: Vec<Option<Requested>> = keys.iter().map(|_| None).collect();
-        let helper_count = if pending.len() <= 1 {
-            0
-        } else {
-            self.ev.reserve_threads(
-                (pending.len() - 1).min(self.parallelism()),
-                self.ctx.max_threads,
-            )
-        };
-        if helper_count == 0 {
-            // One key, or the thread cap is reached: evaluate inline, in order.
+        if pending.len() <= 1 {
             for (i, r) in results.iter_mut().enumerate() {
                 *r = Some(eval_one(i));
             }
             return results.into_iter().map(|r| r.expect("filled")).collect();
         }
         // Done keys are registered (and signal the requester) on this thread, in order.
+        // `pending` is strictly sorted ascending, so a cursor scans in O(N) rather than O(N^2).
+        let mut p_idx = 0;
         for (i, r) in results.iter_mut().enumerate() {
-            if !pending.contains(&i) {
+            if pending.get(p_idx) == Some(&i) {
+                p_idx += 1;
+            } else {
                 *r = Some(eval_one(i));
             }
         }
-        // The current thread computes the first pending key itself; helpers and the current
-        // thread then take the rest from a queue.
         let me = std::thread::current().id();
-        let rest: Vec<SkyKey> = pending[1..].iter().map(|&i| keys[i].clone()).collect();
-        let queue = Mutex::new(rest.iter().cloned().enumerate().collect::<VecDeque<_>>());
-        let rest_results: Vec<Mutex<Option<Requested>>> =
-            rest.iter().map(|_| Mutex::new(None)).collect();
-        // The parent depends on every key of the batch from now on: record that before any
-        // helper starts, so a helper that asks for a key on this thread's stack sees the cycle.
-        // Recording the batch can itself close a cycle (a batch key already in progress that
-        // waits on this thread, or is on its stack); a helper waiting on such a key could not
-        // see it. Then evaluate the batch inline, where each wait detects its own cycle.
-        let closes_cycle = {
-            let mut w = self.ev.waits.lock();
-            let frames = w.stacks.get(&me).map_or(0, Vec::len);
-            w.waiting
-                .entry(me)
-                .or_default()
-                .push((frames, rest.clone()));
-            let found = self.find_cycle(&w, me);
-            if found && let Some(v) = w.waiting.get_mut(&me) {
-                v.pop();
+        let mut remaining: &[usize] = &pending;
+        while !remaining.is_empty() {
+            if remaining.len() == 1 {
+                let idx = remaining[0];
+                results[idx] = Some(eval_one(idx));
+                break;
             }
-            found
-        };
-        if closes_cycle {
-            self.ev.release_threads(helper_count);
-            for &i in &pending {
-                results[i] = Some(eval_one(i));
+            let want = (remaining.len() - 1).min(self.parallelism());
+            let helper_count = self.ev.reserve_threads(want, self.ctx.max_threads);
+            if helper_count == 0 {
+                // Thread cap is currently full: evaluate one key inline and re-check so a large
+                // batch picks up helpers as soon as slots free up instead of running sequentially
+                // for the rest of the batch.
+                let idx = remaining[0];
+                results[idx] = Some(eval_one(idx));
+                remaining = &remaining[1..];
+                continue;
             }
-            return results.into_iter().map(|r| r.expect("filled")).collect();
-        }
-        let drain = |queue: &Mutex<VecDeque<(usize, SkyKey)>>| {
-            loop {
-                let Some((i, _key)) = queue.lock().pop_front() else {
-                    break;
-                };
-                let r = eval_one(pending[1 + i]);
-                *rest_results[i].lock() = Some(r);
+            // If we only received a fraction of the helpers we wanted (near the thread cap) and
+            // many items remain, process a small chunk and loop so we scale up to full parallelism
+            // once other threads finish.
+            let chunk_len = if helper_count < want && remaining.len() > (helper_count + 1) * 2 {
+                (helper_count + 1) * 2
+            } else {
+                remaining.len()
+            };
+            let chunk = &remaining[..chunk_len];
+            remaining = &remaining[chunk_len..];
+
+            // The current thread computes the first pending key itself; helpers and the current
+            // thread then take the rest from a queue.
+            let rest_indices = &chunk[1..];
+            let rest_set: HashSet<SkyKey> = rest_indices.iter().map(|&i| keys[i].clone()).collect();
+            let queue = Mutex::new((0..rest_indices.len()).collect::<VecDeque<usize>>());
+            let rest_results: Vec<Mutex<Option<Requested>>> =
+                rest_indices.iter().map(|_| Mutex::new(None)).collect();
+            // The parent depends on every key of the batch from now on: record that before any
+            // helper starts, so a helper that asks for a key on this thread's stack sees the cycle.
+            // Recording the batch can itself close a cycle (a batch key already in progress that
+            // waits on this thread, or is on its stack); a helper waiting on such a key could not
+            // see it. Then evaluate the chunk inline, where each wait detects its own cycle.
+            let closes_cycle = {
+                let mut w = self.ev.waits.lock();
+                let frames = w.stacks.get(&me).map_or(0, Vec::len);
+                w.waiting
+                    .entry(me)
+                    .or_default()
+                    .push((frames, WaitKeys::Many(rest_set)));
+                let found = self.find_cycle(&w, me);
+                if found && let Some(v) = w.waiting.get_mut(&me) {
+                    v.pop();
+                }
+                found
+            };
+            if closes_cycle {
+                self.ev.release_threads(helper_count);
+                for &i in chunk {
+                    results[i] = Some(eval_one(i));
+                }
+                continue;
             }
-        };
-        let helpers_running = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        std::thread::scope(|scope| {
-            let mut handles = vec![];
+            let drain = |queue: &Mutex<VecDeque<usize>>| {
+                loop {
+                    let Some(j) = queue.lock().pop_front() else {
+                        break;
+                    };
+                    let r = eval_one(rest_indices[j]);
+                    *rest_results[j].lock() = Some(r);
+                }
+            };
+            let helpers_running = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let pool_pending = AtomicUsize::new(0);
+            let done_mu = Mutex::new(());
+            let done_cv = Condvar::new();
+            let batch_panic: Mutex<Option<Box<dyn Any + Send>>> = Mutex::new(None);
+            struct BatchJoinGuard<'a, 'e> {
+                run: &'a Run<'e>,
+                helpers_running: Arc<AtomicUsize>,
+                pool_pending: &'a AtomicUsize,
+                done_mu: &'a Mutex<()>,
+                done_cv: &'a Condvar,
+                waited: Cell<bool>,
+            }
+            impl BatchJoinGuard<'_, '_> {
+                fn wait(&self) {
+                    if self.waited.replace(true) {
+                        return;
+                    }
+                    // Give back the permit while the helpers finish (including on unwind).
+                    self.run.permits.release();
+                    let token = self.run.park(Parked::Join(self.helpers_running.clone()));
+                    let mut g = self.done_mu.lock();
+                    while self.pool_pending.load(Ordering::SeqCst) > 0 {
+                        self.done_cv.wait(&mut g);
+                    }
+                    drop(g);
+                    self.run.permits.acquire();
+                    self.run.unpark(token);
+                }
+            }
+            impl Drop for BatchJoinGuard<'_, '_> {
+                fn drop(&mut self) {
+                    self.wait();
+                }
+            }
+            let join_guard = BatchJoinGuard {
+                run: self,
+                helpers_running: helpers_running.clone(),
+                pool_pending: &pool_pending,
+                done_mu: &done_mu,
+                done_cv: &done_cv,
+                waited: Cell::new(false),
+            };
             for _ in 0..helper_count {
                 let queue = &queue;
                 let drain = &drain;
+                let pool_pending_ref = &pool_pending;
+                let done_mu_ref = &done_mu;
+                let done_cv_ref = &done_cv;
+                let batch_panic_ref = &batch_panic;
                 self.thread_started();
                 helpers_running.fetch_add(1, Ordering::SeqCst);
+                pool_pending.fetch_add(1, Ordering::SeqCst);
                 let join = helpers_running.clone();
-                let spawned = self.spawn(scope, move || {
+                let job: Box<dyn FnOnce() + Send + '_> = Box::new(move || {
+                    struct NotifyDone<'a> {
+                        pool_pending: &'a AtomicUsize,
+                        done_mu: &'a Mutex<()>,
+                        done_cv: &'a Condvar,
+                    }
+                    impl Drop for NotifyDone<'_> {
+                        fn drop(&mut self) {
+                            if self.pool_pending.fetch_sub(1, Ordering::SeqCst) == 1 {
+                                let _g = self.done_mu.lock();
+                                self.done_cv.notify_all();
+                            }
+                        }
+                    }
+                    // `_notify` declared first so `_exit` drops before signaling `done_cv`.
+                    let _notify = NotifyDone {
+                        pool_pending: pool_pending_ref,
+                        done_mu: done_mu_ref,
+                        done_cv: done_cv_ref,
+                    };
                     let _exit = ThreadExit {
                         run: self,
                         join: Some(join),
                     };
                     self.permits.acquire();
-                    drain(queue);
+                    let res = catch_unwind(AssertUnwindSafe(|| {
+                        drain(queue);
+                    }));
                     self.ev.unregister_thread();
                     self.permits.release();
-                });
-                match spawned {
-                    Ok(h) => handles.push(h),
-                    // No more threads to be had: this thread drains what the helpers that did
-                    // start leave in the queue.
-                    Err(_) => {
-                        self.thread_exited(Some(&helpers_running));
-                        break;
+                    if let Err(p) = res {
+                        let mut slot = batch_panic_ref.lock();
+                        if slot.is_none() {
+                            *slot = Some(p);
+                        }
                     }
+                });
+                // SAFETY: `join_guard` blocks (including during unwind) until `pool_pending`
+                // reaches 0, guaranteeing every dispatched job finishes and drops before any
+                // reference captured by `job` becomes invalid.
+                let static_job: PoolJob =
+                    unsafe { std::mem::transmute::<Box<dyn FnOnce() + Send + '_>, PoolJob>(job) };
+                if self.batch_pool.dispatch(self.ev, static_job).is_err() {
+                    pool_pending.fetch_sub(1, Ordering::SeqCst);
+                    self.thread_exited(Some(&helpers_running));
+                    break;
                 }
             }
-            let first = pending[0];
+            let first = chunk[0];
             results[first] = Some(eval_one(first));
             drain(&queue);
-            // Give back the permit while the helpers finish.
-            self.permits.release();
-            let token = self.park(Parked::Join(helpers_running.clone()));
-            for h in handles {
-                if let Err(p) = h.join() {
-                    resume_unwind(p);
+            join_guard.wait();
+            drop(join_guard);
+            if let Some(p) = batch_panic.into_inner() {
+                self.ev.release_threads(helper_count);
+                if let Some(v) = self.ev.waits.lock().waiting.get_mut(&me) {
+                    v.pop();
                 }
+                resume_unwind(p);
             }
-            self.permits.acquire();
-            self.unpark(token);
-        });
-        self.ev.release_threads(helper_count);
-        if let Some(v) = self.ev.waits.lock().waiting.get_mut(&me) {
-            v.pop();
-        }
-        for (j, &i) in pending[1..].iter().enumerate() {
-            results[i] = rest_results[j].lock().take();
+            self.ev.release_threads(helper_count);
+            if let Some(v) = self.ev.waits.lock().waiting.get_mut(&me) {
+                v.pop();
+            }
+            for (j, &i) in rest_indices.iter().enumerate() {
+                results[i] = rest_results[j].lock().take();
+            }
         }
         results.into_iter().map(|r| r.expect("filled")).collect()
     }

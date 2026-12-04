@@ -37,6 +37,7 @@ use std::collections::HashSet;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use allocative::Allocative;
 use blaze_cmdline::{Label, RepositoryMapping};
@@ -88,22 +89,46 @@ pub enum ArgValue {
 }
 
 /// A frozen Starlark value used as a command line element.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct StarlarkObject {
     value: OwnedFrozenValue,
-    /// The Starlark hash of the value, or 0 if it is unhashable (only depset elements, which are
-    /// always hashable, are ever hashed).
-    hash: u32,
+    /// Lazily computed Starlark hash of the value: 0 = uncomputed, otherwise `(hash as u64) + 1`
+    /// (with `hash = 0` for unhashable values; only depset elements, which are always hashable,
+    /// are ever hashed). Java `StarlarkCustomCommandLine` stores `Object` directly and never
+    /// hashes list elements unless placed in a set.
+    hash: AtomicU64,
+}
+
+impl Clone for StarlarkObject {
+    fn clone(&self) -> Self {
+        StarlarkObject {
+            value: self.value.clone(),
+            hash: AtomicU64::new(self.hash.load(Ordering::Relaxed)),
+        }
+    }
 }
 
 impl StarlarkObject {
     pub fn new(value: OwnedFrozenValue) -> StarlarkObject {
-        let hash = value
+        StarlarkObject {
+            value,
+            hash: AtomicU64::new(0),
+        }
+    }
+
+    fn get_hash(&self) -> u32 {
+        let cached = self.hash.load(Ordering::Relaxed);
+        if cached != 0 {
+            return (cached - 1) as u32;
+        }
+        let hash = self
+            .value
             .value()
             .get_hashed()
             .map(|h| h.hash().get())
             .unwrap_or(0);
-        StarlarkObject { value, hash }
+        self.hash.store((hash as u64) + 1, Ordering::Relaxed);
+        hash
     }
 
     pub fn value(&self) -> &OwnedFrozenValue {
@@ -112,7 +137,7 @@ impl StarlarkObject {
 }
 
 fn values_equal<'v>(a: Value<'v>, b: Value<'v>) -> bool {
-    a.equals(b).unwrap_or(false)
+    a.ptr_eq(b) || a.equals(b).unwrap_or(false)
 }
 
 impl PartialEq for StarlarkObject {
@@ -125,7 +150,7 @@ impl Eq for StarlarkObject {}
 
 impl Hash for StarlarkObject {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.hash.hash(state);
+        self.get_hash().hash(state);
     }
 }
 

@@ -13,6 +13,7 @@ use std::cmp::Ordering;
 use std::fmt;
 use std::hash::Hash;
 use std::hash::Hasher;
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 use allocative::Allocative;
 use starlark::any::ProvidesStaticType;
@@ -202,6 +203,16 @@ pub struct StarlarkInfoGen<V: starlark::values::ValueLifetimeless> {
     #[trace(unsafe_ignore)]
     #[allocative(skip)]
     creation_location: Option<crate::Location>,
+    /// True after `Freeze::freeze`: field values are deeply immutable-in-place so `cached_hash`
+    /// may be memoized without risking stale hashes on mutable fields.
+    #[trace(unsafe_ignore)]
+    #[allocative(skip)]
+    is_frozen: bool,
+    /// Memoized non-zero hash of `java_hash_code_fields` once frozen (0 = uncomputed), avoiding
+    /// exponential re-traversal of DAGs of nested structs (e.g. `rules_go`'s `GoArchive`).
+    #[trace(unsafe_ignore)]
+    #[allocative(skip)]
+    cached_hash: AtomicU64,
 }
 
 starlark_complex_value!(pub StarlarkInfo);
@@ -239,6 +250,8 @@ impl<'v> StarlarkInfo<'v> {
             fields,
             unknown_field_error: None,
             creation_location: None,
+            is_frozen: false,
+            cached_hash: AtomicU64::new(0),
         }
     }
 
@@ -312,11 +325,27 @@ impl<'v, V: ValueLike<'v>> StarlarkInfoGen<V> {
     /// as Java's `hashCode` of the outer value calls the inner one's `hashCode`.
     // Java: com/google/devtools/build/lib/packages/StarlarkInfoWithSchema.java:228 StarlarkInfoWithSchema.hashCode
     fn java_hash_code_fields(&self, hasher: &mut StarlarkHasher) -> starlark::Result<()> {
-        self.printable_provider_name().hash(hasher);
-        for (k, v) in &self.fields {
-            k.hash(hasher);
-            java_hash_code(v.to_value(), hasher)?;
+        if self.is_frozen {
+            let cached = self.cached_hash.load(AtomicOrdering::Relaxed);
+            if cached != 0 {
+                cached.hash(hasher);
+                return Ok(());
+            }
         }
+        let mut local = StarlarkHasher::new();
+        self.printable_provider_name().hash(&mut local);
+        for (k, v) in &self.fields {
+            k.hash(&mut local);
+            java_hash_code(v.to_value(), &mut local)?;
+        }
+        let h = match local.finish() {
+            0 => 1,
+            h => h,
+        };
+        if self.is_frozen {
+            self.cached_hash.store(h, AtomicOrdering::Relaxed);
+        }
+        h.hash(hasher);
         Ok(())
     }
 
@@ -354,6 +383,8 @@ impl<'v> Freeze for StarlarkInfo<'v> {
             fields: self.fields.freeze(freezer)?,
             unknown_field_error: self.unknown_field_error,
             creation_location: self.creation_location,
+            is_frozen: true,
+            cached_hash: AtomicU64::new(0),
         })
     }
 }
@@ -411,6 +442,12 @@ where
         let Some(other) = StarlarkInfo::from_value(other) else {
             return Ok(false);
         };
+        if std::ptr::eq(
+            self as *const Self as *const (),
+            other as *const StarlarkInfo as *const (),
+        ) {
+            return Ok(true);
+        }
         if !self.provider.to_value().equals(other.provider())? {
             return Ok(false);
         }
@@ -511,6 +548,8 @@ fn plus<'v, V: ValueLike<'v>>(
         fields: z,
         unknown_field_error: None,
         creation_location: None,
+        is_frozen: false,
+        cached_hash: AtomicU64::new(0),
     }))
 }
 
@@ -558,6 +597,98 @@ pub fn java_hash_code(v: Value, hasher: &mut StarlarkHasher) -> starlark::Result
 }
 
 /// Java `String.compareTo`: UTF-16 code units, the order of a struct's field table.
+#[inline]
 fn java_string_compare(a: &str, b: &str) -> Ordering {
-    a.encode_utf16().cmp(b.encode_utf16())
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    let len = ab.len().min(bb.len());
+    for i in 0..len {
+        let x = ab[i];
+        let y = bb[i];
+        if x != y {
+            if x < 0x80 && y < 0x80 {
+                return x.cmp(&y);
+            }
+            return a.encode_utf16().cmp(b.encode_utf16());
+        }
+    }
+    ab.len().cmp(&bb.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use starlark::environment::Module;
+
+    #[test]
+    fn java_string_compare_matches_utf16() {
+        let samples = [
+            "",
+            "a",
+            "ab",
+            "abc",
+            "deps",
+            "srcs",
+            "a\u{00e9}",
+            "a\u{e000}",
+            "a\u{10000}",
+            "\u{e000}",
+            "\u{10000}",
+        ];
+        for a in samples {
+            for b in samples {
+                assert_eq!(
+                    java_string_compare(a, b),
+                    a.encode_utf16().cmp(b.encode_utf16()),
+                    "mismatch for {a:?} vs {b:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn frozen_struct_dag_hash_is_linear_and_matches_unfrozen() {
+        let mut small_unfrozen_hash = 0u32;
+        let frozen_mod = Module::with_temp_heap(|module| {
+            let heap = module.heap();
+            let provider = heap.alloc(StructProvider);
+            let mut small = heap.alloc(StarlarkInfo::new(
+                provider,
+                vec![("x".to_owned(), heap.alloc(42))],
+            ));
+            for _ in 0..4 {
+                small = heap.alloc(StarlarkInfo::new(
+                    provider,
+                    vec![("a".to_owned(), small), ("b".to_owned(), small)],
+                ));
+            }
+            small_unfrozen_hash = small.get_hashed().expect("hashable").hash().get();
+            module.set("small", small);
+
+            // Depth-40 diamond DAG: 2^40 paths if not memoized on frozen structs.
+            let mut dag = heap.alloc(StarlarkInfo::new(
+                provider,
+                vec![("leaf".to_owned(), heap.alloc(1))],
+            ));
+            for _ in 0..40 {
+                dag = heap.alloc(StarlarkInfo::new(
+                    provider,
+                    vec![("l".to_owned(), dag), ("r".to_owned(), dag)],
+                ));
+            }
+            module.set("dag", dag);
+            module.freeze().expect("freeze")
+        });
+
+        let small = frozen_mod.get("small").expect("small");
+        assert_eq!(
+            small.value().get_hashed().expect("hashable").hash().get(),
+            small_unfrozen_hash
+        );
+
+        let dag = frozen_mod.get("dag").expect("dag");
+        let h1 = dag.value().get_hashed().expect("hashable").hash().get();
+        let h2 = dag.value().get_hashed().expect("hashable").hash().get();
+        assert_eq!(h1, h2);
+    }
 }

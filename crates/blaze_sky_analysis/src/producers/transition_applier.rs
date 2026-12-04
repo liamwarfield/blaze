@@ -11,7 +11,7 @@ use blaze_analysis::config::starlark_transition::{
     StarlarkBuildSettingsDetailsKey, StarlarkBuildSettingsDetailsValue, StarlarkTransitionCache,
     TransitionException, command_line_flag_aliases, does_starlark_transition,
 };
-use blaze_analysis::config::transitions::{ConfigurationTransition, restrict};
+use blaze_analysis::config::transitions::ConfigurationTransition;
 use blaze_analysis::toolchains::{ToolchainException, ToolchainExceptionKind};
 use blaze_build_config::build_configuration_key::BuildConfigurationKey;
 use blaze_build_config::build_configuration_key_producer::{
@@ -144,15 +144,12 @@ impl<'a> TransitionApplier<'a> {
     /// `new BuildConfigurationKeyMapProducer(this.sink, this.runAfter, options, this.label)`.
     fn build_configuration_key_map_producer(
         &self,
-        options: IndexMap<String, BuildOptions>,
+        options: IndexMap<String, Arc<BuildOptions>>,
     ) -> Box<dyn StateMachine<'a> + 'a> {
         BuildConfigurationKeyMapProducer::new(
             self.sink.clone(),
             self.run_after(),
-            options
-                .into_iter()
-                .map(|(key, options)| (key, Arc::new(options)))
-                .collect(),
+            options,
             Some(self.label.clone()),
             self.platforms.clone(),
         )
@@ -164,8 +161,8 @@ impl<'a> TransitionApplier<'a> {
     // `acceptTransitionError` of `step` has no counterpart.
     fn step(self: Rc<Self>, tasks: &mut Tasks<'_, 'a>) -> Result<Next<'a>, Interrupted> {
         if !does_starlark_transition(&self.transition) {
-            let options = self.transition.apply(
-                &restrict(&self.transition, self.from_configuration.get_options()),
+            let options = self.transition.apply_arc(
+                self.from_configuration.get_options(),
                 self.event_handler,
                 &self.services.starlark_semantics,
             );
@@ -213,7 +210,7 @@ impl<'a> TransitionApplier<'a> {
         else {
             return Ok(self.run_after()); // There was an error.
         };
-        let transitioned_options = match StarlarkTransitionCache::get().compute_if_absent(
+        let transitioned_options = match StarlarkTransitionCache::get().compute_if_absent_arc(
             self.from_configuration.get_options(),
             &self.transition,
             &build_settings_details_value,
