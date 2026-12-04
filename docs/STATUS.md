@@ -1,6 +1,6 @@
 # Status
 
-Updated 2026-12-03, 22:30 (root). **Running again on the user's word** (goal: complete the
+Updated 2026-12-03, 23:18 (root). **Running again on the user's word** (goal: complete the
 port). Numbers cite their evidence; history is in `git log` and `docs/decisions.md`.
 
 ## Where things stand
@@ -87,6 +87,7 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
   | `9266a37` (checkpoint 50), server mode | `blaze-9266a37-daemon` | 195 | 2,794 (not a figure: `compare check` not met, one OOM kill; a crash regression in Java builds of a reused server, 62 functions lost against the bridge; being fixed) |
   | `ebfc600` (checkpoint 51) | `blaze-ebfc600` | 171 | 2,744 (111 of the 147 not retained pass in server mode) |
   | `ebfc600` (checkpoint 51), server mode | `blaze-ebfc600-daemon` | 200 | 2,855 (36 lost: 9 porting defects assigned, 4 the declared gap of ruling D16 (X.509 v1 test certificates), 23 that inspect or drive the JVM) |
+  | `2a0c6b0` (checkpoint 54), server mode | `blaze-2a0c6b0-daemon` | 204 | 2,866 (25 lost: 4 the declared gap of ruling D16, 21 that inspect or drive the JVM, one of them (`test_sigquit`) ported and failing in the full run, assigned; 11 gained and 0 lost against checkpoint 51) |
 
   Failures of the last runs by family: `~/.cache/blaze/work/root-runs/8ecc520-failures/by-family.tsv`
   (one process) and `8ecc520-daemon-failures/by-family.tsv` (server mode).

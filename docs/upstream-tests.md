@@ -226,6 +226,25 @@
 >   `remote_repo_contents_cache_test`). Whether these leave the denominator is a decision for
 >   the user and the auditor; until then they count as lost.
 >
+> **Checkpoint 54 in server mode** (`blaze-2a0c6b0-daemon`, binary of `2a0c6b0`, 2026-12-03
+> 22:28 to 23:16, 2,829 s, against `oracle-9.3.2-v2.json`; `compare check` met, `high +0`,
+> `oom_kill +0`, no "Server terminated abruptly" in any log): **204 of 213 targets, 2,866 of
+> 2,891 functions** (25 lost, 0 absent). Against `blaze-ebfc600-daemon`: 11 gained, 0 lost.
+> Gained: five of the six that waited on the remote fail-safe (off by default since
+> checkpoint 54; `build_without_the_bytes_test` 3, `remote_repo_contents_cache_test` 2),
+> `remote_execution_test#test_remote_default_exec_properties_invalidation`, the cpu and wall
+> command profilers, `--starlark_cpu_profile`, `dump` after discarded incrementality data,
+> the aspect function. The 25 lost, by what they need:
+>
+> - 4 are the declared gap of ruling D16 (X.509 v1 test certificates), as above.
+> - 21 inspect or drive the JVM: object counts by `jmap` (9), `dump --memory` (6), the alloc
+>   and lock command profilers (2; refused by Blaze as a declared deviation), the JVM debug
+>   agent (`client_test#test_local_startup_timeout`), `--server_javabase`, state drops on
+>   minor garbage collections (`testMemoryPressureRestartDuringCachedFetch`), and
+>   `client_test#test_sigquit`. The last one is ported as Blaze's own thread dump and still
+>   fails in the full run ("Full thread dump" not found in `server/jvm.out`); assigned to the
+>   server thread. No other porting defect is among the 25.
+>
 > **Checkpoint 51 with one process per command** (`blaze-ebfc600`, 2026-12-03 18:01 to 18:47,
 > 2,759 s, against `oracle-9.3.2-v2.json`; `compare check` met, `high +0`, `oom_kill +0`):
 > **171 of 213 targets, 2,744 of 2,891 functions** (144 lost, 3 absent). Against the bridge

@@ -1557,3 +1557,16 @@ Each entry: date, decision, why, who decided.
   the remote fail-safe off by default, dependency resolution on the state-machine driver,
   Skyfocus, the interpreter patches up to 0093, and the day's review fixes. Reviews and suite
   runs in both modes start on it. Root.
+- 2026-12-03, 23:18. Checkpoint 54 in server mode (`blaze-2a0c6b0-daemon`, 22:28 to 23:16,
+  `compare check` met, no memory event, no "Server terminated abruptly" in any log): 204 of
+  213 targets, 2,866 of 2,891 functions; 11 gained and 0 lost against checkpoint 51
+  (2,855). Five of the six functions that waited on the remote fail-safe pass with it off;
+  the cpu and wall command profilers, `--starlark_cpu_profile`, `dump` after discarded
+  incrementality data, the exec-properties invalidation and the aspect function pass. The 25
+  lost: 4 of ruling D16 and 21 that inspect or drive the JVM (9 `jmap`, 6 `dump --memory`,
+  2 alloc and lock profilers, the debug agent, `--server_javabase`, state drops on minor
+  garbage collections, SIGQUIT). `client_test#test_sigquit` is ported as Blaze's own thread
+  dump and still fails in the full run (no "Full thread dump" in `server/jvm.out`; to the
+  server thread), so the count of JVM-bound functions still lost is 21, not 20: the earlier
+  entry saying SIGQUIT is served holds for the focused test only. No other porting defect
+  is among the 25. The one-process run of the same binary follows. Root.
