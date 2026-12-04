@@ -1251,3 +1251,12 @@ Each entry: date, decision, why, who decided.
   defects, 4 the D16 gap, 23 that inspect or drive the JVM. Open and first on its list: the
   uploaded action result is 302 bytes on Blaze against 306 on the oracle in one probe.
   BazelOutputService is not started. Root.
+- 2026-12-03, 18:01. The analysis thread reports the five blocking findings fixed (P-6:
+  every `debugPrint` override at the pin ported; P-8; MT-1 to MT-3; the whole
+  `buildMetrics` message equal to the oracle's field by field over ten commands in both
+  modes apart from timing values and declared deviations), `transition.and_then` ported, and
+  the cause of the aspect test's failure: a merged target (a dependency with its aspects)
+  builds its `DefaultInfo` fresh on every access and handed it to Starlark without keeping
+  its heap alive; that is finding S1-D of the incremental review; its fix (the provider's
+  heap tied to the reading heap) is in the tree and the incremental thread completes it for
+  S1-E. Root.
