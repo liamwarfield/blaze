@@ -1206,3 +1206,13 @@ Each entry: date, decision, why, who decided.
   2386/4017 before and the oracle's 369/841/1062/1184/398; a 300-round soak under 6 GiB had
   no mismatch and no crash. Backing out stage 5 costs about 0.2 MB per round (8.6 MB with
   `--disk_cache`, where the fail-safe reloads the builtins every command). Root.
+- 2026-12-03, 17:29. Checkpoint 51 in server mode (`blaze-ebfc600-daemon`, 16:40 to
+  17:28, against v2; `compare check` met, `high +0`, `oom_kill +0`): 200 of 213 targets,
+  2,855 of 2,891 functions, 36 lost, 0 absent; no "Server terminated abruptly" in any log.
+  Against the bridge run of `8ecc520` in the same mode: 19 gained, 1 lost. Of the 36 lost,
+  13 are porting defects (assigned to the remote, incremental, sweep and analysis threads)
+  and 23 inspect or drive the JVM (`jmap` object counts, `dump --memory`, the JVM command
+  profilers, a debug agent, a thread dump, `--server_javabase`, memory pressure) and cannot
+  pass on a binary without a JVM as the tests are written. Root does not take them out of
+  the denominator: that is a question for the user and the auditor; they count as lost. The
+  one-process run of checkpoint 51 follows. Root.

@@ -192,6 +192,37 @@
 > action), the baseline (13 more functions, 2 more targets) and, in server mode, by the
 > disturbance of the old run. Figures of labels before 2026-12-02 belong to the left column
 > and are not put in one series with later ones.
+>
+> **Checkpoint 50 and 51 in server mode** (2026-12-03, against `oracle-9.3.2-v2.json`):
+>
+> | Code | Label | Targets | Functions | `compare check` |
+> | --- | --- | ---: | ---: | --- |
+> | `9266a37` (checkpoint 50) | `blaze-9266a37-daemon` | 195 of 213 | 2,794 of 2,891 (97 lost) | NOT met (one OOM kill): no figure |
+> | `ebfc600` (checkpoint 51) | `blaze-ebfc600-daemon` (16:40 to 17:28, 2,858 s) | **200 of 213** | **2,855 of 2,891** (36 lost, 0 absent) | met; `high +0`, `oom_kill +0` |
+>
+> Checkpoint 50 crashed in Java builds of a reused server (106 "Server terminated abruptly"
+> in 48 logs; a Starlark heap released while two cross-command memos still held its
+> functions; docs/decisions.md, 2026-12-03); checkpoint 51 has the fix and no such line in
+> any log. Against the bridge run of `8ecc520` in the same mode: 19 functions gained
+> (`discard_graph_edges_test` 9, `build_without_the_bytes_test` 7, three others), 1 lost
+> (`aspect_test#test_aspect_default_info_files_generated`).
+>
+> The 36 lost functions of `blaze-ebfc600-daemon`
+> (`~/.cache/blaze/work/root-runs/ebfc600-daemon-failures/lost.tsv`), by what they need:
+>
+> - 13 are porting defects, assigned: remote cache over TLS (4), a lost top-level output's
+>   message (1), a lost remote file in the repo contents cache (1), the kept graph dropped
+>   with a remote or disk cache where Bazel reuses it (4: the declared fail-safe),
+>   `--starlark_cpu_profile` writing no file (1), a `dump` after discarded incrementality
+>   data (1), the aspect regression (1).
+> - 23 inspect or drive the JVM and cannot pass on a binary without one as the tests are
+>   written: object counts by `jmap` (9: `discard_graph_edges_test` 6, `nonincremental_builds_test`
+>   2, `discard_analysis_cache_test` 1), `dump --memory` (6), the JVM command profilers (4),
+>   a JVM debug agent blocking the server (`client_test#test_local_startup_timeout`), a JVM
+>   thread dump on SIGQUIT (`client_test#test_sigquit`), `--server_javabase`
+>   (`bazel_java_test#test_server_javabase`), JVM memory pressure (one function of
+>   `remote_repo_contents_cache_test`). Whether these leave the denominator is a decision for
+>   the user and the auditor; until then they count as lost.
 
 
 First full run of Bazel's own shell and Python integration tests (237 targets) against Blaze,
