@@ -1492,3 +1492,12 @@ Each entry: date, decision, why, who decided.
   the oracle: 1,242 of 1,242 packages and 776 of 776 tracebacks. It takes over the
   `unported!` sites of the clusters `execution-and-action-graph` and
   `sandboxing-and-local-exec` from the execution implementer. Root.
+- 2026-12-03, 21:24. The analysis thread reports `StarlarkRuleContextTest` fully
+  ported: 172 tests (Java's 166, three parameterised ones split), 170 pass, 0 fail, 2
+  ignored; the class's native mock rules are Starlark rules in the test workspace, with a
+  note per test on what that changes. The port found and fixed two behaviour defects: a
+  closed `ctx` failed at `ctx.actions` where Java fails at the method with its own text,
+  and `ctx.build_setting_value` without a flag value returned a list for a `string_set`
+  default where Java returns a set. One more found and passed to the configuration thread:
+  `type(f.root)` inside a path-mapped `map_each` is `root` where Java gives `mapped_root`.
+  Root.
