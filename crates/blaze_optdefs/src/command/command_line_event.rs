@@ -46,10 +46,10 @@ impl CommandLine {
             .expect("the Java encoding of a parsed CommandLine")
     }
 
-    /// Whether the message holds fields its type does not declare (Java keeps them, and writes
-    /// them in its binary form).
+    /// Whether the message, or a message in it, holds fields its type does not declare (Java
+    /// keeps them, and writes them in its binary form; so does [`CommandLine::to_proto`]).
     pub fn has_unknown_fields(&self) -> bool {
-        self.to_proto().to_byte_array() != self.java_bytes
+        self.dynamic().has_unknown_fields_anywhere()
     }
 
     /// `Message.toString()` (the TextFormat printer; unknown fields by number).
@@ -151,8 +151,11 @@ impl Converter for ToolCommandLineEventConverter {
                 section_label: String::new(),
                 section_type: Some(SectionType::ChunkList(ChunkList {
                     chunk: vec![input.to_string()],
+                    ..Default::default()
                 })),
+                ..Default::default()
             }],
+            ..Default::default()
         };
         Ok(Some(Value::new(ToolCommandLineEvent {
             command_line: CommandLine::from_proto(&proto),
@@ -208,8 +211,11 @@ mod tests {
                 section_label: String::new(),
                 section_type: Some(SectionType::ChunkList(ChunkList {
                     chunk: vec!["a".into()],
+                    ..Default::default()
                 })),
+                ..Default::default()
             }],
+            ..Default::default()
         };
         let mut bytes = proto.to_byte_array();
         let encoded = |b: &[u8]| {
@@ -235,6 +241,8 @@ mod tests {
             .unwrap();
         let event = v.downcast_ref::<ToolCommandLineEvent>().unwrap();
         assert!(event.command_line.has_unknown_fields());
+        // The generated message keeps it and writes it back after the known fields.
+        assert_eq!(event.command_line.to_proto().to_byte_array(), bytes);
         assert!(
             v.java_to_string().ends_with("99: 1\n}"),
             "{}",

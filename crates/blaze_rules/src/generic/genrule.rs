@@ -264,31 +264,36 @@ pub trait GenRuleBase: Send + Sync {
             return Ok(None);
         }
 
-        let constructor = match cmd_type {
-            CommandType::WindowsBatch => {
-                // PORT: skipped, Windows only.
-                blaze_util::unported!("CommandHelper.buildWindowsBatchCommandConstructor")
-            }
-            CommandType::WindowsPowershell => {
-                // PORT: skipped, Windows only.
-                blaze_util::unported!("CommandHelper.buildWindowsPowershellCommandConstructor")
-            }
-            CommandType::Bash => {
-                let sh_executable: PathFragment = sh_toolchain::get_path_for_platform(
-                    rule_context.get_configuration(),
-                    rule_context.get_execution_platform().as_ref(),
-                );
-                build_bash_command_constructor(
-                    &execution_info,
-                    &sh_executable,
-                    ".genrule_script.sh",
-                )
-            }
-        };
+        let constructor: Box<dyn blaze_analysis::rule::command_helper::CommandConstructor> =
+            match cmd_type {
+                // Java: com/google/devtools/build/lib/rules/genrule/GenRuleBase.java:183 GenRuleBase.create
+                CommandType::WindowsBatch => Box::new(
+                    blaze_analysis::rule::command_helper::build_windows_batch_command_constructor(
+                        ".genrule_script.bat",
+                    ),
+                ),
+                // Java: com/google/devtools/build/lib/rules/genrule/GenRuleBase.java:186 GenRuleBase.create
+                CommandType::WindowsPowershell => Box::new(
+                    blaze_analysis::rule::command_helper::build_windows_powershell_command_constructor(
+                        ".genrule_script.ps1",
+                    ),
+                ),
+                CommandType::Bash => {
+                    let sh_executable: PathFragment = sh_toolchain::get_path_for_platform(
+                        rule_context.get_configuration(),
+                        rule_context.get_execution_platform().as_ref(),
+                    );
+                    Box::new(build_bash_command_constructor(
+                        &execution_info,
+                        &sh_executable,
+                        ".genrule_script.sh",
+                    ))
+                }
+            };
         let argv: Vec<String> = command_helper.build_command_line(
             &command,
             &mut inputs,
-            &constructor,
+            constructor.as_ref(),
             get_os_from_constraints_or_host(rule_context.get_execution_platform().as_deref()),
         );
 

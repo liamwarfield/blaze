@@ -41,7 +41,7 @@ use crate::file_state::{
     ExternalFileAction, ExternalFilesHelper, ExternalFilesKnowledgeState, FileStateFunction,
     FileStateKey,
 };
-use crate::globs::{GlobsKey, globs_function};
+use crate::globs::{GlobDescriptor, GlobsKey, glob_function, globs_function};
 use crate::ignored_subdirectories::{IgnoredSubdirectoriesKey, ignored_subdirectories_function};
 use crate::local_repository_lookup::{LocalRepositoryLookupKey, local_repository_lookup_function};
 use crate::package_function::{
@@ -429,6 +429,8 @@ pub fn register_loading_functions(
             starlark_builtins_function.compute(k, env)
         })
         .typed_function::<GlobsKey, _>(globs_function)
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1004 SkyframeExecutor.newGlobFunction
+        .typed_function::<GlobDescriptor, _>(glob_function)
         .typed_function::<RecursivePkgKey, _>(move |k, env| recursive_pkg_function.compute(k, env))
         .typed_function::<PackageErrorMessageKey, _>(package_error_message_function)
         .typed_function::<PackageErrorKey, _>(package_error_function)

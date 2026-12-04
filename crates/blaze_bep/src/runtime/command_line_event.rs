@@ -136,7 +136,9 @@ impl BazelCommandLineEvent {
             section_label: "executable".to_string(),
             section_type: Some(SectionType::ChunkList(ChunkList {
                 chunk: vec![self.product_name.clone()],
+                ..Default::default()
             })),
+            ..Default::default()
         }
     }
 
@@ -146,7 +148,9 @@ impl BazelCommandLineEvent {
             section_label: "command".to_string(),
             section_type: Some(SectionType::ChunkList(ChunkList {
                 chunk: vec![self.command_name.clone()],
+                ..Default::default()
             })),
+            ..Default::default()
         }
     }
 
@@ -261,7 +265,9 @@ impl BazelCommandLineEvent {
                         .active_startup_options
                         .as_complete_list_of_parsed_options(),
                 ),
+                ..Default::default()
             })),
+            ..Default::default()
         }
     }
 
@@ -281,6 +287,7 @@ impl BazelCommandLineEvent {
             let target = self.residue[0].clone();
             let mut residual = ChunkList {
                 chunk: vec![target],
+                ..Default::default()
             };
             if self.residue.len() > 1 {
                 residual.chunk.push("REDACTED".to_string());
@@ -289,11 +296,13 @@ impl BazelCommandLineEvent {
         } else {
             ChunkList {
                 chunk: self.residue.clone(),
+                ..Default::default()
             }
         };
         CommandLineSection {
             section_label: "residual".to_string(),
             section_type: Some(SectionType::ChunkList(chunk_list)),
+            ..Default::default()
         }
     }
 }
@@ -364,7 +373,11 @@ impl OriginalCommandLineEvent {
             }
             CommandLineSection {
                 section_label: "startup options".to_string(),
-                section_type: Some(SectionType::OptionList(OptionList { option: options })),
+                section_type: Some(SectionType::OptionList(OptionList {
+                    option: options,
+                    ..Default::default()
+                })),
+                ..Default::default()
             }
         } else {
             // If we were not provided with the startup options, fallback to reporting the active
@@ -400,7 +413,11 @@ impl OriginalCommandLineEvent {
         option.extend(starlark_options);
         CommandLineSection {
             section_label: "command options".to_string(),
-            section_type: Some(SectionType::OptionList(OptionList { option })),
+            section_type: Some(SectionType::OptionList(OptionList {
+                option,
+                ..Default::default()
+            })),
+            ..Default::default()
         }
     }
 }
@@ -431,6 +448,7 @@ impl BuildEvent for OriginalCommandLineEvent {
                     self.get_explicit_command_options(),
                     self.base.get_residual(),
                 ],
+                ..Default::default()
             }),
         ))
     }
@@ -533,7 +551,11 @@ impl CanonicalCommandLineEvent {
         ));
         CommandLineSection {
             section_label: "startup options".to_string(),
-            section_type: Some(SectionType::OptionList(OptionList { option })),
+            section_type: Some(SectionType::OptionList(OptionList {
+                option,
+                ..Default::default()
+            })),
+            ..Default::default()
         }
     }
 
@@ -551,7 +573,11 @@ impl CanonicalCommandLineEvent {
         option.extend(starlark_options_as_list);
         CommandLineSection {
             section_label: "command options".to_string(),
-            section_type: Some(SectionType::OptionList(OptionList { option })),
+            section_type: Some(SectionType::OptionList(OptionList {
+                option,
+                ..Default::default()
+            })),
+            ..Default::default()
         }
     }
 
@@ -622,6 +648,7 @@ impl BuildEvent for CanonicalCommandLineEvent {
                     self.get_canonical_command_options(),
                     self.base.get_residual(),
                 ],
+                ..Default::default()
             }),
         ))
     }
@@ -664,16 +691,9 @@ impl ToolCommandLineEvent {
     /// The event for the converted `--experimental_tool_command_line` value
     /// (`commonOptions.toolCommandLine`, which Java posts directly).
     pub fn from_option_value(value: &OptionToolCommandLineEvent) -> Self {
-        let model = &value.command_line;
-        if model.has_unknown_fields() {
-            // Java's message keeps them and writes them in the binary event stream; the
-            // generated message here has no place for them.
-            blaze_util::unported!(
-                "ToolCommandLineEvent.asStreamProto",
-                "a --experimental_tool_command_line proto with fields CommandLine does not declare"
-            );
-        }
-        ToolCommandLineEvent::new(model.to_proto())
+        // The generated message keeps the fields CommandLine does not declare
+        // (`unknown_fields`), and writes them in the binary event stream as Java's does.
+        ToolCommandLineEvent::new(value.command_line.to_proto())
     }
 
     pub fn get_command_line(&self) -> &CommandLine {

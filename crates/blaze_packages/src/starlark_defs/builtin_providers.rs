@@ -111,11 +111,153 @@ impl fmt::Debug for BuiltinConstructor {
     }
 }
 
+/// One parameter of a `selfCall` method (Java `@Param`), as Java's annotation declares it.
+#[derive(Debug, Clone, Copy)]
+pub struct SelfCallParam {
+    /// `@Param.name`.
+    pub name: &'static str,
+    /// `@Param.positional`.
+    pub positional: bool,
+    /// `@Param.named`.
+    pub named: bool,
+    /// `@Param.defaultValue` (Starlark source text), `None` for a mandatory parameter.
+    pub default: Option<&'static str>,
+}
+
+/// The `@StarlarkMethod(selfCall = true)` method by which Java calls a builtin provider: Java's
+/// `BuiltinFunction` processes the call's arguments with these parameters (their allowed types are
+/// the interpreter's table, `java_param_types.tsv`, under `receiver`), so an argument error is
+/// Java's, raised as the arguments are added (starlark-rust patch 0096).
+#[derive(Debug, Clone, Copy)]
+pub struct SelfCallDeclaration {
+    /// `@StarlarkMethod.name`.
+    pub name: &'static str,
+    /// The receiver the parameter table files the method under (`Provider` for the providers of
+    /// `BuiltinProvider`).
+    pub receiver: Option<&'static str>,
+    /// The `@Param`s, in Java's order.
+    pub params: &'static [SelfCallParam],
+}
+
+impl SelfCallDeclaration {
+    /// The interpreter's `JavaArgumentProcessor::Builtin` for this method.
+    pub fn java_argument_processor<'v>(
+        &self,
+    ) -> starlark::values::function::JavaArgumentProcessor<'v> {
+        use starlark::docs::{DocFunction, DocParam, DocParams, DocReturn};
+        let mut params = DocParams::default();
+        for p in self.params {
+            let param = DocParam {
+                name: p.name.to_owned(),
+                docs: None,
+                typ: starlark::typing::Ty::any(),
+                default_value: p.default.map(str::to_owned),
+            };
+            match (p.positional, p.named) {
+                (true, true) => params.pos_or_named.push(param),
+                (true, false) => params.pos_only.push(param),
+                (false, _) => params.named_only.push(param),
+            }
+        }
+        starlark::values::function::JavaArgumentProcessor::Builtin {
+            name: self.name.to_owned(),
+            receiver: self.receiver.map(str::to_owned),
+            docs: DocFunction {
+                docs: None,
+                params,
+                ret: DocReturn::default(),
+            },
+        }
+    }
+}
+
+/// `DefaultInfoApi.DefaultInfoApiProvider.constructor` (`selfCall`, name `DefaultInfo`): five
+/// named-only parameters, each defaulting to `None` (the oracle's jar, by reflection:
+/// ~/.cache/blaze/work/debugger-fix/selfcall/decls.txt).
+// Java: com/google/devtools/build/lib/starlarkbuildapi/DefaultInfoApi.java DefaultInfoApi.DefaultInfoApiProvider.constructor
+pub const DEFAULT_INFO_SELF_CALL: SelfCallDeclaration = SelfCallDeclaration {
+    name: "DefaultInfo",
+    receiver: Some("Provider"),
+    params: &[
+        SelfCallParam {
+            name: "files",
+            positional: false,
+            named: true,
+            default: Some("None"),
+        },
+        SelfCallParam {
+            name: "runfiles",
+            positional: false,
+            named: true,
+            default: Some("None"),
+        },
+        SelfCallParam {
+            name: "data_runfiles",
+            positional: false,
+            named: true,
+            default: Some("None"),
+        },
+        SelfCallParam {
+            name: "default_runfiles",
+            positional: false,
+            named: true,
+            default: Some("None"),
+        },
+        SelfCallParam {
+            name: "executable",
+            positional: false,
+            named: true,
+            default: Some("None"),
+        },
+    ],
+};
+
+/// `TemplateVariableInfoApi.Provider.constructor` (`selfCall`, name `TemplateVariableInfo`):
+/// `vars`, positional or named, mandatory.
+// Java: com/google/devtools/build/lib/starlarkbuildapi/TemplateVariableInfoApi.java TemplateVariableInfoApi.Provider.constructor
+pub const TEMPLATE_VARIABLE_INFO_SELF_CALL: SelfCallDeclaration = SelfCallDeclaration {
+    name: "TemplateVariableInfo",
+    receiver: Some("Provider"),
+    params: &[SelfCallParam {
+        name: "vars",
+        positional: true,
+        named: true,
+        default: None,
+    }],
+};
+
+/// `ExecutionInfoApi.ExecutionInfoApiProvider.constructor` (`selfCall`, name `ExecutionInfo`):
+/// `requirements` (default `{}`) and `exec_group` (default `'test'`), positional or named.
+// Java: com/google/devtools/build/lib/starlarkbuildapi/test/ExecutionInfoApi.java ExecutionInfoApi.ExecutionInfoApiProvider.constructor
+pub const EXECUTION_INFO_SELF_CALL: SelfCallDeclaration = SelfCallDeclaration {
+    name: "ExecutionInfo",
+    receiver: Some("Provider"),
+    params: &[
+        SelfCallParam {
+            name: "requirements",
+            positional: true,
+            named: true,
+            default: Some("{}"),
+        },
+        SelfCallParam {
+            name: "exec_group",
+            positional: true,
+            named: true,
+            default: Some("'test'"),
+        },
+    ],
+};
+
 /// The shared state and behaviour of builtin provider values (Java `BuiltinProvider`).
 #[derive(Debug, Clone, Copy)]
 pub struct BuiltinProviderData {
     pub id: BuiltinProviderId,
     pub constructor: BuiltinConstructor,
+    /// The `selfCall` method Java calls the provider by, when Java's `BuiltinFunction` processes
+    /// its arguments (see [`SelfCallDeclaration`]); `None` for a provider whose call Blaze's
+    /// constructor processes alone.
+    // Java: net/starlark/java/eval/BuiltinFunction.java:309 BuiltinFunction.fastcall
+    pub self_call: Option<SelfCallDeclaration>,
 }
 
 impl BuiltinProviderData {
@@ -130,6 +272,7 @@ impl BuiltinProviderData {
         BuiltinProviderData {
             id: BuiltinProviderId { name, value_class },
             constructor,
+            self_call: None,
         }
     }
 
@@ -227,6 +370,17 @@ macro_rules! builtin_provider_type {
 
             fn java_is_callable(&self) -> bool {
                 self.provider.java_is_callable()
+            }
+
+            // starlark-rust patch 0096: Java's argument processing of the provider's selfCall.
+            fn java_argument_processor(
+                &self,
+                _me: starlark::values::Value<'v>,
+            ) -> Option<starlark::values::function::JavaArgumentProcessor<'v>> {
+                self.provider
+                    .self_call
+                    .as_ref()
+                    .map(|declaration| declaration.java_argument_processor())
             }
 
             fn equals(&self, other: starlark::values::Value<'v>) -> starlark::Result<bool> {
@@ -357,6 +511,7 @@ pub const fn default_info() -> BuiltinProvider {
         id: DEFAULT_INFO,
         // PORT: needs Runfiles/Artifact (analysis).
         constructor: BuiltinConstructor::Unported("DefaultInfo.DefaultInfoProvider.constructor"),
+        self_call: Some(DEFAULT_INFO_SELF_CALL),
     })
 }
 
@@ -368,6 +523,7 @@ pub const fn output_group_info() -> BuiltinProvider {
         constructor: BuiltinConstructor::Unported(
             "OutputGroupInfo.OutputGroupInfoProvider.constructor",
         ),
+        self_call: None,
     })
 }
 
@@ -379,6 +535,7 @@ pub const fn run_environment_info() -> BuiltinProvider {
         constructor: BuiltinConstructor::Unported(
             "RunEnvironmentInfo.RunEnvironmentInfoProvider.constructor",
         ),
+        self_call: None,
     })
 }
 
@@ -390,6 +547,7 @@ pub const fn actions_provider() -> ActionsProvider {
         provider: BuiltinProviderData {
             id: ACTIONS,
             constructor: BuiltinConstructor::NotCallable,
+            self_call: None,
         },
     }
 }
@@ -400,6 +558,7 @@ pub const fn materialized_deps_info() -> BuiltinProvider {
     BuiltinProvider::new(BuiltinProviderData {
         id: MATERIALIZED_DEPS_INFO,
         constructor: BuiltinConstructor::Unported("MaterializedDepsInfo.Provider.constructor"),
+        self_call: None,
     })
 }
 
@@ -410,6 +569,7 @@ pub const fn package_specification_info() -> BuiltinProvider {
         id: PACKAGE_SPECIFICATION_INFO,
         // Java: an anonymous BuiltinProvider without selfCall.
         constructor: BuiltinConstructor::NotCallable,
+        self_call: None,
     })
 }
 
@@ -420,6 +580,7 @@ pub const fn instrumented_files_info() -> BuiltinProvider {
         id: INSTRUMENTED_FILES_INFO,
         // Java: InstrumentedFilesProvider has no selfCall method.
         constructor: BuiltinConstructor::NotCallable,
+        self_call: None,
     })
 }
 
@@ -431,6 +592,7 @@ pub const fn analysis_failure_info() -> BuiltinProvider {
         constructor: BuiltinConstructor::Unported(
             "AnalysisFailureInfo.AnalysisFailureInfoProvider.constructor",
         ),
+        self_call: None,
     })
 }
 
@@ -442,6 +604,7 @@ pub const fn analysis_test_result_info() -> BuiltinProvider {
         constructor: BuiltinConstructor::Unported(
             "AnalysisTestResultInfo.TestResultInfoProvider.testResultInfo",
         ),
+        self_call: None,
     })
 }
 

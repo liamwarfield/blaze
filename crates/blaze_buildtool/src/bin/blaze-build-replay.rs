@@ -810,6 +810,7 @@ fn main() -> ExitCode {
         // No runtime modules in the replay tool.
         module_spawn_strategy_registrations: Vec::new(),
         module_action_context_registrations: Vec::new(),
+        module_names: Vec::new(),
         bug_reporter: None,
     };
     let ws_for_status = workspace.clone();

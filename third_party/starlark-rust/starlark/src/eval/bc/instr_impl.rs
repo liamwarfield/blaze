@@ -863,6 +863,7 @@ impl InstrNoFlowImpl for InstrFormatOneImpl {
         _ip: BcPtrAddr,
         (before, arg, after, target): &(FrozenStringValue, BcSlotIn, FrozenStringValue, BcSlotOut),
     ) -> crate::Result<()> {
+        eval.java_check_interrupt()?; // BLAZE PATCH 0095: `"...".format(x)` is a call (Eval.java:671)
         let arg = frame.get_bc_slot(*arg);
         let r = format_one(before.as_str(), arg, after.as_str(), eval.heap());
         frame.set_bc_slot(*target, r.to_value());
@@ -953,6 +954,7 @@ fn java_intrinsic_call<'v>( // BLAZE PATCH 0083
     span: &'static FrameSpan, // BLAZE PATCH 0083
     f: impl FnOnce(&mut Evaluator<'v, '_, '_>) -> crate::Result<Value<'v>>, // BLAZE PATCH 0083
 ) -> crate::Result<Value<'v>> { // BLAZE PATCH 0083
+    eval.java_check_interrupt()?; // BLAZE PATCH 0095: a call (Eval.java:671)
     if eval.call_stack_hook.is_some() { // BLAZE PATCH 0087
         return eval.with_call_stack(fun, Some(span), f); // BLAZE PATCH 0087
     } // BLAZE PATCH 0087
@@ -969,11 +971,12 @@ impl InstrNoFlowImpl for InstrTypeIsImpl {
 
     #[inline(always)]
     fn run_with_args<'v>(
-        _eval: &mut Evaluator<'v, '_, '_>,
+        eval: &mut Evaluator<'v, '_, '_>, // BLAZE PATCH 0095
         frame: BcFramePtr<'v>,
         _: BcPtrAddr,
         (arg, t, target): &(BcSlotIn, FrozenStringValue, BcSlotOut),
     ) -> crate::Result<()> {
+        eval.java_check_interrupt()?; // BLAZE PATCH 0095: `type(x)` is a call (Eval.java:671)
         let arg = frame.get_bc_slot(*arg);
         let r = arg.get_type_value() == *t;
         frame.set_bc_slot(*target, Value::new_bool(r));
@@ -989,11 +992,12 @@ impl InstrNoFlowImpl for InstrIsInstanceImpl {
 
     #[inline(always)]
     fn run_with_args<'v>(
-        _eval: &mut Evaluator<'v, '_, '_>,
+        eval: &mut Evaluator<'v, '_, '_>, // BLAZE PATCH 0095
         frame: BcFramePtr<'v>,
         _: BcPtrAddr,
         (arg, t, target): &(BcSlotIn, TypeCompiled<FrozenValue>, BcSlotOut),
     ) -> crate::Result<()> {
+        eval.java_check_interrupt()?; // BLAZE PATCH 0095: `isinstance(x, t)` is a call
         let arg = frame.get_bc_slot(*arg);
         let r = t.matches(arg);
         frame.set_bc_slot(*target, Value::new_bool(r));
@@ -2111,6 +2115,13 @@ impl InstrNoFlowImpl for InstrJavaArgCheckImpl { // BLAZE PATCH 0089
                 } else if let Some(b) = crate::values::function::BoundMethod::from_value(f) { // BLAZE PATCH 0089
                     let m = b.method.as_ref(); // BLAZE PATCH 0089
                     builtin(&m.docs, &m.name, Some(b.this.get_type())) // BLAZE PATCH 0089
+                } else if let Some(p) = f.java_argument_processor() { // BLAZE PATCH 0096
+                    // A host callable's processor: its error stands in the frame of the callable
+                    // that raises it (a provider's `init`), or carries its own stack.
+                    match java_processor_check(f, p, &arguments, eval, 0)? { // BLAZE PATCH 0096
+                        Some((g, e)) => return java_arg_check_raise(eval, g, e, callee, span), // BLAZE PATCH 0096
+                        None => None, // BLAZE PATCH 0096
+                    } // BLAZE PATCH 0096
                 } else { // BLAZE PATCH 0089
                     None // BLAZE PATCH 0089
                 }; // BLAZE PATCH 0089
@@ -2120,21 +2131,86 @@ impl InstrNoFlowImpl for InstrJavaArgCheckImpl { // BLAZE PATCH 0089
         let Some(err) = err else { // BLAZE PATCH 0089
             return Ok(()); // BLAZE PATCH 0089
         }; // BLAZE PATCH 0089
-        // The call's marks so far (patch 0082), for where the frame stands.
-        let begin = eval // BLAZE PATCH 0089
-            .java_arg_marks // BLAZE PATCH 0089
-            .iter() // BLAZE PATCH 0089
-            .rposition(|m| matches!(m, crate::eval::runtime::java_call::JavaArgMark::Begin)); // BLAZE PATCH 0089
-        eval.java_arg_marks_ready = begin.map(|b| (b, span.as_ref().span)); // BLAZE PATCH 0089
-        let e = eval // BLAZE PATCH 0089
-            .with_call_stack(function, Some(span.as_ref()), |_| Err::<(), _>(err)) // BLAZE PATCH 0089
-            .unwrap_err(); // BLAZE PATCH 0089
-        if callee.2.is_some() { // BLAZE PATCH 0089
-            return Err(add_span_to_expr_error(e, *span.as_ref(), eval).into_error()); // BLAZE PATCH 0089
-        } // BLAZE PATCH 0089
-        Err(e) // BLAZE PATCH 0089
+        java_arg_check_raise(eval, function, err, callee, span) // BLAZE PATCH 0096
     } // BLAZE PATCH 0089
 } // BLAZE PATCH 0089
+
+/// BLAZE PATCH 0089: raises the argument error `err` of the call at `span` as the call itself
+/// would, in the frame of `function` (BLAZE PATCH 0096: a provider's `init` for a delegating
+/// processor).
+fn java_arg_check_raise<'v>( // BLAZE PATCH 0096
+    eval: &mut Evaluator<'v, '_, '_>, // BLAZE PATCH 0096
+    function: Value<'v>, // BLAZE PATCH 0096
+    err: crate::Error, // BLAZE PATCH 0096
+    callee: &JavaCalleeArg, // BLAZE PATCH 0096
+    span: &FrozenAnyValue<FrameSpan>, // BLAZE PATCH 0096
+) -> crate::Result<()> { // BLAZE PATCH 0096
+    // The call's marks so far (patch 0082), for where the frame stands.
+    let begin = eval // BLAZE PATCH 0089
+        .java_arg_marks // BLAZE PATCH 0089
+        .iter() // BLAZE PATCH 0089
+        .rposition(|m| matches!(m, crate::eval::runtime::java_call::JavaArgMark::Begin)); // BLAZE PATCH 0089
+    eval.java_arg_marks_ready = begin.map(|b| (b, span.as_ref().span)); // BLAZE PATCH 0089
+    let e = eval // BLAZE PATCH 0089
+        .with_call_stack(function, Some(span.as_ref()), |_| Err::<(), _>(err)) // BLAZE PATCH 0089
+        .unwrap_err(); // BLAZE PATCH 0089
+    if callee.2.is_some() { // BLAZE PATCH 0089
+        return Err(add_span_to_expr_error(e, *span.as_ref(), eval).into_error()); // BLAZE PATCH 0089
+    } // BLAZE PATCH 0089
+    Err(e) // BLAZE PATCH 0089
+} // BLAZE PATCH 0096
+
+/// BLAZE PATCH 0096: the error Java's processor `p` of the host callable `f` raises while it adds
+/// `arguments`: `Ok(Some((callable whose frame it stands in, error)))`, `Ok(None)` when there is
+/// none, `Err(e)` for an error that carries its own stack (`pushCallableAndThrow`). As for a
+/// documented builtin, only what the parameters decide (no derived parameter type).
+fn java_processor_check<'v>( // BLAZE PATCH 0096
+    f: Value<'v>, // BLAZE PATCH 0096
+    p: crate::values::function::JavaArgumentProcessor<'v>, // BLAZE PATCH 0096
+    arguments: &Arguments<'v, '_>, // BLAZE PATCH 0096
+    eval: &Evaluator<'v, '_, '_>, // BLAZE PATCH 0096
+    depth: u32, // BLAZE PATCH 0096
+) -> crate::Result<Option<(Value<'v>, crate::Error)>> { // BLAZE PATCH 0096
+    use crate::values::function::JavaArgumentProcessor; // BLAZE PATCH 0096
+    let heap = eval.heap(); // BLAZE PATCH 0096
+    match p { // BLAZE PATCH 0096
+        JavaArgumentProcessor::Builtin { name, receiver, docs } => { // BLAZE PATCH 0096
+            let docs = crate::docs::DocItem::Member(crate::docs::DocMember::Function(docs)); // BLAZE PATCH 0096
+            Ok(crate::values::function::java_builtin_binding(&docs, arguments, &name, receiver.as_deref(), heap, false) // BLAZE PATCH 0096
+                .map(|e| (f, e.into_error()))) // BLAZE PATCH 0096
+        } // BLAZE PATCH 0096
+        JavaArgumentProcessor::Delegate(init) => { // BLAZE PATCH 0096
+            if let Some(spec) = init.parameters_spec() { // BLAZE PATCH 0096
+                // A `def`'s binding error stands at the `def` (patch 0089).
+                Ok(spec.java_add_time_error(&arguments.0, heap).map(|mut e| { // BLAZE PATCH 0096
+                    if let Some(info) = crate::eval::compiler::def::DefModule::def_info_of_function(init) { // BLAZE PATCH 0096
+                        let at = info.declaration_span; // BLAZE PATCH 0096
+                        e.set_span(at.span(), &at.file()); // BLAZE PATCH 0096
+                    } // BLAZE PATCH 0096
+                    (init, e) // BLAZE PATCH 0096
+                })) // BLAZE PATCH 0096
+            } else if let Some(n) = crate::values::ValueLike::downcast_ref::<crate::values::function::NativeFunction>(init) { // BLAZE PATCH 0096
+                Ok(crate::values::function::java_builtin_binding(&n.docs, arguments, &n.name, None, heap, false) // BLAZE PATCH 0096
+                    .map(|e| (init, e.into_error()))) // BLAZE PATCH 0096
+            } else if let Some(q) = init.java_argument_processor().filter(|_| depth < 8) { // BLAZE PATCH 0096
+                java_processor_check(init, q, arguments, eval, depth + 1) // BLAZE PATCH 0096
+            } else { // BLAZE PATCH 0096
+                Ok(None) // BLAZE PATCH 0096
+            } // BLAZE PATCH 0096
+        } // BLAZE PATCH 0096
+        JavaArgumentProcessor::RejectPositional(make) => { // BLAZE PATCH 0096
+            // `addPositionalArg` of the first positional argument, or of the first element of
+            // `*args` (a `*` that is not iterable fails in the caller first).
+            let star = arguments.0.args.is_some_and(|a| { // BLAZE PATCH 0096
+                a.iterate(heap).is_ok_and(|mut i| i.next().is_some()) // BLAZE PATCH 0096
+            }); // BLAZE PATCH 0096
+            if !arguments.0.pos.is_empty() || star { // BLAZE PATCH 0096
+                return Err(make(eval)); // BLAZE PATCH 0096
+            } // BLAZE PATCH 0096
+            Ok(None) // BLAZE PATCH 0096
+        } // BLAZE PATCH 0096
+    } // BLAZE PATCH 0096
+} // BLAZE PATCH 0096
 
 /// BLAZE PATCH 0089: the value a call pushes for a resolved callee (a method: its unbound value,
 /// as `UnboundValue::invoke_method`).

@@ -203,11 +203,11 @@ impl PackageRootResolver for PackageRootResolverWithEnvironment<'_, '_> {
             return Ok(Some(HashMap::new()));
         }
         self.package_lookups_requested.set(true);
-        let Some(lookup) = &self.lookup else {
-            blaze_util::unported!(
-                "ActionExecutionFunction.PackageRootResolverWithEnvironment.findPackageRootsForFiles \
-                 (no ContainingPackageRootLookup given to the executor)"
-            );
+        // The Skyframe lookups of Java's method (`SkyframeContainingPackageRootLookup`), unless
+        // the build gave the executor another lookup.
+        let lookup: &dyn ContainingPackageRootLookup = match &self.lookup {
+            Some(lookup) => lookup.as_ref(),
+            None => &SkyframeContainingPackageRootLookup,
         };
         let mut env = self.env.borrow_mut();
         lookup.find_package_roots_for_files(exec_paths, &mut env)
@@ -1363,13 +1363,9 @@ pub(crate) fn add_to_map(input_map: &ActionInputMetadata, key: &Artifact, value:
                     input_map,
                 );
             }
-            if key.is_fileset() {
-                blaze_util::unported!(
-                    "ActionInputMapHelper.addToMap (unreachable in Bazel: only the non-open-sourced fileset rule makes fileset artifacts, packages/OutputFile.java:123)",
-                    "fileset input {}",
-                    key
-                );
-            } else if key.is_runfiles_tree() {
+            // PORT: skipped, Google-internal: only the unreleased fileset rule creates filesets (RuleClass.java:1517 has no caller at the pin).
+            check_state!(!key.is_fileset(), "fileset input {}", key);
+            if key.is_runfiles_tree() {
                 let runfiles_artifact_value = action_execution_value
                     .get_rich_artifact_data()
                     .unwrap_or_else(|| panic!("NullPointerException: rich artifact data of {key}"))
@@ -2165,6 +2161,7 @@ mod timestamp_builder_tests {
                     explain: false,
                     containing_package_root_lookup: None,
                     output_checker: remote.output_checker.clone(),
+                    finalize_actions: false,
                 })
                 .with_lost_inputs_policy(remote.lost_inputs_policy.clone())
                 .with_bug_reporter(

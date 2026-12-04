@@ -211,9 +211,8 @@ pub fn keys(
 /// The actions of the `ActionLookupValue` of `lookup_key` (`env.getValue(lookupKey)`), `None`
 /// when the value is missing.
 ///
-/// PORT: the `ActionLookupKey`s that are graph nodes are `ConfiguredTargetKey`, `AspectKey`,
-/// `TopLevelAspectsKey` and the workspace status key; the others (action templates, the coverage
-/// report) are not ported.
+/// The `ActionLookupKey`s at the pin: `ConfiguredTargetKey`, `AspectKey`, `TopLevelAspectsKey`,
+/// `BuildInfoKey`, `ActionTemplateExpansionKey` and `CoverageReportKey`.
 fn get_action_lookup_value_actions(
     lookup_key: &ActionLookupKeyRef,
     env: &mut Environment<'_>,
@@ -261,9 +260,32 @@ fn get_action_lookup_value_actions(
             };
             Ok(Some(value.get_actions().to_vec()))
         }
-        other => blaze_util::unported!(
-            "ActionLookupConflictFindingFunction.compute",
-            "ActionLookupValue of a {other} key ({lookup_key})"
+        // Java: ActionTemplateExpansionValue extends BasicActionLookupValue.
+        blaze_actions::actions::action_lookup::ACTION_TEMPLATE_EXPANSION => {
+            use blaze_sky_exec::analysis_seam::ActionLookupValue as _;
+            let template_key = lookup_key
+                .as_any()
+                .downcast_ref::<blaze_sky_exec::action_template_expansion_value::ActionTemplateExpansionKey>()
+                .unwrap_or_else(|| {
+                    panic!("ClassCastException: {lookup_key} is not an ActionTemplateExpansionKey")
+                });
+            let Some(value) = env.get_value(template_key.clone())? else {
+                return Ok(None);
+            };
+            Ok(Some(value.get_actions().to_vec()))
+        }
+        // Java: CoverageReportValue extends BasicActionLookupValue.
+        blaze_analysis::coverage_report_value::COVERAGE_REPORT_FUNCTION_NAME => {
+            let Some(value) =
+                env.get_value(blaze_analysis::coverage_report_value::COVERAGE_REPORT_KEY)?
+            else {
+                return Ok(None);
+            };
+            Ok(Some(value.actions.clone()))
+        }
+        // Invariant: the six classes above are every `ActionLookupKey` at the pin.
+        other => panic!(
+            "ClassCastException: the value of {lookup_key} ({other}) is not an ActionLookupValue"
         ),
     }
 }
@@ -286,8 +308,15 @@ impl SkyFunction for ActionLookupConflictFindingFunction {
         let lookup_key = key.argument();
         let al_value_actions = get_action_lookup_value_actions(lookup_key, env)?;
         if env.values_missing() {
-            // PORT: skipped, BugReport.sendNonFatalBugReport ("Unexpected missing action lookup
-            // value during action conflict finding") (bug reports).
+            // Java: com/google/devtools/build/lib/skyframe/ActionLookupConflictFindingFunction.java:50 ActionLookupConflictFindingFunction.compute
+            if lookup_key.function_name()
+                != blaze_analysis::coverage_report_value::COVERAGE_REPORT_FUNCTION_NAME
+            {
+                blaze_util::bug_report::send_non_fatal_bug_report(&format!(
+                    "java.lang.IllegalStateException: Unexpected missing action lookup value \
+                     during action conflict finding: {key:?}"
+                ));
+            }
             return Ok(None);
         }
         let al_value_actions = al_value_actions.expect("value is not missing");

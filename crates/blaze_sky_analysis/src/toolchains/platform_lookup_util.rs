@@ -87,10 +87,14 @@ fn validate_platform_keys(
         }
     }
     if env.values_missing() {
-        // PORT: skipped, Google-internal: `if (valuesMissing != env.valuesMissing())
-        // BugReport.sendBugReport(new IllegalStateException("Some value from " + packageKeys +
-        // " was missing, this should never happen"))` only logs the report in a released
-        // binary; Java returns here in both cases.
+        // Java: com/google/devtools/build/lib/skyframe/toolchains/PlatformLookupUtil.java:99 PlatformLookupUtil.validatePlatformKeys
+        if values_missing != env.values_missing() {
+            let package_keys: Vec<String> = package_keys.iter().map(|p| p.to_string()).collect();
+            blaze_util::bug_report::send_bug_report(&format!(
+                "Some value from [{}] was missing, this should never happen",
+                package_keys.join(", ")
+            ));
+        }
         return Ok(());
     }
 

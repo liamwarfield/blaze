@@ -84,7 +84,7 @@ fn io_exception_class_name(e: &IOException) -> &'static str {
 /// `ENOSYS` and `ENOTSUP` are unchecked exceptions in Java (a crash); they print as
 /// `java.io.IOException` here.
 // Java: (native) src/main/native/unix_jni.cc:81 PostException
-fn vfs_exception_class_name(e: &io::Error) -> &'static str {
+pub fn vfs_exception_class_name(e: &io::Error) -> &'static str {
     if FileSymlinkLoopException::is(e) {
         return FILE_SYMLINK_LOOP_EXCEPTION;
     }

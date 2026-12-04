@@ -709,6 +709,13 @@ impl<'v> AValueDyn<'v> {
         (self.vtable.starlark_value.java_is_callable)(self.value) // BLAZE PATCH 0092
     } // BLAZE PATCH 0092
 
+    pub(crate) fn java_argument_processor( // BLAZE PATCH 0096
+        self, // BLAZE PATCH 0096
+        me: Value<'v>, // BLAZE PATCH 0096
+    ) -> Option<crate::values::function::JavaArgumentProcessor<'v>> { // BLAZE PATCH 0096
+        (self.vtable.starlark_value.java_argument_processor)(self.value, me) // BLAZE PATCH 0096
+    } // BLAZE PATCH 0096
+
     pub(crate) fn name_for_call_stack(self, me: Value<'v>) -> String {
         (self.vtable.starlark_value.name_for_call_stack)(self.value, me)
     }
@@ -782,5 +789,8 @@ impl<'v> AValueDynFull<'v> {
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> crate::Result<Value<'v>> {
         (self.avalue.vtable.starlark_value.invoke)(self.avalue.value, self.value, args, eval)
+            .map_err(|e| { // BLAZE PATCH 0096
+                crate::values::function::java_processor_on_error(e, self.value, args, eval.heap()) // BLAZE PATCH 0096
+            }) // BLAZE PATCH 0096
     }
 }

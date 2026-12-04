@@ -23,11 +23,9 @@ pub struct NumberFormatException(pub String);
 
 // Java: net/starlark/java/eval/StarlarkInt.java:99 StarlarkInt.parse
 /// Returns the int denoted by a literal string in the specified base, as if by the Starlark
-/// expression `int(s, base)`.
-///
-/// PORT: Java's `StarlarkInt` is unbounded; a value beyond 64 bits fails loudly
-/// (`unported!("StarlarkInt.parse")`; the oracle accepts `--//ud:i=99999999999999999999`).
-pub fn starlark_int_parse(s: &str, base: i32) -> Result<i64, NumberFormatException> {
+/// expression `int(s, base)`. Unbounded, as Java's `StarlarkInt`
+/// ([`StarlarkOptionValue::of_starlark_int`] picks the representation).
+pub fn starlark_int_parse(s: &str, base: i32) -> Result<num_bigint::BigInt, NumberFormatException> {
     let string_for_errors = s;
     let mut base = base;
 
@@ -102,8 +100,9 @@ pub fn starlark_int_parse(s: &str, base: i32) -> Result<i64, NumberFormatExcepti
     if digits.is_empty() {
         return Err(invalid_literal());
     }
-    let mut magnitude: i128 = 0;
-    let mut beyond_64_bits = false;
+    // StarlarkInt.of(Long.parseLong(...)) or StarlarkInt.of(new BigInteger(...)): one value of
+    // any size (StarlarkInt.Int32, Int64 or Big; the caller picks the representation).
+    let mut magnitude = num_bigint::BigInt::from(0);
     for c in digits.chars() {
         // Long.parseLong and BigInteger read UTF-16 units: a char beyond the BMP is two
         // surrogates, which are no digits.
@@ -114,22 +113,10 @@ pub fn starlark_int_parse(s: &str, base: i32) -> Result<i64, NumberFormatExcepti
             Some(d) => d,
             None => return Err(invalid_literal()),
         };
-        if !beyond_64_bits {
-            magnitude = magnitude * i128::from(base) + i128::from(digit);
-            if magnitude > i128::from(u64::MAX) {
-                beyond_64_bits = true;
-            }
-        }
+        magnitude = magnitude * base + digit;
     }
-    let value = if is_negative { -magnitude } else { magnitude };
-    if beyond_64_bits || value < i128::from(i64::MIN) || value > i128::from(i64::MAX) {
-        blaze_util::unported!(
-            "StarlarkInt.parse",
-            "integer beyond 64 bits: {}",
-            string_for_errors
-        );
-    }
-    Ok(value as i64)
+    // return isNegative ? StarlarkInt.uminus(result) : result;
+    Ok(if is_negative { -magnitude } else { magnitude })
 }
 
 /// The first code point of each run of ten decimal digits (general category Nd) in the Basic
@@ -201,7 +188,7 @@ impl BuildSettingConverter {
                 // Note that Starlark rule attribute values are currently restricted to the
                 // signed 32-bit range, but Starlark-based flags may take on any integer value.
                 match starlark_int_parse(input, 0) {
-                    Ok(i) => Ok(StarlarkOptionValue::Int(i)),
+                    Ok(i) => Ok(StarlarkOptionValue::of_starlark_int(i)),
                     Err(ex) => Err(OptionsParsingException::new(format!(
                         "invalid int: {}",
                         ex.0
@@ -271,17 +258,63 @@ mod tests {
     // (`int("0x10", 0)`, `int("010", 0)`, `int("")`).
     #[test]
     fn starlark_int_parse_base_0() {
-        assert_eq!(starlark_int_parse("7", 0), Ok(7));
-        assert_eq!(starlark_int_parse("0", 0), Ok(0));
-        assert_eq!(starlark_int_parse("-12", 0), Ok(-12));
-        assert_eq!(starlark_int_parse("+12", 0), Ok(12));
-        assert_eq!(starlark_int_parse("0x10", 0), Ok(16));
-        assert_eq!(starlark_int_parse("0XfF", 0), Ok(255));
-        assert_eq!(starlark_int_parse("-0x10", 0), Ok(-16));
-        assert_eq!(starlark_int_parse("0o17", 0), Ok(15));
-        assert_eq!(starlark_int_parse("0b101", 0), Ok(5));
-        assert_eq!(starlark_int_parse("9223372036854775807", 0), Ok(i64::MAX));
-        assert_eq!(starlark_int_parse("-9223372036854775808", 0), Ok(i64::MIN));
+        assert_eq!(starlark_int_parse("7", 0), Ok(num_bigint::BigInt::from(7)));
+        assert_eq!(starlark_int_parse("0", 0), Ok(num_bigint::BigInt::from(0)));
+        assert_eq!(
+            starlark_int_parse("-12", 0),
+            Ok(num_bigint::BigInt::from(-12))
+        );
+        assert_eq!(
+            starlark_int_parse("+12", 0),
+            Ok(num_bigint::BigInt::from(12))
+        );
+        assert_eq!(
+            starlark_int_parse("0x10", 0),
+            Ok(num_bigint::BigInt::from(16))
+        );
+        assert_eq!(
+            starlark_int_parse("0XfF", 0),
+            Ok(num_bigint::BigInt::from(255))
+        );
+        assert_eq!(
+            starlark_int_parse("-0x10", 0),
+            Ok(num_bigint::BigInt::from(-16))
+        );
+        assert_eq!(
+            starlark_int_parse("0o17", 0),
+            Ok(num_bigint::BigInt::from(15))
+        );
+        assert_eq!(
+            starlark_int_parse("0b101", 0),
+            Ok(num_bigint::BigInt::from(5))
+        );
+        assert_eq!(
+            starlark_int_parse("9223372036854775807", 0),
+            Ok(num_bigint::BigInt::from(i64::MAX))
+        );
+        assert_eq!(
+            starlark_int_parse("-9223372036854775808", 0),
+            Ok(num_bigint::BigInt::from(i64::MIN))
+        );
+        // Beyond 64 bits, as Java's StarlarkInt (StarlarkInt.Big): the oracle accepts
+        // `--//ud:i=99999999999999999999` and prints it back (ws-oracle/ud).
+        assert_eq!(
+            starlark_int_parse("99999999999999999999", 0),
+            Ok("99999999999999999999"
+                .parse::<num_bigint::BigInt>()
+                .unwrap())
+        );
+        assert_eq!(
+            StarlarkOptionValue::of_starlark_int(
+                starlark_int_parse("99999999999999999999", 0).unwrap()
+            )
+            .java_to_string(),
+            "99999999999999999999"
+        );
+        assert_eq!(
+            StarlarkOptionValue::of_starlark_int(starlark_int_parse("-0x10", 0).unwrap()),
+            StarlarkOptionValue::Int(-16)
+        );
     }
 
     #[test]
@@ -349,9 +382,18 @@ mod tests {
 
     #[test]
     fn starlark_int_parse_explicit_base() {
-        assert_eq!(starlark_int_parse("ff", 16), Ok(255));
-        assert_eq!(starlark_int_parse("0xff", 16), Ok(255));
-        assert_eq!(starlark_int_parse("010", 8), Ok(8));
+        assert_eq!(
+            starlark_int_parse("ff", 16),
+            Ok(num_bigint::BigInt::from(255))
+        );
+        assert_eq!(
+            starlark_int_parse("0xff", 16),
+            Ok(num_bigint::BigInt::from(255))
+        );
+        assert_eq!(
+            starlark_int_parse("010", 8),
+            Ok(num_bigint::BigInt::from(8))
+        );
         assert_eq!(
             starlark_int_parse("1", 1).unwrap_err().0,
             "invalid base 1 (want 2 <= base <= 36)"

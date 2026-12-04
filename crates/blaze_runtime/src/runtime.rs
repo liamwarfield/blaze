@@ -251,7 +251,6 @@ impl BlazeRuntime {
                     options.action_cache_gc_idle_delay,
                     options.action_cache_gc_threshold as f32 / 100.0f32,
                     options.action_cache_gc_max_age,
-                    env.get_output_base().clone(),
                     env.get_blaze_workspace().persistent_action_cache().clone(),
                 ),
             ));

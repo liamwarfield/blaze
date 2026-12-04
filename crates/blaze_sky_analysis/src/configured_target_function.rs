@@ -721,6 +721,11 @@ fn create_configured_target(
         Err(ConfiguredTargetFactoryError::Create(CreateConfiguredTargetError::Interrupted)) => {
             return Err(CaughtException::Compute(blaze_skyframe::Interrupted.into()));
         }
+        // Java: com/google/devtools/build/lib/skyframe/ConfiguredTargetFunction.java:465 ConfiguredTargetFunction.createConfiguredTarget
+        Err(ConfiguredTargetFactoryError::Create(CreateConfiguredTargetError::MissingDep(e))) => {
+            assert!(env.values_missing(), "IllegalStateException: {e}");
+            return Ok(None);
+        }
         Err(ConfiguredTargetFactoryError::Create(CreateConfiguredTargetError::RuleError(e))) => {
             // Java's ConfiguredTargetFactory.createRule catches RuleErrorException.
             panic!("RuleErrorException escaped ConfiguredTargetFactory: {}", e)

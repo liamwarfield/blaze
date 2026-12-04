@@ -26,7 +26,7 @@
 //! | fileArtifactMaterializedAsSymlinkToFileArtifact (400)                | existing  | pass |
 //! | treeArtifactMaterializedAsSymlinkToNonArtifact (452)                 | existing  | pass |
 //! | treeArtifactMaterializedAsSymlinkToAnotherTreeArtifact (483)         | existing  | pass |
-//! | getMetadataFromFilesetMapping (534)                                  | here      | ignored: `ActionInputMap.putFileset` and the `filesetMapping` of `ActionInputMetadataProvider` are not ported |
+//! | getMetadataFromFilesetMapping (534)                                  | skipped   | Google-internal: no fileset artifact exists at the pin (root's ruling, 2026-12-04) |
 //! | omitRegularArtifact (554)                                            | here      | pass |
 //! | omitTreeArtifact (574)                                               | here      | pass |
 //! | outputArtifactNotPreviouslyInjectedInExecutionMode (595)             | here      | pass |
@@ -764,48 +764,7 @@ fn inject_remote_tree_artifact_metadata() {
     }
 }
 
-// Java: src/test/java/com/google/devtools/build/lib/skyframe/ActionOutputMetadataStoreTest.java:534 ActionOutputMetadataStoreTest.getMetadataFromFilesetMapping
-#[test]
-#[ignore = "ActionInputMap.putFileset (actions/ActionInputMap.java:388) and the filesetMapping \
-            lookup of ActionInputMetadataProvider.getInputMetadataChecked \
-            (skyframe/ActionInputMetadataProvider.java:84) are not ported in ActionInputMetadata, \
-            and blaze_exec's FilesetOutputSymlink has no metadata field \
-            (actions/FilesetOutputSymlink.java)"]
-#[allow(unreachable_code, unused_variables, clippy::diverging_sub_expression)]
-fn get_metadata_from_fileset_mapping() {
-    let f = Fixture::new();
-    let source_artifact = create_artifact_with_root_relative_path(&f.source_root, "src.txt");
-    let metadata = FileArtifactValue::create_for_normal_file(Some(vec![1, 2, 3, 4]), None, 10);
-    // FilesetOutputSymlink symlink =
-    //     new FilesetOutputSymlink(PathFragment.create("file"), sourceArtifact, metadata);
-    let artifact = Artifact::create_special_artifact(
-        f.output_root.clone(),
-        f.output_root.get_exec_path().get_relative_str("foo/bar"),
-        null_artifact_owner(),
-        SpecialArtifactType::FILESET,
-    );
-    let action_input_map = ActionInputMetadata::with_providers(None);
-    // actionInputMap.putFileset(artifact, FilesetOutputTree.create(ImmutableList.of(symlink)));
-    blaze_util::unported!("ActionInputMap.putFileset");
-    let input_metadata_provider = action_input_map.action_input_map_only();
-
-    // isSameInstanceAs(metadata)
-    assert_eq!(
-        input_metadata_provider
-            .get_input_metadata(&artifact_input(&source_artifact))
-            .unwrap(),
-        Some(metadata)
-    );
-    assert_eq!(
-        input_metadata_provider
-            .get_input_metadata(&ActionInputRef::new(BasicActionInput::from_path(
-                "does_not_exist"
-            )))
-            .unwrap(),
-        None
-    );
-    assert!(f.chmod_calls().is_empty());
-}
+// PORT: skipped, Google-internal: only the unreleased fileset rule creates filesets (RuleClass.java:1517 has no caller at the pin): ActionOutputMetadataStoreTest.getMetadataFromFilesetMapping
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/ActionOutputMetadataStoreTest.java:554 ActionOutputMetadataStoreTest.omitRegularArtifact
 #[test]

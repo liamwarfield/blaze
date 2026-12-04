@@ -7,12 +7,20 @@
 
 use std::sync::OnceLock;
 
-/// The `java.util.logging.Level` of a record (`intValue()`).
+/// The `java.util.logging.Level` of a record (`intValue()`). Whether a record is written is
+/// decided by the sink as Java decides it: the logger's level (`--logging`, set by
+/// `DebugLoggerConfigurator.setupLogging` on the `com.google.devtools.build` logger; the root
+/// logger's `INFO` otherwise), then the server log handler's level (`INFO` in the client's
+/// `javalog.properties`).
+// Java: java/util/logging/Level.java Level
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Level {
     Severe = 1000,
     Warning = 900,
     Info = 800,
+    Fine = 500,
+    Finer = 400,
+    Finest = 300,
 }
 
 /// `(level, source class name, source method name, message, cause)` of a record; the cause is
@@ -64,6 +72,39 @@ pub fn info_with_cause(
         source_method_name,
         message,
         Some(cause),
+    );
+}
+
+/// `logger.atFine().log(message)` of class `source_class_name`, method `source_method_name`.
+pub fn fine(source_class_name: &str, source_method_name: &str, message: &str) {
+    log(
+        Level::Fine,
+        source_class_name,
+        source_method_name,
+        message,
+        None,
+    );
+}
+
+/// `logger.atFiner().log(message)`.
+pub fn finer(source_class_name: &str, source_method_name: &str, message: &str) {
+    log(
+        Level::Finer,
+        source_class_name,
+        source_method_name,
+        message,
+        None,
+    );
+}
+
+/// `logger.atFinest().log(message)`.
+pub fn finest(source_class_name: &str, source_method_name: &str, message: &str) {
+    log(
+        Level::Finest,
+        source_class_name,
+        source_method_name,
+        message,
+        None,
     );
 }
 

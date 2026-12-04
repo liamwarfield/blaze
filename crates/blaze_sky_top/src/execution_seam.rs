@@ -899,7 +899,10 @@ impl AnalysisSeam for SkyframeAnalysisSeam {
                     Arc::new(CoverageReportActionLookupValue(value)) as Arc<dyn ActionLookupValue>
                 ))
             }
-            other => unported!("ArtifactFunction.getActionLookupValue", "{other} ({key})"),
+            // Invariant: the six classes above are every `ActionLookupKey` at the pin.
+            other => panic!(
+                "ClassCastException: the value of {key} ({other}) is not an ActionLookupValue"
+            ),
         }
     }
 
@@ -1132,13 +1135,13 @@ fn get_files_to_build(target: &ConfiguredTarget) -> Option<NestedSet<Artifact>> 
     if let Some(file_provider) = target.get_provider::<FileProvider>() {
         return Some(file_provider.get_files_to_build().clone());
     }
-    // PORT: every ported configured target class but EnvironmentGroupConfiguredTarget carries a
-    // FileProvider; the DefaultInfo branch reads `DefaultInfo.getFiles()`, which the native
-    // DefaultInfo port does not expose for that case.
-    unported!(
-        "TopLevelArtifactHelper.getFilesToBuild",
-        "DefaultInfo.getFiles() of {}",
-        target.get_label()
+    // Every configured target class but EnvironmentGroupConfiguredTarget carries a FileProvider.
+    // For that one `target.get(DefaultInfo)` is `DefaultInfo.build(this)` (never null), whose
+    // `getFiles()` reads `getProvider(FileProvider.class).getFilesToBuild()` on the null provider.
+    // Java: com/google/devtools/build/lib/analysis/DefaultInfo.java:155 DefaultInfo.DelegatingDefaultInfo.getFiles
+    // The JVM's helpful NullPointerException message (oracle, `build` of an environment_group).
+    panic!(
+        "java.lang.NullPointerException: Cannot invoke \"com.google.devtools.build.lib.analysis.FileProvider.getFilesToBuild()\" because the return value of \"com.google.devtools.build.lib.analysis.configuredtargets.AbstractConfiguredTarget.getProvider(java.lang.Class)\" is null"
     )
 }
 
@@ -1731,9 +1734,9 @@ pub fn get_existing_action_lookup_value(
         .map(|value| {
             Arc::new(CoverageReportActionLookupValue(value)) as Arc<dyn ActionLookupValue>
         }),
-        other => unported!(
-            "RemoteLeaseExtension.getActionFromSkyKey",
-            "{other} ({key})"
-        ),
+        // Invariant: the six classes above are every `ActionLookupKey` at the pin.
+        other => {
+            panic!("ClassCastException: the value of {key} ({other}) is not an ActionLookupValue")
+        }
     }
 }

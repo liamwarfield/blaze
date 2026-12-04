@@ -168,6 +168,6 @@ pub fn transform_build_info_file_deferred<'v>(
     );
     (
         artifact,
-        Box::new(move |translation_callback| spec.build(translation_callback)),
+        Arc::new(move |translation_callback| spec.clone().build(translation_callback)),
     )
 }

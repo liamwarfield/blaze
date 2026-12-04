@@ -951,8 +951,9 @@ impl command_server_server::CommandServer for CommandServerService {
     }
 }
 
-/// A unary call whose Java handler calls `onCompleted()` without `onNext()`. grpc-java 1.66.0 (the
-/// pin's `io.grpc:grpc-core`, read from the bytecode of the oracle's `A-server.jar`) does not
+/// A unary call whose Java handler calls `onCompleted()` without `onNext()`. grpc-java 1.71.0 (the
+/// pin's `io.grpc:grpc-core`, read from the bytecode of the oracle's `A-server.jar`; the version
+/// is `GrpcUtil`'s) does not
 /// close such a call with OK: `ServerCallImpl.closeInternal` sees a unary method that sent no
 /// message and calls `handleInternalError(Status.INTERNAL.withDescription("Completed without a
 /// response").asRuntimeException())`, which cancels the stream; `NettyServerStream.Sink.cancel`

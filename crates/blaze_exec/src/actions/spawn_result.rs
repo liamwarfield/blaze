@@ -548,8 +548,8 @@ impl SpawnResultBuilder {
         statistics_path: &Path,
     ) -> std::io::Result<&mut Self> {
         if let Some(ru) = ExecutionStatistics::get_resource_usage(statistics_path)? {
-            self.set_user_time_in_ms(ru.get_user_execution_time().as_millis() as i32);
-            self.set_system_time_in_ms(ru.get_system_execution_time().as_millis() as i32);
+            self.set_user_time_in_ms(ru.get_user_execution_time().to_millis() as i32);
+            self.set_system_time_in_ms(ru.get_system_execution_time().to_millis() as i32);
             self.set_num_block_output_operations(ru.get_block_output_operations());
             self.set_num_block_input_operations(ru.get_block_input_operations());
             self.set_num_involuntary_context_switches(ru.get_involuntary_context_switches());

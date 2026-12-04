@@ -370,12 +370,12 @@ impl RemoteRewoundActionSynchronizer {
         Box::new(move || this.unregister_output_upload_task(&key, &task))
     }
 
+    /// `hasRegisteredOutputUploadTasks(action)` (`@VisibleForTesting`).
     // Java: com/google/devtools/build/lib/remote/RemoteRewoundActionSynchronizer.java:313 RemoteRewoundActionSynchronizer.hasRegisteredOutputUploadTasks
-    #[cfg(test)]
-    fn has_registered_output_upload_tasks(&self, action: &dyn Action) -> bool {
+    pub fn has_registered_output_upload_tasks(&self, action: &dyn ActionExecutionMetadata) -> bool {
         self.output_upload_tasks
             .lock()
-            .contains_key(&action_key_for(&action.get_primary_output()))
+            .contains_key(&action_key_for_input(&action.get_primary_output()))
     }
 
     // Java: com/google/devtools/build/lib/remote/RemoteRewoundActionSynchronizer.java:317 RemoteRewoundActionSynchronizer.unregisterOutputUploadTask
@@ -953,7 +953,10 @@ mod tests {
 
         assert_eq!(task.count("requestCancellation"), 0);
         assert_eq!(task.count("awaitCompletion"), 0);
-        assert!(!f.synchronizer.has_registered_output_upload_tasks(&*action));
+        assert!(
+            !f.synchronizer
+                .has_registered_output_upload_tasks(&*metadata(&action))
+        );
     }
 
     // Java: src/test/java/com/google/devtools/build/lib/remote/RemoteRewoundActionSynchronizerTest.java:129 RemoteRewoundActionSynchronizerTest.predecessorUnregisterHandle_doesNotRemoveReplacementTask

@@ -4189,51 +4189,160 @@ fn upload_outputs_background_executor_rejects_runs_completion_callback() {
     assert_eq!(completion_calls.load(Ordering::SeqCst), 1);
 }
 
+/// `WAIT_TIMEOUT_SECONDS`.
+const WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 // Java: com/google/devtools/build/lib/remote/RemoteExecutionServiceTest.java:2548 RemoteExecutionServiceTest.outputUploadTask_backgroundExecutorRejects_awaitsConcurrentCompletion
 #[test]
-#[ignore = "needs an OutputUploadTask that exists before start(): the port builds the cancellable upload inside OutputUploadTask::start (it needs the spawn's borrows), so a task cannot be cancelled or awaited before it starts"]
 fn output_upload_task_background_executor_rejects_awaits_concurrent_completion() {
-    // Java builds `service.new OutputUploadTask(action, spawnResult, false, callback)`, cancels it
-    // from one thread (the callback blocks), shuts the background executor down and checks that
-    // `task.start()` on a second thread throws RejectedExecutionException only after the
-    // concurrent cancellation's callback has finished.
+    use std::sync::mpsc;
     let f = Fixture::set_up();
     let service = f.new_remote_execution_service();
     let spawn = new_spawn(IndexMap::new(), IndexSet::new());
     let context = f.new_spawn_execution_context(&spawn);
-    let _action = service.build_remote_action(&*spawn, &context).unwrap();
-    let _spawn_result = successful_spawn_result();
-    blaze_util::unported!(
-        "RemoteExecutionService.OutputUploadTask.requestCancellation (no public OutputUploadTask)"
+    let action = service.build_remote_action(&*spawn, &context).unwrap();
+    let spawn_result = successful_spawn_result();
+    // Semaphore(0) x2, as channels.
+    let (completion_started_tx, completion_started_rx) = mpsc::channel::<()>();
+    let (completion_may_finish_tx, completion_may_finish_rx) = mpsc::channel::<()>();
+    let completion_started_tx = Mutex::new(completion_started_tx);
+    let completion_may_finish_rx = Mutex::new(completion_may_finish_rx);
+    let task = service.new_output_upload_task(
+        &action,
+        &spawn_result,
+        /* force= */ false,
+        Box::new(move || {
+            let _ = completion_started_tx.lock().send(());
+            let _ = completion_may_finish_rx.lock().recv();
+        }),
     );
+    std::thread::scope(|scope| {
+        let canceller = scope.spawn(|| task.request_cancellation());
+        assert!(completion_started_rx.recv_timeout(WAIT_TIMEOUT).is_ok());
+        service.shutdown_background_task_executor_for_testing();
+
+        let (start_attempted_tx, start_attempted_rx) = mpsc::channel::<()>();
+        let task = &task;
+        let starter = scope.spawn(move || {
+            start_attempted_tx.send(()).unwrap();
+            // assertThrows(RejectedExecutionException.class, task::start)
+            assert!(task.start().is_err());
+        });
+        assert!(start_attempted_rx.recv_timeout(WAIT_TIMEOUT).is_ok());
+        // `starter.isAlive()`: start() waits for the concurrent cancellation's callback.
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let starter_alive = !starter.is_finished();
+        completion_may_finish_tx.send(()).unwrap();
+        assert!(starter_alive);
+
+        canceller.join().unwrap();
+        starter.join().unwrap();
+    });
+}
+
+/// `mock(RemoteActionInputFetcher.class)` as the synchronizer's handler of rewound outputs.
+struct NoRewoundActionOutputsHandler;
+
+impl blaze_remote::remote_rewound_action_synchronizer::RewoundActionOutputsHandler
+    for NoRewoundActionOutputsHandler
+{
+    fn handle_rewound_action_outputs(&self, _outputs: &[BlazeArtifact]) {}
 }
 
 // Java: com/google/devtools/build/lib/remote/RemoteExecutionServiceTest.java:2597 RemoteExecutionServiceTest.outputUploadTask_completes_unregistersItself
 #[test]
-#[ignore = "needs a RemoteExecutionService with a RemoteRewoundActionSynchronizer set from a test (Java mocks RemoteOutputService.getRewoundActionSynchronizer); register/unregister itself is tested in remote_rewound_action_synchronizer::tests"]
 fn output_upload_task_completes_unregisters_itself() {
-    // Java registers the task with a RemoteRewoundActionSynchronizer through a mocked
-    // RemoteOutputService and checks that the completed upload unregisters itself
-    // (`synchronizer.hasRegisteredOutputUploadTasks(spawnOwner)` becomes false).
-    blaze_util::unported!("RemoteRewoundActionSynchronizer.hasRegisteredOutputUploadTasks");
+    use blaze_remote::remote_rewound_action_synchronizer::RemoteRewoundActionSynchronizer;
+    let synchronizer = Arc::new(RemoteRewoundActionSynchronizer::new(Arc::new(
+        NoRewoundActionOutputsHandler,
+    )));
+    let f = Fixture::set_up();
+    // when(remoteOutputService.getRewoundActionSynchronizer()).thenReturn(synchronizer)
+    let service = f.new_remote_execution_service();
+    service.set_rewound_action_synchronizer(synchronizer.clone());
+    // The synchronizer keys registrations by the generating action key of the owner's primary
+    // output, which the FakeOwner used by newSpawn does not have.
+    let primary_output = create_artifact_str(&f.artifact_root, "primary_output");
+    primary_output.set_generating_action_key(null_action_lookup_data());
+    let mut owner = FakeOwner::new(
+        "foo",
+        Some("bar"),
+        Some(Label::parse_canonical("//dummy:label").unwrap()),
+    );
+    owner.primary_output = input(&primary_output);
+    let spawn: Arc<dyn Spawn> = Arc::new(SimpleSpawn::new_simple(
+        Arc::new(owner),
+        /* arguments= */ Vec::new(),
+        /* environment= */ IndexMap::new(),
+        /* executionInfo= */ IndexMap::new(),
+        /* inputs= */ NestedSetBuilder::empty_set(Order::STABLE_ORDER),
+        /* outputs= */ Vec::new(),
+        Arc::new(ResourceSet::zero()),
+    ));
+    let context = f.new_spawn_execution_context(&spawn);
+    let action = service.build_remote_action(&*spawn, &context).unwrap();
+    let spawn_result = successful_spawn_result();
+    let (upload_complete_tx, upload_complete_rx) = std::sync::mpsc::channel::<()>();
+    let upload_complete_tx = Mutex::new(upload_complete_tx);
+    let task = service.new_output_upload_task(
+        &action,
+        &spawn_result,
+        /* force= */ false,
+        Box::new(move || {
+            let _ = upload_complete_tx.lock().send(());
+        }),
+    );
+    let spawn_owner = action
+        .get_remote_action_execution_context()
+        .get_spawn_owner()
+        .unwrap();
+
+    task.start().unwrap();
+
+    assert!(upload_complete_rx.recv_timeout(WAIT_TIMEOUT).is_ok());
+    // The completion callback runs from within the upload, which only unregisters itself once its
+    // body has returned, so poll rather than assert immediately.
+    let start = std::time::Instant::now();
+    while synchronizer.has_registered_output_upload_tasks(spawn_owner)
+        && start.elapsed() < WAIT_TIMEOUT
+    {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    // The upload no longer needs to be cancelled on rewinding, so it must not stay registered (and
+    // thus retained) for the rest of the build.
+    assert!(!synchronizer.has_registered_output_upload_tasks(spawn_owner));
 }
 
 // Java: com/google/devtools/build/lib/remote/RemoteExecutionServiceTest.java:2654 RemoteExecutionServiceTest.outputUploadTask_cancelBeforeStart_runsCompletionCallbackOnce
 #[test]
-#[ignore = "needs an OutputUploadTask that exists before start(): the port builds the cancellable upload inside OutputUploadTask::start (it needs the spawn's borrows), so a task cannot be cancelled or awaited before it starts"]
 fn output_upload_task_cancel_before_start_runs_completion_callback_once() {
-    // Java: task.requestCancellation(); task.awaitCompletion(); (twice), then shuts the
-    // background executor down, expects `task.start()` to throw RejectedExecutionException and
-    // the completion callback to have run exactly once.
     let f = Fixture::set_up();
     let service = f.new_remote_execution_service();
     let spawn = new_spawn(IndexMap::new(), IndexSet::new());
     let context = f.new_spawn_execution_context(&spawn);
-    let _action = service.build_remote_action(&*spawn, &context).unwrap();
-    let _spawn_result = successful_spawn_result();
-    blaze_util::unported!(
-        "RemoteExecutionService.OutputUploadTask.requestCancellation (no public OutputUploadTask)"
+    let action = service.build_remote_action(&*spawn, &context).unwrap();
+    let spawn_result = successful_spawn_result();
+    let completion_calls = Arc::new(AtomicI32::new(0));
+    let calls = completion_calls.clone();
+    let task = service.new_output_upload_task(
+        &action,
+        &spawn_result,
+        /* force= */ false,
+        Box::new(move || {
+            calls.fetch_add(1, Ordering::SeqCst);
+        }),
     );
+
+    task.request_cancellation();
+    task.await_completion().unwrap();
+    task.request_cancellation();
+    task.await_completion().unwrap();
+    service.shutdown_background_task_executor_for_testing();
+
+    // assertThrows(RejectedExecutionException.class, task::start)
+    assert!(task.start().is_err());
+
+    assert_eq!(completion_calls.load(Ordering::SeqCst), 1);
 }
 
 // Java: com/google/devtools/build/lib/remote/RemoteExecutionServiceTest.java:2683 RemoteExecutionServiceTest.uploadOutputs_uploadFails_printWarning

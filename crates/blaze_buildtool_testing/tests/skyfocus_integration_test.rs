@@ -954,6 +954,16 @@ fn action_cache_can_be_null() {
 /// The failure of a build refused by `handleSkyfocusVerificationSet`: exit 2, Skyfocus
 /// `NON_ACTIVE_DIRECTORIES_CHANGE`, Java's message naming `changed` (absolute paths, sorted).
 fn assert_refused(t: &mut BuildIntegrationTestCase, targets: &[&str], changed: &[&str]) {
+    let workspace = t.get_workspace().display().to_string();
+    let changed: Vec<String> = changed
+        .iter()
+        .map(|path| format!("{workspace}/{path}"))
+        .collect();
+    assert_refused_naming(t, targets, &changed);
+}
+
+/// [`assert_refused`] with the changed files' absolute paths.
+fn assert_refused_naming(t: &mut BuildIntegrationTestCase, targets: &[&str], changed: &[String]) {
     t.clear_events();
     let result = t.build_target(targets).clone();
     assert_eq!(result.get_exit_code().get_numeric_exit_code(), 2);
@@ -965,12 +975,11 @@ fn assert_refused(t: &mut BuildIntegrationTestCase, targets: &[&str], changed: &
         ),
         other => panic!("not a Skyfocus failure: {other:?}"),
     }
-    let workspace = t.get_workspace().display().to_string();
     let mut expected = "Skyfocus detected changes outside of the active directories. These \
                         files/directories must be added to the active directories.\n"
         .to_owned();
     for path in changed {
-        expected.push_str(&format!("{workspace}/{path}\n"));
+        expected.push_str(&format!("{path}\n"));
     }
     assert_eq!(detail.message, expected);
 }
@@ -1051,4 +1060,39 @@ fn dump_post_gc_stats_warns_and_focuses() {
     assert!(has_event(&t, "Node count: "));
     assert!(!has_event(&t, "Heap: "));
     assert!(state(&t).enabled);
+}
+
+// Review 2026-12-04 rechecks-55, R3-1: the files of a generated repository (here the host
+// platform's `constraints.bzl` under `<output base>/external/`) are in the verification set, so
+// an edit of one after a focused build is refused, and the next build (which fetches the
+// repository again) succeeds. Oracle (`~/.cache/blaze/work/query-6/r3-1/probe.sh`, the reviewer's
+// case `e`): exit 2 naming the file, then exit 0.
+// Java: com/google/devtools/build/lib/skyframe/SkyframeFocuser.java:254 SkyframeFocuser.SkyfocusNodeVisitor.maybeCollectVerificationSet
+#[test]
+fn editing_a_generated_repository_file_fails_the_build() {
+    let mut t = set_up();
+    t.add_options(&["--experimental_active_directories=hello,hello/BUILD,hello/x.txt"]);
+    t.write("hello/x.txt", &["x"]);
+    t.write("hello/BUILD", &[ONE_SRC]);
+    build_target(&mut t, &["//hello/..."]);
+    let constraints = t
+        .get_output_base()
+        .join("external/platforms+host_platform+host_platform/constraints.bzl");
+    let original = std::fs::read(&constraints).expect("the host platform repository");
+    assert!(
+        state(&t)
+            .verification_set
+            .iter()
+            .any(|k| format!("{k:?}").contains("platforms+host_platform+host_platform")),
+        "the generated repository's files are in the verification set"
+    );
+    let mut edited = original.clone();
+    edited.extend_from_slice(b"# edit E\n");
+    std::fs::write(&constraints, &edited).unwrap();
+    assert_refused_naming(
+        &mut t,
+        &["//hello/..."],
+        &[constraints.display().to_string()],
+    );
+    build_target(&mut t, &["//hello/..."]);
 }

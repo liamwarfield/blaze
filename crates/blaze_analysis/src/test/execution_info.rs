@@ -175,6 +175,7 @@ pub const fn execution_info_provider() -> BuiltinProvider {
     BuiltinProvider::new(BuiltinProviderData {
         id: EXECUTION_INFO,
         constructor: BuiltinConstructor::Native(execution_info_constructor),
+        self_call: Some(blaze_packages::starlark_defs::builtin_providers::EXECUTION_INFO_SELF_CALL),
     })
 }
 
@@ -295,6 +296,7 @@ pub const fn analysis_test_result_info_provider() -> BuiltinProvider {
     BuiltinProvider::new(BuiltinProviderData {
         id: ANALYSIS_TEST_RESULT_INFO,
         constructor: BuiltinConstructor::Native(analysis_test_result_info_constructor),
+        self_call: None,
     })
 }
 

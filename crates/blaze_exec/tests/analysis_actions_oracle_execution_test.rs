@@ -24,7 +24,7 @@ use blaze_actions::analysis::actions::symlink_tree_action::{
 use blaze_actions::analysis::actions::template::Template;
 use blaze_actions::analysis::actions::template_expansion_action::TemplateExpansionAction;
 use blaze_actions::analysis::repo_mapping_manifest_action::{
-    RepoMappingManifestAction, RepoMappingPackageMetadata,
+    PackageMetadata, RepoMappingManifestAction, RepoMappingPackageMetadata,
 };
 use blaze_actions::analysis::runfiles::RunfilesBuilder;
 use blaze_actions::analysis::source_manifest_action::{ManifestType, SourceManifestAction};
@@ -245,10 +245,23 @@ fn check_brotli_runfiles(env: &Env) {
         repo_mapping.clone(),
         NestedSetBuilder::create(
             Order::STABLE_ORDER,
-            [RepoMappingPackageMetadata::new(
-                PackageIdentifier::create_in_main_repo(PathFragment::empty_fragment()),
-                mapping,
-            )],
+            [RepoMappingPackageMetadata::new(Arc::new(
+                PackageMetadata::of(
+                    PackageIdentifier::create_in_main_repo(PathFragment::empty_fragment()),
+                    // The root of the BUILD file; the manifest action reads only the package
+                    // identifier and the repository mapping.
+                    blaze_vfs::RootedPath::to_rooted_path(
+                        blaze_vfs::Root::from_path(rec.exec_root()),
+                        &PathFragment::create("BUILD"),
+                    ),
+                    "_main".to_string(),
+                    mapping,
+                    None,
+                    None,
+                    None,
+                    false,
+                ),
+            ))],
         ),
         runfiles.get_artifacts().clone(),
         runfiles.get_symlinks(),

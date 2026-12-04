@@ -55,18 +55,22 @@ pub fn build_attribute_info(context: &ExtractorContext, attribute: &Attribute) -
                     {
                         // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkLateBoundDefault.java:124 StarlarkLateBoundDefault.repr
                         "<late-bound default>".to_owned()
-                    } else if let Some(java_class_name) = late_bound.java_class_name() {
+                    } else {
+                        // PORT: in Java every late-bound default is an object of a Java class, so
+                        // `getClass().getName()` always has a value; each kind of Blaze's
+                        // `LateBoundDefault` names its class (`java_class_name()` is always
+                        // `Some` since the server thread removed the unnamed kind).
+                        let java_class_name = late_bound.java_class_name();
+                        blaze_util::check_state!(
+                            java_class_name.is_some(),
+                            "native LateBoundDefault {:?} without its Java class name",
+                            late_bound.get_resolver_name()
+                        );
                         // StarlarkValue.repr: "<unknown object " + getClass().getName() + ">".
                         // Java: net/starlark/java/eval/StarlarkValue.java:50 StarlarkValue.repr
-                        format!("<unknown object {java_class_name}>")
-                    } else {
-                        blaze_util::unported!(
-                            "StarlarkValue.repr",
-                            "the Java class name of the native LateBoundDefault {:?} (a \
-                             SimpleLateBoundDefault subclass that LateBoundDefaultKind::Other \
-                             does not name; no native rule of Bazel 9.3.2 defines one: every \
-                             native late-bound default is a Label, LabelList or always-null kind)",
-                            late_bound.get_resolver_name()
+                        format!(
+                            "<unknown object {}>",
+                            java_class_name.expect("checked above")
                         )
                     }
                 }
@@ -80,17 +84,23 @@ pub fn build_attribute_info(context: &ExtractorContext, attribute: &Attribute) -
                         }
                         // StarlarkValue.repr: "<unknown object " + getClass().getName() + ">",
                         // the (often anonymous) class of the native computed default.
-                        ComputedDefaultKind::Native(_) => match computed_default.java_class_name() {
-                            Some(java_class_name) => format!("<unknown object {java_class_name}>"),
-                            None => blaze_util::unported!(
-                                "StarlarkValue.repr",
-                                "the Java class name of a native ComputedDefault of attribute {} \
-                                 (set ComputedDefault::with_java_class_name at its definition; \
-                                 every native rule's computed default has it, so only a test \
-                                 definition reaches this)",
+                        ComputedDefaultKind::Native(_) => {
+                            // PORT: in Java every native computed default is an object of a Java
+                            // class, so `getClass().getName()` always has a value. Blaze's native
+                            // default names its Java class at construction
+                            // (`ComputedDefault::new_native` takes it), and `java_class_name()`
+                            // is `None` only for a Starlark default, ruled out by the match arm.
+                            let java_class_name = computed_default.java_class_name();
+                            blaze_util::check_state!(
+                                java_class_name.is_some(),
+                                "native ComputedDefault of attribute {} without its Java class name",
                                 attribute.get_name()
-                            ),
-                        },
+                            );
+                            format!(
+                                "<unknown object {}>",
+                                java_class_name.expect("checked above")
+                            )
+                        }
                     }
                 }
                 default_value => {

@@ -223,10 +223,8 @@ type GlobError = IOException;
 
 // Java: com/google/devtools/build/lib/skyframe/GlobException.java:28 GlobException.<init>
 // PORT: the GlobException is `SkyFunctionException::transient/persistent` around the error.
-// PORT: skipped, unreachable: Bazel never calls setGlobUnderSingleDep, so packages use SINGLE_GLOBS_HYBRID (GLOBS, this file) and nothing requests GLOB: GlobFunction.complete, GlobFunction.create, GlobFunctionWithRecursionInSingleFunction.compute
-// PORT: skipped, unreachable with SINGLE_GLOBS_HYBRID (see above): GlobFunctionWithRecursionInSingleFunction.State.acceptPathFragmentsWithoutPackageFragment, GlobFunctionWithRecursionInSingleFunction.State.acceptGlobError
-// PORT: skipped, unreachable with SINGLE_GLOBS_HYBRID (see above): GlobValue.getMatches, GlobValue.key, GlobValue.internalKey
-// PORT: skipped, unreachable with SINGLE_GLOBS_HYBRID (see above): GlobValueWithImmutableSet.<init>, GlobValueWithImmutableSet.getMatches, GlobValueWithImmutableSet.equals, GlobValueWithImmutableSet.hashCode
+// PORT: skipped, the regex pattern cache is not ported (patterns are matched without a cache; see FragmentProducer): GlobFunction.complete
+// PORT: skipped, Bazel always creates the variant with the recursion in one function (SkyframeExecutor.newGlobFunction passes true): GlobFunction.create
 /// Wraps the first error of a glob computation (Java `GlobException.handleExceptions`).
 // Java: com/google/devtools/build/lib/skyframe/GlobException.java:39 GlobException.handleExceptions
 fn handle_exceptions(error: Option<GlobError>) -> Result<(), ComputeError> {
@@ -286,6 +284,8 @@ impl GlobsState {
 /// `FragmentProducer.visitedGlobSubTasks`, `None` unless the pattern has several `**`).
 struct Glob<'a> {
     detail: GlobDetail<'a>,
+    /// The descriptor's subdir (empty for GLOBS), below the package directory.
+    subdir: PathFragment,
     state: &'a GlobsState,
     path_fragments_with_package_fragment: RefCell<HashSet<PathFragment>>,
     visited_glob_sub_tasks: Option<RefCell<HashSet<(PathFragment, usize)>>>,
@@ -334,12 +334,11 @@ impl Glob<'_> {
 fn glob_computation_producer<'a>(glob: Rc<Glob<'a>>) -> Box<dyn StateMachine<'a> + 'a> {
     // Java: com/google/devtools/build/lib/packages/producers/GlobComputationProducer.java:91 GlobComputationProducer.step
     state(move |tasks| {
-        // GlobsFunction's descriptors have the empty subdir.
         let base = glob
             .detail
             .package_identifier
             .get_package_fragment()
-            .get_relative(&PathFragment::empty_fragment());
+            .get_relative(&glob.subdir);
         tasks.enqueue(fragment_producer(
             glob.clone(),
             base,
@@ -812,38 +811,34 @@ fn all_remain_pattern_fragments_double_star(pattern_fragments: &[String], index:
     pattern_fragments[index + 1..].iter().all(|p| p == "**")
 }
 
-/// The `GlobComputationProducer` of one glob request (Java `GlobsFunction.compute`'s loop body).
+/// The `GlobComputationProducer` of one glob (`new GlobComputationProducer(globDescriptor, ...)`
+/// in `GlobsFunction.compute` and `GlobFunctionWithRecursionInSingleFunction.compute`).
+#[allow(clippy::too_many_arguments)]
 fn new_glob_computation<'a>(
-    globs_key: &'a GlobsKey,
-    glob_request: &GlobRequest,
+    package_identifier: &'a PackageIdentifier,
+    package_root: &'a Root,
+    subdir: PathFragment,
+    pattern: &str,
+    glob_operation: GlobberOperation,
     ignored_subdirectories: &'a IgnoredSubdirectories,
     state: &'a GlobsState,
 ) -> Box<dyn StateMachine<'a> + 'a> {
-    // Java GlobDescriptor.create(packageId, packageRoot, subdir = EMPTY_FRAGMENT, ...).
-    // Java: com/google/devtools/build/lib/skyframe/GlobDescriptor.java:50 GlobDescriptor.create
-    // (its getters are GlobDetail's fields; GlobsFunction never makes it a Skyframe key)
-    // PORT: skipped, GlobsFunction uses the descriptor as a value, not a key (no interning, equality or key name): GlobDescriptor.intern, GlobDescriptor.equals, GlobDescriptor.hashCode
-    // PORT: skipped, GlobsFunction uses the descriptor as a value, not a key (no interning, equality or key name): GlobDescriptor.functionName, GlobDescriptor.getSkyKeyInterner, GlobDescriptor.toString
-    // PORT: skipped, the fields of GlobDetail: GlobDescriptor.getPackageId, GlobDescriptor.getPackageRoot, GlobDescriptor.getSubdir, GlobDescriptor.getPattern, GlobDescriptor.globberOperation
-    let patterns: Vec<String> = glob_request
-        .get_pattern()
-        .split('/')
-        .map(str::to_owned)
-        .collect();
+    let patterns: Vec<String> = pattern.split('/').map(str::to_owned).collect();
     let contains_multiple_double_stars = patterns.iter().filter(|p| *p == "**").count() > 1;
     // Java: com/google/devtools/build/lib/packages/producers/GlobComputationProducer.java:174 GlobComputationProducer.GlobDetail.create
     let detail = GlobDetail {
-        package_identifier: &globs_key.package_identifier,
-        package_root: &globs_key.package_root,
+        package_identifier,
+        package_root,
         pattern_fragments: patterns,
         contains_multiple_double_stars,
         ignored_subdirectories,
-        glob_operation: glob_request.get_glob_operation(),
+        glob_operation,
     };
     glob_computation_producer(Rc::new(Glob {
         visited_glob_sub_tasks: contains_multiple_double_stars
             .then(|| RefCell::new(HashSet::new())),
         detail,
+        subdir,
         state,
         path_fragments_with_package_fragment: RefCell::new(HashSet::new()),
     }))
@@ -878,9 +873,13 @@ pub fn globs_function(
         .map(|glob_request| {
             // TODO(b/290998109): Support non-empty subdir when replacing Glob with Globs in
             // IncludeParser.
+            // GlobDescriptor.create(packageId, packageRoot, EMPTY_FRAGMENT, pattern, operation).
             Driver::new(new_glob_computation(
-                globs_key,
-                glob_request,
+                &globs_key.package_identifier,
+                &globs_key.package_root,
+                PathFragment::empty_fragment(),
+                glob_request.get_pattern(),
+                glob_request.get_glob_operation(),
                 ignored_subdirectories,
                 &state,
             ))
@@ -925,6 +924,201 @@ pub fn globs_function(
 
         handle_exceptions(state.error.borrow_mut().take())?;
         return Ok(Some(GlobsValue::new(std::mem::take(
+            &mut *state.matchings.borrow_mut(),
+        ))));
+    }
+}
+
+/// The key of GLOB: one glob pattern of a package, below `subdir` of the package directory.
+// Java: com/google/devtools/build/lib/skyframe/GlobDescriptor.java:36 GlobDescriptor
+// Java: com/google/devtools/build/lib/skyframe/GlobDescriptor.java:129 GlobDescriptor.equals
+// Java: com/google/devtools/build/lib/skyframe/GlobDescriptor.java:144 GlobDescriptor.hashCode
+// PORT: skipped, keys are not interned (a SkyKey is compared by value): GlobDescriptor.intern, GlobDescriptor.getSkyKeyInterner
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct GlobDescriptor {
+    package_id: PackageIdentifier,
+    package_root: Root,
+    subdir: PathFragment,
+    pattern: String,
+    globber_operation: GlobberOperation,
+}
+
+impl GlobDescriptor {
+    // Java: com/google/devtools/build/lib/skyframe/GlobDescriptor.java:50 GlobDescriptor.create
+    // Java: com/google/devtools/build/lib/skyframe/GlobDescriptor.java:72 GlobDescriptor.<init>
+    pub fn create(
+        package_id: PackageIdentifier,
+        package_root: Root,
+        subdir: PathFragment,
+        pattern: &str,
+        globber_operation: GlobberOperation,
+    ) -> GlobDescriptor {
+        GlobDescriptor {
+            package_id,
+            package_root,
+            subdir,
+            pattern: pattern.to_owned(),
+            globber_operation,
+        }
+    }
+
+    // Java: com/google/devtools/build/lib/skyframe/GlobDescriptor.java:97 GlobDescriptor.getPackageId
+    pub fn get_package_id(&self) -> &PackageIdentifier {
+        &self.package_id
+    }
+
+    // Java: com/google/devtools/build/lib/skyframe/GlobDescriptor.java:102 GlobDescriptor.getPackageRoot
+    pub fn get_package_root(&self) -> &Root {
+        &self.package_root
+    }
+
+    // Java: com/google/devtools/build/lib/skyframe/GlobDescriptor.java:109 GlobDescriptor.getSubdir
+    pub fn get_subdir(&self) -> &PathFragment {
+        &self.subdir
+    }
+
+    // Java: com/google/devtools/build/lib/skyframe/GlobDescriptor.java:119 GlobDescriptor.getPattern
+    pub fn get_pattern(&self) -> &str {
+        &self.pattern
+    }
+
+    // Java: com/google/devtools/build/lib/skyframe/GlobDescriptor.java:124 GlobDescriptor.globberOperation
+    pub fn globber_operation(&self) -> GlobberOperation {
+        self.globber_operation
+    }
+}
+
+// Java: com/google/devtools/build/lib/skyframe/GlobDescriptor.java:86 GlobDescriptor.toString
+impl fmt::Debug for GlobDescriptor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "<GlobDescriptor packageName={} packageRoot={} subdir={} pattern={} globberOperation={}>",
+            self.package_id,
+            self.package_root,
+            self.subdir,
+            self.pattern,
+            operation_name(self.globber_operation)
+        )
+    }
+}
+
+impl Key for GlobDescriptor {
+    type Value = GlobValue;
+    // Java: com/google/devtools/build/lib/skyframe/GlobDescriptor.java:157 GlobDescriptor.functionName
+    const FUNCTION: SkyFunctionName = sky_functions::GLOB;
+    // Java: com/google/devtools/build/lib/skyframe/SkyFunctions.java:54 SkyFunctions.GLOB (createHermetic)
+    const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Hermetic;
+    fn values_equal(old: &GlobValue, new: &GlobValue) -> bool {
+        old == new
+    }
+}
+
+/// The matches of one glob, relative to the package directory (Java
+/// `GlobValueWithImmutableSet`, the value GLOB makes at the pin).
+// Java: com/google/devtools/build/lib/skyframe/GlobValue.java:29 GlobValue
+// Java: com/google/devtools/build/lib/skyframe/GlobValueWithImmutableSet.java:28 GlobValueWithImmutableSet
+// Java: com/google/devtools/build/lib/skyframe/GlobValueWithImmutableSet.java:47 GlobValueWithImmutableSet.equals
+// Java: com/google/devtools/build/lib/skyframe/GlobValueWithImmutableSet.java:58 GlobValueWithImmutableSet.hashCode
+// PORT: skipped, GLOB makes the ImmutableSet value only (GlobFunctionWithMultipleRecursiveFunctions is never created): GlobValueWithNestedSet.<init>, GlobValueWithNestedSet.getMatches, GlobValueWithNestedSet.equals, GlobValueWithNestedSet.hashCode
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GlobValue {
+    matches: HashSet<PathFragment>,
+}
+
+impl GlobValue {
+    // Java: com/google/devtools/build/lib/skyframe/GlobValueWithImmutableSet.java:36 GlobValueWithImmutableSet.<init>
+    pub fn new(matches: HashSet<PathFragment>) -> GlobValue {
+        GlobValue { matches }
+    }
+
+    // Java: com/google/devtools/build/lib/skyframe/GlobValueWithImmutableSet.java:42 GlobValueWithImmutableSet.getMatches
+    pub fn get_matches(&self) -> &HashSet<PathFragment> {
+        &self.matches
+    }
+
+    /// Constructs a [`GlobDescriptor`] for a glob pattern, checking it.
+    // Java: com/google/devtools/build/lib/skyframe/GlobValue.java:41 GlobValue.key
+    // Java: com/google/devtools/build/lib/skyframe/GlobValue.java:66 GlobValue.internalKey
+    pub fn key(
+        package_id: PackageIdentifier,
+        package_root: Root,
+        pattern: &str,
+        glob_operation: GlobberOperation,
+        subdir: PathFragment,
+    ) -> Result<GlobDescriptor, InvalidGlobPatternException> {
+        // The same checks as GlobRequest.create: `?` forbidden, UnixGlob.checkPatternForError.
+        GlobRequest::create(pattern, glob_operation)?;
+        Ok(GlobDescriptor::create(
+            package_id,
+            package_root,
+            subdir,
+            pattern,
+            glob_operation,
+        ))
+    }
+}
+
+/// GLOB (Java `GlobFunctionWithRecursionInSingleFunction.compute`, the variant Bazel creates):
+/// one `GlobComputationProducer` driven to the end.
+///
+/// The machine reports to a [`GlobsState`]: Java's `State` sets the matches of its one producer
+/// where `GlobsFunction`'s adds them up, the same for a single producer; both keep the first
+/// error and ignore matches after it.
+// Java: com/google/devtools/build/lib/skyframe/GlobFunctionWithRecursionInSingleFunction.java:79 GlobFunctionWithRecursionInSingleFunction.compute
+// Java: com/google/devtools/build/lib/skyframe/GlobFunctionWithRecursionInSingleFunction.java:59 GlobFunctionWithRecursionInSingleFunction.State.acceptPathFragmentsWithoutPackageFragment
+// Java: com/google/devtools/build/lib/skyframe/GlobFunctionWithRecursionInSingleFunction.java:69 GlobFunctionWithRecursionInSingleFunction.State.acceptGlobError
+pub fn glob_function(
+    glob: &GlobDescriptor,
+    env: &mut Environment<'_>,
+) -> Result<Option<GlobValue>, ComputeError> {
+    let repository_name = glob.get_package_id().get_repository().clone();
+    let ignored_subdirectories = env.get_value(IgnoredSubdirectoriesKey::key(repository_name))?;
+    if env.values_missing() {
+        return Ok(None);
+    }
+    let Some(ignored_subdirectories) = ignored_subdirectories else {
+        return Ok(None);
+    };
+    let ignored_subdirectories = ignored_subdirectories.as_ignored_subdirectories();
+
+    let state = GlobsState::default();
+    let mut glob_computation_driver = Driver::new(new_glob_computation(
+        &glob.package_id,
+        &glob.package_root,
+        glob.subdir.clone(),
+        &glob.pattern,
+        glob.globber_operation,
+        ignored_subdirectories,
+        &state,
+    ));
+
+    // PORT: one iteration is one Skyframe run of Java's function, which keeps the driver in its
+    // compute state; where Java returns null and is restarted when the deps are done, the
+    // deferred deps are completed (`complete_deferred`) and the driver is driven again.
+    loop {
+        if !glob_computation_driver.drive(env)? {
+            // Even though glob computation has not completed, we still want to throw exceptions
+            // discovered in the current Skyframe session. A throw with keep_going waits for the
+            // deferred deps and the function runs again (AbstractParallelEvaluator.java:482-487).
+            if env.has_deferred() && (state.error.borrow().is_none() || env.keep_going()) {
+                if env.has_dep_error_key() {
+                    // A dep in error or in a cycle without keep_going: Java's function returns
+                    // null and is not restarted (AbstractParallelEvaluator.java:625-684).
+                    return Ok(None);
+                }
+                env.complete_deferred()?;
+                if env.values_missing() {
+                    return Ok(None);
+                }
+                continue;
+            }
+            handle_exceptions(state.error.borrow_mut().take())?;
+            return Ok(None);
+        }
+
+        handle_exceptions(state.error.borrow_mut().take())?;
+        return Ok(Some(GlobValue::new(std::mem::take(
             &mut *state.matchings.borrow_mut(),
         ))));
     }

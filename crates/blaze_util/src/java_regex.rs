@@ -80,6 +80,17 @@ use std::sync::{Arc, LazyLock, Mutex};
 use regex::Regex;
 
 mod case_table;
+// The engine and its tables are used once `Pattern` switches over to it (regex plan).
+#[allow(dead_code)]
+mod char_name_table;
+#[allow(dead_code)]
+mod char_tables;
+#[allow(dead_code)]
+pub(crate) mod engine;
+#[allow(dead_code)]
+mod java_char;
+#[allow(dead_code)]
+mod normalization_table;
 
 // Java: java/util/regex/Pattern.java Pattern.UNIX_LINES and the other flag constants.
 /// `Pattern.UNIX_LINES` (`(?d)`).

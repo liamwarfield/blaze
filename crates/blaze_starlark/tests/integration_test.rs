@@ -455,3 +455,44 @@ fn cancellation_hook_interrupts() {
     });
     assert_eq!(e.kind, blaze_starlark::error::EvalErrorKind::Cancelled);
 }
+
+/// Review finding F2.1: an interrupt of the thread that runs an evaluation on the evaluation
+/// thread stops it at Java's `StarlarkThread.checkInterrupt` points ("Evaluation cancelled",
+/// Blaze's `InterruptedException`); the evaluation thread adopts the caller's status, and the
+/// status is cleared when the evaluation sees it, as `Thread.interrupted()` does.
+#[test]
+fn interrupt_of_the_calling_thread_stops_the_evaluation() {
+    let caller = blaze_shell::ThreadInterrupt::current();
+    let interrupter = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        caller.interrupt();
+    });
+    let start = Instant::now();
+    let e = eval::run_on_evaluation_thread(|| {
+        let cx = ctx(Phase::BzlLoad);
+        let globals = registry().build(FileKind::Bzl, &cx.semantics);
+        let c = eval::compile(
+            FileKind::Bzl,
+            "x.bzl",
+            "def f():\n    n = 0\n    for i in range(1000000000):\n        n += i\n    return n\nx = f()\n"
+                .to_owned(),
+        )
+        .unwrap();
+        eval::exec_module(
+            c,
+            &globals,
+            &LoadMap::new(),
+            &cx,
+            &eval::EvalOptions::default(),
+        )
+        .unwrap_err()
+    });
+    interrupter.join().unwrap();
+    assert_eq!(e.kind, blaze_starlark::error::EvalErrorKind::Cancelled);
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(10),
+        "{:?}",
+        start.elapsed()
+    );
+    assert!(!blaze_shell::thread_interrupt::is_current_interrupted());
+}

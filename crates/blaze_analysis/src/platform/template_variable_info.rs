@@ -215,6 +215,9 @@ pub const fn provider() -> BuiltinProvider {
     BuiltinProvider::new(BuiltinProviderData {
         id: TEMPLATE_VARIABLE_INFO,
         constructor: BuiltinConstructor::Native(template_variable_info_constructor),
+        self_call: Some(
+            blaze_packages::starlark_defs::builtin_providers::TEMPLATE_VARIABLE_INFO_SELF_CALL,
+        ),
     })
 }
 

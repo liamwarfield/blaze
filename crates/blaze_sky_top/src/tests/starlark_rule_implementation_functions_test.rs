@@ -1200,6 +1200,13 @@ fn starlark_custom_command_line_key_computation_list_of_labels_repo_mapping_chan
 fn starlark_custom_command_line_key_computation_list_of_labels_repo_mapping_changes_not_relevant() {
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:3695 StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputation_nestedSetOfLabels_repoMappingChanges_relevant
+#[test]
+#[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputation_nestedSetOfLabels_repoMappingChanges_relevant"]
+fn starlark_custom_command_line_key_computation_nested_set_of_labels_repo_mapping_changes_relevant()
+{
+}
+
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleImplementationFunctionsTest.java:3722 StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputation_labelVsString
 #[test]
 #[ignore = "not ported: StarlarkRuleImplementationFunctionsTest.starlarkCustomCommandLineKeyComputation_labelVsString"]

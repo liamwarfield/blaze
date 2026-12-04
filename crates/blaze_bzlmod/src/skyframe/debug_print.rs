@@ -35,6 +35,19 @@ pub fn register_debug_prints() {
         register_to_string::<blaze_bzlmod_model::resolution::BazelModuleResolutionValue>(
             blaze_bzlmod_model::java_to_string::bazel_module_resolution_value,
         );
+        // The record's toString: `YankedVersionsValue[yankedVersions=Optional[{1.0=reason}]]`.
+        // Java: com/google/devtools/build/lib/bazel/bzlmod/YankedVersionsValue.java:29 YankedVersionsValue
+        register_to_string::<blaze_bzlmod_model::YankedVersionsValue>(|v| {
+            format!(
+                "YankedVersionsValue[yankedVersions={}]",
+                java_optional(v.yanked_versions.as_ref().map(|m| {
+                    java_map(
+                        m.iter()
+                            .map(|(version, reason)| (version.to_string(), reason.clone())),
+                    )
+                }))
+            )
+        });
         // The REGISTRY value: an IndexRegistry, which does not override toString
         // (Object.toString: the identity hash code, as in `interim_module`).
         // Java: com/google/devtools/build/lib/bazel/bzlmod/IndexRegistry.java IndexRegistry

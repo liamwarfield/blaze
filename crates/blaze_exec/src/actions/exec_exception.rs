@@ -19,6 +19,10 @@ pub enum ExecException {
     Spawn(Box<SpawnExecException>),
     /// `InterruptedException` (propagated through the same `Result`).
     Interrupted,
+    /// `MissingDepExecException`: a Skyframe value the action needs is missing (thrown by
+    /// `SkyframeLookup.tryLookup`'s callers); the action is restarted when it is computed.
+    // Java: com/google/devtools/build/lib/actions/MissingDepExecException.java:22 MissingDepExecException
+    MissingDep,
 }
 
 impl ExecException {
@@ -29,6 +33,8 @@ impl ExecException {
             ExecException::Environmental(e) => e.message.clone(),
             ExecException::Spawn(e) => e.message.clone(),
             ExecException::Interrupted => "interrupted".to_string(),
+            // Java: com/google/devtools/build/lib/actions/MissingDepExecException.java:24 MissingDepExecException.<init>
+            ExecException::MissingDep => "Missing skyframe dependency".to_string(),
         }
     }
 
@@ -69,6 +75,10 @@ impl ExecException {
             }
             ExecException::Spawn(e) => e.result.failure_detail().cloned(),
             ExecException::Interrupted => None,
+            // Java: com/google/devtools/build/lib/actions/MissingDepExecException.java:29 MissingDepExecException.getFailureDetail
+            ExecException::MissingDep => {
+                panic!("UnsupportedOperationException: MissingDepException should be handled")
+            }
         }
     }
 }

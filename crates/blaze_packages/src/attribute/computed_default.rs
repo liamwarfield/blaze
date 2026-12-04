@@ -64,30 +64,32 @@ pub struct ComputedDefault {
     dependencies: Vec<String>,
     kind: ComputedDefaultKind,
     /// The Java class of a native computed default (`getClass().getName()`, usually an
-    /// anonymous class such as `BaseRuleClasses$2`), which `StarlarkValue.repr` prints.
+    /// anonymous class such as `BaseRuleClasses$2`), which `StarlarkValue.repr` prints; `None`
+    /// for a Starlark computed default.
     java_class_name: Option<&'static str>,
 }
 
 impl ComputedDefault {
-    /// A native computed default depending on `dependencies`.
+    /// A native computed default depending on `dependencies`. `java_class_name` is the Java
+    /// class it ports (`getClass().getName()`, usually an anonymous subclass such as
+    /// `com.google.devtools.build.lib.analysis.BaseRuleClasses$2`).
     // Java: com/google/devtools/build/lib/packages/Attribute.java:1298 Attribute.ComputedDefault.<init>
-    pub fn new_native(dependencies: Vec<String>, f: NativeComputedDefaultFn) -> Self {
+    pub fn new_native(
+        dependencies: Vec<String>,
+        java_class_name: &'static str,
+        f: NativeComputedDefaultFn,
+    ) -> Self {
         let mut dependencies = dependencies;
         dependencies.sort();
         ComputedDefault {
             dependencies,
             kind: ComputedDefaultKind::Native(f),
-            java_class_name: None,
+            java_class_name: Some(java_class_name),
         }
     }
 
-    /// Names the Java class this native computed default ports (`getClass().getName()`).
-    pub fn with_java_class_name(mut self, java_class_name: &'static str) -> Self {
-        self.java_class_name = Some(java_class_name);
-        self
-    }
-
-    /// The Java class name set by [`ComputedDefault::with_java_class_name`].
+    /// The Java class of a native computed default (`getClass().getName()`, given to
+    /// [`ComputedDefault::new_native`]): `Some` for every native one, `None` for a Starlark one.
     pub fn java_class_name(&self) -> Option<&'static str> {
         self.java_class_name
     }
@@ -457,8 +459,6 @@ pub enum LateBoundDefaultKind {
     LabelList,
     /// Java `Attribute.AlwaysNullLateBoundDefault`.
     AlwaysNull,
-    /// Another `SimpleLateBoundDefault`.
-    Other,
 }
 
 /// A default resolved during analysis from the configuration (Java
@@ -566,8 +566,8 @@ impl LateBoundDefault {
     }
 
     /// `getClass().getName()` of the Java object, which `StarlarkValue.repr` prints: the
-    /// constructors of the three kinds make these classes themselves (no subclass); `None` for
-    /// another `SimpleLateBoundDefault`.
+    /// constructors of the three kinds make these classes themselves (no subclass). Always
+    /// `Some`: every native late-bound default of Bazel 9.3.2 is one of the three kinds.
     pub fn java_class_name(&self) -> Option<&'static str> {
         match self.kind {
             // Java: com/google/devtools/build/lib/packages/Attribute.java:1720 Attribute.LabelLateBoundDefault
@@ -582,7 +582,6 @@ impl LateBoundDefault {
             LateBoundDefaultKind::AlwaysNull => {
                 Some("com.google.devtools.build.lib.packages.Attribute$AlwaysNullLateBoundDefault")
             }
-            LateBoundDefaultKind::Other => None,
         }
     }
 

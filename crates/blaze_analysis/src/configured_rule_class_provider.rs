@@ -21,6 +21,13 @@ pub enum CreateConfiguredTargetError {
     ActionConflict(crate::rule::action_conflict_exception::ActionConflictException),
     #[error("interrupted")]
     Interrupted,
+    /// Java `CachingAnalysisEnvironment.MissingDepException` (a RuntimeException that leaves a
+    /// rule implementation when a Skyframe value it needs is missing): the configured target
+    /// function returns null for a restart (`ConfiguredTargetFunction.createConfiguredTarget`,
+    /// `AspectFunction.createAspect`, after `checkState(env.valuesMissing())`).
+    // Java: com/google/devtools/build/lib/analysis/CachingAnalysisEnvironment.java:383 CachingAnalysisEnvironment.MissingDepException
+    #[error(transparent)]
+    MissingDep(#[from] crate::rule::analysis_environment::MissingDepException),
 }
 
 /// Integration adapter: `RuleConfiguredTargetBuilder.build()`'s exceptions propagate unchanged

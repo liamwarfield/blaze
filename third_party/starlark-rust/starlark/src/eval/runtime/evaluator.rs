@@ -234,6 +234,10 @@ pub struct Evaluator<'v, 'a, 'e> {
     pub(crate) frame_stack: Vec<BcFramePtr<'v>>,
     /// Function to check if evaluation should be cancelled early
     pub(crate) is_cancelled: Box<dyn Fn() -> bool + 'a>,
+    /// BLAZE PATCH 0095: the interrupt status of the thread that made this evaluator (Java
+    /// `StarlarkThread.checkInterrupt`'s `Thread.interrupted()`): its flag, read at every check,
+    /// and the embedder's `Thread.interrupted()`, called when the flag is set.
+    pub(crate) java_thread_interrupt: Option<JavaThreadInterrupt>, // BLAZE PATCH 0095
     /// A counter to track when to perform "infrequent" checks like cancellation, timeouts, etc
     pub(crate) infrequent_instr_check_counter: u32,
     /// Total number of ticks executed so far
@@ -400,6 +404,7 @@ impl<'v, 'a, 'e: 'a> Evaluator<'v, 'a, 'e> {
             max_tick_count: None,
             frame_stack: Vec::with_capacity(DEFAULT_STACK_SIZE),
             is_cancelled: Box::new(|| false),
+            java_thread_interrupt: java_thread_interrupt_of_this_thread(), // BLAZE PATCH 0095
             infrequent_instr_check_counter: 0,
             total_tick_count_at_last_infrequent_check: 0,
         }
@@ -1417,6 +1422,9 @@ impl<'v, 'a, 'e: 'a> Evaluator<'v, 'a, 'e> {
 
     #[inline(always)]
     pub(crate) fn report_forward_progress(&mut self) -> crate::Result<()> {
+        // BLAZE PATCH 0095: every call (Eval.java:671) and every loop iteration, of a `for`
+        // statement (Eval.java:142) and of a comprehension (Eval.java:889), passes here.
+        self.java_check_interrupt()?; // BLAZE PATCH 0095
         self.infrequent_instr_check_counter += 1;
         if self.infrequent_instr_check_counter >= INFREQUENT_INSTRUCTION_CHECK_PERIOD {
             #[cfg(rust_nightly)]
@@ -1676,6 +1684,60 @@ pub(crate) unsafe fn enter_current_extra(extra: Option<ExtraPtr>) -> CurrentExtr
 
 /// BLAZE PATCH 0064: an `extra` reference as the pointer [`enter_current_extra`] stores.
 pub(crate) type CurrentExtraPtr = Option<ExtraPtr>;
+
+/// BLAZE PATCH 0095: a thread's interrupt status as the embedder gives it: the flag that
+/// `Thread.interrupt()` sets (read with one atomic load, as Java's volatile read) and
+/// `Thread.interrupted()` (returns the status and clears it).
+#[derive(Clone)] // BLAZE PATCH 0095
+pub struct JavaThreadInterrupt { // BLAZE PATCH 0095
+    /// The flag `Thread.interrupt()` sets.
+    pub flag: std::sync::Arc<std::sync::atomic::AtomicBool>, // BLAZE PATCH 0095
+    /// `Thread.interrupted()` of the thread.
+    pub interrupted: fn() -> bool, // BLAZE PATCH 0095
+} // BLAZE PATCH 0095
+
+/// BLAZE PATCH 0095: the embedder's source of the calling thread's interrupt status.
+pub type JavaThreadInterruptSource = fn() -> Option<JavaThreadInterrupt>; // BLAZE PATCH 0095
+
+static JAVA_THREAD_INTERRUPT: std::sync::RwLock<Option<JavaThreadInterruptSource>> = // BLAZE PATCH 0095
+    std::sync::RwLock::new(None); // BLAZE PATCH 0095
+
+/// BLAZE PATCH 0095: installs the embedder's source of thread interrupt status. Each evaluator
+/// takes the status of the thread that makes it; without a source nothing is checked.
+pub fn register_java_thread_interrupt(source: JavaThreadInterruptSource) { // BLAZE PATCH 0095
+    *JAVA_THREAD_INTERRUPT.write().unwrap() = Some(source); // BLAZE PATCH 0095
+} // BLAZE PATCH 0095
+
+fn java_thread_interrupt_of_this_thread() -> Option<JavaThreadInterrupt> { // BLAZE PATCH 0095
+    let source = (*JAVA_THREAD_INTERRUPT.read().unwrap())?; // BLAZE PATCH 0095
+    source() // BLAZE PATCH 0095
+} // BLAZE PATCH 0095
+
+impl<'v, 'a, 'e> Evaluator<'v, 'a, 'e> { // BLAZE PATCH 0095
+    /// BLAZE PATCH 0095: Java `StarlarkThread.checkInterrupt` (`if (interruptible &&
+    /// Thread.interrupted()) throw new InterruptedException()`): the error unwinds the whole
+    /// evaluation, as Java's `InterruptedException` does (`Evaluation cancelled`, which the
+    /// embedder reads as an interrupt). Java's `ignoreThreadInterrupts` has no caller in Bazel.
+    // Java: net/starlark/java/eval/StarlarkThread.java:120 StarlarkThread.checkInterrupt
+    #[inline(always)] // BLAZE PATCH 0095
+    pub(crate) fn java_check_interrupt(&self) -> crate::Result<()> { // BLAZE PATCH 0095
+        match &self.java_thread_interrupt { // BLAZE PATCH 0095
+            Some(i) if i.flag.load(std::sync::atomic::Ordering::Relaxed) => { // BLAZE PATCH 0095
+                Self::java_interrupted(i) // BLAZE PATCH 0095
+            } // BLAZE PATCH 0095
+            _ => Ok(()), // BLAZE PATCH 0095
+        } // BLAZE PATCH 0095
+    } // BLAZE PATCH 0095
+
+    #[cold] // BLAZE PATCH 0095
+    #[inline(never)] // BLAZE PATCH 0095
+    fn java_interrupted(i: &JavaThreadInterrupt) -> crate::Result<()> { // BLAZE PATCH 0095
+        if (i.interrupted)() { // BLAZE PATCH 0095
+            return Err(crate::Error::new_other(EvaluatorError::Cancelled)); // BLAZE PATCH 0095
+        } // BLAZE PATCH 0095
+        Ok(()) // BLAZE PATCH 0095
+    } // BLAZE PATCH 0095
+} // BLAZE PATCH 0095
 
 /// BLAZE PATCH 0064: calls `f` with the `extra` of the evaluation running on this thread
 /// (`None` outside an evaluation, or when the evaluator has none).

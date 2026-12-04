@@ -164,9 +164,20 @@ impl QueryTransitivePackagePreloader for SkyframeQueryTransitivePackagePreloader
         if keep_going && result.get_catastrophe().is_none() {
             return Ok(());
         }
-        // At this point, we are not in keep going mode, and we have no caller to throw
-        // exceptions to. Java runs an empty evaluation so the graph is not left in an
-        // inconsistent state; PORT: skipped, incremental.
+        // At the beginning of every Skyframe evaluation, the evaluator first deletes nodes that
+        // were incomplete in the previous evaluation. The query may do later Skyframe evaluations
+        // (possibly because this pre-evaluation failed!), so we prevent the first such evaluation
+        // from doing unexpected deletions, which can lead to subtle threadpool issues.
+        //
+        // This is unnecessary in case there is a cycle, but not worth optimizing for.
+        self.package_manager
+            .evaluate(
+                &[],
+                keep_going,
+                parallel_threads.max(1) as usize,
+                event_handler.clone(),
+            )
+            .map_err(|_| QueryError::Interrupted(InterruptedException::new()))?;
         Ok(())
     }
 }

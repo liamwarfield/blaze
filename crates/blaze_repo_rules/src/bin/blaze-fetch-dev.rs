@@ -337,12 +337,14 @@ fn mod_main(
             | blaze_optdefs::misc::mod_options::ModSubcommand::TIDY
             | blaze_optdefs::misc::mod_options::ModSubcommand::SHOW_REPO
     ) {
-        // These subcommands are wired only in `blaze mod` (blaze_runtime).
-        blaze_util::unported!(
-            "ModCommand.execInternal",
-            "{:?} in blaze-fetch-dev (use `blaze mod`)",
+        // These subcommands are wired only in `blaze mod` (blaze_runtime). This development
+        // binary has no Java counterpart: a usage error (exit code 2, as Bazel's command-line
+        // errors), not a missing port.
+        eprintln!(
+            "blaze-fetch-dev: mod {:?} is not supported here; use `blaze mod`",
             request.subcommand
         );
+        return 2;
     }
 
     // PORT: BuildLanguageOptions.toStarlarkSemantics is not wired yet; Bazel's defaults.

@@ -1090,10 +1090,12 @@ impl TargetDefinitionContext {
         {
             return Ok(builder);
         }
-        let symbolic_macros_enabled = match blaze_starlark::ThreadContext::get(eval) {
-            Ok(cx) => cx.semantics.experimental_enable_first_class_macros,
-            Err(_) => blaze_util::unported!("Package.AbstractBuilder.fromOrFailAllowBuildOnly"),
-        };
+        // `thread.getSemantics()`: every Java StarlarkThread has semantics, and every Starlark
+        // evaluation Blaze runs carries them in its ThreadContext.
+        let symbolic_macros_enabled = blaze_starlark::ThreadContext::get(eval)
+            .expect("a Starlark evaluation without a ThreadContext")
+            .semantics
+            .experimental_enable_first_class_macros;
         Err(TargetDefinitionContext::new_from_or_fail_exception(
             what,
             participle,

@@ -5,9 +5,9 @@
 //! ([`DynamicMessage::from_message`], the message parsed back from its Java encoding against the
 //! runtime descriptors of [`crate::descriptors`]). No per-message code.
 //!
-//! PORT: the safe debug format (`enablingSafeDebugFormat`, `debugFormatPrinter()`: redaction of
-//! `debug_redact` fields) and the field reporter levels (a no-op by default) are not ported;
-//! `debug_format_printer` fails loudly. A generated message's set extensions (Blaze holds them as
+//! PORT: skipped, no caller at the pin (root's ruling, 2026-12-04): the safe debug format
+//! (`enablingSafeDebugFormat`, `TextFormat.debugFormatPrinter()`: redaction of `debug_redact`
+//! fields); no Bazel code calls it. The field reporter levels are a no-op by default. A generated message's set extensions (Blaze holds them as
 //! fields, see `build.rs`) are printed as extensions: [`DynamicMessage::from_message`] parses
 //! with the compiled extensions registered.
 
@@ -60,11 +60,6 @@ pub fn default_format_printer() -> Printer {
         insert_silent_marker: enable_insert_silent_marker(),
         ..printer()
     }
-}
-
-/// `TextFormat.debugFormatPrinter()`.
-pub fn debug_format_printer() -> Printer {
-    unimplemented!("Java: TextFormat.debugFormatPrinter (safe debug format)")
 }
 
 /// `AbstractMessage.toString()`: `TextFormat.Printer.getOutputModePrinter().printToString(this)`

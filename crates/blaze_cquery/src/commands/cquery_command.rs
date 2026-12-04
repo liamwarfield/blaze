@@ -160,9 +160,8 @@ pub fn exec(env: &PostAnalysisCommandEnvironment<'_>) -> DetailedExitCode {
     );
     request.targets_for_project_resolution = targets_for_project_resolution;
     (env.configure_request)(&mut request);
-    // PORT: skipped, incremental: QueryCommandUtils.resetDeserializedKeysFromRemoteAnalysisCache
-    // deletes the values a previous command of the server deserialized from the remote analysis
-    // cache.
+    // Java: com/google/devtools/build/lib/runtime/commands/CqueryCommand.java:194 CqueryCommand.exec
+    super::reset_deserialized_keys_from_remote_analysis_cache(env.skyframe_executor);
     let processor = CqueryProcessor::new(
         Some(expr),
         main_repo_target_parser,

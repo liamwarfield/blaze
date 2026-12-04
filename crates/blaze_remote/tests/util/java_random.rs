@@ -29,6 +29,8 @@ impl JavaRandom {
     }
 
     /// `nextInt(bound)`.
+    // Not every test file that includes this module calls it.
+    #[allow(dead_code)]
     pub fn next_int(&mut self, bound: i32) -> i32 {
         assert!(bound > 0, "bound must be positive");
         let mut r = self.next(31);

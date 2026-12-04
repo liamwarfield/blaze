@@ -130,6 +130,50 @@ impl Cause {
             } => detailed_exit_code,
         }
     }
+
+    /// Java's `toString` (`MoreObjects.toStringHelper`). The configuration id is a
+    /// `BuildEventId.ConfigurationId` message, printed in the text format; the detailed exit code
+    /// prints as the lib/util `DetailedExitCode` it stands for.
+    // Java: com/google/devtools/build/lib/causes/AnalysisFailedCause.java:41 AnalysisFailedCause.toString
+    // Java: com/google/devtools/build/lib/causes/LabelCause.java:33 LabelCause.toString
+    pub fn to_string_java(&self) -> String {
+        match self {
+            Cause::AnalysisFailed {
+                label,
+                configuration,
+                detailed_exit_code,
+            } => {
+                let configuration_id = blaze_protos::text_format::message_to_string(
+                    &blaze_protos::build_event_stream::build_event_id::ConfigurationId {
+                        id: configuration.clone(),
+                        ..Default::default()
+                    },
+                );
+                // `detailedExitCode.getFailureDetail().getMessage()`.
+                let message = &detailed_exit_code.message;
+                let detailed_exit_code = detailed_exit_code.to_util();
+                format!(
+                    "AnalysisFailedCause{{label={label}, configurationId={configuration_id}, \
+                     detailedExitCode={detailed_exit_code}, msg={message}}}"
+                )
+            }
+            // `toStringHelper(this)` names the runtime class.
+            Cause::LoadingFailed {
+                label,
+                detailed_exit_code,
+            } => format!(
+                "LoadingFailedCause{{label={label}, detailedExitCode={}}}",
+                detailed_exit_code.to_util()
+            ),
+            Cause::Label {
+                label,
+                detailed_exit_code,
+            } => format!(
+                "LabelCause{{label={label}, detailedExitCode={}}}",
+                detailed_exit_code.to_util()
+            ),
+        }
+    }
 }
 
 /// Java `DetailedExitCodeComparator.chooseMoreImportantWithFirstIfTie(first, second)`.
@@ -707,13 +751,11 @@ impl PackageCollector {
         let mut result = NestedSetBuilder::stable_order();
         let mut packages = self.packages.clone();
         packages.sort_by(|a, b| a.package_identifier.cmp(&b.package_identifier));
-        result.add_all(packages.iter().map(|pkg| {
-            RepoMappingPackageMetadata::new(
-                pkg.package_identifier.clone(),
-                pkg.repository_mapping.clone(),
-            )
-            .with_source_root(pkg.source_root.clone())
-        }));
+        result.add_all(
+            packages
+                .iter()
+                .map(|pkg| RepoMappingPackageMetadata::new(Arc::clone(pkg))),
+        );
         for (_, package_set) in &self.configured_target_packages {
             result.add_transitive(package_set);
         }

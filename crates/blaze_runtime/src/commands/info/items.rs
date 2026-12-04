@@ -815,7 +815,8 @@ impl JavaHomeInfoItem {
     /// its `bin/java` is executable, else the system JDK.
     ///
     /// PORT: Blaze has no JVM; this computes the value Bazel's server would report from the
-    /// startup options and the install base. The system-JDK fallback is not ported.
+    /// startup options and the install base.
+    // Java: src/main/cpp/startup_options.cc:459 StartupOptions::GetServerJavabaseAndType
     pub(crate) fn get_server_javabase(env: &CommandEnvironment) -> String {
         let server_javabase = env
             .get_runtime()
@@ -824,38 +825,21 @@ impl JavaHomeInfoItem {
             .map(|o| o.server_javabase)
             .unwrap_or_default();
         if !server_javabase.is_empty() {
-            if !server_javabase.starts_with('/') {
-                // The client makes it absolute against its working directory.
-                blaze_util::unported!(
-                    "StartupOptions::ProcessArg(--server_javabase)",
-                    "relative --server_javabase={}",
-                    server_javabase
-                );
-            }
+            // The client passes it absolute (`--server_javabase=` of GetServerExeArgs, made
+            // absolute by `AbsolutePathFromFlag` in StartupOptions::ProcessArg).
             return server_javabase;
         }
-        let bundled_jre_path = env
-            .get_directories()
+        // PORT: not applicable, 2026-12-04 (docs/not-ported.md): the embedded JDK. Bazel's
+        // client falls back to the system JDK (JAVA_HOME, else `java` on PATH) when
+        // `embedded_tools/jdk/bin/java` is not executable, which serves Bazel's "nojdk"
+        // distribution; Blaze's install base always has the embedded JDK, and the client
+        // refuses an install base with a missing or modified file ("Corrupt installation").
+        env.get_directories()
             .get_install_base()
             .get_relative_str("embedded_tools")
-            .get_relative_str("jdk");
-        let java = bundled_jre_path.get_relative_str("bin/java");
-        let java_c = std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(
-            &*blaze_util::string_encoding::internal_to_platform(java.get_path_string()),
-        ))
-        .expect("NUL in path");
-        // blaze_util::CanExecuteFile: access(X_OK) on a regular file.
-        // SAFETY: java_c is a valid NUL-terminated string.
-        let can_execute =
-            java.is_file() && unsafe { libc::access(java_c.as_ptr(), libc::X_OK) } == 0;
-        if can_execute {
-            return bundled_jre_path.get_path_string().to_string();
-        }
-        blaze_util::unported!(
-            "StartupOptions::GetSystemJavabase",
-            "no embedded JDK at {}",
-            bundled_jre_path
-        )
+            .get_relative_str("jdk")
+            .get_path_string()
+            .to_string()
     }
 }
 

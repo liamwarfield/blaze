@@ -1,8 +1,8 @@
 //! Port of `com.google.devtools.build.lib.shell.ExecutionStatistics`, with a decoder for
 //! `src/main/protobuf/execution_statistics.proto`.
 
+use blaze_util::java_duration::JavaDuration;
 use std::io::{self, Read};
-use std::time::Duration;
 
 use blaze_vfs::Path;
 
@@ -261,20 +261,6 @@ impl ExecutionStatistics {
     }
 }
 
-/// `Duration.ofSeconds(seconds, nanoAdjustment)`.
-fn duration_of_seconds(seconds: i64, nano_adjustment: i64) -> Duration {
-    let secs = seconds
-        .checked_add(nano_adjustment.div_euclid(1_000_000_000))
-        .expect("ArithmeticException: long overflow");
-    let nanos = nano_adjustment.rem_euclid(1_000_000_000) as u32;
-    // PORT: java.time.Duration may be negative; std::time::Duration may not. getrusage never
-    // reports negative times.
-    let secs = u64::try_from(secs).unwrap_or_else(|_| {
-        blaze_util::unported!("negative java.time.Duration in ExecutionStatistics.ResourceUsage")
-    });
-    Duration::new(secs, nanos)
-}
-
 /// Provides resource usage statistics for command execution, derived from the getrusage()
 /// system call.
 // Java: com/google/devtools/build/lib/shell/ExecutionStatistics.java:55 ExecutionStatistics.ResourceUsage
@@ -292,16 +278,16 @@ impl ExecutionStatisticsResourceUsage {
 
     /// Returns the user time for command execution, if available.
     // Java: com/google/devtools/build/lib/shell/ExecutionStatistics.java:64 ExecutionStatistics.ResourceUsage.getUserExecutionTime
-    pub fn get_user_execution_time(&self) -> Duration {
+    pub fn get_user_execution_time(&self) -> JavaDuration {
         let p = &self.resource_usage_proto;
-        duration_of_seconds(p.utime_sec, p.utime_usec.wrapping_mul(1000))
+        JavaDuration::of_seconds_adjusted(p.utime_sec, p.utime_usec.wrapping_mul(1000))
     }
 
     /// Returns the system time for command execution, if available.
     // Java: com/google/devtools/build/lib/shell/ExecutionStatistics.java:70 ExecutionStatistics.ResourceUsage.getSystemExecutionTime
-    pub fn get_system_execution_time(&self) -> Duration {
+    pub fn get_system_execution_time(&self) -> JavaDuration {
         let p = &self.resource_usage_proto;
-        duration_of_seconds(p.stime_sec, p.stime_usec.wrapping_mul(1000))
+        JavaDuration::of_seconds_adjusted(p.stime_sec, p.stime_usec.wrapping_mul(1000))
     }
 
     // Java: com/google/devtools/build/lib/shell/ExecutionStatistics.java:76 ExecutionStatistics.ResourceUsage.getMaximumResidentSetSize

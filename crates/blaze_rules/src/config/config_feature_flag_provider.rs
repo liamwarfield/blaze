@@ -254,6 +254,7 @@ pub const fn starlark_constructor() -> ConfigFeatureFlagProviderConstructor {
         provider: BuiltinProviderData {
             id: FEATURE_FLAG_INFO,
             constructor: BuiltinConstructor::Native(feature_flag_info_constructor),
+            self_call: None,
         },
     }
 }

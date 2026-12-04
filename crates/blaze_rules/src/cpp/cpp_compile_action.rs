@@ -2119,6 +2119,140 @@ impl CppCompileAction {
         None
     }
 
+    /// If `parse_showincludes` is on, the compiler's output recorded in the child `FileOutErr` goes
+    /// to the action's, through the filters (which collect the headers and drop the
+    /// `/showIncludes` lines and the source file name). `in.transferTo(filteredStream)` does not
+    /// flush the filter, so a last line without a newline stays in its buffer, as in Java.
+    // Java: com/google/devtools/build/lib/rules/cpp/CppCompileAction.java:1623 CppCompileAction.copyTempOutErrToActionOutErrMaybe
+    fn copy_temp_out_err_to_action_out_err_maybe(
+        &self,
+        temp_out_err: &blaze_exec::util::file_out_err::FileOutErr,
+        out_err: &blaze_exec::util::file_out_err::FileOutErr,
+        show_includes_filter_for_stdout: &mut super::show_includes_filter::ShowIncludesFilter,
+        show_includes_filter_for_stderr: &mut super::show_includes_filter::ShowIncludesFilter,
+    ) -> Result<(), ActionExecutionException> {
+        /// `outErr.getOutputStream()` / `getErrorStream()` as a `Write`.
+        struct OutErrStream<'a>(&'a blaze_exec::util::file_out_err::FileOutErr, bool);
+        impl std::io::Write for OutErrStream<'_> {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                if self.1 {
+                    self.0.write_out(buf)?;
+                } else {
+                    self.0.write_err(buf)?;
+                }
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                if self.1 {
+                    self.0.flush_out()
+                } else {
+                    self.0.flush_err()
+                }
+            }
+        }
+        let mut copy = || -> std::io::Result<()> {
+            temp_out_err.close()?;
+            if temp_out_err.has_recorded_stdout() {
+                let mut input = temp_out_err.get_output_path().get_input_stream()?;
+                let mut filtered = show_includes_filter_for_stdout
+                    .get_filtered_output_stream(OutErrStream(out_err, true));
+                std::io::copy(&mut input, &mut filtered)?;
+            }
+            if temp_out_err.has_recorded_stderr() {
+                let mut input = temp_out_err.get_error_path().get_input_stream()?;
+                let mut filtered = show_includes_filter_for_stderr
+                    .get_filtered_output_stream(OutErrStream(out_err, false));
+                std::io::copy(&mut input, &mut filtered)?;
+            }
+            Ok(())
+        };
+        copy().map_err(|e| {
+            ActionExecutionException::from_exec_exception(
+                &blaze_exec::actions::ExecException::Environmental(
+                    blaze_exec::actions::exec_exception::EnvironmentalExecException::with_cause(
+                        &blaze_shell::java_process::java_io_exception_to_string(&e),
+                        create_failure_detail(
+                            "OutErr copy failure",
+                            failure_details::cpp_compile::Code::CopyOutErrFailure,
+                        ),
+                    ),
+                ),
+                None,
+                self,
+            )
+        })
+    }
+
+    // Java: com/google/devtools/build/lib/rules/cpp/CppCompileAction.java:1796 CppCompileAction.discoverInputsFromShowIncludesFilters
+    fn discover_inputs_from_show_includes_filters(
+        &self,
+        exec_root: &Path,
+        artifact_resolver: &ArtifactFactory,
+        show_includes_filter_for_stdout: &super::show_includes_filter::ShowIncludesFilter,
+        show_includes_filter_for_stderr: &super::show_includes_filter::ShowIncludesFilter,
+        sibling_repository_layout: bool,
+        path_mapper: &dyn cc::PathMapper,
+    ) -> Result<NestedSet<Artifact>, ActionExecutionException> {
+        let stdout_deps = show_includes_filter_for_stdout.get_dependencies_in(exec_root);
+        let stderr_deps = show_includes_filter_for_stderr.get_dependencies_in(exec_root);
+        if stdout_deps.is_empty()
+            && stderr_deps.is_empty()
+            && (show_includes_filter_for_stdout.saw_potential_unsupported_show_includes_line()
+                || show_includes_filter_for_stderr.saw_potential_unsupported_show_includes_line())
+        {
+            // /showIncludes parsing didn't result in any headers being found (unusual) *and*
+            // also encountered a line that looked like /showIncludes output in an unsupported
+            // encoding.
+            let message = "While parsing the C++ compiler output for information about included \
+                           headers, Bazel failed to find any headers but encountered a line that \
+                           appears to be /showIncludes output in an unsupported encoding. This can \
+                           result in incorrect incremental builds. If you are using the default \
+                           Windows MSVC toolchain that ships with Bazel, ensure that the English \
+                           language pack for Visual Studio is installed and then run 'bazel clean \
+                           --expunge'."
+                .to_owned();
+            let code = create_failure_detail(
+                &message,
+                failure_details::cpp_compile::Code::FindUsedHeadersIoException,
+            );
+            return Err(ActionExecutionException::new(
+                message,
+                Some(self),
+                /* catastrophe= */ false,
+                Some(code),
+            ));
+        }
+        let mut dependencies = stdout_deps;
+        dependencies.extend(stderr_deps);
+        let table = CcArtifactTable::default();
+        let discovered = header_discovery::discover_inputs_from_dependencies(
+            &CppDiscoveringAction {
+                action: self,
+                table: &table,
+            },
+            &table.wrap(self.get_source_file()),
+            self.needs_include_validation,
+            &dependencies,
+            &self.get_permitted_system_include_prefixes(exec_root),
+            &table.wrap_set(&self.get_allowed_derived_inputs()),
+            exec_root,
+            &CcArtifactResolver {
+                factory: artifact_resolver,
+                table: &table,
+            },
+            sibling_repository_layout,
+            path_mapper,
+        )
+        .map_err(|e| self.from_cc_exception(e))?;
+        Ok(NestedSetBuilder::wrap(
+            Order::STABLE_ORDER,
+            discovered
+                .to_list()
+                .iter()
+                .map(|r| table.unwrap(r))
+                .collect::<Vec<_>>(),
+        ))
+    }
     /// Dynamically compute the dependencies of a compilation using C++20 modules.
     // Java: com/google/devtools/build/lib/rules/cpp/CppCompileAction.java:1674 CppCompileAction.computeUsedCpp20Modules
     fn compute_used_cpp20_modules(
@@ -2601,18 +2735,30 @@ impl ExecutableAction for CppCompileAction {
             self.update_action_inputs(additional_inputs);
         }
 
-        if self.should_parse_show_includes() {
-            // Not needed on Linux: /showIncludes parsing (ShowIncludesFilter over a child
-            // FileOutErr) is MSVC's. shouldParseShowIncludes is the feature
-            // `parse_showincludes` (CppRuleClasses.PARSE_SHOWINCLUDES), which only the Windows
-            // toolchain configurations of rules_cc 0.2.17 define
-            // (cc/private/toolchain/windows_cc_toolchain_config.bzl, BUILD.windows.tpl,
-            // windows_cc_configure.bzl); Blaze targets Linux x86-64.
-            blaze_util::unported!(
-                "CppCompileAction.execute",
-                "parse_showincludes (ShowIncludesFilter, FileOutErr.childOutErr)"
-            );
-        }
+        // shouldParseShowIncludes(): the feature `parse_showincludes`. rules_cc 0.2.17 defines it
+        // only in its Windows toolchain configurations, but any toolchain configuration may.
+        let mut show_includes_filters: Option<(
+            super::show_includes_filter::ShowIncludesFilter,
+            super::show_includes_filter::ShowIncludesFilter,
+        )> = None;
+        let derived_context;
+        let spawn_context: &dyn ActionExecutionContext = if self.should_parse_show_includes() {
+            let source_file_name = self.get_source_file().get_filename().to_owned();
+            show_includes_filters = Some((
+                super::show_includes_filter::ShowIncludesFilter::new(&source_file_name),
+                super::show_includes_filter::ShowIncludesFilter::new(&source_file_name),
+            ));
+            let original_out_err = action_execution_context.get_file_out_err();
+            let temp_out_err = original_out_err.child_out_err();
+            derived_context =
+                blaze_exec::exec::standalone_test_strategy::DerivedActionExecutionContext::with_file_out_err(
+                    action_execution_context,
+                    temp_out_err,
+                );
+            &derived_context
+        } else {
+            action_execution_context
+        };
 
         let spawn = self.create_spawn(
             action_execution_context.get_exec_root(),
@@ -2630,13 +2776,23 @@ impl ExecutableAction for CppCompileAction {
                     "NullPointerException: getContext(SpawnStrategyResolver.class) returned null"
                 )
             });
-        let spawn_results = resolver
-            .exec(&spawn, action_execution_context)
-            .map_err(|e| ActionExecutionException::from_exec_exception(&e, None, self))?;
+        let exec_result = resolver
+            .exec(&spawn, spawn_context)
+            .map_err(|e| ActionExecutionException::from_exec_exception(&e, None, self));
+        // finally { copyTempOutErrToActionOutErrMaybe(...) } (also on an interruption): its
+        // exception replaces the try block's.
+        if let Some((stdout_filter, stderr_filter)) = &mut show_includes_filters {
+            self.copy_temp_out_err_to_action_out_err_maybe(
+                spawn_context.get_file_out_err(),
+                action_execution_context.get_file_out_err(),
+                stdout_filter,
+                stderr_filter,
+            )?;
+        }
+        let spawn_results = exec_result?;
         // SpawnActionContext guarantees that the first list entry exists and corresponds to the
         // executed spawn.
         let dot_d_contents = self.get_dot_d_contents(&spawn_results[0]);
-        // copyTempOutErrToActionOutErrMaybe: a no-op unless shouldParseShowIncludes().
 
         self.ensure_coverage_notes_file_exists(action_execution_context)?;
 
@@ -2644,6 +2800,25 @@ impl ExecutableAction for CppCompileAction {
         let exec_root = action_execution_context.get_exec_root();
         let sibling_repository_layout =
             experimental_sibling_repository_layout(action_execution_context);
+
+        if let Some((stdout_filter, stderr_filter)) = &show_includes_filters {
+            let scanning_context = scanning_context.unwrap_or_else(|| {
+                panic!(
+                    "NullPointerException: getContext(CppIncludeExtractionContext.class) returned null"
+                )
+            });
+            let discovered_inputs = self.discover_inputs_from_show_includes_filters(
+                exec_root,
+                scanning_context.get_artifact_resolver(),
+                stdout_filter,
+                stderr_filter,
+                sibling_repository_layout,
+                &path_mapper,
+            )?;
+            self.update_action_inputs(Some(discovered_inputs.clone()));
+            self.validate_inclusions(&discovered_inputs)?;
+            return Ok(ActionResult::create(spawn_results));
+        }
 
         if self.get_dotd_file().is_none() {
             return Ok(ActionResult::create(spawn_results));

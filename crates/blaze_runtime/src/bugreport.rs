@@ -574,8 +574,7 @@ impl BugReport {
 
     /// Writes exit status files and calls [`BlazeRuntimeInterface::clean_up_for_crash`].
     ///
-    /// PORT: no heap dump (no `--heap_dump_on_oom` crash, see [`BugReport::handle_crash`]);
-    /// skipped, logging.
+    /// PORT: no heap dump (no `--heap_dump_on_oom` crash, see [`BugReport::handle_crash`]).
     // Java: com/google/devtools/build/lib/bugreport/BugReport.java:363 BugReport.emitExitData
     fn emit_exit_data(
         crash: &Crash,
@@ -583,22 +582,49 @@ impl BugReport {
         numeric_exit_code: i32,
         runtime: Option<&dyn BlazeRuntimeInterface>,
     ) {
+        const CLASS: &str = "com.google.devtools.build.lib.bugreport.BugReport";
         // Writing the exit code status file is only necessary if we are halting. Otherwise, the
         // caller is responsible for an orderly shutdown with the proper exit code.
         if ctx.halt_jvm {
-            crate::custom_exit_code_publisher::CustomExitCodePublisher::maybe_write_exit_status_file(
+            if crate::custom_exit_code_publisher::CustomExitCodePublisher::maybe_write_exit_status_file(
                 numeric_exit_code,
-            );
+            ) {
+                blaze_util::server_logger::info(CLASS, "emitExitData", "Wrote exit status file.");
+            } else {
+                blaze_util::server_logger::warning(
+                    CLASS,
+                    "emitExitData",
+                    "Did not write exit status file; check stderr for errors.",
+                    None,
+                );
+            }
         }
 
-        if let Some(failure_detail) = crash.get_detailed_exit_code().get_failure_detail() {
-            crate::custom_exit_code_publisher::CustomFailureDetailPublisher::maybe_write_failure_detail_file(
-                failure_detail,
+        // A crash's DetailedExitCode always has a FailureDetail (CrashFailureDetails).
+        let wrote_failure_detail = crash
+            .get_detailed_exit_code()
+            .get_failure_detail()
+            .is_some_and(|failure_detail| {
+                crate::custom_exit_code_publisher::CustomFailureDetailPublisher::maybe_write_failure_detail_file(
+                    failure_detail,
+                )
+            });
+        if wrote_failure_detail {
+            blaze_util::server_logger::info(CLASS, "emitExitData", "Wrote failure detail file.");
+        } else {
+            blaze_util::server_logger::warning(
+                CLASS,
+                "emitExitData",
+                "Did not write failure detail file; check stderr for errors.",
+                None,
             );
         }
 
         if let Some(runtime) = runtime {
             runtime.clean_up_for_crash(crash.get_detailed_exit_code());
+            blaze_util::server_logger::info(CLASS, "emitExitData", "Cleaned up runtime.");
+        } else {
+            blaze_util::server_logger::info(CLASS, "emitExitData", "No runtime to clean.");
         }
     }
 
@@ -747,6 +773,7 @@ impl blaze_events::Postable for CommandCompleteEvent {}
 /// CrashContext.keepAlive().withArgs(args))`) and gives `BlazeCommandResult.createShutdown(crash)`
 /// as the `Err`.
 // Java: com/google/devtools/build/lib/runtime/BlazeCommandDispatcher.java:862 BlazeCommandDispatcher.execExclusively
+#[cfg(test)]
 pub(crate) fn catch_crash(
     args: &[String],
     exec: impl FnOnce() -> crate::command::BlazeCommandResult,

@@ -344,9 +344,6 @@ pub struct ActionCacheGarbageCollectorIdleTask {
     delay: Duration,
     threshold: f32,
     max_age: Duration,
-    /// `getActionCacheDirectory()`, `getCorruptedActionCacheDirectory()`,
-    /// `getActionCacheTmpDirectory()` of the outer `BlazeWorkspace`.
-    output_base: Path,
     /// The outer `BlazeWorkspace`'s `actionCache` field.
     action_cache: std::sync::Arc<PersistentActionCacheHolder>,
 }
@@ -357,14 +354,12 @@ impl ActionCacheGarbageCollectorIdleTask {
         delay: Duration,
         threshold: f32,
         max_age: Duration,
-        output_base: Path,
         action_cache: std::sync::Arc<PersistentActionCacheHolder>,
     ) -> Self {
         ActionCacheGarbageCollectorIdleTask {
             delay,
             threshold,
             max_age,
-            output_base,
             action_cache,
         }
     }
@@ -690,12 +685,10 @@ mod tests {
     /// `BlazeRuntimeTest.addsActionCacheGcIdleTaskWhenEnabled`: threshold and max age.
     #[test]
     fn action_cache_gc_idle_task_fields() {
-        let f = set_up();
         let task = ActionCacheGarbageCollectorIdleTask::new(
             Duration::from_secs(300),
             10 as f32 / 100.0f32,
             7 * DAY,
-            f.root_dir.clone(),
             std::sync::Arc::new(PersistentActionCacheHolder::new()),
         );
         assert_eq!(task.delay(), Duration::from_secs(300));

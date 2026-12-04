@@ -558,7 +558,14 @@ impl DescriptorPool {
             let syntax = match file.syntax() {
                 "" | "proto2" => Syntax::Proto2,
                 "proto3" => Syntax::Proto3,
-                other => unimplemented!("Java: Descriptors.FileDescriptor (syntax {other})"),
+                // PORT: invariant (root's ruling, 2026-12-04): no proto compiled into Blaze
+                // (build.rs PROTOS and their imports) uses editions syntax. Bazel's own editions
+                // files (file_invalidation_data.proto, project/buildable_unit.proto,
+                // project/enforcement_policy.proto, project/project.proto) are not compiled here;
+                // compiling one needs Descriptors.FileDescriptor's editions support first.
+                other => unreachable!(
+                    "Descriptors.FileDescriptor: syntax {other} (no compiled proto uses editions)"
+                ),
             };
             let mut top = Vec::new();
             pool.add_types(

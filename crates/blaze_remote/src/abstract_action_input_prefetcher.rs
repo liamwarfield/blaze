@@ -18,7 +18,6 @@ use std::io;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use blaze_actions::{Artifact as BlazeArtifact, ArtifactClass};
 use blaze_events::Reporter;
 use blaze_exec::actions::action_output_directory_helper::ActionOutputDirectoryHelper;
 use blaze_exec::actions::cache::{
@@ -554,33 +553,22 @@ fn set_contents_proxy(metadata: &FileArtifactValue, proxy: FileContentsProxy) {
     metadata.set_contents_proxy(proxy);
 }
 
-/// The `blaze_actions` artifact behind an `ActionInput` that is an `Artifact`.
-fn blaze_artifact(input: &dyn ActionInput) -> Option<&BlazeArtifact> {
-    input.as_artifact()?;
-    match input.as_any().downcast_ref::<BlazeArtifact>() {
-        Some(artifact) => Some(artifact),
-        None => blaze_util::unported!(
-            "AbstractActionInputPrefetcher (an artifact input that is not a blaze_actions::Artifact: only test doubles and the replay tools; unreachable in a build)"
-        ),
-    }
-}
-
 /// `artifact.getPath()` for an input that is an `Artifact`.
+// Java: com/google/devtools/build/lib/actions/Artifact.java:362 Artifact.getPath
 fn artifact_get_path(input: &dyn ActionInput) -> Option<Path> {
-    blaze_artifact(input).map(|artifact| artifact.get_path())
+    input.as_artifact().map(|artifact| artifact.get_path())
 }
 
 /// `input instanceof TreeFileArtifact treeFile ? treeFile.getParent() : null`.
-fn tree_file_artifact_parent(input: &dyn ActionInput) -> Option<BlazeArtifact> {
-    let artifact = blaze_artifact(input)?;
-    if artifact.artifact_class() != ArtifactClass::TreeFileArtifact {
+fn tree_file_artifact_parent(input: &dyn ActionInput) -> Option<ActionInputRef> {
+    let artifact = input.as_artifact()?;
+    if !artifact.is_child_of_declared_directory() {
         return None;
     }
     Some(
         artifact
             .get_parent()
-            .expect("TreeFileArtifact has a parent")
-            .clone(),
+            .expect("TreeFileArtifact has a parent"),
     )
 }
 
@@ -1122,8 +1110,7 @@ fn maybe_get_tree_root(
     let Some(tree_artifact) = tree_file_artifact_parent(input) else {
         return Ok(None);
     };
-    let tree_artifact_ref = ActionInputRef::new(tree_artifact.clone());
-    let Some(tree_metadata) = metadata_supplier.get_metadata(&tree_artifact_ref)? else {
+    let Some(tree_metadata) = metadata_supplier.get_metadata(&tree_artifact)? else {
         // There are two cases where tree metadata is legitimately not available:
         // (1) If the file is the output of an action expanded from an action template. In this
         //     case, the symlink optimization is intentionally not supported.
@@ -1133,13 +1120,14 @@ fn maybe_get_tree_root(
         //  available for case (2).
         return Ok(None);
     };
+    let tree_artifact_path = artifact_get_path(&*tree_artifact.0).expect("a tree artifact");
     if let Some(resolved_path) = tree_metadata.get_resolved_path() {
         return Ok(Some(Path::create(
             resolved_path.clone(),
-            tree_artifact.get_path().get_file_system(),
+            tree_artifact_path.get_file_system(),
         )));
     }
-    Ok(Some(tree_artifact.get_path()))
+    Ok(Some(tree_artifact_path))
 }
 
 /// Returns the symlinks to be planted on disk for inputs that are prefetched into a different
@@ -1161,8 +1149,7 @@ fn get_symlinks(
     metadata_supplier: &dyn MetadataSupplier,
 ) -> io::Result<Vec<Symlink>> {
     if let Some(tree_artifact) = tree_file_artifact_parent(input) {
-        let tree_artifact_ref = ActionInputRef::new(tree_artifact.clone());
-        let Some(tree_metadata) = metadata_supplier.get_metadata(&tree_artifact_ref)? else {
+        let Some(tree_metadata) = metadata_supplier.get_metadata(&tree_artifact)? else {
             // There are two cases where tree metadata is legitimately not available:
             // (1) If the file is the output of an action expanded from an action template. In
             //     this case, the symlink optimization is intentionally not supported.
@@ -1174,8 +1161,8 @@ fn get_symlinks(
         };
         return get_symlinks(
             this,
-            &tree_artifact,
-            &tree_artifact.get_path(),
+            &*tree_artifact.0,
+            &artifact_get_path(&*tree_artifact.0).expect("a tree artifact"),
             &tree_metadata,
             metadata_supplier,
         );

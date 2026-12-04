@@ -688,6 +688,17 @@ pub trait StarlarkValue<'v>:
         true // BLAZE PATCH 0092
     } // BLAZE PATCH 0092
 
+    /// BLAZE PATCH 0096: Java's argument processor for a call of this value, when the value is a
+    /// host callable that Java processes otherwise than starlark-rust's `invoke` does (see
+    /// [`crate::values::function::JavaArgumentProcessor`]). Default: none.
+    fn java_argument_processor( // BLAZE PATCH 0096
+        &self, // BLAZE PATCH 0096
+        me: Value<'v>, // BLAZE PATCH 0096
+    ) -> Option<crate::values::function::JavaArgumentProcessor<'v>> { // BLAZE PATCH 0096
+        let _ = me; // BLAZE PATCH 0096
+        None // BLAZE PATCH 0096
+    } // BLAZE PATCH 0096
+
     /// BLAZE PATCH 0068: the entries of a native value that Java implements as a `Map` without // BLAZE PATCH 0068
     /// being a `Dict` (Bazel's `existing_rule` views). Java's `dict(m)`, `d.update(m)`, `f(**m)`, // BLAZE PATCH 0068
     /// `m | m`, `d |= m` and the set methods accept any `Map`. Default: not a map. // BLAZE PATCH 0068

@@ -59,6 +59,15 @@ hyper-util = { workspace = true, features = ["client-legacy"] }
 # features as tonic's `tls-ring` and `tls-webpki-roots`: no new crates).
 tokio-rustls = { version = "0.26.1", default-features = false, features = ["logging", "tls12", "ring"] }
 webpki-roots = "1.0.10"
+# `CertificateFactory.getInstance("X.509").generateCertificates(stream)` of the GDCH CA
+# certificate file: X.509 certificates and PKCS #7 SignedData parsed by RustCrypto (root's
+# ruling, 2026-12-04: no hand-written certificate parser).
+x509-cert = { version = "0.2.5", default-features = false, features = ["std"] }
+cms = { version = "0.2.3", default-features = false }
+der = { version = "0.7", features = ["std"] }
+# The RSA subject public key the JDK's RSA key factory reads (`RSAPublicKeyImpl.parseKeyBits`;
+# root's ruling D17, 2026-12-04).
+pkcs1 = { version = "0.7.5", default-features = false }
 # The HTTP cache's non-blocking connect (`Bootstrap.connect`), started when a channel is
 # acquired, and SO_KEEPALIVE on gRPC connections (already in the lock file, through tokio's
 # dependencies).

@@ -313,10 +313,17 @@ struct Marking {
 
 /// `SkyframeFocuser.focus(graph, actionCache, roots, leafs)`.
 ///
-/// PORT: Java visits on a pool of `availableProcessors()` threads (`AbstractQueueVisitor`);
-/// the marking computes set unions, so one thread visiting the same tasks gives the same sets.
-/// The sets keep the order in which keys were first added (Java's concurrent sets have no
-/// order; only `--experimental_skyfocus_dump_keys=verbose` prints them).
+/// PORT: Java visits on a pool of `availableProcessors()` threads whose work queue is a stack
+/// (`AbstractQueueVisitor`'s constructor gives its `ThreadPoolExecutor` a `BlockingStack`): an
+/// idle thread takes the task queued last, so the traversal goes deep first. The verification
+/// set depends on that order: `maybeCollectVerificationSet` collects a key that is not yet a
+/// kept rdep, and only the kept deps are removed afterwards, so a file reached downwards before
+/// the upward traversal marks it stays in the set (review 2026-12-04 rechecks-55, R3-1: the
+/// files of generated repositories). Blaze runs the tasks on one thread taking them from the top
+/// of the same stack, which is Java's order with one pool thread. The sets keep the order in
+/// which keys were first added (Java's concurrent sets have no order; only
+/// `--experimental_skyfocus_dump_keys=verbose` prints them).
+// Java: com/google/devtools/build/lib/concurrent/AbstractQueueVisitor.java:212 AbstractQueueVisitor.<init>
 // Java: com/google/devtools/build/lib/skyframe/SkyframeFocuser.java:85 SkyframeFocuser.focus
 pub fn focus(
     evaluator: &Evaluator,
@@ -340,7 +347,8 @@ pub fn focus(
     for leaf in leafs {
         m.queue.push_back(Task::Visit(leaf.clone()));
     }
-    while let Some(task) = m.queue.pop_front() {
+    // BlockingStack: the task queued last runs first.
+    while let Some(task) = m.queue.pop_back() {
         match task {
             Task::Visit(key) => visit(evaluator, &mut m, &key),
             Task::CollectVerificationSet(key) => {
@@ -456,7 +464,9 @@ fn visit(evaluator: &Evaluator, m: &mut Marking, key: &SkyKey) {
             canonical_name(key)
         );
     }
+    let mut rdep_count = 0;
     for rdep in evaluator.skyfocus_reverse_deps_for_done_entry(key) {
+        rdep_count += 1;
         if !m.kept_rdeps.insert(rdep.clone()) {
             // Memoization. Already processed.
             continue;
@@ -464,8 +474,23 @@ fn visit(evaluator: &Evaluator, m: &mut Marking, key: &SkyKey) {
         // Queue a traversal up the graph.
         m.queue.push_back(Task::Visit(rdep));
     }
-    // PORT: skipped, logging (more than 10,000 rdeps or deps): SkyframeFocuser.RDEP_WARNING_THRESHOLD, SkyframeFocuser.DEP_WARNING_THRESHOLD
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeFocuser.java:215 SkyframeFocuser.SkyfocusNodeVisitor.run
+    if rdep_count > RDEP_WARNING_THRESHOLD {
+        blaze_util::server_logger::warning(
+            "com.google.devtools.build.lib.skyframe.SkyframeFocuser$SkyfocusNodeVisitor",
+            "run",
+            &format!(
+                "{} has {rdep_count} rdeps, which is more than the threshold at \
+                 {RDEP_WARNING_THRESHOLD}.",
+                canonical_name(key)
+            ),
+            None,
+        );
+    }
+
+    let mut dep_count = 0;
     for dep in evaluator.skyfocus_direct_deps(key) {
+        dep_count += 1;
         if !m.kept_deps.insert(dep.clone()) {
             // Memoization. Already processed.
             continue;
@@ -483,7 +508,25 @@ fn visit(evaluator: &Evaluator, m: &mut Marking, key: &SkyKey) {
             }
         }
     }
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeFocuser.java:243 SkyframeFocuser.SkyfocusNodeVisitor.run
+    if dep_count > DEP_WARNING_THRESHOLD {
+        blaze_util::server_logger::warning(
+            "com.google.devtools.build.lib.skyframe.SkyframeFocuser$SkyfocusNodeVisitor",
+            "run",
+            &format!(
+                "{} has {dep_count} deps, which is more than the threshold at \
+                 {DEP_WARNING_THRESHOLD}.",
+                canonical_name(key)
+            ),
+            None,
+        );
+    }
 }
+
+// Java: com/google/devtools/build/lib/skyframe/SkyframeFocuser.java:53 SkyframeFocuser.RDEP_WARNING_THRESHOLD
+const RDEP_WARNING_THRESHOLD: usize = 10_000;
+// Java: com/google/devtools/build/lib/skyframe/SkyframeFocuser.java:54 SkyframeFocuser.DEP_WARNING_THRESHOLD
+const DEP_WARNING_THRESHOLD: usize = 10_000;
 
 /// `SkyfocusNodeVisitor.maybeCollectVerificationSet(k)`.
 // Java: com/google/devtools/build/lib/skyframe/SkyframeFocuser.java:218 SkyframeFocuser.SkyfocusNodeVisitor.maybeCollectVerificationSet
@@ -533,10 +576,12 @@ impl blaze_query_engine::java_concurrent_hash_map::JavaHashCode for JavaRootedPa
         let root_hash_code = match rooted_path.get_root().as_path() {
             // Java: com/google/devtools/build/lib/vfs/Root.java:167 Root.PathRoot.hashCode
             Some(path) => java_internal_string_hash_code(path.get_path_string()),
-            None => blaze_util::unported!(
-                "Root.AbsoluteRoot.hashCode",
-                "`31 + fileSystem.hashCode()`, the file system's identity hash code ({rooted_path:?})"
-            ),
+            // `FileSystem` does not override `hashCode`: its identity hash code, with the
+            // accepted stand-in.
+            // Java: com/google/devtools/build/lib/vfs/Root.java:256 Root.AbsoluteRoot.hashCode
+            None => 31i32.wrapping_add(blaze_analysis::java_hash_codes::identity_hash_code(
+                &**rooted_path.get_root().get_file_system(),
+            ) as i32),
         };
         31i32
             .wrapping_mul(root_hash_code)

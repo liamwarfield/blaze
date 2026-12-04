@@ -11,7 +11,10 @@
 //! The tree's shape depends on how two keys with equal hashes compare: `compareComparables`
 //! when the key's class is `Comparable` to itself ([`JavaHashKey::compare_comparable`]), else
 //! `tieBreakOrder` (class names, then `System.identityHashCode`). An identity hash code is drawn
-//! per JVM run, so that last case is not reproducible in Bazel itself and stays `unported!`.
+//! per JVM run; Blaze uses an address-derived stand-in fixed when the node is inserted (root's
+//! ruling, 2026-12-04: any consistent value gives an order a real Bazel run could produce). A key
+//! whose hash code is itself an identity hash ([`JavaHashTable::count_unplaced_put`]) gets such
+//! a stand-in too.
 //!
 //! [`JavaHashMap`] is `HashMap<String, String>` over it, shared by the two ports of
 //! `PlatformUtils.getPlatformProto` (`blaze_remote::platform_utils` and `blaze_exec`'s execution
@@ -40,8 +43,13 @@ pub trait JavaHashKey: Eq {
 struct Node<K, V> {
     /// The spread hash (`HashMap.hash`), compared as a signed `int` in the tree.
     hash: i32,
-    key: K,
-    value: V,
+    /// The key and value; `None` for a key of unknown hash code
+    /// ([`JavaHashTable::count_unplaced_put`]), which takes part in the layout but is not
+    /// iterated.
+    key: Option<K>,
+    value: Option<V>,
+    /// The stand-in for `System.identityHashCode(key)`, fixed when the node is inserted.
+    identity: i32,
     next: Option<usize>,
     // TreeNode fields (meaningful while the node's bin is a tree bin).
     parent: Option<usize>,
@@ -62,8 +70,6 @@ pub struct JavaHashTable<K, V> {
     size: usize,
     /// `threshold` (before allocation: the initial capacity, or 0 for the default).
     threshold: usize,
-    /// The keys counted by [`JavaHashTable::count_unplaced_put`] (in no bin).
-    unplaced: usize,
 }
 
 /// `HashMap.DEFAULT_INITIAL_CAPACITY`.
@@ -87,6 +93,52 @@ pub fn table_size_for(cap: usize) -> usize {
     cap.max(1).next_power_of_two()
 }
 
+/// Whether two keys are equal; a key of unknown hash code equals no key.
+fn key_eq<K: JavaHashKey>(a: Option<&K>, b: Option<&K>) -> bool {
+    matches!((a, b), (Some(a), Some(b)) if a == b)
+}
+
+/// `compareComparables(comparableClassFor(a), a, b)`, `None` when `a`'s class is not
+/// `Comparable` to itself. A key of unknown hash code (and class) is not `Comparable`; against
+/// one, a `Comparable` key compares as 0 (Java: the other object's class differs), which its
+/// callers treat as `None`.
+fn cmp_comparable<K: JavaHashKey>(a: Option<&K>, b: Option<&K>) -> Option<Ordering> {
+    match (a, b) {
+        (Some(a), Some(b)) => a.compare_comparable(b),
+        _ => None,
+    }
+}
+
+/// `TreeNode.tieBreakOrder(a, b)`: class names, then the identity hash codes (`<=` is -1).
+///
+/// PORT: java-hash-order. `System.identityHashCode` is the stand-in fixed at insertion
+/// ([`JavaHashTable::fresh_identity`]; root's ruling, 2026-12-04: Bazel draws identity hashes
+/// per JVM run, and any consistent value gives an order a real Bazel run could produce). A key
+/// of unknown class (unknown hash code) has no class name to compare: identity decides.
+// Java: java/util/HashMap.java HashMap.TreeNode.tieBreakOrder
+fn tie_break_order<K: JavaHashKey>(
+    a: Option<&K>,
+    a_identity: i32,
+    b: Option<&K>,
+    b_identity: i32,
+) -> i32 {
+    let d = match (a, b) {
+        (Some(a), Some(b)) => a.java_class_name().cmp(b.java_class_name()),
+        _ => Ordering::Equal,
+    };
+    match d {
+        Ordering::Less => -1,
+        Ordering::Greater => 1,
+        Ordering::Equal => {
+            if a_identity <= b_identity {
+                -1
+            } else {
+                1
+            }
+        }
+    }
+}
+
 impl<K: JavaHashKey, V> Default for JavaHashTable<K, V> {
     fn default() -> Self {
         JavaHashTable::new()
@@ -103,7 +155,6 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
             tree: Vec::new(),
             size: 0,
             threshold: 0,
-            unplaced: 0,
         }
     }
 
@@ -152,35 +203,29 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
     // Java: java/util/HashMap.java HashMap.putVal
     pub fn put(&mut self, key: K, value: V) -> Option<V> {
         let hash = spread_hash(key.java_hash_code());
-        let result = self.put_val(hash, key, value);
-        if self.unplaced > 0 {
-            let i = (hash as u32 as usize) & (self.table.len() - 1);
-            self.check_unplaced(self.bin_len(i));
-        }
-        result
+        self.put_val(hash, Some(key), Some(value))
     }
 
     // Java: java/util/HashMap.java HashMap.putVal
-    fn put_val(&mut self, hash: i32, key: K, value: V) -> Option<V> {
+    fn put_val(&mut self, hash: i32, key: Option<K>, value: Option<V>) -> Option<V> {
         if self.table.is_empty() {
             self.resize();
         }
         let n = self.table.len();
         let i = (hash as u32 as usize) & (n - 1);
         let Some(p) = self.table[i] else {
-            let x = self.new_node(hash, key, value, None);
+            let identity = self.fresh_identity();
+            let x = self.new_node(hash, key, value, None, identity);
             self.table[i] = Some(x);
             return self.after_insert();
         };
-        if self.nodes[p].hash == hash && self.nodes[p].key == key {
-            return Some(std::mem::replace(&mut self.nodes[p].value, value));
+        if self.nodes[p].hash == hash && key_eq(self.nodes[p].key.as_ref(), key.as_ref()) {
+            return std::mem::replace(&mut self.nodes[p].value, value);
         }
         if self.tree[i] {
             return match self.put_tree_val(i, hash, key, value) {
                 Ok(()) => self.after_insert(),
-                Err((existing, value)) => {
-                    Some(std::mem::replace(&mut self.nodes[existing].value, value))
-                }
+                Err((existing, value)) => std::mem::replace(&mut self.nodes[existing].value, value),
             };
         }
         let mut p = p;
@@ -188,7 +233,8 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
         loop {
             match self.nodes[p].next {
                 None => {
-                    let x = self.new_node(hash, key, value, None);
+                    let identity = self.fresh_identity();
+                    let x = self.new_node(hash, key, value, None, identity);
                     self.nodes[p].next = Some(x);
                     // -1 for 1st
                     if bin_count >= TREEIFY_THRESHOLD - 1 {
@@ -197,8 +243,10 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
                     return self.after_insert();
                 }
                 Some(e) => {
-                    if self.nodes[e].hash == hash && self.nodes[e].key == key {
-                        return Some(std::mem::replace(&mut self.nodes[e].value, value));
+                    if self.nodes[e].hash == hash
+                        && key_eq(self.nodes[e].key.as_ref(), key.as_ref())
+                    {
+                        return std::mem::replace(&mut self.nodes[e].value, value);
                     }
                     p = e;
                     bin_count += 1;
@@ -214,6 +262,7 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
     // Java: java/util/HashMap.java HashMap.computeIfAbsent
     pub fn compute_if_absent(&mut self, key: K, value: V) -> bool {
         let hash = spread_hash(key.java_hash_code());
+        let (key, value) = (Some(key), Some(value));
         if self.size > self.threshold || self.table.is_empty() {
             self.resize();
         }
@@ -223,12 +272,14 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
         let mut bin_count = 0;
         if let Some(first) = first {
             let old = if self.tree[i] {
-                self.find(first, hash, &key)
+                self.find(first, hash, key.as_ref())
             } else {
                 let mut e = Some(first);
                 let mut found = None;
                 while let Some(x) = e {
-                    if self.nodes[x].hash == hash && self.nodes[x].key == key {
+                    if self.nodes[x].hash == hash
+                        && key_eq(self.nodes[x].key.as_ref(), key.as_ref())
+                    {
                         found = Some(x);
                         break;
                     }
@@ -247,7 +298,8 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
                 unreachable!("getTreeNode found no node for the key");
             }
         } else {
-            let x = self.new_node(hash, key, value, first);
+            let identity = self.fresh_identity();
+            let x = self.new_node(hash, key, value, first, identity);
             self.table[i] = Some(x);
             if bin_count >= TREEIFY_THRESHOLD - 1 {
                 self.treeify_bin(hash);
@@ -266,11 +318,19 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
         None
     }
 
-    fn new_node(&mut self, hash: i32, key: K, value: V, next: Option<usize>) -> usize {
+    fn new_node(
+        &mut self,
+        hash: i32,
+        key: Option<K>,
+        value: Option<V>,
+        next: Option<usize>,
+        identity: i32,
+    ) -> usize {
         self.nodes.push(Node {
             hash,
             key,
             value,
+            identity,
             next,
             parent: None,
             left: None,
@@ -295,19 +355,19 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
         let Some(p) = self.table[index] else {
             return false;
         };
-        let node = if self.nodes[p].hash == hash && self.nodes[p].key == *key {
+        let node = if self.nodes[p].hash == hash && self.nodes[p].key.as_ref() == Some(key) {
             Some((p, None))
         } else if self.nodes[p].next.is_some() {
             if self.tree[index] {
                 // getTreeNode: find from the root.
                 let root = self.root_of(p);
-                self.find(root, hash, key).map(|n| (n, None))
+                self.find(root, hash, Some(key)).map(|n| (n, None))
             } else {
                 let mut prev = p;
                 let mut found = None;
                 let mut cur = self.nodes[p].next;
                 while let Some(e) = cur {
-                    if self.nodes[e].hash == hash && self.nodes[e].key == *key {
+                    if self.nodes[e].hash == hash && self.nodes[e].key.as_ref() == Some(key) {
                         found = Some((e, Some(prev)));
                         break;
                     }
@@ -587,69 +647,46 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
         }
     }
 
-    /// A `put` of a new key whose hash code is unknown to the caller: it counts toward the size
-    /// (and so toward resizing) but is placed in no bin.
+    /// A `put` of a new key whose hash code is unknown to the caller (a key hashed by identity):
+    /// a node that takes part in the layout (size, resizing, its bin, tree bins) but is not
+    /// iterated.
     ///
-    /// PORT: java-hash-order. For callers that replay a map with some keys of unknown hash (e.g.
-    /// keys hashed by identity) and want the order of the known keys. An unknown key in a list
-    /// bin does not change the relative order of the known keys of that bin (`putVal` appends,
-    /// `resize` splits a bin keeping its relative order), and the table's length depends only on
-    /// the number of keys, which is counted. It can change their order only in a tree bin
-    /// (`putTreeVal` links a new node after its tree parent, which may be the unknown key), and a
-    /// bin becomes a tree (or makes `treeifyBin` resize a small table) only when it holds 9 nodes.
-    /// So the table fails loudly as soon as a bin could hold 9 nodes counting the unplaced keys
-    /// ([`JavaHashTable::check_unplaced`]).
+    /// PORT: java-hash-order. Its hash code is a stand-in fixed at insertion: the
+    /// address-derived identity hash of its node (root's ruling on identity hashes, 2026-12-04:
+    /// any consistent value gives an order a real Bazel run could produce, as the JVM draws
+    /// identity hashes per run). Its class is unknown: [`tie_break_order`] compares it by
+    /// identity, and it is never `Comparable`.
+    // Java: java/util/HashMap.java HashMap.putVal
     pub fn count_unplaced_put(&mut self) {
-        if self.table.is_empty() {
-            self.resize();
-        }
-        self.unplaced += 1;
-        let longest = (0..self.table.len())
-            .map(|i| self.bin_len(i))
-            .max()
-            .unwrap_or(0);
-        self.check_unplaced(longest);
-        self.after_insert();
+        let hash = spread_hash(self.fresh_identity());
+        self.put_val(hash, None, None);
     }
 
-    /// The number of nodes of bin `i` (its `next` chain, which a tree bin keeps too).
-    fn bin_len(&self, i: usize) -> usize {
-        let mut n = 0;
-        let mut cur = self.table[i];
-        while let Some(x) = cur {
-            n += 1;
-            cur = self.nodes[x].next;
-        }
-        n
-    }
-
-    /// Fails when a bin with `known` nodes could, with the unplaced keys, hold more than
-    /// `TREEIFY_THRESHOLD` nodes (see [`JavaHashTable::count_unplaced_put`]).
-    fn check_unplaced(&self, known: usize) {
-        if self.unplaced > 0 && known + self.unplaced > TREEIFY_THRESHOLD {
-            crate::unported!(
-                "HashMap.TreeNode.putTreeVal",
-                "a bin of {} known keys may also hold {} keys of unknown hash code: once it holds \
-                 9 nodes it is a tree bin (or the table resizes), where the unknown keys can \
-                 change the order of the known ones",
-                known,
-                self.unplaced
-            );
-        }
+    /// The stand-in for `System.identityHashCode` of the next node: derived from the address
+    /// of its slot in the arena (root's ruling on identity hashes, 2026-12-03 and 2026-12-04),
+    /// fixed when the node is inserted.
+    fn fresh_identity(&self) -> i32 {
+        let address =
+            self.nodes.as_ptr() as usize + self.nodes.len() * std::mem::size_of::<Node<K, V>>();
+        (((address >> 4) ^ (address >> 36)) as u32 & 0x7fff_ffff) as i32
     }
 
     /// The entries in Java's iteration order (`HashIterator`: bins in table order, each bin
     /// along its `next` chain).
     // Java: java/util/HashMap.java HashMap.HashIterator
     pub fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
-        self.table.iter().flat_map(move |head| {
-            let mut cur = *head;
-            std::iter::from_fn(move || {
-                let i = cur?;
-                cur = self.nodes[i].next;
-                Some((&self.nodes[i].key, &self.nodes[i].value))
+        self.table
+            .iter()
+            .flat_map(move |head| {
+                let mut cur = *head;
+                std::iter::from_fn(move || {
+                    let i = cur?;
+                    cur = self.nodes[i].next;
+                    Some(i)
+                })
             })
-        })
+            // A key of unknown hash code is not iterated.
+            .filter_map(move |i| Some((self.nodes[i].key.as_ref()?, self.nodes[i].value.as_ref()?)))
     }
 
     /// The entries, moved out, in Java's iteration order.
@@ -665,9 +702,9 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
         let mut nodes: Vec<Option<Node<K, V>>> = self.nodes.into_iter().map(Some).collect();
         order
             .into_iter()
-            .map(|i| {
+            .filter_map(|i| {
                 let node = nodes[i].take().expect("each node once");
-                (node.key, node.value)
+                Some((node.key?, node.value?))
             })
             .collect()
     }
@@ -686,8 +723,8 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
         let i = (hash as u32 as usize) & (self.table.len() - 1);
         let mut cur = self.table[i];
         while let Some(n) = cur {
-            if self.nodes[n].hash == hash && self.nodes[n].key == *key {
-                return Some(&self.nodes[n].value);
+            if self.nodes[n].hash == hash && self.nodes[n].key.as_ref() == Some(key) {
+                return self.nodes[n].value.as_ref();
             }
             cur = self.nodes[n].next;
         }
@@ -817,7 +854,7 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
                 } else if ph < h {
                     1
                 } else {
-                    match self.nodes[x].key.compare_comparable(&self.nodes[p].key) {
+                    match cmp_comparable(self.nodes[x].key.as_ref(), self.nodes[p].key.as_ref()) {
                         Some(Ordering::Less) => -1,
                         Some(Ordering::Greater) => 1,
                         Some(Ordering::Equal) | None => self.tie_break_order(x, p),
@@ -849,24 +886,15 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
         }
     }
 
-    /// `TreeNode.tieBreakOrder(a, b)`: class names, then identity hash codes.
+    /// `TreeNode.tieBreakOrder(a, b)` of two nodes: class names, then identity hash codes.
     // Java: java/util/HashMap.java HashMap.TreeNode.tieBreakOrder
     fn tie_break_order(&self, a: usize, b: usize) -> i32 {
-        match self.nodes[a]
-            .key
-            .java_class_name()
-            .cmp(self.nodes[b].key.java_class_name())
-        {
-            Ordering::Less => -1,
-            Ordering::Greater => 1,
-            Ordering::Equal => crate::unported!(
-                "HashMap.TreeNode.tieBreakOrder",
-                "two keys of class {} with equal hash codes that are not Comparable: \
-                 their order in a tree bin depends on System.identityHashCode, which Bazel draws \
-                 per JVM run (not reproducible)",
-                self.nodes[a].key.java_class_name()
-            ),
-        }
+        tie_break_order(
+            self.nodes[a].key.as_ref(),
+            self.nodes[a].identity,
+            self.nodes[b].key.as_ref(),
+            self.nodes[b].identity,
+        )
     }
 
     /// `TreeNode.moveRootToFront(tab, root)`.
@@ -904,7 +932,7 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
 
     /// `TreeNode.find(h, k, kc)` from `p`, for a key not yet in the arena.
     // Java: java/util/HashMap.java HashMap.TreeNode.find
-    fn find(&self, start: usize, h: i32, k: &K) -> Option<usize> {
+    fn find(&self, start: usize, h: i32, k: Option<&K>) -> Option<usize> {
         let mut p = Some(start);
         while let Some(pi) = p {
             let ph = self.nodes[pi].hash;
@@ -914,14 +942,14 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
                 p = pl;
             } else if ph < h {
                 p = pr;
-            } else if self.nodes[pi].key == *k {
+            } else if key_eq(self.nodes[pi].key.as_ref(), k) {
                 return Some(pi);
             } else if pl.is_none() {
                 p = pr;
             } else if pr.is_none() {
                 p = pl;
             } else {
-                match k.compare_comparable(&self.nodes[pi].key) {
+                match cmp_comparable(k, self.nodes[pi].key.as_ref()) {
                     Some(Ordering::Less) => p = pl,
                     Some(Ordering::Greater) => p = pr,
                     _ => {
@@ -938,7 +966,15 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
 
     /// `TreeNode.putTreeVal`: `Err((existing, value))` when the key is present.
     // Java: java/util/HashMap.java HashMap.TreeNode.putTreeVal
-    fn put_tree_val(&mut self, index: usize, h: i32, k: K, v: V) -> Result<(), (usize, V)> {
+    fn put_tree_val(
+        &mut self,
+        index: usize,
+        h: i32,
+        k: Option<K>,
+        v: Option<V>,
+    ) -> Result<(), (usize, Option<V>)> {
+        // System.identityHashCode(k) for tieBreakOrder: the stand-in of the node k will be.
+        let k_identity = self.fresh_identity();
         let first = self.table[index].expect("a tree bin");
         let root = self.root_of(first);
         let mut searched = false;
@@ -949,10 +985,10 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
                 -1
             } else if ph < h {
                 1
-            } else if self.nodes[p].key == k {
+            } else if key_eq(self.nodes[p].key.as_ref(), k.as_ref()) {
                 return Err((p, v));
             } else {
-                match k.compare_comparable(&self.nodes[p].key) {
+                match cmp_comparable(k.as_ref(), self.nodes[p].key.as_ref()) {
                     Some(Ordering::Less) => -1,
                     Some(Ordering::Greater) => 1,
                     Some(Ordering::Equal) | None => {
@@ -960,27 +996,23 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
                             searched = true;
                             let found = self.nodes[p]
                                 .left
-                                .and_then(|ch| self.find(ch, h, &k))
+                                .and_then(|ch| self.find(ch, h, k.as_ref()))
                                 .or_else(|| {
-                                    self.nodes[p].right.and_then(|ch| self.find(ch, h, &k))
+                                    self.nodes[p]
+                                        .right
+                                        .and_then(|ch| self.find(ch, h, k.as_ref()))
                                 });
                             if let Some(q) = found {
                                 return Err((q, v));
                             }
                         }
                         // tieBreakOrder(k, pk): the new key is not in the arena yet.
-                        match k.java_class_name().cmp(self.nodes[p].key.java_class_name()) {
-                            Ordering::Less => -1,
-                            Ordering::Greater => 1,
-                            Ordering::Equal => crate::unported!(
-                                "HashMap.TreeNode.tieBreakOrder",
-                                "two keys of class {} with equal hash codes that are not \
-                                 Comparable: their order in a tree bin depends on \
-                                 System.identityHashCode, which Bazel draws per JVM run (not \
-                                 reproducible)",
-                                k.java_class_name()
-                            ),
-                        }
+                        tie_break_order(
+                            k.as_ref(),
+                            k_identity,
+                            self.nodes[p].key.as_ref(),
+                            self.nodes[p].identity,
+                        )
                     }
                 }
             };
@@ -994,7 +1026,7 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
                 Some(c) => p = c,
                 None => {
                     let xpn = self.nodes[xp].next;
-                    let x = self.new_node(h, k, v, xpn);
+                    let x = self.new_node(h, k, v, xpn, k_identity);
                     if dir <= 0 {
                         self.nodes[xp].left = Some(x);
                     } else {
@@ -1231,7 +1263,8 @@ impl JavaHashKey for IndexKey {
 
 /// The iteration order of a `new HashMap<>()` after `put`ting distinct keys of one class that is
 /// not `Comparable` (records, most Bazel value classes), given in order with their `hashCode()`.
-/// Two such keys with equal hash codes in a tree bin are `unported!` (identity tie-break).
+/// Two such keys with equal hash codes in a tree bin are ordered by the identity stand-in
+/// ([`JavaHashTable::count_unplaced_put`] has the ruling).
 // Java: java/util/HashMap.java HashMap.putVal, HashMap.HashIterator
 pub fn java_hash_map_order_distinct<K>(keys: impl IntoIterator<Item = (i32, K)>) -> Vec<K> {
     let mut slots: Vec<Option<K>> = Vec::new();

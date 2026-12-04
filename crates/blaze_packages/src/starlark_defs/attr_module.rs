@@ -1252,8 +1252,11 @@ fn attr_methods(builder: &mut MethodsBuilder) {
             },
             "Label, string, LateBoundDefault, function, or NoneType",
         )?;
-        check_context(eval, "attr.label()")?;
+        // Binding (before the body's context check): `materializer` is enabled only with
+        // --experimental_dormant_deps, and its value must be a function.
         check_materializer_flag(eval, materializer)?;
+        check_materializer_param("label", materializer)?;
+        check_context(eval, "attr.label()")?;
         let doc = doc_param("label", doc)?;
         let args = AttrArgs {
             configurable: configurable_param("label", configurable)?,
@@ -1355,8 +1358,10 @@ fn attr_methods(builder: &mut MethodsBuilder) {
             |d| is_java_sequence(d) || is_starlark_function(d),
             "sequence or function",
         )?;
-        check_context(eval, "attr.label_list()")?;
+        // Binding (before the body's context check): see `label`.
         check_materializer_flag(eval, materializer)?;
+        check_materializer_param("label_list", materializer)?;
+        check_context(eval, "attr.label_list()")?;
         let doc = doc_param("label_list", doc)?;
         let args = AttrArgs {
             configurable: configurable_param("label_list", configurable)?,
@@ -1651,6 +1656,23 @@ fn check_materializer_flag(eval: &Evaluator, materializer: Option<Value>) -> sta
         ));
     }
     Ok(())
+}
+
+/// Java's `@Param(name = "materializer", allowedTypes = {@ParamType(type =
+/// StarlarkFunction.class)}, defaultValue = "None")`: a value given must be a function (`None` is
+/// only the default; given explicitly it is a type error).
+// Java: com/google/devtools/build/lib/starlarkbuildapi/StarlarkAttrModuleApi.java:353 StarlarkAttrModuleApi.labelAttribute
+// Java: com/google/devtools/build/lib/starlarkbuildapi/StarlarkAttrModuleApi.java:637 StarlarkAttrModuleApi.labelListAttribute
+fn check_materializer_param(func: &str, materializer: Option<Value>) -> starlark::Result<()> {
+    match materializer {
+        Some(m) if !is_starlark_function(m) => Err(super::util::param_type_error(
+            func,
+            "materializer",
+            m,
+            "function",
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// Registers `attr` (Java: StarlarkGlobalsImpl.getFixedBzlToplevels).

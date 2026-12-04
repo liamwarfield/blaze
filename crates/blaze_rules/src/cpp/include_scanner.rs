@@ -28,6 +28,11 @@ pub enum IncludeScanningError {
     /// `InterruptedException` with its message (`checkForInterrupt`: "Include scanning
     /// interrupted while <operation> <source>").
     Interrupted(String),
+    /// `NoSuchPackageException` (its message), rethrown by a lookup in error bubbling.
+    NoSuchPackage(String),
+    /// A Skyframe value is missing (`env.valuesMissing()`): the scanner returned early and the
+    /// caller returns null (a restart).
+    ValuesMissing,
 }
 
 impl From<std::io::Error> for IncludeScanningError {

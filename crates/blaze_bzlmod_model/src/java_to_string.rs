@@ -167,20 +167,18 @@ pub fn lockfile_module_extension_metadata(m: &LockfileModuleExtensionMetadata) -
 /// generatedRepoSpecs={..}, moduleExtensionMetadata=Optional..}`.
 // Java: com/google/devtools/build/lib/bazel/bzlmod/LockFileModuleExtension.java:30 LockFileModuleExtension
 pub fn lockfile_module_extension(e: &LockFileModuleExtension) -> String {
-    if !e.recorded_inputs.is_empty() {
-        // RepoRecordedInput.WithValue (a record over a RepoRecordedInput) is kept here as its
-        // lockfile string only.
-        blaze_util::unported!(
-            "RepoRecordedInput.WithValue.toString",
-            "{} recorded inputs of a module extension",
-            e.recorded_inputs.len()
-        );
-    }
     format!(
-        "LockFileModuleExtension{{bzlTransitiveDigest={}, usagesDigest={}, recordedInputs=[], \
+        "LockFileModuleExtension{{bzlTransitiveDigest={}, usagesDigest={}, recordedInputs={}, \
          generatedRepoSpecs={}, moduleExtensionMetadata={}}}",
         java_byte_array(&e.bzl_transitive_digest),
         java_byte_array(&e.usages_digest),
+        // `WithValue.toString()`: `input + " " + escape(value)`, the string the lockfile holds
+        // (GsonTypeAdapterUtil writes `toString()` and reads it back with `WithValue.parse`).
+        // PORT: Blaze keeps that string; a value read from a lockfile prints as written, where
+        // Java prints the parsed input's own `toString()` (the same text for a lockfile Bazel
+        // wrote).
+        // Java: com/google/devtools/build/lib/rules/repository/RepoRecordedInput.java:154 RepoRecordedInput.WithValue.toString
+        java_list(e.recorded_inputs.iter().map(|input| input.0.clone())),
         java_map(
             e.generated_repo_specs
                 .iter()

@@ -188,6 +188,8 @@ impl fmt::Display for EnvironmentLabels {
 // Java: com/google/devtools/build/lib/packages/EnvironmentGroup.java:65 EnvironmentGroup
 #[derive(Debug, Clone)]
 pub struct EnvironmentGroup {
+    /// Java `EnvironmentGroup.pkg` (`getPackageoid()`): see [`crate::package::PackageoidCell`].
+    packageoid: crate::package::PackageoidCell,
     environment_labels: EnvironmentLabels,
     location: Location,
     package_metadata: Arc<PackageMetadata>,
@@ -205,6 +207,7 @@ impl EnvironmentGroup {
         location: Location,
     ) -> Self {
         EnvironmentGroup {
+            packageoid: crate::package::PackageoidCell::default(),
             environment_labels: EnvironmentLabels::new(label, environments, defaults),
             location,
             package_metadata,
@@ -471,5 +474,12 @@ fn set_transitive_fulfillers(
         let built_set = set.build();
         transitive_fulfillers.insert(env.clone(), built_set.clone());
         built_set
+    }
+}
+
+impl EnvironmentGroup {
+    /// The cell that holds this target's packageoid.
+    pub(crate) fn packageoid_cell(&self) -> &crate::package::PackageoidCell {
+        &self.packageoid
     }
 }

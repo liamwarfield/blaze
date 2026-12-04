@@ -87,6 +87,7 @@ pub const fn template_variable_info() -> BuiltinProvider {
         constructor: BuiltinConstructor::Unported(
             "TemplateVariableInfo.Provider.templateVariableInfo",
         ),
+        self_call: Some(crate::starlark_defs::builtin_providers::TEMPLATE_VARIABLE_INFO_SELF_CALL),
     })
 }
 
@@ -95,6 +96,7 @@ pub const fn toolchain_info() -> BuiltinProvider {
     BuiltinProvider::new(BuiltinProviderData {
         id: TOOLCHAIN_INFO,
         constructor: BuiltinConstructor::Native(toolchain_info_constructor),
+        self_call: None,
     })
 }
 
@@ -103,6 +105,7 @@ pub const fn platform_info() -> BuiltinProvider {
     BuiltinProvider::new(BuiltinProviderData {
         id: PLATFORM_INFO,
         constructor: BuiltinConstructor::NotCallable,
+        self_call: None,
     })
 }
 
@@ -111,6 +114,7 @@ pub const fn constraint_setting_info() -> BuiltinProvider {
     BuiltinProvider::new(BuiltinProviderData {
         id: CONSTRAINT_SETTING_INFO,
         constructor: BuiltinConstructor::NotCallable,
+        self_call: None,
     })
 }
 
@@ -119,6 +123,7 @@ pub const fn constraint_value_info() -> BuiltinProvider {
     BuiltinProvider::new(BuiltinProviderData {
         id: CONSTRAINT_VALUE_INFO,
         constructor: BuiltinConstructor::NotCallable,
+        self_call: None,
     })
 }
 
@@ -127,6 +132,7 @@ pub const fn toolchain_type_info() -> BuiltinProvider {
     BuiltinProvider::new(BuiltinProviderData {
         id: TOOLCHAIN_TYPE_INFO,
         constructor: BuiltinConstructor::NotCallable,
+        self_call: None,
     })
 }
 

@@ -565,6 +565,8 @@ impl InFlightComputations {
                         (ongoing.clone(), false)
                     }
                     _ => {
+                        // Java: com/google/devtools/build/lib/concurrent/TaskDeduplicator.java:119 TaskDeduplicator.RefcountedFuture.<init>
+                        // PORT: skipped, each caller awaits its own future here, so dropping it cancels only that caller: TaskDeduplicator.IndividuallyCancelableFuture.<init>
                         let execution = Arc::new(InFlightExecution {
                             attributes,
                             state: tokio::sync::watch::channel(InFlightState::Running).0,
@@ -582,7 +584,19 @@ impl InFlightComputations {
                     finished: false,
                 };
                 let task = task.take().expect("a call runs its task at most once");
-                let result = task.await.map_err(Arc::new);
+                let result = task.await;
+                // PORT: Java runs the task on a pool, so an interrupt reaches only the caller
+                // that waits (its own future throws InterruptedException) and the others still
+                // get the result. Here the leader runs the task on its own thread, where the
+                // interrupt surfaces inside it: the joined callers are told the computation was
+                // abandoned and start it again.
+                if let Err(e) = &result
+                    && errors::is_interrupted(e)
+                {
+                    leader.finish(InFlightState::Abandoned);
+                    return result;
+                }
+                let result = result.map_err(Arc::new);
                 leader.finish(InFlightState::Done(result.clone()));
                 return result.map_err(|e| errors::shared(&e));
             }

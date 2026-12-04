@@ -50,7 +50,7 @@ use blaze_starlark::eval::{EvalOptions, frozen_into, with_evaluator};
 use blaze_starlark::label::LabelValue;
 use blaze_starlark::thread::{Phase, StarlarkEvents, ThreadContext};
 use blaze_starlark::{EvalError, Location, StarlarkSemantics};
-use blaze_util::{Fingerprint, check_state, unported};
+use blaze_util::{Fingerprint, check_state};
 use parking_lot::Mutex;
 use starlark::any::ProvidesStaticType;
 use starlark::environment::{Methods, MethodsBuilder, MethodsStatic, Module};
@@ -1096,13 +1096,14 @@ fn expand_directories(
                     )));
                 };
                 expanded_values.extend(children.into_iter().map(ArgValue::Artifact));
-            } else if artifact.is_fileset() {
-                // Java: VectorArg.expandFileset (with StarlarkCustomCommandLine.FilesetSymlinkFile).
-                unported!(
-                    "StarlarkCustomCommandLine.VectorArg.expandFileset",
-                    "unreachable in Bazel: a fileset artifact needs a rule class whose OutputFile.Kind is FILESET, and nothing in Bazel sets one (RuleClass.Builder.setOutputFileKind has no caller; OutputFile.java:123: only supported for a non-open-sourced fileset rule)"
-                );
             } else {
+                // PORT: Java's `else if (artifact.isFileset())` branch (VectorArg.expandFileset,
+                // StarlarkCustomCommandLine.FilesetSymlinkFile) is dead at the pin
+                // (decisions.md 2026-12-04 01:36, fileset sites): a fileset artifact comes
+                // only from RuleContext.java:668 for an output of kind FILESET, which only
+                // RuleClass.Builder.setOutputFileKind sets, and nothing in the source at the
+                // pin calls it (packages/OutputFile.java:123: "only supported for a
+                // non-open-sourced fileset rule").
                 panic!("AssertionError: Unknown artifact type.");
             }
         } else {

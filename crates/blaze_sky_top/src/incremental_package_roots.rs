@@ -113,8 +113,11 @@ impl IncrementalPackageRoots {
                 *self.maybe_conflicting_base_names_lowercase.lock() = names;
                 Ok(())
             }
+            // `e.toString()`: the class the native layer picks from errno (unix_jni.cc
+            // PostException, e.g. `FileAccessException` for EACCES), then the message.
             Err(e) => Err(throw_abrupt_exit_exception(&format!(
-                "java.io.IOException: {e}"
+                "{}: {e}",
+                blaze_repo_rules::repository::exceptions::vfs_exception_class_name(&e)
             ))),
         }
     }
@@ -210,8 +213,10 @@ impl IncrementalPackageRoots {
                 self.use_sibling_repository_layout,
                 lazily_planted_symlinks,
             ) {
+                // `e.toString()`: the class the native layer picks from errno.
                 return Err(throw_abrupt_exit_exception(&format!(
-                    "java.io.IOException: {e}"
+                    "{}: {e}",
+                    blaze_repo_rules::repository::exceptions::vfs_exception_class_name(&e)
                 )));
             }
         } else if !self

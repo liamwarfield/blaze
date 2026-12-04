@@ -630,19 +630,25 @@ fn test_parsing_of_compiled_tool_command_line() {
                 section_label: "command".to_string(),
                 section_type: Some(SectionType::ChunkList(ChunkList {
                     chunk: vec!["aCommand".to_string()],
+                    ..Default::default()
                 })),
+                ..Default::default()
             },
             CommandLineSection {
                 section_label: "someArguments".to_string(),
                 section_type: Some(SectionType::ChunkList(ChunkList {
                     chunk: vec!["arg1".to_string(), "arg2".to_string()],
+                    ..Default::default()
                 })),
+                ..Default::default()
             },
             CommandLineSection {
                 section_label: "someOptions".to_string(),
                 section_type: Some(SectionType::OptionList(OptionList::default())),
+                ..Default::default()
             },
         ],
+        ..Default::default()
     };
     let arg = format!(
         "--experimental_tool_command_line={}",

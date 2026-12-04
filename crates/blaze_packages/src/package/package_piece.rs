@@ -758,6 +758,12 @@ impl TargetDefinitionContext {
             events: self.local_event_handler.get_events(),
             posts: self.local_event_handler.get_posts(),
         });
+        // Java's targets hold their packageoid from construction (`pkg`).
+        let packageoid =
+            crate::package::packageoid::WeakPackageoid::PackagePiece(Arc::downgrade(&piece));
+        for target in piece.get_targets().values() {
+            target.set_packageoid(&packageoid);
+        }
         if self.contains_errors() {
             blaze_util::check_state!(
                 piece.contains_errors(),

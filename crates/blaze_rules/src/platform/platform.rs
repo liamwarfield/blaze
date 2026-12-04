@@ -178,18 +178,14 @@ fn validate_refined_constraint_values(
         }
 
         has_error = true;
-        let main_repo_mapping = match rule_context
-            .get_analysis_environment()
-            .get_main_repo_mapping()
-        {
-            Ok(m) => Some(m.clone()),
-            // Java: MissingDepException (a Skyframe restart); analysis computes the main
-            // repository mapping before configured targets.
-            Err(e) => blaze_util::unported!(
-                "RuleContext.getAnalysisEnvironment().getMainRepoMapping",
-                "{e:?}"
-            ),
-        };
+        // A MissingDepException (a Skyframe restart) propagates out of create, as in Java.
+        // Java: com/google/devtools/build/lib/rules/platform/Platform.java:154 Platform.create
+        let main_repo_mapping = Some(
+            rule_context
+                .get_analysis_environment()
+                .get_main_repo_mapping()?
+                .clone(),
+        );
         let main_repo_mapping = main_repo_mapping.as_ref();
         let self_label = rule_context.get_label().clone();
         match actual_value {

@@ -70,6 +70,36 @@ pub type PathSupplier = Arc<dyn Fn() -> Path + Send + Sync>;
 // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:509 BazelOutputService.BazelOutputServiceFile
 // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:557 BazelOutputService.BazelOutputServiceSymlink
 // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:605 BazelOutputService.BazelOutputServiceDirectory
+// The records' accessors are the variants and their data: the kind (isFile, isDirectory,
+// isSymbolicLink, isSpecialFile), a file's size and digest, a directory's mtime (0); the
+// conversion that reads them is blaze_sky_exec's file_artifact_value_from_output_service_stat.
+// Java: com/google/devtools/build/lib/remote/BazelOutputService.java:511 BazelOutputService.BazelOutputServiceFile.isFile
+// Java: com/google/devtools/build/lib/remote/BazelOutputService.java:516 BazelOutputService.BazelOutputServiceFile.isDirectory
+// Java: com/google/devtools/build/lib/remote/BazelOutputService.java:521 BazelOutputService.BazelOutputServiceFile.isSymbolicLink
+// Java: com/google/devtools/build/lib/remote/BazelOutputService.java:526 BazelOutputService.BazelOutputServiceFile.isSpecialFile
+// Java: com/google/devtools/build/lib/remote/BazelOutputService.java:531 BazelOutputService.BazelOutputServiceFile.getSize
+// PORT: skipped, Java throws UnsupportedOperationException and no caller asks this kind: BazelOutputService.BazelOutputServiceFile.getLastModifiedTime
+// PORT: skipped, Java throws UnsupportedOperationException and no caller asks this kind: BazelOutputService.BazelOutputServiceFile.getLastChangeTime
+// PORT: skipped, Java throws UnsupportedOperationException and no caller asks this kind: BazelOutputService.BazelOutputServiceFile.getNodeId
+// Java: com/google/devtools/build/lib/remote/BazelOutputService.java:551 BazelOutputService.BazelOutputServiceFile.getDigest
+// Java: com/google/devtools/build/lib/remote/BazelOutputService.java:559 BazelOutputService.BazelOutputServiceSymlink.isFile
+// Java: com/google/devtools/build/lib/remote/BazelOutputService.java:564 BazelOutputService.BazelOutputServiceSymlink.isDirectory
+// Java: com/google/devtools/build/lib/remote/BazelOutputService.java:569 BazelOutputService.BazelOutputServiceSymlink.isSymbolicLink
+// Java: com/google/devtools/build/lib/remote/BazelOutputService.java:574 BazelOutputService.BazelOutputServiceSymlink.isSpecialFile
+// PORT: skipped, Java throws UnsupportedOperationException and no caller asks this kind: BazelOutputService.BazelOutputServiceSymlink.getSize
+// PORT: skipped, Java throws UnsupportedOperationException and no caller asks this kind: BazelOutputService.BazelOutputServiceSymlink.getLastModifiedTime
+// PORT: skipped, Java throws UnsupportedOperationException and no caller asks this kind: BazelOutputService.BazelOutputServiceSymlink.getLastChangeTime
+// PORT: skipped, Java throws UnsupportedOperationException and no caller asks this kind: BazelOutputService.BazelOutputServiceSymlink.getNodeId
+// PORT: skipped, Java throws UnsupportedOperationException and no caller asks this kind: BazelOutputService.BazelOutputServiceSymlink.getDigest
+// Java: com/google/devtools/build/lib/remote/BazelOutputService.java:607 BazelOutputService.BazelOutputServiceDirectory.isFile
+// Java: com/google/devtools/build/lib/remote/BazelOutputService.java:612 BazelOutputService.BazelOutputServiceDirectory.isDirectory
+// Java: com/google/devtools/build/lib/remote/BazelOutputService.java:617 BazelOutputService.BazelOutputServiceDirectory.isSymbolicLink
+// Java: com/google/devtools/build/lib/remote/BazelOutputService.java:622 BazelOutputService.BazelOutputServiceDirectory.isSpecialFile
+// PORT: skipped, Java throws UnsupportedOperationException and no caller asks this kind: BazelOutputService.BazelOutputServiceDirectory.getSize
+// Java: com/google/devtools/build/lib/remote/BazelOutputService.java:632 BazelOutputService.BazelOutputServiceDirectory.getLastModifiedTime
+// PORT: skipped, Java throws UnsupportedOperationException and no caller asks this kind: BazelOutputService.BazelOutputServiceDirectory.getLastChangeTime
+// PORT: skipped, Java throws UnsupportedOperationException and no caller asks this kind: BazelOutputService.BazelOutputServiceDirectory.getNodeId
+// PORT: skipped, Java throws UnsupportedOperationException and no caller asks this kind: BazelOutputService.BazelOutputServiceDirectory.getDigest
 #[derive(Debug, Clone, PartialEq)]
 pub enum BazelOutputServiceStat {
     /// `BazelOutputServiceFile(digest)`: `getSize()` is the digest's size, `getDigest()` its
@@ -241,6 +271,14 @@ impl BazelOutputService {
         false
     }
 
+    // PORT: skipped, never called (canCreateSymlinkTree is false; Java throws UnsupportedOperationException): BazelOutputService.createSymlinkTree
+
+    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:272 BazelOutputService.startBuild
+    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:355 BazelOutputService.stageArtifacts
+    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:395 BazelOutputService.finalizeBuild
+    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:494 BazelOutputService.finalizeArtifacts
+    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:743 BazelOutputService.clean
+    // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:756 BazelOutputService.batchStat
     /// A unary call through the retrier (`retrier.execute(() -> channel.withChannelBlocking(
     /// channel -> stub.call(request)))`), under the profiler task of its name; a failed call is
     /// `new IOException(statusRuntimeException)`.

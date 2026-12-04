@@ -59,6 +59,7 @@ pub const fn feature_flag_info() -> ConfigFeatureFlagProviderConstructor {
             constructor: BuiltinConstructor::Unported(
                 "ConfigFeatureFlagProvider.Constructor.selfcall",
             ),
+            self_call: None,
         },
     }
 }

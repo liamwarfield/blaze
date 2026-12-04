@@ -7,6 +7,7 @@
 //! `blaze_repo_fetch::authandtls`; this module builds on it.
 
 pub mod call_credentials_provider;
+pub mod certificate_factory;
 pub mod google_auth_utils;
 pub mod google_credentials;
 pub(crate) mod google_json;

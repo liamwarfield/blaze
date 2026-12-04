@@ -674,9 +674,9 @@ pub fn delegating_walkable_graph_map_order<K: PartialEq, V>(
 ///
 /// The shared port of `HashMap` (`blaze_util::java_hash_map`, tree bins included; the keys are
 /// of classes that are not `Comparable`). An element of unknown hash code is a
-/// `count_unplaced_put`: it does not change the relative order of the known ones unless a bin
-/// could reach 9 nodes with it, where the shared table fails loudly (review 2026-12-03 ports-52a,
-/// HM-2).
+/// `count_unplaced_put`: a placeholder node with a stand-in identity hash that takes part in the
+/// table's layout (size, resizing, bins and tree bins) but is not returned, so the order is one a
+/// real Bazel run could produce (root's ruling on identity hashes, 2026-12-04).
 // Java (JDK): java/util/HashMap.java HashMap.putVal
 fn java_hash_set_order_of_known<K: PartialEq + Clone + std::fmt::Debug>(
     elements: Vec<(K, Option<i32>)>,
@@ -1830,8 +1830,12 @@ impl<T: PostAnalysisNode> PostAnalysisQueryEnvironment<T> {
                         .expect("DetailedExitCode without FailureDetail"),
                 ));
             } else {
-                // PORT: skipped, Google-internal: BugReport.sendBugReport("Undetailed failure:
-                // ...").
+                // BugReport.sendBugReport(new IllegalStateException("Undetailed failure: " +
+                // message + " for " + expression)): a SEVERE line in java.log.
+                // Java: com/google/devtools/build/lib/query2/common/AbstractBlazeQueryEnvironment.java:439 AbstractBlazeQueryEnvironment.handleError
+                blaze_util::bug_report::send_bug_report(&format!(
+                    "Undetailed failure: {message} for {expression}"
+                ));
                 return Err(QueryException::new(
                     Some(expression),
                     message,
@@ -2989,12 +2993,21 @@ mod tests {
         assert_eq!(got, [40, 8, 9, 41, 10, 42, 11, 24, 56, 57, 26, 58]);
     }
 
-    // A bin of 9 nodes makes java.util.HashMap resize or build a tree; whether the elements of
-    // unknown hash code produce one cannot be told, so the order is refused.
+    // Elements of unknown hash code are placeholders with stand-in identity hashes: they take
+    // part in the layout (here enough of them for a resize) but are not returned.
     #[test]
-    #[should_panic(expected = "HashMap.TreeNode.putTreeVal")]
-    fn java_hash_set_order_of_known_refuses_possible_tree_bins() {
-        java_hash_set_order_of_known((0..9).map(|e: i32| (e, None)).collect(), &one_class);
+    fn java_hash_set_order_of_known_places_unknown_elements() {
+        assert!(
+            java_hash_set_order_of_known((0..13).map(|e: i32| (e, None)).collect(), &one_class)
+                .is_empty()
+        );
+        let mut elements: Vec<(i32, Option<i32>)> = (0..12).map(|e| (e, None)).collect();
+        elements.push((100, Some(0x5)));
+        elements.push((101, Some(0x3)));
+        let order = java_hash_set_order_of_known(elements, &one_class);
+        let mut sorted = order.clone();
+        sorted.sort();
+        assert_eq!(sorted, [100, 101]);
     }
 
     // Expected values: `hashCode()` of the keys built by Bazel 9.3.2's own classes (the oracle's

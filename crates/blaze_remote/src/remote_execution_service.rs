@@ -14,6 +14,7 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashSet};
+use std::fmt;
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, OnceLock};
@@ -382,6 +383,7 @@ fn grpc_aware_error_message(error: &SpawnCacheError, verbose_failures: bool) -> 
                     ExecException::Environmental(_) => "EnvironmentalExecException",
                     ExecException::Spawn(_) => "SpawnExecException",
                     ExecException::Interrupted => "InterruptedException",
+                    ExecException::MissingDep => "MissingDepExecException",
                 }
                 .to_string();
             }
@@ -796,9 +798,8 @@ impl ActionExecutionMetadata for SpawnOwner {
 /// `OutputUploadTask` (its body `doUploadOutputs` and its completion action `onUploadComplete`)
 /// with the task's `unregisterHandle`.
 ///
-/// PORT: the body starts where `doUploadOutputs` no longer needs the spawn: the
-/// `UploadManifest` is already built (see [`OutputUploadTask::start`]), the context is the
-/// detached copy of the action's context and the spawn owner is a copy too.
+/// PORT: the body starts where `doUploadOutputs` no longer needs the spawn (see
+/// [`OutputUploadTask`]).
 // Java: com/google/devtools/build/lib/remote/RemoteExecutionService.java:1821 RemoteExecutionService.OutputUploadTask.upload
 struct OutputUpload {
     upload: Arc<CancellableTask<std::convert::Infallible>>,
@@ -860,6 +861,20 @@ fn report_background_upload_error(
     }
 }
 
+/// `RejectedExecutionException` of `OutputUploadTask.start()`: the background task executor has
+/// been shut down.
+// Java: java/util/concurrent/RejectedExecutionException.java RejectedExecutionException
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RejectedExecutionException;
+
+impl fmt::Display for RejectedExecutionException {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("java.util.concurrent.RejectedExecutionException")
+    }
+}
+
+impl std::error::Error for RejectedExecutionException {}
+
 /// A cancellable background upload of an action's outputs.
 ///
 /// Registers itself with the `RemoteRewoundActionSynchronizer`, if there is one, before the
@@ -869,137 +884,129 @@ fn report_background_upload_error(
 /// `CancellableTask` ensures that the completion callback runs exactly once and that
 /// cancellation only completes once the upload no longer accesses the action's outputs.
 ///
+/// PORT: Java's task body is the whole of `doUploadOutputs`, which keeps using the spawn and its
+/// execution context on the background thread. The port cannot keep those borrows past the
+/// constructor, so the part of `doUploadOutputs` that needs them, `buildUploadManifest(action,
+/// spawnResult)` (the check that the mandatory outputs exist, reading and digesting the output
+/// files and directories, stdout and stderr, and the remote cache capabilities), runs in the
+/// constructor, on the calling thread; its error is kept and reported by the body, as Java's body
+/// reports it, so a task cancelled before it runs reports nothing. When the background executor
+/// is already shut down (`start()` will be rejected, so Java's body never runs) the manifest is
+/// not built. What runs in the background is `manifest.upload(...)` (the `FindMissingBlobs`
+/// query, the uploads of the blobs and of the action result) or the report of the manifest's
+/// error. It uses `context.detached()` and a copy of the spawn owner ([`SpawnOwner`]), for which
+/// it posts the `ActionUploadStartedEvent`s and `ActionUploadFinishedEvent`s that Java posts.
 // Java: com/google/devtools/build/lib/remote/RemoteExecutionService.java:1820 RemoteExecutionService.OutputUploadTask
-struct OutputUploadTask<'t, 'a> {
+pub struct OutputUploadTask<'t> {
     service: &'t RemoteExecutionService,
-    action: &'t RemoteAction<'a>,
-    spawn_result: &'t SpawnResult,
-    force: bool,
-    on_upload_complete: Box<dyn FnOnce() + Send>,
+    upload: Arc<CancellableTask<std::convert::Infallible>>,
+    spawn_owner: Option<&'t dyn ActionExecutionMetadata>,
+    rewound_action_synchronizer:
+        Option<Arc<crate::remote_rewound_action_synchronizer::RemoteRewoundActionSynchronizer>>,
 }
 
-impl<'t, 'a> OutputUploadTask<'t, 'a> {
+impl RemoteExecutionService {
+    /// `service.new OutputUploadTask(action, spawnResult, force, onUploadComplete)`.
     // Java: com/google/devtools/build/lib/remote/RemoteExecutionService.java:1829 RemoteExecutionService.OutputUploadTask.<init>
-    fn new(
-        service: &'t RemoteExecutionService,
-        action: &'t RemoteAction<'a>,
-        spawn_result: &'t SpawnResult,
+    pub fn new_output_upload_task<'t>(
+        &'t self,
+        action: &'t RemoteAction<'_>,
+        spawn_result: &SpawnResult,
         force: bool,
         on_upload_complete: Box<dyn FnOnce() + Send>,
-    ) -> OutputUploadTask<'t, 'a> {
-        OutputUploadTask {
-            service,
-            action,
-            spawn_result,
-            force,
-            on_upload_complete,
-        }
-    }
-
-    /// Registers the task for cancellation and starts the upload in the background.
-    ///
-    /// PORT: Java hands the whole of `doUploadOutputs` to the background thread, which keeps
-    /// using the spawn and its execution context. The port cannot keep those borrows past this
-    /// call, so the part of `doUploadOutputs` that needs them runs here, on the calling thread,
-    /// before the hand-off:
-    ///
-    /// - `buildUploadManifest(action, spawnResult)`: the check that the mandatory outputs exist,
-    ///   reading and digesting the output files and directories, stdout and stderr, and the
-    ///   remote cache capabilities;
-    /// - reporting an error of that step (`reportUploadError`) and, in that case, running
-    ///   `onUploadComplete`.
-    ///
-    /// What runs in the background is `manifest.upload(...)` (the `FindMissingBlobs` query, the
-    /// uploads of the blobs and of the action result), the reporting of its error and
-    /// `onUploadComplete`. It uses `context.detached()` and a copy of the spawn owner
-    /// ([`SpawnOwner`]), for which it posts the `ActionUploadStartedEvent`s and
-    /// `ActionUploadFinishedEvent`s that Java posts.
-    // Java: com/google/devtools/build/lib/remote/RemoteExecutionService.java:1846 RemoteExecutionService.OutputUploadTask.start
-    fn start(self) {
-        let service = self.service;
-        let upload_error_reporter = service.upload_error_reporter();
-
-        if service.background_task_executor.is_shutdown() {
-            // PORT: the `RejectedExecutionException` of `backgroundTaskExecutor.execute`, found
-            // before the manifest is built (Java does not build it then).
-            //
-            // The upload will never run. Cancelling it runs the completion callback if no
-            // cancellation got there first.
-            (self.on_upload_complete)();
-            panic!("RejectedExecutionException");
-        }
-
-        let manifest = match service.build_upload_manifest(self.action, self.spawn_result) {
-            Ok(manifest) => manifest,
-            Err(error) => {
-                report_background_upload_error(&upload_error_reporter, error);
-                (self.on_upload_complete)();
-                return;
-            }
+    ) -> OutputUploadTask<'t> {
+        let upload_error_reporter = self.upload_error_reporter();
+        let manifest = if self.background_task_executor.is_shutdown() {
+            None
+        } else {
+            Some(self.build_upload_manifest(action, spawn_result))
         };
-
-        let context = self.action.get_remote_action_execution_context().detached();
-        let spawn_owner = self
-            .action
+        let context = action.get_remote_action_execution_context().detached();
+        let spawn_owner_copy = action
             .get_remote_action_execution_context()
             .get_spawn_owner()
             .map(SpawnOwner::of);
-        let combined_cache = service.combined_cache_not_null().clone();
-        let force = self.force;
+        let combined_cache = self.combined_cache_not_null().clone();
         let upload = CancellableTask::with_completion(
             Box::new(move || {
-                // The rest of `doUploadOutputs(action, spawnResult, force,
-                // /* onUploadComplete= */ () -> {})`.
-                //
-                // PORT: the detached context has no spawn, so the spawn owner that
-                // `manifest.upload` reads from its context (for the upload events) is passed next
-                // to it.
-                match manifest.upload_for_spawn_owner(
-                    &context,
-                    spawn_owner
-                        .as_ref()
-                        .map(|spawn_owner| spawn_owner as &dyn ActionExecutionMetadata),
-                    &combined_cache,
-                    &*upload_error_reporter.reporter,
-                    force,
-                ) {
-                    Ok(_unused) => {}
-                    Err(error) => report_background_upload_error(&upload_error_reporter, error),
+                // doUploadOutputs(action, spawnResult, force, /* onUploadComplete= */ () -> {}),
+                // catching ExecException with reportUploadError(e).
+                match manifest {
+                    // The executor was shut down: the body is never run.
+                    None => {}
+                    Some(Err(error)) => {
+                        report_background_upload_error(&upload_error_reporter, error)
+                    }
+                    Some(Ok(manifest)) => match manifest.upload_for_spawn_owner(
+                        &context,
+                        spawn_owner_copy
+                            .as_ref()
+                            .map(|spawn_owner| spawn_owner as &dyn ActionExecutionMetadata),
+                        &combined_cache,
+                        &*upload_error_reporter.reporter,
+                        force,
+                    ) {
+                        Ok(_unused) => {}
+                        Err(error) => report_background_upload_error(&upload_error_reporter, error),
+                    },
                 }
                 Ok(())
             }),
-            self.on_upload_complete,
+            on_upload_complete,
         );
+        OutputUploadTask {
+            service: self,
+            upload,
+            spawn_owner: action
+                .get_remote_action_execution_context()
+                .get_spawn_owner(),
+            // `getRewoundActionSynchronizer()`: the output service sets it through
+            // `set_rewound_action_synchronizer` when it is a `RemoteOutputService` with a
+            // `RemoteRewoundActionSynchronizer`.
+            // Java: com/google/devtools/build/lib/remote/RemoteExecutionService.java:1799 RemoteExecutionService.getRewoundActionSynchronizer
+            rewound_action_synchronizer: self.rewound_action_synchronizer.get().cloned(),
+        }
+    }
+}
+
+impl OutputUploadTask<'_> {
+    /// Registers the task for cancellation and starts the upload in the background.
+    // Java: com/google/devtools/build/lib/remote/RemoteExecutionService.java:1846 RemoteExecutionService.OutputUploadTask.start
+    pub fn start(&self) -> Result<(), RejectedExecutionException> {
         // Register before starting the upload so that it can't unregister itself before it has
         // been registered.
         let mut unregister_handle: Box<dyn FnOnce() + Send> = Box::new(|| {});
-        // `getRewoundActionSynchronizer()`: the output service sets it through
-        // `set_rewound_action_synchronizer` when it is a `RemoteOutputService` with a
-        // `RemoteRewoundActionSynchronizer`.
-        // Java: com/google/devtools/build/lib/remote/RemoteExecutionService.java:1799 RemoteExecutionService.getRewoundActionSynchronizer
-        if let (Some(synchronizer), Some(spawn_owner)) = (
-            service.rewound_action_synchronizer.get(),
-            self.action
-                .get_remote_action_execution_context()
-                .get_spawn_owner(),
-        ) {
+        if let (Some(synchronizer), Some(spawn_owner)) =
+            (&self.rewound_action_synchronizer, self.spawn_owner)
+        {
             unregister_handle = synchronizer.register_output_upload_task(
                 spawn_owner,
-                Arc::new(OutputUploadCancellable(upload.clone()))
+                Arc::new(OutputUploadCancellable(self.upload.clone()))
                     as Arc<dyn crate::remote_rewound_action_synchronizer::Cancellable>,
             );
         }
         let upload = OutputUpload {
-            upload,
+            upload: self.upload.clone(),
             unregister_handle,
         };
         // Executes rather than submits the upload: the body of a task submitted to an
         // ExecutorService is skipped entirely if its future is cancelled before the body starts,
         // which is why cancellation goes through the task itself instead of its future.
-        if let Err(upload) = service.background_task_executor.execute(upload) {
+        if let Err(upload) = self.service.background_task_executor.execute(upload) {
             upload.reject();
-            panic!("RejectedExecutionException");
+            return Err(RejectedExecutionException);
         }
+        Ok(())
+    }
+
+    // Java: com/google/devtools/build/lib/remote/RemoteExecutionService.java:1883 RemoteExecutionService.OutputUploadTask.requestCancellation
+    pub fn request_cancellation(&self) {
+        self.upload.request_cancellation();
+    }
+
+    // Java: com/google/devtools/build/lib/remote/RemoteExecutionService.java:1888 RemoteExecutionService.OutputUploadTask.awaitCompletion
+    pub fn await_completion(&self) -> Result<(), blaze_shell::InterruptedException> {
+        self.upload.await_completion()
     }
 }
 
@@ -1851,6 +1858,10 @@ impl RemoteExecutionService {
         on_upload_complete: Box<dyn FnOnce() + Send>,
         concurrent_changes_check_level: ConcurrentChangesCheckLevel,
     ) -> Result<(), SpawnCacheError> {
+        if let Some(answer) = &self.hooks.upload_outputs_answer {
+            answer(on_upload_complete);
+            return Ok(());
+        }
         blaze_util::check_state!(!self.shutdown.load(AtomicOrdering::SeqCst), "shutdown");
         blaze_util::check_state!(
             action
@@ -1893,7 +1904,13 @@ impl RemoteExecutionService {
                 .get_resource_owner()
                 .may_modify_spawn_outputs_after_execution()
         {
-            OutputUploadTask::new(self, action, spawn_result, force, on_upload_complete).start();
+            // `start()`'s RejectedExecutionException is unchecked: it propagates.
+            if let Err(e) = self
+                .new_output_upload_task(action, spawn_result, force, on_upload_complete)
+                .start()
+            {
+                panic!("{e}");
+            }
             Ok(())
         } else {
             self.do_upload_outputs(action, spawn_result, force, on_upload_complete)

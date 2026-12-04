@@ -845,7 +845,19 @@ impl IncludeScanner for LegacyIncludeScanner {
     ) -> Result<(), IncludeScanningError> {
         let path_hints = match self.parser.get_hints() {
             None => Vec::new(),
-            Some(hints) => hints.get_path_level_hinted_inclusions(&self.quote_include_paths),
+            Some(hints) => {
+                // parser.getHints().getPathLevelHintedInclusions(quoteIncludePaths, env); if
+                // (env.valuesMissing()) return;
+                let mut path_hints = Ok(Vec::new());
+                action_execution_context.with_environment_for_discovering_inputs(&mut |env| {
+                    path_hints = hints.get_path_level_hinted_inclusions(
+                        &self.quote_include_paths,
+                        env,
+                        action_execution_context.get_event_handler(),
+                    );
+                });
+                path_hints?
+            }
         };
 
         let mut visitor = IncludeVisitor {

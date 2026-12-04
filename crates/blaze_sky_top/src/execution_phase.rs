@@ -91,12 +91,14 @@ impl ExecutionState {
         reporter: &dyn ExtendedEventHandler,
         executor_created: &dyn Fn(),
         detect_modified_output_files: &dyn Fn(&blaze_vfs::ModifiedFileSet),
-    ) -> Result<(), String> {
+        merged: bool,
+    ) -> Result<(), blaze_exec::exec::spawn_strategy_registry::AbruptExitException> {
         self.prepared.prepare_for_execution_phase(
             &self.config,
             reporter,
             executor_created,
             detect_modified_output_files,
+            merged,
         )?;
         // Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:1044 CommandEnvironment.getFileCache
         // (`new SingleBuildFileCache(execRoot, PathFragment.create(directories
@@ -168,6 +170,13 @@ pub fn prepare_execution(
     let exec_root = config.exec_root.clone();
     let registration_artifact_factory = artifact_factory.clone();
     let registration_product_name = product_name.clone();
+    // IncludeScanningModule.executorInit: `lifecycleManager = new IncludeScannerLifecycleManager(
+    // ...)`, added as an executor lifecycle listener (below, once the execution exists).
+    // Java: com/google/devtools/build/lib/includescanning/IncludeScanningModule.java:112 IncludeScanningModule.executorInit
+    let include_scanner_lifecycle_manager = Arc::new(
+        blaze_rules::includescanning::IncludeScannerLifecycleManager::new(artifact_factory.clone()),
+    );
+    let registration_lifecycle_manager = include_scanner_lifecycle_manager.clone();
     // Runs when the ExecutionTool is constructed (ExecutionState::construct_execution_tool).
     let register = move |contexts: &mut ActionContexts,
                          env: &ExecCommandEnvironment|
@@ -227,17 +236,21 @@ pub fn prepare_execution(
             exec_root.clone(),
             // Java: com/google/devtools/build/lib/analysis/BlazeDirectories.java:257 BlazeDirectories.getRelativeOutputPath
             exec_root.get_relative_str(&format!("{registration_product_name}-out")),
+            &registration_lifecycle_manager,
         ) {
             contexts.register_raw(type_id, ctx);
         }
-        // BazelRulesModule's CppIncludeExtractionContextImpl, IncludeScanningModule's
-        // CppIncludeScanningContextImpl, BazelRulesModule's JavaCompileActionContext.
-        // PORT: IncludeScanningModule's SwigIncludeScanningContextImpl is not registered (no rule
-        // of Bazel's creates a swig action), so its record is missing.
+        // IncludeScanningModule's CppIncludeExtractionContextImpl, SwigIncludeScanningContextImpl
+        // and CppIncludeScanningContextImpl, BazelRulesModule's JavaCompileActionContext.
+        // Java: com/google/devtools/build/lib/includescanning/IncludeScanningModule.java:96 IncludeScanningModule.registerActionContexts
         for (identifying_type, context) in [
             (
                 "interface com.google.devtools.build.lib.rules.cpp.CppIncludeExtractionContext",
                 "CppIncludeExtractionContextImpl",
+            ),
+            (
+                "interface com.google.devtools.build.lib.rules.cpp.SwigIncludeScanningContext",
+                "SwigIncludeScanningContextImpl",
             ),
             (
                 "interface com.google.devtools.build.lib.rules.cpp.CppIncludeScanningContext",
@@ -273,6 +286,11 @@ pub fn prepare_execution(
             ..ActionCacheOptions::default()
         },
     )?;
+    // builder.addExecutorLifecycleListener(lifecycleManager).
+    // Java: com/google/devtools/build/lib/includescanning/IncludeScanningModule.java:116 IncludeScanningModule.executorInit
+    prepared.add_executor_lifecycle_listener(Arc::new(IncludeScannerLifecycleListener(
+        include_scanner_lifecycle_manager,
+    )));
     let seam = Arc::new(SkyframeAnalysisSeam::new(services.clone()));
     // SequencedSkyframeExecutor.getGraphInconsistencyReceiverForCommand: a
     // RewindableGraphInconsistencyReceiver with --rewind_lost_inputs, else THROWING.
@@ -320,4 +338,30 @@ pub fn prepare_execution(
             relative_output_path: format!("{product_name}-out"),
         },
     ))
+}
+
+/// IncludeScanningModule's `IncludeScannerLifecycleManager` as the executor's lifecycle listener.
+// Java: com/google/devtools/build/lib/includescanning/IncludeScanningModule.java:243 IncludeScanningModule.IncludeScannerLifecycleManager
+struct IncludeScannerLifecycleListener(
+    Arc<blaze_rules::includescanning::IncludeScannerLifecycleManager>,
+);
+
+impl blaze_buildtool::buildtool::execution_tool::ExecutorLifecycleListener
+    for IncludeScannerLifecycleListener
+{
+    /// `Object.toString()`: the class name and the identity hash code (the stand-in derived from
+    /// the object's address, as blaze_sky_loading's `debug_print` does).
+    // Java (JDK): java/lang/Object.java Object.toString
+    fn to_string_java(&self) -> String {
+        let address = Arc::as_ptr(&self.0) as usize as u64;
+        let identity_hash = ((address >> 4) ^ (address >> 36)) as u32 & 0x7fff_ffff;
+        format!(
+            "com.google.devtools.build.lib.includescanning.IncludeScanningModule$IncludeScannerLifecycleManager@{identity_hash:x}"
+        )
+    }
+
+    // Java: com/google/devtools/build/lib/includescanning/IncludeScanningModule.java:279 IncludeScanningModule.IncludeScannerLifecycleManager.executionPhaseStarting
+    fn execution_phase_starting(&self) {
+        self.0.execution_phase_starting();
+    }
 }

@@ -386,13 +386,52 @@ impl FragmentFactory {
         build_options: &BuildOptions,
         fragment_class: FragmentClass,
     ) -> Result<Option<Arc<dyn Fragment>>, InvalidConfigurationException> {
-        let fragment = (fragment_class.constructor)(build_options)?;
+        // catch (InvocationTargetException e): a RuntimeException of the constructor (here a
+        // panic that ports a Java exception, "<Class>: <message>") becomes
+        // `IllegalStateException(fragmentClass + " lacks constructor(BuildOptions)", e)`. Other
+        // panics (Blaze's own failures) go on as they are.
+        let fragment = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            (fragment_class.constructor)(build_options)
+        })) {
+            Ok(fragment) => fragment?,
+            Err(payload) => {
+                let message = payload
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_owned()));
+                match message.as_deref().and_then(java_lang_exception) {
+                    Some(cause) => panic!(
+                        "IllegalStateException: class {} lacks constructor(BuildOptions)\n\
+                         Caused by: java.lang.reflect.InvocationTargetException\n\
+                         Caused by: {cause}",
+                        fragment_class.java_name
+                    ),
+                    None => std::panic::resume_unwind(payload),
+                }
+            }
+        };
         Ok(if fragment.should_include() {
             Some(fragment)
         } else {
             None
         })
     }
+}
+
+/// `Throwable.toString()` of a panic message that ports a `java.lang` exception
+/// ("ClassCastException: ..." becomes "java.lang.ClassCastException: ..."); `None` for any other
+/// message.
+fn java_lang_exception(message: &str) -> Option<String> {
+    const JAVA_LANG: [&str; 4] = [
+        "ClassCastException",
+        "NullPointerException",
+        "IllegalStateException",
+        "IllegalArgumentException",
+    ];
+    let (class, _) = message.split_once(':')?;
+    JAVA_LANG
+        .contains(&class)
+        .then(|| format!("java.lang.{message}"))
 }
 
 #[cfg(test)]

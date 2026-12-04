@@ -1192,6 +1192,9 @@ where
                     .collect_inline(args, slots, eval.heap()) // BLAZE PATCH 0028
                     .map_err(|e| self.at_declaration(e))?; // BLAZE PATCH 0028
                 self.check_recursion(eval).map_err(|e| self.at_declaration(e))?; // BLAZE PATCH 0028
+                // BLAZE PATCH 0095: Java `Eval.execFunctionBody` checks the thread's interrupt
+                // before the body (Eval.java:66), also for a function a builtin calls.
+                eval.java_check_interrupt()?; // BLAZE PATCH 0095
                 self.invoke_raw(me, eval)
             },
         )

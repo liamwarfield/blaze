@@ -1,5 +1,6 @@
-//! Ports of `analysis/CommandHelper.java`, `analysis/BashCommandConstructor.java` and
-//! `FileWriteAction.createFile`.
+//! Ports of `analysis/CommandHelper.java`, `analysis/CommandConstructor.java`,
+//! `analysis/BashCommandConstructor.java`, `analysis/WindowsBatchCommandConstructor.java`,
+//! `analysis/WindowsPowershellCommandConstructor.java` and `FileWriteAction.createFile`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -21,11 +22,65 @@ use crate::rule::location_expander::LocationExpander;
 use crate::rule::rule_context::RuleContext;
 use crate::rule::rule_error_consumer::RuleErrorConsumer;
 
+/// The interface to construct command line for different shells (Bash, Batch, Powershell). Used
+/// in `CommandHelper`.
+// Java: com/google/devtools/build/lib/analysis/CommandConstructor.java:24 CommandConstructor
+pub trait CommandConstructor {
+    /// Given a string of command, return the arguments to run the command. eg. For Bash command,
+    /// asExecArgv("foo bar") -> \["/bin/bash", "-c", "foo bar"\]
+    // Java: com/google/devtools/build/lib/analysis/CommandConstructor.java:30 CommandConstructor.asExecArgv
+    fn as_exec_argv(&self, command: &str) -> Vec<String>;
+
+    /// Given an artifact of a script, return the arguments to run this command.
+    // Java: com/google/devtools/build/lib/analysis/CommandConstructor.java:33 CommandConstructor.asExecArgv
+    fn as_exec_argv_for_script(&self, script_file_artifact: &Artifact) -> Vec<String>;
+
+    /// `commandAsScript` without the registration of the script's `FileWriteAction`: returns the
+    /// script artifact and the action writing it, for callers that register actions in order
+    /// later (the Starlark action factory's pending list).
+    ///
+    /// PORT: Java registers the action inside `FileWriteAction.createFile`; a caller of this
+    /// variant must register the returned action at the point where Java calls
+    /// `commandAsScript`.
+    // Java: com/google/devtools/build/lib/analysis/CommandConstructor.java:36 CommandConstructor.commandAsScript
+    fn command_as_script_unregistered(
+        &self,
+        rule_context: &RuleContext,
+        command: &str,
+    ) -> (Artifact, ActionRef);
+
+    /// Write the command to a script and return the artifact of the script.
+    // Java: com/google/devtools/build/lib/analysis/CommandConstructor.java:36 CommandConstructor.commandAsScript
+    fn command_as_script(&self, rule_context: &RuleContext, command: &str) -> Artifact {
+        let (script_file_artifact, action) =
+            self.command_as_script_unregistered(rule_context, command);
+        rule_context.register_action(action);
+        script_file_artifact
+    }
+}
+
+impl CommandConstructor for BashCommandConstructor {
+    fn as_exec_argv(&self, command: &str) -> Vec<String> {
+        BashCommandConstructor::as_exec_argv(self, command)
+    }
+
+    fn as_exec_argv_for_script(&self, script_file_artifact: &Artifact) -> Vec<String> {
+        BashCommandConstructor::as_exec_argv_for_script(self, script_file_artifact)
+    }
+
+    fn command_as_script_unregistered(
+        &self,
+        rule_context: &RuleContext,
+        command: &str,
+    ) -> (Artifact, ActionRef) {
+        BashCommandConstructor::command_as_script_unregistered(self, rule_context, command)
+    }
+}
+
 /// The class for constructing command line for Bash.
 ///
-/// PORT: Java's `CommandConstructor` interface has two more implementations
-/// (`WindowsBatchCommandConstructor`, `WindowsPowershellCommandConstructor`); skipped, Windows
-/// only. Callers that would need them fail with `unported!`.
+/// Its methods are also inherent, so callers holding the concrete type need not import
+/// [`CommandConstructor`].
 // Java: com/google/devtools/build/lib/analysis/BashCommandConstructor.java:23 BashCommandConstructor
 #[derive(Clone, Debug)]
 pub struct BashCommandConstructor {
@@ -96,6 +151,139 @@ impl BashCommandConstructor {
             rule_context,
             &script_file_name,
             script_file_contents,
+            /* executable= */ true,
+        )
+    }
+}
+
+/// The class for constructing command line for Batch on Windows.
+// Java: com/google/devtools/build/lib/analysis/WindowsBatchCommandConstructor.java:22 WindowsBatchCommandConstructor
+#[derive(Clone, Debug)]
+pub struct WindowsBatchCommandConstructor {
+    script_name_suffix: String,
+}
+
+impl WindowsBatchCommandConstructor {
+    // Java: com/google/devtools/build/lib/analysis/WindowsBatchCommandConstructor.java:25 WindowsBatchCommandConstructor.<init>
+    fn new(script_name_suffix: String) -> WindowsBatchCommandConstructor {
+        WindowsBatchCommandConstructor { script_name_suffix }
+    }
+}
+
+impl CommandConstructor for WindowsBatchCommandConstructor {
+    // Java: com/google/devtools/build/lib/analysis/WindowsBatchCommandConstructor.java:30 WindowsBatchCommandConstructor.asExecArgv
+    fn as_exec_argv(&self, command: &str) -> Vec<String> {
+        // `cmd.exe` exists at C:\Windows\System32, which is in the default PATH on Windows.
+        vec![
+            "cmd.exe".to_owned(),
+            "/S".to_owned(), // strip first and last quotes and execute everything else as is.
+            "/E:ON".to_owned(), // enable extended command set.
+            "/V:ON".to_owned(), // enable delayed variable expansion
+            "/D".to_owned(), // ignore AutoRun registry entries.
+            "/c".to_owned(), // execute command. This must be the last option before the command itself.
+            command.to_owned(),
+        ]
+    }
+
+    // Java: com/google/devtools/build/lib/analysis/WindowsBatchCommandConstructor.java:42 WindowsBatchCommandConstructor.asExecArgv
+    fn as_exec_argv_for_script(&self, script_file_artifact: &Artifact) -> Vec<String> {
+        self.as_exec_argv(
+            &script_file_artifact
+                .get_exec_path_string()
+                .replace('/', "\\"),
+        )
+    }
+
+    // Java: com/google/devtools/build/lib/analysis/WindowsBatchCommandConstructor.java:47 WindowsBatchCommandConstructor.commandAsScript
+    fn command_as_script_unregistered(
+        &self,
+        rule_context: &RuleContext,
+        command: &str,
+    ) -> (Artifact, ActionRef) {
+        let script_file_name = format!(
+            "{}{}",
+            rule_context.get_target().get_name(),
+            self.script_name_suffix
+        );
+        let script_file_contents = format!("@echo off\n{command}");
+        create_file_unregistered(
+            rule_context,
+            &script_file_name,
+            script_file_contents,
+            /* executable= */ true,
+        )
+    }
+}
+
+/// The class for constructing command line for Powershell on Windows.
+// Java: com/google/devtools/build/lib/analysis/WindowsPowershellCommandConstructor.java:22 WindowsPowershellCommandConstructor
+#[derive(Clone, Debug)]
+pub struct WindowsPowershellCommandConstructor {
+    script_name_suffix: String,
+}
+
+// Java: com/google/devtools/build/lib/analysis/WindowsPowershellCommandConstructor.java:23 WindowsPowershellCommandConstructor.POWERSHELL_SETUP_COMMANDS
+const POWERSHELL_SETUP_COMMANDS: &str =
+    // 1. Use Set-ExecutionPolicy to allow users to run scripts unsigned.
+    concat!(
+        "Set-ExecutionPolicy -Scope CurrentUser RemoteSigned; ",
+        // 2. Set $errorActionPreference to Stop so that we exit immediately if a CmdLet
+        // fails,
+        //    but when an external command fails, it will still continue.
+        "$errorActionPreference='Stop'; ",
+        // 3. Change the default encoding to utf-8, by default it was utf-16.
+        //    https://stackoverflow.com/questions/40098771
+        "$PSDefaultParameterValues['*:Encoding'] = 'utf8'; ",
+    );
+
+impl WindowsPowershellCommandConstructor {
+    // Java: com/google/devtools/build/lib/analysis/WindowsPowershellCommandConstructor.java:35 WindowsPowershellCommandConstructor.<init>
+    fn new(script_name_suffix: String) -> WindowsPowershellCommandConstructor {
+        WindowsPowershellCommandConstructor { script_name_suffix }
+    }
+}
+
+impl CommandConstructor for WindowsPowershellCommandConstructor {
+    // Java: com/google/devtools/build/lib/analysis/WindowsPowershellCommandConstructor.java:40 WindowsPowershellCommandConstructor.asExecArgv
+    fn as_exec_argv(&self, command: &str) -> Vec<String> {
+        // `powershell.exe` exists at C:\Windows\System32\WindowsPowerShell\v1.0,
+        // which is in the default PATH on Windows.
+        // We currently don't support Powershell on Linux/macOS, although Powershell is available on
+        // those platforms.
+        vec![
+            "powershell.exe".to_owned(),
+            "/c".to_owned(),
+            format!("{POWERSHELL_SETUP_COMMANDS}{command}"),
+        ]
+    }
+
+    // Java: com/google/devtools/build/lib/analysis/WindowsPowershellCommandConstructor.java:49 WindowsPowershellCommandConstructor.asExecArgv
+    fn as_exec_argv_for_script(&self, script_file_artifact: &Artifact) -> Vec<String> {
+        // Powershell doesn't search for the current directory by default, we need to always add
+        // ".\" prefix to a relative path.
+        self.as_exec_argv(&format!(
+            ".\\{}",
+            script_file_artifact
+                .get_exec_path_string()
+                .replace('/', "\\")
+        ))
+    }
+
+    // Java: com/google/devtools/build/lib/analysis/WindowsPowershellCommandConstructor.java:56 WindowsPowershellCommandConstructor.commandAsScript
+    fn command_as_script_unregistered(
+        &self,
+        rule_context: &RuleContext,
+        command: &str,
+    ) -> (Artifact, ActionRef) {
+        let script_file_name = format!(
+            "{}{}",
+            rule_context.get_target().get_name(),
+            self.script_name_suffix
+        );
+        create_file_unregistered(
+            rule_context,
+            &script_file_name,
+            command.to_owned(),
             /* executable= */ true,
         )
     }
@@ -172,7 +360,7 @@ pub(crate) fn java_string_length(s: &str) -> usize {
 pub fn command_helper_script_maybe(
     rule_context: &RuleContext,
     command: &str,
-    constructor: &BashCommandConstructor,
+    constructor: &dyn CommandConstructor,
     execution_os: OS,
 ) -> Option<Artifact> {
     if java_string_length(command) <= max_command_length(execution_os) {
@@ -191,7 +379,7 @@ pub fn command_helper_script_maybe(
 pub fn command_helper_script_maybe_unregistered(
     rule_context: &RuleContext,
     command: &str,
-    constructor: &BashCommandConstructor,
+    constructor: &dyn CommandConstructor,
     execution_os: OS,
 ) -> Option<(Artifact, ActionRef)> {
     if java_string_length(command) <= max_command_length(execution_os) {
@@ -242,6 +430,20 @@ pub fn build_bash_command_constructor<M: ExecutionInfoKeys + ?Sized>(
         shell_path(execution_info, sh_executable),
         script_post_fix.to_owned(),
     )
+}
+
+// Java: com/google/devtools/build/lib/analysis/CommandHelper.java:337 CommandHelper.buildWindowsBatchCommandConstructor
+pub fn build_windows_batch_command_constructor(
+    script_post_fix: &str,
+) -> WindowsBatchCommandConstructor {
+    WindowsBatchCommandConstructor::new(script_post_fix.to_owned())
+}
+
+// Java: com/google/devtools/build/lib/analysis/CommandHelper.java:342 CommandHelper.buildWindowsPowershellCommandConstructor
+pub fn build_windows_powershell_command_constructor(
+    script_post_fix: &str,
+) -> WindowsPowershellCommandConstructor {
+    WindowsPowershellCommandConstructor::new(script_post_fix.to_owned())
 }
 
 /// Builder class to assist with creating an instance of `CommandHelper`. The Builder can
@@ -476,7 +678,7 @@ impl<'a> CommandHelper<'a> {
     fn build_command_line_maybe_with_script_file(
         rule_context: &RuleContext,
         command: &str,
-        constructor: &BashCommandConstructor,
+        constructor: &dyn CommandConstructor,
         execution_os: OS,
     ) -> (Vec<String>, Option<Artifact>) {
         if java_string_length(command) <= max_command_length(execution_os) {
@@ -497,7 +699,7 @@ impl<'a> CommandHelper<'a> {
         &self,
         command: &str,
         inputs: &mut NestedSetBuilder<Artifact>,
-        constructor: &BashCommandConstructor,
+        constructor: &dyn CommandConstructor,
         execution_os: OS,
     ) -> Vec<String> {
         let (argv, script_file) = Self::build_command_line_maybe_with_script_file(
@@ -520,7 +722,7 @@ impl<'a> CommandHelper<'a> {
         &self,
         command: &str,
         inputs: &mut Vec<Artifact>,
-        constructor: &BashCommandConstructor,
+        constructor: &dyn CommandConstructor,
         execution_os: OS,
     ) -> Vec<String> {
         let (argv, script_file) = Self::build_command_line_maybe_with_script_file(
@@ -539,6 +741,43 @@ impl<'a> CommandHelper<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// No Java test covers the Windows constructors at the pin; the expected argv are the
+    /// constants of `WindowsBatchCommandConstructor.asExecArgv` and
+    /// `WindowsPowershellCommandConstructor.asExecArgv`.
+    #[test]
+    fn windows_batch_as_exec_argv() {
+        let c: &dyn CommandConstructor =
+            &build_windows_batch_command_constructor(".genrule_script.bat");
+        assert_eq!(
+            c.as_exec_argv("echo hi"),
+            ["cmd.exe", "/S", "/E:ON", "/V:ON", "/D", "/c", "echo hi"]
+        );
+    }
+
+    #[test]
+    fn windows_powershell_as_exec_argv() {
+        let c: &dyn CommandConstructor =
+            &build_windows_powershell_command_constructor(".genrule_script.ps1");
+        assert_eq!(
+            c.as_exec_argv("echo hi"),
+            [
+                "powershell.exe",
+                "/c",
+                "Set-ExecutionPolicy -Scope CurrentUser RemoteSigned; \
+                 $errorActionPreference='Stop'; \
+                 $PSDefaultParameterValues['*:Encoding'] = 'utf8'; echo hi"
+            ]
+        );
+    }
+
+    #[test]
+    fn bash_as_exec_argv_through_the_trait() {
+        let sh = PathFragment::create("/bin/bash");
+        let c: &dyn CommandConstructor =
+            &build_bash_command_constructor(&BTreeMap::<String, String>::new(), &sh, ".sh");
+        assert_eq!(c.as_exec_argv("foo bar"), ["/bin/bash", "-c", "foo bar"]);
+    }
 
     #[test]
     fn shell_path_uses_bin_bash_for_darwin() {

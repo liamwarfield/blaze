@@ -37,6 +37,8 @@ pub enum InputFileKind {
 // Java: com/google/devtools/build/lib/packages/InputFile.java:42 InputFile
 #[derive(Debug, Clone)]
 pub struct InputFile {
+    /// Java `InputFile.pkg` (`getPackageoid()`): see [`crate::package::PackageoidCell`].
+    packageoid: crate::package::PackageoidCell,
     label: Label,
     package_metadata: Arc<PackageMetadata>,
     package_declarations: Arc<PackageDeclarations>,
@@ -56,6 +58,7 @@ impl InputFile {
         kind: InputFileKind,
     ) -> Self {
         InputFile {
+            packageoid: crate::package::PackageoidCell::default(),
             label,
             package_metadata,
             package_declarations,
@@ -221,5 +224,12 @@ impl TargetData for InputFile {
     // Java: com/google/devtools/build/lib/packages/InputFile.java:151 InputFile.getInputPath
     fn get_input_path(&self) -> Option<Path> {
         Some(self.get_path())
+    }
+}
+
+impl InputFile {
+    /// The cell that holds this target's packageoid.
+    pub(crate) fn packageoid_cell(&self) -> &crate::package::PackageoidCell {
+        &self.packageoid
     }
 }

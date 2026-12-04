@@ -193,6 +193,19 @@ fn get_value_or_throw_catches() {
     assert_eq!(err.exception_as::<BadNumber>(), Some(&BadNumber(13)));
 }
 
+/// Java's `getValues()` holds every node, a node in error without a value with a null value
+/// (its readers, such as the dirty-output check, see the key).
+#[test]
+fn get_values_or_null_holds_nodes_without_a_value() {
+    let ev = evaluator();
+    let r = eval(&ev, true, 2, &[SkyKey::new(Num(13)), SkyKey::new(Num(0))]);
+    assert!(r.has_error());
+    let values = ev.get_values_or_null();
+    assert!(matches!(values.get(&SkyKey::new(Num(13))), Some(None)));
+    assert!(matches!(values.get(&SkyKey::new(Num(0))), Some(Some(_))));
+    assert!(!ev.get_values().contains_key(&SkyKey::new(Num(13))));
+}
+
 #[test]
 fn injected_values() {
     let ev = evaluator();
@@ -1588,6 +1601,75 @@ fn batch_requests_record_one_group() {
 // ---------------------------------------------------------------------------------------------
 // Interrupts.
 
+/// An interrupted evaluation leaves the interrupt status of the thread that called `evaluate`
+/// clear, and the evaluator's flag too (Java: `AbstractQueueVisitor.awaitTermination` runs
+/// `Thread.interrupted()` before it throws `InterruptedException`).
+#[test]
+fn interrupted_evaluation_clears_the_callers_interrupt_status() {
+    let tester = new_tester();
+    let caller = blaze_shell::ThreadInterrupt::current();
+    let ev_slot: Arc<std::sync::OnceLock<std::sync::Weak<Evaluator>>> = Arc::default();
+    let slot = ev_slot.clone();
+    tester.set_builder("interrupts", move |_, env| {
+        // Java: the command thread, which calls `evaluate`, is interrupted.
+        caller.interrupt();
+        slot.get()
+            .and_then(std::sync::Weak::upgrade)
+            .expect("the evaluator")
+            .interrupt();
+        loop {
+            env.check_interrupted()?;
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    });
+    tester.set("leaf", "leaf");
+    let ev = Arc::new(tester_evaluator(tester.clone()));
+    ev_slot.set(Arc::downgrade(&ev)).ok();
+    let r = ev.evaluate(&[k("interrupts")], &ctx(true, 2));
+    assert_eq!(r.err(), Some(Interrupted));
+    assert!(!blaze_shell::thread_interrupt::is_current_interrupted());
+    assert!(!ev.interrupt_flag().load(Ordering::SeqCst));
+    let r = eval(&ev, true, 2, &[k("leaf")]);
+    assert_eq!(*r.get(&T("leaf")).unwrap(), "leaf");
+}
+
+/// The interrupt seen after the invalidation at the start of an evaluation (Java's invalidator
+/// awaits its visitor, which throws) is consumed as well; the values to inject are kept, and the
+/// next evaluation injects them.
+#[test]
+fn interrupt_at_invalidation_is_consumed_and_injections_are_kept() {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    struct Mode;
+    impl Key for Mode {
+        type Value = String;
+        const FUNCTION: SkyFunctionName = SkyFunctionName("MODE");
+        // test key; hermetic like Java's SkyFunctionName.FOR_TESTING
+        const HERMETICITY: crate::FunctionHermeticity = crate::FunctionHermeticity::Hermetic;
+    }
+    let ev = EvaluatorBuilder::new()
+        .typed_function::<Mode, _>(|_, env| {
+            let Some(f) = env.get_value(Flag("compilation_mode"))? else {
+                return Ok(None);
+            };
+            Ok(Some(format!("mode={f}")))
+        })
+        .inject(Flag("compilation_mode"), "fastbuild".to_string())
+        .build();
+    let r = eval(&ev, false, 2, &[SkyKey::new(Mode)]);
+    assert_eq!(*r.get(&Mode).unwrap(), "mode=fastbuild");
+    ev.inject(Flag("compilation_mode"), "opt".to_string());
+    blaze_shell::thread_interrupt::interrupt_current();
+    ev.interrupt();
+    assert_eq!(
+        ev.evaluate(&[SkyKey::new(Mode)], &ctx(false, 2)).err(),
+        Some(Interrupted)
+    );
+    assert!(!blaze_shell::thread_interrupt::is_current_interrupted());
+    assert!(!ev.interrupt_flag().load(Ordering::SeqCst));
+    let r = eval(&ev, false, 2, &[SkyKey::new(Mode)]);
+    assert_eq!(*r.get(&Mode).unwrap(), "mode=opt");
+}
+
 #[test]
 fn interrupt_surfaces_and_interrupted_nodes_are_not_memoized() {
     let tester = new_tester();
@@ -1622,12 +1704,11 @@ fn interrupt_surfaces_and_interrupted_nodes_are_not_memoized() {
     let r = ev.evaluate(&[k("top"), k("asks_after_interrupt")], &ctx(true, 4));
     interrupter.join().unwrap();
     assert_eq!(r.err(), Some(Interrupted));
-    // Still interrupted: the next evaluation fails immediately.
-    assert_eq!(
-        ev.evaluate(&[k("leaf")], &ctx(true, 4)).err(),
-        Some(Interrupted)
-    );
-    ev.clear_interrupt();
+    // The interrupted evaluation consumed the interrupt (Java's `awaitTermination` runs
+    // `Thread.interrupted()` before it throws): the next evaluation runs.
+    assert!(!ev.interrupt_flag().load(Ordering::SeqCst));
+    let r = eval(&ev, true, 4, &[k("leaf")]);
+    assert_eq!(*r.get(&T("leaf")).unwrap(), "leaf");
     assert!(!ev.get_all_keys_for_testing().contains(&k("top")));
     assert!(!ev.get_all_keys_for_testing().contains(&k("spin")));
     tester.with("spin", |s| {

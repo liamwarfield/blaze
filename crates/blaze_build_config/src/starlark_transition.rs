@@ -58,6 +58,8 @@ pub enum JavaObject {
     Bool(bool),
     /// `Integer` from an option, `StarlarkInt` from Starlark.
     Int(i64),
+    /// `StarlarkInt.Big`: a `StarlarkInt` outside the signed 64-bit range.
+    BigInt(num_bigint::BigInt),
     Float(f64),
     Str(String),
     Label(Label),
@@ -102,6 +104,7 @@ impl PartialEq for JavaObject {
             (Null, Null) => true,
             (Bool(a), Bool(b)) => a == b,
             (Int(a), Int(b)) => a == b,
+            (BigInt(a), BigInt(b)) => a == b,
             (Float(a), Float(b)) => a == b,
             (Str(a), Str(b)) => a == b,
             (Label(a), Label(b)) => a == b,
@@ -139,6 +142,7 @@ impl JavaObject {
             JavaObject::Null => "null".to_string(),
             JavaObject::Bool(b) => b.to_string(),
             JavaObject::Int(i) => i.to_string(),
+            JavaObject::BigInt(i) => i.to_string(),
             JavaObject::Float(f) => blaze_options::value::java_double_to_string(*f),
             JavaObject::Str(s) => s.clone(),
             JavaObject::Label(l) => l.to_string(),
@@ -171,6 +175,7 @@ impl JavaObject {
             JavaObject::Null => "None".to_string(),
             JavaObject::Bool(b) => if *b { "True" } else { "False" }.to_string(),
             JavaObject::Int(i) => i.to_string(),
+            JavaObject::BigInt(i) => i.to_string(),
             // Java: net/starlark/java/eval/StarlarkFloat.java StarlarkFloat.repr
             JavaObject::Float(f) => starlark::values::float::StarlarkFloat(*f).to_string(),
             JavaObject::Str(s) => blaze_starlark::printer::quote(s),
@@ -232,7 +237,7 @@ impl JavaObject {
         std::borrow::Cow::Borrowed(match self {
             JavaObject::Null => "NoneType",
             JavaObject::Bool(_) => "bool",
-            JavaObject::Int(_) => "int",
+            JavaObject::Int(_) | JavaObject::BigInt(_) => "int",
             JavaObject::Float(_) => "float",
             JavaObject::Str(_) => "string",
             JavaObject::Label(_) => "Label",
@@ -305,8 +310,12 @@ impl JavaObject {
         match self {
             JavaObject::Null => None,
             JavaObject::Bool(b) => Some(OptionValue::new(*b)),
-            // An Integer (converted from StarlarkInt) only reaches an `int` field.
-            JavaObject::Int(i) => Some(OptionValue::new(*i as i32)),
+            // An Integer (converted from StarlarkInt by `to_integer_unchecked`) only reaches an
+            // `int` field.
+            JavaObject::Int(i) => Some(OptionValue::new(
+                i32::try_from(*i).expect("converted by to_integer_unchecked"),
+            )),
+            JavaObject::BigInt(_) => panic!("IllegalArgumentException: not a signed 32-bit value"),
             JavaObject::Float(f) => Some(OptionValue::new(*f)),
             JavaObject::Str(s) => Some(OptionValue::new(s.clone())),
             JavaObject::Label(l) => Some(OptionValue::new(blaze_options::Foreign(l.clone()))),
@@ -593,6 +602,7 @@ fn from_java_with<'v>(
         JavaObject::Label(l) => Some(heap.alloc(LabelValue(l.clone()))),
         JavaObject::StarlarkValue(v) => Some(alloc_java_starlark_object(heap, v)),
         JavaObject::Int(i) => Some(heap.alloc(*i)),
+        JavaObject::BigInt(i) => Some(heap.alloc(i.clone())),
         JavaObject::Float(f) => Some(heap.alloc(starlark::values::float::StarlarkFloat(*f))),
         JavaObject::List(l) => {
             // StarlarkList.copyOf checks each element with Starlark.checkValid.
@@ -672,6 +682,7 @@ fn is_from_java_convertible(x: &JavaObject) -> bool {
         | JavaObject::Label(_)
         | JavaObject::StarlarkValue(_)
         | JavaObject::Int(_)
+        | JavaObject::BigInt(_)
         | JavaObject::Float(_) => true,
         JavaObject::List(l) => l.iter().all(is_valid),
         JavaObject::Tuple(l) | JavaObject::StarlarkList(l) => {
@@ -738,6 +749,13 @@ pub fn to_java_object_owned(
     }
     if let Some(i) = v.unpack_i32() {
         return JavaObject::Int(i as i64);
+    }
+    // A StarlarkInt of any size (the Int64 and Big representations).
+    if let Ok(Some(i)) = <num_bigint::BigInt as starlark::values::UnpackValue>::unpack_value(v) {
+        return match i64::try_from(&i) {
+            Ok(i) => JavaObject::Int(i),
+            Err(_) => JavaObject::BigInt(i),
+        };
     }
     if let Some(s) = v.unpack_str() {
         return JavaObject::Str(s.to_string());
@@ -2004,15 +2022,10 @@ impl StarlarkDefinedConfigTransition {
     }
 
     /// `impl.getName()` (`StarlarkCallable.getName`: a `def` function's name, `lambda` for a
-    /// lambda).
+    /// lambda, a builtin's name: `transition(implementation = ...)` takes any `StarlarkCallable`,
+    /// ConfigGlobalLibraryApi.java:95).
     fn impl_name(&self) -> String {
-        match self.implementation().value().to_value().function_name() {
-            Some(name) => name.to_owned(),
-            None => blaze_util::unported!(
-                "StarlarkCallable.getName",
-                "a transition implementation that is not a Starlark function"
-            ),
-        }
+        self.implementation().value().to_value().callable_name()
     }
 
     // Java: com/google/devtools/build/lib/analysis/config/StarlarkDefinedConfigTransition.java:653 RegularTransition.errorf
@@ -2114,6 +2127,54 @@ enum ExtractedResult {
     Other(String),
 }
 
+/// `getClass().getName()` of the Java object a transition function returned (`Starlark` values),
+/// for a `ClassCastException` where Java casts it: `None` for the classes not known here.
+/// Oracle (a split transition storing each into a `Map<String, Label>` option, ws-oracle/mt and
+/// mt2): `java.lang.String`, `java.lang.Boolean`, `net.starlark.java.eval.StarlarkInt$Int32`,
+/// `net.starlark.java.eval.NoneType`, `net.starlark.java.eval.MutableStarlarkList`; the other
+/// `StarlarkInt` classes and `StarlarkFloat` are the source's class names.
+// Java: net/starlark/java/eval/StarlarkInt.java:172 StarlarkInt.Int32
+// Java: net/starlark/java/eval/StarlarkInt.java:227 StarlarkInt.Int64
+// Java: net/starlark/java/eval/StarlarkInt.java:277 StarlarkInt.Big
+// Java: net/starlark/java/eval/NoneType.java:28 NoneType
+// Java: net/starlark/java/eval/StarlarkFloat.java:28 StarlarkFloat
+// Java: net/starlark/java/eval/MutableStarlarkList.java:24 MutableStarlarkList
+pub fn starlark_object_java_class(value: &JavaObject) -> Option<&'static str> {
+    Some(match value {
+        JavaObject::Str(_) => "java.lang.String",
+        JavaObject::Bool(_) => "java.lang.Boolean",
+        JavaObject::Int(i) if i32::try_from(*i).is_ok() => {
+            "net.starlark.java.eval.StarlarkInt$Int32"
+        }
+        JavaObject::Int(_) => "net.starlark.java.eval.StarlarkInt$Int64",
+        JavaObject::BigInt(_) => "net.starlark.java.eval.StarlarkInt$Big",
+        JavaObject::Null => "net.starlark.java.eval.NoneType",
+        JavaObject::Float(_) => "net.starlark.java.eval.StarlarkFloat",
+        JavaObject::StarlarkList(_) => "net.starlark.java.eval.MutableStarlarkList",
+        _ => return None,
+    })
+}
+
+/// The message of the JVM's `ClassCastException` for casting an object of class `from` to class
+/// `to`: the two classes' modules and loaders follow (`java.*` classes are in `java.base` of the
+/// bootstrap loader, Bazel's and Starlark's classes in the unnamed module of the app loader).
+pub fn class_cast_exception_message(from: &str, to: &str) -> String {
+    let place = |class: &str| {
+        if class.starts_with("java.") {
+            "module java.base of loader 'bootstrap'"
+        } else {
+            "unnamed module of loader 'app'"
+        }
+    };
+    let (from_place, to_place) = (place(from), place(to));
+    let where_ = if from_place == to_place {
+        format!("{from} and {to} are in {from_place}")
+    } else {
+        format!("{from} is in {from_place}; {to} is in {to_place}")
+    };
+    format!("class {from} cannot be cast to class {to} ({where_})")
+}
+
 /// `value.getClass()` for the unreadable-setting error.
 /// `Class.toString()` of a value's class: `class <binary name>`.
 fn java_class_of(value: &JavaObject) -> String {
@@ -2125,7 +2186,7 @@ fn java_class_of(value: &JavaObject) -> String {
 /// `Starlark.fromJava`, converter not Starlark-convertible). Oracle (Bazel 9.3.2, a transition
 /// reading each option): `--define` (one and two entries), `--run_under` (a label and a command),
 /// `--test_sharding_strategy` (`explicit`, `disabled`, `forced=3`), `--test_timeout`.
-fn java_class_name(value: &JavaObject) -> String {
+pub(crate) fn java_class_name(value: &JavaObject) -> String {
     use blaze_optdefs::common::test_timeout::TestTimeoutMap;
     use blaze_optdefs::fragment::run_under::RunUnder;
     use blaze_optdefs::fragment::test_sharding_strategy::TestShardingStrategy;
@@ -2179,9 +2240,12 @@ fn java_class_name(value: &JavaObject) -> String {
             "com.google.common.collect.RegularImmutableList"
         }
         .to_owned(),
-        other => {
-            blaze_util::unported!("Object.getClass", "Java class of {}", other.starlark_repr())
-        }
+        other => match starlark_object_java_class(other) {
+            Some(class) => class.to_owned(),
+            None => {
+                blaze_util::unported!("Object.getClass", "Java class of {}", other.starlark_repr())
+            }
+        },
     }
 }
 

@@ -32,9 +32,8 @@ use crate::json::InvalidProtocolBufferException;
 mod printer;
 
 pub use printer::{
-    Printer, debug_format_printer, default_format_printer, escape_bytes,
-    escape_double_quotes_and_backslashes, escape_text, message_to_string, printer,
-    unsigned_to_string_32, unsigned_to_string_64,
+    Printer, default_format_printer, escape_bytes, escape_double_quotes_and_backslashes,
+    escape_text, message_to_string, printer, unsigned_to_string_32, unsigned_to_string_64,
 };
 
 /// `Parser.Builder.recursionLimit` default.

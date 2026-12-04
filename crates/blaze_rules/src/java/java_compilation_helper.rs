@@ -68,6 +68,9 @@ pub struct JavaCompilationHelper<'a, 'v> {
     enable_jspecify: bool,
     enable_direct_classpath: bool,
     extra_command_line_args: Vec<CommandLineRef>,
+    /// The Starlark `Args` of `extra_args`, built after the module is frozen (see
+    /// [`JavaCompilationHelper::set_extra_args`]).
+    extra_args: Vec<starlark::values::Value<'v>>,
     exec_group: String,
 }
 
@@ -98,6 +101,7 @@ impl<'a, 'v> JavaCompilationHelper<'a, 'v> {
             enable_jspecify: true,
             enable_direct_classpath: true,
             extra_command_line_args: Vec::new(),
+            extra_args: Vec::new(),
             exec_group,
         }
     }
@@ -115,6 +119,18 @@ impl<'a, 'v> JavaCompilationHelper<'a, 'v> {
     // Java: com/google/devtools/build/lib/rules/java/JavaCompilationHelper.java:109 JavaCompilationHelper.setExtraCommandLineArgs
     pub fn set_extra_command_line_args(&mut self, extra_command_line_args: Vec<CommandLineRef>) {
         self.extra_command_line_args = extra_command_line_args;
+    }
+
+    /// `setExtraCommandLineArgs(args.build(mainRepoMapping) for each Args)` of
+    /// `JavaStarlarkCommon.createCompilationAction`, for `Args` values (already cast to `Args`).
+    ///
+    /// PORT: Java builds the command lines in the call; Blaze builds an `Args` only from frozen
+    /// values, so the compile action is registered through
+    /// `register_native_actions_with_args`, which copies each `Args` now and builds it after the
+    /// module is frozen, in the action's place among the rule's actions.
+    // Java: com/google/devtools/build/lib/rules/java/JavaCompilationHelper.java:272 JavaCompilationHelper.setExtraCommandLineArgs
+    pub fn set_extra_args(&mut self, extra_args: Vec<starlark::values::Value<'v>>) {
+        self.extra_args = extra_args;
     }
 
     // Java: com/google/devtools/build/lib/rules/java/JavaCompilationHelper.java:113 JavaCompilationHelper.getAttributes
@@ -165,7 +181,7 @@ impl<'a, 'v> JavaCompilationHelper<'a, 'v> {
     // Java: com/google/devtools/build/lib/rules/java/JavaCompilationHelper.java:140 JavaCompilationHelper.createCompileAction
     pub fn create_compile_action(
         &mut self,
-        eval: &Evaluator,
+        eval: &Evaluator<'v, '_, '_>,
         mut outputs: JavaCompileOutputs,
     ) -> starlark::Result<()> {
         if let Some(gen_class) = outputs.gen_class().cloned() {
@@ -373,7 +389,24 @@ impl<'a, 'v> JavaCompilationHelper<'a, 'v> {
         }
 
         let java_compile_action = builder.build()?;
-        register_action(eval, Arc::new(java_compile_action))?;
+        if self.extra_args.is_empty() {
+            register_action(eval, Arc::new(java_compile_action))?;
+        } else {
+            // ruleContext.registerAction(builder.build()) with the built extra_args: see
+            // set_extra_args.
+            let java_compile_action = Arc::new(java_compile_action);
+            let extra_args = self.extra_args.clone();
+            blaze_analysis::starlark::starlark_action_factory::register_native_actions_with_args(
+                &extra_args,
+                Arc::new(move |built_args, _rule_context| {
+                    java_compile_action.set_deferred_extra_command_line_args(
+                        built_args.into_iter().map(|b| b.command_line).collect(),
+                    );
+                    vec![java_compile_action.clone() as ActionRef]
+                }),
+                eval,
+            )?;
+        }
 
         if let Some(optimized_jar) = optimized_jar {
             let optimizer_label = self.get_java_configuration().get_bytecode_optimizer();

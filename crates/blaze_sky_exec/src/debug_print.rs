@@ -19,6 +19,12 @@ pub fn register_debug_prints() {
     ONCE.call_once(|| {
         register_to_string::<ActionExecutionValue>(action_execution_value_to_string);
         register_to_string::<ArtifactValue>(artifact_value_to_string);
+        // Java: `enum ArtifactNestedSetValue` (Enum.toString is the constant's name).
+        // Java: com/google/devtools/build/lib/skyframe/ArtifactNestedSetValue.java:29 ArtifactNestedSetValue.ALL_PRESENT
+        register_to_string::<crate::keys::ArtifactNestedSetValue>(|v| match v {
+            crate::keys::ArtifactNestedSetValue::ALL_PRESENT => "ALL_PRESENT".to_owned(),
+            crate::keys::ArtifactNestedSetValue::SOME_MISSING => "SOME_MISSING".to_owned(),
+        });
         register_to_string::<TargetCompletionValue>(|v| {
             identity_to_string(
                 "com.google.devtools.build.lib.skyframe.TargetCompletionValue",

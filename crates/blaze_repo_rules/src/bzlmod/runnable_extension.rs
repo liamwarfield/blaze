@@ -510,7 +510,12 @@ impl RegularRunnableExtension {
                 // PORT: Java's thread is named "module extension <id>" with
                 // `SymbolGenerator.create(extensionId)`; the main repo mapping comes from the
                 // thread context (`ModuleExtensionEvalStarlarkThreadContext extends
-                // StarlarkThreadContext`). Profiling is not ported.
+                // StarlarkThreadContext`).
+                // Java: com/google/devtools/build/lib/bazel/bzlmod/RegularRunnableExtension.java:293 RegularRunnableExtension.runInternal
+                let profile = blaze_util::profiler::Profiler::instance()
+                    .profile_with(blaze_util::profiler::ProfilerTask::BZLMOD, || {
+                        format!("evaluate module extension: {extension_id}")
+                    });
                 let outcome = call_implementation(
                     &extension.implementation,
                     extension.module_context.as_ref(),
@@ -523,6 +528,7 @@ impl RegularRunnableExtension {
                     },
                     |return_value, _eval| Ok(extract_metadata(return_value)),
                 );
+                drop(profile);
                 let mut context = outcome.context;
                 // Java: thread.setPrintHandler(Event.makeDebugPrintHandler(env.getListener())):
                 // `call_implementation` has reported print() output as it happened.
@@ -535,6 +541,12 @@ impl RegularRunnableExtension {
                                 // NeedsSkyframeRestartException: restart by returning null.
                                 Some(EvaluationAbort::NeedsSkyframeRestart) => return Ok(None),
                                 Some(EvaluationAbort::Interrupted) => {
+                                    return Err(BodyError::Interrupted(Interrupted));
+                                }
+                                // A cancelled evaluation is Java's InterruptedException, which
+                                // passes through runInternal.
+                                // Java: com/google/devtools/build/lib/bazel/bzlmod/RegularRunnableExtension.java:260 RegularRunnableExtension.runInternal
+                                None if e.kind == blaze_starlark::error::EvalErrorKind::Cancelled => {
                                     return Err(BodyError::Interrupted(Interrupted));
                                 }
                                 None => return Err(BodyError::Eval(e)),

@@ -455,6 +455,37 @@ impl<V> JavaStringHashMap<V> {
 }
 
 impl ExecutableAction for SpawnAction {
+    /// `getInputFilesForExtraAction(actionExecutionContext)`: an action that shadows another
+    /// asks that action with the context (a `CppCompileAction` scans includes with it).
+    // Java: com/google/devtools/build/lib/analysis/actions/StarlarkAction.java:454 EnhancedStarlarkAction.getInputFilesForExtraAction
+    fn get_input_files_for_extra_action_with_context(
+        &self,
+        action_execution_context: &dyn ActionExecutionContext,
+    ) -> Result<Option<NestedSet<Artifact>>, ActionExecutionException> {
+        let SpawnActionClass::EnhancedStarlark(d) = self.get_class() else {
+            // AbstractAction's empty set, or StarlarkAction's inputs: no context needed.
+            return Ok(self.get_input_files_for_extra_action());
+        };
+        let Some(shadowed_action) = d.shadowed_action.as_ref() else {
+            return Ok(Some(d.all_starlark_action_inputs.clone()));
+        };
+        let input_files_for_extra_action =
+            match crate::actions::as_executable(shadowed_action.as_ref()) {
+                Some(executable) => executable
+                    .get_input_files_for_extra_action_with_context(action_execution_context)?,
+                None => shadowed_action.get_input_files_for_extra_action(),
+            };
+        let Some(input_files_for_extra_action) = input_files_for_extra_action else {
+            return Ok(None);
+        };
+        Ok(Some(
+            blaze_actions::analysis::actions::spawn_action::create_inputs(&[
+                input_files_for_extra_action,
+                d.all_starlark_action_inputs.clone(),
+            ]),
+        ))
+    }
+
     // Java: com/google/devtools/build/lib/analysis/actions/StarlarkAction.java:349 EnhancedStarlarkAction.discoverInputs
     fn discover_inputs(
         &self,

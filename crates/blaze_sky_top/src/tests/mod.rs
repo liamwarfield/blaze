@@ -53,6 +53,7 @@ mod starlark_defined_aspects_test_3;
 mod starlark_rule_class_functions_analysis_test;
 mod starlark_subrule_test;
 mod template_variable_info_test;
+mod instrumented_file_manifest_action_test;
 mod test_action_builder_test;
 mod test_target_utils_test;
 mod toolchain_info_test;

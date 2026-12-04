@@ -118,7 +118,8 @@ fn load_module(
     rule_context: &RuleContext,
     repository_mapping: &RepositoryMapping,
 ) -> Result<Option<Arc<BzlLoadValue>>, CreateConfiguredTargetError> {
-    // PORT: skipped, profiling ("BzlDocDump.loadModule").
+    // try (SilentCloseable c = Profiler.instance().profile("BzlDocDump.loadModule")): the whole method.
+    let _profile = blaze_util::profiler::Profiler::instance().profile_info("BzlDocDump.loadModule");
     // Note attr schema validates that src is a .bzl or .scl file.
     let label = get_source_file_label(rule_context, SRC_ATTR, repository_mapping)?;
 

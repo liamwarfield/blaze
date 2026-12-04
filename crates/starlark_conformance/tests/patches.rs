@@ -4865,19 +4865,33 @@ mod flag_params {
     /// enables only with `-experimental_isolated_extension_usages` (java_param_flags.tsv).
     #[starlark_module]
     pub fn globals(builder: &mut GlobalsBuilder) {
-        fn use_extension(
+        fn use_extension<'v>(
             #[starlark(require = pos)] extension_bzl_file: &str,
             #[starlark(default = "")] extension_name: &str,
+            // Checked in the body with the builtin's own text, as Blaze's `use_extension` does.
+            #[starlark(require = named)] dev_dependency: Option<starlark::values::Value<'v>>,
             #[starlark(require = named, default = false)] isolate: bool,
             #[starlark(require = named, default = 0)] extra: i32,
         ) -> anyhow::Result<String> {
+            if dev_dependency.is_some_and(|v| v.unpack_bool().is_none()) {
+                anyhow::bail!("use_extension: dev_dependency must be a bool");
+            }
             let _ = (extension_name, isolate, extra);
             Ok(extension_bzl_file.to_owned())
         }
     }
 
-    /// The semantics flag reader of the test: every flag at its default (`+`: true).
+    thread_local! {
+        /// Flags a test turns on for its evaluating thread (others are at their defaults).
+        pub static ON: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// The semantics flag reader of the tests: every flag at its default (`+`: true), except the
+    /// ones the thread turned on.
     pub fn defaults(key: &str) -> Option<bool> {
+        if ON.with(|on| on.borrow().iter().any(|f| Some(*f) == key.get(1..))) {
+            return Some(true);
+        }
         key.strip_prefix('+')
             .map(|_| true)
             .or_else(|| key.strip_prefix('-').map(|_| false))
@@ -4973,6 +4987,20 @@ fn patch_0094_parameter_disabled_by_a_flag() {
             "{src}\n{t}"
         );
     }
+    // Review re-check 55, R1-4: the builtin's own type check of `dev_dependency` (another
+    // text, at the call's `(`) is Java's argument error, at the assignment's `=`. Oracle:
+    // `ext = use_extension("//fx:e.bzl", "e", dev_dependency = 1, isolate = True)` in
+    // MODULE.bazel, 2:5, with and without --experimental_isolated_extension_usages
+    // (`~/.cache/blaze/work/review-rechecks-55/out/bazel-m.txt`, case m4).
+    let t = traceback("ext = use_extension(\"//:e.bzl\", \"e\", dev_dependency = 1)\n");
+    assert_eq!(
+        traceback_frames(&t),
+        [
+            "File \"t.bzl\", line 1, column 5, in <toplevel>".to_owned(),
+            "Error in use_extension: in call to use_extension(), parameter 'dev_dependency' got value of type 'int', want 'bool'".to_owned()
+        ],
+        "{t}"
+    );
 }
 
 mod attr_field {
@@ -5072,5 +5100,456 @@ fn patch_0089_called_attribute_field() {
     assert_eq!(
         run("r = with_attr().name\n"),
         (Ok("\"b\"".to_owned()), vec![])
+    );
+}
+
+mod thread_interrupt {
+    use std::cell::RefCell;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    thread_local! {
+        /// The interrupt flag of the test's evaluating thread (each thread its own, so the
+        /// parallel tests of this binary are never interrupted).
+        pub static FLAG: RefCell<Arc<AtomicBool>> = RefCell::new(Arc::new(AtomicBool::new(false)));
+    }
+
+    /// The test's `Thread.interrupted()`: returns and clears this thread's flag.
+    pub fn interrupted() -> bool {
+        FLAG.with(|f| f.borrow().swap(false, Ordering::SeqCst))
+    }
+
+    pub fn source() -> Option<starlark::eval::JavaThreadInterrupt> {
+        Some(starlark::eval::JavaThreadInterrupt {
+            flag: FLAG.with(|f| Arc::clone(&f.borrow())),
+            interrupted,
+        })
+    }
+}
+
+/// Patch 0095: Java `StarlarkThread.checkInterrupt` (Eval.java:66 a function body, :142 a `for`
+/// iteration, :671 a call, :889 a comprehension clause). The thread's interrupt, set from another
+/// thread while a long loop runs, stops the evaluation with an interrupt (`Evaluation cancelled`,
+/// which blaze_starlark reads as Java's `InterruptedException`) and clears the status, as
+/// `Thread.interrupted()` does (review 2026-12-04-ports-55, F2.1).
+#[test]
+fn patch_0095_thread_interrupt_stops_the_evaluation() {
+    starlark::eval::register_java_thread_interrupt(thread_interrupt::source);
+    let run = |src: &'static str| {
+        std::thread::Builder::new()
+            .stack_size(1 << 30)
+            .spawn(move || {
+                let flag = thread_interrupt::FLAG.with(|f| f.borrow().clone());
+                let setter = std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                });
+                let globals = dialect::bazel_universe();
+                let ast =
+                    AstModule::parse("t.bzl", src.to_owned(), &dialect::bzl_dialect()).unwrap();
+                let start = std::time::Instant::now();
+                let r = Module::with_temp_heap(|module| {
+                    let mut e = Evaluator::new(&module);
+                    e.eval_module(ast, &globals)
+                        .map(|_| ())
+                        .map_err(|e| bare_message(&e))
+                });
+                setter.join().unwrap();
+                let cleared = !thread_interrupt::FLAG
+                    .with(|f| f.borrow().load(std::sync::atomic::Ordering::SeqCst));
+                (r, cleared, start.elapsed())
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    };
+    for src in [
+        // A `for` loop without calls (Eval.java:142).
+        "def g():\n    for i in range(1000000000):\n        pass\ng()\n",
+        // A comprehension at the top level (Eval.java:889).
+        "x = [i for i in range(1000000000) if i < 0]\n",
+        // Calls in a loop body, and a function's body (Eval.java:671, :66).
+        "def f(i):\n    return i\ndef g():\n    for i in range(1000000000):\n        f(i)\ng()\n",
+        // `len` and `type` compiled to instructions are calls too.
+        "def g():\n    for i in range(1000000000):\n        len(\"a\")\n        type(i)\ng()\n",
+    ] {
+        let (r, cleared, elapsed) = run(src);
+        assert_eq!(r, Err("Evaluation cancelled".to_owned()), "{src}");
+        assert!(cleared, "Thread.interrupted() clears the status: {src}");
+        assert!(
+            elapsed < std::time::Duration::from_secs(60),
+            "{src}: {elapsed:?}"
+        );
+    }
+}
+
+mod processors {
+    use allocative::Allocative;
+    use starlark::any::ProvidesStaticType;
+    use starlark::docs::{DocFunction, DocParam, DocParams, DocReturn};
+    use starlark::environment::GlobalsBuilder;
+    use starlark::eval::{Arguments, Evaluator};
+    use starlark::starlark_module;
+    use starlark::starlark_simple_value;
+    use starlark::typing::Ty;
+    use starlark::values::function::JavaArgumentProcessor;
+    use starlark::values::{Heap, NoSerialize, StarlarkValue, Trace, Value, starlark_value};
+
+    /// A host provider whose call is a Java `selfCall` (`TemplateVariableInfo(vars)`), with its
+    /// own (Blaze-like) texts for the errors it checks itself.
+    #[derive(Debug, ProvidesStaticType, NoSerialize, Allocative)]
+    pub struct SelfCallProvider;
+
+    impl std::fmt::Display for SelfCallProvider {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "<provider>")
+        }
+    }
+
+    starlark_simple_value!(SelfCallProvider);
+
+    #[starlark_value(type = "Provider")]
+    impl<'v> StarlarkValue<'v> for SelfCallProvider {
+        fn invoke(
+            &self,
+            _me: Value<'v>,
+            args: &Arguments<'v, '_>,
+            eval: &mut Evaluator<'v, '_, '_>,
+        ) -> starlark::Result<Value<'v>> {
+            let pos = args.positions(eval.heap())?.count();
+            if pos > 1 {
+                return Err(anyhow::anyhow!(
+                    "TemplateVariableInfo() accepts no more than 1 positional argument but got {pos}"
+                )
+                .into());
+            }
+            for (k, _) in args.names_map()? {
+                if k.as_str() != "vars" {
+                    return Err(anyhow::anyhow!(
+                        "TemplateVariableInfo() got unexpected keyword argument: {}",
+                        k.as_str()
+                    )
+                    .into());
+                }
+            }
+            Ok(Value::new_none())
+        }
+
+        fn java_argument_processor(&self, _me: Value<'v>) -> Option<JavaArgumentProcessor<'v>> {
+            Some(JavaArgumentProcessor::Builtin {
+                name: "TemplateVariableInfo".to_owned(),
+                receiver: Some("Provider".to_owned()),
+                docs: DocFunction {
+                    docs: None,
+                    params: DocParams {
+                        pos_or_named: vec![DocParam {
+                            name: "vars".to_owned(),
+                            docs: None,
+                            typ: Ty::any(),
+                            default_value: None,
+                        }],
+                        ..DocParams::default()
+                    },
+                    ret: DocReturn::default(),
+                },
+            })
+        }
+    }
+
+    /// A `provider()` without `init` (`RawArgumentProcessor`): a positional argument fails at
+    /// once.
+    #[derive(Debug, ProvidesStaticType, NoSerialize, Allocative)]
+    pub struct RawProvider;
+
+    impl std::fmt::Display for RawProvider {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "<provider P>")
+        }
+    }
+
+    starlark_simple_value!(RawProvider);
+
+    fn unexpected_positional() -> starlark::Error {
+        anyhow::anyhow!("P: unexpected positional arguments").into()
+    }
+
+    #[starlark_value(type = "provider")]
+    impl<'v> StarlarkValue<'v> for RawProvider {
+        fn invoke(
+            &self,
+            _me: Value<'v>,
+            args: &Arguments<'v, '_>,
+            eval: &mut Evaluator<'v, '_, '_>,
+        ) -> starlark::Result<Value<'v>> {
+            if args.positions(eval.heap())?.next().is_some() {
+                return Err(unexpected_positional());
+            }
+            Ok(Value::new_none())
+        }
+
+        fn java_argument_processor(&self, _me: Value<'v>) -> Option<JavaArgumentProcessor<'v>> {
+            Some(JavaArgumentProcessor::RejectPositional(Box::new(|_| {
+                unexpected_positional()
+            })))
+        }
+    }
+
+    /// A `provider()` with `init` (`ArgumentProcessorWithInit`): the call is `init`'s.
+    #[derive(Trace, Debug, ProvidesStaticType, NoSerialize, Allocative)]
+    pub struct InitProvider<'v> {
+        init: Value<'v>,
+    }
+
+    impl std::fmt::Display for InitProvider<'_> {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "<provider P>")
+        }
+    }
+
+    #[starlark_value(type = "provider")]
+    impl<'v> StarlarkValue<'v> for InitProvider<'v> {
+        fn invoke(
+            &self,
+            _me: Value<'v>,
+            args: &Arguments<'v, '_>,
+            eval: &mut Evaluator<'v, '_, '_>,
+        ) -> starlark::Result<Value<'v>> {
+            let pos: Vec<Value<'v>> = args.positions(eval.heap())?.collect();
+            let named: Vec<(String, Value<'v>)> = args
+                .names_map()?
+                .into_iter()
+                .map(|(k, v)| (k.as_str().to_owned(), v))
+                .collect();
+            let named: Vec<(&str, Value<'v>)> =
+                named.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+            eval.eval_function(self.init, &pos, &named)
+        }
+
+        fn java_argument_processor(&self, _me: Value<'v>) -> Option<JavaArgumentProcessor<'v>> {
+            Some(JavaArgumentProcessor::Delegate(self.init))
+        }
+    }
+
+    #[starlark_module]
+    pub fn globals(builder: &mut GlobalsBuilder) {
+        const TemplateVariableInfo: SelfCallProvider = SelfCallProvider;
+        const RawP: RawProvider = RawProvider;
+        fn with_init<'v>(init: Value<'v>, heap: Heap<'v>) -> anyhow::Result<Value<'v>> {
+            Ok(heap.alloc_complex_no_freeze(InitProvider { init }))
+        }
+    }
+}
+
+/// Patch 0096: a host callable that Java processes with its own `ArgumentProcessor` (review
+/// re-check 55, R1-1): a `selfCall` provider adds its arguments as a builtin does and gives
+/// Java's texts; `provider()` without `init` fails at its first positional argument; with
+/// `init`, the arguments go to `init`. Expected: the oracle (Bazel 9.3.2, re-check 55's cases
+/// n06, x02, x08, x10, `~/.cache/blaze/work/review-rechecks-55/out/bazel-{n,x2}.txt`): what is
+/// printed and the error's text.
+#[test]
+fn patch_0096_host_argument_processors() {
+    struct Collect(std::cell::RefCell<Vec<String>>);
+    impl starlark::PrintHandler for Collect {
+        fn println(&self, text: &str) -> starlark::Result<()> {
+            self.0.borrow_mut().push(text.to_owned());
+            Ok(())
+        }
+    }
+    let run = |src: &'static str| {
+        std::thread::Builder::new()
+            .stack_size(1 << 30)
+            .spawn(move || {
+                let (mut builder, _, _) = dialect::bazel_universe_builder();
+                processors::globals(&mut builder);
+                let globals = builder.build();
+                let src = format!("def pr(x):\n    print(\"pr\", x)\n    return x\n{src}");
+                let ast = AstModule::parse("t.bzl", src, &dialect::bzl_dialect()).unwrap();
+                let printed = Collect(Default::default());
+                let r = Module::with_temp_heap(|module| {
+                    let mut e = Evaluator::new(&module);
+                    e.set_print_handler(&printed);
+                    e.eval_module(ast, &globals)
+                        .map(|_| ())
+                        .map_err(|e| bare_message(&e))
+                });
+                (r, printed.0.into_inner())
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    };
+    let strs = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    // n06: the type of `vars` fails when it is added, before `bogus` is evaluated.
+    assert_eq!(
+        run("TemplateVariableInfo(pr(1), bogus = pr(2))\n"),
+        (
+            Err("in call to TemplateVariableInfo(), parameter 'vars' got value of type 'int', want 'dict'".to_owned()),
+            strs(&["pr 1"])
+        )
+    );
+    // x02: Java's text for the unexpected keyword (the call's own text replaced).
+    assert_eq!(
+        run("TemplateVariableInfo({}, bogus = 1)\n"),
+        (
+            Err("TemplateVariableInfo() got unexpected keyword argument 'bogus'".to_owned()),
+            vec![]
+        )
+    );
+    // x08: `provider()` without `init` fails at its positional argument.
+    assert_eq!(
+        run("RawP(pr(1), a = pr(2))\n"),
+        (
+            Err("P: unexpected positional arguments".to_owned()),
+            strs(&["pr 1"])
+        )
+    );
+    // x10: with `init`, `init`'s processor: `a` bound twice fails before `b` is evaluated.
+    assert_eq!(
+        run(
+            "def _init(a):\n    return {\"a\": a}\nP = with_init(_init)\nP(pr(1), a = pr(2), b = pr(3))\n"
+        ),
+        (
+            Err("_init() got multiple values for parameter 'a'".to_owned()),
+            strs(&["pr 1", "pr 2"])
+        )
+    );
+}
+
+mod attr_like {
+    use allocative::Allocative;
+    use starlark::any::ProvidesStaticType;
+    use starlark::environment::{GlobalsBuilder, Methods, MethodsBuilder, MethodsStatic};
+    use starlark::starlark_module;
+    use starlark::starlark_simple_value;
+    use starlark::values::{NoSerialize, StarlarkValue, Value, starlark_value};
+
+    /// A module like Bazel's `attr`: `label` reads `materializer = None` as "not given",
+    /// `label_list` checks the value in its body with its own text (as Blaze's attr module).
+    #[derive(Debug, ProvidesStaticType, NoSerialize, Allocative)]
+    pub struct Attr;
+
+    impl std::fmt::Display for Attr {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "<attr>")
+        }
+    }
+
+    starlark_simple_value!(Attr);
+
+    #[starlark_value(type = "attr")]
+    impl<'v> StarlarkValue<'v> for Attr {
+        fn get_methods() -> Option<&'static Methods> {
+            static RES: MethodsStatic = MethodsStatic::new("attr", methods);
+            Some(RES.methods())
+        }
+    }
+
+    #[starlark_module]
+    fn methods(builder: &mut MethodsBuilder) {
+        fn label<'v>(
+            this: &Attr,
+            #[starlark(require = named, default = starlark::values::none::NoneOr::None)]
+            materializer: starlark::values::none::NoneOr<Value<'v>>,
+        ) -> anyhow::Result<String> {
+            let _ = (this, materializer);
+            Ok("<attr.label>".to_owned())
+        }
+
+        fn label_list<'v>(
+            this: &Attr,
+            #[starlark(require = named)] materializer: Option<Value<'v>>,
+        ) -> anyhow::Result<String> {
+            let _ = this;
+            if let Some(m) = materializer {
+                if m.get_type() != "function" {
+                    anyhow::bail!(
+                        "Expected a function in 'materializer' parameter, got '{}'",
+                        m.get_type()
+                    );
+                }
+            }
+            Ok("<attr.label_list>".to_owned())
+        }
+    }
+
+    #[starlark_module]
+    pub fn globals(builder: &mut GlobalsBuilder) {
+        const attr: Attr = Attr;
+    }
+}
+
+/// Patch 0096 (review re-check 55, R1-2): with `--experimental_dormant_deps`, an explicit
+/// `materializer = None` is rejected as Java's `checkParamValue` rejects it (allowed types:
+/// function only), and the attr module's own check of `label_list(materializer = 1)` gives
+/// Java's text, at Java's location. Expected: the oracle (cases x01, x11, f09,
+/// `~/.cache/blaze/work/review-rechecks-55/out/bazel-{x2,f-on}.txt`).
+#[test]
+fn patch_0096_materializer_argument_types() {
+    starlark::values::register_java_semantics_flag(flag_params::defaults);
+    let traceback = |src: &'static str| {
+        std::thread::Builder::new()
+            .stack_size(1 << 30)
+            .spawn(move || {
+                flag_params::ON.with(|on| on.borrow_mut().push("experimental_dormant_deps"));
+                let (mut builder, _, _) = dialect::bazel_universe_builder();
+                attr_like::globals(&mut builder);
+                let globals = builder.build();
+                let ast =
+                    AstModule::parse("t.bzl", src.to_owned(), &dialect::bzl_dialect()).unwrap();
+                Module::with_temp_heap(|module| {
+                    let mut e = Evaluator::new(&module);
+                    match e.eval_module(ast, &globals) {
+                        Ok(_) => "ok".to_owned(),
+                        Err(err) => {
+                            blaze_starlark::error::EvalError::from_starlark(&err).to_string()
+                        }
+                    }
+                })
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    };
+    let none = "Error in label: in call to label(), parameter 'materializer' got value of type 'NoneType', want 'function'";
+    let int = "Error in label_list: in call to label_list(), parameter 'materializer' got value of type 'int', want 'function'";
+    for (src, at, error) in [
+        // x01: at the assignment's `=` (column 3).
+        (
+            "a = attr.label(materializer = None)\n",
+            "line 1, column 3",
+            none,
+        ),
+        (
+            "a = attr.label(**{\"materializer\": None})\n",
+            "line 1, column 3",
+            none,
+        ),
+        // x11: the call's `(`.
+        (
+            "attr.label_list(materializer = 1)\n",
+            "line 1, column 16",
+            int,
+        ),
+        // f09: through `**`, at the `(` of the call that ran last in the arguments.
+        (
+            "def pr(x):\n    return x\nattr.label_list(**pr({\"materializer\": 1}))\n",
+            "line 3, column 21",
+            int,
+        ),
+    ] {
+        let t = traceback(src);
+        assert_eq!(
+            traceback_frames(&t),
+            [
+                format!("File \"t.bzl\", {at}, in <toplevel>"),
+                error.to_owned()
+            ],
+            "{src}\n{t}"
+        );
+    }
+    // A function is accepted.
+    assert_eq!(
+        traceback("def m(ctx):\n    return []\na = attr.label(materializer = m)\n"),
+        "ok"
     );
 }

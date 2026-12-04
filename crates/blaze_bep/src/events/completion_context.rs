@@ -4,7 +4,6 @@ use std::collections::HashMap;
 
 use blaze_actions::Artifact;
 use blaze_exec::actions::file_artifact_value::FileArtifactValue;
-use blaze_util::unported;
 use blaze_vfs::Path;
 
 /// `CompletionContext.ArtifactReceiver`.
@@ -13,8 +12,8 @@ pub trait ArtifactReceiver {
     // Java: com/google/devtools/build/lib/actions/CompletionContext.java:116 CompletionContext.ArtifactReceiver.accept
     fn accept(&mut self, artifact: &Artifact, metadata: &FileArtifactValue);
 
-    /// `acceptFilesetMapping(Artifact fileset, FilesetOutputSymlink link)`. PORT: filesets are
-    /// not ported; a fileset artifact with `expand_filesets` fails loudly before reaching this.
+    /// `acceptFilesetMapping(Artifact fileset, FilesetOutputSymlink link)`. Never called: only
+    /// Google's unreleased fileset rule creates filesets (see `visit_artifacts`).
     // Java: com/google/devtools/build/lib/actions/CompletionContext.java:118 CompletionContext.ArtifactReceiver.acceptFilesetMapping
     fn accept_fileset_mapping(&mut self, fileset: &Artifact);
 }
@@ -127,9 +126,9 @@ impl CompletionContext {
             }
             if artifact.is_fileset() {
                 if self.expand_filesets {
-                    unported!(
-                        "CompletionContext.visitArtifacts (fileset expansion) (unreachable in Bazel: only the non-open-sourced fileset rule makes fileset artifacts, packages/OutputFile.java:123)"
-                    );
+                    // PORT: skipped, Google-internal: only the unreleased fileset rule creates
+                    // filesets (root's ruling, 2026-12-04; packages/OutputFile.java:123): each
+                    // FilesetOutputSymlink of the fileset goes to receiver.acceptFilesetMapping.
                 }
             } else if artifact.is_tree_artifact() {
                 let Some(children) = self.important_input_map.get_tree_children(artifact) else {

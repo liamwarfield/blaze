@@ -158,13 +158,13 @@ pub fn create_runfiles_artifact_value(
     sorted_inputs.sort_by(blaze_actions::Artifact::exec_path_comparator);
     for input in &sorted_inputs {
         let input_ref = artifact_input(input);
-        if input.is_fileset() {
-            blaze_util::unported!(
-                "RunfilesTreeAction.createRunfilesArtifactValue (unreachable in Bazel: only the non-open-sourced fileset rule makes fileset artifacts, packages/OutputFile.java:123)",
-                "fileset {} in a runfiles tree (FilesetOutputTree)",
-                input
-            );
-        } else if input.is_tree_artifact() {
+        // PORT: Java first takes a fileset input (input.isFileset(): its FilesetOutputTree): dead
+        // at the pin (decisions.md 2026-12-04 01:36, fileset sites): a fileset artifact comes
+        // only from RuleContext.java:668 for an output of kind FILESET, which only
+        // RuleClass.Builder.setOutputFileKind sets, and nothing in the source at the pin
+        // calls it (packages/OutputFile.java:123: "only supported for a non-open-sourced
+        // fileset rule").
+        if input.is_tree_artifact() {
             // ImmutableList.Builder.add: a null element is a NullPointerException.
             let tree_value = input_metadata_provider
                 .get_tree_metadata(&input_ref)

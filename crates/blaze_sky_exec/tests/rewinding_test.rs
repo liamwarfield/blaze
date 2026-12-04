@@ -2173,7 +2173,6 @@ fn tree_artifact_rewound_one_file_lost() {
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:257 RewindingTest.actionTemplateExpansionRewound_notConcurrentWithTreeConsumers
 #[test]
-#[ignore = "ctx.actions.map_directory stops at unported!(StarlarkActionFactory.mapDirectory) in blaze_analysis (ported case kept for when it lands)"]
 fn action_template_expansion_rewound_not_concurrent_with_tree_consumers() {
     use std::sync::atomic::{AtomicI64, Ordering};
     let worker = Worker::start();
@@ -2285,7 +2284,6 @@ fn action_template_expansion_rewound_not_concurrent_with_tree_consumers() {
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:262 RewindingTest.actionTemplateExpansionRewound_siblingActionsReExecuteConcurrently
 #[test]
-#[ignore = "ctx.actions.map_directory stops at unported!(StarlarkActionFactory.mapDirectory) in blaze_analysis (ported case kept for when it lands)"]
 fn action_template_expansion_rewound_sibling_actions_re_execute_concurrently() {
     let worker = Worker::start();
     for_each_parameter_combination(&worker, |t| {

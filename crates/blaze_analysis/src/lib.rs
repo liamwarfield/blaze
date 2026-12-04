@@ -85,7 +85,6 @@ pub mod toolchains;
 // PORT: skipped, private constructors of static-only classes: Util.<init>, AnalysisUtils.<init>
 // PORT: skipped, serialization (remote analysis caching is not ported): DormantDependency.Codec.getEncodedClass, DormantDependency.Codec.serialize, DormantDependency.Codec.deserialize
 // PORT: skipped, test-only: CommandHelper.setMaxCommandLengthForTesting
-// PORT: skipped, windows only: CommandHelper.buildWindowsBatchCommandConstructor, CommandHelper.buildWindowsPowershellCommandConstructor
 // PORT: skipped, no caller at the pin: Allowlist.hasAllowlist
 // PORT: skipped, private constructor of a static-only class: Allowlist.<init>
 // PORT: skipped, private constructor of a static-only class: StarlarkRuleConfiguredTargetUtil.<init>

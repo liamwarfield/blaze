@@ -10,7 +10,6 @@ use blaze_vfs::{DirentType, Path, PathFragment, Symlinks};
 
 use crate::actions::ExecException;
 use crate::actions::FilesetOutputSymlink;
-use crate::actions::action_adapters::as_blaze_artifact;
 use crate::analysis::actions::environmental_exec_exception;
 use crate::analysis::actions::file_system_utils;
 
@@ -213,15 +212,15 @@ impl SymlinkTreeHelper {
         let root = PathFragment::create(workspace_name);
         let mut symlinks = BTreeMap::new();
         for symlink in links {
-            // symlink.target().getPath().asFragment()
-            let target = match as_blaze_artifact(&symlink.target) {
-                Some(a) => a.get_path().as_fragment().clone(),
-                None => blaze_util::unported!(
-                    "SymlinkTreeHelper.processFilesetLinks (unreachable in Bazel: only the non-open-sourced fileset rule makes fileset artifacts, packages/OutputFile.java:123)",
-                    "fileset target {} is not a blaze_actions Artifact",
-                    symlink.target.0.get_exec_path()
-                ),
-            };
+            // symlink.target().getPath().asFragment(): Java types `target` as an Artifact.
+            let target = symlink
+                .target
+                .0
+                .as_artifact()
+                .expect("FilesetOutputSymlink.target is an Artifact")
+                .get_path()
+                .as_fragment()
+                .clone();
             let name = root.get_relative(&symlink.name);
             // ImmutableMap.Builder.buildOrThrow: duplicate keys throw.
             blaze_util::check_argument!(

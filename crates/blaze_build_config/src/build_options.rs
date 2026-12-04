@@ -219,11 +219,12 @@ impl FromIterator<StarlarkOptionValue> for StarlarkOptionList {
 pub enum StarlarkOptionValue {
     /// `java.lang.Boolean`.
     Bool(bool),
-    /// `StarlarkInt`.
-    ///
-    /// PORT: Java's `StarlarkInt` is unbounded; values beyond 64 bits are not representable here
-    /// and their producers fail loudly (`unported!("StarlarkInt.parse")`).
+    /// `StarlarkInt` in the signed 64-bit range (`StarlarkInt.Int32`, `StarlarkInt.Int64`).
     Int(i64),
+    /// `StarlarkInt.Big`: a `StarlarkInt` outside the signed 64-bit range (`StarlarkInt.of`
+    /// never makes a `Big` for a value that fits, so a value is in exactly one of `Int` and
+    /// `BigInt`). Make it with [`StarlarkOptionValue::of_starlark_int`].
+    BigInt(num_bigint::BigInt),
     /// `java.lang.String`.
     Str(String),
     /// `Label` (`toString()` is the canonical form).
@@ -312,11 +313,22 @@ impl StarlarkOptionValue {
         ))
     }
 
+    /// `StarlarkInt.of(BigInteger)`: an `Int` when the value fits in 64 bits, else a `BigInt`.
+    // Java: net/starlark/java/eval/StarlarkInt.java:77 StarlarkInt.of
+    pub fn of_starlark_int(value: num_bigint::BigInt) -> StarlarkOptionValue {
+        match i64::try_from(&value) {
+            Ok(i) => StarlarkOptionValue::Int(i),
+            Err(_) => StarlarkOptionValue::BigInt(value),
+        }
+    }
+
     /// Java `String.valueOf(value)` (`value.toString()`).
     pub fn java_to_string(&self) -> String {
         match self {
             StarlarkOptionValue::Bool(b) => b.to_string(),
             StarlarkOptionValue::Int(i) => i.to_string(),
+            // Java: net/starlark/java/eval/StarlarkInt.java:324 StarlarkInt.toString
+            StarlarkOptionValue::BigInt(i) => i.to_string(),
             StarlarkOptionValue::Str(s) => s.clone(),
             StarlarkOptionValue::Label(l) => l.to_string(),
             StarlarkOptionValue::FeatureFlag(v) => v.to_string(),
@@ -344,6 +356,7 @@ impl StarlarkOptionValue {
         match self {
             StarlarkOptionValue::Bool(b) => if *b { "True" } else { "False" }.to_string(),
             StarlarkOptionValue::Int(i) => i.to_string(),
+            StarlarkOptionValue::BigInt(i) => i.to_string(),
             StarlarkOptionValue::Str(s) => blaze_starlark::printer::quote(s),
             // Java: com/google/devtools/build/lib/cmdline/Label.java:718 Label.repr
             StarlarkOptionValue::Label(l) => format!(
@@ -397,6 +410,7 @@ impl StarlarkOptionValue {
         match (self, other) {
             (StarlarkOptionValue::Bool(a), StarlarkOptionValue::Bool(b)) => a == b,
             (StarlarkOptionValue::Int(a), StarlarkOptionValue::Int(b)) => a == b,
+            (StarlarkOptionValue::BigInt(a), StarlarkOptionValue::BigInt(b)) => a == b,
             (StarlarkOptionValue::Str(a), StarlarkOptionValue::Str(b)) => a == b,
             (StarlarkOptionValue::Label(a), StarlarkOptionValue::Label(b)) => a == b,
             (StarlarkOptionValue::FeatureFlag(a), StarlarkOptionValue::FeatureFlag(b)) => a == b,

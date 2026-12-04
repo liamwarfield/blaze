@@ -1421,7 +1421,7 @@ impl BzlLoadFunction {
             &main_repo_mapping,
             env.listener(),
             repo_mapping_recorder,
-        ) {
+        )? {
             Ok(r) => r,
             Err(e) => return Ok(Err(e)),
         };
@@ -1638,12 +1638,15 @@ impl BzlLoadFunction {
         skyframe_event_handler: &dyn ExtendedEventHandler,
         repo_mapping_recorder: LabelSimpleRepoMappingRecorder,
     ) -> Result<
-        (
-            FrozenModule,
-            BzlInitThreadContext,
-            LabelSimpleRepoMappingRecorder,
-        ),
-        BzlLoadFailedException,
+        Result<
+            (
+                FrozenModule,
+                BzlInitThreadContext,
+                LabelSimpleRepoMappingRecorder,
+            ),
+            BzlLoadFailedException,
+        >,
+        blaze_skyframe::Interrupted,
     > {
         let label = key.get_label();
         // PORT: natives find the module of the innermost Starlark function through the module's
@@ -1681,6 +1684,12 @@ impl BzlLoadFunction {
         starlark_util::replay_starlark_events_on(skyframe_event_handler, events.take());
         let module = match result {
             Ok(m) => Some(m),
+            // An interrupt (InterruptedException) is not an EvalException: Java lets it through
+            // BzlLoadFunction without an event.
+            // Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:1375 BzlLoadFunction.executeBzlFile
+            Err(ex) if ex.kind == EvalErrorKind::Cancelled => {
+                return Err(blaze_skyframe::Interrupted);
+            }
             Err(ex) => {
                 if let EvalErrorKind::Syntax(errors) = &ex.kind {
                     // Static errors are found before execution (above, by resolve); a syntax
@@ -1694,7 +1703,7 @@ impl BzlLoadFunction {
             }
         };
         if saw_starlark_error {
-            return Err(execution_failed(label));
+            return Ok(Err(execution_failed(label)));
         }
         let module = module.expect("no error");
         // PORT: keep-alive for `@_builtins` modules only (decision D7, amended 2026-11-26).
@@ -1717,6 +1726,6 @@ impl BzlLoadFunction {
         let repo_mapping_recorder = thread_context
             .take_simple_repo_mapping_recorder()
             .expect("the .bzl thread's repo mapping recorder");
-        Ok((module, context, repo_mapping_recorder))
+        Ok(Ok((module, context, repo_mapping_recorder)))
     }
 }

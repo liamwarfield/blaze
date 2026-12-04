@@ -104,7 +104,12 @@ pub fn execute(
         reporter.handle(&Event::progress("Loading complete."));
         // env.getReporter().post(new NoAnalyzeEvent()): posted by the caller through
         // `BuildEventHooks::no_analyze` (the event is blaze_bep's), right after this returns.
-        // PORT: skipped, logger.atInfo() ("No analysis requested, so finished").
+        // Java: com/google/devtools/build/lib/buildtool/AnalysisAndExecutionPhaseRunner.java:148 AnalysisAndExecutionPhaseRunner.execute
+        blaze_util::server_logger::info(
+            "com.google.devtools.build.lib.buildtool.AnalysisAndExecutionPhaseRunner",
+            "execute",
+            "No analysis requested, so finished",
+        );
         if let Some(failure_detail) =
             build_view::create_analysis_failure_detail(loading_result, None)
         {

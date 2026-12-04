@@ -255,6 +255,11 @@ impl<P: InputMetadataProvider>
     fn get_event_handler(&self) -> &dyn blaze_events::ExtendedEventHandler {
         &self.events
     }
+
+    /// Java's `ArtifactPathResolver.IDENTITY`: the artifact's own path.
+    fn get_input_path(&self, input: &Artifact) -> blaze_vfs::Path {
+        input.get_path()
+    }
 }
 
 impl InputMetadataProvider for FakeActionInputFileCache {

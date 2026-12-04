@@ -802,6 +802,7 @@ fn create_ssl_context(
 fn new_unix_netty_channel_builder(target: &str) -> std::path::PathBuf {
     // new DomainSocketAddress(target.replaceFirst("^unix:", "")). Epoll is available on Linux,
     // so "Unix domain sockets are unsupported on this platform" is never thrown.
+    // PORT: skipped, the connections run on the shared tokio runtime, whose reactor is epoll on Linux (Java's EpollEventLoopGroup; KQueue is macOS-only, and the IOException is never thrown on Linux): GoogleAuthUtils.getEventLoopGroup
     std::path::PathBuf::from(target.strip_prefix("unix:").unwrap_or(target))
 }
 
@@ -926,7 +927,7 @@ impl CallCredentials for GoogleAuthLibraryCallCredentials {
     }
 }
 
-// PORT: skipped, no caller at the pin (GoogleAuthUtils.java:262 newGoogleCallCredentials; ruled 2026-12-04)
+// PORT: skipped, no caller at the pin (ruled 2026-12-04): GoogleAuthUtils.newGoogleCallCredentials
 
 /// Create a new [`CallCredentialsProvider`] object from [`Credentials`] or return
 /// [`NO_CREDENTIALS`] if it is `None`.

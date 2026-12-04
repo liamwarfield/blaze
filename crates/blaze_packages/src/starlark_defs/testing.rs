@@ -49,6 +49,7 @@ pub const fn execution_info() -> BuiltinProvider {
         constructor: BuiltinConstructor::Unported(
             "ExecutionInfo.ExecutionInfoProvider.constructor",
         ),
+        self_call: Some(crate::starlark_defs::builtin_providers::EXECUTION_INFO_SELF_CALL),
     })
 }
 

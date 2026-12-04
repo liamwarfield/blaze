@@ -85,6 +85,16 @@ pub struct RemoteHooks {
     /// the module's gRPC channels. `None`: the module's own (`GoogleAuthUtils.newChannel`).
     // Java: com/google/devtools/build/lib/remote/RemoteModule.java:1428 RemoteModule.setChannelFactory
     pub channel_factory: Option<Arc<dyn ChannelFactory>>,
+    /// Test seam: the answer of `Mockito.doAnswer(...).when(remoteExecutionService)
+    /// .uploadOutputs(any(), any(), any(), any())` (`RemoteSpawnCacheTest`), which receives
+    /// `onUploadComplete` and uploads nothing. `None`: the real method.
+    pub upload_outputs_answer: Option<Arc<dyn Fn(Box<dyn FnOnce() + Send>) + Send + Sync>>,
+    /// Test seam: an answer of `Mockito.doAnswer(...).when(remoteExecutionService)
+    /// .waitForAndReuseOutputs(any(), any())` that ends in `invocation.callRealMethod()`: it runs
+    /// first, with the action's spawn. `None`: the real method only.
+    #[allow(clippy::type_complexity)]
+    pub before_wait_for_and_reuse_outputs:
+        Option<Arc<dyn Fn(&dyn blaze_exec::actions::Spawn) + Send + Sync>>,
 }
 
 /// A factory interface for creating a managed channel.

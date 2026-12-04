@@ -315,6 +315,25 @@ impl CppIncludeScanningContext for CppIncludeScanningContextImpl {
             action.get_grep_includes(),
         ) {
             Ok(()) => {}
+            // LegacyIncludeScanner.processAsync: `catch (MissingDepExecException e)`, a Skyframe
+            // restart (the input metadata provider's `MissingDepExecException`, carried as an
+            // `io::Error`): ignored when `env.valuesMissing()`; otherwise "Missing dep without
+            // skyframe request". findAdditionalInputs then returns null.
+            // Java: com/google/devtools/build/lib/includescanning/LegacyIncludeScanner.java:619 LegacyIncludeScanner.processAsync
+            Err(IncludeScanningError::Io(e))
+                if e.get_ref()
+                    .and_then(|inner| inner.downcast_ref::<ExecException>())
+                    .is_some_and(|inner| matches!(inner, ExecException::MissingDep)) =>
+            {
+                let mut values_missing = false;
+                action_execution_context.with_environment_for_discovering_inputs(&mut |env| {
+                    values_missing = env.values_missing();
+                });
+                if !values_missing {
+                    panic!("IllegalStateException: Missing dep without skyframe request: {e}");
+                }
+                return Ok(None);
+            }
             Err(IncludeScanningError::Io(e)) => {
                 return Err(ExecException::Environmental(
                     EnvironmentalExecException::with_cause(
@@ -327,6 +346,21 @@ impl CppIncludeScanningContext for CppIncludeScanningContextImpl {
                 ));
             }
             Err(IncludeScanningError::Exec(e)) => return Err(e),
+            // Java: com/google/devtools/build/lib/includescanning/CppIncludeScanningContextImpl.java:126 CppIncludeScanningContextImpl.findAdditionalInputs
+            Err(IncludeScanningError::NoSuchPackage(message)) => {
+                return Err(ExecException::Environmental(
+                    EnvironmentalExecException::with_cause(
+                        &message,
+                        create_failure_detail(
+                            &format!("Error for BUILD file during include scanning: {message}"),
+                            failure_details::include_scanning::Code::PackageLoadFailure,
+                        ),
+                    ),
+                ));
+            }
+            // processAsync returned because env.valuesMissing(): findAdditionalInputs returns
+            // null.
+            Err(IncludeScanningError::ValuesMissing) => return Ok(None),
             // InterruptedException propagates out of findAdditionalInputs; like Java's, its
             // message is not reported.
             Err(IncludeScanningError::Interrupted(_message)) => {

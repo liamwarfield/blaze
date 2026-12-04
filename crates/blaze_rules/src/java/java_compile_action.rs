@@ -216,6 +216,9 @@ pub struct JavaCompileAction {
     executable_line: CommandLineRef,
     flag_line: CommandLineRef,
     extra_command_line_args: Vec<CommandLineRef>,
+    /// The command lines of `extra_args` built after the rule's module is frozen (see
+    /// `JavaCompilationHelper::set_extra_args`); they follow `extra_command_line_args`.
+    deferred_extra_command_line_args: std::sync::OnceLock<Vec<CommandLineRef>>,
     configuration: Arc<BuildConfigurationValue>,
     progress_message: ProgressMessage,
 
@@ -361,6 +364,7 @@ impl JavaCompileAction {
             executable_line,
             flag_line,
             extra_command_line_args,
+            deferred_extra_command_line_args: std::sync::OnceLock::new(),
             configuration,
             progress_message,
             direct_jars,
@@ -407,6 +411,28 @@ impl JavaCompileAction {
         self.output_deps_proto.as_ref()
     }
 
+    /// Sets the command lines of `extra_args`, built after the rule's module is frozen (see
+    /// `JavaCompilationHelper::create_compile_action`). The builder may run twice (the
+    /// `created_actions()` view, then the registration); both build the same `Args`, and the
+    /// first command lines are kept.
+    pub(crate) fn set_deferred_extra_command_line_args(
+        &self,
+        extra_command_line_args: Vec<CommandLineRef>,
+    ) {
+        let _ = self
+            .deferred_extra_command_line_args
+            .set(extra_command_line_args);
+    }
+
+    /// Java's `extraCommandLineArgs`: those given at construction, then the deferred ones.
+    fn all_extra_command_line_args(&self) -> Vec<CommandLineRef> {
+        let mut all = self.extra_command_line_args.clone();
+        if let Some(deferred) = self.deferred_extra_command_line_args.get() {
+            all.extend(deferred.iter().cloned());
+        }
+        all
+    }
+
     // Java: com/google/devtools/build/lib/rules/java/JavaCompileAction.java:648 JavaCompileAction.getCommandLines
     pub fn get_command_lines(&self) -> CommandLines {
         let mut builder = CommandLines::builder();
@@ -417,7 +443,7 @@ impl JavaCompileAction {
                 self.get_full_classpath_line(),
                 Some(param_file_info()),
             );
-        for extra_command_line in &self.extra_command_line_args {
+        for extra_command_line in &self.all_extra_command_line_args() {
             builder.add_command_line_with_param_file(
                 extra_command_line.clone(),
                 Some(param_file_info()),
@@ -608,7 +634,7 @@ impl JavaCompileAction {
                 Arc::new(classpath_line.build()),
                 Some(param_file_info()),
             );
-        for extra_command_line in &self.extra_command_line_args {
+        for extra_command_line in &self.all_extra_command_line_args() {
             command_lines_builder.add_command_line_with_param_file(
                 extra_command_line.clone(),
                 Some(param_file_info()),
@@ -938,7 +964,7 @@ impl Action for JavaCompileAction {
         command_lines_builder
             .add_command_line(self.flag_line.clone())
             .add_command_line(self.get_full_classpath_line());
-        for extra_command_line in &self.extra_command_line_args {
+        for extra_command_line in &self.all_extra_command_line_args() {
             command_lines_builder.add_command_line(extra_command_line.clone());
         }
         let command_lines_without_executable = command_lines_builder.build();
@@ -992,7 +1018,7 @@ impl Action for JavaCompileAction {
             effective_output_paths_mode,
             fp,
         )?;
-        for extra_command_line in &self.extra_command_line_args {
+        for extra_command_line in &self.all_extra_command_line_args() {
             extra_command_line.add_to_fingerprint(
                 action_key_context,
                 input_metadata_provider,

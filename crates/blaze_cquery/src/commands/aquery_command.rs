@@ -102,9 +102,8 @@ pub fn exec(env: &PostAnalysisCommandEnvironment<'_>) -> DetailedExitCode {
         .options
         .get_options::<AqueryOptions>()
         .expect("AqueryOptions");
-    // PORT: skipped, incremental: QueryCommandUtils.resetDeserializedKeysFromRemoteAnalysisCache
-    // deletes the values a previous command of the server deserialized from the remote analysis
-    // cache.
+    // Java: com/google/devtools/build/lib/runtime/commands/AqueryCommand.java:84 AqueryCommand.exec
+    super::reset_deserialized_keys_from_remote_analysis_cache(env.skyframe_executor);
     let query_current_skyframe_state = aquery_options.query_current_skyframe_state;
 
     let main_repo_target_parser = match main_repo_target_parser(env) {

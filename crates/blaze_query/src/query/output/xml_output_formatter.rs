@@ -462,15 +462,78 @@ fn scalar_to_string(value: &AttrValue) -> String {
             blaze_packages::types::TriState::Auto => "AUTO",
         }
         .to_owned(),
-        // Not reached: the XML output prints only public attributes, whose possible values are
-        // data (PossibleAttributeValues resolves selects and computed defaults); late-bound and
+        // The XML output prints only public attributes, whose possible values are data
+        // (PossibleAttributeValues resolves selects and computed defaults); late-bound and
         // materializer defaults belong to private attributes (oracle and Blaze print the same
         // `query --output=xml --xml:default_values` of cc_binary, cc_library, genrule,
-        // filegroup and a Starlark rule with a late-bound default, 2026-12-02).
-        other => blaze_util::unported!(
-            "XmlOutputFormatter.createValueElement",
-            "toString of {other:?}"
-        ),
+        // filegroup and a Starlark rule with a late-bound default, 2026-12-02). The other
+        // values' `toString()` all the same:
+        // StarlarkInt.toString: the decimal digits.
+        AttrValue::WideInt(i) => i.to_string(),
+        // BuildType.SelectorList.toString: Starlark.repr(this).
+        // Java: com/google/devtools/build/lib/packages/BuildType.java:642 BuildType.SelectorList.toString
+        AttrValue::SelectorList(_) => starlark::values::Heap::temp(|heap| {
+            blaze_packages::attribute::Attribute::value_to_starlark(Some(value), heap).to_repr()
+        }),
+        // Object.toString (no override): the class name and the identity hash.
+        AttrValue::ComputedDefault(computed_default) => {
+            let class_name = match computed_default.kind() {
+                blaze_packages::attribute::ComputedDefaultKind::Starlark(_) => {
+                    "com.google.devtools.build.lib.packages.Attribute$StarlarkComputedDefault"
+                }
+                blaze_packages::attribute::ComputedDefaultKind::Native(_) => {
+                    let java_class_name = computed_default.java_class_name();
+                    blaze_util::check_state!(
+                        java_class_name.is_some(),
+                        "native ComputedDefault without its Java class name"
+                    );
+                    java_class_name.expect("checked above")
+                }
+            };
+            super::build_output_formatter::java_object_to_string(class_name, computed_default)
+        }
+        AttrValue::LateBound(late_bound) => {
+            let java_class_name = late_bound.java_class_name();
+            blaze_util::check_state!(
+                java_class_name.is_some(),
+                "LateBoundDefault without its Java class name"
+            );
+            super::build_output_formatter::java_object_to_string(
+                java_class_name.expect("checked above"),
+                late_bound,
+            )
+        }
+        AttrValue::StarlarkComputedDefaultTemplate(template) => {
+            super::build_output_formatter::java_object_to_string(
+                "com.google.devtools.build.lib.packages.Attribute$StarlarkComputedDefaultTemplate",
+                template,
+            )
+        }
+        AttrValue::Materializer(materializer) => {
+            super::build_output_formatter::java_object_to_string(
+                "com.google.devtools.build.lib.packages.MaterializingDefault",
+                materializer,
+            )
+        }
+        AttrValue::StarlarkObject(allowed) => {
+            // PORT: Blaze keeps an element of `values = [...]` in the AttrValue enum; it is never
+            // an attribute's value (`AttrValue::StarlarkObject`), so no attribute reaches this.
+            // Its `toString()` was taken at the `attr.*` call when the class has one.
+            let java_to_string = allowed.java_to_string.clone();
+            blaze_util::check_state!(
+                java_to_string.is_some(),
+                "an allowed value without a toString of its own is not an attribute's value"
+            );
+            java_to_string.expect("checked above")
+        }
+        // PORT: this is the branch of the scalar types (Java's "INTEGER STRING LABEL OUTPUT"
+        // else-branch); the list, dict and license types take the branches above, and a
+        // value's variant follows its attribute's type (Type.convert), so no collection
+        // reaches it.
+        other => {
+            blaze_util::check_state!(false, "a collection value {other:?} of a scalar type");
+            unreachable!()
+        }
     }
 }
 

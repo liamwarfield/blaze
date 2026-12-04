@@ -49,6 +49,48 @@ pub fn depends_on_build_id(action: &ActionRef) -> bool {
     action.is_volatile()
 }
 
+/// `logger.atInfo().atMostEvery(5, MINUTES)` of `canBeSharedLogForPotentialFalsePositives`.
+static SHARED_TREE_ARTIFACT_INPUT_LOG_RATE: blaze_util::rate_limit::RateLimitPeriod =
+    blaze_util::rate_limit::RateLimitPeriod::new(5, blaze_util::rate_limit::TimeUnit::MINUTES);
+
+/// Checks whether provided actions are equivalent and adds a log line in case we may be overly
+/// permissive in the result. Returned result is the same as for [`can_be_shared`].
+///
+/// TODO(b/160181927): Remove the logging once we move shared actions detection to execution
+/// phase.
+// Java: com/google/devtools/build/lib/actions/Actions.java:125 Actions.canBeSharedLogForPotentialFalsePositives
+pub fn can_be_shared_log_for_potential_false_positives(
+    action_key_context: &ActionKeyContext,
+    action_a: &ActionRef,
+    action_b: &ActionRef,
+) -> Result<bool, blaze_collect::command_line_item::InterruptedException> {
+    if !can_be_shared(action_key_context, action_a, action_b)? {
+        return Ok(false);
+    }
+    let tree_artifact_input = action_a
+        .get_mandatory_inputs()
+        .to_list()
+        .iter()
+        .find(|a| a.is_tree_artifact())
+        .cloned();
+    if let Some(tree_artifact) = tree_artifact_input
+        && let Some(skipped) = SHARED_TREE_ARTIFACT_INPUT_LOG_RATE.check(std::time::Instant::now())
+    {
+        blaze_util::server_logger::info(
+            "com.google.devtools.build.lib.actions.Actions",
+            "canBeSharedLogForPotentialFalsePositives",
+            &format!(
+                "Shared action: {} has a tree artifact input: {} -- shared actions detection is \
+                 overly permissive in this case and may allow sharing of different actions{}",
+                action_a.to_string_java(),
+                tree_artifact,
+                SHARED_TREE_ARTIFACT_INPUT_LOG_RATE.log_context(skipped)
+            ),
+        );
+    }
+    Ok(true)
+}
+
 /// Checks if two actions are equivalent. This method exists to support sharing actions between
 /// configured targets for cases where there is no canonical target that could own the action.
 // Java: com/google/devtools/build/lib/actions/Actions.java:85 Actions.canBeShared
@@ -93,8 +135,6 @@ fn artifacts_equal_without_owner(collection1: &[Artifact], collection2: &[Artifa
         .all(|(a1, a2)| a1.equals_without_owner(a2))
 }
 
-/// PORT: skipped, logging: Java calls `canBeSharedLogForPotentialFalsePositives`, which is
-/// `canBeShared` plus a rate-limited log line for shared actions with tree artifact inputs.
 // Java: com/google/devtools/build/lib/actions/Actions.java:200 Actions.verifyGeneratingActionKeys
 fn verify_generating_action_keys(
     output: &Artifact,
@@ -115,7 +155,7 @@ fn verify_generating_action_keys(
     let other_index = other_key.get_action_index() as usize;
     if action_index != other_index
         && (!allow_shared_action
-            || !can_be_shared(
+            || !can_be_shared_log_for_potential_false_positives(
                 action_key_context,
                 &actions[action_index],
                 &actions[other_index],

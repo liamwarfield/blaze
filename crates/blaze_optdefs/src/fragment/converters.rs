@@ -58,19 +58,82 @@ option_field_type!(
 /// `Map<String, Label>` with nullable values in insertion order (an unmodifiable
 /// `LinkedHashMap`), the value of [`LabelMapConverter`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
-pub struct LabelMap(pub Vec<(String, Option<Label>)>);
+pub struct LabelMap(pub Vec<(LabelMapKey, LabelMapValue)>);
+
+/// A key of a [`LabelMap`] entry: a `String`, or, as Java's erased generic types allow, an object
+/// of another class a Starlark transition stored (see [`LabelMapValue`]). Java fails with a
+/// `ClassCastException` only where such a key is cast to `String`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum LabelMapKey {
+    String(String),
+    Erased(ErasedJavaObject),
+}
+
+impl LabelMapKey {
+    /// `Object.toString()`.
+    pub fn java_to_string(&self) -> &str {
+        match self {
+            LabelMapKey::String(s) => s,
+            LabelMapKey::Erased(o) => &o.java_to_string,
+        }
+    }
+}
+
+/// A value of a [`LabelMap`] entry: a `Label` or `null`, or, as Java's erased generic types
+/// allow, an object of another class that a Starlark transition stored
+/// (`FunctionTransitionUtil.applyTransition` keeps `ImmutableMap.copyOf(dict)` for a Map-typed
+/// option without checking its entries). Java fails with a `ClassCastException` only where such
+/// a value is cast to `Label`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum LabelMapValue {
+    Label(Option<Label>),
+    Erased(ErasedJavaObject),
+}
+
+/// An object of a Java class other than the collection's declared element type: its class
+/// (`getClass().getName()`, for the `ClassCastException`) and its `toString()`. Two are equal
+/// when both are (the classes stored this way compare by value: `String`, `StarlarkInt`).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ErasedJavaObject {
+    pub java_class: String,
+    pub java_to_string: String,
+}
+
+impl LabelMapValue {
+    /// `Object.toString()`, `"null"` for `null` (as `AbstractMap.toString` and `String.format`
+    /// print it).
+    pub fn java_to_string(&self) -> String {
+        match self {
+            LabelMapValue::Label(Some(l)) => l.to_string(),
+            LabelMapValue::Label(None) => "null".to_owned(),
+            LabelMapValue::Erased(o) => o.java_to_string.clone(),
+        }
+    }
+}
 
 impl LabelMap {
-    /// `Map.get`.
+    /// `Map.get` read as a `Label` (the caller's cast; an erased value is that cast's
+    /// `ClassCastException`).
     pub fn get(&self, key: &str) -> Option<&Label> {
-        self.0
+        // A `String` equals only a `String` key.
+        let entry = self
+            .0
             .iter()
-            .find(|(k, _)| k == key)
-            .and_then(|(_, v)| v.as_ref())
+            .find(|(k, _)| matches!(k, LabelMapKey::String(k) if k == key));
+        match entry.map(|(_, v)| v)? {
+            LabelMapValue::Label(l) => l.as_ref(),
+            LabelMapValue::Erased(o) => panic!(
+                "ClassCastException: class {} cannot be cast to class \
+                 com.google.devtools.build.lib.cmdline.Label",
+                o.java_class
+            ),
+        }
     }
     /// `Map.containsKey`.
     pub fn contains_key(&self, key: &str) -> bool {
-        self.0.iter().any(|(k, _)| k == key)
+        self.0
+            .iter()
+            .any(|(k, _)| matches!(k, LabelMapKey::String(k) if k == key))
     }
 }
 
@@ -82,12 +145,9 @@ impl OptionScalar for LabelMap {
             if i > 0 {
                 s.push_str(", ");
             }
-            s.push_str(k);
+            s.push_str(k.java_to_string());
             s.push('=');
-            match v {
-                Some(l) => s.push_str(&l.to_string()),
-                None => s.push_str("null"),
-            }
+            s.push_str(&v.java_to_string());
         }
         s.push('}');
         s
@@ -273,7 +333,7 @@ impl LabelMapConverter {
         conversion_context: Option<&ConversionContext>,
     ) -> Result<LabelMap, OptionsParsingException> {
         // Use LinkedHashMap so we can report duplicate keys more easily while preserving order
-        let mut result: Vec<(String, Option<Label>)> = Vec::new();
+        let mut result: Vec<(LabelMapKey, LabelMapValue)> = Vec::new();
         // Splitter.on(",").omitEmptyStrings().trimResults(): trimming happens before the
         // emptiness check.
         for entry in input.split(',').map(java_trim).filter(|s| !s.is_empty()) {
@@ -294,13 +354,16 @@ impl LabelMapConverter {
                     };
                 }
             }
-            if result.iter().any(|(k, _)| *k == key) {
+            if result
+                .iter()
+                .any(|(k, _)| matches!(k, LabelMapKey::String(k) if *k == key))
+            {
                 return Err(OptionsParsingException::new(format!(
                     "Key '{}' appears twice",
                     key
                 )));
             }
-            result.push((key, label));
+            result.push((LabelMapKey::String(key), LabelMapValue::Label(label)));
         }
         Ok(LabelMap(result))
     }
@@ -351,8 +414,15 @@ impl Converter for LabelMapConverter {
             .0
             .iter()
             .map(|(k, v)| match v {
-                None => k.clone(),
-                Some(l) => format!("{}={}", k, l),
+                // The lambda returns the key as a String: an erased key fails the cast.
+                LabelMapValue::Label(None) => match k {
+                    LabelMapKey::String(k) => k.clone(),
+                    LabelMapKey::Erased(o) => panic!(
+                        "ClassCastException: class {} cannot be cast to class java.lang.String",
+                        o.java_class
+                    ),
+                },
+                v => format!("{}={}", k.java_to_string(), v.java_to_string()),
             })
             .collect::<Vec<_>>()
             .join(",")

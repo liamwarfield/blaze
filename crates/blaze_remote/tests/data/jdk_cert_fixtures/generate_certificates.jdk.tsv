@@ -1,0 +1,132 @@
+# The JDK verdict of CertificateFactory.getInstance("X.509").generateCertificates(file) for each
+# fixture: "<file>\tOK\t<count>" or "<file>\tERR\t<exception class>\t<message>". Recorded from the
+# oracle's embedded JDK by scripts/remote/cert-factory-probe (jdk.tsv, rows "fixture-*"), 2026-12-04.
+ca.pem	OK	1
+chain_v1.der	OK	1
+cn_bmp.der	OK	1
+cn_bmp.root.pem	OK	1
+cn_first_ava_other_type.der	OK	1
+cn_first_ava_other_type.root.pem	OK	1
+cn_first_rdn.der	OK	1
+cn_first_rdn.root.pem	OK	1
+cn_general.der	OK	1
+cn_general.root.pem	OK	1
+cn_ia5.der	OK	1
+cn_ia5.root.pem	OK	1
+cn_last_rdn.der	OK	1
+cn_last_rdn.root.pem	OK	1
+cn_t61.der	OK	1
+cn_t61.root.pem	OK	1
+cn_universal.der	OK	1
+cn_universal.root.pem	OK	1
+cn_utf8.der	OK	1
+cn_utf8.root.pem	OK	1
+direct_alg_mismatch.der	ERR	java.security.cert.CertificateException	Signature algorithm mismatch
+direct_alg_mismatch.root.pem	ERR	java.security.cert.CertificateException	Signature algorithm mismatch
+direct_all_digit_host.der	OK	1
+direct_all_digit_host.root.pem	OK	1
+direct_ber_length.der	OK	1
+direct_ber_length.root.pem	OK	1
+direct_empty_issuer.der	ERR	java.security.cert.CertificateParsingException	Empty issuer DN not allowed in X509Certificates
+direct_empty_issuer.root.pem	ERR	java.security.cert.CertificateParsingException	Empty issuer DN not allowed in X509Certificates
+direct_idn_host.der	OK	1
+direct_idn_host.root.pem	OK	1
+direct_inner_alg_empty_oid.der	ERR	java.security.cert.CertificateParsingException	java.io.IOException: ObjectIdentifier() -- Invalid DER encoding, not ended
+direct_inner_alg_empty_oid.root.pem	ERR	java.security.cert.CertificateParsingException	java.io.IOException: ObjectIdentifier() -- Invalid DER encoding, not ended
+direct_ip_host.der	OK	1
+direct_ip_host.root.pem	OK	1
+direct_key_unused_bits.der	OK	1
+direct_key_unused_bits.root.pem	OK	1
+direct_name_attribute_empty_oid.der	ERR	java.security.cert.CertificateParsingException	java.io.IOException: ObjectIdentifier() -- Invalid DER encoding, not ended
+direct_name_attribute_empty_oid.root.pem	ERR	java.security.cert.CertificateParsingException	java.io.IOException: ObjectIdentifier() -- Invalid DER encoding, not ended
+direct_non_minimal_length.der	OK	1
+direct_non_minimal_length.root.pem	OK	1
+direct_outer_fourth_element.der	ERR	java.security.cert.CertificateParsingException	signed overrun, bytes = 2
+direct_outer_fourth_element.root.pem	ERR	java.security.cert.CertificateParsingException	signed overrun, bytes = 2
+direct_outer_signature_octet_string.der	ERR	java.security.cert.CertificateException	Unable to initialize, java.io.IOException: DerValue.getBitString, not a bit string 4
+direct_outer_signature_octet_string.root.pem	ERR	java.security.cert.CertificateException	Unable to initialize, java.io.IOException: DerValue.getBitString, not a bit string 4
+direct_outer_tbs_only.der	ERR	java.security.cert.CertificateException	Unable to initialize, java.io.IOException: Too short
+direct_outer_tbs_only.root.pem	ERR	java.security.cert.CertificateException	Unable to initialize, java.io.IOException: Too short
+direct_serial_leading_zero.der	OK	1
+direct_serial_leading_zero.root.pem	OK	1
+direct_time_second_60.der	ERR	java.security.cert.CertificateParsingException	java.io.IOException: Parse UTC time, invalid format
+direct_time_second_60.root.pem	ERR	java.security.cert.CertificateParsingException	java.io.IOException: Parse UTC time, invalid format
+direct_trailing_dot_host.der	OK	1
+direct_trailing_dot_host.root.pem	OK	1
+direct_twin.der	OK	1
+direct_twin.root.pem	OK	1
+direct_underscore.der	OK	1
+direct_underscore.root.pem	OK	1
+direct_v1.der	OK	1
+direct_v1.root.pem	OK	1
+direct_v1_expired.der	OK	1
+direct_v1_expired.root.pem	OK	1
+direct_v1_explicit.der	OK	1
+direct_v1_explicit.root.pem	OK	1
+direct_v1_extensions.der	ERR	java.security.cert.CertificateParsingException	no more data allowed for version 1 certificate
+direct_v1_extensions.root.pem	ERR	java.security.cert.CertificateParsingException	no more data allowed for version 1 certificate
+direct_v1_upper_host.der	OK	1
+direct_v1_upper_host.root.pem	OK	1
+direct_v2.der	OK	1
+direct_v2.root.pem	OK	1
+direct_v2_extensions.der	ERR	java.security.cert.CertificateParsingException	Extensions not allowed in v2 certificate
+direct_v2_extensions.root.pem	ERR	java.security.cert.CertificateParsingException	Extensions not allowed in v2 certificate
+direct_v2_issuer_uid_bad_padding.der	ERR	java.security.cert.CertificateParsingException	java.io.IOException: Invalid number of padding bits
+direct_v2_issuer_uid_bad_padding.root.pem	ERR	java.security.cert.CertificateParsingException	java.io.IOException: Invalid number of padding bits
+direct_v2_issuer_uid_empty.der	ERR	java.security.cert.CertificateParsingException	java.io.IOException: Invalid encoding: zero length bit string
+direct_v2_issuer_uid_empty.root.pem	ERR	java.security.cert.CertificateParsingException	java.io.IOException: Invalid encoding: zero length bit string
+direct_v2_unique_ids.der	OK	1
+direct_v2_unique_ids.root.pem	OK	1
+direct_v2_unique_ids_swapped.der	ERR	java.security.cert.CertificateParsingException	Extensions not allowed in v2 certificate
+direct_v2_unique_ids_swapped.root.pem	ERR	java.security.cert.CertificateParsingException	Extensions not allowed in v2 certificate
+direct_wildcard.der	OK	1
+direct_wildcard.root.pem	OK	1
+direct_wrong_host.der	OK	1
+direct_wrong_host.root.pem	OK	1
+ee_key_alg_bad_null.der	ERR	java.security.cert.CertificateParsingException	java.io.IOException: invalid NULL
+ee_key_alg_bad_null.root.pem	ERR	java.security.cert.CertificateParsingException	java.io.IOException: invalid NULL
+ee_key_garbage_rsa.der	ERR	java.security.cert.CertificateParsingException	java.io.IOException: subject key, java.security.InvalidKeyException: Invalid RSA public key
+ee_key_garbage_rsa.root.pem	ERR	java.security.cert.CertificateParsingException	java.io.IOException: subject key, java.security.InvalidKeyException: Invalid RSA public key
+ee_key_unknown_alg.der	OK	1
+ee_key_unknown_alg.root.pem	OK	1
+empty_subject_v2.der	OK	1
+empty_subject_v2.root.pem	OK	1
+rdn_unsorted.der	OK	1
+rdn_unsorted.root.pem	OK	1
+self_signed.der	OK	1
+self_signed.root.pem	OK	1
+self_signed_untrusted.der	OK	1
+subject_constructed_value.der	OK	1
+subject_constructed_value.root.pem	OK	1
+subject_empty_value.der	OK	1
+subject_empty_value.root.pem	OK	1
+subject_printable_bad.der	OK	1
+subject_printable_bad.root.pem	OK	1
+subject_utf8_bad.der	OK	1
+subject_utf8_bad.root.pem	OK	1
+two_cn_first.der	OK	1
+two_cn_first.root.pem	OK	1
+two_cn_second.der	OK	1
+two_cn_second.root.pem	OK	1
+v3_ed25519_ca.der	OK	1
+v3_ed25519_ca.root.pem	OK	1
+v3_issued_san.der	OK	1
+v3_issued_trailing_dot_host.der	OK	1
+v3_issued_wrong_host.der	OK	1
+v3_p256_ca.der	OK	1
+v3_p256_ca.root.pem	OK	1
+v3_p521_ca.der	OK	1
+v3_p521_ca.root.pem	OK	1
+v3_rsa1024_ca.der	OK	1
+v3_rsa1024_ca.root.pem	OK	1
+v3_self_ca_cn_only.der	OK	1
+v3_self_ca_cn_only.root.pem	OK	1
+v3_self_ca_san.der	OK	1
+v3_self_ca_san.root.pem	OK	1
+v3_self_expired.der	OK	1
+v3_self_expired.root.pem	OK	1
+v3_self_noca_cn_only.der	OK	1
+v3_self_noca_cn_only.root.pem	OK	1
+v3_self_noca_san.der	OK	1
+v3_self_noca_san.root.pem	OK	1
+v3_sha1_signed.der	OK	1

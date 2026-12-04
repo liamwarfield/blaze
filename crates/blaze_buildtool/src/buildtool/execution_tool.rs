@@ -119,6 +119,11 @@ pub struct ExecutionToolConfig {
     /// Bazel's built-in modules, whose contexts the execution tool registers itself).
     pub module_action_context_registrations:
         Vec<blaze_exec::exec::executor_setup::ModuleActionContextRegistration>,
+    /// The runtime's modules' names (`BlazeModule.toString()`, the class's simple name), in
+    /// module order: `ExecutionTool.<init>` profiles each module's `executorInit`,
+    /// `registerActionContexts` and `registerSpawnStrategies` under them. The entries of
+    /// [`ExecutionToolConfig::module_action_context_registrations`] are the same modules'.
+    pub module_names: Vec<&'static str>,
     /// The runtime's `BugReporter` (`runtime.getBugReporter()`, which the executor's rewind
     /// strategy reports through); `None` is `BugReporter.defaultInstance()`.
     pub bug_reporter: Option<Arc<dyn blaze_util::bug_report::BugReporter>>,
@@ -413,6 +418,21 @@ pub type RegisterContextsFn =
 /// [`PreparedExecution::prepare_for_execution_phase`] where execution starts
 /// (`ExecutionTool.prepareForExecution`: the output service, the action log directory, the action
 /// cache).
+/// `ExecutorLifecycleListener`: told when the executor is created and when the execution phase
+/// starts and ends.
+///
+/// PORT: `executorCreated` is run by the build command (blaze_runtime `executor_created`), and
+/// `executionPhaseStarting`'s arguments (the action graph, the top-level artifacts, the
+/// ephemeral check) are not passed: IncludeScanningModule's listener, the only one at the pin,
+/// reads none of them.
+// Java: com/google/devtools/build/lib/exec/ExecutorLifecycleListener.java:35 ExecutorLifecycleListener
+pub trait ExecutorLifecycleListener: Send + Sync {
+    /// `toString()` (the profile task's name).
+    fn to_string_java(&self) -> String;
+    // Java: com/google/devtools/build/lib/exec/ExecutorLifecycleListener.java ExecutorLifecycleListener.executionPhaseStarting
+    fn execution_phase_starting(&self);
+}
+
 pub struct PreparedExecution {
     pub executor: Arc<SkyframeActionExecutor>,
     pub sandbox_module: SandboxModule,
@@ -425,6 +445,8 @@ pub struct PreparedExecution {
     env: ExecCommandEnvironment,
     register_contexts: RegisterContextsFn,
     action_cache_options: Mutex<Option<ActionCacheOptions>>,
+    /// `ExecutorBuilder.addExecutorLifecycleListener`: the listeners of the build's modules.
+    executor_lifecycle_listeners: Mutex<Vec<Arc<dyn ExecutorLifecycleListener>>>,
     /// Set by [`PreparedExecution::construct_execution_tool`].
     tool: std::sync::OnceLock<ConstructedExecutionTool>,
     /// Set by [`PreparedExecution::prepare_for_execution_phase`].
@@ -561,10 +583,40 @@ impl PreparedExecution {
                 contexts.register_raw(type_id, ctx);
             }
         }
-        // The other modules' registerActionContexts, after RemoteModule's (module order); the
-        // last context registered for a type wins.
+        // for (BlazeModule module : runtime.getBlazeModules()): each module's executorInit,
+        // registerActionContexts and registerSpawnStrategies, each in a profiler task named
+        // after the module. The other modules' contexts register after RemoteModule's (module
+        // order); the last context registered for a type wins.
+        // PORT: Bazel's built-in modules do their executorInit and registrations in this crate
+        // and in blaze_exec's executor_setup (the spawn strategy registry above, the contexts
+        // above and in `register_contexts` below), not in their own module objects, so their
+        // three tasks are profiled here around the module hooks Blaze has (the
+        // registerActionContexts of the runtime's modules) and that work runs outside them.
+        // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:170 ExecutionTool.<init>
         // Java: com/google/devtools/build/lib/exec/ModuleActionContextRegistry.java:66 ModuleActionContextRegistry.getContext
-        for registration in &config.module_action_context_registrations {
+        let profiler = blaze_util::profiler::Profiler::instance();
+        let mut registrations = config.module_action_context_registrations.iter();
+        for module in &config.module_names {
+            drop(
+                profiler.profile_with(blaze_util::profiler::ProfilerTask::INFO, || {
+                    format!("{module}.executorInit")
+                }),
+            );
+            let closeable = profiler.profile_with(blaze_util::profiler::ProfilerTask::INFO, || {
+                format!("{module}.registerActionContexts")
+            });
+            if let Some(registration) = registrations.next() {
+                registration(&mut |type_id, ctx| contexts.register_raw(type_id, ctx), env);
+            }
+            drop(closeable);
+            drop(
+                profiler.profile_with(blaze_util::profiler::ProfilerTask::INFO, || {
+                    format!("{module}.registerSpawnStrategies")
+                }),
+            );
+        }
+        // Registrations without a named module (a test's config).
+        for registration in registrations {
             registration(&mut |type_id, ctx| contexts.register_raw(type_id, ctx), env);
         }
         let registration = (self.register_contexts)(&mut contexts, env);
@@ -599,13 +651,19 @@ impl PreparedExecution {
     /// `FailureDetails.ActionCache.Code.INITIALIZATION_FAILURE`; the others are
     /// `ExecutionTool.createExitException` messages.
     // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:261 ExecutionTool.prepareForExecution
+    ///
+    /// `merged`: the build merges analysis and execution, whose `prepareForExecution` runs the
+    /// executor lifecycle listeners' `executionPhaseStarting` here; the path without merged
+    /// analysis and execution runs it later (`executeBuild`,
+    /// [`PreparedExecution::execution_phase_starting`]).
     pub fn prepare_for_execution_phase(
         &self,
         config: &ExecutionToolConfig,
         reporter: &dyn ExtendedEventHandler,
         executor_created: &dyn Fn(),
         detect_modified_output_files: &dyn Fn(&blaze_vfs::ModifiedFileSet),
-    ) -> Result<(), String> {
+        merged: bool,
+    ) -> Result<(), AbruptExitException> {
         let tool = self
             .tool
             .get()
@@ -636,24 +694,48 @@ impl PreparedExecution {
         // outputService.startBuild(...) (startBuildAndDetermineModifiedOutputFiles), before the
         // action log directory is created under the output path.
         let modified_output_files = self.start_build_and_determine_modified_output_files(config)?;
-        create_action_log_directory(config)?;
+        // Must be created after the output path is created above.
+        // PORT: outputService.actionFileSystemType().supportsLocalActions() is true for every
+        // output service Blaze has.
+        // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:294 ExecutionTool.prepareForExecution
+        {
+            let _c =
+                blaze_util::profiler::Profiler::instance().profile_info("createActionLogDirectory");
+            create_action_log_directory(config)?;
+        }
 
         let mut action_cache: Option<Arc<dyn ActionCache>> = None;
         if action_cache_options.use_action_cache {
+            // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:301 ExecutionTool.prepareForExecution
+            let _c =
+                blaze_util::profiler::Profiler::instance().profile_info("load/reset action cache");
             // ExecutionTool.getOrLoadActionCache wraps the IOException.
             // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:897 ExecutionTool.getOrLoadActionCache
             let cache = config
                 .persistent_action_cache
                 .get_or_load(&config.output_base, reporter)
                 .map_err(|e| {
-                    format!(
-                        "Couldn't create action cache: {e}. If error persists, use 'bazel clean'."
-                    )
+                    AbruptExitException::new(blaze_protos::failure_details::FailureDetail {
+                        message: format!(
+                            "Couldn't create action cache: {e}. If error persists, use 'bazel clean'."
+                        ),
+                        category: Some(
+                            blaze_protos::failure_details::failure_detail::Category::ActionCache(
+                                blaze_protos::failure_details::ActionCache {
+                                    code: blaze_protos::failure_details::action_cache::Code::InitializationFailure
+                                        as i32,
+                                },
+                            ),
+                        ),
+                    })
                 })?;
             cache.reset_statistics();
             action_cache = Some(cache);
         }
         let execution_options = &self.env.execution_options;
+        // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:307 ExecutionTool.prepareForExecution
+        let create_builder =
+            blaze_util::profiler::Profiler::instance().profile_info("createBuilder");
         // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:917 ExecutionTool.createBuilder
         // PORT: the ActionCacheOptions flags are kept for callers that set them there.
         let execution_filter = check_up_to_date_filter_from_options(
@@ -684,6 +766,7 @@ impl PreparedExecution {
             blaze_exec::actions::action_adapters::ArtifactTreeArtifactFactory,
         ));
         let action_cache_checker = Arc::new(action_cache_checker);
+        drop(create_builder);
         // skyframeExecutor.drainChangedFiles(); skyframeExecutor.detectModifiedOutputFiles(...).
         // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:305 ExecutionTool.prepareForExecution
         detect_modified_output_files(&modified_output_files);
@@ -692,28 +775,50 @@ impl PreparedExecution {
             .lock()
             .take()
             .expect("IllegalStateException: prepareForExecution runs once per build");
+        // skyframeExecutor.configureActionExecutor(fileCache, prefetcher, actionExecutionSalt,
+        // maxStdoutErrBytes): PORT: what it configures is handed to the executor's preparation
+        // below (the salt, the output checker).
+        // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:325 ExecutionTool.prepareForExecution
+        let configure_action_executor =
+            blaze_util::profiler::Profiler::instance().profile_info("configureActionExecutor");
+        let setup = ActionCacheSetup {
+            action_cache_checker: action_cache_checker.clone(),
+            // ExecutorBuilder.getActionExecutionSalt(): RemoteModule.executorInit sets it for
+            // every command with RemoteOptions (computeActionExecutionSalt, also without a
+            // cache: the placeholder setup); "" only when no module set it.
+            // Java: com/google/devtools/build/lib/exec/ExecutorBuilder.java:72 ExecutorBuilder.getActionExecutionSalt
+            action_execution_salt: config
+                .remote
+                .action_execution_salt
+                .clone()
+                .unwrap_or_default(),
+            explain: action_cache_options.explain,
+            containing_package_root_lookup: action_cache_options.containing_package_root_lookup,
+            // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:759 SkyframeActionExecutor.checkActionCache
+            output_checker: config.remote.output_checker.clone(),
+            // SkyframeActionExecutor.prepareForExecution: buildRequestOptions.finalizeActions.
+            // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:354 SkyframeActionExecutor.prepareForExecution
+            finalize_actions: config.remote.finalize_actions,
+        };
+        drop(configure_action_executor);
+        // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:334 ExecutionTool.prepareForExecution
         // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1978 SkyframeExecutor.prepareSkyframeActionExecutorForExecution
-        self.executor.prepare_for_execution(
-            contexts,
-            ActionCacheSetup {
-                action_cache_checker: action_cache_checker.clone(),
-                // ExecutorBuilder.getActionExecutionSalt(): RemoteModule.executorInit sets it for
-                // every command with RemoteOptions (computeActionExecutionSalt, also without a
-                // cache: the placeholder setup); "" only when no module set it.
-                // Java: com/google/devtools/build/lib/exec/ExecutorBuilder.java:72 ExecutorBuilder.getActionExecutionSalt
-                action_execution_salt: config
-                    .remote
-                    .action_execution_salt
-                    .clone()
-                    .unwrap_or_default(),
-                explain: action_cache_options.explain,
-                containing_package_root_lookup: action_cache_options.containing_package_root_lookup,
-                // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:759 SkyframeActionExecutor.checkActionCache
-                output_checker: config.remote.output_checker.clone(),
-            },
-        );
+        {
+            let _c = blaze_util::profiler::Profiler::instance()
+                .profile_info("prepareSkyframeActionExecutorForExecution");
+            self.executor.prepare_for_execution(contexts, setup);
+        }
+        // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:354 ExecutionTool.prepareForExecution
         // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:1010 ExecutionTool.configureResourceManager
-        configure_resource_manager(&self.env.resource_manager, &self.env.execution_options);
+        // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:347 ExecutionTool.prepareForExecution
+        if merged {
+            self.execution_phase_starting();
+        }
+        {
+            let _c =
+                blaze_util::profiler::Profiler::instance().profile_info("configureResourceManager");
+            configure_resource_manager(&self.env.resource_manager, &self.env.execution_options);
+        }
         let _ = self.phase.set(PreparedPhase {
             action_cache,
             action_cache_checker,
@@ -758,7 +863,15 @@ impl PreparedExecution {
                 );
             }
 
-            let start = Instant::now();
+            // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:993 ExecutionTool.saveActionCache
+            let p = blaze_util::profiler::google_auto_profiler_utils::profiled_and_logged(
+                blaze_util::profiler::google_auto_profiler_utils::LogSite {
+                    class_name: "com.google.devtools.build.lib.buildtool.ExecutionTool",
+                    method_name: "saveActionCache",
+                },
+                "Saving action cache",
+                blaze_util::profiler::ProfilerTask::INFO,
+            );
             match action_cache.save() {
                 Ok(size) => builder.size_in_bytes = size as u64,
                 Err(e) => {
@@ -768,18 +881,10 @@ impl PreparedExecution {
                     )));
                 }
             }
-            builder.save_time_in_ms = start.elapsed().as_millis() as u64;
-            // GoogleAutoProfilerUtils.profiledAndLogged("Saving action cache", INFO): logged when
-            // the profiler closes, under the caller's log site.
-            // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:994 ExecutionTool.saveActionCache
-            blaze_util::server_logger::info(
-                "com.google.devtools.build.lib.buildtool.ExecutionTool",
-                "saveActionCache",
-                &format!(
-                    "Spent {} milliseconds doing Saving action cache",
-                    start.elapsed().as_millis()
-                ),
-            );
+            // finally: builder.setSaveTimeInMs(Duration.ofNanos(p.completeAndGetElapsedTimeNanos())
+            // .toMillis()): the profile task and the "Spent N milliseconds doing Saving action
+            // cache" log line, under the caller's log site.
+            builder.save_time_in_ms = (p.complete_and_get_elapsed_time_nanos() / 1_000_000) as u64;
         }
         reporter.post(Arc::new(PostableActionCacheStats::new(builder)));
     }
@@ -877,7 +982,9 @@ pub fn prepare_for_execution_with_action_cache(
     let constructed = prepared.construct_with(config, &mut sandbox_module, Some(register_contexts));
     prepared.sandbox_module = sandbox_module;
     constructed?;
-    prepared.prepare_for_execution_phase(config, &*reporter, &|| {}, &|_| {})?;
+    prepared
+        .prepare_for_execution_phase(config, &*reporter, &|| {}, &|_| {}, true)
+        .map_err(|e| e.failure_detail.message)?;
     Ok(prepared)
 }
 
@@ -996,6 +1103,7 @@ pub fn create_execution(
         env,
         register_contexts,
         action_cache_options: Mutex::new(Some(action_cache_options)),
+        executor_lifecycle_listeners: Mutex::new(Vec::new()),
         tool: std::sync::OnceLock::new(),
         phase: std::sync::OnceLock::new(),
         informed_output_service_to_start_the_build: AtomicBool::new(false),
@@ -1015,7 +1123,9 @@ pub fn create_execution(
 /// [`PreparedExecution::start_build_and_determine_modified_output_files`]'s.
 // Java: com/google/devtools/build/lib/remote/RemoteOutputService.java:124 RemoteOutputService.startBuild
 // Java: com/google/devtools/build/lib/vfs/LocalOutputService.java:58 LocalOutputService.startBuild
-fn start_local_or_remote_output_service_build(config: &ExecutionToolConfig) -> Result<(), String> {
+fn start_local_or_remote_output_service_build(
+    config: &ExecutionToolConfig,
+) -> Result<(), AbruptExitException> {
     // Java: com/google/devtools/build/lib/analysis/BlazeDirectories.java:248 BlazeDirectories.getRelativeOutputPath
     let output_path = config.exec_root.get_relative_str("bazel-out");
     if config.remote.has_remote_output_service() {
@@ -1025,7 +1135,10 @@ fn start_local_or_remote_output_service_build(config: &ExecutionToolConfig) -> R
         if output_path.is_symbolic_link()
             && let Err(e) = output_path.delete()
         {
-            return Err(format!("Couldn't remove output path symlink: {e}"));
+            return Err(execution_exit_exception(
+                format!("Couldn't remove output path symlink: {e}"),
+                blaze_protos::failure_details::execution::Code::LocalOutputDirectorySymlinkFailure,
+            ));
         }
         return Ok(());
     }
@@ -1043,8 +1156,9 @@ fn start_local_or_remote_output_service_build(config: &ExecutionToolConfig) -> R
             Ok(())
         })();
         if let Err(e) = result {
-            return Err(format!(
-                "Couldn't handle local output directory symlinks: {e}"
+            return Err(execution_exit_exception(
+                format!("Couldn't handle local output directory symlinks: {e}"),
+                blaze_protos::failure_details::execution::Code::LocalOutputDirectorySymlinkFailure,
             ));
         }
     }
@@ -1052,30 +1166,50 @@ fn start_local_or_remote_output_service_build(config: &ExecutionToolConfig) -> R
 }
 
 impl PreparedExecution {
+    /// `ExecutorBuilder.addExecutorLifecycleListener(listener)` of a module's `executorInit`.
+    // Java: com/google/devtools/build/lib/exec/ExecutorBuilder.java ExecutorBuilder.addExecutorLifecycleListener
+    pub fn add_executor_lifecycle_listener(&self, listener: Arc<dyn ExecutorLifecycleListener>) {
+        self.executor_lifecycle_listeners.lock().push(listener);
+    }
+
+    /// `for (ExecutorLifecycleListener l : executorLifecycleListeners) { try (SilentCloseable c =
+    /// Profiler.instance().profile(l + ".executionPhaseStarting")) { l.executionPhaseStarting(
+    /// ...) } }`.
+    // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:347 ExecutionTool.prepareForExecution
+    // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:441 ExecutionTool.executeBuild
+    pub fn execution_phase_starting(&self) {
+        let listeners: Vec<Arc<dyn ExecutorLifecycleListener>> =
+            self.executor_lifecycle_listeners.lock().clone();
+        for listener in listeners {
+            let _c = blaze_util::profiler::Profiler::instance().profile_info(&format!(
+                "{}.executionPhaseStarting",
+                listener.to_string_java()
+            ));
+            listener.execution_phase_starting();
+        }
+    }
+
     /// `startBuildAndDetermineModifiedOutputFiles(request.getId(), outputService)`: the output
     /// service's `startBuild` (see [`start_local_or_remote_output_service_build`] for the default
     /// output services), under the profiler task "outputService.startBuild". The rest of the
     /// method (`NOTHING_MODIFIED` without `--experimental_check_output_files` unless the output
     /// tree is to be treated as deleted) is the incremental state's, which reads the package
-    /// options. An `Err` is the `AbruptExitException`'s message (see blaze_runtime's
-    /// `execution_tool_failure_detail` for its code).
+    /// options. An `Err` is the output service's `AbruptExitException`.
     // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:493 ExecutionTool.startBuildAndDetermineModifiedOutputFiles
     fn start_build_and_determine_modified_output_files(
         &self,
         config: &ExecutionToolConfig,
-    ) -> Result<blaze_vfs::ModifiedFileSet, String> {
+    ) -> Result<blaze_vfs::ModifiedFileSet, AbruptExitException> {
         let modified_output_files = {
             let _c =
                 blaze_util::profiler::Profiler::instance().profile_info("outputService.startBuild");
             let modified_output_files = match &config.remote.output_service {
-                Some(output_service) => output_service
-                    .start_build(
-                        &config.command_id,
-                        // env.getWorkspaceName(): the exec root is `<output_base>/execroot/<name>`.
-                        config.exec_root.get_base_name(),
-                        config.remote.finalize_actions,
-                    )
-                    .map_err(|e| e.failure_detail.message)?,
+                Some(output_service) => output_service.start_build(
+                    &config.command_id,
+                    // env.getWorkspaceName(): the exec root is `<output_base>/execroot/<name>`.
+                    config.exec_root.get_base_name(),
+                    config.remote.finalize_actions,
+                )?,
                 None => {
                     start_local_or_remote_output_service_build(config)?;
                     blaze_vfs::ModifiedFileSet::EVERYTHING_MODIFIED
@@ -1125,19 +1259,50 @@ impl PreparedExecution {
 /// `Err` is Java's `AbruptExitException` with `Execution.Code
 /// .TEMP_ACTION_OUTPUT_DIRECTORY_DELETION_FAILURE` / `..._CREATION_FAILURE`.
 // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:667 ExecutionTool.createActionLogDirectory
-fn create_action_log_directory(config: &ExecutionToolConfig) -> Result<Path, String> {
+fn create_action_log_directory(config: &ExecutionToolConfig) -> Result<Path, AbruptExitException> {
+    use blaze_protos::failure_details::execution::Code;
     let directory = config.action_temps_directory.clone();
     if directory.exists()
         && let Err(e) = directory.delete_tree()
     {
         log_delete_tree_failure(&directory, "action output directory", &e);
-        return Err(format!("Couldn't delete action output directory: {e}"));
+        return Err(execution_exit_exception(
+            format!("Couldn't delete action output directory: {e}"),
+            Code::TempActionOutputDirectoryDeletionFailure,
+        ));
     }
 
-    if let Err(e) = directory.create_directory_and_parents() {
-        return Err(format!("Couldn't create action output directory: {e}"));
+    // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:687 ExecutionTool.createActionLogDirectory
+    let created = {
+        let _c = blaze_util::profiler::Profiler::instance()
+            .profile_info("directory.createDirectoryAndParents");
+        directory.create_directory_and_parents()
+    };
+    if let Err(e) = created {
+        return Err(execution_exit_exception(
+            format!("Couldn't create action output directory: {e}"),
+            Code::TempActionOutputDirectoryCreationFailure,
+        ));
     }
     Ok(directory)
+}
+
+/// `new AbruptExitException(DetailedExitCode.of(FailureDetail.newBuilder().setMessage(message)
+/// .setExecution(Execution.newBuilder().setCode(code))))`, as `ExecutionTool.createExitException`
+/// and the output services' `startBuild` throw it.
+// Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java ExecutionTool.createExitException
+fn execution_exit_exception(
+    message: String,
+    code: blaze_protos::failure_details::execution::Code,
+) -> AbruptExitException {
+    AbruptExitException::new(blaze_protos::failure_details::FailureDetail {
+        message,
+        category: Some(
+            blaze_protos::failure_details::failure_detail::Category::Execution(
+                blaze_protos::failure_details::Execution { code: code as i32 },
+            ),
+        ),
+    })
 }
 
 /// The server log lines of a failed `deleteTree`: the failure, then what the directory holds.
@@ -1272,8 +1437,16 @@ impl PersistentActionCacheHolder {
         if let Some(cache) = held.as_ref() {
             return Ok(cache.clone());
         }
-        // try (AutoProfiler p = profiledAndLogged("Loading action cache", ProfilerTask.INFO))
-        let _logged = LoadingActionCacheLogged(Instant::now());
+        // try (AutoProfiler p = profiledAndLogged("Loading action cache", ProfilerTask.INFO)): the
+        // profile task and the log line, under the caller's log site.
+        let _p = blaze_util::profiler::google_auto_profiler_utils::profiled_and_logged(
+            blaze_util::profiler::google_auto_profiler_utils::LogSite {
+                class_name: "com.google.devtools.build.lib.runtime.BlazeWorkspace",
+                method_name: "getOrLoadPersistentActionCache",
+            },
+            "Loading action cache",
+            blaze_util::profiler::ProfilerTask::INFO,
+        );
         let cache: Arc<dyn ActionCache> = Arc::new(CompactPersistentActionCache::create(
             &output_base.get_child("action_cache"),
             &output_base.get_child("action_cache.bad"),
@@ -1554,23 +1727,6 @@ pub fn build_complete_event(
 // Java: com/google/devtools/build/lib/runtime/UiStateTracker.java:512 UiStateTracker.pluralize
 fn pluralize(noun: &str, count: i32) -> String {
     format!("{}{}", noun, if count == 1 { "" } else { "s" })
-}
-
-/// The log record of `profiledAndLogged("Loading action cache", ...)` when the try block ends.
-struct LoadingActionCacheLogged(Instant);
-
-impl Drop for LoadingActionCacheLogged {
-    // Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:389 BlazeWorkspace.getOrLoadPersistentActionCache
-    fn drop(&mut self) {
-        blaze_util::server_logger::info(
-            "com.google.devtools.build.lib.runtime.BlazeWorkspace",
-            "getOrLoadPersistentActionCache",
-            &format!(
-                "Spent {} milliseconds doing Loading action cache",
-                self.0.elapsed().as_millis()
-            ),
-        );
-    }
 }
 
 /// `String.format("%,d", n)` in the en_US locale.

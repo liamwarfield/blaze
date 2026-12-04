@@ -158,7 +158,11 @@ impl RuleConfiguredTargetFactory for GenQuery {
             query_options.include_no_dep_deps = false;
         }
 
-        // PORT: skipped, profiling ("GenQuery.executeQuery").
+        // try (SilentCloseable c = Profiler.instance().profile("GenQuery.executeQuery " + label))
+        let profile = blaze_util::profiler::Profiler::instance().profile_info(&format!(
+            "GenQuery.executeQuery {}",
+            rule_context.get_label()
+        ));
         let scope: Vec<Label> = match rule_context
             .attributes()
             .get("scope", Type::GenqueryScopeTypeList)
@@ -177,6 +181,7 @@ impl RuleConfiguredTargetFactory for GenQuery {
                 .get_file_system()
                 .get_digest_function(),
         )?;
+        drop(profile);
         let Some(result) = result else {
             return Ok(None);
         };
@@ -184,7 +189,26 @@ impl RuleConfiguredTargetFactory for GenQuery {
             return Ok(None);
         }
 
-        // PORT: skipped, logging ("Genquery %s had large output %s").
+        if result.size() > 50_000_000 {
+            // logger.atInfo().atMostEvery(1, TimeUnit.SECONDS).log(...)
+            static LARGE_OUTPUT_RATE_LIMIT: blaze_util::rate_limit::RateLimitPeriod =
+                blaze_util::rate_limit::RateLimitPeriod::new(
+                    1,
+                    blaze_util::rate_limit::TimeUnit::SECONDS,
+                );
+            if let Some(skipped) = LARGE_OUTPUT_RATE_LIMIT.check(std::time::Instant::now()) {
+                blaze_util::server_logger::info(
+                    "com.google.devtools.build.lib.rules.genquery.GenQuery",
+                    "create",
+                    &format!(
+                        "Genquery {} had large output {}{}",
+                        rule_context.get_label(),
+                        result.size(),
+                        LARGE_OUTPUT_RATE_LIMIT.log_context(skipped)
+                    ),
+                );
+            }
+        }
         rule_context.register_action(Arc::new(QueryResultAction::new(
             rule_context.get_action_owner(),
             output_artifact.clone(),
@@ -754,17 +778,13 @@ impl blaze_exec::actions::ExecutableAction for QueryResultAction {
         blaze_exec::analysis::actions::abstract_file_write_action::execute_file_write(
             self,
             ctx,
-            |ctx| {
-                self.new_deterministic_writer(ctx).map_err(|e| match e {
-                    NewDeterministicWriterError::Interrupted => {
-                        blaze_exec::actions::ExecException::Interrupted
-                    }
-                    NewDeterministicWriterError::Exec(m) => blaze_util::unported!(
-                        "AbstractFileWriteAction.newDeterministicWriter",
-                        "unexpected ExecException from QueryResultAction: {}",
-                        m
-                    ),
-                })
+            // QueryResultAction.newDeterministicWriter(ctx) declares no exception: it returns
+            // `new GenQueryResultWriter(result)`.
+            // Java: com/google/devtools/build/lib/rules/genquery/GenQuery.java:372 GenQuery.QueryResultAction.newDeterministicWriter
+            |_ctx| {
+                let writer: Box<dyn DeterministicWriter + '_> =
+                    Box::new(GenQueryResultWriter(&self.result));
+                Ok(writer)
             },
         )
     }

@@ -710,14 +710,15 @@ impl Action for SpawnAction {
             SpawnActionClass::Starlark => Some(self.get_inputs()),
             SpawnActionClass::EnhancedStarlark(d) => match &d.shadowed_action {
                 None => Some(d.all_starlark_action_inputs.clone()),
-                Some(shadowed) => {
-                    let input_files_for_extra_action =
-                        shadowed.get_input_files_for_extra_action()?;
-                    Some(create_inputs(&[
-                        input_files_for_extra_action,
-                        d.all_starlark_action_inputs.clone(),
-                    ]))
-                }
+                // Java asks the shadowed action with the execution context
+                // (`shadowedAction.getInputFilesForExtraAction(actionExecutionContext)`): blaze_exec's
+                // `ExecutableAction::get_input_files_for_extra_action_with_context` for this
+                // action answers it; nothing asks this context-free form for such an action.
+                Some(_) => panic!(
+                    "IllegalStateException: getInputFilesForExtraAction of an action that shadows \
+                     another needs the ActionExecutionContext: {}",
+                    self.to_string_java()
+                ),
             },
         }
     }
@@ -1481,7 +1482,7 @@ fn ensure_callable(executable: &Artifact) -> String {
 }
 
 // Java: com/google/devtools/build/lib/analysis/actions/StarlarkAction.java:140 StarlarkAction.createInputs
-pub(crate) fn create_inputs(inputs_lists: &[NestedSet<Artifact>]) -> NestedSet<Artifact> {
+pub fn create_inputs(inputs_lists: &[NestedSet<Artifact>]) -> NestedSet<Artifact> {
     let mut nested_set_builder = NestedSetBuilder::new_builder(Order::STABLE_ORDER);
     for inputs in inputs_lists {
         nested_set_builder.add_transitive(inputs);

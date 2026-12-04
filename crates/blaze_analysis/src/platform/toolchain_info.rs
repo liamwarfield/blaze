@@ -210,5 +210,6 @@ pub const fn provider() -> BuiltinProvider {
     BuiltinProvider::new(BuiltinProviderData {
         id: TOOLCHAIN_INFO,
         constructor: BuiltinConstructor::Native(toolchain_info_constructor),
+        self_call: None,
     })
 }

@@ -135,20 +135,35 @@ fn install_quit_handler() {
                 }
                 // The dump goes to the process's stdout (a server's jvm.out), and the process
                 // goes on. PORT: HotSpot prints the whole dump within milliseconds, at a
-                // safepoint. Collecting the threads here takes longer (the first dump of a process
-                // reads the binary's debug information to name the frames, about a second), so
-                // the header is written and flushed first: a reader that looks for the dump right
-                // after the signal (client_test.sh#test_sigquit greps "Full thread dump" as soon
-                // as the command it interrupted returns) finds it, and the threads follow.
-                {
-                    let stdout = std::io::stdout();
-                    let mut out = stdout.lock();
-                    let _ = write_full_thread_dump_header(&mut out, &thread_dump_product());
-                }
-                if let Ok(threads) = blaze_util::thread_dumper::collect_threads() {
-                    let stdout = std::io::stdout();
-                    let mut out = stdout.lock();
-                    let _ = write_full_thread_dump_threads(&mut out, &threads);
+                // safepoint, where no Java thread writes. Collecting the threads here takes longer
+                // (the first dump of a process reads the binary's debug information to name the
+                // frames, about a second), so the header is written and flushed first: a reader
+                // that looks for the dump right after the signal (client_test.sh#test_sigquit
+                // greps "Full thread dump" as soon as the command it interrupted returns) finds
+                // it. The dump stays one critical section: the locks of stdout and of stderr
+                // (which a server also writes to jvm.out) are held from the header to the last
+                // thread, so no other output of the process's own writers lands inside it.
+                use std::io::Write as _;
+                let stdout = std::io::stdout();
+                let mut out = stdout.lock();
+                let stderr = std::io::stderr();
+                let _err = stderr.lock();
+                let _ = write_full_thread_dump_header(&mut out, &thread_dump_product());
+                match blaze_util::thread_dumper::collect_threads() {
+                    // PORT: not applicable, 2026-12-04 (docs/not-ported.md): HotSpot ends the
+                    // dump with its VM's own threads ("VM Thread", "GC Thread#0", ...), the line
+                    // `JNI global refs: N, weak refs: M` and the `Heap` summary (G1 regions,
+                    // Metaspace); Blaze has no JVM and ends with the process's threads.
+                    Ok(threads) => {
+                        let _ = write_full_thread_dump_threads(&mut out, &threads);
+                    }
+                    // HotSpot's dump cannot fail; Blaze's collection can (the threads are read
+                    // from /proc and interrupted by a signal). The header is not left without a
+                    // sign that the dump is incomplete.
+                    Err(e) => {
+                        let _ = writeln!(out, "Thread dump failed: {e}");
+                        let _ = out.flush();
+                    }
                 }
             }
         })

@@ -708,8 +708,10 @@ impl Evaluator {
         self.computed.load(Ordering::Relaxed)
     }
 
-    /// Interrupts the current and every later evaluation until [`Evaluator::clear_interrupt`]:
-    /// dependency requests return `Err(Interrupted)` and `evaluate` returns `Err(Interrupted)`.
+    /// Interrupts the current evaluation, or the next one if none runs, until
+    /// [`Evaluator::clear_interrupt`] or until an evaluation ends interrupted (which consumes the
+    /// interrupt, see [`Evaluator::evaluate`]): dependency requests return `Err(Interrupted)` and
+    /// `evaluate` returns `Err(Interrupted)`.
     /// The threads running functions are interrupted as well (their
     /// `blaze_shell::ThreadInterrupt`), so blocking work such as a spawn waiting for its child
     /// stops too.
@@ -770,8 +772,29 @@ impl Evaluator {
     }
 
     /// Evaluates `roots` (in parallel) and returns their values and errors.
+    ///
+    /// An interrupted evaluation returns `Err(Interrupted)` with the calling thread's interrupt
+    /// status clear, and the evaluator's flag (its mirror, [`Evaluator::interrupt`]) clear too:
+    /// Java's evaluation ends in `AbstractQueueVisitor.awaitTermination`, which consumes the
+    /// status (`Thread.interrupted()`) before it throws `InterruptedException`, so the caller's
+    /// cleanup after an interrupted evaluation runs uninterrupted.
     // Java: com/google/devtools/build/skyframe/AbstractInMemoryMemoizingEvaluator.java:118 AbstractInMemoryMemoizingEvaluator.evaluate
+    // Java: com/google/devtools/build/lib/concurrent/AbstractQueueVisitor.java:588 AbstractQueueVisitor.awaitTermination
     pub fn evaluate(
+        &self,
+        roots: &[SkyKey],
+        ctx: &EvaluationContext,
+    ) -> Result<EvaluationResult, Interrupted> {
+        let result = self.evaluate_until_termination(roots, ctx);
+        if result.is_err() {
+            blaze_shell::thread_interrupt::interrupted();
+            self.interrupted.store(false, Ordering::SeqCst);
+        }
+        result
+    }
+
+    /// [`Evaluator::evaluate`] up to the consumption of the interrupt status.
+    fn evaluate_until_termination(
         &self,
         roots: &[SkyKey],
         ctx: &EvaluationContext,
@@ -1065,9 +1088,21 @@ impl Evaluator {
     }
 
     /// The values of every node: done values and the last built values of dirty nodes.
+    ///
+    /// PORT: without the nodes that have no value (see [`Evaluator::get_values_or_null`], Java's
+    /// map, which its callers are to move to).
     // Java: com/google/devtools/build/skyframe/AbstractInMemoryMemoizingEvaluator.java:258 AbstractInMemoryMemoizingEvaluator.getValues
     pub fn get_values(&self) -> HashMap<SkyKey, SkyValue> {
         self.graph.get_values().into_iter().collect()
+    }
+
+    /// Java's `getValues()`: every node of the graph with its done value or the last built
+    /// value of a dirty node, and `None` for a node that has none (an error without a value, a
+    /// node in flight or never evaluated), whose key Java's map holds with a null value.
+    // Java: com/google/devtools/build/skyframe/AbstractInMemoryMemoizingEvaluator.java:258 AbstractInMemoryMemoizingEvaluator.getValues
+    // Java: com/google/devtools/build/skyframe/InMemoryGraphImpl.java:248 InMemoryGraphImpl.getValues
+    pub fn get_values_or_null(&self) -> HashMap<SkyKey, Option<SkyValue>> {
+        self.graph.get_values_or_null().into_iter().collect()
     }
 
     /// `getInMemoryGraph().parallelForEach(e -> { if (!e.isDone()) return; if (f(e)) graph
@@ -1414,9 +1449,9 @@ pub(crate) struct Run<'e> {
     /// Root workers still running, for the evaluating thread to wait on.
     running_root_workers: Mutex<usize>,
     root_workers_done: Condvar,
-    /// Root workers that stalled threads asked the evaluating thread to start (see
-    /// [`Run::stall_until_go_ahead`]); changed under `running_root_workers`'s lock, which counts
-    /// them already.
+    /// Root workers that parked threads asked the evaluating thread to start (see
+    /// [`Run::request_root_worker_if_roots_left`]); changed under `running_root_workers`'s lock,
+    /// which counts them already.
     root_worker_requests: std::sync::atomic::AtomicUsize,
     /// The deps that were not done when a node that asked for them committed (a function that
     /// threw although a dep was missing). See [`Run::never_evaluated`].
@@ -1796,8 +1831,9 @@ impl<'e> Run<'e> {
             // the workers (AbstractQueueVisitor.awaitQuiescence / awaitTermination).
             let mut running = self.running_root_workers.lock();
             while *running > 0 {
-                // A stalled thread's request for a root worker (`stall_until_go_ahead`), made
-                // and counted under this lock: seen here before this thread waits again.
+                // A parked thread's request for a root worker
+                // (`request_root_worker_if_roots_left`), made and counted under this lock: seen
+                // here before this thread waits again.
                 let requested = self.root_worker_requests.swap(0, Ordering::SeqCst);
                 if requested > 0 {
                     drop(running);
@@ -2011,8 +2047,9 @@ impl<'e> Run<'e> {
             "running {}, roots left {}, root workers {:?}, gate {:?}, parked {:?}",
             activity.running,
             self.root_queue.lock().len(),
-            // `try_lock`: the activity lock is held, and the root workers' count is locked
-            // before it (`stall_until_go_ahead`).
+            // `try_lock`: a diagnostic, it must not wait while the activity lock is held (the
+            // count is locked under the activity lock only by
+            // `request_root_worker_if_roots_left`).
             self.running_root_workers.try_lock().map(|r| *r),
             self.ctx.stall_gate.as_ref().map(|g| g.state()),
             parked.into_iter().map(|(_, s)| s).collect::<Vec<_>>()
@@ -3194,6 +3231,11 @@ impl<'e> Run<'e> {
                     // another one) evaluates it (`take_unstarted_claim`) instead of waiting on a
                     // claim that no thread is evaluating.
                     dep_state.claim();
+                    // Java: evaluatorContext.getVisitor().enqueueEvaluation(depKey, null)
+                    // (AbstractParallelEvaluator.java:1130): enqueued (in flight) before the claim
+                    // can be taken, or another thread could finish the dep first and leave a done
+                    // node in flight, which the next evaluation deletes.
+                    self.enqueue_evaluation(&dep.key);
                     dep_state.claimed_not_started = true;
                 }
                 drop(dep_state);
@@ -3208,12 +3250,6 @@ impl<'e> Run<'e> {
                         Some(std::slice::from_ref(&dep.key)),
                         Inconsistency::BuildingParentFoundUndoneChild,
                     );
-                if tri_state == DependencyState::NeedsScheduling {
-                    // Java: evaluatorContext.getVisitor().enqueueEvaluation(depKey, null)
-                    // (AbstractParallelEvaluator.java:1130), at the registration: the progress
-                    // bookkeeping; whoever needs the dep first evaluates it (`take_unstarted_claim`).
-                    self.enqueue_evaluation(&dep.key);
-                }
                 versions.push(None);
                 undone.push((dep, tri_state));
                 if let Some(listened_call) = listened_call {
@@ -4238,9 +4274,15 @@ impl<'e> Run<'e> {
     /// them with `Environment::lookup_deferring`, without evaluating them: the node becomes a
     /// reverse dep of each, a dep that is done by now signals it, and a dep that needs scheduling
     /// is claimed by this thread and left unstarted (any thread that needs it first evaluates it,
-    /// `take_unstarted_claim`).
+    /// `take_unstarted_claim`). Returns, per dep, whether it was done (and signalled the node
+    /// here).
     // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:171 Evaluate.enqueueChild
-    pub(crate) fn register_deferred_deps(&self, requester: &Requester<'_>, deps: &[PendingDep]) {
+    pub(crate) fn register_deferred_deps(
+        &self,
+        requester: &Requester<'_>,
+        deps: &[PendingDep],
+    ) -> Vec<bool> {
+        let mut registered_done: Vec<bool> = Vec::with_capacity(deps.len());
         let mut done_versions: Vec<(&SkyKey, Version)> = vec![];
         for dep in deps {
             let listened_call = self.ev.graph.listeners_for_testing.is_installed().then(|| {
@@ -4275,13 +4317,18 @@ impl<'e> Run<'e> {
                 }
                 DependencyState::NeedsScheduling => {
                     dep_state.claim();
+                    // Java: evaluatorContext.getVisitor().enqueueEvaluation(child, skyKey), before
+                    // anything can run the child. Here the claim is takeable once the lock is
+                    // released, so the dep is enqueued (in flight) first: enqueued after another
+                    // thread took and finished it, it would stay in flight although done, and the
+                    // next evaluation would delete it with everything above it.
+                    self.enqueue_evaluation(&dep.key);
                     dep_state.claimed_not_started = true;
                     drop(dep_state);
-                    // Java: evaluatorContext.getVisitor().enqueueEvaluation(child, skyKey).
-                    self.enqueue_evaluation(&dep.key);
                 }
                 DependencyState::AlreadyEvaluating => drop(dep_state),
             }
+            registered_done.push(dependency_state == DependencyState::Done);
             if let Some(listened_call) = listened_call {
                 self.ev.graph.listeners_for_testing.notify(
                     &dep.key,
@@ -4312,6 +4359,7 @@ impl<'e> Run<'e> {
                 Context::Key(dep_key.clone())
             );
         }
+        registered_done
     }
 
     /// Evaluates (or waits for) deps that [`Run::register_deferred_deps`] registered the node
@@ -4338,8 +4386,14 @@ impl<'e> Run<'e> {
 
     fn eval_registered_dep(&self, d: &DeferredDep, requester: &Requester<'_>) -> Requested {
         let mut state = d.node.lock();
-        // Java's function got null for the dep: it was not done when asked for.
-        if let Some(snapshot) = state.snapshot.clone() {
+        // Java's function got null for the dep: it was not done when asked for (`was_done`
+        // false). A dep done at the registration signalled the node then. Any other dep
+        // signals the node after it committed, and its done snapshot is visible before that
+        // signal: the restart waits for the dep's outcome, which is published after its signals
+        // (Java's node runs again only when every dep it registered with has signalled it).
+        if d.registered_done
+            && let Some(snapshot) = state.snapshot.clone()
+        {
             return Requested {
                 entry: snapshot,
                 was_done: false,
@@ -4367,6 +4421,14 @@ impl<'e> Run<'e> {
             drop(state);
             return Requested {
                 entry: self.wait_for(&d.key, &d.node, Some(requester.key)),
+                was_done: false,
+            };
+        }
+        // No owner and no outcome: done before this evaluation claimed it, which only a dep
+        // done at the registration is; or rewound since it finished.
+        if let Some(snapshot) = state.snapshot.clone() {
+            return Requested {
+                entry: snapshot,
                 was_done: false,
             };
         }

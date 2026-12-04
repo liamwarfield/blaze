@@ -1584,6 +1584,9 @@ impl RemoteExecutionService {
         action: &RemoteAction<'_>,
         previous_execution: &LocalExecution,
     ) -> Result<Option<SpawnResult>, SpawnCacheError> {
+        if let Some(spy) = &self.hooks.before_wait_for_and_reuse_outputs {
+            spy(action.get_spawn());
+        }
         blaze_util::check_state!(!self.shutdown.load(Ordering::SeqCst), "shutdown");
 
         // PORT: the future is only ever set or cancelled, so `get()` has no `ExecutionException`

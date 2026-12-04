@@ -70,20 +70,34 @@ impl Clock for JavaClock {
     }
 }
 
-/// The origin of [`JavaClock::nano_time`] (Java's `System.nanoTime()` has an arbitrary origin).
-static NANO_TIME_ORIGIN: std::sync::LazyLock<std::time::Instant> =
-    std::sync::LazyLock::new(std::time::Instant::now);
+/// The origin of [`JavaClock::nano_time`]: an `Instant` and the `CLOCK_MONOTONIC` time in
+/// nanoseconds, taken together. Java's `System.nanoTime()` on Linux is `CLOCK_MONOTONIC`
+/// (HotSpot's `os::javaTimeNanos`), the time since boot: large and positive, so a time computed
+/// back from it (the client's start, `BlazeRuntime.initProfiler`) is not negative. Rust's
+/// `Instant` is `CLOCK_MONOTONIC` on Linux too.
+static NANO_TIME_ORIGIN: std::sync::LazyLock<(std::time::Instant, i64)> =
+    std::sync::LazyLock::new(|| {
+        let instant = std::time::Instant::now();
+        let mut ts = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `ts` is a valid timespec for clock_gettime to write.
+        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+        (instant, ts.tv_sec * 1_000_000_000 + ts.tv_nsec)
+    });
 
 /// The [`JavaClock::nano_time`] value of an `Instant`: events that carry an `Instant` where Java
 /// carries a `BlazeClock.nanoTime()` value convert with this.
 ///
 /// PORT: Blaze-only, see [`JavaClock`].
+// Java: java/lang/System.java System.nanoTime
 pub fn nano_time_of(instant: std::time::Instant) -> i64 {
-    let origin = *NANO_TIME_ORIGIN;
+    let (origin, origin_nanos) = *NANO_TIME_ORIGIN;
     if instant >= origin {
-        instant.duration_since(origin).as_nanos() as i64
+        origin_nanos + instant.duration_since(origin).as_nanos() as i64
     } else {
-        -(origin.duration_since(instant).as_nanos() as i64)
+        origin_nanos - origin.duration_since(instant).as_nanos() as i64
     }
 }
 
@@ -557,6 +571,11 @@ impl UiEventHandler {
     /// `stateTracker`. Java's constructor always makes one; here the caller hands it over right
     /// after `new` (the tracker's crate is above this one), so a handler without one is a
     /// construction-order bug.
+    ///
+    /// PORT: invariant (root's ruling, 2026-12-04): `UiEventHandler.<init>` always creates the
+    /// state tracker; every Blaze caller (blaze_runtime dispatcher.rs, blaze_buildtool
+    /// ui_event_subscriber.rs and blaze-build-replay.rs) calls `set_state_tracker` right after
+    /// `UiEventHandler::new`.
     fn state_tracker(&self, method: &str) -> Arc<dyn UiStateTrackerView> {
         match self.state_tracker.read().clone() {
             Some(tracker) => tracker,

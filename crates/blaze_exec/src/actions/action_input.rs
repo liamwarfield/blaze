@@ -99,6 +99,22 @@ pub trait Artifact: ActionInput {
             "ArtifactRoot.isExternal (an execution-layer Artifact that is not a blaze_actions artifact)"
         )
     }
+    /// `getOwner()`: the label of the artifact's owner (`getOwnerLabel()`); `None` where Java
+    /// returns null (a source artifact without an owner, an owner without a label).
+    // Java: com/google/devtools/build/lib/actions/Artifact.java:437 Artifact.getOwner
+    fn get_owner(&self) -> Option<blaze_cmdline::Label> {
+        blaze_util::unported!(
+            "Artifact.getOwner (an execution-layer Artifact that is not a blaze_actions artifact)"
+        )
+    }
+    /// `getPath()`: the root's path joined with the root-relative path
+    /// (`root.getRoot().getRelative(getRootRelativePath())`).
+    // Java: com/google/devtools/build/lib/actions/Artifact.java:362 Artifact.getPath
+    fn get_path(&self) -> blaze_vfs::Path {
+        blaze_util::unported!(
+            "Artifact.getPath (an execution-layer Artifact that is not a blaze_actions artifact)"
+        )
+    }
 }
 
 /// A shared `ActionInput`, with Java's `equals`/`hashCode` (inputs are equal when their exec

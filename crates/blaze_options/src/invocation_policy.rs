@@ -133,18 +133,10 @@ impl InvocationPolicyParser {
                     .expect("InvocationPolicy descriptor");
                 let message =
                     DynamicMessage::parse_from(descriptor, &bytes).map_err(|_| malformed())?;
-                // PORT: Java keeps unknown fields (a field number this version does not know, or
-                // an unknown value of a closed enum) in the message's UnknownFieldSet; the
-                // policy's `toString()` (`--canonicalize_policy`, the error texts of the
-                // enforcer) prints them, and `toBuilder` carries them into the expanded
-                // policies. The generated type has no unknown field set, so a policy with one
-                // fails loudly instead of losing it.
-                if has_unknown_fields(&message) {
-                    blaze_util::unported!(
-                        "InvocationPolicyParser.parsePolicy",
-                        "unknown fields in a binary --invocation_policy"
-                    );
-                }
+                // Unknown fields (a field number this version does not know, or an unknown value
+                // of a closed enum) stay in the messages' `unknown_fields`, as Java's
+                // UnknownFieldSet keeps them: `toString()` prints them and `toBuilder` carries
+                // them into the expanded policies.
                 Ok(message.into_message::<InvocationPolicy>())
             }
             // If the flag value can't be decoded from base64, try decoding the policy as a text
@@ -155,18 +147,6 @@ impl InvocationPolicyParser {
             }
         }
     }
-}
-
-/// Whether `message` or a message nested in it has a non-empty `getUnknownFields()`.
-fn has_unknown_fields(message: &DynamicMessage) -> bool {
-    use blaze_protos::dynamic_message::Value as FieldValue;
-    !message.get_unknown_fields().is_empty()
-        || message.get_all_fields().into_iter().any(|(_, values)| {
-            values.iter().any(|value| match value {
-                FieldValue::Message(nested) => has_unknown_fields(nested),
-                _ => false,
-            })
-        })
 }
 
 /// `CharMatcher.whitespace().matches(c)` (Guava): the Unicode White_Space characters, without
@@ -454,6 +434,8 @@ impl InvocationPolicyEnforcer {
         Ok(InvocationPolicy {
             flag_policies: effective_policies.into_iter().map(|p| p.policy).collect(),
             strategy_policy: None,
+            // InvocationPolicy.newBuilder(): no unknown fields.
+            unknown_fields: Default::default(),
         })
     }
 }
@@ -733,6 +715,8 @@ fn get_set_value_subflag_as_policy(
     let set_value_expansion = SetValue {
         flag_value: subflag_value,
         behavior: Some(behavior as i32),
+        // SetValue.newBuilder()
+        unknown_fields: Default::default(),
     };
 
     // Commands from the original policy, flag name of the expansion
@@ -742,6 +726,8 @@ fn get_set_value_subflag_as_policy(
             flag_name: Some(subflag.get_option_name().to_string()),
             operation: Some(Operation::SetValue(set_value_expansion)),
             custom_error_message: None,
+            // FlagPolicy.newBuilder()
+            unknown_fields: Default::default(),
         },
         description: subflag_desc,
         origin: subflag_origin,
@@ -792,6 +778,8 @@ fn get_single_value_subflag_as_policy(
                     ),
                     operation: Some(Operation::UseDefault(UseDefault::default())),
                     custom_error_message: None,
+                    // FlagPolicy.newBuilder()
+                    unknown_fields: Default::default(),
                 },
                 description: subflag_context,
                 origin: current_subflag.get_origin().clone(),
@@ -1252,17 +1240,49 @@ mod tests {
     }
 
     /// Review finding F5: Java keeps an unknown field (here field 99 of `InvocationPolicy`,
-    /// varint 1) and prints it; Blaze fails loudly instead of dropping it.
+    /// varint 1), prints it by number and writes it back after the known fields.
     #[test]
-    #[should_panic(expected = "InvocationPolicyParser.parsePolicy")]
-    fn binary_policy_with_unknown_field_fails_loudly() {
-        let _ = InvocationPolicyParser::parse_policy(Some("mAYB"));
+    fn binary_policy_keeps_an_unknown_field() {
+        use blaze_protos::JavaMessage;
+        let policy = InvocationPolicyParser::parse_policy(Some("mAYB")).unwrap();
+        assert_eq!(policy.unknown_fields.fields[&99].varint, vec![1]);
+        assert_eq!(
+            blaze_protos::text_format::message_to_string(&policy),
+            "99: 1\n"
+        );
+        assert_eq!(policy.to_byte_array(), vec![0x98, 0x06, 0x01]);
     }
 
     /// The same for an unknown field (50) of a nested `FlagPolicy`.
     #[test]
-    #[should_panic(expected = "InvocationPolicyParser.parsePolicy")]
-    fn binary_policy_with_nested_unknown_field_fails_loudly() {
-        let _ = InvocationPolicyParser::parse_policy(Some("CgOQAwA="));
+    fn binary_policy_keeps_a_nested_unknown_field() {
+        let policy = InvocationPolicyParser::parse_policy(Some("CgOQAwA=")).unwrap();
+        assert_eq!(
+            policy.flag_policies[0].unknown_fields.fields[&50].varint,
+            vec![0]
+        );
+        assert_eq!(
+            blaze_protos::text_format::message_to_string(&policy),
+            "flag_policies {\n  50: 0\n}\n"
+        );
+    }
+
+    /// A value the closed (proto2) enum `SetValue.Behavior` does not declare (99) is an unknown
+    /// field of `SetValue` in Java (`mergeUnknownVarintField`); `getBehavior()` is then
+    /// `UNDEFINED`.
+    #[test]
+    fn unknown_behavior_value_is_an_unknown_field() {
+        // flag_policies { set_value { behavior: 99 } }: 0a 04 1a 02 20 63
+        let policy = InvocationPolicyParser::parse_policy(Some("CgQaAiBj")).unwrap();
+        let Some(Operation::SetValue(set_value)) = &policy.flag_policies[0].operation else {
+            panic!("a set_value policy: {policy:?}");
+        };
+        assert_eq!(set_value.behavior, None);
+        assert_eq!(set_value.behavior(), Behavior::Undefined);
+        assert_eq!(set_value.unknown_fields.fields[&4].varint, vec![99]);
+        assert_eq!(
+            blaze_protos::text_format::message_to_string(&policy),
+            "flag_policies {\n  set_value {\n    4: 99\n  }\n}\n"
+        );
     }
 }

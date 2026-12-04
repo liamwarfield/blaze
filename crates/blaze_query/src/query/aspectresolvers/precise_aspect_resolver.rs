@@ -85,10 +85,13 @@ impl PreciseAspectResolver {
                 // symbolic macro is in error), fall back to iterating only over the targets in
                 // the BUILD file's package piece. The error encountered will be reported in the
                 // eventHandler.
-                blaze_util::unported!(
-                    "PreciseAspectResolver.getSiblingTargets",
-                    "buildFile.getPackageoid().getTargets() of a package in error"
-                )
+                // return buildFile.getPackageoid().getTargets().values();
+                Ok(build_file
+                    .get_packageoid()
+                    .get_targets()
+                    .values()
+                    .cloned()
+                    .collect())
             }
             Err(GetSiblingsError::Interrupted(e)) => Err(e),
         }

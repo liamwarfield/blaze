@@ -40,6 +40,12 @@ pub trait FileWriteExecutionContext {
 
     // Java: com/google/devtools/build/lib/actions/ActionExecutionContext.java:432 ActionExecutionContext.getEventHandler
     fn get_event_handler(&self) -> &dyn ExtendedEventHandler;
+
+    /// `getInputPath(input)`: the path of an input artifact as the action reads it
+    /// (`pathResolver.toPath(input)`: the artifact's path, or its path in the action's file
+    /// system).
+    // Java: com/google/devtools/build/lib/actions/ActionExecutionContext.java:401 ActionExecutionContext.getInputPath
+    fn get_input_path(&self, input: &crate::actions::artifact::Artifact) -> blaze_vfs::Path;
 }
 
 /// Errors of `newDeterministicWriter`: `InterruptedException`, `ExecException`.

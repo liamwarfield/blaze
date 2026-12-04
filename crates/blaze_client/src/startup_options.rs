@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use blaze_options::rc::option_processor::{ExitCode, RcStartupFlag, StartupArgsProcessor};
 
 use crate::platform::{
-    K_LIST_SEPARATOR, get_cache_dir, get_java_binary_under_javabase, get_oom_file_path,
-    get_system_javabase, get_user_name, is_running_within_test,
+    get_cache_dir, get_java_binary_under_javabase, get_oom_file_path, get_system_javabase,
+    get_user_name, is_running_within_test,
 };
 use crate::util::errors::{errno, get_last_error_string, strerror};
 use crate::util::exit_code;
@@ -935,22 +935,14 @@ impl StartupOptions {
         jar_path: &str,
         result: &mut Vec<String>,
     ) {
-        if self.extra_classpath.is_empty() {
-            result.push("-jar".to_string());
-            result.push(real_install_dir.get_relative(jar_path).as_jvm_argument());
-        } else {
-            // Since we're not executing the server jar directly, we must manually set module
-            // opening directives on the command line (getJvmModuleOptions(), generated from the
-            // server jar's manifest).
-            ::blaze_util::unported!(
-                "StartupOptions::AddJVMArgumentSuffix",
-                "--extra_classpath needs getJvmModuleOptions() (jvm_module_options.h); classpath \
-                 would be {}{}{}",
-                real_install_dir.get_relative(jar_path).as_jvm_argument(),
-                K_LIST_SEPARATOR,
-                self.extra_classpath
-            );
-        }
+        // PORT: not applicable, 2026-12-04 (docs/not-ported.md): with --extra_classpath Bazel
+        // starts the JVM with `-cp <server jar>:<paths>`, the module-opening flags of the jar's
+        // manifest (getJvmModuleOptions()) and the main class instead of `-jar`. Blaze's server
+        // is no JVM and loads no jars: the option is accepted and stays among the startup
+        // options compared with the running server's (GetServerExeArgs), so a changed value
+        // restarts the server as in Bazel; the server starts as without it.
+        result.push("-jar".to_string());
+        result.push(real_install_dir.get_relative(jar_path).as_jvm_argument());
     }
 
     // Java: src/main/cpp/startup_options.cc:597 StartupOptions::AddJVMArguments

@@ -6,6 +6,7 @@ use std::io;
 
 use blaze_cmdline::label_constants::{EXTERNAL_PACKAGE_IDENTIFIER, EXTERNAL_PATH_PREFIX};
 use blaze_cmdline::{PackageIdentifier, RepositoryName};
+use blaze_util::java_hash_map::{JavaHashTable, JavaStringKey};
 use blaze_vfs::{Path, PathFragment, Root};
 use indexmap::{IndexMap, IndexSet};
 
@@ -180,7 +181,9 @@ impl SymlinkForest {
         let execroot = &self.execroot;
         let is_main_pkg = |p: &PackageIdentifier| package_roots_for_main_repo.contains_key(p);
         // Packages come from exactly one root, but their shared ancestors may come from more.
-        // PORT: Java's HashMap/HashSet; their iteration order is never observed.
+        // Java's `HashMap<PackageIdentifier, Set<Root>>` and `HashSet<Root>`: the map is only
+        // looked up (the walks go over `dirs_parents_first`), and a set is iterated only when it
+        // holds one root, so neither's iteration order is used.
         let mut dir_roots_map: HashMap<PackageIdentifier, IndexSet<Root>> = HashMap::new();
         // Elements in this list are added so that parents come before their children.
         let mut dirs_parents_first: Vec<PackageIdentifier> = Vec::new();
@@ -442,8 +445,10 @@ impl SymlinkForest {
     ///
     /// Returns a set of potentially conflicting baseNames, all in lowercase.
     ///
-    /// PORT: Java groups the entries in a `HashMap` and returns `ImmutableSet.copyOf(HashSet)`.
-    /// The planting order is not observable; the returned names are in directory-listing order.
+    /// The links are planted in the iteration order of Java's `HashMap` of the lower-case base
+    /// names (observable: the exec root's listing order, and which entry a failure names), and
+    /// the names are returned in the iteration order of Java's `HashSet`
+    /// (`ImmutableSet.copyOf` keeps it).
     // Java: com/google/devtools/build/lib/buildtool/SymlinkForest.java:387 SymlinkForest.eagerlyPlantSymlinkForestSinglePackagePath
     pub fn eagerly_plant_symlink_forest_single_package_path(
         execroot: &Path,
@@ -455,17 +460,30 @@ impl SymlinkForest {
         Self::delete_trees_below_not_prefixed(execroot, prefix)?;
         Self::delete_sibling_repository_symlinks(sibling_repository_layout, execroot)?;
 
-        let mut symlink_base_name_to_targets: IndexMap<String, Vec<Path>> = IndexMap::new();
-        let mut potentially_conflicting_base_names_lowercase: IndexSet<String> = IndexSet::new();
+        // `HashMap<String, List<Path>>`: the table maps each name to its list's index in
+        // `target_lists` (the table only orders the keys; the lists are the values).
+        let mut symlink_base_name_to_targets: JavaHashTable<JavaStringKey, usize> =
+            JavaHashTable::new();
+        let mut target_lists: Vec<Vec<Path>> = Vec::new();
+        // `HashSet<String>` (`HashMap.put(e, PRESENT)`).
+        let mut potentially_conflicting_base_names_lowercase: JavaHashTable<JavaStringKey, ()> =
+            JavaHashTable::new();
         for target in source_root.get_directory_entries()? {
-            let base_name_lowercase = target.get_base_name().to_ascii_lowercase();
-            symlink_base_name_to_targets
-                .entry(base_name_lowercase)
-                .or_default()
-                .push(target);
+            // Java: `Ascii.toLowerCase` (ASCII letters only).
+            let base_name_lowercase = JavaStringKey(target.get_base_name().to_ascii_lowercase());
+            if symlink_base_name_to_targets
+                .compute_if_absent(base_name_lowercase.clone(), target_lists.len())
+            {
+                target_lists.push(Vec::new());
+            }
+            let index = *symlink_base_name_to_targets
+                .get(&base_name_lowercase)
+                .expect("computeIfAbsent mapped the name");
+            target_lists[index].push(target);
         }
 
-        for (base_name_lowercase, targets) in &symlink_base_name_to_targets {
+        for (base_name_lowercase, &index) in symlink_base_name_to_targets.iter() {
+            let targets = &target_lists[index];
             // Easy case: there's no clashing expected. Just plant with the ORIGINAL base name.
             if targets.len() == 1 {
                 let target = &targets[0];
@@ -481,10 +499,13 @@ impl SymlinkForest {
                     link.create_symbolic_link(target)?;
                 }
             } else {
-                potentially_conflicting_base_names_lowercase.insert(base_name_lowercase.clone());
+                potentially_conflicting_base_names_lowercase.put(base_name_lowercase.clone(), ());
             }
         }
-        Ok(potentially_conflicting_base_names_lowercase)
+        Ok(potentially_conflicting_base_names_lowercase
+            .keys()
+            .map(|name| name.0.clone())
+            .collect())
     }
 
     // Java: com/google/devtools/build/lib/buildtool/SymlinkForest.java:425 SymlinkForest.symlinkShouldBePlanted

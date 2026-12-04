@@ -72,6 +72,14 @@ impl Semaphore {
                 .unwrap_or_else(|e| e.into_inner())
                 .0;
             if is_interrupted() {
+                // AbstractQueuedSynchronizer.cancelAcquire: a waiter that leaves wakes its
+                // successor. The wake-up a release sent may have come to this waiter; pass it
+                // on while a permit is there, so that a waiter in `acquire_uninterruptibly`
+                // (which does not poll) is not left asleep.
+                if *permits > 0 {
+                    drop(permits);
+                    self.released.notify_one();
+                }
                 return Err(InterruptedException);
             }
         }
@@ -194,6 +202,42 @@ mod tests {
         s.release();
         t.join().unwrap();
         assert_eq!(s.available_permits(), 0);
+    }
+
+    /// Review finding F4.2: a release whose wake-up goes to an `acquire` waiter that then
+    /// leaves on an interrupt still reaches an `acquire_uninterruptibly` waiter. Repeated, since
+    /// which waiter a release wakes is up to the condition variable.
+    #[test]
+    fn a_release_is_not_lost_when_the_woken_waiter_is_interrupted() {
+        use std::sync::mpsc;
+        for _ in 0..50 {
+            let s = Arc::new(Semaphore::new(0));
+            let flag = Arc::new(AtomicBool::new(false));
+            let (s1, f1) = (s.clone(), flag.clone());
+            let interruptible =
+                std::thread::spawn(move || s1.acquire(&|| f1.load(Ordering::SeqCst)));
+            let (done_tx, done_rx) = mpsc::channel();
+            let s2 = s.clone();
+            let uninterruptible = std::thread::spawn(move || {
+                s2.acquire_uninterruptibly();
+                done_tx.send(()).unwrap();
+            });
+            std::thread::sleep(Duration::from_millis(5));
+            flag.store(true, Ordering::SeqCst);
+            s.release();
+            // The interruptible waiter may take the permit before it sees the interrupt (Java's
+            // can too); then the other waiter needs one more release. If it left on the
+            // interrupt instead, the permit must still reach the other waiter.
+            if interruptible.join().unwrap().is_ok() {
+                s.release();
+            }
+            assert!(
+                done_rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+                "the uninterruptible waiter did not get the released permit"
+            );
+            uninterruptible.join().unwrap();
+            assert_eq!(s.available_permits(), 0);
+        }
     }
 
     /// An interrupt before or while waiting ends `acquire` with InterruptedException and no

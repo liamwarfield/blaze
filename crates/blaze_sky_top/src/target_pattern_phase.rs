@@ -1583,7 +1583,8 @@ mod values_equal_tests {
     }
 }
 
-/// Registers `TargetPatternPhaseValue`'s `debugPrint` for `dump --skyframe=value`: it does not
+/// Registers the `debugPrint` of this module's values for `dump --skyframe=value`.
+/// `TargetPatternPhaseValue` does not
 /// override `toString`, so `Object.toString()` prints its own `hashCode()`,
 /// `Objects.hash(targetLabels, testsToRunLabels, hasError, hasPostExpansionError)`.
 // Java: com/google/devtools/build/lib/skyframe/TargetPatternPhaseValue.java:132 TargetPatternPhaseValue.hashCode
@@ -1611,6 +1612,22 @@ pub fn register_debug_print() {
         format!(
             "com.google.devtools.build.lib.skyframe.TargetPatternPhaseValue@{:x}",
             hash as u32
+        )
+    });
+    // TEST_SUITE_EXPANSION and TESTS_IN_SUITE: neither value class overrides `toString` (nor
+    // `hashCode`), so `Object.toString()` with the identity hash code (the accepted stand-in).
+    // Java: com/google/devtools/build/lib/skyframe/TestsForTargetPatternValue.java:36 TestsForTargetPatternValue
+    blaze_skyframe::dump::register_to_string::<TestsForTargetPatternValue>(|v| {
+        blaze_analysis::java_hash_codes::object_to_string(
+            "com.google.devtools.build.lib.skyframe.TestsForTargetPatternValue",
+            v,
+        )
+    });
+    // Java: com/google/devtools/build/lib/skyframe/TestExpansionValue.java:34 TestExpansionValue
+    blaze_skyframe::dump::register_to_string::<TestExpansionValue>(|v| {
+        blaze_analysis::java_hash_codes::object_to_string(
+            "com.google.devtools.build.lib.skyframe.TestExpansionValue",
+            v,
         )
     });
 }

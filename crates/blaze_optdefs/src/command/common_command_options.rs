@@ -936,7 +936,8 @@ mod tests {
             Some(
                 blaze_protos::command_line::command_line_section::SectionType::ChunkList(
                     blaze_protos::command_line::ChunkList {
-                        chunk: vec!["my tool".to_string()]
+                        chunk: vec!["my tool".to_string()],
+                        ..Default::default()
                     }
                 )
             )

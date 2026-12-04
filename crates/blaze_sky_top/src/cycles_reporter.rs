@@ -82,15 +82,31 @@ impl CyclesReporter {
         top_level_key: &SkyKey,
         event_handler: &Arc<dyn ExtendedEventHandler>,
     ) {
+        let mut suppressed_cycles = false;
         let mut first_cycle = true;
         for cycle_info in cycles {
             // TODO(janakr): if this assertion is never hit, remove topLevelKey as an argument to
             // method.
-            // PORT: skipped, BugReport.sendNonFatalBugReport when the cycle does not start with
-            // the top-level key (bug reports), and the "Some cycles were omitted" log line
-            // (logging).
-            self.maybe_report_cycle(cycle_info, top_level_key, first_cycle, event_handler);
+            if cycle_info.get_top_key() != top_level_key {
+                blaze_util::bug_report::send_non_fatal_bug_report(&format!(
+                    "java.lang.IllegalStateException: Cycle {cycle_info} did not start with \
+                     {top_level_key:?}"
+                ));
+            }
+            suppressed_cycles |=
+                !self.maybe_report_cycle(cycle_info, top_level_key, first_cycle, event_handler);
             first_cycle = false;
+        }
+        if suppressed_cycles {
+            // Java: com/google/devtools/build/skyframe/CyclesReporter.java:89 CyclesReporter.reportCycles
+            blaze_util::server_logger::info(
+                "com.google.devtools.build.skyframe.CyclesReporter",
+                "reportCycles",
+                &format!(
+                    "Some cycles were omitted for {top_level_key:?} because they were already \
+                     reported"
+                ),
+            );
         }
     }
 

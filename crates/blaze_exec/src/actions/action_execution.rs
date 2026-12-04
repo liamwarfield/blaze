@@ -77,11 +77,29 @@ impl ActionResult {
 
 /// `ActionFailed` (lib/causes): the root cause recorded for an action failure.
 // Java: com/google/devtools/build/lib/causes/ActionFailed.java:30 ActionFailed
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ActionFailed {
     pub exec_path: PathFragment,
     pub label: Label,
     pub configuration_checksum: Option<String>,
+    /// The `DetailedExitCode`'s failure detail: the one of the `ActionExecutionException` whose
+    /// root cause this is (`None` where that exception has none).
+    pub failure_detail: Option<FailureDetail>,
+}
+
+impl ActionFailed {
+    /// `getDetailedExitCode().getFailureDetail()`.
+    pub fn get_failure_detail(&self) -> Option<&FailureDetail> {
+        self.failure_detail.as_ref()
+    }
+
+    /// `getDetailedExitCode()`: `DetailedExitCode.of(failureDetail)`.
+    // Java: com/google/devtools/build/lib/causes/ActionFailed.java:66 ActionFailed.getDetailedExitCode
+    pub fn get_detailed_exit_code(&self) -> Option<blaze_util::exit_code::DetailedExitCode> {
+        self.failure_detail
+            .clone()
+            .map(blaze_util::exit_code::DetailedExitCode::of)
+    }
 }
 
 /// `LabelCause` (lib/causes): a failure attributed to a label, such as a missing source input.
@@ -190,7 +208,7 @@ impl ActionExecutionException {
         failure_detail: Option<FailureDetail>,
     ) -> ActionExecutionException {
         let action = action.map(FailedActionInfo::of);
-        let root_causes = Self::root_causes_from_action(action.as_ref());
+        let root_causes = Self::root_causes_from_action(action.as_ref(), failure_detail.as_ref());
         ActionExecutionException {
             message: message.into(),
             cause: None,
@@ -245,13 +263,17 @@ impl ActionExecutionException {
     }
 
     // Java: com/google/devtools/build/lib/actions/ActionExecutionException.java:106 ActionExecutionException.rootCausesFromAction
-    fn root_causes_from_action(action: Option<&FailedActionInfo>) -> Vec<RootCause> {
+    fn root_causes_from_action(
+        action: Option<&FailedActionInfo>,
+        failure_detail: Option<&FailureDetail>,
+    ) -> Vec<RootCause> {
         match action {
             Some(a) => match &a.owner_label {
                 Some(label) => vec![RootCause::ActionFailed(ActionFailed {
                     exec_path: a.primary_output.clone(),
                     label: label.clone(),
                     configuration_checksum: a.configuration_checksum.clone(),
+                    failure_detail: failure_detail.cloned(),
                 })],
                 None => Vec::new(),
             },

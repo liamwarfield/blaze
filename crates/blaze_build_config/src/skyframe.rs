@@ -11,16 +11,15 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use blaze_cmdline::{Label, RepositoryMapping};
-use blaze_events::{Event, EventHandler, ExtendedEventHandler, Postable};
+use blaze_events::Postable;
 use blaze_optdefs::fragment::core_options::{CoreOptions, CoreOptionsOutputDirectoryNamingScheme};
 use blaze_optdefs::fragment::platform_mapping_key::PlatformMappingKey;
 use blaze_optdefs::fragment::platform_options::PlatformOptions;
 use blaze_options::{Foreign, OptionsParsingException};
 use blaze_skyframe::state::Driver;
 use blaze_skyframe::{
-    ComputeError, ComputeResult, Environment, EvaluationContext, EvaluatorBuilder,
-    FunctionHermeticity, Key, SkyError, SkyFunctionException, SkyFunctionName, SkyKey, SkyValue,
-    Transience,
+    ComputeError, ComputeResult, Environment, EvaluatorBuilder, FunctionHermeticity, Key, SkyError,
+    SkyFunctionException, SkyFunctionName, SkyKey, SkyValue, Transience,
 };
 use blaze_starlark::StarlarkSemantics;
 
@@ -323,30 +322,6 @@ pub trait FileValueLookup: Send + Sync {
         env: &mut Environment<'_>,
         rooted_path: &RootedPath,
     ) -> Result<Option<FileValueFacts>, ComputeError>;
-}
-
-/// The lookup of the `blaze-config-dev` evaluator, which has no `FILE` function: a direct stat
-/// (following symbolic links, as `FileValue` does). Not used by a Bazel command.
-pub struct DirectStatFileValueLookup;
-
-impl FileValueLookup for DirectStatFileValueLookup {
-    fn file_value(
-        &self,
-        _env: &mut Environment<'_>,
-        rooted_path: &RootedPath,
-    ) -> Result<Option<FileValueFacts>, ComputeError> {
-        let path = rooted_path.as_path();
-        match path.stat_if_found(blaze_vfs::Symlinks::Follow) {
-            Ok(stat) => Ok(Some(FileValueFacts {
-                exists: stat.is_some(),
-                is_directory: stat.is_some_and(|s| s.is_directory()),
-                real_path: path,
-            })),
-            Err(e) => {
-                blaze_util::unported!("FileFunction.compute", "stat of {}: {}", rooted_path, e)
-            }
-        }
-    }
 }
 
 /// The baseline configuration, a dependency of the functions that read it.
@@ -731,21 +706,6 @@ pub trait MainRepositoryMappingLookup: Send + Sync {
         &self,
         env: &mut Environment<'_>,
     ) -> Result<Option<RepositoryMapping>, ComputeError>;
-}
-
-/// The lookup of a client without repository mappings (the `blaze-config-dev` evaluator).
-pub struct UnportedMainRepositoryMapping;
-
-impl MainRepositoryMappingLookup for UnportedMainRepositoryMapping {
-    fn main_repository_mapping(
-        &self,
-        _env: &mut Environment<'_>,
-    ) -> Result<Option<RepositoryMapping>, ComputeError> {
-        blaze_util::unported!(
-            "RepositoryMappingFunction.compute",
-            "main repository mapping in the blaze-config-dev evaluator"
-        )
-    }
 }
 
 // Java: com/google/devtools/build/lib/skyframe/config/PlatformMappingParsingException.java:23 PlatformMappingParsingException
@@ -1480,13 +1440,7 @@ fn register_debug_prints() {
         // A record: `PlatformValue[platformInfo=..., parsedFlags=Optional...]`.
         // Java: com/google/devtools/build/lib/analysis/platform/PlatformValue.java:35 PlatformValue
         blaze_skyframe::dump::register_to_string::<crate::platform::PlatformValue>(|v| {
-            let Some(platform_info) = &v.platform_info else {
-                blaze_util::unported!(
-                    "PlatformValue.toString",
-                    "a platform value recorded without its PlatformInfo ({})",
-                    v.label
-                )
-            };
+            let platform_info = &v.platform_info;
             if v.has_parsed_flags {
                 blaze_util::unported!(
                     "ParsedFlagsValue.toString",
@@ -1504,221 +1458,6 @@ fn register_debug_prints() {
             format!("BuildConfigurationKeyValue{{buildConfigurationKey={k:?}}}")
         });
     });
-}
-
-// -------------------------------------------------------------------------------------------
-// SkyframeExecutor.
-
-/// What a configuration request needs from the command (Java: the `SkyframeExecutor` state).
-pub struct ConfigurationRequest {
-    pub directories: ConfigDirectories,
-    pub rule_class_provider: Arc<dyn GlobalStateProvider>,
-    pub starlark_semantics: Arc<StarlarkSemantics>,
-    pub package_path_roots: Vec<Path>,
-    pub platforms: SharedPlatformValueProvider,
-}
-
-/// The configuration-related state of `SkyframeExecutor` for one command.
-///
-/// PORT: superseded by the `SkyframeExecutor` port in `blaze_sky_top`
-/// (`skyframe_executor.rs`), which registers [`register_configuration_functions`] in the shared
-/// evaluator. This one computes configurations in an evaluator of its own, created once the
-/// baseline configuration is known (Java injects the baseline as precomputed values into the
-/// shared graph); its only user left is the `blaze-config-dev` binary
-/// (`top_level::create_top_level_configuration`).
-pub struct ConfigurationSkyframe {
-    evaluator: blaze_skyframe::Evaluator,
-    client: Arc<ConfigurationEnvironment>,
-    event_handler: Arc<dyn ExtendedEventHandler>,
-}
-
-impl ConfigurationSkyframe {
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1537 SkyframeExecutor.setBaselineConfiguration
-    /// Sets the baseline configurations (and computes the exec baseline with the Starlark exec
-    /// transition).
-    pub fn set_baseline_configuration(
-        request: ConfigurationRequest,
-        build_options: Arc<BuildOptions>,
-        event_handler: Arc<dyn ExtendedEventHandler>,
-    ) -> Result<ConfigurationSkyframe, InvalidConfigurationException> {
-        let baseline_exec = Self::adjust_for_exec(
-            &build_options,
-            &request.starlark_semantics,
-            event_handler.as_ref(),
-        )?;
-        let client = ConfigurationEnvironment {
-            directories: request.directories,
-            rule_class_provider: request.rule_class_provider,
-            starlark_semantics: request.starlark_semantics,
-            package_path_roots: request.package_path_roots,
-            baseline_configuration: PrecomputedOptions::new(Some(build_options)),
-            baseline_exec_configuration: PrecomputedOptions::new(Some(Arc::new(baseline_exec))),
-            platforms: request.platforms,
-            main_repository_mapping: Arc::new(UnportedMainRepositoryMapping),
-            file_lookup: Arc::new(DirectStatFileValueLookup),
-        };
-        let client = Arc::new(client);
-        let mut builder = register_configuration_functions(EvaluatorBuilder::new());
-        builder = BASELINE_CONFIGURATION.set(builder, client.baseline_configuration.get());
-        builder =
-            BASELINE_EXEC_CONFIGURATION.set(builder, client.baseline_exec_configuration.get());
-        let evaluator = builder.client(client.clone()).build();
-        Ok(ConfigurationSkyframe {
-            evaluator,
-            client,
-            event_handler,
-        })
-    }
-
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1544 SkyframeExecutor.adjustForExec
-    fn adjust_for_exec(
-        build_options: &BuildOptions,
-        semantics: &Arc<StarlarkSemantics>,
-        event_handler: &dyn EventHandler,
-    ) -> Result<BuildOptions, InvalidConfigurationException> {
-        let exec_transition = crate::starlark_transition::load_starlark_exec_transition(
-            Some(build_options),
-            semantics,
-        )
-        .map_err(|e| InvalidConfigurationException::new(e.0))?;
-        // Get the current target platform and use it as the exec platform.
-        // This value isn't actually important as long as it exists and is stable.
-        let host_platform = build_options
-            .get::<PlatformOptions>()
-            .map(|p| p.host_platform.0.clone());
-        match exec_transition {
-            Some(t) => Ok(crate::function_transition_util::adjust_for_exec(
-                build_options,
-                &t,
-                host_platform.as_ref(),
-                semantics,
-                event_handler,
-            )),
-            None => blaze_util::unported!(
-                "ExecutionTransitionFactory.create",
-                "no Starlark exec transition: unreachable, StarlarkExecTransitionLoader.loadStarlarkExecTransition is empty only for null options or CommonOptions.EMPTY_OPTIONS, which adjustForExec never passes (Java would throw TransitionCreationException: expected a Starlark exec transition definition, but was null)"
-            ),
-        }
-    }
-
-    pub fn baseline_exec_configuration(&self) -> Arc<BuildOptions> {
-        self.client().baseline_exec_configuration.get()
-    }
-
-    fn client(&self) -> &ConfigurationEnvironment {
-        &self.client
-    }
-
-    fn evaluate<K: Key + Clone>(
-        &self,
-        key: K,
-        keep_going: bool,
-    ) -> Result<Arc<K::Value>, InvalidConfigurationException> {
-        let ctx = EvaluationContext {
-            keep_going,
-            event_handler: self.event_handler.clone(),
-            ..EvaluationContext::default()
-        };
-        let sky_key = SkyKey::new(key.clone());
-        let result = self
-            .evaluator
-            .evaluate(std::slice::from_ref(&sky_key), &ctx)
-            .map_err(|_| InvalidConfigurationException::new("interrupted"))?;
-        if let Some(v) = result.get(&key) {
-            return Ok(v);
-        }
-        let (_, error) = &result.error_map()[0];
-        if let Some(e) = error.exception_as::<ConfigurationError>() {
-            return Err(match e {
-                ConfigurationError::InvalidConfiguration(e) => e.clone(),
-                other => InvalidConfigurationException::with_code(
-                    other.to_string(),
-                    "PLATFORM_MAPPING_EVALUATION_FAILURE",
-                ),
-            });
-        }
-        if !error.get_cycle_info().is_empty() {
-            return Err(InvalidConfigurationException::with_code(
-                "cannot load build configuration because of this cycle",
-                "CYCLE",
-            ));
-        }
-        panic!(
-            "IllegalStateException: Unknown error during configuration creation evaluation: {:?}",
-            error.get_exception()
-        );
-    }
-
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2204 SkyframeExecutor.createBuildConfigurationKey
-    pub fn create_build_configuration_key(
-        &self,
-        build_options: Arc<BuildOptions>,
-    ) -> Result<BuildConfigurationKey, InvalidConfigurationException> {
-        Ok(self
-            .evaluate(BuildConfigurationKeyValueKey::create(build_options), false)?
-            .as_ref()
-            .clone())
-    }
-
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2108 SkyframeExecutor.getConfiguration
-    /// Returns the configuration corresponding to the given set of build options.
-    pub fn get_configuration(
-        &self,
-        build_options: Arc<BuildOptions>,
-        keep_going: bool,
-    ) -> Result<Arc<BuildConfigurationValue>, InvalidConfigurationException> {
-        // Prepare the Skyframe inputs.
-        let build_configuration_key = self.create_build_configuration_key(build_options)?;
-        // Skyframe-evaluate the configurations and throw errors if any.
-        self.evaluate(build_configuration_key, keep_going)
-    }
-
-    /// The configuration of an already mapped key.
-    pub fn get_configuration_for_key(
-        &self,
-        key: BuildConfigurationKey,
-    ) -> Result<Arc<BuildConfigurationValue>, InvalidConfigurationException> {
-        self.evaluate(key, true)
-    }
-
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1894 SkyframeExecutor.createConfiguration
-    /// Asks the Skyframe evaluator to build a `BuildConfigurationValue`.
-    pub fn create_configuration(
-        &self,
-        event_handler: &dyn EventHandler,
-        build_options: Arc<BuildOptions>,
-        keep_going: bool,
-    ) -> Result<Arc<BuildConfigurationValue>, InvalidConfigurationException> {
-        let top_level_target_config = self.get_configuration(build_options, keep_going)?;
-        // ErrorSensingEventHandler
-        let sensing = ErrorSensing {
-            delegate: event_handler,
-            has_errors: std::sync::atomic::AtomicBool::new(false),
-        };
-        top_level_target_config.report_invalid_options(&sensing);
-        if sensing.has_errors.load(std::sync::atomic::Ordering::SeqCst) {
-            return Err(InvalidConfigurationException::with_code(
-                "Build options are invalid",
-                "INVALID_BUILD_OPTIONS",
-            ));
-        }
-        Ok(top_level_target_config)
-    }
-}
-
-struct ErrorSensing<'a> {
-    delegate: &'a dyn EventHandler,
-    has_errors: std::sync::atomic::AtomicBool,
-}
-
-impl EventHandler for ErrorSensing<'_> {
-    fn handle(&self, event: &Event) {
-        if event.get_kind() == blaze_events::EventKind::Error {
-            self.has_errors
-                .store(true, std::sync::atomic::Ordering::SeqCst);
-        }
-        self.delegate.handle(event);
-    }
 }
 
 impl Hash for PlatformMappingValue {

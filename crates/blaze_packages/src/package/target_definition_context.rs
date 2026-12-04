@@ -294,10 +294,12 @@ impl TargetDefinitionContext {
         if let Some(ctx) = Self::from_or_null(eval) {
             return Ok(ctx);
         }
-        let symbolic_macros_enabled = match ThreadContext::get(eval) {
-            Ok(cx) => cx.semantics.experimental_enable_first_class_macros,
-            Err(_) => blaze_util::unported!("TargetDefinitionContext.fromOrFail without context"),
-        };
+        // `thread.getSemantics()`: every Java StarlarkThread has semantics, and every Starlark
+        // evaluation Blaze runs carries them in its ThreadContext.
+        let symbolic_macros_enabled = ThreadContext::get(eval)
+            .expect("a Starlark evaluation without a ThreadContext")
+            .semantics
+            .experimental_enable_first_class_macros;
         Err(Self::new_from_or_fail_exception(
             what,
             participle,
@@ -317,12 +319,12 @@ impl TargetDefinitionContext {
         {
             return Ok(ctx);
         }
-        let symbolic_macros_enabled = match ThreadContext::get(eval) {
-            Ok(cx) => cx.semantics.experimental_enable_first_class_macros,
-            Err(_) => blaze_util::unported!(
-                "TargetDefinitionContext.fromOrFailDisallowNonFinalizerMacros without context"
-            ),
-        };
+        // `thread.getSemantics()`: every Java StarlarkThread has semantics, and every Starlark
+        // evaluation Blaze runs carries them in its ThreadContext.
+        let symbolic_macros_enabled = ThreadContext::get(eval)
+            .expect("a Starlark evaluation without a ThreadContext")
+            .semantics
+            .experimental_enable_first_class_macros;
         Err(Self::new_from_or_fail_exception(
             what,
             "used",
@@ -1246,6 +1248,12 @@ impl TargetDefinitionContext {
             self.local_event_handler.get_events(),
             self.local_event_handler.get_posts(),
         ));
+        // Java's targets hold their packageoid from construction (`pkg`); a target that came
+        // from a package piece keeps the piece.
+        let packageoid = crate::package::packageoid::WeakPackageoid::Package(Arc::downgrade(&pkg));
+        for target in pkg.get_targets().values() {
+            target.set_packageoid(&packageoid);
+        }
 
         // Verify that we haven't introduced new errors on the builder since the call to
         // finalBuilderValidationHook().

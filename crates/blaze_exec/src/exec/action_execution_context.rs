@@ -117,6 +117,71 @@ pub trait DiscoveryEnvironment {
         Option<Vec<blaze_collect::NestedSet<blaze_actions::Artifact>>>,
         crate::actions::ExecException,
     >;
+
+    /// `env.inErrorBubbling()`.
+    // Java: com/google/devtools/build/skyframe/SkyFunction.java Environment.inErrorBubbling
+    fn in_error_bubbling(&self) -> bool;
+
+    /// `env.valuesMissing()`.
+    // Java: com/google/devtools/build/skyframe/SkyFunction.java Environment.valuesMissing
+    fn values_missing(&self) -> bool;
+
+    /// The containing packages of `dirs` (main-repository directories):
+    /// `env.getValuesAndExceptions(ContainingPackageLookupValue.key(
+    /// PackageIdentifier.createInMainRepo(dir)))`, in order. `Ok(None)` when a value is missing
+    /// and the environment is not in error bubbling (`env.valuesMissing() &&
+    /// !env.inErrorBubbling()`: the caller returns null). For each dir, from
+    /// `getOrThrow(key, NoSuchPackageException.class)`: `Ok(Some((name, root)))`
+    /// (`getContainingPackageName()`, `getContainingPackageRoot()`), `Ok(None)` when
+    /// `!hasContainingPackage()`, or `Err` with the `NoSuchPackageException`.
+    // Java: com/google/devtools/build/lib/includescanning/IncludeParser.java:310 Hints.getPathLevelHintedInclusions
+    fn get_containing_packages(
+        &mut self,
+        dirs: &[blaze_vfs::PathFragment],
+    ) -> Result<Option<Vec<ContainingPackageResult>>, crate::actions::ExecException>;
+
+    /// The files matching each of `globs` (`GlobValue.key(packageName, packageRoot, pattern,
+    /// Globber.Operation.FILES, subdir)`, read with `env.getValuesAndExceptions(globKeys)`), in
+    /// order. `Ok(None)` when a value is missing (`env.valuesMissing()`, or a value missing
+    /// and not in error bubbling: the caller returns null). For each glob, from
+    /// `getOrThrow(key, IOException.class, BuildFileNotFoundException.class)`:
+    /// `Ok(matches)` (`GlobValue.getMatches()`, relative to the package directory), or the
+    /// failure: an `InvalidGlobPatternException` of the key's creation, or the exception.
+    // Java: com/google/devtools/build/lib/includescanning/IncludeParser.java:341 Hints.getPathLevelHintedInclusions
+    fn get_glob_matches(
+        &mut self,
+        globs: &[GlobRead],
+    ) -> Result<
+        Option<Vec<Result<Vec<blaze_vfs::PathFragment>, GlobReadError>>>,
+        crate::actions::ExecException,
+    >;
+}
+
+/// One answer of [`DiscoveryEnvironment::get_containing_packages`].
+pub type ContainingPackageResult = Result<
+    Option<(blaze_cmdline::PackageIdentifier, blaze_vfs::Root)>,
+    Arc<dyn std::error::Error + Send + Sync>,
+>;
+
+/// One glob of [`DiscoveryEnvironment::get_glob_matches`]: the arguments of `GlobValue.key` with
+/// `Globber.Operation.FILES`.
+#[derive(Clone, Debug)]
+pub struct GlobRead {
+    pub package: blaze_cmdline::PackageIdentifier,
+    pub package_root: blaze_vfs::Root,
+    pub pattern: String,
+    /// The directory of the glob relative to the package (`relativePath.relativeTo(package)`).
+    pub subdir: blaze_vfs::PathFragment,
+}
+
+/// Why a glob of [`DiscoveryEnvironment::get_glob_matches`] has no matches.
+#[derive(Clone, Debug)]
+pub enum GlobReadError {
+    /// `InvalidGlobPatternException` of `GlobValue.key` (Java warns "Error parsing pattern
+    /// <pattern> for <path>" and goes on).
+    InvalidPattern,
+    /// The `IOException` or `BuildFileNotFoundException` of the glob's evaluation.
+    Failed(Arc<dyn std::error::Error + Send + Sync>),
 }
 
 // Java: com/google/devtools/build/lib/actions/ActionExecutionContext.java:50 ActionExecutionContext

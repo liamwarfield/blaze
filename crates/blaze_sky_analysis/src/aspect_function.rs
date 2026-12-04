@@ -711,10 +711,8 @@ impl AspectFunction {
             let metadata = original_target.get_package_metadata();
             builder.add(
                 blaze_actions::analysis::repo_mapping_manifest_action::RepoMappingPackageMetadata::new(
-                    metadata.package_identifier.clone(),
-                    metadata.repository_mapping.clone(),
-                )
-                .with_source_root(metadata.source_root.clone()),
+                    std::sync::Arc::clone(metadata),
+                ),
             );
             if let Some(p) = transitive_state.transitive_packages() {
                 builder.add_transitive(&p);
@@ -904,6 +902,13 @@ impl AspectFunction {
                     CreateConfiguredTargetError::Interrupted,
                 )) => {
                     return Err(Caught::Compute(blaze_skyframe::Interrupted.into()));
+                }
+                // Java: com/google/devtools/build/lib/skyframe/AspectFunction.java:1002 AspectFunction.createAspect
+                Err(ConfiguredTargetFactoryError::Create(
+                    CreateConfiguredTargetError::MissingDep(_),
+                )) => {
+                    assert!(env.values_missing(), "IllegalStateException");
+                    return Ok(None);
                 }
                 Err(ConfiguredTargetFactoryError::AnalysisFailurePropagation { .. }) => {
                     panic!(

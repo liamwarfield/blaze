@@ -1,22 +1,12 @@
-//! Top-level configuration creation from command options: `BlazeRuntime.createBuildOptions`
-//! (BuildRequest -> BuildOptions) and the `InfoCommand`/`BuildView` sequence
-//! (`setBaselineConfiguration`, then `createConfiguration`/`getConfiguration`).
+//! Top-level configuration inputs from command options: `BlazeRuntime.createBuildOptions`
+//! (BuildRequest -> BuildOptions) and the command's Starlark semantics.
 
-use std::sync::Arc;
-
-use blaze_events::ExtendedEventHandler;
 use blaze_optdefs::command::build_language_options::{BuildLanguageOptions, Utf8EnforcementMode};
 use blaze_options::OptionsParser;
 use blaze_starlark::StarlarkSemantics;
-use blaze_vfs::Path;
 
 use crate::bazel_rule_class_provider::BazelRuleClassProvider;
-use crate::build_configuration_value::BuildConfigurationValue;
 use crate::build_options::BuildOptions;
-use crate::fragment::InvalidConfigurationException;
-use crate::output_directories::ConfigDirectories;
-use crate::platform::SharedPlatformValueProvider;
-use crate::skyframe::{ConfigurationRequest, ConfigurationSkyframe};
 
 // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:902 BlazeRuntime.createBuildOptions
 pub fn create_build_options(
@@ -250,50 +240,4 @@ pub fn to_starlark_semantics(options: &BuildLanguageOptions) -> StarlarkSemantic
     // STARLARK_SEMANTICS_FORCE_STARLARK_STACK_TRACE ("-force_starlark_stack_trace")
     semantics.force_starlark_stack_trace = options.force_starlark_stack_trace;
     semantics
-}
-
-/// Inputs to create the top-level configuration of a command.
-pub struct TopLevelConfigurationInputs {
-    pub directories: ConfigDirectories,
-    pub rule_class_provider: Arc<BazelRuleClassProvider>,
-    pub starlark_semantics: Arc<StarlarkSemantics>,
-    pub package_path_roots: Vec<Path>,
-    pub platforms: SharedPlatformValueProvider,
-    pub event_handler: Arc<dyn ExtendedEventHandler>,
-}
-
-/// The top-level configuration and the configuration evaluator it was created in.
-pub struct TopLevelConfiguration {
-    pub skyframe: ConfigurationSkyframe,
-    pub build_options: Arc<BuildOptions>,
-    pub configuration: Arc<BuildConfigurationValue>,
-}
-
-// Java: com/google/devtools/build/lib/runtime/commands/InfoCommand.java:169 InfoCommand.exec
-/// The body of InfoCommand's configuration supplier (and of `BuildView`'s configuration
-/// creation): `setBaselineConfiguration(buildOptions)` then `getConfiguration(buildOptions,
-/// keepGoing)`.
-pub fn create_top_level_configuration(
-    inputs: TopLevelConfigurationInputs,
-    build_options: BuildOptions,
-    keep_going: bool,
-) -> Result<TopLevelConfiguration, InvalidConfigurationException> {
-    let build_options = Arc::new(build_options);
-    let skyframe = ConfigurationSkyframe::set_baseline_configuration(
-        ConfigurationRequest {
-            directories: inputs.directories,
-            rule_class_provider: inputs.rule_class_provider,
-            starlark_semantics: inputs.starlark_semantics,
-            package_path_roots: inputs.package_path_roots,
-            platforms: inputs.platforms,
-        },
-        build_options.clone(),
-        inputs.event_handler,
-    )?;
-    let configuration = skyframe.get_configuration(build_options.clone(), keep_going)?;
-    Ok(TopLevelConfiguration {
-        skyframe,
-        build_options,
-        configuration,
-    })
 }

@@ -1117,6 +1117,9 @@ fn set_sink() {
             blaze_util::server_logger::Level::Severe => LogLevel::SEVERE,
             blaze_util::server_logger::Level::Warning => LogLevel::WARNING,
             blaze_util::server_logger::Level::Info => LogLevel::INFO,
+            blaze_util::server_logger::Level::Fine => LogLevel::FINE,
+            blaze_util::server_logger::Level::Finer => LogLevel::FINER,
+            blaze_util::server_logger::Level::Finest => LogLevel::FINEST,
         };
         log_with_cause(level, class, method, message, cause)
     });

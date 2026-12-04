@@ -52,13 +52,68 @@ enum ReprValue {
     None,
     Bool(bool),
     Int(i64),
+    /// A `StarlarkInt` outside the 64-bit range.
+    BigInt(num_bigint::BigInt),
     Str(String),
     Label(Label),
     List(Vec<ReprValue>),
+    Tuple(Vec<ReprValue>),
     Dict(Vec<(ReprValue, ReprValue)>),
+    /// A `SelectorList` (`Attribute.valueToStarlark`): its `SelectorValue`s, each
+    /// `select(<dict>)`, joined by ` + ` or, for a dict type, ` | `.
+    SelectorList {
+        op: &'static str,
+        selects: Vec<ReprValue>,
+    },
+    /// Text appended as it is (`printer.append`): a value's own repr or `toString`.
+    Raw(String),
+}
+
+/// `Object.hashCode()` of a Java object that does not override it (its identity hash), for
+/// `Object.toString()` (`<class>@<hex>`).
+///
+/// PORT: java-hash-order, a stand-in (root's ruling on identity hashes, 2026-12-04): the JVM
+/// draws identity hashes per run, so any consistent positive 31-bit value is one a Bazel run
+/// could print; here it is derived from the object's address.
+// Java (JDK): java/lang/Object.java Object.toString
+pub(crate) fn java_object_to_string<T>(class_name: &str, object: &std::sync::Arc<T>) -> String {
+    let address = std::sync::Arc::as_ptr(object) as *const () as usize;
+    let identity_hash = ((address >> 3) as u32 & 0x7fff_ffff).max(1);
+    format!("{class_name}@{identity_hash:x}")
 }
 
 impl ReprValue {
+    /// `Starlark.fromJava` of the data of an allowed value (`values = [...]`), as the printer
+    /// sees it.
+    fn of_starlark_data(data: &blaze_packages::types::attr_value::StarlarkData) -> ReprValue {
+        use blaze_packages::types::attr_value::StarlarkData;
+        match data {
+            StarlarkData::None => ReprValue::None,
+            StarlarkData::Bool(b) => ReprValue::Bool(*b),
+            StarlarkData::Int(i) => ReprValue::BigInt(i.clone()),
+            StarlarkData::Float(f) => ReprValue::Raw(starlark::values::Heap::temp(|heap| {
+                heap.alloc(starlark::values::float::StarlarkFloat(*f))
+                    .to_repr()
+            })),
+            StarlarkData::String(s) => ReprValue::Str(s.clone()),
+            StarlarkData::Label(l) => ReprValue::Label(l.clone()),
+            StarlarkData::List(l) => {
+                ReprValue::List(l.iter().map(Self::of_starlark_data).collect())
+            }
+            StarlarkData::Tuple(t) => {
+                ReprValue::Tuple(t.iter().map(Self::of_starlark_data).collect())
+            }
+            StarlarkData::Dict(d) => ReprValue::Dict(
+                d.iter()
+                    .map(|(k, v)| (Self::of_starlark_data(k), Self::of_starlark_data(v)))
+                    .collect(),
+            ),
+            // PORT: the value's `Starlark.repr`, taken when `attr.*` was called; a label inside
+            // it is printed as Starlark prints it, not with the label printer.
+            StarlarkData::Other { repr, .. } => ReprValue::Raw(repr.clone()),
+        }
+    }
+
     fn of(value: &AttrValue) -> ReprValue {
         match value {
             AttrValue::Int(i) => ReprValue::Int(*i as i64),
@@ -122,7 +177,87 @@ impl ReprValue {
             ),
             // else if (value instanceof TriState triState): value = triState.toInt()
             AttrValue::TriState(t) => ReprValue::Int(t.to_int() as i64),
-            other => blaze_util::unported!("Printer.repr", "{other:?}"),
+            AttrValue::WideInt(i) => ReprValue::BigInt(i.clone()),
+            // Attribute.valueToStarlark(selectorList): every selector as a SelectorValue of its
+            // entries (an entry not set by the user as None), SelectorList.of(selectors).
+            // Java: com/google/devtools/build/lib/packages/Attribute.java:2458 Attribute.valueToStarlark
+            AttrValue::SelectorList(selector_list) => {
+                let mut selects = Vec::new();
+                for selector in selector_list.get_selectors() {
+                    let mut entries = Vec::new();
+                    selector.for_each(|key, value| {
+                        let value = if !selector.is_value_set(key) {
+                            ReprValue::None
+                        } else {
+                            value.map_or(ReprValue::None, ReprValue::of)
+                        };
+                        entries.push((ReprValue::Label(key.clone()), value));
+                    });
+                    if !entries.is_empty() {
+                        selects.push(ReprValue::Dict(entries));
+                    }
+                }
+                // SelectorList.binaryOpToken: PIPE for a dict type, PLUS otherwise.
+                // Java: com/google/devtools/build/lib/packages/SelectorList.java:171 SelectorList.binaryOpToken
+                let op = if selector_list.get_original_type().is_dict_type() {
+                    " | "
+                } else {
+                    " + "
+                };
+                ReprValue::SelectorList { op, selects }
+            }
+            // StarlarkValue.repr: "<unknown object " + getClass().getName() + ">".
+            // Java: net/starlark/java/eval/StarlarkValue.java:50 StarlarkValue.repr
+            AttrValue::ComputedDefault(computed_default) => match computed_default.kind() {
+                blaze_packages::attribute::ComputedDefaultKind::Starlark(_) => ReprValue::Raw(
+                    "<unknown object com.google.devtools.build.lib.packages.Attribute$StarlarkComputedDefault>"
+                        .to_owned(),
+                ),
+                blaze_packages::attribute::ComputedDefaultKind::Native(_) => {
+                    let java_class_name = computed_default.java_class_name();
+                    blaze_util::check_state!(
+                        java_class_name.is_some(),
+                        "native ComputedDefault without its Java class name"
+                    );
+                    ReprValue::Raw(format!(
+                        "<unknown object {}>",
+                        java_class_name.expect("checked above")
+                    ))
+                }
+            },
+            AttrValue::LateBound(late_bound) => {
+                if late_bound
+                    .get_resolver_name()
+                    .is_some_and(|name| name.starts_with("configuration_field:"))
+                {
+                    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkLateBoundDefault.java:124 StarlarkLateBoundDefault.repr
+                    ReprValue::Raw("<late-bound default>".to_owned())
+                } else {
+                    let java_class_name = late_bound.java_class_name();
+                    blaze_util::check_state!(
+                        java_class_name.is_some(),
+                        "native LateBoundDefault without its Java class name"
+                    );
+                    ReprValue::Raw(format!(
+                        "<unknown object {}>",
+                        java_class_name.expect("checked above")
+                    ))
+                }
+            }
+            // Not Starlark values, without a toString of their own: Printer.repr appends
+            // `o.toString()`, Object.toString.
+            // Java: net/starlark/java/eval/Printer.java:215 Printer.repr
+            AttrValue::StarlarkComputedDefaultTemplate(template) => ReprValue::Raw(
+                java_object_to_string(
+                    "com.google.devtools.build.lib.packages.Attribute$StarlarkComputedDefaultTemplate",
+                    template,
+                ),
+            ),
+            AttrValue::Materializer(materializer) => ReprValue::Raw(java_object_to_string(
+                "com.google.devtools.build.lib.packages.MaterializingDefault",
+                materializer,
+            )),
+            AttrValue::StarlarkObject(value) => ReprValue::of_starlark_data(&value.data),
         }
     }
 
@@ -134,6 +269,35 @@ impl ReprValue {
             ReprValue::None => buf.push_str("None"),
             ReprValue::Bool(b) => buf.push_str(if *b { "True" } else { "False" }),
             ReprValue::Int(i) => buf.push_str(&i.to_string()),
+            ReprValue::BigInt(i) => buf.push_str(&i.to_string()),
+            ReprValue::Raw(s) => buf.push_str(s),
+            // Tuple.repr: "(a, b)", one element "(a,)".
+            ReprValue::Tuple(elements) => {
+                buf.push('(');
+                for (i, x) in elements.iter().enumerate() {
+                    if i > 0 {
+                        buf.push_str(", ");
+                    }
+                    x.repr(buf, label_printer);
+                }
+                if elements.len() == 1 {
+                    buf.push(',');
+                }
+                buf.push(')');
+            }
+            // SelectorList.repr: printList(elements, "", " <op> ", ""); SelectorValue.repr:
+            // "select(" + repr(dictionary) + ")".
+            // Java: com/google/devtools/build/lib/packages/SelectorList.java:223 SelectorList.repr
+            ReprValue::SelectorList { op, selects } => {
+                for (i, select) in selects.iter().enumerate() {
+                    if i > 0 {
+                        buf.push_str(op);
+                    }
+                    buf.push_str("select(");
+                    select.repr(buf, label_printer);
+                    buf.push(')');
+                }
+            }
             ReprValue::Str(s) => append_quoted(buf, s),
             ReprValue::Label(l) => append_quoted(buf, &label_printer.to_string(l)),
             ReprValue::List(list) => {

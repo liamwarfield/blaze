@@ -191,11 +191,20 @@ fn parse_binary_long(buffer: &[u8], negative: bool) -> Option<i64> {
 /// Commons Compress `TarUtils.parseBinaryBigInteger` (base-256 fields of 9 bytes or more).
 // Java: org/apache/commons/compress/archivers/tar/TarUtils.java TarUtils.parseBinaryBigInteger (commons-compress 1.26.1)
 fn parse_binary_big_integer(buffer: &[u8], negative: bool) -> Option<i64> {
-    let remainder = &buffer[1..];
-    // PORT: `new BigInteger(remainder)` (big-endian two's complement) held in an i128; tar header
-    // fields are at most 12 bytes.
+    // PORT: `new BigInteger(remainder)` (big-endian two's complement) held in an i128. Leading
+    // sign-extension bytes (0x00 before a byte below 0x80, 0xff before one from 0x80) do not
+    // change the value and are skipped; a value still longer than 16 bytes has a magnitude of
+    // at least 2^127, so its bitLength() (and that of its negation) exceeds 63.
+    let mut remainder = &buffer[1..];
+    while remainder.len() > 1
+        && ((remainder[0] == 0x00 && remainder[1] & 0x80 == 0)
+            || (remainder[0] == 0xff && remainder[1] & 0x80 != 0))
+    {
+        remainder = &remainder[1..];
+    }
     if remainder.len() > 16 {
-        blaze_util::unported!("TarUtils.parseBinaryBigInteger: field longer than 17 bytes");
+        // "At offset ..., ... byte binary number exceeds maximum signed long value"
+        return None;
     }
     let mut val: i128 = if remainder.first().is_some_and(|b| b & 0x80 != 0) {
         -1
@@ -642,6 +651,43 @@ mod tests {
         assert_eq!(parse_octal(b"-000644\0"), None);
         assert_eq!(parse_octal(b"\t00644\0\0"), None);
         assert_eq!(parse_octal(b"0"), None); // "Length 1 must be at least 2"
+    }
+
+    /// Base-256 fields longer than 17 bytes. Expected values: `new BigInteger(remainder)` and
+    /// the arithmetic of `TarUtils.parseBinaryBigInteger` run on the JDK
+    /// (~/.cache/blaze/work/server-5/java/TarBigInt.java).
+    #[test]
+    fn parse_binary_big_integer_of_any_length() {
+        fn hex(s: &str) -> Vec<u8> {
+            (0..s.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+                .collect()
+        }
+        let cases: [(String, bool, Option<i64>); 7] = [
+            (format!("80{}05", "00".repeat(18)), false, Some(5)),
+            (format!("ff{}fb", "ff".repeat(18)), true, Some(-5)),
+            (format!("8001{}", "00".repeat(18)), false, None),
+            (format!("fffe{}", "ff".repeat(18)), true, None),
+            (
+                format!("80{}7fffffffffffffff", "00".repeat(11)),
+                false,
+                Some(i64::MAX),
+            ),
+            (
+                format!("80{}008000000000000000", "00".repeat(10)),
+                false,
+                None,
+            ),
+            (format!("ff{}8000000000000000", "ff".repeat(11)), true, None),
+        ];
+        for (field, negative, expected) in cases {
+            assert_eq!(
+                super::parse_binary_big_integer(&hex(&field), negative),
+                expected,
+                "{field}"
+            );
+        }
     }
 
     #[test]

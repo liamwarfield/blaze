@@ -410,13 +410,16 @@ fn put_all_table_size(size: usize) -> usize {
 }
 
 /// A replay of the bins of a `java.util.HashMap` (load factor 0.75) for entries whose hash code
-/// may be unknown: an entry with a known hash is placed in its bin, one with an unknown hash
-/// only counts toward the size (and so toward resizing).
+/// may be unknown: an entry with a known hash is placed in its bin by that hash, one with an
+/// unknown hash becomes a placeholder node with a stand-in identity hash (it takes part in the
+/// layout, its bin and resizing, but is not returned).
 ///
 /// PORT: java-hash-order. The shared port of `HashMap` (`blaze_util::java_hash_map`, tree bins
 /// included). An entry of unknown hash (the `BuildInfoKey` singleton hashes by identity, an
-/// aspect's `BuildDriverKey` is not hashed here) is in no bin; in Java a known entry sharing its
-/// bin may then be placed differently (an identity hash code decides).
+/// aspect's `BuildDriverKey` is not hashed here) gets the address-derived stand-in of
+/// `JavaHashTable::count_unplaced_put` (root's ruling on identity hashes, 2026-12-04), as do the
+/// ties of equal hashes in a tree bin (`tieBreakOrder`): the order is one a real Bazel run could
+/// produce, and it may differ between runs as Java's does.
 struct HashMapReplay {
     table: blaze_util::java_hash_map::JavaHashTable<blaze_util::java_hash_map::IndexKey, ()>,
 }
@@ -629,15 +632,16 @@ mod order_tests {
         assert_eq!(order, vec![1, 0, 8, 9, 10, 11]);
     }
 
-    // Review 2026-12-03-ports-52a, HM-2: nine keys of unknown hash could all share one bin,
-    // which then becomes a tree bin (or makes a table below 64 buckets resize); either can
-    // change the order of the known keys, so the replay fails loudly instead of guessing.
+    // Keys of unknown hash are placeholders with stand-in identity hashes (root's ruling on
+    // identity hashes, 2026-12-04): ten of them take part in the layout, and the known keys
+    // come out (in an order a real Bazel run could produce; the stand-ins vary between runs).
     #[test]
-    #[should_panic(expected = "HashMap.TreeNode.putTreeVal")]
-    fn nine_keys_of_unknown_hash_fail_loudly() {
+    fn ten_keys_of_unknown_hash_are_placeholders() {
         let mut entries = vec![(0, Some(0x5)), (1, Some(0x13))];
         entries.extend((2..12).map(|i| (i, None)));
-        evaluation_result_values_order(entries);
+        let mut order = evaluation_result_values_order(entries);
+        order.sort();
+        assert_eq!(order, vec![0, 1]);
     }
 
     // A bin of nine in a table below 64 buckets resizes the table (treeifyBin) instead of
@@ -655,13 +659,17 @@ mod order_tests {
     }
 
     // A tree bin is replayed (blaze_util::java_hash_map); BuildDriverKeys with equal hash
-    // codes in a tree bin are ordered by identity hash codes in Java, which stays unported.
+    // codes in a tree bin are ordered by identity hash codes in Java, here by the stand-ins
+    // (root's ruling on identity hashes, 2026-12-04): every key comes out once, in an order a
+    // real Bazel run could produce.
     #[test]
-    #[should_panic(expected = "tieBreakOrder")]
-    fn equal_hashes_in_a_tree_bin_fail_loudly() {
+    fn equal_hashes_in_a_tree_bin_are_ordered_by_stand_in_identity_hashes() {
         let mut first = HashMapReplay::new();
         for i in 0..12 {
             first.put(Some(0x40), i as usize);
         }
+        let mut order = first.iteration_order();
+        order.sort();
+        assert_eq!(order, (0..12).collect::<Vec<usize>>());
     }
 }

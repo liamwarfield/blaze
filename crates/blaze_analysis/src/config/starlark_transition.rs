@@ -216,6 +216,11 @@ fn convert_starlark_option(
                 }
                 Ok(value.clone())
             }
+            // A StarlarkInt.Big is never in the signed 32-bit range (i.toIntUnchecked).
+            StarlarkOptionValue::BigInt(i) => Err(TransitionException(format!(
+                "for {}, got {}, want value in signed 32-bit range",
+                what, i
+            ))),
             _ => Err(type_conversion_exception(type_, value, what)),
         },
         // Java: com/google/devtools/build/lib/packages/Type.java:411 Type.BooleanType.convert
@@ -305,7 +310,7 @@ fn starlark_type_of(value: &StarlarkOptionValue) -> std::borrow::Cow<'static, st
     }
     std::borrow::Cow::Borrowed(match value {
         StarlarkOptionValue::Bool(_) => "bool",
-        StarlarkOptionValue::Int(_) => "int",
+        StarlarkOptionValue::Int(_) | StarlarkOptionValue::BigInt(_) => "int",
         StarlarkOptionValue::Str(_) => "string",
         StarlarkOptionValue::Label(_) => "Label",
         // A class that is no Starlark value: its simple name.

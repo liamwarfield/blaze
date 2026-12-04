@@ -17,13 +17,13 @@ fn key() -> PlatformValueKey {
 
 /// A value whose `PlatformInfo` stands in as a string (any `PartialEq` type works: the value
 /// keeps its type's equality).
-fn platform(info: Option<&str>) -> PlatformValue {
+fn platform(info: &str) -> PlatformValue {
     PlatformValue {
         label: Label::parse_canonical_unchecked("//:p"),
         constraints: BTreeMap::new(),
         has_parsed_flags: false,
         parsed_flags: None,
-        platform_info: info.map(|i| OpaquePlatformInfo::new(Arc::new(i.to_string()))),
+        platform_info: OpaquePlatformInfo::new(Arc::new(info.to_string())),
     }
 }
 
@@ -32,23 +32,8 @@ fn platform(info: Option<&str>) -> PlatformValue {
 // Java: com/google/devtools/build/lib/analysis/platform/PlatformValue.java:35 PlatformValue
 #[test]
 fn recomputed_equal_platform_prunes_parent() {
-    assert!(!parent_rebuilt(
-        key(),
-        platform(Some("info")),
-        platform(Some("info"))
-    ));
-    assert!(parent_rebuilt(
-        key(),
-        platform(Some("info")),
-        platform(Some("other"))
-    ));
-}
-
-/// A value recorded from the oracle has no `PlatformInfo`: never equal (less pruning than
-/// Java, never more).
-#[test]
-fn platform_without_platform_info_never_prunes() {
-    assert!(parent_rebuilt(key(), platform(None), platform(None)));
+    assert!(!parent_rebuilt(key(), platform("info"), platform("info")));
+    assert!(parent_rebuilt(key(), platform("info"), platform("other")));
 }
 
 /// `OpaquePlatformInfo`'s `==` stays "the same object"; `java_equals` is the type's equality.

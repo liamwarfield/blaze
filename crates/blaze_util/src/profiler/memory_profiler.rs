@@ -53,6 +53,11 @@ pub fn set_platform_memory_bean(bean: Arc<dyn MemoryMXBean>) {
 
 /// `ManagementFactory.getMemoryMXBean()`: the bean `BlazeRuntime` installs at startup (before
 /// any command can mark a profile phase), or the one a test installs.
+///
+/// PORT: invariant (root's ruling, 2026-12-04): Java's `ManagementFactory.getMemoryMXBean()`
+/// always returns the JVM's bean; here `BlazeRuntime` installs the D15 process bean at server
+/// startup (blaze_runtime runtime.rs, `set_platform_memory_bean`), before any command runs, so
+/// an empty slot is a construction-order bug.
 fn platform_memory_bean() -> Arc<dyn MemoryMXBean> {
     PLATFORM_MEMORY_BEAN
         .get()

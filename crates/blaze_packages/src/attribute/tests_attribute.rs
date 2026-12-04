@@ -483,6 +483,8 @@ fn test_builder_get_value_source() {
     let mut computed_default_builder = attr("x", Type::String);
     computed_default_builder.value_computed_default(Arc::new(ComputedDefault::new_native(
         Vec::new(),
+        // Java: the anonymous `new ComputedDefault() {...}` of AttributeValueSourceTest.java:117.
+        "com.google.devtools.build.lib.packages.AttributeValueSourceTest$1",
         Arc::new(|_: &dyn crate::attribute::AttributeMap| None),
     )));
     let mut late_bound_builder = attr(":x", Type::String);

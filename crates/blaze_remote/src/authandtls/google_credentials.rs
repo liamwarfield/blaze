@@ -3386,23 +3386,10 @@ fn gdch_transport_factory(ca_cert_path: Option<&str>) -> io::Result<()> {
             java_message(&e)
         ))
     })?;
-    if content.is_empty() {
+    // CertificateFactory.getInstance("X.509").generateCertificates(stream); a
+    // GeneralSecurityException (its CertificateException) is rethrown as an IOException.
+    if super::certificate_factory::generate_certificates(&content).is_ok() {
         return Ok(());
-    }
-    // CertificateFactory.getInstance("X.509").generateCertificates(stream)
-    use tokio_rustls::rustls::pki_types::CertificateDer;
-    use tokio_rustls::rustls::pki_types::pem::PemObject;
-    let certificates: Vec<_> = CertificateDer::pem_slice_iter(&content).collect();
-    if !certificates.is_empty() && certificates.iter().all(Result::is_ok) {
-        return Ok(());
-    }
-    if certificates.is_empty() && content.first() == Some(&0x30) {
-        // PORT: a DER (or PKCS#7) certificate file is parsed by Java's X.509 factory; here it
-        // is not read.
-        blaze_util::unported!(
-            "NetHttpTransport.Builder.trustCertificatesFromStream",
-            "a DER certificate file"
-        );
     }
     Err(io_exception(
         "Error initiating transport with certificate stream.",

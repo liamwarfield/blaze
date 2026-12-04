@@ -2158,16 +2158,79 @@ fn prefetch_files_missing_files_fails_with_specific_message() {
     );
 }
 
+// Java: com/google/devtools/build/lib/remote/RemoteActionInputFetcherTest.java:181 RemoteActionInputFetcherTest.injectRemoteRepo_invalidPath_throwsIOException
 #[test]
-#[ignore = "needs RemoteExternalOverlayFileSystem (the remote repo contents cache), not ported"]
 fn inject_remote_repo_invalid_path_throws_io_exception() {
+    use blaze_remote::reapi::{Directory, FileNode, Tree};
+    use blaze_remote::remote_external_overlay_file_system::{
+        CommandState, RemoteExternalOverlayFileSystem,
+    };
+    let f = Fixture::set_up();
     // Tests that RemoteExternalOverlayFileSystem and RemoteActionInputFetcher
     // maintain path containment within the repository directory.
-    blaze_util::unported!("RemoteExternalOverlayFileSystem.injectRemoteRepo")
+    let external_dir = PathFragment::create("/output_base/external");
+    // PORT: Java's host file system is a fresh `InMemoryFileSystem`; here the fixture's (the
+    // injection fails before anything is written).
+    let overlay_fs = RemoteExternalOverlayFileSystem::new(external_dir, f.fs_ref.clone());
+    // overlayFs.beforeCommand(newCombinedCache(digestUtil, new HashMap<>()), /* inputPrefetcher=
+    // */ null, new Reporter(new EventBus()), "none", "none", /* evaluator= */ null,
+    // /* remoteCacheTtl= */ Duration.ofHours(1))
+    // PORT: the state holds a prefetcher (Java passes null; nothing here prefetches) and no
+    // evaluator (nothing to invalidate).
+    overlay_fs.before_command(CommandState {
+        cache: f.new_combined_cache(&Cas::new()),
+        input_prefetcher: Arc::new(f.new_fetcher(&Cas::new())),
+        reporter: Reporter::new(None),
+        build_request_id: "none".to_string(),
+        command_id: "none".to_string(),
+        invalidate_repo_directories: Arc::new(|_| {}),
+        remote_cache_ttl: Duration::from_secs(3600),
+    });
+    for invalid_path in ["../../../../../.bashrc.bzl", "/etc/cron.d/evil.bzl"] {
+        let tree = Tree {
+            root: Some(Directory {
+                files: vec![FileNode {
+                    name: invalid_path.to_string(),
+                    digest: Some(f.digest_util.compute(b"payload\n")),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        // assertThrows(IOException.class, ...)
+        let result = overlay_fs.inject_remote_repo(
+            &blaze_cmdline::RepositoryName::create_unvalidated("repo"),
+            &tree,
+            "MARKER\n",
+        );
+        assert!(result.is_err(), "{invalid_path}: {result:?}");
+    }
 }
 
+/// `new RemoteExternalOverlayFileSystem(PathFragment.create("/output_base/external"), fs)` and a
+/// fetcher whose exec root is `overlayFs.getPath(execRoot.getPathString())`.
+fn fetcher_with_exec_root_on_overlay(f: &Fixture, cas: &Cas) -> Arc<RemoteActionInputFetcher> {
+    use blaze_remote::remote_external_overlay_file_system::RemoteExternalOverlayFileSystem;
+    let overlay_fs: FileSystemRef = Arc::new(RemoteExternalOverlayFileSystem::new(
+        PathFragment::create("/output_base/external"),
+        f.fs_ref.clone(),
+    ));
+    register_prefetcher(RemoteActionInputFetcher::new(
+        Reporter::new(None),
+        "none",
+        "none",
+        f.new_combined_cache(cas),
+        Path::create(f.exec_root.as_fragment().clone(), &overlay_fs),
+        f.temp_path_generator.clone(),
+        dummy_remote_output_checker(),
+        Some(Arc::new(ActionOutputDirectoryHelper::new())),
+        OutputPermissions::Readonly,
+    ))
+}
+
+// Java: com/google/devtools/build/lib/remote/RemoteActionInputFetcherTest.java:219 RemoteActionInputFetcherTest.rewoundActionOutput_execRootOnOverlayFileSystem_redownloaded
 #[test]
-#[ignore = "needs RemoteExternalOverlayFileSystem (the remote repo contents cache), not ported"]
 fn rewound_action_output_exec_root_on_overlay_file_system_redownloaded() {
     let f = Fixture::set_up();
     let mut metadata = MetadataMap::new();
@@ -2175,9 +2238,7 @@ fn rewound_action_output_exec_root_on_overlay_file_system_redownloaded() {
     let a = f.create_remote_artifact("file", "hello world", &mut metadata, Some(&mut cas));
     // When the remote repo contents cache is enabled, the exec root lies on the file system
     // overlaying the host file system that downloads are written to.
-    // PORT: `new RemoteExternalOverlayFileSystem(PathFragment.create("/output_base/external"),
-    // fs)` is not ported; the exec root stays on the host file system.
-    let action_input_fetcher = register_prefetcher(f.new_fetcher(&cas));
+    let action_input_fetcher = fetcher_with_exec_root_on_overlay(&f, &cas);
     let prefetcher: &dyn AbstractActionInputPrefetcher = &*action_input_fetcher;
 
     wait(prefetcher.prefetch_files_interruptibly(
@@ -2205,17 +2266,16 @@ fn rewound_action_output_exec_root_on_overlay_file_system_redownloaded() {
     assert_eq!(read_content(&a.get_path()), "hello world");
 }
 
+// Java: com/google/devtools/build/lib/remote/RemoteActionInputFetcherTest.java:257 RemoteActionInputFetcherTest.prefetchFiles_execRootOnOverlayFileSystem_replacesParentFile
 #[test]
-#[ignore = "needs RemoteExternalOverlayFileSystem (the remote repo contents cache), not ported"]
 fn prefetch_files_exec_root_on_overlay_file_system_replaces_parent_file() {
     let f = Fixture::set_up();
     let mut metadata = MetadataMap::new();
     let mut cas = Cas::new();
     let a = f.create_remote_artifact("dir/file", "hello world", &mut metadata, Some(&mut cas));
     fs_utils::write_content(&a.get_path().get_parent_directory().unwrap(), b"stale").unwrap();
-    // PORT: `new RemoteExternalOverlayFileSystem(PathFragment.create("/output_base/external"),
-    // fs)` is not ported; the exec root stays on the host file system.
-    let prefetcher = f.create_prefetcher(&cas);
+    let prefetcher = fetcher_with_exec_root_on_overlay(&f, &cas);
+    let prefetcher: &dyn AbstractActionInputPrefetcher = &*prefetcher;
 
     wait(prefetcher.prefetch_files_interruptibly(
         f.action(),

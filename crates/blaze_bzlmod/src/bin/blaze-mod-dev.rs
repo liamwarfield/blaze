@@ -161,12 +161,14 @@ fn real_main() -> i32 {
             | blaze_optdefs::misc::mod_options::ModSubcommand::SHOW_REPO
     ) {
         // This development binary registers only the Bzlmod functions (no repository rules,
-        // repository mappings or module extension evaluation); `blaze mod` runs these.
-        blaze_util::unported!(
-            "ModCommand.execInternal",
-            "{:?} in blaze-mod-dev (use `blaze mod`)",
+        // repository mappings or module extension evaluation); `blaze mod` runs these. It has no
+        // Java counterpart: a usage error (exit code 2, as Bazel's command-line errors), not a
+        // missing port.
+        eprintln!(
+            "blaze-mod-dev: mod {:?} is not supported here; use `blaze mod`",
             request.subcommand
         );
+        return 2;
     }
 
     // PORT: BuildLanguageOptions.toStarlarkSemantics is not wired yet; Bazel's defaults.

@@ -144,9 +144,7 @@ fn platform_value_of(
         constraints,
         has_parsed_flags: parsed_flags.is_some(),
         parsed_flags,
-        platform_info: Some(blaze_build_config::platform::OpaquePlatformInfo::new(
-            platform_info.clone(),
-        )),
+        platform_info: blaze_build_config::platform::OpaquePlatformInfo::new(platform_info.clone()),
     }
 }
 
@@ -220,7 +218,7 @@ impl PlatformValueProvider for PlatformFunction {
     }
 }
 
-/// Shared handle for `ConfigurationRequest.platforms`.
+/// Shared handle for the configuration functions' `platforms` (`ConfigurationEnvironment`).
 pub fn platform_function(services: Arc<AnalysisServices>) -> Arc<dyn PlatformValueProvider> {
     Arc::new(PlatformFunction::new(services))
 }

@@ -102,7 +102,7 @@ fn java_double_bits(d: f64) -> u64 {
 
 /// One field of an [`UnknownFieldSet`].
 // Java: com/google/protobuf/UnknownFieldSet.java UnknownFieldSet.Field
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct UnknownField {
     /// `getVarintList()`.
     pub varint: Vec<i64>,
@@ -118,7 +118,7 @@ pub struct UnknownField {
 
 /// `com.google.protobuf.UnknownFieldSet`: fields by number (`asMap()` is a `TreeMap`).
 // Java: com/google/protobuf/UnknownFieldSet.java UnknownFieldSet
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct UnknownFieldSet {
     pub fields: BTreeMap<i32, UnknownField>,
 }
@@ -200,6 +200,94 @@ impl UnknownFieldSet {
         }
     }
 
+    /// `getSerializedSize()`.
+    // Java: com/google/protobuf/UnknownFieldSet.java UnknownFieldSet.getSerializedSize
+    pub fn get_serialized_size(&self) -> usize {
+        if self.fields.is_empty() {
+            return 0;
+        }
+        self.to_byte_array().len()
+    }
+
+    /// `Builder.mergeFieldFrom(tag, input)` for a generated message's `parseUnknownField`, read
+    /// from prost's buffer: the field numbered `tag` with `wire_type`, which the message does not
+    /// know (or knows with another wire type).
+    // Java: com/google/protobuf/UnknownFieldSet.java UnknownFieldSet.Builder.mergeFieldFrom
+    // prost's DecodeError::new is its only constructor for a message implementation's own
+    // errors (deprecated, still public).
+    #[allow(deprecated)]
+    pub fn merge_field_from_buf(
+        &mut self,
+        tag: u32,
+        wire_type: ::prost::encoding::WireType,
+        buf: &mut impl ::prost::bytes::Buf,
+    ) -> Result<(), ::prost::DecodeError> {
+        self.merge_field_from_buf_at_depth(tag, wire_type, buf, 0)
+    }
+
+    #[allow(deprecated)]
+    fn merge_field_from_buf_at_depth(
+        &mut self,
+        tag: u32,
+        wire_type: ::prost::encoding::WireType,
+        buf: &mut impl ::prost::bytes::Buf,
+        depth: u32,
+    ) -> Result<(), ::prost::DecodeError> {
+        use ::prost::encoding::WireType;
+        let number = tag as i32;
+        let underflow = || ::prost::DecodeError::new("buffer underflow");
+        match wire_type {
+            WireType::Varint => {
+                let v = ::prost::encoding::decode_varint(buf)? as i64;
+                self.field(number).varint.push(v);
+            }
+            WireType::SixtyFourBit => {
+                if buf.remaining() < 8 {
+                    return Err(underflow());
+                }
+                let v = buf.get_u64_le() as i64;
+                self.field(number).fixed64.push(v);
+            }
+            WireType::LengthDelimited => {
+                let len = ::prost::encoding::decode_varint(buf)?;
+                if len > buf.remaining() as u64 {
+                    return Err(underflow());
+                }
+                let v = buf.copy_to_bytes(len as usize).to_vec();
+                self.field(number).length_delimited.push(v);
+            }
+            WireType::StartGroup => {
+                // CodedInputStream's default recursion limit.
+                if depth >= 100 {
+                    return Err(::prost::DecodeError::new("recursion limit reached"));
+                }
+                let mut sub = UnknownFieldSet::default();
+                loop {
+                    let (t, wt) = ::prost::encoding::decode_key(buf)?;
+                    if wt == WireType::EndGroup {
+                        if t != tag {
+                            return Err(::prost::DecodeError::new("unexpected end group tag"));
+                        }
+                        break;
+                    }
+                    sub.merge_field_from_buf_at_depth(t, wt, buf, depth + 1)?;
+                }
+                self.field(number).group.push(sub);
+            }
+            WireType::EndGroup => {
+                return Err(::prost::DecodeError::new("unexpected end group tag"));
+            }
+            WireType::ThirtyTwoBit => {
+                if buf.remaining() < 4 {
+                    return Err(underflow());
+                }
+                let v = buf.get_u32_le() as i32;
+                self.field(number).fixed32.push(v);
+            }
+        }
+        Ok(())
+    }
+
     /// `toByteArray()`.
     pub fn to_byte_array(&self) -> Vec<u8> {
         let mut buf = Vec::new();
@@ -208,14 +296,14 @@ impl UnknownFieldSet {
     }
 
     /// `mergeVarintField(number, value)`.
-    fn merge_varint_field(&mut self, number: i32, value: i32) {
+    pub fn merge_varint_field(&mut self, number: i32, value: i32) {
         self.field(number).varint.push(value as i64);
     }
 
     /// `writeTo(CodedOutputStream)`: per field number, varints, fixed32s, fixed64s,
     /// length-delimited values, groups.
     // Java: com/google/protobuf/UnknownFieldSet.java UnknownFieldSet.Field.writeTo
-    fn write_to(&self, buf: &mut Vec<u8>) {
+    pub fn write_to(&self, buf: &mut Vec<u8>) {
         for (&number, field) in &self.fields {
             let number = number as u32;
             for &v in &field.varint {
@@ -282,6 +370,18 @@ impl DynamicMessage {
     /// `getUnknownFields()`.
     pub fn get_unknown_fields(&self) -> &UnknownFieldSet {
         &self.unknown_fields
+    }
+
+    /// Whether this message or a message in one of its fields has a non-empty
+    /// `getUnknownFields()`.
+    pub fn has_unknown_fields_anywhere(&self) -> bool {
+        !self.unknown_fields.is_empty()
+            || self.get_all_fields().into_iter().any(|(_, values)| {
+                values.iter().any(|value| match value {
+                    Value::Message(nested) => nested.has_unknown_fields_anywhere(),
+                    _ => false,
+                })
+            })
     }
 
     /// The message `m` as Java holds it: parsed from its Java encoding, with the compiled

@@ -488,6 +488,29 @@ where
         self.get_name()
     }
 
+    /// starlark-rust patch 0096: Java's processor of the call. With `init`,
+    /// `ArgumentProcessorWithInit`: the arguments go to `init`'s processor. Without,
+    /// `RawArgumentProcessor`: the first positional argument fails as it is added.
+    // Java: com/google/devtools/build/lib/packages/StarlarkProvider.java:248 StarlarkProvider.requestArgumentProcessor
+    fn java_argument_processor(
+        &self,
+        _me: Value<'v>,
+    ) -> Option<starlark::values::function::JavaArgumentProcessor<'v>> {
+        match self.init {
+            // Java: com/google/devtools/build/lib/packages/StarlarkProvider.java:266 StarlarkProvider.ArgumentProcessorWithInit
+            Some(init) => Some(starlark::values::function::JavaArgumentProcessor::Delegate(
+                init.to_value(),
+            )),
+            None => Some(reject_positional_processor(
+                self.get_name(),
+                self.definition_span
+                    .is_some()
+                    .then(|| self.location.clone()),
+                format!("{}: unexpected positional arguments", self.get_name()),
+            )),
+        }
+    }
+
     // Java: com/google/devtools/build/lib/packages/StarlarkProvider.java:403 StarlarkProvider.getLocation
     fn callable_location(&self) -> Option<FileSpan> {
         self.definition_span.clone()
@@ -576,6 +599,41 @@ fn push_callable_and_throw<V: ValueLifetimeless>(
     };
     ex.read_missing_source_lines();
     blaze_starlark::error::EvalErrorWithStack(ex).into_starlark()
+}
+
+/// `RawArgumentProcessor.addPositionalArg` as the arguments are added (patch 0096's
+/// `RejectPositional`): `pushCallableAndThrow` pushes the callable's frame once, at its
+/// definition, above the caller's frame at its current position (Java's frame location is the
+/// last call's `(`: oracle case x08, `P(pr(1), a = pr(2))` fails at column 5 with one `in P`).
+/// A call whose arguments have no effect reaches [`raw_call`] instead, after the callable's own
+/// frame is pushed, and shows it twice (`P(1)`).
+// Java: com/google/devtools/build/lib/packages/StarlarkProvider.java:322 StarlarkProvider.RawArgumentProcessor.addPositionalArg
+// Java: net/starlark/java/eval/StarlarkCallable.java:146 StarlarkCallable.ArgumentProcessor.pushCallableAndThrow
+fn reject_positional_processor<'v>(
+    name: String,
+    location: Option<Location>,
+    message: String,
+) -> starlark::values::function::JavaArgumentProcessor<'v> {
+    starlark::values::function::JavaArgumentProcessor::RejectPositional(Box::new(
+        move |eval: &Evaluator<'v, '_, '_>| {
+            let mut callstack = crate::starlark_defs::util::call_stack(eval);
+            if let Some(location) = &location {
+                callstack.push(blaze_starlark::error::StackEntry {
+                    name: name.clone(),
+                    location: Some(location.clone()),
+                    source_line: None,
+                });
+            }
+            let mut ex = blaze_starlark::EvalError {
+                kind: blaze_starlark::error::EvalErrorKind::Eval,
+                message: message.clone(),
+                callstack,
+                include_stack: true,
+            };
+            ex.read_missing_source_lines();
+            blaze_starlark::error::EvalErrorWithStack(ex).into_starlark()
+        },
+    ))
 }
 
 /// Java `RawArgumentProcessor` (calling a provider without init, or its raw constructor).
@@ -813,6 +871,24 @@ where
 
     fn name_for_call_stack(&self, _me: Value<'v>) -> String {
         self.get_name()
+    }
+
+    /// starlark-rust patch 0096: `RawArgumentProcessor` (see [`reject_positional_processor`]).
+    // Java: com/google/devtools/build/lib/packages/StarlarkProvider.java:370 StarlarkProvider.RawConstructor.requestArgumentProcessor
+    fn java_argument_processor(
+        &self,
+        _me: Value<'v>,
+    ) -> Option<starlark::values::function::JavaArgumentProcessor<'v>> {
+        let provider = self.provider();
+        let name = self.get_name();
+        Some(reject_positional_processor(
+            name.clone(),
+            provider
+                .definition_span
+                .is_some()
+                .then(|| provider.location.clone()),
+            format!("{name}: unexpected positional arguments"),
+        ))
     }
 
     // Java: com/google/devtools/build/lib/packages/StarlarkProvider.java:385 StarlarkProvider.RawConstructor.getLocation

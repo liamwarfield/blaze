@@ -1,5 +1,403 @@
 //! Port of `src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java`
-//! (a `BuildViewTestCase`): not ported yet; one ignored placeholder per Java case, with its name.
+//! (a `BuildViewTestCase`). The cases not ported yet are ignored placeholders with their names.
+
+use std::sync::Arc;
+
+use blaze_actions::{Action, ActionKeyContext, Artifact};
+use blaze_analysis::configured_target::ConfiguredTarget;
+use blaze_analysis::test::test_provider::TestProvider;
+use blaze_analysis::test::test_runner_action::TestRunnerAction;
+use blaze_optdefs::common::test_timeout::TestTimeout;
+
+use blaze_analysis::aspect_value::AspectValue;
+use blaze_starlark::depset::Depset;
+use blaze_starlark::structs::StarlarkInfo;
+
+use crate::testing::{BuildViewTestCase, assert_contains_exactly};
+
+/// The fixture with Java's `@Before createBuildFile`.
+///
+/// PORT: `analysisMock.pySupport().setup(mockToolsConfig)` is not called: no ported case uses
+/// the Python rules.
+// Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:62 TestActionBuilderTest.createBuildFile
+fn set_up() -> BuildViewTestCase {
+    let t = BuildViewTestCase::new();
+    t.scratch.file(
+        "tests/BUILD",
+        &[
+            "load('//test_defs:foo_test.bzl', 'foo_test')",
+            "load('//test_defs:foo_binary.bzl', 'foo_binary')",
+            "load('//test_defs:foo_library.bzl', 'foo_library')",
+            "foo_test(name = 'small_test_1',",
+            "        srcs = ['small_test_1.py'],",
+            "        data = [':xUnit'],",
+            "        size = 'small',",
+            "        tags = ['tag1'])",
+            "",
+            "foo_test(name = 'small_test_2',",
+            "        srcs = ['small_test_2.sh'],",
+            "        size = 'small',",
+            "        tags = ['tag2'])",
+            "",
+            "foo_test(name = 'large_test_1',",
+            "        srcs = ['large_test_1.sh'],",
+            "        data = [':xUnit'],",
+            "        size = 'large',",
+            "        tags = ['tag1'])",
+            "",
+            "foo_binary(name = 'notest',",
+            "        srcs = ['notest.py'])",
+            "foo_library(name = 'xUnit')",
+            "",
+            "test_suite(name = 'smallTests', tags=['small'])",
+        ],
+    );
+    t
+}
+
+/// `getTestStatusArtifacts(label)`.
+// Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:1037 TestActionBuilderTest.getTestStatusArtifacts
+fn get_test_status_artifacts(t: &mut BuildViewTestCase, label: &str) -> Vec<Artifact> {
+    let target: ConfiguredTarget = t
+        .get_configured_target(label)
+        .unwrap_or_else(|| panic!("no configured target {label}"));
+    TestProvider::get_test_status_artifacts(&target)
+}
+
+/// `assertSharded(testRule, expectSharding)`.
+// Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:94 TestActionBuilderTest.assertSharded
+fn assert_sharded(t: &mut BuildViewTestCase, label: &str, expect_sharding: usize) {
+    let test_status_list = get_test_status_artifacts(t, label);
+    if expect_sharding == 0 {
+        assert_eq!(test_status_list.len(), 1, "getOnlyElement");
+        let action = test_runner_action(t, &test_status_list[0]);
+        let action = as_test_runner_action(&action);
+        assert!(!action.is_sharded());
+        assert_eq!(action.get_execution_settings().get_total_shards(), 0);
+        assert_eq!(action.get_shard_num(), 0);
+        return;
+    }
+
+    let total_shards = test_status_list.len();
+    let mut shard_numbers: std::collections::BTreeSet<i32> = std::collections::BTreeSet::new();
+    for test_result in &test_status_list {
+        let action = test_runner_action(t, test_result);
+        let action = as_test_runner_action(&action);
+        assert!(action.is_sharded());
+        assert_eq!(
+            action.get_execution_settings().get_total_shards(),
+            total_shards as i32
+        );
+        let expected_suffix = format!(
+            "shard_{}_of_{}/test.log",
+            action.get_shard_num() + 1,
+            total_shards
+        );
+        assert!(
+            action
+                .get_test_log()
+                .get_exec_path()
+                .get_path_string()
+                .ends_with(&expected_suffix),
+            "{} ends with {expected_suffix}",
+            action.get_test_log().get_exec_path()
+        );
+        shard_numbers.insert(action.get_shard_num());
+    }
+    assert_eq!(shard_numbers, sequence_set(0, total_shards as i32));
+    assert_eq!(shard_numbers.len(), expect_sharding);
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:120 TestActionBuilderTest.sequenceSet
+fn sequence_set(start: i32, end: i32) -> std::collections::BTreeSet<i32> {
+    assert!(end > start, "Preconditions.checkArgument");
+    (start..end).collect()
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:129 TestActionBuilderTest.writeJavaTests
+fn write_java_tests(t: &mut BuildViewTestCase) {
+    t.scratch.file(
+        "javatests/jt/BUILD",
+        &[
+            r#"load("@rules_java//java:defs.bzl", "java_test")"#,
+            r#"java_test("#,
+            r#"    name = "RGT","#,
+            r#"    srcs = ["RGT.java"],"#,
+            r#")"#,
+            r#""#,
+            r#"java_test("#,
+            r#"    name = "RGT_none","#,
+            r#"    srcs = ["RGT.java"],"#,
+            r#"    shard_count = 0,"#,
+            r#")"#,
+            r#""#,
+            r#"java_test("#,
+            r#"    name = "RGT_many","#,
+            r#"    srcs = ["RGT.java"],"#,
+            r#"    shard_count = 33,"#,
+            r#")"#,
+            r#""#,
+            r#"java_test("#,
+            r#"    name = "RGT_small","#,
+            r#"    size = "small","#,
+            r#"    srcs = ["RGT.java"],"#,
+            r#")"#,
+            r#""#,
+            r#"java_test("#,
+            r#"    name = "NoRunner","#,
+            r#"    srcs = ["NoTestRunnerTest.java"],"#,
+            r#"    main_class = "NoTestRunnerTest.java","#,
+            r#"    use_testrunner = 0,"#,
+            r#")"#,
+        ],
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:547 TestActionBuilderTest.writeLabelCollectionAspect
+fn write_label_collection_aspect(t: &mut BuildViewTestCase) {
+    t.scratch.file(
+        "aspect.bzl",
+        &[
+            r#"StructImpl = provider(fields = ["labels"])"#,
+            r#""#,
+            r#"def _impl(target, ctx):"#,
+            r#"    print(target.label)"#,
+            r#"    transitive = []"#,
+            r#"    if hasattr(ctx.rule.attr, "tests"):"#,
+            r#"        transitive += [dep[StructImpl].labels for dep in ctx.rule.attr.tests]"#,
+            r#"    if hasattr(ctx.rule.attr, "_implicit_tests"):"#,
+            r#"        transitive += [dep[StructImpl].labels for dep in ctx.rule.attr._implicit_tests]"#,
+            r#"    return [StructImpl(labels = depset([str(target.label)], transitive = transitive))]"#,
+            r#""#,
+            r#"a = aspect(_impl, attr_aspects = ["tests", "_implicit_tests"])"#,
+        ],
+    );
+}
+
+/// `((Depset) ((StructImpl) aspect.get(key)).getValue("labels")).getSet(String.class).toList()`
+/// with `key` the `StructImpl` provider of `//:aspect.bzl`.
+fn aspect_labels(aspect: &AspectValue) -> Vec<String> {
+    let info =
+        BuildViewTestCase::get_starlark_provider_of_aspect(aspect, "//:aspect.bzl", "StructImpl")
+            .expect("StructImpl");
+    let v = info.value();
+    let info = StarlarkInfo::from_value(v)
+        .unwrap_or_else(|| panic!("ClassCastException: {v} is not a StructImpl"));
+    let labels = info.get_field("labels").expect("labels");
+    Depset::from_value(labels)
+        .unwrap_or_else(|| panic!("ClassCastException: {labels} is not a Depset"))
+        .to_list()
+        .unwrap_or_else(|e| panic!("{e}"))
+        .into_iter()
+        .map(|l| {
+            l.unpack_str()
+                .unwrap_or_else(|| panic!("TypeException: {l} is not a String"))
+                .to_owned()
+        })
+        .collect()
+}
+
+/// The BUILD file of the three aspect cases, with `suite_lines` as the `test_suite`'s.
+fn write_suite_build(t: &mut BuildViewTestCase, suite_lines: &[&str]) {
+    let mut lines = vec![
+        "load('//test_defs:foo_test.bzl', 'foo_test')",
+        "foo_test(name = 'test_a',",
+        "        srcs = [':a.sh'])",
+        "",
+        "foo_test(name = 'test_b',",
+        "        srcs = [':b.sh'])",
+        "",
+    ];
+    lines.extend_from_slice(suite_lines);
+    t.scratch.file("BUILD", &lines);
+}
+
+/// `TestConstants.CONSTRAINTS_PACKAGE_ROOT`.
+const CONSTRAINTS_PACKAGE_ROOT: &str = "@platforms//";
+
+/// The `some_test.bzl` of the exec group cases; `with_execution_info` adds
+/// `testing.ExecutionInfo({}, exec_group = "custom_group")` and the `custom_group` exec group.
+fn write_some_test_bzl(t: &mut BuildViewTestCase, with_execution_info: bool) {
+    let mut lines = vec![
+        r#"def _some_test_impl(ctx):"#,
+        r#"    script = ctx.actions.declare_file(ctx.attr.name + ".sh")"#,
+        r#"    ctx.actions.write(script, "shell script goes here", is_executable = True)"#,
+        r#"    return ["#,
+        r#"        DefaultInfo(executable = script),"#,
+    ];
+    if with_execution_info {
+        lines.push(r#"        testing.ExecutionInfo({}, exec_group = "custom_group"),"#);
+    }
+    lines.extend_from_slice(&[
+        r#"    ]"#,
+        r#""#,
+        r#"some_test = rule("#,
+        r#"    implementation = _some_test_impl,"#,
+    ]);
+    if with_execution_info {
+        lines.push(r#"    exec_groups = {"custom_group": exec_group()},"#);
+    }
+    lines.extend_from_slice(&[r#"    test = True,"#, r#")"#]);
+    t.scratch.file("some_test.bzl", &lines);
+}
+
+/// `platform(name, constraint_values = [os:linux, cpu:<cpu>], exec_properties)` lines.
+fn platform_lines(name: &str, cpu: &str, exec_properties: Option<&str>) -> Vec<String> {
+    let mut lines = vec![
+        "platform(".to_owned(),
+        format!("    name = '{name}',"),
+        "    constraint_values = [".to_owned(),
+        format!("        '{CONSTRAINTS_PACKAGE_ROOT}os:linux',"),
+        format!("        '{CONSTRAINTS_PACKAGE_ROOT}cpu:{cpu}',"),
+        "    ],".to_owned(),
+    ];
+    if let Some(p) = exec_properties {
+        lines.push(format!("    exec_properties = {p},"));
+    }
+    lines.push(")".to_owned());
+    lines
+}
+
+fn execution_info_of(t: &mut BuildViewTestCase, label: &str) -> Vec<(String, String)> {
+    let test_status_list = get_test_status_artifacts(t, label);
+    let test_action = test_runner_action(t, &test_status_list[0]);
+    test_action.get_execution_info().into_iter().collect()
+}
+
+fn entries(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+    pairs
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+}
+
+/// The BUILD file of the two parameterised exec platform cases (Java's text block formatted with
+/// `TestConstants.CONSTRAINTS_PACKAGE_ROOT`).
+fn write_exec_platforms_build(t: &mut BuildViewTestCase) {
+    let root = CONSTRAINTS_PACKAGE_ROOT;
+    let lines: Vec<String> = vec![
+        "load(':some_test.bzl', 'some_test')".to_owned(),
+        r#"constraint_setting(name = "exec")"#.to_owned(),
+        r#"constraint_value("#.to_owned(),
+        r#"    name = "is_exec","#.to_owned(),
+        r#"    constraint_setting = ":exec","#.to_owned(),
+        r#")"#.to_owned(),
+        "".to_owned(),
+        "[".to_owned(),
+        "    platform(".to_owned(),
+        r#"        name = "{}_{}_target".format(os, cpu),"#.to_owned(),
+        "        constraint_values = [".to_owned(),
+        format!(r#"            "{root}os:" + os,"#),
+        format!(r#"            "{root}cpu:" + cpu,"#),
+        "        ],".to_owned(),
+        "    )".to_owned(),
+        r#"    for os in ["linux", "macos"]"#.to_owned(),
+        r#"    for cpu in ["x86_64", "aarch64"]"#.to_owned(),
+        "]".to_owned(),
+        "".to_owned(),
+        "[".to_owned(),
+        "    platform(".to_owned(),
+        r#"        name = "{}_{}_exec".format(os, cpu),"#.to_owned(),
+        "        constraint_values = [".to_owned(),
+        format!(r#"            "{root}os:" + os,"#),
+        format!(r#"            "{root}cpu:" + cpu,"#),
+        r#"            ":is_exec","#.to_owned(),
+        "        ],".to_owned(),
+        "        exec_properties = {".to_owned(),
+        r#"            "os": os,"#.to_owned(),
+        r#"            "cpu": cpu,"#.to_owned(),
+        "        },".to_owned(),
+        "    )".to_owned(),
+        r#"    for os in ["linux", "macos"]"#.to_owned(),
+        r#"    for cpu in ["x86_64", "aarch64"]"#.to_owned(),
+        "]".to_owned(),
+        "".to_owned(),
+        r#"some_test(name = "some_test")"#.to_owned(),
+    ];
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    t.scratch.file("BUILD", &lines);
+}
+
+const EXTRA_EXECUTION_PLATFORMS: &str = "--extra_execution_platforms=//:linux_x86_64_exec,//:linux_aarch64_exec,//:macos_x86_64_exec,//:macos_aarch64_exec";
+
+/// The action of `//:some_test` and its execution platform's label and exec properties.
+fn some_test_platform(
+    t: &mut BuildViewTestCase,
+) -> (Arc<dyn Action>, String, Vec<(String, String)>) {
+    let test_status_list = get_test_status_artifacts(t, "//:some_test");
+    let test_action = test_runner_action(t, &test_status_list[0]);
+    let platform = test_action
+        .get_execution_platform()
+        .expect("execution platform")
+        .label()
+        .to_string();
+    let mut exec_properties: Vec<(String, String)> =
+        test_action.get_exec_properties().into_iter().collect();
+    exec_properties.sort();
+    (test_action, platform, exec_properties)
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:599 TestActionBuilderTest.testFirstExecPlatformWithLegacyTestToolchain
+fn first_exec_platform_with_legacy_test_toolchain(target_os: &str, target_cpu: &str) {
+    let mut t = set_up();
+    write_some_test_bzl(&mut t, false);
+    write_exec_platforms_build(&mut t);
+    let platforms = format!("--platforms=//:{target_os}_{target_cpu}_target");
+    t.use_configuration(&[
+        // TestConstants.TOOLS_REPOSITORY.getCanonicalForm() is @@bazel_tools.
+        "--no@@bazel_tools//tools/test:incompatible_use_default_test_toolchain",
+        &platforms,
+        EXTRA_EXECUTION_PLATFORMS,
+    ]);
+    let (_, platform, exec_properties) = some_test_platform(&mut t);
+    assert_eq!(platform, "//:linux_x86_64_exec");
+    assert_eq!(
+        exec_properties,
+        entries(&[("cpu", "x86_64"), ("os", "linux")])
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:678 TestActionBuilderTest.testExecPlatformMatchesTargetConstraintsWithDefaultTestToolchain
+fn exec_platform_matches_target_constraints_with_default_test_toolchain(
+    target_os: &str,
+    target_cpu: &str,
+) {
+    let mut t = set_up();
+    write_some_test_bzl(&mut t, false);
+    write_exec_platforms_build(&mut t);
+    let platforms = format!("--platforms=//:{target_os}_{target_cpu}_target");
+    t.use_configuration(&[
+        "--@@bazel_tools//tools/test:incompatible_use_default_test_toolchain",
+        &platforms,
+        EXTRA_EXECUTION_PLATFORMS,
+    ]);
+    let (_, platform, exec_properties) = some_test_platform(&mut t);
+    assert_eq!(platform, format!("//:{target_os}_{target_cpu}_exec"));
+    assert_eq!(
+        exec_properties,
+        entries(&[("cpu", target_cpu), ("os", target_os)])
+    );
+}
+
+/// `(TestRunnerAction) getGeneratingAction(artifact)`.
+fn test_runner_action(t: &mut BuildViewTestCase, artifact: &Artifact) -> Arc<dyn Action> {
+    let action = t
+        .get_generating_action(artifact)
+        .unwrap_or_else(|| panic!("no generating action of {artifact}"));
+    assert!(
+        action.as_any().is::<TestRunnerAction>(),
+        "ClassCastException: {} is not a TestRunnerAction",
+        action.get_mnemonic()
+    );
+    action
+}
+
+fn as_test_runner_action(action: &Arc<dyn Action>) -> &TestRunnerAction {
+    action
+        .as_any()
+        .downcast_ref::<TestRunnerAction>()
+        .expect("TestRunnerAction")
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:178 TestActionBuilderTest.testRunfilesMappingCached
 #[test]
@@ -8,123 +406,655 @@ fn test_runfiles_mapping_cached() {}
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:207 TestActionBuilderTest.testSharding
 #[test]
-#[ignore = "not ported: TestActionBuilderTest.testSharding"]
-fn test_sharding() {}
+fn test_sharding() {
+    let mut t = set_up();
+    t.use_configuration(&["--test_sharding_strategy=explicit"]);
+
+    assert_sharded(&mut t, "//tests:small_test_1", 0);
+    assert_sharded(&mut t, "//tests:large_test_1", 0);
+
+    write_java_tests(&mut t);
+    assert_sharded(&mut t, "//javatests/jt:NoRunner", 0);
+    assert_sharded(&mut t, "//javatests/jt:RGT", 0);
+    assert_sharded(&mut t, "//javatests/jt:RGT_small", 0);
+    assert_sharded(&mut t, "//javatests/jt:RGT_none", 0);
+
+    // Has an explicit "shard_count" attribute.
+    assert_sharded(&mut t, "//javatests/jt:RGT_many", 33);
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:224 TestActionBuilderTest.testShardingDisabled
 #[test]
-#[ignore = "not ported: TestActionBuilderTest.testShardingDisabled"]
-fn test_sharding_disabled() {}
+fn test_sharding_disabled() {
+    let mut t = set_up();
+    t.use_configuration(&["--test_sharding_strategy=disabled"]);
+
+    assert_sharded(&mut t, "//tests:small_test_1", 0);
+    assert_sharded(&mut t, "//tests:large_test_1", 0);
+
+    write_java_tests(&mut t);
+    assert_sharded(&mut t, "//javatests/jt:NoRunner", 0);
+    assert_sharded(&mut t, "//javatests/jt:RGT", 0);
+    assert_sharded(&mut t, "//javatests/jt:RGT_small", 0);
+    assert_sharded(&mut t, "//javatests/jt:RGT_none", 0);
+
+    // Has an explicit "shard_count" attribute.
+    assert_sharded(&mut t, "//javatests/jt:RGT_many", 0);
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:241 TestActionBuilderTest.testShardingForced
 #[test]
-#[ignore = "not ported: TestActionBuilderTest.testShardingForced"]
-fn test_sharding_forced() {}
+fn test_sharding_forced() {
+    let mut t = set_up();
+    t.use_configuration(&["--test_sharding_strategy=forced=5"]);
+
+    assert_sharded(&mut t, "//tests:small_test_1", 5);
+    assert_sharded(&mut t, "//tests:large_test_1", 5);
+
+    write_java_tests(&mut t);
+    assert_sharded(&mut t, "//javatests/jt:NoRunner", 5);
+    assert_sharded(&mut t, "//javatests/jt:RGT", 5);
+    assert_sharded(&mut t, "//javatests/jt:RGT_small", 5);
+    assert_sharded(&mut t, "//javatests/jt:RGT_none", 5);
+    assert_sharded(&mut t, "//javatests/jt:RGT_many", 5);
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:256 TestActionBuilderTest.testShardingForced_equalValue_equalChecksum
 #[test]
-#[ignore = "not ported: TestActionBuilderTest.testShardingForced_equalValue_equalChecksum"]
-fn test_sharding_forced_equal_value_equal_checksum() {}
+fn test_sharding_forced_equal_value_equal_checksum() {
+    let mut t = set_up();
+    t.use_configuration(&["--test_sharding_strategy=forced=5"]);
+    let config1 = t.get_target_configuration();
+
+    // initializeSkyframeExecutor()
+    t.invalidate_packages();
+
+    t.use_configuration(&["--test_sharding_strategy=forced=5"]);
+    let config2 = t.get_target_configuration();
+
+    assert_eq!(*config2, *config1);
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:269 TestActionBuilderTest.testShardingForced_differentValue_differentChecksum
 #[test]
-#[ignore = "not ported: TestActionBuilderTest.testShardingForced_differentValue_differentChecksum"]
-fn test_sharding_forced_different_value_different_checksum() {}
+fn test_sharding_forced_different_value_different_checksum() {
+    let mut t = set_up();
+    t.use_configuration(&["--test_sharding_strategy=forced=5"]);
+    let config1 = t.get_target_configuration();
+
+    // initializeSkyframeExecutor()
+    t.invalidate_packages();
+
+    t.use_configuration(&["--test_sharding_strategy=forced=6"]);
+    let config2 = t.get_target_configuration();
+
+    assert_ne!(*config2, *config1);
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:282 TestActionBuilderTest.testFlakyAttributeValidation
 #[test]
-#[ignore = "not ported: TestActionBuilderTest.testFlakyAttributeValidation"]
-fn test_flaky_attribute_validation() {}
+fn test_flaky_attribute_validation() {
+    let mut t = set_up();
+    t.scratch.file(
+        "flaky/BUILD",
+        &[
+            "load('//test_defs:foo_test.bzl', 'foo_test')",
+            "foo_test(",
+            "    name = \"good_test\",",
+            "    srcs = [\"a.sh\"],",
+            ")",
+            "",
+            "foo_test(",
+            "    name = \"flaky_test\",",
+            "    srcs = [\"a.sh\"],",
+            "    flaky = 1,",
+            ")",
+        ],
+    );
+    let statuses = get_test_status_artifacts(&mut t, "//flaky:good_test");
+    assert_eq!(statuses.len(), 1, "getOnlyElement");
+    let action = test_runner_action(&mut t, &statuses[0]);
+    assert!(
+        !as_test_runner_action(&action)
+            .get_test_properties()
+            .is_flaky()
+    );
+
+    let statuses = get_test_status_artifacts(&mut t, "//flaky:flaky_test");
+    assert_eq!(statuses.len(), 1, "getOnlyElement");
+    let action = test_runner_action(&mut t, &statuses[0]);
+    assert!(
+        as_test_runner_action(&action)
+            .get_test_properties()
+            .is_flaky()
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:310 TestActionBuilderTest.testIllegalBooleanFlakySetting
 #[test]
-#[ignore = "not ported: TestActionBuilderTest.testIllegalBooleanFlakySetting"]
-fn test_illegal_boolean_flaky_setting() {}
+fn test_illegal_boolean_flaky_setting() {
+    let mut t = set_up();
+    t.check_error(
+        "flaky",
+        "bad_test",
+        "expected one of [False, True, 0, 1]",
+        &[
+            "load('//test_defs:foo_test.bzl', 'foo_test')",
+            "foo_test(name = 'bad_test',",
+            "        srcs = ['a.sh'],",
+            "        flaky = 2)",
+        ],
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:322 TestActionBuilderTest.testRunsPerTest
 #[test]
-#[ignore = "not ported: TestActionBuilderTest.testRunsPerTest"]
-fn test_runs_per_test() {}
+fn test_runs_per_test() {
+    let mut t = set_up();
+    t.use_configuration(&["--runs_per_test=2"]);
+    let test_status_list = get_test_status_artifacts(&mut t, "//tests:small_test_1");
+    assert_eq!(test_status_list.len(), 2);
+    let test_status1 = &test_status_list[0];
+    let test_status2 = &test_status_list[1];
+    assert_ne!(test_status2, test_status1);
+    let action1 = test_runner_action(&mut t, test_status1);
+    let action2 = test_runner_action(&mut t, test_status2);
+    assert!(!Arc::ptr_eq(&action2, &action1));
+    assert!(
+        test_status1
+            .get_root_relative_path()
+            .get_path_string()
+            .contains("tests/small_test_1/run_1_of_2/test")
+    );
+    assert!(
+        test_status2
+            .get_root_relative_path()
+            .get_path_string()
+            .contains("tests/small_test_1/run_2_of_2/test")
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:341 TestActionBuilderTest.testRunsPerTestCanBeOverridden
 #[test]
-#[ignore = "not ported: TestActionBuilderTest.testRunsPerTestCanBeOverridden"]
-fn test_runs_per_test_can_be_overridden() {}
+fn test_runs_per_test_can_be_overridden() {
+    let mut t = set_up();
+    t.use_configuration(&["--runs_per_test=1", "--runs_per_test=2"]);
+    let test_status_list = get_test_status_artifacts(&mut t, "//tests:small_test_1");
+    assert_eq!(test_status_list.len(), 2);
+    let test_status1 = &test_status_list[0];
+    let test_status2 = &test_status_list[1];
+    assert_ne!(test_status2, test_status1);
+    let action1 = test_runner_action(&mut t, test_status1);
+    let action2 = test_runner_action(&mut t, test_status2);
+    assert!(!Arc::ptr_eq(&action2, &action1));
+    assert!(
+        test_status1
+            .get_root_relative_path()
+            .get_path_string()
+            .contains("tests/small_test_1/run_1_of_2/test")
+    );
+    assert!(
+        test_status2
+            .get_root_relative_path()
+            .get_path_string()
+            .contains("tests/small_test_1/run_2_of_2/test")
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:364 TestActionBuilderTest.testTestTimeoutFlagOverridesTimeoutDefaultsValues
 #[test]
-#[ignore = "not ported: TestActionBuilderTest.testTestTimeoutFlagOverridesTimeoutDefaultsValues"]
-fn test_test_timeout_flag_overrides_timeout_defaults_values() {}
+fn test_test_timeout_flag_overrides_timeout_defaults_values() {
+    let mut t = set_up();
+    t.scratch.file(
+        "javatests/timeouts/BUILD",
+        &[
+            r#"load("@rules_java//java:defs.bzl", "java_test")"#,
+            r#"java_test("#,
+            r#"    name = "small_no_timeout","#,
+            r#"    size = "small","#,
+            r#"    srcs = [],"#,
+            r#")"#,
+            r#""#,
+            r#"java_test("#,
+            r#"    name = "small_with_timeout","#,
+            r#"    size = "small","#,
+            r#"    timeout = "long","#,
+            r#"    srcs = [],"#,
+            r#")"#,
+        ],
+    );
+    let test_status_list =
+        get_test_status_artifacts(&mut t, "//javatests/timeouts:small_no_timeout");
+    let test_action = test_runner_action(&mut t, &test_status_list[0]);
+    let timeout = as_test_runner_action(&test_action)
+        .get_test_properties()
+        .get_timeout()
+        .get_timeout_seconds();
+    assert_eq!(timeout, TestTimeout::SHORT.get_timeout_seconds());
+
+    let test_status_list =
+        get_test_status_artifacts(&mut t, "//javatests/timeouts:small_with_timeout");
+    let test_action = test_runner_action(&mut t, &test_status_list[0]);
+    let timeout = as_test_runner_action(&test_action)
+        .get_test_properties()
+        .get_timeout()
+        .get_timeout_seconds();
+    assert_eq!(timeout, TestTimeout::LONG.get_timeout_seconds());
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:396 TestActionBuilderTest.testTimeoutChangesActionKey
 #[test]
-#[ignore = "not ported: TestActionBuilderTest.testTimeoutChangesActionKey"]
-fn test_timeout_changes_action_key() {}
+fn test_timeout_changes_action_key() {
+    let mut t = set_up();
+    let action_key_context = ActionKeyContext::new();
+    t.use_configuration(&["--test_timeout=10"]);
+    let statuses = get_test_status_artifacts(&mut t, "//tests:small_test_1");
+    assert_eq!(statuses.len(), 1, "getOnlyElement");
+    let action1 = test_runner_action(&mut t, &statuses[0]);
+
+    // initializeSkyframeExecutor()
+    t.invalidate_packages();
+
+    t.use_configuration(&["--test_timeout=1"]);
+    let statuses = get_test_status_artifacts(&mut t, "//tests:small_test_1");
+    assert_eq!(statuses.len(), 1, "getOnlyElement");
+    let action2 = test_runner_action(&mut t, &statuses[0]);
+
+    let key1 = action1
+        .get_key(
+            &action_key_context,
+            /* input_metadata_provider= */ None,
+        )
+        .expect("not interrupted");
+    let key2 = action2
+        .get_key(
+            &action_key_context,
+            /* input_metadata_provider= */ None,
+        )
+        .expect("not interrupted");
+
+    assert_ne!(key1, key2);
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:414 TestActionBuilderTest.testRunsPerTestWithSharding
 #[test]
-#[ignore = "not ported: TestActionBuilderTest.testRunsPerTestWithSharding"]
-fn test_runs_per_test_with_sharding() {}
+fn test_runs_per_test_with_sharding() {
+    let mut t = set_up();
+    t.use_configuration(&["--runs_per_test=2"]);
+    t.scratch.file(
+        "javatests/jt/BUILD",
+        &[
+            r#"load("@rules_java//java:defs.bzl", "java_test")"#,
+            r#"java_test("#,
+            r#"    name = "RGT","#,
+            r#"    srcs = ["RGT.java"],"#,
+            r#"    shard_count = 10,"#,
+            r#")"#,
+        ],
+    );
+    let test_status_list = get_test_status_artifacts(&mut t, "//javatests/jt:RGT");
+    assert_eq!(test_status_list.len(), 20);
+    let path = |a: &Artifact| a.get_root_relative_path().get_path_string().to_owned();
+    assert!(path(&test_status_list[0]).contains("javatests/jt/RGT/shard_1_of_10_run_1_of_2/test"));
+    assert!(path(&test_status_list[9]).contains("javatests/jt/RGT/shard_5_of_10_run_2_of_2/test"));
+    assert!(path(&test_status_list[10]).contains("javatests/jt/RGT/shard_6_of_10_run_1_of_2/test"));
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:444 TestActionBuilderTest.testAspectOverNonExpandingTestSuitesVisitsImplicitTests
 #[test]
-#[ignore = "not ported: TestActionBuilderTest.testAspectOverNonExpandingTestSuitesVisitsImplicitTests"]
-fn test_aspect_over_non_expanding_test_suites_visits_implicit_tests() {}
+fn test_aspect_over_non_expanding_test_suites_visits_implicit_tests() {
+    let mut t = set_up();
+    write_suite_build(&mut t, &["test_suite(name = 'suite'", ")"]);
+    write_label_collection_aspect(&mut t);
+
+    t.use_loading_options(&["--noexpand_test_suites"]);
+    let analysis_result = t
+        .update_with_aspects(&["//:aspect.bzl%a"], &["//:suite"])
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let aspects: Vec<_> = analysis_result
+        .get_aspects_map()
+        .values()
+        .cloned()
+        .collect();
+    assert_eq!(aspects.len(), 1, "getOnlyElement");
+    assert_contains_exactly(
+        &aspect_labels(&aspects[0]),
+        &["@@//:suite", "@@//:test_a", "@@//:test_b"],
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:478 TestActionBuilderTest.testAspectOverNonExpandingTestSuitesVisitsExplicitTests
 #[test]
-#[ignore = "not ported: TestActionBuilderTest.testAspectOverNonExpandingTestSuitesVisitsExplicitTests"]
-fn test_aspect_over_non_expanding_test_suites_visits_explicit_tests() {}
+fn test_aspect_over_non_expanding_test_suites_visits_explicit_tests() {
+    let mut t = set_up();
+    write_suite_build(
+        &mut t,
+        &[
+            "test_suite(name = 'suite',",
+            "           tests = [':test_b']",
+            ")",
+        ],
+    );
+    write_label_collection_aspect(&mut t);
+
+    t.use_loading_options(&["--noexpand_test_suites"]);
+    let analysis_result = t
+        .update_with_aspects(&["//:aspect.bzl%a"], &["//:suite"])
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let aspects: Vec<_> = analysis_result
+        .get_aspects_map()
+        .values()
+        .cloned()
+        .collect();
+    assert_eq!(aspects.len(), 1, "getOnlyElement");
+    assert_contains_exactly(&aspect_labels(&aspects[0]), &["@@//:suite", "@@//:test_b"]);
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:513 TestActionBuilderTest.testAspectOverExpandingTestSuitesDoesNotVisitSuite
 #[test]
-#[ignore = "not ported: TestActionBuilderTest.testAspectOverExpandingTestSuitesDoesNotVisitSuite"]
-fn test_aspect_over_expanding_test_suites_does_not_visit_suite() {}
+fn test_aspect_over_expanding_test_suites_does_not_visit_suite() {
+    let mut t = set_up();
+    write_suite_build(&mut t, &["test_suite(name = 'suite',", ")"]);
+    write_label_collection_aspect(&mut t);
+
+    let analysis_result = t
+        .update_with_aspects(&["//:aspect.bzl%a"], &["//:suite"])
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let mut labels: Vec<String> = Vec::new();
+    for a in analysis_result.get_aspects_map().values() {
+        labels.extend(aspect_labels(a));
+    }
+    assert_contains_exactly(&labels, &["@@//:test_a", "@@//:test_b"]);
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:568 TestActionBuilderTest.testIllegalTestSizeAttributeDoesNotCrashTestSuite
 #[test]
-#[ignore = "not ported: TestActionBuilderTest.testIllegalTestSizeAttributeDoesNotCrashTestSuite"]
-fn test_illegal_test_size_attribute_does_not_crash_test_suite() {}
+fn test_illegal_test_size_attribute_does_not_crash_test_suite() {
+    let mut t = set_up();
+    t.check_error(
+        "bad_size",
+        "illegal_size_test",
+        "In rule 'illegal_size_test', size 'bad' is not a valid size",
+        &[
+            "load('//test_defs:foo_test.bzl', 'foo_test')",
+            "foo_test(name = 'illegal_size_test',",
+            "        srcs = ['illegal.sh'],",
+            "        size = 'bad')",
+            "test_suite(name = 'everything')",
+        ],
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:582 TestActionBuilderTest.testIllegalTestTimeoutAttributeDoesNotCrashTestSuite
 #[test]
-#[ignore = "not ported: TestActionBuilderTest.testIllegalTestTimeoutAttributeDoesNotCrashTestSuite"]
-fn test_illegal_test_timeout_attribute_does_not_crash_test_suite() {}
+fn test_illegal_test_timeout_attribute_does_not_crash_test_suite() {
+    let mut t = set_up();
+    t.check_error(
+        "bad_timeout",
+        "illegal_timeout_test",
+        "In rule 'illegal_timeout_test', timeout 'unreasonable' is not a valid timeout",
+        &[
+            "load('//test_defs:foo_test.bzl', 'foo_test')",
+            "foo_test(name = 'illegal_timeout_test',",
+            "        srcs = ['illegal.sh'],",
+            "        timeout = 'unreasonable')",
+            "test_suite(name = 'everything')",
+        ],
+    );
+}
 
-// Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:599 TestActionBuilderTest.testFirstExecPlatformWithLegacyTestToolchain
+// Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:599 TestActionBuilderTest.testFirstExecPlatformWithLegacyTestToolchain (targetOs=linux, targetCpu=x86_64)
 #[test]
-#[ignore = "not ported: TestActionBuilderTest.testFirstExecPlatformWithLegacyTestToolchain"]
-fn test_first_exec_platform_with_legacy_test_toolchain() {}
+fn test_first_exec_platform_with_legacy_test_toolchain_linux_x86_64() {
+    first_exec_platform_with_legacy_test_toolchain("linux", "x86_64");
+}
 
-// Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:678 TestActionBuilderTest.testExecPlatformMatchesTargetConstraintsWithDefaultTestToolchain
+// Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:599 TestActionBuilderTest.testFirstExecPlatformWithLegacyTestToolchain (targetOs=linux, targetCpu=aarch64)
 #[test]
-#[ignore = "not ported: TestActionBuilderTest.testExecPlatformMatchesTargetConstraintsWithDefaultTestToolchain"]
-fn test_exec_platform_matches_target_constraints_with_default_test_toolchain() {}
+fn test_first_exec_platform_with_legacy_test_toolchain_linux_aarch64() {
+    first_exec_platform_with_legacy_test_toolchain("linux", "aarch64");
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:599 TestActionBuilderTest.testFirstExecPlatformWithLegacyTestToolchain (targetOs=macos, targetCpu=x86_64)
+#[test]
+fn test_first_exec_platform_with_legacy_test_toolchain_macos_x86_64() {
+    first_exec_platform_with_legacy_test_toolchain("macos", "x86_64");
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:599 TestActionBuilderTest.testFirstExecPlatformWithLegacyTestToolchain (targetOs=macos, targetCpu=aarch64)
+#[test]
+fn test_first_exec_platform_with_legacy_test_toolchain_macos_aarch64() {
+    first_exec_platform_with_legacy_test_toolchain("macos", "aarch64");
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:678 TestActionBuilderTest.testExecPlatformMatchesTargetConstraintsWithDefaultTestToolchain (targetOs=linux, targetCpu=x86_64)
+#[test]
+fn test_exec_platform_matches_target_constraints_with_default_test_toolchain_linux_x86_64() {
+    exec_platform_matches_target_constraints_with_default_test_toolchain("linux", "x86_64");
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:678 TestActionBuilderTest.testExecPlatformMatchesTargetConstraintsWithDefaultTestToolchain (targetOs=linux, targetCpu=aarch64)
+#[test]
+fn test_exec_platform_matches_target_constraints_with_default_test_toolchain_linux_aarch64() {
+    exec_platform_matches_target_constraints_with_default_test_toolchain("linux", "aarch64");
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:678 TestActionBuilderTest.testExecPlatformMatchesTargetConstraintsWithDefaultTestToolchain (targetOs=macos, targetCpu=x86_64)
+#[test]
+fn test_exec_platform_matches_target_constraints_with_default_test_toolchain_macos_x86_64() {
+    exec_platform_matches_target_constraints_with_default_test_toolchain("macos", "x86_64");
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:678 TestActionBuilderTest.testExecPlatformMatchesTargetConstraintsWithDefaultTestToolchain (targetOs=macos, targetCpu=aarch64)
+#[test]
+fn test_exec_platform_matches_target_constraints_with_default_test_toolchain_macos_aarch64() {
+    exec_platform_matches_target_constraints_with_default_test_toolchain("macos", "aarch64");
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:757 TestActionBuilderTest.testNoMatchingExecPlatformWithDefaultTestToolchain
 #[test]
-#[ignore = "not ported: TestActionBuilderTest.testNoMatchingExecPlatformWithDefaultTestToolchain"]
-fn test_no_matching_exec_platform_with_default_test_toolchain() {}
+fn test_no_matching_exec_platform_with_default_test_toolchain() {
+    let mut t = set_up();
+    write_some_test_bzl(&mut t, false);
+    let root = CONSTRAINTS_PACKAGE_ROOT;
+    let lines: Vec<String> = vec![
+        "load(':some_test.bzl', 'some_test')".to_owned(),
+        r#"constraint_setting(name = "exec")"#.to_owned(),
+        r#"constraint_value("#.to_owned(),
+        r#"    name = "is_exec","#.to_owned(),
+        r#"    constraint_setting = ":exec","#.to_owned(),
+        r#")"#.to_owned(),
+        "".to_owned(),
+        "platform(".to_owned(),
+        r#"    name = "linux_x86_64_target","#.to_owned(),
+        "    constraint_values = [".to_owned(),
+        format!(r#"        "{root}os:linux","#),
+        format!(r#"        "{root}cpu:x86_64","#),
+        "    ],".to_owned(),
+        ")".to_owned(),
+        "".to_owned(),
+        "platform(".to_owned(),
+        r#"    name = "macos_aarch64_exec","#.to_owned(),
+        "    constraint_values = [".to_owned(),
+        format!(r#"        "{root}os:macos","#),
+        format!(r#"        "{root}cpu:aarch64","#),
+        r#"        ":is_exec","#.to_owned(),
+        "    ],".to_owned(),
+        ")".to_owned(),
+        "".to_owned(),
+        r#"some_test(name = "some_test")"#.to_owned(),
+    ];
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    t.scratch.file("BUILD", &lines);
+    t.use_configuration(&[
+        "--@@bazel_tools//tools/test:incompatible_use_default_test_toolchain",
+        "--platforms=//:linux_x86_64_target",
+        "--host_platform=//:macos_aarch64_exec",
+        "--extra_execution_platforms=//:macos_aarch64_exec",
+    ]);
+    let (test_action, platform, _) = some_test_platform(&mut t);
+    // The test action is created so that the test target can be built, but falls back to the
+    // first execution platform and fails when executed.
+    assert_eq!(platform, "//:macos_aarch64_exec");
+    // Labels are rendered in display form, except for the value of --toolchain_resolution_debug,
+    // which is matched against the canonical form. TOOLS_REPOSITORY is @@bazel_tools (not main).
+    assert_eq!(
+        as_test_runner_action(&test_action).get_unrunnable_reason(),
+        Some(
+            "No matching toolchain found for type @bazel_tools//tools/test:default_test_toolchain_type, which \
+             is required to run tests for target platform //:linux_x86_64_target.\n\
+             To debug, rerun with --toolchain_resolution_debug='@@bazel_tools//tools/test:default_test_toolchain_type'"
+        )
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:836 TestActionBuilderTest.testOverrideExecGroup
 #[test]
-#[ignore = "not ported: TestActionBuilderTest.testOverrideExecGroup"]
-fn test_override_exec_group() {}
+fn test_override_exec_group() {
+    let mut t = set_up();
+    write_some_test_bzl(&mut t, true);
+    t.scratch.file(
+        "BUILD",
+        &[
+            "load(':some_test.bzl', 'some_test')",
+            "some_test(",
+            "    name = 'custom_exec_group_test',",
+            "    exec_properties = {'test.key': 'bad', 'custom_group.key': 'good'},",
+            ")",
+        ],
+    );
+    // containsExactly on a map: the same entries (the order is not checked).
+    let mut info = execution_info_of(&mut t, "//:custom_exec_group_test");
+    info.sort();
+    assert_eq!(info, entries(&[("key", "good")]));
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:875 TestActionBuilderTest.testOverrideTestExecGroup
 #[test]
-#[ignore = "not ported: TestActionBuilderTest.testOverrideTestExecGroup"]
-fn test_override_test_exec_group() {}
+fn test_override_test_exec_group() {
+    let mut t = set_up();
+    write_some_test_bzl(&mut t, true);
+    let mut build: Vec<String> = vec!["load(':some_test.bzl', 'some_test')".to_owned()];
+    build.extend(platform_lines("linux_aarch64", "aarch64", None));
+    build.extend(
+        [
+            "some_test(",
+            "    name = 'custom_exec_group_test',",
+            "    exec_properties = {'test.key': 'bad', 'custom_group.key': 'good'},",
+            ")",
+        ]
+        .map(str::to_owned),
+    );
+    let build: Vec<&str> = build.iter().map(String::as_str).collect();
+    t.scratch.file("BUILD", &build);
+    t.use_configuration(&[
+        "--use_target_platform_for_tests=true",
+        "--platforms=//:linux_aarch64",
+    ]);
+    let mut info = execution_info_of(&mut t, "//:custom_exec_group_test");
+    info.sort();
+    assert_eq!(info, entries(&[("key", "good")]));
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:917 TestActionBuilderTest.testTargetTestExecGroup
 #[test]
-#[ignore = "not ported: TestActionBuilderTest.testTargetTestExecGroup"]
-fn test_target_test_exec_group() {}
+fn test_target_test_exec_group() {
+    let mut t = set_up();
+    write_some_test_bzl(&mut t, false);
+    let mut build: Vec<String> = vec!["load(':some_test.bzl', 'some_test')".to_owned()];
+    build.extend(platform_lines(
+        "linux_x86",
+        "x86_64",
+        Some("{'keyhost': 'bad'}"),
+    ));
+    build.extend(platform_lines(
+        "linux_aarch64",
+        "aarch64",
+        Some("{'key2': 'good'}"),
+    ));
+    build.extend(
+        [
+            "some_test(",
+            "    name = 'exec_group_test',",
+            "    exec_properties = {'key': 'bad'},",
+            ")",
+        ]
+        .map(str::to_owned),
+    );
+    let build: Vec<&str> = build.iter().map(String::as_str).collect();
+    t.scratch.file("BUILD", &build);
+    t.use_configuration(&[
+        "--use_target_platform_for_tests=true",
+        "--platforms=//:linux_aarch64",
+        "--host_platform=//:linux_x86",
+    ]);
+    let test_status_list = get_test_status_artifacts(&mut t, "//:exec_group_test");
+    let test_action = test_runner_action(&mut t, &test_status_list[0]);
+    assert_eq!(
+        test_action
+            .get_execution_platform()
+            .expect("execution platform")
+            .label()
+            .get_name(),
+        "linux_aarch64"
+    );
+
+    let mut info: Vec<(String, String)> = test_action.get_execution_info().into_iter().collect();
+    info.sort();
+    let mut expected = entries(&[("key2", "good")]);
+    expected.sort();
+    assert_eq!(info, expected);
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:972 TestActionBuilderTest.testTargetTestExecGroupInheritance
 #[test]
-#[ignore = "not ported: TestActionBuilderTest.testTargetTestExecGroupInheritance"]
-fn test_target_test_exec_group_inheritance() {}
+#[ignore = "Java @Ignore: https://github.com/bazelbuild/bazel/issues/17466"]
+fn test_target_test_exec_group_inheritance() {
+    let mut t = set_up();
+    t.use_configuration(&[
+        "--use_target_platform_for_tests=true",
+        "--platforms=//:linux_aarch64",
+        "--host_platform=//:linux_x86",
+    ]);
+    write_some_test_bzl(&mut t, false);
+    let mut build: Vec<String> = vec!["load(':some_test.bzl', 'some_test')".to_owned()];
+    let mut linux_x86 = platform_lines("linux_x86", "x86_64", Some("{'keyhost': 'bad'}"));
+    // The pinned text indents this line by seven spaces.
+    linux_x86[4] = format!("       '{CONSTRAINTS_PACKAGE_ROOT}cpu:x86_64',");
+    build.extend(linux_x86);
+    build.extend(platform_lines(
+        "linux_aarch64",
+        "aarch64",
+        Some("{'key2': 'good'}"),
+    ));
+    build.extend(
+        [
+            "some_test(",
+            "    name = 'exec_group_test',",
+            "    exec_properties = {'test.key': 'good', 'key': 'bad'},",
+            ")",
+        ]
+        .map(str::to_owned),
+    );
+    let build: Vec<&str> = build.iter().map(String::as_str).collect();
+    t.scratch.file("BUILD", &build);
+    let test_status_list = get_test_status_artifacts(&mut t, "//:exec_group_test");
+    let test_action = test_runner_action(&mut t, &test_status_list[0]);
+    assert_eq!(
+        test_action
+            .get_execution_platform()
+            .expect("execution platform")
+            .label()
+            .get_name(),
+        "linux_aarch64"
+    );
+
+    let mut info: Vec<(String, String)> = test_action.get_execution_info().into_iter().collect();
+    info.sort();
+    let mut expected = entries(&[("key2", "good"), ("key", "good")]);
+    expected.sort();
+    assert_eq!(info, expected);
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:1025 TestActionBuilderTest.testNonExecutableCoverageReportGenerator
 #[test]

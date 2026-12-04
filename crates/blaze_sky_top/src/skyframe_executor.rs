@@ -155,7 +155,6 @@ struct ConfigurationState {
 // PORT: skipped, Blaze injects precomputed values with Evaluator::inject / EvaluatorBuilder::inject (no RecordingDifferencer object): SequencedSkyframeExecutor.injectable
 // PORT: skipped, test-only accessor of the Java executor; Blaze tests use blaze_sky_top::testing::BuildViewTestCase and the multi-command fixture: SequencedSkyframeExecutor.getDifferencerForTesting SkyframeExecutor.prepareBuildingForTestingOnly SkyframeExecutor.handleDiffsForTesting SkyframeExecutor.getRuleClassProviderForTesting SkyframeExecutor.getPackageSettingsForTesting SkyframeExecutor.getBlazeDirectoriesForTesting SkyframeExecutor.getActionExecutionStatusReporterForTesting SkyframeExecutor.clearEmittedEventStateForTesting
 // PORT: skipped, test-only accessor of the Java executor; Blaze tests use blaze_sky_top::testing::BuildViewTestCase and the multi-command fixture: SkyframeExecutor.invalidateFilesUnderPathForTesting SkyframeExecutor.invalidateFilesUnderPathForTestingImpl SkyframeExecutor.getConfiguredTargetForTesting SkyframeExecutor.getEvaluationContextForTesting
-// PORT: skipped, the profiler task and the AnalysisCacheClearEvent of the discard (timing only): SkyframeExecutor.trackDiscardAnalysisCache
 // PORT: skipped, Blaze deletes with Evaluator::delete at the next command (no immediate invalidation run): SequencedSkyframeExecutor.dropConfiguredTargetsNow SkyframeExecutor.dropConfiguredTargetsNow
 // PORT: skipped, SequencedSkyframeExecutor.Builder - Blaze builds the executor per command from SkyframeExecutorInputs and LoadingFunctionsConfig (blaze_sky_top skyframe_executor.rs, blaze_sky_loading skyframe_executor.rs); each builder setting is an input field there: SequencedSkyframeExecutor.builder SequencedSkyframeExecutor.Builder SequencedSkyframeExecutor.Builder.build SequencedSkyframeExecutor.Builder.setPkgFactory SequencedSkyframeExecutor.Builder.setFileSystem SequencedSkyframeExecutor.Builder.setDirectories SequencedSkyframeExecutor.Builder.setActionKeyContext SequencedSkyframeExecutor.Builder.setIgnoredSubdirectories
 // PORT: skipped, SequencedSkyframeExecutor.Builder - Blaze builds the executor per command from SkyframeExecutorInputs and LoadingFunctionsConfig (blaze_sky_top skyframe_executor.rs, blaze_sky_loading skyframe_executor.rs); each builder setting is an input field there: SequencedSkyframeExecutor.Builder.setBugReporter SequencedSkyframeExecutor.Builder.setExtraSkyFunctions SequencedSkyframeExecutor.Builder.setWorkspaceStatusActionFactory SequencedSkyframeExecutor.Builder.setDiffAwarenessFactories SequencedSkyframeExecutor.Builder.setWorkspaceInfoFromDiffReceiver SequencedSkyframeExecutor.Builder.allowExternalRepositories SequencedSkyframeExecutor.Builder.setRepoContentsCachePathSupplier SequencedSkyframeExecutor.Builder.setCrossRepositoryLabelViolationStrategy
@@ -484,7 +483,8 @@ impl SkyframeExecutor {
         // (cpuBoundSemaphore.set(getUpdatedSkyFunctionsSemaphore(options))): one instance per
         // command, shared by PACKAGE, EVAL_MACRO (SkyframeExecutor.java:835, :841) and
         // CONFIGURED_TARGET (the analysis services below).
-        let cpu_bound_semaphore = get_updated_sky_functions_semaphore(options);
+        let cpu_bound_semaphore =
+            sync_cpu_bound_semaphore(incremental.as_ref().map(|i| &*i.state), options);
         loading_config.cpu_bound_semaphore = cpu_bound_semaphore.clone();
         // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:833 SkyframeExecutor.skyFunctions
         // (PackageFunction.builder().setGlobbingStrategy(getGlobbingStrategy())).
@@ -864,27 +864,6 @@ impl SkyframeExecutor {
                     .set_on(&evaluator, state.client.baseline_exec_configuration.get());
             }
         }
-        if let Some(state) = &configuration
-            && !state.client.baseline_exec_configuration.is_set()
-        {
-            // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1544 SkyframeExecutor.adjustForExec
-            let baseline_exec = adjust_for_exec_with_evaluator(
-                &evaluator,
-                &state.client.baseline_configuration.get(),
-                &state.client.starlark_semantics,
-                inputs.reporter.clone(),
-            )
-            .map_err(|e| match e {
-                AdjustForExecError::InvalidConfiguration(e) => {
-                    SkyframeExecutorCreationError::InvalidConfiguration(e)
-                }
-                AdjustForExecError::Interrupted => SkyframeExecutorCreationError::Interrupted,
-            })?;
-            let baseline_exec = Arc::new(baseline_exec);
-            blaze_build_config::skyframe::BASELINE_EXEC_CONFIGURATION
-                .set_on(&evaluator, baseline_exec.clone());
-            state.client.baseline_exec_configuration.set(baseline_exec);
-        }
         if let Some(services) = &analysis_services {
             // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4598 SkyframeExecutor.BaseTargetPrerequisitesSupplierImpl
             // (`memoizingEvaluator.getExistingValue(key)`). The functions of the evaluator hold
@@ -948,6 +927,30 @@ impl SkyframeExecutor {
             dyn blaze_sky_loading::package_manager::CyclesReporterHandle,
         > = Arc::downgrade(&cycles_reporter) as _;
         package_manager.set_cycles_reporter(weak_cycles_reporter);
+        // PORT: after the cycles reporter, which the exec transition's loading reports cycles
+        // with (Java's executor has it from its constructor).
+        if let Some(state) = &configuration
+            && !state.client.baseline_exec_configuration.is_set()
+        {
+            // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1544 SkyframeExecutor.adjustForExec
+            let baseline_exec = adjust_for_exec_with_evaluator(
+                &evaluator,
+                &state.client.baseline_configuration.get(),
+                &state.client.starlark_semantics,
+                inputs.reporter.clone(),
+                &cycles_reporter,
+            )
+            .map_err(|e| match e {
+                AdjustForExecError::InvalidConfiguration(e) => {
+                    SkyframeExecutorCreationError::InvalidConfiguration(e)
+                }
+                AdjustForExecError::Interrupted => SkyframeExecutorCreationError::Interrupted,
+            })?;
+            let baseline_exec = Arc::new(baseline_exec);
+            blaze_build_config::skyframe::BASELINE_EXEC_CONFIGURATION
+                .set_on(&evaluator, baseline_exec.clone());
+            state.client.baseline_exec_configuration.set(baseline_exec);
+        }
         Ok(SkyframeExecutor {
             syscall_cache: loading_config.syscall_cache.clone(),
             progress_receiver,
@@ -1910,6 +1913,7 @@ impl SkyframeExecutor {
             &baseline,
             &state.client.starlark_semantics,
             event_handler,
+            &self.cycles_reporter,
         )?;
         let baseline_exec = Arc::new(baseline_exec);
         blaze_build_config::skyframe::BASELINE_CONFIGURATION
@@ -2307,10 +2311,10 @@ fn toolchain_code_of_invalid_configuration(code: &'static str) -> &'static str {
         "NO_MATCHING_EXECUTION_PLATFORM" => "Toolchain.NO_MATCHING_EXECUTION_PLATFORM",
         "NO_MATCHING_TOOLCHAIN" => "Toolchain.NO_MATCHING_TOOLCHAIN",
         "MISSING_PROVIDER" => "Toolchain.MISSING_PROVIDER",
-        other => blaze_util::unported!(
-            "SkyframeExecutor.getConfiguration",
-            "ToolchainException with code {other}"
-        ),
+        // No ToolchainException has this code at the pin; listed so the map covers the enum.
+        "TOOLCHAIN_UNKNOWN" => "Toolchain.TOOLCHAIN_UNKNOWN",
+        // Invariant: `code` is a `FailureDetails.Toolchain.Code` name (Java passes the enum).
+        other => panic!("IllegalArgumentException: not a FailureDetails.Toolchain.Code: {other}"),
     }
 }
 
@@ -2601,10 +2605,12 @@ fn adjust_for_exec_with_evaluator(
     build_options: &BuildOptions,
     semantics: &Arc<StarlarkSemantics>,
     event_handler: Arc<dyn ExtendedEventHandler>,
+    cycles_reporter: &CyclesReporter,
 ) -> Result<BuildOptions, AdjustForExecError> {
     struct EvaluatorLoader<'a> {
         evaluator: &'a Arc<blaze_skyframe::Evaluator>,
         event_handler: Arc<dyn ExtendedEventHandler>,
+        cycles_reporter: &'a CyclesReporter,
         /// The evaluation of the .bzl file was interrupted (Java's `evaluate` throws
         /// `InterruptedException`).
         interrupted: std::cell::Cell<bool>,
@@ -2651,15 +2657,21 @@ fn adjust_for_exec_with_evaluator(
             if let Some(value) = result.get(&key) {
                 return Ok(Some(value.get_module().clone()));
             }
-            let (_, error) = &result.error_map()[0];
+            let (error_key, error) = &result.error_map()[0];
             match error.get_exception() {
                 // If it's a BzlLoadFailedException, rethrow it directly; otherwise, wrap it.
                 Some(e) => Err(e.to_string()),
-                None => blaze_util::unported!(
-                    "SkyframeExecutor.getStarlarkExecTransition",
-                    "cycle while loading {} (CyclesReporter)",
-                    bzl_file
-                ),
+                None if !error.get_cycle_info().is_empty() => {
+                    self.cycles_reporter.report_cycles(
+                        error.get_cycle_info(),
+                        error_key,
+                        &self.event_handler,
+                    );
+                    Err("Unexpected cycle in exec transition dependencies".to_owned())
+                }
+                None => {
+                    panic!("IllegalStateException: Unknown error while creating exec transition")
+                }
             }
         }
         fn interrupted(&self) -> bool {
@@ -2669,6 +2681,7 @@ fn adjust_for_exec_with_evaluator(
     let loader = EvaluatorLoader {
         evaluator,
         event_handler: event_handler.clone(),
+        cycles_reporter,
         interrupted: std::cell::Cell::new(false),
     };
     use blaze_build_config::starlark_transition::ExecTransitionLoadError;
@@ -2700,9 +2713,11 @@ fn adjust_for_exec_with_evaluator(
                 event_handler.as_ref(),
             ),
         ),
-        None => blaze_util::unported!(
-            "ExecutionTransitionFactory.create",
-            "no Starlark exec transition: unreachable, StarlarkExecTransitionLoader.loadStarlarkExecTransition is empty only for null options or CommonOptions.EMPTY_OPTIONS, which adjustForExec never passes (Java would throw TransitionCreationException: expected a Starlark exec transition definition, but was null)"
+        // `adjustForExec` builds its data without attributes, so the `license_kinds` special case
+        // does not apply; `TransitionCreationException` is a RuntimeException.
+        // Java: com/google/devtools/build/lib/analysis/config/ExecutionTransitionFactory.java:92 ExecutionTransitionFactory.create
+        None => panic!(
+            "TransitionCreationException: expected a Starlark exec transition definition, but was null"
         ),
     }
 }
@@ -2761,27 +2776,54 @@ fn get_globbing_strategy(
 }
 
 /// Determines the updated `cpuBoundSemaphore` from the provided options: a semaphore of
-/// `--experimental_oom_sensitive_skyfunctions_semaphore_size` permits, none when it is 0, and
-/// the executor's initial one (`new Semaphore(DEFAULT_SEMAPHORE_SIZE)`, the available
-/// processors) when the command has no `AnalysisOptions`.
+/// `--experimental_oom_sensitive_skyfunctions_semaphore_size` permits (a new instance even when
+/// the size is unchanged), none when it is 0, and `current` (the executor's semaphore, left as
+/// it is) when the command has no `AnalysisOptions`.
 // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3022 SkyframeExecutor.getUpdatedSkyFunctionsSemaphore
-// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:472 SkyframeExecutor.DEFAULT_SEMAPHORE_SIZE
 fn get_updated_sky_functions_semaphore(
     options: &OptionsParser,
+    current: Option<Arc<blaze_util::semaphore::Semaphore>>,
 ) -> Option<Arc<blaze_util::semaphore::Semaphore>> {
     let Some(analysis_options) =
         options.get_options::<blaze_optdefs::command::analysis_options::AnalysisOptions>()
     else {
         // Leaves as-is.
-        return Some(Arc::new(blaze_util::semaphore::Semaphore::new(
-            blaze_optdefs::common::local_host_capacity::available_processors(),
-        )));
+        return current;
     };
     let new_size = analysis_options.oom_sensitive_sky_functions_semaphore_size;
     if new_size == 0 {
         return None;
     }
     Some(Arc::new(blaze_util::semaphore::Semaphore::new(new_size)))
+}
+
+/// `cpuBoundSemaphore.set(getUpdatedSkyFunctionsSemaphore(options))` for a command. The
+/// executor's current semaphore is the server-lived one with incremental state, else (a new
+/// executor) Java's initial `new Semaphore(DEFAULT_SEMAPHORE_SIZE)`.
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2999 SkyframeExecutor.sync
+fn sync_cpu_bound_semaphore(
+    incremental: Option<&crate::incremental::SkyframeIncrementalState>,
+    options: &OptionsParser,
+) -> Option<Arc<blaze_util::semaphore::Semaphore>> {
+    let current = match incremental {
+        Some(state) => state.cpu_bound_semaphore(),
+        None => Some(default_cpu_bound_semaphore()),
+    };
+    let updated = get_updated_sky_functions_semaphore(options, current);
+    if let Some(state) = incremental {
+        state.set_cpu_bound_semaphore(updated.clone());
+    }
+    updated
+}
+
+/// The executor's initial `cpuBoundSemaphore`: `new Semaphore(DEFAULT_SEMAPHORE_SIZE)`, the
+/// available processors.
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:472 SkyframeExecutor.DEFAULT_SEMAPHORE_SIZE
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:473 SkyframeExecutor.cpuBoundSemaphore
+pub(crate) fn default_cpu_bound_semaphore() -> Arc<blaze_util::semaphore::Semaphore> {
+    Arc::new(blaze_util::semaphore::Semaphore::new(
+        blaze_optdefs::common::local_host_capacity::available_processors(),
+    ))
 }
 
 fn get_action_env_from_options(
@@ -2843,6 +2885,15 @@ enum DiscardType {
 }
 
 impl DiscardType {
+    /// The enum constant's name (`toString`).
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1307 SkyframeExecutor.DiscardType
+    fn java_name(self) -> &'static str {
+        match self {
+            DiscardType::All => "ALL",
+            DiscardType::AnalysisRefsOnly => "ANALYSIS_REFS_ONLY",
+        }
+    }
+
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1312 SkyframeExecutor.DiscardType.discardsAnalysis
     fn discards_analysis(self) -> bool {
         true
@@ -2898,6 +2949,8 @@ fn discard_pre_execution_cache(
         .iter()
         .map(|t| t.get_lookup_key())
         .collect();
+    // try (SilentCloseable p = trackDiscardAnalysisCache(discardType))
+    let discard_profiler = track_discard_analysis_cache(discard_type);
     evaluator.for_each_done_node_removing(|key, value| {
         process_discard_and_determine_removal(
             key,
@@ -2909,6 +2962,23 @@ fn discard_pre_execution_cache(
             track_incremental_state,
         )
     });
+    drop(discard_profiler);
+}
+
+/// The java.log line of the discard ("Spent N milliseconds doing discarding analysis cache
+/// <type>", logged from the closing lambda). The `AnalysisCacheClearEvent` it posts has no
+/// subscriber at the pin (blaze_analysis lib.rs).
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1461 SkyframeExecutor.trackDiscardAnalysisCache
+fn track_discard_analysis_cache(
+    discard_type: DiscardType,
+) -> blaze_util::profiler::auto_profiler::AutoProfiler {
+    blaze_util::profiler::google_auto_profiler_utils::logged(
+        blaze_util::profiler::google_auto_profiler_utils::LogSite {
+            class_name: "com.google.devtools.build.lib.skyframe.SkyframeExecutor",
+            method_name: "lambda$trackDiscardAnalysisCache$0",
+        },
+        &format!("discarding analysis cache {}", discard_type.java_name()),
+    )
 }
 
 /// Signals whether nodes (or some internal node data) can be removed from the analysis cache.
@@ -2988,4 +3058,63 @@ fn is_empty_options_key(key: Option<&BuildConfigurationKey>) -> bool {
     key.is_some_and(|key| {
         key.get_options_checksum() == blaze_build_config::transitions::EMPTY_OPTIONS.checksum()
     })
+}
+
+/// Review 2026-12-04 ports-55, F4.1: `getUpdatedSkyFunctionsSemaphore` over the commands of one
+/// server (one executor in Java).
+#[cfg(test)]
+mod cpu_bound_semaphore_tests {
+    use std::sync::Arc;
+
+    use blaze_optdefs::command::analysis_options::AnalysisOptions;
+    use blaze_optdefs::command::common_command_options::CommonCommandOptions;
+    use blaze_options::{OptionsClass, OptionsParser};
+
+    use super::sync_cpu_bound_semaphore;
+    use crate::incremental::{KeepGraphMode, SkyframeIncrementalState};
+
+    fn parser(with_analysis_options: bool, args: &[&str]) -> OptionsParser {
+        let classes = if with_analysis_options {
+            vec![CommonCommandOptions::class(), AnalysisOptions::class()]
+        } else {
+            vec![CommonCommandOptions::class()]
+        };
+        let mut parser = OptionsParser::builder()
+            .options_classes(&classes)
+            .build()
+            .unwrap_or_else(|e| e.throw());
+        parser
+            .parse(args)
+            .unwrap_or_else(|e| panic!("{}", e.get_message()));
+        parser
+    }
+
+    #[test]
+    fn a_command_without_analysis_options_keeps_the_semaphore() {
+        let state = SkyframeIncrementalState::new(KeepGraphMode::Keep, Vec::new());
+        let build = parser(
+            true,
+            &["--experimental_oom_sensitive_skyfunctions_semaphore_size=3"],
+        );
+        let first = sync_cpu_bound_semaphore(Some(&state), &build).expect("a semaphore");
+        assert_eq!(first.available_permits(), 3);
+
+        // A command without AnalysisOptions (Java: `return cpuBoundSemaphore.get()`).
+        let info = parser(false, &[]);
+        let second = sync_cpu_bound_semaphore(Some(&state), &info).expect("a semaphore");
+        assert!(Arc::ptr_eq(&first, &second), "left as it is");
+
+        // A command with AnalysisOptions gets a new instance, even of the same size.
+        let third = sync_cpu_bound_semaphore(Some(&state), &build).expect("a semaphore");
+        assert!(!Arc::ptr_eq(&second, &third));
+        assert_eq!(third.available_permits(), 3);
+
+        // Size 0: no semaphore; a later command without AnalysisOptions keeps none.
+        let zero = parser(
+            true,
+            &["--experimental_oom_sensitive_skyfunctions_semaphore_size=0"],
+        );
+        assert!(sync_cpu_bound_semaphore(Some(&state), &zero).is_none());
+        assert!(sync_cpu_bound_semaphore(Some(&state), &info).is_none());
+    }
 }

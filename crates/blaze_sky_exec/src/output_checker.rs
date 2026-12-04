@@ -96,10 +96,16 @@ pub fn get_dirty_action_values_with_output_service(
         "Accumulating dirty actions and batching them into shards",
     );
 
-    let action_keys: Vec<(&SkyKey, &SkyValue)> = values_map
-        .iter()
-        .filter(|(k, _)| k.function_name() == ActionExecutionKey::FUNCTION)
-        .collect();
+    // Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:229 FilesystemValueChecker.getDirtyActionValues
+    // PORT: the keys are filtered here and sharded by the stat jobs below.
+    let action_keys: Vec<(&SkyKey, &SkyValue)> = {
+        let _c = blaze_util::profiler::Profiler::instance()
+            .profile_info("getDirtyActionValues/filterAndBatchActions");
+        values_map
+            .iter()
+            .filter(|(k, _)| k.function_name() == ActionExecutionKey::FUNCTION)
+            .collect()
+    };
 
     let known_modified_output_files: Option<&IndexSet<PathFragment>> =
         if modified_output_files.treat_everything_as_modified() {
@@ -129,6 +135,9 @@ pub fn get_dirty_action_values_with_output_service(
         sorted_known_modified_output_files: sorted_known_modified_output_files.as_deref(),
         modified_outputs_receiver,
     };
+    // Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:264 FilesystemValueChecker.getDirtyActionValues
+    let stat_files =
+        blaze_util::profiler::Profiler::instance().profile_info("getDirtyActionValues/statFiles");
     match batch_statter {
         Some(batch_statter) => {
             // int numShards = Runtime.getRuntime().availableProcessors() * 4;
@@ -147,6 +156,7 @@ pub fn get_dirty_action_values_with_output_service(
         }
         None => output_stat_job(&dirty_keys, &action_keys, num_threads, &context),
     }
+    drop(stat_files);
     let dirty_keys = dirty_keys.into_inner().unwrap();
     let result: Vec<SkyKey> = action_keys
         .into_iter()

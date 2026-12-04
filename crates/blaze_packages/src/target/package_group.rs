@@ -22,6 +22,8 @@ use crate::types::License;
 // Java: com/google/devtools/build/lib/packages/PackageGroup.java:34 PackageGroup
 #[derive(Debug, Clone)]
 pub struct PackageGroup {
+    /// Java `PackageGroup.pkg` (`getPackageoid()`): see [`crate::package::PackageoidCell`].
+    packageoid: crate::package::PackageoidCell,
     contains_errors: bool,
     label: Label,
     location: Location,
@@ -68,6 +70,7 @@ impl PackageGroup {
             }
         }
         PackageGroup {
+            packageoid: crate::package::PackageoidCell::default(),
             contains_errors: errors_found,
             label,
             location,
@@ -170,5 +173,12 @@ impl TargetData for PackageGroup {
 
     fn get_label(&self) -> &Label {
         &self.label
+    }
+}
+
+impl PackageGroup {
+    /// The cell that holds this target's packageoid.
+    pub(crate) fn packageoid_cell(&self) -> &crate::package::PackageoidCell {
+        &self.packageoid
     }
 }

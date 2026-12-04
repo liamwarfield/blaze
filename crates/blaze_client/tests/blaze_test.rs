@@ -4,8 +4,8 @@ use std::os::unix::fs::PermissionsExt;
 
 use blaze_client::archive_utils::{LoggingInfo, RestartReason};
 use blaze_client::blaze::{
-    add_logging_args, build_run_request, escape_for_option_source, get_argument_string,
-    get_server_exe_args_with,
+    add_logging_args, are_startup_options_different, build_run_request, escape_for_option_source,
+    get_argument_string, get_server_exe_args_with,
 };
 use blaze_client::platform::{DurationMillis, get_hashed_base_dir};
 use blaze_client::startup_options::StartupOptions;
@@ -210,6 +210,85 @@ fn get_server_exe_args_matches_oracle_cmdline() {
     // The cmdline file is the NUL-joined argument vector.
     let joined = get_argument_string(&args);
     assert_eq!(expected.join("\0").into_bytes(), joined);
+}
+
+/// The server arguments for brotli with the oracle's install, plus `extra` startup flags
+/// (the set-up of `get_server_exe_args_matches_oracle_cmdline`).
+fn brotli_server_exe_args(root: &str, extra: &[&str]) -> (Vec<String>, usize) {
+    let mut flags = vec![
+        cmdline_flag(&format!("--output_user_root={}", root)),
+        cmdline_flag("--nohome_rc"),
+        cmdline_flag("--nosystem_rc"),
+    ];
+    flags.extend(extra.iter().map(|f| cmdline_flag(f)));
+    let mut startup_options = StartupOptions::bazel();
+    startup_options.process_args_impl(&flags).unwrap();
+    startup_options.update_configuration(ORACLE_INSTALL_MD5, BROTLI, false);
+    let java = startup_options
+        .install_base
+        .get_relative("embedded_tools/jdk/bin/java");
+    assert!(make_directories(
+        &java.get_parent().as_printable_path(),
+        0o755
+    ));
+    std::fs::write(java.as_str(), "").unwrap();
+    std::fs::set_permissions(java.as_str(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(make_directories(
+        &startup_options.output_base.as_printable_path(),
+        0o755
+    ));
+    let archive_contents: Vec<String> = ORACLE_ARCHIVE_CONTENTS
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    get_server_exe_args_with(
+        &startup_options.get_jvm(),
+        "A-server.jar",
+        &archive_contents,
+        ORACLE_INSTALL_MD5,
+        &WorkspaceLayout::new(),
+        BROTLI,
+        &startup_options,
+        &|| "/usr/lib/jvm/java-11-temurin-jdk".to_string(),
+    )
+}
+
+/// `--extra_classpath` (not applicable, docs/not-ported.md): the server starts as without it
+/// (`-jar <server jar>`), and the option stays among the startup options compared with the
+/// running server's, so a changed value restarts the server as in Bazel ("Running Bazel server
+/// needs to be killed, because the following startup options are different").
+#[test]
+fn extra_classpath_restarts_the_server_when_changed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = format!("{}/ur-w1", make_canonical(tmp.path().to_str().unwrap()));
+    let (plain, plain_first) = brotli_server_exe_args(&root, &[]);
+    let (a, a_first) = brotli_server_exe_args(&root, &["--extra_classpath=/x/a.jar"]);
+    let (b, b_first) = brotli_server_exe_args(&root, &["--extra_classpath=/x/b.jar"]);
+
+    // The JVM part is the same as without the option.
+    assert_eq!(plain[..plain_first], a[..a_first]);
+    assert_eq!(plain[..plain_first], b[..b_first]);
+    assert!(a[..a_first].iter().any(|arg| arg == "-jar"));
+
+    let (mut old_options, mut new_options) = (Vec::new(), Vec::new());
+    assert!(are_startup_options_different(
+        &a[a_first..],
+        &b[b_first..],
+        &mut old_options,
+        &mut new_options
+    ));
+    assert_eq!(old_options, vec!["--extra_classpath=/x/a.jar".to_string()]);
+    assert_eq!(new_options, vec!["--extra_classpath=/x/b.jar".to_string()]);
+
+    // The same value: no restart.
+    let (a2, a2_first) = brotli_server_exe_args(&root, &["--extra_classpath=/x/a.jar"]);
+    let (mut old_options, mut new_options) = (Vec::new(), Vec::new());
+    assert!(!are_startup_options_different(
+        &a[a_first..],
+        &a2[a2_first..],
+        &mut old_options,
+        &mut new_options
+    ));
 }
 
 /// The oracle's own server/cmdline file, when present on this machine, matches the expected

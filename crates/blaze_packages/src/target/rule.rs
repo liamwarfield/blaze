@@ -71,6 +71,8 @@ pub struct RuleOutput {
 // Java: com/google/devtools/build/lib/packages/Rule.java:78 Rule
 #[derive(Debug)]
 pub struct Rule {
+    /// Java `Rule.pkg` (`getPackageoid()`): see [`crate::package::PackageoidCell`].
+    packageoid: crate::package::PackageoidCell,
     container: AttributeContainer,
     /// Java `pkg.getMetadata()`.
     package_metadata: Arc<PackageMetadata>,
@@ -101,6 +103,7 @@ impl Rule {
     ) -> Self {
         let attr_count = rule_class.get_attribute_provider().get_attribute_count();
         Rule {
+            packageoid: crate::package::PackageoidCell::default(),
             container: AttributeContainer::new(label, attr_count),
             package_metadata,
             package_declarations,
@@ -955,5 +958,12 @@ impl TargetData for Rule {
 
     fn get_advertised_providers(&self) -> AdvertisedProviderSet {
         Rule::get_advertised_providers(self).clone()
+    }
+}
+
+impl Rule {
+    /// The cell that holds this target's packageoid.
+    pub(crate) fn packageoid_cell(&self) -> &crate::package::PackageoidCell {
+        &self.packageoid
     }
 }

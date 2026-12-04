@@ -193,7 +193,30 @@ impl JavaConfiguration {
                 optimizers.0.len()
             )));
         }
-        let (mnemonic, optimizer_label) = &optimizers.0[0];
+        let (mnemonic_key, optimizer_value) = &optimizers.0[0];
+        // String mnemonic = optimizer.getKey(): the cast of the erased map key (line 142).
+        let mnemonic = match mnemonic_key {
+            blaze_optdefs::fragment::converters::LabelMapKey::String(s) => s,
+            blaze_optdefs::fragment::converters::LabelMapKey::Erased(o) => panic!(
+                "ClassCastException: {}",
+                crate::starlark_transition::class_cast_exception_message(
+                    &o.java_class,
+                    "java.lang.String"
+                )
+            ),
+        };
+        // Label optimizerLabel = optimizer.getValue(): the cast of the erased map value.
+        // Java: com/google/devtools/build/lib/rules/java/JavaConfiguration.java:105 JavaConfiguration.<init> (:143)
+        let optimizer_label = match optimizer_value {
+            blaze_optdefs::fragment::converters::LabelMapValue::Label(l) => l,
+            blaze_optdefs::fragment::converters::LabelMapValue::Erased(o) => panic!(
+                "ClassCastException: {}",
+                crate::starlark_transition::class_cast_exception_message(
+                    &o.java_class,
+                    "com.google.devtools.build.lib.cmdline.Label"
+                )
+            ),
+        };
         if optimizer_label.is_none() && mnemonic != "Proguard" {
             return Err(InvalidConfigurationException::new(format!(
                 "Must supply label for optimizer {}",
@@ -492,6 +515,111 @@ mod tests {
             thrown
                 .get_message()
                 .contains("can only accept exactly one mapping")
+        );
+    }
+
+    /// A Starlark transition stored a String in `bytecode_optimizers` (Java's erased
+    /// `Map<String, Label>`): the fragment's constructor fails on the cast, and FragmentFactory
+    /// wraps it. Expected: the oracle (`build --nobuild //mt:top_opt_str`, ws-oracle/mt, exit 37;
+    /// ~/.cache/blaze/work/config-cluster/cce-oracle.err), the "Caused by" chain below the
+    /// RuntimeException of the Skyframe crash (the evaluator adds that one).
+    #[test]
+    fn erased_string_bytecode_optimizer_crashes_as_the_oracle() {
+        use blaze_optdefs::fragment::converters::{
+            ErasedJavaObject, LabelMap, LabelMapKey, LabelMapValue,
+        };
+        let mut options = BuildOptions::of_args(&all_known_fragment_options_classes(), &[])
+            .unwrap_or_else(|e| panic!("{}", e.get_message()));
+        options
+            .get_mut::<JavaOptions>()
+            .unwrap()
+            .bytecode_optimizers = LabelMap(vec![(
+            LabelMapKey::String("Opt".to_owned()),
+            LabelMapValue::Erased(ErasedJavaObject {
+                java_class: "java.lang.String".to_owned(),
+                java_to_string: "//mt:leaf".to_owned(),
+            }),
+        )]);
+        let options = BuildOptions::clone(&options);
+        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            crate::fragment::FragmentFactory.create_fragment(&options, &JAVA_CONFIGURATION)
+        }))
+        .unwrap_err();
+        let message = payload.downcast_ref::<String>().expect("a message").clone();
+        assert_eq!(
+            message,
+            "IllegalStateException: class com.google.devtools.build.lib.rules.java.JavaConfiguration \
+             lacks constructor(BuildOptions)\n\
+             Caused by: java.lang.reflect.InvocationTargetException\n\
+             Caused by: java.lang.ClassCastException: class java.lang.String cannot be cast to \
+             class com.google.devtools.build.lib.cmdline.Label (java.lang.String is in module \
+             java.base of loader 'bootstrap'; com.google.devtools.build.lib.cmdline.Label is in \
+             unnamed module of loader 'app')"
+        );
+    }
+
+    /// A Starlark transition stored a `StarlarkInt` key in `bytecode_optimizers`: the cast of the
+    /// key (JavaConfiguration.java:142) fails first. Expected: the oracle (`build --nobuild
+    /// //mt2:intkey`, ws-oracle/mt2, exit 37; ~/.cache/blaze/work/config-cluster/mt2-intkey.err).
+    #[test]
+    fn erased_int_bytecode_optimizer_key_crashes_as_the_oracle() {
+        use blaze_optdefs::fragment::converters::{
+            ErasedJavaObject, LabelMap, LabelMapKey, LabelMapValue,
+        };
+        let mut options = BuildOptions::of_args(&all_known_fragment_options_classes(), &[])
+            .unwrap_or_else(|e| panic!("{}", e.get_message()));
+        options
+            .get_mut::<JavaOptions>()
+            .unwrap()
+            .bytecode_optimizers = LabelMap(vec![(
+            LabelMapKey::Erased(ErasedJavaObject {
+                java_class: "net.starlark.java.eval.StarlarkInt$Int32".to_owned(),
+                java_to_string: "1".to_owned(),
+            }),
+            LabelMapValue::Label(Some(blaze_cmdline::Label::parse_canonical_unchecked(
+                "//mt2:leaf",
+            ))),
+        )]);
+        let options = BuildOptions::clone(&options);
+        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            crate::fragment::FragmentFactory.create_fragment(&options, &JAVA_CONFIGURATION)
+        }))
+        .unwrap_err();
+        let message = payload.downcast_ref::<String>().expect("a message").clone();
+        assert_eq!(
+            message,
+            "IllegalStateException: class com.google.devtools.build.lib.rules.java.JavaConfiguration \
+             lacks constructor(BuildOptions)\n\
+             Caused by: java.lang.reflect.InvocationTargetException\n\
+             Caused by: java.lang.ClassCastException: class net.starlark.java.eval.StarlarkInt$Int32 \
+             cannot be cast to class java.lang.String (net.starlark.java.eval.StarlarkInt$Int32 is in \
+             unnamed module of loader 'app'; java.lang.String is in module java.base of loader \
+             'bootstrap')"
+        );
+    }
+
+    /// The JVM's message for the classes the oracle showed (ws-oracle/mt2): both classes in the
+    /// app loader, and a key cast to `java.lang.String`.
+    #[test]
+    fn class_cast_exception_messages_of_the_oracle() {
+        use crate::starlark_transition::class_cast_exception_message;
+        assert_eq!(
+            class_cast_exception_message(
+                "net.starlark.java.eval.StarlarkInt$Int32",
+                "com.google.devtools.build.lib.cmdline.Label"
+            ),
+            "class net.starlark.java.eval.StarlarkInt$Int32 cannot be cast to class \
+             com.google.devtools.build.lib.cmdline.Label (net.starlark.java.eval.StarlarkInt$Int32 \
+             and com.google.devtools.build.lib.cmdline.Label are in unnamed module of loader 'app')"
+        );
+        assert_eq!(
+            class_cast_exception_message(
+                "net.starlark.java.eval.StarlarkInt$Int32",
+                "java.lang.String"
+            ),
+            "class net.starlark.java.eval.StarlarkInt$Int32 cannot be cast to class java.lang.String \
+             (net.starlark.java.eval.StarlarkInt$Int32 is in unnamed module of loader 'app'; \
+             java.lang.String is in module java.base of loader 'bootstrap')"
         );
     }
 

@@ -1065,7 +1065,11 @@ impl<'v> AllocValue<'v> for CtxOutputs<'v> {
     }
 }
 
-#[starlark_value(type = "ctx.outputs")]
+// Java's `Outputs` has no `@StarlarkBuiltin` (a TODO there): `Starlark.type` is the class's
+// simple name.
+// Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleContext.java:353 StarlarkRuleContext.Outputs
+// Java: net/starlark/java/eval/Starlark.java:326 Starlark.type
+#[starlark_value(type = "Outputs")]
 impl<'v> StarlarkValue<'v> for CtxOutputs<'v> {
     fn collect_repr(&self, collector: &mut String) {
         collector.push_str(&self.to_string());
@@ -1121,7 +1125,11 @@ impl<'v> StarlarkValue<'v> for CtxOutputs<'v> {
     }
 }
 
-#[starlark_value(type = "ctx.outputs")]
+// Java's `Outputs` has no `@StarlarkBuiltin` (a TODO there): `Starlark.type` is the class's
+// simple name.
+// Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleContext.java:353 StarlarkRuleContext.Outputs
+// Java: net/starlark/java/eval/Starlark.java:326 Starlark.type
+#[starlark_value(type = "Outputs")]
 impl<'v> StarlarkValue<'v> for ClosedCtxOutputs {
     type Canonical = CtxOutputs<'v>;
 
@@ -1418,6 +1426,8 @@ fn starlark_option_to_value<'v>(v: &StarlarkOptionValue, heap: Heap<'v>) -> Valu
     match v {
         StarlarkOptionValue::Bool(b) => Value::new_bool(*b),
         StarlarkOptionValue::Int(i) => heap.alloc(*i),
+        // A `StarlarkInt.Big` is a Starlark value: `fromJava` returns it as it is.
+        StarlarkOptionValue::BigInt(i) => heap.alloc(i.clone()),
         StarlarkOptionValue::Str(s) => heap.alloc_str(s).to_value(),
         StarlarkOptionValue::Label(l) => heap.alloc(LabelValue(l.clone())),
         // Starlark.fromJava rejects a FeatureFlagValue (not a Starlark value) with the unchecked

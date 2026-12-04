@@ -14,6 +14,7 @@ blaze_protos = { path = "../blaze_protos" }
 blaze_events = { path = "../blaze_events" }
 blaze_shell = { path = "../blaze_shell" }
 blaze_starlark = { path = "../blaze_starlark" }
+blaze_packages = { path = "../blaze_packages" }
 starlark.workspace = true
 starlark_derive.workspace = true
 allocative.workspace = true

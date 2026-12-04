@@ -351,6 +351,11 @@ pub fn update_with_execution(
     // needed. This requires cleaning up the invalidation in SkyframeBuildView.setConfigurations.
     // Java: com/google/devtools/build/lib/analysis/BuildView.java:250 BuildView.update
     skyframe_executor.reset_progress_receiver();
+    // Java: com/google/devtools/build/lib/analysis/BuildView.java:272 BuildView.update
+    let create_configurations = blaze_util::profiler::Profiler::instance().profile(
+        blaze_util::profiler::ProfilerTask::INFO,
+        "createConfigurations",
+    );
     // Java: com/google/devtools/build/lib/analysis/BuildView.java:273 BuildView.update
     skyframe_executor
         .should_discard_analysis_cache(target_options, event_handler.as_ref())
@@ -427,6 +432,7 @@ pub fn update_with_execution(
             skyfocus.state.forced_rerun = build_config_changed;
         }
     }
+    drop(create_configurations);
     // Java: com/google/devtools/build/lib/analysis/BuildView.java:327 BuildView.update
     if let Some(execution) = execution {
         execution

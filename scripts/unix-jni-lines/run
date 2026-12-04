@@ -1,0 +1,16 @@
+#!/bin/bash
+# usage: scripts/unix-jni-lines/run [help]
+# Prints the `[unix_jni.cc:<line>]` prefixes compiled into the oracle's libunix_jni.so
+# (A-server.jar, main/native/libunix_jni.so of the Bazel 9.3.2 install base): the line numbers
+# blaze_vfs's native error prefixes use. The compiler records the line where a macro call's
+# statement ends, so a call spanning two lines carries its second line; take the numbers from
+# here, not from counting source lines. Prefixes the compiler stored inline (16-byte pieces)
+# show truncated, e.g. `104` for 1041.
+set -euo pipefail
+if [ "${1:-}" = help ]; then sed -n 2,8p "$0"; exit 0; fi
+jar=~/.cache/blaze/oracle-out/ur/install/58cf1ecbff441bac762b0050d6da21e9/A-server.jar
+work=~/.cache/blaze/work/unix-jni-lines
+mkdir -p "$work"
+unzip -o -q "$jar" 'main/native/libunix_jni.so' -d "$work"
+strings -a "$work/main/native/libunix_jni.so" | grep -o '\[unix_jni\.cc:[0-9]*' | sed 's/.*://' | sort -n -u | tr '\n' ' '
+echo

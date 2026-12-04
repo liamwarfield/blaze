@@ -1174,10 +1174,11 @@ pub(crate) fn detailed_exception_failure_detail_of(
         AnalysisException::TopLevelAspectsDetailsBuildFailed(e) => {
             Some(packages_failure_detail(e.get_detailed_exit_code()))
         }
-        AnalysisException::InvalidExecGroup(message) => blaze_util::unported!(
-            "ExecGroupCollection.InvalidExecGroupException.getDetailedExitCode",
-            "{message}"
-        ),
+        // Java: com/google/devtools/build/lib/analysis/ExecGroupCollection.java:240 ExecGroupCollection.InvalidExecGroupException.getDetailedExitCode
+        AnalysisException::InvalidExecGroup(message) => Some(create_failure_detail(
+            message.to_owned(),
+            failure_details::analysis::Code::ExecGroupMissing,
+        )),
         AnalysisException::TargetCompatibilityCheck(e) => Some(e.get_failure_detail().clone()),
         // TopLevelConflictException is not a DetailedException.
         AnalysisException::TopLevelConflict(_) | AnalysisException::Other => None,

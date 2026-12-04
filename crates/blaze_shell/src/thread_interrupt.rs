@@ -28,7 +28,8 @@ impl fmt::Display for InterruptedException {
 impl std::error::Error for InterruptedException {}
 
 struct InterruptState {
-    flag: AtomicBool,
+    /// Shared with [`current_flag`]'s readers (the Starlark interpreter's poll).
+    flag: Arc<AtomicBool>,
     event_fd: OwnedFd,
     /// Callbacks that [`ThreadInterrupt::interrupt`] runs (see
     /// [`ThreadInterrupt::add_interrupt_listener`]), by registration id.
@@ -47,7 +48,7 @@ impl InterruptState {
             panic!("eventfd failed: {}", std::io::Error::last_os_error());
         }
         InterruptState {
-            flag: AtomicBool::new(false),
+            flag: Arc::new(AtomicBool::new(false)),
             // SAFETY: fd is a fresh descriptor we own.
             event_fd: unsafe { OwnedFd::from_raw_fd(fd) },
             listeners: Mutex::new(Vec::new()),
@@ -203,6 +204,15 @@ pub fn interrupted() -> bool {
         s.drain();
         s.flag.swap(false, Ordering::SeqCst)
     })
+}
+
+/// The current thread's interrupt flag (its own status, or the one it adopted), for a poll that
+/// must cost one atomic load: the Starlark interpreter's `StarlarkThread.checkInterrupt` reads it
+/// at every call, loop iteration and function body, and calls [`interrupted`] only when it is
+/// set. [`ThreadInterrupt::interrupt`] sets it; only [`interrupted`] (which also drains the
+/// thread's `eventfd`) may clear it.
+pub fn current_flag() -> Arc<AtomicBool> {
+    with_current(|s| Arc::clone(&s.flag))
 }
 
 /// `Thread.currentThread().isInterrupted()`.

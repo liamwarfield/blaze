@@ -109,6 +109,41 @@ impl Target {
         }
     }
 
+    /// The package or package piece this target belongs to.
+    // Java: com/google/devtools/build/lib/packages/Target.java:31 Target.getPackageoid
+    pub fn get_packageoid(&self) -> crate::package::Packageoid {
+        let label = self.get_label();
+        match self {
+            // Java: com/google/devtools/build/lib/packages/Rule.java:122 Rule.getPackageoid
+            Target::Rule(r) => r.packageoid_cell().get(label),
+            // Java: com/google/devtools/build/lib/packages/InputFile.java:58 InputFile.getPackageoid
+            Target::InputFile(f) => f.packageoid_cell().get(label),
+            // Java: com/google/devtools/build/lib/packages/OutputFile.java:106 OutputFile.getPackageoid
+            Target::OutputFile(f) => f.get_generating_rule().packageoid_cell().get(label),
+            // Java: com/google/devtools/build/lib/packages/PackageGroup.java:120 PackageGroup.getPackageoid
+            Target::PackageGroup(g) => g.packageoid_cell().get(label),
+            // Java: com/google/devtools/build/lib/packages/EnvironmentGroup.java:266 EnvironmentGroup.getPackageoid
+            Target::EnvironmentGroup(g) => g.packageoid_cell().get(label),
+            Target::FakeLoadTarget(_) => blaze_util::unported!(
+                "FakeLoadTarget.getPackageoid",
+                "the packageoid of the BUILD file a FakeLoadTarget is made for ({label}): \
+                 FakeLoadTarget::new and ::from_parts take its metadata and declarations only"
+            ),
+        }
+    }
+
+    /// Records `packageoid` as the packageoid of this target (an output file's is its rule's).
+    pub(crate) fn set_packageoid(&self, packageoid: &crate::package::packageoid::WeakPackageoid) {
+        match self {
+            Target::Rule(r) => r.packageoid_cell().set(packageoid),
+            Target::InputFile(f) => f.packageoid_cell().set(packageoid),
+            Target::OutputFile(_) => {}
+            Target::PackageGroup(g) => g.packageoid_cell().set(packageoid),
+            Target::EnvironmentGroup(g) => g.packageoid_cell().set(packageoid),
+            Target::FakeLoadTarget(_) => {}
+        }
+    }
+
     // Java: com/google/devtools/build/lib/packages/TargetData.java:63 TargetData.getLabel
     pub fn get_label(&self) -> &Label {
         self.data().get_label()

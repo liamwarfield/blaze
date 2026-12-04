@@ -312,36 +312,179 @@ impl Hints {
             .clone()
     }
 
-    /// Returns the "path" type hinted inclusions for the given paths.
+    /// Returns the "path" type hinted inclusions for the given paths, sorted by exec path;
+    /// `Err(ValuesMissing)` when a Skyframe restart is necessary (Java returns null).
     ///
-    /// PORT: a matching PATH rule needs two Skyframe reads Java makes through the action's
-    /// environment (`ContainingPackageLookupValue`, then `GlobValue` keys); the discovery
-    /// environment of blaze_exec has no such reads yet, so a matching PATH rule fails loudly
-    /// (asked of root, 2026-12-04). No build reaches a rule at the pin (see [`Rule`]).
+    /// `env` is the action's `getEnvironmentForDiscoveringInputs()`; `event_handler` stands for
+    /// its `getListener()` (the action's event handler).
     // Java: com/google/devtools/build/lib/includescanning/IncludeParser.java:262 Hints.getPathLevelHintedInclusions
-    pub fn get_path_level_hinted_inclusions(&self, paths: &[PathFragment]) -> Vec<Artifact> {
+    pub fn get_path_level_hinted_inclusions(
+        &self,
+        paths: &[PathFragment],
+        env: &mut dyn blaze_exec::exec::action_execution_context::DiscoveryEnvironment,
+        event_handler: &dyn blaze_events::ExtendedEventHandler,
+    ) -> Result<Vec<Artifact>, IncludeScanningError> {
+        const CLASS: &str = "com.google.devtools.build.lib.includescanning.IncludeParser$Hints";
+        const METHOD: &str = "getPathLevelHintedInclusions";
         let path_strings: Vec<&str> = paths
             .iter()
             .map(|p| p.get_path_string())
             .filter(|p| p.starts_with(Self::ALLOWED_PREFIX))
             .collect();
         if path_strings.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
+        // Delay creation until we know we need one. Use a sorted set to make sure that the
+        // results have a stable order and are unique (Artifact.EXEC_PATH_COMPARATOR).
+        let mut hints: Option<std::collections::BTreeMap<String, Artifact>> = None;
+        let mut rule_paths: Vec<PathFragment> = Vec::new();
+        let mut find_filters: Vec<String> = Vec::new();
         for rule in &self.rules {
             if rule.rule_type != RuleType::Path {
                 continue;
             }
-            if !path_strings.iter().any(|p| rule.pattern.matches(p)) {
+            let Some(first_match_path_string) =
+                path_strings.iter().find(|p| rule.pattern.matches(p))
+            else {
+                continue;
+            };
+            hints.get_or_insert_with(std::collections::BTreeMap::new);
+            // PathFragment.create(m.replaceFirst(rule.findRoot))
+            let relative_path = PathFragment::create(
+                &rule
+                    .pattern
+                    .replace_first(first_match_path_string, &rule.find_root)
+                    .unwrap_or_else(|e| panic!("{e}")),
+            );
+            if !relative_path
+                .get_path_string()
+                .starts_with(Self::ALLOWED_PREFIX)
+            {
+                blaze_util::server_logger::warning(
+                    CLASS,
+                    METHOD,
+                    &format!(
+                        "Path {} to search after substitution does not start with {}",
+                        relative_path.get_path_string(),
+                        Self::ALLOWED_PREFIX
+                    ),
+                    None,
+                );
                 continue;
             }
-            blaze_util::unported!(
-                "IncludeParser.Hints.getPathLevelHintedInclusions",
-                "the ContainingPackageLookupValue and GlobValue reads of a matching PATH rule ({rule})"
+            rule_paths.push(relative_path);
+            find_filters.push(
+                rule.find_filter
+                    .clone()
+                    .expect("a PATH rule has a find filter"),
             );
         }
-        // env.getValuesAndExceptions(rulePaths) with no keys; hints == null.
-        Vec::new()
+        // env.getValuesAndExceptions(rulePaths); if (env.valuesMissing() &&
+        // !env.inErrorBubbling()) return null;
+        let containing_packages = env
+            .get_containing_packages(&rule_paths)
+            .map_err(IncludeScanningError::Exec)?
+            .ok_or(IncludeScanningError::ValuesMissing)?;
+        let mut glob_reads: Vec<blaze_exec::exec::action_execution_context::GlobRead> = Vec::new();
+        for ((relative_path, containing), pattern) in rule_paths
+            .iter()
+            .zip(containing_packages)
+            .zip(&find_filters)
+        {
+            let (package, package_root) = match containing {
+                Ok(Some(found)) => found,
+                Ok(None) => {
+                    blaze_util::server_logger::warning(
+                        CLASS,
+                        METHOD,
+                        &format!(
+                            "{} not contained in any package: skipping",
+                            relative_path.get_path_string()
+                        ),
+                        None,
+                    );
+                    continue;
+                }
+                Err(e) => {
+                    if env.in_error_bubbling() {
+                        return Err(IncludeScanningError::NoSuchPackage(e.to_string()));
+                    }
+                    blaze_util::server_logger::warning(
+                        CLASS,
+                        METHOD,
+                        &format!(
+                            "Unexpected exception when looking up containing package for {} \
+                             (prodaccess expired?)",
+                            relative_path.get_path_string()
+                        ),
+                        Some(&e.to_string()),
+                    );
+                    continue;
+                }
+            };
+            let subdir = relative_path.relative_to(package.get_package_fragment());
+            glob_reads.push(blaze_exec::exec::action_execution_context::GlobRead {
+                package,
+                package_root,
+                pattern: pattern.clone(),
+                subdir,
+            });
+        }
+        // SkyframeLookupResult globResults = env.getValuesAndExceptions(globKeys); a missing
+        // value: null.
+        let glob_results = env
+            .get_glob_matches(&glob_reads)
+            .map_err(IncludeScanningError::Exec)?
+            .ok_or(IncludeScanningError::ValuesMissing)?;
+        let artifact_factory = self
+            .artifact_factory
+            .as_ref()
+            .expect("NullPointerException: Hints.artifactFactory");
+        for (glob, result) in glob_reads.iter().zip(glob_results) {
+            match result {
+                Ok(matches) => {
+                    let package_fragment = glob.package.get_package_fragment();
+                    let hints = hints.as_mut().expect("a PATH rule matched");
+                    for file in matches {
+                        let artifact = artifact_factory.get_source_artifact(
+                            &package_fragment.get_relative(&file),
+                            &glob.package_root,
+                        );
+                        hints
+                            .entry(artifact.get_exec_path_string().to_owned())
+                            .or_insert(artifact);
+                    }
+                }
+                // GlobValue.key threw InvalidGlobPatternException: the key was not created.
+                Err(blaze_exec::exec::action_execution_context::GlobReadError::InvalidPattern) => {
+                    event_handler.handle(&blaze_events::Event::warn(format!(
+                        "Error parsing pattern {} for {}",
+                        glob.pattern,
+                        glob.package
+                            .get_package_fragment()
+                            .get_relative(&glob.subdir)
+                    )));
+                }
+                Err(blaze_exec::exec::action_execution_context::GlobReadError::Failed(e)) => {
+                    if env.in_error_bubbling() {
+                        return Err(IncludeScanningError::Io(std::io::Error::other(
+                            e.to_string(),
+                        )));
+                    }
+                    blaze_util::server_logger::warning(
+                        CLASS,
+                        METHOD,
+                        &format!(
+                            "Unexpected exception when computing glob for {}/{} (prodaccess \
+                             expired?)",
+                            glob.package, glob.pattern
+                        ),
+                        Some(&e.to_string()),
+                    );
+                }
+            }
+        }
+        Ok(hints.map(|h| h.into_values().collect()).unwrap_or_default())
     }
 
     /// Performs the work of matching a given path against the hints and returns the expanded
@@ -1078,6 +1221,169 @@ mod tests {
                 PathFragment::create(exec_path),
                 ArtifactOwner::NullOwner,
             )
+        }
+
+        /// A discovery environment answering the containing-package and glob reads of PATH
+        /// hint rules (the other reads are not made by them).
+        struct PathRuleEnvironment {
+            /// The containing package of each directory, by path string; absent: none.
+            packages: Vec<(String, blaze_cmdline::PackageIdentifier, Root)>,
+            /// The package-relative matches of each glob, by `<package>/<subdir>:<pattern>`.
+            globs: Vec<(String, Vec<&'static str>)>,
+            /// Whether the reads report a missing value.
+            missing: bool,
+        }
+
+        impl blaze_exec::exec::action_execution_context::DiscoveryEnvironment for PathRuleEnvironment {
+            fn get_tree_artifact_values(
+                &mut self,
+                _trees: &[Artifact],
+            ) -> Result<
+                Option<Vec<std::sync::Arc<blaze_exec::actions::TreeArtifactValue>>>,
+                blaze_exec::actions::ExecException,
+            > {
+                Ok(Some(Vec::new()))
+            }
+            fn get_discovered_modules(
+                &mut self,
+                _modules: &[Artifact],
+            ) -> Result<
+                Option<Vec<blaze_collect::NestedSet<Artifact>>>,
+                blaze_exec::actions::ExecException,
+            > {
+                Ok(Some(Vec::new()))
+            }
+            fn in_error_bubbling(&self) -> bool {
+                false
+            }
+            fn values_missing(&self) -> bool {
+                false
+            }
+            fn get_containing_packages(
+                &mut self,
+                dirs: &[PathFragment],
+            ) -> Result<
+                Option<Vec<blaze_exec::exec::action_execution_context::ContainingPackageResult>>,
+                blaze_exec::actions::ExecException,
+            > {
+                if self.missing {
+                    return Ok(None);
+                }
+                Ok(Some(
+                    dirs.iter()
+                        .map(|d| {
+                            Ok(self
+                                .packages
+                                .iter()
+                                .find(|(dir, _, _)| dir == d.get_path_string())
+                                .map(|(_, package, root)| (package.clone(), root.clone())))
+                        })
+                        .collect(),
+                ))
+            }
+            fn get_glob_matches(
+                &mut self,
+                globs: &[blaze_exec::exec::action_execution_context::GlobRead],
+            ) -> Result<
+                Option<
+                    Vec<
+                        Result<
+                            Vec<PathFragment>,
+                            blaze_exec::exec::action_execution_context::GlobReadError,
+                        >,
+                    >,
+                >,
+                blaze_exec::actions::ExecException,
+            > {
+                Ok(Some(
+                    globs
+                        .iter()
+                        .map(|g| {
+                            let key = format!(
+                                "{}/{}:{}",
+                                g.package.get_package_fragment(),
+                                g.subdir,
+                                g.pattern
+                            );
+                            Ok(self
+                                .globs
+                                .iter()
+                                .find(|(k, _)| *k == key)
+                                .map(|(_, m)| m.iter().map(|f| PathFragment::create(f)).collect())
+                                .unwrap_or_default())
+                        })
+                        .collect(),
+                ))
+            }
+        }
+
+        // Java: com/google/devtools/build/lib/includescanning/IncludeParser.java:262 Hints.getPathLevelHintedInclusions
+        #[test]
+        fn path_rules_glob_in_the_containing_package() {
+            let root_dir = temp_dir("path_rules", &[]);
+            let root = Root::from_path(root_dir.clone());
+            let hints = Hints::new(
+                rules(
+                    "path_rules_text",
+                    "path third_party/(.*)/include third_party/\\1/include/sub *.h\n\
+                     path third_party/missing third_party/missing *.h\n\
+                     path third_party/x third_party/elsewhere *.h",
+                )
+                .expect("rules"),
+                Some(std::sync::Arc::new(ArtifactFactory::new(
+                    root_dir.get_relative_str("execroot_parent"),
+                    "bazel-out",
+                ))),
+            );
+            let package = blaze_cmdline::PackageIdentifier::create_in_main_repo(
+                PathFragment::create("third_party/lib"),
+            );
+            let mut env = PathRuleEnvironment {
+                packages: vec![("third_party/lib/include/sub".to_owned(), package, root)],
+                globs: vec![(
+                    "third_party/lib/include/sub:*.h".to_owned(),
+                    vec!["include/sub/b.h", "include/sub/a.h"],
+                )],
+                missing: false,
+            };
+            let events = blaze_events::StoredEventHandler::new();
+            let paths = [
+                PathFragment::create("src"),
+                PathFragment::create("third_party/lib/include"),
+                PathFragment::create("third_party/missing"),
+            ];
+            let hinted: Vec<String> = hints
+                .get_path_level_hinted_inclusions(&paths, &mut env, &events)
+                .expect("hints")
+                .iter()
+                .map(|a| a.get_exec_path_string().to_owned())
+                .collect();
+            // Sorted by exec path; the rule for third_party/missing finds no containing package
+            // (a log line), the one for third_party/x matches no path.
+            assert_eq!(
+                hinted,
+                [
+                    "third_party/lib/include/sub/a.h",
+                    "third_party/lib/include/sub/b.h"
+                ]
+            );
+            env.missing = true;
+            assert!(matches!(
+                hints.get_path_level_hinted_inclusions(&paths, &mut env, &events),
+                Err(IncludeScanningError::ValuesMissing)
+            ));
+            // No path under ALLOWED_PREFIX: nothing is read.
+            assert!(
+                hints
+                    .get_path_level_hinted_inclusions(
+                        &[PathFragment::create("src")],
+                        &mut env,
+                        &events
+                    )
+                    .expect("hints")
+                    .is_empty()
+            );
+            let _ = root_dir.delete_tree();
         }
 
         // Java: com/google/devtools/build/lib/includescanning/IncludeParser.java:454 Hints.getHintedInclusions

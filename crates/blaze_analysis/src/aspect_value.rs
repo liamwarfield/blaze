@@ -263,15 +263,67 @@ impl fmt::Display for AspectValue {
             };
             let transitive_packages = match self.transitive_packages.read().as_ref() {
                 None => "null".to_owned(),
-                // `NestedSet.toString` of `Package.Metadata` records: the elements here are
-                // blaze_actions' `RepoMappingPackageMetadata`, which keeps only the package
-                // identifier, the repository mapping and the source root of the record.
-                Some(_) => blaze_util::unported!("Package.Metadata.toString"),
+                Some(packages) => nested_set_to_string(
+                    &packages
+                        .to_list()
+                        .iter()
+                        .map(|p| package_metadata_to_string(p.metadata()))
+                        .collect::<Vec<_>>(),
+                ),
             };
             write!(f, ", key={key}, transitivePackages={transitive_packages}")?;
         }
         f.write_str("}")
     }
+}
+
+/// `NestedSet.toString` of a set whose `toList()` gives `elements` (as their `toString`s): the
+/// list's `toString`, truncated after `MAX_ELEMENTS_TO_STRING` elements.
+// Java: com/google/devtools/build/lib/collect/nestedset/NestedSet.java:565 NestedSet.toString
+fn nested_set_to_string(elements: &[String]) -> String {
+    // Java: com/google/devtools/build/lib/collect/nestedset/NestedSet.java:562 NestedSet.MAX_ELEMENTS_TO_STRING
+    const MAX_ELEMENTS_TO_STRING: usize = 1_000_000;
+    if elements.len() <= MAX_ELEMENTS_TO_STRING {
+        return format!("[{}]", elements.join(", "));
+    }
+    format!(
+        "[{}] (truncated, full size {})",
+        elements[..MAX_ELEMENTS_TO_STRING].join(", "),
+        elements.len()
+    )
+}
+
+/// The record's `toString`: `Metadata[<component>=<value>, ...]` in declaration order.
+/// `Optional.toString` is `Optional[<value>]` or `Optional.empty`; `RootedPath.toString` is
+/// `[<root>]/[<relative path>]`.
+// Java: com/google/devtools/build/lib/packages/Package.java:1389 Package.Metadata
+fn package_metadata_to_string(m: &blaze_packages::package::PackageMetadata) -> String {
+    use blaze_packages::package::ConfigSettingVisibilityPolicy;
+    let optional = |v: &Option<String>| match v {
+        Some(v) => format!("Optional[{v}]"),
+        None => "Optional.empty".to_owned(),
+    };
+    // Java: com/google/devtools/build/lib/packages/Package.java:113 Package.ConfigSettingVisibilityPolicy
+    let policy = match m.config_setting_visibility_policy {
+        None => "null",
+        Some(ConfigSettingVisibilityPolicy::LegacyOff) => "LEGACY_OFF",
+        Some(ConfigSettingVisibilityPolicy::DefaultPublic) => "DEFAULT_PUBLIC",
+        Some(ConfigSettingVisibilityPolicy::DefaultStandard) => "DEFAULT_STANDARD",
+    };
+    format!(
+        "Metadata[packageIdentifier={}, buildFilename={}, buildFileLabel={}, workspaceName={}, \
+         repositoryMapping={}, associatedModuleName={}, associatedModuleVersion={}, \
+         configSettingVisibilityPolicy={policy}, succinctTargetNotFoundErrors={}, sourceRoot={}]",
+        m.package_identifier,
+        m.build_filename,
+        m.build_file_label,
+        m.workspace_name,
+        m.repository_mapping,
+        optional(&m.associated_module_name),
+        optional(&m.associated_module_version),
+        m.succinct_target_not_found_errors,
+        m.source_root
+    )
 }
 
 /// Registers the value's `debugPrint` for `blaze dump --skyframe=value` (its `toString`).

@@ -514,11 +514,9 @@ fn accumulate_metrics(
                     .unwrap_or_else(|| panic!("NullPointerException: {tree_artifact}"));
                 consumer.accumulate_tree(tree_artifact_value);
             }
-            if key.is_fileset() {
-                blaze_util::unported!(
-                    "ActionInputMapHelper.addToMap (filesets) (unreachable in Bazel: only the non-open-sourced fileset rule makes fileset artifacts, packages/OutputFile.java:123)"
-                );
-            } else if key.is_runfiles_tree() {
+            // PORT: skipped, Google-internal: only the unreleased fileset rule creates filesets (RuleClass.java:1517 has no caller at the pin).
+            blaze_util::check_state!(!key.is_fileset(), "fileset artifact {}", key);
+            if key.is_runfiles_tree() {
                 let runfiles_artifact_value = action_execution_value
                     .get_rich_artifact_data()
                     .unwrap_or_else(|| panic!("NullPointerException: rich artifact data of {key}"));
@@ -570,11 +568,9 @@ fn add_to_map(input_map: &mut ImportantInputMap, key: &Artifact, value: &InputVa
                     input_map,
                 );
             }
-            if key.is_fileset() {
-                blaze_util::unported!(
-                    "ActionInputMapHelper.addToMap (filesets) (unreachable in Bazel: only the non-open-sourced fileset rule makes fileset artifacts, packages/OutputFile.java:123)"
-                );
-            } else if key.is_runfiles_tree() {
+            // PORT: skipped, Google-internal: only the unreleased fileset rule creates filesets (RuleClass.java:1517 has no caller at the pin).
+            blaze_util::check_state!(!key.is_fileset(), "fileset artifact {}", key);
+            if key.is_runfiles_tree() {
                 let runfiles_artifact_value = action_execution_value
                     .get_rich_artifact_data()
                     .unwrap_or_else(|| panic!("NullPointerException: rich artifact data of {key}"));

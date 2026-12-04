@@ -692,6 +692,14 @@ fn apply(
                 // An i32 local holds the low 32 bits of the long.
                 wasmi::ValType::I32 => wasmi::Val::I32(arg as i32),
                 wasmi::ValType::I64 => wasmi::Val::I64(arg),
+                // A float local is read as the bits of the long: `Value.longToFloat` is
+                // `Float.intBitsToFloat((int) l)`, `Value.longToDouble` is
+                // `Double.longBitsToDouble(l)` (chicory wasm 1.5.2, javap).
+                wasmi::ValType::F32 => wasmi::Val::F32(wasmi::F32::from_bits(arg as i32 as u32)),
+                wasmi::ValType::F64 => wasmi::Val::F64(wasmi::F64::from_bits(arg as u64)),
+                // PORT: a v128 local takes two slots of the long array (`ValType.sizeOf`), which
+                // shifts the later parameters; reference locals hold Chicory's int handles
+                // (a function index, or REF_NULL_VALUE), which wasmi's Func/ExternRef do not map.
                 other => blaze_util::unported!(
                     "InterpreterMachine.call",
                     "a parameter of type {other:?} given as a long"
@@ -715,6 +723,10 @@ fn apply(
                 // The i32 result as a long holding the signed value.
                 wasmi::Val::I32(v) => *v as i64,
                 wasmi::Val::I64(v) => *v,
+                // `Value.floatToLong` is `(long) Float.floatToRawIntBits(f)` (sign-extended),
+                // `Value.doubleToLong` is `Double.doubleToRawLongBits(d)`.
+                wasmi::Val::F32(v) => v.to_bits() as i32 as i64,
+                wasmi::Val::F64(v) => v.to_bits() as i64,
                 other => blaze_util::unported!(
                     "InterpreterMachine.call",
                     "a result of type {:?} as a long",

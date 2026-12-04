@@ -30,66 +30,53 @@ const MY_UUID_STRING: &str = "458e351c-4d30-433d-b927-da6cddd4737f";
 const MY_UUID_MOST_SIGNIFICANT: i64 = 0x458e351c4d30433d_u64 as i64;
 const MY_UUID_LEAST_SIGNIFICANT: i64 = 0xb927da6cddd4737f_u64 as i64;
 
-/// The parts of a `Package.Metadata` that `RepoMappingManifestAction` reads: the package
-/// identifier (whose repository is the source repo of the mapping) and the package's
-/// repository mapping.
+/// `Package.Metadata`, blaze_packages' [`PackageMetadata`], re-exported for the users of this
+/// module.
+pub use blaze_packages::package::PackageMetadata;
+
+/// An element of Java's `NestedSet<Package.Metadata>` (`transitivePackages`, the packages of
+/// the repo mapping manifest): the package's full metadata, shared.
 ///
-/// PORT: Java's `transitivePackages` is a `NestedSet<Package.Metadata>`. `Package.Metadata`
-/// lives in blaze_packages, which blaze_actions cannot depend on; the analysis lead converts
-/// each `blaze_packages::PackageMetadata` of
-/// `RuleContext.getTransitivePackagesForRunfileRepoMappingManifest()` into this struct
-/// (`package_identifier`, `repository_mapping`). Java's record `equals` compares all fields and
-/// `hashCode` uses only the package identifier ("within a single build a package is uniquely
-/// identified by its PackageIdentifier"); equality here compares the two fields kept.
+/// Java's record `equals` compares all components; its `hashCode` uses only the package
+/// identifier ("within a single build a package is uniquely identified by its
+/// PackageIdentifier").
 // Java: com/google/devtools/build/lib/packages/Package.java:1389 Package.Metadata
 #[derive(Clone, Debug)]
-pub struct RepoMappingPackageMetadata {
-    package_identifier: PackageIdentifier,
-    repository_mapping: RepositoryMapping,
-    /// `Package.Metadata.sourceRoot()`: `None` only where the creator does not know it (tests of
-    /// the manifest action, which does not read it).
-    source_root: Option<blaze_vfs::Root>,
-}
+pub struct RepoMappingPackageMetadata(std::sync::Arc<PackageMetadata>);
 
 impl RepoMappingPackageMetadata {
-    pub fn new(
-        package_identifier: PackageIdentifier,
-        repository_mapping: RepositoryMapping,
-    ) -> RepoMappingPackageMetadata {
-        RepoMappingPackageMetadata {
-            package_identifier,
-            repository_mapping,
-            source_root: None,
-        }
+    /// The element for a package's metadata (`Package.getMetadata()`).
+    pub fn new(metadata: std::sync::Arc<PackageMetadata>) -> RepoMappingPackageMetadata {
+        RepoMappingPackageMetadata(metadata)
     }
 
-    /// The metadata with `Package.Metadata.sourceRoot()`.
-    pub fn with_source_root(mut self, source_root: blaze_vfs::Root) -> RepoMappingPackageMetadata {
-        self.source_root = Some(source_root);
-        self
+    /// The full `Package.Metadata` record.
+    pub fn metadata(&self) -> &std::sync::Arc<PackageMetadata> {
+        &self.0
     }
 
-    /// `Package.Metadata.sourceRoot()`.
+    /// `Package.Metadata.sourceRoot()`. Java's component is never null; the `Option` keeps the
+    /// callers that were written when this element could lack it.
     // Java: com/google/devtools/build/lib/packages/Package.java:1389 Package.Metadata.sourceRoot
     pub fn source_root(&self) -> Option<&blaze_vfs::Root> {
-        self.source_root.as_ref()
+        Some(&self.0.source_root)
     }
 
     /// `Package.Metadata.packageIdentifier()`.
     pub fn package_identifier(&self) -> &PackageIdentifier {
-        &self.package_identifier
+        &self.0.package_identifier
     }
 
     /// `Package.Metadata.repositoryMapping()`.
     pub fn repository_mapping(&self) -> &RepositoryMapping {
-        &self.repository_mapping
+        &self.0.repository_mapping
     }
 }
 
+// Java: record equality of all components.
 impl PartialEq for RepoMappingPackageMetadata {
     fn eq(&self, other: &Self) -> bool {
-        self.package_identifier == other.package_identifier
-            && self.repository_mapping == other.repository_mapping
+        std::sync::Arc::ptr_eq(&self.0, &other.0) || *self.0 == *other.0
     }
 }
 
@@ -98,7 +85,7 @@ impl Eq for RepoMappingPackageMetadata {}
 // Java: com/google/devtools/build/lib/packages/Package.java:1406 Package.Metadata.hashCode
 impl Hash for RepoMappingPackageMetadata {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.package_identifier.hash(state);
+        self.0.package_identifier.hash(state);
     }
 }
 

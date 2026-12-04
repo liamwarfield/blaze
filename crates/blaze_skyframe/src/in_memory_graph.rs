@@ -455,6 +455,23 @@ impl InMemoryGraphImpl {
             .collect()
     }
 
+    /// Every node with its value as Java's `getValues()` view gives it: the done value or the
+    /// last built value of a dirty node, `None` for a node without one (in error without a
+    /// value, in flight, or never evaluated). Java's map holds such a node's key with a null
+    /// value (`Maps.transformValues(liveView, InMemoryNodeEntry::toValue)`), and its readers
+    /// see the key (`FilesystemValueChecker.getDirtyActionValues` invalidates an action key whose
+    /// value is null).
+    // Java: com/google/devtools/build/skyframe/InMemoryGraphImpl.java:248 InMemoryGraphImpl.getValues
+    pub(crate) fn get_values_or_null(&self) -> Vec<(SkyKey, Option<SkyValue>)> {
+        self.get_all_node_entries()
+            .into_iter()
+            .map(|(k, n)| {
+                let value = n.lock().entry.to_value();
+                (k, value)
+            })
+            .collect()
+    }
+
     /// Returns the value of every done node that has one.
     // Java: com/google/devtools/build/skyframe/InMemoryGraphImpl.java:253 InMemoryGraphImpl.getDoneValues
     pub(crate) fn get_done_values(&self) -> Vec<(SkyKey, SkyValue)> {

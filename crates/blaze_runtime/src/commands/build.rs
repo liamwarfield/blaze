@@ -573,11 +573,15 @@ fn run_build_with_bep(
             // No remote option set: RemoteModule.setup's placeholder; executorInit still sets
             // the salt.
             .unwrap_or_else(|| {
-                build_remote::placeholder_contributions(
+                let mut placeholder = build_remote::placeholder_contributions(
                     options
                         .get_options::<blaze_optdefs::misc::remote_options::RemoteOptions>()
                         .as_ref(),
-                )
+                );
+                // ExecutionTool: request.getBuildOptions().finalizeActions, with or without a
+                // remote module (`--output_tree_tracking`, default true).
+                placeholder.finalize_actions = build_request_options.finalize_actions;
+                placeholder
             }),
         // ExecutionTool: module.registerSpawnStrategies(builder, env) for each module (Bazel's
         // own register theirs in executor_setup; their trait method is empty).
@@ -612,6 +616,12 @@ fn run_build_with_bep(
                     },
                 ) as blaze_exec::exec::executor_setup::ModuleActionContextRegistration
             })
+            .collect(),
+        module_names: env
+            .get_runtime()
+            .get_blaze_modules()
+            .iter()
+            .map(|module| module.name())
             .collect(),
         // runtime.getBugReporter(), which SkyframeExecutor hands the SkyframeActionExecutor.
         bug_reporter: Some(env.get_runtime().get_bug_reporter()),
@@ -692,7 +702,12 @@ fn run_build_with_bep(
 
     // BuildRequest.Builder: checkForActionConflicts = true, reportIncompatibleTargets = true.
     // Java: com/google/devtools/build/lib/buildtool/BuildRequest.java:88 BuildRequest.Builder
-    let mut request = BuildRequest::new(command_name, options, targets, true, true);
+    // Java: com/google/devtools/build/lib/runtime/commands/BuildCommand.java:95 BuildCommand.exec
+    let mut request = {
+        let _closeable =
+            blaze_util::profiler::Profiler::instance().profile_info("BuildRequest.create");
+        BuildRequest::new(command_name, options, targets, true, true)
+    };
     request.set_run_tests(run_tests);
     request.set_needs_instrumentation_filter(needs_instrumentation_filter);
     // BuildTool.buildTargets: the project file's options go through the command's parser.
@@ -2072,6 +2087,9 @@ impl RuntimeExecutionPhase {
                 path_entries
             );
         }
+        // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:270 ExecutionTool.prepareForExecution
+        let _preparing_execroot =
+            blaze_util::profiler::Profiler::instance().profile_info("preparingExecroot");
         let ignored_paths = skyframe_executor
             .get_ignored_paths(self.reporter.clone())
             .map_err(|_| BuildToolError::Interrupted)?;
@@ -2094,8 +2112,12 @@ impl RuntimeExecutionPhase {
             .map_err(
                 |e| blaze_sky_top::incremental_package_roots::SymlinkForestAbruptExit {
                     failure_detail: FailureDetail {
+                        // `"Failed to prepare the symlink forest: " + e`: the exception's toString,
+                        // with the class the native layer picks from errno.
+                        // Java: com/google/devtools/build/lib/skyframe/IncrementalPackageRoots.java:406 IncrementalPackageRoots.throwAbruptExitException
                         message: format!(
-                            "Failed to prepare the symlink forest: java.io.IOException: {e}"
+                            "Failed to prepare the symlink forest: {}: {e}",
+                            blaze_repo_rules::repository::exceptions::vfs_exception_class_name(&e)
                         ),
                         category: Some(Category::SymlinkForest(failure_details::SymlinkForest {
                             code: failure_details::symlink_forest::Code::CreationFailed as i32,
@@ -2280,6 +2302,8 @@ impl RuntimeExecutionPhase {
         targets_to_build: &[ConfiguredTarget],
         configuration: &Arc<BuildConfigurationValue>,
     ) -> SymlinkCreationResult {
+        let _closeable = blaze_util::profiler::Profiler::instance()
+            .profile_info("ExecutionTool.handleConvenienceSymlinks");
         // OutputDirectoryLinksUtils.EMPTY_SYMLINK_CREATION_RESULT
         let mut convenience_symlinks = SymlinkCreationResult::empty();
         if self.build_request_options.experimental_convenience_symlinks
@@ -2372,6 +2396,9 @@ impl RuntimeExecutionPhase {
         // PORT: `runtime.getRuleClassProvider().getSymlinkDefinitions()` is empty for Bazel's
         // rule class provider.
         // PORT: skipped, no rule set of Bazel adds a symlink definition, so the list is empty: ConfiguredRuleClassProvider.Builder.addSymlinkDefinition, ConfiguredRuleClassProvider.getSymlinkDefinitions
+        // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:785 ExecutionTool.createConvenienceSymlinks
+        let _closeable = blaze_util::profiler::Profiler::instance()
+            .profile_info("OutputDirectoryLinksUtils.createOutputDirectoryLinks");
         create_output_directory_links(
             &[],
             &self.build_request_options,
@@ -2597,8 +2624,9 @@ impl ExecutionPhase for RuntimeExecutionPhase {
                 &|modified_output_files| {
                     skyframe_executor.detect_modified_output_files(modified_output_files)
                 },
+                /* merged= */ false,
             )
-            .map_err(|message| execution_tool_error(&message))?;
+            .map_err(abrupt_exit_build_tool_error)?;
         set_salt_and_delete_actions_if_changed(skyframe_executor);
         // RemoteModule.executorInit's RemoteLeaseExtension, now that the evaluator and the action
         // cache exist.
@@ -2824,6 +2852,11 @@ impl ExecutionPhase for RuntimeExecutionPhase {
                 self.tracks_state_for_incrementality,
             );
         }
+        // for (ExecutorLifecycleListener l : executorLifecycleListeners) l.executionPhaseStarting.
+        // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:441 ExecutionTool.executeBuild
+        if let Some(state) = skyframe_executor.get_execution() {
+            state.prepared.execution_phase_starting();
+        }
 
         // new ExecutionProgressReceiver(countTestActions(exclusiveTests), eventBus): the exclusive
         // tests are `analysisResult.getExclusiveTests()` and `getExclusiveIfLocalTests()` without
@@ -3045,6 +3078,8 @@ impl ExecutionPhase for RuntimeExecutionPhase {
         // ExecutionTool.nonCatastrophicFinalizations ("Show results").
         // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:534 ExecutionTool.nonCatastrophicFinalizations
         self.results_shown.set(true);
+        // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:552 ExecutionTool.nonCatastrophicFinalizations
+        let show_results = blaze_util::profiler::Profiler::instance().profile_info("Show results");
         // buildResultListener.getAnalyzedTargets(): also the targets whose compatibility check
         // failed after they were analyzed, which the analysis result leaves out.
         let analyzed_targets = self.build_result_listener.get_analyzed_targets();
@@ -3096,6 +3131,7 @@ impl ExecutionPhase for RuntimeExecutionPhase {
                     &generating_rule_lookup,
                 );
         }
+        drop(show_results);
         let _ = &self.collector;
         // Finalize the output service last if required, so that if we do throw an exception, we
         // know that all the other code has already run.
@@ -3111,7 +3147,7 @@ impl ExecutionPhase for RuntimeExecutionPhase {
         state
             .prepared
             .finalize_build(&state.config, is_build_successful)
-            .map_err(output_service_finalize_build_error)?;
+            .map_err(abrupt_exit_build_tool_error)?;
 
         if let Some(execution_error) = execution_error {
             return Err(execution_error);
@@ -3287,6 +3323,8 @@ impl ExecutionPhase for RuntimeExecutionPhase {
 
         // "Show results"
         self.results_shown.set(true);
+        // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:552 ExecutionTool.nonCatastrophicFinalizations
+        let show_results = blaze_util::profiler::Profiler::instance().profile_info("Show results");
         // determineSuccessfulTargets(analyzedTargets, builtTargets): maintain the ordering.
         let successful_targets = determine_successful_targets(
             &analyzed_targets,
@@ -3320,6 +3358,7 @@ impl ExecutionPhase for RuntimeExecutionPhase {
                 &configured_aspect_views(&analyzed_aspects),
                 &generating_rule_lookup,
             );
+        drop(show_results);
         // Finalize the output service last if required, so that if we do throw an exception, we
         // know that all the other code has already run.
         // informedOutputServiceToStartTheBuild: set when prepareForExecution's startBuild
@@ -3334,7 +3373,7 @@ impl ExecutionPhase for RuntimeExecutionPhase {
         state
             .prepared
             .finalize_build(&state.config, is_build_successful)
-            .map_err(output_service_finalize_build_error)
+            .map_err(abrupt_exit_build_tool_error)
     }
 }
 
@@ -3440,8 +3479,9 @@ impl blaze_sky_top::skyframe_build_view::SkymeldExecutionHooks for RuntimeExecut
                     &|modified_output_files| {
                         skyframe_executor.detect_modified_output_files(modified_output_files)
                     },
+                    /* merged= */ true,
                 )
-                .map_err(|message| execution_tool_error(&message))?;
+                .map_err(abrupt_exit_build_tool_error)?;
         }
         set_salt_and_delete_actions_if_changed(skyframe_executor);
         // RemoteModule.executorInit's RemoteLeaseExtension (see execute_build).
@@ -4343,10 +4383,11 @@ mod tests {
 /// An `AbruptExitException` of `ExecutionTool` (its constructor or `prepareForExecution`) as the
 /// build's error.
 // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:999 BuildTool.processRequest
-/// The `AbruptExitException` of the output service's `finalizeBuild` (`EXECUTION_UNKNOWN`, the
-/// failure detail's exit code), as the build's error.
+/// An `AbruptExitException` of the execution tool (`prepareForExecution`, the output service's
+/// `finalizeBuild`) as the build's error, with its `DetailedExitCode`.
 // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:578 ExecutionTool.nonCatastrophicFinalizations
-fn output_service_finalize_build_error(
+// Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:261 ExecutionTool.prepareForExecution
+fn abrupt_exit_build_tool_error(
     e: blaze_exec::exec::spawn_strategy_registry::AbruptExitException,
 ) -> BuildToolError {
     BuildToolError::Exit(match e.exit_code {

@@ -558,6 +558,66 @@ pub struct FilesetOutputTree {
     pub symlinks: Vec<FilesetOutputSymlink>,
 }
 
+// Java: com/google/devtools/build/lib/skyframe/TreeArtifactValue.java:399 TreeArtifactValue.equals
+impl PartialEq for TreeArtifactValue {
+    fn eq(&self, other: &TreeArtifactValue) -> bool {
+        // Arrays.equals(digest, that.digest) && childData.equals(that.childData)
+        //     && Objects.equals(archivedRepresentation, that.archivedRepresentation)
+        //     && Objects.equals(resolvedPath, that.resolvedPath)
+        // `childData` is a sorted map: the children in order, artifact and value.
+        self.get_digest() == other.get_digest()
+            && self.child_values == other.child_values
+            && self.archived_representation == other.archived_representation
+            && self.resolved_path == other.resolved_path
+    }
+}
+
+impl Eq for TreeArtifactValue {}
+
+// Java: com/google/devtools/build/lib/skyframe/TreeArtifactValue.java:394 TreeArtifactValue.hashCode
+// PORT: Java hashes the digest, the archived representation (artifact and value) and the
+// resolved path; `FileArtifactValue` has no `Hash` here, so the archived value is left out (a
+// subset of the fields `eq` compares, so equal values hash alike).
+impl std::hash::Hash for TreeArtifactValue {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.get_digest().hash(state);
+        self.archived_representation
+            .as_ref()
+            .map(|(artifact, _)| artifact)
+            .hash(state);
+        self.resolved_path.hash(state);
+    }
+}
+
+// Java: com/google/devtools/build/lib/actions/RunfilesArtifactValue.java:169 RunfilesArtifactValue.equals
+// PORT: Java also compares `filesets` and `filesetValues`; this value holds no filesets (fileset
+// artifacts are dead at the pin, decisions.md 2026-12-04 01:36). As Java, the runfiles tree
+// itself is not compared (its layout is in `metadata` and in the manifest's value).
+impl PartialEq for RunfilesArtifactValue {
+    fn eq(&self, other: &RunfilesArtifactValue) -> bool {
+        self.metadata == other.metadata
+            && self.files == other.files
+            && self.file_values == other.file_values
+            && self.trees == other.trees
+            && self.tree_values == other.tree_values
+    }
+}
+
+impl Eq for RunfilesArtifactValue {}
+
+// Java: com/google/devtools/build/lib/actions/RunfilesArtifactValue.java:192 RunfilesArtifactValue.hashCode
+// PORT: Java hashes all seven fields; `FileArtifactValue` has no `Hash` here, so the values are
+// left out (the artifacts and the trees, a subset of the fields `eq` compares).
+impl std::hash::Hash for RunfilesArtifactValue {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.files.hash(state);
+        self.trees.hash(state);
+        for tree in &self.tree_values {
+            tree.hash(state);
+        }
+    }
+}
+
 /// Port of (the digest part of) `TreeArtifactValueTest`.
 #[cfg(test)]
 mod tree_artifact_value_test {

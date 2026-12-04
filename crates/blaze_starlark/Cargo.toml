@@ -9,6 +9,8 @@ publish.workspace = true
 [dependencies]
 blaze_cmdline = { path = "../blaze_cmdline" }
 blaze_collect = { path = "../blaze_collect" }
+# The thread's interrupt status (StarlarkThread.checkInterrupt, patch 0095).
+blaze_shell = { path = "../blaze_shell" }
 starlark.workspace = true
 starlark_map.workspace = true
 starlark_syntax.workspace = true

@@ -632,6 +632,15 @@ fn build_spawn(inputs: &[&Artifact], outputs: &[&Artifact]) -> SimpleSpawn {
 }
 
 fn build_spawn_with_inputs(inputs: Vec<ActionInputRef>, outputs: &[&Artifact]) -> SimpleSpawn {
+    build_spawn_with_path_mapper(inputs, outputs, PathMapper::NOOP)
+}
+
+/// `new SpawnBuilder().withInputs(...).withOutputs(...).setPathMapper(pathMapper).build()`.
+fn build_spawn_with_path_mapper(
+    inputs: Vec<ActionInputRef>,
+    outputs: &[&Artifact],
+    path_mapper: PathMapper,
+) -> SimpleSpawn {
     let owner = FakeOwner::new(
         "Mnemonic",
         Some("progress message"),
@@ -654,7 +663,7 @@ fn build_spawn_with_inputs(inputs: Vec<ActionInputRef>, outputs: &[&Artifact]) -
             .collect(),
         None,
         Arc::new(ResourceSet::zero()),
-        PathMapper::NOOP,
+        path_mapper,
     )
 }
 
@@ -709,21 +718,138 @@ fn test_subtree_computation_cancelled_subsequent_reusing_call_not_affected() {
         .unwrap();
 }
 
+/// The metadata provider of the interrupted build: every lookup of the tree file blocks until
+/// `tree_file_metadata_continue` is released (and reports `tree_file_metadata_accessed`).
+///
+/// PORT: Java computes the subtree on MERKLE_TREE_BUILD_POOL, so its
+/// `treeFileMetadataContinue.await()` is not interrupted by `interruptedThread.interrupt()`; only
+/// the caller's wait is. Here the first caller computes the subtree on its own thread, so its
+/// interrupt reaches the lookup, which ends with an InterruptedException.
+struct BlockingMetadataProvider {
+    tree_file_artifact: ActionInputRef,
+    tree_file_metadata_accessed: std::sync::mpsc::SyncSender<()>,
+    tree_file_metadata_continue: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+}
+
+impl InputMetadataProvider for BlockingMetadataProvider {
+    fn get_input_metadata(&self, input: &ActionInputRef) -> io::Result<Option<FileArtifactValue>> {
+        if input == &self.tree_file_artifact {
+            let _ = self.tree_file_metadata_accessed.try_send(());
+            let (released, condvar) = &*self.tree_file_metadata_continue;
+            let mut released = released.lock().unwrap();
+            while !*released {
+                if blaze_shell::thread_interrupt::interrupted() {
+                    return Err(errors::interrupted());
+                }
+                released = condvar
+                    .wait_timeout(released, std::time::Duration::from_millis(10))
+                    .unwrap()
+                    .0;
+            }
+        }
+        Ok(None)
+    }
+    fn get_tree_metadata(&self, _input: &ActionInputRef) -> Option<Arc<TreeArtifactValue>> {
+        None
+    }
+    fn get_fileset(&self, _input: &ActionInputRef) -> Option<Arc<FilesetOutputTree>> {
+        None
+    }
+    fn get_runfiles_metadata(&self, _input: &ActionInputRef) -> Option<Arc<RunfilesArtifactValue>> {
+        None
+    }
+    fn get_input(&self, _exec_path: &PathFragment) -> Option<ActionInputRef> {
+        None
+    }
+}
+
 #[test]
-#[ignore = "needs in-flight deduplication of sub-tree computations (TaskDeduplicator) and thread interruption"]
 fn test_subtree_computation_cancelled_concurrent_reusing_call_not_affected() {
-    // The Java test starts a build whose metadata provider blocks while the subtree of a tree
-    // artifact is being computed, starts ten more builds of the same spawn and waits until each
-    // of them blocks on the first one's subtree computation, interrupts the first build and
-    // asserts that the ten others succeed and that "all threads share a single upload of the
-    // subtree" (`ensureInputsPresentCount == 1`).
-    //
-    // Missing in the port: `MerkleTreeComputer` has no in-flight deduplication (every caller
-    // computes and uploads a sub-tree that is not in the persistent cache yet, so the ten
-    // builds neither block on the first one nor share its upload), and there is no thread
-    // interruption that cancels one caller of a shared computation.
-    panic!(
-        "not ported: MerkleTreeComputer.inFlightComputations (TaskDeduplicator) and Thread.interrupt"
+    let t = MerkleTreeComputerTest::set_up();
+    let fake_file_cache = FakeActionInputFileCache::default();
+    let (tree_artifact_input, tree_file_artifact) = t.create_tree_artifact_with_file(
+        &fake_file_cache,
+        "dir/subdir/tree_artifact",
+        "file",
+        "file content",
+    );
+    let spawn = build_spawn(&[&tree_artifact_input], &[]);
+    let uploader = Arc::new(CountingMerkleTreeUploader::default());
+    let merkle_tree_computer =
+        t.create_merkle_tree_computer(Some(uploader.clone() as Arc<dyn MerkleTreeUploader>));
+
+    let (accessed_tx, tree_file_metadata_accessed) = std::sync::mpsc::sync_channel(1);
+    let tree_file_metadata_continue =
+        Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+    let blocking_metadata_provider = BlockingMetadataProvider {
+        tree_file_artifact: artifact_input(&tree_file_artifact),
+        tree_file_metadata_accessed: accessed_tx,
+        tree_file_metadata_continue: tree_file_metadata_continue.clone(),
+    };
+    let delayed_metadata_provider = DelegatingPairInputMetadataProvider {
+        primary: &blocking_metadata_provider,
+        secondary: &fake_file_cache,
+    };
+
+    let (interrupt_tx, interrupt_rx) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let interrupted_thread = scope.spawn(|| {
+            interrupt_tx
+                .send(blaze_shell::thread_interrupt::ThreadInterrupt::current())
+                .unwrap();
+            t.build_for_spawn(
+                &merkle_tree_computer,
+                &spawn,
+                &HashSet::new(),
+                &delayed_metadata_provider,
+                BlobPolicy::Keep,
+            )
+        });
+        let interrupted_thread_interrupt = interrupt_rx.recv().unwrap();
+        // Wait until the Merkle subtree for the tree artifact started to build.
+        tree_file_metadata_accessed.recv().unwrap();
+
+        let unrelated_threads: Vec<_> = (0..10)
+            .map(|_| {
+                let thread = scope.spawn(|| {
+                    t.build_for_spawn(
+                        &merkle_tree_computer,
+                        &spawn,
+                        &HashSet::new(),
+                        &fake_file_cache,
+                        BlobPolicy::Keep,
+                    )
+                });
+                // Wait for the new subtree build to block on the first one.
+                // PORT: Java polls the thread's state (not RUNNABLE); a Rust thread's state is
+                // not observable, so each thread is given the 10 ms of one Java poll.
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                thread
+            })
+            .collect();
+
+        // Interrupting the first build does not fail the other builds, which are waiting for the
+        // same subtree.
+        interrupted_thread_interrupt.interrupt();
+        {
+            let (released, condvar) = &*tree_file_metadata_continue;
+            *released.lock().unwrap() = true;
+            condvar.notify_all();
+        }
+        let interrupted_thread_result = interrupted_thread.join().unwrap();
+        match interrupted_thread_result {
+            Err(SpawnCacheError::Io(e)) => assert!(errors::is_interrupted(&e), "{e}"),
+            other => panic!("expected an InterruptedException, got {other:?}"),
+        }
+        for thread in unrelated_threads {
+            thread.join().unwrap().unwrap();
+        }
+    });
+
+    // All threads share a single upload of the subtree.
+    assert_eq!(
+        uploader.ensure_inputs_present_count.load(Ordering::SeqCst),
+        1
     );
 }
 
@@ -858,7 +984,6 @@ fn source_directory_subtree_reused_by_later_build() {
 }
 
 #[test]
-#[ignore = "needs a PathMapper other than NOOP (blaze_exec::actions::PathMapper has no custom mappers)"]
 fn duplicate_mapped_path_same_digest_succeeds() {
     let t = MerkleTreeComputerTest::set_up();
     // Two artifacts from different configurations that map to the same path with identical
@@ -904,17 +1029,41 @@ fn duplicate_mapped_path_same_digest_succeeds() {
     cache.put(&artifact1, metadata1);
     cache.put(&artifact2, metadata2);
 
-    // Java: a `PathMapper` whose `map` strips the config segment, so that both artifacts map to
-    // `outputs/cfg/bin/pkg/foo.h`; the spawn is built with
-    // `new SpawnBuilder().withInputs(artifact1, artifact2).setPathMapper(strippingMapper)` and
-    // `merkleTreeComputer.buildForSpawn(spawn, ImmutableSet.of(), /* scrubber= */ null,
-    // createSpawnExecutionContext(spawn, cache), RemotePathResolver.createDefault(execRoot),
-    // MerkleTreeComputer.BlobPolicy.KEEP)` should succeed without error — same digest allows the
-    // collision.
-    //
-    // Missing in the port: `blaze_exec::actions::PathMapper` is an enum with only `Noop`, so the
-    // two inputs cannot be mapped to the same path.
-    panic!("not ported: a stripping PathMapper (PathMapper.map override)");
+    // PathMapper that strips the config segment
+    let spawn = build_spawn_with_path_mapper(
+        vec![artifact_input(&artifact1), artifact_input(&artifact2)],
+        &[],
+        PathMapper::of(Arc::new(StrippingMapper)),
+    );
+    let merkle_tree_computer = t.create_merkle_tree_computer(/* uploader= */ None);
+
+    // Should succeed without error — same digest allows the collision
+    let _unused = t
+        .build_for_spawn(
+            &merkle_tree_computer,
+            &spawn,
+            &HashSet::new(),
+            &cache,
+            BlobPolicy::Keep,
+        )
+        .unwrap();
+}
+
+/// The `PathMapper` of `duplicateMappedPath_sameDigest_succeeds`: strips the config segment of
+/// an `outputs/<config>/...` path.
+struct StrippingMapper;
+
+impl blaze_actions::actions::path_mapper::PathMapper for StrippingMapper {
+    fn map(&self, exec_path: &PathFragment) -> PathFragment {
+        if exec_path.starts_with(&PathFragment::create("outputs")) && exec_path.segment_count() >= 3
+        {
+            return exec_path
+                .sub_fragment(0, 1)
+                .get_relative_str("cfg")
+                .get_relative(&exec_path.sub_fragment_from(2));
+        }
+        exec_path.clone()
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

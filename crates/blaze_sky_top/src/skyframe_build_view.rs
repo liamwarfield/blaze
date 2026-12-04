@@ -847,6 +847,12 @@ fn collect_action_lookup_values_in_build(
     top_level_ct_keys: &[ConfiguredTargetKey],
     aspect_keys: &[AspectKey],
 ) -> ActionLookupValuesTraversal {
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3686 SkyframeExecutor.collectActionLookupValuesInBuild
+    // (`Profiler.instance().profile(String)`: an INFO task)
+    let _c = blaze_util::profiler::Profiler::instance().profile(
+        blaze_util::profiler::ProfilerTask::INFO,
+        "skyframeExecutor.collectActionLookupValuesInBuild",
+    );
     let mut alv_traversal = ActionLookupValuesTraversal::default();
     let mut seen: IndexSet<SkyKey> = IndexSet::new();
     // The pending subtasks of each key being visited (`invokeAll(subtasks)`), innermost last.

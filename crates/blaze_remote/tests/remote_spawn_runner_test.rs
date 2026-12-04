@@ -809,12 +809,31 @@ impl RemoteSpawnRunnerTest {
         &self,
         remote_path_resolver: Arc<dyn RemotePathResolver>,
     ) -> RemoteSpawnRunner {
+        self.new_spawn_runner_with(remote_path_resolver, None)
+    }
+
+    /// `newSpawnRunner()` with the `wasRewound` mock stubbed.
+    fn new_spawn_runner_with_was_rewound(
+        &self,
+        was_rewound: blaze_remote::remote_execution_service::WasRewound,
+    ) -> RemoteSpawnRunner {
+        self.new_spawn_runner_with(create_default(self.exec_root.clone()), Some(was_rewound))
+    }
+
+    fn new_spawn_runner_with(
+        &self,
+        remote_path_resolver: Arc<dyn RemotePathResolver>,
+        was_rewound: Option<blaze_remote::remote_execution_service::WasRewound>,
+    ) -> RemoteSpawnRunner {
         let remote_options = Arc::new(self.remote_options.clone());
         let service = self.new_service(
             remote_options.clone(),
             ExecutionOptions::default(),
             remote_path_resolver,
         );
+        if let Some(was_rewound) = was_rewound {
+            service.set_was_rewound(was_rewound);
+        }
         let runner = RemoteSpawnRunner::new(
             remote_options,
             /* verbose_failures= */ false,
@@ -864,8 +883,34 @@ fn local_execution_error() -> ExecException {
 }
 
 #[test]
-#[ignore = "needs wasRewound: action rewinding is not ported in RemoteExecutionService (the request never skips the cache lookup for a rewound action)"]
-fn rewound_action_skips_cache_lookup() {}
+fn rewound_action_skips_cache_lookup() {
+    let t = RemoteSpawnRunnerTest::set_up();
+    let spawn = new_simple_spawn(&[]);
+    // when(wasRewound.test(spawn.getResourceOwner())).thenReturn(true): the spawn's owner is the
+    // only owner the runner asks about.
+    let runner = t.new_spawn_runner_with_was_rewound(Arc::new(|_owner| true));
+    // when(executor.executeRemotely(any(), any(), any())).thenReturn(ExecuteResponse with the
+    // default ActionResult)
+    t.executor.then_return(ExecuteResponse {
+        result: Some(ActionResult::default()),
+        ..Default::default()
+    });
+
+    let policy = t.get_spawn_context(&spawn);
+    let result = runner.exec(&*spawn, &policy).unwrap();
+
+    assert_eq!(result.status(), Status::Success);
+    assert!(!result.is_cache_hit());
+    // verify(cache, never()).downloadActionResult(any(), any(), anyBoolean(), any());
+    assert_eq!(
+        t.cache.download_action_result_calls.load(Ordering::SeqCst),
+        0
+    );
+    let requests = t.executor.requests();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].skip_cache_lookup);
+    wait_for_uploads(&runner);
+}
 
 #[test]
 fn non_cachable_spawns_should_not_be_cached_remote() {

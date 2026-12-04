@@ -53,7 +53,12 @@ Scenarios:
            `//top:top` again, with `--//cfg:mode=on --platforms=//plat:p`. The failing second
            command leaves the nodes it dirtied (2,315 on both sides) for the third to rebuild
            (2,257 values, the oracle's count too); the expected lines are the oracle's exit codes
-           and Analyzed lines.
+           and Analyzed lines. The fourth command configures 14 or 15 targets: which siblings
+           of //de2:missing finish before the third command's first error is a matter of
+           schedule (the toolchain dependency //tc:tc_impl done or not), and the oracle shows
+           both (10 fresh runs, 2026-12-04: 14 nine times, 15 once; the third command's error
+           was //pkg:nonexistent's 4 times and //de2:bad's 6 times;
+           ~/.cache/blaze/work/config-cluster/doneness.md).
 
 A rewound action without a remote cache is not covered: rewinding needs lost inputs, which only
 remote or build-without-the-bytes outputs give (scripts/incremental/seq-probe has those).
@@ -154,6 +159,7 @@ def fixture_files(name):
 DEPRES_FLAGS = ["--//cfg:mode=on", "--platforms=//plat:p", "--nobuild"]
 
 # name: (files, [(command, args, lines its output must contain)]); expectations from the oracle.
+# A tuple of lines is "one of them": outcomes the oracle shows both of.
 SCENARIOS = {
     "basic": (
         {
@@ -211,8 +217,10 @@ SCENARIOS = {
          ("build", DEPRES_FLAGS + ["//de2:missing"], ["exit=1",
           "ERROR: Analysis of target '//de2:missing' failed; build aborted: Analysis failed"]),
          ("build", DEPRES_FLAGS + ["//top:top"],
-          ["INFO: Analyzed target //top:top (0 packages loaded, 14 targets configured, 3 "
-           "aspect applications)."])],
+          [("INFO: Analyzed target //top:top (0 packages loaded, 14 targets configured, 3 "
+            "aspect applications).",
+            "INFO: Analyzed target //top:top (0 packages loaded, 15 targets configured, 3 "
+            "aspect applications).")])],
     ),
     "exec-reload": (
         {
@@ -292,8 +300,9 @@ def run_scenario(name, blaze, disk_cache):
             lines = [l for l in err.splitlines() if l.startswith("INFO: Analyzed")
                      or l.startswith("INFO:") and "process" in l]
             print("%s %d %s: exit %d: %s" % (name, i + 1, command, p.returncode, " | ".join(lines)))
-            want_exit = next((int(e[5:]) for e in expected if e.startswith("exit=")), 0)
-            expected = [e for e in expected if not e.startswith("exit=")]
+            want_exit = next((int(e[5:]) for e in expected
+                              if isinstance(e, str) and e.startswith("exit=")), 0)
+            expected = [e for e in expected if not (isinstance(e, str) and e.startswith("exit="))]
             if p.returncode in (36, 37) or "Server terminated abruptly" in err:
                 failures.append("%s command %d (%s): the server crashed (exit %d)" % (
                     name, i + 1, command, p.returncode))
@@ -303,9 +312,10 @@ def run_scenario(name, blaze, disk_cache):
                     " / ".join(l for l in err.splitlines()
                                if l.startswith(("ERROR", "FATAL")) or "panicked" in l)[:2000]))
             for e in expected:
-                if e not in err and e not in out:
+                alternatives = e if isinstance(e, tuple) else (e,)
+                if not any(a in err or a in out for a in alternatives):
                     failures.append("%s command %d (%s): no line with %r" % (
-                        name, i + 1, command, e))
+                        name, i + 1, command, " or ".join(alternatives)))
     finally:
         subprocess.run(startup + ["shutdown"], cwd=ws, env=env, capture_output=True,
                        timeout=120)

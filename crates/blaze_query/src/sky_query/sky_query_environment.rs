@@ -245,19 +245,34 @@ impl SkyQueryEnvironment {
             .universe_scope
             .get_universe_key(Some(expr), &self.parser_prefix);
         let universe_scope_list_to_use = universe_key.get_patterns().to_vec();
-        // PORT: skipped, logging ("Using a --universe_scope value of %s").
+        // logger.atInfo().log("Using a --universe_scope value of %s", universeScopeListToUse)
+        blaze_util::server_logger::info(
+            "com.google.devtools.build.lib.query2.SkyQueryEnvironment",
+            "beforeEvaluateQuery",
+            &format!(
+                "Using a --universe_scope value of [{}]",
+                universe_scope_list_to_use.join(", ")
+            ),
+        );
         // Java getGraphRootsFromUniverseKeyAndExpression: the universe key.
         let roots = vec![SkyKey::new(universe_key.clone())];
 
-        // PORT: skipped, profiling ("evaluation and walkable graph").
-        let (result, graph) = self
-            .graph_factory
-            .prepare_and_get(
-                &roots,
-                self.loading_phase_threads,
-                self.base.event_handler().clone(),
-            )
-            .map_err(|_| QueryError::Interrupted(InterruptedException::new()))?;
+        // try (AutoProfiler p = GoogleAutoProfilerUtils.logged("evaluation and walkable graph"))
+        let profiler = blaze_util::profiler::google_auto_profiler_utils::logged(
+            blaze_util::profiler::google_auto_profiler_utils::LogSite {
+                class_name: "com.google.devtools.build.lib.query2.SkyQueryEnvironment",
+                method_name: "beforeEvaluateQuery",
+            },
+            "evaluation and walkable graph",
+        );
+        let prepared = self.graph_factory.prepare_and_get(
+            &roots,
+            self.loading_phase_threads,
+            self.base.event_handler().clone(),
+        );
+        drop(profiler);
+        let (result, graph) =
+            prepared.map_err(|_| QueryError::Interrupted(InterruptedException::new()))?;
 
         // Java: `graph == null || graph != result.getWalkableGraph()`; every evaluation makes a
         // new walkable graph.
@@ -1663,12 +1678,47 @@ impl AbstractBlazeQueryEnvironment for SkyQueryEnvironment {
 
     // Java: com/google/devtools/build/lib/query2/SkyQueryEnvironment.java:371 SkyQueryEnvironment.transformParsedQuery
     fn transform_parsed_query(&self, query_expression: QueryExpression) -> QueryExpression {
-        // PORT: skipped, profiling ("transforming query") and logging (the transformed query).
-        match self.get_query_expression_mapper() {
+        // try (AutoProfiler p = GoogleAutoProfilerUtils.logged("transforming query", MIN_LOGGING))
+        // Java: com/google/devtools/build/lib/query2/SkyQueryEnvironment.java:367 SkyQueryEnvironment.MIN_LOGGING
+        let profiler = blaze_util::profiler::google_auto_profiler_utils::logged_with_min(
+            blaze_util::profiler::google_auto_profiler_utils::LogSite {
+                class_name: "com.google.devtools.build.lib.query2.SkyQueryEnvironment",
+                method_name: "transformParsedQuery",
+            },
+            "transforming query",
+            std::time::Duration::from_millis(50),
+        );
+        let transformed_query_expression = match self.get_query_expression_mapper() {
             Some(mut mapper) => query_expression.accept(&mut mapper, &()),
             // QueryExpressionMapper.identity()
-            None => query_expression,
+            None => query_expression.clone(),
+        };
+        drop(profiler);
+        let query_weight_estimate = query_expression.accept(
+            &mut blaze_query_engine::TotalWeightQueryExpressionVisitor::new(),
+            &(),
+        );
+        // MAX_QUERY_WEIGHT_TO_LOG = 10 * 1024 * 1024
+        if query_weight_estimate <= 10 * 1024 * 1024 {
+            blaze_util::server_logger::info(
+                "com.google.devtools.build.lib.query2.SkyQueryEnvironment",
+                "transformParsedQuery",
+                &format!(
+                    "transformed query [{}] to [{}]",
+                    query_expression.to_trunctated_string(),
+                    transformed_query_expression.to_trunctated_string()
+                ),
+            );
+        } else {
+            blaze_util::server_logger::info(
+                "com.google.devtools.build.lib.query2.SkyQueryEnvironment",
+                "transformParsedQuery",
+                &format!(
+                    "not logging transformed query with estimated size: {query_weight_estimate}"
+                ),
+            );
         }
+        transformed_query_expression
     }
 
     // Java: com/google/devtools/build/lib/query2/SkyQueryEnvironment.java:1145 SkyQueryEnvironment.getTarget
@@ -1745,7 +1795,10 @@ impl TransitiveLoadFilesHelper<Target> for SkyQueryTransitiveLoadFilesHelper<'_>
             )))
             .and_then(|v| v.downcast::<PackageLookupValue>().ok());
         let Some(package_lookup_value) = package_lookup_value else {
-            // PORT: skipped, bug reports (BugReport.sendBugReport).
+            // BugReport.sendBugReport(new IllegalStateException(...)): a SEVERE line in java.log.
+            blaze_util::bug_report::send_bug_report(&format!(
+                "PackageLookupValue for package of extension file {bzl_label} not in graph"
+            ));
             return Err(QueryException::with_failure_detail(
                 None,
                 format!("{} does not exist in graph", bzl_label),

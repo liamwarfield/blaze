@@ -42,10 +42,80 @@ use crate::cpp::cpp_include_scanning_context::CppIncludeScanningContext;
 use cpp_include_scanning_context_impl::{CppIncludeScanningContextImpl, IncludeScannerSupplier};
 use include_parser::{Hints, HintsRules, IncludeParser};
 
+/// `SwigIncludeScanningContextImpl implements SwigIncludeScanningContext`.
+///
+/// PORT: Java's fields (the command environment, the spawn include scanner supplier, the include
+/// pool and the inclusion cache) serve only `extractSwigIncludes`, which has no caller at the pin
+/// (see `cpp::swig_include_scanning_context`).
+// Java: com/google/devtools/build/lib/includescanning/IncludeScanningModule.java:170 IncludeScanningModule.SwigIncludeScanningContextImpl
+pub struct SwigIncludeScanningContextImpl;
+
+impl crate::cpp::swig_include_scanning_context::SwigIncludeScanningContext
+    for SwigIncludeScanningContextImpl
+{
+}
+
+/// `registryBuilder.register(SwigIncludeScanningContext.class,
+/// lifecycleManager.getSwigActionContext())`.
+// Java: com/google/devtools/build/lib/includescanning/IncludeScanningModule.java:102 IncludeScanningModule.registerActionContexts
+// Java: com/google/devtools/build/lib/includescanning/IncludeScanningModule.java:274 IncludeScanningModule.IncludeScannerLifecycleManager.getSwigActionContext
+pub fn swig_include_scanning_context() -> (TypeId, ActionContextRef) {
+    let context: Arc<dyn crate::cpp::swig_include_scanning_context::SwigIncludeScanningContext> =
+        Arc::new(SwigIncludeScanningContextImpl);
+    (
+        TypeId::of::<Arc<dyn crate::cpp::swig_include_scanning_context::SwigIncludeScanningContext>>(
+        ),
+        Arc::new(context) as ActionContextRef,
+    )
+}
+
+/// `IncludeScanningModule.IncludeScannerLifecycleManager`, the module's executor lifecycle
+/// listener (`executorInit` adds it for every build): the build's `IncludeScannerSupplier`,
+/// created with the executor (`executorCreated`) and initialized when the execution phase starts.
+///
+/// PORT: the include pool of `executorCreated` (a slack pool of
+/// `--experimental_include_scanning_parallelism` threads) and its shutdown in
+/// `executionPhaseEnding` are not ported: Blaze's include scanner runs on the action's thread.
+/// `executorCreated`'s log line is the build command's (blaze_runtime `executor_created`).
+// Java: com/google/devtools/build/lib/includescanning/IncludeScanningModule.java:243 IncludeScanningModule.IncludeScannerLifecycleManager
+pub struct IncludeScannerLifecycleManager {
+    artifact_factory: Arc<ArtifactFactory>,
+    /// `includeScannerSupplier`, set by `executorCreated`.
+    include_scanner_supplier: std::sync::OnceLock<Arc<IncludeScannerSupplier>>,
+}
+
+impl IncludeScannerLifecycleManager {
+    /// `env.getSkyframeBuildView().getArtifactFactory()` is the factory of the supplier and of
+    /// the hints.
+    pub fn new(artifact_factory: Arc<ArtifactFactory>) -> IncludeScannerLifecycleManager {
+        IncludeScannerLifecycleManager {
+            artifact_factory,
+            include_scanner_supplier: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// `executionPhaseStarting`: `useIncludeHints` is false in Bazel (`getIncludeHintsFilename()`
+    /// returns null), so the hints' rules are `HintsRules.EMPTY`; then
+    /// `includeScannerSupplier.init(new IncludeParser(new Hints(hintsRules, syscallCache,
+    /// artifactFactory)))`.
+    // Java: com/google/devtools/build/lib/includescanning/IncludeScanningModule.java:279 IncludeScanningModule.IncludeScannerLifecycleManager.executionPhaseStarting
+    // Java: com/google/devtools/build/lib/includescanning/IncludeScanningModule.java:90 IncludeScanningModule.getIncludeHintsFilename
+    pub fn execution_phase_starting(&self) {
+        let supplier = self
+            .include_scanner_supplier
+            .get()
+            .unwrap_or_else(|| panic!("NullPointerException: includeScannerSupplier"));
+        supplier.init(IncludeParser::new(Some(Hints::new(
+            HintsRules::empty(),
+            Some(self.artifact_factory.clone()),
+        ))));
+    }
+}
+
 /// The `CppIncludeScanningContext` of one command: `IncludeScanningModule.registerActionContexts`
-/// with the `IncludeScannerLifecycleManager`'s supplier, created as `executorCreated` creates it
-/// and initialized as `executionPhaseStarting` initializes it (without include hints:
-/// `HintsRules.EMPTY`). Keyed as `blaze_exec::exec::action_execution_context::get_context`
+/// with the `IncludeScannerLifecycleManager`'s supplier, created as `executorCreated` creates it;
+/// the manager initializes it when the execution phase starts
+/// ([`IncludeScannerLifecycleManager::execution_phase_starting`]). Keyed as `blaze_exec::exec::action_execution_context::get_context`
 /// finds it (`Arc<dyn CppIncludeScanningContext>`).
 ///
 /// `output_path` is `directories.getOutputPath(execRoot.getBaseName())` (`<execroot>/bazel-out`).
@@ -54,21 +124,26 @@ use include_parser::{Hints, HintsRules, IncludeParser};
 // Java: com/google/devtools/build/lib/includescanning/IncludeScanningModule.java:252 IncludeScannerLifecycleManager.IncludeScannerLifecycleManager
 // Java: com/google/devtools/build/lib/includescanning/IncludeScanningModule.java:270 IncludeScannerLifecycleManager.getCppActionContext
 // Java: com/google/devtools/build/lib/includescanning/IncludeScanningModule.java:326 IncludeScannerLifecycleManager.executorCreated
-// Java: com/google/devtools/build/lib/includescanning/IncludeScanningModule.java:279 IncludeScannerLifecycleManager.executionPhaseStarting
 pub fn include_scanning_context(
     exec_root: Path,
     output_path: Path,
-    artifact_factory: Arc<ArtifactFactory>,
+    lifecycle_manager: &IncludeScannerLifecycleManager,
 ) -> (TypeId, ActionContextRef) {
+    // executorCreated: `includeScannerSupplier = new IncludeScannerSupplier(directories,
+    // includePool, ..., artifactFactory, spawnScannerSupplier, execRoot)`.
+    // Java: com/google/devtools/build/lib/includescanning/IncludeScanningModule.java:349 IncludeScanningModule.IncludeScannerLifecycleManager.executorCreated
     let include_scanner_supplier = Arc::new(IncludeScannerSupplier::new(
         output_path,
         exec_root,
-        artifact_factory.clone(),
+        lifecycle_manager.artifact_factory.clone(),
     ));
-    include_scanner_supplier.init(IncludeParser::new(Some(Hints::new(
-        HintsRules::empty(),
-        Some(artifact_factory.clone()),
-    ))));
+    if lifecycle_manager
+        .include_scanner_supplier
+        .set(include_scanner_supplier.clone())
+        .is_err()
+    {
+        panic!("IllegalStateException: the include scanner supplier is created once per build");
+    }
     let context: Arc<dyn CppIncludeScanningContext> =
         Arc::new(CppIncludeScanningContextImpl::new(include_scanner_supplier));
     (

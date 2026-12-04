@@ -2892,14 +2892,26 @@ fn iteration_order_matches_the_jdk() {
 }
 
 /// Two keys of one class that is not Comparable with equal hashes in a tree bin: Java orders
-/// them by `System.identityHashCode` (not reproducible), which stays `unported!`.
+/// them by `System.identityHashCode`, which Blaze stands in for with an identity fixed at
+/// insertion (root's ruling, 2026-12-04): every key is kept, and the order is the same on every
+/// iteration.
 #[test]
-#[should_panic(expected = "tieBreakOrder")]
-fn equal_hashes_not_comparable_is_unported() {
+fn equal_hashes_not_comparable_use_the_identity_stand_in() {
     let mut table: JavaHashTable<Key, usize> = JavaHashTable::new();
     for i in 0..12 {
         table.put(Key::N { id: i, hash: 0x40 }, i as usize);
     }
+    let mut order: Vec<usize> = table.iter().map(|(_, v)| *v).collect();
+    let again: Vec<usize> = table.iter().map(|(_, v)| *v).collect();
+    assert_eq!(order, again);
+    for i in 0..12 {
+        assert_eq!(
+            table.get(&Key::N { id: i, hash: 0x40 }),
+            Some(&(i as usize))
+        );
+    }
+    order.sort();
+    assert_eq!(order, (0..12).collect::<Vec<_>>());
 }
 
 /// Keys of unknown hash code in a map whose bins stay short: the known keys iterate as in a map
@@ -2938,11 +2950,11 @@ fn unplaced_keys_count_toward_resizing_only() {
     assert_eq!(known, expected);
 }
 
-/// A bin of 8 known keys may hold a ninth node of unknown hash code: a tree bin whose order
-/// the unknown key can change, so the replay fails loudly.
+/// A bin of 8 known keys next to a key of unknown hash code: the unknown key gets an identity
+/// stand-in for its hash code (root's ruling, 2026-12-04), takes its place in the layout, and
+/// the known keys all iterate.
 #[test]
-#[should_panic(expected = "HashMap.TreeNode.putTreeVal")]
-fn unplaced_key_next_to_a_long_bin_is_unported() {
+fn unplaced_key_next_to_a_long_bin_takes_a_stand_in_hash() {
     let mut table: JavaHashTable<Key, usize> = JavaHashTable::new();
     for i in 0..8 {
         table.put(
@@ -2954,4 +2966,8 @@ fn unplaced_key_next_to_a_long_bin_is_unported() {
         );
     }
     table.count_unplaced_put();
+    assert_eq!(table.len(), 9);
+    let mut known: Vec<usize> = table.iter().map(|(_, v)| *v).collect();
+    known.sort();
+    assert_eq!(known, (0..8).collect::<Vec<_>>());
 }

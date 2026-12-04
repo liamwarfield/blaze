@@ -135,31 +135,6 @@ impl LoadingSignature {
     }
 }
 
-/// Whether the remote fail safe of `build_evaluator` is on: off by default since root's ruling
-/// of 2026-12-03 (the kept graph is used with a remote cache, a disk cache and remote execution,
-/// as Java does; evidence: docs/reviews/2026-11-26-skyframe-i3-response.md, "Proposal: remove
-/// the remote fail-safe").
-///
-/// PORT: Blaze-only, temporary. `BLAZE_INCREMENTAL_REMOTE_FAILSAFE=on` in the server's
-/// environment restores the old behaviour (the graph of a command with or after a remote
-/// configuration is discarded), as a way back for one checkpoint; then the switch and the
-/// `remote` fields go.
-fn remote_fail_safe_enabled() -> bool {
-    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
-        std::env::var("BLAZE_INCREMENTAL_REMOTE_FAILSAFE").as_deref() == Ok("on")
-    });
-    *ON
-}
-
-/// Whether the command has a remote cache, a disk cache or remote execution configured
-/// (`RemoteOptions.isRemoteCacheEnabled`, which includes the disk cache and remote execution).
-// Java: com/google/devtools/build/lib/remote/options/RemoteOptions.java:856 RemoteOptions.isRemoteCacheEnabled
-fn remote_configured(options: &OptionsParser) -> bool {
-    options
-        .get_options::<blaze_optdefs::misc::remote_options::RemoteOptions>()
-        .is_some_and(|o| o.is_remote_cache_enabled())
-}
-
 /// Why a graph is not reused, on the server's stderr when `BLAZE_INCREMENTAL_DEBUG` is set in the
 /// server's environment (Blaze-only diagnostics).
 fn debug(message: &str) {
@@ -258,9 +233,6 @@ struct KeptGraph {
     signature: LoadingSignature,
     /// The command that gave the graph back (its token, see `IncrementalCommand`).
     command_token: u64,
-    /// Whether that command had a remote cache, a disk cache or remote execution (see
-    /// [`remote_configured`]).
-    remote: bool,
 }
 
 /// The server's state (Java: the fields of `SequencedSkyframeExecutor` and `SkyframeExecutor`
@@ -294,6 +266,11 @@ pub struct SkyframeIncrementalState {
     // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:156 SkyframeBuildView.dirtiedActionLookupKeys
     action_lookup_progress_state:
         Arc<crate::skyframe_progress_receiver::ActionLookupValueProgressState>,
+    /// The executor's `cpuBoundSemaphore`: replaced by each command that has `AnalysisOptions`,
+    /// kept by one that has not (`getUpdatedSkyFunctionsSemaphore`). `None` is Java's null (no
+    /// limit, size 0).
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:473 SkyframeExecutor.cpuBoundSemaphore
+    cpu_bound_semaphore: Mutex<Option<Arc<blaze_util::semaphore::Semaphore>>>,
 }
 
 /// The diff awareness of the server's package path entries.
@@ -398,8 +375,6 @@ pub struct ExecutorHandle {
     /// The generation of the graph this executor was given; `put_back` keeps the graph only
     /// while it is the current one.
     generation: u64,
-    /// The command has a remote cache, a disk cache or remote execution.
-    remote: bool,
 }
 
 impl SkyframeIncrementalState {
@@ -435,6 +410,9 @@ impl SkyframeIncrementalState {
             skyfocus: Mutex::new(crate::skyfocus::SkyfocusServerState::default()),
             action_count_by_mnemonic: Arc::default(),
             action_lookup_progress_state: Arc::default(),
+            cpu_bound_semaphore: Mutex::new(Some(
+                crate::skyframe_executor::default_cpu_bound_semaphore(),
+            )),
             diff_awareness: Mutex::new(DiffAwarenessSync {
                 manager: DiffAwarenessManager::new(diff_awareness_factories),
                 ignored_paths: IgnoredSubdirectories::empty(),
@@ -538,7 +516,6 @@ impl SkyframeIncrementalState {
                     _lease: kept._lease,
                     signature: kept.signature,
                     command_token: kept.command_token,
-                    remote: kept.remote,
                 });
             }
             // Something still holds the last executor's evaluator: it cannot be reused (fail
@@ -567,7 +544,6 @@ impl SkyframeIncrementalState {
             _lease,
             signature,
             command_token,
-            remote,
         } = kept;
         let evaluator = match Arc::try_unwrap(evaluator) {
             Ok(evaluator) => Arc::new(
@@ -585,7 +561,6 @@ impl SkyframeIncrementalState {
             _lease,
             signature,
             command_token,
-            remote,
         });
     }
 
@@ -729,6 +704,19 @@ impl SkyframeIncrementalState {
         self.inner.lock().kept.is_some()
     }
 
+    /// `cpuBoundSemaphore.get()`.
+    pub fn cpu_bound_semaphore(&self) -> Option<Arc<blaze_util::semaphore::Semaphore>> {
+        self.cpu_bound_semaphore.lock().clone()
+    }
+
+    /// `cpuBoundSemaphore.set(semaphore)`.
+    pub fn set_cpu_bound_semaphore(
+        &self,
+        semaphore: Option<Arc<blaze_util::semaphore::Semaphore>>,
+    ) {
+        *self.cpu_bound_semaphore.lock() = semaphore;
+    }
+
     /// `tracksStateForIncrementality()`: the `trackIncrementalState` that
     /// `decideKeepIncrementalState` set for the current command.
     // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:461 SequencedSkyframeExecutor.tracksStateForIncrementality
@@ -824,7 +812,6 @@ impl SkyframeIncrementalState {
             Self::reset_if_needed(state, &mut inner);
         }
         let analyzed = inputs.top_level_build_options.is_some();
-        let remote = remote_configured(inputs.options);
         inner.generation += 1;
         inner.handed_out = None;
         let handle = ExecutorHandle {
@@ -832,7 +819,6 @@ impl SkyframeIncrementalState {
             signature: inputs.signature.clone(),
             analyzed,
             generation: inner.generation,
-            remote,
         };
         // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:226 SequencedSkyframeExecutor.createEvaluator
         // (trackIncrementalState ? DEFAULT_EVENT_FILTER_WITH_ACTIONS : EventFilter.NO_STORAGE).
@@ -852,31 +838,6 @@ impl SkyframeIncrementalState {
             debug("no kept graph");
         }
         let previous = kept.and_then(|kept| {
-            if kept.command_token != command.command_token
-                && (kept.remote || remote)
-                && remote_fail_safe_enabled()
-            {
-                // PORT: Blaze-only, the removed fail safe, kept behind
-                // `BLAZE_INCREMENTAL_REMOTE_FAILSAFE=on` for one checkpoint (see
-                // `remote_fail_safe_enabled`).
-                let message = format!(
-                    "Skyframe graph of the previous command discarded: {} has a remote cache, a \
-                     disk cache or remote execution configured (remote output invalidation is \
-                     not ported)",
-                    if remote {
-                        "this command"
-                    } else {
-                        "the previous command"
-                    }
-                );
-                debug(&message);
-                blaze_util::server_logger::info(
-                    "com.google.devtools.build.lib.skyframe.SequencedSkyframeExecutor",
-                    "sync",
-                    &message,
-                );
-                return None;
-            }
             if kept.signature != inputs.signature {
                 // PORT: Blaze-only, fail safe (see LoadingSignature).
                 debug("loading signature changed: graph discarded");
@@ -894,6 +855,19 @@ impl SkyframeIncrementalState {
             Self::reset_graph_bookkeeping(&mut inner);
             Self::note_new_graph(&mut inner, &inputs, command);
             if first_in_command && state.mode == KeepGraphMode::Keep {
+                // Java's syncPackageLoading runs its two tasks on a new graph too; there is
+                // nothing in it to invalidate (`note_new_graph` above took the locator and the
+                // deleted packages).
+                // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3048 SkyframeExecutor.syncPackageLoading
+                drop(blaze_util::profiler::Profiler::instance().profile(
+                    blaze_util::profiler::ProfilerTask::INFO,
+                    "preparePackageLoading",
+                ));
+                // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3059 SkyframeExecutor.syncPackageLoading
+                drop(blaze_util::profiler::Profiler::instance().profile(
+                    blaze_util::profiler::ProfilerTask::INFO,
+                    "setDeletedPackages",
+                ));
                 // Java's handleDiffs runs on every graph, also a new one: it evaluates the
                 // ignored subdirectories (new nodes) before it takes the diff awareness's view,
                 // and a first view is EVERYTHING_MODIFIED, so the missing-diff check stats the
@@ -901,11 +875,19 @@ impl SkyframeIncrementalState {
                 // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3775 SkyframeExecutor.handleDiffs
                 let fallback = builder.clone();
                 let evaluator = builder.build();
-                let evaluator =
-                    match Self::handle_diffs(state, &mut inner, command, evaluator, &inputs) {
-                        Some(evaluator) => evaluator,
-                        None => fallback.build(),
-                    };
+                // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:308 SequencedSkyframeExecutor.sync
+                let start_time = blaze_util::profiler::Profiler::nano_time_maybe();
+                let evaluator = Self::handle_diffs(state, &mut inner, command, evaluator, &inputs);
+                blaze_util::profiler::Profiler::instance().log_simple_task_start_stop(
+                    start_time,
+                    blaze_util::profiler::Profiler::nano_time_maybe(),
+                    blaze_util::profiler::ProfilerTask::INFO,
+                    "handleDiffs",
+                );
+                let evaluator = match evaluator {
+                    Some(evaluator) => evaluator,
+                    None => fallback.build(),
+                };
                 drop(inner);
                 Self::inject_environment_into_new_graph(&evaluator, &inputs);
                 return (evaluator, handle);
@@ -988,17 +970,16 @@ impl SkyframeIncrementalState {
     }
 
     /// Records what a new (empty) graph was built from.
-    fn note_new_graph(inner: &mut Inner, inputs: &SyncInputs<'_>, command: &IncrementalCommand) {
+    fn note_new_graph(inner: &mut Inner, inputs: &SyncInputs<'_>, _command: &IncrementalCommand) {
         inner.deleted_packages = inputs.deleted_packages.clone();
         inner.last_pkg_locator = Some(inputs.pkg_locator.read().clone());
         inner.previous_client_environment = inputs.client_env.keys().cloned().collect();
         inner.previous_repository_environment = inputs.repo_env.keys().cloned().collect();
         inner.last_analysis_discarded = false;
         inner.main_repo_mapping = None;
-        if inputs.executes {
-            // Nothing of an earlier build is in the new graph: no output to check.
-            inner.outputs_checked_command = Some(command.command_token);
-        }
+        // Java checks the outputs at execution start on a new graph too
+        // (`ExecutionTool.prepareForExecution` always calls `detectModifiedOutputFiles`); the
+        // check finds nothing there, but logs its line and its profile task.
         if inputs.top_level_build_options.is_some() {
             inner.last_top_level_build_options = inputs.top_level_build_options.clone();
         }
@@ -1097,6 +1078,11 @@ impl SkyframeIncrementalState {
         first_in_command: bool,
     ) -> Option<Evaluator> {
         if first_in_command {
+            // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3048 SkyframeExecutor.syncPackageLoading
+            let prepare_package_loading = blaze_util::profiler::Profiler::instance().profile(
+                blaze_util::profiler::ProfilerTask::INFO,
+                "preparePackageLoading",
+            );
             // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1733 SkyframeExecutor.preparePackageLoading
             evaluator.emitted_event_state().clear();
 
@@ -1109,6 +1095,12 @@ impl SkyframeIncrementalState {
                 Self::on_pkg_locator_change(&evaluator);
             }
 
+            drop(prepare_package_loading);
+            // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3059 SkyframeExecutor.syncPackageLoading
+            let set_deleted_packages = blaze_util::profiler::Profiler::instance().profile(
+                blaze_util::profiler::ProfilerTask::INFO,
+                "setDeletedPackages",
+            );
             // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:373 SequencedSkyframeExecutor.setDeletedPackages
             let newly_deleted_or_not_deleted_packages: HashSet<PackageIdentifier> = inner
                 .deleted_packages
@@ -1124,6 +1116,7 @@ impl SkyframeIncrementalState {
                 });
             }
             inner.deleted_packages = inputs.deleted_packages.clone();
+            drop(set_deleted_packages);
 
             // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3064 SkyframeExecutor.syncPackageLoading
             evaluator.invalidate_transient_errors();
@@ -1144,7 +1137,16 @@ impl SkyframeIncrementalState {
             }
 
             // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3774 SkyframeExecutor.handleDiffs
-            let evaluator = Self::handle_diffs(state, inner, command, evaluator, inputs)?;
+            // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:308 SequencedSkyframeExecutor.sync
+            let start_time = blaze_util::profiler::Profiler::nano_time_maybe();
+            let evaluator = Self::handle_diffs(state, inner, command, evaluator, inputs);
+            blaze_util::profiler::Profiler::instance().log_simple_task_start_stop(
+                start_time,
+                blaze_util::profiler::Profiler::nano_time_maybe(),
+                blaze_util::profiler::ProfilerTask::INFO,
+                "handleDiffs",
+            );
+            let evaluator = evaluator?;
 
             // handleClientEnvironmentChanges, handleRepositoryEnvironmentChanges.
             // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3874 SkyframeExecutor.handleClientEnvironmentChanges
@@ -1245,6 +1247,8 @@ impl SkyframeIncrementalState {
             } else {
                 modified_output_files.clone()
             };
+        // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:487 SequencedSkyframeExecutor.detectModifiedOutputFiles
+        let start_time = blaze_util::profiler::Profiler::nano_time_maybe();
         struct Receiver;
         impl blaze_sky_exec::output_checker::ModifiedOutputsReceiver for Receiver {
             // PORT: Java counts the files for its metrics (modifiedFiles, outputDirtyFiles);
@@ -1275,6 +1279,13 @@ impl SkyframeIncrementalState {
                 "Found {} modified files from last build",
                 MODIFIED_FILES.load(std::sync::atomic::Ordering::SeqCst)
             ),
+        );
+        // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:515 SequencedSkyframeExecutor.detectModifiedOutputFiles
+        blaze_util::profiler::Profiler::instance().log_simple_task_start_stop(
+            start_time,
+            blaze_util::profiler::Profiler::nano_time_maybe(),
+            blaze_util::profiler::ProfilerTask::INFO,
+            "detectModifiedOutputFiles",
         );
     }
 
@@ -1362,13 +1373,20 @@ impl SkyframeIncrementalState {
             }
         }
 
-        let evaluator = Self::handle_diffs_with_missing_diff_information(
-            state,
-            command,
-            evaluator,
-            inputs,
-            &path_entries_without_diff_information,
-        )?;
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3845 SkyframeExecutor.handleDiffs
+        let evaluator = {
+            let _c = blaze_util::profiler::Profiler::instance().profile(
+                blaze_util::profiler::ProfilerTask::INFO,
+                "handleDiffsWithMissingDiffInformation",
+            );
+            Self::handle_diffs_with_missing_diff_information(
+                state,
+                command,
+                evaluator,
+                inputs,
+                &path_entries_without_diff_information,
+            )
+        }?;
         for (_, processable_modified_file_set) in &path_entries_without_diff_information {
             diff_awareness
                 .manager
@@ -1624,13 +1642,20 @@ impl SkyframeIncrementalState {
             // invalidation have actually been invalidated, because checking those is a waste of
             // time.
             // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4098 SkyframeExecutor.applyInvalidation
+            // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4100 SkyframeExecutor.applyInvalidation
+            let apply_invalidation = blaze_util::profiler::Profiler::instance().profile(
+                blaze_util::profiler::ProfilerTask::INFO,
+                "applyInvalidation",
+            );
             let ctx = EvaluationContext {
                 keep_going: false,
                 parallelism: crate::skyframe_executor::DEFAULT_THREAD_COUNT,
                 event_handler: inputs.reporter.clone(),
                 ..EvaluationContext::default()
             };
-            if evaluator.evaluate(&[], &ctx).is_err() {
+            let applied = evaluator.evaluate(&[], &ctx);
+            drop(apply_invalidation);
+            if applied.is_err() {
                 // Interrupted: the graph is not known to be consistent with the file system.
                 debug("interrupted while applying invalidations: graph discarded");
                 return None;
@@ -1701,10 +1726,17 @@ impl SkyframeIncrementalState {
                     file_types_text
                 ),
             );
-            let batch_dirty_result = fsvc.get_dirty_keys(
-                &evaluator.get_done_values(),
-                &UnionDirtinessChecker::new(dirtiness_checkers),
-            );
+            // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4026 SkyframeExecutor.handleDiffsWithMissingDiffInformation
+            let batch_dirty_result = {
+                let _c = blaze_util::profiler::Profiler::instance().profile(
+                    blaze_util::profiler::ProfilerTask::INFO,
+                    "fsvc.getDirtyKeys",
+                );
+                fsvc.get_dirty_keys(
+                    &evaluator.get_done_values(),
+                    &UnionDirtinessChecker::new(dirtiness_checkers),
+                )
+            };
             if let Some(checker) = &external_dirtiness_checker {
                 let extra = external_files_helper.get_extra_keys_to_invalidate(
                     &checker.get_dirty_external_repos(),
@@ -1856,7 +1888,6 @@ impl SkyframeIncrementalState {
             _lease: blaze_util::build_arena::lease(),
             signature: handle.signature,
             command_token: handle.command.command_token,
-            remote: handle.remote,
         });
     }
 

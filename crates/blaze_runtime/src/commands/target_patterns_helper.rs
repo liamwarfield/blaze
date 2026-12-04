@@ -152,6 +152,9 @@ pub fn read_from_with(
         // ProjectFileSupport.getTargets(env.getRuntime().getProjectFileProvider(), options):
         // Bazel has no project file provider, so the targets are the residue.
         // Java: com/google/devtools/build/lib/runtime/ProjectFileSupport.java:100 ProjectFileSupport.getTargets
+        // Java: com/google/devtools/build/lib/runtime/commands/TargetPatternsHelper.java:79 TargetPatternsHelper.readFrom
+        let _closeable = blaze_util::profiler::Profiler::instance()
+            .profile_info("ProjectFileSupport.getTargets");
         targets = options.get_residue();
     }
     Ok(targets)

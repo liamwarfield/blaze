@@ -68,9 +68,17 @@ pub fn expand_target_patterns(
     }
 
     if env.values_missing() {
-        // PORT: skipped, Google-internal: `if (valuesMissing != env.valuesMissing())
-        // BugReport.logUnexpected("Some value from '%s' was missing, this should never happen",
-        // targetPatternKeys)` only writes a log line; Java returns null here in both cases.
+        // Java: com/google/devtools/build/lib/skyframe/TargetPatternUtil.java:79 TargetPatternUtil.expandTargetPatterns
+        if values_missing != env.values_missing() {
+            let keys: Vec<String> = target_pattern_keys
+                .iter()
+                .map(|k| format!("{k:?}"))
+                .collect();
+            blaze_util::bug_report::log_unexpected(&format!(
+                "Some value from '[{}]' was missing, this should never happen",
+                keys.join(", ")
+            ));
+        }
         return Ok(Ok(None));
     }
 

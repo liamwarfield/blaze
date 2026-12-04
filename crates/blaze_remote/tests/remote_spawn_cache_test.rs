@@ -25,9 +25,9 @@
 //! - The spawn's output is `random/file` (under the exec root) instead of Java's `/random/file`:
 //!   Java never lets the path reach the file system (the methods that would use it are stubbed),
 //!   while the real `downloadOutputs` requires every output to be under the exec root.
-//! - The path-mapped tests need a `PathMapper` other than `NOOP`, which blaze_exec does not have
-//!   (`PathMapper` is an enum with the single variant `Noop`), so the in-flight execution
-//!   de-duplication of `RemoteSpawnCache` cannot be reached.
+//! - The path-mapped tests stub `uploadOutputs` (to hold the in-flight execution open) and spy on
+//!   `waitForAndReuseOutputs` through the service's test seams
+//!   (`RemoteHooks::upload_outputs_answer`, `RemoteHooks::before_wait_for_and_reuse_outputs`).
 
 mod util;
 
@@ -431,6 +431,9 @@ struct Fixture {
     event_handler: Arc<StoredEventHandler>,
     remote_path_resolver: Arc<dyn RemotePathResolver>,
     remote_output_injector: Arc<RecordingRemoteOutputInjector>,
+    /// The stubs of the service's own methods for the next cache the fixture creates (the
+    /// `Mockito.doAnswer(...).when(remoteExecutionService)` of the path-mapped tests).
+    service_stubs: Mutex<RemoteHooks>,
 }
 
 impl Fixture {
@@ -509,6 +512,7 @@ impl Fixture {
             event_handler,
             remote_path_resolver,
             remote_output_injector: Arc::new(RecordingRemoteOutputInjector::default()),
+            service_stubs: Mutex::new(RemoteHooks::new()),
         };
         fixture.successful_result = fixture.create_successful_result(&*fixture.simple_spawn);
         fixture
@@ -591,7 +595,7 @@ impl Fixture {
             remote_output_injector: Some(
                 self.remote_output_injector.clone() as Arc<dyn RemoteOutputInjector>
             ),
-            ..RemoteHooks::new()
+            ..self.service_stubs.lock().clone()
         });
         RemoteSpawnCache::new(
             options,
@@ -1157,68 +1161,526 @@ fn test_download_minimal_io_error() {
     );
 }
 
+/// The path mapper of `simplePathMappedSpawn`: `execPath.subFragment(0, 1).getRelative("cfg")
+/// .getRelative(execPath.subFragment(2))`.
+struct CfgPathMapper;
+
+impl blaze_actions::actions::path_mapper::PathMapper for CfgPathMapper {
+    fn map(&self, exec_path: &PathFragment) -> PathFragment {
+        exec_path
+            .sub_fragment(0, 1)
+            .get_relative_str("cfg")
+            .get_relative(&exec_path.sub_fragment(2, exec_path.segment_count()))
+    }
+}
+
+// Java: RemoteSpawnCacheTest.simplePathMappedSpawn
+fn simple_path_mapped_spawn(config_segment: &str) -> Arc<SimpleSpawn> {
+    simple_path_mapped_spawn_with_owner(
+        config_segment,
+        fake_owner("Mnemonic", "Progress Message", "//dummy:label"),
+    )
+}
+
+// Java: RemoteSpawnCacheTest.simplePathMappedSpawn
+fn simple_path_mapped_spawn_with_owner(
+    config_segment: &str,
+    owner: Arc<FakeOwner>,
+) -> Arc<SimpleSpawn> {
+    let input_path = |segment: &str| format!("bazel-bin/{segment}/bin/input");
+    let output_path = |segment: &str| format!("bazel-bin/{segment}/bin/output");
+    let mut inputs = NestedSetBuilder::stable_order();
+    inputs.add(ActionInputRef::new(BasicActionInput::from_path(
+        &input_path(config_segment),
+    )));
+    Arc::new(SimpleSpawn::new(
+        owner,
+        vec!["cp".to_string(), input_path("cfg"), output_path("cfg")],
+        IndexMap::from([("VARIABLE".to_string(), "value".to_string())]),
+        IndexMap::from([(
+            execution_requirements::SUPPORTS_PATH_MAPPING.to_string(),
+            String::new(),
+        )]),
+        inputs.build(),
+        /* tools= */ NestedSetBuilder::stable_order().build(),
+        vec![ActionInputRef::new(BasicActionInput::from_path(
+            &output_path(config_segment),
+        ))],
+        /* mandatory_outputs= */ None,
+        Arc::new(ResourceSet::zero()),
+        blaze_exec::actions::PathMapper::of(Arc::new(CfgPathMapper)),
+    ))
+}
+
+/// A spawn with its own `FakeActionInputFileCache` holding its input (`"xyz"`) and its
+/// `SpawnExecutionContext` (`createSpawnExecutionContext(spawn, execRoot, fakeFileCache,
+/// outErr)`).
+fn path_mapped_spawn_and_policy(
+    f: &Fixture,
+    spawn: Arc<SimpleSpawn>,
+) -> (Arc<SimpleSpawn>, TestSpawnExecutionContext) {
+    let fake_file_cache = Arc::new(FakeActionInputFileCache::new(f.exec_root.clone()));
+    fake_file_cache
+        .create_scratch_input(spawn.get_input_files().get_singleton(), "xyz")
+        .unwrap();
+    let policy = create_spawn_execution_context(
+        spawn.clone(),
+        &f.exec_root,
+        fake_file_cache,
+        f.out_err.clone(),
+    );
+    (spawn, policy)
+}
+
+/// `Mockito.doAnswer(invocation -> { onUploadComplete.set(invocation.getArgument(2)); return
+/// null; }).when(remoteExecutionService).uploadOutputs(any(), any(), any(), any())`: a very slow
+/// upload, so that a second spawn is deduplicated rather than a cache hit.
+fn stub_slow_upload(f: &Fixture) -> Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>> {
+    let on_upload_complete: Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>> =
+        Arc::new(Mutex::new(None));
+    let slot = on_upload_complete.clone();
+    f.service_stubs.lock().upload_outputs_answer = Some(Arc::new(move |callback| {
+        *slot.lock() = Some(callback);
+    }));
+    on_upload_complete
+}
+
+/// `onUploadComplete.get().run()`.
+fn run_on_upload_complete(on_upload_complete: &Mutex<Option<Box<dyn FnOnce() + Send>>>) {
+    let callback = on_upload_complete
+        .lock()
+        .take()
+        .expect("NullPointerException: onUploadComplete");
+    callback();
+}
+
+/// `new SpawnResult.Builder().setExitCode(1).setStatus(Status.NON_ZERO_EXIT).setFailureDetail(
+/// "test spawn failed", NON_ZERO_EXIT).setRunnerName("test").build()`.
+fn failed_spawn_result() -> SpawnResult {
+    SpawnResultBuilder::new()
+        .set_exit_code(1)
+        .set_status(Status::NonZeroExit)
+        .set_failure_detail(FailureDetail {
+            message: "test spawn failed".to_string(),
+            category: Some(failure_detail::Category::Spawn(failure_details::Spawn {
+                code: failure_details::spawn::Code::NonZeroExit as i32,
+                ..Default::default()
+            })),
+        })
+        .set_runner_name("test")
+        .build()
+}
+
+// Java: RemoteSpawnCacheTest.pathMappedActionIsDeduplicated
+fn path_mapped_action_is_deduplicated_with(rewound: bool) {
+    // arrange
+    let f = Fixture::new();
+    let on_upload_complete = stub_slow_upload(&f);
+    let cache = f.create_remote_spawn_cache();
+
+    let (first_spawn, first_policy) =
+        path_mapped_spawn_and_policy(&f, simple_path_mapped_spawn("k8-fastbuild"));
+    let (second_spawn, second_policy) =
+        path_mapped_spawn_and_policy(&f, simple_path_mapped_spawn("k8-opt"));
+
+    // when(wasRewound.test(firstSpawn/secondSpawn.getResourceOwner())).thenReturn(rewound)
+    cache
+        .get_remote_execution_service()
+        .set_was_rewound(Arc::new(move |_| rewound));
+
+    // act
+    {
+        let first_cache_handle = cache.lookup(&*first_spawn, &first_policy).unwrap();
+        blaze_repo_fetch::fs_utils::write_content(
+            &f.get_path("/exec/root/bazel-bin/k8-fastbuild/bin/output"),
+            b"hello",
+        )
+        .unwrap();
+        first_cache_handle
+            .store(&successful_spawn_result())
+            .unwrap();
+        first_cache_handle.close();
+    }
+    let second_cache_handle = cache.lookup(&*second_spawn, &second_policy).unwrap();
+
+    // assert
+    assert!(second_cache_handle.has_result());
+    assert_eq!(
+        second_cache_handle.get_result().get_runner_name(),
+        "deduplicated"
+    );
+    assert_eq!(
+        std::fs::read_to_string(
+            f.get_path("/exec/root/bazel-bin/k8-opt/bin/output")
+                .get_path_string()
+        )
+        .unwrap(),
+        "hello"
+    );
+    assert!(!second_cache_handle.will_store());
+    run_on_upload_complete(&on_upload_complete);
+    assert_eq!(cache.get_in_flight_executions_size(), 0);
+    if rewound {
+        // verify(combinedCache, never()).downloadActionResult(any(), any(), anyBoolean(), any())
+        assert!(
+            f.remote_cache_client
+                .download_action_result_calls()
+                .is_empty()
+        );
+    }
+}
+
+// Java: com/google/devtools/build/lib/remote/RemoteSpawnCacheTest.java:824 RemoteSpawnCacheTest.pathMappedActionIsDeduplicated
 #[test]
-#[ignore = "needs a non-NOOP PathMapper (blaze_exec's PathMapper has only NOOP)"]
 fn path_mapped_action_is_deduplicated() {
-    blaze_util::unported!("SimpleSpawn with a path mapper (PathMapper other than NOOP)");
+    path_mapped_action_is_deduplicated_with(/* rewound= */ false);
 }
 
+// Java: com/google/devtools/build/lib/remote/RemoteSpawnCacheTest.java:829 RemoteSpawnCacheTest.rewoundPathMappedActionIsDeduplicated
 #[test]
-#[ignore = "needs a non-NOOP PathMapper (blaze_exec's PathMapper has only NOOP) and action rewinding"]
 fn rewound_path_mapped_action_is_deduplicated() {
-    blaze_util::unported!(
-        "SimpleSpawn with a path mapper (PathMapper other than NOOP), RemoteExecutionService wasRewound"
-    );
+    path_mapped_action_is_deduplicated_with(/* rewound= */ true);
 }
 
+// Java: com/google/devtools/build/lib/remote/RemoteSpawnCacheTest.java:895 RemoteSpawnCacheTest.pathMappedActionIsDeduplicatedWithSpawnOutputModification
 #[test]
-#[ignore = "needs a non-NOOP PathMapper (blaze_exec's PathMapper has only NOOP)"]
 fn path_mapped_action_is_deduplicated_with_spawn_output_modification() {
-    blaze_util::unported!("SimpleSpawn with a path mapper (PathMapper other than NOOP)");
-}
+    use std::sync::mpsc;
+    // arrange
+    let f = Fixture::new();
+    // CountDownLatch(1) x3, as channels.
+    let (entered_wait_tx, entered_wait_rx) = mpsc::channel::<()>();
+    let (complete_wait_tx, complete_wait_rx) = mpsc::channel::<()>();
+    let (entered_upload_tx, entered_upload_rx) = mpsc::channel::<()>();
+    let complete_wait_rx = Arc::new(Mutex::new(complete_wait_rx));
+    let entered_wait_tx = Mutex::new(entered_wait_tx);
+    let entered_upload_tx = Mutex::new(entered_upload_tx);
+    // Set<Spawn> spawnsThatWaitedForOutputReuse (by identity).
+    let spawns_that_waited: Arc<Mutex<Vec<usize>>> = Arc::new(Mutex::new(Vec::new()));
+    {
+        let spawns_that_waited = spawns_that_waited.clone();
+        let complete_wait_rx = complete_wait_rx.clone();
+        f.service_stubs.lock().before_wait_for_and_reuse_outputs =
+            Some(Arc::new(move |spawn: &dyn Spawn| {
+                spawns_that_waited
+                    .lock()
+                    .push(spawn as *const dyn Spawn as *const () as usize);
+                let _ = entered_wait_tx.lock().send(());
+                let _ = complete_wait_rx.lock().recv();
+            }));
+    }
+    let on_upload_complete: Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>> =
+        Arc::new(Mutex::new(None));
+    {
+        let slot = on_upload_complete.clone();
+        f.service_stubs.lock().upload_outputs_answer = Some(Arc::new(move |callback| {
+            let _ = entered_upload_tx.lock().send(());
+            *slot.lock() = Some(callback);
+        }));
+    }
+    let cache = f.create_remote_spawn_cache();
 
-#[test]
-#[ignore = "needs a non-NOOP PathMapper (blaze_exec's PathMapper has only NOOP)"]
-fn path_mapped_action_with_in_memory_output_is_deduplicated() {
-    blaze_util::unported!("SimpleSpawn with a path mapper (PathMapper other than NOOP)");
-}
-
-#[test]
-#[ignore = "needs a non-NOOP PathMapper (blaze_exec's PathMapper has only NOOP)"]
-fn deduplicated_action_with_non_zero_exit_code_is_a_cache_miss() {
-    blaze_util::unported!("SimpleSpawn with a path mapper (PathMapper other than NOOP)");
-}
-
-#[test]
-#[ignore = "needs a non-NOOP PathMapper (blaze_exec's PathMapper has only NOOP)"]
-fn deduplicated_action_with_missing_output_is_a_cache_miss() {
-    blaze_util::unported!("SimpleSpawn with a path mapper (PathMapper other than NOOP)");
-}
-
-#[test]
-#[ignore = "needs a non-NOOP PathMapper (blaze_exec's PathMapper has only NOOP)"]
-fn path_mapped_action_with_cache_hit_removes_in_flight_execution() {
-    blaze_util::unported!("SimpleSpawn with a path mapper (PathMapper other than NOOP)");
-}
-
-#[test]
-#[ignore = "needs a non-NOOP PathMapper (blaze_exec's PathMapper has only NOOP)"]
-fn path_mapped_action_not_uploaded_removes_in_flight_execution() {
-    blaze_util::unported!("SimpleSpawn with a path mapper (PathMapper other than NOOP)");
-}
-
-#[test]
-#[ignore = "needs a non-NOOP PathMapper (blaze_exec's PathMapper has only NOOP)"]
-fn path_mapped_action_with_cache_io_exception_removes_in_flight_execution() {
-    blaze_util::unported!("SimpleSpawn with a path mapper (PathMapper other than NOOP)");
-}
-
-#[test]
-#[ignore = "needs a non-NOOP PathMapper (blaze_exec's PathMapper has only NOOP) and CredentialHelperException (lib/authandtls/credentialhelper is not ported)"]
-fn path_mapped_action_with_cache_credential_helper_exception_removes_in_flight_execution() {
-    blaze_util::unported!(
-        "SimpleSpawn with a path mapper (PathMapper other than NOOP), CredentialHelperException"
+    // new FakeOwner(...) { mayModifySpawnOutputsAfterExecution() { return true; } }
+    let mut first_execution_owner = FakeOwner::new(
+        "Mnemonic",
+        Some("Progress Message"),
+        Some(Label::parse_canonical_unchecked("//dummy:label")),
     );
+    first_execution_owner.may_modify_spawn_outputs_after_execution = true;
+    let (first_spawn, first_policy) = path_mapped_spawn_and_policy(
+        &f,
+        simple_path_mapped_spawn_with_owner("k8-fastbuild", Arc::new(first_execution_owner)),
+    );
+    let (second_spawn, second_policy) =
+        path_mapped_spawn_and_policy(&f, simple_path_mapped_spawn("k8-opt"));
+
+    // act
+    // Simulate the first spawn writing to the output, but delay its completion.
+    let first_cache_handle = cache.lookup(&*first_spawn, &first_policy).unwrap();
+    let first_output = f.get_path("/exec/root/bazel-bin/k8-fastbuild/bin/output");
+    blaze_repo_fetch::fs_utils::write_content(&first_output, b"hello").unwrap();
+
+    std::thread::scope(|scope| {
+        // Start the second spawn and wait for it to deduplicate against the first one.
+        let lookup_second_spawn =
+            scope.spawn(|| cache.lookup(&*second_spawn, &second_policy).unwrap());
+        entered_wait_rx.recv().unwrap();
+
+        // Complete the first spawn and immediately corrupt its outputs.
+        let first_output = &first_output;
+        let complete_first_spawn = scope.spawn(move || {
+            first_cache_handle
+                .store(&successful_spawn_result())
+                .unwrap();
+            blaze_repo_fetch::fs_utils::write_content(&first_output, b"corrupted").unwrap();
+        });
+        // Make it more likely to detect races by waiting for the first spawn to (fake) upload
+        // its outputs.
+        entered_upload_rx.recv().unwrap();
+
+        // Let the second spawn complete its output reuse.
+        complete_wait_tx.send(()).unwrap();
+        let second_cache_handle = lookup_second_spawn.join().unwrap();
+        complete_first_spawn.join().unwrap();
+
+        // assert
+        assert_eq!(
+            *spawns_that_waited.lock(),
+            vec![&*second_spawn as *const SimpleSpawn as *const () as usize]
+        );
+        assert!(second_cache_handle.has_result());
+        assert_eq!(
+            second_cache_handle.get_result().get_runner_name(),
+            "deduplicated"
+        );
+        assert_eq!(
+            std::fs::read_to_string(
+                f.get_path("/exec/root/bazel-bin/k8-opt/bin/output")
+                    .get_path_string()
+            )
+            .unwrap(),
+            "hello"
+        );
+        assert!(!second_cache_handle.will_store());
+    });
+    run_on_upload_complete(&on_upload_complete);
+    assert_eq!(cache.get_in_flight_executions_size(), 0);
+}
+
+// Java: com/google/devtools/build/lib/remote/RemoteSpawnCacheTest.java:1011 RemoteSpawnCacheTest.pathMappedActionWithInMemoryOutputIsDeduplicated
+#[test]
+fn path_mapped_action_with_in_memory_output_is_deduplicated() {
+    // arrange
+    let f = Fixture::new();
+    let on_upload_complete = stub_slow_upload(&f);
+    let cache = f.create_remote_spawn_cache();
+
+    let (first_spawn, first_policy) =
+        path_mapped_spawn_and_policy(&f, simple_path_mapped_spawn("k8-fastbuild"));
+    let (second_spawn, second_policy) =
+        path_mapped_spawn_and_policy(&f, simple_path_mapped_spawn("k8-opt"));
+
+    // act
+    {
+        let first_cache_handle = cache.lookup(&*first_spawn, &first_policy).unwrap();
+        let mut result = SpawnResultBuilder::new();
+        result
+            .set_exit_code(0)
+            .set_status(Status::Success)
+            .set_runner_name("test")
+            .set_in_memory_output(
+                first_spawn.get_output_files()[0].clone(),
+                b"in-memory".to_vec(),
+            );
+        first_cache_handle.store(&result.build()).unwrap();
+        first_cache_handle.close();
+    }
+    let second_cache_handle = cache.lookup(&*second_spawn, &second_policy).unwrap();
+
+    // assert
+    let in_memory_output = second_spawn.get_output_files()[0].clone();
+    assert!(second_cache_handle.has_result());
+    assert_eq!(
+        second_cache_handle.get_result().get_runner_name(),
+        "deduplicated"
+    );
+    assert_eq!(
+        second_cache_handle
+            .get_result()
+            .get_in_memory_output(&in_memory_output),
+        Some(&b"in-memory"[..])
+    );
+    assert!(
+        !f.exec_root
+            .get_relative(in_memory_output.get_exec_path())
+            .exists()
+    );
+    assert!(!second_cache_handle.will_store());
+    run_on_upload_complete(&on_upload_complete);
+    assert_eq!(cache.get_in_flight_executions_size(), 0);
+}
+
+// Java: com/google/devtools/build/lib/remote/RemoteSpawnCacheTest.java:1067 RemoteSpawnCacheTest.deduplicatedActionWithNonZeroExitCodeIsACacheMiss
+#[test]
+fn deduplicated_action_with_non_zero_exit_code_is_a_cache_miss() {
+    // arrange
+    let f = Fixture::new();
+    // `Mockito.verify(remoteExecutionService, never()).uploadOutputs(any(), any(), any(),
+    // any())`: the stub counts the calls (the real method is not reached).
+    let upload_outputs_calls = Arc::new(AtomicI32::new(0));
+    {
+        let calls = upload_outputs_calls.clone();
+        f.service_stubs.lock().upload_outputs_answer = Some(Arc::new(move |_| {
+            calls.fetch_add(1, Ordering::SeqCst);
+        }));
+    }
+    let cache = f.create_remote_spawn_cache();
+
+    let (first_spawn, first_policy) =
+        path_mapped_spawn_and_policy(&f, simple_path_mapped_spawn("k8-fastbuild"));
+    let (second_spawn, second_policy) =
+        path_mapped_spawn_and_policy(&f, simple_path_mapped_spawn("k8-opt"));
+
+    // act
+    {
+        let first_cache_handle = cache.lookup(&*first_spawn, &first_policy).unwrap();
+        blaze_repo_fetch::fs_utils::write_content(
+            &f.get_path("/exec/root/bazel-bin/k8-fastbuild/bin/output"),
+            b"hello",
+        )
+        .unwrap();
+        first_cache_handle.store(&failed_spawn_result()).unwrap();
+        first_cache_handle.close();
+    }
+    assert_eq!(upload_outputs_calls.load(Ordering::SeqCst), 0);
+    let second_cache_handle = cache.lookup(&*second_spawn, &second_policy).unwrap();
+
+    // assert
+    assert!(!second_cache_handle.has_result());
+    assert!(second_cache_handle.will_store());
+    second_cache_handle.close();
+    assert_eq!(cache.get_in_flight_executions_size(), 0);
+}
+
+// Java: com/google/devtools/build/lib/remote/RemoteSpawnCacheTest.java:1115 RemoteSpawnCacheTest.deduplicatedActionWithMissingOutputIsACacheMiss
+#[test]
+fn deduplicated_action_with_missing_output_is_a_cache_miss() {
+    // arrange
+    let f = Fixture::new();
+    let on_upload_complete = stub_slow_upload(&f);
+    let cache = f.create_remote_spawn_cache();
+
+    let (first_spawn, first_policy) =
+        path_mapped_spawn_and_policy(&f, simple_path_mapped_spawn("k8-fastbuild"));
+    let (second_spawn, second_policy) =
+        path_mapped_spawn_and_policy(&f, simple_path_mapped_spawn("k8-opt"));
+
+    // act
+    {
+        let first_cache_handle = cache.lookup(&*first_spawn, &first_policy).unwrap();
+        // Do not create the output.
+        first_cache_handle
+            .store(&successful_spawn_result())
+            .unwrap();
+        first_cache_handle.close();
+    }
+    let second_cache_handle = cache.lookup(&*second_spawn, &second_policy).unwrap();
+
+    // assert
+    assert!(!second_cache_handle.has_result());
+    assert!(second_cache_handle.will_store());
+    run_on_upload_complete(&on_upload_complete);
+    assert_eq!(cache.get_in_flight_executions_size(), 0);
+}
+
+// Java: com/google/devtools/build/lib/remote/RemoteSpawnCacheTest.java:1165 RemoteSpawnCacheTest.pathMappedActionWithCacheHitRemovesInFlightExecution
+#[test]
+fn path_mapped_action_with_cache_hit_removes_in_flight_execution() {
+    // arrange
+    let f = Fixture::new();
+    let cache = f.create_remote_spawn_cache();
+    let (spawn, policy) =
+        path_mapped_spawn_and_policy(&f, simple_path_mapped_spawn("k8-fastbuild"));
+    // doReturn(RemoteActionResult.createFromCache(CachedActionResult.remote(
+    // createSuccessfulResult(spawn)))).when(service).lookupCache(any()); downloadOutputs
+    // answering null is the real method injecting the output (no in-memory output).
+    let successful_result = f.create_successful_result(&*spawn);
+    f.remote_cache_client
+        .when_download_action_result(move || Ok(Some(successful_result.clone())));
+
+    // act
+    {
+        let cache_handle = cache.lookup(&*spawn, &policy).unwrap();
+        blaze_util::check_state!(cache_handle.has_result());
+        cache_handle.close();
+    }
+
+    // assert
+    assert_eq!(cache.get_in_flight_executions_size(), 0);
+}
+
+// Java: com/google/devtools/build/lib/remote/RemoteSpawnCacheTest.java:1193 RemoteSpawnCacheTest.pathMappedActionNotUploadedRemovesInFlightExecution
+#[test]
+fn path_mapped_action_not_uploaded_removes_in_flight_execution() {
+    // arrange
+    let f = Fixture::new();
+    let cache = f.create_remote_spawn_cache();
+    let (spawn, policy) =
+        path_mapped_spawn_and_policy(&f, simple_path_mapped_spawn("k8-fastbuild"));
+
+    // act
+    {
+        let cache_handle = cache.lookup(&*spawn, &policy).unwrap();
+        cache_handle.store(&failed_spawn_result()).unwrap();
+        cache_handle.close();
+    }
+
+    // assert
+    assert_eq!(cache.get_in_flight_executions_size(), 0);
+}
+
+// Java: com/google/devtools/build/lib/remote/RemoteSpawnCacheTest.java:1230 RemoteSpawnCacheTest.pathMappedActionWithCacheIoExceptionRemovesInFlightExecution
+#[test]
+fn path_mapped_action_with_cache_io_exception_removes_in_flight_execution() {
+    // arrange
+    let f = Fixture::new();
+    let cache = f.create_remote_spawn_cache();
+    let (spawn, policy) =
+        path_mapped_spawn_and_policy(&f, simple_path_mapped_spawn("k8-fastbuild"));
+    // lookupCache: ActionResult.getDefaultInstance() (an exit code of 0, no outputs);
+    // doThrow(new IOException()).when(service).downloadOutputs(any(), any()): the action result
+    // gets an output so that the real downloadOutputs reaches the injector, which fails.
+    let mut result = f.create_successful_result(&*spawn);
+    result.output_files.truncate(1);
+    f.remote_cache_client
+        .when_download_action_result(move || Ok(Some(result.clone())));
+    f.remote_output_injector
+        .fail_with(|| io::Error::other("java.io.IOException"));
+
+    // act
+    {
+        let cache_handle = cache.lookup(&*spawn, &policy).unwrap();
+        blaze_util::check_state!(!cache_handle.has_result());
+        cache_handle.close();
+    }
+
+    // assert
+    assert_eq!(cache.get_in_flight_executions_size(), 0);
+}
+
+// Java: com/google/devtools/build/lib/remote/RemoteSpawnCacheTest.java:1258 RemoteSpawnCacheTest.pathMappedActionWithCacheCredentialHelperExceptionRemovesInFlightExecution
+#[test]
+fn path_mapped_action_with_cache_credential_helper_exception_removes_in_flight_execution() {
+    // arrange
+    let f = Fixture::new();
+    let cache = f.create_remote_spawn_cache();
+    let (spawn, policy) =
+        path_mapped_spawn_and_policy(&f, simple_path_mapped_spawn("k8-fastbuild"));
+    let successful_result = f.create_successful_result(&*spawn);
+    f.remote_cache_client
+        .when_download_action_result(move || Ok(Some(successful_result.clone())));
+    // doThrow(new CredentialHelperException("credential helper failed"))
+    //     .when(service).downloadOutputs(any(), any())
+    f.remote_output_injector.fail_with(|| {
+        io::Error::other(
+            blaze_repo_fetch::authandtls::credentialhelper::credential_helper_exception(
+                "credential helper failed",
+            ),
+        )
+    });
+
+    // act
+    let error = cache.lookup(&*spawn, &policy).err();
+    assert!(
+        matches!(
+            error,
+            Some(blaze_exec::exec::action_execution_context::SpawnCacheError::Exec(_))
+        ),
+        "assertThrows(ExecException.class, ...)"
+    );
+
+    // assert
+    assert_eq!(cache.get_in_flight_executions_size(), 0);
 }
 
 #[test]

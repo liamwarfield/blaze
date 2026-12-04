@@ -41,7 +41,7 @@ pub fn resolve_actual(
             rule.get_label(),
             match other {
                 StarlarkOptionValue::Bool(_) => "bool",
-                StarlarkOptionValue::Int(_) => "int",
+                StarlarkOptionValue::Int(_) | StarlarkOptionValue::BigInt(_) => "int",
                 StarlarkOptionValue::Str(_) => "string",
                 StarlarkOptionValue::List(_) => "list",
                 StarlarkOptionValue::Label(_) => "Label",

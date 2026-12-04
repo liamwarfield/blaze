@@ -582,6 +582,7 @@ pub fn starlark_option_to_java(v: &StarlarkOptionValue) -> JavaObject {
     match v {
         StarlarkOptionValue::Bool(b) => JavaObject::Bool(*b),
         StarlarkOptionValue::Int(i) => JavaObject::Int(*i),
+        StarlarkOptionValue::BigInt(i) => JavaObject::BigInt(i.clone()),
         StarlarkOptionValue::Str(s) => JavaObject::Str(s.clone()),
         StarlarkOptionValue::Label(l) => JavaObject::Label(l.clone()),
         StarlarkOptionValue::FeatureFlag(v) => blaze_util::unported!(
@@ -626,6 +627,7 @@ fn java_to_starlark_option(v: &JavaObject) -> Result<StarlarkOptionValue, Valida
     Ok(match v {
         JavaObject::Bool(b) => StarlarkOptionValue::Bool(*b),
         JavaObject::Int(i) => StarlarkOptionValue::Int(*i),
+        JavaObject::BigInt(i) => StarlarkOptionValue::BigInt(i.clone()),
         JavaObject::Str(s) => StarlarkOptionValue::Str(s.clone()),
         JavaObject::Label(l) => StarlarkOptionValue::Label(l.clone()),
         JavaObject::List(l) | JavaObject::StarlarkList(l) => StarlarkOptionValue::starlark_list(
@@ -748,6 +750,18 @@ fn apply_transition(
 
             // Convert NoneType to null; StarlarkInt to Integer; lists and maps to Java-native.
             let option_value = option_value.clone();
+            // `starlarkInt.toIntUnchecked()`, outside the conversion's try: a value that is not a
+            // signed 32-bit int throws an IllegalArgumentException that nothing catches.
+            // Java: net/starlark/java/eval/StarlarkInt.java:392 StarlarkInt.toIntUnchecked
+            match &option_value {
+                JavaObject::Int(i) if i32::try_from(*i).is_err() => {
+                    panic!("IllegalArgumentException: not a signed 32-bit value")
+                }
+                JavaObject::BigInt(_) => {
+                    panic!("IllegalArgumentException: not a signed 32-bit value")
+                }
+                _ => {}
+            }
             let converted_value: Option<OptionValue>;
             let field = def.field_info();
             let parse_err = |e: OptionsParsingException| {
@@ -911,28 +925,34 @@ fn map_option_value(
     entries: &[(JavaObject, JavaObject)],
 ) -> OptionValue {
     use blaze_optdefs::common::test_timeout::TestTimeoutMap;
-    use blaze_optdefs::fragment::converters::LabelMap;
+    use blaze_optdefs::fragment::converters::{
+        ErasedJavaObject, LabelMap, LabelMapKey, LabelMapValue,
+    };
     if field.rust_type_name == std::any::type_name::<LabelMap>() {
-        // `JavaOptions.bytecodeOptimizers`: `Map<String, Label>`.
-        let mut map: Vec<(String, Option<Label>)> = Vec::with_capacity(entries.len());
+        // `JavaOptions.bytecodeOptimizers`: `Map<String, Label>`. Java stores the dict as it is
+        // (the generic type is erased: `def.getType().isInstance` checks only `Map`), and a value
+        // of another class fails where it is cast to `Label` (oracle, a split transition setting
+        // bytecode_optimizers to {"Opt": "//mt:leaf"}: exit 37, the ClassCastException in
+        // JavaConfiguration.<init>).
+        let mut map: Vec<(LabelMapKey, LabelMapValue)> = Vec::with_capacity(entries.len());
         for (k, v) in entries {
-            match (k, v) {
-                (JavaObject::Str(k), JavaObject::Label(l)) => {
-                    map.push((k.clone(), Some(l.clone())))
-                }
-                // Java stores the dict as it is (heap pollution: `def.getType().isInstance`), and the
-                // command crashes when the configuration's JavaConfiguration reads it (oracle, a
-                // split transition setting bytecode_optimizers to {"Opt": "//mt:leaf"}: exit 37,
-                // "ClassCastException: class java.lang.String cannot be cast to class
-                // com.google.devtools.build.lib.cmdline.Label", JavaConfiguration.<init>). Blaze
-                // fails at the same command, here.
-                _ => blaze_util::unported!(
-                    "FunctionTransitionUtil.applyTransition",
-                    "a dict entry that is not String=Label for a Map<String, Label> option: Java \
-                     stores it by heap pollution and crashes with a ClassCastException when \
-                     JavaConfiguration reads it (exit 37)"
-                ),
-            }
+            // A key of another class is kept too; Java fails where it is cast to `String`
+            // (JavaConfiguration.java:142; oracle {1: Label("//mt2:leaf")}).
+            let key = match k {
+                JavaObject::Str(k) => LabelMapKey::String(k.clone()),
+                other => LabelMapKey::Erased(ErasedJavaObject {
+                    java_class: crate::starlark_transition::java_class_name(other),
+                    java_to_string: other.java_to_string(),
+                }),
+            };
+            let value = match v {
+                JavaObject::Label(l) => LabelMapValue::Label(Some(l.clone())),
+                other => LabelMapValue::Erased(ErasedJavaObject {
+                    java_class: crate::starlark_transition::java_class_name(other),
+                    java_to_string: other.java_to_string(),
+                }),
+            };
+            map.push((key, value));
         }
         return OptionValue::new(LabelMap(map));
     }

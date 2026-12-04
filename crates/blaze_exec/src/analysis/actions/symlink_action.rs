@@ -338,15 +338,13 @@ impl ExecutableAction for SymlinkAction {
             ));
         }
 
-        if self.is_fileset() {
-            // Forward the Fileset metadata to the output artifact of this symlink.
-            blaze_util::unported!(
-                "SymlinkAction.execute (Fileset)",
-                "ActionExecutionContext.setRichArtifactData(FilesetOutputTree.forward(...))"
-            );
-        } else {
-            maybe_inject_metadata(self, ctx);
-        }
+        // PORT: Java forwards the Fileset metadata to the output when isFileset() and injects the
+        // metadata otherwise; the Fileset branch is dead at the pin (decisions.md 2026-12-04
+        // 01:36, fileset sites): a fileset artifact comes only from RuleContext.java:668 for
+        // an output of kind FILESET, which only RuleClass.Builder.setOutputFileKind sets, and
+        // nothing in the source at the pin calls it (packages/OutputFile.java:123: "only
+        // supported for a non-open-sourced fileset rule").
+        maybe_inject_metadata(self, ctx);
         Ok(ActionResult::empty())
     }
 }

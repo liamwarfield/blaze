@@ -763,6 +763,14 @@ impl<'v> Value<'v> {
         self.invoke(&params, eval)
     }
 
+    /// BLAZE PATCH 0096: Java's argument processor for a call of this value
+    /// (`StarlarkValue::java_argument_processor`).
+    pub fn java_argument_processor( // BLAZE PATCH 0096
+        self, // BLAZE PATCH 0096
+    ) -> Option<crate::values::function::JavaArgumentProcessor<'v>> { // BLAZE PATCH 0096
+        self.get_ref().java_argument_processor(self) // BLAZE PATCH 0096
+    } // BLAZE PATCH 0096
+
     /// BLAZE PATCH 0092: Java's `Starlark.getStarlarkCallable` accepts this value: its type
     /// implements `invoke` and the value is one it serves (`StarlarkValue::java_is_callable`).
     pub fn java_is_callable(self) -> bool { // BLAZE PATCH 0092

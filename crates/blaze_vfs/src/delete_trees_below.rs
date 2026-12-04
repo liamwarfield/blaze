@@ -13,26 +13,28 @@ use std::os::unix::ffi::OsStrExt;
 
 use crate::unix_file_system::posix_error;
 
-/// The `__LINE__` of each `POST_DELETE_TREES_BELOW_EXCEPTION` at the pin.
+/// The `__LINE__` of each `POST_DELETE_TREES_BELOW_EXCEPTION` at the pin, as compiled into the
+/// oracle's `libunix_jni.so` (`scripts/unix-jni-lines/run`): each call spans two source lines and
+/// the compiler records the line where the statement ends (the second).
 mod line {
-    // Java: (native) src/main/native/unix_jni.cc:763 ForceOpendir
-    pub const FORCE_OPENDIR_FCHMOD: u32 = 763;
-    // Java: (native) src/main/native/unix_jni.cc:773 ForceOpendir
-    pub const FORCE_OPENDIR_FCHMODAT: u32 = 773;
-    // Java: (native) src/main/native/unix_jni.cc:781 ForceOpendir
-    pub const FORCE_OPENDIR_OPENDIR: u32 = 781;
-    // Java: (native) src/main/native/unix_jni.cc:791 ForceOpendir
-    pub const FORCE_OPENDIR_FDOPENDIR: u32 = 791;
-    // Java: (native) src/main/native/unix_jni.cc:828 ForceDelete
-    pub const FORCE_DELETE_FCHMOD: u32 = 828;
-    // Java: (native) src/main/native/unix_jni.cc:837 ForceDelete
-    pub const FORCE_DELETE_UNLINKAT: u32 = 837;
-    // Java: (native) src/main/native/unix_jni.cc:874 IsSubdir
-    pub const IS_SUBDIR_FSTATAT: u32 = 874;
-    // Java: (native) src/main/native/unix_jni.cc:937 DeleteTreesBelow
-    pub const READDIR: u32 = 937;
-    // Java: (native) src/main/native/unix_jni.cc:985 DeleteTreesBelow
-    pub const CLOSEDIR: u32 = 985;
+    // Java: (native) src/main/native/unix_jni.cc:764 ForceOpendir
+    pub const FORCE_OPENDIR_FCHMOD: u32 = 764;
+    // Java: (native) src/main/native/unix_jni.cc:774 ForceOpendir
+    pub const FORCE_OPENDIR_FCHMODAT: u32 = 774;
+    // Java: (native) src/main/native/unix_jni.cc:782 ForceOpendir
+    pub const FORCE_OPENDIR_OPENDIR: u32 = 782;
+    // Java: (native) src/main/native/unix_jni.cc:792 ForceOpendir
+    pub const FORCE_OPENDIR_FDOPENDIR: u32 = 792;
+    // Java: (native) src/main/native/unix_jni.cc:829 ForceDelete
+    pub const FORCE_DELETE_FCHMOD: u32 = 829;
+    // Java: (native) src/main/native/unix_jni.cc:838 ForceDelete
+    pub const FORCE_DELETE_UNLINKAT: u32 = 838;
+    // Java: (native) src/main/native/unix_jni.cc:875 IsSubdir
+    pub const IS_SUBDIR_FSTATAT: u32 = 875;
+    // Java: (native) src/main/native/unix_jni.cc:938 DeleteTreesBelow
+    pub const READDIR: u32 = 938;
+    // Java: (native) src/main/native/unix_jni.cc:986 DeleteTreesBelow
+    pub const CLOSEDIR: u32 = 986;
 }
 
 fn errno() -> i32 {

@@ -743,11 +743,120 @@ fn some_uploads_fail_succeeds_with_warning_messages() {
     assert!(ref_cnt_channel.is_shutdown());
 }
 
+/// `ActionInputMap` holding one output (`outputs.put(artifact, metadata)`): what
+/// `RemoteActionFileSystem` asks for the metadata of a path.
+///
+/// PORT: Java's `createRemoteArtifact` puts an `Artifact` of `outputRoot`; the file system looks
+/// the input up by its exec path only, so a plain input with that exec path stands for it.
+struct OneOutputMap {
+    input: blaze_exec::actions::ActionInputRef,
+    metadata: FileArtifactValue,
+}
+
+impl blaze_exec::actions::InputMetadataProvider for OneOutputMap {
+    fn get_input_metadata(
+        &self,
+        input: &blaze_exec::actions::ActionInputRef,
+    ) -> io::Result<Option<FileArtifactValue>> {
+        Ok((input == &self.input).then(|| self.metadata.clone()))
+    }
+    fn get_tree_metadata(
+        &self,
+        _input: &blaze_exec::actions::ActionInputRef,
+    ) -> Option<Arc<blaze_exec::actions::TreeArtifactValue>> {
+        None
+    }
+    fn get_fileset(
+        &self,
+        _input: &blaze_exec::actions::ActionInputRef,
+    ) -> Option<Arc<blaze_exec::actions::FilesetOutputTree>> {
+        None
+    }
+    fn get_runfiles_metadata(
+        &self,
+        _input: &blaze_exec::actions::ActionInputRef,
+    ) -> Option<Arc<blaze_exec::actions::RunfilesArtifactValue>> {
+        None
+    }
+    fn get_input(
+        &self,
+        exec_path: &blaze_vfs::PathFragment,
+    ) -> Option<blaze_exec::actions::ActionInputRef> {
+        (exec_path == self.input.get_exec_path()).then(|| self.input.clone())
+    }
+}
+
 #[test]
-#[ignore = "needs a Path on a RemoteActionFileSystem that blaze_remote can recognise: \
-            blaze_vfs::FileSystem has no downcast (as_any), so isRemoteFile fails loudly for \
-            such a path (ByteStreamBuildEventArtifactUploader::is_remote_file)"]
-fn remote_file_should_not_be_uploaded_action_fs() {}
+fn remote_file_should_not_be_uploaded_action_fs() {
+    // Test that we don't attempt to upload remotely stored file but convert the remote path
+    // to a bytestream:// URI.
+
+    // arrange
+    let mut f = Fixture::set_up();
+    f.server
+        .service_registry
+        .add_byte_stream(accept_all_upload_service(f.write_log.clone()));
+    f.server.start();
+    let ref_cnt_channel = f.new_channel();
+    let (combined_cache, _digest_querier) = f.new_combined_cache(&ref_cnt_channel);
+    let artifact_uploader = f.new_artifact_uploader(&combined_cache);
+
+    // execRoot = fs.getPath("/execroot"); outputRoot = ArtifactRoot.asDerivedRoot(execRoot,
+    // RootType.OUTPUT, "out")
+    let exec_root = f.path("/execroot");
+    // createRemoteArtifact("file1.txt", "foo", outputs)
+    let contents = "foo".as_bytes();
+    let metadata = FileArtifactValue::create_for_remote_file(
+        digest_util().hash(contents),
+        contents.len() as i64,
+        /* location_index= */ 1,
+    );
+    let outputs = Arc::new(OneOutputMap {
+        input: blaze_exec::actions::ActionInputRef::new(
+            blaze_exec::actions::BasicActionInput::from_path("out/file1.txt"),
+        ),
+        metadata: metadata.clone(),
+    });
+    let artifact_path = exec_root.get_relative_str("out/file1.txt");
+
+    let remote_fs = blaze_exec::exec::remote_action_file_system::RemoteActionFileSystem::new(
+        f.fs.clone(),
+        exec_root.as_fragment().clone(),
+        "out",
+        outputs,
+        /* input_fetcher= */ None,
+    );
+    let remote_path = remote_fs.get_path(artifact_path.as_fragment());
+    let file = LocalFile::new(
+        remote_path.clone(),
+        LocalFileType::OutputFile,
+        /* artifact_metadata= */ None,
+    );
+
+    // act
+    let path_converter = artifact_uploader
+        .upload_and_wait(HashMap::from([(remote_path.clone(), file)]))
+        .unwrap();
+
+    let digest =
+        DigestUtil::build_digest_from_bytes(metadata.get_digest().unwrap(), metadata.get_size());
+
+    // assert
+    let conversion = path_converter.apply(&remote_path);
+    assert_eq!(
+        conversion.as_deref(),
+        Some(
+            format!(
+                "bytestream://localhost/instance/blobs/{}/{}",
+                digest.hash, digest.size_bytes
+            )
+            .as_str()
+        )
+    );
+    // verify(combinedCache, times(0)).uploadFile(...) / uploadBlob(...)
+    assert_eq!(f.write_log.count(), 0);
+    artifact_uploader.release();
+}
 
 #[test]
 fn remote_file_should_not_be_uploaded_find_missing_digests() {

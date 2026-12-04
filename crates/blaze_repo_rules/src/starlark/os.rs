@@ -31,33 +31,31 @@ use starlark_map::StarlarkHasher;
 ///
 /// The one place that knows the JVM's `os.name` for the system Blaze runs on: `repository_os.name`
 /// and the predeclared input hash of repo marker files (`DigestWriter`) must agree.
-// PORT: Blaze supports Linux only (AGENTS.md), where the JVM reports "Linux"; any other system
-// fails loudly instead of guessing the JVM's value.
+// PORT: not applicable, 2026-12-04 (docs/not-ported.md): Blaze is built for Linux x86-64 only
+// (AGENTS.md; the `compile_error!` below), where the JVM reports "Linux". The JVM's values on
+// other systems are not ported.
 // Java: com/google/devtools/build/lib/bazel/repository/starlark/StarlarkOS.java:68 StarlarkOS.getName
 // Java: com/google/devtools/build/lib/bazel/repository/DigestWriter.java:193 DigestWriter.computePredeclaredInputHash
 pub fn java_os_name_lower_case() -> String {
-    match std::env::consts::OS {
-        "linux" => "linux".to_owned(),
-        other => blaze_util::unported!("System.getProperty", "os.name for {other}"),
-    }
+    "linux".to_owned()
 }
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+compile_error!(
+    "Blaze is built for Linux x86-64 only (AGENTS.md): the JVM's os.name and os.arch of another \
+     system (repository_os, DigestWriter) are not ported"
+);
 
 /// Java `System.getProperty("os.arch").toLowerCase(Locale.ROOT)`.
 ///
 /// The one place that knows the JVM's `os.arch` for the system Blaze runs on: `repository_os.arch`
 /// and the predeclared input hash of repo marker files (`DigestWriter`) must agree.
-// PORT: Blaze supports Linux x86-64 only (AGENTS.md), where the JVM reports "amd64". The JVM's
-// value for 64-bit ARM Linux ("aarch64") is kept from the earlier `repository_os.arch` port so
-// that both users see the same value there too; any other architecture fails loudly instead of
-// guessing the JVM's value.
+// PORT: not applicable, 2026-12-04 (docs/not-ported.md): Blaze is built for Linux x86-64 only
+// (the `compile_error!` above), where the JVM reports "amd64".
 // Java: com/google/devtools/build/lib/bazel/repository/starlark/StarlarkOS.java:80 StarlarkOS.getArch
 // Java: com/google/devtools/build/lib/bazel/repository/DigestWriter.java:194 DigestWriter.computePredeclaredInputHash
 pub fn java_os_arch_lower_case() -> String {
-    match std::env::consts::ARCH {
-        "x86_64" => "amd64".to_owned(),
-        "aarch64" => "aarch64".to_owned(),
-        other => blaze_util::unported!("System.getProperty", "os.arch for {other}"),
-    }
+    "amd64".to_owned()
 }
 
 /// A Starlark structure to deliver information about the system we are running on.

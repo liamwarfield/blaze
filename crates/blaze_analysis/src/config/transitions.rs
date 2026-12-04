@@ -168,7 +168,6 @@ fn transition_attr_value_to_starlark<'v>(v: Option<&AttrValue>, heap: Heap<'v>) 
             LateBoundDefaultKind::Label => heap.alloc(LabelLateBoundDefaultValue),
             LateBoundDefaultKind::LabelList => heap.alloc(LabelListLateBoundDefaultValue),
             LateBoundDefaultKind::AlwaysNull => heap.alloc(AlwaysNullLateBoundDefaultValue),
-            LateBoundDefaultKind::Other => heap.alloc(OpaqueAttributeDefault),
         },
         _ => Attribute::value_to_starlark(v, heap),
     }

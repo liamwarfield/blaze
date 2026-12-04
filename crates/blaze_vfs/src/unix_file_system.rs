@@ -67,9 +67,11 @@ const EEXIST: i32 = 17;
 const EINVAL: i32 = 22;
 const EISDIR: i32 = 21;
 
-/// The source line of each `POST_EXCEPTION_FROM_ERRNO` in `unix_jni.cc` at the pin: the native
+/// The line of each `POST_EXCEPTION_FROM_ERRNO` in `unix_jni.cc` at the pin: the native
 /// function's exception message starts with `[unix_jni.cc:<line>] ` (`FILE_BASENAME` and
-/// `__LINE__`).
+/// `__LINE__`). Each number is the one compiled into the oracle's `libunix_jni.so`
+/// (`scripts/unix-jni-lines/run`; the compiler records the line where a macro statement ends),
+/// not a count of source lines; these calls are one line each, so the two agree.
 // Java: (native) src/main/native/unix_jni.cc:151 POST_EXCEPTION_FROM_ERRNO
 pub(crate) mod jni_line {
     // Java: (native) src/main/native/unix_jni.cc:262 Java_com_google_devtools_build_lib_unix_NativePosixFiles_readlink

@@ -237,6 +237,21 @@ mod starlark_flags {
             probe_target_checksum(&[("//:int_flag", StarlarkOptionValue::Int(-16), D)]),
             "819a633895fe2081579390abd046d1d2f45ce42f710675709a4ba6f52f9a1f8e"
         );
+        // A StarlarkInt beyond 64 bits (StarlarkInt.Big): the oracle's `cquery
+        // --//:int_flag=99999999999999999999 //:t --output=jsonproto` in the flags-probe
+        // workspace (2026-12-04, ~/.cache/blaze/work/config-cluster/bigint-oracle-2.out).
+        assert_eq!(
+            probe_target_checksum(&[(
+                "//:int_flag",
+                StarlarkOptionValue::of_starlark_int(
+                    "99999999999999999999"
+                        .parse::<num_bigint::BigInt>()
+                        .unwrap()
+                ),
+                D
+            )]),
+            "665e3423d4a62e0ff5e8c474a95a4767e54534d603147233d663529bac51ea81"
+        );
         assert_eq!(
             probe_target_checksum(&[("//:string_flag", s("abc"), D)]),
             "d3b3295ab3326bed0f23252716b0745940bd2fb347947968931def15fef8b8c4"

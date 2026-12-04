@@ -68,7 +68,8 @@ impl ActionTemplateExpansionFunction {
             // Because of the phase boundary separating analysis and execution, all needed
             // ActionLookupValues must have already been evaluated, so a missing
             // ActionLookupValue is unexpected. However, we tolerate this case.
-            // PORT: skipped, tracing (BugReport.sendBugReport).
+            // Java: com/google/devtools/build/lib/skyframe/ActionTemplateExpansionFunction.java:76 ActionTemplateExpansionFunction.compute
+            blaze_util::bug_report::send_bug_report(&format!("Unexpected absent value for {key}"));
             return Ok(None);
         };
         // ActionLookupValue.getActionTemplate(index)

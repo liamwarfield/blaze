@@ -1,33 +1,11 @@
-//! Port of src/test/java/com/google/devtools/common/options/GenericTypeHelperTest.java.
-//! `GenericTypeHelper` resolves Java generic types by reflection; the Rust port has no
-//! equivalent (converter result types are checked by the compiler), so every test is ignored.
-
-const REASON: &str = "needs Java reflection (GenericTypeHelper has no Rust equivalent)";
-
-macro_rules! reflection_test {
-    ($($(#[$m:meta])* fn $name:ident;)*) => {$(
-        $(#[$m])*
-        #[test]
-        #[ignore = "needs Java reflection (GenericTypeHelper has no Rust equivalent)"]
-        fn $name() {
-            blaze_options::unported!(REASON);
-        }
-    )*};
-}
-
-reflection_test! {
-    /// Java: GenericTypeHelperTest.getConverterType
-    fn get_converter_type;
-    /// Java: GenericTypeHelperTest.getConverterTypeForGenericExtension
-    fn get_converter_type_for_generic_extension;
-    /// Java: GenericTypeHelperTest.getConverterTypeForGenericExtensionSecondGrade
-    fn get_converter_type_for_generic_extension_second_grade;
-    /// Java: GenericTypeHelperTest.getConverterTypeForParameterizedType
-    fn get_converter_type_for_parameterized_type;
-    /// Java: GenericTypeHelperTest.assignableFromPrimitive
-    fn assignable_from_primitive;
-    /// Java: GenericTypeHelperTest.assignableFromSuper
-    fn assignable_from_super;
-    /// Java: GenericTypeHelperTest.assignableFromSuperSecondGrade
-    fn assignable_from_super_second_grade;
-}
+//! `src/test/java/com/google/devtools/common/options/GenericTypeHelperTest.java`.
+//!
+//! PORT: not applicable, 2026-12-04 (root's ruling; docs/not-ported.md): GenericTypeHelperTest
+//! (getConverterType, getConverterTypeForGenericExtension,
+//! getConverterTypeForGenericExtensionSecondGrade, getConverterTypeForParameterizedType,
+//! assignableFromPrimitive, assignableFromSuper, assignableFromSuperSecondGrade) tests
+//! `GenericTypeHelper`, which resolves Java generic type parameters by reflection so that
+//! `OptionsData` can check that a converter's type matches its `@Option` field. The `options!`
+//! macro types each converter and field at compile time, so that check is the Rust compiler's and
+//! these tests have no Rust counterpart.
+// Java: src/test/java/com/google/devtools/common/options/GenericTypeHelperTest.java

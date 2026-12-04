@@ -232,6 +232,10 @@ pub struct ActionCacheSetup {
     /// `RemoteOutputChecker`.
     // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:759 SkyframeActionExecutor.checkActionCache
     pub output_checker: Option<Arc<dyn OutputChecker>>,
+    /// `buildRequestOptions.finalizeActions` (`--output_tree_tracking`, default true): each
+    /// completed action is finalized by the output service.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:354 SkyframeActionExecutor.prepareForExecution
+    pub finalize_actions: bool,
 }
 
 impl ActionCacheSetup {
@@ -243,6 +247,7 @@ impl ActionCacheSetup {
             explain: false,
             containing_package_root_lookup: None,
             output_checker: None,
+            finalize_actions: false,
         }
     }
 }
@@ -258,6 +263,8 @@ struct PreparedForExecution {
     containing_package_root_lookup: Option<Arc<dyn ContainingPackageRootLookup>>,
     /// See [`ActionCacheSetup::output_checker`].
     output_checker: Option<Arc<dyn OutputChecker>>,
+    /// See [`ActionCacheSetup::finalize_actions`].
+    finalize_actions: bool,
 }
 
 impl PreparedForExecution {
@@ -267,6 +274,7 @@ impl PreparedForExecution {
         self.explain = setup.explain;
         self.containing_package_root_lookup = setup.containing_package_root_lookup;
         self.output_checker = setup.output_checker;
+        self.finalize_actions = setup.finalize_actions;
     }
 }
 
@@ -879,6 +887,7 @@ impl SkyframeActionExecutor {
             explain: false,
             containing_package_root_lookup: None,
             output_checker: None,
+            finalize_actions: false,
         };
         prepared.set_action_cache(setup);
         if self.prepared.set(prepared).is_err() {
@@ -1912,11 +1921,14 @@ impl SkyframeActionExecutor {
             env.listener().post(Arc::new(event));
             let result: Result<ActionExecutionValue, ExecutionFailure> = (|| {
                 let Some(executable) = as_executable(action.as_ref()) else {
-                    blaze_util::unported!(&format!(
-                        "{}.execute (no ExecutableAction registered for mnemonic {})",
+                    // PORT: Java's dispatch, the virtual `Action.execute`, cannot miss; every
+                    // Action class registers its ExecutableAction (`register_executable_action`), and
+                    // action templates are expanded, never executed: a miss is an internal error.
+                    panic!(
+                        "IllegalStateException: no ExecutableAction registered for {} (mnemonic {})",
                         std::any::type_name_of_val(action.as_any()),
                         action.get_mnemonic()
-                    ));
+                    );
                 };
                 // Java: com/google/devtools/build/lib/remote/RemoteOutputService.java:85 RemoteOutputService.actionFileSystemType
                 // actionFileSystemType(): the remote output service answers REMOTE_FILE_SYSTEM when
@@ -2067,11 +2079,14 @@ impl SkyframeActionExecutor {
         context: &ActionExecutionContextImpl<'_>,
     ) -> Result<ActionExecutionValue, ExecutionFailure> {
         let Some(executable) = as_executable(action.as_ref()) else {
-            blaze_util::unported!(&format!(
-                "{}.execute (no ExecutableAction registered for mnemonic {})",
+            // PORT: Java's dispatch, the virtual `Action.execute`, cannot miss; every
+            // Action class registers its ExecutableAction (`register_executable_action`), and
+            // action templates are expanded, never executed: a miss is an internal error.
+            panic!(
+                "IllegalStateException: no ExecutableAction registered for {} (mnemonic {})",
                 std::any::type_name_of_val(action.as_any()),
                 action.get_mnemonic()
-            ));
+            );
         };
         // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:1254 ActionRunner.executeAction
         let execute_scope = Profiler::instance().profile(ProfilerTask::INFO, "Action.execute");
@@ -2217,24 +2232,32 @@ impl SkyframeActionExecutor {
             );
             return Err(e.into());
         }
-        // if (finalizeActions) outputService.finalizeAction(action, outputMetadataStore): the
-        // context is registered only for an output service that does something there (the remote
-        // one) and only with finalizeActions; LocalOutputService.finalizeAction is a no-op.
-        if let Some(finalizer) = self
-            .prepared()
-            .contexts
-            .get_any(TypeId::of::<Arc<dyn ActionFinalizer>>())
-            .and_then(|c| c.downcast::<Arc<dyn ActionFinalizer>>().ok())
-        {
-            let outputs: Vec<ActionInputRef> =
-                action.get_outputs().iter().map(artifact_input).collect();
-            let metadata = ActionMetadataSnapshot::of(action.as_ref());
-            // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:1297 ActionRunner.actuallyCompleteAction
-            let finalized = {
-                let _c = Profiler::instance()
-                    .profile(ProfilerTask::INFO, "outputService.finalizeAction");
+        // if (finalizeActions) { try (SilentCloseable c = profiler.profile(ProfilerTask.INFO,
+        // "outputService.finalizeAction")) { outputService.finalizeAction(action, store) } }: the
+        // finalizer context is registered only for an output service that does something there
+        // (the remote ones); LocalOutputService.finalizeAction is a no-op, profiled all the same.
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:1340 ActionRunner.actuallyCompleteAction
+        let finalized = if self.prepared().finalize_actions {
+            let finalizer: Option<Arc<dyn ActionFinalizer>> = self
+                .prepared()
+                .contexts
+                .get_any(TypeId::of::<Arc<dyn ActionFinalizer>>())
+                .and_then(|c| c.downcast::<Arc<dyn ActionFinalizer>>().ok())
+                .map(|c| (*c).clone());
+            let finalize = |finalizer: Arc<dyn ActionFinalizer>| {
+                let outputs: Vec<ActionInputRef> =
+                    action.get_outputs().iter().map(artifact_input).collect();
+                let metadata = ActionMetadataSnapshot::of(action.as_ref());
                 finalizer.finalize_action(&*metadata, &outputs, &**output_metadata_store)
             };
+            // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:1342 ActionRunner.actuallyCompleteAction
+            let _c =
+                Profiler::instance().profile(ProfilerTask::INFO, "outputService.finalizeAction");
+            finalizer.map(finalize)
+        } else {
+            None
+        };
+        if let Some(finalized) = finalized {
             if let Err(e) = finalized {
                 use blaze_exec::exec::action_execution_context::SpawnCacheError;
                 let e: std::io::Error = match e {
@@ -2445,13 +2468,13 @@ impl SkyframeActionExecutor {
             return Ok(());
         };
         let metrics = &self.artifact_metrics;
-        if output.is_fileset() {
-            blaze_util::unported!(
-                "SkyframeActionExecutor.addOutputToMetrics (unreachable in Bazel: only the non-open-sourced fileset rule makes fileset artifacts, packages/OutputFile.java:123)",
-                "fileset output {}",
-                output.get_exec_path_string()
-            );
-        } else if !output.is_tree_artifact() {
+        // PORT: skipped, Google-internal: only the unreleased fileset rule creates filesets (RuleClass.java:1517 has no caller at the pin).
+        check_state!(
+            !output.is_fileset(),
+            "fileset output {}",
+            output.get_exec_path_string()
+        );
+        if !output.is_tree_artifact() {
             metrics.output_artifacts_seen.accumulate_file(metadata);
             if is_action_cache_hit {
                 metrics
@@ -2771,20 +2794,14 @@ impl SkyframeActionExecutor {
         }
         if let Some(symlink_tree_action) = action.as_any().downcast_ref::<SymlinkTreeAction>() {
             // Java: com/google/devtools/build/lib/analysis/actions/SymlinkTreeAction.java:229 SymlinkTreeAction.reconstructRichDataOnActionCacheHit
-            if symlink_tree_action.get_primary_output().is_fileset() {
-                blaze_util::unported!(
-                    "FilesetOutputTree.forward (unreachable in Bazel: only the non-open-sourced fileset rule makes fileset artifacts, packages/OutputFile.java:123)"
-                );
-            }
+            // PORT: skipped, Google-internal: only the unreleased fileset rule creates filesets (RuleClass.java:1517 has no caller at the pin).
+            check_state!(!symlink_tree_action.get_primary_output().is_fileset());
             return None;
         }
         if let Some(symlink_action) = action.as_any().downcast_ref::<SymlinkAction>() {
             // Java: com/google/devtools/build/lib/analysis/actions/SymlinkAction.java:210 SymlinkAction.reconstructRichDataOnActionCacheHit
-            if symlink_action.is_fileset() {
-                blaze_util::unported!(
-                    "FilesetOutputTree.forward (unreachable in Bazel: only the non-open-sourced fileset rule makes fileset artifacts, packages/OutputFile.java:123)"
-                );
-            }
+            // PORT: skipped, Google-internal: only the unreleased fileset rule creates filesets (RuleClass.java:1517 has no caller at the pin).
+            check_state!(!symlink_action.is_fileset());
             return None;
         }
         None
@@ -2796,12 +2813,9 @@ impl SkyframeActionExecutor {
         if !self.prepared().action_cache_checker.enabled() {
             return;
         }
+        // PORT: skipped, Google-internal: only the unreleased fileset rule creates filesets (RuleClass.java:1517 has no caller at the pin).
         for input in action.get_inputs().to_list().iter() {
-            if input.is_fileset() {
-                blaze_util::unported!(
-                    "ActionCacheChecker (fileset input) (unreachable in Bazel: only the non-open-sourced fileset rule makes fileset artifacts, packages/OutputFile.java:123)"
-                );
-            }
+            check_state!(!input.is_fileset(), "fileset input {}", input);
         }
     }
 
@@ -2931,11 +2945,14 @@ impl SkyframeActionExecutor {
             action: action.clone(),
         }));
         let Some(executable) = as_executable(action.as_ref()) else {
-            blaze_util::unported!(&format!(
-                "{}.discoverInputs (no ExecutableAction registered for mnemonic {})",
+            // PORT: Java's dispatch, the virtual `Action.discoverInputs`, cannot miss; every
+            // Action class registers its ExecutableAction (`register_executable_action`), and
+            // action templates are expanded, never executed: a miss is an internal error.
+            panic!(
+                "IllegalStateException: no ExecutableAction registered for {} (mnemonic {})",
                 std::any::type_name_of_val(action.as_any()),
                 action.get_mnemonic()
-            ));
+            );
         };
         // actionExecutionContext.getEnvironmentForDiscoveringInputs(): the node's environment is
         // lent for the call.
@@ -4407,11 +4424,13 @@ impl blaze_actions::actions::action::InputMetadataProvider for KeyMetadataAdapte
             value
                 .get_children()
                 .iter()
+                // Java: `getChildren()` is an `ImmutableSet<TreeFileArtifact>`: every child is an
+                // Artifact by its type; blaze_exec keeps the children as action inputs.
+                // Java: com/google/devtools/build/lib/skyframe/TreeArtifactValue.java:339 TreeArtifactValue.getChildren
                 .map(|c| match as_blaze_artifact(c) {
                     Some(a) => a.clone(),
-                    None => blaze_util::unported!(
-                        "TreeArtifactValue.getChildren",
-                        "tree child {} is not a blaze_actions Artifact",
+                    None => panic!(
+                        "ClassCastException: tree child {} is not a TreeFileArtifact",
                         c.0.get_exec_path()
                     ),
                 })
@@ -4448,8 +4467,8 @@ fn from_action_input_set(set: &NestedSet<ActionInputRef>) -> NestedSet<Artifact>
 /// `ArtifactFactory` as the `ArtifactResolver` of the action cache checker (Java passes
 /// `env.getSkyframeBuildView().getArtifactFactory()`).
 ///
-/// `None` (no analysis artifact factory available) resolves no exec paths and fails loudly if
-/// asked to resolve any.
+/// `None` (a checker made without the build view, the disabled checker of `--nouse_action_cache`
+/// and tests) resolves no exec paths; asked to resolve one it is Java's null `artifactResolver`.
 pub struct ArtifactFactoryResolver(pub Option<Arc<ArtifactFactory>>);
 
 impl ArtifactResolver for ArtifactFactoryResolver {
@@ -4469,8 +4488,10 @@ impl ArtifactResolver for ArtifactFactoryResolver {
                     None => Ok(None),
                 };
             }
-            blaze_util::unported!(
-                "ArtifactResolver.resolveSourceArtifacts (no ArtifactFactory given to the executor)"
+            // Java: the checker's `artifactResolver` is the build view's `ArtifactFactory`, never
+            // null in a build (`execution_phase` passes it); only an unconfigured checker lacks it.
+            panic!(
+                "NullPointerException: artifactResolver (no ArtifactFactory given to the checker)"
             );
         };
         let bridge = PackageRootResolverBridge {
@@ -4556,6 +4577,9 @@ pub struct ActionInputMetadata {
     per_build: Option<Arc<SingleBuildFileCache>>,
     /// `SkyframeInputMetadataProvider.allowSkyframe`.
     allow_skyframe: AtomicBool,
+    /// `SkyframeInputMetadataProvider.env == null` after a missing value (see
+    /// [`ActionInputMetadata::request_through_discovery_env`]).
+    skyframe_env_dropped: AtomicBool,
     /// `SkyframeInputMetadataProvider.seen`.
     seen: Mutex<HashMap<PathFragment, ActionInputRef>>,
     /// `SkyframeInputMetadataProvider.evaluator`.
@@ -4580,6 +4604,7 @@ impl ActionInputMetadata {
             map: RwLock::new(HashMap::new()),
             per_build,
             allow_skyframe: AtomicBool::new(false),
+            skyframe_env_dropped: AtomicBool::new(false),
             seen: Mutex::new(HashMap::new()),
             evaluator: None,
         }
@@ -4851,8 +4876,8 @@ impl ActionInputMetadata {
             }
             return Ok(Some(value));
         }
-        // filesetMapping: no fileset is ever put in the map (ActionInputMapHelper.addToMap fails
-        // with unported! for a fileset input).
+        // filesetMapping: no fileset is ever put in the map.
+        // PORT: skipped, Google-internal: only the unreleased fileset rule creates filesets (RuleClass.java:1517 has no caller at the pin).
         Ok(None)
     }
 
@@ -4903,15 +4928,11 @@ impl ActionInputMetadata {
         // always transitive dependencies.
         if let Some(evaluator) = &self.evaluator {
             let key = crate::keys::artifact_key(blaze_artifact);
-            let Some(value) = evaluator.get_value(&key) else {
+            let value = match evaluator.get_value(&key) {
+                Some(value) => value,
                 // This can only happen if a transitive dependency was rewound but the
-                // re-evaluation resulted in an error or the rewinding is in progress: Java
-                // requests it (`env.getValue(key)`) and throws MissingDepExecException.
-                blaze_util::unported!(
-                    "SkyframeInputMetadataProvider.SkyframeLookup.tryLookup",
-                    "the generating action of {} is not done (MissingDepExecException)",
-                    input
-                );
+                // re-evaluation resulted in an error or the rewinding is in progress.
+                None => self.request_through_discovery_env(&key)?,
             };
             self.seen
                 .lock()
@@ -4931,13 +4952,11 @@ impl ActionInputMetadata {
         // tests) the metadata is rebuilt from the output file, which is what the generating
         // action's value was built from
         // (ActionOutputMetadataStore.constructFileArtifactValueFromFilesystem).
+        // An output not on disk is the generating action's value not done: Java's
+        // MissingDepExecException (without the evaluator there is nothing to request).
         let path = blaze_artifact.get_path();
         let Some(stat) = path.stat_if_found(Symlinks::Follow)? else {
-            blaze_util::unported!(
-                "SkyframeInputMetadataProvider.SkyframeLookup.tryLookup",
-                "the generating action of {} is not done (MissingDepExecException)",
-                input
-            );
+            return Err(missing_dep_exec_exception());
         };
         let value = FileArtifactValue::create_from_stat(&path, &stat)?;
         self.seen
@@ -4946,15 +4965,46 @@ impl ActionInputMetadata {
         Ok(Some(value))
     }
 
+    /// The miss of `SkyframeLookup.tryLookup`: `env.getValue(key)` through the environment lent
+    /// for input discovery. Without one (Java: `env` is null outside input discovery, or after a
+    /// miss, so that a late lookup of the include scanner adds no edge), or if the value is
+    /// still missing, `MissingDepExecException` (as an `io::Error`, see
+    /// [`missing_dep_exec_exception`]).
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeInputMetadataProvider.java:65 SkyframeInputMetadataProvider.SkyframeLookup.tryLookup
+    fn request_through_discovery_env(
+        &self,
+        key: &blaze_skyframe::SkyKey,
+    ) -> std::io::Result<blaze_skyframe::SkyValue> {
+        if self.skyframe_env_dropped.load(Ordering::SeqCst) {
+            return Err(missing_dep_exec_exception());
+        }
+        let requested = crate::discovery_env::try_get_discovery_env(|env| {
+            let result = env.get_values_and_exceptions(std::slice::from_ref(key))?;
+            Ok::<_, blaze_skyframe::Interrupted>(result.get(key))
+        });
+        match requested {
+            Some(Ok(Some(value))) => Ok(value),
+            Some(Err(_)) => Err(std::io::Error::from(std::io::ErrorKind::Interrupted)),
+            Some(Ok(None)) => {
+                // env = null; throw new MissingDepExecException().
+                self.skyframe_env_dropped.store(true, Ordering::SeqCst);
+                Err(missing_dep_exec_exception())
+            }
+            None => Err(missing_dep_exec_exception()),
+        }
+    }
+
     /// `SkyframeInputMetadataProvider.perBuild`.
     fn per_build(&self) -> &SingleBuildFileCache {
+        // Java: `perBuildFileCache` is set by `SkyframeActionExecutor.configure`
+        // (`configure_file_cache`, which every build calls before execution); read before that it
+        // is null.
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:1035 SkyframeActionExecutor.configure
         match &self.per_build {
             Some(per_build) => per_build.as_ref(),
-            None => blaze_util::unported!(
-                "SkyframeActionExecutor.getPerBuildFileCache",
-                "the executor was not given the per-build file cache \
-                 (SkyframeActionExecutor::configure_file_cache)"
-            ),
+            None => {
+                panic!("NullPointerException: perBuildFileCache (the executor is not configured)")
+            }
         }
     }
 }
@@ -6831,4 +6881,19 @@ fn profile_action_scope(action: &dyn Action) -> blaze_util::profiler::SilentClos
         Some(&owner_label),
         Some(&owner_configuration),
     )
+}
+
+/// `throw new MissingDepExecException()` out of `InputMetadataProvider.getInputMetadataChecked`:
+/// the metadata providers return `io::Result`, so the exception travels as an `io::Error` whose
+/// inner error is `ExecException::MissingDep` ([`is_missing_dep_exec_exception`]).
+// Java: com/google/devtools/build/lib/actions/MissingDepExecException.java:24 MissingDepExecException.<init>
+pub fn missing_dep_exec_exception() -> std::io::Error {
+    std::io::Error::other(ExecException::MissingDep)
+}
+
+/// Whether `e` is [`missing_dep_exec_exception`]'s error.
+pub fn is_missing_dep_exec_exception(e: &std::io::Error) -> bool {
+    e.get_ref()
+        .and_then(|inner| inner.downcast_ref::<ExecException>())
+        .is_some_and(|inner| matches!(inner, ExecException::MissingDep))
 }

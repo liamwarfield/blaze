@@ -108,10 +108,12 @@ fn test_package_boundary_error_starlark_rule() {
         &[
             r#"def _impl(ctx):"#,
             r#"  return"#,
-            r#"starlark_rule = rule(implementation = _impl,"#,
+            r#"starlark_rule = rule("#,
+            r#"  implementation = _impl,"#,
             r#"  attrs = {"#,
             r#"    'srcs': attr.label_list(allow_files=True)"#,
-            r#"  })"#,
+            r#"  }"#,
+            r#")"#,
         ],
     );
     t.remove_fail_fast_handler();
@@ -140,10 +142,12 @@ fn test_package_boundary_error_starlark_macro() {
         &[
             r#"def _impl(ctx):"#,
             r#"  return"#,
-            r#"starlark_rule = rule(implementation = _impl,"#,
+            r#"starlark_rule = rule("#,
+            r#"  implementation = _impl,"#,
             r#"  attrs = {"#,
             r#"    'srcs': attr.label_list(allow_files=True)"#,
-            r#"  })"#,
+            r#"  }"#,
+            r#")"#,
             r#"def macro_starlark_rule(name, srcs=[]):"#,
             r#"  starlark_rule(name = name, srcs = srcs)"#,
         ],
@@ -173,10 +177,12 @@ fn test_package_boundary_error_starlark_macro_with_error_in_bzl_file() {
         &[
             r#"def _impl(ctx):"#,
             r#"  return"#,
-            r#"starlark_rule = rule(implementation = _impl,"#,
+            r#"starlark_rule = rule("#,
+            r#"  implementation = _impl,"#,
             r#"  attrs = {"#,
             r#"    'srcs': attr.label_list(allow_files=True)"#,
-            r#"  })"#,
+            r#"  }"#,
+            r#")"#,
             r#"def macro_starlark_rule(name, srcs=[]):"#,
             r#"  starlark_rule(name = name, srcs = srcs + ['sub/my_sub_lib.h'])"#,
         ],
@@ -229,16 +235,20 @@ fn outputs_add_output_key_collision_fails_cleanly() {
             r#"def _undertest_impl(ctx):"#,
             r#"    pass"#,
             r#""#,
-            r#"undertest_rule = rule(implementation = _undertest_impl,"#,
+            r#"undertest_rule = rule("#,
+            r#"    implementation = _undertest_impl,"#,
             r#"    attrs = {'out_collision': attr.output(),},"#,
-            r#"    outputs = {'out_collision': '%{name}.out'},)"#,
+            r#"    outputs = {'out_collision': '%{name}.out'},"#,
+            r#")"#,
         ],
     );
     t.scratch.file(
         r#"test/BUILD"#,
         &[
             r#"load(':rules.bzl', 'undertest_rule')"#,
-            r#"undertest_rule(name = 'undertest',)"#,
+            r#"undertest_rule("#,
+            r#"    name = 'undertest',"#,
+            r#")"#,
         ],
     );
     t.check_error_for_label(
@@ -257,10 +267,12 @@ fn test_label_keyed_string_dict_forbids_files_of_incorrect_types() {
         &[
             r#"def _impl(ctx):"#,
             r#"  return"#,
-            r#"my_rule = rule(implementation = _impl,"#,
+            r#"my_rule = rule("#,
+            r#"  implementation = _impl,"#,
             r#"  attrs = {"#,
             r#"    'label_dict': attr.label_keyed_string_dict(allow_files=['.cc']),"#,
-            r#"  })"#,
+            r#"  }"#,
+            r#")"#,
         ],
     );
     t.scratch.file(r#"myfile.cpp"#, &[]);
@@ -287,10 +299,12 @@ fn test_label_keyed_string_dict_forbids_files_when_allow_files_is_false() {
         &[
             r#"def _impl(ctx):"#,
             r#"  return"#,
-            r#"my_rule = rule(implementation = _impl,"#,
+            r#"my_rule = rule("#,
+            r#"  implementation = _impl,"#,
             r#"  attrs = {"#,
             r#"    'label_dict': attr.label_keyed_string_dict(allow_files=False),"#,
-            r#"  })"#,
+            r#"  }"#,
+            r#")"#,
         ],
     );
     t.scratch.file(r#"myfile.cpp"#, &[]);
@@ -317,14 +331,18 @@ fn test_label_keyed_string_dict_allows_rules_with_required_providers() {
             r#"load('//myinfo:myinfo.bzl', 'MyInfo')"#,
             r#"def _impl(ctx):"#,
             r#"  return"#,
-            r#"my_rule = rule(implementation = _impl,"#,
+            r#"my_rule = rule("#,
+            r#"  implementation = _impl,"#,
             r#"  attrs = {"#,
             r#"    'label_dict': attr.label_keyed_string_dict(providers=[MyInfo]),"#,
-            r#"  })"#,
+            r#"  }"#,
+            r#")"#,
             r#"def _dep_impl(ctx):"#,
             r#"  return MyInfo(my_provider=5)"#,
-            r#"my_dep_rule = rule(implementation = _dep_impl,"#,
-            r#"  attrs = {})"#,
+            r#"my_dep_rule = rule("#,
+            r#"  implementation = _dep_impl,"#,
+            r#"  attrs = {}"#,
+            r#")"#,
         ],
     );
     t.scratch.file(
@@ -356,14 +374,18 @@ fn test_label_keyed_string_dict_forbids_rules_missing_required_providers() {
             r#"MyInfo = provider()"#,
             r#"def _impl(ctx):"#,
             r#"  return"#,
-            r#"my_rule = rule(implementation = _impl,"#,
+            r#"my_rule = rule("#,
+            r#"  implementation = _impl,"#,
             r#"  attrs = {"#,
             r#"    'label_dict': attr.label_keyed_string_dict(providers=[[MyInfo]]),"#,
-            r#"  })"#,
+            r#"  }"#,
+            r#")"#,
             r#"def _dep_impl(ctx):"#,
             r#"  return"#,
-            r#"my_dep_rule = rule(implementation = _dep_impl,"#,
-            r#"  attrs = {})"#,
+            r#"my_dep_rule = rule("#,
+            r#"  implementation = _dep_impl,"#,
+            r#"  attrs = {}"#,
+            r#")"#,
         ],
     );
     t.scratch.file(
@@ -390,10 +412,12 @@ fn test_label_keyed_string_dict_forbids_empty_dict_when_allow_empty_is_false() {
         &[
             r#"def _impl(ctx):"#,
             r#"  return"#,
-            r#"my_rule = rule(implementation = _impl,"#,
+            r#"my_rule = rule("#,
+            r#"  implementation = _impl,"#,
             r#"  attrs = {"#,
             r#"    'label_dict': attr.label_keyed_string_dict(allow_empty=False),"#,
-            r#"  })"#,
+            r#"  }"#,
+            r#")"#,
         ],
     );
     t.scratch.file(
@@ -420,10 +444,12 @@ fn test_label_keyed_string_dict_allows_empty_dict_when_allow_empty_is_true() {
         &[
             r#"def _impl(ctx):"#,
             r#"  return"#,
-            r#"my_rule = rule(implementation = _impl,"#,
+            r#"my_rule = rule("#,
+            r#"  implementation = _impl,"#,
             r#"  attrs = {"#,
             r#"    'label_dict': attr.label_keyed_string_dict(allow_empty=True),"#,
-            r#"  })"#,
+            r#"  }"#,
+            r#")"#,
         ],
     );
     t.scratch.file(
@@ -454,10 +480,12 @@ fn test_label_list_no_duplicates_no_error() {
         &[
             r#"def _impl(ctx):"#,
             r#"  return"#,
-            r#"my_rule = rule(implementation = _impl,"#,
+            r#"my_rule = rule("#,
+            r#"  implementation = _impl,"#,
             r#"  attrs = {"#,
             r#"    'label_list': attr.label_list(allow_files=True),"#,
-            r#"  })"#,
+            r#"  }"#,
+            r#")"#,
         ],
     );
     t.scratch.file(
@@ -484,10 +512,12 @@ fn test_label_list_no_duplicates_non_overlapping_selects_no_error() {
         &[
             r#"def _impl(ctx):"#,
             r#"  return"#,
-            r#"my_rule = rule(implementation = _impl,"#,
+            r#"my_rule = rule("#,
+            r#"  implementation = _impl,"#,
             r#"  attrs = {"#,
             r#"    'label_list': attr.label_list(allow_files=True),"#,
-            r#"  })"#,
+            r#"  }"#,
+            r#")"#,
         ],
     );
     t.scratch.file(
@@ -496,14 +526,16 @@ fn test_label_list_no_duplicates_non_overlapping_selects_no_error() {
             r#"load('//:my_rule.bzl', 'my_rule')"#,
             r#"constraint_setting(name = "cpu")"#,
             r#"constraint_value(name = "arm_cpu", constraint_setting = "cpu")"#,
-            r#"my_rule(name="r","#,
+            r#"my_rule("#,
+            r#"  name="r","#,
             r#"  label_list = select({"#,
             r#"    ":arm_cpu": [],"#,
             r#"    "//conditions:default": ["a.txt"],"#,
             r#"  }) + select({"#,
             r#"      ":arm_cpu": ["a.txt"],"#,
             r#"      "//conditions:default": [],"#,
-            r#"  }),)"#,
+            r#"  }),"#,
+            r#")"#,
         ],
     );
     t.invalidate_packages();
@@ -522,10 +554,12 @@ fn test_label_list_no_duplicates_overlapping_selects_has_error() {
         &[
             r#"def _impl(ctx):"#,
             r#"  return"#,
-            r#"my_rule = rule(implementation = _impl,"#,
+            r#"my_rule = rule("#,
+            r#"  implementation = _impl,"#,
             r#"  attrs = {"#,
             r#"    'label_list': attr.label_list(allow_files=True),"#,
-            r#"  })"#,
+            r#"  }"#,
+            r#")"#,
         ],
     );
     t.scratch.file(
@@ -534,14 +568,16 @@ fn test_label_list_no_duplicates_overlapping_selects_has_error() {
             r#"load('//:my_rule.bzl', 'my_rule')"#,
             r#"constraint_setting(name = "cpu")"#,
             r#"constraint_value(name = "arm_cpu", constraint_setting = "cpu")"#,
-            r#"my_rule(name="r","#,
+            r#"my_rule("#,
+            r#"  name="r","#,
             r#"  label_list = select({"#,
             r#"    ":arm_cpu": [],"#,
             r#"    "//conditions:default": ["a.txt"],"#,
             r#"  }) + select({"#,
             r#"      ":arm_cpu": ["a.txt"],"#,
             r#"      "//conditions:default": ["a.txt"],"#,
-            r#"  }),)"#,
+            r#"  }),"#,
+            r#")"#,
         ],
     );
     t.invalidate_packages();
@@ -562,10 +598,12 @@ fn test_label_list_dict_allows_duplicates_across_keys() {
         &[
             r#"def _impl(ctx):"#,
             r#"  return"#,
-            r#"my_rule = rule(implementation = _impl,"#,
+            r#"my_rule = rule("#,
+            r#"  implementation = _impl,"#,
             r#"  attrs = {"#,
             r#"    'label_list_dict': attr.label_list_dict(allow_files=True),"#,
-            r#"  })"#,
+            r#"  }"#,
+            r#")"#,
         ],
     );
     t.scratch.file(
@@ -592,10 +630,12 @@ fn test_label_list_dict_forbids_duplicates_within_single_key() {
         &[
             r#"def _impl(ctx):"#,
             r#"  return"#,
-            r#"my_rule = rule(implementation = _impl,"#,
+            r#"my_rule = rule("#,
+            r#"  implementation = _impl,"#,
             r#"  attrs = {"#,
             r#"    'label_list_dict': attr.label_list_dict(allow_files=True),"#,
-            r#"  })"#,
+            r#"  }"#,
+            r#")"#,
         ],
     );
     t.scratch.file(
@@ -624,10 +664,12 @@ fn test_label_list_dict_allows_duplicates_across_keys_non_overlapping_selects() 
         &[
             r#"def _impl(ctx):"#,
             r#"  return"#,
-            r#"my_rule = rule(implementation = _impl,"#,
+            r#"my_rule = rule("#,
+            r#"  implementation = _impl,"#,
             r#"  attrs = {"#,
             r#"    'label_list_dict': attr.label_list_dict(allow_files=True),"#,
-            r#"  })"#,
+            r#"  }"#,
+            r#")"#,
         ],
     );
     t.scratch.file(
@@ -636,11 +678,13 @@ fn test_label_list_dict_allows_duplicates_across_keys_non_overlapping_selects() 
             r#"load('//:my_rule.bzl', 'my_rule')"#,
             r#"constraint_setting(name = "cpu")"#,
             r#"constraint_value(name = "arm_cpu", constraint_setting = "cpu")"#,
-            r#"my_rule(name="r","#,
+            r#"my_rule("#,
+            r#"  name="r","#,
             r#"  label_list_dict = select({"#,
             r#"    ":arm_cpu": {'key1': [], 'key2': ["a.txt"]},"#,
             r#"    "//conditions:default": {'key1': ["a.txt"], 'key2': []},"#,
-            r#"  }),)"#,
+            r#"  }),"#,
+            r#")"#,
         ],
     );
     t.invalidate_packages();
@@ -659,10 +703,12 @@ fn test_label_list_dict_forbids_duplicates_within_single_key_overlapping_selects
         &[
             r#"def _impl(ctx):"#,
             r#"  return"#,
-            r#"my_rule = rule(implementation = _impl,"#,
+            r#"my_rule = rule("#,
+            r#"  implementation = _impl,"#,
             r#"  attrs = {"#,
             r#"    'label_list_dict': attr.label_list_dict(allow_files=True),"#,
-            r#"  })"#,
+            r#"  }"#,
+            r#")"#,
         ],
     );
     t.scratch.file(
@@ -671,11 +717,13 @@ fn test_label_list_dict_forbids_duplicates_within_single_key_overlapping_selects
             r#"load('//:my_rule.bzl', 'my_rule')"#,
             r#"constraint_setting(name = "cpu")"#,
             r#"constraint_value(name = "arm_cpu", constraint_setting = "cpu")"#,
-            r#"my_rule(name="r","#,
+            r#"my_rule("#,
+            r#"  name="r","#,
             r#"  label_list_dict = select({"#,
             r#"    ":arm_cpu": {'key': ["a.txt"]},"#,
             r#"    "//conditions:default": {'key': ["a.txt", "a.txt"]},"#,
-            r#"  }),)"#,
+            r#"  }),"#,
+            r#")"#,
         ],
     );
     t.invalidate_packages();
@@ -695,10 +743,12 @@ fn test_label_keyed_string_dict_forbids_missing_attribute_when_mandatory_is_true
         &[
             r#"def _impl(ctx):"#,
             r#"  return"#,
-            r#"my_rule = rule(implementation = _impl,"#,
+            r#"my_rule = rule("#,
+            r#"  implementation = _impl,"#,
             r#"  attrs = {"#,
             r#"    'label_dict': attr.label_keyed_string_dict(mandatory=True),"#,
-            r#"  })"#,
+            r#"  }"#,
+            r#")"#,
         ],
     );
     t.scratch.file(
@@ -724,10 +774,12 @@ fn test_label_list_dict_allows_files_when_allow_files_is_true() {
         &[
             r#"def _impl(ctx):"#,
             r#"  return"#,
-            r#"my_rule = rule(implementation = _impl,"#,
+            r#"my_rule = rule("#,
+            r#"  implementation = _impl,"#,
             r#"  attrs = {"#,
             r#"    'label_list_dict': attr.label_list_dict(allow_files=True),"#,
-            r#"  })"#,
+            r#"  }"#,
+            r#")"#,
         ],
     );
     t.scratch.file(r#"myfile.cc"#, &[]);
@@ -752,10 +804,12 @@ fn test_label_list_dict_allows_files_of_appropriate_types() {
         &[
             r#"def _impl(ctx):"#,
             r#"  return"#,
-            r#"my_rule = rule(implementation = _impl,"#,
+            r#"my_rule = rule("#,
+            r#"  implementation = _impl,"#,
             r#"  attrs = {"#,
             r#"    'label_list_dict': attr.label_list_dict(allow_files=['.cc']),"#,
-            r#"  })"#,
+            r#"  }"#,
+            r#")"#,
         ],
     );
     t.scratch.file(r#"myfile.cc"#, &[]);
@@ -781,10 +835,12 @@ fn test_label_list_dict_forbids_files_of_incorrect_types() {
         &[
             r#"def _impl(ctx):"#,
             r#"  return"#,
-            r#"my_rule = rule(implementation = _impl,"#,
+            r#"my_rule = rule("#,
+            r#"  implementation = _impl,"#,
             r#"  attrs = {"#,
             r#"    'label_list_dict': attr.label_list_dict(allow_files=['.cc']),"#,
-            r#"  })"#,
+            r#"  }"#,
+            r#")"#,
         ],
     );
     t.scratch.file(r#"myfile.cpp"#, &[]);
@@ -811,10 +867,12 @@ fn test_label_list_dict_forbids_files_when_allow_files_is_false() {
         &[
             r#"def _impl(ctx):"#,
             r#"  return"#,
-            r#"my_rule = rule(implementation = _impl,"#,
+            r#"my_rule = rule("#,
+            r#"  implementation = _impl,"#,
             r#"  attrs = {"#,
             r#"    'label_list_dict': attr.label_list_dict(allow_files=False),"#,
-            r#"  })"#,
+            r#"  }"#,
+            r#")"#,
         ],
     );
     t.scratch.file(r#"myfile.cpp"#, &[]);
@@ -841,13 +899,17 @@ fn test_label_list_dict_allows_rules_with_required_providers() {
             r#"MyInfo = provider()"#,
             r#"def _impl(ctx):"#,
             r#"  return"#,
-            r#"my_rule = rule(implementation = _impl,"#,
+            r#"my_rule = rule("#,
+            r#"  implementation = _impl,"#,
             r#"  attrs = {"#,
             r#"    'label_list_dict': attr.label_list_dict(providers=[MyInfo]),"#,
-            r#"  })"#,
+            r#"  }"#,
+            r#")"#,
             r#"def _dep_impl(ctx):"#,
             r#"  return MyInfo(my_provider=5)"#,
-            r#"my_dep_rule = rule(implementation = _dep_impl,)"#,
+            r#"my_dep_rule = rule("#,
+            r#"  implementation = _dep_impl,"#,
+            r#")"#,
         ],
     );
     t.scratch.file(
@@ -874,13 +936,17 @@ fn test_label_list_dict_forbids_rules_missing_required_providers() {
             r#"MyInfo = provider()"#,
             r#"def _impl(ctx):"#,
             r#"  return"#,
-            r#"my_rule = rule(implementation = _impl,"#,
+            r#"my_rule = rule("#,
+            r#"  implementation = _impl,"#,
             r#"  attrs = {"#,
             r#"    'label_list_dict': attr.label_list_dict(providers=[[MyInfo]]),"#,
-            r#"  })"#,
+            r#"  }"#,
+            r#")"#,
             r#"def _dep_impl(ctx):"#,
             r#"  return"#,
-            r#"my_dep_rule = rule(implementation = _dep_impl,)"#,
+            r#"my_dep_rule = rule("#,
+            r#"  implementation = _dep_impl,"#,
+            r#")"#,
         ],
     );
     t.scratch.file(
@@ -907,10 +973,12 @@ fn test_label_list_dict_forbids_empty_dict_when_allow_empty_is_false() {
         &[
             r#"def _impl(ctx):"#,
             r#"  return"#,
-            r#"my_rule = rule(implementation = _impl,"#,
+            r#"my_rule = rule("#,
+            r#"  implementation = _impl,"#,
             r#"  attrs = {"#,
             r#"    'label_list_dict': attr.label_list_dict(allow_empty=False),"#,
-            r#"  })"#,
+            r#"  }"#,
+            r#")"#,
         ],
     );
     t.scratch.file(
@@ -937,10 +1005,12 @@ fn test_label_list_dict_allows_empty_dict_when_allow_empty_is_true() {
         &[
             r#"def _impl(ctx):"#,
             r#"  return"#,
-            r#"my_rule = rule(implementation = _impl,"#,
+            r#"my_rule = rule("#,
+            r#"  implementation = _impl,"#,
             r#"  attrs = {"#,
             r#"    'label_list_dict': attr.label_list_dict(allow_empty=True),"#,
-            r#"  })"#,
+            r#"  }"#,
+            r#")"#,
         ],
     );
     t.scratch.file(
@@ -965,10 +1035,12 @@ fn test_label_list_dict_forbids_missing_attribute_when_mandatory_is_true() {
         &[
             r#"def _impl(ctx):"#,
             r#"  return"#,
-            r#"my_rule = rule(implementation = _impl,"#,
+            r#"my_rule = rule("#,
+            r#"  implementation = _impl,"#,
             r#"  attrs = {"#,
             r#"    'label_list_dict': attr.label_list_dict(mandatory=True),"#,
-            r#"  })"#,
+            r#"  }"#,
+            r#")"#,
         ],
     );
     t.scratch.file(
@@ -1010,12 +1082,16 @@ fn write_exec_groups(t: &mut BuildViewTestCase) {
             r#"def _impl(ctx):"#,
             r#"  exec_groups = ctx.exec_groups"#,
             r#"  toolchain = ctx.exec_groups['dragonfruit'].toolchains['//rule:toolchain_type']"#,
-            r#"  return [result(toolchain_value = toolchain.value,"#,
-            r#"    exec_groups = exec_groups,)]"#,
-            r#"use_exec_groups = rule(implementation = _impl,"#,
+            r#"  return [result("#,
+            r#"    toolchain_value = toolchain.value,"#,
+            r#"    exec_groups = exec_groups,"#,
+            r#"  )]"#,
+            r#"use_exec_groups = rule("#,
+            r#"  implementation = _impl,"#,
             r#"  exec_groups = {"#,
             r#"    'dragonfruit': exec_group(toolchains = ['//rule:toolchain_type']),"#,
-            r#"  },)"#,
+            r#"  },"#,
+            r#")"#,
         ],
     );
     t.scratch.file(
@@ -1040,8 +1116,10 @@ fn create_toolchains(t: &mut BuildViewTestCase) {
             r#"    value = ctx.attr.value"#,
             r#"    toolchain = platform_common.ToolchainInfo(value = value)"#,
             r#"    return [toolchain]"#,
-            r#"test_toolchain = rule(implementation = _impl,"#,
-            r#"    attrs = {'value': attr.string()},)"#,
+            r#"test_toolchain = rule("#,
+            r#"    implementation = _impl,"#,
+            r#"    attrs = {'value': attr.string()},"#,
+            r#")"#,
         ],
     );
     t.scratch.file(
@@ -1050,9 +1128,13 @@ fn create_toolchains(t: &mut BuildViewTestCase) {
             r#"result = provider()"#,
             r#"def _impl(ctx):"#,
             r#"    toolchain = ctx.toolchains['//rule:toolchain_type']"#,
-            r#"    return [result(value_from_toolchain = toolchain.value,)]"#,
-            r#"test_rule = rule(implementation = _impl,"#,
-            r#"    toolchains = ['//rule:toolchain_type'],)"#,
+            r#"    return [result("#,
+            r#"        value_from_toolchain = toolchain.value,"#,
+            r#"    )]"#,
+            r#"test_rule = rule("#,
+            r#"    implementation = _impl,"#,
+            r#"    toolchains = ['//rule:toolchain_type'],"#,
+            r#")"#,
         ],
     );
     t.scratch.file(
@@ -1066,18 +1148,26 @@ fn create_toolchains(t: &mut BuildViewTestCase) {
         r#"toolchain/BUILD"#,
         &[
             r#"load('//rule:test_toolchain.bzl', 'test_toolchain')"#,
-            r#"test_toolchain(name = 'foo',"#,
-            r#"    value = 'foo',)"#,
-            r#"toolchain(name = 'foo_toolchain',"#,
+            r#"test_toolchain("#,
+            r#"    name = 'foo',"#,
+            r#"    value = 'foo',"#,
+            r#")"#,
+            r#"toolchain("#,
+            r#"    name = 'foo_toolchain',"#,
             r#"    toolchain_type = '//rule:toolchain_type',"#,
             r#"    target_compatible_with = ['//platform:constraint_1'],"#,
-            r#"    toolchain = ':foo',)"#,
-            r#"test_toolchain(name = 'bar',"#,
-            r#"    value = 'bar',)"#,
-            r#"toolchain(name = 'bar_toolchain',"#,
+            r#"    toolchain = ':foo',"#,
+            r#")"#,
+            r#"test_toolchain("#,
+            r#"    name = 'bar',"#,
+            r#"    value = 'bar',"#,
+            r#")"#,
+            r#"toolchain("#,
+            r#"    name = 'bar_toolchain',"#,
             r#"    toolchain_type = '//rule:toolchain_type',"#,
             r#"    target_compatible_with = ['//platform:constraint_2'],"#,
-            r#"    toolchain = ':bar',)"#,
+            r#"    toolchain = ':bar',"#,
+            r#")"#,
         ],
     );
 }
@@ -1088,14 +1178,22 @@ fn create_platforms(t: &mut BuildViewTestCase) {
         r#"platform/BUILD"#,
         &[
             r#"constraint_setting(name = 'setting')"#,
-            r#"constraint_value(name = 'constraint_1',"#,
-            r#"    constraint_setting = ':setting',)"#,
-            r#"constraint_value(name = 'constraint_2',"#,
-            r#"    constraint_setting = ':setting',)"#,
-            r#"platform(name = 'platform_1',"#,
-            r#"    constraint_values = [':constraint_1'],)"#,
-            r#"platform(name = 'platform_2',"#,
-            r#"    constraint_values = [':constraint_2'],)"#,
+            r#"constraint_value("#,
+            r#"    name = 'constraint_1',"#,
+            r#"    constraint_setting = ':setting',"#,
+            r#")"#,
+            r#"constraint_value("#,
+            r#"    name = 'constraint_2',"#,
+            r#"    constraint_setting = ':setting',"#,
+            r#")"#,
+            r#"platform("#,
+            r#"    name = 'platform_1',"#,
+            r#"    constraint_values = [':constraint_1'],"#,
+            r#")"#,
+            r#"platform("#,
+            r#"    name = 'platform_2',"#,
+            r#"    constraint_values = [':constraint_2'],"#,
+            r#")"#,
         ],
     );
 }
@@ -1136,8 +1234,10 @@ fn runfiles_fail_on_runfiles_tree_in_files() {
             r#"def _impl(ctx):"#,
             r#"  internal_output_group = ctx.attr.bin[OutputGroupInfo]._hidden_top_level_INTERNAL_"#,
             r#"  ctx.runfiles(files = internal_output_group.to_list())"#,
-            r#"bad_runfiles = rule(implementation = _impl,"#,
-            r#"  attrs = {'bin' : attr.label()})"#
+            r#"bad_runfiles = rule("#,
+            r#"  implementation = _impl,"#,
+            r#"  attrs = {'bin' : attr.label()}"#,
+            r#")"#,
         ],
     );
     t.scratch.file(
@@ -1165,7 +1265,8 @@ fn test_invalid_mnemonic() {
         &[
             r#"def _impl(ctx):"#,
             r#"  out = ctx.actions.declare_file('f')"#,
-            r#"  ctx.actions.run_shell(outputs=[out], command='false', mnemonic='@@@')"#,
+            r#"  ctx.actions.run_shell("#,
+            r#"      outputs=[out], command='false', mnemonic='@@@')"#,
             r#"r = rule(implementation = _impl)"#,
         ],
     );
@@ -1214,8 +1315,10 @@ fn test_no_toolchain_context_toolchain_types_empty() {
         &[
             r#"load(':rule.bzl', 'sample_setting')"#,
             r#"toolchain_type(name = 'toolchain_type')"#,
-            r#"sample_setting(name = 'test',"#,
-            r#"    build_setting_default = True,)"#,
+            r#"sample_setting("#,
+            r#"    name = 'test',"#,
+            r#"    build_setting_default = True,"#,
+            r#")"#,
         ],
     );
     t.scratch.file(
@@ -1224,8 +1327,10 @@ fn test_no_toolchain_context_toolchain_types_empty() {
             r#"def _sample_impl(ctx):"#,
             r#"    if ctx.toolchains.toolchain_types():"#,
             r#"        fail('Toolchain context should be empty')"#,
-            r#"sample_setting = rule(implementation = _sample_impl,"#,
-            r#"    build_setting = config.bool(flag = True),)"#,
+            r#"sample_setting = rule("#,
+            r#"    implementation = _sample_impl,"#,
+            r#"    build_setting = config.bool(flag = True),"#,
+            r#")"#,
         ],
     );
     t.get_configured_target(r#"//test:test"#);
@@ -1245,10 +1350,13 @@ fn test_template_expansion_computed_substitution_duplicate_keys() {
             r#"  template_dict.add('a', '2')"#,
             r#"  ctx.actions.expand_template(output=ctx.outputs.out,"#,
             r#"                              template=ctx.file.template,"#,
-            r#"                              computed_substitutions=template_dict,)"#,
-            r#"undertest_rule = rule(implementation = _undertest_impl,"#,
+            r#"                              computed_substitutions=template_dict,"#,
+            r#"                              )"#,
+            r#"undertest_rule = rule("#,
+            r#"  implementation = _undertest_impl,"#,
             r#"  outputs = {'out': '%{name}.txt'},"#,
-            r#"  attrs = {'template': attr.label(allow_single_file=True),},)"#,
+            r#"  attrs = {'template': attr.label(allow_single_file=True),},"#,
+            r#")"#,
         ],
     );
     t.scratch.file(r#"test/template.txt"#, &[]);
@@ -1256,8 +1364,10 @@ fn test_template_expansion_computed_substitution_duplicate_keys() {
         r#"test/BUILD"#,
         &[
             r#"load(':rules.bzl', 'undertest_rule')"#,
-            r#"undertest_rule(name = 'undertest',"#,
-            r#"    template = ':template.txt',)"#,
+            r#"undertest_rule("#,
+            r#"    name = 'undertest',"#,
+            r#"    template = ':template.txt',"#,
+            r#")"#,
         ],
     );
     t.check_error_for_label(
@@ -1312,10 +1422,12 @@ fn test_invalid_exec_group() {
             r#"  exec_groups = ctx.exec_groups"#,
             r#"  toolchain = ctx.exec_groups['unknown_fruit']"#,
             r#"  return []"#,
-            r#"use_exec_groups = rule(implementation = _impl,"#,
+            r#"use_exec_groups = rule("#,
+            r#"  implementation = _impl,"#,
             r#"  exec_groups = {"#,
             r#"    'dragonfruit': exec_group(toolchains = ['//rule:toolchain_type']),"#,
-            r#"  },)"#,
+            r#"  },"#,
+            r#")"#,
         ],
     );
     assert_fail_fast(&mut t, r#"//something:nectarine"#);
@@ -1331,8 +1443,10 @@ fn test_no_toolchain_context() {
         &[
             r#"load(':rule.bzl', 'sample_setting')"#,
             r#"toolchain_type(name = 'toolchain_type')"#,
-            r#"sample_setting(name = 'test',"#,
-            r#"    build_setting_default = True,)"#,
+            r#"sample_setting("#,
+            r#"    name = 'test',"#,
+            r#"    build_setting_default = True,"#,
+            r#")"#,
         ],
     );
     t.scratch.file(
@@ -1342,8 +1456,10 @@ fn test_no_toolchain_context() {
             r#"    # This should raise an error."#,
             r#"    ctx.toolchains['//:toolchain_type']"#,
             r#"    fail('Toolchain was not empty')"#,
-            r#"sample_setting = rule(implementation = _sample_impl,"#,
-            r#"    build_setting = config.bool(flag = True),)"#,
+            r#"sample_setting = rule("#,
+            r#"    implementation = _sample_impl,"#,
+            r#"    build_setting = config.bool(flag = True),"#,
+            r#")"#,
         ],
     );
     assert_fail_fast(&mut t, r#"//test:test"#);
@@ -1361,8 +1477,10 @@ fn invalid_default_value_string_set() {
             r#"def _build_setting_impl(ctx):"#,
             r#"    return []"#,
             r#""#,
-            r#"string_set_flag = rule(implementation = _build_setting_impl,"#,
-            r#"    build_setting = config.string_set(flag = True),)"#,
+            r#"string_set_flag = rule("#,
+            r#"    implementation = _build_setting_impl,"#,
+            r#"    build_setting = config.string_set(flag = True),"#,
+            r#")"#,
         ],
     );
     t.scratch.file(
@@ -1370,8 +1488,10 @@ fn invalid_default_value_string_set() {
         &[
             r#"load("//test:build_setting.bzl", "string_set_flag")"#,
             r#""#,
-            r#"string_set_flag(name = "my_flag","#,
-            r#"    build_setting_default = set(["v1", 123]),)"#,
+            r#"string_set_flag("#,
+            r#"    name = "my_flag","#,
+            r#"    build_setting_default = set(["v1", 123]),"#,
+            r#")"#,
         ],
     );
     assert_fail_fast(&mut t, r#"//test:my_flag"#);
@@ -1388,8 +1508,10 @@ fn string_set_repeatable_without_flag_fails() {
             r#"def _impl(ctx):"#,
             r#"    return []"#,
             r#""#,
-            r#"string_set_setting = rule(implementation = _impl,"#,
-            r#"    build_setting = config.string_set(repeatable = True),)"#,
+            r#"string_set_setting = rule("#,
+            r#"    implementation = _impl,"#,
+            r#"    build_setting = config.string_set(repeatable = True),"#,
+            r#")"#,
         ],
     );
     t.scratch.file(
@@ -1397,8 +1519,10 @@ fn string_set_repeatable_without_flag_fails() {
         &[
             r#"load("//test:build_settings.bzl", "string_set_setting")"#,
             r#""#,
-            r#"string_set_setting(name = "my_flag","#,
-            r#"    build_setting_default = set(["default_value"]),)"#,
+            r#"string_set_setting("#,
+            r#"    name = "my_flag","#,
+            r#"    build_setting_default = set(["default_value"]),"#,
+            r#")"#,
         ],
     );
     assert_fail_fast(&mut t, r#"//test:my_flag"#);
@@ -2137,10 +2261,12 @@ fn test_label_keyed_string_dict_allows_files_when_allow_files_is_true() {
         &[
             r#"def _impl(ctx):"#,
             r#"  return"#,
-            r#"my_rule = rule(implementation = _impl,"#,
+            r#"my_rule = rule("#,
+            r#"  implementation = _impl,"#,
             r#"  attrs = {"#,
             r#"    'label_dict': attr.label_keyed_string_dict(allow_files=True),"#,
-            r#"  })"#,
+            r#"  }"#,
+            r#")"#,
         ],
     );
     t.scratch.file(r#"myfile.cc"#, &[]);
@@ -2170,10 +2296,12 @@ fn test_label_keyed_string_dict_allows_files_of_appropriate_types() {
         &[
             r#"def _impl(ctx):"#,
             r#"  return"#,
-            r#"my_rule = rule(implementation = _impl,"#,
+            r#"my_rule = rule("#,
+            r#"  implementation = _impl,"#,
             r#"  attrs = {"#,
             r#"    'label_dict': attr.label_keyed_string_dict(allow_files=['.cc']),"#,
-            r#"  })"#,
+            r#"  }"#,
+            r#")"#,
         ],
     );
     t.scratch.file(r#"myfile.cc"#, &[]);
@@ -2203,10 +2331,12 @@ fn test_label_keyed_string_dict_allows_missing_attribute_when_mandatory_is_false
         &[
             r#"def _impl(ctx):"#,
             r#"  return"#,
-            r#"my_rule = rule(implementation = _impl,"#,
+            r#"my_rule = rule("#,
+            r#"  implementation = _impl,"#,
             r#"  attrs = {"#,
             r#"    'label_dict': attr.label_keyed_string_dict(mandatory=False),"#,
-            r#"  })"#,
+            r#"  }"#,
+            r#")"#,
         ],
     );
     t.scratch.file(
@@ -2234,10 +2364,12 @@ fn test_label_list_dict_allows_missing_attribute_when_mandatory_is_false() {
         &[
             r#"def _impl(ctx):"#,
             r#"  return"#,
-            r#"my_rule = rule(implementation = _impl,"#,
+            r#"my_rule = rule("#,
+            r#"  implementation = _impl,"#,
             r#"  attrs = {"#,
             r#"    'label_list_dict': attr.label_list_dict(mandatory=False),"#,
-            r#"  })"#,
+            r#"  }"#,
+            r#")"#,
         ],
     );
     t.scratch.file(
@@ -2263,13 +2395,16 @@ fn set_up_make_var_toolchain(t: &mut BuildViewTestCase) {
             r#"def _make_var_supplier_impl(ctx):"#,
             r#"  val = ctx.attr.value"#,
             r#"  return [platform_common.TemplateVariableInfo({'MAKE_VAR_VALUE': val})]"#,
-            r#"make_var_supplier = rule(implementation = _make_var_supplier_impl,"#,
+            r#"make_var_supplier = rule("#,
+            r#"    implementation = _make_var_supplier_impl,"#,
             r#"    attrs = {"#,
             r#"        'value': attr.string(mandatory = True),"#,
             r#"    })"#,
             r#"def _make_var_user_impl(ctx):"#,
             r#"  return []"#,
-            r#"make_var_user = rule(implementation = _make_var_user_impl,)"#,
+            r#"make_var_user = rule("#,
+            r#"    implementation = _make_var_user_impl,"#,
+            r#")"#,
         ],
     );
     t.scratch.file(
@@ -2279,8 +2414,10 @@ fn set_up_make_var_toolchain(t: &mut BuildViewTestCase) {
             r#"load(':vars.bzl', 'make_var_supplier', 'make_var_user')"#,
             r#"make_var_supplier(name = 'supplier', value = 'foo')"#,
             r#"cc_toolchain_alias(name = 'current_cc_toolchain')"#,
-            r#"make_var_user(name = 'vars',"#,
-            r#"    toolchains = [':supplier', ':current_cc_toolchain'],)"#,
+            r#"make_var_user("#,
+            r#"    name = 'vars',"#,
+            r#"    toolchains = [':supplier', ':current_cc_toolchain'],"#,
+            r#")"#,
         ],
     );
 }

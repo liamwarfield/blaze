@@ -130,15 +130,17 @@ fn compute(
     }
 
     if state.transitive_state.has_root_cause() {
-        // Java throws EvaluateException("expected empty: " + the root causes' toString), and the
-        // formatter prints it; `Cause.toString` includes `DetailedExitCode.toString` (the
-        // FailureDetail's text form), which is not ported.
-        blaze_util::unported!(
-            "CqueryTransitionResolver.dependencies",
-            "\"expected empty: \" + state.transitiveRootCauses().build().toList() for {:?} \
-             (Cause.toString needs DetailedExitCode.toString, not ported)",
-            configured_target_key
-        );
+        // Java: com/google/devtools/build/lib/query2/cquery/CqueryTransitionResolver.java:163 CqueryTransitionResolver.dependencies
+        let causes: Vec<String> = state
+            .transitive_root_causes()
+            .to_list()
+            .iter()
+            .map(|c| c.to_string_java())
+            .collect();
+        return Ok(Some(CqueryTransitionResolverValue::Error(format!(
+            "expected empty: [{}]",
+            causes.join(", ")
+        ))));
     }
 
     let transitions = collected.lock().clone();

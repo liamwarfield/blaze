@@ -9,6 +9,7 @@ use blaze_cmdline::repository_mapping::EMPTY;
 use blaze_packages::package::Package;
 use blaze_packages::package::PackageLimits;
 use blaze_packages::package::PackageSettings;
+use blaze_packages::package::Packageoid;
 use blaze_packages::package::TargetDefinitionContext;
 use blaze_packages::target::Target;
 use blaze_starlark::Location;
@@ -87,6 +88,26 @@ fn create_input_file_is_idempotent() {
     let mut names: Vec<&String> = pkg.get_targets().keys().collect();
     names.sort();
     assert_eq!(names, vec!["BUILD", "a.txt"]);
+}
+
+/// `Target.getPackageoid()` of a monolithic package's targets is the package
+/// (Rule/InputFile.getPackageoid return `pkg`), and its `getTargets()` holds them.
+#[test]
+fn targets_packageoid_is_their_package() {
+    let mut builder = new_builder("pkg");
+    builder.create_input_file("a.txt", loc(1)).unwrap();
+    builder.set_loads(Vec::new(), Vec::new());
+    let pkg = builder.build().unwrap();
+    for name in ["BUILD", "a.txt"] {
+        let target = pkg.get_target(name).unwrap();
+        match target.get_packageoid() {
+            Packageoid::Package(p) => assert!(Arc::ptr_eq(&p, &pkg)),
+            other => panic!("{name}: {other:?}"),
+        }
+        let packageoid = target.get_packageoid();
+        let names: Vec<&String> = packageoid.get_targets().keys().collect();
+        assert_eq!(names, vec!["BUILD", "a.txt"]);
+    }
 }
 
 #[test]

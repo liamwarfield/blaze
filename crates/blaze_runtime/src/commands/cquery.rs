@@ -295,6 +295,7 @@ pub(crate) fn construct_execution_tool(
         // Java's cquery makes no ExecutionTool, so no module's registerSpawnStrategies runs.
         module_spawn_strategy_registrations: Vec::new(),
         module_action_context_registrations: Vec::new(),
+        module_names: Vec::new(),
         bug_reporter: None,
     };
     let prepared = match prepare_for_execution_with_action_cache(

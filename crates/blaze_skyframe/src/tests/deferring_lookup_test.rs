@@ -754,3 +754,134 @@ fn fetch_informees_run_only_around_a_request_that_blocks() {
         ]
     );
 }
+
+/// A deferred dep that another thread evaluates is visible as done (its snapshot) before it has
+/// signalled the requester: the restart must not end until the signal arrived, or the requester
+/// commits with a signal outstanding (checkpoint 55's crash at
+/// `maybe_handle_registering_newly_discovered_deps_for_done_entry`, review of 2026-12-04; Java's
+/// node runs again only after all its deps signalled it). The graph listener holds the signal of
+/// `x` to `p` while `p` completes its deferred deps.
+#[test]
+fn restart_waits_for_the_signal_of_a_dep_another_thread_committed() {
+    use crate::graph_listener::{Context as ListenerContext, EventType, Order};
+    within(60, || {
+        let builders = Arc::new(Builders::default());
+        let deferred = Arc::new(AtomicBool::new(false));
+        let signal_held = Arc::new(AtomicBool::new(false));
+        builders.constant("a", "A");
+        builders.constant("x", "X");
+        builders.set("p", {
+            let deferred = deferred.clone();
+            let signal_held = signal_held.clone();
+            move |env| {
+                env.lookup_deferring(&[d("x")])?;
+                deferred.store(true, Ordering::SeqCst);
+                await_condition("x committed, its signal to p held", || {
+                    signal_held.load(Ordering::SeqCst)
+                });
+                env.complete_deferred()?;
+                let x = env.get_value(D("x"))?.expect("x done");
+                // A dep done at its request: registered when p commits.
+                let a = env.get_value(D("a"))?.expect("a done");
+                val(&format!("p({x},{a})"))
+            }
+        });
+        builders.set("q", {
+            let deferred = deferred.clone();
+            move |env| {
+                await_condition("p deferred x", || deferred.load(Ordering::SeqCst));
+                let Some(x) = env.get_value(D("x"))? else {
+                    return Ok(None);
+                };
+                val(&format!("q({x})"))
+            }
+        });
+        let ev = evaluator(builders.clone());
+        ev.evaluate(&[d("a")], &context(true, 2)).unwrap();
+        ev.graph.listeners_for_testing.inject(Arc::new({
+            let signal_held = signal_held.clone();
+            move |key: &SkyKey, event_type: EventType, order: Order, context: &ListenerContext| {
+                if *key == d("p")
+                    && event_type == EventType::Signal
+                    && order == Order::Before
+                    && matches!(context, ListenerContext::Key(k) if *k == d("x"))
+                {
+                    signal_held.store(true, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(300));
+                }
+            }
+        }));
+        let r = ev.evaluate(&[d("p"), d("q")], &context(true, 2)).unwrap();
+        assert_eq!(
+            r.get(&D("p")).as_deref().map(String::as_str),
+            Some("p(X,A)")
+        );
+        assert_eq!(r.get(&D("q")).as_deref().map(String::as_str), Some("q(X)"));
+        assert_eq!(builders.runs("x"), 1);
+    });
+}
+
+/// A deferred dep is enqueued (in flight) before another thread can take its claim: otherwise a
+/// thread that takes and finishes it first leaves a done node in flight, and the next
+/// evaluation deletes it with everything above it (checkpoint 55's `ClassCastException` at
+/// skyframe_build_view.rs:2088: the top-level configured target deleted by the coverage
+/// evaluation after the main one). Many deferred deps taken by other roots; after each
+/// evaluation no done node is in flight, and another evaluation keeps them.
+#[test]
+fn no_done_deferred_dep_stays_in_flight() {
+    use crate::progress::InflightTrackingProgressReceiver as _;
+    const NAMES: [&str; 16] = [
+        "y0", "y1", "y2", "y3", "y4", "y5", "y6", "y7", "y8", "y9", "y10", "y11", "y12", "y13",
+        "y14", "y15",
+    ];
+    within(120, || {
+        for round in 0..20 {
+            let builders = Arc::new(Builders::default());
+            for name in NAMES {
+                builders.constant(name, name);
+            }
+            builders.set("p", |env| {
+                let keys: Vec<SkyKey> = NAMES.iter().map(|n| d(n)).collect();
+                env.lookup_deferring(&keys)?;
+                env.complete_deferred()?;
+                if env.values_missing() {
+                    return Ok(None);
+                }
+                val("P")
+            });
+            for (i, q) in ["q0", "q1", "q2", "q3"].into_iter().enumerate() {
+                builders.set(q, move |env| {
+                    // Each takes the deps in another order, racing for p's unstarted claims.
+                    let mut names: Vec<&'static str> = NAMES.to_vec();
+                    names.rotate_left(i * 4);
+                    for n in names {
+                        if env.get_value(D(n))?.is_none() {
+                            return Ok(None);
+                        }
+                    }
+                    val("Q")
+                });
+            }
+            let ev = evaluator(builders);
+            let roots = [d("p"), d("q0"), d("q1"), d("q2"), d("q3")];
+            let r = ev.evaluate(&roots, &context(true, 8)).unwrap();
+            assert!(!r.has_error(), "round {round}");
+            for name in NAMES {
+                let key = d(name);
+                assert!(
+                    !(ev.get_existing_value(&key).is_some()
+                        && ev.progress_receiver.is_inflight(&key)),
+                    "round {round}: {name} is done and in flight"
+                );
+            }
+            // The next evaluation deletes what is in flight; every dep stays.
+            ev.evaluate(&[d("p")], &context(true, 8)).unwrap();
+            for name in NAMES {
+                assert!(
+                    ev.get_existing_value(&d(name)).is_some(),
+                    "round {round}: {name} was deleted"
+                );
+            }
+        }
+    });
+}

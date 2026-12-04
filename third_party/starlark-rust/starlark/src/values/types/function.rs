@@ -483,7 +483,15 @@ pub(crate) fn java_argument_order<'v>(
         _ => (false, false), // BLAZE PATCH 0089
     }; // BLAZE PATCH 0089
     if !reorder {
-        return e;
+        // BLAZE PATCH 0096: the builtin's own error (a check in its body, with its own text and
+        // the call's `(`): Java raises its argument errors before the body runs, so when Java's
+        // annotations (`java_param_types.tsv`, no derived type) and the parameter names give
+        // one, that is the call's error, a binding error placed as Java places it (review
+        // re-check 55, R1-4: `dev_dependency = 1` under an assignment stands at its `=`).
+        return match java_builtin_binding(docs, args, function, receiver, heap, false) { // BLAZE PATCH 0096
+            Some(found) => found.into_error(), // BLAZE PATCH 0096
+            None => e, // BLAZE PATCH 0096
+        }; // BLAZE PATCH 0096
     }
     match java_builtin_binding(docs, args, function, receiver, heap, true) { // BLAZE PATCH 0089
         // The same step of Java's processing as `e` (an unexpected or repeated keyword): keep
@@ -493,6 +501,55 @@ pub(crate) fn java_argument_order<'v>(
         None => e, // BLAZE PATCH 0089
     } // BLAZE PATCH 0089
 }
+
+/// BLAZE PATCH 0096: Java's `StarlarkCallable.requestArgumentProcessor` of a host callable that is
+/// neither a documented builtin nor a `def`: how Java adds the call's arguments, one at a time
+/// as `Eval.evalCall` evaluates them, and which error it raises while adding them. The patch
+/// 0089 check (`InstrJavaArgCheck`) raises that error before a later argument with an effect is
+/// evaluated, and a `Builtin`'s call that fails gets Java's first argument error instead of its
+/// own, as for a documented builtin.
+pub enum JavaArgumentProcessor<'v> { // BLAZE PATCH 0096
+    /// `BuiltinFunction`'s processor, for a class whose call is a `@StarlarkMethod(selfCall =
+    /// true)` method (Bazel's `DefaultInfo`, `TemplateVariableInfo`, ...): the method's name,
+    /// the receiver Java's parameter table (`java_param_types.tsv`) files it under, and its
+    /// parameters in Java's order (names, positional or named, defaults).
+    Builtin { // BLAZE PATCH 0096
+        /// `@StarlarkMethod.name`.
+        name: String, // BLAZE PATCH 0096
+        /// The table's receiver (`Provider` for the providers of `BuiltinProvider`).
+        receiver: Option<String>, // BLAZE PATCH 0096
+        /// The parameters (`@Param`s), as a documented function's.
+        docs: crate::docs::DocFunction, // BLAZE PATCH 0096
+    }, // BLAZE PATCH 0096
+    /// `StarlarkProvider.ArgumentProcessorWithInit`: every argument goes to another callable's
+    /// processor (the provider's `init`).
+    Delegate(Value<'v>), // BLAZE PATCH 0096
+    /// `StarlarkProvider.RawArgumentProcessor`: a positional argument fails at once
+    /// (`pushCallableAndThrow`); the function makes that error, the callable's frame included.
+    RejectPositional(Box<dyn for<'a, 'e> Fn(&Evaluator<'v, 'a, 'e>) -> crate::Error + 'v>), // BLAZE PATCH 0096
+} // BLAZE PATCH 0096
+
+/// BLAZE PATCH 0096: a host callable's call failed: for a `Builtin` processor, Java's first
+/// argument error of the call if its processing raises one (Java raises it before the body
+/// runs), else `e`.
+#[cold] // BLAZE PATCH 0096
+pub(crate) fn java_processor_on_error<'v>( // BLAZE PATCH 0096
+    e: crate::Error, // BLAZE PATCH 0096
+    f: Value<'v>, // BLAZE PATCH 0096
+    args: &Arguments<'v, '_>, // BLAZE PATCH 0096
+    heap: Heap<'v>, // BLAZE PATCH 0096
+) -> crate::Error { // BLAZE PATCH 0096
+    match f.java_argument_processor() { // BLAZE PATCH 0096
+        Some(JavaArgumentProcessor::Builtin { name, receiver, docs }) => { // BLAZE PATCH 0096
+            let docs = DocItem::Member(DocMember::Function(docs)); // BLAZE PATCH 0096
+            match java_builtin_binding(&docs, args, &name, receiver.as_deref(), heap, true) { // BLAZE PATCH 0096
+                Some(found) => found.into_error(), // BLAZE PATCH 0096
+                None => e, // BLAZE PATCH 0096
+            } // BLAZE PATCH 0096
+        } // BLAZE PATCH 0096
+        _ => e, // BLAZE PATCH 0096
+    } // BLAZE PATCH 0096
+} // BLAZE PATCH 0096
 
 /// BLAZE PATCH 0089: an error Java's `BuiltinFunction.ArgumentProcessor` raises while it adds an
 /// argument.
@@ -543,16 +600,30 @@ fn java_disabled_named_slow<'v>( // BLAZE PATCH 0094
     receiver: Option<&str>, // BLAZE PATCH 0094
     heap: Heap<'v>, // BLAZE PATCH 0094
 ) -> crate::Result<()> { // BLAZE PATCH 0094
-    if !crate::values::unpack::java_param_flag_function(function) { // BLAZE PATCH 0094
-        return Ok(()); // BLAZE PATCH 0094
-    } // BLAZE PATCH 0094
+    let flags = crate::values::unpack::java_param_flag_function(function); // BLAZE PATCH 0094
     let disabled = |name: &str| { // BLAZE PATCH 0094
-        crate::values::unpack::java_param_disabled(function, receiver, name).is_some() // BLAZE PATCH 0094
+        flags && crate::values::unpack::java_param_disabled(function, receiver, name).is_some() // BLAZE PATCH 0094
     }; // BLAZE PATCH 0094
-    let mut named = args.0.names.names().iter().any(|(_, n)| disabled(n.as_str())); // BLAZE PATCH 0094
+    // BLAZE PATCH 0096: an explicit `None` that Java's annotation does not allow (a parameter
+    // whose default is None but whose `allowedTypes` lack `NoneType`, as `attr.label`'s
+    // `materializer`): Java's `checkParamValue` rejects it when it is added, even where the
+    // builtin reads None as "not given" (review re-check 55, R1-2).
+    let none_rejected = |name: &str, v: Value<'v>| { // BLAZE PATCH 0096
+        v.is_none() // BLAZE PATCH 0096
+            && crate::values::unpack::java_param_accepts(function, receiver, name, v) == Some(false) // BLAZE PATCH 0096
+    }; // BLAZE PATCH 0096
+    let mut named = args // BLAZE PATCH 0096
+        .0 // BLAZE PATCH 0096
+        .names // BLAZE PATCH 0096
+        .names() // BLAZE PATCH 0096
+        .iter() // BLAZE PATCH 0096
+        .zip(args.0.named.iter()) // BLAZE PATCH 0096
+        .any(|((_, n), v)| disabled(n.as_str()) || none_rejected(n.as_str(), *v)); // BLAZE PATCH 0096
     if !named { // BLAZE PATCH 0094
         if let Some(dict) = args.0.kwargs.and_then(crate::values::dict::DictRef::from_value) { // BLAZE PATCH 0094
-            named = dict.keys().any(|k| k.unpack_str().is_some_and(disabled)); // BLAZE PATCH 0094
+            named = dict.iter().any(|(k, v)| { // BLAZE PATCH 0096
+                k.unpack_str().is_some_and(|k| disabled(k) || none_rejected(k, v)) // BLAZE PATCH 0096
+            }); // BLAZE PATCH 0096
         } // BLAZE PATCH 0094
     } // BLAZE PATCH 0094
     if !named { // BLAZE PATCH 0094

@@ -756,7 +756,13 @@ impl<'a> BuildTool<'a> {
     // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:892 BuildTool.processRequest
     // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:858 BuildTool.processRequest
     pub fn process_request(&self, request: &BuildRequest) -> DetailedExitCode {
-        match self.build_targets(request) {
+        // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:903 BuildTool.processRequest
+        let built = {
+            let _c = blaze_util::profiler::Profiler::instance()
+                .profile(blaze_util::profiler::ProfilerTask::INFO, "buildTargets");
+            self.build_targets(request)
+        };
+        match built {
             Ok(()) => {
                 // if (env.getSkyframeExecutor() instanceof SequencedSkyframeExecutor &&
                 // request.getBuildOptions().skyframeMemoryDump != null) dumpSkyframeMemory(...):

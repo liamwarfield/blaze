@@ -79,6 +79,9 @@ pub(crate) struct EnvState {
 pub(crate) struct DeferredDep {
     pub(crate) key: SkyKey,
     pub(crate) node: Arc<Node>,
+    /// The dep was done when the node registered with it, and signalled the node then. Any
+    /// other deferred dep signals the node when it is done, after its outcome is visible.
+    pub(crate) registered_done: bool,
 }
 
 /// What Java's `StateInformingSkyFunctionEnvironment` calls before and after a fetch.
@@ -910,11 +913,12 @@ impl<'a> Environment<'a> {
                     node: nodes[i].clone(),
                 })
                 .collect();
-            self.run.register_deferred_deps(&requester, &undone_deps);
-            for dep in undone_deps {
+            let registered_done = self.run.register_deferred_deps(&requester, &undone_deps);
+            for (dep, registered_done) in undone_deps.into_iter().zip(registered_done) {
                 self.st.deferred.push(DeferredDep {
                     key: dep.key,
                     node: dep.node,
+                    registered_done,
                 });
             }
             for &i in &undone {

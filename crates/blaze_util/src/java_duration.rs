@@ -31,6 +31,21 @@ impl JavaDuration {
         JavaDuration { seconds, nanos: 0 }
     }
 
+    /// `Duration.ofSeconds(seconds, nanoAdjustment)`: the adjustment's whole seconds
+    /// (`Math.floorDiv`) are added to `seconds` (`Math.addExact`: `ArithmeticException` on
+    /// overflow) and the rest (`Math.floorMod`) is the nanosecond part, in `0..1_000_000_000`.
+    // Java (JDK): java/time/Duration.java:248 Duration.ofSeconds(long, long)
+    pub fn of_seconds_adjusted(seconds: i64, nano_adjustment: i64) -> JavaDuration {
+        let secs = seconds
+            .checked_add(nano_adjustment.div_euclid(NANOS_PER_SECOND))
+            .expect("ArithmeticException: long overflow");
+        let nos = nano_adjustment.rem_euclid(NANOS_PER_SECOND) as i32;
+        JavaDuration {
+            seconds: secs,
+            nanos: nos,
+        }
+    }
+
     /// `Duration.ofMillis(millis)`.
     // Java (JDK): java/time/Duration.java Duration.ofMillis
     pub fn of_millis(millis: i64) -> JavaDuration {
@@ -116,6 +131,52 @@ impl From<Duration> for JavaDuration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `Duration.ofSeconds(s, n)` then `getSeconds()`, `getNano()`, `toMillis()`, as JDK 25.0.2
+    /// prints them (`~/.cache/blaze/work/debugger-fix/duration/Dur.java`): carrying and negative
+    /// adjustments, and the overflows.
+    #[test]
+    fn of_seconds_adjusted_as_the_jdk() {
+        let rows: &[(i64, i64, i64, i32, Option<i64>)] = &[
+            (3, 1, 3, 1, Some(3000)),
+            (3, 999_999_999, 3, 999_999_999, Some(3999)),
+            (3, 1_000_000_000, 4, 0, Some(4000)),
+            (3, 2_500_000_000, 5, 500_000_000, Some(5500)),
+            (3, -1, 2, 999_999_999, Some(2999)),
+            (0, -1, -1, 999_999_999, Some(0)),
+            (-3, -1_500_000_000, -5, 500_000_000, Some(-4500)),
+            (-1, 999_999_999, -1, 999_999_999, Some(0)),
+            (0, -1000, -1, 999_999_000, Some(0)),
+            (-2, 500_000_000, -2, 500_000_000, Some(-1500)),
+            (5, -5_000_000_001, -1, 999_999_999, Some(0)),
+            (i64::MAX, 999_999_999, i64::MAX, 999_999_999, None),
+            (i64::MIN, 0, i64::MIN, 0, None),
+            (
+                0,
+                i64::MIN,
+                -9_223_372_037,
+                145_224_192,
+                Some(-9_223_372_036_854),
+            ),
+            (
+                0,
+                i64::MAX,
+                9_223_372_036,
+                854_775_807,
+                Some(9_223_372_036_854),
+            ),
+        ];
+        for &(s, n, seconds, nano, millis) in rows {
+            let d = JavaDuration::of_seconds_adjusted(s, n);
+            assert_eq!((d.to_seconds(), d.get_nano()), (seconds, nano), "{s} {n}");
+            let got = std::panic::catch_unwind(|| d.to_millis()).ok();
+            assert_eq!(got, millis, "{s} {n}");
+        }
+        // ArithmeticException: long overflow.
+        for (s, n) in [(i64::MAX, 1_000_000_000), (i64::MIN, -1)] {
+            assert!(std::panic::catch_unwind(|| JavaDuration::of_seconds_adjusted(s, n)).is_err());
+        }
+    }
 
     #[test]
     fn negative_millis_round_trip() {

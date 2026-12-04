@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use blaze_shell::ExecutionStatistics;
 use blaze_shell::execution_statistics::{ProtosExecutionStatistics, ProtosResourceUsage};
+use blaze_util::java_duration::JavaDuration;
 use blaze_vfs::{DigestHashFunction, FileSystemRef, Path, UnixFileSystem};
 
 /// PORT: Java uses an InMemoryFileSystem (not ported); a unique directory on the real file
@@ -80,11 +81,11 @@ fn test_statitics_provided_from_proto_filename() {
 
     assert_eq!(
         resource_usage.get_user_execution_time(),
-        rigged_user_execution_time
+        JavaDuration::from_std(rigged_user_execution_time)
     );
     assert_eq!(
         resource_usage.get_system_execution_time(),
-        rigged_system_execution_time
+        JavaDuration::from_std(rigged_system_execution_time)
     );
     assert_eq!(resource_usage.get_maximum_resident_set_size(), 1);
     assert_eq!(resource_usage.get_integral_shared_memory_size(), 2);
@@ -100,4 +101,27 @@ fn test_statitics_provided_from_proto_filename() {
     assert_eq!(resource_usage.get_signals_received(), 12);
     assert_eq!(resource_usage.get_voluntary_context_switches(), 13);
     assert_eq!(resource_usage.get_involuntary_context_switches(), 14);
+}
+
+/// A negative time in the statistics (a corrupt file): Java's `Duration.ofSeconds(-1, 500 * 1000)`
+/// is -1 s + 500000 ns, `toMillis()` -999 (JDK 25,
+/// `~/.cache/blaze/work/debugger-fix/duration/Dur2.java`).
+#[test]
+fn negative_time_is_a_negative_java_duration() {
+    let resource_usage_proto = ProtosResourceUsage {
+        utime_sec: -1,
+        utime_usec: 500,
+        ..Default::default()
+    };
+    let execution_statistics_proto = ProtosExecutionStatistics {
+        resource_usage: Some(resource_usage_proto),
+    };
+    let dir = working_dir("negative");
+    let proto_filename = create_execution_statistics_proto_file(&dir, &execution_statistics_proto);
+    let resource_usage = ExecutionStatistics::get_resource_usage(&proto_filename)
+        .unwrap()
+        .expect("resource usage present");
+    let user = resource_usage.get_user_execution_time();
+    assert_eq!((user.to_seconds(), user.get_nano()), (-1, 500_000));
+    assert_eq!(user.to_millis(), -999);
 }

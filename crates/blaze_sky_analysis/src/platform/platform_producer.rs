@@ -71,14 +71,12 @@ pub fn produce_platform(
     // Java: PlatformValue.platformInfo().
     let platform_info = platform_value
         .platform_info
-        .as_ref()
-        .and_then(|info| info.0.clone().downcast::<PlatformInfo>().ok())
-        .unwrap_or_else(|| {
-            // A PlatformValue recorded from the oracle (BLAZE_W4_ORACLE_PLATFORMS) has no
-            // PlatformInfo.
-            blaze_util::unported!(
-                "PlatformValue.platformInfo",
-                "platform {} comes from recorded oracle platforms",
+        .0
+        .clone()
+        .downcast::<PlatformInfo>()
+        .unwrap_or_else(|_| {
+            panic!(
+                "ClassCastException: the PLATFORM value of {} holds no PlatformInfo",
                 platform_label
             )
         });

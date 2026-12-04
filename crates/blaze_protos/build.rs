@@ -69,6 +69,113 @@ const PROTOS: &[&str] = &[
     "src/main/protobuf/execution_graph.proto",
 ];
 
+/// The files whose messages keep the fields they do not know, as Java's generated messages do
+/// (`getUnknownFields()`): the ones Blaze parses from bytes a user gives and writes back
+/// (`--invocation_policy` in binary form and the `strategy_policy` it holds;
+/// `--experimental_tool_command_line` as a `CommandLine`).
+///
+/// PORT: prost's messages drop unknown fields. For these files the prost output is rewritten
+/// ([`keep_unknown_fields_in_prost_output`]): each message gets `pub unknown_fields:
+/// crate::dynamic_message::UnknownFieldSet` and loses its derived `prost::Message`, which
+/// `java_impls.rs` implements instead (`Generator::gen_prost_impl`). The other messages are as
+/// prost generates them.
+const KEEP_UNKNOWN_FIELDS: &[&str] = &[
+    "src/main/protobuf/invocation_policy.proto",
+    "src/main/protobuf/strategy_policy.proto",
+    "src/main/protobuf/command_line.proto",
+];
+
+/// The full names of the messages of [`KEEP_UNKNOWN_FIELDS`] (top-level and nested).
+fn keep_unknown_fields_messages(fds: &FileDescriptorSet) -> std::collections::HashSet<String> {
+    fn add(scope: &str, msgs: &[DescriptorProto], out: &mut std::collections::HashSet<String>) {
+        for m in msgs {
+            let full = format!("{scope}.{}", m.name());
+            out.insert(full.clone());
+            add(&full, &m.nested_type, out);
+        }
+    }
+    let mut out = std::collections::HashSet::new();
+    for file in &fds.file {
+        if KEEP_UNKNOWN_FIELDS.contains(&file.name()) {
+            for m in &file.message_type {
+                if !m.nested_type.is_empty() {
+                    panic!(
+                        "keep_unknown_fields: nested messages are not handled ({})",
+                        m.name()
+                    );
+                }
+            }
+            add(file.package(), &file.message_type, &mut out);
+        }
+    }
+    out
+}
+
+/// Rewrites prost's output for the messages of [`KEEP_UNKNOWN_FIELDS`] (all top-level): the
+/// derive list loses `::prost::Message` (and `Copy`) and gains `Default` and `Debug`, the
+/// `#[prost(...)]` field attributes go, and the struct gets the `unknown_fields` field.
+fn keep_unknown_fields_in_prost_output(out: &std::path::Path, fds: &FileDescriptorSet) {
+    for file in &fds.file {
+        if !KEEP_UNKNOWN_FIELDS.contains(&file.name()) {
+            continue;
+        }
+        let path = out.join(format!("{}.rs", file.package()));
+        let text =
+            fs::read_to_string(&path).unwrap_or_else(|e| panic!("reading {}: {e}", path.display()));
+        let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+        for msg in &file.message_type {
+            let name = to_upper_camel(msg.name());
+            let open = format!("pub struct {name} {{");
+            let open_empty = format!("pub struct {name} {{}}");
+            let at = lines
+                .iter()
+                .position(|l| *l == open || *l == open_empty)
+                .unwrap_or_else(|| panic!("no `{open}` in {}", path.display()));
+            // The derive line right above it.
+            let derive = &mut lines[at - 1];
+            assert!(
+                derive.starts_with("#[derive(") && derive.contains("::prost::Message"),
+                "unexpected derive above {name}: {derive}"
+            );
+            let kept: Vec<&str> = derive
+                .trim_start_matches("#[derive(")
+                .trim_end_matches(")]")
+                .split(", ")
+                .filter(|d| *d != "::prost::Message" && *d != "Copy")
+                .collect();
+            *derive = format!("#[derive({}, Default, Debug)]", kept.join(", "));
+            let field = [
+                "    /// `getUnknownFields()`: the fields this message does not know, kept as Java"
+                    .to_string(),
+                "    /// keeps them.".to_string(),
+                "    pub unknown_fields: crate::dynamic_message::UnknownFieldSet,".to_string(),
+            ];
+            if lines[at] == open_empty {
+                lines[at] = open.clone();
+                for (i, l) in field.iter().enumerate() {
+                    lines.insert(at + 1 + i, l.clone());
+                }
+                lines.insert(at + 1 + field.len(), "}".to_string());
+                continue;
+            }
+            let mut i = at + 1;
+            while lines[i] != "}" {
+                if lines[i].trim_start().starts_with("#[prost(") {
+                    lines.remove(i);
+                } else {
+                    i += 1;
+                }
+            }
+            for (k, l) in field.iter().enumerate() {
+                lines.insert(i + k, l.clone());
+            }
+        }
+        let mut text = lines.join("\n");
+        text.push('\n');
+        fs::write(&path, text).unwrap();
+    }
+}
+
 fn main() {
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let proto_dir = manifest.join("proto");
@@ -102,8 +209,11 @@ fn main() {
         .out_dir(&out)
         .compile_fds(for_prost)
         .unwrap_or_else(|e| panic!("prost-build: {e}"));
+    keep_unknown_fields_in_prost_output(&out, &inlined);
 
-    let generated = Generator::new(&inlined).generate();
+    let mut generator = Generator::new(&inlined);
+    generator.keep = keep_unknown_fields_messages(&inlined);
+    let generated = generator.generate();
     fs::write(out.join("java_impls.rs"), generated).unwrap();
 
     // The descriptors themselves (map entries kept), for the descriptor-driven `TextFormat`
@@ -312,6 +422,8 @@ struct EnumInfo {
 }
 
 struct Generator<'a> {
+    /// The messages of [`KEEP_UNKNOWN_FIELDS`].
+    keep: std::collections::HashSet<String>,
     fds: &'a FileDescriptorSet,
     messages: Vec<MsgInfo<'a>>,
     by_name: HashMap<String, usize>,
@@ -325,6 +437,7 @@ impl<'a> Generator<'a> {
             messages: Vec::new(),
             by_name: HashMap::new(),
             enums: BTreeMap::new(),
+            keep: std::collections::HashSet::new(),
         };
         for file in &fds.file {
             let package = file.package();
@@ -487,6 +600,12 @@ impl<'a> Generator<'a> {
             json.push_str(&fc.json);
             parse.push_str(&self.parse_arm(m, f, proto3));
         }
+        let keep = self.keep.contains(&m.full_name);
+        if keep {
+            // GeneratedMessage.writeTo / getSerializedSize: the unknown fields last.
+            len.push_str("        n += self.unknown_fields.get_serialized_size();\n");
+            enc.push_str("        self.unknown_fields.write_to(buf);\n");
+        }
 
         let wkt_print = match m.full_name.as_str() {
             "google.protobuf.Any" => {
@@ -500,7 +619,14 @@ impl<'a> Generator<'a> {
             }
             "google.protobuf.FieldMask" => Some("p.print_field_mask(&self.paths)".to_string()),
             "google.protobuf.Struct" | "google.protobuf.Value" | "google.protobuf.ListValue" => {
-                Some("unimplemented!(\"Java: JsonFormat.PrinterImpl.printStruct\")".to_string())
+                // PORT: invariant (root's ruling, 2026-12-04): no proto compiled into Blaze
+                // imports google/protobuf/struct.proto (Bazel's own protos at the pin do not
+                // either), so this arm generates no code; JsonFormat.PrinterImpl.printStruct is
+                // needed only once one does.
+                Some(
+                    "unreachable!(\"JsonFormat.PrinterImpl.printStruct: struct.proto is not compiled\")"
+                        .to_string(),
+                )
             }
             "google.protobuf.DoubleValue"
             | "google.protobuf.FloatValue"
@@ -536,7 +662,11 @@ impl<'a> Generator<'a> {
                 Some("self.paths = p.parse_field_mask(v)?; Ok(())".to_string())
             }
             "google.protobuf.Struct" | "google.protobuf.Value" | "google.protobuf.ListValue" => {
-                Some("unimplemented!(\"Java: JsonFormat.ParserImpl.mergeStruct\")".to_string())
+                // PORT: invariant (root's ruling, 2026-12-04): as for printing, above.
+                Some(
+                    "unreachable!(\"JsonFormat.ParserImpl.mergeStruct: struct.proto is not compiled\")"
+                        .to_string(),
+                )
             }
             "google.protobuf.DoubleValue"
             | "google.protobuf.FloatValue"
@@ -590,6 +720,232 @@ impl<'a> Generator<'a> {
             );
         }
         out.push_str("}\n\n");
+        if keep {
+            self.gen_prost_impl(m, out);
+        }
+    }
+
+    /// The Rust path of the enum `type_name` (`.pkg.Msg.Enum`), as prost-build names it.
+    fn enum_rust_path(&self, type_name: &str) -> String {
+        let name = type_name.trim_start_matches('.');
+        let file = self
+            .fds
+            .file
+            .iter()
+            .filter(|f| {
+                let p = f.package();
+                p.is_empty() || name.starts_with(&format!("{p}."))
+            })
+            .max_by_key(|f| f.package().len())
+            .unwrap_or_else(|| panic!("no package for enum {name}"));
+        let package = file.package();
+        let rest = if package.is_empty() {
+            name
+        } else {
+            &name[package.len() + 1..]
+        };
+        let mut path = String::from("crate");
+        for part in package.split('.').filter(|s| !s.is_empty()) {
+            path.push_str("::");
+            path.push_str(&to_snake(part));
+        }
+        let parts: Vec<&str> = rest.split('.').collect();
+        for (i, part) in parts.iter().enumerate() {
+            path.push_str("::");
+            if i + 1 == parts.len() {
+                path.push_str(&to_upper_camel(part));
+            } else {
+                path.push_str(&to_snake(part));
+            }
+        }
+        path
+    }
+
+    /// The oneof enum type of a oneof member `f` of `m` (prost-build's name).
+    fn oneof_type(m: &MsgInfo<'a>, f: &FieldDescriptorProto) -> (String, String) {
+        let oneof = &m.desc.oneof_decl[f.oneof_index.expect("a oneof member") as usize];
+        let conflict = m
+            .desc
+            .nested_type
+            .iter()
+            .map(|t| t.name())
+            .chain(m.desc.enum_type.iter().map(|e| e.name()))
+            .any(|n| to_upper_camel(n) == to_upper_camel(oneof.name()));
+        let mut ty = to_upper_camel(oneof.name());
+        if conflict {
+            ty.push_str("OneOf");
+        }
+        (format!("{}::{}", m.module_path, ty), to_snake(oneof.name()))
+    }
+
+    /// `impl prost::Message` and prost's accessor methods for a message of
+    /// [`KEEP_UNKNOWN_FIELDS`]: the bytes are Java's (`java_encode_raw`, unknown fields last),
+    /// and parsing keeps what the message does not know in `unknown_fields`, as Java's generated
+    /// `parseUnknownField` does: a field number it does not know, a known number with another
+    /// wire type, and (closed enums) a value the enum does not declare
+    /// (`mergeUnknownVarintField`).
+    // Java: com/google/protobuf/GeneratedMessage.java GeneratedMessage.parseUnknownField
+    fn gen_prost_impl(&self, m: &MsgInfo<'a>, out: &mut String) {
+        let proto3 = m.file.syntax() == "proto3";
+        let mut arms = String::new();
+        let mut methods = String::new();
+        for f in &m.desc.field {
+            let num = f.number();
+            let ty = f.r#type();
+            if ty == Type::Group {
+                panic!("keep_unknown_fields: groups are not handled ({})", f.name());
+            }
+            let is_message = ty == Type::Message;
+            let repeated = f.label() == Label::Repeated;
+            if is_message && repeated && Self::is_map_entry(self.msg(f.type_name()).desc) {
+                panic!("keep_unknown_fields: maps are not handled ({})", f.name());
+            }
+            let wire = match ty {
+                Type::String | Type::Bytes | Type::Message => "LengthDelimited",
+                Type::Double | Type::Fixed64 | Type::Sfixed64 => "SixtyFourBit",
+                Type::Float | Type::Fixed32 | Type::Sfixed32 => "ThirtyTwoBit",
+                _ => "Varint",
+            };
+            let packable = repeated && wire != "LengthDelimited";
+            let cond = if packable {
+                format!("wire_type == WireType::{wire} || wire_type == WireType::LengthDelimited")
+            } else {
+                format!("wire_type == WireType::{wire}")
+            };
+            let proto3_optional = f.proto3_optional.unwrap_or(false);
+            let field = format!("self.{}", to_snake(f.name()));
+
+            // Oneof members.
+            if f.oneof_index.is_some() && !proto3_optional {
+                let (oneof_ty, oneof_field) = Self::oneof_type(m, f);
+                let variant = to_upper_camel(f.name());
+                let body = if is_message {
+                    format!(
+                        "match &mut self.{oneof_field} {{ ::core::option::Option::Some({oneof_ty}::{variant}(v)) => ::prost::encoding::message::merge(wire_type, v, buf, ctx), _ => {{ let mut v = ::core::default::Default::default(); ::prost::encoding::message::merge(wire_type, &mut v, buf, ctx)?; self.{oneof_field} = ::core::option::Option::Some({oneof_ty}::{variant}(v)); Ok(()) }} }}"
+                    )
+                } else {
+                    let (md, _) = Self::scalar(ty);
+                    format!(
+                        "let mut v = ::core::default::Default::default(); ::prost::encoding::{md}::merge(wire_type, &mut v, buf, ctx)?; self.{oneof_field} = ::core::option::Option::Some({oneof_ty}::{variant}(v)); Ok(())"
+                    )
+                };
+                let _ = writeln!(arms, "            {num} if {cond} => {{ {body} }}");
+                continue;
+            }
+
+            let optional =
+                proto3_optional || (f.label() == Label::Optional && (is_message || !proto3));
+            let closed_enum =
+                ty == Type::Enum && self.enums[f.type_name().trim_start_matches('.')].closed;
+            let body = if is_message {
+                if repeated {
+                    format!(
+                        "::prost::encoding::message::merge_repeated(wire_type, &mut {field}, buf, ctx)"
+                    )
+                } else {
+                    format!(
+                        "::prost::encoding::message::merge(wire_type, {field}.get_or_insert_with(::core::default::Default::default), buf, ctx)"
+                    )
+                }
+            } else if closed_enum {
+                let check = &self.enums[f.type_name().trim_start_matches('.')].fn_name;
+                let store = if repeated {
+                    format!("{field}.push(v)")
+                } else {
+                    format!("{field} = ::core::option::Option::Some(v)")
+                };
+                format!(
+                    "let mut values = ::prost::alloc::vec::Vec::new(); ::prost::encoding::int32::merge_repeated(wire_type, &mut values, buf, ctx)?; for v in values {{ if {check}(v).is_some() {{ {store}; }} else {{ self.unknown_fields.merge_varint_field({num}, v); }} }} Ok(())"
+                )
+            } else {
+                let (md, _) = Self::scalar(ty);
+                if repeated {
+                    format!(
+                        "::prost::encoding::{md}::merge_repeated(wire_type, &mut {field}, buf, ctx)"
+                    )
+                } else if optional {
+                    format!(
+                        "::prost::encoding::{md}::merge(wire_type, {field}.get_or_insert_with(::core::default::Default::default), buf, ctx)"
+                    )
+                } else {
+                    format!("::prost::encoding::{md}::merge(wire_type, &mut {field}, buf, ctx)")
+                }
+            };
+            let _ = writeln!(arms, "            {num} if {cond} => {{ {body} }}");
+
+            // prost-derive's accessors (`Field::methods`).
+            let ident = to_snake(f.name());
+            let ident_str = ident.trim_start_matches("r#");
+            if ty == Type::Enum {
+                let path = self.enum_rust_path(f.type_name());
+                let info = &self.enums[f.type_name().trim_start_matches('.')];
+                let default_num = match f.default_value.as_deref() {
+                    Some(name) => {
+                        info.by_name
+                            .iter()
+                            .find(|(n, _)| n == name)
+                            .unwrap_or_else(|| panic!("no enum value {name}"))
+                            .1
+                    }
+                    None => info.by_name[0].1,
+                };
+                let default = format!(
+                    "<{path} as ::core::convert::TryFrom<i32>>::try_from({default_num}).unwrap()"
+                );
+                if repeated {
+                    let _ = writeln!(
+                        methods,
+                        "    /// Returns an iterator which yields the valid enum values contained in `{ident_str}`.\n    pub fn {ident}(&self) -> ::core::iter::FilterMap<::core::iter::Cloned<::core::slice::Iter<'_, i32>>, fn(i32) -> ::core::option::Option<{path}>> {{\n        self.{ident}.iter().cloned().filter_map(|x| {{ let result: ::core::result::Result<{path}, _> = ::core::convert::TryFrom::try_from(x); result.ok() }})\n    }}\n    /// Appends the provided enum value to `{ident_str}`.\n    pub fn push_{ident_str}(&mut self, value: {path}) {{\n        self.{ident}.push(value as i32);\n    }}"
+                    );
+                } else if optional {
+                    let _ = writeln!(
+                        methods,
+                        "    /// Returns the enum value of `{ident_str}`, or the default if the field is unset or set to an invalid enum value.\n    pub fn {ident}(&self) -> {path} {{\n        self.{ident}.and_then(|x| {{ let result: ::core::result::Result<{path}, _> = ::core::convert::TryFrom::try_from(x); result.ok() }}).unwrap_or({default})\n    }}\n    /// Sets `{ident_str}` to the provided enum value.\n    pub fn set_{ident_str}(&mut self, value: {path}) {{\n        self.{ident} = ::core::option::Option::Some(value as i32);\n    }}"
+                    );
+                } else {
+                    let _ = writeln!(
+                        methods,
+                        "    /// Returns the enum value of `{ident_str}`, or the default if the field is set to an invalid enum value.\n    pub fn {ident}(&self) -> {path} {{\n        ::core::convert::TryFrom::try_from(self.{ident}).unwrap_or({default})\n    }}\n    /// Sets `{ident_str}` to the provided enum value.\n    pub fn set_{ident_str}(&mut self, value: {path}) {{\n        self.{ident} = value as i32;\n    }}"
+                    );
+                }
+            } else if optional && !is_message && !repeated {
+                let (rust_ty, some, default) = match ty {
+                    Type::String => (
+                        "&str".to_string(),
+                        "::core::option::Option::Some(ref val) => &val[..]".to_string(),
+                        format!("{:?}", f.default_value.clone().unwrap_or_default()),
+                    ),
+                    Type::Bool | Type::Int32 | Type::Int64 | Type::Uint32 | Type::Uint64 => {
+                        if f.default_value.is_some() {
+                            panic!(
+                                "keep_unknown_fields: an explicit default of {} is not handled",
+                                f.name()
+                            );
+                        }
+                        let (_, kind) = Self::scalar(ty);
+                        let zero = if kind == "bool" { "false" } else { "0" };
+                        (
+                            kind.to_string(),
+                            "::core::option::Option::Some(val) => val".to_string(),
+                            zero.to_string(),
+                        )
+                    }
+                    other => panic!("keep_unknown_fields: optional {other:?} is not handled"),
+                };
+                let _ = writeln!(
+                    methods,
+                    "    /// Returns the value of `{ident_str}`, or the default value if `{ident_str}` is unset.\n    pub fn {ident}(&self) -> {rust_ty} {{\n        match self.{ident} {{\n            {some},\n            ::core::option::Option::None => {default},\n        }}\n    }}"
+                );
+            }
+        }
+        let path = &m.rust_path;
+        let _ = writeln!(
+            out,
+            "impl ::prost::Message for {path} {{\n    fn encode_raw(&self, buf: &mut impl ::prost::bytes::BufMut) {{\n        let mut v = ::prost::alloc::vec::Vec::new();\n        crate::JavaMessage::java_encode_raw(self, &mut v);\n        buf.put_slice(&v);\n    }}\n\n    #[allow(unused_variables, unused_imports)]\n    fn merge_field(&mut self, tag: u32, wire_type: ::prost::encoding::WireType, buf: &mut impl ::prost::bytes::Buf, ctx: ::prost::encoding::DecodeContext) -> ::core::result::Result<(), ::prost::DecodeError> {{\n        use ::prost::encoding::WireType;\n        match tag {{\n{arms}            _ => self.unknown_fields.merge_field_from_buf(tag, wire_type, buf),\n        }}\n    }}\n\n    fn encoded_len(&self) -> usize {{\n        crate::JavaMessage::java_encoded_len(self)\n    }}\n\n    fn clear(&mut self) {{\n        *self = ::core::default::Default::default();\n    }}\n}}\n"
+        );
+        if !methods.is_empty() {
+            let _ = writeln!(out, "impl {path} {{\n{methods}}}\n");
+        }
     }
 
     /// (encoding module, kind) for a scalar field type.

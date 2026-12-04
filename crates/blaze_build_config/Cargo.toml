@@ -17,6 +17,7 @@ blaze_events = { path = "../blaze_events" }
 blaze_starlark = { path = "../blaze_starlark" }
 blaze_bzlmod_model = { path = "../blaze_bzlmod_model" }
 starlark.workspace = true
+num-bigint.workspace = true
 allocative.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true

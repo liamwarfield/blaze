@@ -513,22 +513,20 @@ impl Hash for TopLevelAspectsKey {
 }
 
 impl fmt::Debug for TopLevelAspectsKey {
-    // PORT: Java `TopLevelAspectsKey` does not override `toString()` (`Object.toString()`, not
-    // reproducible); the description stands for it.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "TopLevelAspectsKey{{{}}}", self.get_description())
-    }
-}
-
-impl fmt::Display for TopLevelAspectsKey {
     /// Java's `toString`: the class does not override it, so `Object.toString` (the accepted
-    /// identity-hash stand-in, from the shared key's address).
+    /// identity-hash stand-in, from the shared key's address). The dump's key lines print it.
     // Java: com/google/devtools/build/lib/skyframe/AspectKeyCreator.java:313 AspectKeyCreator.TopLevelAspectsKey
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&crate::java_hash_codes::object_to_string(
             "com.google.devtools.build.lib.skyframe.AspectKeyCreator$TopLevelAspectsKey",
             &*self.0,
         ))
+    }
+}
+
+impl fmt::Display for TopLevelAspectsKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self, f)
     }
 }
 

@@ -55,6 +55,11 @@ impl FileWriteExecutionContext for FileWriteContext<'_> {
     fn get_event_handler(&self) -> &dyn blaze_events::ExtendedEventHandler {
         self.ctx.get_event_handler()
     }
+
+    // Java: com/google/devtools/build/lib/actions/ActionExecutionContext.java:401 ActionExecutionContext.getInputPath
+    fn get_input_path(&self, input: &blaze_actions::Artifact) -> blaze_vfs::Path {
+        super::get_input_path(self.ctx, input)
+    }
 }
 
 /// `AbstractFileWriteAction.execute`, given `newDeterministicWriter(ctx)` (called with the

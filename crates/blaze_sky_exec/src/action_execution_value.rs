@@ -613,11 +613,8 @@ mod action_execution_value_test {
 
     // Java: src/test/java/com/google/devtools/build/lib/skyframe/ActionExecutionValueTest.java:135 ActionExecutionValueTest.serialization
     #[test]
-    #[ignore = "Skyframe serialization (SerializationTester, the ActionExecutionValue codecs) is \
-                not ported"]
-    fn serialization() {
-        blaze_util::unported!("SerializationTester");
-    }
+    #[ignore = "out of scope: Skyframe serialization for remote analysis caching (decisions 2026-11-19)"]
+    fn serialization() {}
 
     /// Package I2: `ActionExecutionValueTest.equality`'s groups of output files, over
     /// `Key::values_equal`, with local file values (remote values never prune here, see

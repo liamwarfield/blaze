@@ -49,6 +49,7 @@ pub use starlark_syntax::call_stack::CallStack;
 pub use crate::eval::compiler::def::DefModule; // BLAZE PATCH 0017
 pub use crate::eval::compiler::def::{DefParameter, DefParameterRole}; // BLAZE PATCH 0065
 pub use crate::eval::runtime::evaluator::with_current_extra; // BLAZE PATCH 0064
+pub use crate::eval::runtime::evaluator::{JavaThreadInterrupt, JavaThreadInterruptSource, register_java_thread_interrupt}; // BLAZE PATCH 0095
 use starlark_syntax::slice_vec_ext::SliceExt;
 use starlark_syntax::syntax::module::AstModule;
 use starlark_syntax::syntax::module::AstModuleFields;
@@ -111,6 +112,9 @@ impl<'v, 'a, 'e> Evaluator<'v, 'a, 'e> {
                 crate::eval::runtime::evaluator::CurrentExtraPtr,
             >(self.extra))
         }; // BLAZE PATCH 0064
+        // BLAZE PATCH 0095: a file's top level is a function body in Java
+        // (`Eval.execFunctionBody` of the `<toplevel>` function, Eval.java:66).
+        self.java_check_interrupt()?; // BLAZE PATCH 0095
         #[cfg(not(target_arch = "wasm32"))]
         let start = Instant::now();
 

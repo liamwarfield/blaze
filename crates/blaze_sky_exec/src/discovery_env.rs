@@ -60,6 +60,14 @@ pub fn get_discovery_env<R>(f: impl for<'e> FnOnce(&mut Environment<'e>) -> R) -
     f(env)
 }
 
+/// [`get_discovery_env`], or `None` when no environment is lent (Java: `env` is null).
+pub fn try_get_discovery_env<R>(f: impl for<'e> FnOnce(&mut Environment<'e>) -> R) -> Option<R> {
+    if CURRENT.with(|c| c.get()).is_none() {
+        return None;
+    }
+    Some(get_discovery_env(f))
+}
+
 /// The reads of input discovery over a Skyframe environment.
 pub struct SkyframeDiscoveryEnvironment<'a, 'e> {
     pub env: &'a mut Environment<'e>,
@@ -121,5 +129,133 @@ impl DiscoveryEnvironment for SkyframeDiscoveryEnvironment<'_, '_> {
             discovered.push(value.get_discovered_modules());
         }
         Ok(Some(discovered))
+    }
+
+    // Java: com/google/devtools/build/skyframe/SkyFunction.java Environment.inErrorBubbling
+    fn in_error_bubbling(&self) -> bool {
+        self.env.in_error_bubbling()
+    }
+
+    // Java: com/google/devtools/build/skyframe/SkyFunction.java Environment.valuesMissing
+    fn values_missing(&self) -> bool {
+        self.env.values_missing()
+    }
+
+    // Java: com/google/devtools/build/lib/includescanning/IncludeParser.java:310 Hints.getPathLevelHintedInclusions
+    fn get_containing_packages(
+        &mut self,
+        dirs: &[blaze_vfs::PathFragment],
+    ) -> Result<
+        Option<Vec<blaze_exec::exec::action_execution_context::ContainingPackageResult>>,
+        ExecException,
+    > {
+        use blaze_packages::exceptions::NoSuchPackageException;
+        use blaze_sky_loading::containing_package_lookup::ContainingPackageLookupKey;
+        let keys: Vec<ContainingPackageLookupKey> = dirs
+            .iter()
+            .map(|dir| {
+                ContainingPackageLookupKey::key(
+                    blaze_cmdline::PackageIdentifier::create_in_main_repo(dir.clone()),
+                )
+            })
+            .collect();
+        let sky_keys: Vec<SkyKey> = keys.iter().cloned().map(SkyKey::new).collect();
+        // Java: InterruptedException out of getValuesAndExceptions (review round 3, IS-3).
+        let result = self
+            .env
+            .get_values_and_exceptions(&sky_keys)
+            .map_err(|_| ExecException::Interrupted)?;
+        if self.env.values_missing() && !self.env.in_error_bubbling() {
+            return Ok(None);
+        }
+        let mut answers = Vec::with_capacity(keys.len());
+        for key in &keys {
+            // getOrThrow(relativePathKey, NoSuchPackageException.class)
+            let value = result.get_or_throw_with(key, |e| {
+                e.downcast_ref::<NoSuchPackageException>()
+                    .map(|_| e.clone())
+            });
+            answers.push(match value {
+                Err(e) => Err(e),
+                Ok(None) => {
+                    panic!("NullPointerException: no ContainingPackageLookupValue for {key:?}")
+                }
+                Ok(Some(value)) if !value.has_containing_package() => Ok(None),
+                Ok(Some(value)) => Ok(Some((
+                    value.get_containing_package_name().clone(),
+                    value.get_containing_package_root().clone(),
+                ))),
+            });
+        }
+        Ok(Some(answers))
+    }
+
+    // Java: com/google/devtools/build/lib/includescanning/IncludeParser.java:341 Hints.getPathLevelHintedInclusions
+    fn get_glob_matches(
+        &mut self,
+        globs: &[blaze_exec::exec::action_execution_context::GlobRead],
+    ) -> Result<
+        Option<
+            Vec<
+                Result<
+                    Vec<blaze_vfs::PathFragment>,
+                    blaze_exec::exec::action_execution_context::GlobReadError,
+                >,
+            >,
+        >,
+        ExecException,
+    > {
+        use blaze_exec::exec::action_execution_context::GlobReadError;
+        use blaze_packages::exceptions::{NoSuchPackageException, NoSuchPackageKind};
+        use blaze_sky_loading::globs::{GlobDescriptor, GlobValue};
+        // GlobValue.key(packageName, packageRoot, pattern, Globber.Operation.FILES, subdir): an
+        // InvalidGlobPatternException makes no key.
+        let keys: Vec<Option<GlobDescriptor>> = globs
+            .iter()
+            .map(|g| {
+                GlobValue::key(
+                    g.package.clone(),
+                    g.package_root.clone(),
+                    &g.pattern,
+                    blaze_packages::package::GlobberOperation::Files,
+                    g.subdir.clone(),
+                )
+                .ok()
+            })
+            .collect();
+        if self.env.values_missing() {
+            return Ok(None);
+        }
+        let sky_keys: Vec<SkyKey> = keys.iter().flatten().cloned().map(SkyKey::new).collect();
+        // Java: InterruptedException out of getValuesAndExceptions (review round 3, IS-3).
+        let result = self
+            .env
+            .get_values_and_exceptions(&sky_keys)
+            .map_err(|_| ExecException::Interrupted)?;
+        if self.env.values_missing() && !self.env.in_error_bubbling() {
+            return Ok(None);
+        }
+        let mut answers = Vec::with_capacity(keys.len());
+        for key in &keys {
+            let Some(key) = key else {
+                answers.push(Err(GlobReadError::InvalidPattern));
+                continue;
+            };
+            // getOrThrow(globKey, IOException.class, BuildFileNotFoundException.class)
+            let value = result.get_or_throw_with(key, |e| {
+                let caught = e
+                    .downcast_ref::<blaze_sky_loading::io::IOException>()
+                    .is_some()
+                    || e.downcast_ref::<NoSuchPackageException>()
+                        .is_some_and(|n| n.kind() == NoSuchPackageKind::BuildFileNotFound);
+                caught.then(|| e.clone())
+            });
+            answers.push(match value {
+                Err(e) => Err(GlobReadError::Failed(e)),
+                Ok(None) => panic!("NullPointerException: no GlobValue for {key:?}"),
+                Ok(Some(value)) => Ok(value.get_matches().iter().cloned().collect()),
+            });
+        }
+        Ok(Some(answers))
     }
 }

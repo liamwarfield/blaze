@@ -1,0 +1,122 @@
+# The JDK verdict of CertificateFactory.getInstance("X.509").generateCertificates(file) for each
+# input of this directory (made by scripts/remote/cert-factory/corpus.py with fresh keys, copied
+# from one run): "<file>\tOK\t<count>" or "<file>\tERR\t<exception class>\t<message>". Recorded
+# from the oracle's embedded JDK by scripts/remote/cert-factory-probe (jdk.tsv), 2026-12-04.
+cert-empty-issuer	ERR	java.security.cert.CertificateParsingException	Empty issuer DN not allowed in X509Certificates
+cert-ext-bad-basic-constraints	OK	1
+cert-ext-bad-basic-constraints-critical	ERR	java.security.cert.CertificateParsingException	java.io.IOException: Invalid encoding of BasicConstraints
+cert-ext-bad-key-usage	OK	1
+cert-ext-bad-key-usage-critical	ERR	java.security.cert.CertificateParsingException	java.io.IOException: DerValue.getBitString, not a bit string 48
+cert-ext-bad-san-critical	ERR	java.security.cert.CertificateParsingException	java.io.EOFException: not enough content
+cert-ext-bc-ca-0x01-critical	OK	1
+cert-ext-bc-ca-true-critical	OK	1
+cert-ext-bc-explicit-false-critical	OK	1
+cert-ext-bc-negative-pathlen-critical	OK	1
+cert-ext-bc-pathlen-only-critical	OK	1
+cert-ext-bc-trailing-critical	ERR	java.security.cert.CertificateParsingException	java.io.IOException: extra data at the end
+cert-ext-duplicate	ERR	java.security.cert.CertificateParsingException	java.io.IOException: Duplicate extensions not allowed
+cert-ext-duplicate-after-unreadable	OK	1
+cert-ext-empty-sequence	OK	1
+cert-ext-ku-empty-bits-critical	OK	1
+cert-ext-ku-extra-bits-critical	OK	1
+cert-ext-ku-unused-nonzero-critical	OK	1
+cert-ext-san-bad-ip	OK	1
+cert-ext-san-bad-ip-critical	ERR	java.security.cert.CertificateParsingException	java.io.IOException: Invalid IPAddressName
+cert-ext-san-bad-uri-critical	ERR	java.security.cert.CertificateParsingException	java.io.IOException: invalid URI name:a b
+cert-ext-san-dns-utf8-critical	OK	1
+cert-ext-san-email-at-end-critical	OK	1
+cert-ext-san-email-dot-critical	ERR	java.security.cert.CertificateParsingException	java.io.IOException: RFC822Name domain may not be just .
+cert-ext-san-email-empty-critical	ERR	java.security.cert.CertificateParsingException	java.io.IOException: RFC822Name may not be null or empty
+cert-ext-san-email-no-at-critical	OK	1
+cert-ext-san-empty-critical	ERR	java.security.cert.CertificateParsingException	java.io.IOException: No data available in passed DER encoded value.
+cert-ext-san-ip8-critical	OK	1
+cert-ext-san-uri-00-critical	OK	1
+cert-ext-san-uri-01-critical	OK	1
+cert-ext-san-uri-02-critical	ERR	java.security.cert.CertificateParsingException	java.io.IOException: invalid URI name:https://[::zz]/x
+cert-ext-san-uri-03-critical	OK	1
+cert-ext-san-uri-04-critical	OK	1
+cert-ext-san-uri-05-critical	OK	1
+cert-ext-san-uri-06-critical	OK	1
+cert-ext-san-uri-07-critical	OK	1
+cert-ext-san-uri-08-critical	OK	1
+cert-ext-san-uri-09-critical	ERR	java.security.cert.CertificateParsingException	java.io.IOException: invalid URI name:https://ex^mple.com/
+cert-ext-san-uri-10-critical	OK	1
+cert-ext-san-uri-no-scheme-critical	ERR	java.security.cert.CertificateParsingException	java.io.IOException: URI name must include scheme:a/b/c
+cert-ext-san-x400-critical	OK	1
+cert-ext-unknown-critical	OK	1
+cert-ext-unreadable-after-good	OK	1
+cert-ext-unreadable-twice	OK	1
+cert-issuer-unique-id	OK	1
+cert-key-ec-brainpool	OK	1
+cert-key-ec-compressed	ERR	java.security.cert.CertificateParsingException	java.io.IOException: subject key, java.security.InvalidKeyException: Invalid EC key
+cert-key-ec-empty-point	ERR	java.security.cert.CertificateParsingException	java.io.IOException: subject key, java.security.InvalidKeyException: Invalid EC key
+cert-key-ec-explicit-params	ERR	java.security.cert.CertificateParsingException	java.io.IOException: Only named ECParameters supported
+cert-key-ec-no-params	ERR	java.security.cert.CertificateParsingException	java.io.IOException: subject key, java.security.InvalidKeyException: EC domain parameters must be encoded in the algorithm identifier
+cert-key-ec-p384-oid	ERR	java.security.cert.CertificateParsingException	java.io.IOException: subject key, java.security.InvalidKeyException: Invalid EC key
+cert-key-ec-secp112r1	OK	1
+cert-key-ec-short-point	ERR	java.security.cert.CertificateParsingException	java.io.IOException: subject key, java.security.InvalidKeyException: Invalid EC key
+cert-key-ec-unknown-curve	ERR	java.security.cert.CertificateParsingException	java.io.IOException: Unknown named curve: 1.3.6.1.4.1.99999.3
+cert-key-rsa-511	ERR	java.security.cert.CertificateParsingException	java.io.IOException: subject key, java.security.InvalidKeyException: RSA keys must be at least 512 bits long
+cert-key-rsa-big-exp	ERR	java.security.cert.CertificateParsingException	java.io.IOException: subject key, java.security.InvalidKeyException: RSA exponents can be no longer than 64 bits  if modulus is greater than 3072 bits
+cert-key-rsa-exp-1	ERR	java.security.cert.CertificateParsingException	java.io.IOException: subject key, java.security.InvalidKeyException: exponent is smaller than 3
+cert-key-rsa-exp-2	ERR	java.security.cert.CertificateParsingException	java.io.IOException: subject key, java.security.InvalidKeyException: exponent is smaller than 3
+cert-key-rsa-exp-3	OK	1
+cert-key-rsa-exp-modulus	ERR	java.security.cert.CertificateParsingException	java.io.IOException: subject key, java.security.InvalidKeyException: exponent is larger than modulus
+cert-key-rsa-extra-data	ERR	java.security.cert.CertificateParsingException	java.io.IOException: subject key, java.security.InvalidKeyException: Invalid RSA public key
+cert-key-rsa-garbage	ERR	java.security.cert.CertificateParsingException	java.io.IOException: subject key, java.security.InvalidKeyException: Invalid RSA public key
+cert-key-rsa-huge	ERR	java.security.cert.CertificateParsingException	java.io.IOException: subject key, java.security.InvalidKeyException: RSA keys must be no longer than 16384 bits
+cert-key-rsa-negative-modulus	OK	1
+cert-key-rsa-small	ERR	java.security.cert.CertificateParsingException	java.io.IOException: subject key, java.security.InvalidKeyException: RSA keys must be at least 512 bits long
+cert-key-rsa-unused-bits	ERR	java.security.cert.CertificateParsingException	java.io.IOException: subject key, java.security.InvalidKeyException: Invalid RSA public key
+cert-key-unknown-alg	OK	1
+cert-serial-long	OK	1
+cert-serial-negative	OK	1
+cert-serial-nonminimal	OK	1
+cert-serial-zero	OK	1
+cert-sha1	OK	1
+cert-sigalg-mismatch	ERR	java.security.cert.CertificateException	Signature algorithm mismatch
+cert-sigalg-params-differ	OK	1
+cert-tbs-trailing-inside	OK	1
+cert-time-generalized-2026	OK	1
+cert-time-generalized-fraction	OK	1
+cert-time-utc-no-seconds	OK	1
+cert-time-utc-offset	OK	1
+cert-trailing-inside	ERR	java.security.cert.CertificateParsingException	signed overrun, bytes = 2
+cert-v1-with-extensions	ERR	java.security.cert.CertificateParsingException	no more data allowed for version 1 certificate
+cert-version-4	OK	1
+frame-ber-indefinite	OK	1
+frame-der	OK	1
+frame-der-then-pem	OK	2
+frame-der-trailing-text	OK	1
+frame-der-trailing-zeros	OK	1
+frame-der-truncated	ERR	java.security.cert.CertificateException	java.io.IOException: Incomplete BER/DER data
+frame-der-two	OK	2
+frame-der-wrong-tag	ERR	java.security.cert.CertificateException	No certificate data found
+frame-empty	OK	0
+frame-pem	OK	1
+frame-pem-bad-base64	ERR	java.security.cert.CertificateException	java.io.IOException: java.lang.IllegalArgumentException: Illegal base64 character 2a
+frame-pem-bad-padding	ERR	java.security.cert.CertificateException	java.io.IOException: java.lang.IllegalArgumentException: Input byte array has incorrect ending byte at 4
+frame-pem-cr	OK	1
+frame-pem-crlf	OK	1
+frame-pem-empty-body	ERR	java.security.cert.CertificateException	Unable to initialize, java.io.IOException: Too short
+frame-pem-header-only	ERR	java.security.cert.CertificateException	No certificate data found
+frame-pem-leading-text	OK	1
+frame-pem-mismatched-footer	ERR	java.security.cert.CertificateException	java.io.IOException: Header and footer do not match: CERTIFICATE PRIVATE KEY
+frame-pem-no-eol	ERR	java.security.cert.CertificateException	java.io.IOException: No EOL character found
+frame-pem-no-padding	OK	1
+frame-pem-not-a-cert	ERR	java.security.cert.CertificateException	Unable to initialize, java.io.IOException: Too short
+frame-pem-old-header	OK	1
+frame-pem-other-type	OK	1
+frame-pem-then-der	OK	2
+frame-pem-trailing-text	OK	1
+frame-pem-trusted	OK	1
+frame-pem-two	OK	2
+frame-text	ERR	java.security.cert.CertificateException	No certificate data found
+frame-whitespace	ERR	java.security.cert.CertificateException	No certificate data found
+p7-data	ERR	java.security.cert.CertificateException	Unable to initialize, java.io.IOException: Too short
+p7-der-two	OK	2
+p7-netscape-sequence	OK	2
+p7-no-certs	OK	0
+p7-no-content	ERR	java.security.cert.CertificateException	Unable to initialize, java.io.IOException: Too short
+p7-pem-two	OK	2
+p7-then-cert	OK	2

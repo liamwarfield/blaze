@@ -72,6 +72,14 @@ impl Artifact for BlazeArtifact {
     fn is_root_external(&self) -> bool {
         self.get_root().is_external()
     }
+    // Java: com/google/devtools/build/lib/actions/Artifact.java:437 Artifact.getOwner
+    fn get_owner(&self) -> Option<blaze_cmdline::Label> {
+        BlazeArtifact::get_owner(self)
+    }
+    // Java: com/google/devtools/build/lib/actions/Artifact.java:362 Artifact.getPath
+    fn get_path(&self) -> blaze_vfs::Path {
+        BlazeArtifact::get_path(self)
+    }
 }
 
 /// `blaze_actions::Artifact` as an [`ActionInputRef`].

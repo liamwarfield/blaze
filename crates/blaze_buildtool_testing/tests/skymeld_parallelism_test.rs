@@ -5,8 +5,8 @@
 //! reads them all, and genrules `r0..r119` that each read `L`; `build --jobs=8` after `clean`.
 //! The oracle takes 3.2 s for one target and 3.6 s for 120; the 24 sleeps run 8 at a time.
 //!
-//! The bound is generous (three times the one-target time), so that only a build that runs the
-//! sleeps one at a time (24 s) fails it.
+//! The bound is generous (the one-target time plus 12 s, see [`assert_parallel`]), so that only a
+//! build that runs the sleeps one at a time (24 s) fails it.
 
 use std::time::{Duration, Instant};
 
@@ -75,13 +75,17 @@ fn time_with_targets(skymeld_overlap: Option<u32>, counts: &[usize]) -> Vec<(usi
         .collect()
 }
 
+/// Each build after `clean` pays the same fixed cost (in this in-process fixture, about 8 s of
+/// loading after `clean`, beside the 3 s of the parallel sleeps); the 24 sleeps run one at a time
+/// add at least 21 s to it. So N targets must take less than the one-target time plus 12 s (half
+/// of the sequential cost).
 fn assert_parallel(times: &[(usize, Duration)]) {
     // The measured times, for the test's log (`--nocapture`).
     eprintln!("top-level targets and wall times: {times:?}");
     let (_, one) = times[0];
     for &(n, time) in &times[1..] {
         assert!(
-            time < one * 3,
+            time < one + Duration::from_secs(12),
             "{n} top-level targets took {time:?}, one took {one:?}: the actions below the \
              shared dependency did not run in parallel ({times:?})"
         );

@@ -216,10 +216,9 @@ mod tests {
         }
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/test/InstrumentedFileManifestActionTest.java:47 InstrumentedFileManifestActionTest.testInstrumentedFileManifestConflicts
-    #[test]
-    #[ignore = "needs AnalysisTestCase.update with java_library under --collect_code_coverage"]
-    fn test_instrumented_file_manifest_conflicts() {}
+    // InstrumentedFileManifestActionTest.testInstrumentedFileManifestConflicts (an
+    // AnalysisTestCase) is ported in blaze_sky_top
+    // `src/tests/instrumented_file_manifest_action_test.rs`.
 
     #[test]
     fn writes_sorted_exec_paths() {

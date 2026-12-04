@@ -71,23 +71,17 @@ impl GenQueryPackageProvider {
         ))
     }
 
-    /// `getPackage(eventHandler, target)` for a monolithic package: the package of the target.
-    ///
-    /// PORT: Blaze targets hold their package's metadata, not the package; the package comes
-    /// from the provider's map, which holds the package of every target it holds.
+    /// `getPackage(eventHandler, target)`: the target's own package when it is monolithic,
+    /// otherwise the full package encompassing its package piece (`getPackage(eventHandler,
+    /// packageoid.getPackageIdentifier())`, the identifier of the target's package).
     // Java: com/google/devtools/build/lib/pkgcache/PackageProvider.java:64 PackageProvider.getPackage
-    fn package_of(&self, target: &Target) -> Arc<Package> {
-        let package_id = target.get_label().get_package_identifier();
-        match self.pkg_map.get(package_id) {
-            Some(pkg) => pkg.clone(),
-            // Not reached: GenQueryPackageProviderFactory fills labelToTarget with the targets of
-            // the packages it puts in pkgMap, and query only asks for the package of targets this
-            // provider returned (Java returns target.getPackageoid(), which cannot fail).
-            None => blaze_util::unported!(
-                "PackageProvider.getPackage",
-                "the package of {} is not in the genquery scope's package map",
-                target.get_label()
-            ),
+    fn package_of(&self, target: &Target) -> Result<Arc<Package>, NoSuchPackageException> {
+        match target.get_packageoid() {
+            // Monolithic package.
+            blaze_packages::package::Packageoid::Package(pkg) => Ok(pkg),
+            blaze_packages::package::Packageoid::PackagePiece(_) => {
+                self.get_package_impl(target.get_label().get_package_identifier())
+            }
         }
     }
 }
@@ -120,8 +114,31 @@ impl TargetProvider for GenQueryPackageProvider {
 
     // Java: com/google/devtools/build/lib/pkgcache/PackageProvider.java:108 PackageProvider.getBuildFile
     fn get_build_file(&self, target: &Target) -> Result<Arc<InputFile>, InterruptedException> {
-        // Monolithic package.
-        Ok(self.package_of(target).get_build_file().clone())
+        match target.get_packageoid() {
+            // Monolithic package.
+            blaze_packages::package::Packageoid::Package(pkg) => Ok(pkg.get_build_file().clone()),
+            blaze_packages::package::Packageoid::PackagePiece(piece) => {
+                match piece.get_build_file() {
+                    // Lazy macro expansion, target is top-level.
+                    Some(build_file) => Ok(build_file.clone()),
+                    // Lazy macro expansion, target is in a PackagePiece.ForMacro: the BUILD file of
+                    // the (already loaded) PackagePiece.ForBuildFile, through getBuildFile(
+                    // localEventHandler, packageId) (GenQueryPackageProvider.getBuildFile: the
+                    // package's, posting no event, so the localEventHandler check cannot fail).
+                    // Java: com/google/devtools/build/lib/rules/genquery/GenQueryPackageProvider.java:61 GenQueryPackageProvider.getBuildFile
+                    None => {
+                        match self.get_package_impl(target.get_label().get_package_identifier()) {
+                            Ok(pkg) => Ok(pkg.get_build_file().clone()),
+                            Err(_) => panic!(
+                                "IllegalStateException: Bug in package loading machinery: failed to load \
+                         package piece for BUILD file of already-loaded target {}",
+                                target
+                            ),
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // Java: com/google/devtools/build/lib/pkgcache/PackageProvider.java:147 PackageProvider.getSiblingTargetsInPackage
@@ -130,12 +147,11 @@ impl TargetProvider for GenQueryPackageProvider {
         _event_handler: &Arc<dyn ExtendedEventHandler>,
         target: &Target,
     ) -> Result<Vec<Target>, GetSiblingsError> {
-        Ok(self
-            .package_of(target)
-            .get_targets()
-            .values()
-            .cloned()
-            .collect())
+        // getPackage(eventHandler, target).getTargets().values()
+        match self.package_of(target) {
+            Ok(pkg) => Ok(pkg.get_targets().values().cloned().collect()),
+            Err(e) => Err(GetSiblingsError::NoSuchPackage(e)),
+        }
     }
 }
 

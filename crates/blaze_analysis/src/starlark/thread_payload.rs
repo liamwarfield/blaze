@@ -164,6 +164,15 @@ pub(crate) enum PendingAction {
         /// The translation function's index in the keep-alive list.
         translation_callback: usize,
     },
+    /// Actions that native code called from Starlark builds from Starlark `Args` objects and
+    /// registers (Java: `args.build(mainRepoMapping)`, then `ruleContext.registerAction`; e.g.
+    /// `JavaStarlarkCommon.createCompilationAction`): the keep-alive indices of the copies of
+    /// the `Args`, and the function that builds the actions from their built command lines.
+    /// See [`super::starlark_action_factory::register_native_actions_with_args`].
+    NativeWithArgs {
+        args: Vec<usize>,
+        build: super::starlark_action_factory::NativeActionsWithArgsBuilder,
+    },
     /// `ctx.actions.map_directory` (Java `registerAction(new StarlarkMapActionTemplate(...))`):
     /// the validated parts, and the keep-alive indices of the copies of `additional_inputs`,
     /// `output_directories`, `tools` and `additional_params` and of the implementation.
@@ -201,6 +210,7 @@ impl fmt::Debug for PendingAction {
             PendingAction::MapDirectory { implementation, .. } => {
                 write!(f, "MapDirectory({implementation})")
             }
+            PendingAction::NativeWithArgs { args, .. } => write!(f, "NativeWithArgs({args:?})"),
         }
     }
 }

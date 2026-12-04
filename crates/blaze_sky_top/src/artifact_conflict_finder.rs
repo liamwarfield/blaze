@@ -123,17 +123,18 @@ impl From<blaze_collect::command_line_item::InterruptedException> for RegisterAc
     }
 }
 
-/// Checks if two actions are equivalent (`Actions.canBeShared`).
-///
-/// PORT: skipped, logging: Java logs "Shared action ... has a tree artifact input" at most every
-/// five minutes.
+/// `Actions.canBeSharedLogForPotentialFalsePositives` (blaze_analysis `actions_util`).
 // Java: com/google/devtools/build/lib/actions/Actions.java:125 Actions.canBeSharedLogForPotentialFalsePositives
 fn can_be_shared_log_for_potential_false_positives(
     action_key_context: &ActionKeyContext,
     action_a: &ActionRef,
     action_b: &ActionRef,
 ) -> Result<bool, blaze_collect::command_line_item::InterruptedException> {
-    blaze_analysis::rule::actions_util::can_be_shared(action_key_context, action_a, action_b)
+    blaze_analysis::rule::actions_util::can_be_shared_log_for_potential_false_positives(
+        action_key_context,
+        action_a,
+        action_b,
+    )
 }
 
 /// The conflicts `findAndStoreArtifactConflicts` found and the size of the action graph.

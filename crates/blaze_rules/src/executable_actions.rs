@@ -44,16 +44,18 @@ pub fn executable_action_contexts(
     experimental_sibling_repository_layout: bool,
     exec_root: Path,
     output_path: Path,
+    include_scanner_lifecycle_manager: &crate::includescanning::IncludeScannerLifecycleManager,
 ) -> Vec<(TypeId, ActionContextRef)> {
     let mut contexts = crate::cpp::cpp_include_extraction_context::cpp_action_contexts(
         artifact_factory.clone(),
         experimental_sibling_repository_layout,
     );
     // Java: com/google/devtools/build/lib/includescanning/IncludeScanningModule.java:96 IncludeScanningModule.registerActionContexts
+    contexts.push(crate::includescanning::swig_include_scanning_context());
     contexts.push(crate::includescanning::include_scanning_context(
         exec_root,
         output_path,
-        artifact_factory,
+        include_scanner_lifecycle_manager,
     ));
     // Java: com/google/devtools/build/lib/bazel/rules/BazelRulesModule.java:979 BazelRulesModule.registerActionContexts
     contexts.push(crate::java::java_compile_action_context::java_action_context());

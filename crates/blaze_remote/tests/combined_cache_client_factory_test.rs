@@ -13,6 +13,7 @@ use blaze_optdefs::misc::auth_and_tls_options::AuthAndTLSOptions;
 use blaze_optdefs::misc::remote_options::RemoteOptions;
 use blaze_options::Foreign;
 use blaze_remote::combined_cache_client_factory::{self, CombinedCacheClient};
+use blaze_remote::http::http_cache_client::HttpCacheClient;
 use blaze_remote::remote_retrier::RemoteRetrier;
 use blaze_remote::retrier::{
     ALLOW_ALL_CALLS, Backoff, RETRIES_DISABLED, ResultClassifierResult, TokioRetryScheduler,
@@ -35,6 +36,8 @@ struct Fixture {
 impl Fixture {
     // Java: CombinedCacheClientFactoryTest.setUp
     fn new() -> Fixture {
+        // `BlazeVersionInfo.instance()` without build data (a test binary): version "".
+        blaze_remote::util::tracing_metadata_utils::set_tool_version("");
         let tmp = tempfile::tempdir().unwrap();
         let fs_root = std::fs::canonicalize(tmp.path())
             .unwrap()
@@ -88,7 +91,6 @@ impl Fixture {
 }
 
 #[test]
-#[ignore = "needs HttpCacheClient (the HTTP remote cache is not ported)"]
 fn create_combined_cache_with_existing_working_directory() {
     let mut f = Fixture::new();
     f.remote_options.remote_cache = Some("http://doesnotexist.com".to_string());
@@ -99,13 +101,11 @@ fn create_combined_cache_with_existing_working_directory() {
 
     let blob_store = f.create(Some(&f.working_directory)).unwrap();
 
-    // `assertThat(blobStore.remoteCacheClient()).isInstanceOf(HttpCacheClient.class)`
-    assert!(blob_store.remote_cache_client().is_some());
+    assert_is_http_cache_client(&blob_store);
     assert!(blob_store.disk_cache_client().is_some());
 }
 
 #[test]
-#[ignore = "needs HttpCacheClient (the HTTP remote cache is not ported)"]
 fn create_combined_cache_with_not_existing_working_directory() {
     let mut f = Fixture::new();
     f.remote_options.remote_cache = Some("http://doesnotexist.com".to_string());
@@ -114,10 +114,20 @@ fn create_combined_cache_with_not_existing_working_directory() {
 
     let blob_store = f.create(Some(&f.working_directory)).unwrap();
 
-    // `assertThat(blobStore.remoteCacheClient()).isInstanceOf(HttpCacheClient.class)`
-    assert!(blob_store.remote_cache_client().is_some());
+    assert_is_http_cache_client(&blob_store);
     assert!(blob_store.disk_cache_client().is_some());
     assert!(f.working_directory.exists());
+}
+
+/// `assertThat(blobStore.remoteCacheClient()).isInstanceOf(HttpCacheClient.class)`.
+fn assert_is_http_cache_client(blob_store: &CombinedCacheClient) {
+    let client = blob_store.remote_cache_client().expect("remoteCacheClient");
+    assert!(
+        client
+            .as_any()
+            .is_some_and(|any| any.is::<HttpCacheClient>()),
+        "not an HttpCacheClient"
+    );
 }
 
 #[test]
@@ -132,7 +142,6 @@ fn create_combined_cache_with_missing_working_directory_should_throw_exception()
 }
 
 #[test]
-#[ignore = "needs HttpCacheClient over a Unix domain socket (the HTTP remote cache is not ported)"]
 fn create_http_cache_with_proxy() {
     let mut f = Fixture::new();
     f.remote_options.remote_cache = Some("http://doesnotexist.com".to_string());
@@ -140,8 +149,7 @@ fn create_http_cache_with_proxy() {
 
     let blob_store = f.create(Some(&f.working_directory)).unwrap();
 
-    // `assertThat(blobStore.remoteCacheClient()).isInstanceOf(HttpCacheClient.class)`
-    assert!(blob_store.remote_cache_client().is_some());
+    assert_is_http_cache_client(&blob_store);
     assert!(blob_store.disk_cache_client().is_none());
 }
 
@@ -157,15 +165,13 @@ fn create_http_cache_fails_with_unsupported_proxy_protocol() {
 }
 
 #[test]
-#[ignore = "needs HttpCacheClient (the HTTP remote cache is not ported)"]
 fn create_http_cache_without_proxy() {
     let mut f = Fixture::new();
     f.remote_options.remote_cache = Some("http://doesnotexist.com".to_string());
 
     let blob_store = f.create(Some(&f.working_directory)).unwrap();
 
-    // `assertThat(blobStore.remoteCacheClient()).isInstanceOf(HttpCacheClient.class)`
-    assert!(blob_store.remote_cache_client().is_some());
+    assert_is_http_cache_client(&blob_store);
     assert!(blob_store.disk_cache_client().is_none());
 }
 

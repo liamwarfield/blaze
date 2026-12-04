@@ -1468,8 +1468,10 @@ pub fn configured_target_to_string(configured_target: &ConfiguredTarget) -> Stri
                 configured_target.get_label()
             )
         }
+        // `toStringHelper.add("label", actionLookupKey.getLabel())`: the alias's own label.
+        // Java: com/google/devtools/build/lib/rules/AliasConfiguredTarget.java:252 AliasConfiguredTarget.toString
         ConfiguredTarget::Alias(alias) => alias.to_string_java(
-            &configured_target.get_label(),
+            &alias.get_original_label(),
             configured_target.get_configuration_checksum().as_deref(),
         ),
         _ => format!(

@@ -487,23 +487,35 @@ pub(crate) fn rfc_3339_parse(s: &str) -> Result<JavaInstant, String> {
 }
 
 /// `RFC_3339_FORMATTER.format(instant)`: the instant in UTC, without fractional seconds, with
-/// the offset printed as `Z`.
-///
-/// PORT: years outside 0..=9999 (printed by `yyyy` with a sign or as year-of-era) are not
-/// ported.
-// Java: com/google/devtools/build/lib/authandtls/credentialhelper/GetCredentialsResponse.java:56 GetCredentialsResponse.RFC_3339_FORMATTER
+/// the offset printed as `Z`. `yyyy` is the year-of-era (`1 - year` for years before 1, the era
+/// not printed) with at least four digits and a `+` once it has more
+/// (`SignStyle.EXCEEDS_PAD`): the JDK prints 10000 as `+10000`, 0 as `0001`, -5 as `0006`
+/// (~/.cache/blaze/work/server-5/java/Rfc3339.java).
+// Java: com/google/devtools/build/lib/authandtls/credentialhelper/GetCredentialsResponse.java:63 GetCredentialsResponse.RFC_3339_FORMATTER
 pub(crate) fn rfc_3339_format(instant: JavaInstant) -> String {
     let epoch_day = instant.seconds.div_euclid(86400);
     let second_of_day = instant.seconds.rem_euclid(86400);
-    let (year, month, day) = civil_from_epoch_day(epoch_day);
-    if !(1..=9999).contains(&year) {
-        blaze_util::unported!(
-            "GetCredentialsResponse.RFC_3339_FORMATTER.format (year outside 1..9999)"
+    // LocalDate.ofEpochDay: the instant's date must be a LocalDate (years -999999999 to
+    // 999999999); Instant.MAX's is not.
+    // Java: java/time/LocalDate.java LocalDate.ofEpochDay
+    const MIN_EPOCH_DAY: i64 = -365243219162;
+    const MAX_EPOCH_DAY: i64 = 365241780471;
+    if !(MIN_EPOCH_DAY..=MAX_EPOCH_DAY).contains(&epoch_day) {
+        panic!(
+            "java.time.DateTimeException: Invalid value for EpochDay (valid values \
+             {MIN_EPOCH_DAY} - {MAX_EPOCH_DAY}): {epoch_day}"
         );
     }
+    let (year, month, day) = civil_from_epoch_day(epoch_day);
+    let year_of_era = if year >= 1 { year } else { 1 - year };
+    let year_text = if year_of_era > 9999 {
+        format!("+{year_of_era}")
+    } else {
+        format!("{year_of_era:04}")
+    };
     format!(
-        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
-        year,
+        "{}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+        year_text,
         month,
         day,
         second_of_day / 3600,
@@ -515,6 +527,36 @@ pub(crate) fn rfc_3339_format(instant: JavaInstant) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Years outside 1..9999, as the JDK prints them with the pattern of
+    /// `RFC_3339_FORMATTER` (~/.cache/blaze/work/server-5/java/Rfc3339.java).
+    #[test]
+    fn rfc_3339_format_years_outside_four_digits() {
+        let cases: [(i64, &str); 7] = [
+            (253402300799, "9999-12-31T23:59:59Z"),
+            (253402300800, "+10000-01-01T00:00:00Z"),
+            (3833744202611, "+123456-07-08T09:10:11Z"),
+            (-62135596800, "0001-01-01T00:00:00Z"),
+            (-62135596801, "0001-12-31T23:59:59Z"),
+            (-62319610433, "0006-03-04T05:06:07Z"),
+            (-451737636955, "+12346-01-02T03:04:05Z"),
+        ];
+        for (seconds, expected) in cases {
+            assert_eq!(
+                rfc_3339_format(JavaInstant::of_epoch_second(seconds)),
+                expected,
+                "{seconds}"
+            );
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "java.time.DateTimeException: Invalid value for EpochDay \
+                               (valid values -365243219162 - 365241780471): 365241780837")]
+    fn rfc_3339_format_instant_max_is_no_local_date() {
+        // Instant.MAX.getEpochSecond()
+        rfc_3339_format(JavaInstant::of_epoch_second(31556889864403199));
+    }
 
     #[test]
     fn epoch_day_round_trips() {

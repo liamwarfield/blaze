@@ -540,7 +540,9 @@ impl RemoteOutputChecker {
         !(action_input.as_artifact().is_some_and(|artifact| {
             artifact.is_source_artifact()
                 // Source artifacts in the main repo don't need to be fetched.
-                && source_artifact_owner_is_null_or_in_main_repository(action_input)
+                && artifact
+                    .get_owner()
+                    .is_none_or(|owner| owner.get_repository().is_main())
         }))
     }
 
@@ -690,26 +692,4 @@ impl OutputChecker for RemoteOutputChecker {
 // Java: com/google/devtools/build/lib/packages/TargetUtils.java:67 TargetUtils.isTestRuleName
 fn is_test_rule_name(name: &str) -> bool {
     name.ends_with("_test")
-}
-
-/// `artifact.getOwner() == null || artifact.getOwner().getRepository().isMain()` for the source
-/// artifact `action_input`.
-///
-/// PORT: `blaze_exec`'s `Artifact` view has no `getOwner()`; the owner is read from the
-/// `blaze_actions` artifact behind the view. A source artifact of another type (a test double)
-/// has no owner to read.
-// Java: com/google/devtools/build/lib/remote/RemoteOutputChecker.java:301 RemoteOutputChecker.mayBeRemote
-fn source_artifact_owner_is_null_or_in_main_repository(action_input: &dyn ActionInput) -> bool {
-    match action_input
-        .as_any()
-        .downcast_ref::<blaze_actions::actions::artifact::Artifact>()
-    {
-        Some(artifact) => match artifact.get_owner() {
-            None => true,
-            Some(owner) => owner.get_repository().is_main(),
-        },
-        None => blaze_util::unported!(
-            "RemoteOutputChecker.mayBeRemote (an artifact input that is not a blaze_actions::Artifact: only test doubles and the replay tools; unreachable in a build)"
-        ),
-    }
 }

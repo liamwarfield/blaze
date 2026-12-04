@@ -67,7 +67,12 @@ pub(crate) fn compute_heuristic_instrumentation_filter(
 ) -> Result<Option<Arc<BuildOptions>>, BuildToolError> {
     let mut patched_build_options: Option<Arc<BuildOptions>> = None;
     if request.needs_instrumentation_filter() {
-        // PORT: skipped, profiling ("Compute instrumentation filter").
+        // Java: com/google/devtools/build/lib/buildtool/AnalysisAndExecutionPhaseRunner.java:93 AnalysisAndExecutionPhaseRunner.execute
+        // Java: com/google/devtools/build/lib/buildtool/AnalysisPhaseRunner.java:116 AnalysisPhaseRunner.execute
+        let _c = blaze_util::profiler::Profiler::instance().profile(
+            blaze_util::profiler::ProfilerTask::INFO,
+            "Compute instrumentation filter",
+        );
         // TODO(ulfjack): Expensive. Make this part of the TargetPatternPhaseValue or write a new
         // SkyFunction to compute it?
         let tests_to_run = target_pattern_phase_value
@@ -151,6 +156,12 @@ fn execute_after_instrumentation_filter(
         reporter.handle(&Event::progress("Loading complete."));
         // env.getReporter().post(new NoAnalyzeEvent()): posted by the caller through
         // `BuildEventHooks::no_analyze` (the event is blaze_bep's), right after this returns.
+        // Java: com/google/devtools/build/lib/buildtool/AnalysisPhaseRunner.java:169 AnalysisPhaseRunner.execute
+        blaze_util::server_logger::info(
+            "com.google.devtools.build.lib.buildtool.AnalysisPhaseRunner",
+            "execute",
+            "No analysis requested, so finished",
+        );
         let failure_detail: Option<FailureDetail> =
             build_view::create_analysis_failure_detail(target_pattern_phase_value, None);
         if let Some(failure_detail) = failure_detail {

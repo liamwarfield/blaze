@@ -234,3 +234,23 @@ pub(crate) fn read_query(
     }
     Ok(query)
 }
+
+/// Delete any keys that have been deserialized by Skycache from the evaluator so that query
+/// commands evaluate them again. We know which keys have been deserialized because they are
+/// instances of `DeserializedSkyValue`.
+///
+/// `MemoizingEvaluator.delete` also marks every dirty node for deletion whatever the predicate
+/// (`MemoizingEvaluator.java:58-69`), so a query command after a change deletes what the change
+/// dirtied, with its reverse deps, and analyses it again (`Evaluator::delete`).
+///
+/// PORT: Blaze has no remote analysis cache (Skycache), so no done value is a
+/// `DeserializedSkyValue` and the set is empty, as in Bazel without Skycache.
+// Java: com/google/devtools/build/lib/runtime/commands/QueryCommandUtils.java:77 QueryCommandUtils.resetDeserializedKeysFromRemoteAnalysisCache
+pub fn reset_deserialized_keys_from_remote_analysis_cache(skyframe_executor: &SkyframeExecutor) {
+    let evaluator = skyframe_executor.get_evaluator();
+    // evaluator.getDoneValues().entrySet().stream()
+    //     .filter(e -> e.getValue() instanceof DeserializedSkyValue)
+    let deserialized_keys_to_delete: std::collections::HashSet<blaze_skyframe::SkyKey> =
+        std::collections::HashSet::new();
+    evaluator.delete(|key, _| deserialized_keys_to_delete.contains(key));
+}

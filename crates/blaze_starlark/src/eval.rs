@@ -404,6 +404,25 @@ fn install_java_semantics_flag_reader() {
     INSTALL.call_once(|| starlark::values::register_java_semantics_flag(read_java_semantics_flag));
 }
 
+/// Installs, once per process, the interpreter's source of the thread's interrupt status (patch
+/// 0095): each evaluator polls the flag of the thread that makes it at Java's
+/// `StarlarkThread.checkInterrupt` points and stops with "Evaluation cancelled"
+/// ([`EvalErrorKind::Cancelled`], Blaze's `InterruptedException`).
+// Java: net/starlark/java/eval/StarlarkThread.java StarlarkThread.checkInterrupt
+fn install_java_thread_interrupt() {
+    static INSTALL: std::sync::Once = std::sync::Once::new();
+    INSTALL.call_once(|| starlark::eval::register_java_thread_interrupt(java_thread_interrupt));
+}
+
+/// The calling thread's interrupt status: its flag (its own, or the one it adopted) and
+/// `Thread.interrupted()`.
+fn java_thread_interrupt() -> Option<starlark::eval::JavaThreadInterrupt> {
+    Some(starlark::eval::JavaThreadInterrupt {
+        flag: blaze_shell::thread_interrupt::current_flag(),
+        interrupted: blaze_shell::thread_interrupt::interrupted,
+    })
+}
+
 /// The value of the boolean semantics key `key` (`+name` / `-name`) for the evaluation running on
 /// this thread, `None` outside an evaluation or for a key that is not a boolean one.
 // Java: net/starlark/java/eval/StarlarkSemantics.java:197 StarlarkSemantics.isFeatureEnabledBasedOnTogglingFlags
@@ -430,6 +449,7 @@ pub fn new_evaluator<'v, 'a, 'e>(
     opts: Option<&EvalOptions>,
 ) -> Evaluator<'v, 'a, 'e> {
     install_java_semantics_flag_reader();
+    install_java_thread_interrupt();
     let mut eval = Evaluator::new(module);
     crate::cpu_profiler::install_hook(&mut eval);
     match kind {
@@ -638,12 +658,21 @@ pub fn call_frozen_and_freeze(
 }
 
 /// Runs `f` on a new thread with an [`EVAL_STACK_SIZE`] stack and waits for it.
+///
+/// PORT: Java evaluates on the calling (Skyframe worker) thread; Blaze evaluates on a helper
+/// thread with a larger stack while the caller waits. The helper adopts the caller's interrupt
+/// status, so an interrupt of the caller stops the evaluation (patch 0095's checks read the
+/// adopted flag) and a status the evaluation clears is the caller's.
 pub fn run_on_evaluation_thread<R: Send>(f: impl FnOnce() -> R + Send) -> R {
+    let caller = blaze_shell::ThreadInterrupt::current();
     std::thread::scope(|s| {
         std::thread::Builder::new()
             .name("starlark-eval".to_owned())
             .stack_size(EVAL_STACK_SIZE)
-            .spawn_scoped(s, f)
+            .spawn_scoped(s, move || {
+                let _adopted = caller.adopt();
+                f()
+            })
             .expect("spawn evaluation thread")
             .join()
             .unwrap_or_else(|p| std::panic::resume_unwind(p))

@@ -33,7 +33,9 @@ use blaze_actions::analysis::actions::starlark_action::{
 use blaze_actions::analysis::actions::substitution::Substitution;
 use blaze_actions::analysis::actions::symlink_action::SymlinkAction;
 use blaze_actions::analysis::actions::template_expansion_action::TemplateExpansionAction;
-use blaze_actions::analysis::starlark::args::{build_args, is_args, new_args, snapshot_args};
+use blaze_actions::analysis::starlark::args::{
+    BuiltArgs, build_args, is_args, new_args, snapshot_args,
+};
 use blaze_actions::analysis::starlark::starlark_file::with_stored_path_mapper;
 use blaze_actions::analysis::starlark::starlark_file::{
     StarlarkFile, StarlarkFileRoot, artifact_from_value,
@@ -2555,8 +2557,9 @@ fn map_directory_impl<'v>(
 // Build info files (hook installed by blaze_rules)
 
 /// Builds the `BuildInfoFileWriteAction` of a `transform_*_file` call from the frozen
-/// translation function.
-pub type BuildInfoFileWriteActionBuilder = Box<dyn FnOnce(OwnedFrozenValue) -> ActionRef + Send>;
+/// translation function. Callable more than once: `ctx.created_actions()` builds a view of the
+/// pending action before the module is frozen.
+pub type BuildInfoFileWriteActionBuilder = Arc<dyn Fn(OwnedFrozenValue) -> ActionRef + Send + Sync>;
 
 /// Java `StarlarkActionFactory.transformBuildInfoFile` up to `registerAction`: declares the
 /// output artifact and describes the action (blaze_rules' `build_info`, which this crate cannot
@@ -2672,6 +2675,8 @@ pub(crate) fn actions_for_created_actions<'v>(
         },
         /// A `map_directory` template: its outputs (Java `getOutputs()`, the output directories).
         PendingTemplate(Vec<Artifact>),
+        /// [`register_native_actions_with_args`]: the `Args` copies and the builder.
+        NativeWithArgs(Vec<usize>, NativeActionsWithArgsBuilder),
     }
     // The rule context is borrowed only briefly.
     let mut actions: Vec<CreatedAction> = handle
@@ -2729,10 +2734,25 @@ pub(crate) fn actions_for_created_actions<'v>(
                 computed_substitutions: *computed_substitutions,
                 executable: *executable,
             },
-            PendingAction::BuildInfoFileWrite { .. } => blaze_util::unported!(
-                "StarlarkRuleContext.createdActions",
-                "a pending transform_info_file / transform_version_file action"
-            ),
+            // PORT: the translation function is not frozen yet, so the view's action holds a
+            // frozen None in its place. Java's view of a `BuildInfoFileWriteAction` (an
+            // `AbstractAction`: `content` is null, no `argv`) never runs the function, which
+            // runs only when the action executes; the view's fields (mnemonic, inputs, outputs,
+            // env) do not read it.
+            // Java: com/google/devtools/build/lib/analysis/actions/BuildInfoFileWriteAction.java:63 BuildInfoFileWriteAction
+            PendingAction::BuildInfoFileWrite { build, .. } => {
+                // SAFETY: None is a static frozen value; any heap may own it.
+                let none = unsafe {
+                    OwnedFrozenValue::new(
+                        starlark::values::FrozenHeapRef::default(),
+                        starlark::values::FrozenValue::new_none(),
+                    )
+                };
+                ViewOf::Built(build(none))
+            }
+            PendingAction::NativeWithArgs { args, build } => {
+                ViewOf::NativeWithArgs(args.clone(), build.clone())
+            }
             PendingAction::MapDirectory { parts, .. } => {
                 ViewOf::PendingTemplate(parts.output_directories.values().cloned().collect())
             }
@@ -2745,6 +2765,22 @@ pub(crate) fn actions_for_created_actions<'v>(
                 continue;
             }
             ViewOf::Built(action) => action,
+            // The native code's actions, built from the `Args` as they are now. Java's view of
+            // such an action reads `argv` through the action class's own `getArguments`; for the
+            // `JavaCompileAction` of `create_compilation_action` that is
+            // `getCommandLines().allArguments()`, with no path mapper stored for a `map_each`
+            // (unlike a Starlark spawn's, see `ViewOf::Spawn`), so the `Args` are built here
+            // without one.
+            // Java: com/google/devtools/build/lib/rules/java/JavaCompileAction.java:697 JavaCompileAction.getArguments
+            ViewOf::NativeWithArgs(args, build) => {
+                let built = args
+                    .into_iter()
+                    .map(|index| unfrozen_args(index, eval, &mut || main_repo_mapping()))
+                    .collect::<starlark::Result<Vec<BuiltArgs>>>()?;
+                let built_actions = build(built, &handle.borrow());
+                actions.extend(built_actions.into_iter().map(CreatedAction::Action));
+                continue;
+            }
             ViewOf::Spawn(mut builder, command_line) => {
                 let (owner, configuration) = {
                     let rule_context = handle.borrow();
@@ -2899,6 +2935,28 @@ pub(crate) fn finish_pending_actions(
     for action in pending {
         let action: ActionRef = match action {
             PendingAction::Built(action) => action,
+            PendingAction::NativeWithArgs { args, build } => {
+                // Java: `args.build(mainRepoMapping)` for each Args, in order, then the native
+                // code's `registerAction` calls.
+                let built: Vec<BuiltArgs> = args
+                    .into_iter()
+                    .map(|index| {
+                        let args = FrozenAnalysisKeepAlive::get_owned(keep_alive, index);
+                        build_args(&args, &mut || {
+                            rule_context
+                                .get_analysis_environment()
+                                .get_main_repo_mapping()
+                                .expect("main repository mapping")
+                                .clone()
+                        })
+                        .expect("frozen Args")
+                    })
+                    .collect();
+                for action in build(built, rule_context) {
+                    rule_context.register_action(action);
+                }
+                continue;
+            }
             PendingAction::Spawn {
                 mut builder,
                 command_line,
@@ -3069,6 +3127,51 @@ pub(crate) fn finish_pending_actions(
         };
         rule_context.register_action(action);
     }
+}
+
+/// The builder of [`register_native_actions_with_args`]: the built command lines of the `Args`,
+/// in the order given, and the rule context; returns the actions to register, in order.
+/// Callable more than once: `ctx.created_actions()` builds a view of the pending actions before
+/// the module is frozen.
+pub type NativeActionsWithArgsBuilder = Arc<dyn Fn(Vec<BuiltArgs>, &RuleContext) -> Vec<ActionRef>>;
+
+/// Registers actions that native code called from Starlark builds from Starlark `Args` objects,
+/// as Java's natives do with `args.build(mainRepoMapping)` and `ruleContext.registerAction`
+/// (for example `JavaStarlarkCommon.createCompilationAction`, which builds `extra_args` into
+/// `CommandLine`s for the `JavaCompileAction`).
+///
+/// Each `Args` is copied as it is now (`Args.build` copies the arguments added so far); `build`
+/// runs after the rule's module is frozen, when the copies can be built, and gets their
+/// `BuiltArgs` (command line, param file info) in the order of `args`. Its actions take this
+/// call's place among the rule's actions.
+///
+/// PORT: Java builds the command lines and the action during the call; a command line can only be
+/// built from frozen values here (as for `ctx.actions.run`'s `Args`).
+// Java: com/google/devtools/build/lib/analysis/starlark/Args.java:164 Args.build
+pub fn register_native_actions_with_args<'v>(
+    args: &[Value<'v>],
+    build: NativeActionsWithArgsBuilder,
+    eval: &Evaluator<'v, '_, '_>,
+) -> starlark::Result<()> {
+    let mut indices = Vec::with_capacity(args.len());
+    for value in args {
+        // The caller has cast its argument to `Args` (Java: `Sequence.cast(..., Args.class,
+        // ...)` before `args.build`).
+        assert!(
+            is_args(*value),
+            "ClassCastException: {} is not an Args",
+            value.get_type()
+        );
+        let snapshot = snapshot_args(*value, eval.heap());
+        indices.push(keep_alive_push(eval, snapshot)?);
+    }
+    AnalysisThreadPayload::from_or_fail(eval, "registerAction")?.push_pending(
+        PendingAction::NativeWithArgs {
+            args: indices,
+            build,
+        },
+    );
+    Ok(())
 }
 
 /// The action owner the factory's rule context gives for actions of the default exec group

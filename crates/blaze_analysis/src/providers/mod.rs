@@ -29,6 +29,7 @@ pub const fn default_info_provider() -> BuiltinProvider {
     BuiltinProvider::new(BuiltinProviderData {
         id: DEFAULT_INFO,
         constructor: BuiltinConstructor::Native(default_info::default_info_constructor),
+        self_call: Some(blaze_packages::starlark_defs::builtin_providers::DEFAULT_INFO_SELF_CALL),
     })
 }
 
@@ -38,6 +39,7 @@ pub const fn output_group_info_provider() -> BuiltinProvider {
     BuiltinProvider::new(BuiltinProviderData {
         id: OUTPUT_GROUP_INFO,
         constructor: BuiltinConstructor::Native(output_group_info::output_group_info_constructor),
+        self_call: None,
     })
 }
 
@@ -49,6 +51,7 @@ pub const fn run_environment_info_provider() -> BuiltinProvider {
         constructor: BuiltinConstructor::Native(
             run_environment_info::run_environment_info_constructor,
         ),
+        self_call: None,
     })
 }
 
@@ -60,6 +63,7 @@ pub const fn materialized_deps_info_provider() -> BuiltinProvider {
         constructor: BuiltinConstructor::Native(
             materialized_deps_info::materialized_deps_info_constructor,
         ),
+        self_call: None,
     })
 }
 

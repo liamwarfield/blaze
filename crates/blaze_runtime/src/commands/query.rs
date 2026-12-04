@@ -503,16 +503,6 @@ pub(crate) fn execution_tool_failure_detail(message: &str) -> FailureDetail {
         Code::TempActionOutputDirectoryDeletionFailure
     } else if message.starts_with("Couldn't create action output directory: ") {
         Code::TempActionOutputDirectoryCreationFailure
-    } else if message.starts_with("Couldn't remove output path symlink: ")
-        || message.starts_with("Couldn't handle local output directory symlinks: ")
-        || message.starts_with("Failed to plant output path symlink: ")
-    {
-        // The output services' startBuild: RemoteOutputService, LocalOutputService and
-        // BazelOutputService.prepareOutputPath.
-        // Java: com/google/devtools/build/lib/remote/RemoteOutputService.java:140 RemoteOutputService.startBuild
-        // Java: com/google/devtools/build/lib/vfs/LocalOutputService.java:78 LocalOutputService.startBuild
-        // Java: com/google/devtools/build/lib/remote/BazelOutputService.java:136 BazelOutputService.prepareOutputPath
-        Code::LocalOutputDirectorySymlinkFailure
     } else {
         Code::ExecutionUnknown
     };

@@ -762,6 +762,21 @@ impl BlazeCommandDispatcher {
             return self.after_command_on_early_exit(&mut env, result, &out_err);
         }
 
+        // for (BlazeModule module : runtime.getBlazeModules()):
+        // env.getSkyframeExecutor().injectExtraPrecomputedValues(module.getPrecomputedValues()),
+        // in a profiler task named after the module.
+        // PORT: Blaze's command creates its SkyframeExecutor later (see below) and injects the
+        // modules' precomputed values then; the tasks are profiled here, where Java injects.
+        // Java: com/google/devtools/build/lib/runtime/BlazeCommandDispatcher.java:642 BlazeCommandDispatcher.execExclusively
+        for module in self.runtime.get_blaze_modules() {
+            drop(
+                blaze_util::profiler::Profiler::instance()
+                    .profile_with(blaze_util::profiler::ProfilerTask::INFO, || {
+                        format!("{}.injectExtraPrecomputedValues", module.name())
+                    }),
+            );
+        }
+
         let mut options = options;
         // Java: com/google/devtools/build/lib/runtime/BlazeCommandDispatcher.java:363 BlazeCommandDispatcher.execExclusively
         if command_annotation.build_phase.analyzes() {

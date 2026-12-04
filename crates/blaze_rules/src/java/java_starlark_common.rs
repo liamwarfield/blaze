@@ -429,17 +429,15 @@ fn create_compilation_action<'v>(
             extra_args.get_type()
         )));
     };
-    if !extra_args_elems.is_empty() {
-        // Java: extraCommandLineArgs.add(args.build(mainRepoMapping)) for each Args, at once.
-        // PORT: an Args object is built only from frozen values here (ctx.actions keeps a copy
-        // alive and creates its actions after freezing, StarlarkActionFactory's pending
-        // actions); this action would have to be created the same way. No rules_java version
-        // passes extra_args (the six in the shared repository cache call
-        // create_compilation_action without it), so the empty default is all a build sees.
-        blaze_util::unported!(
-            "JavaStarlarkCommon.createCompilationAction",
-            "extra_args (Args.build of a Starlark Args object before the rule's module is frozen)"
-        );
+    // Sequence.cast(extraArgs, Args.class, "extra_args"): every element is an Args.
+    // Java: net/starlark/java/eval/Sequence.java:132 Sequence.cast
+    for (index, element) in extra_args_elems.iter().enumerate() {
+        if !blaze_actions::analysis::starlark::args::is_args(*element) {
+            return Err(errorf(format!(
+                "at index {index} of extra_args, got element of type {}, want Args",
+                element.get_type()
+            )));
+        }
     }
     let source_files_list: Vec<Artifact> = if source_files.is_none() {
         Vec::new()
@@ -514,7 +512,10 @@ fn create_compilation_action<'v>(
     )?);
     compilation_helper.enable_jspecify(enable_jspecify);
     compilation_helper.enable_direct_classpath(enable_direct_classpath);
-    compilation_helper.set_extra_command_line_args(Vec::new());
+    // extraCommandLineArgs.add(args.build(mainRepoMapping)) for each Args;
+    // compilationHelper.setExtraCommandLineArgs(extraCommandLineArgs)
+    // Java: com/google/devtools/build/lib/rules/java/JavaStarlarkCommon.java:223 JavaStarlarkCommon.createCompilationAction
+    compilation_helper.set_extra_args(extra_args_elems);
     compilation_helper.create_compile_action(eval, outputs)
 }
 
