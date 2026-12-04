@@ -145,11 +145,11 @@ not ported (proposed by the owning thread, ruled by root, listed in `docs/not-po
 console text exactly Bazel's, but as the last thing. Rules and the crate-to-thread table:
 `~/.cache/blaze/work/root-runs/briefs/priority-1203.md`.
 
-| Measure | 2026-12-03 23:27 (working tree) |
-| --- | ---: |
-| `unported!(` in `crates/` | 361 |
-| `unimplemented!(` in `crates/` | 183 (119 of them in blaze_skyframe) |
-| `#[ignore]` in `crates/` | 1,300 |
+| Measure | 2026-12-03 23:27 | 2026-12-04 01:05 (working tree) |
+| --- | ---: | ---: |
+| `unported!(` in `crates/` (census of the sweep thread: 334 in production code and 60 in test code at 23:27) | 394 | 352 |
+| `unimplemented!(` in `crates/` (177 of the 183 are in test code: mocks of interfaces, 119 of them in blaze_skyframe's tests; 6 in production, in blaze_protos) | 183 | 153 |
+| `#[ignore]` in `crates/` | 1,300 | |
 | Needed Java without a port, at `2a0c6b0` (`scripts/coverage/java-map build` on a `git archive` of the commit; output in `~/.cache/blaze/work/root-runs/map-54/`) | about 4.1k lines: 416 in 15 untouched files, about 3.7k inside 535 unmarked methods of 204 partly ported files |
 | The same map's other classes, not counted above | remote analysis caching 13.1k lines (out of scope, ruling of 11-19); JVM-only 49 files; other operating systems 32 files; Starlark interpreter (starlark-rust by decision) 91 files |
 | `PORT: skipped` comments (1,484 at `2a0c6b0`), audited (docs/reviews/2026-12-03-audit-port-skips.md) | 119 hide observable behaviour (3 S1, 70 S2, 46 S3; nearly all a profile task or a `java.log` line) and 23 are unsure: all now sites of their crate's owner; 1,342 valid |

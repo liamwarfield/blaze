@@ -1817,3 +1817,15 @@ Each entry: date, decision, why, who decided.
   deleted between checkpoints 53 and 54
   (`configured_target_lookups_follow_the_rounds_of_the_oracle_dump`); the configuration
   thread is asked why. Root.
+- 2026-12-04, 01:01. Site counts corrected by the sweep thread's census
+  (`~/.cache/blaze/work/sweep-2/census-1203.tsv`): at 23:27 there were 394 `unported!(`
+  (334 in production code, 60 in test code) and 183 `unimplemented!(`, of which 177 are in
+  test code (mocks of Java interfaces; all 119 of blaze_skyframe are such) and 6 in
+  production (blaze_protos). Root's "361" of 23:27 left out the `tests/` directories and its
+  "119 in the evaluation engine" read as production code what is test support; both
+  corrected in STATUS. At 01:05 the working tree has 352 and 153. The sweep thread also:
+  resolved its 20 skip rows (the 18 of the in-memory file system: every production user of
+  `InMemoryFileSystem` has its Blaze equivalent, the comments' reason was false and is
+  corrected), ported `GoogleAutoProfilerUtils` and `IDN.toASCII`. Ruled on its
+  not-applicable row (`--cpu` empty on a host that is not Linux): not a list item; Java's
+  switch is fixed strings, port it as written. Root.
