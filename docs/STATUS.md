@@ -1,24 +1,25 @@
 # Status
 
-Updated 2026-12-03, 19:40 (root). **Running again on the user's word** (goal: complete the
+Updated 2026-12-03, 22:30 (root). **Running again on the user's word** (goal: complete the
 port). Numbers cite their evidence; history is in `git log` and `docs/decisions.md`.
 
 ## Where things stand
 
-- `main`: checkpoint 53 (`5611029`, builds from a clean snapshot worktree, pushed, binary
-  `~/.cache/blaze/work/root-runs/blaze-5611029`, sha256 58b3dfed…, reuse-check ok). Checkpoint
-  52 is `94787e8`, 51 is `ebfc600` (both suite modes measured), 50 `9266a37`, 49 `a3071cd`.
+- `main`: checkpoint 54 (`2a0c6b0`, builds from a clean snapshot worktree, pushed, binary
+  `~/.cache/blaze/work/root-runs/blaze-2a0c6b0`, sha256 85829137…, reuse-check ok). Checkpoint
+  53 is `5611029`, 52 `94787e8`, 51 `ebfc600` (both suite modes measured).
 - The crash of checkpoints 49 and 50 in server mode (a second build in one server on Java
   targets) is explained and fixed in checkpoint 51: a release of the builtins' Starlark heaps
   while two cross-command memos still held their functions (docs/decisions.md, 2026-12-03).
   The reuse check has a scenario for it and runs at every checkpoint.
-- No review is running. Being fixed: the intermittent hang of the stall gate's tests (first),
-  the fail-safe with a remote or disk cache, the Starlark CPU profile (CP-1), the execution
-  graph log (EG-1), Google credentials (GC-1); re-checks owed at the next checkpoint:
-  interpreter patch 0082, aspect integers (AP-1), P-9.
-- The server as the default mode waits for: the stall-gate hang explained, the fail-safe
-  lifted with fuzz evidence, docs/server-default.md's blockers, then a daemon recording of
-  the referee with zero failing items.
+- At `2a0c6b0`: three reviews (the stall gate's deadlock fix with the removal of the remote
+  fail-safe; a batch of re-checks: interpreter patches 0082 and 0086 to 0093, Google
+  credentials, aspect integers, the execution graph log, the Starlark CPU profile, `print()`
+  of an unfrozen `Args`; first reviews of dependency resolution on the state-machine driver
+  and of Skyfocus) and suite runs in both modes (driver unit `root-suites-driver`).
+- The server as the default mode waits for: the stall gate's re-check, the fail-safe's
+  review, docs/server-default.md's blockers, then a daemon recording of the referee with
+  zero failing items.
 - **New oracle baseline**: `corpus/upstream-tests/oracle-9.3.2-v2.json`, 213 targets and 2,891
   functions (three runs under the committed harness, each passing `compare check
   --baseline`; `docs/upstream-tests.md`). Labels measured before 2026-12-02 stay with the

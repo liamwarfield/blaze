@@ -1551,3 +1551,9 @@ Each entry: date, decision, why, who decided.
   Skymeld), first on its list. The analysis thread reports
   `StarlarkRuleImplementationFunctionsTest` ported (25 pass); the ignored stubs of
   blaze_analysis went from 230 to 39 today. Checkpoint 54 is being built. Root.
+- 2026-12-03, 22:27. Checkpoint 54 is `2a0c6b0` (code commit `352f1fb`): the sixth
+  snapshot built (check and `cargo build -p blaze` rc 0), binary `blaze-2a0c6b0` (sha256
+  85829137…), reuse-check ok, pushed. It holds the stall gate without the drainer deadlock,
+  the remote fail-safe off by default, dependency resolution on the state-machine driver,
+  Skyfocus, the interpreter patches up to 0093, and the day's review fixes. Reviews and suite
+  runs in both modes start on it. Root.
