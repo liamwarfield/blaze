@@ -2075,3 +2075,15 @@ Each entry: date, decision, why, who decided.
   tasks are handed out by crate. The query thread ported the PATH hint rules on the new
   Skyframe reads and reports R3-1 fixed. The engine's owner has not reported on the crash
   of checkpoint 55 since 03:25. Root.
+- 2026-12-04, 04:22. Progress, none of it re-checked. The analysis thread's probes: 468 of 468
+  dumped values of its crates equal the oracle's (identity hashes and output paths
+  normalized); `type(ctx.outputs)` equal; the default profile is down to 12 task names only
+  in the oracle (215 at checkpoint 55). Two of the 12 are the JVM's (`Memory usage (Bazel)`,
+  `minor GC`): ruled not applicable, on the list. The engine's owner reports, as a progress
+  note, a binary with its fix for the crash of checkpoint 55 passing a first batch of 4
+  suite targets (100 of 101 functions, the one a JVM-bound function) and all five reuse
+  scenarios; a 15-target batch is running; root asked for a run under load, since the crash
+  needs it. The configuration thread: big-integer flags ported (the oracle's configuration
+  checksum equal), `blaze-config-dev` retired, the single-glob function ported; ruling: a
+  transition that puts a String into a label-map option stores it, as Java's erased types
+  do, and crashes where Java's cast does. Root.

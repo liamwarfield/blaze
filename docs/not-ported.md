@@ -34,6 +34,7 @@ a site marked `// PORT: not applicable, <date>` without a row is a finding.
 | 2026-12-04 | the client's `--extra_classpath` startup option (`startup_options.cc`) | it adds jars to the server JVM's classpath | accepted; kept in the comparison of startup options, so a changed value restarts the server as in Bazel; otherwise ignored, without a message (a JVM start option with no effect visible in a command) | `crates/blaze_client/src/startup_options.rs` |
 | 2026-12-04 | JVM stack frames in a reported exception (`Reporter`, the stack trace printed with an error) | the `at` frames are the JVM's | the exception's `toString` and its `Caused by:` lines are printed; the `at` lines are left out | `crates/blaze_events/src/reporter.rs` |
 | 2026-12-04 | `GenericTypeHelperTest` (Java reflection over generic types) | the Rust compiler checks what the helper inspects at run time | the test is not ported; a `// PORT: not applicable` line names it | `crates/blaze_options/tests/generic_type_helper_test.rs` |
+| 2026-12-04 | the profile's `Memory usage (Bazel)` counter and `minor GC` / `major GC` tasks (`MemoryProfiler`, `GarbageCollectionMetrics` feeding `Profiler`) | they report the JVM's heap usage and garbage collections | not written to the profile; every other task name of a default build's profile is ported | the profiler's JVM listeners (not ported) |
 
 ## The suite functions that go with this list
 
