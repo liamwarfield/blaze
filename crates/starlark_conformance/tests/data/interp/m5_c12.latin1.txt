@@ -1,0 +1,7 @@
+EVAL in call to join(), parameter 'elements' got value of type 'string', want 'iterable'
+TRACE Traceback (most recent call last):
+TRACE \x09File "m5_c12.star", line 3, column 2, in <toplevel>
+TRACE \x09\x09f()
+TRACE \x09File "m5_c12.star", line 2, column 24, in f
+TRACE \x09\x09return "a".join(str(1), x = 1)
+TRACE Error in join: in call to join(), parameter 'elements' got value of type 'string', want 'iterable'

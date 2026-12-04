@@ -1,0 +1,7 @@
+EVAL 'int' object is not callable
+TRACE Traceback (most recent call last):
+TRACE \x09File "rv_r4.star", line 8, column 2, in <toplevel>
+TRACE \x09\x09f()
+TRACE \x09File "rv_r4.star", line 5, column 8, in f
+TRACE \x09\x09one()
+TRACE Error: 'int' object is not callable

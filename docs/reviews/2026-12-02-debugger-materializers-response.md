@@ -753,3 +753,99 @@ nested `def` and a top-level `def`):
 
 This confirms that `isGlobal` is Java's test. `patch_0081_oracle_map_each_and_map_directory_rows`
 gives `is_global` false at 7:20 and 5:9 and true at 1:5 on the same layout.
+
+# Round 4 (P82-1, P82-2, P83-1, 0085 S3)
+
+Fixer's response, 2026-12-03. Tree: HEAD `6be7a678` + working tree. Binary for the rows:
+`~/.cache/blaze/work/debugger-fix/p82/blaze-p82` (`target/debug/blaze` built from that tree).
+
+## P82-1 and P82-2 (patch 0082, STOP)
+
+- Cause of P82-1, as the review says: `relocate` moved the builtin's frame and left the error
+  without a span, so the span the instruction gave it later differed from the frame's location;
+  also the location spanned from the `(` to the end of a call, text that Blaze's
+  `call_identifier` (and the conformance renderer) read as a call (`(type(x))` printed `Error in
+  type:`).
+- Cause of P82-2: the place was taken from the call's text.
+- Fix (PATCHES.md 0082, rewritten): the frame's location after each argument is recorded at run
+  time (`InstrJavaArgsBegin` / `InstrJavaArgMark` / `InstrJavaArgsReady`, the value of patch
+  0083's `java_frame_call`) for calls with named or `*`/`**` arguments in which a later argument
+  can run a call; the error stands at the mark after the argument whose addition raised it (the
+  named argument it names; a positional parameter's argument from the builtin's documented
+  parameters; the `*args` or `**kwargs` that supplied it), if that call lies inside the call's
+  parentheses, else at the call's own `(`. The location is the `(` alone, and a builtin's error
+  gets the same span, so Blaze prints one frame and `Error in NAME:`.
+- Rows through the binaries (`scripts/starlark/interp-diff binary`), against the oracle. The
+  tool compares print output, outcome and BUILD-file error texts per package but not the
+  tracebacks of errors raised in a `.bzl` file, so I also compared every traceback in the two
+  stderr files, package by package (`~/.cache/blaze/work/debugger-fix/p82/tb.py`):
+
+| case set | checkpoint 51 (`blaze-ebfc600`) | this tree |
+|---|---|---|
+| whole interp corpus (566 cases, 1132 packages): packages identical | 1132 | 1132 |
+| whole interp corpus: tracebacks identical | 686 of 697 | 697 of 697 |
+| `~/.cache/blaze/work/debugger-fix/p82/cases` (46 cases, 92 packages: my m5 rows c1 to c12, your r1 to r13, 20 order cases, `type(x)` as a statement): packages identical | 59 | 72 |
+| the same cases: tracebacks identical | 15 of 71 | 48 of 71 |
+
+  No package or traceback identical at checkpoint 51 differs now. Your rows: r2 to r13
+  identical (r2 26, r6 18, r7 16, r8 26, r9 37, r10 7, r11 7; r3, r5, r12 2:4, r13 2:9); r1
+  differs (A1, the argument-check order). Mine: c1 to c11 identical in BUILD and `.bzl`; c12
+  (the `join` order) differs. What still differs: the argument-check order (r1, c12 and 7 order
+  cases, plus 3 where a later argument's `print` runs or a `fail` wins) and the callable check
+  or method lookup before the arguments (10 packages, `print` output and the place). Both are
+  the next patches.
+- Test at the level that prints: `patch_0082_builtin_binding_error_frame_location` renders with
+  `blaze_starlark::error::EvalError::from_starlark` and compares the frame lines and the last
+  line with the oracle's (r2, r7 to r11, a failing positional argument before `*args`, c1 inside
+  a function: two frames, `line 2, column 37, in f`).
+- ScriptTest unchanged (Latin1 92/95 chunks, 2697/2697 strict, 2768/2784 resilient; Unicode
+  91/95, 2624/2625, 2766/2783). The ten step counts through `--max_computation_steps=1` with the
+  binary: 87 94 107 129 155 195 207 63 60 77, equal to the oracle's.
+
+## P83-1 (patch 0083)
+
+`len` and `type` instructions now set the frame's location; the compiler no longer evaluates or
+drops a call Java makes (the top-level `str(x)` was evaluated at compile time because `x` was
+already set; `type(x)` for effect was dropped; `type(x) == t`, `len`/`type` of constants and
+`"{}".format(x)` were rewritten). Rows r3, r5, r12, r13 and `type(x)` as a statement are
+identical; `patch_0083_not_callable_at_the_frame_location` checks them as Blaze prints them.
+With a debugger attached Java also sets the location at every statement (`Eval.java:289-292`);
+not followed yet (noted).
+
+## 0085 S3
+
+A push that overflows the stack is not shown to the hook (`CheapCallStack::is_full` checked
+first) and the caller keeps its `java_frame_call`. `len` and `type` push an entry when a hook is
+installed (patch 0087, `patch_0087_len_and_type_push_with_a_hook`; the printed error of a
+failing `len` is the same with and without a hook).
+
+## Not done in this round
+
+A1 (argument-check order) and the callable check before the arguments: the next patches. K-1:
+the two debug assertions and big ints in the table.
+
+## After round 4: A1 and the remaining P82 rows (patch 0089), the byte-strings rule (0088)
+
+- A1 (`"abc".find(1 + len("x"), len("a"), end = 1)`): Java's `ArgumentProcessor` order is
+  replayed (`java_builtin_binding`): `sub`'s type error at 1:19, as the oracle. The callable
+  check and the method lookup now precede the arguments, and an error Java raises while adding
+  an argument is raised before a later argument with effects is evaluated (PATCHES.md 0089).
+- Rows (`~/.cache/blaze/work/debugger-fix/p82/cases`, 55 cases, now in tests/data/interp): 55 of
+  55 equal on Bazel's interpreter. Whole corpus (621 cases) through the binaries
+  (`~/.cache/blaze/work/debugger-fix/p89/blaze-p89`): 1242 of 1242 packages and 776 of 776
+  tracebacks identical to the oracle. The ten step counts are unchanged.
+- `--internal_starlark_utf_8_byte_strings=false`: PATCHES.md 0088 (ruling of 2026-12-03).
+
+## Round 4, the remaining notes
+
+- K-1's `unsafe` (PATCHES.md 0090): the table's heap now references the heaps the evaluator
+  gives (`Evaluator::debugger_statement_heaps`: the `Globals` the statement was compiled
+  against, and every heap its module and heap reference; a builtin hands out another heap's
+  frozen value only through the APIs that add that reference), so both assumptions hold by
+  construction; `predeclared_of_file` is no longer used for it. Ints beyond 64 bits are copied
+  (`num_bigint::BigInt`); the K-1 unit test binds 2^70.
+- With a debugger attached Java sets the frame's location at every statement (PATCHES.md
+  0091): oracle scenario `scripts/starlark-debug/e2e --scenario stmtloc` equal on both sides
+  (a BUILD file's `x()` after `len("a")` at 4:1, a `def`'s at 5:5); the four earlier scenarios
+  unchanged (the oracle numbers its threads differently between its own runs; two fresh runs
+  number them as Blaze does).

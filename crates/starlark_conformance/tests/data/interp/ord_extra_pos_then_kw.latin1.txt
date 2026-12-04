@@ -1,0 +1,7 @@
+extra
+later
+EVAL join() got unexpected keyword argument 'x'
+TRACE Traceback (most recent call last):
+TRACE \x09File "ord_extra_pos_then_kw.star", line 1, column 39, in <toplevel>
+TRACE \x09\x09"a".join([], print("extra"), x = print("later"))
+TRACE Error in join: join() got unexpected keyword argument 'x'

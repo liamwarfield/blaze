@@ -1,0 +1,5 @@
+EVAL in call to split(), parameter 'sep' got value of type 'int', want 'string'
+TRACE Traceback (most recent call last):
+TRACE \x09File "ord_type_then_dup.star", line 1, column 12, in <toplevel>
+TRACE \x09\x09"a b".split(" ", sep = 1)
+TRACE Error in split: in call to split(), parameter 'sep' got value of type 'int', want 'string'

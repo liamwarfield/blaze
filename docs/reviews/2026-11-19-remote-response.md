@@ -3067,3 +3067,245 @@ Side finding (not remote): in the `test` step after the `build` step, Blaze's su
 oracle's 2). This is the kept-graph fail-safe (the graph is dropped when a remote cache is used): the
 oracle keeps its Skyframe graph between the two commands, so its action is not checked against the
 action cache again. It belongs to the incremental thread with the two kept-graph functions.
+
+### Item 2: the profile's "Finding output file system" task
+
+`crates/blaze_sky_top/src/build_tool.rs` `build_targets` now has the tasks `validateOptions` and
+`BuildStartingEvent` (`BuildTool.java:276`, `:287`); the second encloses `Finding output file
+system` (`CommandEnvironment.determineOutputFileSystem`, `:989`) and the build-starting hooks.
+A profile of `//:foo` (`blaze-9l`) lists, as the oracle's does: `validateOptions`, then
+`BuildStartingEvent` with `Finding output file system` inside, then `evaluateTargetPatterns`
+(category `general information`). Still missing next to them: `createBuildOptions` (the
+baseline options come from the executor in `build_targets_try`).
+
+### Item 3 so far: Google credentials
+
+Compared on both sides with `scripts/remote/gauth-probe` (fake endpoints on 127.0.0.1;
+throwaway keys and CAs made per run):
+
+- `quota`, `quota-env`: `x-goog-user-project` on every cache request; equal.
+- `gce`: the ping and the token request. The header goes out as `metadata-flavor` (lower case:
+  `HttpHeaders` stores a name it does not declare in lower case), which is fixed. Default
+  credentials are now cached for the life of the process (`DefaultCredentialsProvider.cachedCredentials`),
+  so there is one ping for two commands, as on the oracle. Equal.
+- `cloudshell`: one token for both commands; equal.
+- `impersonated` (ported: `ImpersonatedCredentials`, its 401 retry and its `expireTime`
+  parse): the source token request, then the IAM call. `Authorization` sits between
+  `Accept-Encoding` and `User-Agent` (`HttpHeaders` writes the fields it declares in name
+  order). The JSON body is equal.
+- `user` (authorized_user): the token server is fixed in the library. The oracle's request,
+  captured through a local TLS proxy, is the expected value of the unit test
+  `user_credentials_token_request_is_the_libraries`.
+- `external`, `external-imp`, `external-url` (ported: the identity-pool `external_account`,
+  file and URL sources, STS, impersonation; AWS and executable sources are `unported!`). The
+  library requires https token URLs and Blaze trusts only the webpki roots, so the oracle's
+  requests (a local TLS endpoint with a CA trusted by its JVM) are the expected values of four
+  unit tests. These cover the metrics header
+  `gl-java/25.0.2 auth/1.24.1 google-byoid-sdk source/file sa-impersonation/... config-lifetime/...`,
+  the STS form order, the newline kept in a text subject token, and the url source's lower-case
+  header.
+
+### GC-1 (review 2026-12-03 ports-52a): the self-signed JWT
+
+Ported from the bytecode of `ServiceAccountCredentials` and `JwtCredentials`. The synchronous
+`getRequestMetadata(uri)` is the only path here: the HTTP cache and the downloader call it
+directly, and gRPC calls it through `CredentialHelperCredentials`, whose asynchronous variant
+is `blockingGetToCallback`. Bazel never hands grpc-auth the Google credentials themselves:
+`newGoogleCallCredentials` has no caller. So grpc-auth's `requirePrivacy` and `JwtHelper`
+never apply; `new_google_call_credentials` is now `unported!`, and its stale doc comment is
+corrected.
+
+- With the default universe and no scopes, each call gets a JWT for `getUriForSelfSignedJWT(uri)`
+  (`scheme://host/`) from new `JwtCredentials`. With scopes, the token exchange is used as
+  before.
+- With another universe, the JWT has no audience and the scopes as its claim. It is made once
+  per credentials (`selfSignedJwtCredentialsWithScope`) and signed again once less than 300 s
+  of its 3600 s remain.
+- With no scopes and no URI, the library's error text.
+- The quota project is added by `addQuotaProjectIdToRequestMetadata`, in `HashMap` order
+  (`blaze_util::java_hash_map`).
+- Payload keys are in `JsonWebToken.Payload` order (`aud`, `exp`, `iat`, `iss`, `sub`, then
+  `scope`).
+
+Evidence: `gauth-probe` cases `sa-noscope`, `sa-universe`, `sa-noscope-grpc`, `sa-universe-grpc`.
+The gRPC cases run against `blaze-remote-fake-caps`, now with `--tls-cert`/`--tls-key`, over
+grpcs with a run CA. Its `authorization` headers and the cache's are decoded by
+`scripts/remote/decode-jwt.py`. Oracle against `blaze-9m` (bfdcf949): no token request on
+either side; the same JWT header and claims (`aud` `http://127.0.0.1/` over HTTP and
+`https://localhost/` over gRPC, or the scope claim for example.com); lifetime 3600; same
+warnings and exit codes. The only differences are the order of concurrent uploads and the
+300/304-byte action result (timestamps). The `sa`, `quota` and `impersonated` requests are
+unchanged and still equal.
+
+S4: `AccessToken` and `JwtCredentials` have `Debug` impls that redact the token, the JWT and
+the key. `Kind` and `GoogleCredentials` derive no `Debug`.
+
+Not yet done (next): GC-2 and GC-3. They are a port of google-http-client's
+`JsonParser.parse` (`startParsing`: "no JSON input found"; `startParsingObjectOrArray`: the
+empty message for `[1]`, `1`, `"x"`, `true`, `[]`, `{`) and of Gson's `JsonReader` errors, each
+of which continues with `\nSee https://github.com/google/gson/blob/main/Troubleshooting.md#malformed-json`.
+The oracle's texts for 19 bad key files are recorded with the new
+`scripts/remote/gauth-badkey-probe` (`~/.cache/blaze/work/remote-9/badkey-oracle.txt`).
+
+### Root's suite function: `RemoteRepoContentsCacheTest.testLostRemoteFile_build` (fail-safe off)
+
+With `BLAZE_INCREMENTAL_REMOTE_FAILSAFE=off`, Blaze's first attempt lost `@my_repo`'s
+`sub/BUILD` and retried, as the oracle does. On the second attempt `@platforms//host/BUILD` was
+lost. Configuring the top-level target then failed on `@@bazel_tools//tools:host_platform`
+("was referenced as a platform, but does not provide PlatformInfo"). Blaze exited 1 with failure
+detail `Toolchain.INVALID_PLATFORM_VALUE`, so the dispatcher did not retry. The oracle retries a
+second time and succeeds.
+
+Cause: `SkyframeExecutor.getConfiguration` wraps a `DetailedException` as
+`new InvalidConfigurationException(detailedException.getDetailedExitCode(), e)`, and
+`ToolchainException.getDetailedExitCode()` returns its cause's detailed exit code when the cause
+is a `DetailedException`. Here the cause is the `ConfiguredValueCreationException` of
+`host_platform`, whose code comes from the package error: `Filesystem.REMOTE_FILE_EVICTED`
+(exit code 39, which `BlazeCommandDispatcher` retries). The port took the ToolchainException's
+own code instead.
+
+Fix:
+- `crates/blaze_sky_top/src/skyframe_executor.rs` `evaluate_configuration` now uses
+  `toolchain_exception_detailed_exit_code` (the existing port of
+  `ToolchainException.getDetailedExitCode`). It keeps the Toolchain code when that is the
+  exception's own, and otherwise carries the wrapped category and code.
+- `crates/blaze_build_config/src/fragment.rs` `InvalidConfigurationException` gets
+  `detail_message`, the wrapped detailed exit code's own message, and `with_detail_message`.
+- `crates/blaze_sky_top/src/build_tool.rs` `invalid_configuration_detailed_exit_code` uses that
+  message for wrapped codes.
+
+Evidence:
+- `~/.cache/blaze/work/remote-9/rrc/run.sh` (oracle against `blaze-9o`, f0f34d47; fail-safe off):
+  two "Found transient remote cache error, retrying the build..." on each side, exit 0, and the
+  whole third-build output identical after normalising paths and times.
+- `scripts/upstream-tests/run` with label `remote-rrc-lost-9o`, the test function filtered: pass.
+  The wrapper `~/.cache/blaze/work/remote-9/blaze-9o-failsafe-off` exports the switch.
+- `blaze_sky_top` `tests::toolchain_resolution_function_test` and `tests::platform*`: 72 passed.
+
+### GC-2, GC-3: the key file's JSON, as the library reads it
+
+`crates/blaze_remote/src/authandtls/google_json.rs` (new) ports the error paths, not the
+libraries:
+- Gson 2.11.0's `JsonReader` in `LEGACY_STRICT` mode (what `GsonParser`'s
+  `setLenient(false)` sets): its buffer, positions, paths and every failure with Gson's message,
+  including the `\nSee https://github.com/google/gson/blob/main/Troubleshooting.md#malformed-json`
+  line.
+- `GsonParser.nextToken`, which turns an end of input met by `peek()` into the end of the
+  document.
+- google-http-client 1.44.2's `JsonParser.parse` / `parseValue` / `parseMap` / `parseArray` for a
+  `GenericJson`: "no JSON input found"; the `IllegalArgumentException`s rethrown with the current
+  key as their message (empty at the top: `[1]`, `1`, `"x"`, `true`, `[]`, `{`); the
+  NullPointerException of `switch` on a null token; a JSON `null` document being an empty object.
+
+The values come out as the Java classes the parser stores, so a cast of the wrong type gives the
+JDK's ClassCastException text (BigDecimal, Boolean, ArrayList, Object for `null`, ArrayMap in the
+'app' loader). Runtime exceptions (IAE, NPE, CCE) are marked, so `DefaultCredentialsProvider`,
+which catches only `IOException`, does not wrap them, as in Java. Every `(String)` / `(Map)`
+cast of the `fromJson` methods now goes through them (user, service account, external account,
+impersonated). `ServiceAccountCredentials.fromJson` now parses `token_uri` before checking the
+required fields, the library's order. Token responses and OAuth error bodies use the same parser
+(`parseAs(GenericData.class)`), which removes the remaining serde_json texts.
+
+Evidence: `scripts/remote/gauth-badkey-probe` (new; 41 rows: the 19 first ones and 22 more for
+the reader's other paths, the cast texts, a missing `credential_source` (its NPE), and
+GOOGLE_APPLICATION_CREDENTIALS with an `IOException` against a runtime exception). Oracle against
+`blaze-9o` (f0f34d47): all 41 rows equal, message and exit code. The rows are also unit tests
+(`google_json::tests::the_oracles_bad_key_files`,
+`google_credentials::tests::from_stream_fails_with_the_librarys_texts`).
+
+### Item 2: `createBuildOptions`
+
+`build_targets` now gets the build options under the task `createBuildOptions`
+(`BuildTool.java:280`), between `validateOptions` and `BuildStartingEvent`, and hands them to
+`build_targets_try`. The profile of `//:foo` (`blaze-9o`) lists, as the oracle's does:
+validateOptions, createBuildOptions, BuildStartingEvent, Finding output file system,
+evaluateTargetPatterns.
+
+### Item 3: `external_account_authorized_user`
+
+Ported from the bytecode. `GoogleCredentials.fromStream` calls `fromJson` directly. The
+constructor's `checkState` gives the library's text. The refresh POSTs
+`grant_type=refresh_token&refresh_token=...` with `Authorization: Basic base64(id:secret)`, an
+error status is an `OAuthException`, and a non-blank `refresh_token` in the answer replaces the
+one held. The library does not require https for this type, so `gauth-probe` case
+`external-user` runs on both sides against the plain-HTTP fake. Oracle against `blaze-9o`: the
+token requests (headers in order, form) and the cache's `authorization` and quota are equal,
+apart from the order of concurrent uploads. Rotation is covered by a unit test.
+
+### Item 3, the rest: GDCH, AWS and executable sources
+
+Every type `GoogleCredentials.fromStream` of google-auth-library 1.24.1 accepts is now ported:
+authorized_user, service_account, gdch_service_account, external_account (identity pool, AWS,
+executable), external_account_authorized_user and impersonated_service_account. Read from the
+1.24.1 bytecode; the 1.23.0 sources in the coursier cache were the reading aid, and their
+constant strings were checked against 1.24.1's class files (equal for these classes).
+
+**gdch_service_account.** The library checks `ca_cert_path` first (it reads the certificates
+now, with its two error texts), then the fields ("... %s is misconfigured."), the format
+version, the token URI and the key. Bazel never gives these credentials an audience
+(`createWithGdchAudience`), so every refresh is the library's NullPointerException ("Audience
+are not configured for GDCH service account. ..."). The oracle (`gauth-probe` case `gdch`)
+crashes with it in `RemoteModule.createCredentials`, because the HTTP cache's plaintext check
+asks for the request metadata (exit code 37). Blaze does the same: the new
+`Credentials::get_request_metadata_checked` keeps a runtime exception apart from an
+`IOException`. `CredentialHelperCredentials` (blaze_repo_fetch gets a public `helper_headers`
+for its first half) forwards it to the fallback, and `create_credentials` panics on a runtime
+exception (exit 37). Differences, both in blaze_runtime's crash handling and not changed here:
+- Blaze's crash FailureDetail names the class `panic`; the panic message carries Java's class.
+- Blaze's client prints the FATAL text and a backtrace, and an "Invocation ID" line first. The
+  oracle's client prints only the server-start line; its trace goes to `jvm.out`.
+
+**external_account with an AWS source.** Ported:
+- `AwsCredentialSource`'s checks;
+- `InternalAwsSecurityCredentialsSupplier` (the environment variables, else the metadata server
+  with the IMDSv2 session token);
+- `AwsRequestSigner` (SigV4, with the canonical headers in the order of the map Java copies
+  twice with `new HashMap<>(map)`, a table sized for its entries, through
+  `blaze_util::java_hash_map`);
+- the subject token (written as Gson writes it, then `URLEncoder.encode`);
+- the STS exchange with metrics source `aws`.
+
+Evidence:
+- `gauth-probe` case `external-aws`, with made-up AWS variables in the oracle server's
+  environment and the GetCallerIdentity request only signed, never sent. The unit test
+  `aws_subject_token_is_the_oracles` rebuilds the oracle's `subject_token` byte for byte, SigV4
+  signature included, for the same `x-amz-date`.
+- Case `external-aws-imds`, with `fake-metadata-server.py`'s new `aws` mode on both sides. The
+  metadata requests (IMDSv2 PUT, then the region, role and credentials GETs, for each command)
+  are equal. Two deviations were found and fixed:
+  - Blaze sent `Content-Length: 0` on the PUT; Java sends no body.
+  - Blaze's token requests resolved `localhost` to `::1`; the JDK puts IPv4 addresses first
+    (`java.net.preferIPv6Addresses` is false).
+
+**external_account with an executable source.** Ported:
+- `PluggableAuthCredentialSource` (its checks and timeout);
+- `PluggableAuthHandler`: `GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES`; the output file's cache
+  (any failure is `INVALID_OUTPUT_FILE` with the failure's `toString()`, so runtime exceptions
+  now carry their Java class); the command split on single spaces; the `GOOGLE_EXTERNAL_ACCOUNT_*`
+  variables; stderr into stdout; the timeout and SIGTERM; exit codes (128 + signal); the output
+  lines joined and trimmed; `INVALID_RESPONSE`;
+- `ExecutableResponse` (its checks and casts);
+- the STS exchange with metrics source `executable`.
+
+Evidence: `gauth-probe` cases `external-exec` and `external-exec-fail`. The executable runs
+before STS, so they run on both sides.
+- `external-exec`: on both sides the executable got the same arguments and variables and ran
+  once; the second command read the output file. The oracle's STS request is the expected value.
+- `external-exec-fail`: equal on both sides ("Error code 401: probe failure", exit 2, the
+  executable run for each command).
+- Unit test `executable_source_runs_as_the_library_runs_it`.
+
+**What was compared and how, where Blaze cannot be served.** Blaze trusts only the webpki roots,
+and authorized_user's token server is fixed (`https://oauth2.googleapis.com/token`). So these
+requests could not be sent by Blaze to a local fake:
+- authorized_user's token request;
+- external_account's STS and IAM requests and the url source's GET (the library requires https
+  token URLs).
+
+For each, the oracle's request was captured: through a local TLS proxy that the oracle's JVM
+trusts by a run CA (`-Djavax.net.ssl.trustStore`, the JDK's own cacerts plus the CA) for
+authorized_user, and from a local TLS endpoint with that CA for the external-account calls. The
+same request built by Blaze against a plain-HTTP fake in a unit test is compared with it:
+request line, headers in order (the fake's `Host` aside) and body byte for byte.
+external_account_authorized_user, impersonated_service_account, the AWS metadata calls and the
+executable runs are compared end to end on both sides.

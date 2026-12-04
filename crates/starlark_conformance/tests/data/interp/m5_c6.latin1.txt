@@ -1,0 +1,7 @@
+EVAL in call to range(), parameter 'start_or_stop' got value of type 'string', want 'int'
+TRACE Traceback (most recent call last):
+TRACE \x09File "m5_c6.star", line 3, column 2, in <toplevel>
+TRACE \x09\x09f()
+TRACE \x09File "m5_c6.star", line 2, column 17, in f
+TRACE \x09\x09return range(str(1))
+TRACE Error in range: in call to range(), parameter 'start_or_stop' got value of type 'string', want 'int'

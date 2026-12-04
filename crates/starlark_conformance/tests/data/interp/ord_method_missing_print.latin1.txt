@@ -1,0 +1,5 @@
+EVAL 'int' value has no field or method 'foo'
+TRACE Traceback (most recent call last):
+TRACE \x09File "ord_method_missing_print.star", line 2, column 2, in <toplevel>
+TRACE \x09\x09x.foo(print("arg"))
+TRACE Error: 'int' value has no field or method 'foo'

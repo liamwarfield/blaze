@@ -102,3 +102,30 @@ them `ret` (exit 36, the message above), `mut1` (exit 36, "trying to mutate a fr
 
 **Unnamed provider** (`upk-run.sh`): a provider made in the implementation (plain and with
 `init`), and `struct()` returned from a rule: the three error texts equal to the oracle.
+
+# `ctx.created_actions()`: declared deviation (accepted by root, 2026-12-03)
+
+`ctx.created_actions()` of a `_skylark_testable` rule reads the actions registered so far. Java
+registers every action as an object when it is created; Blaze builds an action that holds Starlark
+values (`Args`, a `TemplateDict`) after the implementation returns. `created_actions()` therefore
+returns a view of each pending action, built from copies (`actions_for_created_actions` in
+blaze_analysis `starlark/starlark_action_factory.rs`, `SpawnActionBuilder::copy_for_view`,
+`MutableArgs::build_unfrozen`, `template_dict::get_all_unfrozen`); the pending action is not
+changed, so the action registered and executed later is the one it is without the call. The
+view's `map_each` functions and computed substitutions run in a transient thread over the
+implementation's module with prints dropped, as Java's do when `argv`, `content` or
+`substitutions` are read; an error of theirs surfaces when the view is read.
+
+Declared deviation (two consequences of the view being a copy):
+- The view of a pending action is not the object that is registered later (Java returns the
+  registered object itself). Only identity can show it (`==` of two actions compares identity).
+- The view runs `map_each` when `created_actions()` builds it; Java runs it when the view's
+  `argv` is read. A `lambda` passed with `allow_closure = True` that mutates a list captured from
+  the implementation sees its mutation at that moment instead.
+
+Evidence (`~/.cache/blaze/work/ea-8/cpm-run.sh`, `ca-run.sh`): `aquery --output=jsonproto
+--experimental_output_paths=strip` of a rule with and without a `created_actions()` call is
+byte-equal on the oracle, on Blaze, and between the two (a `map_each` over a generated input whose
+path the mapping rewrites, an `Args` write, a lazy template substitution); the view of every
+action kind, inside the implementation and from a dependent, is equal to the oracle's, also with a
+printing `map_each` (nothing printed) and a failing one (the error at the `argv` read).

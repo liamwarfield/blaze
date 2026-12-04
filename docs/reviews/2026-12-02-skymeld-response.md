@@ -506,3 +506,51 @@ quiescence release. `blaze_skyframe` lib: 486 passed, 0 failed, 142 ignored (bef
 requester tests). Probes with the binary of the exact rule (sha256 `fb978f22...`): the reviewer's
 p1 and p4 equal the oracle line for line; `ov.sh` (a failing `--nokeep_going` build at overlap 0,
 50, 100) equals the oracle's text at every percentage.
+
+# Round 3
+
+Implementer of the execution area (thread exec-6); binary `~/.cache/blaze/work/exec-6/bin/blaze`
+(sha256 `baf305f5ce1b2053...`, tree HEAD `10ebd80c` with work in progress).
+
+## R3-1 (S1): the BEP of a build without Skymeld that fails on an action conflict
+
+Cause: Blaze posted the path's `TargetConfiguredEvent`s and its `AnalysisGraphStatsEvent` from
+the `AnalysisResult` after the analysis returned (blaze_runtime `commands/bep.rs`
+`post_targets_configured`, `MetricsCommandSupport::analysis_complete`); a conflict ends the
+analysis with an error, so neither was posted. Java posts both inside the analysis:
+`SkyframeExecutor.configureTargets` posts a `TargetConfiguredEvent` per configured top-level
+target right after the evaluation (SkyframeExecutor.java:2358), before the conflict check, and
+`SkyframeBuildView.configureTargets` posts `AnalysisGraphStatsEvent` right after the check's
+traversal (SkyframeBuildView.java:454), before it throws.
+
+Fix, as Java:
+- blaze_sky_top `skyframe_executor.rs` `configure_targets`: posts the `TargetConfiguredEvent`
+  (Blaze's `TopLevelTargetConfiguredEvent`, the one the merged path posts, with the configured
+  target and its actual target for the target's completion event) per configured key, right after
+  the evaluation.
+- blaze_sky_top `skyframe_build_view.rs`: `AnalysisGraphStatsEvent` (new type, Java's class is
+  `lib/actions/AnalysisGraphStatsEvent`), posted right after the conflict check's traversal.
+- blaze_runtime `commands/bep.rs` (the analysis thread's file, edits agreed with it): the command
+  no longer posts the configured events from the result (`post_targets_configured(.., false)`),
+  the metrics subscriber logs the build graph metrics from the event, and the result-based logging
+  passes none, so they are not logged twice.
+
+Evidence (`~/.cache/blaze/work/exec-6/r3c.sh`, workspace `r3c-ws` where `//p:a` and `//p/sub:b`
+both declare `p/sub/x`; one server per side; the whole BEP sequence of each build): `--nobuild`,
+`--nobuild -k`, without Skymeld, without Skymeld and `-k`, with Skymeld, with Skymeld and `-k`.
+Without Skymeld (four cases) the sequences now equal the oracle's apart from which of the two
+targets is blamed: the `configuration` event of the target configuration, `targetConfigured`
+`configured` for both targets, `targetCompleted` aborted `ANALYSIS_FAILURE` for one and
+`INCOMPLETE` / `NO_BUILD` for the other, `buildMetrics.buildGraphMetrics` filled with the oracle's
+action and action-lookup-value counts. Which target is blamed is a race in Bazel: the oracle
+blamed `//p:a` in two of three new servers and `//p/sub:b` in the third (`r3c-stab.sh`;
+`ArtifactConflictFinder` registers the actions of its shards on a thread pool, and the later of the
+two registrations of `p/sub/x` is the bad one); Blaze showed both too. With the target names
+replaced by their role (blamed, other) the four sequences are equal (event order by label). With
+Skymeld and `-k`: equal. With Skymeld without `-k`: the oracle's unblamed target completed
+(`namedSet`, `targetCompleted success`) before the build ended, Blaze's was aborted `INCOMPLETE`;
+a race between that target's execution and the conflict's abort, in the class of R2-2.
+
+Remaining differences of `buildGraphMetrics`, not in this finding: `evaluatedValues`,
+`builtValues`, `changedValues` and `postInvocationSkyframeNodeCount` (Skyframe statistics; the
+analysis thread's metrics work, whose probe filters them).

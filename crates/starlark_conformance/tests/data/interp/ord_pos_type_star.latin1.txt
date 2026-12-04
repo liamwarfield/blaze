@@ -1,0 +1,5 @@
+EVAL in call to find(), parameter 'sub' got value of type 'int', want 'string'
+TRACE Traceback (most recent call last):
+TRACE \x09File "ord_pos_type_star.star", line 1, column 15, in <toplevel>
+TRACE \x09\x09"abc".find(len("a"), *[len("bc")])
+TRACE Error in find: in call to find(), parameter 'sub' got value of type 'int', want 'string'

@@ -1,0 +1,5 @@
+EVAL 'int' object is not callable
+TRACE Traceback (most recent call last):
+TRACE \x09File "rv_r13.star", line 2, column 9, in <toplevel>
+TRACE \x09\x09y = [len(str(k)) for k in [x]]
+TRACE Error: 'int' object is not callable

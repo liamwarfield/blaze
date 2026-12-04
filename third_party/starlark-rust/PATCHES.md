@@ -86,11 +86,18 @@ by adding.
 | 0075 | applied | `x in list` and `x in tuple` compare `x.equals(elem)`, the left operand first (Java `MutableStarlarkList.contains`, `RegularTuple.contains`); visible with patch 0069's asymmetric equality |
 | 0080 | applied | `x[a, b]` is `x[(a, b)]` (Java `parseExpr` for a subscript key): index, assignment, augmented assignment, any number of elements, a slice's start; type expressions keep `dict[K, V]` |
 | 0081 | applied | a function's `isGlobal` (`DefModule::is_global`) and every callable's `getLocation` (`DefModule::callable_location`: a `def`'s or `lambda`'s declaration, a native's own location) |
-| 0082 | applied | a builtin's argument type error in a call with named arguments and no enclosing location handler: the caller's frame at the `(` of the last call completed in the arguments added so far (Java `evalCall`) |
-| 0083 | applied | "'T' object is not callable" at the frame's current location: its last call's `(`, else its function's own location (Java `evalCall` before `setLocation`) |
+| 0082 | applied | an argument binding error in a call with named or `*`/`**` arguments and no enclosing location handler: the caller's frame where Java's frame stood when the failing argument was added, recorded at run time after each argument (the `(` of the last call that ran, else the call's own `(`); the builtin keeps no frame of its own (Java `evalCall`) |
+| 0083 | applied | "'T' object is not callable" at the frame's current location: its last call's `(`, else its function's own location (Java `evalCall` before `setLocation`); every call Java makes moves it: `len`/`type` instructions included, no call evaluated or dropped at compile time |
 | 0084 | applied | string order is Java's `String.compareTo` (UTF-16 code units): a supplementary character sorts before U+E000..U+FFFF |
-| 0085 | applied | Java's `StarlarkThread.push`/`pop` observation points for the CPU profiler: `Evaluator::set_call_stack_hook` (`CallStackEvent::BeforePush`/`BeforePop`), `Evaluator::java_call_stack` (`JavaFrame`: function and Java's `fr.loc`), `Value::callable_name` |
+| 0085 | applied | Java's `StarlarkThread.push`/`pop` observation points (a push that overflows the stack is not seen) for the CPU profiler: `Evaluator::set_call_stack_hook` (`CallStackEvent::BeforePush`/`BeforePop`), `Evaluator::java_call_stack` (`JavaFrame`: function and Java's `fr.loc`), `Value::callable_name` |
 | 0086 | applied | Java's argument-check order also for builtins that are types (`as_type`: `range`, ...): a positional argument's type error before the arity |
+| 0087 | applied | with a call-stack hook installed, `len` and `type` (compiled to instructions) are call-stack entries, as every Java call is (`StarlarkThread.push`) |
+| 0088 | applied | with `--internal_starlark_utf_8_byte_strings=false`, an operation whose result counts UTF-16 code units (`len`, index, slice, `elems`, `find`/`index` family, `start`/`end` positions, `capitalize`/`title` of letters) fails loudly on a string holding a character outside the BMP; free with the flag true |
+| 0089 | applied | Java's `evalCall` order: the function expression (a method's `getattr`) and the callable check before the arguments; a builtin's argument errors as Java's `ArgumentProcessor` raises them while adding each argument (positional, named, `*`, `**`), raised before a later argument with effects is evaluated (also a `def`'s repeated parameter) |
+| 0090 | applied | `Evaluator::debugger_statement_heaps` and `FrozenHeap::referenced_heaps`: the heaps owning what a debugger statement can reach (K-1's table references them) |
+| 0091 | applied | with a debugger's statement marks, the frame's location is set to each statement's start (Java `Eval.exec` with `fr.dbg`), for "not callable" and the call-stack hook |
+| 0092 | applied | `StarlarkValue::java_is_callable` / `Value::java_is_callable` (Java `getStarlarkCallable`, for a type whose `invoke` serves only some values: Bazel's builtin providers without `selfCall`) and `values::java_not_callable_error` |
+| 0093 | applied | `x.m(...)` with `m` a field: the value patch 0089's check looked up before the arguments is the one called (one `get_attr`) |
 
 Conformance (Bazel ScriptTest, `starlark_conformance run`; strict = Java ScriptTest semantics,
 resilient = aborted chunks re-run statement by statement):
@@ -120,6 +127,8 @@ so it is the column that matters; `ScriptTest` runs with the flag off.
 | + 0049–0055 (same) | ScriptTest_Latin1 | 89/95 | 2682 | 2756/2778 | 0 |
 | + 0056–0086 (working tree of 2026-12-03 on `940b36ad`, other agents' uncommitted changes included) | ScriptTest | 91/95 | 2624 | 2766/2783 | 0 |
 | + 0056–0086 (same) | ScriptTest_Latin1 | 92/95 | 2697 | 2768/2784 | 0 |
+| + 0082 rework, 0087, 0088 (working tree of 2026-12-03 on `41cc04f9`, other agents' uncommitted changes included) | ScriptTest | 91/95 | 2587 | 2766/2782 | 0 |
+| + 0082 rework, 0087, 0088 (same) | ScriptTest_Latin1 | 92/95 | 2697 | 2768/2784 | 0 |
 
 Present state (2026-12-03, `starlark_conformance` test `script_test` and the tool's `failures` and
 `probe-diff`):
@@ -129,12 +138,12 @@ Present state (2026-12-03, `starlark_conformance` test `script_test` and the too
   only (ScriptTest.java), not of Bazel's Starlark environments: no BUILD or `.bzl` file can call
   it, so they stay as they are.
 - ScriptTest (`--internal_starlark_utf_8_byte_strings=false`): besides `freeze()`, two asserts of
-  `json.star` (line 29 `json.encode("😹"[:1])`, line 96 the decoding of a surrogate pair). Java's
-  strings without byte strings are UTF-16: `"😹"[:1]` is a lone surrogate (encoded as U+FFFD) and a
-  decoded pair is two chars; Blaze's strings hold code points (one string form, Latin-1 bytes with
-  the flag on; decision of 2026-11-18). Matching them needs Java's UTF-16 string model for this mode
-  (length, index, slice, encoding by UTF-16 units); open, for a ruling. `sorted.star:108` is
-  matched by 0084.
+  `json.star` fail loudly (patch 0088, ruling of 2026-12-03): line 29 `json.encode("😹"[:1])` and
+  line 115 `json.decode('"<' + "😹"[:1] + '>"')` slice half of a character outside the BMP, which
+  Java's UTF-16 strings can hold (a lone surrogate) and Blaze's single string form (code points;
+  decision of 2026-11-18) cannot. Line 96 (a decoded surrogate pair) passes: the decoded string is
+  the same text in both forms. Line 115 passed before by coincidence (both sides gave U+FFFD).
+  The strict count is lower because a panic ends its chunk. `sorted.star:108` is matched by 0084.
 - Java's recorded interpreter runs (`probe-diff`, tests/data/interp): 566/566 equal.
 
 Known gap left by 0002: GC tracing, freezing and equality of very deep values still recurse on
@@ -1476,33 +1485,55 @@ before them.)
   (`None` for Java's `Location.BUILTIN`).
 - Test: `patch_0081_function_is_global_and_location`.
 
-## 0082 — the frame's location at a builtin's argument type error
+## 0082 — the frame's location at an argument binding error
 
 - Gap (review 2026-12-03-map-directory-metrics M-5): Java's `Eval.evalCall` (Eval.java:672) sets
   the frame's location to a call's `(` before the arguments of a call with named or `*`/`**`
   arguments, and again only after them; every call evaluated in an argument sets it to its own
-  `(`. A builtin checks each argument's type as it is added (`addPositionalArg` / `addNamedArg`),
-  so with no enclosing node that sets the location (patch 0061's handler: an assignment's `=`,
-  a `for`), the error stands at the `(` of the last call completed in the arguments added so
-  far. Blaze put it at the call's own `(` (oracle: `MaterializedDepsInfo(deps = depset())`
+  `(` (Eval.java:715, :762, :788). The callee checks each argument as it is added
+  (`addPositionalArg` / `addNamedArg`: a builtin's parameter types, an unexpected or repeated
+  keyword, a positional-only name; a `def`'s repeated parameter), so with no enclosing node
+  that sets the location (patch 0061's handler: an assignment's `=`, a `for`), the error stands
+  at the `(` of the last call that ran in the arguments added so far, else at the call's own
+  `(`. Blaze put it at the call's own `(` (oracle: `MaterializedDepsInfo(deps = depset())`
   column 43, Blaze 29).
-- Fix: `eval/runtime/java_call.rs` `relocate`: for a builtin's type error (`BazelParamTypeError`,
-  or a host builtin's `bazel_argument_binding_error` "parameter 'P' got value of type ...") in
-  such a call, `last_call_up_to` parses the call and takes the last call (in evaluation order,
-  not inside a lambda body) in the arguments up to the named argument `P`, or up to the last
-  positional argument when `P` is not named (PORT: the error names the parameter, not the
-  argument's position), and gives the caller's frame that call's span (Bazel prints its `(`).
-  Positional-only calls and calls under a handler are unchanged; a `def`'s binding errors are
-  raised in the callee's frame (unchanged).
-- Rows (oracle, `~/.cache/blaze/work/debugger-fix/m5/ws`): `sorted([1], reverse = str(1))` 37
-  (`str(`), `sorted(str(1), reverse = "no")` 22, `... reverse = "no", key = ... str(1) ...` 18
-  (the call's own `(`), `"a b".split(maxsplit = str(1))` 38, a call spanning lines line 4
-  column 22, `reverse = len(str(1)) and str(2)` 53, `range(str(1))` 17, `depset([1],
-  transitive = str(1))` 40, an expression statement in a BUILD file 26, under `x = ...` the `=`.
-- Test: `patch_0082_builtin_binding_error_frame_location`.
-- Seen on the way, not changed: `"a".join(str(1), x = 1)`: Java reports the `elements` type
-  error (added first); starlark-rust's `join` checks it in its body, after the unexpected
-  keyword `x`.
+- First fix (checkpoint 52), STOP in review round 4 (2026-12-02-debugger-materializers): it
+  took the last call in the call's text, not the last one that ran (P82-2: `0 and str(2)`,
+  `str(1) if False else 0`), placed a positional argument's error after all positional
+  arguments, and moved the frame without the error's span, so Blaze printed the builtin as a
+  second frame and a method lost `Error in NAME:` (P82-1).
+- Fix: the location is a fact of the run.
+  - `eval/bc/compiler/call.rs` `write_bc_java`: a call with named or `*`/`**` arguments whose
+    arguments after the first may run a call gets `InstrJavaArgsBegin` before its arguments,
+    `InstrJavaArgMark` after each (it records `Evaluator::java_frame_call`, patch 0083's
+    run-time frame location) and `InstrJavaArgsReady` before the call (`eval/bc/instr_impl.rs`;
+    opcodes `JavaArgsBegin`, `JavaArgMark`, `JavaArgsReady`). `with_call_stack` takes the call's
+    marks (`Evaluator::java_arg_marks`, `java_arg_marks_ready`, matched by the call's span) and
+    drops them when the call returns or fails. Other calls record nothing: no call runs after
+    their first argument, so the caller's `java_frame_call` when the callee is entered is the
+    frame's location at any of their arguments.
+  - `eval/runtime/java_call.rs` `relocate`: for a binding error (kind `Binding`) without a
+    handler, `binding_argument` finds the argument whose addition raised it: the named argument
+    the error names; for a positional parameter's type error the positional argument bound to it
+    (`values/types/function.rs` `java_positional_index`, from the builtin's documented
+    parameters) or the `*args` that supplied it; else the `**kwargs`. The frame stands at the
+    mark after that argument (without marks: the caller's last call) if that call lies inside
+    this call's parentheses, else nothing changes (the call's own `(`).
+  - The location is the `(` alone (`lparen_of`): a span that is no call expression, so neither
+    Blaze's traceback (`blaze_starlark` `EvalError::from_starlark`, `call_identifier`) nor the
+    conformance renderer reads a call out of it. A builtin's error without a span gets the same
+    span, so it stays the builtin's error (`Error in NAME:`, one frame); a `def`'s keeps its own.
+- Rows (oracle and Bazel's interpreter, `~/.cache/blaze/work/debugger-fix/p82/cases`, 46 cases:
+  my ten of `m5/ws`, the reviewer's r1 to r13, the order cases of `order/cases`, `type(x)` as a
+  statement). Through the binaries (`scripts/starlark/interp-diff binary`, and every traceback
+  of the two stderr files compared per package, `.bzl` ones included): 72 of 92 packages and 48
+  of 71 tracebacks identical (checkpoint 51's binary: 59 and 15). Every remaining difference is
+  the argument-check order or the callable check before the arguments (separate patches); none
+  was identical at checkpoint 51. The whole interp corpus: 1132 of 1132 packages (as at
+  checkpoint 51) and 697 of 697 tracebacks (checkpoint 51: 686) identical.
+- Test: `patch_0082_builtin_binding_error_frame_location` (Blaze's printed traceback, frame
+  lines and the last line: r2, r7 to r11, a failing positional argument before `*args`, and c1
+  in a function).
 
 ## 0083 — "not callable" at the frame's current location
 
@@ -1516,9 +1547,18 @@ before them.)
   for calls: `with_call_stack` gives the callee a fresh one and sets the caller's to the call
   when it returns; `eval_module` starts and restores it. `java_call::relocate` puts a
   not-callable error there (`frame_location`), unless a handler sets the location.
-- Test: `patch_0083_not_callable_at_the_frame_location`.
-- Not changed: Java checks callability before it evaluates the arguments (`evalCall`), starlark-
-  rust after; with an argument that has an effect (`x(print(1))`) the effect differs.
+- Review round 4 P83-1: calls that pushed no entry did not move the location (`len("a")`,
+  `str(type(x))`, a top-level `str(x)`, `[len(str(k)) ...]`: oracle 2:4, 2:4, 2:4, 2:9). Fix:
+  the `len` and `type` instructions (`InstrLen`, `InstrType`, `eval/bc/instr_impl.rs`
+  `java_intrinsic_call`) set `java_frame_call` to their call; the compiler no longer evaluates
+  or drops a call Java makes (`eval/compiler/call.rs` `CallCompiled::call`: no `try_type_is`,
+  `try_spec_exec` (the top-level `str(x)`, `x` already set, was evaluated at compile time),
+  `try_format`; `is_pure_infallible` is false for every call; `eval/compiler/expr.rs`: `len`
+  and `type` of constants and `type(x) == t` stay calls; `eval/compiler/stmt.rs`: `type(x)` for
+  effect stays a call). The location is the `(` alone (patch 0082 `lparen_of`).
+- Test: `patch_0083_not_callable_at_the_frame_location` (also the P83-1 rows and `type(x)` as a
+  statement, as Blaze prints them).
+- Callability before the arguments: patch 0089.
 
 ## 0084 — Java's string order
 
@@ -1559,7 +1599,10 @@ of Bazel's Starlark environments, so no BUILD or `.bzl` file can call it.
   stack parses nothing. `Value::callable_name()`
   (`values/layout/value.rs`): Java `StarlarkCallable.getName()`, the call stack's name. Without
   a hook the cost is one `Option` check per call. Exported from `starlark::eval`.
-- Not covered: `len` and `type` are compiled to intrinsics that push no entry (Java pushes one).
+- Review round 4 S3: a push that overflows the stack gave `BeforePush` without `BeforePop`. Fix:
+  `CheapCallStack::is_full`: such a push is not shown to the hook, and the caller keeps its
+  `java_frame_call`.
+- `len` and `type`: patch 0087.
 - Test: `patch_0085_call_stack_hook`, `patch_0085_boxed_hook_reads_the_call_stack`.
 
 ## 0086 — argument-check order of builtins that are types
@@ -1573,3 +1616,158 @@ of Bazel's Starlark environments, so no BUILD or `.bzl` file can call it.
   of type 'string', want 'int'").
 - Fix: `values/types/function.rs` `java_argument_order` takes a `DocItem::Type`'s constructor.
 - Test: `patch_0086_range_type_before_arity`.
+
+## 0087 — `len` and `type` on the call stack when a hook is installed
+
+- Gap: starlark-rust compiles `len(x)` and `type(x)` to instructions that push no call-stack
+  entry; Java pushes one for every call (`StarlarkThread.push`), so a CPU profile attributes time
+  to them.
+- Fix: `eval/bc/instr_impl.rs` `java_intrinsic_call`: with a call-stack hook installed the
+  instruction runs inside `with_call_stack` (the hook sees the push and the pop); without a hook
+  nothing more than patch 0083's location update.
+- Test: `patch_0087_len_and_type_push_with_a_hook`.
+
+## 0088 — UTF-16 code units outside the BMP fail loudly without byte strings
+
+- Gap: with `--internal_starlark_utf_8_byte_strings=false` Java's strings are UTF-16 (Bazel's
+  ScriptTest target, `ConsistencyTest`, Blaze's oracle case `scripts/bytes/side/flagoff`): a
+  character outside the BMP is two code units, and lengths, indices, slices and positions count
+  units. Blaze has one string form (code points), right for every BMP text, so such operations
+  gave other results silently (`len("a😹b")` 3, Java 4; `"😹"[:1]` U+FFFD, Java a lone
+  surrogate).
+- Ruling (2026-12-03): the flag stays accepted; exactly the operations whose result counts UTF-16
+  units fail loudly when their string holds a character outside the BMP; everything else behaves
+  as before, and the check costs nothing with the flag true.
+- Fix: `values/types/string/str_type.rs` `java_utf16_check(eval, s, java)`: with the flag false
+  and a 4-byte UTF-8 sequence in `s`, a panic with `unported!`'s text, `blaze: not ported yet:
+  <Java method>: UTF-16 code units of a character outside the BMP with
+  --internal_starlark_utf_8_byte_strings=false`; with the flag true one test of the evaluator's
+  flag. Called by `len` (the `InstrLen` instruction and the builtin), indexing (`InstrArrayIndex`)
+  and slicing (`InstrSlice`) of a string, `elems`, `find`, `rfind`, `index`, `rindex`, `count` /
+  `startswith` / `endswith` with `start` or `end`, `capitalize` (a first character that is a
+  letter outside the BMP: Java maps `charAt(0)`) and `title` (a letter outside the BMP: Java tests
+  `Character.isLetter(char)`). `eval/compiler/expr.rs`: such a string is not indexed or sliced at
+  compile time (`java_utf16_sensitive`). `blaze_starlark` `json.decode` of a surrogate pair now
+  returns the character (the same text as Java's two units; it used to fail).
+- Not changed, same result in both forms: `json.encode` (Java encodes code points), `hash`
+  (already Java's UTF-16 `hashCode`), ordering (0084), `split`, `replace`, `partition`, `strip`,
+  `upper`/`lower` (Java's `String` methods map code points), `is*` (ASCII tests in Java), `+`,
+  `==`, `repr`, `str`. A lone surrogate cannot be made: the slice or index that would make one
+  fails.
+- Rows (`~/.cache/blaze/work/debugger-fix/utf16/cases`, Bazel's interpreter in both modes): BMP
+  text and the allowed operations on `"a😹b"` equal Java's; one row per checked operation fails
+  loudly without byte strings; in Blaze's mode (one char per byte) every row equals Java's.
+- Test: `patch_0088_utf16_units_outside_the_bmp`.
+
+## 0089 — the callable check and the argument checks in Java's order
+
+- Gap (review round 4 A1; the fixer's list): Java's `Eval.evalCall` (Eval.java:669) evaluates
+  the function expression (for `x.m(...)`, `evalDot`: `getattr`, "'T' value has no field or
+  method 'm'") and checks that it is callable (`Starlark.getStarlarkCallable`, "'T' object is
+  not callable") before any argument; then, for a call with named or `*`/`**` arguments, it
+  evaluates each argument and adds it at once (`ArgumentProcessor.addPositionalArg` /
+  `addNamedArg`): a builtin checks the parameter's type, a named argument's name (unexpected,
+  positional-only) and repetition right there (BuiltinFunction.java:309-385; a `def` its
+  repeated parameter, StarlarkFunction.java:458), so a later argument is not evaluated after
+  such an error; a surplus or missing argument is reported in `call`, after all of them.
+  starlark-rust evaluated every argument first, then looked the method up and checked
+  callability, then bound the arguments in its own order (patch 0062 moved type errors before
+  arity errors only): `x(print(1))` printed, `"a".join(str(1), x = 1)` reported the keyword,
+  `"abc".find(1 + len("x"), len("a"), end = 1)` the positional-only `end` (Java: `sub`'s type).
+- Fix:
+  - `eval/bc/instr_impl.rs` `InstrJavaCallee` (opcode `JavaCallee`), written by
+    `eval/bc/compiler/call.rs` before the arguments of a call whose arguments may be observed
+    (not all constants or variables): resolves the callee (`java_resolve_callee`: the function's
+    slot, a constant, or the method's `getattr`, whose error stands at the `.` as the call's
+    did, patch 0028) and, for a value that is not callable, fails as the call itself would
+    (`invoke_with_loc`: patch 0083's location). A constant that is callable gets no check.
+  - `InstrJavaArgCheck` (opcode `JavaArgCheck`): after an argument of a call with named or
+    `*`/`**` arguments, when a later argument may be observed, the error Java raises while adding
+    the arguments evaluated so far, raised inside `with_call_stack` of the callee as the call
+    would (patch 0082's marks give its location): a builtin's from
+    `values/types/function.rs` `java_builtin_binding` (Java's `ArgumentProcessor` replayed over
+    the builtin's documented parameters; types only from Java's annotations,
+    `java_param_accepts`), a `def`'s from `ParametersSpec::java_add_time_error`
+    (`eval/runtime/params/spec.rs`, patch 0052's processor without `call`; the error at the
+    `def`, as the callee's).
+  - `java_argument_order` (patch 0062, also for methods called through `UnboundValue`,
+    `values/types/unbound.rs`): a builtin's failed call returns Java's first error from
+    `java_builtin_binding` (types from the table, else the documented type), also when the
+    builtin failed with an unexpected or repeated keyword or a `*`/`**` value; for the same
+    step as the builtin's own error, the builtin's text (patch 0052's) is kept.
+- Covered since: builtin providers without `selfCall` (patch 0092); the host builtins'
+  parameters reach the table (`scripts/java-param-types/coverage`: 540 of 542 parameters of
+  blaze_packages, blaze_analysis and blaze_repo_rules, 513 typed; before, 539: `ctx.
+  target_platform_has_constraint` named its parameter `constraint_value`, Java `constraintValue`,
+  renamed; the 2 left are untyped in Java: `ExistingRulesView.get(key)` is `Object`, `path.
+  get_child`'s extra positionals are not checked); one lookup of `m` (patch 0093). Still after all
+  arguments: a type check a host builtin makes itself on a parameter Java declares `Object`.
+- Rows (`~/.cache/blaze/work/debugger-fix/p82/cases`, recorded on Bazel's interpreter, now also
+  in tests/data/interp): 55 of 55 equal (the 20 order cases, 9 more: `*`/`**` after a type
+  error, a bound method in a variable, a valid method call with an effect, a `def`'s repeated
+  parameter with `**`, `dict.get(default = ...)`, a lambda's result called; the reviewer's r1
+  to r13 and my c1 to c12).
+- Test: `java_recorded_interp` (the cases above).
+
+## 0090 — the heaps of a debugger statement (K-1)
+
+- Gap (review round 4, K-1): Blaze's table of names a debugger statement binds in a frozen
+  module (`blaze_starlarkdebug` `bind_in_frozen_module`) kept frozen values under a heap that
+  referenced the module's heap and the file's recorded predeclared `Globals`, on two unchecked
+  assumptions: that those `Globals` are the ones the statement was compiled against, and that no
+  builtin hands out a frozen value of another heap.
+- Fix: `debug/evaluate.rs` `Evaluator::debugger_statement_heaps`: the heap of the `Globals` the
+  statement is compiled against (`top_frame_def_info_for_debugger().globals`, what
+  `eval_statements_in_module_with_extra` uses), and every heap the evaluator's module and heap
+  reference (a builtin hands out another heap's frozen value only through
+  `OwnedFrozenValue::owned_value` / `owned_frozen_value`, which add that reference);
+  `values/layout/heap/heap_type.rs` `FrozenHeap::referenced_heaps`. The table's heap references
+  all of them, so both assumptions hold by construction; ints beyond 64 bits are copied too.
+- Test: `blaze_starlarkdebug` `thread_handler::tests::debugger_bindings_in_a_frozen_module`.
+
+## 0091 — the frame's location at every statement with a debugger
+
+- Gap (review round 4, P83-1 note): when a frame has a debugger, Java's `Eval.exec` sets its
+  location to each statement's start (Eval.java:289-291); a "not callable" error raised before
+  any call of the statement stands there (oracle, `scripts/starlark-debug/e2e --scenario
+  stmtloc`: a BUILD file's `x()` after `len("a")` 4:1, a `def`'s 5:5; Blaze printed `len`'s `(`,
+  2:4 and 3:8).
+- Fix: `eval/runtime/evaluator.rs`: `before_stmt` with the debugger's statement marks (patch
+  0070) sets `Evaluator::java_statement_loc` to the statement's start (an empty span) and clears
+  `java_frame_call`; `with_call_stack` keeps it per frame; `java_call::frame_location` and
+  `java_call_stack` (patch 0085) use it when the frame has made no call since; `eval_module`
+  saves and restores it. Without a debugger nothing changes.
+- Rows: scenario `stmtloc` equal on both sides; the scenarios `basic`, `review`, `followup` and
+  `round2` unchanged (apart from K-1's declared lines; the oracle numbers its threads
+  differently between its own runs).
+- Test: `patch_0091_statement_location_with_a_debugger`.
+
+## 0092 — values that Java's `getStarlarkCallable` refuses
+
+- Gap: Java's `BuiltinProvider` is no `StarlarkCallable`; one without a `selfCall` method
+  (`PlatformInfo`, `ConstraintSettingInfo`, `ConstraintValueInfo`, `AnalysisTestResultInfo`, ...)
+  fails "'Provider' object is not callable" in `Starlark.getStarlarkCallable`, before the call's
+  arguments and at the frame's location. Blaze's providers share one Rust type whose `invoke`
+  refused them, after the arguments (`platform_common.ConstraintValueInfo(print("x"))` printed),
+  at the call.
+- Fix: `values/traits.rs` `StarlarkValue::java_is_callable` (default true; vtable forwarder in
+  `values/layout/vtable.rs`), `Value::java_is_callable` (`values/layout/value.rs`: `invoke`
+  implemented and the value accepted), `values::java_not_callable_error` (`values/unpack.rs`, the
+  error kind of patch 0083). Patch 0089's callable check and the `callable` parameter type
+  (`java_param_accepts`) use it. `blaze_packages` `BuiltinConstructor::NotCallable` (the
+  providers without `selfCall`; `java_is_callable` false; the late path raises the same error).
+- Rows (`~/.cache/blaze/work/debugger-fix/item2/cases`, oracle through the binaries, `.bzl`
+  tracebacks compared): 4 of 4 (no print before the error, the frame at the last call, a provider
+  with `selfCall` in Java's argument order).
+
+## 0093 — one lookup of a called field
+
+- Gap: patch 0089 resolves `m` of `x.m(...)` before the arguments and the call looked it up
+  again; a host `get_attr` may cost or act (Java's `ctx.outputs.getValue` creates the default
+  executable; a configured target's fields allocate providers).
+- Fix: `Evaluator::java_method_lookups` (`eval/runtime/evaluator.rs`, traced by the GC): the
+  check pushes a field it resolved through `get_attr`; the argument checks and the call
+  (`call_method_common`, `eval/bc/instr_impl.rs`) take it; `with_call_stack` and `eval_module`
+  drop what a failed evaluation left. A method of the type's method table (a hash lookup without
+  effect) is looked up as before. Not covered: `x.m(x.m(...))` looks the outer `m` up twice.
+- Test: `patch_0093_one_lookup_of_a_called_field`.

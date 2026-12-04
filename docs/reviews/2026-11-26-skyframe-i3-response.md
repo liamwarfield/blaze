@@ -720,3 +720,162 @@ Summary:
   - Configured target and aspect values, packages under `--notrack_incremental_state`, and
     configured targets without actions that are not top-level.
   - That port is root's item 2 of 2026-12-03 (evening), next after the fail-safe.
+
+# Proposal: remove the remote fail-safe (2026-12-03, evening)
+
+Binary `~/.cache/blaze/work/i3/bin/blaze33`:
+- debug build of c8ef93d0 plus the working tree at 19:40;
+- run with `BLAZE_INCREMENTAL_REMOTE_FAILSAFE=off`, so the kept graph is used with a remote
+  cache, a disk cache and remote execution, as Java does.
+
+## What was ported for it (this round)
+
+- **The `TopLevelArtifactContext` record in the keys.**
+  - Java's `BuildDriverKey`, `TargetCompletionKey`, `AspectCompletionKey` and
+    `TestCompletionKey` carry the whole record: `runTestsExclusively`, `expandFilesets`,
+    `outputGroups` and `forRunCommand` (`J:analysis/TopLevelArtifactContext.java:27`;
+    `BuildDriverKey.equals`/`hashCode`).
+  - Blaze's carried only the output groups. A `run` after a `build` therefore reused the build's
+    completion nodes, and under `--remote_download_minimal` nothing downloaded the run target's
+    runfiles: `build_without_the_bytes_test#test_incremental_run_command_with_no_check_output_files`
+    (Bazel issue 20843) failed as soon as the graph was kept.
+  - Fix: `blaze_sky_exec::keys::TopLevelArtifactContextFlags` is part of all four keys' identity,
+    filled from the request (`RuntimeExecutionPhase::top_level_artifact_context_flags`,
+    `SkyframeBuildView` args). `java_result_map_order` re-exports it.
+- **Already in place and checked by the sequences below:**
+  - `RemoteOutputChecker.maybeInvalidateSkyframeValues` (blaze_remote `remote_module.rs`, with
+    the kept graph's `delete`);
+  - `setSaltAndDeleteActionsIfChanged`;
+  - the output check with the remote output checker's `shouldTrustMetadata` (TTL) in
+    `detect_modified_output_files`;
+  - `RemoteOutputService.startBuild`'s `EVERYTHING_MODIFIED`, with `--noexperimental_check_output_files`
+    giving `NOTHING_MODIFIED`;
+  - the action cache's remote entries (`ActionCacheChecker.shouldTrustMetadata`).
+
+## Evidence
+
+- **Suite functions, focused, against `blaze33` with the fail-safe off:**
+  - `build_without_the_bytes_test`, whole target: 63 of 63. Root's three fail-safe functions
+    pass (`#test_downloads_toplevel`, `#test_downloads_toplevel_change_toplevel_targets`,
+    `#test_remote_cache_eviction_retries_toplevel_artifacts`), and so does
+    `#test_incremental_run_command_with_no_check_output_files`. With the fail-safe off and
+    without the key change (blaze32) the last one failed.
+  - `remote_execution_test#test_remote_default_exec_properties_invalidation`: passes.
+  - `remote_repo_contents_cache_test#testMaterializedFileIsNotTreatedAsDirtied`: passes.
+  - `remote_repo_contents_cache_test#testLostRemoteFile_build`: still fails, but no longer
+    because of the graph.
+    - Blaze now reports the lost file and retries once, as the oracle does.
+    - The test expects a second retry ("First restart recovers @my_repo, the next one recovers
+      @platforms"): Blaze's second attempt ends with exit 1, not `REMOTE_CACHE_EVICTED`, so the
+      dispatcher does not retry again.
+    - The remote thread's script `rrc/run.sh` gives the same lines for the oracle and Blaze. The
+      difference is in how the second attempt's lost `@platforms` file is classified
+      (remote / dispatcher area).
+- **`scripts/incremental/seq-probe run --group remote --failsafe off`:** all 17 sequences equal
+  to the oracle, 0 differences. That includes the two repeated-invocation-id sequences, which
+  differed before the stall-gate fix.
+- **`scripts/incremental/fuzz --failsafe off`** (new `--cache` option: every build, test and
+  cquery of the Blaze server and the oracle uses its own cache):
+
+| Run | Rounds | vs oracle | vs clean | Not compared (races, SIGINT) | RSS of Blaze A, MB (round 0 / 99 / 199) | RSS of oracle, MB |
+| --- | --- | --- | --- | --- | --- | --- |
+| seed 71, `--cache disk` | 200 | 0 | 0 | 14 | 434 / 683 / 582 | 412 / 1196 / 1186 |
+| seed 72, `--cache grpc` (Bazel's remote worker per side) | 200 | 0 | 0 | 11 | 434 / 913 / 1354 | 472 / 1434 / 1361 |
+
+- **Memory, compared with the fail-safe on (the soak of 2026-12-03 morning):**
+  - With the fail-safe on, every command with a cache dropped the graph, at 8.6 MB per round.
+  - With it off, the disk-cache run stays flat.
+  - The gRPC-cache run grows about 4.6 MB per round to 1354 MB at round 199; the oracle ends
+    at 1361 MB. Not yet explained; it is the next measurement (`--remote_download_toplevel`
+    metadata of the kept graph is a candidate).
+
+## Proposal
+
+Remove the fail-safe:
+- `remote_fail_safe_enabled`;
+- the `kept.remote || remote` test in `build_evaluator`;
+- the `remote` fields of `KeptGraph` and `ExecutorHandle`;
+- the debug switch `BLAZE_INCREMENTAL_REMOTE_FAILSAFE`.
+
+Effects:
+- The kept graph is used with remote caches, disk caches and remote execution, as in Java.
+- The six suite functions that wait on it are covered (five pass now; the sixth is the retry
+  classification above).
+- The builtins set reloaded per command with a cache (round 3, S2-4) goes away.
+- The server stops reloading every package on every build with a remote cache (the remote
+  thread's note).
+
+The change is about 40 lines in `incremental.rs`; I make it as soon as root rules.
+
+## Done (root's ruling of 2026-12-03, late evening)
+
+- `remote_fail_safe_enabled` (crates/blaze_sky_top/src/incremental.rs) is now off unless
+  `BLAZE_INCREMENTAL_REMOTE_FAILSAFE=on` is in the server's environment, in any build. The
+  switch is the way back for one checkpoint; then it goes, together with the `remote` fields of
+  `KeptGraph` and `ExecutorHandle`.
+- Tools follow the switch:
+  - `fuzz --failsafe` and `seq-probe --failsafe` default to `off` and set the switch only for
+    `on`;
+  - `reuse-check --disk-cache` and `remote-seq` no longer set it.
+- Checked on `blaze34` (debug build of a0cbb47d plus the working tree at 21:10, run without the
+  switch, as shipped):
+  - `reuse-check`: basic, cc-test, exec-reload (now with the oracle's `1 packages loaded, 6
+    targets configured` after the `--compilation_mode` change), merged-target, and basic with
+    `--disk-cache`: all ok.
+  - `seq-probe --group remote`: 17 sequences, 74 compared steps, 0 differences.
+- `remote_repo_contents_cache_test#testLostRemoteFile_build` goes to the remote thread (the
+  second attempt's exit code).
+
+# Design: `clearAnalysisCache` / `discardPreExecutionCache` (`--discard_analysis_cache`)
+
+1. **When.** `SkyframeBuildView.analysisFinishedCallback` (after analysis, before execution;
+   `J:skyframe/SkyframeBuildView.java:937`) calls `clearAnalysisCache(analyzedTargets,
+   analyzedAspectKeys)`, which runs `discardPreExecutionCache` with `ANALYSIS_REFS_ONLY` when
+   incremental state is tracked and `ALL` when it is not (`SequencedSkyframeExecutor.java:466`).
+2. **What Java clears.** Over every done node (`InMemoryGraph.parallelForEach`):
+   - With `ALL`, the loading nodes (PACKAGE except the packages of top-level targets and aspects,
+     BZL_LOAD, BZL_COMPILE, GLOB) are removed from the graph (`graph.remove`).
+   - A CONFIGURED_TARGET or ASPECT value that is not top-level, without actions, under
+     `--notrack_incremental_state`, is removed.
+   - A value in the empty-options configuration is kept.
+   - Every other analysed value gets `clear(!topLevel)` (`SkyframeExecutor.java:1393`).
+3. **What `clear(clearEverything)` drops.**
+   - CT values (`AbstractConfiguredTargetValue.clear`): the configured target, only if
+     `clearEverything`, and the transitive packages always.
+   - `AspectValue.clear`: the aspect and the providers if `clearEverything`; the `…WithTransitivePackages`
+     subclass also drops the transitive packages and the key.
+   - The actions (the value's `getActions()`) are kept, since execution needs them;
+     `writesOutputToMasterLog` is a stored boolean for the same reason.
+4. **What later readers see.**
+   - `isCleared()` is true when the configured target or the aspect is null.
+   - Execution reads only the actions, and the top-level values, which are not cleared to null
+     (the completion functions read their configured target).
+   - The next command deletes every cleared value (`shouldDeleteOnAnalysisInvalidatingChange`:
+     `v.isCleared()`), and `getSkyframeStats` skips cleared aspects.
+5. **Blaze.**
+   - `ConfiguredTargetValue` holds the configured target and the transitive packages in
+     `RwLock<Option<…>>`; `AspectValue` holds the aspect, the providers, the transitive packages
+     and the key the same way. The actions stay a plain `Vec`.
+6. **Readers.**
+   - `get_configured_target()`, `get_aspect()` and `get_providers()` return owned clones (the
+     types are `Arc`-backed). A reader that runs after the value was cleared panics with Java's
+     `IllegalStateException`-style message ("… of a cleared value"): the readers that must not
+     run fail loudly.
+   - `is_cleared()` is added, plus `…_or_null()` accessors for the readers Java lets see null:
+     the deletion predicate, the stats, and `dump`'s value printers.
+7. **Graph walk.** A new `Evaluator::discard_done_nodes(f)` gives `f` each done node's key and
+   value and removes the node when `f` says so: Java's `parallelForEach` + `graph.remove`, no
+   reverse-dependency bookkeeping, as Java.
+8. **Call point.**
+   - `skyframe_build_view::analysis_finished_callback` calls
+     `SkyframeExecutor::clear_analysis_cache(top-level targets, top-level aspect keys)` when the
+     command discards the analysis cache, on both the merged and the non-merged path.
+   - `put_back` keeps only the flags it sets now (`skyframeAnalysisWasDiscarded`,
+     `lastAnalysisDiscarded`), and its PORT note about not clearing goes.
+9. **Next command.** `should_delete_on_analysis_invalidating_change` gets Java's first rule (a
+   cleared value is deleted), which until now it could not see.
+10. **Evidence.**
+    - `scripts/incremental/retained-objects` (`ct-aspect`, `rules`, `aspects`, `actions`) against
+      the oracle's node counts, and the oracle's jmap counts as the reference.
+    - The analysis fixture tests of `--discard_analysis_cache` that exist.
+    - The reuse-check scenarios.

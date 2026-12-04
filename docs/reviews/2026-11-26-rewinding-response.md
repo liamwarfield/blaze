@@ -313,3 +313,79 @@ Results, on the working tree on top of ebfc600:
 - All of blaze_skyframe: 469 passed, 0 failed, 133 ignored.
 - Negative control: with the old `check_state!` put back, the EV-2 test panics as described above.
   The file was restored byte-identical afterwards.
+
+# Round 6 (answers "# Round 6 (at 94787e8)", PASS; the leftovers EV-3, S3, S4)
+
+Tree: checkpoint 53 (`fd7fa73d`) plus the uncommitted changes below.
+
+## EV-3: fixed
+
+`dirty_rewind_graph_and_reset_entry` now calls `refresh_snapshot` only when
+`mark_dirty(REWIND)` returned a result, that is when it dirtied a done node. A rewind of a node
+that is not done, or of a node done with an error, is a no-op, as in Java. Such a node keeps its
+outcome of this evaluation.
+
+Test: `rewinding_a_node_that_is_not_done_keeps_its_outcome` (30 runs, keep going, two threads).
+1. Root `x` reaches the cycle `a` <-> `b`, so `a` ends this evaluation not done, with an outcome.
+2. Root `top` waits for that outcome without requesting `a`, then returns a `Reset` whose rewind
+   graph names `a`.
+3. `top` runs again and requests `a`.
+
+Expected: `x` and `top` fail with the cycle `a`/`b`; `top` runs twice; the receiver records
+`ParentForceRebuildOfChild(top, [a])`.
+
+Negative control: before the fix, the test panicked with
+`IllegalStateException: node in flight from an earlier evaluation: a ...`. This is the
+reviewer's predicted failure, reproduced.
+
+## S3: two tests
+
+- `undone_dep_found_at_registration_ends_aborted` (`--nokeep_going`):
+  1. `top` reads `a` and `b`, which are done, and rewinds both.
+  2. The registration finds them undone and evaluates `a`.
+  3. `a` requests `c`, which fails.
+
+  Expected: `top` has `c`'s error; the receiver records `BuildingParentFoundUndoneChild(top, [a])`;
+  no hang.
+- `undone_dep_found_at_registration_ends_interrupted`: the re-evaluated `a` interrupts the
+  evaluator and returns `Interrupted`. Expected:
+  - the evaluation returns `Interrupted`;
+  - the same inconsistency is recorded;
+  - after `clear_interrupt` (Java: the caller consumes the interrupt status), the next evaluation
+    of `top` gives `aVal+bVal`.
+
+Both run 30 times with a 30-second timeout.
+
+Limit: with the recording of `undone_dep` disabled, both still pass. In these two cases the
+evaluation-wide abort and interrupt checks in `evaluate_node` end `top` the same way, which is
+what your table says ("agrees with them"). The case where only `undone_dep` decides is the stall
+gate's released key (a key ends `Aborted` while the evaluation is not aborting). I did not write
+that test: the stall gate is not mine, and its module currently hangs (see below).
+
+## S4
+
+- A new `NodeState::claim()` makes the calling thread the owner and drops the state of an earlier
+  evaluation: the outcome, the cycle requesters, `undone_dep` and `restart_requested`. It is used
+  at the three places that claim a node:
+  - `eval_dep`'s `NEEDS_SCHEDULING`;
+  - the claim made by `register_done_deps`;
+  - `take_unstarted_claim`.
+- The comment at the "newly requested dep transitioned from done to dirty" return (old
+  :3128-3129, "Not reached") now says when it is reached: another node's rewind graph named the
+  dep. It also says why the returned outcome is discarded: `register_done_deps` set
+  `restart_requested`, so `evaluate_node_once` runs the function again. Java does the same when
+  it returns and the dep's signal re-enqueues the node.
+
+## Results
+
+- The 4 tests above and the 3 EV-1 tests pass.
+- All of blaze_skyframe: 490 passed, 1 failed, 142 ignored. The failure is
+  `stall_gate_test::a_released_stallable_key_ends_a_direct_requester_not_done`, which timed out
+  after 60 s in that run.
+- That test passes 20 of 20 when run alone. The `stall_gate_test` module, run 10 times:
+  - on this tree, 3 of 10 runs had a test time out;
+  - with HEAD's `evaluator.rs` and `in_memory_graph.rs` put back (my changes removed), 4 of 10
+    runs had one or two tests time out.
+
+  So the hang comes from checkpoint 53's stall gate, not from these changes. I have reported it to
+  root.

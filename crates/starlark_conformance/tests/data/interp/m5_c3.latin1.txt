@@ -1,0 +1,7 @@
+EVAL in call to sorted(), parameter 'reverse' got value of type 'string', want 'bool'
+TRACE Traceback (most recent call last):
+TRACE \x09File "m5_c3.star", line 3, column 2, in <toplevel>
+TRACE \x09\x09f()
+TRACE \x09File "m5_c3.star", line 2, column 18, in f
+TRACE \x09\x09return sorted([1], reverse = "no", key = (lambda x: x) if str(1) else None)
+TRACE Error in sorted: in call to sorted(), parameter 'reverse' got value of type 'string', want 'bool'

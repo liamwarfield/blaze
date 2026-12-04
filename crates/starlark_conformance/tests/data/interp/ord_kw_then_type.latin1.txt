@@ -1,0 +1,5 @@
+EVAL sorted() got unexpected keyword argument 'foo'
+TRACE Traceback (most recent call last):
+TRACE \x09File "ord_kw_then_type.star", line 1, column 7, in <toplevel>
+TRACE \x09\x09sorted([1], foo = 1, key = 2)
+TRACE Error in sorted: sorted() got unexpected keyword argument 'foo'

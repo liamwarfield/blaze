@@ -1,0 +1,7 @@
+EVAL in call to sorted(), parameter 'iterable' got value of type 'string', want 'iterable'
+TRACE Traceback (most recent call last):
+TRACE \x09File "m5_c2.star", line 3, column 2, in <toplevel>
+TRACE \x09\x09f()
+TRACE \x09File "m5_c2.star", line 2, column 22, in f
+TRACE \x09\x09return sorted(str(1), reverse = "no")
+TRACE Error in sorted: in call to sorted(), parameter 'iterable' got value of type 'string', want 'iterable'
