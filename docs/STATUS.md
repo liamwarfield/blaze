@@ -58,6 +58,29 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 
 ## To resume after a pause
 
+**Paused 2026-12-04 07:45 (the user's weekly quota is exhausted). State at the pause:**
+- `main` holds documents only since checkpoint 56 (`2e043e0`). The working tree (439 changed
+  paths, unreviewed, may not compile) is saved as a snapshot commit `178c4314` under the local
+  ref `refs/snapshots/pause-1204` (`git show 178c4314:<path>`); it is not pushed and is not a
+  checkpoint.
+- All nine implementers and both reviewers were told to stop with no file half-edited and
+  their position in `~/.cache/blaze/work/<dir>/STATE.md`. The two reviews (engine diff before
+  checkpoint 57, report `docs/reviews/2026-12-04-engine-diff-57.md`; the restart plan, report
+  `docs/reviews/2026-12-04-restart-plan.md`) were asked to leave a partial report without a
+  verdict; they are restarted as new tasks from those files.
+- Waiting when the pause came, in this order: the query thread's seam patch
+  (`~/.cache/blaze/work/query-6/seams/seams.patch`) and its "clean" line; then the
+  configuration thread's scoped step (scope 1, route R, the fragment cache line); the server
+  thread's `extra_keywords` step; the patch owner's fix of the parameter type checks
+  (`glob(range(3))`, `proto.encode_text(struct)`) and of
+  `blaze_exec/tests/file_artifact_value_test.rs:265`; the engine owner's binary of the
+  frozen state (`~/.cache/blaze/work/i3/bin/blaze57r`) with its probe runs; the sweep
+  thread's aquery measurement of workerd.
+- Checkpoint 57 needs: the engine review's PASS, the tree compiling, the type-check
+  regression fixed, then the snapshot, the suite, and the guard with workerd in both modes.
+- Root's watcher (`root-tree-watch`) was stopped; restart it on resume:
+  `systemd-run --user --collect --unit=root-tree-watch --slice=app-t3code-agents-jobs.slice -p RuntimeMaxSec=86400 bash ~/.cache/blaze/work/root-runs/tree-watch.sh`.
+
 1. `scripts/cpu-cap apply` (CPU and memory limits are runtime settings), then the keeper:
    `systemd-run --user --collect --unit=blaze-keeper --slice=app-t3code-agents-jobs.slice -p RuntimeMaxSec=28800 -p MemoryMax=1G bash ~/.cache/blaze/work/root-runs/keeper.sh`
    (`scripts/reap-idle-servers` every three minutes, `scripts/clean-target` below 90 GB).

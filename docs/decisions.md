@@ -2485,3 +2485,12 @@ Each entry: date, decision, why, who decided.
   outside fetch is asked of root first, each time, with the URL. Root put the licence
   question of JDK-derived files to the user (STATUS, "Waiting on the user"); nothing is
   decided by root. Root.
+- 2026-12-04, 07:45. **Paused**: the user's weekly quota is exhausted. Root told the nine
+  implementers and the two reviewers to stop with no file half-edited and their position in
+  STATE.md (the reviewers: a partial report, no verdict); nothing new is started. The
+  working tree is saved as a snapshot commit `178c4314` under the local ref
+  `refs/snapshots/pause-1204` (460 files against HEAD; unreviewed, not pushed, not a
+  checkpoint). Root's tree watcher is stopped; idle servers reaped. What was waiting and in
+  which order is in STATUS, "To resume after a pause". Counts at the pause (working tree):
+  170 `unported!`, 125 `unimplemented!`, 1,295 `#[ignore]` by grep of which 174 carry the
+  ruled not-applicable reason. Root.
