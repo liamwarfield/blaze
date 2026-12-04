@@ -36,6 +36,7 @@ a site marked `// PORT: not applicable, <date>` without a row is a finding.
 | 2026-12-04 | `GenericTypeHelperTest` (Java reflection over generic types) | the Rust compiler checks what the helper inspects at run time | the test is not ported; a `// PORT: not applicable` line names it | `crates/blaze_options/tests/generic_type_helper_test.rs` |
 | 2026-12-04 | the profile's `Memory usage (Bazel)` counter and `minor GC` / `major GC` tasks (`MemoryProfiler`, `GarbageCollectionMetrics` feeding `Profiler`) | they report the JVM's heap usage and garbage collections | not written to the profile; every other task name of a default build's profile is ported | the profiler's JVM listeners (not ported) |
 | 2026-12-04 | the tail of HotSpot's thread dump on SIGQUIT: the VM's own threads, `JNI global refs: N, weak refs: M`, the heap summary | they describe the JVM | not written; the dump holds the "Full thread dump" header and Blaze's threads, written as one critical section, and `Thread dump failed: <error>` if the collection fails | `jvm_signals.rs` |
+| 2026-12-04 | Java stack traces in `--verbose_failures` messages of remote execution errors, and the JVM heap measurement in `GrpcCacheClientTest` (six Java tests of blaze_remote) | the frames and the heap are the JVM's | the message without `at` frames; the six tests are ignored with a pointer here | `crates/blaze_remote/tests` |
 
 ## The suite functions that go with this list
 

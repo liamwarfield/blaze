@@ -2138,3 +2138,18 @@ Each entry: date, decision, why, who decided.
   with character tables generated from the oracle's JDK; nothing calls it yet; grapheme
   rules, character names and canonical equivalence are stubs to come before the switch.
   Root.
+- 2026-12-04, 04:57. D17 closed on the accepting side: on 247 inputs Blaze accepts no
+  certificate the oracle's JDK rejects (critical BasicConstraints, KeyUsage and
+  SubjectAltName decoded with the library's types plus the JDK's checks on the names; RSA
+  keys through `pkcs1` with the JDK's size and exponent rules; EC curves against the JDK's
+  own list of 53, taken by the probe). 23 inputs remain where Blaze is stricter (C3 to C8,
+  declared). Gaps the corpus does not reach (other key types and parameters, about 27 other
+  extensions, two name types, a URI host resolved by DNS) are declared with PORT notes.
+  The interrupt during Starlark evaluation (F2.1) equals the oracle in all eight probe
+  cases in the working tree after the loading thread's fix (`query` now exits 8). The
+  remote thread, at zero sites, takes the remote cluster's unmarked Java in other crates
+  (about 518 lines: the delegate and disk-backed file systems, netrc and credentials, the
+  downloader's delegate), scoped per class, and its eight ignored tests with stale reasons.
+  Six of its ignored tests go on the not-ported list (JVM stack frames, heap measurement).
+  The execution thread's crate is at 2 sites; its three dispatch sites are invariants now
+  that every real action type is found registered. Root.
