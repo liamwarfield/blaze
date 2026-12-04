@@ -212,6 +212,17 @@ by its owner's estimate; plan in `docs/skyframe-restart.md`, reviewed before cod
   directory).
 - Usage: the weekly allowance ran out in about four hours on 2026-12-02 with nine implementers
   and three reviewers; say if fewer should run.
+- Licences (raised 2026-12-04; root is not a lawyer and has decided nothing): to behave as
+  Bazel does on a JVM, parts of the tree are ports of OpenJDK sources, not of Bazel's:
+  `java.util.regex` (the matcher, `blaze_util::java_regex`), `java.util.HashMap`'s iteration
+  order and tree bins (`blaze_util::java_hash_map`), HotSpot's cgroup reading, pieces of
+  `java.util.logging` formatting; and test inputs taken from the JDK (`RegExTest` cases,
+  `POSIX_ASCII.java`, `POSIX_Unicode.java`, `GraphemeTestCases.txt`) and the Unicode
+  database (`GraphemeBreakTest.txt`). OpenJDK's library classes are GPLv2 with the Classpath
+  exception and its tests GPLv2; Bazel is Apache 2.0. While the repository is private this
+  changes nothing; if it is ever published, those files probably carry OpenJDK's licence.
+  They are in modules of their own. Say if you want a list with headers, or another route
+  for any of them.
 
 Answered on 2026-12-03 (docs/decisions.md): old runs may be deleted (done, 135 GB free); the
 JVM-bound suite functions leave the denominator (next harness batch, audited); console text
@@ -286,8 +297,10 @@ Open items the reviewers left as non-blocking are listed at the end of each repo
 
 ## workerd (third project, user request)
 
-**Open regression (found 2026-12-04 07:30): since checkpoint 51 Blaze cannot analyse workerd
-inside the recorder's 12 GB.** The guard on checkpoint 56 passed brotli and re2 in both modes
+**Fixed in the working tree at 07:38 (not in a checkpoint, not reviewed): a compiled pattern
+is shared, and workerd's cquery runs at a 3.1 GB peak in 78 s and equals the oracle on 38,892
+of 38,892 and 4 of 4 items.** The regression as found at 07:30: since checkpoint 51 Blaze could
+not analyse workerd inside the recorder's 12 GB. The guard on checkpoint 56 passed brotli and re2 in both modes
 and had its workerd recording killed by the memory limit; `cquery deps(...)` alone shows it
 (checkpoint 50's binary: 71 s, 6.5 GB peak; checkpoints 51, 54 and 56: killed at 12 GB). Cause:
 copying build options deep-copies every compiled `--per_file_copt` pattern (the regex change

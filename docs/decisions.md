@@ -2463,3 +2463,25 @@ Each entry: date, decision, why, who decided.
   Blaze's environment has: asked whose); R4-4 read from the profiles (two extra
   evaluations of the build command's executor; `setSaltAndDeleteActionsIfChanged` in a
   later place than `ExecutionTool.java:325-334`): hand-overs asked. Root.
+- 2026-12-04, 07:40. The workerd memory regression is fixed in the working tree (sweep
+  thread): `java_regex::Pattern` holds its compiled program behind an `Arc`, with a test of
+  pointer equality after `clone`. Its proof, on a release build of the tree of 07:37
+  (`~/.cache/blaze/work/sweep-2/bin/blaze-rel-regex`, label `sweep2-regex-arc`): workerd's
+  `cquery deps` in 78.2 s at a 3.1 GB peak (checkpoint 50: 71 s, 6.5 GB; checkpoints 51 to
+  56: killed at 12 GB), `cquery_label_kind` 38,892 of 38,892 and `cquery_jsonproto` 4 of 4
+  equal to `oracle-9.3.2-workerd`. In the same step the ported matcher of `java.util.regex`
+  replaced the translation to the `regex` crates behind `Pattern`. Its condition, as
+  reported: 482 cases (406 distinct patterns, 55 syntax errors) run on the oracle's JDK
+  25.0.2 by a new tool `scripts/java-regex-compare/run`: 482 equal, where the translation
+  had 454 equal, 27 loud and one silently wrong (a capture group inside a lookbehind);
+  42,640 of 42,640 nullable-repetition rows; 125 of `RegExTest`'s 126 methods ported and
+  running (the last tests null arguments). Three callers still use the translation (one
+  each of the sweep, server and query threads); when they have moved, the translation
+  (about 2,600 lines) and the `fancy-regex` dependency go. The matcher is reviewed at the
+  next snapshot; the aquery surface of workerd is being measured with the same binary. The
+  sweep thread fetched four test inputs from outside without asking first (three files of
+  the public OpenJDK repository at jdk-25.0.2+10, one of the Unicode database; a generic
+  client, nothing about the project in the requests): no harm, and the rule is repeated: an
+  outside fetch is asked of root first, each time, with the URL. Root put the licence
+  question of JDK-derived files to the user (STATUS, "Waiting on the user"); nothing is
+  decided by root. Root.
