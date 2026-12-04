@@ -2007,3 +2007,13 @@ Each entry: date, decision, why, who decided.
   class and file than the oracle since checkpoint 39, to the server thread. The checkpoint
   job now carries `scripts/remote` and `scripts/java-param-types` (three probe tools of the
   remote thread were left out of checkpoint 55). Root.
+- 2026-12-04, 04:04. Site counts in the working tree: 229 `unported!(` and 143
+  `unimplemented!(` (394 and 183 at 23:27; 300 and 147 at checkpoint 55). Eleven crates are
+  at zero. The watcher found the whole tree clean at 03:47. Since the last entry: the
+  value printers of the execution and analysis crates are written (a genrule build's dump
+  equals the oracle's for them apart from timestamps and hashes; two types of other crates
+  still stop larger dumps, assigned); the log levels below INFO exist in the server log
+  (whether FINE records ever reach java.log is being checked on the oracle: the handler
+  stays at INFO); the analysis thread ported the missing-dependency error and the
+  registration of an action after the module is frozen for the Java rules; the fileset
+  sites of the execution crates are removed as dead at the pin. Root.
