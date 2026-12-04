@@ -2443,3 +2443,23 @@ Each entry: date, decision, why, who decided.
   (vendored interpreter, blaze_remote, blaze_sky_top's tests, blaze_sky_loading's tests),
   each by an edit written while Cargo was held; all four fixed within the half hour. Disk
   fell to 91 GB; `scripts/clean-target --older-than 60`: 136 GB. Root.
+- 2026-12-04, 07:39. The engine's fix of D-1 (working tree): the removal of undone deps takes
+  what the function saw missing at the request, as Java's, and every registration is undone
+  so it never counts; D-2 fixed; a new engine test holds the dep's signal while the function
+  throws. The owner's runs after the suite (binary of 06:01): the reviewer's probe 60 times
+  pinned to two cores and 60 unpinned, all rc 1 without a crash; reuse-check ok on five. As
+  ruled, a review of the engine diff comes before any checkpoint: root froze the diff
+  against `2e043e0` (`~/.cache/blaze/work/review-engine-57/engine-product.diff`, 589 lines)
+  and started the reviewer (Fable 5.2, high effort; report
+  docs/reviews/2026-12-04-engine-diff-57.md). `evaluator.rs` changed at 07:28, after the
+  owner's binary, so it builds one of the frozen state and repeats its numbers on it; the
+  product files are frozen until the verdict. A second reviewer reads the plan for Java's
+  restart model (`docs/skyframe-restart.md`; report docs/reviews/2026-12-04-restart-plan.md)
+  before any code for it. The execution thread: F1.1 equal to the oracle with and without
+  the output service; 18 log rows ported; 16 `FilesystemValueCheckerTest` cases ported;
+  the stress test root refused as not applicable runs on the replacing map and passes.
+  Also from the engine's owner: 200 of 200 two-core runs clean; env-variable nodes under
+  `--notrack_incremental_state` fixed but for one node (`BLAZE_SERVER_MODE`, which only
+  Blaze's environment has: asked whose); R4-4 read from the profiles (two extra
+  evaluations of the build command's executor; `setSaltAndDeleteActionsIfChanged` in a
+  later place than `ExecutionTool.java:325-334`): hand-overs asked. Root.
