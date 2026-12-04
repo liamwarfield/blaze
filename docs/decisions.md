@@ -2131,3 +2131,10 @@ Each entry: date, decision, why, who decided.
   shared type extended without its users (a new `ExecException` variant; a new required
   method on `DiscoveryEnvironment`): ten stoppages tonight. The server thread has one
   failing BES test after its clock change, being checked. Root.
+- 2026-12-04, 04:55. Sites in the working tree: 205 `unported!(`, 143 `unimplemented!(`;
+  fifteen crates at zero (blaze_query and blaze_remote among the new ones); the watcher
+  found the tree clean at 04:53. The port of Java's regex matcher passes all 860 data-file
+  cases of `RegExTest` (`TestCases` 299, `BMPTestCases` 222, `SupplementaryTestCases` 339)
+  with character tables generated from the oracle's JDK; nothing calls it yet; grapheme
+  rules, character names and canonical equivalence are stubs to come before the switch.
+  Root.
