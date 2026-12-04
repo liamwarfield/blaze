@@ -2233,3 +2233,24 @@ Each entry: date, decision, why, who decided.
   thread found one of four "wiring invariants" to be reachable (`cquery`/`aquery` with
   `--experimental_aquery_dump_after_build_format` set no dump hook), to the query thread.
   Root.
+- 2026-12-04, 05:46. Re-checks at checkpoint 56 (docs/reviews/2026-12-04-rechecks-56.md): seven
+  PASS, three STOP. PASS: R1-2 (`materializer`), R1-4, R3-1 (Skyfocus's verification set:
+  the oracle's own set varies between 418 and 430, Blaze's 430 is the union of the oracle's
+  three dumped sets; the edit is refused on both sides), F3.1 (the nine line numbers equal
+  the strings of the oracle's library), F4.2, the cquery and aquery reset (21 steps equal),
+  O-1's exception class. The interrupt during Starlark evaluation as reported at checkpoint
+  55 is fixed (eight cases exit 8 within 0.2 s, eleven more equal), but the item stays STOP
+  on the reviewer's new cases: I1-1 (a cancelled evaluation is still printed as a Starlark
+  error in an aspect implementation, a computed attribute default, a transition
+  implementation and MODULE.bazel; the exit code is right) and I1-2 (SIGINT during
+  `cquery --output=starlark` with a long `format` function crashes the server; behind it,
+  Java's 500,000-step limit on that function is not ported). R1-1 stays STOP for what was
+  not in at the snapshot (`provider()` frames, `FeatureFlagInfo`: both done since) and for
+  two more undeclared native providers and two argument cases. R4-1 stays STOP on R4-3: on
+  a command after the first, `directory.deleteTree` and two `check lockfile for
+  <extension>` tasks are missing (the first command has 901 of the oracle's 906 names, the
+  five missing being the declared ones). S2: `ParallelEvaluator.eval` recorded 18 times per
+  command against 16; a loop of allocating builtin calls reaches 2.5 GiB in 6 s where the
+  oracle stays at 0.43 GiB (the interpreter frees no garbage during an evaluation; a design
+  note asked of the patch owner); the re2 Skyfocus graph differs by one kept rdep. All
+  assigned ahead of the owners' sites. Root.

@@ -253,17 +253,17 @@ exact but last.
 | Tag values in MODULE.bazel; aspect integers | 2 (at 2a0c6b0) | PASS |
 | Starlark debugger | 4 (at 94787e8) | PASS |
 | Interpreter patches 0080-0085 | 2 (at 2a0c6b0) | PASS |
-| Interpreter patches 0086-0094 (call order, UTF-16 flag, callable lookup, flag-controlled parameters) | 2 (at 8a38014) | STOP on new findings: R1-1 (provider calls are outside the call-order patch), R1-2 (`materializer = None`), R1-4; O89-1 and O89-2 fixed |
+| Interpreter patches 0086-0096 (call order, UTF-16 flag, callable lookup, flag-controlled parameters, provider calls) | 3 (at 2e043e0) | R1-2 and R1-4 PASS; R1-1 STOP (what was not in at the snapshot, two more undeclared native providers, two argument cases) |
 | `print()` of an unfrozen `Args`; `ctx.created_actions()` | 2 (at 8a38014) | PASS |
 | Starlark step counting (interpreter patch 0074) | 1 (at ebfc600) | PASS |
 | Audit: every site removed since checkpoint 54 without a plain port (240 sites) | 1 (at 2e043e0) | PASS (three S2 assigned: a cast Java catches, a guessed nesting limit in `proto.encode_text`, a silent fileset branch) |
 | Remote output service; Semaphore, rate limiter, `java.util.Formatter`, CPU-bound semaphore | 1 (at 8a38014) | PASS (open: F1.1, F1.2, F4.1, F4.2) |
-| Interrupt status after an interrupted evaluation; SIGQUIT dump | 1 (at 8a38014) | STOP: F2.1 (an interrupt during Starlark evaluation is not honoured: the command does not return); the clear itself holds |
-| Native error prefix, native tree deletion, `WindowsOsPathPolicy` | 1 (at 8a38014) | STOP: F3.1 (nine line numbers of the tree deletion's errors one too low); the rest equal |
+| Interrupts (status after an interrupted evaluation; during Starlark evaluation); SIGQUIT dump | 2 (at 2e043e0) | STOP on new cases: I1-1 (a cancelled evaluation printed as a Starlark error in four more places), I1-2 (SIGINT during a cquery `format` function crashes the server; its step limit is not ported); F2.1 as reported is fixed |
+| Native error prefix, native tree deletion, `WindowsOsPathPolicy` | 2 (at 2e043e0) | PASS |
 | Dependency resolution on the state-machine driver | 1 (at 2a0c6b0) | STOP: P1-1 (a lookup that is pending in Java is done in Blaze: a second error block); open P1-2 |
 | Command profilers (cpu, wall); `OutputArtifactConflictTest` port; Java charsets for `info`; `StarlarkRuleContextTest` and `StarlarkRuleImplementationFunctionsTest` ports | 1 (at 2a0c6b0) | PASS (F4-1 blocks the commit that deletes a placeholder of `TestActionBuilderTest`; F4-2: the second class is 25 of 153 cases) |
-| Audit of `PORT: skipped` comments | 2 (at 8a38014) | STOP on a new finding of the same class: R4-1 (215 of 920 task names missing from the default profile, none behind a skip comment); SK-1 to SK-3 fixed |
-| Skyfocus | 2 (at 8a38014) | STOP on a new finding: R3-1 (the verification set lacks the files of generated repositories: 148 keys against 430); P2-1 fixed |
+| Audit of `PORT: skipped` comments; the default profile's task names | 3 (at 2e043e0) | STOP on R4-3 (on a later command three task names are missing); a first command has 901 of the oracle's 906, the five being the declared ones |
+| Skyfocus | 3 (at 2e043e0) | PASS (open S2: the re2 graph differs by one kept rdep) |
 
 Open items the reviewers left as non-blocking are listed at the end of each report.
 
