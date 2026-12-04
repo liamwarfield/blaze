@@ -2117,3 +2117,17 @@ Each entry: date, decision, why, who decided.
   providers and waits for the real providers' declarations, which need a hook in
   blaze_packages' builtin-provider type (server thread), then `FeatureFlagInfo` in
   blaze_rules. Root.
+- 2026-12-04, 04:53. More fixes in the working tree, none re-checked: a module extension's
+  cancelled evaluation is an interrupt (the oracle's text and exit codes on every step of
+  the probe); the SIGQUIT dump is one critical section again (F2.3), and the tail of
+  HotSpot's dump (VM threads, JNI references, heap summary) is ruled not applicable;
+  `BugReport.emitExitData`'s records; both pending-action views of `ctx.created_actions()`
+  (the view of a pending `transform_info_file` equals the oracle's on a testable rule);
+  O-1's message is traced to `incremental_package_roots.rs:115`, a fixed exception class
+  name (to the analysis thread). The two coverage actions the execution thread listed as
+  lacking `execute` are ported and registered since checkpoints 36 and 44 (a `coverage`
+  run equals the oracle's command lines, execution log and manifest bytes); root's entry of
+  04:3x saying they lack a port is corrected. The tree was broken at 04:42 twice by a
+  shared type extended without its users (a new `ExecException` variant; a new required
+  method on `DiscoveryEnvironment`): ten stoppages tonight. The server thread has one
+  failing BES test after its clock change, being checked. Root.
