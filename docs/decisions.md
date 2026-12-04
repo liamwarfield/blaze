@@ -1945,3 +1945,24 @@ Each entry: date, decision, why, who decided.
   with toolchains (`target_compatible_with_test`, `bazel_java_test`) before a checkpoint,
   which takes minutes. Reviews at `8a38014` are not started for the deferral work until the
   fix; the other re-checks can go at this commit. Root.
+- 2026-12-04, 03:33. The crash at `evaluator.rs:3459`: the configuration thread's account, sent
+  to the engine's owner to confirm: a deferred dependency's outcome becomes visible to the
+  waiting function before that dependency's thread has signalled it, so the function returns
+  and commits with one signal in flight (13 direct deps, 12 signals in one log); Java cannot
+  see this because a restarted node runs only after all its signals. It needs load: the
+  crashing target passed 41 of 41 alone. Root's earlier line that toolchain targets are the
+  trigger described where it showed, not the cause. The reuse scenario `failing-build` (15
+  targets against 14) is a different thing by the same thread's account: three siblings are
+  started together on both sides and which fails first decides what stays done; Java's
+  missing-target function goes through restarts and loses the race, Blaze's runs in-thread
+  and wins it. Root's ruling: no change of the callers to re-create the old order; the
+  expectation is changed only on a measurement (10 runs per side); if the oracle is
+  constant and Blaze constant the other way, it is a named open difference and the
+  acceptance case of the restart model's first stage.
+  The sweep thread: six of its seven crates at zero sites (unknown proto fields kept as
+  Java; cgroup v1 limits from the JDK's sources; 1,553 tests); the port of Java's
+  backtracking regex matcher is approved (about 3,500 lines; tables generated from the
+  oracle's JDK; 200 patterns compared before and after the switch).
+  Shared tree: after six stoppages in one night by a crate left not compiling, root runs a
+  watcher (unit `root-tree-watch`, every ten minutes outside suite runs) that writes
+  `~/.cache/blaze/work/root-runs/tree-status.txt`; three rules with it in the brief. Root.
