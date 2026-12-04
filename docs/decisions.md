@@ -2217,3 +2217,19 @@ Each entry: date, decision, why, who decided.
   uses 200. The audit was by reading; the large ports' bodies (cgroup v1, nameprep, the
   unknown-field generator, the formatter, the certificate factory) were not read line by
   line and stay for their own reviews. Root.
+- 2026-12-04, 05:44. The audit's S2-2 (`proto.encode_text` and a nesting limit) measured on the
+  oracle by the server thread: structs nested 1000, 1100 and 1400 deep encode; 1200, 1300,
+  1500 and deeper crash the server (`Starlark$UncheckedEvalError: StackOverflowError thrown
+  during Starlark evaluation`, exit 37). Java has no depth limit; its thread stack decides
+  (1 MiB by the oracle's JVM defaults), and not monotonically (compiled frames are smaller
+  than interpreted ones). Ruling: Blaze has no depth constant either; its own remaining
+  stack decides, with the same error. Declared difference of resources: Blaze's evaluation
+  threads have 256 MiB, so depths the oracle cannot encode do encode; the encoder must
+  still fail before memory does (asked). Two differences found by it go to the owner of
+  blaze_starlark: a panic inside a Starlark evaluation is contained as a package error
+  (exit 7) where Java's unchecked exception crashes the server as `UncheckedEvalError`
+  (exit 37); and `json.encode`/`decode` have a fixed depth of 1000 where Java has none.
+  S2-1 (the cast Java catches) and S2-3 (the silent fileset branch) are fixed. The analysis
+  thread found one of four "wiring invariants" to be reachable (`cquery`/`aquery` with
+  `--experimental_aquery_dump_after_build_format` set no dump hook), to the query thread.
+  Root.
