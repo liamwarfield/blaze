@@ -1769,3 +1769,19 @@ Each entry: date, decision, why, who decided.
   P2-2 and P2-3 answered with evidence for the re-check, and blaze_query_engine's sites at
   zero (2 `unported!` and 18 `unimplemented!` ported; 56 tests pass). The analysis thread
   reports CA-1 and CA-2 fixed (8 of 8 cases byte-equal). Re-checks at checkpoint 55. Root.
+- 2026-12-04, 00:58. Rulings on three not-applicable proposals of the patch owner. Accepted:
+  the Windows sandbox runner (an option error where Bazel would register the strategy) and
+  the JVM object sizes of `--experimental_skyframe_memory_dump` (accepted with a warning and
+  no file; the proposal was an error, changed to the list's rule for report flags); both in
+  docs/not-ported.md. **Refused**: `PathFragment.createForOs(WINDOWS)` for a cc toolchain
+  whose exec platform is Windows. It is not code that runs only on Windows: a Linux host
+  with a Windows execution platform (remote execution) reaches it, and
+  `WindowsOsPathPolicy` is string logic; it is ported (the policy in blaze_vfs by the sweep
+  thread, the call in blaze_cc_features by the patch owner). The patch owner reports O89-1
+  and O89-2 fixed with cases recorded on Bazel's interpreter (626 conformance cases, all
+  equal), O88-1 and O93-1 fixed, a new patch 0094 (parameters a flag enables or disables;
+  the flag reader is to be registered in blaze_starlark by the sweep thread), and the cost
+  of the argument check not measurable on re2. Re-check at checkpoint 55. The incremental
+  thread left the engine crate not compiling for a time at 00:50 (three threads waited);
+  told to write callee before caller and to keep the ordinary lookup on the parallel path.
+  Root.
