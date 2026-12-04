@@ -643,8 +643,12 @@ Evidence:
   - `default_info_of_a_merged_target_stays_valid_in_the_implementation` (S1-D, three
     re-analyses);
   - `merged_provider_kept_by_the_dependent_stays_valid_in_a_later_command` (S1-E).
-  - The analysis thread's `aspect_default_info_test` covers `aspect_test`. Results: see the
-    report.
+  - The analysis thread's `aspect_default_info_test` covers `aspect_test`.
+  - Run on the working tree at 19:20 (`cargo-capped test -p blaze_runtime --test
+    merged_target_providers_test --test aspect_default_info_test`): 3 passed, 0 failed.
+  - The two new tests were not run against the tree without the fix (that would mean reverting
+    the analysis thread's edit). The evidence of failure before the fix is the
+    `merged-target` scenario on blaze31.
 - S1-D is the cause of `aspect_test#test_aspect_default_info_files_generated` (the analysis
   thread's reproduction: 1 of 6 repeated builds failed before, 20 of 20 pass after).
 
@@ -687,3 +691,32 @@ The stale "arena released after every command" comments are corrected:
 - S2-3 (the extra-action context), S2-4 (memory that lives as long as the graph), S2-5 (first
   cquery: 7 packages against 6; an analysis failure: 0 processes against 1 internal): next.
 - S1-F went to the execution thread.
+
+# The JVM-inspecting tests (jmap): what each checks and what Blaze frees
+
+Root's question (2026-12-03). Nine suite functions count Java objects in the server with
+`jmap -histo:live`; Blaze has no JVM, so they cannot pass as written. What each checks, and
+the evidence for Blaze, from `scripts/incremental/retained-objects`:
+- Blaze side: graph node counts per function after the command (`dump --skyframe=count`).
+- Oracle side: the same, plus jmap class counts.
+- Binary: blaze31 (debug).
+
+| Function | What it checks | Oracle | Blaze |
+| --- | --- | --- | --- |
+| `nonincremental_builds_test#test_inmemory_state_present_after_build` | after a default build the server still holds a `GenRuleAction` and node entries | CT 10, PACKAGE 6, ACTION_EXECUTION 2; jmap GenRuleAction 1, IncrementalInMemoryNodeEntry 578 | equal node counts (CT 10, PACKAGE 6, ACTION_EXECUTION 2): the graph and its actions are kept |
+| `nonincremental_builds_test#test_inmemory_state_absent_after_build_with_nokeep_state` | after `build --nokeep_state_after_build` no action and no node entry is left | all 0; jmap all 0 | all 0 (`resetEvaluator` in `afterCommand`, dispatcher.rs; the D7 arena is released with the graph) |
+| `discard_graph_edges_test#test_actions_not_deleted_after_execution` | with `--discard_analysis_cache --notrack_incremental_state`, the `GenRuleAction` is still present after the build | CT 2, ACTION_EXECUTION 2; jmap GenRuleAction 1, NonIncrementalInMemoryNodeEntry 531 | at blaze31: 0 nodes (an untracked graph was dropped at the end of the command). Since the deferred reset of round 3 (`evaluator_needs_reset`, kept until the next sync, as Java) Blaze keeps that graph too; to be re-measured on blaze33 |
+| `discard_graph_edges_test#test_rules_with_no_actions_deleted_if_not_top_level` | under the same flags, a rule target without actions that is not top-level is deleted after analysis: 2 `RuleConfiguredTargetValue` when both are top-level, 1 when only `:top` is | jmap 2, then 1 | at blaze31: 0 and 0 (graph dropped). Blaze does not delete a CT without actions mid-build (Java's `discardPreExecutionCache` with `--discard_analysis_cache`); see "Open" below |
+| `discard_graph_edges_test#test_aspects_with_no_actions_deleted_if_not_top_level` | the same for aspect values: 2, then 1 `AspectValue` | jmap AspectValue 2, then 1 | as the previous row |
+| `discard_graph_edges_test#test_packages_cleared`, `..._nobatch`, `..._implicit_noincrementality_data` | `jmap` of the server **during execution** (a genrule runs it): with `--nodiscard_analysis_cache` ≥ 9 packages, ≥ 18 CTs, ≥ 100 incremental node entries. With `--discard_analysis_cache --notrack_incremental_state`: ≤ 1 package, ≤ 40 CTs, ≤ 336 modules, ≥ 100 non-incremental entries, ≤ 10 incremental entries. Java clears packages and configured targets after analysis, before execution | not measurable outside the test (the count is taken by the build's own action) | no equivalent probe (a Blaze command cannot be inspected while it runs). By the code: Blaze keeps packages and configured targets until the end of the command (`put_back`'s PORT note), so during execution it holds what Java has dropped |
+| `discard_analysis_cache_test#test_aspect_and_configured_target_cleared` | after `build --discard_analysis_cache` ≤ 20 `RuleConfiguredTarget` objects and 0 `Aspect` objects remain | nodes CT 9, ASPECT 1 (the nodes stay); jmap RuleConfiguredTarget 6, Aspect 0 (their values are cleared) | nodes CT 9, ASPECT 1, with their values: Blaze keeps the configured targets, aspects and their Starlark heaps until the next command |
+
+Summary:
+- Blaze frees the same as Java after a normal build and after `--nokeep_state_after_build`.
+- It never frees earlier than Java now (the untracked graph is kept to the next sync, as Java
+  does).
+- It frees later than Java in one case: what Java's `clearAnalysisCache` /
+  `discardPreExecutionCache` drop after analysis under `--discard_analysis_cache`.
+  - Configured target and aspect values, packages under `--notrack_incremental_state`, and
+    configured targets without actions that are not top-level.
+  - That port is root's item 2 of 2026-12-03 (evening), next after the fail-safe.

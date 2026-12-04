@@ -1560,7 +1560,7 @@ of Bazel's Starlark environments, so no BUILD or `.bzl` file can call it.
   (`values/layout/value.rs`): Java `StarlarkCallable.getName()`, the call stack's name. Without
   a hook the cost is one `Option` check per call. Exported from `starlark::eval`.
 - Not covered: `len` and `type` are compiled to intrinsics that push no entry (Java pushes one).
-- Test: `patch_0085_call_stack_hook`.
+- Test: `patch_0085_call_stack_hook`, `patch_0085_boxed_hook_reads_the_call_stack`.
 
 ## 0086 — argument-check order of builtins that are types
 

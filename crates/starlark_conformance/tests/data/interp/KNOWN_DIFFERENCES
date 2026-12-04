@@ -9,9 +9,3 @@
 #   kind                different outcome (the probe runs no Blaze static checks and has no loader).
 # Format: NAME text|kind REASON
 
-err_call_range_type_before_arity.star text text
-err_ev_not_callable.star text location
-err_ev_not_callable_after_call.star text location
-err_ev_not_callable_in_def.star text location
-err_ev_not_callable_str.star text location
-err_misc_bool_none_call.star text location

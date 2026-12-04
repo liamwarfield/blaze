@@ -466,3 +466,43 @@ times out (the hang reproduced).
 Probe: the reviewer's p1 and p4 (`~/.cache/blaze/work/exec-6/i3/probe.py`, a copy pointed at
 `exec-6/bin/blaze`): `res/p1` and `res/p4` equal the oracle line for line ("Found 0 targets",
 "0 processes", exit 0 at the second command; the later steps too).
+
+## S1-F, continued: the release is exact (replaces the timed rule above)
+
+Root did not accept the timed rule ("no permit held, no root left, no node finished for 200 ms"):
+a thread held between its wake-up and its permit could make it let a stalled key go, and the key
+would be skipped in a build that reports success. Replaced by Java's own condition, quiescence,
+kept as a state (blaze_skyframe `evaluator.rs`, `Activity`, `Run::release_gate_if_quiescent`):
+
+- Under one lock the evaluation counts the threads that are running (started for it: root
+  workers, batch helpers, the fresh thread of a deep key, the thread that takes a stalled root
+  worker's remaining roots; not ended) and lists the parked ones with what they wait for: the gate,
+  a node another thread computes, or threads they joined (with the count of those still running).
+  A thread waiting for a compute permit counts as running.
+- Every transition is made under that lock where it happens: a thread is counted before it is
+  spawned and ends its account when it ends (a drop guard, also on a panic), parks before
+  `wait_for_outcome` / the joins / the gate wait and unparks after it holds its permit again.
+- At each transition that lowers the running count the rule is evaluated under the lock: running
+  0, no root left to start, and no parked thread whose condition is met (the gate closed, the
+  node without an outcome, a joined thread still running). Then the gate's waiters are let go
+  without running. A thread that a finished node woke but that has not taken its permit back is
+  still parked with its condition met, so it keeps the evaluation from being quiescent: no time,
+  sleep or poll decides it. The gate wait still wakes at intervals, only to see an abort or an
+  interrupt, and as a watchdog that panics with the activity's description if nothing finishes for
+  ten minutes while the evaluation is not quiescent.
+- A released key keeps an undone outcome (`Aborted` with the evaluation not aborting), so its
+  requesters end through `undone_dep` as Java's parents of a never-run runnable stay unfinished
+  (the condition from the rewinding review, round 6).
+
+Tests (`blaze_skyframe` `tests/stall_gate_test.rs`, each evaluation under a 60 s timeout; 10
+passed): zero roots; all roots already done; a second evaluation on a kept graph; an evaluation
+aborted before any key concludes; a woken thread held a second between wake-up and permit by an
+injected delay (`WAKE_DELAY_FOR_TESTING`), whose go-ahead the stalled key then gets and runs;
+a released stallable key found at registration by its own requester; the same key found by a
+direct request that waited for its owner; and the three earlier ones. Negative controls: counting a
+woken node waiter as parked whatever its condition (what a rule that observes over time does)
+makes the injected-delay test fail (the stalled key skipped); the kept-graph test hangs without the
+quiescence release. `blaze_skyframe` lib: 486 passed, 0 failed, 142 ignored (before the two
+requester tests). Probes with the binary of the exact rule (sha256 `fb978f22...`): the reviewer's
+p1 and p4 equal the oracle line for line; `ov.sh` (a failing `--nokeep_going` build at overlap 0,
+50, 100) equals the oracle's text at every percentage.
