@@ -1894,3 +1894,23 @@ Each entry: date, decision, why, who decided.
   builds the reviewer's 120-target case in 3.6 s again (read from its thread; not yet
   reported). Checkpoint 55 is cut when the two test targets broken by work in progress
   compile. Root.
+- 2026-12-04, 01:48. **Checkpoint 55 is `8a38014`** (code commit `e171f9d`): the first snapshot
+  built (check and `cargo build -p blaze` rc 0), binary `blaze-8a38014` (sha256
+  fbe92cfc...), pushed. It holds what the tree held at about 01:40: the engine's deferring
+  lookup with dependency resolution, globs and PACKAGE's glob request on it; the stall
+  gate's parallelism fix; the CPU-bound semaphore in `ConfiguredTargetFunction`;
+  NON_SKYFRAME globbing; the output service; patches 0089, 0093, 0094; the Skyfocus,
+  `created_actions`, SK-1 to SK-3, SIGQUIT and interrupt-status fixes; the native error
+  prefix; the site ports of the night. Sites at this commit: 300 `unported!(` and 147
+  `unimplemented!(` (394 and 183 at 23:27). Not in it: the cquery reset, the semaphore body
+  in package loading, the writer-signature change if it was not complete.
+  **Its reuse check failed on one of five scenarios**: `failing-build`, the fourth command
+  prints "15 targets configured" where the oracle, checkpoint 53 and the tree of 00:40 print
+  14; it reproduces. A kept-graph difference after failing builds, most likely from the new
+  end-of-function path of the deferring lookup; to the configuration thread with the engine's
+  owner, ahead of everything else. The checkpoint stands as a record of the tree, with this
+  failure named; it is not a candidate for acceptance. Its server-mode suite run under the
+  harness of batch C started at 01:47, the referee guard on brotli, re2 and workerd follows
+  it; reviews at this commit start when the machine is free of the run. The one-process
+  suite run is left for the next checkpoint (each run holds the agents' Cargo for 50
+  minutes). Root.

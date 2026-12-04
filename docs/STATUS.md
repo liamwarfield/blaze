@@ -1,11 +1,16 @@
 # Status
 
-Updated 2026-12-04, 00:50 (root). **Running again on the user's word** (goal: complete the
+Updated 2026-12-04, 01:50 (root). **Running again on the user's word** (goal: complete the
 port). Numbers cite their evidence; history is in `git log` and `docs/decisions.md`.
 
 ## Where things stand
 
-- `main`: checkpoint 54 (`2a0c6b0`, builds from a clean snapshot worktree, pushed, binary
+- `main`: **checkpoint 55 (`8a38014`**, code `e171f9d`; builds from a clean snapshot worktree,
+  pushed, binary `~/.cache/blaze/work/root-runs/blaze-8a38014`, sha256 fbe92cfc…). Its reuse
+  check FAILED on one of five scenarios (`failing-build`: 15 targets configured on the fourth
+  command where the oracle has 14; assigned). Server-mode suite run and referee guard in
+  progress (driver unit `root-suites-driver`, log `suites-driver-1204a.log`).
+- Before it: checkpoint 54 (`2a0c6b0`, builds from a clean snapshot worktree, pushed, binary
   `~/.cache/blaze/work/root-runs/blaze-2a0c6b0`, sha256 85829137…, reuse-check ok). Checkpoint
   53 is `5611029`, 52 `94787e8`, 51 `ebfc600` (both suite modes measured).
 - The crash of checkpoints 49 and 50 in server mode (a second build in one server on Java
