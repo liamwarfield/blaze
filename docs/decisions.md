@@ -2039,3 +2039,20 @@ Each entry: date, decision, why, who decided.
   permission check that the records name (the first: running the vendored interpreter's own
   unit tests). The sweep thread reports F3.1 fixed (all twenty native line numbers now come
   from the oracle's library by a tool, `scripts/unix-jni-lines/run`) and F4.2 fixed. Root.
+- 2026-12-04, 04:09. Incremental round 6: **the stall gate is PASS at `8a38014`**
+  (docs/reviews/2026-12-04-skyframe-i3-round6.md). R5-1 is fixed at the default overlap (1
+  to 120 top-level targets within the oracle's times on a loaded machine; thread peak 48 to
+  67 where checkpoint 54 had 146), R5-2 and R5-4 fixed, 82 two-core builds without a hang.
+  Open and not blocking: R6-1 (S1, old): below the default overlap, about 56 or more
+  top-level targets still run the actions under a shared dependency one at a time (24.6 s
+  against 3.3 s; checkpoint 53 the same); R6-2 (queued roots wait while root workers are
+  parked on one node). Root's ruling, made knowingly as the reviewer asks: both are costs of
+  the blocking evaluator under a non-default flag, they are named in STATUS as open
+  differences, no new machinery is built for them, and they close with the restart model's
+  last stage (action execution); the execution thread is asked only whether a cheap
+  mitigation of R6-1 exists. The timing test at the commit could not fail (its bound is
+  above the serial time); the working tree's bound can. The query thread reports R3-1
+  fixed: Java's focuser takes work from a stack, so its traversal order decides the
+  verification set; Blaze used a queue (430 keys on both sides now, the edit refused).
+  Interpreter patch 0095 and the Blaze side of the interrupt are in progress with two
+  threads. Root.

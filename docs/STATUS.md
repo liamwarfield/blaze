@@ -210,7 +210,7 @@ exact but last.
 | Byte strings | 2 (at 780fceb) | PASS |
 | Incremental evaluator I1; key equality I2 | at 5f68157 | PASS |
 | Incremental builds I3 (kept graph, `--watchfs`); heap ownership | 4 (at 5611029) | PASS (open: S2-3 to S2-5) |
-| The stall gate and the overlap percentage | 5 (at 2a0c6b0) | STOP: R5-1 (the deadlock is fixed, but with 30 or more top-level targets the actions below a shared dependency run one at a time: 24.5 s against 3.6 s); open R5-2 (a debug print), R5-3, R5-4, P2-3 |
+| The stall gate and the overlap percentage | 6 (at 8a38014) | PASS (open, not blocking, both old and under a non-default overlap: R6-1, with about 56 or more top-level targets below overlap 100 the actions under a shared dependency run one at a time; R6-2; P2-3) |
 | Removal of the remote fail-safe (kept graph with a remote or disk cache) | 1 (at 2a0c6b0) | PASS |
 | Server and client; idle tasks, `info`, binary identity | at ce81d5a | PASS |
 | Loading, macros, Starlark front end | 2 (at 5f68157) | PASS |
