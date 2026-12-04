@@ -1,6 +1,6 @@
 # Status
 
-Updated 2026-12-04, 01:50 (root). **Running again on the user's word** (goal: complete the
+Updated 2026-12-04, 03:22 (root). **Running again on the user's word** (goal: complete the
 port). Numbers cite their evidence; history is in `git log` and `docs/decisions.md`.
 
 ## Where things stand
@@ -8,8 +8,10 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 - `main`: **checkpoint 55 (`8a38014`**, code `e171f9d`; builds from a clean snapshot worktree,
   pushed, binary `~/.cache/blaze/work/root-runs/blaze-8a38014`, sha256 fbe92cfc…). Its reuse
   check FAILED on one of five scenarios (`failing-build`: 15 targets configured on the fourth
-  command where the oracle has 14; assigned). Server-mode suite run and referee guard in
-  progress (driver unit `root-suites-driver`, log `suites-driver-1204a.log`).
+  command where the oracle has 14), and its server-mode suite run shows a crash regression
+  (2,828 of 2,871 counted functions against 2,866 at checkpoint 54; an engine state check
+  fails on configured targets of toolchain repositories). Both assigned; the referee guard
+  on this binary was cancelled; checkpoint 56 waits for the fix.
 - Before it: checkpoint 54 (`2a0c6b0`, builds from a clean snapshot worktree, pushed, binary
   `~/.cache/blaze/work/root-runs/blaze-2a0c6b0`, sha256 85829137…, reuse-check ok). Checkpoint
   53 is `5611029`, 52 `94787e8`, 51 `ebfc600` (both suite modes measured).
@@ -94,6 +96,8 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
   | `ebfc600` (checkpoint 51), server mode | `blaze-ebfc600-daemon` | 200 | 2,855 (36 lost: 9 porting defects assigned, 4 the declared gap of ruling D16 (X.509 v1 test certificates), 23 that inspect or drive the JVM) |
   | `2a0c6b0` (checkpoint 54), server mode | `blaze-2a0c6b0-daemon` | 204 | 2,866 (25 lost: 4 the declared gap of ruling D16, 21 that inspect or drive the JVM, one of them (`test_sigquit`) ported and failing in the full run, assigned; this checkpoint has the review finding R5-1, builds of 30 or more top-level targets not parallel; 11 gained and 0 lost against checkpoint 51) |
   | `2a0c6b0` (checkpoint 54) | `blaze-2a0c6b0` | 173 | 2,748 (4 gained and 0 lost against checkpoint 51) |
+
+  | `8a38014` (checkpoint 55), server mode, harness of batch C | `blaze-8a38014-daemon` | 193 of 212 counted | **2,828 of 2,871 counted: a regression** (a crash from the engine's new deferring lookup on configured targets of toolchain repositories, 19 logs; 23 lost and 16 absent against checkpoint 54; assigned) |
 
   With the 20 JVM-bound functions out of the denominator (the user's ruling; harness batch C,
   audited, installed 2026-12-04; recounts of the two labels above, not runs under the new

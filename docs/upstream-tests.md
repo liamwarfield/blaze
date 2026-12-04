@@ -245,6 +245,24 @@
 >   fails in the full run ("Full thread dump" not found in `server/jvm.out`); assigned to the
 >   server thread. No other porting defect is among the 25.
 >
+> **Checkpoint 55 in server mode: a regression** (`blaze-8a38014-daemon`, binary of `8a38014`,
+> 2026-12-04 02:34 to 03:19, the first full run under the harness of batch C; `compare check`
+> met: C2, C3 and NA ok; no memory event): **193 of 212 counted targets, 2,828 of 2,871 counted
+> functions** (27 lost, 16 absent, 1 new; of 213 and 2,891 in the baseline, 1 target and 20
+> functions not applicable). Against `blaze-2a0c6b0-daemon`: 23 lost, 16 absent, 2 gained
+> (`client_test#test_sigquit`, and `ui_test#test_version_nobuild_announce_rc`, which the
+> renamed cache directory lets pass). Cause of the loss: a crash that the engine's new
+> deferring lookup brought. 19 test logs hold `IllegalStateException` at
+> `blaze_skyframe/src/evaluator.rs:3459` (a function ended as done while dependencies it had
+> registered were still pending), always on a configured target of a toolchain repository
+> (targets that fail or are incompatible on this host, reached by toolchain resolution); 3
+> more hold a `ClassCastException` in `skyframe_build_view.rs:2088`. The 16 absent are the
+> rest of `build_event_stream_test` after its crash. Builds without such toolchains pass,
+> which is why the engine's tests and four reuse scenarios did not see it. Assigned to the
+> engine's owner and the configuration thread ahead of everything; checkpoint 56 waits for
+> it. The 5 that were lost at checkpoint 54 and are not this crash: the 4 of ruling D16
+> (still lost) and `test_sigquit` (now passes).
+>
 > **Checkpoint 54 with one process per command** (`blaze-2a0c6b0`, 2026-12-04 00:01 to 00:46,
 > against `oracle-9.3.2-v2.json`; `compare check` met): **173 of 213 targets, 2,748 of 2,891
 > functions** (140 lost, 3 absent). Against `blaze-ebfc600`: 4 gained (the cpu and wall

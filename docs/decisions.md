@@ -1926,3 +1926,22 @@ Each entry: date, decision, why, who decided.
   started" is written from the unit's own "start" line, not from the unit being active. The
   analysis thread, told off for a probe "at 02:00 during the suite", had not overlapped any
   run: its time was an estimate and the run had not begun; withdrawn. Root.
+- 2026-12-04, 03:20. **Checkpoint 55 in server mode regressed** (`blaze-8a38014-daemon`, 02:34
+  to 03:19, `compare check` met, the first full run under the harness of batch C, so audit
+  condition K2 is met for the harness): 2,828 of 2,871 counted functions and 193 of 212
+  counted targets; against checkpoint 54, 23 lost, 16 absent, 2 gained. Cause: the engine's
+  new deferring lookup. An engine state check (`evaluator.rs:3459`, a function done with
+  registered dependencies still pending) fails on configured targets of toolchain
+  repositories in 19 logs, with a follow-on `ClassCastException` in 3. Builds without
+  toolchain resolution of failing or incompatible targets pass, so the engine's 520 tests,
+  the configuration thread's cases and four reuse scenarios did not see it; the fifth
+  scenario's failure (15 targets against 14) may be the same cause. Root cancelled the
+  referee guard on this binary (the answer is known and the machine is needed for the fix)
+  and put the crash ahead of everything for the engine's owner and the configuration
+  thread. Root's reading: the deferring path went into a checkpoint untested under repeated
+  and varied builds, as its owner had said ("the checkpoint would carry it untested"); the
+  checkpoint was right to cut as a record and the suite run did its job; what is to change
+  is that an engine change of this kind gets a focused run of two or three suite targets
+  with toolchains (`target_compatible_with_test`, `bazel_java_test`) before a checkpoint,
+  which takes minutes. Reviews at `8a38014` are not started for the deferral work until the
+  fix; the other re-checks can go at this commit. Root.
