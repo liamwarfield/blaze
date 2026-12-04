@@ -1501,3 +1501,15 @@ Each entry: date, decision, why, who decided.
   default where Java returns a set. One more found and passed to the configuration thread:
   `type(f.root)` inside a path-mapped `map_each` is `root` where Java gives `mapped_root`.
   Root.
+- 2026-12-03, 21:25. The sweep thread reports `--experimental_command_profile=cpu`
+  and `=wall` ported through the async-profiler library that Bazel carries in its server
+  jar (embedded at build time from the oracle's install base, extracted to a temporary file,
+  loaded and unlinked; Java's command string, INFO line and failure text); the two suite
+  functions pass in a focused run; `alloc` and `lock` print the library's refusal for a
+  process without a JVM and the command goes on, as Java's own failed-start path does
+  (declared deviation, two suite functions). Root asked for the extraction to be exclusive
+  and private (O_EXCL, mode 0600). The JVM-bound suite functions are now 21 by root's count
+  (cpu, wall and SIGQUIT are served). blaze_runtime unit tests: 246 passed, 1 failed (a
+  configuration read as None in a dispatcher test while blaze_sky_top was in mid-edit;
+  passed to the configuration thread). Census: 342 sites, 131 by flag or rare input, 187
+  not reachable, 7 test code, 17 unclassified. Root.
