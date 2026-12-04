@@ -2101,3 +2101,19 @@ Each entry: date, decision, why, who decided.
   is out of scope with remote analysis caching (an ignored test, not a site). R6-1: no
   mitigation; giving reservations back on a park would unbound the thread count. Sites in
   the working tree: 216 `unported!(`, 143 `unimplemented!(`. Root.
+- 2026-12-04, 04:34. F2.1 (interrupts in Starlark): the Blaze side is in (the sweep thread:
+  blaze_starlark registers the calling thread's interrupt flag once, and
+  `run_on_evaluation_thread` hands the caller's interrupt status to the thread it starts;
+  126 tests pass). Against the oracle, SIGINT during a long Starlark loop now exits 8 at
+  once in 6 of 8 cases (an action, analysis, a fetch, a load under build, cquery, a
+  repository rule; a module extension exits 8 with an extra traceback), with the next
+  command normal in each. Two callers still treat a cancelled evaluation as a Starlark
+  error instead of an interrupt: `bzl_load.rs:1683` (query exits 7 with a load error where
+  the oracle exits 8 "query interrupted"; a traceback under build), to the configuration
+  thread; `runnable_extension.rs:546` (the traceback of a module extension), to the server
+  thread. Cost of patch 0095 on a cold re2 load: not measurable (median 20.0 s against 21.2
+  s for checkpoint 55, in debug builds, inside the noise). Patch 0096 (the patch owner):
+  R1-2 and R1-4 equal to the oracle on 7 of 7 rows through a binary; R1-1 works for mock
+  providers and waits for the real providers' declarations, which need a hook in
+  blaze_packages' builtin-provider type (server thread), then `FeatureFlagInfo` in
+  blaze_rules. Root.
