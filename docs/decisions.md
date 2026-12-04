@@ -1275,3 +1275,9 @@ Each entry: date, decision, why, who decided.
   oracle. Also reported: a real gap in composed transitions fixed (a value stored by the
   first transition and read by the second), a crash fixed (a native option object copied
   into a Starlark setting); RewindingTest 26 passed, 0 failed, 11 ignored. Root.
+- 2026-12-03, 18:48. Checkpoint 51 with one process per command (`blaze-ebfc600`,
+  18:01 to 18:47, against v2; `compare check` met): 171 of 213 targets, 2,744 of 2,891
+  functions, 144 lost, 3 absent; against the bridge run of `8ecc520` in that mode 18 gained,
+  1 lost. 111 of the 147 functions not retained pass in server mode. Both modes of checkpoint
+  51 are now measured on the new baseline: 2,855 in server mode, 2,744 with one process per
+  command. Checkpoint 52 follows for the re-reviews. Root.

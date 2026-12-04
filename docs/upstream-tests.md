@@ -225,6 +225,15 @@
 >   (`bazel_java_test#test_server_javabase`), JVM memory pressure (one function of
 >   `remote_repo_contents_cache_test`). Whether these leave the denominator is a decision for
 >   the user and the auditor; until then they count as lost.
+>
+> **Checkpoint 51 with one process per command** (`blaze-ebfc600`, 2026-12-03 18:01 to 18:47,
+> 2,759 s, against `oracle-9.3.2-v2.json`; `compare check` met, `high +0`, `oom_kill +0`):
+> **171 of 213 targets, 2,744 of 2,891 functions** (144 lost, 3 absent). Against the bridge
+> run of `8ecc520` in the same mode: 18 gained, 1 lost (the aspect function above, fixed in
+> the tree since). Of the 147 functions not retained, 111 pass in server mode: they test
+> what only a server that stays up can do (`client_test` 19, the seven worker test targets
+> 42, `aquery_test` 5 with `--skyframe_state`, `watchfs_test` 4, and others). The difference
+> between the two modes is the mode, not the port; it closes when the server is the default.
 
 
 First full run of Bazel's own shell and Python integration tests (237 targets) against Blaze,

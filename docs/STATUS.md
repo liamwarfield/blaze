@@ -83,6 +83,7 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
   | `8ecc520` (bridge) | `blaze-8ecc520-iso` | 170 | 2,727 |
   | `8ecc520`, server mode (bridge) | `blaze-8ecc520-iso-daemon` | 199 | 2,837 |
   | `9266a37` (checkpoint 50), server mode | `blaze-9266a37-daemon` | 195 | 2,794 (not a figure: `compare check` not met, one OOM kill; a crash regression in Java builds of a reused server, 62 functions lost against the bridge; being fixed) |
+  | `ebfc600` (checkpoint 51) | `blaze-ebfc600` | 171 | 2,744 (111 of the 147 not retained pass in server mode) |
   | `ebfc600` (checkpoint 51), server mode | `blaze-ebfc600-daemon` | 200 | 2,855 (36 lost: 9 porting defects assigned, 4 the declared gap of ruling D16 (X.509 v1 test certificates), 23 that inspect or drive the JVM) |
 
   Failures of the last runs by family: `~/.cache/blaze/work/root-runs/8ecc520-failures/by-family.tsv`
