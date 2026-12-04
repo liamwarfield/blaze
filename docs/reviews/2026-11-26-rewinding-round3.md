@@ -298,3 +298,78 @@ lines were added to the tree afterwards): the whole of
 
 `rewinding_evaluator_test.rs` beyond its test names and helpers, `stall_gate.rs` and its test,
 `invalidation.rs`, `lib.rs`, `simple_cycle_detector.rs`, `rewinding_test.rs`.
+
+# Round 6 (at 94787e8)
+
+Date 2026-12-03. Reviewer (Fable 5.2): read-only, no Cargo, no test run, no evaluator probe.
+Read with `git show 94787e8:<path>` (code commit `9dc69a3`): the whole of
+`git diff ebfc600 94787e8 -- crates/blaze_skyframe/src/{evaluator,in_memory_graph,invalidation}.rs`;
+`evaluator.rs` `eval_dep` (:1796-1954), `compute_claimed`, `compute_claimed_now`,
+`evaluate_node`, `evaluate_node_once` (:2008-2248), `dirty_rewind_graph_and_reset_entry`,
+`reset_entry` (:2289-2379), `register_pending_deps`, `register_done_deps`,
+`take_unstarted_claim`, `eval_undone_dep` (:2726-2972), the callers of the registration
+(`environment.rs:660-710`, `resolve` :3061-3131 and :3320-3337), `wait_for`, `find_cycle`;
+`in_memory_graph.rs` :40-257; `incremental_in_memory_node_entry.rs` `mark_dirty`; the test
+`undone_dep_found_at_registration_finished_and_rewound_...` and the head of the cycle test.
+Java: `AbstractParallelEvaluator.java:1105-1132`, `InvalidatingNodeVisitor.java` (its `getBatch`
+sites), `NotifyingHelper.java:95-145`.
+
+**Verdict: PASS at `94787e8`.** EV-2 is closed. One new finding, EV-3, older than this fix and
+not made blocking (reasons there).
+
+## EV-2 and the items of this round
+
+| item | answer |
+|---|---|
+| the read of the dep's state | Under the dep's lock: an unstarted claim is taken and evaluated (either answer); an outcome is used; an owner is waited for through `wait_for`; none of these returns. No `check_state!` left in this arm. Lock order unchanged (the dep's lock is dropped before `wait_for` takes the wait graph's). |
+| can the "return" arm loop | No. In the state the fixer names (finished, rewound again, unowned) the dep signalled the requester at its first completion (the requester was its in-progress reverse dep; a rewind consolidates the reverse deps, so the second completion does not signal it again: `mark_dirty`, `IncrementalInMemoryNodeEntry.java:287`). The requester's next run finds the dep undone among its previously requested deps and resets from scratch with no unsignalled dep (Java's `handleUndonePreviouslyRequestedDep`, the same step Java takes when the re-enqueued node runs); the run after that requests the dep through `eval_dep`, which evaluates or waits. One extra run per rewind, as in Java. |
+| can it lose an error | Not in that state: nothing is recorded yet, the dep is evaluated again. In another state it loses the kind, see EV-3. |
+| `undone_dep`: kinds | All three. `eval_undone_dep` returns the kind of every undone view (`InCycle`, `Aborted`, `Interrupted`) from each of its three exits; `worse_undone_kind` orders interrupted, aborted, cycle; `evaluate_node` ends the node with `awaiting_deps(kind)` and sets `saw_interrupt` for an interrupt. It runs before the evaluation-wide interrupt and abort checks and agrees with them. |
+| `undone_dep`: reset | Taken (`take()`) by `evaluate_node` after every run that asks for another, cleared when a run commits (:2246). A rewound node was done, so its flag was cleared; a node left in flight is deleted before the next evaluation. One path leaves it set: a `Reset` returned with unsignalled deps (:2204-2208) ends the node `Aborted` with `restart_requested` and `undone_dep` as they were; such a node survives only if the cycle detector commits it. S4: clear both where a claim is made (`eval_dep` `NEEDS_SCHEDULING`, `take_unstarted_claim`). |
+| the cycle of a claimed dep | `b` ends `InCycle` (round 5, row (c)); `register_done_deps` records it; `top` ends `awaiting_deps(InCycle)` with `b` among its temporary deps, which is what the cycle detector reads. No reset from scratch. By reading. |
+| `enqueue_evaluation` | Once per `NEEDS_SCHEDULING` answer, at the registration, after the inconsistency note (Java :1127-1131); the two paths that take an unstarted claim no longer call it; `enqueueAfterError` when aborting. Round 5's S4 is closed. |
+| `invalidation.rs` | `GET_BATCH` with `Reason.INVALIDATION` at Java's three sites (`InvalidatingNodeVisitor.java:312`, :354, :481), before the lookup, one event per key as `NotifyingHelper` gives them; plus `REMOVE_REVERSE_DEP`, `GET_ALL_DIRECT_DEPS_FOR_INCOMPLETE_NODE` and `REMOVE`, test listener only. The dep's lock is now taken twice (doneness, then removal); the visitor runs between evaluations, fine. |
+| the stall gate | Not reviewed. Part 1 depends on it in one place: a stallable key let go without the go-ahead ends `Aborted` while the evaluation is not aborting, and only `undone_dep` then ends a node that found it undone at a registration (without it: restart, reset from scratch with an unsignalled dep, crash). The exact rule must keep an outcome of an undone kind for such a key, or this path needs a look again. Stallable keys are the two completion keys, which no rewind graph names. |
+
+## New finding
+
+- **EV-3 (S1 by rank, narrow, by reading, not reproduced; older than this fix; not blocking).
+  A rewind of a node that is not done clears its outcome.** `dirty_rewind_graph_and_reset_entry`
+  calls `refresh_snapshot` after every `mark_dirty(REWIND)`, also when that was a no-op
+  (:2348-2352), and `refresh_snapshot` clears `outcome` of any entry that is not done
+  (`in_memory_graph.rs:197-200`). A node that ended undone in this evaluation (`Aborted`,
+  `Interrupted`, `InCycle`) then has no outcome, no owner and no claim, and is not "finished and
+  dirtied again": it never signalled anybody.
+  - `eval_dep` (:1940) then panics with "node in flight from an earlier evaluation" for the next
+    requester. Input: a failing `--nokeep_going` build or an interrupt while rewinding is
+    active; `b` (rewound once) is claimed after the abort and ends `Aborted`; a second consumer
+    of the same lost output returns its `Reset` naming `b`; a function still running requests
+    `b`. Java: `markDirty(REWIND)` on a node that is not done changes nothing; the requester
+    gets "not done". Blaze: a crash instead of the build failure or the interrupt. I did not
+    check whether `Environment` still calls `eval_dep` once the evaluation aborts.
+  - `eval_undone_dep`'s new arm takes the same state for "finished and rewound" and returns no
+    kind. Under an abort or an interrupt the evaluation-wide checks end the requester
+    correctly; for `InCycle` the requester restarts and crashes in `resetEvaluationFromScratch`
+    (the crash the fixer repaired), which only a synthetic graph reaches.
+  - Same cause, a waiter that has not yet read an outcome when the rewind clears it waits for
+    the next one.
+  - Expected: clear the outcome only when `mark_dirty` dirtied a done node (`marked.is_some()`).
+  - Why not blocking: the code is older than rounds 3 to 5 and this fix does not touch it; it
+    needs a build that is already failing or interrupted, with three events in one short
+    window; unreproduced. The stall-gate review reads this file next and can re-check the
+    one-line change.
+
+### S3, S4
+
+- S3: no test where a dep found undone at a registration ends `Aborted` or `Interrupted`
+  (only the cycle).
+- S4: the comment at :3128-3129 ("Not reached: nothing dirties a node during an evaluation") is
+  out of date.
+
+## Not read
+
+The stall gate (`stall_until_go_ahead`, `StallGate`, `completions`, `stall_gate_test.rs`),
+`state.rs`, `skyfocus_support.rs`, `state_machine_test.rs`, the `environment.rs` diff beyond a
+skim (state-machine lookups), the Skyfocus additions in `evaluator.rs`, the cycle detector,
+`rewinding_evaluator_test.rs` beyond the two new tests. No test was run by me; the fixer's
+numbers are the fixer's.

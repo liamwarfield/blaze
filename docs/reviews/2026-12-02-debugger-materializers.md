@@ -543,3 +543,160 @@ Not blocking, for the wiring that follows:
   its six rows do not.
 - S4. With counting on every expression costs an instruction and nothing is folded; the
   ruling already asks for the cost to be measured.
+
+# Round 4 (debugger, at 94787e8)
+
+Date 2026-12-03. Reviewer (Fable 5.2, read-only, no Cargo). Commit `94787e8` (code `9dc69a3`),
+read with `git show 94787e8:<path>`. Binary `~/.cache/blaze/work/root-runs/blaze-94787e8`.
+
+**Verdicts.** Debugger (R3-1, K-1's table, patches 0073 and 0074): **PASS at `94787e8`**.
+Per patch:
+
+| patch | line |
+|---|---|
+| 0080 | PASS. `parse_index_or_slice` is Java's `parseSliceSuffix` (`Parser.java:812-838`: `parseExpr` for the key and for a slice's start, `parseTest` for end and step); my 12 rows (7 printed lines, 5 errors) equal on both sides. |
+| 0081 | PASS, by reading: `module.getGlobal(getName()) == this` by identity, in the frozen module or the module being executed; `callable_location` as described. The fixer's oracle rows were not run again. |
+| 0082 | **STOP** (P82-1, P82-2 below): the binary prints a second frame for every error the patch moves, and the place is computed from the syntax, not from what ran. |
+| 0083 | PASS for what it ports (`java_frame_call` in `with_call_stack` is Java's `fr.setLocation` at :715, :762, :788). S2 P83-1: a frame whose last call pushed no entry stands at the wrong place. |
+| 0084 | PASS, by reading: the first differing byte decides unless one of the two is a lead byte of 0xEE or more, then UTF-16 units; byte strings (code points up to U+00FF) never get there. |
+| 0085 | PASS, by reading, with S3 notes (below). No hook: one `Option` test per call and nothing else changes. |
+| 0086 | In the commit, not in my list: 10 lines, read, nothing found; not compared with Java. |
+
+## What I did
+
+- Probe 2 of round 3 (`probe2.py`, binary changed only), Blaze side: 71 lines, identical to
+  round 3's `oracle2.txt`. **R3-1 is closed.**
+- The ten step-count programs through `query --keep_going --max_computation_steps=1`, both
+  sides (below).
+- Rows of my own for 0080, 0082 and 0083 (`ws/q80`, `qe1`-`qe5`, `r1`-`r13`), one `query
+  --keep_going` over them per side; rows `r2`, `r7`-`r9` also on `blaze-ebfc600`.
+- Read: `debug/inspect.rs` (`call_lparen`, `frame_locals`), `parser_rd.rs`
+  `parse_index_or_slice`, `parse_test_list_tail`, `parse_type_expr`; the whole of
+  `git diff ebfc600 94787e8 -- third_party/starlark-rust`; `debug/evaluate.rs`
+  `eval_statements_in_module_with_extra`; `blaze_starlark/src/debug.rs` :40-175;
+  `blaze_starlarkdebug/src/thread_handler.rs` :550-830; `loader.rs` `LoadMap::load`;
+  `blaze_starlark/src/error.rs` `from_starlark`. Java: `Parser.java:300-320, 625-645, 800-840`,
+  `Eval.java:286-292, 690-720`, `StarlarkThread.java:255-335`.
+- All in `~/.cache/blaze/work/review-ev2-debugger-4/` (`run.sh`, `run2.sh`, `run3.sh`,
+  `probe2.py`, the transcripts). One workspace and one output base per side,
+  `--max_idle_secs=60`, `shutdown` after each series, `root-suite-5f68157` inactive at each
+  start; the four output roots are deleted.
+
+## Step counts through the flag
+
+`BUILD file computation took N steps, but --max_computation_steps=1`, p1 to p10:
+
+| | p1 | p2 | p3 | p4 | p5 | p6 | p7 | p8 | p9 | p10 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| oracle | 87 | 94 | 107 | 129 | 155 | 195 | 207 | 63 | 60 | 77 |
+| Blaze `94787e8` | 87 | 94 | 107 | 129 | 155 | 195 | 207 | 63 | 60 | 77 |
+
+Exit 3 on both sides. The special case for `Index2` that patch 0074 had in the compiler is
+gone with 0080 (the key is a tuple node now); p9 shows the count is unchanged.
+
+## Patch 0080, rows (equal on both sides)
+
+`d[1, 2]`, `d[1, 2, 3]`, `d[(1, 2)]`; `d[4, 5] = v`, `d[4, 5] += v`, `d[1, 2,3] += v`;
+`e[1, 2], e[3, 4] = 5, 6`; a comprehension variable `e[7, 8]`; `d[1, 2 if True else 3]`;
+`{...}[(0, 1), 2]`; a key over three lines. Errors, text and column: `[1, 2, 3][0, 1]` "got
+tuple for sequence index, want int" 1:16; `"abc"[0, 1]` "got tuple for string index, want int"
+1:12; `[1, 2, 3][0, 1:2]` "got tuple for start index, want int" 1:16; `[1, 2, 3][1,]`
+"Trailing comma is allowed only in parenthesized tuples." 1:17; `(1, 2)[0:1, 2]` "syntax error
+at ',': expected ]" 1:17. Type expressions keep `Index2` while `in_type_expr` is set
+(`parse_type_expr`), by reading; no type annotation was run.
+
+## Findings
+
+### S1 (patch 0082, blocking for that patch)
+
+**P82-1. Every error the patch moves prints a second frame, and a method loses "Error in
+NAME".** `sorted([1], reverse = str(1))` (the patch's own first row), a BUILD file:
+
+```
+oracle        File ".../r8/BUILD", line 1, column 26, in <toplevel>
+              Error in sorted: in call to sorted(), parameter 'reverse' got value of type 'string', want 'bool'
+94787e8       File ".../r8/BUILD", line 1, column 26, in <toplevel>
+              File ".../r8/BUILD", line 1, column 7, in sorted
+              Error in sorted: ...
+ebfc600       File ".../r8/BUILD", line 1, column 7, in <toplevel>      (one frame, the old column)
+```
+`"a b".split(len("x"), maxsplit = ...)`: oracle `Error in split: in call to split(), ...`, one
+frame; `94787e8` two frames (`column 12, in split`) and `Error: in call to split(), ...`;
+`ebfc600` one frame and `Error in split:`. Cause: `relocate` sets the last frame's location to
+the inner call (`java_call.rs`, the 0082 block), and `EvalError::from_starlark` takes the
+innermost callee for a builtin only when the error's span equals that location
+(`error.rs:481-494`); they now differ, so the callee is printed as a Starlark frame at the
+error's span, and "Error in" survives only where `call_identifier` finds a plain name. The
+patch's test reads the frame's text in the interpreter and does not see Blaze's traceback.
+Expected: one frame, as the oracle; a test at the level that prints.
+
+**P82-2. The place is the last call in the text, not the last call that ran, and for a
+positional argument it is taken after all positional arguments.**
+
+| row | oracle column | `94787e8` | `ebfc600` |
+|---|---|---|---|
+| `sorted([1], reverse = len("") and str(2))` | 26 (`len(`) | 38 (`str(`, never called) | 7 |
+| `sorted([1], reverse = 0 and str(2))` | 7 | 32 | not run (7 by the old rule) |
+| `sorted([1], reverse = str(1) if False else 0)` | 7 | 26 | not run (7 by the old rule) |
+| `exports_files(len("x"), [str(1)], licenses = None)` | 18 (`len(`) | 29 (`str(`) | not run |
+
+The second and third rows were right before the patch. Java's place is a fact of the run
+(`fr.setLocation` of each call that ran, `Eval.java:715, :762, :788`); `last_call_up_to` parses
+the call again and walks its text. The positional case is marked `PORT` in the patch notes
+without a ruling. Expected: the frame's location kept while the arguments are evaluated (the
+`java_frame_call` of patch 0083 is that value, once per argument), or the deviation declared.
+
+### S2
+
+- **P83-1 (patch 0083).** `java_frame_call` follows only calls that go through
+  `with_call_stack`. Rows, "'int' object is not callable": `x = 1` / `len("a")` / `x()`: oracle
+  2:4, Blaze 1:1; `x = 1` / `str(x)` / `x()`: oracle 2:4, Blaze 1:1; `y = [len(str(k)) for k in
+  [x]]` / `x()`: oracle 2:9 (`len(`), Blaze 2:13 (`str(`). Equal: a `def` whose last call is a
+  `def` (`r4`). `len` and `type` push no entry (the 0085 notes say so for the profiler, not for
+  this); why `str(x)` at the top level is not seen I did not find out. Before the patch these
+  rows were wrong as well (at the call itself), so no regression. Also by reading: with a
+  debugger attached Java sets the frame's location at every statement (`Eval.java:289-292`),
+  which `java_frame_call` does not follow.
+- **A1 (not a patch of this round; argument-check order, 0062).** `"abc".find(1 + len("x"),
+  len("a"), end = 1)`: oracle "in call to find(), parameter 'sub' got value of type 'int', want
+  'string'" (1:19); Blaze "find() got named argument for positional-only parameter 'end'"
+  (1:11). Java checks each positional argument as it is added, before the named ones.
+- **K-1, the `unsafe` in `bind_in_frozen_module`.** Sound by reading: None, bool, int, float,
+  string and tuples are copied onto the binding's own heap before the "already frozen" test, so
+  a kept value is one the statement read from the module's globals (the module's heap and those
+  it references), from an earlier table entry of the same kind, or from the innermost
+  function's `Globals`. The comment's claim rests on two things nothing checks:
+  `predeclared_of_file` is the `Globals` the statement was compiled against
+  (`top_frame_def_info_for_debugger().globals`), and no builtin returns a frozen value of
+  another heap. Cheap to make certain: reference the heap of the `Globals` actually used.
+
+### S3, S4
+
+- S3 (0085): when `call_stack.push` fails (stack overflow) the hook has had `BeforePush` and
+  gets no `BeforePop`, and the frame's `java_frame_call` stays `None` until the enclosing call
+  returns. Only on a failing evaluation.
+- S3 (0085): `len`, `type` and calls evaluated at compile time give the hook no event (declared
+  for `len` and `type`).
+- S3 (K-1): an int beyond 64 bits computed by the statement is refused with a text that says an
+  int is accepted (`shareable_value` falls through to "type 'int'").
+- S4 (K-1): a statement that binds two names writes the table once per name; a reader between
+  the two sees one.
+
+## K-1's table, the questions asked
+
+| question | answer |
+|---|---|
+| can a value outlive its heap | No, by reading (and see S2 above). Each entry is an `OwnedFrozenValue`: the value with a `FrozenHeapRef` to a heap made for that statement, which owns the copies and references the module's heap and its predeclared names' heap. A reader copies the reference into its own module (`frozen_into`) before it uses the value, so clearing the table while a module still holds the value is fine. |
+| who drops the table | `set_debugger` (install, replace, remove) clears it together with `MODULE_GLOBALS`; nothing else. |
+| two threads | A `RwLock` around the map; readers clone the file's list. Two statements binding one name: the later wins, as in Java. |
+| a later `load` | `LoadMap::load` is called when the `load` statement runs (`eval_load`) and reads the table then, so a binding made before the statement is seen and one made after is not: Java's `module.getGlobal` in `execLoad`. With bindings it hands out a derived module (the module's globals, then the table's names, the same frozen values, the module's extra value). Without a debugger: one lock read and a clone. The fixer's `followup` scenario shows the positive case; I did not run it again. |
+| what Java keeps longer | Java's module keeps the name for as long as the `.bzl` value lives in the server; Blaze's table ends with the command (the ruling's "per command"). A later command without a debugger that re-evaluates a BUILD file loading such a name differs. Covered by the declared deviation; noted. |
+| refusals | As ruled (rebinding a global of the module; a function, list or dict): error to the client, nothing bound, checked after the statement and before anything is kept. |
+
+## Not read
+
+`cpu_profiler.rs` and `heap_stamp.rs` (another review), `blaze_starlark/src/eval.rs` and
+`semantics.rs` (the wiring of `--max_computation_steps`, another review), `def_inline.rs`, the
+bytecode's call instructions, the conformance tests' bodies except `patch_0082`'s, the ruling's
+text in `docs/decisions.md` (taken from the task), `thread_handler.rs` outside :550-830. The
+scenarios `basic`, `review`, `followup` and `round2` were not run again. No test was run.

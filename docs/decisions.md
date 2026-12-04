@@ -1355,3 +1355,13 @@ Each entry: date, decision, why, who decided.
   an unported check of the package-pieces port), with the counts themselves equal to the
   oracle's on ten programs in both modes. New, on the path without Skymeld: R3-1 (a build
   that fails on an action conflict writes a different BEP), to the execution thread. Root.
+- 2026-12-03, 19:20. Review at `94787e8`: the evaluator, round 6, PASS (EV-2 closed;
+  open and assigned: EV-3, a rewind of a node that is not done clears its outcome, older than
+  the fix and unreproduced); the Starlark debugger, round 4, PASS (R3-1 closed, the
+  reviewer's probe identical to the oracle's; the table of debugger bindings sound; the ten
+  step counts equal on both sides through the real flag). Interpreter patches 0080, 0081,
+  0083, 0084, 0085 pass; patch 0082 (the column of a failing builtin call) is STOP: it
+  prints a second traceback frame and takes the column from the last call in the text, not
+  the last call that ran, so rows that were right at checkpoint 51 are wrong at 52; with its
+  owner ahead of everything else. The action rewinding and evaluator area and the debugger
+  are at PASS. Root.

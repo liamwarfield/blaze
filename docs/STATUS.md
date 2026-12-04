@@ -171,7 +171,7 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 | Build Event Service client | 2 (at dad60f0) | PASS |
 | Coverage | 2 (at e476a59) | PASS |
 | Query formatters, genquery, SkyQuery | 4 (at 8ecc520) | PASS |
-| Action rewinding, include scanning, `testing.analysis_test`; the evaluator's claim of unfinished deps | 5 (at ebfc600) | STOP: EV-2 (a panic when a claimed dep was taken, finished and rewound again); EV-1, IS-2, IS-3 closed |
+| Action rewinding, include scanning, `testing.analysis_test`; the evaluator's claim of unfinished deps | 6 (at 94787e8) | PASS (open: EV-3) |
 | Hash functions; `starlark_doc_extract`; `--proto:rule_classes`, Android and J2ObjC fragments, feature flags; auto output filter | 1 (at 8ecc520) | PASS |
 | WebAssembly in repository rules | 2 (at 0e909d4) | PASS |
 | Interpreter patches 0066-0069, 0075 | 3 (at a3071cd) | PASS |
@@ -187,7 +187,8 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 | Skymeld (merged analysis and execution) | 3 (at 94787e8) | PASS (open: R3-1, the BEP of a conflict on the path without Skymeld; the stall gate is with the incremental review) |
 | Server lifetimes (action cache, sandbox module, `info` order) | 1 (at 94787e8) | PASS (open: L-1 to L-3) |
 | Wiring of `--max_computation_steps` and package step counts | 1 (at 94787e8) | STOP: ST-1 (exception class name), ST-2 (`native.existing_rules()` under lazy macro expansion) |
-| Starlark debugger | 3 (at ebfc600) | STOP: R3-1 (comprehension variable scope at a call); R2-1 to R2-4 closed |
+| Starlark debugger | 4 (at 94787e8) | PASS |
+| Interpreter patches 0080-0086 | 1 (at 94787e8) | 0080, 0081, 0083, 0084, 0085 PASS; 0082 STOP: P82-1, P82-2 (a regression of traceback frames and columns); 0086 not compared |
 | Starlark step counting (interpreter patch 0074) | 1 (at ebfc600) | PASS |
 
 Open items the reviewers left as non-blocking are listed at the end of each report.
