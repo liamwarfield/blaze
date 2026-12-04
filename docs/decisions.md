@@ -2290,3 +2290,19 @@ Each entry: date, decision, why, who decided.
   oracle's), the 500,000-step limit of cquery's `format` function, the remote cluster
   without unmarked Java, the eight stale ignored tests of blaze_remote passing. Open with
   owners: D-1 (the engine), the step counts of nested loops (patch 0074), R4-3. Root.
+- 2026-12-04, 06:21. The suite run on checkpoint 56 started at 06:20:48 by its own start line
+  (label `blaze-2e043e0-daemon`), twenty minutes after its unit became active: it waited
+  behind a `cargo test -p blaze_sky_exec` of the execution thread, begun at 05:39 before the
+  unit existed, whose `rewinding_test` binary runs its cases one at a time on a lock (twelve
+  cases, each up to 900 s). It was not hung (root took thread stacks,
+  `~/.cache/blaze/work/root-runs/hang-1204/rewinding-860236.bt`: one test inside an
+  evaluation, the others queued on the lock); the thread stopped it at 06:20 on root's
+  message. For twenty minutes all nine threads' Cargo waited on the suite unit while the
+  suite waited on that one run. Rules added: a whole-crate test run of blaze_sky_exec is
+  not started while a suite is due (rewinding tests by name only); a run expected to take
+  more than ten minutes is announced to root first. Root's message carried the time
+  "06:20" written before reading the clock (it was 06:17): the time in a record comes from
+  `date`. Disk: 105 GB free at 06:15, below the keeper's line; root deleted three tree
+  copies of 2026-11-18 that nothing refers to (`~/.cache/blaze/work/w4a-wt`,
+  `blaze-probe`, `workerd-blaze-contents`; the user allowed deleting old runs on
+  2026-12-03): 116 GB free. `scripts/clean-target` follows when the suite has ended. Root.
