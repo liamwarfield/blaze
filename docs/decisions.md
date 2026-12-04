@@ -2271,3 +2271,22 @@ Each entry: date, decision, why, who decided.
   process: this path gets no further checkpoint without a review of the diff first (a
   reviewer reads the engine change before the snapshot, not after), and its owner's fix
   must enumerate every place that reads a dependency's state after the request. Root.
+- 2026-12-04, 06:13. The engine's two-core repeat check ended at 200 of 200 clean; the suite
+  unit for checkpoint 56 became active at 06:00:47. While it runs (no Cargo, no servers),
+  written and not yet compiled or re-checked: the transition interrupt across
+  blaze_build_config and the analysis crates; the unchecked exceptions of Starlark
+  evaluation (`guard_unchecked`: a panic named as a Java Error or unchecked exception
+  becomes `Starlark$UncheckedEvalError`/`UncheckedEvalException` and reaches the crash
+  path); the json nesting limit. On nesting limits, measured on the oracle by two threads:
+  Java has no depth constant anywhere; `proto.encode_text` overflows the stack and crashes
+  the server (exit 37) from about 1,150 to 1,450 deep, not monotonically; json catches the
+  same overflow and reports "nesting depth limit exceeded" (exit 7), the oracle encoding
+  1,000, 1,100 and 1,125 deep where Blaze's fixed limit of 1,000 failed. Ruling, replacing
+  the one of 05:40 for proto: both use one helper (`blaze_util::java_stack`): the thread's
+  real stack with the guard zone, and a budget of Java's 1 MiB thread stack below the
+  entry, so Blaze fails at depths of the oracle's order and before memory does. Since
+  checkpoint 56 also: the test-only `@_builtins` loader is retired (blaze_build_config at 4
+  sites), `cquery`/`aquery` write the aquery dump (four files byte-identical to the
+  oracle's), the 500,000-step limit of cquery's `format` function, the remote cluster
+  without unmarked Java, the eight stale ignored tests of blaze_remote passing. Open with
+  owners: D-1 (the engine), the step counts of nested loops (patch 0074), R4-3. Root.
