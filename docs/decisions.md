@@ -1988,3 +1988,22 @@ Each entry: date, decision, why, who decided.
   response file, which was in the checkpoint though its report never came. The checkpoint
   script now carries every `*-response*.md` (two response files with a suffix were left
   out of checkpoint 55). Root.
+- 2026-12-04, 03:47. Review of ports of checkpoint 55 (docs/reviews/2026-12-04-ports-55.md).
+  PASS: the remote output service (the implementer's 8 steps and 29 of the reviewer's own
+  equal to the oracle; open F1.1, an empty BatchStat the oracle sends after a failed build,
+  to the engine's owner; F1.2, an exit code recovered from a message prefix, to the remote
+  thread) and the utilities (Semaphore, rate limiter, the formatter with 80 rows from the
+  oracle's JDK, the CPU-bound permit without a leak; open F4.1, F4.2). STOP: interrupts, on
+  F2.1 (S1): an interrupt during Starlark evaluation is not honoured: SIGINT during a long
+  loop in a rule or a `.bzl` load, the oracle exits 8 at once, Blaze did not return in four
+  of four cases and one server grew to the reviewer's 6 GiB limit. Java checks the interrupt
+  per statement and per loop iteration in the interpreter; Blaze's interpreter does not. To
+  the patch owner ahead of everything of its own; whether earlier checkpoints had it is
+  asked. The interrupt-status clear itself holds in eight cases. STOP: blaze_vfs, on F3.1:
+  the nine line numbers of the native tree deletion are one too low (the compiler reports
+  the last line of a two-line macro call; the oracle's library holds the true ones), to the
+  sweep thread; the eleven of the native error prefix are right and a 22-case probe is
+  equal. Outside the items, old: O-1, the symlink-forest error names another exception
+  class and file than the oracle since checkpoint 39, to the server thread. The checkpoint
+  job now carries `scripts/remote` and `scripts/java-param-types` (three probe tools of the
+  remote thread were left out of checkpoint 55). Root.
