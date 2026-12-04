@@ -8,9 +8,11 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 - `main`: **checkpoint 56 (`2e043e0`**, code `5350d39`; builds from a clean snapshot worktree,
   pushed, binary `~/.cache/blaze/work/root-runs/blaze-2e043e0`, sha256 d7636a9d…, reuse-check
   ok on five scenarios; 198 `unported!(` and 143 `unimplemented!(` at the commit). It has the
-  fixes of the two engine races that broke checkpoint 55 in server mode. Its server-mode
-  suite run and the referee guard are scheduled (driver unit `root-suites-driver`, log
-  `suites-driver-1204b.log`); reviews at this commit are starting.
+  fixes of the two engine races that broke checkpoint 55 in server mode, but its review
+  found a third crash of the same family (D-1: a throw without `-k` while a deferred
+  dependency finishes elsewhere; 7 of 30 probe runs). Not a candidate for acceptance. Its
+  server-mode suite run and the referee guard are scheduled (driver unit
+  `root-suites-driver`, log `suites-driver-1204b.log`).
 - Before it: checkpoint 55 (`8a38014`, code `e171f9d`; builds from a clean snapshot worktree,
   pushed, binary `~/.cache/blaze/work/root-runs/blaze-8a38014`, sha256 fbe92cfc…). Its reuse
   check FAILED on one of five scenarios (`failing-build`: 15 targets configured on the fourth
@@ -260,7 +262,7 @@ exact but last.
 | Remote output service; Semaphore, rate limiter, `java.util.Formatter`, CPU-bound semaphore | 1 (at 8a38014) | PASS (open: F1.1, F1.2, F4.1, F4.2) |
 | Interrupts (status after an interrupted evaluation; during Starlark evaluation); SIGQUIT dump | 2 (at 2e043e0) | STOP on new cases: I1-1 (a cancelled evaluation printed as a Starlark error in four more places), I1-2 (SIGINT during a cquery `format` function crashes the server; its step limit is not ported); F2.1 as reported is fixed |
 | Native error prefix, native tree deletion, `WindowsOsPathPolicy` | 2 (at 2e043e0) | PASS |
-| Dependency resolution on the state-machine driver | 1 (at 2a0c6b0) | STOP: P1-1 (a lookup that is pending in Java is done in Blaze: a second error block); open P1-2 |
+| Dependency resolution on the state-machine driver; the engine's deferring lookup | 2 (at 2e043e0) | STOP: D-1 (a throw without `-k` while a deferred dependency finishes on another thread crashes the server: 7 of 30 runs of the reviewer's probe); P1-1 and P1-2 fixed |
 | Command profilers (cpu, wall); `OutputArtifactConflictTest` port; Java charsets for `info`; `StarlarkRuleContextTest` and `StarlarkRuleImplementationFunctionsTest` ports | 1 (at 2a0c6b0) | PASS (F4-1 blocks the commit that deletes a placeholder of `TestActionBuilderTest`; F4-2: the second class is 25 of 153 cases) |
 | Audit of `PORT: skipped` comments; the default profile's task names | 3 (at 2e043e0) | STOP on R4-3 (on a later command three task names are missing); a first command has 901 of the oracle's 906, the five being the declared ones |
 | Skyfocus | 3 (at 2e043e0) | PASS (open S2: the re2 graph differs by one kept rdep) |

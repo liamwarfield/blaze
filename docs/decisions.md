@@ -2254,3 +2254,20 @@ Each entry: date, decision, why, who decided.
   oracle stays at 0.43 GiB (the interpreter frees no garbage during an evaluation; a design
   note asked of the patch owner); the re2 Skyfocus graph differs by one kept rdep. All
   assigned ahead of the owners' sites. Root.
+- 2026-12-04, 05:48. **The deferring lookup at checkpoint 56: STOP**
+  (docs/reviews/2026-12-04-deferring-lookup.md, high effort). P1-1 and P1-2 are fixed (10 of
+  10 and 27 of 27 runs as the oracle), the two races of checkpoint 55 are closed where
+  described, registration is Java's, the seven caller loops have the right shape, dep groups
+  of 484 configured targets equal the oracle's. But a third crash of the same family is in
+  the commit, D-1 (S1): a function that throws without `--keep_going` while a dependency it
+  deferred finishes on another thread kills the server (exit 37): the removal of undone
+  deps reads doneness at that moment where Java drops what was missing at the request. The
+  reviewer's probe crashes `blaze-2e043e0` in 7 of 30 runs unpinned and 7 of 52 on two
+  cores; checkpoint 54 in 0 of 15; the oracle 0 of 5. Its load test of three suite targets
+  passed 131 of 131 functions in three rounds, so the suite may not show it. To the
+  engine's owner ahead of everything, with D-2 and D-3 (masked claim leaks). Checkpoint 56
+  is therefore not a candidate either: three checkpoints in a row have carried a crash in
+  the engine's deferring path that its own tests did not see. Root's conclusion for the
+  process: this path gets no further checkpoint without a review of the diff first (a
+  reviewer reads the engine change before the snapshot, not after), and its owner's fix
+  must enumerate every place that reads a dependency's state after the request. Root.
