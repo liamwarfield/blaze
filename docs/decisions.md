@@ -1311,3 +1311,13 @@ Each entry: date, decision, why, who decided.
   2c958e4f…), reuse-check ok including the `exec-reload` scenario, pushed. Re-reviews start
   on it. The stall gate's release in this commit is still the timed one (being replaced).
   Root.
+- 2026-12-03, 19:07. The incremental thread reports S1-D and S1-E closed by the
+  analysis thread's edit, which it checked on every access path of a merged target (in
+  checkpoint 52); a reuse-check scenario `merged-target` (the binary without the fix crashes
+  the server at its second and fourth command; the fixed one equals the oracle); a debug
+  check that panics when a freed .bzl module heap is used; Java's deferred graph reset for
+  `--notrack_incremental_state` (one more suite function passes); the holder table in its
+  response file. With the fail-safe off two of the six waiting suite functions already pass.
+  Next for it: lifting the fail-safe with fuzz evidence, then Java's clearing of the analysis
+  cache after analysis in server mode. A harness defect noted for the next harness batch:
+  `run --test-filter` finds no tests for targets that pass `args`. Root.
