@@ -214,6 +214,8 @@ exact but last.
 | Interpreter patches 0086-0093 (call order, UTF-16 flag, callable lookup) | 1 (at 2a0c6b0) | STOP: O89-1 (a call of an attribute field is accepted), O89-2 (an unassigned local's error comes first) |
 | `print()` of an unfrozen `Args`; `ctx.created_actions()` | 1 (at 2a0c6b0) | `Args` PASS; `created_actions()` STOP: CA-1 (`map_each` results unmapped under `--experimental_output_paths=strip`) |
 | Starlark step counting (interpreter patch 0074) | 1 (at ebfc600) | PASS |
+| Dependency resolution on the state-machine driver | 1 (at 2a0c6b0) | STOP: P1-1 (a lookup that is pending in Java is done in Blaze: a second error block); open P1-2 |
+| Skyfocus | 1 (at 2a0c6b0) | STOP: P2-1 (after a frontier violation only the first build is refused) |
 
 Open items the reviewers left as non-blocking are listed at the end of each report.
 

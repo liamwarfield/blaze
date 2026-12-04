@@ -1616,3 +1616,21 @@ Each entry: date, decision, why, who decided.
   ahead of its sites; STOP for `ctx.created_actions()` on CA-1 (`map_each` results unmapped
   under `--experimental_output_paths=strip`), to the analysis thread ahead of its sites, with
   CA-2 (`by_file` order). Root.
+- 2026-12-03, 23:33. First review of dependency resolution on the state-machine driver and of
+  Skyfocus at `2a0c6b0` (docs/reviews/2026-12-03-depres-skyfocus.md): both STOP, one
+  blocking finding each. P1-1: the driver treats every looked-up value as done, so where Java
+  throws with a lookup pending Blaze prints a second error block (two failing attribute
+  transitions: one traceback on the oracle, two on Blaze, 5 of 5 runs each); the same cause
+  gives the differing dep groups and 8 of the 9 ignored `StateMachineTest` cases. This is the
+  "doneness" class, which root had filed an hour earlier as text for the end: withdrawn, a
+  STOP stands and the class is missing behaviour of the port (a pending lookup), not wording.
+  To the configuration thread ahead of its sites; a change inside the evaluator needs a
+  design to root first. P1-2 (two dependencies' own errors in one build without `-k`, 7 of 27
+  runs; also at checkpoint 53) with it. P2-1: after a Skyfocus frontier violation the oracle
+  refuses until `clean`, Blaze refuses once and then builds on an empty graph while its state
+  says "focused"; to the query thread ahead of its sites, with P2-2 to P2-4. Outside the
+  review's scope and to the incremental thread: checkpoint 54 re-analyses 75 packages on the
+  third command of a failing-build sequence where the oracle and checkpoint 53 do not. What
+  holds: producers state by state as Java, 497 of 510 analysis nodes with identical dep
+  groups and the other 13 with the same keys, incremental builds equal in 8 of 8 steps; the
+  focus algorithm and 22 of 23 Skyfocus steps. Root.
