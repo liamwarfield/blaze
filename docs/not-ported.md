@@ -1,0 +1,34 @@
+# Not ported, by ruling
+
+Code of Bazel 9.3.2 that Blaze does not port because it only makes sense on a JVM, on another
+operating system or inside Google (the user's ruling of 2026-12-03, docs/decisions.md). This file
+is the whole list: a site leaves `unported!` for one of these behaviours only by a row here, and
+a row gets here only by root's ruling on a thread's proposal
+(`~/.cache/blaze/work/<thread>/not-applicable.tsv`). Reviewers check the list against the code:
+a site marked `// PORT: not applicable, <date>` without a row is a finding.
+
+## What Blaze does at such a site
+
+- **A flag whose only effect is a report about the JVM** (a line of output, a file): the flag is
+  accepted, the report is left out, and one WARNING names the flag and says why
+  (`<flag> has no effect in Blaze: <reason>`). The command goes on. A build does not fail for a
+  diagnostic it cannot give.
+- **A flag that would change what the command does** and cannot be honoured: an ERROR naming the
+  flag, and the command fails as Bazel fails for an option error (exit code 2).
+- **A flag Bazel itself reads only to start or tune the JVM** (no effect visible in a command's
+  output): accepted and ignored, without a message.
+- **A failure Bazel's own code already reports** (a library refusing an operation): Bazel's
+  message through Bazel's path, as the first row below.
+
+## Rows
+
+| Ruled | Bazel (class, flag) | Why | Blaze does | Site |
+| --- | --- | --- | --- | --- |
+| 2026-12-03 | `CommandProfilerModule`, `--experimental_command_profile=alloc` and `=lock` | async-profiler's allocation and monitor events exist only in a JVM; the bundled library refuses them in another process | Bazel's own failure path: the error event `Starting JFR alloc profile failed: java.lang.IllegalStateException: <the library's message>`, no profile, the command goes on. `cpu` and `wall` are ported | `crates/blaze_runtime/src/command_profiler_module.rs` |
+| 2026-12-04 | `SkyframeExecutor.runSkyfocus` / `getHeapSize`, `--experimental_skyfocus_dump_post_gc_stats` | it runs `System.gc()` and reports the JVM heap before and after focusing | the flag is accepted; the `Heap` line is left out; one WARNING: `--experimental_skyfocus_dump_post_gc_stats has no effect in Blaze: it reports the JVM heap after a garbage collection`. The node and action-cache metric lines stay | `crates/blaze_sky_top/src/skyfocus.rs` (`get_heap_size`) |
+
+## The suite functions that go with this list
+
+Twenty functions of Bazel's integration suite test such code and are counted apart
+(`NOT_APPLICABLE` in `scripts/upstream-tests/categories.py`, each with its reason; audit in
+docs/reviews/2026-12-04-audit-harness-c.md).

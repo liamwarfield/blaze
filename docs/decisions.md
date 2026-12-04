@@ -1757,3 +1757,15 @@ Each entry: date, decision, why, who decided.
   extensions; Java's re-evaluated `SingleExtensionValue` compares unequal, Blaze's equal),
   to Server 2; the "75 packages" sequence is not a regression (a reuse-check scenario
   `failing-build` now covers it). Root.
+- 2026-12-04, 00:55. `docs/not-ported.md` begun: the list of what is not ported by ruling, with
+  what Blaze does at such a site (a JVM report flag: accepted, the report left out, one
+  WARNING naming the flag; a flag that would change the command and cannot be honoured: an
+  option error; a JVM start or tuning flag with no visible effect: accepted and ignored;
+  Bazel's own failure path where it has one). First rows: the alloc and lock command
+  profilers (as ported), and `--experimental_skyfocus_dump_post_gc_stats` (the query thread
+  proposed an error; root ruled a warning, since a build should not fail for a diagnostic it
+  cannot give). The query thread reports P2-1 fixed (a refused build now hands the kept graph
+  back unchanged; the reviewer's sequence is a test with the oracle's records, 31 passed),
+  P2-2 and P2-3 answered with evidence for the re-check, and blaze_query_engine's sites at
+  zero (2 `unported!` and 18 `unimplemented!` ported; 56 tests pass). The analysis thread
+  reports CA-1 and CA-2 fixed (8 of 8 cases byte-equal). Re-checks at checkpoint 55. Root.
