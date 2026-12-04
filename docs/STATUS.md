@@ -106,6 +106,7 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
   | `2a0c6b0` (checkpoint 54) | `blaze-2a0c6b0` | 173 | 2,748 (4 gained and 0 lost against checkpoint 51) |
 
   | `8a38014` (checkpoint 55), server mode, harness of batch C | `blaze-8a38014-daemon` | 193 of 212 counted | **2,828 of 2,871 counted: a regression** (a crash from the engine's new deferring lookup on configured targets of toolchain repositories, 19 logs; 23 lost and 16 absent against checkpoint 54; assigned) |
+  | `2e043e0` (checkpoint 56), server mode, harness of batch C | `blaze-2e043e0-daemon` | 210 of 212 counted | **2,867 of 2,871 counted** (the 4 lost are ruling D16's; 0 lost and 2 gained against checkpoint 54; the regression of 55 is gone) |
 
   With the 20 JVM-bound functions out of the denominator (the user's ruling; harness batch C,
   audited, installed 2026-12-04; recounts of the two labels above, not runs under the new

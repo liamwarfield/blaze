@@ -245,6 +245,24 @@
 >   fails in the full run ("Full thread dump" not found in `server/jvm.out`); assigned to the
 >   server thread. No other porting defect is among the 25.
 >
+> **Checkpoint 56 in server mode** (`blaze-2e043e0-daemon`, binary of `2e043e0`, sha256
+> d7636a9d…, 2026-12-04 06:20:48 to 07:07:43, 2,814 s, harness of batch C, against
+> `oracle-9.3.2-v2.json`; `compare check` met: C2, C3 and NA ok; agents' slice `high +0`,
+> `oom_kill +0`; 20,978 `max` events in the subtree's other units, six other units in the jobs
+> slice at the start): **210 of 212 counted targets, 2,867 of 2,871 counted functions** (4
+> lost, 0 absent, 1 new; 1 target and 20 functions not applicable). The four lost are the
+> four of ruling D16 (`remote_execution_tls_test` and `remote_execution_mtls_test`, two
+> functions each: X.509 v1 chains). New against the baseline:
+> `ui_test#test_version_nobuild_announce_rc` (the oracle's own run fails it; next harness
+> batch). Against `blaze-2a0c6b0-daemon` (checkpoint 54): 0 lost, 2 gained
+> (`client_test#test_sigquit` and the `ui_test` function). The regression of checkpoint 55 is
+> gone: no log holds the `IllegalStateException` of `evaluator.rs`; the one log with a panic is
+> `dump_test` (`blaze_runtime/src/commands/dump.rs:152`, the JVM memory functions, which are
+> on the not-applicable list). Every partly listed target was checked per shard (condition
+> K4): each failing shard holds a failing listed function. Not a clean bill for the engine:
+> the review of the deferring lookup at this commit is a STOP (D-1: a crash in 7 of 30 runs
+> of the reviewer's probe), which this suite does not reach.
+>
 > **Checkpoint 55 in server mode: a regression** (`blaze-8a38014-daemon`, binary of `8a38014`,
 > 2026-12-04 02:34 to 03:19, the first full run under the harness of batch C; `compare check`
 > met: C2, C3 and NA ok; no memory event): **193 of 212 counted targets, 2,828 of 2,871 counted

@@ -2390,3 +2390,11 @@ Each entry: date, decision, why, who decided.
   honest `unported!` until blaze_packages' rule sets are public (hand-off to come); native
   aspects named from .bzl need a Starlark value Blaze lacks (hand-off to the analysis
   thread to come). Root.
+- 2026-12-04, 07:08. The suite on checkpoint 56 in server mode (`blaze-2e043e0-daemon`,
+  06:20:48 to 07:07:43; `compare check` C2, C3, NA ok): **210 of 212 counted targets, 2,867
+  of 2,871 counted functions**. The four lost are ruling D16's (X.509 v1 chains). Against
+  checkpoint 54: 0 lost, 2 gained. The regression of checkpoint 55 (2,828) is gone; the one
+  panic in the logs is `dump_test`'s JVM memory functions (not applicable). K4 checked per
+  shard. The STOP on D-1 stands beside this: the suite does not reach that race. The
+  referee guard on brotli, re2 and workerd started after it (unit `root-guard-2e043e0`);
+  Cargo is free again. Root.
