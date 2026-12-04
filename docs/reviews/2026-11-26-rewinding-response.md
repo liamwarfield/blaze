@@ -225,3 +225,91 @@ RewindingTest. Neither is in checkpoint 50; both are in the next checkpoint.
   Four other InMemoryGraphImpl markers in the file were off by a few lines and are corrected
   (`get` 150, `createIfAbsentBatch` 201, `getBatchMap` 180, `parallelForEach` 266);
   `scripts/java-ref-lines check` is clean for the file.
+- **Results** (working tree on 9266a37/ddadacc9 with uncommitted work, 2026-12-03):
+  - With the fix, the three tests pass: 90 runs in 0.04 s.
+  - Negative control: with the two `take_unstarted_claim` calls of the steal disabled, which
+    is the behaviour before the fix, the self-wait and cross-wait tests fail at the 30-second
+    timeout ("no result after 30s (hang)"), and the race test passes. The file was restored
+    byte-identical afterwards.
+  - All blaze_skyframe tests: 467 passed, 0 failed, 133 ignored.
+
+# Round 5 (answers "# Round 5 (at ebfc600)", STOP on EV-2)
+
+## EV-2: `eval_undone_dep` no longer acts on an out-of-date answer
+
+- **Finding (correct, reproduced).** The new test below hits it exactly: with the old arm put
+  back, the registering thread panics with "node in flight from an earlier evaluation: b"
+  (`b` is NEEDS_REBUILDING, with no owner and no outcome).
+- **Fix, the reviewer's.** `eval_undone_dep` (evaluator.rs) has two arms:
+  - **Claim still unstarted.** Taken and evaluated, for a NEEDS_SCHEDULING or an
+    ALREADY_EVALUATING answer alike. The second covers another registration's claim.
+  - **No claim to take.** The thread looks at the dep's state now, not at the answer:
+    - an outcome: nothing to wait for;
+    - an owner: the dep is being evaluated, and the thread waits for it like any requester
+      (`wait_for`, which sees the owner's stack);
+    - neither: the dep finished and was dirtied again since the answer, and nothing evaluates it.
+      The thread returns. The requester has `restart_requested`, and its next run requests the
+      dep anew through `eval_dep`, which registers it again.
+  - The `check_state!` is gone from this arm. The same check stays in `eval_dep`, where the state
+    is read under the lock that answered.
+- **Why this is enough.** The dep signalled the requester when it finished (the requester was
+  registered as its reverse dep at the answer), so the requester's restart sees every signal it
+  needs. Java enqueues the dep at the registration and consults nothing later
+  (AbstractParallelEvaluator.java:1127-1131).
+
+## Found by the new cycle test: an undone dep that ends undone does not restart the node
+
+- **What happened.** `claimed_dep_that_depends_on_its_claimer_is_in_cycle` crashed in
+  `IncrementalInMemoryNodeEntry.resetEvaluationFromScratch` with
+  `IllegalStateException: ... state=REBUILDING, signaledDeps=1`.
+  1. `b` got InCycle, as row (c) of the review says.
+  2. `register_done_deps` still set `restart_requested`.
+  3. `top`'s next run found `b` undone among its previously requested deps.
+     `handle_undone_previously_requested_dep` then reset `top` from scratch while `b` had never
+     signalled it.
+- **Cause.** The restart assumes every undone dep signals the node when it ends. A dep that ends
+  in a cycle, aborted or interrupted never signals.
+- **Fix.**
+  - `eval_undone_dep` returns how the dep ended when it ended undone.
+  - `register_done_deps` records the most severe kind (interrupted, then aborted, then cycle) in
+    `NodeState.undone_dep` (Blaze-only, PORT note).
+  - `evaluate_node` then ends the node with `DoneEntry::awaiting_deps(kind)` instead of running
+    it again. This is what a node whose requested dep ended undone does (`resolve`: "a dep that
+    is not done after it was requested never will be").
+  - Aborted and interrupted runs were already caught by `evaluate_node`'s abort and interrupt
+    checks; the cycle was not.
+- **Result.** `top` ends in the cycle, and the end-of-evaluation cycle detector reports
+  `top -> b -> top`.
+
+## S4: `progress().enqueueing` at the registration
+
+`register_done_deps` now calls `enqueue_evaluation` for a NEEDS_SCHEDULING dep right after the
+inconsistency note, as Java does (AbstractParallelEvaluator.java:1127-1131). When the run is
+aborting this is `enqueueAfterError`. The paths that take an unstarted claim no longer enqueue it
+a second time.
+
+## Tests
+
+The tests are in `crates/blaze_skyframe/src/tests/rewinding_evaluator_test.rs`. Each runs 30 times,
+each run on its own thread with a 30-second timeout.
+
+- `undone_dep_found_at_registration_finished_and_rewound_before_the_registering_thread_reaches_it`
+  (the reviewer's input):
+  1. The registering thread stays in `a`.
+  2. Root `c`, on a second thread, takes `b`'s claim, finishes `b`, and rewinds it again.
+  3. `c` then waits until `top` runs a second time, so nothing requests `b` until the registering
+     thread has passed it.
+  4. Expected: `top` = `aVal+bVal`, `c` = `c(bVal)`.
+- `claimed_dep_that_depends_on_its_claimer_is_in_cycle` (row (c)): `top` claims `a` and `b`, and
+  `b` requests `top`. Expected:
+  - `top` fails with a cycle whose cycle list holds `top` and `b`;
+  - no exception;
+  - `b`'s function runs once in that evaluation (no second evaluation);
+  - no hang.
+
+Results, on the working tree on top of ebfc600:
+
+- The two new tests and the three EV-1 tests pass.
+- All of blaze_skyframe: 469 passed, 0 failed, 133 ignored.
+- Negative control: with the old `check_state!` put back, the EV-2 test panics as described above.
+  The file was restored byte-identical afterwards.

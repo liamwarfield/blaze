@@ -448,3 +448,242 @@ Proposal: remove the fail-safe (`remote_fail_safe_enabled`, the `kept.remote` / 
 disk cache and remote execution, as Java does; the per-command discard with a cache, the cause of
 the remaining memory growth of the D7 soak (8.6 MB per round with a cache, 0.2 MB without), goes.
 Group 8's panic belongs to the repeated-id path of the Skymeld port, with or without the fail-safe.
+
+# Heap ownership after D7
+
+Root asked for this on 2026-12-03, after the server-mode crash of checkpoints 49-50 (stage 5
+removed the `@_builtins` keep-alive while two memos that outlive a command still held builtins
+functions). It lists every place that stores a frozen Starlark value beyond the evaluation that
+made it: Skyframe values, memos and caches of any lifetime, arena slots, statics and
+thread-locals. For each one it says what owns the heap and for how long, measured against the
+holder's own lifetime. Tree: ebfc600 plus the uncommitted work listed at the end.
+
+## How the list was made
+
+- `scripts/incremental/heap-holders run --paths` (new). It is a type-containment scan over
+  `crates/*/src`, tests excluded:
+  - The seeds are the starlark-rust handles (`FrozenValue`, `OwnedFrozenValue`,
+    `FrozenHeapRef`, `FrozenModule`, `FrozenRef`, `OwnedFrozenRef`, `FrozenStringValue`,
+    `FrozenValueTyped`) and Blaze's `StarlarkCallable`.
+  - A struct or enum is marked when its body names a marked type, repeated until nothing
+    changes. A name is looked up in the using crate first.
+  - The output is three lists: the marked value types of Skyframe keys (`type Value = T`), the
+    build-arena slots, and the statics and thread-locals.
+  - It over-approximates. Generic names merged within a crate (`Entry`, `Value`) produce false
+    chains; those were checked by hand and are left out below.
+- Every `OwnedFrozenValue::new`, `owned_frozen_value`, `unchecked_frozen_value`,
+  `StarlarkCallable::new` and `FrozenHeapRef::default()` site, read by hand.
+- For each marked Skyframe value type: its `values_equal`. Change pruning is the only place
+  where the evaluator reads an old value against a new one.
+  - None of the types below compares frozen values. All of them except
+    `PackageDeclarationsValue` keep the default "never equal".
+  - `PackageDeclarationsValue` compares the declarations' data, not `module_heaps`.
+  - `StarlarkCallable`'s own `==` is Starlark equality and reads both values. It now checks
+    both handles first (below).
+
+Two kinds of ownership appear in the table:
+- **self**: the holder holds a reference to the heap, through an `OwnedFrozenValue` with the
+  right owner, a `FrozenModule` or a `FrozenHeapRef`. The heap lives at least as long as the
+  holder.
+- **dep**: the holder keeps owner-less handles (`StarlarkCallable`, bare `FrozenValue`). A
+  Skyframe dependency of the holder owns the heap. The heap lives as long as that dependency's
+  value. Skyframe replaces a dependency's value only after invalidating the holder, so the
+  handle is valid while the holder is clean. A dirty holder's last value can point into a
+  freed heap; it is safe only as long as nothing reads a dirty value (see "Open" below).
+
+## Skyframe values
+
+| Value (file) | Frozen data held | Owner of the heap (field) | Owner's lifetime against the holder |
+| --- | --- | --- | --- |
+| `BzlLoadValue` (blaze_sky_loading/src/bzl_load.rs:230) | the module and everything reachable from it | self: `module: FrozenModule`; the builtins heaps its globals reach: `builtins_heaps: Vec<FrozenHeapRef>` | same object |
+| `StarlarkBuiltinsValue` (starlark_builtins.rs:163) | the injected builtins environment | self: each `EnvEntry.value: OwnedFrozenValue` (blaze_packages/src/builtins/env.rs:251), owned by its module's heap (`value.owner()`, env.rs:363, starlark_builtins.rs:285); also `KeepAlive` below | same object |
+| `PackageValue`, `PackageDeclarationsValue`, `PackagePieceValueForBuildFile`, `PackagePieceValueForMacro`, `NonFinalizerPackagePiecesValue`, `MacroInstanceValue`, `GenQueryScopeValue` (package_function.rs:102, package_pieces.rs) | targets → `Rule` → `RuleClass` (rule implementation, `initializer`, `subrules`, `starlark_parent`), `Attribute` (`TransitionFactory`, `AspectsList`, `StarlarkComputedDefaultTemplate`, implicit-outputs callbacks), `MacroClass` (implementation): all `StarlarkCallable` | self: `PackageDeclarations::module_heaps: RwLock<Vec<FrozenHeapRef>>` (blaze_packages/src/package/package.rs:244). Filled by package_function from the load map, the prelude and `StarlarkBuiltinsValue::heaps()`. Each module's heap references the heaps of its own loads. Every target holds its `Arc<PackageDeclarations>` | same object (a `Rule` or `MacroInstance` taken out of the package carries the declarations with it) |
+| `ConfiguredTargetValue` (blaze_analysis/src/configured_target_key.rs:215) | providers (`ProviderInstance::Info/Legacy(OwnedFrozenValue)`, provider_map.rs:39), `default_info: OnceLock<OwnedFrozenValue>`, actions: `map_each` and `StarlarkObject` command-line items, `StarlarkActionResourceSetBuilder.fn_`, map action templates (`FrozenModule`) | self: each `OwnedFrozenValue`'s owner is the analysis module's frozen heap (`FrozenAnalysisKeepAlive::get_owned`) or a native info's own heap (`freeze_native_info`). The analysis heap adds the package's `module_heaps` (starlark_rule_configured_target_util.rs, `module.frozen_heap().add_reference`) and the heaps of the depsets it reads (`depset_value` → `access_owned_frozen_value`) | same object |
+| `AspectValue` (blaze_analysis/src/aspect_value.rs:24), `TopLevelAspectsValue`, `BuildDriverValue` (via `TopLevelSkyValue`) | the configured aspect's providers and actions (as above). `aspect: Aspect` → `Arc<AspectDefinition>`: `subrules`, the propagation predicate, the edges suppliers, all `StarlarkCallable` | providers: self (the aspect's analysis heap also references the aspect's module: `StarlarkAspectFactory.owner`, starlark_aspect_factory.rs:51). Definition: dep, the `BzlLoadValue` of the aspect's .bzl, which `AspectFunction` requests (`load_starlark_aspect`, `bzl_load_key_for_starlark_aspect`). When the aspect returned providers, the analysis heap above also keeps it | while the holder is clean |
+| `LoadAspectsValue` (aspect_key_creator.rs:680) | the top-level `--aspects` as `Aspect`s (as above) | dep: the `BzlLoadValue`s it requests; also `KeptBzlHeaps` (arena, below; `keep_bzl_heap_alive`, load_aspects_function.rs:130) | the arena outlives the graph |
+| `CqueryTransitionResolverValue` (blaze_sky_analysis/src/cquery_transition_resolver.rs:44) | `PrerequisiteMap` → `DependencyKind` → `Arc<Attribute>` (transition factories, computed-default templates: `StarlarkCallable`) | dep: the `PackageValue` of the target (its `module_heaps`) | while the holder is clean |
+| `RepoDefinitionValue` (blaze_repo_rules/src/repository/repo_definition.rs:237) | `repo_rule: Arc<RepoRule>`: `impl_: OwnedFrozenValue` with an **empty** owner (repository_module.rs:359; a real owner would make the defining module's heap own itself through `RepoRuleData`) | self: `RepoDefinition::owned_heaps: Vec<FrozenHeapRef>` (repo_definition.rs:51): the module the rule was looked up in plus the builtins heaps (`BzlLoadValue::get_owned_heaps`). That module's heap references the defining module through its loads | same object |
+| `RepoFileValue` (blaze_sky_loading/src/repo_file.rs:97) | `package_args_map: Option<OwnedFrozenValue>` | self: the REPO.bazel module's heap (`module.owned_extra_value()`, repo_file.rs:323) | same object |
+| module extension evaluation (`RunnableExtension`, runnable_extension.rs:267) | `Arc<ModuleExtension>`: `implementation: OwnedFrozenValue` (module_extension.rs:23) | self: `value.map(...)` of the module global (repository_module.rs:489) keeps the defining module's heap | lives for the evaluation; the extension's value holds only data |
+
+Value types that hold no frozen value (`BuildOptions` among them: a Starlark option holds a
+`repr` string, not a value) are not listed. The scan marks none of them once enum variant names
+are excluded.
+
+## Arena slots (blaze_util::build_arena)
+
+The arena is released only when no evaluator exists (every `SkyframeExecutor` and
+`BzlLoadFunction` holds a lease), and only by the server after a command. `PER_COMMAND` slots
+are emptied at `end_command`, which the dispatcher calls after every command
+(blaze_runtime/src/dispatcher.rs), while the command's evaluations and graph are still alive.
+
+| Slot (file) | Frozen data | Owner of the heap | Owner's lifetime against the slot |
+| --- | --- | --- | --- |
+| `KeepAlive` (bzl_load.rs:799) | the `FrozenModule` of every `@_builtins` module | self | the arena's life. This is the stage-5 point: builtins handles in the graph and in native rule classes rely on it |
+| `KeptBzlHeaps` (bzl_load.rs:815) | heaps of the modules of top-level `--aspects` | self | the arena's life |
+| `ConvertedTransitions` (blaze_analysis/src/config/transitions.rs:305), PER_COMMAND | `Arc<StarlarkDefinedConfigTransition>`: `object`, and `implementation` with an empty owner (transitions.rs:1059) | the `module_heaps` of the package whose rule or attribute names the transition (held by the converting evaluation and by the graph for the command); for `@_builtins` transitions, `KeepAlive` | emptied at the end of the command, before the package can be reloaded |
+| `Loaded` (blaze_sky_analysis/src/dependency_resolver.rs:733), PER_COMMAND (since 12-03) | the exec transition provider (`StarlarkDefinedConfigTransition`, built by `convert_transition` from `StarlarkCallable::of_owned`) | `KeepAlive` (the default exec transition is in `@_builtins`) or the `BzlLoadValue` of `--experimental_exec_config`'s .bzl, requested in this command | per command. Before 12-03 it lasted for the arena: **the crash** |
+| `StarlarkTransitionCache` (blaze_analysis/src/config/starlark_transition.rs:661), PER_COMMAND | no frozen value (`BuildOptions`); keyed by the address of an `Arc` in `ConvertedTransitions` | (address key) | per command, like the `Arc`s it names (an address from an earlier command may name another transition) |
+| `MapEachAdaptors` (blaze_actions/.../starlark_custom_command_line.rs:1791), PER_COMMAND | `map_fn: OwnedFrozenValue` | self | per command |
+| `NativeSetMemo` (blaze_analysis/src/rule/depsets.rs:52), PER_COMMAND | depsets `OwnedFrozenValue` | self | per command (`depset_value_in_command` relies on it) |
+| `ActionInputSets`, `BuildDriverStates`, `ByFilename`, `LoadingPhaseHeaderInfos`, `SkymeldStates` | none | none | none |
+
+## Statics and thread-locals
+
+| Item (file) | Frozen data | Owner | Lifetime |
+| --- | --- | --- | --- |
+| `DEBUG_BINDINGS`, `MODULE_GLOBALS` (blaze_starlark/src/debug.rs:102, 270) | debugger bindings (`OwnedFrozenValue`), module globals (`FrozenModule`) | self | the process (debugger only) |
+| `EMPTY` (instrumented_files_info.rs:76), `EMPTY_DEPSETS` (depset.rs:585), `EMPTY_PROVIDERS` (configured_aspect.rs:35) | values on their own frozen heaps | self | the process |
+| `AUTOLOAD_SYMBOLS` (precomputed, blaze_sky_loading/src/precomputed.rs:56) | `StarlarkEnv` entries | self (`EnvEntry.value`) | while set |
+| `DEFINITION_CACHE` (blaze_packages/src/aspect/aspect.rs:25) | `AspectDefinition`s of **native** aspects only (`Aspect::for_native`) | no handle; native definitions hold no `StarlarkCallable` | the process |
+| `NAME_ATTRIBUTE`, `VISIBILITY_ATTRIBUTE`, `ATTR`, the native base rule classes, `LateBoundDefault`s, `ComputedDefault`s, `RuleClassProvider` (runtime-lifetime) | none: native Rust attributes and rule classes. The types can hold a `StarlarkCallable`; these instances do not (the provider is built only from Rust definitions, rule_class_provider.rs `Committer`) | none | the process |
+| thread-local `CURRENT` (blaze_analysis/src/skyframe_env.rs:17, blaze_sky_exec/src/discovery_env.rs:26), `LISTENER_ENVS` (repo_rules thread.rs:52) | pointers to the evaluation's environment (scan chain through a merged `Entry`: no frozen value) | none | the evaluation |
+
+## Handles without an owner, and what keeps each one valid
+
+| Handle | Sites | What keeps the heap alive |
+| --- | --- | --- |
+| `StarlarkCallable` (FrozenValue plus arena stamp plus, now, heap stamp) | made in value_cell.rs (`PendingValue::new`, during .bzl execution), aspect.rs (`aspect_handle_of`, `aspect_info_of_frozen`, `as_frozen_aspect`), load_aspects_function.rs, dependency_resolver.rs `convert_transition`, skyframe_executor.rs `adjust_for_exec_with_evaluator` | the holder's owner per the tables above: a package's `module_heaps`, a `BzlLoadValue` dependency, `KeepAlive`, `KeptBzlHeaps` |
+| `StarlarkCallable::to_owned_frozen_value` (empty owner) | transient calls (`call_frozen`), `StarlarkDefinedConfigTransition::from_parts` | the same as the handle it came from; the transition is held only by per-command memos and by graph values of the same package |
+| `RepoRule.impl_` (empty owner) | repository_module.rs:359 | `RepoDefinition::owned_heaps`; a module extension's `BzlLoadValue`; the exported value lives on the heap itself |
+| `as_frozen_aspect` (`&'static`) | aspect.rs:769 | the caller holds the module for as long as it uses the reference (comment corrected) |
+| `unchecked_frozen_value` | info.rs:94 (borrow of the owner), target_value.rs:158 and aspect_base_target_resolved_toolchain_context.rs:271 (providers held by the graph of the running evaluation), java_plugin_info.rs:237 and java_plugins_flag_alias.rs:118 (a temp heap inside the owner's borrow), load_aspects_function.rs (`KeptBzlHeaps`), module_info_extractor.rs:106 (`self.module`), depsets.rs (the sub-depset's heap added to the new heap; the per-command memo) | as stated in each site's SAFETY comment |
+
+## The debug-build check
+
+`blaze_starlark::heap_stamp` (new) is a liveness stamp per module heap:
+- `exec_module_with_context` (bzl_load.rs) puts a sentinel value on the module's frozen heap
+  before the module executes. Its `Drop` runs when the heap is freed and clears a flag.
+- The stamp goes in the thread context while the module executes. After freezing, the frozen
+  heap is registered as the stamp's owner.
+- `StarlarkCallable` carries the stamp:
+  - a handle made during a module's execution takes the module's stamp;
+  - one made from an owned value (`StarlarkCallable::of_owned`) takes the owner's stamp.
+- `StarlarkCallable::raw_value` (every read, and `==`) asserts the heap is alive.
+  `StarlarkDefinedConfigTransition::from_parts` takes the handle's stamp and asserts it at every
+  read of the object or the implementation.
+- A holder that outlives the heap now panics with a message at the first use, where the
+  checkpoint-50 crash was a SIGSEGV or `!self.is_forward()`.
+- In release builds the stamp is a zero-sized type and the functions do nothing.
+
+The check covers the owner-less handles: the rule, attribute, aspect, macro and transition
+handles, and the `Loaded` memo. `RepoRule.impl_` and the handles made by
+`aspect_info_of_frozen` and skyframe_executor.rs carry no stamp (`UNKNOWN`); the arena stamp
+still applies to them.
+
+Runs with the check: see "Results" below.
+
+## Open
+
+- **Reading dirty values.** The "dep" rows (`AspectValue` definitions,
+  `CqueryTransitionResolverValue`) are valid while clean.
+  - `dump --skyframe=value` (blaze_runtime/src/commands/dump.rs:223) and
+    `build_remote.rs:797` iterate `Evaluator::get_values()`, which includes the last value of
+    dirty nodes.
+  - Suppose a later command re-evaluated the aspect's `BzlLoadValue` but not the
+    `AspectValue`. A printer that reads the definition's callables would then read freed
+    memory; with the check, it panics instead.
+  - The fix, if wanted: give `AspectValue` (and the cquery resolver value) the module heap as a
+    field (`FrozenHeapRef` from `load_starlark_aspect`'s owner). That turns "dep" into "self" at
+    the cost of keeping the old module until the holder is re-evaluated.
+- **Stage 5** (releasing the builtins heaps) stays backed out. The `KeepAlive` row is what it
+  would remove. It would need every holder of a builtins handle to own the builtins heaps:
+  native rule classes built from builtins (`StarlarkBuiltinsValue` users), the exec
+  transition, and `RuleClassProvider`-level caches.
+
+# Round 3 (2026-12-03-skyframe-i3-round3.md, STOP at ebfc600)
+
+Binaries:
+- `blaze31`: debug, tree of 12-03 morning, no fix.
+- `blaze32`: debug, 4c80c2b2 plus the working tree at 18:40, including the fix below and
+  `blaze_starlark::heap_stamp`.
+
+Sequences: `scripts/incremental/reuse-check` (expected lines and file contents from the oracle).
+
+## S1-D and S1-E: providers of a merged target
+
+The fix is the analysis thread's (task ea-8, found from `aspect_test`).
+`StarlarkTarget::get_value` and `at` (crates/blaze_analysis/src/configuredtargets/target_value.rs)
+and `ToolchainAspectsProviders::at` (toolchains/aspect_base_target_resolved_toolchain_context.rs)
+now return each provider as `heap.access_owned_frozen_value(&provider)`. The reading heap
+records a reference to the provider's frozen heap. When the module of the implementation
+freezes, starlark-rust copies the heap's references into the frozen heap (`Module::freeze`,
+`frozen_heap.add_reference(r)` for every `heap.referenced_heaps()`). So:
+- **S1-D.** The `DefaultInfo` built for a merged target on each access (`get_default_info`,
+  `Merged => build()`, as Java's `DefaultInfo.build(this)`) is owned by the reading evaluation's
+  heap while the implementation runs. If the implementation keeps it in a returned provider,
+  the frozen module owns it too.
+- **S1-E.** The merged `OutputGroupInfo` (and `AnalysisFailureInfo`) taken from the
+  `MergedConfiguredTarget` is owned by the dependent's frozen heap once stored in a provider. It
+  no longer dies with the merged target.
+
+Every access path that hands a merged target's frozen value to Starlark goes through an owner
+now:
+
+| Path | How the heap is owned |
+| --- | --- |
+| `dep[P]` | `access_owned_frozen_value` |
+| `dep.output_groups` | `access_owned_frozen_value` |
+| the legacy fields | `access_owned_frozen_value` |
+| `dep.default_runfiles`, `dep.data_runfiles`, `dep.files_to_run` | through `DefaultInfo`, read via `access_owned_frozen_value` |
+| `dep.files` | `depset_value(heap, ...)`, also `access_owned_frozen_value` |
+| `dep.actions`, `P in dep`, `dep.label` | no frozen value returned (Rust actions, labels and booleans allocated on the reader's heap) |
+| the toolchain context of an aspect | the same fix |
+| native readers: `get_info`, `JavaPluginInfo::get`, the java plugins flag alias | the `OwnedFrozenValue` is held for the whole read, or read through a temporary heap inside its borrow; no frozen value is stored |
+
+Evidence:
+- `reuse-check --scenario merged-target` is the reviewer's q4: `build //m:c`, `build //m:e`, an
+  edit of m/BUILD, `build //m:c //m:e`, with `c.list` and `e.list` compared to the oracle.
+  - Oracle: ok.
+  - blaze31: the server crashes at the second command (exit 37, a hashbrown panic under the
+    output group lookup) and again at the fourth.
+  - blaze32: every line equal to the oracle: the Analyzed lines (13 targets, 6 aspect
+    applications), the process lines, and both files.
+- New fixture tests, crates/blaze_runtime/tests/merged_target_providers_test.rs:
+  - `default_info_of_a_merged_target_stays_valid_in_the_implementation` (S1-D, three
+    re-analyses);
+  - `merged_provider_kept_by_the_dependent_stays_valid_in_a_later_command` (S1-E).
+  - The analysis thread's `aspect_default_info_test` covers `aspect_test`. Results: see the
+    report.
+- S1-D is the cause of `aspect_test#test_aspect_default_info_files_generated` (the analysis
+  thread's reproduction: 1 of 6 repeated builds failed before, 20 of 20 pass after).
+
+## S2-1: notes and the debug check
+
+- The notes in `starlark_callable.rs`, `value_cell.rs`, `transitions.rs`, `aspect.rs`
+  (`as_frozen_aspect`, `aspect_handle_of`) and `load_aspects_function.rs` now name the
+  per-value owners (section "Heap ownership after D7" has the table).
+- The arena stamp is documented as covering arena releases only.
+- The new debug-build check, `blaze_starlark::heap_stamp`, sees a freed module heap:
+  - BZL_LOAD puts a sentinel on each module's frozen heap; dropping the heap clears its flag.
+  - `StarlarkCallable` (on every read and on `==`) and the transitions made by
+    `StarlarkDefinedConfigTransition::from_parts` assert that the flag is still set.
+  - Unit tests: 3 pass. The four `reuse-check` scenarios pass on blaze32 with the check on.
+
+## S4
+
+The stale "arena released after every command" comments are corrected:
+- `bzl_context.rs` (`ByFilename`);
+- `execution_seam.rs` (`SkymeldStates`).
+
+## Found on the way
+
+- `discard_graph_edges_test#test_dump_after_discard_incrementality_data` (lost in the
+  checkpoint-51 server run):
+  - Cause: Blaze dropped a `--notrack_incremental_state` graph at the end of its command and
+    reset at the next command's start.
+  - Java keeps the evaluator until the next `sync` (`evaluatorNeedsReset`,
+    `J:skyframe/SequencedSkyframeExecutor.java:274`), so `dump` after such a build still sees
+    it.
+  - Ported in crates/blaze_sky_top/src/incremental.rs: `evaluator_needs_reset`,
+    `reset_if_needed` in the first `build_evaluator` of a command, and `put_back` keeping an
+    untracked graph until the next sync. The untracked graph is still not passed between one
+    command's executors.
+  - blaze32: the whole target passes 19 of 25. The 6 failures are the `jmap` functions (see
+    the report).
+
+## Open from this round
+
+- S2-3 (the extra-action context), S2-4 (memory that lives as long as the graph), S2-5 (first
+  cquery: 7 packages against 6; an analysis failure: 0 processes against 1 internal): next.
+- S1-F went to the execution thread.

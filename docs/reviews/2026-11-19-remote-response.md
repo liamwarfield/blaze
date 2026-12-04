@@ -2960,3 +2960,110 @@ Tests: `test -p blaze_remote --test remote_module_test`: 35 passed, 0 failed, 3 
 channel-factory seam twice, the executor service). Full `test -p blaze_remote --no-fail-fast`:
 926 passed, 0 failed, 44 ignored (before: 922, 0, 48). Tree: HEAD 3cea6739 plus the
 uncommitted work.
+
+## Round 10 follow-up (root's list, 2026-12-03 afternoon)
+
+Tree: HEAD 3cea6739 plus the uncommitted work; probe binary `blaze-9i` (sha256
+`e993b25814dbd340`). Probes: `scripts/remote/gaps-probe` (new) and
+`scripts/remote-http/early-answer-probe drain` (new mode), oracle and Blaze, the suite unit
+inactive; raw output `~/.cache/blaze/work/remote-9/gaps-{oracle,blaze}.txt` and the probes' `log/`.
+
+| Item | Change | Evidence |
+|---|---|---|
+| `run` without `flushOutputs` | `run.rs` calls `RemoteSupport::flush_output_tree` (the fetcher's `flushOutputTree`) where Java calls `flushOutputs(env)` | `gaps-probe run`: exit 0, `hello-from-tool` on both sides. At the pin every download a build starts is awaited before the build returns (`ensureToplevelArtifacts` waits), so the flush finds nothing in flight in this case; the call is there for the downloads that outlive their caller |
+| Top-level downloads without their action | `RemoteImportantOutputHandler` takes the build's graph (`GeneratingActionGraph`, set with the rewinding graph) and passes `Actions.getGeneratingAction(graph, artifact)` to the prefetcher (the request metadata and the progress of the download) | `gaps-probe toplevel-meta`: the ByteStream Read of the top-level output carries mnemonic `Genrule`, target `//:foo`, an action id and a configuration id on both sides. That Read is the download right after the remote execution (`downloadOutputs`, with the spawn's metadata), not the handler's, so this case does not isolate the change; the handler's download is reached in the lost-blob case, which the open problem below blocks on Blaze |
+| Lost top-level blob | as above | `gaps-probe lost-toplevel`: the oracle reports `ERROR: <ws>/BUILD:2:8: //:foo: Lost outputs no longer available remotely: out/foo.txt (2c26…/3)`, then "Found transient remote cache error, retrying the build..." and succeeds. Blaze re-runs the action and succeeds without the error: see the open problem below |
+| Merkle tree in-flight deduplication | ported (`InFlightCacheKey`, `InFlightAttributes`, `canJoin`, the `TaskDeduplicator`); PORT: a computation borrows its caller's inputs, so the caller that starts it runs it and the callers that join wait for it; if that caller is dropped, a joined caller starts it again (Java keeps the task running); keys of tree artifacts and runfiles trees compare by identity | `gaps-probe share` (eight actions on one 20-file tree artifact): GetActionResult 9, ByteStream Write 32, Read 1, FindMissingBlobs 10 (52 digests asked, 32 missing), Execute 9, GetCapabilities 1, the same on both sides |
+| RemoteActionFileSystem, RemoteOutputService | marked or skipped with reasons in blaze_exec, blaze_sky_exec, blaze_runtime (clean), blaze_bep; the completion path resolver stays IDENTITY | `gaps-probe bep-minimal`: the BEP names `out/foo.txt` with `bytestream://127.0.0.1:<port>/blobs/2c26…/3` on both sides. The coverage map now has no unmarked `lib/remote` method outside BazelOutputService (and the out-of-scope analysis and serialization packages) |
+| RemoteModuleTest hooks | `RemoteHooks::channel_factory` (`setChannelFactory`, the `ChannelFactory` interface, the default `GoogleAuthUtils.newChannel`); the two service-config tests ported and passing | `remote_module_test` 37 passed, 1 ignored. The executor-service test stays ignored: Blaze's gRPC callbacks run on the shared runtime, and a pool object that `before_command` resizes but nothing uses would be a stub |
+
+Round-10 findings:
+
+| Finding | Change | Evidence |
+|---|---|---|
+| 2 `is_open` | `ChannelHealthChecker.ACTIVE` (`isActive()`): an idle connection is read non-blocking (through TLS when it has it); unasked bytes are dropped, as the empty pipeline does; only end of stream or an error makes it unhealthy. The pending outbound bytes of the channel (below) are written there too | unit test `idle_connection_with_unread_bytes_is_reused` |
+| 3 write after an early answer | `write_upload` models Netty's write path: the request and each 8 KiB chunk are written and flushed (`ChunkedWriteHandler`, "Flush each chunk to conserve memory") into an outbound buffer with Netty's accounting (96 bytes per entry, unwritable above 64 KiB, writable below 32 KiB); the loop selects only when the channel is unwritable or the body is done, and in a select pass writes come before reads (`processSelectedKey`), so the answer is heard only when the socket stops taking data. What the outbound buffer still holds when the answer is read stays with the pooled connection and goes out ahead of its next request (or while it is idle). The TLS handshake is completed before the first write (`SslHandler` holds application data until then; 10 s handshake timeout) | `early-answer-probe drain` (512 KiB output, `--remote_max_connections=1`, the server answers 403 at once, then reads the whole body): both sides `drained 524294 of 524294 body bytes`, then `next request ok` on the same connection, followed by the uploads of `//:after` |
+| 4 download request before connect | the request (with the credentials of that moment) is built on the download's thread once the channel is ready (`RequestHeaders`, as `HttpDownloadHandler.write`) | `http_cache_client_test` 43 passed |
+| 5 host resolution | resolved once when the client is made (`new InetSocketAddress`); a host that does not resolve then stays unresolved and is resolved at each connect (`Bootstrap.resolveAndConnect`) | unit test `host_is_resolved_once_at_construction` |
+| S4 closed unlimited pool | `SimpleChannelPool` has no closed state: an acquisition after close connects anew, a release keeps the channel. PORT: after the event loop's quiet period Java's connect would fail (`RejectedExecutionException`); not modelled | unit test `unlimited_pool_connects_after_close` |
+
+Tests (HEAD 3cea6739 plus the working tree): `test -p blaze_remote --lib` 102 passed;
+`--test http_cache_client_test` 43 passed; `--test remote_module_test` 37 passed, 1 ignored;
+`--test merkle_tree_computer_test` 7 passed, 2 ignored; full `test -p blaze_remote
+--no-fail-fast` 931 passed, 0 failed, 42 ignored (this morning 926, 0, 44).
+
+Open problems found here, outside my crates:
+- In daemon mode every Blaze build reloads 6 packages, also when nothing changed (oracle: 0);
+  the graph is not reused between commands, so a top-level output whose blob was lost is re-made
+  by running its action again instead of being reported as lost and retried as Bazel does.
+- The profiler task `Finding output file system` (`CommandEnvironment.determineOutputFileSystem`)
+  is in the oracle's profile but not in Blaze's (blaze_bep / blaze_runtime).
+- The action result Blaze uploads for `//:after` in the drain probe is 302 bytes against the
+  oracle's 306 (not looked into: the execution metadata of a local action).
+
+### Item 4a: Google credentials (`--google_credentials`, `--google_default_credentials`)
+
+Ported (`authandtls/google_credentials.rs`, from google-auth-library-oauth2-http 1.24.1, the
+version Bazel pins, read from its bytecode in the oracle's install base):
+`GoogleCredentials.fromStream` (a service-account key; the other credential types fail with
+`unported!`), `createScoped`, `ServiceAccountCredentials` with the JWT-bearer token exchange
+(RS256 assertion with `aud` `https://oauth2.googleapis.com/token`, the form body, three retries
+with exponential backoff on 500/503/408/429 and I/O errors, the library's error texts), the
+token cache of `OAuth2Credentials` (expiration margin 3 min, refresh margin 3 min 45 s, one
+refresh at a time, run by the caller that starts it), and `getApplicationDefault`
+(`GOOGLE_APPLICATION_CREDENTIALS`, the gcloud well-known file under `user.home`, the GCE ping of
+`metadata.google.internal` or `GCE_METADATA_HOST` and the SMBIOS product name; Cloud Shell and
+GCE credentials themselves fail with `unported!`). Bazel's wrapping, "Failed to init auth
+credentials: ...", is `GoogleAuthUtils.newGoogleCredentialsFromFile`. Outside my crate:
+`blaze_optdefs::common::options_utils::user_home` is now `pub` (it was `pub(crate)`).
+
+Probe `scripts/remote/gauth-probe` (new; a key made for the run with openssl, its `token_uri` at
+`scripts/remote/fake-token-server.py` (new) on 127.0.0.1, an HTTP cache that logs each request's
+Authorization, `HOME` empty and `GCE_METADATA_HOST` a closed local port; no request leaves the
+machine), oracle and `blaze-9j` (sha256 `2a5cbe814f18ab77`), each case two builds with a clean
+between:
+
+| Case | Oracle | Blaze |
+|---|---|---|
+| `sa` | exit 0 0; token requests 2; every cache request `Bearer tok-1` in build 1, `tok-2` in build 2 | the same |
+| token request | `POST /token HTTP/1.1`; `Accept-Encoding: gzip`, `User-Agent: Google-HTTP-Java-Client/1.44.2 (gzip)`, `Content-Type: application/x-www-form-urlencoded; charset=UTF-8`, `Host`, `Accept: */*`, `Connection: keep-alive`, `Content-Length: 772`; form `grant_type`, `assertion`; JWT header `{"alg":"RS256","kid":"<private_key_id>","typ":"JWT"}`, payload `{"aud":"https://oauth2.googleapis.com/token","exp":…,"iat":…,"iss":"<client_email>","scope":"https://www.googleapis.com/auth/cloud-platform"}`, `exp - iat` 3600, 256-byte signature | the same, byte for byte apart from the times and the signature |
+| `adc` (`GOOGLE_APPLICATION_CREDENTIALS`) | exit 0 0; 2 tokens | the same |
+| `adc-missing` | exit 2 2; `ERROR: Failed to init auth credentials: Your default credentials were not found. To set up Application Default Credentials for your environment, see https://cloud.google.com/docs/authentication/external/set-up-adc.` then `ERROR: Error initializing RemoteModule` | the same |
+| `sa-badkey` | exit 2 2; `ERROR: Failed to init auth credentials: Invalid PKCS#8 data.` | the same |
+| `sa-stale` (200 s tokens), `sa-expired` (170 s) | exit 0 0; 8 tokens; a refresh before nearly every request | exit 0 0; 7 tokens; the same pattern. Which concurrent uploads join an ongoing refresh depends on thread timing (Java: Netty's event loops), so the count differs by one |
+
+Unit tests: `google_credentials` 3 passed (form escaping, the missing-field and invalid-key texts).
+Not ported: the other credential types (`authorized_user` user credentials, external account,
+impersonated, GDCH), the quota project header, Cloud Shell and Compute Engine credentials
+(`unported!` each).
+
+## Round 11 (root's list, 2026-12-03 evening)
+
+### Item 1: the 302 / 306-byte action result
+
+No field differs. `scripts/remote/ac-compare run` (new; `help` prints usage) builds `//:two` (a
+genrule with two outputs), `//:after`, `//:lib` (cc_library: a C++ compile and an archive), `//:bin`
+(compile and link) and tests `//:t` (sh_test), once against `--remote_cache` and once against
+`--remote_executor`, each time with a fresh worker, on the oracle and on Blaze (`blaze-9j`). It then
+copies each worker's store. `scripts/remote/ac-compare compare` decodes every stored ActionResult with
+protoc (the vendored REAPI protos and the well-known protos; a decode failure is fatal), and splits
+the four `execution_metadata.*_timestamp` messages and `worker` from the rest.
+
+- Cache mode: the oracle stored 9 action results and 31 CAS blobs; Blaze stored 9 and 31. Every
+  action key matches, and every result is equal apart from the timestamps.
+- Exec mode: 9 action results and 103 blobs on each side. For every action, the `Action` blob, its
+  `Command` blob and every `Directory` of its input root (3 to 13 directories) are byte for byte
+  equal.
+
+The four bytes are varint lengths inside `ExecutionMetadata`. For example, key `04efe838760f` is
+439 bytes on the oracle and 435 on Blaze. The oracle's four timestamps have `nanos` 270066401 and
+289066401, at least 2^28, so each takes a five-byte varint. Blaze's have 77606306 and 91606306, below
+2^28, so each takes four bytes. Four timestamps, one byte each: four bytes. The oracle alone stores
+300 or 304 bytes for the same action from run to run. Nothing was changed.
+
+Side finding (not remote): in the `test` step after the `build` step, Blaze's summary is
+`7 processes: 1 action cache hit, 6 internal, 2 remote` where the oracle's is
+`7 processes: 6 internal, 2 remote`, and Blaze re-analyses (81 packages loaded against the
+oracle's 2). This is the kept-graph fail-safe (the graph is dropped when a remote cache is used): the
+oracle keeps its Skyframe graph between the two commands, so its action is not checked against the
+action cache again. It belongs to the incremental thread with the two kept-graph functions.

@@ -184,3 +184,285 @@ Values are numAnalyses/numBuilds.
   for every command: 21 pass and 1 is ignored. The ignored one, `build_graph_and_artifact_metrics`,
   depends on the kept graph's node count after a null build (575 against Java's 612) and is
   reported to root for the incremental-builds thread.
+
+# Round 1, continued
+
+Implementer of the execution area (thread exec-6). Tree: HEAD `a1027b26` (checkpoint 51) with other agents' work
+in progress (the probes ran on binaries of `ddadacc9` + work in progress, sha256 `6d652423...` and
+`fdd82833...`); binary and evidence in `~/.cache/blaze/work/exec-6/`.
+
+## S3: the test classes (SkymeldBuildIntegrationTest, BuildResultListenerIntegrationTest)
+
+Ported onto the build integration fixture:
+`crates/blaze_buildtool_testing/tests/skymeld_build_integration_test.rs` (27 Java cases, 44
+tests with the parameter combinations) and
+`crates/blaze_buildtool_testing/tests/build_result_listener_integration_test.rs` (6 cases, 18
+tests). Java's `assertThrows(ViewCreationFailedException|BuildFailedException)` is asserted on
+the command's exit code (`processRequest` maps them to `PARSING_FAILURE` / the failure detail's
+code, BuildTool.java:968).
+
+Fixture hooks added (crates/blaze_buildtool_testing/src/lib.rs): the command's
+`BuildResultListener` (one registered per command on the command's bus, as
+`CommandEnvironment.<init>` does), `getLabelsOf{Analyzed,Built}{Targets,Aspects}`,
+`getArtifacts` (files to build of the configured target the last build analyzed),
+`getExecRoot`/`getOutputPath`. Ported for them: `AnalysisPhaseCompleteEvent` carries the original
+labels of its top-level targets and its time (both paths), the `SkymeldModule` info-log lines
+(`--nobuild`, `--explain`, multiple `--package_path`, ...), and
+`Evaluator::get_lifecycle_state_for_testing` (blaze_skyframe).
+
+Results (`scripts/cargo-capped test -p blaze_buildtool_testing --test
+build_result_listener_integration_test --test skymeld_build_integration_test -- --test-threads=1`):
+BuildResultListenerIntegrationTest 18 passed, 0 failed, 0 ignored; SkymeldBuildIntegrationTest 42
+passed, 2 failed, 0 ignored. The two failures are `sequential_builds_verify_nodes_are_done_*`
+(both parameters), a deviation outside the execution area: after the second build Blaze's kept
+graph has 34 nodes that are not done (`YANKED_VERSIONS` of the registry's modules,
+`TARGET_PATTERN://hello:target`, and the first build's `CONFIGURED_TARGET`, `ACTION_EXECUTION`
+and `TARGET_COMPLETION` of `//hello:target`), where Java has none without Skymeld and only the
+first build's `BuildDriverKey` with it. Passed to the incremental thread (the same family as the
+`SINGLE_EXTENSION_EVAL` in `cleanedValues`).
+
+## S3: overlap percentage below 100
+
+Ported (root's ruling: port as Java). Java: `TargetCompletionKey` and `AspectCompletionKey`
+implement `StallableSkykey`; the merged evaluation's executor has a separate execution pool, whose
+`executionPhaseTasksGoAhead` starts false, so `NodeEntryVisitor` queues their runnables until
+`AnalysisOperationWatcher` calls `launchQueuedUpExecutionPhaseTasks` (concluded keys left
+`<= size * pct / 100`; at 100 the first concluded key opens it).
+
+- blaze_skyframe: `Key::STALLABLE` / `SkyKey::is_stallable` (the marker interface),
+  `stall_gate::StallGate` (go-ahead, released, observer of finished roots),
+  `EvaluationContext::stall_gate`; in the engine a stallable key's claiming thread waits on the gate
+  before computing (`Run::stall_until_go_ahead`).
+- No deadlock by construction: the waiting thread gives back its compute permit, and if roots are
+  left that no worker has taken it hands them to a new thread first (`Run::drain_root_queue`), so
+  the analysis whose conclusion gives the go-ahead never waits for a stalled thread; the wait ends
+  on the go-ahead, on an aborting or interrupted evaluation (the node is left undone without
+  running: Java's queued runnable never runs), or when every key still expected has ended its
+  evaluation without concluding (`AnalysisOperationWatcher::expected_keys_all_ended_without_go_ahead`).
+- blaze_sky_exec `keys.rs`: the two completion keys are stallable; blaze_sky_top
+  `skyframe_build_view.rs`: the gate of the merged evaluation, the watcher's callback opens it; the
+  `unported!` for a percentage other than 100 is gone.
+
+Evidence (`ov.sh`, workspace `ov-ws`: three genrules and a Starlark rule whose analysis loops
+for seconds and then fails; `build --nokeep_going` of the four, one server per side, `clean`
+before each percentage, `--jobs=4`):
+
+| percentage | oracle | Blaze (server mode) |
+|---|---|---|
+| 0 | rc 1, `Analysis of target '//o:bad' failed; build aborted`, 1 process (internal), no outputs, 30 BEP events | the same text line for line, 1 process, no outputs, the same 30 events |
+| 50 | rc 1, same error, 4 processes (3 linux-sandbox), `g1.out g2.out g3.out` on disk, 36 events | the same |
+| 100 | as 50 | the same |
+
+Before this change Blaze crashed (`unported!`) at 0 and 50. The BEP events are the same multiset
+on both sides; their order differs among the targets' concurrent events (it varies on the oracle
+too) and in the position of `workspaceStatus`, which Blaze posts later than the oracle at every
+percentage, 100 included (the path that did not change): open, not caused by the stall.
+Unit tests: `blaze_skyframe` `tests::stall_gate_test` (3: a stalled key waits for the go-ahead
+while the other root goes on, with one thread; no gate, no stall; an aborting evaluation lets the
+stalled key go without running it).
+
+## Extra package `@@bazel_tools//tools/genrule` with `--notrack_incremental_state` (open)
+
+Not fixed. Oracle (`ucoc6.sh`, fresh server per case, `build -k --notrack_incremental_state`):
+`foo` (native genrule), `foo2` and `foo7` (Starlark rule, `_tool` with `cfg = "exec"`): 5 packages /
+8 targets; `foo3`..`foo6` (same-configuration deps, also `@bazel_tools//tools/genrule` itself
+without exec transition): 6 / 9. Blaze: 6 / 9 for `foo` and `foo7`, equal elsewhere (`foo2` equal
+counts). What was tried and taken back: a cut-off of the later lookup rounds in
+`DependencyMapProducer` once the map has an error or root causes (DependencyResolver.java:446,
+752). It did not change the counts (the failed `srcs` dependency's error is the configured
+target's `ActionConflictException`, which `ConfiguredTargetAndDataProducer` does not declare, so it
+sets neither), and with `--keep_going` Java ignores a function's exception while deps are missing
+(AbstractParallelEvaluator.java:487) and evaluates the newly requested deps, so the cut-off was not
+Java's. Reverted. Next lead: how Java's `Driver` and `SkyframeLookupResult` treat a lookup whose
+dep failed with an undeclared exception in a keep-going evaluation, and whether the exec
+producer's configuration lookups get that far before the parent's node is committed with the
+child's error.
+
+## ExecutionStartingEvent on the path without Skymeld
+
+Ported: `ExecutionStartingEvent` (blaze_buildtool `buildevent.rs`) is posted on the command's
+event bus where `ExecutionTool.executeBuild` posts it (after the builder, before
+`Event.progress("Building...")`, which is now reported too, and the explanation handler):
+blaze_runtime `commands/build.rs`. Its `BuildSummaryStatsModule.executionPhaseStarting`
+subscriber (`ExecutionEventCollector`) marks the start of execution. PORT: Blaze's path without
+Skymeld also evaluates `BuildDriverKey`s, which post `TopLevelTargetPendingExecutionEvent`s that
+Java posts only with Skymeld; the subscriber's started flag is set with the mark so they do not
+move it. Not wired, because the metrics code is the analysis thread's: `bep.rs`'s dispatch to
+`MetricsCollector.logExecutionStartingEvent` (one line, `downcast_event::<ExecutionStartingEvent>`
+-> `shared.metrics.log_execution_starting_event()`); today `numBuilds` is counted on this path
+through the Blaze-only pending events (`handleExecutionPhaseStart`), which gives the oracle's
+figures. Evidence (`estart.sh`, two builds on one server, `--noexperimental_merged_skyframe_analysis_execution
+--experimental_stats_summary`): `cumulativeMetrics` `{"numAnalyses":1,"numBuilds":1}` then
+`{2,2}` on both sides; the `Elapsed time ... (preparation ..., execution ...)` line has the
+oracle's form (figures are timings).
+
+## clearAnalysisCache (`--discard_analysis_cache`), root's ruling
+
+What was checked against the oracle (`dac.sh`, one server per side): a Skymeld build with
+`--discard_analysis_cache`, `dump --skyframe=summary`, two builds without it, then the same pair
+without Skymeld. Equal: every build's text (exit code, `Analyzed N targets (P packages loaded, T
+targets configured)` with the re-analysis counts `0 / 3` and `0 / 2` after a discarding build,
+the warning `--discard_analysis_cache was used in the previous build, discarding analysis cache.`,
+process and action-cache-hit counts). Different: `dump --skyframe=summary` after the discarding
+build: oracle `Node count: 656 / Edge count: 1756`, Blaze `658 / 1754`; the same dump after a
+build without the flag (`dac2.sh`): oracle `658 / 1754`, Blaze `656 / 1756`. So the counts differ
+by two nodes in both cases, and Java's discard removes two nodes (and adds two edges) where
+Blaze's adds them: open, to be traced with `dump --skyframe=deps` (not done).
+
+## Root's addition: `CppCompileAction.getInputFilesForExtraAction` without a context
+
+Fixed as Java (`StarlarkAction.java:357`, `EnhancedStarlarkAction.discoverInputs`): a Starlark
+action that shadows an input-discovering action asks the shadowed action's
+`ExecutableAction::get_input_files_for_extra_action_with_context(action_execution_context)` (the
+context-taking form, which `CppCompileAction` overrides for include scanning), as the port of
+`ExtraAction.discoverInputs` already did (blaze_exec `analysis/actions/spawn_action.rs`).
+Not probed end to end (needs a Starlark rule with `shadowed_action` of a C++ compile under include
+scanning).
+
+## Item 2 of the task: `output_checker::tests::test_dirty_actions`
+
+Cause: Java's test runs on `MockFileSystem extends InMemoryFileSystem`, whose files have a fast
+digest, so `FilesystemValueChecker` compares digests; Blaze's test ran on the Unix file system,
+where the check fell back to the contents proxy (millisecond ctime/mtime and inode), and the test
+rewrites `hello` as `hallo` within the same millisecond. Fixed in two parts: the port of
+`FileStateValue.createRegularFileStateValueFromPath` / `tryGetDigest` used by the output check
+(blaze_sky_exec `skyframe_action_executor.rs` `file_artifact_value_from_stat`) ignored the file
+system's fast digest (an extended attribute under `--unix_digest_hash_attribute_name`): it now
+uses it as Java does (digest, no contents proxy); and the test's fixture gives its files a fast
+digest, as Java's in-memory file system does (a `get_fast_digest` hook of
+`blaze_vfs::testing::FaultInjectingFileSystem`, outside my crates). 2 passed, 3 ignored (Java's
+`@Ignore`d batch-stat cases).
+
+## Coverage clusters (execution-and-action-graph, sandboxing-and-local-exec, include-scanning)
+
+Ported in this round: `FileStateValue.tryGetDigest` / the fast-digest branch of
+`createRegularFileStateValueFromPath` for the output check (above), and the extra-action input
+path of `EnhancedStarlarkAction.discoverInputs` (root's addition). The other `unported!` sites of
+the execution crates were reviewed, not ported: the fileset ones are unreachable in Bazel (only the
+non-open-sourced fileset rule makes fileset artifacts); `ResourceManager.scheduleCpuLoadWindowUpdate`
+needs `MachineLoadProvider` (the JVM's CPU-load bean, no faithful source); the `test.xml` reader's
+DTD, XML 1.1, UCS-4, EBCDIC and other-charset cases; the include-scanning sites are in blaze_rules
+(include hints, which Bazel never reads; `grep-includes`, which rules_cc's toolchain lacks).
+
+## Files changed outside the execution area
+
+- blaze_skyframe: `lib.rs` (`Key::STALLABLE`, `SkyKey::is_stallable`, `LifecycleState` export,
+  module `stall_gate`), `stall_gate.rs` (new), `evaluator.rs` (stall gate,
+  `get_lifecycle_state_for_testing`), `tests/stall_gate_test.rs` (new), `tests.rs`.
+- blaze_vfs `testing.rs` (`Hooks::get_fast_digest`).
+- blaze_analysis `analysis_services.rs` (`WorkspaceStatusKey` `Debug`, C-2 ruling).
+- blaze_buildtool_testing `src/lib.rs`, `Cargo.toml`, two new test files.
+- blaze_sky_top `analysis_phase_runner.rs` (`AnalysisPhaseCompleteEvent` labels and time).
+
+# Round 2
+
+Implementer of the execution area (thread exec-6).
+
+## R2-1 (S1): the conflict check's kept inputs
+
+Cause: both inputs of `shouldCheckForConflicts` that Java's `SkyframeBuildView` keeps
+(`someActionLookupValueEvaluated`, `dirtiedActionLookupKeys`, SkyframeBuildView.java:152, :156)
+were fields of the per-executor `SkyframeProgressReceiver`. Blaze makes a new executor (and
+receiver) for every command and more than one in some commands, while Java has one build view per
+server whose `ActionLookupValueProgressReceiver` every evaluation of the server feeds. So the
+`dirtied` calls of the sync that applies an edit, and the `evaluated` calls of a `query` or
+`cquery`, landed in receivers the build's decision did not read.
+
+Fix, as Java:
+- the two fields are one server-lifetime `ActionLookupValueProgressState`
+  (blaze_sky_top `skyframe_progress_receiver.rs`), held by the server's incremental state
+  (`incremental.rs`, `action_lookup_progress_state`) and attached to every executor's receiver
+  (`skyframe_executor.rs`, `with_action_lookup_state`); without a server each executor has its
+  own (one build per graph);
+- set by the receiver's `dirtied` (`ActionLookupValueProgressReceiver.dirtied`, :1470) and
+  `evaluated` (:1481-1519) callbacks in any evaluation of any command;
+- cleared where Java clears them: `dirtiedActionLookupKeys` in the `finally` of
+  `BuildView.update`'s analysis (BuildView.java:437; `build_view.rs`, a drop guard, so also when
+  the analysis returns an error) and in `handleAnalysisInvalidatingChange`
+  (SkyframeExecutor.java:1221; `incremental.rs`, both of its callers: the analysis-invalidating
+  configuration change and `dropConfiguredTargetsNow` after a discarding build);
+  `someActionLookupValueEvaluated` after a check (SkyframeBuildView.java:456 without Skymeld,
+  :756 with it), as before. `clear_invalidated_action_lookup_keys` now has callers.
+
+Tests (multi-command fixture, crates/blaze_buildtool_testing):
+- `tests/action_conflict_across_commands_test.rs`: the reviewer's two inputs (an edit that makes
+  `//p/sub:b` declare `p/sub/x`, then the build: fails with the conflict; back to `y`: builds; `x`
+  again: fails; and the same edit with a `query` between edit and build). 2 passed. With the
+  shared state switched off (the receivers' own state again) the first one fails, so it covers
+  R2-1; the `query` one passes either way in the fixture (its build re-evaluates the configured
+  target itself), and the reviewer's input 2 is covered by the probe below.
+- `tests/output_artifact_conflict_test.rs`: Java's `OutputArtifactConflictTest` cases that
+  build conflicting targets across commands (`testInvalidatedConflict`, `testNewTargetConflict`,
+  `testConflictAfterNullBuild`; `skymeld` x `keepGoing`, `minimizeMemory = false`): 10 passed.
+  With the shared state switched off, `testConflictAfterNullBuild` with Skymeld fails (both
+  `keepGoing` values).
+
+Would my `SkymeldBuildIntegrationTest` port have caught it? No: its only conflict case
+(`conflictCheck_doesNotTimeout`) is a single build. The Java test that covers conflicts across
+builds is `OutputArtifactConflictTest`, which Blaze had not ported; its
+`testConflictAfterNullBuild` with Skymeld catches R2-1 (fails without the fix, passes with it).
+Without Skymeld it passes either way: that path decides after its own analysis evaluation, whose
+`evaluated` calls reach the receiver that decides. The class's other cases (prefix conflicts within
+one build, aspects, directories, `minimizeMemory = true`) are not ported yet.
+
+Probe (the reviewer's `cyc.sh` commands 1-12, a copy in `~/.cache/blaze/work/exec-6/r21/` run with
+`exec-6/bin/blaze`, sha256 `6f3388471a6a78b4...`; oracle, Blaze server, Blaze one process per
+command): server mode equals the oracle in all twelve commands, text and BEP summaries (the diff
+is empty): commands 10 and 12 fail with "file 'p/sub/x' is generated by these conflicting
+actions" (`PARSING_FAILURE`, exit 1), 8 and 11 build; the metrics of input 3 (commands 4, 5, 7:
+`buildGraphMetrics` traversal counts after the second `build //:good` and after the `cquery`) are
+the oracle's. One process per command: the same outcomes of 8-12; its metrics are those of a new
+process (cumulative counts start at 1), as expected against a long-lived oracle server.
+
+## S4
+
+`commands/bep.rs:1259-1262`: left to the analysis thread, which owns the file and wires the
+subscription.
+
+## C-4 (`string_hash_code` and non-ASCII names)
+
+No change needed: Blaze holds label strings in Bazel's internal encoding (one char per UTF-8
+byte, `blaze_util::string_encoding`), so `String.hashCode` over the chars is Java's. Probe
+(`~/.cache/blaze/work/exec-6/c4.sh`, five self-cyclic genrules `//u:é1 //u:ñb //u:ü2 //u:zé
+//u:a€`, `build -k` in two target orders, one server per side): the keep-going warnings come in
+the oracle's order in both orders (`é1 ñb ü2 zé a€`, then `é1 ñb zé ü2 a€`). The file's header
+now describes the error-map orders too.
+
+## C-3 (root's ruling)
+
+The PORT note at `error_map_in_java_order` (skyframe_error_processor.rs) now records the
+oracle's stable order over two new servers (warnings `w, es, w, es, s, x, top2, top2, s, x`,
+cycles printed through `//c:w with aspect //asp:defs.bzl%noop`) and keeps Blaze's placement as a
+declared deviation.
+
+## S1-F of the incremental review (round 3): the hang in the stall gate
+
+Cause: with the same `--invocation_id` as the previous command, `BUILD_ID` is unchanged, so a
+`BuildDriverKey` that is dirty (here because the first build wrote `MODULE.bazel.lock` in the
+workspace and the output base, which both sides do; in p4 because of a source edit) is checked
+dep by dep without its function running (`BUILD_ID` is its first dep, BuildDriverFunction.java:165).
+The check reaches the dirty, stallable `TargetCompletionKey`; no driver runs, so none posts
+`TopLevelEntityAnalysisConcludedEvent`, and even at 100 % the go-ahead (the first concluded key)
+never comes. Java queues that runnable, the evaluation quiesces with it never run, the driver stays
+not done, and the build prints "Found 0 targets" (Bazel's stale output). Blaze's stalled thread is
+the root worker itself, so the release rule "every expected key has concluded or its root
+evaluation returned" could never hold. Exact trigger: a server's build whose `BUILD_ID` equals the
+previous command's (same `--invocation_id`) while something below a top-level target's completion
+key changed since; root's suite runs use a new invocation id per command, so their drivers re-run
+and conclude.
+
+Fix (blaze_skyframe `evaluator.rs`, `Run::stall_until_go_ahead`): Java's quiescence in the
+blocking engine: when no thread holds a compute permit, no root is left to start and no node has
+finished its computation for ten polls in a row (200 ms; a completion counter), the gate lets its
+waiters go without running them, as Java never runs the queued runnables.
+
+Tests (`blaze_skyframe` `tests/stall_gate_test.rs`, each under a 60 s timeout): zero roots; all
+roots already done in the kept graph; a second evaluation on a kept graph whose root's first dep
+is unchanged and whose stallable dep's input changed (ends, the stallable function not run, the
+gate released); an evaluation aborted before any key concludes, with four threads. 7 passed
+(with the three earlier ones). With the quiescence release switched off, the kept-graph test
+times out (the hang reproduced).
+
+Probe: the reviewer's p1 and p4 (`~/.cache/blaze/work/exec-6/i3/probe.py`, a copy pointed at
+`exec-6/bin/blaze`): `res/p1` and `res/p4` equal the oracle line for line ("Found 0 targets",
+"0 processes", exit 0 at the second command; the later steps too).

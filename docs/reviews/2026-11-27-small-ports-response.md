@@ -237,3 +237,26 @@ Declared deviations (root's ruling 2026-12-03):
   ...", `handleNotification`) and the figures of `GcAndInternerShrinkingIdleTask` describe the
   JVM's collector; Blaze has none, so the first are not written and the second carry Blaze's own
   memory figures.
+- Order of `ModuleActionContextRegistry.logActionContexts`. Java logs its
+  `MutableClassToInstanceMap` (a `HashMap` keyed by `Class` objects), so the order of the
+  `IdentifyingTypeToContext` records follows the classes' identity hash codes and changes from one
+  server to the next. Two oracle servers that ran the same five-command session (build, failing
+  build, query, info, clean) on 2026-12-03 began with `TestActionContext,
+  SymlinkTreeActionContext, TemplateExpansionContext, CppIncludeExtractionContext`
+  (`~/.cache/blaze/work/server-5/bazel-root/62067b0147348ffe6b753e4be3c6df99/java.log.fedora.liamwarfield.log.java.20261203-121251.574859`)
+  and with `TestActionContext, SwigIncludeScanningContext, SpawnStrategyRegistry,
+  SpawnStrategyResolver` (`…java.log.fedora.liamwarfield.log.java.20261203-121307.579270`). Blaze
+  logs the records in Java's registration order, each identifying type once with its last
+  registration (`crates/blaze_sky_exec/src/skyframe_action_executor.rs`,
+  `ActionContexts::log_action_contexts`).
+
+# Computation steps (patch 0074 wiring), root's ruling 2026-12-03
+
+- Java's `StarlarkThread` always counts steps. Blaze compiles them in every command of a server
+  (`BlazeRuntime.serverMain` sets `blaze_starlark::semantics::set_count_computation_steps_by_default`),
+  so the default "Packages with most computation steps" java.log record shows Java's figures; a
+  process that runs one command (in-process server, `--batch`) counts only with
+  `--max_computation_steps` or package-metrics options other than the defaults.
+- Cost, measured with `scripts/steps-cost` (release binary of tree 3cea6739 plus uncommitted work
+  at 15:35, a fresh server per run, `build --nobuild //:re2`, three runs each): counting off 8.58,
+  8.79, 8.95 s (mean 8.77 s); counting on 9.50, 9.00, 9.23 s (mean 9.24 s): about +5%.

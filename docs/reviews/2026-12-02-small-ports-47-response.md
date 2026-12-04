@@ -206,3 +206,70 @@ with one process per command), 10 commands per mode, without and with Skymeld:
   `Object.toString()`: `com.google.devtools.build.lib.skyframe.WorkspaceStatusValue$BuildInfoKey@`
   followed by hex digits of this process's own (the address of a static), declared with a PORT note
   in blaze_analysis `analysis_services.rs` (outside my crates); Bazel's digits differ per JVM too.
+
+# Round 2, item 1
+
+Fixer: ea-8. Tree: HEAD `d2cd153` plus the uncommitted working tree of 2026-12-03 ~17:40; binary
+`~/.cache/blaze/work/ea-8/blaze-bin` (built 17:36 from that tree).
+
+## P-6 (S1): `print()` of FilesToRunProvider, runfiles and Args
+
+Fixed, together with every other `debugPrint` override at the pin
+(`grep -rn "void debugPrint"`; the two `debugPrint(PrintStream)` of `BuildConfigurationValue` and
+`SkyValue` are the Skyframe dump, not Starlark):
+
+| Java override | Rust |
+| --- | --- |
+| `RuleConfiguredTarget.debugPrint` | blaze_analysis `configuredtargets/target_value.rs` (round 1) |
+| `FilesToRunProvider.debugPrint` | blaze_analysis `providers/file_provider.rs` `files_to_run_debug_print` |
+| `FileProvider.debugPrint` | same file, `file_provider_debug_print` |
+| `Runfiles.debugPrint` | blaze_analysis `providers/starlark_runfiles.rs` `runfiles_debug_print` |
+| `Args.debugPrint` | blaze_actions `analysis/starlark/args.rs` `args_debug_print` |
+| `FeatureConfigurationForStarlark.debugPrint` | blaze_rules `cpp/starlark_values.rs` |
+| `TypeCheckedTag.debugPrint`, `TypeCheckedTag.SortKey.debugPrint` | blaze_repo_rules `bzlmod/starlark_bazel_module.rs` |
+| `Facts.debugPrint` | blaze_repo_rules `bzlmod/facts.rs` |
+| `Label.debugPrint` | blaze_starlark `printer.rs` (unchanged) |
+
+The hook (`blaze_starlark::printer::DebugPrintFn`) now takes the printing thread's heap
+(`fn(Value<'v>, Heap<'v>) -> String`), because `FilesToRunProvider`, `Runfiles` and `FileProvider`
+print the depsets and files they hold with `printer.debugPrint`. The note in `args.rs` is gone.
+The cc, tag, sort_key and Facts values used to bend `str()` to the debug form; `str()` is Java's
+again (the oracle: `str(tag)` is `<unknown object com.google.devtools.build.lib.bazel.bzlmod.TypeCheckedTag>`,
+`print(tag)` is `'tg' tag at .../MODULE.bazel:3:7`).
+
+`Args.debugPrint` builds the command line of the Args as it stands. Blaze's command line holds
+frozen values, so `MutableArgs.build` is now one function over the recorded calls with a value
+converter (`build_command_line`); the debug printer converts an unfrozen value directly (strings,
+`File`s, labels, roots) or by its Java `toString` (what the command line expands it to). A
+`map_each` function of an Args that is not frozen yet is `unported!` (the command line would call
+it from the printer). Java's `testPrintArgs` is ported: blaze_actions
+`tests/args_debug_print_test.rs`.
+
+## P-8 (S1): runtime class name of `files_to_run`
+
+Fixed (`file_provider.rs` `Display`): `FilesToRunProvider` for the plain kind,
+`FilesToRunProvider$SingleExecutableFilesToRunProvider`, `FilesToRunProvider$FullFilesToRunProvider`
+(the class `FilesToRunProvider.create` picks). Oracle: a genrule executable gives
+`$SingleExecutableFilesToRunProvider`, an executable Starlark rule (with or without runfiles)
+`$FullFilesToRunProvider`.
+
+## P-7 (S2): `ctx.configuration` hashable
+
+Fixed (`starlark_configuration.rs`): no `write_hash`, no `DeeplyImmutable` (Java's
+`isImmutable` is the default false). `{ctx.configuration: 1}` gives `unhashable type:
+'configuration'`, `depset([ctx.configuration])` `depset elements must not be mutable values`,
+`==` still compares.
+
+## Evidence
+
+`~/.cache/blaze/work/ea-8/p6-run.sh` (workspace `p6/`): 18 targets `--keep_going --nobuild`, the
+module extension of `ext/` with two tags; output sorted, paths replaced. Oracle and Blaze equal,
+line for line (`p6-oracle.txt`, `p6-blaze.txt`): `print`/`repr`/`str` of `files_to_run` (plain,
+genrule executable, Starlark executable without and with runfiles), `print`/`repr` of runfiles
+(with files, symlinks and root symlinks; empty), `print`/`repr`/`str` of Args (strings and a
+file; ints, a bool, `format`, `add_joined`, `None`, a label, a root; a depset with `before_each`,
+`uniquify`, `terminate_with`), `fail(args, runfiles)`, the three `ctx.configuration` cases, and
+`print`/`str`/`repr` of a module extension tag.
+
+Not probed: `FeatureConfiguration` (needs a C++ toolchain), `Facts`, `sort_key`, `FileProvider`
+(not reachable from Starlark at the pin).

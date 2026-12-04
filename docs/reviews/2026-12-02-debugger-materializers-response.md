@@ -612,3 +612,144 @@ Found on the way (not fixed, needs its own patch number): `d[1, 2]` on a dict fa
 with "Operation `[,]` not supported on type `dict`". Java's key is the tuple `(1, 2)`.
 starlark-rust compiles `x[a, b]` as a two-index operation (`ExprP::Index2`, `at2`) that no
 Bazel value supports. The fix is to compile it as `x[(a, b)]`.
+
+# Debugger, round 3 items (rulings of 2026-12-03)
+
+## K-1: names a debugger statement binds in a frozen module
+
+As ruled:
+- **A new name** that a debugger statement binds in the module of another file (a frozen
+  module) goes into a per-command table (`blaze_starlark::debug::DEBUG_BINDINGS`, cleared when
+  the command's debugger is replaced). It holds a frozen value, so every thread can use it:
+  - later frame listings of that module's functions on any thread (`module_globals`);
+  - `Evaluate` on any thread (its globals list);
+  - a later `load` of the name (`LoadMap::load` reads from `debug::module_for_load`: the frozen
+    module's globals followed by the table's names, with the module's extra value; Java's
+    `Eval.execLoad` reads `module.getGlobal` when the `load` runs).
+- **What can be shared:** None, bool, int, float, string and tuples of these are copied onto a
+  frozen heap. A value already frozen is kept as it is: the module's own values, and those of
+  the modules it loaded or of its predeclared names. The table's heap references their heaps.
+  A name already in the table can be bound again.
+- **Refused, nothing bound, error to the client** (`thread_handler.rs` `bind_in_frozen_module`):
+  - Rebinding a global the frozen module has (its running code would go on reading the old
+    value): `Blaze does not support rebinding 'NAME' of the frozen module of FILE from the
+    debugger: the module's running code would keep the old value (declared deviation)`.
+  - Binding a value that cannot be frozen on its own (a list, a dict, a function the statement
+    defines, ...): `Blaze does not support binding 'NAME' to a value of type 'TYPE' in the
+    frozen module of FILE from the debugger: only a value that can be frozen on its own (None,
+    a bool, an int, a float, a string, a tuple of these, or a value of a loaded module) is shared
+    with other threads (declared deviation)`.
+  - The check runs after the statement and before anything is kept: either all of the
+    statement's bindings are kept, or none.
+- **Unchanged:** a statement evaluated in the module the thread executes (a pause at a file's
+  top level, or in a function of that file) binds in that live module, as in Java.
+- **Replaced:** the per-evaluator overlay of round 1.
+
+Declared deviation (oracle table; scenario `followup`, `Evaluate "g = 5"` and `"y2 = 3"` in
+`helper` of `//pkg:defs.bzl`, where `g` is a global of that module):
+
+| | oracle | Blaze |
+| --- | --- | --- |
+| `Evaluate "g = 5"` (rebinding) | binds; `get_g()` then returns 5 | error above; nothing bound; `get_g()` returns 1 |
+| `Evaluate "y2 = 3"` (new name, an int) | binds | binds (table) |
+| frames of `f` on `//pkg2`'s thread | `g: int = 5`, `y2: int = 3` | `g: int = 1`, `y2: int = 3` |
+| `load("//pkg:defs.bzl", "y2")` in `//pkg2:BUILD` | loads, `y2 = 3` | loads, `y2 = 3` |
+| `Evaluate "def g(): return y\ng()"` in `helper` (scenario `round2`; `g` new) | binds the function and answers `int = 4`; `g: function = <function g from //pkg:defs.bzl>` then shows in the global scope of every later listing of the module's frames, on the loading thread and on the analysis thread (`_impl`), 6 listings | error above (type `function`); nothing bound; `g` in no listing. (At `a3071cd` the function was bound and seen on its own thread only: a binding one thread sees would differ from Java silently, so it is refused; ruling of 2026-12-03) |
+
+Oracle (2026-12-03, binary built from the working tree at 16:3x; transcripts
+`~/.cache/blaze/work/debugger-fix/dbg-{followup,round2}-{oracle,blaze}.txt`):
+- `basic` and `review`: equal.
+- `followup` differs only in the rebinding refused above: the `Evaluate "g = 5"` answer and
+  `g: int = 1` (oracle 5) in two later listings. `y2` is in the `//pkg2` thread's frames, the
+  `load` of `y2` succeeds (`y2 = 3` printed), and the build exits 0 on both sides.
+  `get_g() = 1` (oracle 5).
+- `round2` differs only in the refused function binding: the answer of `Evaluate "def g():
+  return y\ng()"`, and `g` missing from six later global listings. `y: int = 4` now shows in
+  `_impl`'s frame on the analysis thread, and `Evaluate y` there gives 4, as in the oracle
+  (K-1 was 3 lines in round 2).
+
+## Patch 0080: `x[a, b]` is `x[(a, b)]`
+
+The parser builds the key as an unparenthesized tuple, as Java's `parseExpr` does, outside type
+expressions (see PATCHES.md 0080).
+
+Oracle rows (`~/.cache/blaze/work/debugger-fix/steps/ws`, packages q1 to q4,
+`oracle-0080.txt`):
+- index, assignment, augmented assignment with two and three elements:
+  `("a", "b", "c", "ax", 3)`;
+- `[1, 2, 3][1, 2:3]`: "got tuple for start index, want int";
+- `(1, 2)[1,]`: "Trailing comma is allowed only in parenthesized tuples.";
+- `y[0, 1] = 3` on a list: "got tuple for list index, want int" at the `=`.
+
+Test: `patch_0080_tuple_subscript_key`. `dict[str, int]` in a type annotation still parses.
+
+## Patch 0081: `isGlobal` and a callable's location (for the analysis thread)
+
+- `starlark::eval::DefModule::is_global(function: Value, eval: &Evaluator) -> Option<bool>`:
+  Java `StarlarkFunction.isGlobal()`, `module.getGlobal(getName()) == this`. It reads the frozen
+  module, or the module `eval` executes while the function's module still runs. `None` for a
+  non-function.
+- `starlark::eval::DefModule::callable_location(value: Value) -> Option<FileSpan>`: Java
+  `StarlarkCallable.getLocation()`. A `def`'s name or a `lambda` keyword (patch 0024's
+  `declaration_span`), or a native callable's own location (patch 0066); `None` for
+  `Location.BUILTIN`. The start is what Java prints:
+  `blaze_starlark::error::Location::of_span_start` gives file, line and column.
+- Java's `isToplevel()` is package-private at the pin and true only for a file's `<toplevel>`
+  function. The analysis checks that need "top-level function" (`map_directory`,
+  StarlarkActionFactory.java:1077; `Args.add_all(map_each=)`, Args.java:379) use `isGlobal`.
+- Test: `patch_0081_function_is_global_and_location` (top-level `def` while the module runs and
+  after freezing, a lambda, a nested `def`, an alias, a builtin).
+
+
+# Debugger, round 3 (at ebfc600)
+
+## R3-1 (S1) Comprehension scope tested at the call's start: fixed (patch 0073)
+
+- `frame_locals` (`debug/inspect.rs`) now tests a comprehension variable's scope at the
+  frame's position as Java has it: a call's left parenthesis (`CallExpression.getLparenLocation`,
+  the frame's location while the call runs).
+- The new `call_lparen` finds the first `(` after the called expression. It skips blanks, line
+  continuations, comments and the `)` of a parenthesized callee, the same rule as Blaze's
+  `Location::bazel_position` for a traceback's call frame.
+- Before, the start of the call expression was used, so `r = [h for h in fs][0](1)` listed `h`
+  in the caller's locals.
+- Test: `patch_0073_comprehension_and_free_variables_in_locals`, new row
+  `r2 = [h for h in [f]][0](8)` (no top-level local).
+- Oracle:
+  - The reviewer's second probe (copy in `~/.cache/blaze/work/debugger-fix/r3/`, `probe2.py`,
+    binary of the working tree): 71 lines, byte-identical to the reviewer's `oracle2.txt`.
+  - Scenario `followup` gained the case (`defs.bzl:30`): `frame <toplevel> at
+    <WS>/pkg/defs.bzl:30:25` with the global scope only, equal on both sides.
+  - The other differences of `followup` and `round2` are the declared K-1 ones; `basic` and
+    `review` are equal.
+- M-5 (traceback column of a failing builtin call) is a separate item that uses the same rule.
+  It comes next.
+
+## Patch 0074: the review's ten step-count programs
+
+- `patch_0074_computation_steps_review_rows`: the reviewer's programs p1 to p10
+  (`~/.cache/blaze/work/review-ev1-debugger-3/ws`) with the oracle's counts 87, 94, 107, 129,
+  155, 195, 207, 63, 60, 77. All are equal; p9's `d[5, 6] = 7` needs patch 0080.
+- Test count: patches 80 passed.
+
+## K-1 unit test
+
+`blaze_starlarkdebug` `thread_handler::tests::debugger_bindings_in_a_frozen_module`:
+- a string and a tuple bound from one evaluator's heap are seen from another evaluator, after
+  the first heap is gone, and by a later `load` through `LoadMap`;
+- rebinding `g` and binding a list are refused with their errors, and nothing of either
+  statement is bound;
+- the table goes with the command's debugger.
+
+## Patch 0081 against the oracle
+
+Oracle (`~/.cache/blaze/work/debugger-fix/fn/ws`, rule implementations passing a lambda, a
+nested `def` and a top-level `def`):
+- `Args.add_all(map_each = f)`: "the map_each function (declared at defs.bzl:7:20) must be
+  declared by a top-level def statement" for the lambda (its `lambda` keyword), and at
+  `defs.bzl:5:9` for the nested `def` (its name). No error for the top-level `def`.
+- `ctx.actions.map_directory(implementation = f)`: the same locations with "the function
+  (declared at ...)". No error for the top-level `def`.
+
+This confirms that `isGlobal` is Java's test. `patch_0081_oracle_map_each_and_map_directory_rows`
+gives `is_global` false at 7:20 and 5:9 and true at 1:5 on the same layout.
