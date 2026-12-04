@@ -1456,3 +1456,16 @@ Each entry: date, decision, why, who decided.
   fix (the drainer as an extra root worker started and joined by the main thread, so that a
   stalled thread never joins while it holds claims) is in a checkpoint and re-checked. No
   edit of the execution thread was lost in the configuration thread's file swap. Root.
+- 2026-12-03, 20:33. The sweep thread reports EG-1 fixed (a shared action without a
+  node logs Java's warning with Flogger's rate limit; graphs equal under both dependency
+  types) and CP-1 fixed: one constructor `blaze_starlark::eval::new_evaluator` for every
+  evaluator of the tree, which installs the profiler hook, the debugger hook and the step
+  settings, with a test that fails on any `Evaluator::new` outside it; the profile now
+  samples a rule implementation, an aspect and a repository rule as the oracle does. The
+  `--verbose_failures` hint follows an identity-hash order in Java (3 of 6 oracle runs print
+  it): nothing to port. Two of the JVM command profilers (cpu, wall) can be served by loading
+  the async-profiler library Bazel bundles; ruling: port them so; `alloc` and `lock`, which
+  the library refuses for a process without a JVM, give that refusal as an error (declared
+  deviation). The analysis thread reports `ctx.created_actions()` with pending actions equal
+  to the oracle; ruling: the call may not change the registered action (its note that a
+  `map_each` result stays a string under path mapping is sent back). Root.
