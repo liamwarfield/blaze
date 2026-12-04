@@ -17,6 +17,9 @@ a site marked `// PORT: not applicable, <date>` without a row is a finding.
   flag, and the command fails as Bazel fails for an option error (exit code 2).
 - **A flag Bazel itself reads only to start or tune the JVM** (no effect visible in a command's
   output): accepted and ignored, without a message.
+- **"Windows only" means code that needs a Windows host.** Code about a Windows target or
+  execution platform (path policy, batch and PowerShell genrule commands) is reachable from a
+  Linux host and is ported; it does not belong on this list.
 - **A failure Bazel's own code already reports** (a library refusing an operation): Bazel's
   message through Bazel's path, as the first row below.
 

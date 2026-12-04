@@ -1844,3 +1844,19 @@ Each entry: date, decision, why, who decided.
   `set_fetch_informees`); the ordinary lookup is unchanged and the tree is not slower on re2
   (median 11.0 s against 11.2 s for checkpoint 54). The configuration thread writes P1-1's
   callers and the analysis thread the semaphore against them. Root.
+- 2026-12-04, 01:07. Rulings on the query thread's proposals. A site where Java's types or
+  call order make the branch impossible (two in blaze_cquery) becomes a `check_state!` with
+  a `// PORT:` line naming what makes it impossible in Java; it is not left `unported!`. The
+  include parser's hint-rule loops are ported although no build reaches them at the pin
+  (`getIncludeHintsFilename()` returns null): the Java is there. Windows batch and
+  PowerShell genrule commands for an execution platform with the Windows constraint:
+  refused as not applicable and ported, for the reason of the cc toolchain's Windows paths
+  (a Linux host reaches it; string logic). The rule from both cases: "Windows only" means
+  code that needs a Windows host, not code about a Windows target or execution platform.
+  The sweep thread ported `WindowsOsPathPolicy` and `PathFragment.createForOs` in blaze_vfs
+  (25 tests) and installed patch 0094's flag reader (messages and exit code equal on
+  `use_extension(isolate = True)`; the error's column differs, to the patch owner). The
+  query thread's cquery sites went from 9 to 3 and `--experimental_skyfocus_dump_post_gc_stats`
+  is implemented as ruled. Twice more tonight a thread left a shared crate not compiling
+  (blaze_sky_analysis, 01:07, the configuration thread); both threads that edit the engine
+  and its callers now check before each pause. Root.
