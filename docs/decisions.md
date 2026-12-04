@@ -2024,3 +2024,18 @@ Each entry: date, decision, why, who decided.
   FINE-level lines as reachable with `--logging=4..6`; that is corrected: those rows are
   ported as plain calls of the new `fine`/`finer`/`finest` API with Java's text, without
   oracle evidence, and none of them can block. Root.
+- 2026-12-04, 04:07. F2.1 (an interrupt during Starlark evaluation): the patch owner's history
+  shows it never worked: no checkpoint connected SIGINT to a running Starlark evaluation
+  (the cancel option was set only in a test; the interrupt flag fed only the query engine
+  since checkpoint 27). Interpreter patch 0095 is written and tested: the check at Java's
+  four points (function body and file top level, each `for` iteration, every call, every
+  comprehension clause; `Eval.java` :66, :142, :671, :889), one relaxed atomic load each,
+  clearing the status as `Thread.interrupted()` does. The Blaze side (a dependency, a
+  once-only registration, and `run_on_evaluation_thread` adopting the caller's interrupt
+  status) is in blaze_starlark, the sweep thread's crate. The patch owner's edit there was
+  refused by the permission check as beyond the one function root had offered, and it did
+  not work around the refusal; root did not route around it either and gave the three edits
+  to the crate's owner. For the user's information: this is the second refusal by the
+  permission check that the records name (the first: running the vendored interpreter's own
+  unit tests). The sweep thread reports F3.1 fixed (all twenty native line numbers now come
+  from the oracle's library by a tool, `scripts/unix-jni-lines/run`) and F4.2 fixed. Root.
