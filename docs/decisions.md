@@ -2418,3 +2418,28 @@ Each entry: date, decision, why, who decided.
   everything (share the compiled pattern, a test of sharing, the workerd probe's peak and
   time). Rules: workerd stays in every guard from now; no checkpoint is offered for
   acceptance without all three projects recorded in both modes. Root.
+- 2026-12-04, 07:36. Since the suite ended (reports of the threads, working tree, not
+  reviewed). The workerd memory regression: the sweep thread made `java_regex::Pattern` a
+  shared value (`Arc` around the ported matcher, which it switched in in the same step; a
+  test of pointer equality after `clone`); its release build and the workerd probe are
+  running. Root asked, with the numbers, for the switch-over's condition (the JDK
+  comparison on at least 200 patterns, the upstream test methods running and remaining, the
+  callers still on the translation). The transition interrupt (I1-1) compiles and equals the
+  oracle on the reviewer's cases (analysis thread). Audit finding S2-2: three of the
+  seventeen fixed by their owners: rule export errors are events at the rule() call and
+  the load fails afterwards as Java's (equal on the oracle; a second bug found on the way:
+  the replay of ERROR events panicked); packages record direct loads
+  (`set_loads_from_modules`); both tests un-ignored and passing. Provider call y35
+  (`OutputGroupInfo` with a positional argument): cause found (a kwargs-only self call
+  without declaration), a scoped step allowed. Proto nesting on `java_stack`: inside the
+  oracle's band (1,000 and 1,100 encode; 1,200 and above crash with exit 37, the oracle
+  varying between 1,100 and 1,400). New in the tree and assigned as S1: three tests fail
+  on parameter type checks (`glob(range(3))` and `proto.encode_text(struct)` rejected at
+  the parameter), to the patch owner. `--experimental_starlark_type_checking`: the sweep
+  thread's reading with an oracle probe: a compile half (about 1,400 lines in
+  blaze_starlark, no parser patch) and a run-time half (checks of defaults, arguments and
+  returns: an interpreter hook of about 150 lines, the patch owner's); accepted in that
+  split. Four crates were left not compiling in the first minutes after the suite
+  (vendored interpreter, blaze_remote, blaze_sky_top's tests, blaze_sky_loading's tests),
+  each by an edit written while Cargo was held; all four fixed within the half hour. Disk
+  fell to 91 GB; `scripts/clean-target --older-than 60`: 136 GB. Root.
