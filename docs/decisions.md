@@ -1424,3 +1424,14 @@ Each entry: date, decision, why, who decided.
   fixed (`print()` of an unfrozen `Args` with `map_each`; 25 targets identical),
   `--experimental_record_skyframe_metrics` ported, and 50 cases of
   `StarlarkRuleContextTest` ported. Root.
+- 2026-12-03, 19:53. Round 4 of the incremental-builds review at `5611029`
+  (docs/reviews/2026-12-03-skyframe-i3-round4.md): PASS in both parts, the first PASS of
+  the area since the kept graph was ported. Heap ownership: every access path of a merged
+  target goes through an owner; four sequences equal the oracle. The stall gate: S1-F
+  closed; the overlap probe at 0, 50 and 100 equal with and without `--keep_going` and on a
+  kept graph; a target not built is not reported as built; the accounting read window by
+  window. Open, not blocking: P2-1 (a thread per stalled key below 100), P2-2, P2-3, and
+  S2-3 to S2-5 of round 3. Root's reservation: the reviewer ran no tests, and the
+  intermittent hang of the gate's test binary reported by another thread is unexplained;
+  the area's PASS does not close it, and the server does not become the default before it
+  is found. Root.

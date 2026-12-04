@@ -12,11 +12,13 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
   targets) is explained and fixed in checkpoint 51: a release of the builtins' Starlark heaps
   while two cross-command memos still held their functions (docs/decisions.md, 2026-12-03).
   The reuse check has a scenario for it and runs at every checkpoint.
-- Reviews running at `5611029` (two Fable): incremental builds round 4 (heap ownership of
-  merged targets, the exact stall gate, the overlap percentage); the wiring of step counting
-  round 2 with first reviews of the Starlark CPU profile and the thread dumps. Being fixed:
-  interpreter patch 0082, the execution graph log (EG-1), Google credentials (GC-1), aspect
-  integers (AP-1), the fail-safe with a remote or disk cache.
+- No review is running. Being fixed: the intermittent hang of the stall gate's tests (first),
+  the fail-safe with a remote or disk cache, the Starlark CPU profile (CP-1), the execution
+  graph log (EG-1), Google credentials (GC-1); re-checks owed at the next checkpoint:
+  interpreter patch 0082, aspect integers (AP-1), P-9.
+- The server as the default mode waits for: the stall-gate hang explained, the fail-safe
+  lifted with fuzz evidence, docs/server-default.md's blockers, then a daemon recording of
+  the referee with zero failing items.
 - **New oracle baseline**: `corpus/upstream-tests/oracle-9.3.2-v2.json`, 213 targets and 2,891
   functions (three runs under the committed harness, each passing `compare check
   --baseline`; `docs/upstream-tests.md`). Labels measured before 2026-12-02 stay with the
@@ -162,7 +164,7 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 | Comparison tools; referee batches 3 and 3b | 2026-11-26 | PASS |
 | Byte strings | 2 (at 780fceb) | PASS |
 | Incremental evaluator I1; key equality I2 | at 5f68157 | PASS |
-| Incremental builds I3 (kept graph, `--watchfs`); heap ownership | 3 (at ebfc600) | STOP: S1-D, S1-E (values of a dependency with an aspect in a freed heap), S1-F (a second build with the same invocation id hangs at the stall gate); round-2 findings closed |
+| Incremental builds I3 (kept graph, `--watchfs`); heap ownership; the stall gate and the overlap percentage | 4 (at 5611029) | PASS (open: P2-1 to P2-3, S2-3 to S2-5; an intermittent hang of the gate's test binary is unexplained and is not closed by the PASS) |
 | Server and client; idle tasks, `info`, binary identity | at ce81d5a | PASS |
 | Loading, macros, Starlark front end | 2 (at 5f68157) | PASS |
 | Java rules and configuration; path mapping, analysis failures, validation aspect | at ce81d5a | PASS |
