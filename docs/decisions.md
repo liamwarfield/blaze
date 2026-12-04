@@ -2354,3 +2354,14 @@ Each entry: date, decision, why, who decided.
   not reasons): `TypeResolver`, `Types` and the parser's strict type-expression mode, as a
   pass in blaze_starlark by the sweep thread, with the patch owner for the vendored parser;
   first a reading report with a size. The suite on checkpoint 56 is 28 minutes in. Root.
+- 2026-12-04, 06:51. Correction to the entry before, point (2): the configuration thread
+  found Java's own shape for the two trait methods of `repos.rs`, and root took it in place
+  of the required-methods route. blaze_sky_loading gets a dependency on blaze_bzlmod (root
+  checked: no crate below blaze_bzlmod reaches blaze_sky_loading) and requests
+  `ModuleFileValue.KEY_FOR_ROOT_MODULE` and `BazelDepGraphValue.KEY` itself, as
+  `StarlarkBuiltinsFunction.java:195` and `AutoloadSymbols.java:428` do; the two methods
+  and their overrides in blaze_repo_rules are deleted; no test double changes, and the leave
+  to edit blaze_sky_exec is withdrawn. A test whose evaluator lacks the functions fails in
+  the engine's port of `AbstractParallelEvaluator.java:457`, as Java's does. The hand-over
+  for the type pass (what `bzl_compile.rs:508` needs: strict parse mode, the resolve flag,
+  errors as entries of the compile error list) went to the sweep thread. Root.
