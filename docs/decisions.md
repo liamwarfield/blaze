@@ -1914,3 +1914,15 @@ Each entry: date, decision, why, who decided.
   it; reviews at this commit start when the machine is free of the run. The one-process
   suite run is left for the next checkpoint (each run holds the agents' Cargo for 50
   minutes). Root.
+- 2026-12-04, 02:34. Root's error: the suite run on checkpoint 55 did not start at 01:47. The
+  unit was active from 01:47 but waited for a quiet machine until 02:34, because the
+  engine's 200-run check (a test binary under `taskset`, started 01:46 on root's own
+  instruction to start it "when the snapshot is taken") was running; and while the suite
+  unit is active every thread's Cargo waits, so nine threads had no build for 47 minutes.
+  Root stopped the 200-run job at 02:34 (to be rerun after the suite and the guard) and the
+  suite started then. Rules from it: before starting a suite run root looks at what runs
+  (`systemctl --user list-units 'run-*'`) and either waits or asks the owner; root does not
+  hand out a long job and start a measurement in the same minute; a status line "the suite
+  started" is written from the unit's own "start" line, not from the unit being active. The
+  analysis thread, told off for a probe "at 02:00 during the suite", had not overlapped any
+  run: its time was an estimate and the run had not begun; withdrawn. Root.
