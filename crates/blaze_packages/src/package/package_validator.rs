@@ -6,8 +6,9 @@ use crate::exceptions::NoSuchPackageException;
 use crate::package::Package;
 use crate::package::PackageLimits;
 
-/// Java `PackageValidator.InvalidPackageException` (a `NoSuchPackageException` with the
-/// validator's message).
+/// Java `PackageValidator.InvalidPackageException`: a `NoSuchPackageException` of kind
+/// [`crate::exceptions::NoSuchPackageKind::InvalidPackage`] (Java's subclasses are kinds of one
+/// struct here), made by `NoSuchPackageException::invalid_package*`.
 // Java: com/google/devtools/build/lib/packages/PackageValidator.java:28 PackageValidator.InvalidPackageException
 pub type InvalidPackageException = NoSuchPackageException;
 

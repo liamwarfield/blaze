@@ -72,7 +72,7 @@ use blaze_sky_top::execution_seam::{
 use blaze_sky_top::skyframe_error_processor::{
     ExecutionExceptionCause, RethrownException, rethrow,
 };
-use blaze_sky_top::skyframe_executor::{SkyframeExecutor, get_configuration_from_graph};
+use blaze_sky_top::skyframe_executor::SkyframeExecutor;
 use blaze_sky_top::target_pattern_phase::TargetPatternPhaseValue;
 use blaze_vfs::{Path, PathFragment};
 
@@ -2140,6 +2140,7 @@ impl RuntimeExecutionPhase {
                     )
                     .expect("an exclusive test to run was analyzed"),
                 output_groups: key.output_groups.clone(),
+                context_flags: key.context_flags,
                 exclusive_testing: true,
             };
             let test_run_result =
@@ -2248,9 +2249,6 @@ impl RuntimeExecutionPhase {
         } else {
             // Collect the configuration of each top-level requested target. These may be
             // different than the build's top-level configuration because of self-transitions.
-            // PORT: `executor.getConfiguration(reporter, key)` evaluates the key; the
-            // configuration of an analyzed target is in the graph.
-            let graph = skyframe_executor.get_walkable_graph();
             let mut requested_target_config_keys: Vec<
                 blaze_build_config::build_configuration_key::BuildConfigurationKey,
             > = Vec::new();
@@ -2264,8 +2262,10 @@ impl RuntimeExecutionPhase {
             let requested_target_configs: Vec<Arc<BuildConfigurationValue>> =
                 requested_target_config_keys
                     .iter()
+                    // executor.getConfiguration(reporter, key): a top-level evaluation of the key.
                     .map(|key| {
-                        get_configuration_from_graph(&*graph, Some(key))
+                        skyframe_executor
+                            .get_configuration_for_key(self.reporter.clone(), key)
                             .expect("NullPointerException: the configuration of a top-level target")
                     })
                     .collect();
@@ -2570,6 +2570,7 @@ impl ExecutionPhase for RuntimeExecutionPhase {
             loading_result.get_tests_to_run_labels(),
             &explicit_target_patterns,
             &output_groups,
+            self.top_level_artifact_context_flags(),
             // request.getViewOptions().skipIncompatibleExplicitTargets
             request.skip_incompatible_explicit_targets,
             self.extra_action_top_level_only,
@@ -2592,6 +2593,7 @@ impl ExecutionPhase for RuntimeExecutionPhase {
             analysis_result.get_top_level_aspects_keys(),
             &explicit_target_patterns,
             &output_groups,
+            self.top_level_artifact_context_flags(),
             request.skip_incompatible_explicit_targets,
             self.extra_action_top_level_only,
             request.keep_going,
@@ -3588,6 +3590,7 @@ fn non_merged_execution_error_map_in_java_order(
                 let key = SkyKey::new(AspectCompletionKey::create(
                     aspect_key,
                     driver_key.output_groups.clone(),
+                    driver_key.context_flags,
                 ));
                 if let Some(error) = done_error(&key) {
                     aspect_entries.push((key, error, None));
@@ -3609,6 +3612,7 @@ fn non_merged_execution_error_map_in_java_order(
         let target_completion_key = TargetCompletionKey {
             action_lookup_key: configured_target_key.clone(),
             output_groups: driver_key.output_groups.clone(),
+            context_flags: driver_key.context_flags,
             will_test: driver_key.test_type != TestType::NOT_TEST,
         };
         let target_hash = target_completion_key_hash_code(&target_completion_key, flags);
@@ -3618,6 +3622,7 @@ fn non_merged_execution_error_map_in_java_order(
             let key = TestCompletionKey {
                 configured_target_key,
                 output_groups: driver_key.output_groups.clone(),
+                context_flags: driver_key.context_flags,
                 exclusive_testing: false,
             };
             let hash = test_completion_key_hash_code(&key, flags);

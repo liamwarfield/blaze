@@ -19,7 +19,8 @@
 //! PORT: Java's machines are objects whose `step` returns the next state (often a method
 //! reference of the same object), and whose sinks are methods of the producer. Here a state is a
 //! boxed closure ([`state`]) and a sink a boxed closure; a producer shares its fields with them
-//! through `Rc<RefCell<..>>` (the driver runs on one thread).
+//! through `Rc<RefCell<..>>` or borrowed `RefCell`s (the driver runs on one thread; a driver's
+//! machines may borrow for the driver's lifetime `'a`).
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -28,47 +29,49 @@ use std::rc::Rc;
 
 use blaze_util::check_state;
 
-use crate::environment::QueryDepCallback;
-use crate::{Environment, Interrupted, SkyError, SkyKey, SkyValue, SkyframeLookupResult};
+use std::sync::Arc;
+
+use crate::environment::{QueryDepCallback, downcast_value};
+use crate::{Environment, Interrupted, Key, SkyError, SkyKey, SkyValue, SkyframeLookupResult};
 
 /// What a step returns: the next state, or `None` when the machine is done (Java
 /// `StateMachine.DONE`).
-pub type Next = Option<Box<dyn StateMachine>>;
+pub type Next<'a> = Option<Box<dyn StateMachine<'a> + 'a>>;
 
 /// A computation in steps.
 // Java: com/google/devtools/build/skyframe/state/StateMachine.java:55 StateMachine
-pub trait StateMachine {
+pub trait StateMachine<'a> {
     /// Performs the next computation step: requests values and enqueues sub-machines through
     /// `tasks`, and returns the next state (`None` when done).
     // Java: com/google/devtools/build/skyframe/state/StateMachine.java:80 StateMachine.step
-    fn step(self: Box<Self>, tasks: &mut Tasks<'_>) -> Result<Next, Interrupted>;
+    fn step(self: Box<Self>, tasks: &mut Tasks<'_, 'a>) -> Result<Next<'a>, Interrupted>;
 }
 
-impl<F> StateMachine for F
+impl<'a, F> StateMachine<'a> for F
 where
-    F: FnOnce(&mut Tasks<'_>) -> Result<Next, Interrupted>,
+    F: FnOnce(&mut Tasks<'_, 'a>) -> Result<Next<'a>, Interrupted>,
 {
-    fn step(self: Box<Self>, tasks: &mut Tasks<'_>) -> Result<Next, Interrupted> {
+    fn step(self: Box<Self>, tasks: &mut Tasks<'_, 'a>) -> Result<Next<'a>, Interrupted> {
         (*self)(tasks)
     }
 }
 
 /// A state from a closure.
-pub fn state(
-    f: impl FnOnce(&mut Tasks<'_>) -> Result<Next, Interrupted> + 'static,
-) -> Box<dyn StateMachine> {
+pub fn state<'a>(
+    f: impl FnOnce(&mut Tasks<'_, 'a>) -> Result<Next<'a>, Interrupted> + 'a,
+) -> Box<dyn StateMachine<'a> + 'a> {
     Box::new(f)
 }
 
 /// `return DONE`.
-pub fn done() -> Result<Next, Interrupted> {
+pub fn done<'a>() -> Result<Next<'a>, Interrupted> {
     Ok(None)
 }
 
 /// `return nextState`.
-pub fn next(
-    f: impl FnOnce(&mut Tasks<'_>) -> Result<Next, Interrupted> + 'static,
-) -> Result<Next, Interrupted> {
+pub fn next<'a>(
+    f: impl FnOnce(&mut Tasks<'_, 'a>) -> Result<Next<'a>, Interrupted> + 'a,
+) -> Result<Next<'a>, Interrupted> {
     Ok(Some(state(f)))
 }
 
@@ -80,43 +83,43 @@ pub enum LookupOutcome<'a> {
 
 /// A lookup's sink: takes the value (and returns true), or an exception (and returns whether it
 /// handled it, Java `tryHandleExceptionInternal`).
-type Handler = Box<dyn FnMut(LookupOutcome<'_>) -> bool>;
+type Handler<'a> = Box<dyn FnMut(LookupOutcome<'_>) -> bool + 'a>;
 
 /// A pending lookup of a task.
 // Java: com/google/devtools/build/skyframe/state/Lookup.java:26 Lookup
-struct Lookup {
+struct Lookup<'a> {
     parent: usize,
     key: SkyKey,
-    handler: Handler,
+    handler: Handler<'a>,
 }
 
 /// One node of the task tree: a state machine, its parent and its pending children.
 // Java: com/google/devtools/build/skyframe/state/TaskTreeNode.java:34 TaskTreeNode
-struct TaskTreeNode {
+struct TaskTreeNode<'a> {
     /// `None` for the root state machine.
     parent: Option<usize>,
     /// `None` once the machine is done (Java `DONE`).
-    state: Option<Box<dyn StateMachine>>,
+    state: Option<Box<dyn StateMachine<'a> + 'a>>,
     pending_child_count: usize,
 }
 
 /// The driver's queues.
 #[derive(Default)]
-struct DriverState {
-    nodes: Vec<TaskTreeNode>,
+struct DriverState<'a> {
+    nodes: Vec<TaskTreeNode<'a>>,
     ready: VecDeque<usize>,
-    newly_added: Vec<Lookup>,
-    pending: Vec<Lookup>,
+    newly_added: Vec<Lookup<'a>>,
+    pending: Vec<Lookup<'a>>,
 }
 
-impl DriverState {
+impl<'a> DriverState<'a> {
     // Java: com/google/devtools/build/skyframe/state/Driver.java:115 Driver.addReady
     fn add_ready(&mut self, task: usize) {
         self.ready.push_back(task);
     }
 
     // Java: com/google/devtools/build/skyframe/state/Driver.java:125 Driver.addLookup
-    fn add_lookup(&mut self, lookup: Lookup) {
+    fn add_lookup(&mut self, lookup: Lookup<'a>) {
         self.newly_added.push(lookup);
     }
 
@@ -152,15 +155,15 @@ impl DriverState {
 /// The handle through which a step registers subtasks (Java `StateMachine.Tasks`, implemented by
 /// `TaskTreeNode`). The step's next state runs once all of them are complete.
 // Java: com/google/devtools/build/skyframe/state/StateMachine.java:87 StateMachine.Tasks
-pub struct Tasks<'d> {
-    driver: &'d mut DriverState,
+pub struct Tasks<'d, 'a> {
+    driver: &'d mut DriverState<'a>,
     node: usize,
 }
 
-impl Tasks<'_> {
+impl<'a> Tasks<'_, 'a> {
     /// Enqueues a subtask for logically concurrent evaluation.
     // Java: com/google/devtools/build/skyframe/state/TaskTreeNode.java:48 TaskTreeNode.enqueue
-    pub fn enqueue(&mut self, subtask: Box<dyn StateMachine>) {
+    pub fn enqueue(&mut self, subtask: Box<dyn StateMachine<'a> + 'a>) {
         self.driver.nodes[self.node].pending_child_count += 1;
         let child = self.driver.nodes.len();
         self.driver.nodes.push(TaskTreeNode {
@@ -171,7 +174,7 @@ impl Tasks<'_> {
         self.driver.add_ready(child);
     }
 
-    fn add_lookup(&mut self, key: SkyKey, handler: Handler) {
+    fn add_lookup(&mut self, key: SkyKey, handler: Handler<'a>) {
         self.driver.nodes[self.node].pending_child_count += 1;
         self.driver.add_lookup(Lookup {
             parent: self.node,
@@ -184,7 +187,7 @@ impl Tasks<'_> {
     /// exception leaves it pending, which fails the machine.
     // Java: com/google/devtools/build/skyframe/state/TaskTreeNode.java:54 TaskTreeNode.lookUp
     // Java: com/google/devtools/build/skyframe/state/Lookup.java:71 Lookup.ConsumerLookup
-    pub fn look_up(&mut self, key: SkyKey, sink: impl FnOnce(SkyValue) + 'static) {
+    pub fn look_up(&mut self, key: SkyKey, sink: impl FnOnce(SkyValue) + 'a) {
         let mut sink = Some(sink);
         self.add_lookup(
             key,
@@ -207,11 +210,11 @@ impl Tasks<'_> {
     // Java: com/google/devtools/build/skyframe/state/Lookup.java:100 Lookup.ValueOrExceptionLookup
     // Java: com/google/devtools/build/skyframe/state/Lookup.java:148 Lookup.ValueOrException2Lookup
     // Java: com/google/devtools/build/skyframe/state/Lookup.java:206 Lookup.ValueOrException3Lookup
-    pub fn look_up_or_throw<T: 'static>(
+    pub fn look_up_or_throw<T: 'a>(
         &mut self,
         key: SkyKey,
-        catch: impl Fn(&SkyError) -> Option<T> + 'static,
-        sink: impl FnOnce(Result<SkyValue, T>) + 'static,
+        catch: impl Fn(&SkyError) -> Option<T> + 'a,
+        sink: impl FnOnce(Result<SkyValue, T>) + 'a,
     ) {
         let mut sink = Some(sink);
         self.add_lookup(
@@ -233,14 +236,34 @@ impl Tasks<'_> {
     }
 }
 
+impl<'a> Tasks<'_, 'a> {
+    /// [`Tasks::look_up`] of a typed key: the sink takes the key's value type (Java's sinks cast
+    /// the `SkyValue`).
+    pub fn look_up_typed<K: Key>(&mut self, key: K, sink: impl FnOnce(Arc<K::Value>) + 'a) {
+        self.look_up(SkyKey::new(key), move |v| sink(downcast_value::<K>(v)));
+    }
+
+    /// [`Tasks::look_up_or_throw`] of a typed key.
+    pub fn look_up_typed_or_throw<K: Key, T: 'a>(
+        &mut self,
+        key: K,
+        catch: impl Fn(&SkyError) -> Option<T> + 'a,
+        sink: impl FnOnce(Result<Arc<K::Value>, T>) + 'a,
+    ) {
+        self.look_up_or_throw(SkyKey::new(key), catch, move |r| {
+            sink(r.map(downcast_value::<K>))
+        });
+    }
+}
+
 /// [`QueryDepCallback`] of one lookup: delivers the result, then signals the lookup's parent
 /// (Java `Lookup.acceptValue` / `tryHandleException`).
-struct LookupCallback<'a> {
-    handler: &'a mut Handler,
+struct LookupCallback<'h, 'a> {
+    handler: &'h mut Handler<'a>,
     delivered: bool,
 }
 
-impl QueryDepCallback for LookupCallback<'_> {
+impl QueryDepCallback for LookupCallback<'_, '_> {
     // Java: com/google/devtools/build/skyframe/state/Lookup.java:51 Lookup.acceptValue
     fn accept_value(&mut self, _key: &SkyKey, value: SkyValue) {
         let handled = (self.handler)(LookupOutcome::Value(value));
@@ -370,11 +393,11 @@ fn query_each(
 
 /// Drives a [`StateMachine`] tree to completion.
 // Java: com/google/devtools/build/skyframe/state/Driver.java:36 Driver
-pub struct Driver {
-    state: DriverState,
+pub struct Driver<'a> {
+    state: DriverState<'a>,
 }
 
-impl fmt::Debug for Driver {
+impl fmt::Debug for Driver<'_> {
     // Java: com/google/devtools/build/skyframe/state/Driver.java:130 Driver.toString
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Driver")
@@ -401,9 +424,9 @@ impl fmt::Debug for Driver {
     }
 }
 
-impl Driver {
+impl<'a> Driver<'a> {
     // Java: com/google/devtools/build/skyframe/state/Driver.java:45 Driver.<init>
-    pub fn new(root: Box<dyn StateMachine>) -> Driver {
+    pub fn new(root: Box<dyn StateMachine<'a> + 'a>) -> Driver<'a> {
         let mut state = DriverState::default();
         state.nodes.push(TaskTreeNode {
             parent: None,
@@ -483,14 +506,14 @@ impl Driver {
 fn deliver(
     env: &mut dyn LookupEnvironment,
     keys: &[SkyKey],
-    lookups: &mut [Lookup],
+    lookups: &mut [Lookup<'_>],
     previously_requested: bool,
 ) -> Result<Vec<bool>, Interrupted> {
-    struct Lookups<'l> {
-        lookups: &'l mut [Lookup],
+    struct Lookups<'l, 'a> {
+        lookups: &'l mut [Lookup<'a>],
         delivered: Vec<bool>,
     }
-    impl BatchCallback for Lookups<'_> {
+    impl BatchCallback for Lookups<'_, '_> {
         // Java: com/google/devtools/build/skyframe/state/Lookup.java:51 Lookup.acceptValue
         fn accept_value(&mut self, index: usize, value: SkyValue) {
             let handled = (self.lookups[index].handler)(LookupOutcome::Value(value));
@@ -572,15 +595,15 @@ pub enum ProduceError<E> {
 // Java: com/google/devtools/build/skyframe/state/ValueOrExceptionProducer.java:31 ValueOrExceptionProducer
 // Java: com/google/devtools/build/skyframe/state/ValueOrException2Producer.java:30 ValueOrException2Producer
 // Java: com/google/devtools/build/skyframe/state/ValueOrException3Producer.java:30 ValueOrException3Producer
-pub struct ValueOrExceptionProducer<V, E> {
-    driver: Driver,
+pub struct ValueOrExceptionProducer<'a, V, E> {
+    driver: Driver<'a>,
     result: ProducerSink<V, E>,
 }
 
-impl<V: Clone, E: Clone> ValueOrExceptionProducer<V, E> {
+impl<'a, V: Clone, E: Clone> ValueOrExceptionProducer<'a, V, E> {
     pub fn new(
-        make_root: impl FnOnce(ProducerSink<V, E>) -> Box<dyn StateMachine>,
-    ) -> ValueOrExceptionProducer<V, E> {
+        make_root: impl FnOnce(ProducerSink<V, E>) -> Box<dyn StateMachine<'a> + 'a>,
+    ) -> ValueOrExceptionProducer<'a, V, E> {
         let result = ProducerSink(Rc::new(RefCell::new(None)));
         ValueOrExceptionProducer {
             driver: Driver::new(make_root(result.clone())),
@@ -687,8 +710,8 @@ impl LookupEnvironment for EnvironmentForUtilities<'_> {
 // Java: com/google/devtools/build/skyframe/state/StateMachineEvaluatorForTesting.java:48 StateMachineEvaluatorForTesting.run
 // Java: com/google/devtools/build/skyframe/state/StateMachineEvaluatorForTesting.java:54 StateMachineEvaluatorForTesting.<init>
 // Java: com/google/devtools/build/skyframe/state/StateMachineEvaluatorForTesting.java:59 StateMachineEvaluatorForTesting.evaluate
-pub fn run_for_testing(
-    root: Box<dyn StateMachine>,
+pub fn run_for_testing<'a>(
+    root: Box<dyn StateMachine<'a> + 'a>,
     evaluator: &crate::Evaluator,
     context: &crate::EvaluationContext,
 ) -> Result<Option<crate::EvaluationResult>, Interrupted> {

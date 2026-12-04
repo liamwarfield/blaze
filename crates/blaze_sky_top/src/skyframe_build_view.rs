@@ -1332,6 +1332,7 @@ pub fn analyze_and_execute_targets(
             BuildDriverKey::of_configured_target(
                 ActionLookupKeyRef::new(ct_key.clone()),
                 top_level_artifact_context.clone(),
+                args.top_level_artifact_context_flags,
                 /* explicitly_requested= */
                 explicit_target_patterns.contains(ct_key.get_label()),
                 skip_incompatible_explicit_targets,
@@ -1349,6 +1350,7 @@ pub fn analyze_and_execute_targets(
             BuildDriverKey::of_top_level_aspect(
                 ActionLookupKeyRef::new(k.clone()),
                 top_level_artifact_context.clone(),
+                args.top_level_artifact_context_flags,
                 /* explicitly_requested= */ explicit_target_patterns.contains(k.get_label()),
                 skip_incompatible_explicit_targets,
                 args.extra_action_top_level_only,
@@ -1519,6 +1521,7 @@ pub fn analyze_and_execute_targets(
                     )
                     .expect("an exclusive test to run was analyzed"),
                     output_groups: key.output_groups.clone(),
+                    context_flags: key.context_flags,
                     exclusive_testing: true,
                 };
                 let test_run_result =

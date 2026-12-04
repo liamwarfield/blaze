@@ -136,13 +136,17 @@ impl<'v> StarlarkValue<'v> for StarlarkRunfiles {
 }
 
 // Java: com/google/devtools/build/lib/analysis/Runfiles.java:935 Runfiles.debugPrint
-fn runfiles_debug_print<'v>(v: Value<'v>, heap: Heap<'v>) -> String {
+fn runfiles_debug_print<'v>(
+    v: Value<'v>,
+    eval: &mut starlark::eval::Evaluator<'v, '_, '_>,
+) -> String {
+    let heap = eval.heap();
     let r = v
         .downcast_ref::<StarlarkRunfiles>()
         .expect("a Runfiles provided the debug printer");
-    let field = |name: &str| {
+    let mut field = |name: &str| {
         let d = r.get_attr(name, heap).expect("a runfiles field");
-        blaze_starlark::printer::debug_print(d, heap, None)
+        blaze_starlark::printer::debug_print(d, eval)
     };
     format!(
         "Runfiles(empty_files = {}, files = {}, root_symlinks = {}, symlinks = {})",

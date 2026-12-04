@@ -582,15 +582,9 @@ impl ExprCompiled {
             }
         }
 
-        let (l, r) = match try_eval_type_is(l, r) {
-            Ok(e) => return e,
-            Err((l, r)) => (l, r),
-        };
-
-        let (r, l) = match try_eval_type_is(r, l) {
-            Ok(e) => return e,
-            Err((r, l)) => (r, l),
-        };
+        // BLAZE PATCH 0083: `type(x) == t` stays a call of `type` (Java calls it: the frame's
+        // location moves to its `(`).
+        let _ = try_eval_type_is; // BLAZE PATCH 0083
 
         IrSpanned {
             span,
@@ -955,7 +949,22 @@ impl ExprCompiled {
     }
 
     pub(crate) fn typ(span: FrameSpan, v: IrSpanned<ExprCompiled>) -> ExprCompiled {
+        // BLAZE PATCH 0083: never evaluated at compile time (Java calls `type`: the frame's
+        // location moves to its `(`).
         match &v.node {
+            _ if true => ExprCompiled::Call(Box::new(IrSpanned { // BLAZE PATCH 0083
+                span, // BLAZE PATCH 0083
+                node: CallCompiled { // BLAZE PATCH 0083
+                    fun: IrSpanned { // BLAZE PATCH 0083
+                        span, // BLAZE PATCH 0083
+                        node: ExprCompiled::Value(Constants::get().fn_type.0), // BLAZE PATCH 0083
+                    }, // BLAZE PATCH 0083
+                    args: ArgsCompiledValue { // BLAZE PATCH 0083
+                        pos_named: vec![v], // BLAZE PATCH 0083
+                        ..ArgsCompiledValue::default() // BLAZE PATCH 0083
+                    }, // BLAZE PATCH 0083
+                }, // BLAZE PATCH 0083
+            })), // BLAZE PATCH 0083
             ExprCompiled::Value(v) => {
                 ExprCompiled::Value(v.to_value().get_type_value().to_frozen_value())
             }
@@ -999,7 +1008,9 @@ impl ExprCompiled {
     }
 
     pub(crate) fn len(span: FrameSpan, arg: IrSpanned<ExprCompiled>) -> ExprCompiled {
-        if let Some(arg) = arg.as_value() {
+        // BLAZE PATCH 0083: never evaluated at compile time (Java calls `len`: the frame's
+        // location moves to its `(`).
+        if let Some(arg) = arg.as_value().filter(|_| false) { // BLAZE PATCH 0083
             if let Ok(len) = arg.to_value().length() {
                 if let Ok(len) = InlineInt::try_from(len) {
                     return ExprCompiled::Value(FrozenValue::new_int(len));

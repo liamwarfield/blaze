@@ -65,6 +65,14 @@ fn assert_over_limit(pkg: &str, max_steps: i64, steps: i64) {
              --max_computation_steps={max_steps}"
         )
     );
+    // Oracle (`build --nobuild -k --max_computation_steps=1`): "ERROR:
+    // com.google.devtools.build.lib.packages.PackageValidator$InvalidPackageException: no such
+    // package '@@bazel_tools//tools': ..." (Throwable.toString of PackageFactory.java:389's
+    // exception).
+    assert_eq!(
+        exception.kind().java_class_name(),
+        "com.google.devtools.build.lib.packages.PackageValidator$InvalidPackageException"
+    );
 }
 
 fn assert_under_limit(pkg: &str, max_steps: i64, target: &str) {

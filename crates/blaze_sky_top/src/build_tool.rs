@@ -832,9 +832,13 @@ impl<'a> BuildTool<'a> {
     /// The crux of the build system. Builds the targets specified in the request.
     // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:257 BuildTool.buildTargets
     fn build_targets(&self, request: &BuildRequest) -> Result<(), BuildToolError> {
+        // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:276 BuildTool.buildTargets
         // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:1211 BuildTool.validateOptions
-        for issue in request.validate_options() {
-            self.reporter.handle(&Event::warn(issue));
+        {
+            let _c = blaze_util::profiler::Profiler::instance().profile_info("validateOptions");
+            for issue in request.validate_options() {
+                self.reporter.handle(&Event::warn(issue));
+            }
         }
         // try { ... } finally { if (!catastrophe) { ... env.ensureBuildInfoPosted(); } }
         // PORT: a catastrophe (Error | RuntimeException) is a panic that unwinds past this
@@ -844,12 +848,21 @@ impl<'a> BuildTool<'a> {
         // (`outputService.getFileSystemName(...)`) is only read by the event's
         // `outputFileSystem()`, which nothing reads (see blaze_bep's buildtool_events.rs), so the
         // task is all that remains of it.
-        // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:288 BuildTool.buildTargets
+        // Both run under the task "BuildStartingEvent". PORT: for `build`, `test` and `run` the
+        // event's subscribers ran before `process_request` (see `BuildEventHooks::build_starting`),
+        // so here the task holds only the output file system task.
+        // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:287 BuildTool.buildTargets
         // Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:989 CommandEnvironment.determineOutputFileSystem
-        drop(blaze_util::profiler::Profiler::instance().profile_info("Finding output file system"));
-        // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:436 BuildTool.buildTargets
-        if let Some(hooks) = self.build_event_hooks {
-            hooks.build_starting(request);
+        {
+            let _c = blaze_util::profiler::Profiler::instance().profile_info("BuildStartingEvent");
+            drop(
+                blaze_util::profiler::Profiler::instance()
+                    .profile_info("Finding output file system"),
+            );
+            // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:288 BuildTool.buildTargets
+            if let Some(hooks) = self.build_event_hooks {
+                hooks.build_starting(request);
+            }
         }
         let result = self.build_targets_try(request);
         // Delete dirty nodes to ensure that they do not accumulate indefinitely.

@@ -107,6 +107,10 @@ impl CallCompiled {
 
     /// This call is infallible and has no side effects.
     pub(crate) fn is_pure_infallible(&self) -> bool {
+        // BLAZE PATCH 0083: a call is never dropped (Java's frame location moves to its `(`).
+        if true { // BLAZE PATCH 0083
+            return false; // BLAZE PATCH 0083
+        } // BLAZE PATCH 0083
         match self.as_type() {
             Some(arg) => arg.is_pure_infallible(),
             None => false,
@@ -267,9 +271,15 @@ impl CallCompiled {
         args: ArgsCompiledValue,
         ctx: &mut OptCtx,
     ) -> ExprCompiled {
-        if let Some(type_is) = CallCompiled::try_type_is(&fun, &args) {
-            return type_is;
-        }
+        // BLAZE PATCH 0083: calls Java makes stay calls (no compile-time evaluation, no
+        // rewriting into an expression): each moves the frame's location to its `(`
+        // (`Eval.evalCall`), which tracebacks and the CPU profile show.
+        let java_calls = true; // BLAZE PATCH 0083
+        if !java_calls { // BLAZE PATCH 0083
+            if let Some(type_is) = CallCompiled::try_type_is(&fun, &args) { // BLAZE PATCH 0083
+                return type_is; // BLAZE PATCH 0083
+            } // BLAZE PATCH 0083
+        } // BLAZE PATCH 0083
 
         // BLAZE PATCH 0028: calls are not inlined. Java has no inliner: every Starlark call is a
         // frame of the traceback (an inlined body's errors were located at the call site, with
@@ -296,13 +306,15 @@ impl CallCompiled {
             return r;
         }
 
-        if let Some(r) = CallCompiled::try_spec_exec(span, &fun, &args, ctx) {
-            return r;
-        }
+        if !java_calls { // BLAZE PATCH 0083
+            if let Some(r) = CallCompiled::try_spec_exec(span, &fun, &args, ctx) { // BLAZE PATCH 0083
+                return r; // BLAZE PATCH 0083
+            } // BLAZE PATCH 0083
 
-        if let Some(r) = CallCompiled::try_format(&fun, &args, ctx) {
-            return r;
-        }
+            if let Some(r) = CallCompiled::try_format(&fun, &args, ctx) { // BLAZE PATCH 0083
+                return r; // BLAZE PATCH 0083
+            } // BLAZE PATCH 0083
+        } // BLAZE PATCH 0083
 
         if let ExprCompiled::Builtin1(Builtin1::Dot(field), this) = &fun.node {
             return CallCompiled::new_method(span, (**this).clone(), field, fun.span, args, ctx);

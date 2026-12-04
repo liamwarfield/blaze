@@ -4,6 +4,7 @@
 //! `PackageSpecificationProvider`, `TransitiveVisibilityProvider`,
 //! `RequiredConfigFragmentsProvider`, `AliasProvider` and the Starlark `runfiles` value.
 
+pub mod actions_provider;
 pub mod alias_provider;
 pub mod default_info;
 pub mod file_provider;

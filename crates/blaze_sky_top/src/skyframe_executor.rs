@@ -623,19 +623,10 @@ impl SkyframeExecutor {
             );
             let baseline = Arc::new(build_options);
             // Java: SkyframeExecutor.getStarlarkExecTransition loads the exec transition's .bzl
-            // with BZL_LOAD. A file in @_builtins is evaluated by the bundled loader now; another
-            // file is loaded through the evaluator once it is built (below).
+            // with BZL_LOAD (KeyForBuiltins for a file in @_builtins): through the evaluator once
+            // it is built (below).
             let baseline_exec_configuration =
                 blaze_build_config::skyframe::PrecomputedOptions::new(None);
-            if !exec_config_needs_bzl_load(&baseline) {
-                let baseline_exec = Self::adjust_for_exec(
-                    &baseline,
-                    &Arc::new(starlark_semantics.clone()),
-                    inputs.reporter.as_ref(),
-                )
-                .map_err(SkyframeExecutorCreationError::InvalidConfiguration)?;
-                baseline_exec_configuration.set(Arc::new(baseline_exec));
-            }
             let client = Arc::new(ConfigurationEnvironment {
                 directories: config_directories,
                 rule_class_provider: Arc::new(BazelRuleClassProvider::create()),
@@ -959,41 +950,6 @@ impl SkyframeExecutor {
             incremental: incremental_handle,
             options: inputs.options.clone(),
         })
-    }
-
-    /// The exec baseline: the top-level options through the Starlark exec transition.
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1541 SkyframeExecutor.adjustForExec
-    fn adjust_for_exec(
-        build_options: &BuildOptions,
-        semantics: &Arc<StarlarkSemantics>,
-        event_handler: &dyn EventHandler,
-    ) -> Result<BuildOptions, InvalidConfigurationException> {
-        let exec_transition =
-            blaze_build_config::starlark_transition::load_starlark_exec_transition(
-                Some(build_options),
-                semantics,
-            )
-            .map_err(|e| InvalidConfigurationException::new(e.0))?;
-        // Get the current target platform and use it as the exec platform.
-        // This value isn't actually important as long as it exists and is stable.
-        let host_platform = build_options
-            .get::<blaze_optdefs::fragment::platform_options::PlatformOptions>()
-            .map(|p| p.host_platform.0.clone());
-        match exec_transition {
-            Some(t) => Ok(
-                blaze_build_config::function_transition_util::adjust_for_exec(
-                    build_options,
-                    &t,
-                    host_platform.as_ref(),
-                    semantics,
-                    event_handler,
-                ),
-            ),
-            None => blaze_util::unported!(
-                "ExecutionTransitionFactory.create",
-                "no Starlark exec transition: unreachable, StarlarkExecTransitionLoader.loadStarlarkExecTransition is empty only for null options or CommonOptions.EMPTY_OPTIONS, which adjustForExec never passes (Java would throw TransitionCreationException: expected a Starlark exec transition definition, but was null)"
-            ),
-        }
     }
 
     /// The workspace's `allowExternalRepositories` (Java reads it from
@@ -1745,12 +1701,8 @@ impl SkyframeExecutor {
         event_handler: Arc<dyn ExtendedEventHandler>,
         key: &BuildConfigurationKey,
     ) -> Option<Arc<BuildConfigurationValue>> {
-        if let Some(v) = self.evaluator.get_existing_value(&SkyKey::new(key.clone())) {
-            return Some(
-                v.downcast::<BuildConfigurationValue>()
-                    .unwrap_or_else(|_| panic!("BUILD_CONFIGURATION value")),
-            );
-        }
+        // Java evaluates the key even when its node is done (`evaluateSkyKeys`): a top-level
+        // evaluation (Skyfocus remembers it as a root) that replays the node's events.
         self.evaluate_configuration(key.clone(), true, false, event_handler)
             .ok()
     }
@@ -1855,8 +1807,7 @@ impl SkyframeExecutor {
             );
         handle
             .state()
-            .set_configuration(
-                &self.evaluator,
+            .should_discard_analysis_cache(
                 event_handler,
                 target_options,
                 analysis_options.max_config_changes_to_show,
@@ -1868,6 +1819,20 @@ impl SkyframeExecutor {
                     "CONFIGURATION_DISCARDED_ANALYSIS_CACHE",
                 )
             })
+    }
+
+    /// `skyframeBuildView.setConfiguration(topLevelConfig, targetOptions,
+    /// shouldDiscardAnalysisCache)` for a server that keeps its graph: applies the decision of
+    /// [`Self::should_discard_analysis_cache`] (see
+    /// [`crate::incremental::SkyframeIncrementalState::set_configuration`]). Nothing for an
+    /// executor whose graph is its own.
+    // Java: com/google/devtools/build/lib/analysis/BuildView.java:347 BuildView.update
+    pub fn set_configuration(&self, target_options: &BuildOptions) {
+        if let Some(handle) = &self.incremental {
+            handle
+                .state()
+                .set_configuration(&self.evaluator, target_options);
+        }
     }
 
     /// `SkyframeBuildView.getEvaluatedCounts` and the action counts: from the progress receiver
@@ -2446,23 +2411,6 @@ impl blaze_build_config::skyframe::FileValueLookup for FileValueFromSkyframe {
     }
 }
 
-/// Whether `--experimental_exec_config` names a .bzl outside `@_builtins` (loaded through
-/// BZL_LOAD rather than the bundled loader).
-fn exec_config_needs_bzl_load(options: &BuildOptions) -> bool {
-    let Some(core) = options.get::<blaze_optdefs::fragment::core_options::CoreOptions>() else {
-        return false;
-    };
-    // TransitionReference.create: `<label>%<symbol>`; the label's repository decides the key.
-    let Some((bzl, _)) = core.starlark_exec_config.split_once('%') else {
-        return false;
-    };
-    match blaze_cmdline::Label::parse_canonical(bzl) {
-        Ok(label) => label.get_repository() != &*blaze_cmdline::repository_name::BUILTINS,
-        // A malformed reference fails in StarlarkExecTransitionLoader with its own message.
-        Err(_) => false,
-    }
-}
-
 /// How `adjustForExec` fails: `InvalidConfigurationException` or `InterruptedException`.
 #[derive(Debug)]
 pub enum AdjustForExecError {
@@ -2481,7 +2429,6 @@ fn adjust_for_exec_with_evaluator(
 ) -> Result<BuildOptions, AdjustForExecError> {
     struct EvaluatorLoader<'a> {
         evaluator: &'a Arc<blaze_skyframe::Evaluator>,
-        semantics: &'a Arc<StarlarkSemantics>,
         event_handler: Arc<dyn ExtendedEventHandler>,
         /// The evaluation of the .bzl file was interrupted (Java's `evaluate` throws
         /// `InterruptedException`).
@@ -2510,14 +2457,13 @@ fn adjust_for_exec_with_evaluator(
             bzl_file: &blaze_cmdline::Label,
             for_builtins: bool,
         ) -> Result<Option<starlark::environment::FrozenModule>, String> {
-            if for_builtins {
-                return blaze_build_config::starlark_transition::load_builtins_bzl(
-                    bzl_file,
-                    self.semantics,
-                )
-                .map(Some);
-            }
-            let key = blaze_sky_loading::bzl_load::BzlLoadKey::key_for_build(bzl_file.clone());
+            // StarlarkExecTransitionLoader: BzlLoadValue.keyForBuiltins for @_builtins,
+            // keyForBuild otherwise.
+            let key = if for_builtins {
+                blaze_sky_loading::bzl_load::BzlLoadKey::key_for_builtins(bzl_file.clone())
+            } else {
+                blaze_sky_loading::bzl_load::BzlLoadKey::key_for_build(bzl_file.clone())
+            };
             let ctx = blaze_skyframe::EvaluationContext {
                 keep_going: false,
                 event_handler: self.event_handler.clone(),
@@ -2547,7 +2493,6 @@ fn adjust_for_exec_with_evaluator(
     }
     let loader = EvaluatorLoader {
         evaluator,
-        semantics,
         event_handler: event_handler.clone(),
         interrupted: std::cell::Cell::new(false),
     };

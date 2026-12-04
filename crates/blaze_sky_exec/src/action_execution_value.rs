@@ -675,6 +675,7 @@ mod action_execution_value_test {
         let completion = TargetCompletionKey {
             action_lookup_key: ActionLookupKeyRef::new(NullArtifactOwner),
             output_groups: vec![],
+            context_flags: Default::default(),
             will_test: false,
         };
         assert!(!parent_rebuilt(

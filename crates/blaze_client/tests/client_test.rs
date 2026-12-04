@@ -200,6 +200,10 @@ fn child_command(test_name: &str, op: &str, args: &[&str]) -> Command {
         .env(CHILD_ARGS, args.join("\n"))
         // $TEST_TMPDIR changes the client's defaults (IsRunningWithinTest).
         .env_remove("TEST_TMPDIR")
+        // The probe server runs in the client's process: these tests ask for that mode
+        // explicitly, so that they do not depend on DEFAULT_SERVER_MODE (a test may override
+        // it, e.g. `jvm`).
+        .env("BLAZE_SERVER_MODE", "inprocess")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

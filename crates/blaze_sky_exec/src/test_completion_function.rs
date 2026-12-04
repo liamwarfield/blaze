@@ -42,6 +42,7 @@ pub fn compute_test_completion(
         .get_value(TargetCompletionKey {
             action_lookup_key: ct_key.clone(),
             output_groups: key.output_groups.clone(),
+            context_flags: key.context_flags,
             will_test: true,
         })?
         .is_none()

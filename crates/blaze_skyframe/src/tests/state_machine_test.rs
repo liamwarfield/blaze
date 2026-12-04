@@ -96,7 +96,7 @@ impl LookupEnvironment for CountingEnv<'_, '_> {
     }
 }
 
-type Factory = Arc<dyn Fn() -> Box<dyn StateMachine> + Send + Sync>;
+type Factory = Arc<dyn Fn() -> Box<dyn StateMachine<'static>> + Send + Sync>;
 
 /// `defineRootMachine`: the function of "root" drives the machine and has value DONE. Returns
 /// the rounds of its first run (Java: the restart count).
@@ -135,14 +135,14 @@ fn eval_machine(tester: Arc<Tester>, factory: Factory) -> usize {
 }
 
 /// `runMachine`: runs the machine with the testing evaluator (keep_going); true if no error.
-fn run_machine(tester: Arc<Tester>, root: Box<dyn StateMachine>) -> bool {
+fn run_machine(tester: Arc<Tester>, root: Box<dyn StateMachine<'static>>) -> bool {
     let ev = tester_evaluator(tester);
     let result = run_for_testing(root, &ev, &ctx(true, 4)).expect("not interrupted");
     !result.expect("an evaluation").has_error()
 }
 
 /// `TwoStepMachine`: two states, one lookup each.
-fn two_step_machine(sink1: SkyValueSink, sink2: SkyValueSink) -> Box<dyn StateMachine> {
+fn two_step_machine(sink1: SkyValueSink, sink2: SkyValueSink) -> Box<dyn StateMachine<'static>> {
     state(move |tasks| {
         tasks.look_up(k("A1"), sink1.consumer());
         next(move |tasks| {
@@ -172,9 +172,9 @@ fn smoke() {
 }
 
 /// `ExampleWithSubmachines`: two submachines of three lookups each, run in parallel.
-fn example_with_submachines(sinks: [SkyValueSink; 6]) -> Box<dyn StateMachine> {
+fn example_with_submachines(sinks: [SkyValueSink; 6]) -> Box<dyn StateMachine<'static>> {
     let [a1, a2, a3, b1, b2, b3] = sinks;
-    fn chain(keys: [&'static str; 3], sinks: [SkyValueSink; 3]) -> Box<dyn StateMachine> {
+    fn chain(keys: [&'static str; 3], sinks: [SkyValueSink; 3]) -> Box<dyn StateMachine<'static>> {
         let [s1, s2, s3] = sinks;
         state(move |tasks| {
             tasks.look_up(k(keys[0]), s1.consumer());
@@ -336,7 +336,7 @@ fn handled_exception() {
 /// `StringOrExceptionProducer`: a lookup of A1, then a state that records it ran.
 fn string_or_exception_producer(
     called: Arc<AtomicBool>,
-) -> ValueOrExceptionProducer<String, SomeErrorException> {
+) -> ValueOrExceptionProducer<'static, String, SomeErrorException> {
     ValueOrExceptionProducer::new(move |sink| {
         state(move |tasks| {
             let s = sink.clone();
@@ -408,7 +408,7 @@ impl fmt::Display for SomeErrorN {
 /// lookup per key; an error of key n is exception n; SUCCESS if there is none.
 fn string_or_exception_n_producer(
     keys: &'static [&'static str],
-) -> ValueOrExceptionProducer<String, SomeErrorN> {
+) -> ValueOrExceptionProducer<'static, String, SomeErrorN> {
     ValueOrExceptionProducer::new(move |sink| {
         state(move |tasks| {
             for (i, key) in keys.iter().enumerate() {
@@ -439,7 +439,7 @@ fn string_or_exception_n_producer(
 
 fn define_producer_root(
     tester: &Tester,
-    make: impl Fn() -> ValueOrExceptionProducer<String, SomeErrorN> + Send + Sync + 'static,
+    make: impl Fn() -> ValueOrExceptionProducer<'static, String, SomeErrorN> + Send + Sync + 'static,
 ) {
     tester.set_builder("root", move |_, env| {
         let mut producer = make();
@@ -479,7 +479,7 @@ fn value_or_exception2_producer_propagates_exceptions() {}
 /// then a state that sets SUCCESS without an exception and records it ran.
 fn string_or_exception2_producer_with_single_lookup(
     called: Arc<AtomicBool>,
-) -> ValueOrExceptionProducer<String, SomeErrorN> {
+) -> ValueOrExceptionProducer<'static, String, SomeErrorN> {
     ValueOrExceptionProducer::new(move |sink| {
         state(move |tasks| {
             let s = sink.clone();
@@ -605,7 +605,7 @@ impl OmniSink {
 
 /// `LookupType`: a lookup of A1 that handles `exception_count` exception classes (0 for the
 /// consumer lookup).
-fn new_lookup(exception_count: u8, sink: OmniSink) -> Box<dyn StateMachine> {
+fn new_lookup(exception_count: u8, sink: OmniSink) -> Box<dyn StateMachine<'static>> {
     state(move |tasks| {
         if exception_count == 0 {
             tasks.look_up(k("A1"), move |v| sink.accept(Ok(v)));
@@ -625,7 +625,7 @@ fn new_lookup(exception_count: u8, sink: OmniSink) -> Box<dyn StateMachine> {
 }
 
 /// `BatchPair`: a second lookup in parallel, so the driver's batch path is used.
-fn batch_pair(other: Box<dyn StateMachine>) -> Box<dyn StateMachine> {
+fn batch_pair(other: Box<dyn StateMachine<'static>>) -> Box<dyn StateMachine<'static>> {
     state(move |tasks| {
         tasks.enqueue(other);
         tasks.look_up(k("B1"), |v| assert_eq!(string_of(&v), "B1"));
@@ -763,7 +763,7 @@ fn driver_without_lookups_is_done_at_once() {
     let ran = Rc::new(std::cell::Cell::new(false));
     let r = ran.clone();
     let mut driver = Driver::new(state(
-        move |_tasks: &mut Tasks<'_>| -> Result<Next, Interrupted> {
+        move |_tasks: &mut Tasks<'_, 'static>| -> Result<Next<'static>, Interrupted> {
             r.set(true);
             done()
         },

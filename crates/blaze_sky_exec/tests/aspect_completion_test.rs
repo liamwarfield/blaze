@@ -241,6 +241,7 @@ fn driver_key() -> BuildDriverKey {
     BuildDriverKey::of_top_level_aspect(
         key("TOP_LEVEL_ASPECTS", "//pkg:t //pkg:a.bzl%a"),
         vec!["default".to_owned()],
+        Default::default(),
         true,
         false,
         false,
@@ -273,6 +274,7 @@ fn of_top_level_aspect_rejects_a_configured_target_key() {
     BuildDriverKey::of_top_level_aspect(
         key("CONFIGURED_TARGET", "//pkg:t"),
         vec![],
+        Default::default(),
         true,
         false,
         false,

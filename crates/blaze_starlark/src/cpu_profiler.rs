@@ -293,18 +293,9 @@ impl EvaluatorProfiling {
 
 impl HookState {
     fn on_event(&self, event: starlark::eval::CallStackEvent, eval: &starlark::eval::Evaluator) {
-        // TEMPORARY (2026-12-03): `Evaluator::java_call_stack` is not callable from a
-        // `CallStackHook` (its impl block requires `'e: 'a`, the hook's `for<'v, 'a, 'e>` has
-        // no such bound); the patch owner is asked to lift the bound. Until then a profiled
-        // evaluation fails loudly instead of writing an empty profile.
-        let _ = (event, eval);
-        panic!(
-            "unported: CpuProfiler.addEvent: the call stack of a Starlark evaluation \
-             (starlark-rust patch 0085 Evaluator::java_call_stack from a call-stack hook)"
-        );
+        self.on_frames(event, eval.java_call_stack());
     }
 
-    #[allow(dead_code)]
     fn on_frames(
         &self,
         event: starlark::eval::CallStackEvent,
@@ -327,7 +318,6 @@ impl HookState {
     }
 
     /// Java's `callstack` (bottom first) from starlark-rust's entries.
-    #[allow(dead_code)]
     fn java_frames(&self, entries: &[starlark::eval::JavaFrame], skip: usize) -> Vec<ProfileFrame> {
         let line_of =
             |span: &starlark::codemap::FileSpan| span.resolve_span().begin.line as i32 + 1;
@@ -352,7 +342,7 @@ impl HookState {
                         None => ("<builtin>".to_owned(), 0),
                     };
                     (
-                        value_identity_hash_code(*function),
+                        callable_identity_hash_code(*function),
                         function.callable_name(),
                         file,
                         line,
@@ -383,13 +373,27 @@ fn identity_hash_code_of_address(address: usize) -> i32 {
     (((address >> 4) ^ (address >> 36)) as u32 & 0x7fff_ffff) as i32
 }
 
-/// `System.identityHashCode(fn)` of a Starlark value: starlark-rust does not expose a value's
-/// address, so its identity is hashed (SipHash with fixed keys) to 31 bits.
-fn value_identity_hash_code(value: starlark::values::Value) -> i32 {
+/// `System.identityHashCode(fn)`: a 31-bit hash (SipHash with fixed keys) standing for the
+/// callable's identity.
+///
+/// PORT: a `def` is identified by its declaration (file and span), a native callable by its
+/// value. starlark-rust gives a `def` a new value when its module is frozen, so the function a
+/// file calls while it executes and the one a later file loads (`main()` in the .bzl and in the
+/// BUILD file) are two values; in Java they are one `StarlarkFunction`, one pprof Function.
+/// Closures made by one nested `def` share its declaration: one Function, where Java has one per
+/// closure object.
+fn callable_identity_hash_code(function: starlark::values::Value) -> i32 {
     use std::hash::{Hash, Hasher};
     #[allow(deprecated)]
     let mut hasher = std::hash::SipHasher::new();
-    value.identity().hash(&mut hasher);
+    match starlark::eval::DefModule::declaration_span(function) {
+        Some(span) => {
+            span.filename().hash(&mut hasher);
+            span.span.begin().get().hash(&mut hasher);
+            span.span.end().get().hash(&mut hasher);
+        }
+        None => function.identity().hash(&mut hasher),
+    }
     (hasher.finish() as u32 & 0x7fff_ffff) as i32
 }
 
@@ -960,7 +964,6 @@ mod tests {
     /// `sorted(range(10000))` names the builtin `sorted` (its ticks are recorded at its pop, with
     /// it on the stack), and its samples' stacks end at the file's top level.
     #[test]
-    #[ignore = "waits for starlark-rust patch 0085: Evaluator::java_call_stack callable from a hook"]
     fn profile_of_a_starlark_loop_names_the_builtin() {
         use starlark::environment::{Globals, Module};
         use starlark::eval::Evaluator;
@@ -972,7 +975,7 @@ mod tests {
             Ok(true)
         );
         let source = "def foo():\n    list(range(10000))\n    sorted(range(10000))\n\n\
-                      def main():\n    for x in range(400):\n        foo()\n\nmain()\n";
+                      def main():\n    for x in range(2000):\n        foo()\n\nmain()\n";
         let ast = AstModule::parse("test/BUILD", source.to_owned(), &Dialect::Standard).unwrap();
         let globals = Globals::standard();
         Module::with_temp_heap(|module| {

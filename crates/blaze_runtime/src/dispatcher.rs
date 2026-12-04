@@ -60,6 +60,11 @@ pub struct BlazeCommandDispatcher {
     /// Set by [`Self::exec_exclusively`] when the command ended with `REMOTE_CACHE_EVICTED` and
     /// may be retried: Java's `RemoteCacheTransientErrorException`.
     remote_cache_transient_error: Mutex<bool>,
+    /// The `TimestampGranularityMonitor` of the running command, for execExclusively's
+    /// `finally` when the command crashes (its environment is gone with the unwinding).
+    crash_timestamp_granularity_monitor: Mutex<
+        Option<Arc<blaze_util::io::timestamp_granularity_monitor::TimestampGranularityMonitor>>,
+    >,
     /// Whether [`Self::exec`] releases the build arena (`blaze_util::build_arena`) when a
     /// command has ended: only the server that runs many commands in one process does
     /// ([`Self::release_build_arena_after_commands`]).
@@ -84,6 +89,7 @@ impl BlazeCommandDispatcher {
             current_client_description: Monitor::new(None),
             shutdown_reason: Arc::new(Mutex::new(None)),
             remote_cache_transient_error: Mutex::new(false),
+            crash_timestamp_granularity_monitor: Mutex::new(None),
             release_build_arena: false,
         }
     }
@@ -300,9 +306,16 @@ impl BlazeCommandDispatcher {
                         let _ = crate::profiler_init::stop_and_clear_current();
                         // We are crashing: the command's environment is gone.
                         self.runtime.clear_env();
+                        blaze_util::profiler::memory_profiler::MemoryProfiler::instance().stop();
                         // Swallow IOException, as we are already in a finally clause
                         let _ = out_err.get_output_stream().flush();
                         let _ = out_err.get_error_stream().flush();
+                        // env.getTimestampGranularityMonitor().waitForTimestampGranularity(outErr)
+                        if let Some(monitor) =
+                            self.crash_timestamp_granularity_monitor.lock().take()
+                        {
+                            monitor.wait_for_timestamp_granularity();
+                        }
                         result
                     }
                 };
@@ -448,6 +461,8 @@ impl BlazeCommandDispatcher {
         );
         env.set_client_command_line(args.to_vec(), startup_options_tagged_with_bazel_rc.clone());
         env.set_config_flag_definitions(config_flag_definitions);
+        *self.crash_timestamp_granularity_monitor.lock() =
+            Some(env.get_timestamp_granularity_monitor().clone());
         // BlazeWorkspace.initCommand: "Drop the action cache reference to save memory since we
         // don't need it for this build. If a subsequent build needs it,
         // getOrLoadPersistentActionCache will reload it from disk."
@@ -1236,6 +1251,7 @@ impl BlazeCommandDispatcher {
         // Java: com/google/devtools/build/lib/runtime/BlazeCommandDispatcher.java:363 BlazeCommandDispatcher.execExclusively
         env.get_timestamp_granularity_monitor()
             .wait_for_timestamp_granularity();
+        *self.crash_timestamp_granularity_monitor.lock() = None;
         // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:750 BlazeRuntime.afterCommand
         let idle_tasks = env.get_idle_tasks();
         if !idle_tasks.is_empty() {

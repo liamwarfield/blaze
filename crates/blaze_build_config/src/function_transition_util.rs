@@ -506,7 +506,12 @@ fn build_settings(
                 insert_or_throw(&mut options_builder, given, option_value);
             }
         } else {
-            let option_value = find_starlark_option_value(build_options, canonical);
+            // `optionsBuilder.put(given, optionValue)`: Guava's ImmutableMap.Builder rejects the
+            // null of a setting the options do not hold (oracle: `config.none().and_then(a)` with
+            // `a` reading a Starlark setting crashes the server, exit 37).
+            let Some(option_value) = find_starlark_option_value(build_options, canonical) else {
+                panic!("NullPointerException: null value in entry: {given}=null");
+            };
             insert_or_throw(&mut options_builder, given, option_value);
         }
     }
@@ -545,7 +550,11 @@ fn find_native_option_value(
     let option_name = setting.get_name();
     if let Some(starlark_flag) = flags_aliases.get(option_name) {
         // If the setting is an alias to a starlark option, use the starlark option value.
-        return Some(find_starlark_option_value(build_options, starlark_flag));
+        // `Optional.of(null)` throws (`Objects.requireNonNull`, no message).
+        return Some(
+            find_starlark_option_value(build_options, starlark_flag)
+                .unwrap_or_else(|| panic!("NullPointerException")),
+        );
     }
     let option_info = option_info_map.get(option_name)?;
     let options = build_options
@@ -558,11 +567,13 @@ fn find_native_option_value(
 }
 
 // Java: com/google/devtools/build/lib/analysis/starlark/FunctionTransitionUtil.java:583 FunctionTransitionUtil.findStarlarkOptionValue
-fn find_starlark_option_value(build_options: &BuildOptions, setting: &Label) -> JavaObject {
-    match build_options.get_starlark_options().get(setting) {
-        None => JavaObject::Null,
-        Some(v) => starlark_option_to_java(v),
-    }
+/// `buildOptions.getStarlarkOptions().get(setting)`: `None` is Java's null (the options hold no
+/// value for the setting).
+fn find_starlark_option_value(build_options: &BuildOptions, setting: &Label) -> Option<JavaObject> {
+    build_options
+        .get_starlark_options()
+        .get(setting)
+        .map(starlark_option_to_java)
 }
 
 /// The object a transition reads for a Starlark option (`Starlark.fromJava` then turns Java

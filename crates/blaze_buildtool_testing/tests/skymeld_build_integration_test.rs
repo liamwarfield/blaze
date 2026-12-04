@@ -507,9 +507,14 @@ fn sequential_builds_verify_nodes_are_done(merged_analysis_execution: bool) {
                 .expect("the graph kept by the server");
         let done = evaluator.get_done_values();
         let values = evaluator.get_values();
+        // PORT: without Skymeld Blaze builds through BuildDriverKeys too (blaze_runtime
+        // `commands/build.rs`, a declared deviation); Java's path has none. Such a key of an
+        // earlier build is dirtied by the next build's `BUILD_ID` and not evaluated again, as the
+        // Skymeld path's is (the case below); it is not counted here.
         let not_done: Vec<String> = values
             .keys()
             .filter(|k| !done.contains_key(*k))
+            .filter(|k| merged_analysis_execution || k.function_name().0 != "BUILD_DRIVER")
             .map(|k| format!("{}:{k:?}", k.function_name().0))
             .collect();
         let not_in_values: Vec<String> = done
@@ -522,7 +527,10 @@ fn sequential_builds_verify_nodes_are_done(merged_analysis_execution: bool) {
             "values not done: {not_done:?}; done values not in getValues: {not_in_values:?}"
         );
         for (key, value) in &values {
-            assert!(Arc::ptr_eq(value, &done[key]), "{key:?}");
+            // (The not-done keys are checked above.)
+            if let Some(done_value) = done.get(key) {
+                assert!(Arc::ptr_eq(value, done_value), "{key:?}");
+            }
         }
     };
     assert_all_done(&t);

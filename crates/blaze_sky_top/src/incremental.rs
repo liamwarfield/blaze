@@ -340,6 +340,8 @@ struct Inner {
     generation: u64,
     /// The command `decideKeepIncrementalState` ran for.
     decided_command: Option<u64>,
+    /// The decision of `shouldDiscardAnalysisCache`, until `setConfiguration` applies it.
+    should_discard_analysis_cache: Option<bool>,
     /// `evaluatorNeedsReset`: set by `decideKeepIncrementalState`, applied by the next `sync`
     /// (a command that does not sync, as `dump`, still sees the previous command's graph).
     evaluator_needs_reset: bool,
@@ -453,6 +455,7 @@ impl SkyframeIncrementalState {
                 generation: 0,
                 decided_command: None,
                 evaluator_needs_reset: false,
+                should_discard_analysis_cache: None,
                 last_execution_salt: None,
                 handed_out: None,
                 last_pkg_locator: None,
@@ -1766,15 +1769,16 @@ impl SkyframeIncrementalState {
         });
     }
 
-    /// `SkyframeBuildView.shouldDiscardAnalysisCache` and `setConfiguration`: prints Java's
-    /// message when the analysis cache is discarded, and deletes the analysis nodes.
+    /// `SkyframeBuildView.shouldDiscardAnalysisCache`: prints Java's message when the analysis
+    /// cache is to be discarded and records the decision for [`Self::set_configuration`], which
+    /// `BuildView.update` calls after the configuration is created (the creation's evaluation
+    /// first cleans the dirty nodes it reaches, which the discard's `delete` would otherwise
+    /// take with it: Java deletes every dirty node there).
     ///
     /// Returns the `InvalidConfigurationException` message when discards are not allowed.
     // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:301 SkyframeBuildView.shouldDiscardAnalysisCache
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:350 SkyframeBuildView.setConfiguration
-    pub fn set_configuration(
+    pub fn should_discard_analysis_cache(
         &self,
-        evaluator: &Evaluator,
         event_handler: &dyn EventHandler,
         new_options: &BuildOptions,
         max_differences_to_show: i32,
@@ -1811,6 +1815,20 @@ impl SkyframeIncrementalState {
                 None => false,
             }
         };
+        inner.should_discard_analysis_cache = Some(should_discard);
+        Ok(())
+    }
+
+    /// `SkyframeBuildView.setConfiguration(configuration, originalOptions, discardAnalysisCache)`
+    /// with the decision of [`Self::should_discard_analysis_cache`]: deletes the analysis nodes
+    /// when the analysis cache is discarded.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeBuildView.java:350 SkyframeBuildView.setConfiguration
+    pub fn set_configuration(&self, evaluator: &Evaluator, new_options: &BuildOptions) {
+        let mut inner = self.inner.lock();
+        let should_discard = inner
+            .should_discard_analysis_cache
+            .take()
+            .expect("shouldDiscardAnalysisCache runs before setConfiguration");
         if should_discard {
             // Note that clearing the analysis cache is currently required for correctness.
             inner.original_configuration_options = Some(new_options.clone());
@@ -1849,7 +1867,6 @@ impl SkyframeIncrementalState {
         }
         inner.has_configuration = true;
         inner.skyframe_analysis_was_discarded = false;
-        Ok(())
     }
 
     /// The main repository mapping of this command, computed outside the analysis functions that

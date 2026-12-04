@@ -190,8 +190,12 @@ impl CompiledModuleFile {
             .unwrap_or_default();
         let program = self.program.clone();
         let globals = &self.predeclared_env;
+        let file_name = program.file_span(Default::default()).filename().to_owned();
         Module::with_temp_heap(|module| {
+            let cpu_profiling =
+                blaze_starlark::cpu_profiler::EvaluatorProfiling::new(Some(&file_name));
             let mut eval = Evaluator::new(&module);
+            cpu_profiling.install(&mut eval);
             blaze_starlark::debug::install_hook(&mut eval);
             eval.extra = Some(thread);
             eval.set_forbid_recursion(!thread.semantics.allow_recursion);

@@ -213,7 +213,7 @@ impl<'v> StarlarkValue<'v> for FeatureConfigurationValue {
 // Java: com/google/devtools/build/lib/rules/cpp/FeatureConfigurationForStarlark.java:65 FeatureConfigurationForStarlark.debugPrint
 fn feature_configuration_debug_print<'v>(
     v: Value<'v>,
-    _heap: starlark::values::Heap<'v>,
+    _eval: &mut starlark::eval::Evaluator<'v, '_, '_>,
 ) -> String {
     v.downcast_ref::<FeatureConfigurationValue>()
         .expect("a FeatureConfiguration provided the debug printer")

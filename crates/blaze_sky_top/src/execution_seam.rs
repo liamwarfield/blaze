@@ -8,6 +8,7 @@
 //! `BuildRequest.getTopLevelArtifactContext` and `AnalysisAndExecutionPhaseRunner` that create
 //! the `BuildDriverKey`s of a build or test request.
 
+use blaze_sky_exec::keys::TopLevelArtifactContextFlags;
 use std::fmt;
 use std::sync::Arc;
 
@@ -1563,6 +1564,7 @@ pub fn build_driver_keys(
     tests_to_run: Option<&IndexSet<Label>>,
     explicit_target_patterns: &IndexSet<Label>,
     output_groups: &[String],
+    context_flags: TopLevelArtifactContextFlags,
     skip_incompatible_explicit_targets: bool,
     extra_action_top_level_only: bool,
     test_context: &BuildDriverKeyTestContext,
@@ -1604,6 +1606,7 @@ pub fn build_driver_keys(
         build_driver_ct_keys.insert(BuildDriverKey {
             action_lookup_key: ActionLookupKeyRef::new(ct_key),
             output_groups: output_groups.to_vec(),
+            context_flags,
             explicitly_requested: explicit_target_patterns.contains(&label),
             skip_incompatible_explicit_targets,
             extra_action_top_level_only,
@@ -1627,6 +1630,7 @@ pub fn build_driver_aspect_keys(
     top_level_aspects_keys: &[TopLevelAspectsKey],
     explicit_target_patterns: &IndexSet<Label>,
     output_groups: &[String],
+    context_flags: TopLevelArtifactContextFlags,
     skip_incompatible_explicit_targets: bool,
     extra_action_top_level_only: bool,
     keep_going: bool,
@@ -1636,6 +1640,7 @@ pub fn build_driver_aspect_keys(
         build_driver_aspect_keys.insert(BuildDriverKey::of_top_level_aspect(
             ActionLookupKeyRef::new(k.clone()),
             output_groups.to_vec(),
+            context_flags,
             /* explicitly_requested= */ explicit_target_patterns.contains(k.get_label()),
             skip_incompatible_explicit_targets,
             extra_action_top_level_only,

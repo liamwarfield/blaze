@@ -248,27 +248,32 @@ impl fmt::Display for FilesToRunProvider {
 }
 
 /// Java `printer.debugPrint(x, thread)` of a nullable `Artifact`: Java's `null` prints as `null`.
-fn debug_print_nullable_artifact<'v>(a: Option<&Artifact>, heap: Heap<'v>) -> String {
+fn debug_print_nullable_artifact<'v>(
+    a: Option<&Artifact>,
+    eval: &mut starlark::eval::Evaluator<'v, '_, '_>,
+) -> String {
     match a {
-        Some(a) => blaze_starlark::printer::debug_print(
-            heap.alloc(StarlarkFile::new(a.clone())),
-            heap,
-            None,
-        ),
+        Some(a) => {
+            let file = eval.heap().alloc(StarlarkFile::new(a.clone()));
+            blaze_starlark::printer::debug_print(file, eval)
+        }
         None => "null".to_owned(),
     }
 }
 
 // Java: com/google/devtools/build/lib/analysis/FilesToRunProvider.java:112 FilesToRunProvider.debugPrint
-fn files_to_run_debug_print<'v>(v: Value<'v>, heap: Heap<'v>) -> String {
+fn files_to_run_debug_print<'v>(
+    v: Value<'v>,
+    eval: &mut starlark::eval::Evaluator<'v, '_, '_>,
+) -> String {
     let p = v
         .downcast_ref::<FilesToRunProvider>()
         .expect("a FilesToRunProvider provided the debug printer");
     format!(
         "FilesToRunProvider(executable = {}, repo_mapping_manifest = {}, runfiles_manifest = {})",
-        debug_print_nullable_artifact(p.get_executable(), heap),
-        debug_print_nullable_artifact(p.get_repo_mapping_manifest(), heap),
-        debug_print_nullable_artifact(p.get_runfiles_manifest(), heap),
+        debug_print_nullable_artifact(p.get_executable(), eval),
+        debug_print_nullable_artifact(p.get_repo_mapping_manifest(), eval),
+        debug_print_nullable_artifact(p.get_runfiles_manifest(), eval),
     )
 }
 
@@ -380,14 +385,18 @@ impl<'v> StarlarkValue<'v> for StarlarkFileProvider {
 }
 
 // Java: com/google/devtools/build/lib/analysis/FileProvider.java:59 FileProvider.debugPrint
-fn file_provider_debug_print<'v>(v: Value<'v>, heap: Heap<'v>) -> String {
+fn file_provider_debug_print<'v>(
+    v: Value<'v>,
+    eval: &mut starlark::eval::Evaluator<'v, '_, '_>,
+) -> String {
+    let heap = eval.heap();
     let p = v
         .downcast_ref::<StarlarkFileProvider>()
         .expect("a FileProvider provided the debug printer");
     let files_to_build = depset_value(heap, &artifacts_to_depset(p.0.get_files_to_build()));
     format!(
         "FileProvider(files_to_build = {})",
-        blaze_starlark::printer::debug_print(files_to_build, heap, None)
+        blaze_starlark::printer::debug_print(files_to_build, eval)
     )
 }
 

@@ -203,6 +203,12 @@ pub struct Evaluator<'v, 'a, 'e> {
     /// which `Eval.evalCall` sets to each call's `(`); `None` while it has made none (it stands at
     /// its function's own location).
     pub(crate) java_frame_call: Option<&'static FrameSpan>, // BLAZE PATCH 0083
+    /// BLAZE PATCH 0082: the frame's location (`java_frame_call`) after each argument of the
+    /// calls whose arguments are being evaluated, each call's list after a `Begin`.
+    pub(crate) java_arg_marks: Vec<crate::eval::runtime::java_call::JavaArgMark>, // BLAZE PATCH 0082
+    /// BLAZE PATCH 0082: the marks of the call about to be made (the index of its `Begin`, and
+    /// the call's span), taken by the call's `with_call_stack`.
+    pub(crate) java_arg_marks_ready: Option<(usize, crate::eval::runtime::frozen_file_span::FrozenFileSpan)>, // BLAZE PATCH 0082
     /// BLAZE PATCH 0074: Java `StarlarkThread.steps`.
     pub(crate) executed_steps: u64, // BLAZE PATCH 0074
     /// BLAZE PATCH 0074: Java `StarlarkThread.stepLimit`.
@@ -273,18 +279,6 @@ pub type CallStackHook<'a> = // BLAZE PATCH 0085
 // BLAZE PATCH 0085: without the `'e: 'a` bound, so that a `CallStackHook`
 // (`for<'v1, 'a1, 'e1>`) can call them.
 impl<'v, 'a, 'e> Evaluator<'v, 'a, 'e> { // BLAZE PATCH 0085
-    /// BLAZE PATCH 0085: every entry of the call stack, bottom first, the bottom one included,
-    /// with its function and the span of the call that pushed it (`None` for a call from native
-    /// code). Superseded by [`Evaluator::java_call_stack`] (Java's locations); kept while its
-    /// first user moves.
-    pub fn call_stack_entries(&self) -> Vec<(Value<'v>, Option<FileSpan>)> { // BLAZE PATCH 0085
-        self.call_stack // BLAZE PATCH 0085
-            .entries() // BLAZE PATCH 0085
-            .into_iter() // BLAZE PATCH 0085
-            .map(|(f, s)| (f, s.map(|s| s.span.to_file_span()))) // BLAZE PATCH 0085
-            .collect() // BLAZE PATCH 0085
-    } // BLAZE PATCH 0085
-
     /// BLAZE PATCH 0085: Java's call stack (`StarlarkThread.Frame`s), bottom first, the bottom
     /// entry included (the module's top level or the call from Rust, function `None`): each
     /// entry's callable and Java's `fr.loc`. An entry below the top stands at the `(` of the call
@@ -383,6 +377,8 @@ impl<'v, 'a, 'e: 'a> Evaluator<'v, 'a, 'e> {
             utf8_byte_strings: true, // BLAZE PATCH 0034
             computation_steps_compiled: false, // BLAZE PATCH 0074
             java_frame_call: None, // BLAZE PATCH 0083
+            java_arg_marks: Vec::new(), // BLAZE PATCH 0082
+            java_arg_marks_ready: None, // BLAZE PATCH 0082
             call_stack_hook: None, // BLAZE PATCH 0085
             executed_steps: 0, // BLAZE PATCH 0074
             max_execution_steps: u64::MAX, // BLAZE PATCH 0074
@@ -653,6 +649,9 @@ impl<'v, 'a, 'e: 'a> Evaluator<'v, 'a, 'e> {
             me: &Evaluator,
             span: Option<&'static FrameSpan>, // BLAZE PATCH 0061
             caller_at: Option<crate::eval::runtime::java_call::FrameLocation>, // BLAZE PATCH 0083
+            caller_call: Option<&'static FrameSpan>, // BLAZE PATCH 0082
+            function: Value, // BLAZE PATCH 0082
+            arg_marks: Option<usize>, // BLAZE PATCH 0082
         ) -> crate::Error {
             let fresh = e.call_stack().frames.is_empty(); // BLAZE PATCH 0061
             // Make sure we capture the call_stack before popping things off it
@@ -661,7 +660,13 @@ impl<'v, 'a, 'e: 'a> Evaluator<'v, 'a, 'e> {
             // entering the callee, where Bazel reports it.
             if fresh { // BLAZE PATCH 0061
                 if let Some(span) = span { // BLAZE PATCH 0061
-                    crate::eval::runtime::java_call::relocate(&mut e, span, caller_at); // BLAZE PATCH 0083
+                    let marks = arg_marks.map(|b| crate::eval::runtime::java_call::marks_after(&me.java_arg_marks, b)); // BLAZE PATCH 0082
+                    let ran = crate::eval::runtime::java_call::JavaRan { // BLAZE PATCH 0082
+                        caller_call, // BLAZE PATCH 0082
+                        function, // BLAZE PATCH 0082
+                        marks: marks.as_deref(), // BLAZE PATCH 0082
+                    }; // BLAZE PATCH 0082
+                    crate::eval::runtime::java_call::relocate(&mut e, span, caller_at, ran); // BLAZE PATCH 0083
                 } // BLAZE PATCH 0061
             } // BLAZE PATCH 0061
             e
@@ -671,6 +676,25 @@ impl<'v, 'a, 'e: 'a> Evaluator<'v, 'a, 'e> {
         // location; after the call the caller stands at it (Java sets the frame's location to
         // the call's `(` before calling).
         let caller_call = self.java_frame_call.take(); // BLAZE PATCH 0083
+        // BLAZE PATCH 0082: the marks recorded for this call's arguments.
+        let arg_marks = match (&self.java_arg_marks_ready, span) { // BLAZE PATCH 0082
+            (Some((b, s)), Some(sp)) if *s == sp.span => { // BLAZE PATCH 0082
+                let b = *b; // BLAZE PATCH 0082
+                self.java_arg_marks_ready = None; // BLAZE PATCH 0082
+                Some(b) // BLAZE PATCH 0082
+            } // BLAZE PATCH 0082
+            _ => None, // BLAZE PATCH 0082
+        }; // BLAZE PATCH 0082
+        // BLAZE PATCH 0085: a push that overflows the stack is not seen by the hook (Java pairs
+        // every push with a pop).
+        if self.call_stack.is_full() { // BLAZE PATCH 0085
+            if let Some(b) = arg_marks { // BLAZE PATCH 0082
+                self.java_arg_marks.truncate(b); // BLAZE PATCH 0082
+            } // BLAZE PATCH 0082
+            let r = self.call_stack.push(function, span); // BLAZE PATCH 0085
+            self.java_frame_call = caller_call; // BLAZE PATCH 0085
+            r?; // BLAZE PATCH 0085
+        } // BLAZE PATCH 0085
         if let Some(hook) = self.call_stack_hook { // BLAZE PATCH 0085
             // Java sets the caller's location to the call's `(` before the push.
             self.java_frame_call = span.or(caller_call); // BLAZE PATCH 0085
@@ -681,8 +705,11 @@ impl<'v, 'a, 'e: 'a> Evaluator<'v, 'a, 'e> {
         // Must always call .pop regardless
         let res = within(self).map_err(|e| { // BLAZE PATCH 0083
             let caller_at = crate::eval::runtime::java_call::frame_location(self, caller_call); // BLAZE PATCH 0083
-            add_diagnostics(e, self, span, caller_at) // BLAZE PATCH 0083
+            add_diagnostics(e, self, span, caller_at, caller_call, function, arg_marks) // BLAZE PATCH 0082
         }); // BLAZE PATCH 0083
+        if let Some(b) = arg_marks { // BLAZE PATCH 0082
+            self.java_arg_marks.truncate(b); // BLAZE PATCH 0082
+        } // BLAZE PATCH 0082
         if let Some(hook) = self.call_stack_hook { // BLAZE PATCH 0085
             hook(CallStackEvent::BeforePop, self); // BLAZE PATCH 0085
         } // BLAZE PATCH 0085

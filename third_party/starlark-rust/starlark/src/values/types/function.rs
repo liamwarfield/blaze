@@ -523,3 +523,23 @@ pub(crate) fn java_argument_order<'v>(
     }
     e
 }
+
+/// BLAZE PATCH 0082: the position of the parameter `name` among the positional parameters of the
+/// builtin `function` (a function, a method, bound or not), from its documented parameters.
+pub(crate) fn java_positional_index(function: Value, name: &str) -> Option<usize> { // BLAZE PATCH 0082
+    let docs = if let Some(f) = function.downcast_ref::<NativeFunction>() { // BLAZE PATCH 0082
+        &f.docs // BLAZE PATCH 0082
+    } else if let Some(m) = function.downcast_ref::<NativeMethod>() { // BLAZE PATCH 0082
+        &m.docs // BLAZE PATCH 0082
+    } else if let Some(m) = BoundMethod::from_value(function) { // BLAZE PATCH 0082
+        &m.method.as_ref().docs // BLAZE PATCH 0082
+    } else { // BLAZE PATCH 0082
+        return None; // BLAZE PATCH 0082
+    }; // BLAZE PATCH 0082
+    let f = match docs { // BLAZE PATCH 0082
+        DocItem::Member(DocMember::Function(f)) => f, // BLAZE PATCH 0082
+        DocItem::Type(t) => t.constructor.as_ref()?, // BLAZE PATCH 0082
+        _ => return None, // BLAZE PATCH 0082
+    }; // BLAZE PATCH 0082
+    f.params.pos_only.iter().chain(&f.params.pos_or_named).position(|p| p.name == name) // BLAZE PATCH 0082
+} // BLAZE PATCH 0082

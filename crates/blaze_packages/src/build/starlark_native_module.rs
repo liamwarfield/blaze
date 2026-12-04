@@ -786,7 +786,17 @@ pub(crate) fn starlark_native_module(builder: &mut GlobalsBuilder) {
                     "existing_rule()",
                 )
                 .map_err(eval_err)?;
-            // PORT: PackagePiece.ForBuildFile.Builder (lazy macro expansion) is not ported.
+            if matches!(
+                target_definition_context.piece,
+                Some(crate::package::PieceBuilderKind::ForBuildFile { .. })
+            ) {
+                // TODO(https://github.com/bazelbuild/bazel/issues/25539) (Java's): what to do with
+                // native.existing_rule() under PackagePiece.ForBuildFile.Builder.
+                // Java: com/google/devtools/build/lib/packages/StarlarkNativeModule.java:443 StarlarkNativeModule.existingRule
+                return Err(starlark::Error::new_other(anyhow::anyhow!(
+                    "under lazy macro expansion, existing_rule() is supported only in finalizer macros"
+                )));
+            }
             target_definition_context.get_non_finalizer_instantiated_rule(name)
         };
         Ok(match rule {
@@ -810,7 +820,17 @@ pub(crate) fn starlark_native_module(builder: &mut GlobalsBuilder) {
                     "existing_rules()",
                 )
                 .map_err(eval_err)?;
-            // PORT: PackagePiece.ForBuildFile.Builder (lazy macro expansion) is not ported.
+            if matches!(
+                target_definition_context.piece,
+                Some(crate::package::PieceBuilderKind::ForBuildFile { .. })
+            ) {
+                // TODO(https://github.com/bazelbuild/bazel/issues/25539) (Java's): what to do with
+                // native.existing_rules() under PackagePiece.ForBuildFile.Builder.
+                // Java: com/google/devtools/build/lib/packages/StarlarkNativeModule.java:515 StarlarkNativeModule.existingRules
+                return Err(starlark::Error::new_other(anyhow::anyhow!(
+                    "under lazy macro expansion, existing_rules() is supported only in finalizer macros"
+                )));
+            }
             target_definition_context.get_rules_snapshot_view()
         };
         Ok(eval.heap().alloc(ExistingRulesView::new(snapshot)))

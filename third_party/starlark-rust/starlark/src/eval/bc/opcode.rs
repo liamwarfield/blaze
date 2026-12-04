@@ -121,6 +121,9 @@ pub(crate) enum BcOpcode {
     PossibleGc,
     DebugMark, // BLAZE PATCH 0070
     Steps, // BLAZE PATCH 0074
+    JavaArgsBegin, // BLAZE PATCH 0082
+    JavaArgMark, // BLAZE PATCH 0082
+    JavaArgsReady, // BLAZE PATCH 0082
     End,
 }
 

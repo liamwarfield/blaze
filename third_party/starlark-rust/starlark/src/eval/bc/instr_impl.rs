@@ -1842,6 +1842,70 @@ impl InstrNoFlowImpl for InstrStepsImpl { // BLAZE PATCH 0074
     } // BLAZE PATCH 0074
 } // BLAZE PATCH 0074
 
+/// BLAZE PATCH 0082: the arguments of a call start (Java's frame location is recorded after
+/// each, `Evaluator::java_arg_marks`).
+pub(crate) struct InstrJavaArgsBeginImpl; // BLAZE PATCH 0082
+
+pub(crate) type InstrJavaArgsBegin = InstrNoFlow<InstrJavaArgsBeginImpl>; // BLAZE PATCH 0082
+
+impl InstrNoFlowImpl for InstrJavaArgsBeginImpl { // BLAZE PATCH 0082
+    type Arg = (); // BLAZE PATCH 0082
+
+    fn run_with_args<'v>( // BLAZE PATCH 0082
+        eval: &mut Evaluator<'v, '_, '_>, // BLAZE PATCH 0082
+        _frame: BcFramePtr<'v>, // BLAZE PATCH 0082
+        _ip: BcPtrAddr, // BLAZE PATCH 0082
+        (): &(), // BLAZE PATCH 0082
+    ) -> crate::Result<()> { // BLAZE PATCH 0082
+        eval.java_arg_marks.push(crate::eval::runtime::java_call::JavaArgMark::Begin); // BLAZE PATCH 0082
+        Ok(()) // BLAZE PATCH 0082
+    } // BLAZE PATCH 0082
+} // BLAZE PATCH 0082
+
+/// BLAZE PATCH 0082: an argument was evaluated: record where the frame stands (Java `fr.loc`).
+pub(crate) struct InstrJavaArgMarkImpl; // BLAZE PATCH 0082
+
+pub(crate) type InstrJavaArgMark = InstrNoFlow<InstrJavaArgMarkImpl>; // BLAZE PATCH 0082
+
+impl InstrNoFlowImpl for InstrJavaArgMarkImpl { // BLAZE PATCH 0082
+    type Arg = (); // BLAZE PATCH 0082
+
+    fn run_with_args<'v>( // BLAZE PATCH 0082
+        eval: &mut Evaluator<'v, '_, '_>, // BLAZE PATCH 0082
+        _frame: BcFramePtr<'v>, // BLAZE PATCH 0082
+        _ip: BcPtrAddr, // BLAZE PATCH 0082
+        (): &(), // BLAZE PATCH 0082
+    ) -> crate::Result<()> { // BLAZE PATCH 0082
+        let at = eval.java_frame_call; // BLAZE PATCH 0082
+        eval.java_arg_marks.push(crate::eval::runtime::java_call::JavaArgMark::After(at)); // BLAZE PATCH 0082
+        Ok(()) // BLAZE PATCH 0082
+    } // BLAZE PATCH 0082
+} // BLAZE PATCH 0082
+
+/// BLAZE PATCH 0082: the arguments of the call at the span are evaluated; its `with_call_stack`
+/// takes their marks.
+pub(crate) struct InstrJavaArgsReadyImpl; // BLAZE PATCH 0082
+
+pub(crate) type InstrJavaArgsReady = InstrNoFlow<InstrJavaArgsReadyImpl>; // BLAZE PATCH 0082
+
+impl InstrNoFlowImpl for InstrJavaArgsReadyImpl { // BLAZE PATCH 0082
+    type Arg = FrozenAnyValue<FrameSpan>; // BLAZE PATCH 0082
+
+    fn run_with_args<'v>( // BLAZE PATCH 0082
+        eval: &mut Evaluator<'v, '_, '_>, // BLAZE PATCH 0082
+        _frame: BcFramePtr<'v>, // BLAZE PATCH 0082
+        _ip: BcPtrAddr, // BLAZE PATCH 0082
+        span: &FrozenAnyValue<FrameSpan>, // BLAZE PATCH 0082
+    ) -> crate::Result<()> { // BLAZE PATCH 0082
+        let begin = eval // BLAZE PATCH 0082
+            .java_arg_marks // BLAZE PATCH 0082
+            .iter() // BLAZE PATCH 0082
+            .rposition(|m| matches!(m, crate::eval::runtime::java_call::JavaArgMark::Begin)); // BLAZE PATCH 0082
+        eval.java_arg_marks_ready = begin.map(|b| (b, span.as_ref().span)); // BLAZE PATCH 0082
+        Ok(()) // BLAZE PATCH 0082
+    } // BLAZE PATCH 0082
+} // BLAZE PATCH 0082
+
 pub(crate) struct InstrPossibleGcImpl;
 
 pub(crate) type InstrPossibleGc = InstrNoFlow<InstrPossibleGcImpl>;

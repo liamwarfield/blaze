@@ -93,6 +93,22 @@ pub fn starlark_repr(value: &AttributeValue) -> String {
 /// for values that cannot be attribute values.
 // Java: com/google/devtools/build/lib/bazel/bzlmod/ModuleExtensionEvalStarlarkThreadContext.java:158 ModuleExtensionEvalStarlarkThreadContext.deepCloneAttrValue
 pub fn starlark_to_attribute_value(x: Value<'_>) -> Result<AttributeValue, String> {
+    starlark_to_attribute_value_in(x, None)
+}
+
+/// [`starlark_to_attribute_value`] with the heap of the value's evaluator, which iterates a
+/// `range` (a Java `Iterable`, cloned as a list of its ints).
+pub fn starlark_to_attribute_value_with_heap<'v>(
+    x: Value<'v>,
+    heap: Heap<'v>,
+) -> Result<AttributeValue, String> {
+    starlark_to_attribute_value_in(x, Some(heap))
+}
+
+fn starlark_to_attribute_value_in<'v>(
+    x: Value<'v>,
+    heap: Option<Heap<'v>>,
+) -> Result<AttributeValue, String> {
     if x.is_none() {
         return Ok(AttributeValue::None);
     }
@@ -113,8 +129,8 @@ pub fn starlark_to_attribute_value(x: Value<'_>) -> Result<AttributeValue, Strin
         let mut entries = Vec::with_capacity(dict.len());
         for (k, v) in dict.iter() {
             entries.push((
-                starlark_to_attribute_value(k)?,
-                starlark_to_attribute_value(v)?,
+                starlark_to_attribute_value_in(k, heap)?,
+                starlark_to_attribute_value_in(v, heap)?,
             ));
         }
         return Ok(AttributeValue::Dict(entries));
@@ -122,7 +138,7 @@ pub fn starlark_to_attribute_value(x: Value<'_>) -> Result<AttributeValue, Strin
     if let Some(list) = ListRef::from_value(x) {
         return Ok(AttributeValue::List(
             list.iter()
-                .map(starlark_to_attribute_value)
+                .map(|v| starlark_to_attribute_value_in(v, heap))
                 .collect::<Result<_, _>>()?,
         ));
     }
@@ -130,7 +146,25 @@ pub fn starlark_to_attribute_value(x: Value<'_>) -> Result<AttributeValue, Strin
         return Ok(AttributeValue::List(
             tuple
                 .iter()
-                .map(starlark_to_attribute_value)
+                .map(|v| starlark_to_attribute_value_in(v, heap))
+                .collect::<Result<_, _>>()?,
+        ));
+    }
+    // `x instanceof Iterable`: a set and a range are cloned as lists too.
+    if let Some(set) = starlark::values::set::SetRef::from_value(x) {
+        return Ok(AttributeValue::List(
+            set.iter()
+                .map(|v| starlark_to_attribute_value_in(v, heap))
+                .collect::<Result<_, _>>()?,
+        ));
+    }
+    if x.get_type() == "range"
+        && let Some(heap) = heap
+    {
+        let items = x.iterate(heap).map_err(|e| e.to_string())?;
+        return Ok(AttributeValue::List(
+            items
+                .map(|v| starlark_to_attribute_value_in(v, Some(heap)))
                 .collect::<Result<_, _>>()?,
         ));
     }

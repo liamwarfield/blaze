@@ -1637,7 +1637,11 @@ fn wants_directory_expander(map_fn: &OwnedFrozenValue) -> bool {
 }
 
 // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:1293 StarlarkCustomCommandLine.errorMessage
-fn error_message(message: &str, location: Option<&Location>, cause: Option<&str>) -> String {
+pub(crate) fn error_message(
+    message: &str,
+    location: Option<&Location>,
+    cause: Option<&str>,
+) -> String {
     // Java: LINE_JOINER.join("\n", FIELD_JOINER.join(location, message), causeMessage) with
     // skipNulls: the literal "\n" is the first joined element.
     let mut field = String::new();
@@ -1684,6 +1688,13 @@ impl fmt::Debug for DirectoryExpander {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.class_name())
     }
+}
+
+/// `NoopExpander.INSTANCE` as a value of `heap` (the second argument of a two-parameter
+/// `map_each` when no input metadata is available, as in `Args.debugPrint`).
+// Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:1090 StarlarkCustomCommandLine.NoopExpander
+pub(crate) fn alloc_noop_directory_expander<'v>(heap: starlark::values::Heap<'v>) -> Value<'v> {
+    heap.alloc(DirectoryExpander { provider: None })
 }
 
 impl DirectoryExpander {

@@ -329,14 +329,16 @@ impl PackageFactory {
             let message = format!(
                 "BUILD file computation took {steps} steps, but --max_computation_steps={max_steps}"
             );
-            return Err(InvalidPackageException::with_detailed_exit_code(
-                pkg.get_package_identifier().clone(),
-                message.clone(),
-                DetailedExitCode::package_loading(
-                    message,
-                    PackageLoadingCode::MaxComputationStepsExceeded,
+            return Err(
+                InvalidPackageException::invalid_package_with_detailed_exit_code(
+                    pkg.get_package_identifier().clone(),
+                    message.clone(),
+                    DetailedExitCode::package_loading(
+                        message,
+                        PackageLoadingCode::MaxComputationStepsExceeded,
+                    ),
                 ),
-            ));
+            );
         }
         // packageLoadingListener.onLoadingCompleteAndSuccessful(pkg, starlarkSemantics,
         // lazyMacroExpansionPackages, metrics)

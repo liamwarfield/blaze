@@ -194,6 +194,22 @@ impl Key for ArtifactNestedSetKey {
     // Java: com/google/devtools/build/lib/skyframe/ArtifactNestedSetValue.java:27 ArtifactNestedSetValue
 }
 
+/// The components of Java's `TopLevelArtifactContext` record besides `outputGroups`
+/// (`runTestsExclusively`, `expandFilesets`, `forRunCommand`). The record is part of the
+/// identity of `BuildDriverKey`, `TargetCompletionKey`, `AspectCompletionKey` and
+/// `TestCompletionKey`: a `run` after a `build` evaluates new completion nodes (which download
+/// the run target's runfiles under `--remote_download_minimal`), as Java's do.
+// Java: com/google/devtools/build/lib/analysis/TopLevelArtifactContext.java:27 TopLevelArtifactContext
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct TopLevelArtifactContextFlags {
+    /// `runTestsExclusively()`: `--test_strategy=exclusive`.
+    pub run_tests_exclusively: bool,
+    /// `expandFilesets()`: `--experimental_build_event_expand_filesets`.
+    pub expand_filesets: bool,
+    /// `forRunCommand()`.
+    pub for_run_command: bool,
+}
+
 /// `TargetCompletionKey`: a top-level configured target whose requested output groups must be
 /// built.
 // Java: com/google/devtools/build/lib/skyframe/TargetCompletionValue.java:53 TargetCompletionValue.TargetCompletionKey
@@ -210,6 +226,8 @@ pub struct TargetCompletionKey {
     pub action_lookup_key: ActionLookupKeyRef,
     /// `topLevelArtifactContext().outputGroups()` (the requested output groups, in order).
     pub output_groups: Vec<String>,
+    /// The other components of `topLevelArtifactContext()`.
+    pub context_flags: TopLevelArtifactContextFlags,
     /// `willTest()`.
     pub will_test: bool,
 }
@@ -244,6 +262,8 @@ impl Key for TargetCompletionKey {
 pub struct AspectCompletionKey {
     /// `topLevelArtifactContext().outputGroups()` (the requested output groups, in order).
     pub output_groups: Vec<String>,
+    /// The other components of `topLevelArtifactContext()`.
+    pub context_flags: TopLevelArtifactContextFlags,
     /// `actionLookupKey()` (the `AspectKey`).
     pub action_lookup_key: ActionLookupKeyRef,
 }
@@ -253,9 +273,11 @@ impl AspectCompletionKey {
     pub fn create(
         aspect_key: ActionLookupKeyRef,
         output_groups: Vec<String>,
+        context_flags: TopLevelArtifactContextFlags,
     ) -> AspectCompletionKey {
         AspectCompletionKey {
             output_groups,
+            context_flags,
             action_lookup_key: aspect_key,
         }
     }
@@ -301,6 +323,8 @@ pub struct TestCompletionKey {
     pub configured_target_key: ActionLookupKeyRef,
     /// `topLevelArtifactContext().outputGroups()`.
     pub output_groups: Vec<String>,
+    /// The other components of `topLevelArtifactContext()`.
+    pub context_flags: TopLevelArtifactContextFlags,
     /// `exclusiveTesting()`.
     pub exclusive_testing: bool,
 }
@@ -358,6 +382,8 @@ pub struct BuildDriverKey {
     pub action_lookup_key: ActionLookupKeyRef,
     /// `getTopLevelArtifactContext().outputGroups()`.
     pub output_groups: Vec<String>,
+    /// The other components of `getTopLevelArtifactContext()`.
+    pub context_flags: TopLevelArtifactContextFlags,
     /// `isExplicitlyRequested()`.
     pub explicitly_requested: bool,
     /// `shouldSkipIncompatibleExplicitTargets()`.
@@ -388,6 +414,7 @@ impl BuildDriverKey {
     pub fn of_configured_target(
         action_lookup_key: ActionLookupKeyRef,
         output_groups: Vec<String>,
+        context_flags: TopLevelArtifactContextFlags,
         explicitly_requested: bool,
         skip_incompatible_explicit_targets: bool,
         extra_action_top_level_only: bool,
@@ -396,6 +423,7 @@ impl BuildDriverKey {
         BuildDriverKey {
             action_lookup_key,
             output_groups,
+            context_flags,
             explicitly_requested,
             skip_incompatible_explicit_targets,
             extra_action_top_level_only,
@@ -415,6 +443,7 @@ impl BuildDriverKey {
     pub fn of_top_level_aspect(
         action_lookup_key: ActionLookupKeyRef,
         output_groups: Vec<String>,
+        context_flags: TopLevelArtifactContextFlags,
         explicitly_requested: bool,
         skip_incompatible_explicit_targets: bool,
         extra_action_top_level_only: bool,
@@ -428,6 +457,7 @@ impl BuildDriverKey {
         BuildDriverKey {
             action_lookup_key,
             output_groups,
+            context_flags,
             explicitly_requested,
             skip_incompatible_explicit_targets,
             extra_action_top_level_only,
@@ -449,6 +479,7 @@ impl PartialEq for BuildDriverKey {
     fn eq(&self, other: &Self) -> bool {
         self.action_lookup_key == other.action_lookup_key
             && self.output_groups == other.output_groups
+            && self.context_flags == other.context_flags
             && self.explicitly_requested == other.explicitly_requested
     }
 }
@@ -460,6 +491,7 @@ impl std::hash::Hash for BuildDriverKey {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.action_lookup_key.hash(state);
         self.output_groups.hash(state);
+        self.context_flags.hash(state);
         self.explicitly_requested.hash(state);
     }
 }

@@ -1523,17 +1523,19 @@ fn ctx_methods(builder: &mut MethodsBuilder) {
 
     /// For rules with _skylark_testable set to True, this returns an Actions provider.
     // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleContext.java:668 StarlarkRuleContext.createdActions
-    fn created_actions<'v>(this: Value<'v>) -> starlark::Result<Value<'v>> {
+    fn created_actions<'v>(this: Value<'v>, heap: Heap<'v>) -> starlark::Result<Value<'v>> {
         let ctx = live(this, "created_actions")?;
-        if ctx
-            .context
-            .handle
-            .borrow()
+        let handle = ctx.context.handle.borrow();
+        if handle
             .get_rule()
             .get_rule_class_object()
             .is_starlark_testable()
         {
-            blaze_util::unported!("ActionsProvider.create");
+            // ActionsProvider.create(ruleContext.getAnalysisEnvironment().getRegisteredActions())
+            return Ok(crate::providers::actions_provider::create(
+                &handle.get_analysis_environment().get_registered_actions(),
+                heap,
+            ));
         }
         Ok(Value::new_none())
     }

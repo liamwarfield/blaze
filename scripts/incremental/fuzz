@@ -4,7 +4,8 @@
 usage: scripts/incremental/fuzz help
        scripts/incremental/fuzz kinds
        scripts/incremental/fuzz run [--blaze B] [--oracle O] [--rounds N] [--seed S]
-                                    [--failsafe on|off] [--keep]
+                                    [--failsafe on|off] [--cache none|disk|grpc] [--port P]
+                                    [--keep]
 
 Three sides, each with its own copy of a generated workspace under
 ~/.cache/blaze/work/i3/fuzz/<seed>/<side>/ (ws, the local modules ext and ext2, a second package
@@ -44,6 +45,13 @@ leaking server kills the run, not its neighbours). Between rounds the run pauses
 root-suite-5f68157 is active. The resident memory of A's and O's servers after every round is
 written to ~/.cache/blaze/work/i3/fuzz/<seed>/mem.txt.
 --failsafe off sets BLAZE_INCREMENTAL_REMOTE_FAILSAFE=off for A (debug builds only).
+--cache disk|grpc: every build (and test, cquery) of A and O uses a cache: a disk cache of the
+side's own (`--disk_cache=<side>/forced-disk-cache`), or a fresh gRPC remote cache of the side's
+own (`--remote_cache=grpc://localhost:<port>`, Bazel's remote worker started with
+scripts/remote/worker as i3-fuzz-<side>-<seed> on --port P (A) and P+1 (O), default 18731,
+stopped at the end). B builds without a cache. With a remote cache both sides download only
+top-level outputs (Bazel's default --remote_download_outputs=toplevel), so B's intermediate
+outputs missing in A count only where the oracle has them.
 The log is ~/.cache/blaze/work/i3/fuzz/<seed>/log.txt; directories are deleted unless --keep.
 """
 
@@ -745,6 +753,8 @@ OTHER_COMMANDS = ["query", "cquery", "test", "fetch"]
 
 
 SUITE_UNIT = "root-suite-5f68157"
+WORKER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                      "remote/worker")
 
 
 def suite_active():
@@ -769,7 +779,8 @@ def server_rss_mb(side):
 
 
 def build_args(editor, side):
-    return COMMON + editor.options(side.root) + ["--keep_going", "--", "//..."]
+    return (COMMON + editor.options(side.root) + getattr(side, "cache_args", [])
+            + ["--keep_going", "--", "//..."])
 
 
 def compare_trees(ta, tother, both_ways):
@@ -792,6 +803,19 @@ def cmd_run(a):
     side_b = Side("B", a.blaze, os.path.join(root, "b"), {"BLAZE_INCREMENTAL": "none"},
                   daemon=False)
     sides = [side_a, side_o, side_b]
+    # --cache: every build-like command of A and O uses a cache (B, the clean reference, none).
+    workers = []
+    if a.cache == "disk":
+        for s in (side_a, side_o):
+            s.cache_args = ["--disk_cache=" + os.path.join(s.root, "forced-disk-cache")]
+    elif a.cache == "grpc":
+        for s, port in ((side_a, a.port), (side_o, a.port + 1)):
+            name = "i3-fuzz-%s-%d" % (s.name.lower(), a.seed)
+            subprocess.run([WORKER, "stop", name], capture_output=True)
+            subprocess.run([WORKER, "start", name, str(port)], check=True, capture_output=True,
+                           env=dict(os.environ, BLAZE_REMOTE_WORKER_MAX_SECS="86400"))
+            workers.append(name)
+            s.cache_args = ["--remote_cache=grpc://localhost:%d" % port]
     for s in sides:
         remove_tree(s.out_root)
         generate(s.root)
@@ -947,6 +971,8 @@ def cmd_run(a):
             mem_log.write("%d %d %d\n" % (i, server_rss_mb(side_a), server_rss_mb(side_o)))
             mem_log.flush()
     finally:
+        for name in workers:
+            subprocess.run([WORKER, "stop", name], capture_output=True)
         for s in sides:
             s.shutdown()
             try:
@@ -982,6 +1008,8 @@ def main():
     r.add_argument("--rounds", type=int, default=500)
     r.add_argument("--seed", type=int, default=1)
     r.add_argument("--failsafe", default="on", choices=["on", "off"])
+    r.add_argument("--cache", default="none", choices=["none", "disk", "grpc"])
+    r.add_argument("--port", type=int, default=18731)
     r.add_argument("--keep", action="store_true")
     a = ap.parse_args()
     if a.cmd == "run":

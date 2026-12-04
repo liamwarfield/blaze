@@ -353,10 +353,15 @@ pub(crate) fn eval_rule<'v>(
 
 /// The location of the rule class's implementation function (Java
 /// `getConfiguredTargetFunction().getLocation()`), used in error messages.
+// Java: net/starlark/java/eval/StarlarkFunction.java:172 StarlarkFunction.getLocation
 fn impl_location(rule_class: &RuleClass) -> String {
-    let _ = rule_class;
-    // PORT: starlark-rust does not expose the definition location of a function.
-    blaze_util::unported!("StarlarkFunction.getLocation")
+    let function = rule_class
+        .get_configured_target_function()
+        .expect("NullPointerException: getConfiguredTargetFunction");
+    starlark::eval::DefModule::callable_location(function.value().to_value())
+        .map(|span| blaze_starlark::Location::of_span_start(&span))
+        .unwrap_or_else(blaze_starlark::Location::builtin)
+        .to_string()
 }
 
 // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleConfiguredTargetUtil.java:138 StarlarkRuleConfiguredTargetUtil.checkDeclaredProviders
@@ -979,8 +984,13 @@ fn add_simple_providers(
         .get_rule_class_object()
         .is_starlark_testable()
     {
-        // Java: ActionsProvider.create(ruleContext.getAnalysisEnvironment().getRegisteredActions())
-        blaze_util::unported!("ActionsProvider.create");
+        // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleConfiguredTargetUtil.java:496 StarlarkRuleConfiguredTargetUtil.addSimpleProviders
+        let actions = crate::providers::actions_provider::create_frozen(
+            &rule_context
+                .get_analysis_environment()
+                .get_registered_actions(),
+        );
+        builder.add_starlark_declared_provider(actions);
     }
     Ok(Ok(()))
 }

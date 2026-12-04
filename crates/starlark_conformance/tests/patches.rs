@@ -4430,8 +4430,10 @@ fn patch_0085_boxed_hook_reads_the_call_stack() {
     let seen = depth.clone();
     let hook: Hook = Box::new(move |_, eval| {
         let frames = eval.java_call_stack();
-        let entries = eval.call_stack_entries();
-        assert_eq!(frames.len(), entries.len());
+        let names: Vec<String> = frames.iter().map(|f| f.function.callable_name()).collect();
+        if names.len() == 3 {
+            assert_eq!(names[1..], ["f", "sorted"]);
+        }
         seen.fetch_max(frames.len(), std::sync::atomic::Ordering::Relaxed);
     });
     let globals = dialect::bazel_universe();

@@ -37,6 +37,9 @@ use crate::eval::bc::instr_impl::InstrCallMethod;
 use crate::eval::bc::instr_impl::InstrCallMethodPos;
 use crate::eval::bc::instr_impl::InstrCallPos;
 use crate::eval::bc::instr_impl::InstrIsInstance;
+use crate::eval::bc::instr_impl::InstrJavaArgMark; // BLAZE PATCH 0082
+use crate::eval::bc::instr_impl::InstrJavaArgsBegin; // BLAZE PATCH 0082
+use crate::eval::bc::instr_impl::InstrJavaArgsReady; // BLAZE PATCH 0082
 use crate::eval::bc::instr_impl::InstrLen;
 use crate::eval::bc::instr_impl::InstrType;
 use crate::eval::bc::native_function::BcNativeFunction;
@@ -76,7 +79,66 @@ impl ArgsCompiledValue {
         }
     }
 
+    /// BLAZE PATCH 0082: whether Java's frame location must be recorded after each argument
+    /// (`Evaluator::java_arg_marks`): an argument after the first may run a call, so the
+    /// location when an argument is added is not the one after all of them.
+    fn java_needs_marks(&self) -> bool { // BLAZE PATCH 0082
+        fn no_call(e: &ExprCompiled) -> bool { // BLAZE PATCH 0082
+            match e { // BLAZE PATCH 0082
+                ExprCompiled::Value(_) | ExprCompiled::Local(_) => true, // BLAZE PATCH 0082
+                ExprCompiled::Steps(_, e) => no_call(&e.node), // BLAZE PATCH 0082
+                _ => false, // BLAZE PATCH 0082
+            } // BLAZE PATCH 0082
+        } // BLAZE PATCH 0082
+        let all = self.pos_named.iter().chain(&self.args).chain(&self.kwargs); // BLAZE PATCH 0082
+        all.skip(1).any(|e| !no_call(&e.node)) // BLAZE PATCH 0082
+    } // BLAZE PATCH 0082
+
     fn write_bc(&self, bc: &mut BcWriter, k: impl FnOnce(BcCallArgsFull<Symbol>, &mut BcWriter)) {
+        self.write_bc_java(None, bc, k) // BLAZE PATCH 0082
+    }
+
+    /// BLAZE PATCH 0082: [`Self::write_bc`] that records Java's frame location after each
+    /// argument of the call at `call` when needed.
+    fn write_bc_java( // BLAZE PATCH 0082
+        &self, // BLAZE PATCH 0082
+        call: Option<FrameSpan>, // BLAZE PATCH 0082
+        bc: &mut BcWriter, // BLAZE PATCH 0082
+        k: impl FnOnce(BcCallArgsFull<Symbol>, &mut BcWriter), // BLAZE PATCH 0082
+    ) { // BLAZE PATCH 0082
+        if let Some(call) = call.filter(|_| self.java_needs_marks()) { // BLAZE PATCH 0082
+            let mark = |bc: &mut BcWriter| bc.write_instr::<InstrJavaArgMark>(call, ()); // BLAZE PATCH 0082
+            bc.write_instr::<InstrJavaArgsBegin>(call, ()); // BLAZE PATCH 0082
+            let exprs: Vec<&IrSpanned<ExprCompiled>> = self.pos_named.iter().collect(); // BLAZE PATCH 0082
+            return bc.alloc_slots_for_exprs( // BLAZE PATCH 0082
+                exprs, // BLAZE PATCH 0082
+                |slot, expr, bc| { // BLAZE PATCH 0082
+                    expr.write_bc(slot.to_out(), bc); // BLAZE PATCH 0082
+                    mark(bc); // BLAZE PATCH 0082
+                }, // BLAZE PATCH 0082
+                |pos_named, bc| { // BLAZE PATCH 0082
+                    write_expr_opt(&self.args, bc, |args, bc| { // BLAZE PATCH 0082
+                        if args.is_some() { // BLAZE PATCH 0082
+                            mark(bc); // BLAZE PATCH 0082
+                        } // BLAZE PATCH 0082
+                        write_expr_opt(&self.kwargs, bc, |kwargs, bc| { // BLAZE PATCH 0082
+                            if kwargs.is_some() { // BLAZE PATCH 0082
+                                mark(bc); // BLAZE PATCH 0082
+                            } // BLAZE PATCH 0082
+                            let ready = bc.alloc_file_span(call); // BLAZE PATCH 0082
+                            bc.write_instr::<InstrJavaArgsReady>(call, ready); // BLAZE PATCH 0082
+                            let args_full = BcCallArgsFull { // BLAZE PATCH 0082
+                                pos_named, // BLAZE PATCH 0082
+                                names: self.names.clone().into_boxed_slice(), // BLAZE PATCH 0082
+                                args, // BLAZE PATCH 0082
+                                kwargs, // BLAZE PATCH 0082
+                            }; // BLAZE PATCH 0082
+                            k(args_full, bc) // BLAZE PATCH 0082
+                        }) // BLAZE PATCH 0082
+                    }) // BLAZE PATCH 0082
+                }, // BLAZE PATCH 0082
+            ); // BLAZE PATCH 0082
+        } // BLAZE PATCH 0082
         write_exprs(&self.pos_named, bc, |pos_named, bc| {
             write_expr_opt(&self.args, bc, |args, bc| {
                 write_expr_opt(&self.kwargs, bc, |kwargs, bc| {
@@ -105,6 +167,7 @@ impl CallCompiled {
 
 impl IrSpanned<CallCompiled> {
     fn write_args(
+        call: FrameSpan, // BLAZE PATCH 0082
         args: &ArgsCompiledValue,
         bc: &mut BcWriter,
         k: impl FnOnce(Either<BcCallArgsPos, BcCallArgsFull<Symbol>>, &mut BcWriter),
@@ -115,7 +178,7 @@ impl IrSpanned<CallCompiled> {
                 k(args, bc)
             })
         } else {
-            args.write_bc(bc, |args_full, bc| {
+            args.write_bc_java(Some(call), bc, |args_full, bc| { // BLAZE PATCH 0082
                 let args = Either::Right(args_full);
                 k(args, bc)
             })
@@ -131,7 +194,7 @@ impl IrSpanned<CallCompiled> {
     ) {
         let file_span = bc.alloc_file_span(span);
         if let Some(fun) = FrozenValueTyped::<FrozenDef>::new(fun) {
-            Self::write_args(args, bc, |args, bc| match args {
+            Self::write_args(span, args, bc, |args, bc| match args { // BLAZE PATCH 0082
                 Either::Left(npops) => {
                     bc.write_instr::<InstrCallFrozenDefPos>(span, (fun, npops, file_span, target))
                 }
@@ -142,7 +205,7 @@ impl IrSpanned<CallCompiled> {
             })
         } else if let Some(fun) = FrozenValueTyped::<NativeFunction>::new(fun) {
             let fun = BcNativeFunction::new(fun);
-            Self::write_args(args, bc, |args, bc| match args {
+            Self::write_args(span, args, bc, |args, bc| match args { // BLAZE PATCH 0082
                 Either::Left(npops) => {
                     bc.write_instr::<InstrCallFrozenNativePos>(
                         span,
@@ -154,7 +217,7 @@ impl IrSpanned<CallCompiled> {
                 }
             })
         } else {
-            Self::write_args(args, bc, |args, bc| match args {
+            Self::write_args(span, args, bc, |args, bc| match args { // BLAZE PATCH 0082
                 Either::Left(npops) => {
                     bc.write_instr::<InstrCallFrozenPos>(span, (fun, npops, file_span, target));
                 }
@@ -210,7 +273,7 @@ impl IrSpanned<CallCompiled> {
                     }
                 });
             } else {
-                args.write_bc(bc, |args, bc| {
+                args.write_bc_java(Some(call_span), bc, |args, bc| { // BLAZE PATCH 0082
                     if let Some(known_method) = known_method {
                         bc.write_instr::<InstrCallMaybeKnownMethod>(
                             span,
@@ -251,7 +314,7 @@ impl IrSpanned<CallCompiled> {
                 Some(f) => Self::write_call_frozen(span, f, &self.args, target, bc),
                 None => {
                     self.fun.write_bc_cb(bc, |fun, bc| {
-                        Self::write_args(&self.args, bc, |args, bc| match args {
+                        Self::write_args(span, &self.args, bc, |args, bc| match args { // BLAZE PATCH 0082
                             Either::Left(npops) => bc
                                 .write_instr::<InstrCallPos>(span, (fun, npops, file_span, target)),
                             Either::Right(args) => {

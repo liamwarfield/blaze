@@ -500,7 +500,10 @@ impl<'v> StarlarkValue<'v> for StarlarkTarget {
 /// `RuleConfiguredTarget.debugPrint`: what `print()` shows for a rule target: its label and the
 /// names of the provider keys it propagates (debug information only).
 // Java: com/google/devtools/build/lib/analysis/configuredtargets/RuleConfiguredTarget.java:288 RuleConfiguredTarget.debugPrint
-fn rule_target_debug_print<'v>(v: Value<'v>, _heap: Heap<'v>) -> String {
+fn rule_target_debug_print<'v>(
+    v: Value<'v>,
+    _eval: &mut starlark::eval::Evaluator<'v, '_, '_>,
+) -> String {
     let target = v
         .downcast_ref::<StarlarkTarget>()
         .expect("a StarlarkTarget provided the debug printer");

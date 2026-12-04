@@ -889,7 +889,7 @@ fn unwrap_or_throw<T>(
     Ok(None)
 }
 
-fn downcast_value<K: Key>(v: SkyValue) -> Arc<K::Value> {
+pub(crate) fn downcast_value<K: Key>(v: SkyValue) -> Arc<K::Value> {
     v.downcast::<K::Value>()
         .unwrap_or_else(|_| panic!("value of {:?} has the wrong type", K::FUNCTION))
 }

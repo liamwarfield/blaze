@@ -570,6 +570,7 @@ fn main() -> ExitCode {
                 "default".to_string(),
                 "_hidden_top_level_INTERNAL_".to_string(),
             ],
+            context_flags: Default::default(),
             explicitly_requested: true,
             skip_incompatible_explicit_targets: false,
             extra_action_top_level_only: false,

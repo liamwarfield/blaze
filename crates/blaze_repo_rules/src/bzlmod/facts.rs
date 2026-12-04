@@ -258,7 +258,10 @@ impl fmt::Debug for FactsValue {
 
 // Print the contents for debugging purposes.
 // Java: com/google/devtools/build/lib/bazel/bzlmod/Facts.java:163 Facts.debugPrint
-fn facts_debug_print<'v>(v: Value<'v>, _heap: Heap<'v>) -> String {
+fn facts_debug_print<'v>(
+    v: Value<'v>,
+    _eval: &mut starlark::eval::Evaluator<'v, '_, '_>,
+) -> String {
     let f = v
         .downcast_ref::<FactsValue>()
         .expect("a Facts provided the debug printer");

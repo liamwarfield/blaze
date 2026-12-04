@@ -166,6 +166,12 @@ impl<'v> CheapCallStack<'v> {
         Ok(())
     }
 
+    /// BLAZE PATCH 0085: whether a `push` would overflow the stack.
+    #[inline(always)] // BLAZE PATCH 0085
+    pub(crate) fn is_full(&self) -> bool { // BLAZE PATCH 0085
+        unlikely(self.count >= self.stack.len()) // BLAZE PATCH 0085
+    } // BLAZE PATCH 0085
+
     /// Remove the top element from the stack. Called after `push`.
     pub(crate) fn pop(&mut self) {
         debug_assert!(self.count >= 1);

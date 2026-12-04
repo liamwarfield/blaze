@@ -276,6 +276,7 @@ fn driver_key(key: &ActionLookupKeyRef) -> SkyKey {
     SkyKey::new(BuildDriverKey {
         action_lookup_key: key.clone(),
         output_groups: vec!["default".to_string()],
+        context_flags: Default::default(),
         explicitly_requested: true,
         skip_incompatible_explicit_targets: false,
         extra_action_top_level_only: false,

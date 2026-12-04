@@ -7,7 +7,7 @@
 use std::error::Error;
 use std::fmt;
 
-use blaze_packages::exceptions::{NoSuchPackageKind, NoSuchThingException};
+use blaze_packages::exceptions::NoSuchThingException;
 use blaze_skyframe::SkyError;
 
 /// The Java subclass of a [`ToolchainException`].
@@ -174,23 +174,7 @@ impl Error for ToolchainException {
 /// The Java class name of a `NoSuchThingException` (for `Throwable.toString`).
 pub fn no_such_thing_java_class_name(e: &NoSuchThingException) -> &'static str {
     match e {
-        NoSuchThingException::Package(p) => match p.kind() {
-            NoSuchPackageKind::NoSuchPackage => {
-                "com.google.devtools.build.lib.packages.NoSuchPackageException"
-            }
-            NoSuchPackageKind::BuildFileNotFound => {
-                "com.google.devtools.build.lib.packages.BuildFileNotFoundException"
-            }
-            NoSuchPackageKind::BuildFileContainsErrors => {
-                "com.google.devtools.build.lib.packages.BuildFileContainsErrorsException"
-            }
-            NoSuchPackageKind::InvalidPackageName => {
-                "com.google.devtools.build.lib.packages.InvalidPackageNameException"
-            }
-            NoSuchPackageKind::RepositoryFetch => {
-                "com.google.devtools.build.lib.packages.RepositoryFetchException"
-            }
-        },
+        NoSuchThingException::Package(p) => p.kind().java_class_name(),
         NoSuchThingException::Target(_) => {
             "com.google.devtools.build.lib.packages.NoSuchTargetException"
         }

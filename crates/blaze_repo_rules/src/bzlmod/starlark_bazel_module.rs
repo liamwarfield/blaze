@@ -308,7 +308,10 @@ impl fmt::Debug for TypeCheckedTag {
 }
 
 // Java: com/google/devtools/build/lib/bazel/bzlmod/TypeCheckedTag.java:66 TypeCheckedTag.SortKey.debugPrint
-fn sort_key_debug_print<'v>(v: Value<'v>, _heap: Heap<'v>) -> String {
+fn sort_key_debug_print<'v>(
+    v: Value<'v>,
+    _eval: &mut starlark::eval::Evaluator<'v, '_, '_>,
+) -> String {
     let k = v
         .downcast_ref::<SortKey>()
         .expect("a sort_key provided the debug printer");
@@ -316,7 +319,10 @@ fn sort_key_debug_print<'v>(v: Value<'v>, _heap: Heap<'v>) -> String {
 }
 
 // Java: com/google/devtools/build/lib/bazel/bzlmod/TypeCheckedTag.java:164 TypeCheckedTag.debugPrint
-fn type_checked_tag_debug_print<'v>(v: Value<'v>, _heap: Heap<'v>) -> String {
+fn type_checked_tag_debug_print<'v>(
+    v: Value<'v>,
+    _eval: &mut starlark::eval::Evaluator<'v, '_, '_>,
+) -> String {
     let t = v
         .downcast_ref::<TypeCheckedTag>()
         .expect("a tag provided the debug printer");

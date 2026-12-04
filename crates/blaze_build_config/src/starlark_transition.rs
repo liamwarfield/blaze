@@ -240,7 +240,23 @@ impl JavaObject {
             JavaObject::Tuple(_) => "tuple",
             JavaObject::Map(_) => "dict",
             JavaObject::Set(_) => "set",
-            JavaObject::StarlarkValue(_) | JavaObject::Other(_) => "unknown",
+            // Java: net/starlark/java/eval/Starlark.java:337 Starlark.classType
+            JavaObject::StarlarkValue(v) => java_starlark_class(v)
+                .expect("a StarlarkValue option value")
+                .simple_name(),
+            // `classType` of a class that is not a Starlark value: "Map" for a Map, the simple name
+            // otherwise (a List is converted by `fromJava` before any type is named).
+            JavaObject::Other(_) => {
+                let name = java_class_name(self);
+                return std::borrow::Cow::Owned(if name == "java.util.EnumMap" {
+                    "Map".to_owned()
+                } else {
+                    name.rsplit(['.', '$'])
+                        .next()
+                        .expect("a class name")
+                        .to_owned()
+                });
+            }
             JavaObject::StarlarkObject { type_name, .. } => {
                 return std::borrow::Cow::Owned(type_name.clone());
             }
@@ -316,11 +332,32 @@ impl JavaObject {
     }
 }
 
-/// Whether the Java class of an option value implements `StarlarkValue`, so `Starlark.fromJava`
-/// passes it through unchanged.
-// PORT: Java checks `x instanceof StarlarkValue`. Rust option values are type-erased, so the
-// option value classes that implement StarlarkValue in Bazel 9.3.2 are listed here.
-fn is_java_starlark_value(v: &OptionValue) -> bool {
+/// An option value class that implements `StarlarkValue` in Bazel 9.3.2: `Starlark.fromJava`
+/// passes its objects through unchanged.
+#[derive(Clone, Copy, Debug)]
+struct JavaStarlarkClass {
+    /// `Class.getName()`.
+    binary_name: &'static str,
+    /// Whether the class overrides `StarlarkValue.repr` (to print its `toString()`); the others
+    /// keep the default `<unknown object CLASS>`.
+    overrides_repr: bool,
+}
+
+impl JavaStarlarkClass {
+    /// `Class.getSimpleName()`, which is `Starlark.type(x)` for these classes: none has a
+    /// `@StarlarkBuiltin` annotation (`Starlark.classType` falls back to the simple name).
+    // Java: net/starlark/java/eval/Starlark.java:337 Starlark.classType
+    fn simple_name(&self) -> &'static str {
+        let after_package = self.binary_name.rsplit('.').next().expect("a class name");
+        after_package.rsplit('$').next().expect("a class name")
+    }
+}
+
+/// The `StarlarkValue` class of an option value, `None` for an object of any other class.
+// PORT: Java checks `x instanceof StarlarkValue` and calls the object's methods. Rust option values
+// are type-erased, so the option value classes that implement StarlarkValue in Bazel 9.3.2 are
+// listed here. None of their enum constants has a body, so `getClass()` is the enum class itself.
+fn java_starlark_class(v: &OptionValue) -> Option<JavaStarlarkClass> {
     use blaze_optdefs::fragment::android_configuration as android;
     use blaze_optdefs::fragment::apple_configuration as apple;
     use blaze_optdefs::fragment::compilation_mode::CompilationMode;
@@ -330,152 +367,203 @@ fn is_java_starlark_value(v: &OptionValue) -> bool {
     use blaze_optdefs::fragment::dotted_version::DottedVersionOption;
     use blaze_optdefs::fragment::java_configuration as java;
     use blaze_optdefs::fragment::python_version::PythonVersion;
-    v.downcast_ref::<CompilationMode>().is_some()
-        || v.downcast_ref::<blaze_options::TriState>().is_some()
-        || v.downcast_ref::<core::CoreOptionsExecConfigurationDistinguisherScheme>()
-            .is_some()
-        || v.downcast_ref::<core::CoreOptionsOutputDirectoryNamingScheme>()
-            .is_some()
-        || v.downcast_ref::<core::CoreOptionsOutputPathsMode>()
-            .is_some()
-        || v.downcast_ref::<core::CoreOptionsIncludeConfigFragmentsEnum>()
-            .is_some()
-        || v.downcast_ref::<CoreOptionConvertersStrictDepsMode>()
-            .is_some()
-        || v.downcast_ref::<cpp::CppConfigurationDynamicMode>()
-            .is_some()
-        || v.downcast_ref::<cpp::CppConfigurationStripMode>().is_some()
-        || v.downcast_ref::<java::JavaConfigurationJavaClasspathMode>()
-            .is_some()
-        || v.downcast_ref::<java::JavaConfigurationOneVersionEnforcementLevel>()
-            .is_some()
-        || v.downcast_ref::<PythonVersion>().is_some()
-        || v.downcast_ref::<android::AndroidConfigurationAndroidManifestMerger>()
-            .is_some()
-        || v.downcast_ref::<android::AndroidConfigurationManifestMergerOrder>()
-            .is_some()
-        || v.downcast_ref::<android::AndroidConfigurationConfigurationDistinguisher>()
-            .is_some()
-        || v.downcast_ref::<apple::AppleConfigurationConfigurationDistinguisher>()
-            .is_some()
-        || v.downcast_ref::<DottedVersionOption>().is_some()
-}
-
-/// A Java object of a `StarlarkValue` class with no Starlark port of its own, carried through
-/// Starlark unchanged (transition settings such as `CompilationMode`).
-#[derive(Debug, Clone, ProvidesStaticType, NoSerialize, Allocative)]
-pub struct JavaObjectValue(#[allocative(skip)] pub OptionValue);
-
-starlark_simple_value!(JavaObjectValue);
-
-/// `Class.getName()` of the option value classes [`is_java_starlark_value`] lists whose `repr`
-/// is `StarlarkValue`'s default; `None` for the classes that override it (`CompilationMode` and
-/// `DottedVersion.Option` print their `toString()`).
-fn default_repr_class_name(v: &OptionValue) -> Option<&'static str> {
-    use blaze_optdefs::fragment::android_configuration as android;
-    use blaze_optdefs::fragment::apple_configuration as apple;
-    use blaze_optdefs::fragment::converters::CoreOptionConvertersStrictDepsMode;
-    use blaze_optdefs::fragment::core_options as core;
-    use blaze_optdefs::fragment::cpp_configuration as cpp;
-    use blaze_optdefs::fragment::java_configuration as java;
-    use blaze_optdefs::fragment::python_version::PythonVersion;
-    let names: [(bool, &'static str); 15] = [
+    let classes: [(bool, &'static str, bool); 17] = [
+        // Java: com/google/devtools/build/lib/analysis/config/CompilationMode.java:54 CompilationMode.repr
+        (
+            v.downcast_ref::<CompilationMode>().is_some(),
+            "com.google.devtools.build.lib.analysis.config.CompilationMode",
+            true,
+        ),
         (
             v.downcast_ref::<blaze_options::TriState>().is_some(),
             "com.google.devtools.common.options.TriState",
+            false,
         ),
         (
             v.downcast_ref::<core::CoreOptionsExecConfigurationDistinguisherScheme>()
                 .is_some(),
             "com.google.devtools.build.lib.analysis.config.CoreOptions$ExecConfigurationDistinguisherScheme",
+            false,
         ),
         (
             v.downcast_ref::<core::CoreOptionsOutputDirectoryNamingScheme>()
                 .is_some(),
             "com.google.devtools.build.lib.analysis.config.CoreOptions$OutputDirectoryNamingScheme",
+            false,
         ),
         (
             v.downcast_ref::<core::CoreOptionsOutputPathsMode>()
                 .is_some(),
             "com.google.devtools.build.lib.analysis.config.CoreOptions$OutputPathsMode",
+            false,
         ),
         (
             v.downcast_ref::<core::CoreOptionsIncludeConfigFragmentsEnum>()
                 .is_some(),
             "com.google.devtools.build.lib.analysis.config.CoreOptions$IncludeConfigFragmentsEnum",
+            false,
         ),
         (
             v.downcast_ref::<CoreOptionConvertersStrictDepsMode>()
                 .is_some(),
             "com.google.devtools.build.lib.analysis.config.CoreOptionConverters$StrictDepsMode",
+            false,
         ),
         (
             v.downcast_ref::<cpp::CppConfigurationDynamicMode>()
                 .is_some(),
             "com.google.devtools.build.lib.rules.cpp.CppConfiguration$DynamicMode",
+            false,
         ),
         (
             v.downcast_ref::<cpp::CppConfigurationStripMode>().is_some(),
             "com.google.devtools.build.lib.rules.cpp.CppConfiguration$StripMode",
+            false,
         ),
         (
             v.downcast_ref::<java::JavaConfigurationJavaClasspathMode>()
                 .is_some(),
             "com.google.devtools.build.lib.rules.java.JavaConfiguration$JavaClasspathMode",
+            false,
         ),
         (
             v.downcast_ref::<java::JavaConfigurationOneVersionEnforcementLevel>()
                 .is_some(),
             "com.google.devtools.build.lib.rules.java.JavaConfiguration$OneVersionEnforcementLevel",
+            false,
         ),
         (
             v.downcast_ref::<PythonVersion>().is_some(),
             "com.google.devtools.build.lib.rules.python.PythonVersion",
+            false,
         ),
         (
             v.downcast_ref::<android::AndroidConfigurationAndroidManifestMerger>()
                 .is_some(),
             "com.google.devtools.build.lib.rules.android.AndroidConfiguration$AndroidManifestMerger",
+            false,
         ),
         (
             v.downcast_ref::<android::AndroidConfigurationManifestMergerOrder>()
                 .is_some(),
             "com.google.devtools.build.lib.rules.android.AndroidConfiguration$ManifestMergerOrder",
+            false,
         ),
         (
             v.downcast_ref::<android::AndroidConfigurationConfigurationDistinguisher>()
                 .is_some(),
             "com.google.devtools.build.lib.rules.android.AndroidConfiguration$ConfigurationDistinguisher",
+            false,
         ),
         (
             v.downcast_ref::<apple::AppleConfigurationConfigurationDistinguisher>()
                 .is_some(),
             "com.google.devtools.build.lib.rules.apple.AppleConfiguration$ConfigurationDistinguisher",
+            false,
+        ),
+        // Java: com/google/devtools/build/lib/rules/apple/DottedVersion.java:114 DottedVersion.Option.repr
+        (
+            v.downcast_ref::<DottedVersionOption>().is_some(),
+            "com.google.devtools.build.lib.rules.apple.DottedVersion$Option",
+            true,
         ),
     ];
-    names.iter().find(|(is, _)| *is).map(|(_, name)| *name)
+    classes
+        .iter()
+        .find(|(is, _, _)| *is)
+        .map(|(_, binary_name, overrides_repr)| JavaStarlarkClass {
+            binary_name,
+            overrides_repr: *overrides_repr,
+        })
 }
 
-impl fmt::Display for JavaObjectValue {
-    // Java: net/starlark/java/eval/StarlarkValue.java:37 StarlarkValue.repr (the default:
-    // "<unknown object " + getClass().getName() + ">"); str and debugPrint default to repr.
-    // Java: com/google/devtools/build/lib/analysis/config/CompilationMode.java:54 CompilationMode.repr
-    // Java: com/google/devtools/build/lib/rules/apple/DottedVersion.java:114 DottedVersion.Option.repr
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match default_repr_class_name(&self.0) {
-            Some(class_name) => write!(f, "<unknown object {class_name}>"),
-            None => f.write_str(&self.0.java_to_string()),
+/// Whether the Java class of an option value implements `StarlarkValue`, so `Starlark.fromJava`
+/// passes it through unchanged.
+fn is_java_starlark_value(v: &OptionValue) -> bool {
+    java_starlark_class(v).is_some()
+}
+
+/// The `repr` (and `str`, `debugPrint`) of an object of a [`JavaStarlarkClass`].
+// Java: net/starlark/java/eval/StarlarkValue.java:37 StarlarkValue.repr (the default:
+// "<unknown object " + getClass().getName() + ">"); str and debugPrint default to repr.
+fn java_starlark_object_repr(v: &OptionValue, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match java_starlark_class(v) {
+        Some(class) if !class.overrides_repr => {
+            write!(f, "<unknown object {}>", class.binary_name)
         }
+        _ => f.write_str(&v.java_to_string()),
     }
 }
 
-#[starlark_value(type = "unknown")]
-impl<'v> StarlarkValue<'v> for JavaObjectValue {
-    fn equals(&self, other: Value<'v>) -> starlark::Result<bool> {
-        Ok(other
-            .downcast_ref::<JavaObjectValue>()
-            .is_some_and(|o| o.0 == self.0))
-    }
+/// One Starlark value type per [`JavaStarlarkClass`] simple name: starlark-rust's `type(x)` is a
+/// constant of the Rust type, and Java's is the object's class (`Starlark.type`). Each wraps the
+/// option value, carried through Starlark unchanged (transition settings such as
+/// `CompilationMode`).
+macro_rules! java_starlark_value_types {
+    ($($rust:ident = $type:tt),* $(,)?) => {
+        $(
+            #[derive(Debug, Clone, ProvidesStaticType, NoSerialize, Allocative)]
+            pub struct $rust(#[allocative(skip)] pub OptionValue);
+
+            starlark_simple_value!($rust);
+
+            impl fmt::Display for $rust {
+                fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    java_starlark_object_repr(&self.0, f)
+                }
+            }
+
+            #[starlark_value(type = $type)]
+            impl<'v> StarlarkValue<'v> for $rust {
+                fn equals(&self, other: Value<'v>) -> starlark::Result<bool> {
+                    Ok(other
+                        .downcast_ref::<$rust>()
+                        .is_some_and(|o| o.0 == self.0))
+                }
+            }
+        )*
+
+        /// `Starlark.fromJava` of an object of a [`JavaStarlarkClass`]: the object itself.
+        fn alloc_java_starlark_object<'v>(
+            heap: starlark::values::Heap<'v>,
+            v: &OptionValue,
+        ) -> Value<'v> {
+            let class = java_starlark_class(v).expect("a StarlarkValue option value");
+            match class.simple_name() {
+                $($type => heap.alloc($rust(v.clone())),)*
+                other => panic!("no Starlark value type for {other}"),
+            }
+        }
+
+        /// The option value of a Starlark value made by [`alloc_java_starlark_object`].
+        fn unpack_java_starlark_object(v: Value<'_>) -> Option<OptionValue> {
+            $(
+                if let Some(o) = v.downcast_ref::<$rust>() {
+                    return Some(o.0.clone());
+                }
+            )*
+            None
+        }
+    };
+}
+
+java_starlark_value_types! {
+    CompilationModeValue = "CompilationMode",
+    TriStateValue = "TriState",
+    ExecConfigurationDistinguisherSchemeValue = "ExecConfigurationDistinguisherScheme",
+    OutputDirectoryNamingSchemeValue = "OutputDirectoryNamingScheme",
+    OutputPathsModeValue = "OutputPathsMode",
+    IncludeConfigFragmentsEnumValue = "IncludeConfigFragmentsEnum",
+    StrictDepsModeValue = "StrictDepsMode",
+    DynamicModeValue = "DynamicMode",
+    StripModeValue = "StripMode",
+    JavaClasspathModeValue = "JavaClasspathMode",
+    OneVersionEnforcementLevelValue = "OneVersionEnforcementLevel",
+    PythonVersionValue = "PythonVersion",
+    AndroidManifestMergerValue = "AndroidManifestMerger",
+    ManifestMergerOrderValue = "ManifestMergerOrder",
+    ConfigurationDistinguisherValue = "ConfigurationDistinguisher",
+    DottedVersionOptionValue = "Option",
 }
 
 /// `Starlark.fromJava(x, mutability)`: `None` when the object is not Starlark-convertible
@@ -503,7 +591,7 @@ fn from_java_with<'v>(
         JavaObject::Bool(b) => Some(Value::new_bool(*b)),
         JavaObject::Str(s) => Some(heap.alloc(s.as_str())),
         JavaObject::Label(l) => Some(heap.alloc(LabelValue(l.clone()))),
-        JavaObject::StarlarkValue(v) => Some(heap.alloc(JavaObjectValue(v.clone()))),
+        JavaObject::StarlarkValue(v) => Some(alloc_java_starlark_object(heap, v)),
         JavaObject::Int(i) => Some(heap.alloc(*i)),
         JavaObject::Float(f) => Some(heap.alloc(starlark::values::float::StarlarkFloat(*f))),
         JavaObject::List(l) => {
@@ -657,8 +745,8 @@ pub fn to_java_object_owned(
     if let Some(l) = v.downcast_ref::<LabelValue>() {
         return JavaObject::Label(l.0.clone());
     }
-    if let Some(o) = v.downcast_ref::<JavaObjectValue>() {
-        return JavaObject::StarlarkValue(o.0.clone());
+    if let Some(o) = unpack_java_starlark_object(v) {
+        return JavaObject::StarlarkValue(o);
     }
     if let Some(list) = ListRef::from_value(v) {
         return JavaObject::StarlarkList(
@@ -1915,9 +2003,16 @@ impl StarlarkDefinedConfigTransition {
         }
     }
 
+    /// `impl.getName()` (`StarlarkCallable.getName`: a `def` function's name, `lambda` for a
+    /// lambda).
     fn impl_name(&self) -> String {
-        // PORT: Java names the implementation function (`StarlarkCallable.getName`).
-        self.implementation().value().to_str()
+        match self.implementation().value().to_value().function_name() {
+            Some(name) => name.to_owned(),
+            None => blaze_util::unported!(
+                "StarlarkCallable.getName",
+                "a transition implementation that is not a Starlark function"
+            ),
+        }
     }
 
     // Java: com/google/devtools/build/lib/analysis/config/StarlarkDefinedConfigTransition.java:653 RegularTransition.errorf
@@ -2020,19 +2115,151 @@ enum ExtractedResult {
 }
 
 /// `value.getClass()` for the unreadable-setting error.
+/// `Class.toString()` of a value's class: `class <binary name>`.
 fn java_class_of(value: &JavaObject) -> String {
+    format!("class {}", java_class_name(value))
+}
+
+/// `getClass().getName()` of the Java object an option value is, for the values that reach
+/// [`StarlarkDefinedConfigTransition::get_transition_safe_string`]'s error (not convertible by
+/// `Starlark.fromJava`, converter not Starlark-convertible). Oracle (Bazel 9.3.2, a transition
+/// reading each option): `--define` (one and two entries), `--run_under` (a label and a command),
+/// `--test_sharding_strategy` (`explicit`, `disabled`, `forced=3`), `--test_timeout`.
+fn java_class_name(value: &JavaObject) -> String {
+    use blaze_optdefs::common::test_timeout::TestTimeoutMap;
+    use blaze_optdefs::fragment::run_under::RunUnder;
+    use blaze_optdefs::fragment::test_sharding_strategy::TestShardingStrategy;
     match value {
         JavaObject::Other(v) | JavaObject::StarlarkValue(v) => {
-            // PORT: Java prints `class <binary name>`; Rust has the Rust type only.
-            format!("class {:?}", v)
+            if let Some(class) = java_starlark_class(v) {
+                return class.binary_name.to_owned();
+            }
+            // Java: com/google/devtools/build/lib/analysis/test/TestTimeout.java TestTimeout.TestTimeoutConverter.convert
+            // (an `EnumMap` of `TestTimeout` to `Duration`).
+            if v.downcast_ref::<TestTimeoutMap>().is_some() {
+                return "java.util.EnumMap".to_owned();
+            }
+            if let Some(r) = v.downcast_ref::<RunUnder>() {
+                return match r {
+                    RunUnder::LabelRunUnder { .. } => {
+                        "com.google.devtools.build.lib.analysis.config.RunUnder$LabelRunUnder"
+                    }
+                    RunUnder::CommandRunUnder { .. } => {
+                        "com.google.devtools.build.lib.analysis.config.RunUnder$CommandRunUnder"
+                    }
+                }
+                .to_owned();
+            }
+            // The constants of `TestShardingStrategyNotForced` have bodies, so each is an
+            // anonymous class, numbered in declaration order.
+            if let Some(s) = v.downcast_ref::<TestShardingStrategy>() {
+                return match s {
+                    TestShardingStrategy::EXPLICIT => {
+                        "com.google.devtools.build.lib.analysis.test.TestShardingStrategyNotForced$1"
+                    }
+                    TestShardingStrategy::DISABLED => {
+                        "com.google.devtools.build.lib.analysis.test.TestShardingStrategyNotForced$2"
+                    }
+                    TestShardingStrategy::Forced(_) => {
+                        "com.google.devtools.build.lib.analysis.test.TestShardingStrategyForced"
+                    }
+                }
+                .to_owned();
+            }
+            blaze_util::unported!("Object.getClass", "Java class of option value {v:?}")
         }
-        other => format!("class {}", other.starlark_type()),
+        // A repeatable option's value is `ImmutableList.toImmutableList()` of its values
+        // (`OptionValueDescription.RepeatableOptionValueDescription.getValue`): Guava's
+        // `SingletonImmutableList` for one element, `RegularImmutableList` otherwise. (A list a
+        // transition set holds Starlark-convertible elements and never reaches here.)
+        // Java: com/google/devtools/common/options/OptionValueDescription.java:332 OptionValueDescription.RepeatableOptionValueDescription.getValue
+        JavaObject::List(l) => if l.len() == 1 {
+            "com.google.common.collect.SingletonImmutableList"
+        } else {
+            "com.google.common.collect.RegularImmutableList"
+        }
+        .to_owned(),
+        other => {
+            blaze_util::unported!("Object.getClass", "Java class of {}", other.starlark_repr())
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The native option values of `StarlarkValue` classes reach a transition function with
+    /// Java's type name and repr (oracle: `type(settings["//command_line_option:compilation_mode"])`
+    /// is `CompilationMode` and prints `dbg`; `TriState` prints the default repr; a
+    /// `DottedVersion.Option` is an `Option`).
+    #[test]
+    fn option_value_objects_have_their_java_type_names() {
+        use blaze_optdefs::fragment::compilation_mode::CompilationMode;
+        starlark::environment::Module::with_temp_heap(|module| {
+            let heap = module.heap();
+            let cases = [
+                (
+                    OptionValue::new(CompilationMode::DBG),
+                    "CompilationMode",
+                    "dbg".to_owned(),
+                ),
+                (
+                    OptionValue::new(blaze_options::TriState::YES),
+                    "TriState",
+                    "<unknown object com.google.devtools.common.options.TriState>".to_owned(),
+                ),
+            ];
+            for (option_value, type_name, repr) in cases {
+                let java = JavaObject::from_option_value(Some(&option_value));
+                assert_eq!(java.starlark_type(), type_name);
+                let value = from_java(&java, heap).expect("a Starlark value");
+                assert_eq!(value.get_type(), type_name);
+                assert_eq!(value.to_repr(), repr);
+                assert_eq!(value.to_str(), repr);
+                // And back to the same option value.
+                let JavaObject::StarlarkValue(back) = to_java_object(value) else {
+                    panic!("not the option value object");
+                };
+                assert!(back == option_value);
+            }
+        });
+    }
+
+    /// The class names in "Input build setting X is of type class C, which is unreadable in
+    /// Starlark" (oracle, a transition reading each option).
+    #[test]
+    fn unreadable_option_values_name_their_java_class() {
+        use blaze_optdefs::fragment::test_sharding_strategy::TestShardingStrategy;
+        let cases = [
+            (
+                JavaObject::Other(OptionValue::new(TestShardingStrategy::EXPLICIT)),
+                "class com.google.devtools.build.lib.analysis.test.TestShardingStrategyNotForced$1",
+            ),
+            (
+                JavaObject::Other(OptionValue::new(TestShardingStrategy::DISABLED)),
+                "class com.google.devtools.build.lib.analysis.test.TestShardingStrategyNotForced$2",
+            ),
+            (
+                JavaObject::Other(OptionValue::new(TestShardingStrategy::Forced(3))),
+                "class com.google.devtools.build.lib.analysis.test.TestShardingStrategyForced",
+            ),
+            (
+                JavaObject::List(vec![JavaObject::Str("a".to_owned())]),
+                "class com.google.common.collect.SingletonImmutableList",
+            ),
+            (
+                JavaObject::List(vec![
+                    JavaObject::Str("a".to_owned()),
+                    JavaObject::Str("b".to_owned()),
+                ]),
+                "class com.google.common.collect.RegularImmutableList",
+            ),
+        ];
+        for (value, class) in cases {
+            assert_eq!(java_class_of(&value), class);
+        }
+    }
 
     /// A float a transition set as a Starlark setting's value reaches the next transition of a
     /// composition as the float itself (oracle: `t1.and_then(t2)` with `t1` returning 1.5, `t2`

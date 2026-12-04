@@ -436,6 +436,10 @@ pub fn update_with_execution(
     // PORT: getTopLevelConfigurationTrimmedOfTestOptions only feeds TopLevelConfigRequestedEvent
     // (the `config` command's collector) and remote analysis caching, neither ported.
     // MakeEnvironmentEvent is not posted: no module subscribes to it (blaze_analysis lib.rs).
+    // skyframeBuildView.setConfiguration(topLevelConfig, targetOptions,
+    // shouldDiscardAnalysisCache).
+    // Java: com/google/devtools/build/lib/analysis/BuildView.java:347 BuildView.update
+    skyframe_executor.set_configuration(target_options);
     // eventBus.post(topLevelConfig.toBuildEvent()): the build event stream converts it.
     // Java: com/google/devtools/build/lib/analysis/BuildView.java:350 BuildView.update
     event_handler.post(Arc::new(TopLevelConfigurationEvent {

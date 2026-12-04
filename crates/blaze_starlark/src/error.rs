@@ -417,6 +417,14 @@ impl EvalError {
     /// (frames[i-1].name, frames[i].location). The innermost callee is a builtin iff the error
     /// carries no span of its own beyond that call site.
     pub fn from_starlark(e: &starlark::Error) -> EvalError {
+        Self::from_starlark_below(e, 0)
+    }
+
+    /// [`EvalError::from_starlark`] of an error of a function that native code called with an
+    /// evaluator already `outer_frames` frames deep (`Evaluator::call_stack()` before the call):
+    /// the stack starts at that function, as Java's does when it calls a function in a new
+    /// thread (`Starlark.call` on a transient `StarlarkThread`, e.g. `Args`' `map_each`).
+    pub fn from_starlark_below(e: &starlark::Error, outer_frames: usize) -> EvalError {
         if let Some(preset) = EvalErrorWithStack::of(e) {
             return preset.clone();
         }
@@ -452,7 +460,8 @@ impl EvalError {
                 source_line: None,
             },
         };
-        let frames = &e.call_stack().frames;
+        let all_frames = &e.call_stack().frames;
+        let frames = &all_frames[outer_frames.min(all_frames.len())..];
         let mut callstack = Vec::new();
         // Whether the innermost callee is a native callable already in `callstack`.
         let mut native_leaf = false;

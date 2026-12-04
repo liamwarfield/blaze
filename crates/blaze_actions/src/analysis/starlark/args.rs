@@ -709,16 +709,18 @@ fn build_command_line<'v, V>(
 /// Java `Args.debugPrint` (what `print()` shows): the arguments of the command line built with a
 /// main repo mapping supplier that returns null, joined by spaces.
 ///
-/// PORT: Java builds the command line of the mutable Args as it stands. Blaze's command line holds
-/// frozen values: strings, `File`s, labels and roots are taken as they are; a frozen value (an
-/// int, a bool, a value of a loaded module, and every `map_each` function that is a top-level
-/// `def` of a loaded .bzl) is handed over with the printing thread keeping its heap alive; any
-/// other value by its Java `toString` (which is what the command line expands it to), which is
-/// exact unless a `map_each` function receives it. That last case (an unfrozen non-string value,
-/// or an unfrozen `allow_closure` function, given to `map_each` before the Args is frozen) is not
-/// ported.
+/// PORT: Java builds the command line of the mutable Args as it stands, and its `map_each`
+/// functions run when the arguments are expanded, in a transient thread of the printing one.
+/// Blaze's command line holds frozen values, so for an Args that is not frozen yet the `map_each`
+/// functions are applied here, in the printing thread, to the values as they are (no directory is
+/// expanded: there is no input metadata, as in Java), and their results go to the command line as
+/// strings; the other values go as they are (strings, `File`s, labels, roots), or frozen with the
+/// printing thread keeping their heap alive, or by their Java `toString`, which is what the
+/// command line expands them to. Two differences with Java's transient thread: `print` inside
+/// `map_each` is not silenced, and an error's call stack includes the printing frames.
 // Java: com/google/devtools/build/lib/analysis/starlark/Args.java:73 Args.debugPrint
-fn args_debug_print<'v>(v: Value<'v>, _heap: Heap<'v>) -> String {
+// Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:1125 StarlarkCustomCommandLine.applyMapEach
+fn args_debug_print<'v>(v: Value<'v>, eval: &mut starlark::eval::Evaluator<'v, '_, '_>) -> String {
     /// A frozen value of a heap the printing thread keeps alive, as the command line's owned
     /// value.
     fn borrowed_frozen(fv: FrozenValue) -> OwnedFrozenValue {
@@ -726,37 +728,46 @@ fn args_debug_print<'v>(v: Value<'v>, _heap: Heap<'v>) -> String {
         // until the call ends; the command line built here does not outlive the call.
         unsafe { OwnedFrozenValue::new(starlark::values::FrozenHeap::new().into_ref(), fv) }
     }
-    /// Whether `v` reaches the command line as itself (not only as its `toString`).
-    fn converted_exactly(v: Value) -> bool {
-        v.unpack_str().is_some()
-            || v.downcast_ref::<StarlarkFile>().is_some()
-            || v.downcast_ref::<LabelValue>().is_some()
-            || v.downcast_ref::<StarlarkFileRoot>().is_some()
-            || v.unpack_frozen().is_some()
-    }
     let command_line = if let Some(a) = v.downcast_ref::<MutableArgs>() {
-        let state = a.state.borrow();
-        for item in &state.items {
+        let mut state = a.state.borrow().clone();
+        for item in &mut state.items {
             let ArgsItem::AddVector(vector) = item else {
                 continue;
             };
-            if vector.map_each.is_none() {
+            let Some(map_fn) = vector.map_each.take() else {
                 continue;
-            }
-            let elements: Vec<Value<'v>> = match &vector.values {
+            };
+            let original_values: Vec<Value<'v>> = match &vector.values {
                 VectorValues::List(values) => values.clone(),
                 VectorValues::Depset { depset, .. } => Depset::from_value(*depset)
                     .expect("depset")
                     .to_list()
                     .unwrap_or_default(),
             };
-            if let Some(e) = elements.iter().find(|e| !converted_exactly(**e)) {
-                blaze_util::unported!(
-                    "Args.debugPrint",
-                    "print() of an Args object whose map_each receives an unfrozen {} before the \
-                     Args is frozen",
-                    e.get_type()
-                );
+            match apply_map_each_in_thread(map_fn, &original_values, eval) {
+                Ok(mapped) => {
+                    vector.values = VectorValues::List(
+                        mapped
+                            .iter()
+                            .map(|s| eval.heap().alloc_str(s).to_value())
+                            .collect(),
+                    );
+                }
+                // A CommandLineExpansionException thrown in the loop keeps its message.
+                Err(MapEachError::Expansion(message)) => {
+                    return format!("Cannot expand command line: {message}");
+                }
+                // An EvalException: errorMessage(e.getMessageWithStack(), loc, e.getCause()).
+                Err(MapEachError::Eval(message)) => {
+                    return format!(
+                        "Cannot expand command line: {}",
+                        starlark_custom_command_line::error_message(
+                            &message,
+                            Some(&vector.location),
+                            None
+                        )
+                    );
+                }
             }
         }
         build_command_line(
@@ -779,15 +790,7 @@ fn args_debug_print<'v>(v: Value<'v>, _heap: Heap<'v>) -> String {
                     ArgValue::String(starlark_custom_command_line::java_to_string(v))
                 }
             },
-            &|f: &Value<'v>| match f.unpack_frozen() {
-                Some(fv) => borrowed_frozen(fv),
-                None => blaze_util::unported!(
-                    "Args.debugPrint",
-                    "print() of an Args object with an unfrozen map_each function ({}) before \
-                     the Args is frozen",
-                    f.get_type()
-                ),
-            },
+            &|_: &Value<'v>| unreachable!("map_each functions were applied above"),
             None,
         )
     } else if let Some(a) = v.downcast_ref::<FrozenMutableArgs>() {
@@ -814,6 +817,71 @@ fn args_debug_print<'v>(v: Value<'v>, _heap: Heap<'v>) -> String {
         Ok(arguments) => arguments.join(" "),
         Err(e) => format!("Cannot expand command line: {e}"),
     }
+}
+
+/// How [`apply_map_each_in_thread`] failed: a `CommandLineExpansionException` thrown by the loop
+/// (its message), or an `EvalException` of the call (its message with the call stack), which
+/// `applyMapEach` rethrows through `errorMessage`.
+enum MapEachError {
+    Expansion(String),
+    Eval(String),
+}
+
+/// `applyMapEach` of `Args.debugPrint` (see there): `map_fn` called with each value (and the
+/// no-op directory expander when it takes two or more parameters), its results collected as
+/// strings.
+// Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:1125 StarlarkCustomCommandLine.applyMapEach
+fn apply_map_each_in_thread<'v>(
+    map_fn: Value<'v>,
+    original_values: &[Value<'v>],
+    eval: &mut starlark::eval::Evaluator<'v, '_, '_>,
+) -> Result<Vec<String>, MapEachError> {
+    // Java runs map_each in a transient thread: its stack starts at the function. The error's
+    // stack also has the frame of the native code that calls the function (the printer's
+    // builtin), which the evaluator's stack, read from inside it, does not list.
+    let outer_frames = eval.call_stack().frames.len() + 1;
+    let eval_error = |e: starlark::Error| {
+        MapEachError::Eval(
+            blaze_starlark::EvalError::from_starlark_below(&e, outer_frames).message_with_stack(),
+        )
+    };
+    let mut out = Vec::new();
+    // We create a list that we reuse for the args to map_each
+    let mut args: Vec<Value<'v>> = vec![Value::new_none()];
+    // map_each can accept either each object, or each object + a directory expander.
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:1185 StarlarkCustomCommandLine.wantsDirectoryExpander
+    if map_fn.parameters_spec().is_some_and(|p| p.len() >= 2) {
+        args.push(starlark_custom_command_line::alloc_noop_directory_expander(
+            eval.heap(),
+        ));
+    }
+    for value in original_values {
+        args[0] = *value;
+        let ret = eval.eval_function(map_fn, &args, &[]).map_err(eval_error)?;
+        if let Some(string) = ret.unpack_str() {
+            out.push(string.to_owned());
+        } else if matches!(ret.get_type(), "list" | "tuple" | "range") {
+            let items = ret.iterate(eval.heap()).map_err(eval_error)?;
+            for val in items {
+                match val.unpack_str() {
+                    Some(s) => out.push(s.to_owned()),
+                    None => {
+                        return Err(MapEachError::Expansion(format!(
+                            "Expected map_each to return string, None, or list of strings, found \
+                             list containing {}",
+                            val.get_type()
+                        )));
+                    }
+                }
+            }
+        } else if !ret.is_none() {
+            return Err(MapEachError::Expansion(format!(
+                "Expected map_each to return string, None, or list of strings, found {}",
+                ret.get_type()
+            )));
+        }
+    }
+    Ok(out)
 }
 
 // ---------------------------------------------------------------------------------------------

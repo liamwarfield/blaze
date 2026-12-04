@@ -1653,15 +1653,6 @@ fn builtin_package_lookup_finds_build_files_under_the_root() {
 
 #[test]
 #[should_panic(expected = "IgnoredSubdirectoriesFunction.compute")]
-fn builtin_package_lookup_fails_loudly_with_bazelignore() {
-    let h = Harness::new();
-    h.scratch_file("a/BUILD", &[]);
-    h.scratch_file(".bazelignore", &["a"]);
-    BuiltinPackageLookup::find_package(&h.root_directory, &main_package("a"));
-}
-
-#[test]
-#[should_panic(expected = "IgnoredSubdirectoriesFunction.compute")]
 fn builtin_package_lookup_fails_loudly_with_ignore_directories() {
     let h = Harness::new();
     h.scratch_file("a/BUILD", &[]);
@@ -1729,6 +1720,38 @@ mod glue {
                  not found: bbb@1.0"
             ),
             "{error}"
+        );
+    }
+}
+
+// Not a Java test: PackageLookupFunction's .bazelignore check in the stand-in (a package under
+// an ignored prefix is DELETED_PACKAGE_VALUE; comments and empty lines are skipped).
+#[test]
+fn builtin_package_lookup_treats_bazelignored_packages_as_deleted() {
+    let h = Harness::new();
+    h.scratch_file(".bazelignore", &["# a comment", "", "ignored", "deep/er"]);
+    h.scratch_file("ignored/BUILD", &[]);
+    h.scratch_file("ignored/sub/BUILD", &[]);
+    h.scratch_file("deep/er/BUILD", &[]);
+    h.scratch_file("deep/BUILD", &[]);
+    h.scratch_file("ignoredx/BUILD", &[]);
+    let root = &h.root_directory;
+    let deleted = PackageLookupResult::unsuccessful(
+        "Package is considered deleted due to --deleted_packages",
+    );
+    for pkg in ["ignored", "ignored/sub", "deep/er"] {
+        assert_eq!(
+            BuiltinPackageLookup::find_package(root, &main_package(pkg)),
+            deleted,
+            "{pkg}"
+        );
+    }
+    // A prefix matches whole segments only (PathFragment.startsWith).
+    for pkg in ["deep", "ignoredx"] {
+        assert_eq!(
+            BuiltinPackageLookup::find_package(root, &main_package(pkg)),
+            PackageLookupResult::success(root.clone(), "BUILD"),
+            "{pkg}"
         );
     }
 }

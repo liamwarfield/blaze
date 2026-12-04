@@ -33,7 +33,6 @@ use starlark::eval::Evaluator;
 use starlark::values::Value;
 
 use crate::attr_values::attribute_value_to_starlark;
-use crate::attr_values::starlark_to_attribute_value;
 use crate::repository::repo_rule::RepoRule;
 
 /// A deferred call to a repo rule.
@@ -126,7 +125,8 @@ impl ModuleExtensionEvalStarlarkThreadContext {
         for (k, v) in &kwargs {
             cloned_kwargs.push((
                 k.clone(),
-                starlark_to_attribute_value(*v).map_err(|e| anyhow!("{e}"))?,
+                crate::attr_values::starlark_to_attribute_value_with_heap(*v, eval.heap())
+                    .map_err(|e| anyhow!("{e}"))?,
             ));
         }
         self.deferred_repos.insert(

@@ -491,6 +491,7 @@ impl BuildDriverFunction {
             TestType::NOT_TEST => SkyKey::new(TargetCompletionKey {
                 action_lookup_key: configured_target_key.clone(),
                 output_groups: key.output_groups.clone(),
+                context_flags: key.context_flags,
                 will_test: false,
             }),
             // Only run non-exclusive tests here. Exclusive tests need to be run sequentially
@@ -498,6 +499,7 @@ impl BuildDriverFunction {
             TestType::PARALLEL => SkyKey::new(TestCompletionKey {
                 configured_target_key: configured_target_key.clone(),
                 output_groups: key.output_groups.clone(),
+                context_flags: key.context_flags,
                 exclusive_testing: false,
             }),
             // Exclusive tests will be run with sequential Skyframe evaluations afterwards.
@@ -505,6 +507,7 @@ impl BuildDriverFunction {
                 SkyKey::new(TargetCompletionKey {
                     action_lookup_key: configured_target_key.clone(),
                     output_groups: key.output_groups.clone(),
+                    context_flags: key.context_flags,
                     will_test: true,
                 })
             }
@@ -615,6 +618,7 @@ impl BuildDriverFunction {
             aspect_completion_keys.push(SkyKey::new(AspectCompletionKey::create(
                 aspect.get_aspect_key(),
                 key.output_groups.clone(),
+                key.context_flags,
             )));
         }
         // Java: postedEventsTypes.add(TOP_LEVEL_TARGET_READY_FOR_SYMLINK_PLANTING)

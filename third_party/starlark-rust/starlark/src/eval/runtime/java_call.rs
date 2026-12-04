@@ -143,10 +143,11 @@ fn kind(e: &crate::Error) -> Option<Kind> {
 
 /// Moves the error of a call at `span` to where Java reports it. Called once, when the call
 /// stack is first captured, so the last frame is the callee of that call.
-pub(crate) fn relocate(
+pub(crate) fn relocate<'v>(
     e: &mut crate::Error,
     span: &FrameSpan,
     caller_at: Option<FrameLocation>, // BLAZE PATCH 0083
+    ran: JavaRan<'v, '_>, // BLAZE PATCH 0082
 ) {
     let Some(java) = span.java_call.0 else {
         return;
@@ -161,11 +162,18 @@ pub(crate) fn relocate(
                 return;
             }
             let Some(h) = java.handler else {
-                // BLAZE PATCH 0082: the frame stands where its location was last set: the `(`
-                // of the last call that completed in the arguments bound so far.
-                if let Some(call) = type_error_param(e).and_then(|p| last_call_up_to(span, &p)) { // BLAZE PATCH 0082
+                // BLAZE PATCH 0082: the frame stands where its location was last set when Java
+                // added the failing argument: the `(` of the last call that ran in the
+                // arguments added so far, else the call's own `(`.
+                if let Some(call) = binding_frame_call(e, span, &ran) { // BLAZE PATCH 0082
+                    let at = from_lparen(call); // BLAZE PATCH 0082
                     if let Some(last) = e.call_stack_mut().frames.last_mut() { // BLAZE PATCH 0082
-                        last.location = Some(call); // BLAZE PATCH 0082
+                        last.location = Some(at.to_file_span()); // BLAZE PATCH 0082
+                    } // BLAZE PATCH 0082
+                    // A builtin's error stands where its frame does (`Error in NAME:`, no frame
+                    // of its own); a `def`'s keeps its own span.
+                    if e.span().is_none() { // BLAZE PATCH 0082
+                        e.set_span(at.span(), &at.file()); // BLAZE PATCH 0082
                     } // BLAZE PATCH 0082
                 } // BLAZE PATCH 0082
                 return;
@@ -195,92 +203,153 @@ pub(crate) fn relocate(
     e.replace_span(s, &file);
 }
 
-/// BLAZE PATCH 0082: the parameter of a builtin's argument type error, which Java raises while
-/// it adds that argument (`ArgumentProcessor.addPositionalArg` / `addNamedArg`,
-/// `BuiltinFunction.checkParamValue`: "in call to f(), parameter 'P' got value of type ..."),
-/// before the location of the call is set again after the arguments (Eval.java:756).
-fn type_error_param(e: &crate::Error) -> Option<String> { // BLAZE PATCH 0082
-    let crate::ErrorKind::Value(a) = e.kind() else { // BLAZE PATCH 0082
-        return None; // BLAZE PATCH 0082
-    }; // BLAZE PATCH 0082
-    if let Some(t) = a.downcast_ref::<BazelParamTypeError>() { // BLAZE PATCH 0082
-        return Some(t.param.clone()); // BLAZE PATCH 0082
-    } // BLAZE PATCH 0082
-    let message = &a.downcast_ref::<JavaArgBinding>()?.0; // BLAZE PATCH 0082
-    let rest = &message[message.find("parameter '")? + "parameter '".len()..]; // BLAZE PATCH 0082
-    let (param, rest) = rest.split_once('\'')?; // BLAZE PATCH 0082
-    rest.starts_with(" got value of type ").then(|| param.to_owned()) // BLAZE PATCH 0082
+/// BLAZE PATCH 0082: an entry of `Evaluator::java_arg_marks`.
+#[derive(Clone, Copy)] // BLAZE PATCH 0082
+pub(crate) enum JavaArgMark { // BLAZE PATCH 0082
+    /// The arguments of a call start.
+    Begin, // BLAZE PATCH 0082
+    /// The frame's location after an argument was evaluated.
+    After(Option<&'static FrameSpan>), // BLAZE PATCH 0082
 } // BLAZE PATCH 0082
 
-/// BLAZE PATCH 0082: where Java's frame stands when the argument binding `param` fails in the call
-/// at `call`: each call evaluated in an argument sets the frame's location to its `(` (Java
-/// `evalCall`, `fr.setLocation`), the last one after its own arguments, so the frame is at the
-/// last call that completed in the arguments added so far (the named argument `param`, else the
-/// positional ones); `None` when there is none (the call's own `(` stays). The call's span as
-/// the frame's location (its `(` is where Bazel prints it).
-fn last_call_up_to(call: &FrameSpan, param: &str) -> Option<crate::codemap::FileSpan> { // BLAZE PATCH 0082
+/// BLAZE PATCH 0082: the marks after the `Begin` at `begin`, one per argument.
+pub(crate) fn marks_after( // BLAZE PATCH 0082
+    marks: &[JavaArgMark], // BLAZE PATCH 0082
+    begin: usize, // BLAZE PATCH 0082
+) -> Vec<Option<&'static FrameSpan>> { // BLAZE PATCH 0082
+    marks[begin + 1..] // BLAZE PATCH 0082
+        .iter() // BLAZE PATCH 0082
+        .map(|m| match m { // BLAZE PATCH 0082
+            JavaArgMark::After(c) => *c, // BLAZE PATCH 0082
+            JavaArgMark::Begin => None, // BLAZE PATCH 0082
+        }) // BLAZE PATCH 0082
+        .collect() // BLAZE PATCH 0082
+} // BLAZE PATCH 0082
+
+/// BLAZE PATCH 0082: what ran before a call failed, for where Java's frame stood: the caller's
+/// last call when the callee failed (Java `fr.loc`), the callee, and the frame's location after
+/// each argument of the call (`None`: not recorded; then no call ran after the first argument).
+pub(crate) struct JavaRan<'v, 'm> { // BLAZE PATCH 0082
+    pub(crate) caller_call: Option<&'static FrameSpan>, // BLAZE PATCH 0082
+    pub(crate) function: crate::values::Value<'v>, // BLAZE PATCH 0082
+    pub(crate) marks: Option<&'m [Option<&'static FrameSpan>]>, // BLAZE PATCH 0082
+} // BLAZE PATCH 0082
+
+/// BLAZE PATCH 0082: the call that set the frame's location last before Java raised the binding
+/// error `e` of the call at `span` (Java `fr.setLocation` in each `evalCall`, Eval.java:715,
+/// :762, :788): with recorded marks, the last call after the failing argument was added;
+/// otherwise the caller's last call. `None` when no call ran in the arguments up to there (the
+/// frame stands at the call's own `(`).
+fn binding_frame_call( // BLAZE PATCH 0082
+    e: &crate::Error, // BLAZE PATCH 0082
+    span: &FrameSpan, // BLAZE PATCH 0082
+    ran: &JavaRan, // BLAZE PATCH 0082
+) -> Option<&'static FrameSpan> { // BLAZE PATCH 0082
+    let at = match ran.marks { // BLAZE PATCH 0082
+        Some(marks) => match binding_argument(e, span, ran.function) { // BLAZE PATCH 0082
+            Some(k) => *marks.get(k)?, // BLAZE PATCH 0082
+            None => ran.caller_call, // BLAZE PATCH 0082
+        }, // BLAZE PATCH 0082
+        None => ran.caller_call, // BLAZE PATCH 0082
+    }?; // BLAZE PATCH 0082
+    // A call that ran in the arguments lies between the `(` and the end of the call; any other
+    // is the frame's location before the call set it to its `(`.
+    let lparen = span.java_call.0?.lparen?; // BLAZE PATCH 0082
+    let inside = at.span.file() == span.span.file() // BLAZE PATCH 0082
+        && at.span.span().begin() > lparen.span().begin() // BLAZE PATCH 0082
+        && at.span.span().end() <= span.span.span().end(); // BLAZE PATCH 0082
+    inside.then_some(at) // BLAZE PATCH 0082
+} // BLAZE PATCH 0082
+
+/// BLAZE PATCH 0082: the name a binding error is about: the parameter of a type error ("in call
+/// to f(), parameter 'P' got value of type ..."), else the keyword of "unexpected keyword
+/// argument 'K'", "named argument for positional-only parameter 'K'", "multiple values for
+/// (keyword) argument 'K'" / "parameter 'K'". Whether it is a type error.
+fn binding_name(e: &crate::Error) -> Option<(String, bool)> { // BLAZE PATCH 0082
+    let text = match e.kind() { // BLAZE PATCH 0082
+        crate::ErrorKind::Value(a) => { // BLAZE PATCH 0082
+            if let Some(t) = a.downcast_ref::<BazelParamTypeError>() { // BLAZE PATCH 0082
+                return Some((t.param.clone(), true)); // BLAZE PATCH 0082
+            } // BLAZE PATCH 0082
+            a.downcast_ref::<JavaArgBinding>()?.0.clone() // BLAZE PATCH 0082
+        } // BLAZE PATCH 0082
+        crate::ErrorKind::Function(a) => match a.downcast_ref::<FunctionError>()? { // BLAZE PATCH 0082
+            FunctionError::JavaBinding(t) => t.clone(), // BLAZE PATCH 0082
+            FunctionError::RepeatedKwarg { name, .. } => return Some((name.clone(), false)), // BLAZE PATCH 0082
+            _ => return None, // BLAZE PATCH 0082
+        }, // BLAZE PATCH 0082
+        _ => return None, // BLAZE PATCH 0082
+    }; // BLAZE PATCH 0082
+    if let Some(i) = text.find(", parameter '") { // BLAZE PATCH 0082
+        let rest = &text[i + ", parameter '".len()..]; // BLAZE PATCH 0082
+        let (param, rest) = rest.split_once('\'')?; // BLAZE PATCH 0082
+        if rest.starts_with(" got value of type ") { // BLAZE PATCH 0082
+            return Some((param.to_owned(), true)); // BLAZE PATCH 0082
+        } // BLAZE PATCH 0082
+    } // BLAZE PATCH 0082
+    let rest = text.strip_suffix('\'').unwrap_or(&text); // BLAZE PATCH 0082
+    let rest = match rest.find(" got ") { // BLAZE PATCH 0082
+        Some(i) => &rest[i..], // BLAZE PATCH 0082
+        None => return None, // BLAZE PATCH 0082
+    }; // BLAZE PATCH 0082
+    // The keyword is quoted last; a spelling hint ("(did you mean 'x'?)") follows the quote.
+    let rest = rest.split(" (did you mean").next()?; // BLAZE PATCH 0082
+    let rest = rest.strip_suffix('\'').unwrap_or(rest); // BLAZE PATCH 0082
+    let q = rest.rfind('\'')?; // BLAZE PATCH 0082
+    Some((rest[q + 1..].to_owned(), false)) // BLAZE PATCH 0082
+} // BLAZE PATCH 0082
+
+/// BLAZE PATCH 0082: the index, in the call's source order (positional, named, `*args`,
+/// `**kwargs`), of the argument whose addition raised the binding error `e` (Java
+/// `addPositionalArg` / `addNamedArg`): the named argument it names; for a positional
+/// parameter's type error the positional argument bound to it (or the `*args` that supplied
+/// it); else the `**kwargs`.
+fn binding_argument( // BLAZE PATCH 0082
+    e: &crate::Error, // BLAZE PATCH 0082
+    span: &FrameSpan, // BLAZE PATCH 0082
+    function: crate::values::Value, // BLAZE PATCH 0082
+) -> Option<usize> { // BLAZE PATCH 0082
     use starlark_syntax::syntax::ast::ArgumentP; // BLAZE PATCH 0082
-    use starlark_syntax::syntax::ast::AstExprP; // BLAZE PATCH 0082
-    use starlark_syntax::syntax::ast::AstPayload; // BLAZE PATCH 0082
     use starlark_syntax::syntax::ast::ExprP; // BLAZE PATCH 0082
     use starlark_syntax::syntax::ast::StmtP; // BLAZE PATCH 0082
-    // The call that completes last in `e` (calls complete after their parts).
-    fn last_call<P: AstPayload>(e: &AstExprP<P>) -> Option<Span> { // BLAZE PATCH 0082
-        match &e.node { // BLAZE PATCH 0082
-            ExprP::Call(..) => return Some(e.span), // BLAZE PATCH 0082
-            // A lambda's body runs when it is called, not here.
-            ExprP::Lambda(..) => return None, // BLAZE PATCH 0082
-            _ => {} // BLAZE PATCH 0082
-        } // BLAZE PATCH 0082
-        let mut last = None; // BLAZE PATCH 0082
-        e.visit_expr(|c| { // BLAZE PATCH 0082
-            if let Some(s) = last_call(c) { // BLAZE PATCH 0082
-                last = Some(s); // BLAZE PATCH 0082
-            } // BLAZE PATCH 0082
-        }); // BLAZE PATCH 0082
-        last // BLAZE PATCH 0082
-    } // BLAZE PATCH 0082
-    let file_span = call.span.to_file_span(); // BLAZE PATCH 0082
-    // Parenthesized so that a call spanning lines parses; offsets shift by one.
-    let src = format!("({}\n)", file_span.source_span()); // BLAZE PATCH 0082
+    let (name, type_error) = binding_name(e)?; // BLAZE PATCH 0082
+    // The call's arguments (their kinds and names), parsed from its text; parenthesized so that
+    // a call spanning lines parses.
+    let src = format!("({}\n)", span.span.to_file_span().source_span()); // BLAZE PATCH 0082
     let ast = crate::syntax::AstModule::parse( // BLAZE PATCH 0082
         "call", // BLAZE PATCH 0082
         src, // BLAZE PATCH 0082
         &crate::syntax::Dialect::AllOptionsInternal, // BLAZE PATCH 0082
     ) // BLAZE PATCH 0082
     .ok()?; // BLAZE PATCH 0082
-    let StmtP::Expression(e) = &ast.statement().node else { // BLAZE PATCH 0082
+    let StmtP::Expression(x) = &ast.statement().node else { // BLAZE PATCH 0082
         return None; // BLAZE PATCH 0082
     }; // BLAZE PATCH 0082
-    let ExprP::Call(_, args) = &e.node else { // BLAZE PATCH 0082
+    let ExprP::Call(_, args) = &x.node else { // BLAZE PATCH 0082
         return None; // BLAZE PATCH 0082
     }; // BLAZE PATCH 0082
     let args = &args.args; // BLAZE PATCH 0082
-    let named = args // BLAZE PATCH 0082
+    if let Some(k) = args // BLAZE PATCH 0082
         .iter() // BLAZE PATCH 0082
-        .position(|a| matches!(&a.node, ArgumentP::Named(n, _) if n.node == param)); // BLAZE PATCH 0082
+        .position(|a| matches!(&a.node, ArgumentP::Named(n, _) if n.node == name)) // BLAZE PATCH 0082
+    { // BLAZE PATCH 0082
+        return Some(k); // BLAZE PATCH 0082
+    } // BLAZE PATCH 0082
+    let star = args.iter().position(|a| matches!(a.node, ArgumentP::Args(_))); // BLAZE PATCH 0082
+    let star_star = args.iter().position(|a| matches!(a.node, ArgumentP::KwArgs(_))); // BLAZE PATCH 0082
+    if !type_error { // BLAZE PATCH 0082
+        return star_star; // BLAZE PATCH 0082
+    } // BLAZE PATCH 0082
     let positional = args // BLAZE PATCH 0082
         .iter() // BLAZE PATCH 0082
         .take_while(|a| matches!(a.node, ArgumentP::Positional(_))) // BLAZE PATCH 0082
         .count(); // BLAZE PATCH 0082
-    // PORT: a positional argument's type error is placed after the last positional argument
-    // (the error names the parameter, not the argument's position).
-    let upto = named.map_or(positional, |k| k + 1); // BLAZE PATCH 0082
-    let last = args[..upto.min(args.len())] // BLAZE PATCH 0082
-        .iter() // BLAZE PATCH 0082
-        .filter_map(|a| match &a.node { // BLAZE PATCH 0082
-            ArgumentP::Positional(x) // BLAZE PATCH 0082
-            | ArgumentP::Named(_, x) // BLAZE PATCH 0082
-            | ArgumentP::Args(x) // BLAZE PATCH 0082
-            | ArgumentP::KwArgs(x) => last_call(x), // BLAZE PATCH 0082
-        }) // BLAZE PATCH 0082
-        .last()?; // BLAZE PATCH 0082
-    let begin = file_span.span.begin().get() + last.begin().get() - 1; // BLAZE PATCH 0082
-    let end = file_span.span.begin().get() + last.end().get() - 1; // BLAZE PATCH 0082
-    Some(crate::codemap::FileSpan { // BLAZE PATCH 0082
-        file: file_span.file.dupe(), // BLAZE PATCH 0082
-        span: Span::new(crate::codemap::Pos::new(begin), crate::codemap::Pos::new(end)), // BLAZE PATCH 0082
-    }) // BLAZE PATCH 0082
+    match crate::values::function::java_positional_index(function, &name) { // BLAZE PATCH 0082
+        Some(i) if i < positional => Some(i), // BLAZE PATCH 0082
+        Some(_) => star, // BLAZE PATCH 0082
+        // A named-only parameter supplied by `**kwargs`.
+        None => star_star, // BLAZE PATCH 0082
+    } // BLAZE PATCH 0082
 } // BLAZE PATCH 0082
 
 /// BLAZE PATCH 0085: the span from a call's `(` to its end (Bazel prints the `(`; the span is no

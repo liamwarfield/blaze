@@ -16,6 +16,7 @@ mod filesystem_value_checker_inferring_ancestors_test;
 mod filesystem_value_checker_test;
 mod ignored_subdirectories_test;
 mod input_file_test;
+mod lazy_existing_rules_oracle_test;
 mod local_diff_awareness_test;
 mod native_existing_rules_test;
 mod native_glob_test;

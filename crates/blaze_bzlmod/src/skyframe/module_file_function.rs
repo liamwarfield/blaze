@@ -688,6 +688,47 @@ impl BuiltinPackageLookup {
     /// requests no Skyframe dependency.
     // Java: com/google/devtools/build/lib/skyframe/PackageLookupFunction.java:84 PackageLookupFunction.compute
     // Java: com/google/devtools/build/lib/skyframe/PackageLookupFunction.java:335 PackageLookupFunction.computeExternalPackageLookupValue
+    /// The first prefix of the `.bazelignore` file `file` that `directory` starts with
+    /// (`IgnoredSubdirectories.matchingEntry` over `IgnoredSubdirectoriesFunction`'s prefixes:
+    /// the file's lines, without empty lines and lines starting with `#`).
+    ///
+    /// PORT: Java decodes the file as UTF-8; the lines are internal strings here (one char per
+    /// byte), as Blaze's package fragments are, which agree for ASCII paths.
+    // Java: com/google/devtools/build/lib/skyframe/IgnoredSubdirectoriesFunction.java:75 IgnoredSubdirectoriesFunction.getIgnoredPrefixes
+    // Java: com/google/devtools/build/lib/skyframe/IgnoredSubdirectoriesFunction.java:206 IgnoredSubdirectoriesFunction.PathFragmentLineProcessor.processLine
+    // Java: com/google/devtools/build/lib/cmdline/IgnoredSubdirectories.java:170 IgnoredSubdirectories.matchingEntry
+    fn bazelignore_matching_entry(file: &Path, directory: &PathFragment) -> Option<String> {
+        let content = match std::fs::read(file) {
+            Ok(content) => content,
+            Err(e) => blaze_util::unported!(
+                "IgnoredSubdirectoriesFunction.getIgnoredPrefixes",
+                "{} is not readable: {}",
+                path_string(file),
+                e
+            ),
+        };
+        let text = blaze_util::string_encoding::latin1_decode(&content);
+        // CharStreams.readLines: lines end at \n, \r or \r\n.
+        for line in text.split(['\n', '\r']) {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let prefix = PathFragment::create(line);
+            if prefix.is_absolute() {
+                blaze_util::unported!(
+                    "IgnoredSubdirectoriesFunction.getIgnoredPrefixes",
+                    "'{}': cannot be an absolute path ({})",
+                    prefix,
+                    path_string(file)
+                );
+            }
+            if directory.starts_with(&prefix) {
+                return Some(prefix.get_path_string().to_owned());
+            }
+        }
+        None
+    }
+
     pub fn find_package(root: &Path, package_id: &PackageIdentifier) -> PackageLookupResult {
         // packageKey.equals(LabelConstants.EXTERNAL_PACKAGE_IDENTIFIER)
         if package_id.get_repository().is_main()
@@ -697,18 +738,19 @@ impl BuiltinPackageLookup {
         }
 
         // Check .bazelignore file under main repository. / Check .bazelignore file after
-        // fetching the external repository.
-        // PORT: IgnoredSubdirectoriesFunction is not ported here. A package under an ignored
-        // directory is DELETED_PACKAGE_VALUE in Java, which this stand-in cannot tell.
+        // fetching the external repository: a package under an ignored prefix is
+        // DELETED_PACKAGE_VALUE (`ignoredSubdirectories.matchingEntry(packageFragment) != null`).
+        // Java: com/google/devtools/build/lib/skyframe/PackageLookupFunction.java:118 PackageLookupFunction.compute
         let bazelignore = root.join(".bazelignore");
         if std::fs::symlink_metadata(&bazelignore).is_ok() {
-            blaze_util::unported!(
-                "IgnoredSubdirectoriesFunction.compute",
-                "{} exists; the PACKAGE_LOOKUP stand-in of ModuleFileFunction cannot tell \
-                 whether package '{}' is ignored",
-                path_string(&bazelignore),
-                package_id
-            );
+            if let Some(entry) =
+                Self::bazelignore_matching_entry(&bazelignore, package_id.get_package_fragment())
+            {
+                let _ = entry;
+                return PackageLookupResult::unsuccessful(
+                    "Package is considered deleted due to --deleted_packages",
+                );
+            }
         }
         let repo_file = root.join("REPO.bazel");
         // REPO.bazel is Starlark source: one char per byte (`ParserInput.fromLatin1`).

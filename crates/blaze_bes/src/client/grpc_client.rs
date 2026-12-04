@@ -7,6 +7,7 @@
 //! messages are the same, their bytes may differ.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::Duration;
 
 use blaze_protos::google::devtools::build::v1::{
@@ -193,6 +194,8 @@ struct BesGrpcStreamContext {
     command_context: CommandContext,
     /// Cancels the call (`stream.onError(...)`).
     abort: Arc<Notify>,
+    /// The sequence number of the last request sent (`i64::MIN`: none).
+    last_sent: Arc<AtomicI64>,
 }
 
 impl BesGrpcStreamContext {
@@ -208,6 +211,14 @@ impl BesGrpcStreamContext {
         let abort = Arc::new(Notify::new());
         let status = stream_status.clone();
         let abort_wait = abort.clone();
+        let last_sent = Arc::new(AtomicI64::new(i64::MIN));
+        let last_sent_at_abort = last_sent.clone();
+        // The highest sequence number the server acknowledged, and a wake-up for each ack.
+        let acked = Arc::new(AtomicI64::new(i64::MIN));
+        let ack_received = Arc::new(Notify::new());
+        let aborted = Arc::new(AtomicBool::new(false));
+        let (acked_in_call, ack_received_in_call, aborted_in_call) =
+            (acked.clone(), ack_received.clone(), aborted.clone());
         runtime().spawn(async move {
             let call = async {
                 let mut responses = channel
@@ -219,18 +230,48 @@ impl BesGrpcStreamContext {
                     .await?;
                 loop {
                     match responses.message().await? {
-                        // onNext(response)
-                        Some(response) => ack_callback(response.sequence_number),
+                        // onNext(response); after onError the observer gets nothing more.
+                        Some(response) => {
+                            acked_in_call.fetch_max(response.sequence_number, Ordering::SeqCst);
+                            ack_received_in_call.notify_waiters();
+                            if !aborted_in_call.load(Ordering::SeqCst) {
+                                ack_callback(response.sequence_number);
+                            }
+                        }
                         // onCompleted()
                         None => return Ok::<(), Status>(()),
                     }
                 }
             };
+            tokio::pin!(call);
             tokio::select! {
                 biased;
                 // abortStream: the status is already set; dropping `call` cancels the RPC.
-                () = abort_wait.notified() => {}
-                result = call => {
+                //
+                // PORT: grpc-java's transport writes the messages sent before `onError` ahead
+                // of its RST_STREAM, so the server receives them (the oracle's BES server gets
+                // the `progress` event sent right before a failed local upload aborts the
+                // stream). h2 drops the DATA frames it has not written yet when the stream is
+                // reset, so the call runs on until the server has acknowledged the last message
+                // sent before the abort (proof that it arrived), or the call ends, and is
+                // dropped then. The uploader does not wait for this.
+                () = abort_wait.notified() => {
+                    aborted.store(true, Ordering::SeqCst);
+                    let target = last_sent_at_abort.load(Ordering::SeqCst);
+                    loop {
+                        let ack = ack_received.notified();
+                        tokio::pin!(ack);
+                        ack.as_mut().enable();
+                        if acked.load(Ordering::SeqCst) >= target {
+                            break;
+                        }
+                        tokio::select! {
+                            _ = &mut call => break,
+                            () = ack => {}
+                        }
+                    }
+                }
+                result = &mut call => {
                     status.set(match result {
                         Ok(()) => Status::ok(""),
                         // onError(t): Status.fromThrowable(t).
@@ -244,6 +285,7 @@ impl BesGrpcStreamContext {
             stream_status,
             command_context,
             abort,
+            last_sent,
         }
     }
 }
@@ -263,6 +305,8 @@ impl StreamContext for BesGrpcStreamContext {
         // reported by the status future.
         if let Some(requests) = &*self.requests.lock() {
             let _ = requests.send(request);
+            self.last_sent
+                .store(stream_event.sequence_number(), Ordering::SeqCst);
         }
         Ok(())
     }

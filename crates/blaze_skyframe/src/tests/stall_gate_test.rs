@@ -123,7 +123,9 @@ fn an_aborting_evaluation_lets_the_stalled_key_go_without_running_it() {
     assert!(r.has_error());
     assert!(r.get_error(&SkyKey::new(Root(1))).is_some());
     assert_eq!(stalled_runs.load(Ordering::SeqCst), 0);
-    assert_eq!(gate.state(), StallGateState::Closed);
+    // No go-ahead was given; the threads that end after the abort make the evaluation quiescent,
+    // which lets the waiter go (Released) if the abort did not reach it first.
+    assert_ne!(gate.state(), StallGateState::Open);
 }
 
 // -------------------------------------------------------------------------------------------
@@ -136,8 +138,15 @@ fn within<T: Send + 'static>(seconds: u64, f: impl FnOnce() -> T + Send + 'stati
     std::thread::spawn(move || {
         let _ = tx.send(f());
     });
-    rx.recv_timeout(Duration::from_secs(seconds))
-        .unwrap_or_else(|_| panic!("the evaluation did not end within {seconds} s"))
+    match rx.recv_timeout(Duration::from_secs(seconds)) {
+        Ok(v) => v,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            panic!("the evaluation did not end within {seconds} s")
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            panic!("the evaluation panicked (see above)")
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -293,4 +302,190 @@ fn an_evaluation_aborted_before_any_key_concludes_ends() {
     });
     assert!(has_error);
     assert_eq!(stalled_runs.load(Ordering::SeqCst), 0);
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Shared(u32);
+impl Key for Shared {
+    type Value = String;
+    const FUNCTION: SkyFunctionName = SkyFunctionName("STALL_TEST_SHARED");
+    const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Hermetic;
+}
+
+/// A thread that a finished node woke but that has not yet taken its compute permit back is not
+/// parked: while it is held there (an injected delay of a second), the evaluation is not
+/// quiescent, so the stalled key is not let go, and it runs once that thread gives the go-ahead.
+/// Root 2 computes `Shared` slowly; root 0 waits for it, then gives the go-ahead; root 1's
+/// stallable key waits at the gate. When root 2's thread ends no thread runs and no root is
+/// left, but root 0's wait is satisfied. (A rule that decides by time, such as "no permit held
+/// and no node finished for 200 ms", lets the stalled key go here and skips it.)
+#[test]
+fn a_woken_thread_without_its_permit_keeps_the_gate_closed() {
+    let stalled_runs = Arc::new(AtomicUsize::new(0));
+    let runs = stalled_runs.clone();
+    *crate::evaluator::WAKE_DELAY_FOR_TESTING.lock() =
+        Some((Shared::FUNCTION, Duration::from_secs(1)));
+    let gate = StallGate::new();
+    let g = gate.clone();
+    let (values, gate_state) = within(60, move || {
+        let ev = EvaluatorBuilder::new()
+            .typed_function::<Root, _>({
+                let gate = g.clone();
+                move |k, env| match k.0 {
+                    2 => {
+                        let Some(v) = env.get_value(Shared(0))? else {
+                            return Ok(None);
+                        };
+                        Ok(Some((*v).clone()))
+                    }
+                    0 => {
+                        // Root 2's thread claims `Shared` first.
+                        std::thread::sleep(Duration::from_millis(100));
+                        let Some(v) = env.get_value(Shared(0))? else {
+                            return Ok(None);
+                        };
+                        gate.go_ahead();
+                        Ok(Some((*v).clone()))
+                    }
+                    _ => {
+                        let Some(v) = env.get_value(Stalled(0))? else {
+                            return Ok(None);
+                        };
+                        Ok(Some((*v).clone()))
+                    }
+                }
+            })
+            .typed_function::<Shared, _>(|_, _| {
+                std::thread::sleep(Duration::from_millis(400));
+                Ok(Some("shared".to_owned()))
+            })
+            .typed_function::<Stalled, _>(move |_, _| {
+                runs.fetch_add(1, Ordering::SeqCst);
+                Ok(Some("stalled".to_owned()))
+            })
+            .build();
+        let ctx = EvaluationContext {
+            keep_going: true,
+            parallelism: 3,
+            stall_gate: Some(g.clone()),
+            ..EvaluationContext::default()
+        };
+        let r = ev
+            .evaluate(
+                &[
+                    SkyKey::new(Root(2)),
+                    SkyKey::new(Root(0)),
+                    SkyKey::new(Root(1)),
+                ],
+                &ctx,
+            )
+            .unwrap();
+        (
+            [0, 1, 2].map(|i| r.get(&Root(i)).map(|v| (*v).clone())),
+            g.state(),
+        )
+    });
+    *crate::evaluator::WAKE_DELAY_FOR_TESTING.lock() = None;
+    assert_eq!(gate_state, StallGateState::Open);
+    assert_eq!(
+        stalled_runs.load(Ordering::SeqCst),
+        1,
+        "the stalled key was skipped"
+    );
+    assert_eq!(
+        values,
+        [
+            Some("shared".to_owned()),
+            Some("stalled".to_owned()),
+            Some("shared".to_owned())
+        ]
+    );
+    drop(gate);
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Requester(u32);
+impl Key for Requester {
+    type Value = String;
+    const FUNCTION: SkyFunctionName = SkyFunctionName("STALL_TEST_REQUESTER");
+    const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Hermetic;
+}
+
+/// An evaluation whose stallable `Stalled(0)` is let go without the go-ahead (it goes
+/// quiescent: no go-ahead is ever given). `Requester(0)` claims it and waits at the gate; when
+/// the key ends undone (`Aborted`, the evaluation not aborting) its function gets nothing and
+/// returns null, and the engine finds the dep undone when it registers the function's requested
+/// deps (`undone_dep`). `Requester(1)` asks for the key directly a little later and waits for its
+/// owner. Both requesters end not done (as Java's queued runnables that never run leave their
+/// parents), the evaluation ends, and nothing waits or panics. `Input("id")` is a done root (the
+/// workspace status artifacts' role).
+fn released_stallable_key_evaluation() -> (EvaluationResult, StallGateState, usize) {
+    let stalled_runs = Arc::new(AtomicUsize::new(0));
+    let runs = stalled_runs.clone();
+    let ev = EvaluatorBuilder::new()
+        .typed_function::<Requester, _>(|k, env| match k.0 {
+            0 => {
+                let Some(v) = env.get_value(Stalled(0))? else {
+                    return Ok(None);
+                };
+                Ok(Some((*v).clone()))
+            }
+            _ => {
+                std::thread::sleep(Duration::from_millis(100));
+                let Some(v) = env.get_value(Stalled(0))? else {
+                    return Ok(None);
+                };
+                Ok(Some((*v).clone()))
+            }
+        })
+        .typed_function::<Stalled, _>(move |_, _| {
+            runs.fetch_add(1, Ordering::SeqCst);
+            Ok(Some("ran".to_owned()))
+        })
+        .inject(Input("id"), "u".to_owned())
+        .build();
+    let gate = StallGate::new();
+    let ctx = EvaluationContext {
+        keep_going: false,
+        parallelism: 4,
+        stall_gate: Some(gate.clone()),
+        ..EvaluationContext::default()
+    };
+    let r = ev
+        .evaluate(
+            &[
+                SkyKey::new(Requester(0)),
+                SkyKey::new(Requester(1)),
+                SkyKey::new(Input("id")),
+            ],
+            &ctx,
+        )
+        .unwrap();
+    (r, gate.state(), stalled_runs.load(Ordering::SeqCst))
+}
+
+/// At registration: `Requester(0)`, whose own request claimed the key, finds it undone when its
+/// requested deps are registered, and ends not done.
+#[test]
+fn a_released_stallable_key_found_at_registration_ends_its_requester_not_done() {
+    let (r, state, runs) = within(60, released_stallable_key_evaluation);
+    assert_eq!(state, StallGateState::Released);
+    assert_eq!(runs, 0, "a released stallable key must not run");
+    assert!(r.get(&Requester(0)).is_none());
+    assert!(!r.has_error());
+    assert_eq!(
+        r.get(&Input("id")).map(|v| (*v).clone()).as_deref(),
+        Some("u")
+    );
+}
+
+/// Through a direct request: `Requester(1)` asked for the key while another thread owned it,
+/// waited, got its undone outcome, and ends not done.
+#[test]
+fn a_released_stallable_key_ends_a_direct_requester_not_done() {
+    let (r, state, runs) = within(60, released_stallable_key_evaluation);
+    assert_eq!(state, StallGateState::Released);
+    assert_eq!(runs, 0);
+    assert!(r.get(&Requester(1)).is_none());
+    assert!(!r.has_error());
 }

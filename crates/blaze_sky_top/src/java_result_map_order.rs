@@ -99,17 +99,9 @@ pub fn configured_target_key_hash_code(key: &ConfiguredTargetKey) -> i32 {
     hash_code
 }
 
-/// The components of the `TopLevelArtifactContext` record of the build's `BuildDriverKey`s that
-/// Blaze's key does not carry.
-#[derive(Clone, Debug)]
-pub struct TopLevelArtifactContextFlags {
-    /// `runTestsExclusively()`: `--test_strategy=exclusive`.
-    pub run_tests_exclusively: bool,
-    /// `expandFilesets()`: `--experimental_build_event_expand_filesets`.
-    pub expand_filesets: bool,
-    /// `forRunCommand()`.
-    pub for_run_command: bool,
-}
+/// The components of the `TopLevelArtifactContext` record besides the output groups (part of
+/// the keys since review round 3: `blaze_sky_exec::keys`).
+pub use blaze_sky_exec::keys::TopLevelArtifactContextFlags;
 
 /// The record's `hashCode()` (`ObjectMethods`: `31 * result + hash(component)` from 0, in
 /// component order); an `ImmutableSortedSet` hashes as the sum of its elements' hashes.

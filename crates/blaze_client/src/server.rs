@@ -57,7 +57,8 @@ pub trait InProcessServer {
 /// client, read once by `blaze::Main`.
 ///
 /// PORT: Blaze-only (the persistent server is opt-in until it becomes the default).
-/// - unset or `inprocess`: the server runs in this process ([`InProcessServer`]); the client
+/// - unset: [`DEFAULT_SERVER_MODE`].
+/// - `inprocess`: the server runs in this process ([`InProcessServer`]); the client
 ///   keeps its locks for the whole command and refuses an output base a live foreign server owns.
 /// - `daemon`: Bazel's client/server protocol. The server is a separate process started by the
 ///   install base's `daemonize`: this binary itself (`/proc/self/exe`), with the argument vector
@@ -74,6 +75,12 @@ pub enum ServerMode {
     Jvm,
 }
 
+/// The server mode when `BLAZE_SERVER_MODE` is unset. Flipping it to [`ServerMode::Daemon`]
+/// makes the persistent server the default, as Bazel's (`--batch` then selects one process per
+/// command, as in Bazel); `docs/server-default.md` lists what the flip depends on, and
+/// `scripts/server/default-mode-check` runs the client tests in both settings.
+pub const DEFAULT_SERVER_MODE: ServerMode = ServerMode::InProcess;
+
 impl ServerMode {
     /// The name of the environment variable.
     pub const ENV: &'static str = "BLAZE_SERVER_MODE";
@@ -81,7 +88,8 @@ impl ServerMode {
     /// The mode for the value of `BLAZE_SERVER_MODE` (`None`: unset).
     pub fn parse(value: Option<&str>) -> Result<ServerMode, String> {
         match value {
-            None | Some("inprocess") => Ok(ServerMode::InProcess),
+            None => Ok(DEFAULT_SERVER_MODE),
+            Some("inprocess") => Ok(ServerMode::InProcess),
             Some("daemon") => Ok(ServerMode::Daemon),
             Some("jvm") => Ok(ServerMode::Jvm),
             Some(other) => Err(format!(
@@ -105,5 +113,24 @@ impl ServerMode {
     /// Whether the server is a separate process the client talks to over gRPC.
     pub fn is_server_process(self) -> bool {
         self != ServerMode::InProcess
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Not a Java test: the flip of the default server mode is the one constant
+    // DEFAULT_SERVER_MODE; every explicit value keeps its meaning.
+    #[test]
+    fn unset_mode_is_the_default_and_explicit_values_keep_their_meaning() {
+        assert_eq!(Ok(DEFAULT_SERVER_MODE), ServerMode::parse(None));
+        assert_eq!(
+            Ok(ServerMode::InProcess),
+            ServerMode::parse(Some("inprocess"))
+        );
+        assert_eq!(Ok(ServerMode::Daemon), ServerMode::parse(Some("daemon")));
+        assert_eq!(Ok(ServerMode::Jvm), ServerMode::parse(Some("jvm")));
+        assert!(ServerMode::parse(Some("other")).is_err());
     }
 }

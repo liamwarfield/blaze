@@ -116,6 +116,34 @@ pub enum NoSuchPackageKind {
     InvalidPackageName,
     // Java: com/google/devtools/build/lib/packages/RepositoryFetchException.java RepositoryFetchException
     RepositoryFetch,
+    // Java: com/google/devtools/build/lib/packages/PackageValidator.java:28 PackageValidator.InvalidPackageException
+    InvalidPackage,
+}
+
+impl NoSuchPackageKind {
+    /// The Java class's name (`Class.getName()`, as `Throwable.toString()` prints it).
+    pub fn java_class_name(self) -> &'static str {
+        match self {
+            NoSuchPackageKind::NoSuchPackage => {
+                "com.google.devtools.build.lib.packages.NoSuchPackageException"
+            }
+            NoSuchPackageKind::BuildFileNotFound => {
+                "com.google.devtools.build.lib.packages.BuildFileNotFoundException"
+            }
+            NoSuchPackageKind::BuildFileContainsErrors => {
+                "com.google.devtools.build.lib.packages.BuildFileContainsErrorsException"
+            }
+            NoSuchPackageKind::InvalidPackageName => {
+                "com.google.devtools.build.lib.packages.InvalidPackageNameException"
+            }
+            NoSuchPackageKind::RepositoryFetch => {
+                "com.google.devtools.build.lib.packages.RepositoryFetchException"
+            }
+            NoSuchPackageKind::InvalidPackage => {
+                "com.google.devtools.build.lib.packages.PackageValidator$InvalidPackageException"
+            }
+        }
+    }
 }
 
 /// Java `NoSuchPackageException` (and subclasses, see [`NoSuchPackageKind`]).
@@ -174,6 +202,34 @@ impl NoSuchPackageException {
             message,
             None,
             Some(detailed_exit_code),
+        )
+    }
+
+    /// Java `new PackageValidator.InvalidPackageException(pkgId, message, detailedExitCode)`.
+    // Java: com/google/devtools/build/lib/packages/PackageValidator.java:33 PackageValidator.InvalidPackageException.<init>
+    pub fn invalid_package_with_detailed_exit_code(
+        package_id: PackageIdentifier,
+        message: impl Into<String>,
+        detailed_exit_code: DetailedExitCode,
+    ) -> Self {
+        Self::of_kind(
+            NoSuchPackageKind::InvalidPackage,
+            package_id,
+            message,
+            None,
+            Some(detailed_exit_code),
+        )
+    }
+
+    /// Java `new PackageValidator.InvalidPackageException(pkgId, message)`.
+    // Java: com/google/devtools/build/lib/packages/PackageValidator.java:29 PackageValidator.InvalidPackageException.<init>
+    pub fn invalid_package(package_id: PackageIdentifier, message: impl Into<String>) -> Self {
+        Self::of_kind(
+            NoSuchPackageKind::InvalidPackage,
+            package_id,
+            message,
+            None,
+            None,
         )
     }
 
