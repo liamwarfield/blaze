@@ -2187,3 +2187,15 @@ Each entry: date, decision, why, who decided.
   caching (out of scope) gets an option error. Three reviews run at `2e043e0`: the
   deferring lookup (high effort), an audit of every site removed since checkpoint 54
   without a plain port, and the re-checks of checkpoint 55's stops. Root.
+- 2026-12-04, 05:28. Two more rows on the not-ported list from the server thread's proposals:
+  `os.name`/`os.arch` outside Linux x86-64, and the system-JDK fallback of the server
+  javabase. After checkpoint 56, in the working tree: the symlink forest plants in Java's
+  HashMap order (the exec root's listing equals the oracle's on workspaces of 3, 9 and 20
+  entries; the expected orders also from Java's own grouping code run on the oracle's JDK),
+  which closes O-1; `FeatureFlagInfo` declared (six cases equal); the native-action view of
+  `created_actions()` equal to the oracle through a local rules_java copy that passes
+  `extra_args` (8 of 8 lines, both path-mapping modes); `dump --skyframe=value` completes on
+  four probe builds (the cc build 19,158 lines against the oracle's 19,164; the six lines
+  not yet accounted for); `attr.label` takes a native computed default. Sites in the working
+  tree: 182 `unported!(`, 143 `unimplemented!(`. The engine's two-core repeat check is at
+  126 of 200, clean. Root.
