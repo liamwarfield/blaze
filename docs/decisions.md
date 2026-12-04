@@ -1513,3 +1513,19 @@ Each entry: date, decision, why, who decided.
   configuration read as None in a dispatcher test while blaze_sky_top was in mid-edit;
   passed to the configuration thread). Census: 342 sites, 131 by flag or rare input, 187
   not reachable, 7 test code, 17 unclassified. Root.
+- 2026-12-03, 21:35. The query thread reports: Skyfocus ported (`SkyframeFocuser`,
+  `SkyfocusExecutor`, `SkyfocusState`; before, Blaze accepted its five flags and did
+  nothing); identical to the oracle on a build with active directories, a change outside
+  them (exit 2 and its text), a change inside, a fresh server, `info` and `query` after
+  focusing, with the oracle's "12 roots, 4 leafs"; two deviations found on the way and fixed
+  (the exec transition's builtins loaded outside the evaluator; convenience symlinks reading
+  the configuration from the graph instead of evaluating it); `SkyframeFocuserTest` 7 passed
+  and 1 ignored, `SkyfocusIntegrationTest` 30 passed and 4 ignored. The unmarked methods of
+  the two executor classes are classified: 74 ported (markers added), 93 not needed, 13
+  missing (assigned to it). Six private HashMap replays moved to the shared port (HM-1); a
+  key of unknown hash is now loud when it could change the order (HM-2). Ruling, replacing
+  C-3 of this morning: Java's `AspectKey.hashCode` is value-based for Starlark aspect
+  classes, so it is ported and the order with a top-level Starlark aspect must equal the
+  oracle's; only native aspect classes keep a stand-in. The count of suite functions that
+  inspect or drive the JVM is 20 of the 23 (cpu, wall and SIGQUIT are served); the entry
+  above saying 21 is corrected here. Root.
