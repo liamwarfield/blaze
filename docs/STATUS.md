@@ -83,7 +83,7 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
   | `8ecc520` (bridge) | `blaze-8ecc520-iso` | 170 | 2,727 |
   | `8ecc520`, server mode (bridge) | `blaze-8ecc520-iso-daemon` | 199 | 2,837 |
   | `9266a37` (checkpoint 50), server mode | `blaze-9266a37-daemon` | 195 | 2,794 (not a figure: `compare check` not met, one OOM kill; a crash regression in Java builds of a reused server, 62 functions lost against the bridge; being fixed) |
-  | `ebfc600` (checkpoint 51), server mode | `blaze-ebfc600-daemon` | 200 | 2,855 (36 lost: 13 porting defects assigned, 23 that inspect or drive the JVM) |
+  | `ebfc600` (checkpoint 51), server mode | `blaze-ebfc600-daemon` | 200 | 2,855 (36 lost: 9 porting defects assigned, 4 the declared gap of ruling D16 (X.509 v1 test certificates), 23 that inspect or drive the JVM) |
 
   Failures of the last runs by family: `~/.cache/blaze/work/root-runs/8ecc520-failures/by-family.tsv`
   (one process) and `8ecc520-daemon-failures/by-family.tsv` (server mode).
@@ -129,15 +129,22 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 
 ## Waiting on the user
 
-- Whether to delete the remote lead's old run directories (133 GB in `oracle-out/ur-remote`; about 160 GB under
-  `~/.cache/blaze/oracle-out/ur-remote` and `~/.cache/blaze/work/remote`; keep-list in the
-  lead's report). (The leftover remote-worker processes ended with the reboot.) Disk was at
-  100 GB free on 2026-11-27, 01:10, after a target cleanup (81 GB before).
+- Disk (73 GB free on 2026-12-03): whether root may delete old outputs of finished tasks:
+  `~/.cache/blaze/oracle-out/ur-remote` (133 GB), `~/.cache/blaze/work/remote` (48 GB),
+  `~/.cache/blaze/work/coverage/out-drv-b` and `out-drv-o` (36 GB together).
+- The 23 suite functions that inspect or drive the JVM (`jmap` object counts, `dump --memory`,
+  the JVM command profilers, a debug agent, `--server_javabase`, memory pressure): stay in
+  the denominator as lost, or be listed as not attainable with the auditor checking the list.
+- Ruling D16 (X.509 v1 certificate chains are refused; 4 suite functions): keep or overrule.
 - Whether the vendored starlark-rust crates' own unit tests may be run (the command was
   refused by the permission check; AGENTS.md forbids bare Cargo and a separate target
   directory).
-- How identical to Bazel the console and error text must be (unruled; everything is ported to
-  match).
+- How identical to Bazel the console and error text must be (unruled; everything is ported
+  to match).
+- Root's rulings of 2026-12-02/03 that the user may want to reverse (each in
+  docs/decisions.md): an interpreter patch for the debugger's statement hook; Skyfocus ported
+  after all; step counting on by default in server mode only; JVM thread dumps ported as
+  Blaze's own; identity-hash orders and texts as declared deviations.
 
 ## Reviews (docs/reviews/, Fable 5.2, read-only)
 

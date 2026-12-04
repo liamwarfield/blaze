@@ -210,11 +210,13 @@
 > The 36 lost functions of `blaze-ebfc600-daemon`
 > (`~/.cache/blaze/work/root-runs/ebfc600-daemon-failures/lost.tsv`), by what they need:
 >
-> - 13 are porting defects, assigned: remote cache over TLS (4), a lost top-level output's
->   message (1), a lost remote file in the repo contents cache (1), the kept graph dropped
->   with a remote or disk cache where Bazel reuses it (4: the declared fail-safe),
->   `--starlark_cpu_profile` writing no file (1), a `dump` after discarded incrementality
->   data (1), the aspect regression (1).
+> - 9 are porting defects, assigned: the kept graph dropped with a remote or disk cache where
+>   Bazel reuses it (6: the declared fail-safe; two of them show as a missing lost-output
+>   message and a refetched repository), `--starlark_cpu_profile` writing no file (1), a
+>   `dump` after discarded incrementality data (1), the aspect regression (1).
+> - 4 are the declared gap of ruling D16 (docs/decisions.md, 2026-11-26): the TLS test
+>   servers of `remote_execution_tls_test` and `remote_execution_mtls_test` present X.509 v1
+>   certificates, whose chains Blaze refuses to validate; the user can overrule.
 > - 23 inspect or drive the JVM and cannot pass on a binary without one as the tests are
 >   written: object counts by `jmap` (9: `discard_graph_edges_test` 6, `nonincremental_builds_test`
 >   2, `discard_analysis_cache_test` 1), `dump --memory` (6), the JVM command profilers (4),

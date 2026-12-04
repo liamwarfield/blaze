@@ -1240,3 +1240,14 @@ Each entry: date, decision, why, who decided.
   the incremental thread, S1-F with the execution thread, each ahead of everything else. The
   holder table of the reviewer (20 rows) finds the merged target and the extra-action context
   the only unsound holders. Root. 
+- 2026-12-03, 17:54. The remote thread reports: `flushOutputs` in `run`, Merkle-tree
+  in-flight deduplication (equal request counts per gRPC method on a shared tree artifact),
+  Google credentials from a service-account key and application default credentials against
+  a fake token endpoint on 127.0.0.1 (the token request equal apart from times and
+  signature), the round-10 follow-ups; blaze_remote 934 passed, 0 failed, 42 ignored. Of the
+  six lost suite functions root gave it, four are ruling D16's declared gap (X.509 v1 test
+  certificates) and two need the kept graph (with the fail-safe, incremental thread); the
+  breakdown of the 36 lost functions in docs/upstream-tests.md is corrected: 9 porting
+  defects, 4 the D16 gap, 23 that inspect or drive the JVM. Open and first on its list: the
+  uploaded action result is 302 bytes on Blaze against 306 on the oracle in one probe.
+  BazelOutputService is not started. Root.
