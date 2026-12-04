@@ -2338,3 +2338,19 @@ Each entry: date, decision, why, who decided.
   are its alone. (6) protobuf-java's 83 text-format tests stay (the printer and parser are
   Blaze's code) and come last. The work is in the threads' brief (section of 06:42). The
   STOP stands until the three findings are fixed and the same role re-checks. Root.
+- 2026-12-04, 06:49. The configuration thread on blaze_sky_loading's 8 sites; root's answers.
+  (1) Allowed, one step with its callers: `LoadingFunctionsConfig::for_bazel` takes the rule
+  class provider itself (every product caller passes one; Java's `SkyframeExecutor` always
+  has a `PackageFactory`), with three one-line edits in blaze_repo_rules and blaze_sky_top;
+  two sites go. (2) Allowed: the two panicking trait defaults in `repos.rs` become required
+  methods, with the test doubles of blaze_sky_exec edited in the same step; condition: a
+  double does what the Java test's set-up does (the value it gives, or Java's evaluator
+  failure for a key without a function, with Java's text), never a `panic!` of its own
+  wording, which would be a site behind another word. (3) Invariant accepted:
+  `package_function.rs:1323` (a null repository mapping in `loadPackage`), on the Java
+  (`RepositoryMappingFunction.compute` throws first) and an oracle probe with
+  `--override_repository=nonexist=<dir>`; the probe becomes a Blaze test. (4)
+  `--experimental_starlark_type_checking` is ported (experimental and off by default are
+  not reasons): `TypeResolver`, `Types` and the parser's strict type-expression mode, as a
+  pass in blaze_starlark by the sweep thread, with the patch owner for the vendored parser;
+  first a reading report with a size. The suite on checkpoint 56 is 28 minutes in. Root.
