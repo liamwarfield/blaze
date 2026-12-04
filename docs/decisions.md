@@ -1678,3 +1678,18 @@ Each entry: date, decision, why, who decided.
   alone, about 40 comments saying "built per command" were not checked against today's
   engine (to the incremental thread), S2 and S3 rows were not each confirmed on the oracle.
   Root.
+- 2026-12-03, 23:50. Audit of harness batch C (docs/reviews/2026-12-04-audit-harness-c.md,
+  bound to the sha256 table in it): PASS with conditions K1 to K6. Of the 20 listed
+  functions 17 are JVM-bound and 3 doubtful (`dump_test#test_memory_summary`,
+  `dump_test#test_memory_after_build`, `command_profiler_test#test_alloc_profiler_enabled`:
+  their assertions are format-only, but a faithful port cannot pass them, since the Java
+  prints JVM object counts and Bazel's own async-profiler refuses `event=alloc` in a process
+  without a JVM; only a Blaze-native substitute could); none is attainable by a port. The
+  auditor's recount equals the copy's. Two S2 masked today: H-7 (a partly listed target is
+  retained without asking whether the listed function explains the failure; target count
+  only) and H-8 (the filter check refuses `[^...]` patterns and one name with a dot;
+  filtered mode only). Root's decisions: the three doubtful functions stay on the list and
+  are named in every score note (K6); root installs the audited bytes after tonight's
+  one-process run ends, never during a run; until a full run under the installed scripts,
+  2,866 of 2,871 is cited only as a recount of a label run by the old harness (K2); H-7 and
+  H-8 go into the next harness batch. Root.
