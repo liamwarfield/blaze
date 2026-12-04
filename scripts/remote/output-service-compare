@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""Compares the output service requests of two sides of scripts/remote/output-service-probe.
+
+usage: scripts/remote/output-service-compare <side-dir-A> <side-dir-B>
+       scripts/remote/output-service-compare help
+
+Each side directory is $OFS_PROBE_BASE/<side-name>. The requests of log/requests.jsonl are
+normalised and printed per step for both sides, followed by a unified diff and the exit codes
+(log/exit) of both:
+  - build ids become B1, B2, ... in order of first appearance, the output base id OB;
+  - the side directory becomes <base>, the worker's port <cache>, the output base's MD5
+    directory name <md5>, the digest of volatile-status.txt (the build's time) <volatile>;
+  - Any fields are shown unpacked (as the fake logged them);
+  - BatchStat: the paths of consecutive BatchStat requests of a step are merged and sorted, as
+    one line `BatchStat [paths]` (Bazel groups the paths of its dirty-output check into
+    shards at random, so the number of requests varies from build to build, and its HashMap
+    order is not Blaze's).
+Exit status 0 when the normalised sequences and the exit codes are equal, 1 otherwise.
+"""
+
+import difflib
+import json
+import os
+import re
+import sys
+
+
+def normalise(side_dir):
+    base = os.path.realpath(side_dir)
+    build_ids = {}
+    steps = []
+    current = None
+    pending_batch = None
+
+    def flush_batch():
+        nonlocal pending_batch
+        if pending_batch is not None:
+            count, paths = pending_batch
+            current[1].append("BatchStat %s" % json.dumps(sorted(paths)))
+            pending_batch = None
+
+    def sub(text):
+        def build_id(m):
+            bid = m.group(0)
+            if bid not in build_ids:
+                build_ids[bid] = "B%d" % (len(build_ids) + 1)
+            return build_ids[bid]
+        text = re.sub(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", build_id, text)
+        text = text.replace(base, "<base>")
+        # The output base's directory is the MD5 of the workspace path, which differs by side.
+        text = re.sub(r"<base>/ur/[0-9a-f]{32}", "<base>/ur/<md5>", text)
+        text = re.sub(r"grpc://127\.0\.0\.1:\d+", "grpc://127.0.0.1:<cache>", text)
+        return text
+
+    with open(os.path.join(side_dir, "log", "requests.jsonl")) as f:
+        for line in f:
+            entry = json.loads(line)
+            if "step" in entry:
+                if current is not None:
+                    flush_batch()
+                current = (entry["step"], [])
+                steps.append(current)
+                continue
+            method = entry["method"]
+            request = entry["request"]
+            if "output_base_id" in request:
+                request["output_base_id"] = "OB"
+            # volatile-status.txt holds the build's time: its digest differs by run.
+            for artifact in request.get("artifacts", []):
+                if artifact.get("path") == "volatile-status.txt":
+                    artifact["locator"]["digest"] = "<volatile>"
+            if method == "BatchStat":
+                paths = request.get("paths", [])
+                if pending_batch is None:
+                    pending_batch = (1, list(paths))
+                else:
+                    pending_batch = (pending_batch[0] + 1, pending_batch[1] + list(paths))
+                # Keep the build id mapping in order of appearance.
+                sub(request.get("build_id", ""))
+                continue
+            flush_batch()
+            current[1].append(method + " " + sub(json.dumps(request, sort_keys=True)))
+    if current is not None:
+        flush_batch()
+    lines = []
+    for name, requests in steps:
+        lines.append("== " + name)
+        lines.extend("  " + r for r in requests)
+    with open(os.path.join(side_dir, "log", "exit")) as f:
+        exits = f.read().split("\n")
+    return lines, [e for e in exits if e]
+
+
+def main():
+    if len(sys.argv) != 3 or sys.argv[1] in ("help", "--help"):
+        print(__doc__)
+        sys.exit(0 if len(sys.argv) > 1 and sys.argv[1] in ("help", "--help") else 2)
+    a, b = sys.argv[1], sys.argv[2]
+    la, ea = normalise(a)
+    lb, eb = normalise(b)
+    for name, lines in ((a, la), (b, lb)):
+        print("##### " + name)
+        print("\n".join(lines))
+    print("##### diff")
+    diff = list(difflib.unified_diff(la, lb, a, b, lineterm=""))
+    print("\n".join(diff) if diff else "(requests equal)")
+    print("##### exit codes")
+    print("A: " + ", ".join(ea))
+    print("B: " + ", ".join(eb))
+    sys.exit(0 if not diff and ea == eb else 1)
+
+
+if __name__ == "__main__":
+    main()

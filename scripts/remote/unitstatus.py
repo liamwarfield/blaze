@@ -14,7 +14,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SUPERVISOR = os.path.join(HERE, "unit-supervisor")
 
 
-def unit_argv(status_path, cmd, unit_name=None, memory_max="12G"):
+def unit_argv(status_path, cmd, unit_name=None, memory_max="6G"):
     """The argv that runs `env -i HOME=... PATH=/usr/bin:/bin <cmd>` under the supervisor in a
     transient unit; the supervisor writes the status to `status_path`."""
     if os.path.lexists(status_path):

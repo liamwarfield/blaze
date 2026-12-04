@@ -70,9 +70,10 @@ in place of the action/command/argv0 lines (use a tag of its own; no second buil
 The exit code is recorded inside the unit by scripts/remote/unit-supervisor (a death by
 signal N is 128+N, its name in the step's `signal` file); systemd-run's own status is 0
 after SIGPIPE, SIGHUP, SIGINT or SIGTERM.
-Every Bazel/Blaze call runs in `systemd-run --user --collect --wait -p MemoryMax=12G
+Every Bazel/Blaze call runs in `systemd-run --user --collect --wait -p MemoryMax=6G
 -p MemorySwapMax=0` with HOME and PATH=/usr/bin:/bin only, startup options
---output_user_root=<above> --nohome_rc --nosystem_rc, and --repository_cache=~/.cache/blaze/
+--output_user_root=<above> --nohome_rc --nosystem_rc --max_idle_secs=60, and
+--repository_cache=~/.cache/blaze/
 repo-cache --color=no --curses=no.
 """
 
@@ -234,7 +235,8 @@ def write_ws(ws, name):
 
 
 def run_binary(binary, our, ws, step, args):
-    full = [binary, "--output_user_root=" + our, "--nohome_rc", "--nosystem_rc", args[0],
+    full = [binary, "--output_user_root=" + our, "--nohome_rc", "--nosystem_rc",
+            "--max_idle_secs=60", args[0],
             "--repository_cache=" + REPO_CACHE, "--color=no", "--curses=no"] + args[1:]
     return unitstatus.run(os.path.join(step, ".unit-status"), full, ws,
                           os.path.join(step, "stdout"), os.path.join(step, "stderr"))[0]

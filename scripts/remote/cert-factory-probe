@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Compares `CertificateFactory.getInstance("X.509").generateCertificates(stream)` (the call behind
+# the GDCH CA certificate file of Bazel's Google credentials) between the oracle's embedded JDK
+# and Blaze (blaze_remote::authandtls::certificate_factory).
+#
+# usage: scripts/remote/cert-factory-probe <blaze-remote-cert-factory binary>
+#        scripts/remote/cert-factory-probe help
+#
+# Writes under ~/.cache/blaze/work/remote-9/cert-factory (or $CERT_FACTORY_WORK):
+#   corpus/      the inputs (scripts/remote/cert-factory/corpus.py: the fixtures of
+#                crates/blaze_remote/tests/data/jdk_cert_fixtures plus framing, PKCS #7 and
+#                certificate-content cases)
+#   jdk.tsv, blaze.tsv   one line per input: "<name>\tOK\t<count>" or
+#                "<name>\tERR\t<exception class>\t<message>"
+#   curves.tsv   the JDK's named EC curves and field sizes; it must equal the recorded
+#                crates/blaze_remote/src/authandtls/jdk_ec_curves.tsv (the probe stops if not)
+# and prints the table of disagreements (verdict or count), then the inputs where both reject
+# with different messages.
+set -euo pipefail
+if [[ $# -ne 1 || "$1" == "help" ]]; then
+  sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
+  [[ "${1:-}" == "help" ]] && exit 0
+  exit 2
+fi
+here="$(cd "$(dirname "$0")" && pwd)"
+repo="$(cd "$here/../.." && pwd)"
+bin="$(realpath "$1")"
+work="${CERT_FACTORY_WORK:-$HOME/.cache/blaze/work/remote-9/cert-factory}"
+java="$HOME/.cache/blaze/oracle-out/ur/install/58cf1ecbff441bac762b0050d6da21e9/embedded_tools/jdk/bin/java"
+javac="${JAVAC:-$(command -v javac || echo /usr/lib/jvm/java-11-temurin-jdk/bin/javac)}"
+mkdir -p "$work/classes"
+if [[ -d "$work/corpus" ]]; then chmod -R u+w "$work/corpus"; rm -r "$work/corpus"; fi
+python3 -I "$here/cert-factory/corpus.py" "$repo/crates/blaze_remote/tests/data/jdk_cert_fixtures" "$work/corpus"
+"$javac" -source 11 -target 11 -nowarn -d "$work/classes" "$here/cert-factory/CertFactoryProbe.java" 2>&1 | grep -v '^warning' || true
+"$java" -cp "$work/classes" CertFactoryProbe "$work/corpus" > "$work/jdk.tsv"
+"$java" --add-opens java.base/sun.security.util=ALL-UNNAMED -cp "$work/classes" CertFactoryProbe \
+  --curves > "$work/curves.tsv"
+if ! diff <(grep -v '^#' "$repo/crates/blaze_remote/src/authandtls/jdk_ec_curves.tsv") \
+    "$work/curves.tsv" > /dev/null; then
+  echo "the JDK's named curves ($work/curves.tsv) differ from" \
+    "crates/blaze_remote/src/authandtls/jdk_ec_curves.tsv; re-record it" >&2
+  exit 1
+fi
+"$bin" "$work/corpus" > "$work/blaze.tsv"
+python3 - "$work/jdk.tsv" "$work/blaze.tsv" <<'PY'
+import sys
+def load(p):
+    rows = {}
+    for line in open(p):
+        parts = line.rstrip("\n").split("\t")
+        rows[parts[0]] = parts[1:]
+    return rows
+jdk, blaze = load(sys.argv[1]), load(sys.argv[2])
+names = sorted(set(jdk) | set(blaze))
+verdict = lambda r: r[0] + (" " + r[1] if r and r[0] == "OK" else "")
+dis, msg = [], []
+for n in names:
+    j, b = jdk.get(n, ["MISSING"]), blaze.get(n, ["MISSING"])
+    if verdict(j) != verdict(b):
+        dis.append((n, j, b))
+    elif j[0] == "ERR" and j[1:] != b[1:]:
+        msg.append((n, j, b))
+print(f"inputs: {len(names)}; verdict disagreements: {len(dis)}; both reject, texts differ: {len(msg)}")
+print("## verdict disagreements (input | JDK | Blaze)")
+for n, j, b in dis:
+    print(f"{n} | {' '.join(j)} | {' '.join(b)}")
+print("## both reject, texts differ (input | JDK | Blaze)")
+for n, j, b in msg:
+    print(f"{n} | {' '.join(j[1:])} | {' '.join(b[1:])}")
+PY

@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# The gRPC connection pool end to end: how many connections a build opens to a remote cache with
+# a small --remote_max_concurrency_per_connection, counted at a local proxy.
+#
+# usage: scripts/remote/pool-probe <oracle|BINARY> <side-name> <max-concurrency> [max-connections]
+#        scripts/remote/pool-probe help
+#
+# Starts Bazel's remote worker (scripts/remote/worker, fresh, named pool-<side-name>) and, in
+# front of it, scripts/remote/reset-peer as a plain forwarding proxy (never triggered) that logs
+# each connection; then builds //:many (one genrule with eight 2 MiB outputs of distinct
+# content, so that the eight uploads run together) with
+#   --remote_cache=grpc://127.0.0.1:<proxy> --remote_max_concurrency_per_connection=<N>
+#   [--remote_max_connections=<M>] --jobs=4
+# and prints `connections=<number of connections the proxy saw> exit=<code>` and the build's
+# warnings. One workspace, output root and log directory per side:
+#   $POOL_PROBE_BASE/<side-name>/{ws,ur,log} (default ~/.cache/blaze/work/remote-9/pool-probe)
+# The worker's directory is under $POOL_PROBE_BASE/workers. The server is shut down, the output
+# base expunged and the worker and proxy stopped at the end. Blaze runs with
+# BLAZE_SERVER_MODE=daemon; startup --max_idle_secs=60. Runs under systemd-run --user --collect
+# --wait -p MemoryMax=6G -p MemorySwapMax=0.
+set -uo pipefail
+if [[ $# -lt 3 || "$1" == "help" ]]; then
+  sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
+  [[ "${1:-}" == "help" ]] && exit 0
+  exit 2
+fi
+CACHE="$HOME/.cache/blaze"
+if [[ "$1" == "oracle" ]]; then BIN="$CACHE/oracle/bazel-9.3.2-linux-x86_64"; else BIN="$(realpath "$1")"; fi
+SIDE="$2"; CONC="$3"; MAXC="${4:-}"
+ROOT="${POOL_PROBE_BASE:-$CACHE/work/remote-9/pool-probe}"
+BASE="$ROOT/$SIDE"; HERE="$(cd "$(dirname "$0")" && pwd)"
+if [[ "${POOL_PROBE_IN_UNIT:-}" != "1" ]]; then
+  mkdir -p "$BASE"
+  exec systemd-run --user --collect --wait --quiet --pipe -p MemoryMax=6G -p MemorySwapMax=0 \
+    --setenv=HOME="$HOME" --setenv=PATH=/usr/bin:/bin --setenv=POOL_PROBE_IN_UNIT=1 \
+    --setenv=BLAZE_SERVER_MODE=daemon --setenv=POOL_PROBE_BASE="$ROOT" "$(realpath "$0")" "$@"
+fi
+WS="$BASE/ws"; UR="$BASE/ur"; LOG="$BASE/log"
+mkdir -p "$WS" "$UR" "$LOG"
+free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
+wport=$(free_port); pport=$(free_port)
+BLAZE_REMOTE_WORK="$ROOT/workers" "$HERE/worker" start "pool-$SIDE" "$wport" > "$LOG/worker.out" 2>&1 || {
+  echo "worker did not start"; cat "$LOG/worker.out"; exit 1; }
+: > "$LOG/proxy.log"
+python3 "$HERE/reset-peer" "$pport" "$wport" --trigger-file "$BASE/never" --log "$LOG/proxy.log" &
+PROXY=$!
+sleep 0.5
+cd "$WS"
+LOCKFILE="$HOME/.cache/blaze/src/bazel-9.3.2/src/test/tools/bzlmod/MODULE.bazel.lock"
+version=$(sed -n "s|.*modules/rules_shell/\([^/]*\)/source\.json.*|\1|p" "$LOCKFILE" | head -1)
+printf 'module(name = "test")\nbazel_dep(name = "rules_shell", version = "%s")\n' "$version" > MODULE.bazel
+install -m 0644 "$LOCKFILE" MODULE.bazel.lock
+outs=""; cmd=""
+for i in 1 2 3 4 5 6 7 8; do
+  outs+="\"o$i.bin\", "
+  cmd+="printf '%2097152s' $i > \$(location o$i.bin); "
+done
+cat > BUILD <<B
+genrule(name = "many", outs = [$outs], cmd = "$cmd")
+B
+extra=(); [[ -n "$MAXC" ]] && extra=(--remote_max_connections="$MAXC")
+"$BIN" --output_user_root="$UR" --max_idle_secs=60 build --jobs=4 \
+  --remote_cache=grpc://127.0.0.1:$pport --remote_max_concurrency_per_connection="$CONC" \
+  "${extra[@]}" //:many > "$LOG/build.out" 2>&1
+code=$?
+"$BIN" --output_user_root="$UR" --max_idle_secs=60 clean --expunge > /dev/null 2>&1
+"$BIN" --output_user_root="$UR" --max_idle_secs=60 shutdown > /dev/null 2>&1
+kill "$PROXY" 2>/dev/null; wait "$PROXY" 2>/dev/null
+BLAZE_REMOTE_WORK="$ROOT/workers" "$HERE/worker" stop "pool-$SIDE" > /dev/null 2>&1
+echo "connections=$(grep -c ': open' "$LOG/proxy.log") exit=$code"
+grep -E "WARNING|ERROR" "$LOG/build.out" | head -5

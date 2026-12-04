@@ -99,6 +99,8 @@ by adding.
 | 0092 | applied | `StarlarkValue::java_is_callable` / `Value::java_is_callable` (Java `getStarlarkCallable`, for a type whose `invoke` serves only some values: Bazel's builtin providers without `selfCall`) and `values::java_not_callable_error` |
 | 0093 | applied | `x.m(...)` with `m` a field: the value patch 0089's check looked up before the arguments is the one called (one `get_attr`) |
 | 0094 | applied | a builtin's parameter that a semantics flag disables (Java `@Param(enableOnlyWithFlag, disableWithFlag)`) in Java's argument processing: skipped for positional arguments, an error for a named one; the flag read through the embedder's `register_java_semantics_flag` |
+| 0095 | applied | Java `StarlarkThread.checkInterrupt`: the thread's interrupt status checked at every call, `for` and comprehension iteration, function body and file top level (one atomic load); a set status ends the evaluation as an interrupt (`Evaluation cancelled`) and is cleared; the status read through the embedder's `register_java_thread_interrupt` |
+| 0096 | applied | Java's argument processing of a call where the builtin itself decides otherwise: a host callable names its Java `ArgumentProcessor` (`StarlarkValue::java_argument_processor`: a `selfCall` builtin's parameters, a delegate such as a provider's `init`, or `RawArgumentProcessor`'s refusal of positionals), used by 0089's check and on its call's failure; a documented builtin's own error is replaced by Java's first argument error from its annotations; an explicit `None` that Java's annotation does not allow is rejected before the call |
 
 Conformance (Bazel ScriptTest, `starlark_conformance run`; strict = Java ScriptTest semantics,
 resilient = aborted chunks re-run statement by statement):
@@ -1842,3 +1844,78 @@ of Bazel's Starlark environments, so no BUILD or `.bzl` file can call it.
   identical to the oracle's.
 - Test: `patch_0094_parameter_disabled_by_a_flag` (the error before a later argument with an
   effect; the three rows' frame lines and `Error in use_extension:` line).
+
+## 0095 — the thread's interrupt status (Java `StarlarkThread.checkInterrupt`)
+
+- Gap (review 2026-12-04-ports-55, F2.1, S1): SIGINT during a long Starlark loop (a rule
+  implementation, a `.bzl` load) did not end the command; the oracle exits 8 at once. Java checks
+  `if (interruptible && Thread.interrupted()) throw new InterruptedException()` at the start of
+  every function body and file top level (Eval.java:66), after every `for` iteration that goes on
+  (:142), at every call (:671) and every comprehension clause (:889). starlark-rust polled only
+  an embedder's `is_cancelled` hook every 1000 instructions, and Blaze never installed one from
+  the thread's interrupt (`EvalOptions::cancelled` is set by a test only, in every checkpoint).
+- Fix: `register_java_thread_interrupt(source)` (`eval/runtime/evaluator.rs`) installs the
+  embedder's source of the calling thread's status, a `JavaThreadInterrupt`: the flag
+  `Thread.interrupt()` sets and the embedder's `Thread.interrupted()`. Each evaluator takes the
+  status of the thread that makes it. `Evaluator::java_check_interrupt` loads the flag (relaxed,
+  one load); when it is set it calls `interrupted()` (Java clears the status) and fails with
+  `EvaluatorError::Cancelled` ("Evaluation cancelled"), which blaze_starlark reports as
+  `EvalErrorKind::Cancelled`, Blaze's form of `InterruptedException`. Check points:
+  `report_forward_progress` (every call instruction and `InstrContinue`, which ends each
+  iteration of a `for` and of a comprehension), `java_intrinsic_call` (`len`, `type`),
+  `InstrTypeIs`, `InstrFormatOne`, `InstrIsInstance` (calls compiled to instructions), the body
+  of a `def` after its arguments are bound and the recursion check (as `execFunctionBody` after
+  `StarlarkFunction.fastcall` binds them; also for a function a builtin calls), and
+  `Evaluator::eval_module` (the `<toplevel>` body). Java's `ignoreThreadInterrupts` has no
+  caller in Bazel and is not ported.
+- Embedder (Blaze): blaze_starlark registers the source (`blaze_shell::thread_interrupt`'s
+  `current_flag` and `interrupted`), and its evaluation threads adopt the caller's status.
+- Test: `patch_0095_thread_interrupt_stops_the_evaluation` (the flag set from another thread
+  after 200 ms during a `for` without calls, a top-level comprehension, a loop of `def` calls,
+  and a loop of `len`/`type`: each ends with `Evaluation cancelled` and the status cleared).
+
+## 0096 — Java's argument processing of host callables and of a builtin's own checks
+
+- Gap (review re-check 55, R1-1, R1-2, R1-4; all S1):
+  - R1-1. A call of a host callable that Java processes with its own `ArgumentProcessor` (Bazel's
+    `selfCall` providers `DefaultInfo`, `TemplateVariableInfo`, `ExecutionInfo`,
+    `FeatureFlagInfo`; a `provider()` with or without `init`) evaluated every argument first
+    and reported the callable's own error and text: `TemplateVariableInfo(pr(1), bogus =
+    pr(2))` printed `pr 2` and reported the keyword where the oracle stops at the type of
+    `vars`. Patch 0089's check knew only documented builtins and `def`s.
+  - R1-4. A documented builtin's own check (`use_extension`'s `dev_dependency = 1`, text and
+    the call's `(`) was not Java's argument error: Java raises it while adding the argument,
+    so an enclosing assignment locates it at its `=`.
+  - R1-2. `attr.label(materializer = None)` was accepted (the attr module reads None as "not
+    given"); Java's annotation allows only a function and rejects it. `attr.label_list(materializer
+    = 1)` gave the module's own text.
+- Fix:
+  - `values/types/function.rs` `JavaArgumentProcessor` and `StarlarkValue::java_argument_processor`
+    (default none; vtable `java_argument_processor`, `Value::java_argument_processor`): a host
+    callable names Java's processor for its calls: `Builtin { name, receiver, docs }` (a
+    `selfCall` method's parameters; the types are Java's, from `java_param_types.tsv` under that
+    receiver), `Delegate(callable)` (`ArgumentProcessorWithInit`: the arguments go to the
+    provider's `init`), `RejectPositional(make_error)` (`RawArgumentProcessor`: the first
+    positional argument fails with the error, which carries the callable's frame).
+  - `eval/bc/instr_impl.rs` `InstrJavaArgCheck` (0089) asks a host callable for its processor
+    (`java_processor_check`): a `Builtin`'s binding as a documented builtin's, a `Delegate`'s as
+    its target's (a `def`'s binding error at the `def`, in its frame), a `RejectPositional`'s error
+    as made.
+  - `values/layout/vtable.rs` `AValueDynFull::invoke`: when the call of a host callable with a
+    `Builtin` processor fails, Java's first argument error of the call replaces the callable's
+    own error, if there is one (`java_processor_on_error`).
+  - `java_argument_order`: a documented builtin that fails with its own error (no binding
+    kind) gets Java's first argument error instead when Java's annotations and its parameter
+    names give one (only the table's types; no derived type).
+  - `java_disabled_named` (0094's pre-call step): a named argument (or `**` entry) whose value
+    is `None` where Java's annotation does not allow `NoneType` makes the call run Java's
+    processing before the builtin, as for a disabled parameter.
+- Owners: Blaze's provider values must declare their processor (blaze_packages'
+  `builtin_provider_type!`/`BuiltinProviderData` for `DefaultInfo`, `TemplateVariableInfo`,
+  `ExecutionInfo`; blaze_rules' `FeatureFlagInfo`; blaze_packages' `StarlarkProvider` and
+  `RawConstructor`). Until they do, those calls keep their current behaviour.
+- Rows (oracle, `~/.cache/blaze/work/review-rechecks-55/out/`): n06, x02, x08, x10 (with mock
+  providers of the three kinds), m4 (`ext = use_extension(..., dev_dependency = 1)`, 2:5), x01,
+  x11, f09 (flag on).
+- Tests: `patch_0096_host_argument_processors`, `patch_0096_materializer_argument_types`, the R1-4
+  row in `patch_0094_parameter_disabled_by_a_flag`.

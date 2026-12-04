@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# The gRPC targets of GoogleAuthUtils.newChannel against the oracle or Blaze: a Unix domain
+# socket (`unix:<path>`, `--remote_proxy=unix:<path>`), a `dns:` target, a socket that does not
+# exist, and SO_KEEPALIVE with the system default idle time (`--grpc_tcp_keepalive_time=0`).
+#
+# usage: scripts/remote/targets-probe <oracle|BINARY> <side-name>
+#        scripts/remote/targets-probe help
+#
+# Starts Bazel's remote worker (scripts/remote/worker, fresh, named targets-<side-name>) and, in
+# front of it, upstream's src/test/shell/bazel/remote/uds_proxy.py on a Unix socket. For each case
+# the build of one genrule runs twice with the case's remote cache flags, with `clean` between:
+#   unix        --remote_cache=unix:<socket>
+#   proxy       --remote_cache=grpc://noexist.invalid --remote_proxy=unix:<socket>
+#   dns         --remote_cache=grpc://dns:///127.0.0.1:<port>
+#   dns-server  --remote_cache=grpc://dns://192.0.2.1/127.0.0.1:<port>
+#   missing     --remote_cache=unix:<a socket that does not exist>
+#   keepalive0  --remote_cache=grpc://127.0.0.1:<port> --grpc_tcp_keepalive_time=0
+#   gcreds-missing  --remote_cache=grpc://127.0.0.1:<port> --google_credentials=<missing file>
+# and prints per case and build: the exit code, the `processes:` line and the WARNING/ERROR
+# lines (the second build of a working cache is a remote cache hit). The genrule's output
+# differs per case so that each case's first build uploads.
+# One workspace, output root and log directory per side:
+#   $TARGETS_PROBE_BASE/<side-name>/{ws,ur,log} (default ~/.cache/blaze/work/remote-9/targets-probe)
+# The server is shut down, the output base expunged and the worker and proxy stopped at the end.
+# Blaze runs with BLAZE_SERVER_MODE=daemon; startup --max_idle_secs=60; the whole probe runs
+# under systemd-run --user --collect --wait -p MemoryMax=6G -p MemorySwapMax=0.
+set -uo pipefail
+if [[ $# -lt 2 || "$1" == "help" ]]; then
+  sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'
+  [[ "${1:-}" == "help" ]] && exit 0
+  exit 2
+fi
+CACHE="$HOME/.cache/blaze"
+ORIG="$1"
+if [[ "$1" == "oracle" ]]; then BIN="$CACHE/oracle/bazel-9.3.2-linux-x86_64"; else BIN="$(realpath "$1")"; fi
+SIDE="$2"
+ROOT="${TARGETS_PROBE_BASE:-$CACHE/work/remote-9/targets-probe}"
+BASE="$ROOT/$SIDE"; HERE="$(cd "$(dirname "$0")" && pwd)"
+if [[ "${TARGETS_PROBE_IN_UNIT:-}" != "1" ]]; then
+  mkdir -p "$BASE"
+  exec systemd-run --user --collect --wait --quiet --pipe -p MemoryMax=6G -p MemorySwapMax=0 \
+    --setenv=HOME="$HOME" --setenv=PATH=/usr/bin:/bin --setenv=TARGETS_PROBE_IN_UNIT=1 \
+    --setenv=BLAZE_SERVER_MODE=daemon --setenv=TARGETS_PROBE_BASE="$ROOT" \
+    "$(realpath "$0")" "$ORIG" "$SIDE"
+fi
+WS="$BASE/ws"; UR="$BASE/ur"; LOG="$BASE/log"
+mkdir -p "$WS" "$UR" "$LOG"
+port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+BLAZE_REMOTE_WORK="$ROOT/workers" "$HERE/worker" start "targets-$SIDE" "$port" > "$LOG/worker.out" 2>&1 || {
+  echo "worker did not start"; cat "$LOG/worker.out"; exit 1; }
+# Short socket paths (sun_path is 108 bytes).
+SOCKDIR=$(mktemp -d "/tmp/blaze-targets-$SIDE.XXXXXX")
+SOCK="$SOCKDIR/s"
+python3 "$HOME/.cache/blaze/src/bazel-9.3.2/src/test/shell/bazel/remote/uds_proxy.py" "$SOCK" "127.0.0.1:$port" &
+PROXY=$!
+for _ in $(seq 1 50); do [[ -S "$SOCK" ]] && break; python3 -c 'import time; time.sleep(0.1)'; done
+cd "$WS"
+LOCKFILE="$HOME/.cache/blaze/src/bazel-9.3.2/src/test/tools/bzlmod/MODULE.bazel.lock"
+version=$(sed -n "s|.*modules/rules_shell/\([^/]*\)/source\.json.*|\1|p" "$LOCKFILE" | head -1)
+printf 'module(name = "test")\nbazel_dep(name = "rules_shell", version = "%s")\n' "$version" > MODULE.bazel
+install -m 0644 "$LOCKFILE" MODULE.bazel.lock
+bazel() { "$BIN" --output_user_root="$UR" --max_idle_secs=60 "$@"; }
+run_case() {
+  local name="$1"; shift
+  printf 'genrule(name = "g", outs = ["g.txt"], cmd = "echo %s > $@")\n' "$name" > BUILD
+  for build in 1 2; do
+    bazel build --jobs=4 "$@" //:g > "$LOG/$name.$build.out" 2>&1
+    local code=$?
+    echo "$name build $build: exit $code"
+    grep -E "processes|WARNING|ERROR" "$LOG/$name.$build.out" | grep -v "Credentials are" | head -4 | sed 's/^/    /'
+    bazel clean > /dev/null 2>&1
+  done
+}
+run_case unix --remote_cache="unix:$SOCK"
+run_case proxy --remote_cache=grpc://noexist.invalid --remote_proxy="unix:$SOCK"
+run_case dns --remote_cache="grpc://dns:///127.0.0.1:$port"
+run_case dns-server --remote_cache="grpc://dns://192.0.2.1/127.0.0.1:$port"
+run_case missing --remote_cache="unix:$SOCKDIR/missing"
+run_case keepalive0 --remote_cache="grpc://127.0.0.1:$port" --grpc_tcp_keepalive_time=0
+run_case gcreds-missing --remote_cache="grpc://127.0.0.1:$port" --google_credentials="$SOCKDIR/missing.json"
+bazel clean --expunge > /dev/null 2>&1
+bazel shutdown > /dev/null 2>&1
+kill "$PROXY" 2>/dev/null; wait "$PROXY" 2>/dev/null
+rm -f "$SOCK"; rmdir "$SOCKDIR"
+BLAZE_REMOTE_WORK="$ROOT/workers" "$HERE/worker" stop "targets-$SIDE" > /dev/null 2>&1

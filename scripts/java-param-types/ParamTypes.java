@@ -6,6 +6,10 @@
 // Class.getMethods() (inherited ones included), non-synthetic, with
 // StarlarkAnnotations.getStarlarkMethod.
 //
+// With a second argument `flags`, prints instead the parameters enabled or disabled by a
+// semantics flag (ParamDescriptor's conditionalCheck): receiver<TAB>method<TAB>param<TAB>
+// enableOnlyWithFlag<TAB>disableWithFlag (the StarlarkSemantics keys, with their +/- default).
+//
 // Output (TSV, sorted, distinct): receiver<TAB>method<TAB>param<TAB>want
 //   receiver: StarlarkAnnotations.getStarlarkBuiltin(class).name() of the class the method is
 //             called on (so a method inherited by a builtin class is listed under that class),
@@ -40,6 +44,10 @@ public class ParamTypes {
     getAllowedClasses.setAccessible(true);
     Method getTypeErrorMessage = paramDescriptor.getDeclaredMethod("getTypeErrorMessage");
     getTypeErrorMessage.setAccessible(true);
+    boolean flags = args.length > 1 && args[1].equals("flags");
+    java.lang.reflect.Field conditionalCheck =
+        paramDescriptor.getDeclaredField("conditionalCheck");
+    conditionalCheck.setAccessible(true);
 
     TreeSet<String> out = new TreeSet<>();
     int failures = 0;
@@ -90,6 +98,18 @@ public class ParamTypes {
             continue;
           }
           for (Object p : params) {
+            if (flags) {
+              Object check = conditionalCheck.get(p);
+              if (check != null) {
+                Method enable = check.getClass().getDeclaredMethod("enableOnlyWithFlag");
+                Method disable = check.getClass().getDeclaredMethod("disableWithFlag");
+                enable.setAccessible(true);
+                disable.setAccessible(true);
+                out.add(receiver + "\t" + sm.name() + "\t" + getName.invoke(p) + "\t"
+                    + enable.invoke(check) + "\t" + disable.invoke(check));
+              }
+              continue;
+            }
             String want =
                 getAllowedClasses.invoke(p) == null ? "-" : (String) getTypeErrorMessage.invoke(p);
             out.add(receiver + "\t" + sm.name() + "\t" + getName.invoke(p) + "\t" + want);

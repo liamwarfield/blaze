@@ -8,7 +8,8 @@
 #
 # `start` runs ~/.cache/blaze/work/upstream-src/bazel-bin/src/tools/remote/worker_deploy.jar
 # (built from the pinned Bazel source) with the oracle's embedded JDK as the transient systemd
-# user unit blaze-remote-worker-<name> (MemoryMax=8G), listening on localhost:<port> with
+# user unit blaze-remote-worker-<name> (MemoryMax=6G, in app-t3code-agents-jobs.slice, stopped by
+# systemd after $BLAZE_REMOTE_WORKER_MAX_SECS seconds, default 1800), listening on localhost:<port> with
 #   --work_path=~/.cache/blaze/work/remote/worker-<name>/work
 #   --cas_path=~/.cache/blaze/work/remote/worker-<name>/cas
 #   --pid_file=~/.cache/blaze/work/remote/worker-<name>/pid
@@ -16,7 +17,7 @@
 # connections. Extra flags go to the worker (e.g. --sandboxing, --tls_certificate=...).
 # `stop` stops the unit. The worker serves the Remote Execution API v2 (cache and execution).
 set -euo pipefail
-if [[ "${1:-help}" == "help" || "${1:-}" == "--help" ]]; then sed -n '2,17p' "$0"; exit 0; fi
+if [[ "${1:-help}" == "help" || "${1:-}" == "--help" ]]; then sed -n '2,18p' "$0"; exit 0; fi
 cmd="$1"; name="${2:?name}"
 unit="blaze-remote-worker-$name"
 dir="${BLAZE_REMOTE_WORK:-$HOME/.cache/blaze/work/remote}/worker-$name"
@@ -31,7 +32,8 @@ case "$cmd" in
     rm -rf "$dir"; mkdir -p "$dir/work" "$dir/cas"
     # ExecutionServer resolves its (macOS-only) xcode-locator through runfiles; a directory is enough.
     mkdir -p "$dir/runfiles/io_bazel/src/tools/remote/src/main/java/com/google/devtools/build/remote/worker"
-    systemd-run --user --collect --quiet --unit "$unit" -p MemoryMax=8G -p MemorySwapMax=0 \
+    systemd-run --user --collect --quiet --unit "$unit" --slice=app-t3code-agents-jobs.slice \
+      -p MemoryMax=6G -p MemorySwapMax=0 -p RuntimeMaxSec="${BLAZE_REMOTE_WORKER_MAX_SECS:-1800}" \
       --setenv=HOME="$HOME" --setenv=PATH=/usr/bin:/bin --setenv=RUNFILES_DIR="$dir/runfiles" \
       -p StandardOutput="file:$dir/stdout" -p StandardError="file:$dir/stderr" \
       "$java" -jar "$jar" --work_path="$dir/work" --cas_path="$dir/cas" --pid_file="$dir/pid" \

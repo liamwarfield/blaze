@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""Usage: scripts/java-param-types/coverage [--list] [CRATE...]
+       scripts/java-param-types/coverage help
+
+Measures how the Java parameter-type table (third_party/starlark-rust/starlark/src/values/
+java_param_types.tsv, Bazel's annotations) reaches the host builtins of Blaze crates (default:
+blaze_packages, blaze_analysis, blaze_repo_rules). It scans their `#[starlark_module]`
+functions: a method module's receiver is the name of its `MethodsStatic::new("NAME", module)`;
+a globals module's functions have no receiver. For every parameter of every builtin it replays
+the interpreter's lookup (`values/unpack.rs` java_param_accepts: the row of (method, parameter)
+for the receiver, else the one text all receivers agree on) and counts the parameters that
+Java declares with allowed types (`want` other than "-") for that builtin's receiver but that
+the lookup does not reach:
+
+  lookup-miss   the table has the (method, parameter) key, the lookup finds no row
+  name-miss     the table has the method for the receiver but not the parameter name
+  method-miss   the receiver is in the table, the method is not
+
+--list prints each miss (crate, receiver, method, parameter, Blaze's declared type, Java's
+types). Run from the repository root.
+"""
+import collections
+import os
+import re
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+TABLE = os.path.join(ROOT, "third_party/starlark-rust/starlark/src/values/java_param_types.tsv")
+SKIP_PARAMS = {"this", "eval", "heap", "me", "_eval", "_heap", "_this"}
+
+
+def table():
+    rows = collections.defaultdict(list)
+    receivers = collections.defaultdict(set)
+    for line in open(TABLE):
+        cols = line.rstrip("\n").split("\t")
+        if len(cols) == 4:
+            rc, m, p, w = cols
+            rows[(m, p)].append((rc, w))
+            receivers[rc].add(m)
+    return rows, receivers
+
+
+def lookup(rows, m, receiver, p):
+    """values/unpack.rs java_param_accepts: the want text, None when not found."""
+    entries = rows.get((m, p))
+    if not entries:
+        return None
+    own = receiver or ""
+    for rc, w in entries:
+        if rc == own:
+            return w
+    if all(w == entries[0][1] for _, w in entries):
+        return entries[0][1]
+    return None
+
+
+def modules(path):
+    """(module fn name, kind 'methods'|'globals', [(fn, [(param, type)])]) of a Rust file."""
+    src = open(path, encoding="utf-8").read()
+    out = []
+    # Every function over a builder: a `#[starlark_module]` defines builtins; a plain one only
+    # registers other modules.
+    for m in re.finditer(r"(#\[starlark_module\]\s*)?(?:pub(?:\([^)]*\))?\s+)?fn\s+(\w+)\s*\(\s*\w+\s*:\s*&mut\s+(MethodsBuilder|GlobalsBuilder)\s*\)\s*\{", src):
+        module = m.group(1) is not None
+        name, kind = m.group(2), "methods" if m.group(3) == "MethodsBuilder" else "globals"
+        # The module body: up to the matching brace.
+        depth, i = 1, m.end()
+        while depth and i < len(src):
+            if src[i] == "{":
+                depth += 1
+            elif src[i] == "}":
+                depth -= 1
+            i += 1
+        body = src[m.end():i]
+        # Modules this one registers into the same builder (`other_methods(builder);`).
+        calls = re.findall(r"(?:[\w:]+::)?(\w+)\(\s*builder\s*\)", body)
+        fns = []
+        for f in re.finditer(r"((?:#\[[^\]]*\]\s*)*)fn\s+(\w+)\s*(?:<[^>]*>)?\s*\(", body):
+            attrs = f.group(1)
+            if "attribute" in attrs:
+                continue
+            # The parameter list: up to the matching parenthesis.
+            depth, j = 1, f.end()
+            while depth and j < len(body):
+                if body[j] == "(":
+                    depth += 1
+                elif body[j] == ")":
+                    depth -= 1
+                j += 1
+            plist = body[f.end():j - 1]
+            plist = re.sub(r"//[^\n]*", "", plist)
+            plist = re.sub(r"#\[[^\]]*\]", "", plist)
+            params, depth, cur = [], 0, ""
+            for c in plist + ",":
+                if c in "<([":
+                    depth += 1
+                elif c in ">)]":
+                    depth -= 1
+                if c == "," and depth == 0:
+                    if ":" in cur:
+                        pn, pt = cur.split(":", 1)
+                        pn = pn.strip()
+                        if pn.startswith("mut "):
+                            pn = pn[4:].strip()
+                        if pn.startswith("r#"):
+                            pn = pn[2:]
+                        params.append((pn, pt.strip()))
+                    cur = ""
+                else:
+                    cur += c
+            fns.append((f.group(2), params))
+        out.append((name, kind, fns if module else [], calls))
+    statics = dict((mod, rc) for rc, mod in re.findall(r'MethodsStatic::new\(\s*"([^"]+)"\s*,\s*(\w+)\s*\)', src))
+    # A macro that builds a type over a module given to it (`MethodsStatic::new("attr",
+    # $methods)`): the modules passed to that macro's invocations in this file.
+    for rc in re.findall(r'MethodsStatic::new\(\s*"([^"]+)"\s*,\s*\$\w+\s*\)', src):
+        for inv in re.finditer(r"\w+!\s*[({]([^;]*?)[)}]\s*;", src):
+            for ident in re.findall(r"\b(\w+)\b", inv.group(1)):
+                if any(ident == m[0] and m[1] == "methods" for m in out):
+                    statics.setdefault(ident, rc)
+    return out, statics
+
+
+def main(argv):
+    if argv[:1] in (["help"], ["--help"]):
+        print(__doc__)
+        return 0
+    listing = "--list" in argv
+    crates = [a for a in argv if a != "--list"] or ["blaze_packages", "blaze_analysis", "blaze_repo_rules"]
+    rows, receivers = table()
+    found_mods, statics = [], {}
+    calls_of = {}
+    for crate in crates:
+        for d, _, files in os.walk(os.path.join(ROOT, "crates", crate, "src")):
+            for fn in files:
+                if fn.endswith(".rs"):
+                    mods, st = modules(os.path.join(d, fn))
+                    statics.update(st)
+                    found_mods += [(crate,) + m[:3] for m in mods]
+                    for m in mods:
+                        calls_of[m[0]] = m[3]
+    # A module registered from another one serves that one's receivers too.
+    receivers_of = collections.defaultdict(set)
+    for mod, rc in statics.items():
+        receivers_of[mod].add(rc)
+    changed = True
+    while changed:
+        changed = False
+        for mod, called in calls_of.items():
+            for c in called:
+                new = receivers_of[mod] - receivers_of[c]
+                if new:
+                    receivers_of[c] |= new
+                    changed = True
+    expanded = []
+    for crate, mod, kind, fns in found_mods:
+        if kind == "methods":
+            if not receivers_of[mod]:
+                if "--list" in argv:
+                    print(f"unattached\t{crate}\t{mod}")
+                expanded.append((crate, mod, kind, fns, None, True))
+            for rc in sorted(receivers_of[mod]):
+                expanded.append((crate, mod, kind, fns, rc, False))
+        else:
+            expanded.append((crate, mod, kind, fns, None, False))
+    counts = collections.Counter()
+    misses = []
+    for crate, mod, kind, fns, receiver, unattached in expanded:
+        if unattached:
+            counts["module-without-receiver"] += 1
+            continue
+        own = receiver or ""
+        for f, params in fns:
+            # `*args` / `**kwargs` collect the rest; a method's first parameter is its receiver.
+            names = [(p, t) for i, (p, t) in enumerate(params)
+                     if p not in SKIP_PARAMS and not p.startswith("_")
+                     and p not in ("args", "kwargs") and not (kind == "methods" and i == 0)]
+            for p, t in names:
+                counts["parameters"] += 1
+                want_any = [w for rc, w in rows.get((f, p), []) if rc == own]
+                key_rows = rows.get((f, p))
+                w = lookup(rows, f, receiver, p)
+                if w is not None:
+                    counts["reached"] += 1
+                    if w != "-":
+                        counts["reached-typed"] += 1
+                    continue
+                if key_rows:
+                    if any(w2 != "-" for _, w2 in key_rows):
+                        counts["lookup-miss"] += 1
+                        misses.append(("lookup-miss", crate, own, f, p, t, key_rows))
+                    continue
+                if own in receivers and f in receivers[own]:
+                    java = [(k[1], [w2 for rc, w2 in v if rc == own]) for k, v in rows.items() if k[0] == f and any(rc == own for rc, _ in v)]
+                    if any(ws and ws[0] != "-" for _, ws in java):
+                        counts["name-miss"] += 1
+                        misses.append(("name-miss", crate, own, f, p, t, java))
+                elif own in receivers:
+                    counts["method-miss"] += 1
+                    misses.append(("method-miss", crate, own, f, p, t, []))
+                else:
+                    counts["not-java"] += 1
+    if listing:
+        for m in misses:
+            print("\t".join(str(x) for x in m))
+    for k in ("parameters", "reached", "reached-typed", "lookup-miss", "name-miss", "method-miss", "not-java", "module-without-receiver"):
+        print(f"{k}: {counts[k]}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

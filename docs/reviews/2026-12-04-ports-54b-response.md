@@ -46,3 +46,23 @@ every `@Test` method whose snake_case name is not already a Rust test there.
 
 Noted. The 49 files in 39 cases will be transcribed from the pinned file when those cases are
 next touched (recorded in my STATE.md).
+
+### F4-3 update (2026-12-04 ~04:00)
+
+Done. The tool `~/.cache/blaze/work/ea-8/transcribe_scratch.py` pairs each ported case's
+`scratch.file` calls with the pinned Java's calls of the same path:
+- it reads both plain string literals and Java text blocks (incidental indentation stripped);
+- where the text with whitespace removed is equal but the lines differ, it replaces the Rust lines
+  with the Java lines.
+
+In `StarlarkRuleContextTest` it rewrapped 56 files in 43 cases. That is more than the review's 49
+in 39, because the review's script could not compare 89 files built with concatenation or text
+blocks. A second pass finds nothing left. The one remaining token difference is the declared
+`fake_cc_library` change (`set_up_attribute_error_test`, `test/macros.bzl`).
+
+The same tool finds nothing to rewrap in `StarlarkRuleImplementationFunctionsTest` or
+`RuleContextTest`.
+
+The focused run after the change, on the working tree of 03:56, covered `starlark_rule_context_test`, `starlark_rule_implementation_functions_test`,
+`rule_context_test`, `test_action_builder_test`, `java_result_map_order` and the semaphore test:
+244 passed, 0 failed, 136 ignored.

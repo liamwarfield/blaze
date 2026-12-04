@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# The remote output service (--experimental_remote_output_service): the requests Bazel sends to
+# a BazelOutputService, recorded by scripts/remote/fake-output-service.py, for one side (the
+# oracle or a Blaze binary). Compare two sides with scripts/remote/output-service-compare.
+#
+# usage: scripts/remote/output-service-probe <oracle|BINARY> <side-name>
+#        scripts/remote/output-service-probe help
+#
+# One workspace (genrules: //:a cats src.txt, //:b upper-cases a.txt, //:fail exits 1, //:slow
+# sleeps 60 s), one remote worker as the cache (scripts/remote/worker, named ofs-<side-name>),
+# one fake output service serving the worker's on-disk CAS, one server, and these steps, each
+# with --remote_cache=grpc://127.0.0.1:<worker> --experimental_remote_output_service=grpc://
+# 127.0.0.1:<fake> --spawn_strategy=local --jobs=4 (and, from `build` on,
+# --experimental_remote_output_service_output_path_prefix=<the fake's state directory>):
+#   absolute   build //:b without a prefix: the fake answers an absolute suffix, which
+#              BazelOutputService rejects (it accepts a relative suffix under a prefix only)
+#   build      build //:b (nothing cached: both actions run locally and upload)
+#   nothing    build //:b again (nothing to do)
+#   edit       append a line to src.txt, build //:b
+#   fail       build //:fail (a failing action)
+#   interrupt  build //:slow, SIGINT to the client 10 s after the fake saw StartBuild
+#   clean      clean
+#   cached     build //:b after the clean (both actions are remote cache hits: StageArtifacts)
+# then shutdown. The fake's log gets a line {"step": <name>} before each step.
+#
+# Writes under $OFS_PROBE_BASE/<side-name> (default ~/.cache/blaze/work/remote-9/ofs-probe):
+#   log/requests.jsonl  the requests, in the order the fake received them
+#   log/<step>.out      the client's output; log/exit  "<step> <exit code>" lines
+#   ws/, ur/, state/    the workspace, the output user root, the fake's output paths
+# Runs under systemd-run --user --collect --wait -p MemoryMax=6G -p MemorySwapMax=0; Blaze with
+# BLAZE_SERVER_MODE=daemon; startup --max_idle_secs=60. The caller deletes the side directory.
+set -uo pipefail
+if [[ $# -lt 2 || "$1" == "help" ]]; then
+  sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'
+  [[ "${1:-}" == "help" ]] && exit 0
+  exit 2
+fi
+CACHE="$HOME/.cache/blaze"
+ORIG="$1"
+if [[ "$1" == "oracle" ]]; then BIN="$CACHE/oracle/bazel-9.3.2-linux-x86_64"; else BIN="$(realpath "$1")"; fi
+SIDE="$2"
+ROOT="${OFS_PROBE_BASE:-$CACHE/work/remote-9/ofs-probe}"
+BASE="$ROOT/$SIDE"; HERE="$(cd "$(dirname "$0")" && pwd)"
+if [[ "${OFS_PROBE_IN_UNIT:-}" != "1" ]]; then
+  mkdir -p "$BASE"
+  exec systemd-run --user --collect --wait --quiet --pipe -p MemoryMax=6G -p MemorySwapMax=0 \
+    --setenv=HOME="$HOME" --setenv=PATH=/usr/bin:/bin --setenv=OFS_PROBE_IN_UNIT=1 \
+    --setenv=BLAZE_SERVER_MODE=daemon --setenv=OFS_PROBE_BASE="$ROOT" "$(realpath "$0")" "$ORIG" "$SIDE"
+fi
+WS="$BASE/ws"; UR="$BASE/ur"; LOG="$BASE/log"; STATE="$BASE/state"; WORKERS="$BASE/workers"
+mkdir -p "$WS" "$UR" "$LOG" "$STATE" "$WORKERS"
+: > "$LOG/requests.jsonl"; : > "$LOG/exit"
+cd "$WS"
+LOCKFILE="$CACHE/src/bazel-9.3.2/src/test/tools/bzlmod/MODULE.bazel.lock"
+version=$(sed -n "s|.*modules/rules_shell/\([^/]*\)/source\.json.*|\1|p" "$LOCKFILE" | head -1)
+printf 'module(name = "test")\nbazel_dep(name = "rules_shell", version = "%s")\n' "$version" > MODULE.bazel
+install -m 0644 "$LOCKFILE" MODULE.bazel.lock
+cat > BUILD <<'B'
+genrule(name = "a", srcs = ["src.txt"], outs = ["a.txt"], cmd = "cat $< > $@")
+genrule(name = "b", srcs = [":a"], outs = ["b.txt"], cmd = "tr a-z A-Z < $< > $@")
+genrule(name = "fail", outs = ["fail.txt"], cmd = "echo failing >&2; exit 1")
+genrule(name = "slow", outs = ["slow.txt"], cmd = "sleep 60; touch $@")
+B
+printf 'hello\n' > src.txt
+free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
+worker_port=$(free_port); fake_port=$(free_port)
+BLAZE_REMOTE_WORK="$WORKERS" "$HERE/worker" start "ofs-$SIDE" "$worker_port" > "$LOG/worker.out" 2>&1 || {
+  echo "worker did not start"; cat "$LOG/worker.out"; exit 1; }
+python3 "$HERE/fake-output-service.py" --port="$fake_port" --state="$STATE" \
+  --cas="$WORKERS/worker-ofs-$SIDE/cas" --log="$LOG/requests.jsonl" > "$LOG/fake.out" 2>&1 &
+FAKE=$!
+for _ in $(seq 1 50); do grep -q listening "$LOG/fake.out" 2>/dev/null && break; sleep 0.2; done
+bz() { "$BIN" --output_user_root="$UR" --max_idle_secs=60 --nohome_rc --nosystem_rc "$@"; }
+flags=(--jobs=4 --repository_cache="$CACHE/repo-cache" --color=no --curses=no
+       --remote_cache="grpc://127.0.0.1:$worker_port"
+       --experimental_remote_output_service="grpc://127.0.0.1:$fake_port"
+       --spawn_strategy=local)
+step() { printf '{"step": "%s"}\n' "$1" >> "$LOG/requests.jsonl"; }
+run() {  # run <step> <command> <args>...
+  local name="$1"; shift
+  step "$name"
+  bz "$@" > "$LOG/$name.out" 2>&1
+  echo "$name $?" >> "$LOG/exit"
+}
+run absolute build "${flags[@]}" //:b
+flags+=(--experimental_remote_output_service_output_path_prefix="$STATE")
+run build build "${flags[@]}" //:b
+run nothing build "${flags[@]}" //:b
+printf 'world\n' >> src.txt
+run edit build "${flags[@]}" //:b
+run fail build "${flags[@]}" //:fail
+step interrupt
+# A non-interactive shell starts background commands with SIGINT ignored; the client gets the
+# default disposition back, as from a terminal.
+python3 -c 'import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execv(sys.argv[1], sys.argv[1:])' \
+  "$BIN" --output_user_root="$UR" --max_idle_secs=60 --nohome_rc --nosystem_rc \
+  build "${flags[@]}" //:slow > "$LOG/interrupt.out" 2>&1 &
+CLIENT=$!
+marks=$(grep -c '"step"' "$LOG/requests.jsonl")
+for _ in $(seq 1 600); do
+  # The StartBuild after the interrupt step's marker.
+  if awk -v m="$marks" '/"step"/{n++} n==m && /"StartBuild"/{f=1} END{exit !f}' "$LOG/requests.jsonl"; then break; fi
+  sleep 0.2
+done
+sleep 10
+kill -INT "$CLIENT"
+wait "$CLIENT"; echo "interrupt $?" >> "$LOG/exit"
+run clean clean "${flags[@]}"
+run cached build "${flags[@]}" //:b
+bz shutdown > /dev/null 2>&1
+kill "$FAKE" 2>/dev/null; wait "$FAKE" 2>/dev/null
+BLAZE_REMOTE_WORK="$WORKERS" "$HERE/worker" stop "ofs-$SIDE" > /dev/null 2>&1
+cat "$LOG/exit"

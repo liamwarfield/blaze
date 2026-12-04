@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# Byte-level comparison of what a build stores in a remote cache: the ActionResult of each
+# action, and (with remote execution) its Action, Command and input root Directory messages.
+#
+# usage: scripts/remote/ac-compare run <oracle|BINARY> <side-name>
+#        scripts/remote/ac-compare compare <side-a> <side-b>
+#        scripts/remote/ac-compare help
+#
+# `run` builds, in one workspace, a genrule with two outputs (//:two), a C++ compile and link
+# (//:lib, a cc_library, and //:bin), a genrule that reads another's output (//:after), and runs
+# a test (//:t, an sh_test), twice against a fresh Bazel remote worker (scripts/remote/worker):
+#   cache  --remote_cache=grpc://127.0.0.1:<port>  (the actions run locally, their results are
+#          uploaded: UpdateActionResult and the output blobs)
+#   exec   --remote_executor=grpc://127.0.0.1:<port>  (every input, the Action and the Command
+#          are uploaded, the worker stores the results)
+# and copies the worker's store (`cas/ac/`, `cas/cas/`) of each mode to
+#   $AC_COMPARE_BASE/<side-name>/store-<mode>/   (default ~/.cache/blaze/work/remote-9/ac-compare),
+# which must not exist yet (the script deletes nothing there).
+# The output base is expunged between the modes; the output root is left for the caller to
+# delete (its path is printed).
+#
+# `compare` decodes both sides' stores with protoc (the REAPI protos vendored in
+# crates/blaze_protos/proto) and prints, per mode, the action results by AC key: keys on one side
+# only, and for each key on both, the decoded ActionResult side by side where it differs (the
+# execution metadata's timestamps and worker are listed apart: they differ between any two
+# runs). For `exec` it also follows each Action of an AC key to its Command and input root
+# Directory tree and compares those blobs byte for byte.
+#
+# Runs under systemd-run --user --collect --wait -p MemoryMax=6G -p MemorySwapMax=0; Blaze with
+# BLAZE_SERVER_MODE=daemon; startup --max_idle_secs=60; --jobs=4.
+set -uo pipefail
+if [[ $# -lt 1 || "$1" == "help" ]]; then
+  sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'
+  [[ "${1:-}" == "help" ]] && exit 0
+  exit 2
+fi
+CACHE="$HOME/.cache/blaze"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+REPO="$(cd "$HERE/../.." && pwd)"
+ROOT="${AC_COMPARE_BASE:-$CACHE/work/remote-9/ac-compare}"
+cmd="$1"; shift
+if [[ "$cmd" == compare ]]; then
+  exec python3 "$HERE/ac-compare.py" "$REPO/crates/blaze_protos/proto" "$ROOT/$1" "$ROOT/$2"
+fi
+[[ "$cmd" == run ]] || { echo "unknown command $cmd" >&2; exit 2; }
+ORIG="$1"
+if [[ "$1" == "oracle" ]]; then BIN="$CACHE/oracle/bazel-9.3.2-linux-x86_64"; else BIN="$(realpath "$1")"; fi
+SIDE="$2"
+BASE="$ROOT/$SIDE"
+if [[ "${AC_COMPARE_IN_UNIT:-}" != "1" ]]; then
+  mkdir -p "$BASE"
+  exec systemd-run --user --collect --wait --quiet --pipe -p MemoryMax=6G -p MemorySwapMax=0 \
+    --setenv=HOME="$HOME" --setenv=PATH=/usr/bin:/bin --setenv=AC_COMPARE_IN_UNIT=1 \
+    --setenv=BLAZE_SERVER_MODE=daemon --setenv=AC_COMPARE_BASE="$ROOT" \
+    "$(realpath "$0")" run "$ORIG" "$SIDE"
+fi
+WS="$BASE/ws"; UR="$BASE/ur"; LOG="$BASE/log"; WORKERS="$ROOT/workers"
+for mode in cache exec; do
+  if [[ -e "$BASE/store-$mode" ]]; then
+    echo "$BASE/store-$mode exists: delete it by its full path first"; exit 2
+  fi
+done
+mkdir -p "$WS" "$UR" "$LOG"
+cd "$WS"
+LOCKFILE="$HOME/.cache/blaze/src/bazel-9.3.2/src/test/tools/bzlmod/MODULE.bazel.lock"
+shell_version=$(sed -n "s|.*modules/rules_shell/\([^/]*\)/source\.json.*|\1|p" "$LOCKFILE" | head -1)
+cc_version=$(sed -n "s|.*modules/rules_cc/\([^/]*\)/source\.json.*|\1|p" "$LOCKFILE" | head -1)
+printf 'module(name = "test")\nbazel_dep(name = "rules_shell", version = "%s")\nbazel_dep(name = "rules_cc", version = "%s")\n' "$shell_version" "$cc_version" > MODULE.bazel
+install -m 0644 "$LOCKFILE" MODULE.bazel.lock
+cat > BUILD <<'B'
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+genrule(name = "two", srcs = ["in.txt"], outs = ["one.out", "two.out"],
+        cmd = "cat $< > $(location one.out) && cat $< $< > $(location two.out)")
+genrule(name = "after", srcs = [":two"], outs = ["after.txt"], cmd = "wc -c $(SRCS) > $@")
+cc_library(name = "lib", srcs = ["lib.cc"], hdrs = ["lib.h"])
+cc_binary(name = "bin", srcs = ["main.cc"], deps = [":lib"])
+sh_test(name = "t", srcs = ["t.sh"], data = [":two"])
+B
+echo input > in.txt
+printf 'int answer();\n' > lib.h
+printf '#include "lib.h"\nint answer() { return 42; }\n' > lib.cc
+printf '#include "lib.h"\nint main() { return answer() == 42 ? 0 : 1; }\n' > main.cc
+printf '#!/bin/sh\necho test-ran\n' > t.sh; chmod +x t.sh
+bz() { "$BIN" --output_user_root="$UR" --max_idle_secs=60 "$@"; }
+for mode in cache exec; do
+  port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+  BLAZE_REMOTE_WORK="$WORKERS" "$HERE/worker" start "ac-$SIDE" "$port" > "$LOG/worker-$mode.out" 2>&1 || {
+    echo "worker did not start"; cat "$LOG/worker-$mode.out"; exit 1; }
+  flag="--remote_cache=grpc://127.0.0.1:$port"
+  [[ "$mode" == exec ]] && flag="--remote_executor=grpc://127.0.0.1:$port"
+  bz build --jobs=4 "$flag" //:two //:after //:lib //:bin > "$LOG/build-$mode.out" 2>&1
+  b=$?
+  bz test --jobs=4 "$flag" //:t > "$LOG/test-$mode.out" 2>&1
+  t=$?
+  echo "$mode: build exit $b, test exit $t"
+  grep -hE "^(ERROR|WARNING)|processes" "$LOG/build-$mode.out" "$LOG/test-$mode.out" | head -6
+  cp -r "$WORKERS/worker-ac-$SIDE/cas" "$BASE/store-$mode"
+  BLAZE_REMOTE_WORK="$WORKERS" "$HERE/worker" stop "ac-$SIDE" > /dev/null 2>&1
+  bz clean --expunge > /dev/null 2>&1
+done
+bz shutdown > /dev/null 2>&1
+echo "output root left for deletion by its full path: $UR"

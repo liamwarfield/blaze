@@ -2,8 +2,7 @@
 
 Implementer: exec-6. Tree: HEAD 2afb6ae9 with the working tree of 2026-12-04 (uncommitted;
 root commits). Binaries: `~/.cache/blaze/work/exec-6/sg/bin9` (blaze_skyframe test binary),
-`~/.cache/blaze/work/exec-6/bin/blaze-r51` (Blaze, built before the last refinement of R5-1
-below; numbers re-measured where noted).
+`~/.cache/blaze/work/exec-6/bin/blaze-r51b` (Blaze, sha256 e1233ad47b6606e9...).
 
 ## R5-2 (S1): the debug print
 
@@ -38,18 +37,18 @@ Fix (`crates/blaze_skyframe/src/evaluator.rs`, inside the present gate, no timed
   activity lock; the request is counted as running from that moment. Lock order: activity, root
   queue, root workers' count (nothing takes the count's lock and then the activity's).
 
-Measurements with the reviewer's sequences (`r5/probe.py`, a copy of `review-i3-5/probe.py` with
-my binary, `--jobs=8`; `blaze-r51`):
+Measurements with the reviewer's sequences (`~/.cache/blaze/work/exec-6/r5/probe.py`, a copy of
+`review-i3-5/probe.py` with my binary, `--jobs=8`; `blaze-r51b`; results in `r5/res/`):
 
 | Top-level targets | 2a0c6b0 | now | oracle |
 | --- | --- | --- | --- |
-| 1, 2, 4, 10 | 3.4 s | 3.3 to 3.4 s | 3.2 s |
-| 60 | 24.5 s | 3.5 s, 42 threads | |
-| 120 | 24.5 to 24.8 s, 146 threads | 3.6 s, 42 threads | 3.6 s |
-| 30 at overlap 0 | 24.5 s | 3.4 s, 66 threads | |
+| 1, 2, 4, 10 | 3.4 s | 3.4 to 3.5 s, 35 to 41 threads | 3.2 s |
+| 60 | 24.5 s | 3.5 s, 41 threads | |
+| 120 | 24.5 to 24.8 s, 146 threads | 3.6 s, 46 threads | 3.6 s |
+| 30 at overlap 0 | 24.5 s | 3.4 s, 63 threads (fixed only below the thread cap: about 56 or more targets at overlap 0 still run the shared actions one at a time, round 6, R6-1) | |
 
-(30 at the default overlap took 12.5 s as the first build of the sequence's server: package
-loading included; the 1-target first build of `par` takes 8.4 s.)
+(The first build of each sequence's server, 11.7 to 13.4 s, includes package loading; 30 targets
+at the default overlap are measured only as such a first build in `par30`.)
 
 Tests:
 
@@ -59,13 +58,27 @@ Tests:
   time). Negative control: against 2a0c6b0's blaze_skyframe (out of tree) it fails with "30
   threads ran the roots" and the leaves never meet.
 - `blaze_buildtool_testing/tests/skymeld_parallelism_test.rs` (timing): the reviewer's workspace;
-  1, 30 and 120 targets at the default overlap and 1 and 30 at overlap 0 must each stay under
-  three times the one-target time. Passes (2 of 2).
+  1, 30 and 120 targets at the default overlap and 1 and 30 at overlap 0. In this in-process
+  fixture every build after `clean` costs about 11 s (about 8 s of loading again after `clean`,
+  beside the 3 s of the sleeps), so three times the one-target time would not catch the
+  regression; the bound is additive instead: N targets take less than the one-target time plus
+  12 s (running the 24 sleeps one at a time adds at least 21 s). Passes (2 of 2); measured
+  11.3 to 11.5 s for 1, 30 and 120 targets.
 - The deadlock check: the whole blaze_skyframe test binary 100 times on two cores
   (`taskset -c 0,1`) and 100 times at the default parallelism, with
   `--skip state_machine_test`: that module fails at the time of the runs because of the
   incremental thread's restart-model work in progress (`state.rs`, 01:04; "Evaluation of SkyKey
-  failed and no dependencies were requested"), independent of the gate. Results: see the end.
+  failed and no dependencies were requested"), independent of the gate. Result: 200 of 200
+  clean (`bin9`: 100 of 100 on two cores, 100 of 100 at the default parallelism; 484 passed,
+  0 failed, 133 ignored each). On the way, a first version of the rule ("request when the
+  running count reaches 0") failed the count test under load on two cores (5 threads ran the
+  roots): a batch helper's end left the count at 0 while its joiner was parked with its
+  condition met; the rule now also requires that no parked thread's condition is met.
+
+Commit: checkpoint 55 (8a38014, code e171f9d) carries this fix: `stall_gate.rs`,
+`stall_gate_test.rs` and `in_memory_graph.rs` are identical to the tree measured here; the
+`evaluator.rs` difference is another thread's interrupt change. The timing test's last change
+(`--local_resources=cpu=8` and the additive bound) is newer than the checkpoint.
 
 ## R5-3 (S2): threads above the cap
 

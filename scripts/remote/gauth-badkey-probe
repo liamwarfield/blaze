@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+# Bad --google_credentials files: the error each gives, on the oracle or on a Blaze binary.
+#
+# usage: scripts/remote/gauth-badkey-probe <oracle|BINARY> <side-name> [CASE...]
+#        scripts/remote/gauth-badkey-probe help
+#
+# Each case writes a key file with the content below and runs one build of //:foo with
+# --google_credentials=<file> and --remote_cache=http://127.0.0.1:<closed port> (the credentials
+# fail before any connection). Printed per case: the exit code and the ERROR lines (with the
+# `See https://...` line Gson's messages continue on). Nothing
+# leaves the machine. Cases (all when none is given):
+#   array [1]          number 1           string "x"        null null       true true
+#   empty-array []     empty (no bytes)   open {            garbage nonsense
+#   trailing {"type":"service_account",}  unquoted {type: 1}
+#   unterminated {"type":"x                bad-escape {"type":"\q"}
+#   two-values {} {}   comment // c<newline>{}              single-quote {'type':'x'}
+#   no-type {"a":1}    type-number {"type":1}               type-unknown {"type":"x"}
+#   eof-after-name {"type":     eof-in-array {"a":[         unclosed {"type":"x"
+#   type-true {"type":true}     type-array {"type":[]}      type-object {"type":{}}
+#   type-null {"type":null}     upper-null {"type":NULL}    big-exponent {"a":1e9999999999}
+#   bad-unicode {"type":"\uZZZZ"}  short-unicode {"type":"\u00   leading-zero {"a":01}
+#   bom <U+FEFF>{"type":"x"}    lines {<nl>  "type": "x",<nl>}   tab-in-string {"type":"a<tab>b"}
+#   bad-utf8 {"type":"<0xff>"}  nested-eof {"a":{             semicolon {"a":1;"b":2}
+#   external-no-source {"type":"external_account"}    sa-email-number (a service_account
+#   file whose client_email is 1)
+#   adc-array, adc-garbage: [1] and nonsense through GOOGLE_APPLICATION_CREDENTIALS and
+#   --google_default_credentials instead of --google_credentials
+# One workspace and output root per side under $GAUTH_BADKEY_BASE/<side-name>
+# (default ~/.cache/blaze/work/remote-9/gauth-badkey); the server (startup --max_idle_secs=60)
+# is shut down at the end and the output root left for the caller to delete. Runs under
+# systemd-run --user --collect --wait -p MemoryMax=6G -p MemorySwapMax=0; Blaze with
+# BLAZE_SERVER_MODE=daemon.
+set -uo pipefail
+if [[ $# -lt 2 || "$1" == "help" ]]; then
+  sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'
+  [[ "${1:-}" == "help" ]] && exit 0
+  exit 2
+fi
+CACHE="$HOME/.cache/blaze"
+ORIG="$1"
+if [[ "$1" == "oracle" ]]; then BIN="$CACHE/oracle/bazel-9.3.2-linux-x86_64"; else BIN="$(realpath "$1")"; fi
+SIDE="$2"; shift 2
+ROOT="${GAUTH_BADKEY_BASE:-$CACHE/work/remote-9/gauth-badkey}"
+BASE="$ROOT/$SIDE"
+if [[ "${GAUTH_BADKEY_IN_UNIT:-}" != "1" ]]; then
+  mkdir -p "$BASE"
+  exec systemd-run --user --collect --wait --quiet --pipe -p MemoryMax=6G -p MemorySwapMax=0 \
+    --setenv=HOME="$HOME" --setenv=PATH=/usr/bin:/bin --setenv=GAUTH_BADKEY_IN_UNIT=1 \
+    --setenv=GAUTH_BADKEY_BASE="$ROOT" "$(realpath "$0")" "$ORIG" "$SIDE" "$@"
+fi
+WS="$BASE/ws"; UR="$BASE/ur"; EMPTY_HOME="$BASE/home"
+mkdir -p "$WS" "$UR" "$EMPTY_HOME"
+cd "$WS"
+printf 'genrule(name = "foo", outs = ["foo.txt"], cmd = "echo -n foo > $@")\n' > BUILD
+: > MODULE.bazel
+port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+content() {
+  case "$1" in
+    array) printf '[1]' ;;
+    number) printf '1' ;;
+    string) printf '"x"' ;;
+    null) printf 'null' ;;
+    true) printf 'true' ;;
+    empty-array) printf '[]' ;;
+    empty) : ;;
+    open) printf '{' ;;
+    garbage) printf 'nonsense' ;;
+    trailing) printf '{"type":"service_account",}' ;;
+    unquoted) printf '{type: 1}' ;;
+    unterminated) printf '{"type":"x' ;;
+    bad-escape) printf '{"type":"\\q"}' ;;
+    two-values) printf '{} {}' ;;
+    comment) printf '// c\n{}' ;;
+    single-quote) printf "{'type':'x'}" ;;
+    no-type) printf '{"a":1}' ;;
+    type-number) printf '{"type":1}' ;;
+    type-unknown) printf '{"type":"x"}' ;;
+    eof-after-name) printf '{"type":' ;;
+    eof-in-array) printf '{"a":[' ;;
+    unclosed) printf '{"type":"x"' ;;
+    type-true) printf '{"type":true}' ;;
+    type-array) printf '{"type":[]}' ;;
+    type-object) printf '{"type":{}}' ;;
+    type-null) printf '{"type":null}' ;;
+    upper-null) printf '{"type":NULL}' ;;
+    big-exponent) printf '{"a":1e9999999999}' ;;
+    bad-unicode) printf '{"type":"\\uZZZZ"}' ;;
+    short-unicode) printf '{"type":"\\u00' ;;
+    leading-zero) printf '{"a":01}' ;;
+    bom) printf '\xef\xbb\xbf{"type":"x"}' ;;
+    lines) printf '{\n  "type": "x",\n}' ;;
+    tab-in-string) printf '{"type":"a\tb"}' ;;
+    bad-utf8) printf '{"type":"\xff"}' ;;
+    nested-eof) printf '{"a":{' ;;
+    semicolon) printf '{"a":1;"b":2}' ;;
+    external-no-source) printf '{"type":"external_account"}' ;;
+    sa-email-number) printf '{"type":"service_account","client_id":"1","client_email":1,"private_key":"x","private_key_id":"k"}' ;;
+    adc-array) printf '[1]' ;;
+    adc-garbage) printf 'nonsense' ;;
+    *) return 1 ;;
+  esac
+}
+cases=("$@")
+if [[ ${#cases[@]} -eq 0 ]]; then
+  cases=(array number string null true empty-array empty open garbage trailing unquoted
+         unterminated bad-escape two-values comment single-quote no-type type-number type-unknown
+         eof-after-name eof-in-array unclosed type-true type-array type-object type-null upper-null
+         big-exponent bad-unicode short-unicode leading-zero bom lines tab-in-string bad-utf8
+         nested-eof semicolon external-no-source sa-email-number adc-array adc-garbage)
+fi
+bz() { env HOME="$EMPTY_HOME" BLAZE_SERVER_MODE=daemon "$BIN" --output_user_root="$UR" --max_idle_secs=60 "$@"; }
+for case in "${cases[@]}"; do
+  if ! content "$case" > "$BASE/key.json"; then
+    echo "== $case: unknown case"
+    continue
+  fi
+  if [[ "$case" == adc-* ]]; then
+    # The library reads the server's environment: a server started for this case.
+    bz shutdown > /dev/null 2>&1
+    GOOGLE_APPLICATION_CREDENTIALS="$BASE/key.json" bz build --jobs=4 --google_default_credentials \
+      --remote_cache="http://127.0.0.1:$port" //:foo > "$BASE/$case.out" 2>&1
+    code=$?
+    bz shutdown > /dev/null 2>&1
+  else
+    bz build --jobs=4 --google_credentials="$BASE/key.json" --remote_cache="http://127.0.0.1:$port" \
+      //:foo > "$BASE/$case.out" 2>&1
+    code=$?
+  fi
+  echo "== $case: exit $code"
+  grep -E "^(ERROR|See https)" "$BASE/$case.out" | sed "s|$BASE|<base>|g; s|127.0.0.1:$port|127.0.0.1:<closed>|g" | cat -A | sed 's/\$$//' | head -4
+done
+bz shutdown > /dev/null 2>&1
+echo "output root left for deletion by its full path: $UR"

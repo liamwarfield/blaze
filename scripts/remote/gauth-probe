@@ -1,0 +1,397 @@
+#!/usr/bin/env bash
+# Google auth probe: --google_credentials (a service-account key) and --google_default_credentials
+# against a fake token endpoint and a logging HTTP cache, all on 127.0.0.1. No real credentials
+# are used and no request leaves the machine: the key is generated for the run (openssl), its
+# token_uri points at scripts/remote/fake-token-server.py, and for ADC HOME is an empty directory
+# and GCE_METADATA_HOST a closed local port.
+#
+# usage: scripts/remote/gauth-probe <oracle|BINARY> <side-name> <case>...
+#        scripts/remote/gauth-probe help
+#
+# Cases (each builds //:foo, a genrule, with --remote_cache=http://127.0.0.1:<port>, then
+# cleans and builds again, so that the second build reads the cache):
+#   sa          --google_credentials=<key.json>; the token endpoint gives tokens valid 3600 s.
+#   sa-stale    the same with tokens valid 200 s: within google-auth's refresh margin (3 min
+#               45 s) but not its expiration margin (3 min), so the token is refreshed in the
+#               background while it is used.
+#   sa-expired  the same with tokens valid 170 s: within the expiration margin, so every
+#               request for metadata refreshes first.
+#   adc         --google_default_credentials with GOOGLE_APPLICATION_CREDENTIALS=<key.json> in
+#               the server's environment.
+#   adc-missing --google_default_credentials with no credentials anywhere.
+#   quota       sa, with "quota_project_id": "probe-quota" in the key file.
+#   quota-env   adc, with GOOGLE_CLOUD_QUOTA_PROJECT=env-quota in the server's environment.
+#   gce         --google_default_credentials with GCE_METADATA_HOST pointing at
+#               scripts/remote/fake-metadata-server.py (metadata mode).
+#   cloudshell  --google_default_credentials with DEVSHELL_CLIENT_PORT pointing at
+#               scripts/remote/fake-metadata-server.py (cloudshell mode).
+#   sa-badkey   --google_credentials with a key file whose private_key is not a key.
+#   sa-noscope  sa with --google_auth_scopes= (no scopes): the library signs its own JWT
+#               (audience scheme://host/ of the request) and sends no token request.
+#   sa-universe sa with "universe_domain": "example.com" in the key: a self-signed JWT with the
+#               scopes as its claim, no token request.
+#   sa-noscope-grpc, sa-universe-grpc  the same against a gRPC cache over TLS:
+#               blaze-remote-fake-caps (GAUTH_PROBE_FAKE_CAPS, default target/debug/) with a
+#               certificate for localhost from a CA made for the run (--tls_certificate), which
+#               logs each call's authorization header; it answers the capabilities of a cache
+#               and every other call with UNIMPLEMENTED.
+#   impersonated --google_credentials with an impersonated_service_account file: the sa key as
+#               its source_credentials, "quota_project_id": "imp-quota", and its
+#               service_account_impersonation_url on the fake token endpoint
+#               (.../serviceAccounts/target@probe-project.iam.gserviceaccount.com:generateAccessToken).
+#   external    oracle only: --google_credentials with an external_account file: a text
+#               subject-token file (its content ends with a newline), "quota_project_id":
+#               "ext-quota"; token_url (https, as the library requires) on the fake token endpoint,
+#               served over TLS with a certificate for localhost from a CA made for the run, which
+#               only the oracle's JVM trusts (-Djavax.net.ssl.trustStore). Blaze trusts only the
+#               webpki roots: its side is the unit test of the same requests.
+#   external-imp oracle only: external, with a JSON subject-token file
+#               (format {"type": "json", "subject_token_field_name": "id_token"}), a
+#               service_account_impersonation_url on the fake endpoint and
+#               "service_account_impersonation": {"token_lifetime_seconds": 1200}.
+#   external-url oracle only: external, with a url credential source on the fake endpoint (https) and
+#               "headers": {"Metadata": "True"}.
+#   external-url-hdr oracle only: external-url with headers of every JSON type and some names
+#               HttpHeaders declares or HttpURLConnection restricts (see the case below); the
+#               request is the token endpoint's log.
+#   external-url-iae / external-url-warn / external-url-uaempty  external-url with a header that
+#               HttpHeaders refuses before any connection ("Accept-Encoding": 5; "Warning": "w";
+#               "User-Agent": []). Runs on Blaze too.
+#   external-file-cce  external with a JSON subject-token file whose token field is a number
+#               (subject_token_field_name "id_token", {"id_token": 1}). Runs on Blaze too.
+#   gdch        --google_credentials with a gdch_service_account file (the sa key, format_version
+#               "1", token_uri on the fake endpoint): Bazel never gives these credentials an
+#               audience, so the library fails when it needs a token.
+#   external-aws   oracle only: external, with an AWS credential source (environment_id aws1),
+#               the region and the security credentials in the server's environment
+#               (AWS_REGION, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN; made up
+#               for the run). The signed GetCallerIdentity request is only signed, never sent.
+#   external-aws-imds  external, AWS, no AWS variables: region and credentials from
+#               scripts/remote/fake-metadata-server.py (aws mode) with an IMDSv2 session token.
+#               Runs on Blaze too: its metadata requests are compared (its STS request fails,
+#               the token URL being https on a CA it does not trust).
+#   external-exec  external, with an executable credential source: $BASE/exec.sh (made for the
+#               run) logs its arguments and GOOGLE_EXTERNAL_ACCOUNT_* variables and answers a
+#               token valid for an hour, writing it to the output file too, so the second command
+#               reads the file; GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES=1 in the server's
+#               environment. Runs on Blaze too: the executable runs before the STS request.
+#   external-exec-fail  the same, the executable answering success false (code 401).
+#   external-user  --google_credentials with an external_account_authorized_user file whose
+#               token_url is the fake token endpoint over plain HTTP (the library does not
+#               require https for this type), "quota_project_id": "eau-quota".
+#   user        oracle only: --google_credentials with an authorized_user file. Its token server
+#               is fixed (https://oauth2.googleapis.com/token), so the oracle's JVM is pointed at
+#               scripts/remote/fake-google-token-proxy.py (-Dhttps.proxyHost/Port) and trusts a CA
+#               made for the run (-Djavax.net.ssl.trustStore); the proxy logs the token request.
+#               Blaze has no such switch: its side is the unit test of the same request
+#               (google_credentials.rs), which this case's log is compared with.
+# For each case: the build's exit code and ERROR/WARNING/FATAL lines (and a crash's exception
+# line), the token endpoint's log (the
+# requests as sent: headers, form fields, the JWT's header and payload), the fake metadata or
+# Cloud Shell server's log, and the cache's log (each request's Authorization and
+# x-goog-user-project).
+# One workspace, output root and log directory per side:
+#   $GAUTH_PROBE_BASE/<side-name>/{ws,ur,log} (default ~/.cache/blaze/work/remote-9/gauth-probe)
+# The output base is expunged after each case and the server shut down; the output root is left
+# for the caller to delete. Runs under systemd-run --user --collect --wait -p MemoryMax=6G
+# -p MemorySwapMax=0; Blaze with BLAZE_SERVER_MODE=daemon; startup --max_idle_secs=60; --jobs=4.
+set -uo pipefail
+if [[ $# -lt 3 || "$1" == "help" ]]; then
+  sed -n '2,96p' "$0" | sed 's/^# \{0,1\}//'
+  [[ "${1:-}" == "help" ]] && exit 0
+  exit 2
+fi
+CACHE="$HOME/.cache/blaze"
+ORIG="$1"
+if [[ "$1" == "oracle" ]]; then BIN="$CACHE/oracle/bazel-9.3.2-linux-x86_64"; else BIN="$(realpath "$1")"; fi
+SIDE="$2"; shift 2
+ROOT="${GAUTH_PROBE_BASE:-$CACHE/work/remote-9/gauth-probe}"
+BASE="$ROOT/$SIDE"; HERE="$(cd "$(dirname "$0")" && pwd)"
+if [[ "${GAUTH_PROBE_IN_UNIT:-}" != "1" ]]; then
+  mkdir -p "$BASE"
+  exec systemd-run --user --collect --wait --quiet --pipe -p MemoryMax=6G -p MemorySwapMax=0 \
+    --setenv=HOME="$HOME" --setenv=PATH=/usr/bin:/bin --setenv=GAUTH_PROBE_IN_UNIT=1 \
+    --setenv=GAUTH_PROBE_BASE="$ROOT" "$(realpath "$0")" "$ORIG" "$SIDE" "$@"
+fi
+WS="$BASE/ws"; UR="$BASE/ur"; LOG="$BASE/log"; EMPTY_HOME="$BASE/home"
+mkdir -p "$WS" "$UR" "$LOG" "$EMPTY_HOME"
+cd "$WS"
+LOCKFILE="$HOME/.cache/blaze/src/bazel-9.3.2/src/test/tools/bzlmod/MODULE.bazel.lock"
+version=$(sed -n "s|.*modules/rules_shell/\([^/]*\)/source\.json.*|\1|p" "$LOCKFILE" | head -1)
+printf 'module(name = "test")\nbazel_dep(name = "rules_shell", version = "%s")\n' "$version" > MODULE.bazel
+install -m 0644 "$LOCKFILE" MODULE.bazel.lock
+printf 'genrule(name = "foo", outs = ["foo.txt"], cmd = "echo -n foo > $@")\n' > BUILD
+free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
+REAL_HOME="$HOME"
+keytool="$HOME/.cache/blaze/oracle-out/ur/install/58cf1ecbff441bac762b0050d6da21e9/embedded_tools/jdk/bin/keytool"
+# make_cert NAME CN SAN: a throwaway CA ($BASE/ca.pem), a certificate $BASE/NAME.pem (key
+# $BASE/NAME.key) for CN with subjectAltName SAN signed by it, and a JKS trust store holding the CA
+# ($trust), for the oracle's JVM only.
+make_cert() {
+  openssl req -x509 -newkey rsa:2048 -nodes -keyout "$BASE/ca.key" -out "$BASE/ca.pem" \
+    -days 2 -subj "/CN=gauth-probe CA" 2>/dev/null
+  openssl req -newkey rsa:2048 -nodes -keyout "$BASE/$1.key" -out "$BASE/$1.csr" \
+    -subj "/CN=$2" 2>/dev/null
+  printf 'subjectAltName=%s\n' "$3" > "$BASE/$1.ext"
+  openssl x509 -req -in "$BASE/$1.csr" -CA "$BASE/ca.pem" -CAkey "$BASE/ca.key" \
+    -CAcreateserial -out "$BASE/$1.pem" -days 2 -extfile "$BASE/$1.ext" 2>/dev/null
+  # The JDK's own trust store plus the CA, so the oracle still trusts what it trusted.
+  trust="$BASE/trust-$(date +%s%N).jks"
+  install -m 0600 "$(dirname "$keytool")/../lib/security/cacerts" "$trust"
+  "$keytool" -importcert -noprompt -alias probe-ca -file "$BASE/ca.pem" \
+    -keystore "$trust" -storepass changeit > /dev/null 2>&1
+}
+for case in "$@"; do
+  echo "== $case"
+  if [[ "$case" == user && "$ORIG" != oracle ]]; then
+    echo "user: oracle only (Blaze would reach the real token server); see the unit test"
+    continue
+  fi
+  if [[ "$case" == external* && "$case" != external-user && "$case" != external-aws-imds && "$case" != external-exec* \
+        && "$case" != external-url-iae && "$case" != external-url-warn && "$case" != external-url-uaempty \
+        && "$case" != external-file-cce && "$ORIG" != oracle ]]; then
+    echo "$case: oracle only (Blaze trusts only the webpki roots); see the unit tests"
+    continue
+  fi
+  token_port=$(free_port); cache_port=$(free_port); closed_port=$(free_port)
+  # The servers append to their logs: start each case's empty (the build logs are overwritten).
+  : > "$LOG/$case.token.log"
+  expires=3600; [[ "$case" == sa-stale ]] && expires=200; [[ "$case" == sa-expired ]] && expires=170
+  tls_args=()
+  if [[ "$case" == external* && "$case" != external-user ]]; then
+    make_cert server localhost "DNS:localhost,IP:127.0.0.1"
+    tls_args=("$BASE/server.pem" "$BASE/server.key")
+  fi
+  python3 "$HERE/fake-token-server.py" "$token_port" "$LOG/$case.token.log" "$expires" "${tls_args[@]}" &
+  TOKEN=$!
+  metadata_port=$(free_port)
+  : > "$LOG/$case.metadata.log"
+  METADATA=""
+  if [[ "$case" == gce ]]; then
+    python3 "$HERE/fake-metadata-server.py" metadata "$metadata_port" "$LOG/$case.metadata.log" &
+    METADATA=$!
+  elif [[ "$case" == cloudshell ]]; then
+    python3 "$HERE/fake-metadata-server.py" cloudshell "$metadata_port" "$LOG/$case.metadata.log" &
+    METADATA=$!
+  elif [[ "$case" == external-aws-imds ]]; then
+    python3 "$HERE/fake-metadata-server.py" aws "$metadata_port" "$LOG/$case.metadata.log" &
+    METADATA=$!
+  fi
+  : > "$LOG/$case.cache.log"
+  cache_url="http://127.0.0.1:$cache_port"
+  if [[ "$case" == *-grpc ]]; then
+    make_cert server localhost "DNS:localhost,IP:127.0.0.1"
+    fake_caps="${GAUTH_PROBE_FAKE_CAPS:-$REAL_HOME/.t3/projects/blaze/target/debug/blaze-remote-fake-caps}"
+    "$fake_caps" --port "$cache_port" --code OK --print-header authorization \
+      --tls-cert "$BASE/server.pem" --tls-key "$BASE/server.key" 2> "$LOG/$case.cache.log" &
+    cache_url="grpcs://localhost:$cache_port"
+  else
+    python3 "$REAL_HOME/.t3/projects/blaze/scripts/remote-http/early-answer-server.py" "$cache_port" store "$LOG/$case.cache.log" 2>/dev/null &
+  fi
+  CACHE_SERVER=$!
+  sleep 1
+  # A throwaway key: an RSA key made for this run, never a real account.
+  openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$BASE/key.pem" 2>/dev/null
+  pk=$(python3 -c 'import json,sys; print(json.dumps(open(sys.argv[1]).read()))' "$BASE/key.pem")
+  [[ "$case" == sa-badkey ]] && pk='"not a key"'
+  cat > "$BASE/key.json" <<J
+{
+  "type": "service_account",
+  "project_id": "probe-project",
+  "private_key_id": "0123456789abcdef0123456789abcdef01234567",
+  "private_key": $pk,
+  "client_email": "probe@probe-project.iam.gserviceaccount.com",
+  "client_id": "123456789012345678901",
+  "auth_uri": "http://127.0.0.1:$closed_port/auth",
+  "token_uri": "http://127.0.0.1:$token_port/token",
+  "universe_domain": "$([[ "$case" == sa-universe* ]] && echo example.com || echo googleapis.com)"$([[ "$case" == quota ]] && printf ',\n  "quota_project_id": "probe-quota"')
+}
+J
+  if [[ "$case" == impersonated ]]; then
+    source_key=$(cat "$BASE/key.json")
+    cat > "$BASE/key.json" <<J
+{
+  "type": "impersonated_service_account",
+  "service_account_impersonation_url": "http://127.0.0.1:$token_port/v1/projects/-/serviceAccounts/target@probe-project.iam.gserviceaccount.com:generateAccessToken",
+  "delegates": [],
+  "quota_project_id": "imp-quota",
+  "source_credentials": $source_key
+}
+J
+  fi
+  if [[ "$case" == gdch ]]; then
+    cat > "$BASE/key.json" <<J
+{
+  "type": "gdch_service_account",
+  "format_version": "1",
+  "project": "probe-project",
+  "private_key_id": "0123456789abcdef0123456789abcdef01234567",
+  "private_key": $pk,
+  "name": "probe-identity",
+  "token_uri": "http://127.0.0.1:$token_port/token"
+}
+J
+  elif [[ "$case" == external-user ]]; then
+    cat > "$BASE/key.json" <<J
+{
+  "type": "external_account_authorized_user",
+  "audience": "//iam.googleapis.com/locations/global/workforcePools/probe-pool/providers/probe-provider",
+  "refresh_token": "probe-refresh-token",
+  "token_url": "http://127.0.0.1:$token_port/v1/oauthtoken",
+  "token_info_url": "http://127.0.0.1:$token_port/v1/introspect",
+  "client_id": "probe-client",
+  "client_secret": "probe-secret",
+  "quota_project_id": "eau-quota"
+}
+J
+  elif [[ "$case" == external* ]]; then
+    printf 'probe-subject-token\n' > "$BASE/subject-token.txt"
+    printf '{"id_token": "probe-json-subject-token", "other": 1}' > "$BASE/subject-token.json"
+    source='"file": "'"$BASE"'/subject-token.txt"'
+    extra=''
+    if [[ "$case" == external-imp ]]; then
+      source='"file": "'"$BASE"'/subject-token.json", "format": {"type": "json", "subject_token_field_name": "id_token"}'
+      extra=',
+  "service_account_impersonation_url": "https://localhost:'"$token_port"'/v1/projects/-/serviceAccounts/target@probe-project.iam.gserviceaccount.com:generateAccessToken",
+  "service_account_impersonation": {"token_lifetime_seconds": 1200}'
+    elif [[ "$case" == external-url ]]; then
+      source='"url": "https://localhost:'"$token_port"'/subject", "headers": {"Metadata": "True"}'
+    elif [[ "$case" == external-url-hdr ]]; then
+      source='"url": "https://localhost:'"$token_port"'/subject", "headers": {"Metadata": "True", "X-Num": 1.50, "X-Exp": 1e-7, "X-Big": 12e2, "X-Arr": ["a", 2, true, null], "X-Obj": {"k": 1e3, "j": [1]}, "X-Null": null, "Accept": "text/plain", "Host": "evil", "Connection": "close", "Sec-Probe": "s", "User-Agent": "probe-ua", "If-Match": ["m1", "m2"], "x-bool": false}'
+    elif [[ "$case" == external-url-iae ]]; then
+      source='"url": "https://localhost:'"$token_port"'/subject", "headers": {"Accept-Encoding": 5}'
+    elif [[ "$case" == external-url-warn ]]; then
+      source='"url": "https://localhost:'"$token_port"'/subject", "headers": {"Warning": "w"}'
+    elif [[ "$case" == external-url-uaempty ]]; then
+      source='"url": "https://localhost:'"$token_port"'/subject", "headers": {"User-Agent": []}'
+    elif [[ "$case" == external-file-cce ]]; then
+      printf '{"id_token": 1}' > "$BASE/subject-token-num.json"
+      source='"file": "'"$BASE"'/subject-token-num.json", "format": {"type": "json", "subject_token_field_name": "id_token"}'
+    elif [[ "$case" == external-exec* ]]; then
+      : > "$LOG/$case.exec.log"
+      # An empty output file holds no cached response (the library reads it only when not empty).
+      : > "$BASE/exec-out.json"
+      answer='{"version":1,"success":true,"token_type":"urn:ietf:params:oauth:token-type:jwt","id_token":"exec-subject-token","expiration_time":EXP}'
+      [[ "$case" == external-exec-fail ]] && answer='{"version":1,"success":false,"code":"401","message":"probe failure"}'
+      cat > "$BASE/exec.sh" <<X
+#!/bin/bash
+{ echo "run args: \$*"; env | grep '^GOOGLE_EXTERNAL_ACCOUNT_' | sort | sed 's|$BASE|<base>|g'; } >> "$LOG/$case.exec.log"
+out='$answer'
+out=\${out/EXP/\$((\$(date +%s) + 3600))}
+[ -n "\$GOOGLE_EXTERNAL_ACCOUNT_OUTPUT_FILE" ] && printf '%s' "\$out" > "\$GOOGLE_EXTERNAL_ACCOUNT_OUTPUT_FILE"
+printf '%s\n' "\$out"
+X
+      chmod +x "$BASE/exec.sh"
+      source='"executable": {"command": "'"$BASE"'/exec.sh probe-arg", "timeout_millis": 5000, "output_file": "'"$BASE"'/exec-out.json"}'
+    elif [[ "$case" == external-aws* ]]; then
+      md="http://127.0.0.1:$metadata_port"
+      source='"environment_id": "aws1", "region_url": "'"$md"'/latest/meta-data/placement/availability-zone", "url": "'"$md"'/latest/meta-data/iam/security-credentials", "regional_cred_verification_url": "https://sts.{region}.amazonaws.com?Action=GetCallerIdentity&Version=2011-06-15"'
+      [[ "$case" == external-aws-imds ]] && source="$source"', "imdsv2_session_token_url": "'"$md"'/latest/api/token"'
+    fi
+    cat > "$BASE/key.json" <<J
+{
+  "type": "external_account",
+  "audience": "//iam.googleapis.com/projects/123456/locations/global/workloadIdentityPools/probe-pool/providers/probe-provider",
+  "subject_token_type": "$([[ "$case" == external-aws* ]] && echo urn:ietf:params:aws:token-type:aws4_request || echo urn:ietf:params:oauth:token-type:jwt)",
+  "token_url": "https://localhost:$token_port/v1/token",
+  "credential_source": {$source},
+  "quota_project_id": "ext-quota"$extra
+}
+J
+  fi
+  env_args=(env HOME="$EMPTY_HOME" GCE_METADATA_HOST="127.0.0.1:$closed_port" BLAZE_SERVER_MODE=daemon)
+  flags=(--google_credentials="$BASE/key.json")
+  if [[ "$case" == sa-noscope* ]]; then
+    flags+=(--google_auth_scopes=)
+  elif [[ "$case" == *-grpc ]]; then
+    :
+  fi
+  if [[ "$case" == *-grpc ]]; then
+    flags+=(--tls_certificate="$BASE/ca.pem")
+  fi
+  if [[ "$case" == adc ]]; then
+    env_args+=(GOOGLE_APPLICATION_CREDENTIALS="$BASE/key.json"); flags=(--google_default_credentials)
+  elif [[ "$case" == quota-env ]]; then
+    env_args+=(GOOGLE_APPLICATION_CREDENTIALS="$BASE/key.json" GOOGLE_CLOUD_QUOTA_PROJECT=env-quota)
+    flags=(--google_default_credentials)
+  elif [[ "$case" == adc-missing ]]; then
+    flags=(--google_default_credentials)
+  elif [[ "$case" == gce ]]; then
+    env_args=(env HOME="$EMPTY_HOME" GCE_METADATA_HOST="127.0.0.1:$metadata_port" BLAZE_SERVER_MODE=daemon)
+    flags=(--google_default_credentials)
+  elif [[ "$case" == cloudshell ]]; then
+    env_args+=(DEVSHELL_CLIENT_PORT="$metadata_port"); flags=(--google_default_credentials)
+  elif [[ "$case" == external-exec* ]]; then
+    env_args+=(GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES=1)
+  elif [[ "$case" == external-aws ]]; then
+    # Made-up AWS credentials for the run (the signed request is never sent).
+    env_args+=(AWS_REGION=us-east-1 AWS_ACCESS_KEY_ID=AKIDPROBE AWS_SECRET_ACCESS_KEY=probe-aws-secret
+               AWS_SESSION_TOKEN=probe-aws-session)
+  fi
+  startup=()
+  PROXY=""
+  if [[ "$case" == external* && "$case" != external-user && "$ORIG" == oracle ]]; then
+    startup=(--host_jvm_args=-Djavax.net.ssl.trustStore=$trust
+             --host_jvm_args=-Djavax.net.ssl.trustStorePassword=changeit)
+  fi
+  if [[ "$case" == user ]]; then
+    # A throwaway CA and a certificate for oauth2.googleapis.com, trusted only by this JVM.
+    make_cert proxy oauth2.googleapis.com "DNS:oauth2.googleapis.com"
+    proxy_port=$(free_port)
+    : > "$LOG/$case.proxy.log"
+    python3 "$HERE/fake-google-token-proxy.py" "$proxy_port" "$BASE/proxy.pem" "$BASE/proxy.key" "$LOG/$case.proxy.log" &
+    PROXY=$!
+    sleep 1
+    cat > "$BASE/key.json" <<J
+{
+  "type": "authorized_user",
+  "client_id": "probe-client.apps.googleusercontent.com",
+  "client_secret": "probe-secret",
+  "refresh_token": "probe-refresh-token"
+}
+J
+    startup=(--host_jvm_args=-Dhttps.proxyHost=127.0.0.1 --host_jvm_args=-Dhttps.proxyPort=$proxy_port
+             --host_jvm_args=-Djavax.net.ssl.trustStore=$trust
+             --host_jvm_args=-Djavax.net.ssl.trustStorePassword=changeit)
+  fi
+  bz() { "${env_args[@]}" "$BIN" --output_user_root="$UR" --max_idle_secs=60 "${startup[@]}" "$@"; }
+  bz build --jobs=4 --repository_cache="$REAL_HOME/.cache/blaze/repo-cache" --remote_cache="$cache_url" "${flags[@]}" //:foo > "$LOG/$case.build1.out" 2>&1
+  code1=$?
+  bz clean > /dev/null 2>&1
+  bz build --jobs=4 --repository_cache="$REAL_HOME/.cache/blaze/repo-cache" --remote_cache="$cache_url" "${flags[@]}" //:foo > "$LOG/$case.build2.out" 2>&1
+  code2=$?
+  echo "exit $code1 $code2"
+  # A runtime exception of the credentials crashes the server: its FATAL line and the
+  # exception's first line (class and message).
+  grep -hE "^(ERROR|WARNING|FATAL)|^(java|com)\.[A-Za-z.]*(Exception|Error)" "$LOG/$case.build1.out" "$LOG/$case.build2.out" \
+    | sed "s|$BASE|<base>|g; s|127.0.0.1:$token_port|127.0.0.1:<token>|g; s|localhost:$token_port|localhost:<token>|g; s|127.0.0.1:$cache_port|127.0.0.1:<cache>|g; s|localhost:$cache_port|localhost:<cache>|g; s|127.0.0.1:$closed_port|127.0.0.1:<closed>|g" | head -6
+  bz shutdown > /dev/null 2>&1
+  kill "$TOKEN" "$CACHE_SERVER" $METADATA $PROXY 2>/dev/null; wait "$TOKEN" "$CACHE_SERVER" $METADATA $PROXY 2>/dev/null
+  echo "-- token endpoint"
+  sed "s|127.0.0.1:$token_port|127.0.0.1:<token>|g; s|localhost:$token_port|localhost:<token>|g; s|$BASE|<base>|g" "$LOG/$case.token.log" 2>/dev/null
+  if [[ -s "$LOG/$case.proxy.log" ]]; then
+    echo "-- token proxy (oauth2.googleapis.com)"
+    cat "$LOG/$case.proxy.log"
+  fi
+  if [[ -s "$LOG/$case.exec.log" ]]; then
+    echo "-- executable"
+    cat "$LOG/$case.exec.log"
+  fi
+  if [[ -s "$LOG/$case.metadata.log" ]]; then
+    echo "-- metadata / cloud shell"
+    sed "s|127.0.0.1:$metadata_port|127.0.0.1:<metadata>|g" "$LOG/$case.metadata.log"
+  fi
+  echo "-- cache"
+  sed 's/ @[0-9.]*ms c[0-9]*//' "$LOG/$case.cache.log" | grep -v "^blaze-remote-fake-caps: serving" \
+    | sed "s|localhost:$cache_port|localhost:<cache>|g" | python3 "$HERE/decode-jwt.py"
+  # A crash is reported in the server's own output (<output base>/server/jvm.out), which the
+  # expunge deletes: its exception lines first.
+  crash=$(cat "$UR"/*/server/jvm.out 2>/dev/null | grep -E "^(Exception in thread|FATAL|(java|com)\.[A-Za-z.]*(Exception|Error)|Caused by)" | sort -u | head -4)
+  if [[ -n "$crash" ]]; then
+    echo "-- crash (server/jvm.out)"
+    echo "$crash" | sed "s|$BASE|<base>|g; s|127.0.0.1:$token_port|127.0.0.1:<token>|g; s|localhost:$token_port|localhost:<token>|g"
+  fi
+  bz clean --expunge > /dev/null 2>&1
+  bz shutdown > /dev/null 2>&1
+done
+echo "output root left for deletion by its full path: $UR"

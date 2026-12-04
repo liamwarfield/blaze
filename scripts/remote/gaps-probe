@@ -1,0 +1,182 @@
+#!/usr/bin/env bash
+# Probes of the remote behaviours of review round 10 (flushOutputs, the generating action of
+# top-level downloads, in-flight Merkle tree deduplication) against the oracle or Blaze.
+#
+# usage: scripts/remote/gaps-probe <oracle|BINARY> <side-name> <case>...
+#        scripts/remote/gaps-probe help
+#
+# Cases (each with a fresh remote worker, scripts/remote/worker, named gaps-<side-name>):
+#   run            `run //:tool` (an executable genrule built remotely) with
+#                  --remote_download_minimal: exit code, the tool's output, ERROR lines.
+#   toplevel-meta  `build //:foo --remote_download_toplevel`: the RequestMetadata of every
+#                  ByteStream Read (the download of the top-level output): action mnemonic,
+#                  target id, whether an action id is set.
+#   lost-toplevel  `build //:foo --remote_download_minimal`, then the output's blob is deleted
+#                  from the worker's CAS, then `build //:foo --remote_download_toplevel
+#                  --norewind_lost_inputs`: exit code and the ERROR/WARNING lines of the second
+#                  build.
+#   bep-minimal    `build //:foo --remote_download_minimal --build_event_json_file=...`: the
+#                  URIs of the files the BEP names (a remote-only output is a bytestream:// URI
+#                  when the completion path resolver is the remote action file system).
+#   share          eight genrules that take the same tree artifact (twenty files, made by a
+#                  Starlark rule) as input, built remotely with --jobs=4: the number of calls per
+#                  gRPC method and the digests asked in FindMissingBlobs.
+# Every build runs with --remote_executor=grpc://127.0.0.1:<port>, --remote_grpc_log and
+# --jobs=4 (share: --jobs=4 as well). One workspace, output root and log directory per side:
+#   $GAPS_PROBE_BASE/<side-name>/{ws,ur,log} (default ~/.cache/blaze/work/remote-9/gaps-probe)
+# The output base is expunged after each case, the server shut down and the worker stopped at
+# the end; the output root (install base) is left for the caller to delete. Blaze runs with
+# BLAZE_SERVER_MODE=daemon; startup --max_idle_secs=60; under systemd-run --user --collect
+# --wait -p MemoryMax=6G -p MemorySwapMax=0 (in the agents' slice).
+set -uo pipefail
+if [[ $# -lt 3 || "$1" == "help" ]]; then
+  sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
+  [[ "${1:-}" == "help" ]] && exit 0
+  exit 2
+fi
+CACHE="$HOME/.cache/blaze"
+ORIG="$1"
+if [[ "$1" == "oracle" ]]; then BIN="$CACHE/oracle/bazel-9.3.2-linux-x86_64"; else BIN="$(realpath "$1")"; fi
+SIDE="$2"; shift 2
+ROOT="${GAPS_PROBE_BASE:-$CACHE/work/remote-9/gaps-probe}"
+BASE="$ROOT/$SIDE"; HERE="$(cd "$(dirname "$0")" && pwd)"
+REPO="$(cd "$HERE/../.." && pwd)"
+if [[ "${GAPS_PROBE_IN_UNIT:-}" != "1" ]]; then
+  mkdir -p "$BASE"
+  exec systemd-run --user --collect --wait --quiet --pipe -p MemoryMax=6G -p MemorySwapMax=0 \
+    --setenv=HOME="$HOME" --setenv=PATH=/usr/bin:/bin --setenv=GAPS_PROBE_IN_UNIT=1 \
+    --setenv=BLAZE_SERVER_MODE=daemon --setenv=GAPS_PROBE_BASE="$ROOT" \
+    "$(realpath "$0")" "$ORIG" "$SIDE" "$@"
+fi
+WS="$BASE/ws"; UR="$BASE/ur"; LOG="$BASE/log"
+WORKERS="$ROOT/workers"
+mkdir -p "$WS" "$UR" "$LOG"
+DUMP="${BLAZE_GRPC_LOG_DUMP:-$REPO/target/debug/blaze-remote-grpc-log}"
+LOCKFILE="$HOME/.cache/blaze/src/bazel-9.3.2/src/test/tools/bzlmod/MODULE.bazel.lock"
+version=$(sed -n "s|.*modules/rules_shell/\([^/]*\)/source\.json.*|\1|p" "$LOCKFILE" | head -1)
+cd "$WS"
+printf 'module(name = "test")\nbazel_dep(name = "rules_shell", version = "%s")\n' "$version" > MODULE.bazel
+install -m 0644 "$LOCKFILE" MODULE.bazel.lock
+cat > tree.bzl <<'T'
+def _impl(ctx):
+    d = ctx.actions.declare_directory(ctx.label.name)
+    ctx.actions.run_shell(
+        outputs = [d],
+        command = 'for i in $(seq 1 20); do echo "file $i" > %s/f$i.txt; done' % d.path,
+    )
+    return [DefaultInfo(files = depset([d]))]
+
+tree = rule(implementation = _impl)
+T
+cat > BUILD <<'B'
+load(":tree.bzl", "tree")
+genrule(
+  name = 'foo',
+  srcs = [],
+  outs = ['out/foo.txt'],
+  cmd = 'echo -n foo > $@',
+)
+genrule(
+  name = 'tool',
+  srcs = [],
+  outs = ['out/tool.sh'],
+  cmd = 'printf "#!/bin/sh\\necho hello-from-tool\\n" > $@',
+  executable = True,
+)
+tree(name = 'dir')
+[genrule(
+  name = 'use%d' % i,
+  srcs = [':dir'],
+  outs = ['out/use%d.txt' % i],
+  cmd = 'ls $(location :dir) | wc -l > $@; echo %d >> $@' % i,
+) for i in range(8)]
+B
+port=""
+start_worker() {
+  port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+  BLAZE_REMOTE_WORK="$WORKERS" "$HERE/worker" start "gaps-$SIDE" "$port" > "$LOG/worker.out" 2>&1 || {
+    echo "worker did not start"; cat "$LOG/worker.out"; exit 1; }
+}
+stop_worker() { BLAZE_REMOTE_WORK="$WORKERS" "$HERE/worker" stop "gaps-$SIDE" > /dev/null 2>&1; }
+bz() { "$BIN" --output_user_root="$UR" --max_idle_secs=60 "$@"; }
+expunge() { bz clean --expunge > /dev/null 2>&1; }
+remote_flags() { echo "--jobs=4 --remote_executor=grpc://127.0.0.1:$port --remote_grpc_log=$LOG/grpc.log"; }
+dump() { "$DUMP" "$LOG/grpc.log" > "$LOG/grpc.jsonl"; }
+for case in "$@"; do
+  echo "== $case"
+  : > "$LOG/grpc.log"; : > "$LOG/grpc.jsonl"
+  start_worker
+  case "$case" in
+    run)
+      bz run $(remote_flags) --remote_download_minimal //:tool > "$LOG/run.out" 2> "$LOG/run.err"
+      echo "exit=$?"
+      echo "stdout: $(cat "$LOG/run.out")"
+      grep -E "^(ERROR|WARNING)" "$LOG/run.err" | head -5
+      ;;
+    toplevel-meta)
+      bz build $(remote_flags) --remote_download_toplevel //:foo > "$LOG/build.out" 2>&1
+      echo "exit=$?"
+      grep -E "^(ERROR|WARNING)" "$LOG/build.out" | head -5
+      dump
+      python3 - "$LOG/grpc.jsonl" <<'P'
+import json, sys
+for line in open(sys.argv[1]):
+    e = json.loads(line)
+    if not e.get("methodName", "").endswith("ByteStream/Read"):
+        continue
+    m = e.get("metadata", {})
+    print("  Read mnemonic=%s target=%s action_id=%s config=%s" % (
+        m.get("actionMnemonic", "-") or "-", m.get("targetId", "-") or "-",
+        "set" if m.get("actionId") else "-", "set" if m.get("configurationId") else "-"))
+P
+      ;;
+    lost-toplevel)
+      bz build $(remote_flags) --remote_download_minimal //:foo > "$LOG/build1.out" 2>&1
+      echo "first exit=$?"
+      # sha256("foo") is the digest of out/foo.txt.
+      h=2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae
+      find "$WORKERS/worker-gaps-$SIDE/cas" -name "$h" -type f -print -delete | sed 's|.*/cas/|  deleted cas/|'
+      bz build $(remote_flags) --remote_download_toplevel --norewind_lost_inputs //:foo > "$LOG/build2.out" 2>&1
+      echo "second exit=$?"
+      grep -E "^(ERROR|WARNING)" "$LOG/build2.out" | sed "s|$UR|<ur>|g; s|$WS|<ws>|g" | head -8
+      ;;
+    bep-minimal)
+      bz build $(remote_flags) --remote_download_minimal --build_event_json_file="$LOG/bep.json" //:foo > "$LOG/build.out" 2>&1
+      echo "exit=$?"
+      grep -E "^(ERROR|WARNING)" "$LOG/build.out" | head -5
+      python3 - "$LOG/bep.json" "$port" <<'P'
+import json, sys
+for line in open(sys.argv[1]):
+    e = json.loads(line)
+    for f in e.get("namedSetOfFiles", {}).get("files", []):
+        print("  file %s uri=%s" % (f.get("name"), f.get("uri", "-").replace(sys.argv[2], "<port>")))
+P
+      ;;
+    share)
+      bz build $(remote_flags) --remote_download_minimal //:use0 //:use1 //:use2 //:use3 //:use4 //:use5 //:use6 //:use7 > "$LOG/build.out" 2>&1
+      echo "exit=$?"
+      grep -E "^(ERROR|WARNING)|processes" "$LOG/build.out" | head -5
+      dump
+      python3 - "$LOG/grpc.jsonl" <<'P'
+import json, sys, collections
+calls = collections.Counter(); asked = 0; missing = 0
+for line in open(sys.argv[1]):
+    e = json.loads(line)
+    name = e.get("methodName", "").split(".")[-1]
+    calls[name] += 1
+    if name.endswith("FindMissingBlobs"):
+        d = e.get("details", {}).get("findMissingBlobs", {})
+        asked += len(d.get("request", {}).get("blobDigests", []))
+        missing += len(d.get("response", {}).get("missingBlobDigests", []))
+for k in sorted(calls):
+    print("  %s %d" % (k, calls[k]))
+print("  FindMissingBlobs digests asked=%d missing=%d" % (asked, missing))
+P
+      ;;
+    *) echo "unknown case $case"; ;;
+  esac
+  expunge
+  stop_worker
+done
+bz shutdown > /dev/null 2>&1
+echo "output root left for deletion by its full path: $UR"

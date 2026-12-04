@@ -3392,3 +3392,110 @@ executable runs are compared end to end on both sides.
   next blocking call fails; reported to root.
 - **Not done:** `getFileSystemName` has no caller (BuildStartingEvent.outputFileSystem has no
   reader). The BatchStat JUnit tests stay ignored, as `@Ignore` in Java.
+
+## GDCH: `CertificateFactory.generateCertificates` on RustCrypto (2026-12-04)
+
+Root's ruling (2026-12-04): the JDK's sun.security.x509 and PKCS #7 are not ported by hand. The
+GDCH CA file (`GdchCredentials` → `NetHttpTransport.Builder.trustCertificatesFromStream` →
+`CertificateFactory.getInstance("X.509").generateCertificates`) is read by
+`crates/blaze_remote/src/authandtls/certificate_factory.rs`, and `gdch_transport_factory` calls it.
+That removes the last `unported!` of blaze_remote.
+
+- **New dependencies (blaze_remote):** `x509-cert` 0.2.5 (`std`, no default features), `cms`
+  0.2.3 (no default features), `der` 0.7 (`std`). Cargo.lock adds base64ct, cms, const-oid
+  0.9.6, der 0.7.10, der_derive, flagset, pem-rfc7468, spki 0.7.3, tls_codec, x509-cert and
+  their derive crates.
+- **Ported (the JDK's text):** `X509Factory.readOneBlock`, `readBERInternal`, `Pem.readPEM` and
+  the basic `Base64.Decoder` (the stream's framing, so every PEM block is read as a
+  certificate); `parseX509orPKCS7Cert` (the first block tried as PKCS #7: signedData through
+  `cms`, the Netscape certificate sequence, the old signedData OID falling back to X.509).
+- **Checks on top of the library, in the JDK's order:**
+  - `X509CertImpl.parse`'s outer structure: `invalid DER-encoded certificate data`; `Too short`
+    when there are fewer than three values; `signed overrun, bytes = N`; `signed fields invalid`;
+    `algid parse error, not a sequence`; `invalid NULL`; `DerValue.getBitString, not a bit
+    string <tag>` and `zero length bit string`.
+  - `X509CertInfo.parse`: an empty issuer; an empty v1 subject; data after a v1 key; extensions
+    in v2; duplicate extensions. These walk the TBS as encoded, not as the library re-encodes it.
+  - `verifyCert`: an empty subject needs a non-empty, critical SAN.
+  - The inner and outer algorithms must match (`AlgorithmId.equals`: NULL parameters count as
+    absent).
+- **Measurement:** `scripts/remote/cert-factory-probe` (corpus `scripts/remote/cert-factory/
+  corpus.py`: the 129 files of `tests/data/jdk_cert_fixtures` plus framing, PKCS #7 and
+  certificate-content cases; 192 inputs). The oracle's embedded JDK accepts 139 inputs and
+  Blaze accepts 128. There are 25 verdict disagreements, and in 10 more cases both reject with
+  different text. The rest are equal: count, or exception class and message. All framing and
+  PKCS #7 cases agree.
+- **Test:** `tests/certificate_factory_test.rs` checks Blaze against the JDK's verdicts on the
+  129 fixtures, recorded from the oracle in `tests/data/jdk_cert_fixtures/
+  generate_certificates.jdk.tsv`. The declared differences below are listed by name in the test.
+
+Declared differences, for root's ruling. Their visible effect is limited: GDCH turns every
+failure into "Error initiating transport with certificate stream.", so only accept versus reject
+can be seen.
+
+| # | Inputs | JDK | Blaze | Cause |
+|---|---|---|---|---|
+| C1 | cert-ext-bad-basic-constraints-critical, cert-ext-bad-key-usage-critical, cert-ext-bad-san-critical | rejects (CertificateParsingException: the extension's IOException) | accepts | The JDK decodes every known extension and refuses a critical one it cannot decode. x509-cert keeps extension values as bytes. |
+| C2 | cert-key-ec-unknown-curve, cert-key-rsa-garbage, fixture-ee_key_garbage_rsa (.der, .root.pem) | rejects (`Unknown named curve`, `subject key, InvalidKeyException: Invalid RSA public key`) | accepts | The JDK builds the public key while parsing. x509-cert keeps the SubjectPublicKeyInfo as bytes. |
+| C3 | fixture-direct_ber_length, fixture-direct_non_minimal_length (each .der, .root.pem), frame-ber-indefinite | accepts | rejects (`indefinite length disallowed`, `incorrect length`) | The JDK reads BER lengths. `der` reads DER only. |
+| C4 | cert-serial-nonminimal, fixture-direct_serial_leading_zero (.der, .root.pem), cert-serial-long | accepts | rejects | `der` refuses a non-minimal INTEGER. x509-cert caps the serial at 20 bytes (RFC 5280); the JDK has no cap. |
+| C5 | cert-time-generalized-fraction, cert-time-utc-no-seconds, cert-time-utc-offset | accepts | rejects | `der` reads only the RFC 5280 time forms. |
+| C6 | cert-version-4 | accepts | rejects | x509-cert's Version is v1 to v3. |
+| C7 | fixture-cn_general, fixture-cn_universal (each .der, .root.pem) | accepts | rejects (`unknown/unsupported ASN.1 DER tag: 0x1b/0x1c`) | x509-cert has no GeneralString or UniversalString in a name. |
+| C8 | cert-tbs-trailing-inside | accepts | rejects (`trailing data`) | The JDK ignores bytes after the TBS's last field. x509-cert refuses them. |
+
+C1 and C2 are the direction root ruled on for TLS in D16 (Blaze accepts something the JDK
+rejects). No cheap check fixes them, because each would need the extension or key decoders,
+which is the parser root ruled out. C3 to C8 are the library being stricter than the JDK.
+
+Both reject, different text (class CertificateException "Unable to initialize, <library text>"
+where the JDK's is CertificateParsingException, or a different message), 10 inputs:
+fixture-direct_inner_alg_empty_oid, fixture-direct_name_attribute_empty_oid,
+fixture-direct_time_second_60, fixture-direct_v2_issuer_uid_bad_padding,
+fixture-direct_v2_issuer_uid_empty (each .der and .root.pem). In each case the library fails
+before the JDK's check could run.
+
+### Ruling D17 applied: C1 and C2 closed (2026-12-04)
+
+- **C1, extensions:** a critical BasicConstraints, KeyUsage or SubjectAltName is decoded with
+  `x509_cert::ext::pkix::{BasicConstraints, KeyUsage, SubjectAltName}`. This happens in the
+  encoding's order inside `CertificateExtensions.parseExtension`:
+  - A critical one that fails is refused.
+  - A non-critical one that fails is dropped. It is then neither a duplicate nor present for
+    `verifyCert`, as in the JDK.
+  - The decoded SubjectAltName then gets the JDK's own checks:
+    - `GeneralNames`: at least one name;
+    - `IPAddressName`: 4, 8, 16 or 32 bytes;
+    - `RFC822Name.parseName`;
+    - `URIName`: java.net.URI through blaze_repo_fetch's port, a scheme, and a host that is a
+      DNSName or an IP literal.
+- **C2, keys:**
+  - An `rsaEncryption` or `RSASSA-PSS` key is decoded with `pkcs1::RsaPublicKey`. That adds the
+    dependency `pkcs1` 0.7.5 (no default features). Then come the RSA key factory's checks:
+    512 to 16,384 bits, the exponent capped at 64 bits above 3,072, 3 ≤ e < n.
+  - An EC key's curve is looked up in `src/authandtls/jdk_ec_curves.tsv`. It holds the JDK's
+    53 named curves with their field sizes, taken from the oracle's JDK (CurveDB) by the
+    probe, which stops if the JDK's list changes. The same lookup runs in `AlgorithmId.parse`
+    for every EC algorithm identifier.
+  - Then `ECPublicKeyImpl.parseKeyBits`: the curve must be in the parameters, and the point
+    must be uncompressed and match the field size.
+- **Measurement:** the probe has 247 inputs (it had 192), including new key, extension and
+  URI cases. **JDK rejects, Blaze accepts: none.** JDK accepts, Blaze rejects: 23 inputs, all
+  under C3 to C8. Five of them are new since the first table:
+  - a BOOLEAN encoded 0x01 (C3);
+  - a negative pathLenConstraint and a negative RSA modulus (C4);
+  - non-ASCII bytes in a dNSName (C7);
+  - an x400Address name, which x509-cert's GeneralName lacks (C7).
+
+  In 15 inputs both reject with different text.
+- **Not ported, and not reachable as an accepting-side difference in the corpus:**
+  - the JDK's other AlgorithmParameters (DSA, RSASSA-PSS parameters, DH);
+  - the other key factories (DSA, EdDSA, XDH, DH, ML-DSA, ML-KEM);
+  - the other ~27 extensions of OIDMap;
+  - OtherName, EDIPartyName, and a URI host that is a name rather than a literal (the JDK
+    resolves it through DNS, `InetAddress.getByName`, and Blaze refuses it without a lookup).
+
+  Each is marked PORT in `certificate_factory.rs`. A certificate whose only fault sits in one
+  of them would be accepted by Blaze and refused by the JDK.
+- **Test:** `tests/certificate_factory_test.rs` now also checks the 118 generated inputs,
+  copied with their recorded JDK verdicts to `tests/data/cert_factory_corpus/`.

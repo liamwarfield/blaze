@@ -3,12 +3,14 @@
 # server jar, per receiver class: calls Bazel's own MethodDescriptor.of and
 # ParamDescriptor.getTypeErrorMessage by reflection (ParamTypes.java), on the system JDK.
 # Output: receiver<TAB>method<TAB>param<TAB>want, sorted; a summary on stderr.
-# Usage: scripts/java-param-types/run [JAR]   (default: the oracle install base's A-server.jar)
+# Usage: scripts/java-param-types/run [JAR] [flags]   (default: the oracle install base's
+#        A-server.jar; `flags`: the parameters a semantics flag enables or disables instead)
 #        scripts/java-param-types/run help
 # Regenerate the table Blaze reads with
 #   scripts/java-param-types/run > third_party/starlark-rust/starlark/src/values/java_param_types.tsv
+#   scripts/java-param-types/run "" flags > third_party/starlark-rust/starlark/src/values/java_param_flags.tsv
 set -euo pipefail
-if [[ "${1:-}" == "help" || "${1:-}" == "--help" ]]; then sed -n '2,8p' "$0"; exit 0; fi
+if [[ "${1:-}" == "help" || "${1:-}" == "--help" ]]; then sed -n '2,9p' "$0"; exit 0; fi
 here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 jar="${1:-$HOME/.cache/blaze/oracle-out/ur/install/58cf1ecbff441bac762b0050d6da21e9/A-server.jar}"
-java -Xmx2g -cp "$jar" "$here/ParamTypes.java" "$jar"
+java -Xmx2g -cp "$jar" "$here/ParamTypes.java" "$jar" "${2:-}"

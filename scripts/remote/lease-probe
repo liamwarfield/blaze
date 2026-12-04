@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# BuildWithoutTheBytesIntegrationTest.leaseExtension against the oracle or Blaze: the lease
+# extension sends FindMissingBlobs for the remote outputs while the build runs.
+#
+# usage: scripts/remote/lease-probe <oracle|BINARY> <side-name> [extra build flags...]
+#        scripts/remote/lease-probe help
+#
+# Starts Bazel's remote worker (scripts/remote/worker, fresh, named lease-<side-name>), then
+# builds //:foobar of the Java test (//:foo writes out/foo.txt; //:foobar sleeps 2 s, then reads
+# it) with the test's options
+#   --remote_executor=grpc://127.0.0.1:<port> --remote_download_minimal
+#   --dynamic_local_strategy=standalone --dynamic_remote_strategy=remote --norewind_lost_inputs
+#   --experimental_remote_cache_ttl=1s --experimental_remote_cache_lease_extension
+# plus --remote_grpc_log and --jobs=4, and prints the exit code and, from the gRPC log (dumped
+# with target/debug/blaze-remote-grpc-log), every FindMissingBlobs call of the action id
+# `lease-extension`: its time after the first such call, the digests asked for, the digests
+# reported missing. `lease_calls=<n>` sums them up.
+# One workspace, output root and log directory per side:
+#   $LEASE_PROBE_BASE/<side-name>/{ws,ur,log} (default ~/.cache/blaze/work/remote-9/lease-probe)
+# The server is shut down, the output base expunged (not with LEASE_PROBE_KEEP=1) and the worker
+# stopped at the end. Blaze runs
+# with BLAZE_SERVER_MODE=daemon; startup --max_idle_secs=60; under systemd-run --user --collect
+# --wait -p MemoryMax=6G -p MemorySwapMax=0.
+set -uo pipefail
+if [[ $# -lt 2 || "$1" == "help" ]]; then
+  sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
+  [[ "${1:-}" == "help" ]] && exit 0
+  exit 2
+fi
+CACHE="$HOME/.cache/blaze"
+ORIG="$1"
+if [[ "$1" == "oracle" ]]; then BIN="$CACHE/oracle/bazel-9.3.2-linux-x86_64"; else BIN="$(realpath "$1")"; fi
+SIDE="$2"; shift 2
+ROOT="${LEASE_PROBE_BASE:-$CACHE/work/remote-9/lease-probe}"
+BASE="$ROOT/$SIDE"; HERE="$(cd "$(dirname "$0")" && pwd)"
+REPO="$(cd "$HERE/../.." && pwd)"
+if [[ "${LEASE_PROBE_IN_UNIT:-}" != "1" ]]; then
+  mkdir -p "$BASE"
+  exec systemd-run --user --collect --wait --quiet --pipe -p MemoryMax=6G -p MemorySwapMax=0 \
+    --setenv=HOME="$HOME" --setenv=PATH=/usr/bin:/bin --setenv=LEASE_PROBE_IN_UNIT=1 \
+    --setenv=BLAZE_SERVER_MODE=daemon --setenv=LEASE_PROBE_BASE="$ROOT" \
+    --setenv=LEASE_PROBE_KEEP="${LEASE_PROBE_KEEP:-}" \
+    "$(realpath "$0")" "$ORIG" "$SIDE" "$@"
+fi
+WS="$BASE/ws"; UR="$BASE/ur"; LOG="$BASE/log"
+mkdir -p "$WS" "$UR" "$LOG"
+port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+BLAZE_REMOTE_WORK="$ROOT/workers" "$HERE/worker" start "lease-$SIDE" "$port" > "$LOG/worker.out" 2>&1 || {
+  echo "worker did not start"; cat "$LOG/worker.out"; exit 1; }
+cd "$WS"
+LOCKFILE="$HOME/.cache/blaze/src/bazel-9.3.2/src/test/tools/bzlmod/MODULE.bazel.lock"
+version=$(sed -n "s|.*modules/rules_shell/\([^/]*\)/source\.json.*|\1|p" "$LOCKFILE" | head -1)
+printf 'module(name = "test")\nbazel_dep(name = "rules_shell", version = "%s")\n' "$version" > MODULE.bazel
+install -m 0644 "$LOCKFILE" MODULE.bazel.lock
+cat > BUILD <<'B'
+genrule(
+  name = 'foo',
+  srcs = [],
+  outs = ['out/foo.txt'],
+  cmd = 'echo -n foo > $@',
+)
+genrule(
+  name = 'foobar',
+  srcs = [':foo'],
+  outs = ['out/foobar.txt'],
+  cmd = 'sleep 2 && cat $(location :foo) > $@ && echo bar >> $@',
+)
+B
+: > "$LOG/grpc.log"
+"$BIN" --output_user_root="$UR" --max_idle_secs=60 build --jobs=4 \
+  --remote_executor=grpc://127.0.0.1:$port --remote_download_minimal \
+  --dynamic_local_strategy=standalone --dynamic_remote_strategy=remote --norewind_lost_inputs \
+  --experimental_remote_cache_ttl=1s --experimental_remote_cache_lease_extension \
+  --remote_grpc_log="$LOG/grpc.log" "$@" //:foobar > "$LOG/build.out" 2>&1
+code=$?
+if [[ "${LEASE_PROBE_KEEP:-}" != "1" ]]; then
+  "$BIN" --output_user_root="$UR" --max_idle_secs=60 clean --expunge > /dev/null 2>&1
+fi
+"$BIN" --output_user_root="$UR" --max_idle_secs=60 shutdown > /dev/null 2>&1
+BLAZE_REMOTE_WORK="$ROOT/workers" "$HERE/worker" stop "lease-$SIDE" > /dev/null 2>&1
+echo "exit=$code"
+grep -E "WARNING|ERROR|processes" "$LOG/build.out" | head -5
+"${BLAZE_GRPC_LOG_DUMP:-$REPO/target/debug/blaze-remote-grpc-log}" "$LOG/grpc.log" > "$LOG/grpc.jsonl"
+python3 - "$LOG/grpc.jsonl" <<'P'
+import json, sys
+calls = []
+for line in open(sys.argv[1]):
+    e = json.loads(line)
+    if not e.get("methodName", "").endswith("FindMissingBlobs"):
+        continue
+    if e.get("metadata", {}).get("actionId") != "lease-extension":
+        continue
+    d = e.get("details", {}).get("findMissingBlobs", {})
+    req = sorted(x["hash"][:12] + "/" + str(x.get("sizeBytes", 0)) for x in d.get("request", {}).get("blobDigests", []))
+    miss = sorted(x["hash"][:12] for x in d.get("response", {}).get("missingBlobDigests", []))
+    t = e.get("startTime", "")
+    calls.append((t, req, miss))
+calls.sort()
+def secs(t):
+    # RFC 3339 with fractional seconds: keep seconds within the minute and the fraction.
+    return float(t[17:-1]) if t else 0.0
+t0 = secs(calls[0][0]) if calls else 0.0
+for t, req, miss in calls:
+    print("  lease FindMissingBlobs +%.1fs ask=%s missing=%s" % (secs(t) - t0, ",".join(req), ",".join(miss) or "-"))
+print("lease_calls=%d" % len(calls))
+P
