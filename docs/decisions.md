@@ -1401,3 +1401,13 @@ Each entry: date, decision, why, who decided.
   profiler hook, the debugger hook and step counting as the command requires. The server
   thread reports AP-1 fixed (the allowed values of an attribute keep ints of any size, as
   Java does; BUILD values and defaults stay 32-bit). Root.
+- 2026-12-03, 19:47. From the configuration thread: T-1 and T-2 fixed (native option
+  objects carry Java's type names in Starlark; about 60 options read by a transition equal
+  to the oracle in type, str, repr and error text), EV-3 fixed with a test that failed before
+  with the predicted panic. Two findings passed on: (1) the stall-gate tests of checkpoint 53
+  hang intermittently when the whole test binary runs (3 or 4 of 10 runs; one test times out
+  that passes alone): the exact gate has a missed transition or a lost wake-up under
+  contention; urgent, with the execution thread; the review of the gate running at this
+  checkpoint cannot run tests. (2) On an unchanged second build Blaze invalidates FILE keys
+  of external repositories, of bazel_tools and of the main root's module files, which a Java
+  test asserts never happens; with the incremental thread. Root.
