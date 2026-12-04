@@ -1634,3 +1634,14 @@ Each entry: date, decision, why, who decided.
   holds: producers state by state as Java, 497 of 510 analysis nodes with identical dep
   groups and the other 13 with the same keys, incremental builds equal in 8 of 8 steps; the
   focus algorithm and 22 of 23 Skyfocus steps. Root.
+- 2026-12-03, 23:41. Harness batch C is written in a copy (`~/.cache/blaze/work/harness-c/`,
+  nothing installed): the not-applicable list (the 20 JVM-bound functions, each with its
+  reason and line; the implementer read all 20 tests and kept all), counted in a class of
+  its own with the denominator shown ("2,871 of 2,891 baseline functions counted; 20 not
+  applicable"); the per-test cache directory renamed from `actions` to `slots` (the word a
+  `ui_test` function greps for); and the test filter: the cause was not `args` but the
+  separator (shell tests split the filter on `:`, Python tests on whitespace; `|` and `,`
+  select nothing), now checked before a run. 86 unit tests pass in the copy. The dry check on
+  `blaze-2a0c6b0-daemon`: 2,866 retained, 5 lost, 20 not applicable. An auditor (Fable) is
+  checking it, each of the 20 functions against its source; root installs only the audited
+  bytes. Root.
