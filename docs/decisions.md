@@ -1365,3 +1365,29 @@ Each entry: date, decision, why, who decided.
   the last call that ran, so rows that were right at checkpoint 51 are wrong at 52; with its
   owner ahead of everything else. The action rewinding and evaluator area and the debugger
   are at PASS. Root.
+- 2026-12-03, 19:27. The execution thread reports the stall gate's release exact: the
+  evaluator counts its running threads and keeps a list of parked threads with what each
+  waits for, under one lock; the waiters are let go only when nothing runs, no root is left
+  and no parked thread's condition is met; a woken thread that has not taken its permit back
+  keeps the evaluation from counting as quiescent; a timer remains only as a watchdog that
+  panics after ten minutes. Ten gate tests pass; the wake-up-delay test fails when a woken
+  waiter is counted as parked (the timed rule's view); the reviewer's two sequences equal the
+  oracle. Accepted. Checkpoint 53 follows for round 4 of the incremental review. Root.
+- 2026-12-03, 19:32. First review of ports of checkpoint 52, batch 1
+  (docs/reviews/2026-12-03-ports-52a.md): Java's HashMap with tree bins PASS (every branch
+  read; three key sets traced match the oracle's JDK 25.0.2); the syscall cache family PASS
+  (all six of Java's clears have a counterpart; a same-server probe equal). STOP: the
+  execution graph log on EG-1 (`unported!` on a shared action under the default dependency
+  type, where Java logs a warning); Google credentials on GC-1 (the token exchange is always
+  done, where the library uses a self-signed JWT for a service account without scopes or
+  with another universe domain); aspect integers on AP-1 (`attr.int(values = [...])` with a
+  value beyond 32 bits is rejected where the oracle accepts it). The secrets check passed:
+  no key or token reaches a format or debug string; a redacting Debug is added anyway.
+  Findings assigned to their owners; four private HashMap replays without tree bins (HM-1)
+  go to the shared port. The server thread reports ST-1 and ST-2 fixed. Root.
+- 2026-12-03, 19:36. Checkpoint 53 is `5611029` (code commit `fd7fa73`): the first
+  snapshot built (check and `cargo build -p blaze` rc 0), binary `blaze-5611029` (sha256
+  58b3dfed…), reuse-check ok (the `exec-reload` scenario now shows the oracle's 1 package
+  loaded and 6 targets configured after the edit), pushed. It holds the exact stall gate and
+  the ST-1 and ST-2 fixes. Reviews start on it: incremental builds round 4, and the wiring
+  of step counting round 2 with the Starlark CPU profile and the thread dumps. Root.

@@ -1,21 +1,22 @@
 # Status
 
-Updated 2026-12-03, 19:05 (root). **Running again on the user's word** (goal: complete the
+Updated 2026-12-03, 19:40 (root). **Running again on the user's word** (goal: complete the
 port). Numbers cite their evidence; history is in `git log` and `docs/decisions.md`.
 
 ## Where things stand
 
-- `main`: checkpoint 52 (`94787e8`, builds from a clean snapshot worktree, pushed, binary
-  `~/.cache/blaze/work/root-runs/blaze-94787e8`, sha256 2c958e4f…, reuse-check ok). Checkpoint
-  51 is `ebfc600` (both suite modes measured), 50 is `9266a37`, 49 is `a3071cd`.
+- `main`: checkpoint 53 (`5611029`, builds from a clean snapshot worktree, pushed, binary
+  `~/.cache/blaze/work/root-runs/blaze-5611029`, sha256 58b3dfed…, reuse-check ok). Checkpoint
+  52 is `94787e8`, 51 is `ebfc600` (both suite modes measured), 50 `9266a37`, 49 `a3071cd`.
 - The crash of checkpoints 49 and 50 in server mode (a second build in one server on Java
   targets) is explained and fixed in checkpoint 51: a release of the builtins' Starlark heaps
   while two cross-command memos still held their functions (docs/decisions.md, 2026-12-03).
   The reuse check has a scenario for it and runs at every checkpoint.
-- Re-reviews running at `94787e8` (three Fable): the evaluator (EV-2) with the debugger;
-  native providers with the metrics event and `transition.and_then`; Skymeld (R2-1) with the
-  server lifetimes and the wiring of step counting. Still being fixed: the two heap-ownership
-  findings and the stall gate's exact release (incremental builds round 3).
+- Reviews running at `5611029` (two Fable): incremental builds round 4 (heap ownership of
+  merged targets, the exact stall gate, the overlap percentage); the wiring of step counting
+  round 2 with first reviews of the Starlark CPU profile and the thread dumps. Being fixed:
+  interpreter patch 0082, the execution graph log (EG-1), Google credentials (GC-1), aspect
+  integers (AP-1), the fail-safe with a remote or disk cache.
 - **New oracle baseline**: `corpus/upstream-tests/oracle-9.3.2-v2.json`, 213 targets and 2,891
   functions (three runs under the committed harness, each passing `compare check
   --baseline`; `docs/upstream-tests.md`). Labels measured before 2026-12-02 stay with the
@@ -187,6 +188,10 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 | Skymeld (merged analysis and execution) | 3 (at 94787e8) | PASS (open: R3-1, the BEP of a conflict on the path without Skymeld; the stall gate is with the incremental review) |
 | Server lifetimes (action cache, sandbox module, `info` order) | 1 (at 94787e8) | PASS (open: L-1 to L-3) |
 | Wiring of `--max_computation_steps` and package step counts | 1 (at 94787e8) | STOP: ST-1 (exception class name), ST-2 (`native.existing_rules()` under lazy macro expansion) |
+| Java's HashMap with tree bins; the syscall cache family | 1 (at 94787e8) | PASS (open: HM-1, HM-2) |
+| Execution graph log | 1 (at 94787e8) | STOP: EG-1 (`unported!` on a shared action) |
+| Google credentials; Merkle-tree in-flight deduplication | 1 (at 94787e8) | credentials STOP: GC-1 (self-signed JWT branch); deduplication without finding |
+| Tag values in MODULE.bazel; aspect integers | 1 (at 94787e8) | STOP: AP-1 (allowed values beyond 32 bits) |
 | Starlark debugger | 4 (at 94787e8) | PASS |
 | Interpreter patches 0080-0086 | 1 (at 94787e8) | 0080, 0081, 0083, 0084, 0085 PASS; 0082 STOP: P82-1, P82-2 (a regression of traceback frames and columns); 0086 not compared |
 | Starlark step counting (interpreter patch 0074) | 1 (at ebfc600) | PASS |
