@@ -1469,3 +1469,17 @@ Each entry: date, decision, why, who decided.
   deviation). The analysis thread reports `ctx.created_actions()` with pending actions equal
   to the oracle; ruling: the call may not change the registered action (its note that a
   `map_each` result stays a string under path mapping is sent back). Root.
+- 2026-12-03, 21:10. Ruling: the remote fail-safe (a server dropping its graph on
+  every command with a remote or disk cache) is removed. The incremental thread's evidence:
+  17 remote command sequences equal to the oracle (two with a reused invocation id); the
+  fuzz with a disk cache and with a gRPC cache, 200 rounds each, without a mismatch against
+  the oracle or a clean build; five of the six waiting suite functions pass with it off;
+  ported for it: Java's whole `TopLevelArtifactContext` in the build-driver and completion
+  keys (a `run` after a `build` reused the build's completion nodes; Bazel issue 20843).
+  An environment switch restores the old behaviour for one checkpoint. A reviewer checks the
+  proposal and the change at the next checkpoint. Open: server memory grows about 4.6 MB a
+  round in the gRPC fuzz (unexplained; the disk-cache run stays flat); the sixth function
+  (a second cache-eviction retry) is with the remote thread. Also from that thread: the FILE
+  keys invalidated on an unchanged second build came from the lockfiles the first build
+  wrote; Java's test fixture has no lockfile module, and Blaze's now has none either; the
+  debugger integration test passes 4 of 4. Root.
