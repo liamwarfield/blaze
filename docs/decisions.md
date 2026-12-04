@@ -1216,3 +1216,15 @@ Each entry: date, decision, why, who decided.
   pass on a binary without a JVM as the tests are written. Root does not take them out of
   the denominator: that is a question for the user and the auditor; they count as lost. The
   one-process run of checkpoint 51 follows. Root.
+- 2026-12-03, 17:32. The sweep thread reports the execution graph log ported
+  (`--experimental_enable_execution_graph_log`; both dumps decoded, equal node for node with
+  the oracle's under two dependency types; 12 JUnit tests pass), the remaining value printers
+  (161 values equal once per-run identity hashes are normalised), 12 more printers for
+  `dump --skyframe=value` (58 values equal), the `mobile-install` gates removed; census 346
+  sites (153 by flag or rare input, 186 not reachable, 7 test code). Rulings: (1) JVM thread
+  dumps are ported as Blaze's own: `--experimental_enable_thread_dump` writes Java's files
+  and headers with Blaze's threads and Rust backtraces, and the server answers SIGQUIT with a
+  line beginning "Full thread dump" and its threads in jvm.out; the frames are a declared
+  deviation. (2) An address-derived value stands in for a JVM identity hash in a printer
+  where two oracle runs differ. (3) `ActionChangePrunedEvent` is to be posted where Java
+  posts it (execution thread). Root.
