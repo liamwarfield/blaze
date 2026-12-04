@@ -1529,3 +1529,13 @@ Each entry: date, decision, why, who decided.
   oracle's; only native aspect classes keep a stand-in. The count of suite functions that
   inspect or drive the JVM is 20 of the 23 (cpu, wall and SIGQUIT are served); the entry
   above saying 21 is corrected here. Root.
+- 2026-12-03, 21:40. The configuration thread reports dependency resolution converted
+  to the ported state-machine driver (nine producers as machines; the old round counter and
+  straight-line planner deleted; entry points unchanged): the error-precedence cases now
+  equal the oracle (which of two transition errors is reported and the order of their
+  tracebacks; the error of a split), the first round's dep group equals Java's, the reuse
+  check passes on four scenarios. Open: the oracle's dep groups place three kinds of lookups
+  a round away from where the Java source puts them by the thread's reading; one bounded
+  attempt to explain it, then recorded as an open finding. A second Starlark root type
+  (`mapped_root`) is ported for path-mapped `map_each`. Globs and the rule-transition step
+  follow. Root.
