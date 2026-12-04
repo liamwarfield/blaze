@@ -879,3 +879,17 @@ The change is about 40 lines in `incremental.rs`; I make it as soon as root rule
       the oracle's node counts, and the oracle's jmap counts as the reference.
     - The analysis fixture tests of `--discard_analysis_cache` that exist.
     - The reuse-check scenarios.
+
+## `clearAnalysisCache`: done as designed (2026-12-03, night)
+
+- Implemented as in points 1-9 above. `ConfiguredAspect::Value` holds an `AspectValueView` (the
+  value and its providers, taken when the view is made), so a provider read through a
+  `ConfiguredAspect` borrows from the view.
+- `retained-objects` on blaze35: every per-function node count equals the oracle in the six
+  scenarios. That includes the `--notrack_incremental_state` ones (`ALL`: only the top-level
+  packages stay) and `ct-aspect` (`ANALYSIS_REFS_ONLY`).
+- Ported `SequencedSkyframeExecutorTest.testClearAnalysisCache` (sequenced_skyframe_executor_test:
+  3 of 3 pass): after the clear, the configured target is gone.
+- The gRPC memory growth is not `ActionInputSets`: seed 73, 120 rounds, Blaze RSS at round 119
+  was 924 MB on blaze34 (gRPC), 930 MB on blaze34 (disk cache), and 922 MB on blaze36 with the
+  memo per command. The memo stays per command (S2-4). The live-heap split is open.

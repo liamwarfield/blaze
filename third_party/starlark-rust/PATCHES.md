@@ -98,6 +98,7 @@ by adding.
 | 0091 | applied | with a debugger's statement marks, the frame's location is set to each statement's start (Java `Eval.exec` with `fr.dbg`), for "not callable" and the call-stack hook |
 | 0092 | applied | `StarlarkValue::java_is_callable` / `Value::java_is_callable` (Java `getStarlarkCallable`, for a type whose `invoke` serves only some values: Bazel's builtin providers without `selfCall`) and `values::java_not_callable_error` |
 | 0093 | applied | `x.m(...)` with `m` a field: the value patch 0089's check looked up before the arguments is the one called (one `get_attr`) |
+| 0094 | applied | a builtin's parameter that a semantics flag disables (Java `@Param(enableOnlyWithFlag, disableWithFlag)`) in Java's argument processing: skipped for positional arguments, an error for a named one; the flag read through the embedder's `register_java_semantics_flag` |
 
 Conformance (Bazel ScriptTest, `starlark_conformance run`; strict = Java ScriptTest semantics,
 resilient = aborted chunks re-run statement by statement):
@@ -1657,6 +1658,11 @@ of Bazel's Starlark environments, so no BUILD or `.bzl` file can call it.
 - Rows (`~/.cache/blaze/work/debugger-fix/utf16/cases`, Bazel's interpreter in both modes): BMP
   text and the allowed operations on `"a😹b"` equal Java's; one row per checked operation fails
   loudly without byte strings; in Blaze's mode (one char per byte) every row equals Java's.
+- Review re-check 54: O88-1, `strip` / `lstrip` / `rstrip` with `chars` match UTF-16 units
+  (`CharMatcher.anyOf`, StringModule.java:213-231): a character outside the BMP in both strings
+  can match by a surrogate, so those fail loudly too. O88-2: no `len` runs at compile time
+  (patch 0083 removed the folds); a `len` of a constant in a function that never runs does not
+  fail (test row).
 - Test: `patch_0088_utf16_units_outside_the_bmp`.
 
 ## 0089 — the callable check and the argument checks in Java's order
@@ -1707,6 +1713,28 @@ of Bazel's Starlark environments, so no BUILD or `.bzl` file can call it.
   error, a bound method in a variable, a valid method call with an effect, a `def`'s repeated
   parameter with `**`, `dict.get(default = ...)`, a lambda's result called; the reviewer's r1
   to r13 and my c1 to c12).
+- Review re-check 54 (STOP, two S1):
+  - O89-1: a field the type declares as an attribute (`#[starlark(attribute)]`: `Label.name`,
+    `ctx.label`, ...) was called with its arguments dropped and its value returned. Java
+    evaluates `x.m` to the value (`Eval.evalDot`) and calls it (`getStarlarkCallable`: "'string'
+    object is not callable" before any argument). Fix: `java_resolve_callee` resolves an
+    attribute to its value (the check then rejects a value that is not callable, and patch
+    0093 keeps the value for the call); `UnboundValue::invoke_method` (`values/types/unbound.rs`)
+    calls the attribute's value with the arguments.
+  - O89-2: a local not known to be assigned counted as an argument without effect, so its
+    "local variable 'y' is referenced before assignment" came before the callable, method or
+    type error. Fix: `java_no_effect` takes a local only when the compiler knows it is assigned
+    (`BcWriter::try_definitely_assigned`).
+  - Rows: interp cases `o89_unassigned_callee`, `o89_unassigned_method`, `o89_unassigned_type`,
+    `o89_unassigned_plain` (recorded on Bazel's interpreter); test
+    `patch_0089_called_attribute_field` (a host attribute field called with and without
+    arguments: "'string' object is not callable", nothing printed, the reviewer's oracle text).
+    The `Label` cases through the binaries (`~/.cache/blaze/work/debugger-fix/r54/bin-cases`)
+    wait for a buildable tree (blaze_skyframe did not compile at the time).
+  - Cost (the reviewer's note): a call with named or `*`/`**` arguments replays the binding after
+    each argument that has an observable later one (quadratic in that call's arguments). re2,
+    three cold `query //...` loads per binary: checkpoint 51 (before 0089) 10.0 to 10.8 s, with
+    0089 9.6 to 10.2 s; not measurably slower, so the replay stays.
 - Test: `java_recorded_interp` (the cases above).
 
 ## 0090 — the heaps of a debugger statement (K-1)
@@ -1769,5 +1797,48 @@ of Bazel's Starlark environments, so no BUILD or `.bzl` file can call it.
   check pushes a field it resolved through `get_attr`; the argument checks and the call
   (`call_method_common`, `eval/bc/instr_impl.rs`) take it; `with_call_stack` and `eval_module`
   drop what a failed evaluation left. A method of the type's method table (a hash lookup without
-  effect) is looked up as before. Not covered: `x.m(x.m(...))` looks the outer `m` up twice.
+  effect) is looked up as before. Review re-check 54, O93-1: an entry is matched by the call's
+  site too, so a call of the same field inside an argument (`x.m(g())` with `x.m(...)` in `g`)
+  is another call and neither takes the other's lookup.
 - Test: `patch_0093_one_lookup_of_a_called_field`.
+
+## 0094 — parameters a semantics flag disables
+
+- Gap (review re-check 54, S3): Java's `ArgumentProcessor` skips a positional parameter that a
+  semantics flag disables (`getNextEnabledPositionalParam`) and rejects a named one ("in call to
+  F(), parameter 'P' is experimental and thus unavailable with the current flags. It may be
+  enabled by setting --FLAG", or "deprecated and will be removed soon. It may be temporarily
+  re-enabled by setting --FLAG=false"; BuiltinFunction.java:371, ParamDescriptor.java:177) as
+  it adds the argument. Patch 0089's replay had no such step: Blaze's builtins check it in their
+  body, after all arguments.
+- Fix: `values/java_param_flags.tsv`, the parameters with a `conditionalCheck` in the oracle's
+  server jar (`scripts/java-param-types/run "" flags`: 5 rows, `use_extension(isolate)`,
+  `repository_rule(remotable)`, `rule(outputs)`, `attr.label(materializer)`,
+  `attr.label_list(materializer)`); `values/unpack.rs` `java_param_disabled` with
+  `StarlarkSemantics.isFeatureEnabledBasedOnTogglingFlags`, reading the flag through
+  `register_java_semantics_flag` (the embedder's reader of a `+name` / `-name` key for the running
+  evaluation); `values/types/function.rs` `java_builtin_binding` skips or rejects such a
+  parameter; `eval/runtime/java_call.rs` locates the error at its named argument.
+- Blaze's reader is installed by `blaze_starlark` (`new_evaluator`, the running evaluation's
+  `StarlarkSemantics::get_bool_key`), by the sweep thread, 2026-12-04.
+- Second fix (2026-12-04, the oracle check of `use_extension(isolate = True)` after the reader
+  was installed): the step ran only in the replay, after the builtin had failed with an argument
+  error. Blaze's `use_extension` reports the same text from its body, as an ordinary error, so
+  no replay ran and the frame stood at the call's `(` (`MODULE.bazel:1:20`) where Java raises it
+  in `addNamedArg` and an enclosing assignment locates it at its `=` (patch 0061; oracle
+  `MODULE.bazel:1:5`). `values/types/function.rs` `java_disabled_named` runs before the builtin
+  on every builtin call path (`NativeFunction::invoke`, `eval/bc/native_function.rs`,
+  `BoundMethod::invoke`, `KnownMethod::invoke_method`, `UnboundValue::invoke_method`): when a
+  named argument or a `**kwargs` key names a parameter the flags disable, it returns Java's first
+  argument error of the call (`java_builtin_binding`), a binding error that `relocate` places as
+  Java does, and the builtin does not run. A call without named arguments costs one test; with
+  named arguments, a builtin whose name is not in the table costs a comparison with its four
+  names.
+- Rows (oracle, `~/.cache/blaze/work/debugger-fix/p94loc`, `query //...` of a MODULE.bazel, exit
+  48): `ext = use_extension("//:e.bzl", "e", isolate = True)` 1:5;
+  `ext = use_extension("//:e.bzl", "e", **{"isolate": True})` 1:5;
+  `use_extension("//:e.bzl", "e", isolate = True)` 1:14 (the `(`). Through the binary built
+  after the fix (`target/debug/blaze` of 2026-12-04 01:29): the three stderr texts and exit codes
+  identical to the oracle's.
+- Test: `patch_0094_parameter_disabled_by_a_flag` (the error before a later argument with an
+  effect; the three rows' frame lines and `Error in use_extension:` line).

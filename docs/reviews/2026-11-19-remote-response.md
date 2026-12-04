@@ -3309,3 +3309,86 @@ same request built by Blaze against a plain-HTTP fake in a unit test is compared
 request line, headers in order (the fake's `Host` aside) and body byte for byte.
 external_account_authorized_user, impersonated_service_account, the AWS metadata calls and the
 executable runs are compared end to end on both sides.
+
+### Item 4, part 1: BazelOutputService, the proto and the class (before the integration)
+
+- **Protos:** `bazel_output_service.proto` and `bazel_output_service_rev2.proto` are vendored into
+  `blaze_protos` (its list of root protos; the messages get the Java-identical encoders). The
+  gRPC client stub (`BazelOutputService`: Clean, StartBuild, StageArtifacts, FinalizeArtifacts,
+  FinalizeBuild, BatchStat) is generated in `blaze_remote/build.rs`.
+- **Class:** `crates/blaze_remote/src/bazel_output_service.rs` ports `BazelOutputService`:
+  - `startBuild`: the request with the output base's MD5 id, `StartBuildArgs` packed in an
+    `Any`, the prefix and the output path alias; `constructOutputPathTarget`'s three checks;
+    `prepareOutputPath`; `EVERYTHING_DELETED` when the initial contents are of another build.
+  - `stageArtifacts`: the request-size estimate (artifact without path plus an overhead of 7,
+    plus the path's UTF-16 length) and its batching; the response count and each status.
+  - `finalizeBuild`: the state cleared in all cases.
+  - `finalizeAction`: `RequestSizeLimitingActionFinalizer`, with tree artifacts by their
+    children, omitted outputs skipped, and the last request sent even when empty.
+  - The batch statter, with Java's indexing of responses by the index over all paths.
+  - `clean`: `EnvironmentalExecException(e, UNEXPECTED_EXCEPTION)` with the cause's
+    `toString()`.
+  - The xattr provider's `getFastDigest`; `getFileSystemName`; `canCreateSymlinkTree`.
+  - Every call goes through the retrier and the channel under the profiler task
+    `BazelOutputService.<Call>`; a failed call is `new IOException(statusRuntimeException)`; the
+    `AbruptExitException`s carry the Execution codes and texts.
+  - Reductions where Java passes a whole object and reads one part (PORT notes): `stageArtifacts`
+    takes the `(path, digest)` pairs of `FileMetadata`, `finalizeAction` takes the action's
+    outputs, and the batch statter returns `BazelOutputServiceStat` (the three
+    `FileStatusWithDigest` records).
+- **Tests:** `crates/blaze_remote/tests/bazel_output_service_test.rs` ports the five JUnit tests
+  (the fake service as a `FakeServer` service: `add_bazel_output_service` in
+  `tests/util/grpc_server.rs`; a temporary directory for the in-memory file system). 5 passed.
+- **Not done yet (next part):** `RemoteModule.setup` keeps its `unported!`. The integration
+  across blaze_buildtool, blaze_sky_exec and blaze_exec (start build, finalize action, finalize
+  build, clean, batch stat, the file-system name), the RemoteExecutionService call of
+  `stageArtifacts`, the fake service under `scripts/remote/` and the comparison of request
+  sequences come next, with an additive seam.
+
+## Item 4, part 2: the output service integrated (2026-12-03)
+
+- **Seam (additive):** `blaze_exec::exec::module_output_service::ModuleOutputService` (start
+  build, finalize build, clean, batch stat, the xattr provider's fast digest, the file-system
+  name) and `OutputServiceFileStatus` (the three `FileStatusWithDigest` records, with the binary
+  digest and size: the batch-stat enum widened, because `fileArtifactValueFromArtifact` reads
+  `getDigest()` and `getSize()`). `RemoteModuleContributions.output_service` (default `None`)
+  and `.finalize_actions` (`--output_tree_tracking`); the service is registered as an action
+  context. With the flag off nothing changes but two things Java also has for every build: the
+  profiler task `outputService.startBuild`, and the `LOCAL_OUTPUT_DIRECTORY_SYMLINK_FAILURE`
+  code of the three output-path symlink errors (`execution_tool_failure_detail`).
+- **RemoteModule.setup:** the `unported!` is replaced by the port (RemoteModule.java:657): a
+  channel to `--experimental_remote_output_service` with default AuthAndTLSOptions, no headers
+  and no logging interceptor, `ServerCapabilitiesRequirement.NONE` and no capabilities object
+  (`create_channel` takes an `Option` for it); `BazelOutputService` with the output path
+  `<execroot>/<product>-out` and `lastBuildId` (a process-wide cell set by every command's
+  `afterCommand`, `set_last_build_id`). With it there is no remote output tree (action file
+  system `DISABLED`), no rewound-action synchronizer and no output checker for the action cache
+  (OutputService's defaults; `executorInit` configures only a `RemoteOutputService`); the
+  action finalizer is the service when `--output_tree_tracking` is set.
+  `RemoteActionContextProvider.afterCommand` shuts it down.
+- **RemoteExecutionService.downloadOutputs:** `hasBazelOutputService` (no download,
+  `shouldDownload` false, outputs collected and staged with `stageArtifacts` instead of moved);
+  the `(path, digest)` pairs are what Java's `stageArtifacts` reads of `FileMetadata`, so that
+  signature stays.
+- **Execution:** `startBuildAndDetermineModifiedOutputFiles` and `finalizeBuild` (only after an
+  informed start; its `AbruptExitException` replaces the build's failure on both the merged and
+  the non-merged path) in blaze_buildtool; the modified-file set reaches the dirty-output check
+  (with the `NOTHING_MODIFIED` rule that keeps `EVERYTHING_DELETED`); `batchStatJob` ported in
+  blaze_sky_exec (`get_dirty_action_values_with_output_service`); the output metadata stores
+  and the dirty-output check take the service's xattr provider (`SkyframeActionExecutor
+  .getXattrProvider`). `clean` sends Clean (`OUTPUT_SERVICE_CLEAN_FAILURE`).
+- **Comparison:** `scripts/remote/fake-output-service.py` (logs every request; stages from the
+  worker's CAS; answers BatchStat with SHA-256 digests), `scripts/remote/output-service-probe`
+  and `scripts/remote/output-service-compare`, oracle against Blaze (binary blaze-9s, tree
+  f0cb3376 + this work), fresh side directories. Steps: an absolute suffix without prefix (both
+  reject it, exit 37, same error), build, nothing to do, edit, failing action, interrupt, clean,
+  build after clean (remote cache hits: StageArtifacts). Requests equal (normalised: build ids,
+  output base id and directory, ports, volatile-status digest; BatchStat paths merged per run
+  of requests and sorted, since Java shards them at random) and ERROR lines equal in every step
+  but the interrupt: Blaze's FinalizeBuild fails with "FinalizeBuild failed:
+  InterruptedException" (exit 37) where the oracle sends FinalizeBuild and reports "build
+  interrupted" (exit 8). Cause outside blaze_remote: after an interrupted evaluation the
+  command thread's interrupt bit is still set (Java's InterruptedException cleared it), so the
+  next blocking call fails; reported to root.
+- **Not done:** `getFileSystemName` has no caller (BuildStartingEvent.outputFileSystem has no
+  reader). The BatchStat JUnit tests stay ignored, as `@Ignore` in Java.

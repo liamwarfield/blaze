@@ -93,6 +93,101 @@ place. The oracle prints that line for `//b:all` and `//d:all`, and Blaze prints
   (all its test targets) 469 passed, 0 failed, 156 ignored. No Java JUnit test covers either text
   (`grep` of `src/test` at the pin).
 
-## Not blocking (L-1, L-2, L-3, FilesystemValueChecker +2, S2)
+## Not blocking (L-1, L-2, L-3, FilesystemValueChecker +2, S2): second round
 
-Not done in this round. They are next in order after this response.
+Binary: `~/.cache/blaze/work/server-5/blaze-rel` (tree 2afb6ae9 plus uncommitted work, 2026-12-03,
+see `blaze-rel.txt` there).
+
+### L-1: execution is set up where Java sets it up — fixed
+
+Java (BuildTool / ExecutionTool / SkymeldModule at the pin):
+- `--nobuild` turns Skymeld off (SkymeldModule.java:44). The path without it constructs the
+  `ExecutionTool` (its registries) and nothing else.
+- A loading failure never constructs it.
+- `init()` makes the `BlazeExecutor`, which logs `logSpawnStrategies` and `logActionContexts`.
+- `prepareForExecution` (Skymeld: `BuildView.update` before `analyzeAndExecuteTargets`;
+  otherwise `executeBuild`) runs `startBuild`, the action log directory, the action cache load,
+  `createBuilder`, `detectModifiedOutputFiles`, the executor's preparation, and
+  `configureResourceManager`.
+
+Blaze created all of that with the command's `SkyframeExecutor`, and ran the output check in the
+sync. Now Java's three steps are separate:
+- `blaze_buildtool` `execution_tool.rs`:
+  - `create_execution`, at `SkyframeExecutor` creation: the command's environment,
+    `SandboxModule.beforeCommand`, and a `SkyframeActionExecutor` without contexts.
+  - `PreparedExecution::construct_execution_tool` (`ExecutionTool.<init>`): the registries, which
+    write `SpawnStrategyRegistry.<init>`.
+  - `PreparedExecution::prepare_for_execution_phase` (`init()` + `prepareForExecution`): the two
+    registry logs, `startBuild`, the action log directory, the action cache, the checker, the
+    output check, the executor's preparation, and `configureResourceManager`.
+  - `prepare_for_execution_with_action_cache` stays as the one-step form, for cquery and tests.
+- `blaze_sky_exec` `SkyframeActionExecutor`: `new_unprepared` and `prepare_for_execution`; its
+  per-build state is set once.
+- `blaze_sky_top`:
+  - `execution_phase.rs` `ExecutionState::{construct_execution_tool, prepare_for_execution_phase}`.
+  - `incremental.rs`: the output check, `detect_modified_output_files`, runs once per command
+    where execution starts, not in the sync.
+  - `skyframe_executor.rs` `detect_modified_output_files`.
+- `blaze_exec` `executor_setup.rs`: the registry is no longer logged when it is built.
+- `blaze_runtime` `commands/build.rs`: the construction where `BuildTool` constructs the
+  `ExecutionTool`; the preparation in the Skymeld hook and in `executeBuild`; `ExecutionTool`'s
+  `AbruptExitException`s mapped as before (`query.rs` `execution_tool_failure_detail`).
+
+Oracle against Blaze: `~/.cache/blaze/work/server-5/probe-l1.sh`, one server per side, seven
+builds (`--nobuild`, a loading failure, a build, `--nouse_action_cache`, a build, a build after an
+output was changed, `--explain`); java.log records of the registries, the action cache and the
+output check, per command. The records and their order are equal in every command:
+- `--nobuild` writes only `SpawnStrategyRegistry.<init>`;
+- the loading failure writes none of them;
+- "Loading action cache" comes after the registry logs and before the output check;
+- the changed output gives "1 actions' outputs changed" and "Found 1 modified files".
+
+The one difference is the declared one: 13 against 14 `logActionContexts` records (no
+`SwigIncludeScanningContext`, B5 of `docs/server-default.md`).
+
+### L-2: the tree deleter's pool — ported
+
+`asynchronous_tree_deleter.rs`: Java's pool is a `ThreadPoolExecutor` with one core thread and an
+unbounded queue. Such a pool never starts more than its core threads, so `setMaximumPoolSize`
+(from `setThreads`) does not change what it does. The port runs the moved trees' deletion on one
+daemon thread, `tree-deleter`, started with the first task, in order, with the profiler task
+`trashPath.deleteTree`. `shutdown` logs the task count and closes the queue; queued deletions still
+run, and nothing waits for them (`service.shutdown()`). Test:
+`deletes_moved_trees_on_the_pool_thread` (no Java test exists for this class).
+
+### L-3: the held action cache on the workspace — ported
+
+- `PersistentActionCacheHolder` (`execution_tool.rs`) is `BlazeWorkspace.actionCache` and the
+  methods that read and write it: `getPersistentActionCache`, `getOrLoadPersistentActionCache`,
+  `initCommand`'s drop, `clearCaches`, and the GC idle task's set.
+- `BlazeWorkspace` owns one (`workspace.rs`). `ExecutionToolConfig.persistent_action_cache` hands
+  it to each command.
+- Its users take it from their workspace: `dump --action_cache`, the dispatcher's
+  `--nouse_action_cache`, the remote lease extension, Skyfocus, the GC idle task.
+- `saveActionCache` saves the workspace's current field, as `BuildTool.java:682` passes it.
+- The process-wide slot is gone.
+
+### FilesystemValueChecker's two extra scanned nodes — the probes' environment
+
+"scanned" is the number of nodes with a value in the graph (`inMemoryGraph.getValues()`,
+FilesystemValueChecker.java:136). In the review's workspace (`probe-fsvc.sh`, `build //:good` twice,
+then `dump --skyframe=count`), Blaze has one more `CLIENT_ENVIRONMENT_VARIABLE` node and one more
+`REPOSITORY_ENVIRONMENT_VARIABLE` node: 633 against 631. The variable is `BLAZE_SERVER_MODE`, which
+the review's Blaze runs export (`lib.sh blaze-daemon`) and its oracle runs do not. With the same
+variable in the oracle's client environment the oracle has the nodes too (`SAME_ENV=1`). It is not
+a port difference.
+
+### S2: `count_computation_steps` in the semantics' equality — not observable
+
+The field is on in every command of a server (`set_count_computation_steps_by_default` in
+`server_main`). With one process per command (batch, in-process) nothing outlives the command:
+- no kept graph;
+- the build arena is released;
+- no compiled module is stored process-wide (the review's own check).
+
+Two commands that could compare semantics with different values of the field therefore never
+meet. Within a command every key carries the same value. What prints or writes semantics does not
+include the field:
+- `info starlark-semantics` is built from `BuildLanguageOptions`;
+- `semantics_fingerprint.rs` lists its own fields;
+- the repository-rule digest uses that fingerprint.

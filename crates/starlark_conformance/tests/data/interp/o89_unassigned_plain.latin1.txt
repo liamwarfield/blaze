@@ -1,0 +1,7 @@
+EVAL local variable 'y' is referenced before assignment.
+TRACE Traceback (most recent call last):
+TRACE \x09File "o89_unassigned_plain.star", line 4, column 2, in <toplevel>
+TRACE \x09\x09g()
+TRACE \x09File "o89_unassigned_plain.star", line 2, column 22, in g
+TRACE \x09\x09print("abc".find(y))
+TRACE Error: local variable 'y' is referenced before assignment.
