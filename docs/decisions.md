@@ -1878,3 +1878,19 @@ Each entry: date, decision, why, who decided.
   PATH rules (two Skyframe reads asked of the execution thread) and wrote the safety
   argument and a test for its thread-local; its Windows genrule sites wait on a
   `CommandConstructor` trait in blaze_analysis (asked). Root.
+- 2026-12-04, 01:36. Rulings on the sweep, remote and patch threads' reports. Not applicable
+  (docs/not-ported.md): JVM stack frames in a reported exception; `GenericTypeHelperTest`.
+  Dead at the pin, removed with the evidence in a comment: `GoogleAuthUtils.newGoogleCallCredentials`
+  (root checked: its only occurrence is its definition), the fileset sites (Google's
+  unreleased rule), `debug_format_printer`. Invariant checks in place of sites where Bazel
+  cannot reach the branch (Markdown extensions never enabled, protobuf editions, the JSON
+  form of `Struct`, the memory bean, the UI state tracker): accepted with a `// PORT:` line
+  each and a list for the reviewer (`~/.cache/blaze/work/sweep-2/invariants.tsv`). HashMap
+  tree-bin ties: an identity hash per entry fixed at insertion. The file-write action's
+  writer gets Java's execution-context parameter in one step by the patch owner across
+  three crates. The sweep thread may fetch the HotSpot cgroup sources of the oracle's JDK
+  (public repository, nothing about this project in the request) for cgroup v1 limits.
+  Site counts at 01:29: 309 `unported!`, 151 `unimplemented!`. The execution thread's tree
+  builds the reviewer's 120-target case in 3.6 s again (read from its thread; not yet
+  reported). Checkpoint 55 is cut when the two test targets broken by work in progress
+  compile. Root.
