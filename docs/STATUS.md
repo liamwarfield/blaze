@@ -235,6 +235,7 @@ exact but last.
 | `print()` of an unfrozen `Args`; `ctx.created_actions()` | 1 (at 2a0c6b0) | `Args` PASS; `created_actions()` STOP: CA-1 (`map_each` results unmapped under `--experimental_output_paths=strip`) |
 | Starlark step counting (interpreter patch 0074) | 1 (at ebfc600) | PASS |
 | Dependency resolution on the state-machine driver | 1 (at 2a0c6b0) | STOP: P1-1 (a lookup that is pending in Java is done in Blaze: a second error block); open P1-2 |
+| Command profilers (cpu, wall); `OutputArtifactConflictTest` port; Java charsets for `info`; `StarlarkRuleContextTest` and `StarlarkRuleImplementationFunctionsTest` ports | 1 (at 2a0c6b0) | PASS (F4-1 blocks the commit that deletes a placeholder of `TestActionBuilderTest`; F4-2: the second class is 25 of 153 cases) |
 | Audit of `PORT: skipped` comments | 1 (at 2a0c6b0) | STOP: SK-1, SK-2 (profile tasks missing from the default profile), SK-3 (a `java.log` line) |
 | Skyfocus | 1 (at 2a0c6b0) | STOP: P2-1 (after a frontier violation only the first build is refused) |
 
