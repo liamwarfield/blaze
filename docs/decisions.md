@@ -2199,3 +2199,21 @@ Each entry: date, decision, why, who decided.
   not yet accounted for); `attr.label` takes a native computed default. Sites in the working
   tree: 182 `unported!(`, 143 `unimplemented!(`. The engine's two-core repeat check is at
   126 of 200, clean. Root.
+- 2026-12-04, 05:31. **Audit of the removed sites at `2e043e0`: PASS**
+  (docs/reviews/2026-12-04-audit-sites-56.md; per-site list in
+  `~/.cache/blaze/work/audit-sites-56/sites.tsv`). No removed site returns a guess or
+  silently does less than Java on a path a build reaches. Counts confirmed: 395 `unported!(`
+  and 183 `unimplemented!(` at `2a0c6b0` (330 and 6 in production code), 198 and 143 at
+  `2e043e0` (172 and 0 in production code). Of 240 removed: 138 by a port, 10 by a ruling,
+  44 by an invariant check, 24 as dead at the pin, 22 as test mocks, 2 moved. The claims
+  root asked about hold: filesets (`setOutputFileKind` occurs once in main and test Java),
+  the dead functions, the dispatch sites, the retired development binary. Three S2,
+  assigned: a computed default's cast that Java catches and reports as "expected ..., but
+  got ..." where Blaze panics (masked today); `proto.encode_text` panicking with
+  `StackOverflowError` at a fixed depth of 1000 that Java does not have (to be settled on
+  the oracle); a silent fileset branch in blaze_bep where its twin is a state check. S3:
+  two sites moved into panicking trait defaults (already ruled: required methods); a test
+  turned into a comment instead of `#[ignore]`; a stress test on one thread where Java
+  uses 200. The audit was by reading; the large ports' bodies (cgroup v1, nameprep, the
+  unknown-field generator, the formatter, the certificate factory) were not read line by
+  line and stay for their own reviews. Root.

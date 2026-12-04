@@ -256,6 +256,7 @@ exact but last.
 | Interpreter patches 0086-0094 (call order, UTF-16 flag, callable lookup, flag-controlled parameters) | 2 (at 8a38014) | STOP on new findings: R1-1 (provider calls are outside the call-order patch), R1-2 (`materializer = None`), R1-4; O89-1 and O89-2 fixed |
 | `print()` of an unfrozen `Args`; `ctx.created_actions()` | 2 (at 8a38014) | PASS |
 | Starlark step counting (interpreter patch 0074) | 1 (at ebfc600) | PASS |
+| Audit: every site removed since checkpoint 54 without a plain port (240 sites) | 1 (at 2e043e0) | PASS (three S2 assigned: a cast Java catches, a guessed nesting limit in `proto.encode_text`, a silent fileset branch) |
 | Remote output service; Semaphore, rate limiter, `java.util.Formatter`, CPU-bound semaphore | 1 (at 8a38014) | PASS (open: F1.1, F1.2, F4.1, F4.2) |
 | Interrupt status after an interrupted evaluation; SIGQUIT dump | 1 (at 8a38014) | STOP: F2.1 (an interrupt during Starlark evaluation is not honoured: the command does not return); the clear itself holds |
 | Native error prefix, native tree deletion, `WindowsOsPathPolicy` | 1 (at 8a38014) | STOP: F3.1 (nine line numbers of the tree deletion's errors one too low); the rest equal |
