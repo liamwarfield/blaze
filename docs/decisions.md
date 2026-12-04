@@ -1966,3 +1966,25 @@ Each entry: date, decision, why, who decided.
   Shared tree: after six stoppages in one night by a crate left not compiling, root runs a
   watcher (unit `root-tree-watch`, every ten minutes outside suite runs) that writes
   `~/.cache/blaze/work/root-runs/tree-status.txt`; three rules with it in the brief. Root.
+- 2026-12-04, 03:41. Re-checks at checkpoint 55 (docs/reviews/2026-12-04-rechecks-55.md). Every
+  finding that stopped at checkpoint 54 in these areas is fixed: O89-1, O89-2 (30 of 30 and
+  8 of 8 of the earlier cases identical), CA-1, CA-2 (PASS), P2-1 (24 of 24 exit codes),
+  SK-1 to SK-3, the placeholders (PASS). Three items stay STOP on new findings from the
+  reviewer's own cases: R1-1 (a call of a provider is outside the call-order patch: all
+  arguments are evaluated and the provider's own error is reported), R1-2
+  (`attr.label(materializer = None)` accepted under `--experimental_dormant_deps`), R1-4
+  (an error column with the isolate flag on), to the patch owner; R1-3
+  (`type(ctx.outputs)`), to the analysis thread; R3-1 (Skyfocus's verification set has 148
+  keys against 430: the files of generated repositories under the output base are missing,
+  so an edit there is not refused), to the query thread; R4-1 (the default profile lacks 215
+  of the oracle's 920 task names, none behind a skip comment: four module-phase tasks for
+  each of 44 modules, two phase markers, 33 general tasks), to the server thread, which
+  lists the tasks of other crates for root to hand out. R4-1 shows the limit of the skip
+  audit: Java that was left out without a comment is seen only by comparing output. The
+  class entry of 12-03 for `StarlarkRuleImplementationFunctionsTest` becomes "25 of 154"
+  (one method declared over two lines was missed by both counts). The server thread's
+  argument on the five gRPC skip rows holds (read by the reviewer from grpc-java 1.71.0).
+  The stall gate's re-check (round 6) started at `8a38014` from the execution thread's
+  response file, which was in the checkpoint though its report never came. The checkpoint
+  script now carries every `*-response*.md` (two response files with a suffix were left
+  out of checkpoint 55). Root.

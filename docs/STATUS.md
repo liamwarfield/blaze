@@ -240,13 +240,13 @@ exact but last.
 | Tag values in MODULE.bazel; aspect integers | 2 (at 2a0c6b0) | PASS |
 | Starlark debugger | 4 (at 94787e8) | PASS |
 | Interpreter patches 0080-0085 | 2 (at 2a0c6b0) | PASS |
-| Interpreter patches 0086-0093 (call order, UTF-16 flag, callable lookup) | 1 (at 2a0c6b0) | STOP: O89-1 (a call of an attribute field is accepted), O89-2 (an unassigned local's error comes first) |
-| `print()` of an unfrozen `Args`; `ctx.created_actions()` | 1 (at 2a0c6b0) | `Args` PASS; `created_actions()` STOP: CA-1 (`map_each` results unmapped under `--experimental_output_paths=strip`) |
+| Interpreter patches 0086-0094 (call order, UTF-16 flag, callable lookup, flag-controlled parameters) | 2 (at 8a38014) | STOP on new findings: R1-1 (provider calls are outside the call-order patch), R1-2 (`materializer = None`), R1-4; O89-1 and O89-2 fixed |
+| `print()` of an unfrozen `Args`; `ctx.created_actions()` | 2 (at 8a38014) | PASS |
 | Starlark step counting (interpreter patch 0074) | 1 (at ebfc600) | PASS |
 | Dependency resolution on the state-machine driver | 1 (at 2a0c6b0) | STOP: P1-1 (a lookup that is pending in Java is done in Blaze: a second error block); open P1-2 |
 | Command profilers (cpu, wall); `OutputArtifactConflictTest` port; Java charsets for `info`; `StarlarkRuleContextTest` and `StarlarkRuleImplementationFunctionsTest` ports | 1 (at 2a0c6b0) | PASS (F4-1 blocks the commit that deletes a placeholder of `TestActionBuilderTest`; F4-2: the second class is 25 of 153 cases) |
-| Audit of `PORT: skipped` comments | 1 (at 2a0c6b0) | STOP: SK-1, SK-2 (profile tasks missing from the default profile), SK-3 (a `java.log` line) |
-| Skyfocus | 1 (at 2a0c6b0) | STOP: P2-1 (after a frontier violation only the first build is refused) |
+| Audit of `PORT: skipped` comments | 2 (at 8a38014) | STOP on a new finding of the same class: R4-1 (215 of 920 task names missing from the default profile, none behind a skip comment); SK-1 to SK-3 fixed |
+| Skyfocus | 2 (at 8a38014) | STOP on a new finding: R3-1 (the verification set lacks the files of generated repositories: 148 keys against 430); P2-1 fixed |
 
 Open items the reviewers left as non-blocking are listed at the end of each report.
 
