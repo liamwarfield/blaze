@@ -1321,3 +1321,16 @@ Each entry: date, decision, why, who decided.
   Next for it: lifting the fail-safe with fuzz evidence, then Java's clearing of the analysis
   cache after analysis in server mode. A harness defect noted for the next harness batch:
   `run --test-filter` finds no tests for targets that pass `args`. Root.
+- 2026-12-03, 19:08. The interpreter-patch owner reports patches 0082 (the column of a
+  failing builtin call, ten oracle rows), 0083 ("not callable" at the frame's current
+  location), 0084 (strings compare in UTF-16 order), 0085 (the call-stack hook for the CPU
+  profiler, final API passed to the sweep thread) and 0086 (type builtins report argument
+  type errors before arity); the recorded Java interpreter cases are 566 of 566 equal and
+  the list of known differences is empty; ScriptTest in Blaze's mode fails only the 19
+  asserts of the test-only `freeze()` builtin. Ruling: no second string representation for
+  `--internal_starlark_utf_8_byte_strings=false` (Java's UTF-16 model); the flag set to
+  false fails loudly, unless a test or default of the pinned source sets it, which the
+  owner checks first. Four more observable differences it listed become patches: the
+  callable check before the arguments are evaluated, the order of a builtin's argument
+  errors, the failing positional argument's column, and `len`/`type` pushing a call-stack
+  entry when a hook is installed. Root.
