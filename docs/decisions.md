@@ -2017,3 +2017,10 @@ Each entry: date, decision, why, who decided.
   stays at INFO); the analysis thread ported the missing-dependency error and the
   registration of an action after the module is frozen for the Java rules; the fileset
   sites of the execution crates are removed as dead at the pin. Root.
+- 2026-12-04, 04:05. FINE-level log lines are not observable: under `--logging=6` (the server
+  logs "Log level: FINEST") the oracle's `java.log` holds 190 records over two builds, all
+  INFO; the handler stays at INFO by the client's `javalog.properties` (server thread,
+  `~/.cache/blaze/work/server-5/probe-logging.sh`). The skip audit had ranked skipped
+  FINE-level lines as reachable with `--logging=4..6`; that is corrected: those rows are
+  ported as plain calls of the new `fine`/`finer`/`finest` API with Java's text, without
+  oracle evidence, and none of them can block. Root.
