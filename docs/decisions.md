@@ -1435,3 +1435,12 @@ Each entry: date, decision, why, who decided.
   intermittent hang of the gate's test binary reported by another thread is unexplained;
   the area's PASS does not close it, and the server does not become the default before it
   is found. Root.
+- 2026-12-03, 20:11. The remote thread reports GC-1 fixed (the library's self-signed
+  JWT for a service account without scopes or of another universe; header and claims
+  identical on four cases, no token request on either side), credential types with a
+  redacting Debug, and the 302-against-306-byte action result explained: timestamp varints
+  only; every ActionResult equal apart from timestamps and every Action, Command and
+  Directory byte-equal over nine actions in cache and execution mode. blaze_remote 948
+  passed, 0 failed, 42 ignored. Next for it: the error texts of malformed key files (the
+  error paths of Gson's reader and google-http-client, from 19 recorded oracle cases), then
+  BazelOutputService. Root.
