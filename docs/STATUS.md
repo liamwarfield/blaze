@@ -143,7 +143,9 @@ console text exactly Bazel's, but as the last thing. Rules and the crate-to-thre
 | `unported!(` in `crates/` | 361 |
 | `unimplemented!(` in `crates/` | 183 (119 of them in blaze_skyframe) |
 | `#[ignore]` in `crates/` | 1,300 |
-| Needed Java without a port (root's map of 12-03; to be regenerated) | about 10.3k lines |
+| Needed Java without a port, at `2a0c6b0` (`scripts/coverage/java-map build` on a `git archive` of the commit; output in `~/.cache/blaze/work/root-runs/map-54/`) | about 4.1k lines: 416 in 15 untouched files, about 3.7k inside 535 unmarked methods of 204 partly ported files |
+| The same map's other classes, not counted above | remote analysis caching 13.1k lines (out of scope, ruling of 11-19); JVM-only 49 files; other operating systems 32 files; Starlark interpreter (starlark-rust by decision) 91 files |
+| Methods marked `PORT: skipped` (they count as marked in the map; 1,481 comments in `crates/`) | 2,855; to be audited against today's rulings (skips for logging, tracing, profiling and incremental state were allowed by the first contract and are not any more) |
 
 ## Waiting on the user
 

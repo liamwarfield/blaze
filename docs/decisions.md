@@ -1596,3 +1596,14 @@ Each entry: date, decision, why, who decided.
   for the end (the doneness list, the remaining `toString` group, hash-order replays without
   a failing case, the client's crash text). D16 and the starlark-rust unit tests are still
   the user's to answer. Root.
+- 2026-12-03, 23:30. The measure for "unported code to zero": `scripts/coverage/java-map build`
+  on a `git archive` of the checkpoint (not on the working tree). At checkpoint 54
+  (`2a0c6b0`): 2,332 of 3,037 Java files PORTED, 285 PARTIAL, 420 UNTOUCHED; needed and not
+  ported about 4.1k lines without remote analysis caching (416 lines in 15 untouched files,
+  about 3.7k in 535 unmarked methods), against 29.6k on 11-27. Two things the figure does not
+  show, both now work items: (a) 2,855 methods are marked `PORT: skipped` and count as
+  marked; the first contract allowed skips for logging, tracing, profiling, memory
+  instrumentation and incremental state, which later rulings withdrew, so the skip comments
+  get an audit (a Fable auditor, read-only, when a slot is free) and every skip without a
+  reason that holds today becomes a site; (b) a marked method is not a reviewed method.
+  `docs/coverage` is regenerated at the next checkpoint. Root.
