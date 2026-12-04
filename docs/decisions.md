@@ -1483,3 +1483,12 @@ Each entry: date, decision, why, who decided.
   keys invalidated on an unchanged second build came from the lockfiles the first build
   wrote; Java's test fixture has no lockfile module, and Blaze's now has none either; the
   debugger integration test passes 4 of 4. Root.
+- 2026-12-03, 21:18. The interpreter-patch owner reports patch 0088 (with
+  `--internal_starlark_utf_8_byte_strings=false`, operations that depend on UTF-16 units
+  fail loudly on a string with a character outside the BMP; nothing costs in the default
+  mode) and patch 0089 (Java's call order: the callable check and method lookup before the
+  arguments; a builtin's argument checks in the order of Java's `ArgumentProcessor`; 55 of
+  55 rows). Through the binaries the whole interpreter corpus of 621 cases is identical to
+  the oracle: 1,242 of 1,242 packages and 776 of 776 tracebacks. It takes over the
+  `unported!` sites of the clusters `execution-and-action-graph` and
+  `sandboxing-and-local-exec` from the execution implementer. Root.
