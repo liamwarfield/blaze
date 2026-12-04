@@ -193,3 +193,40 @@ count (ten entries, `@@platforms//cpu (162)` and the other external packages inc
 
 - `package_factory.rs:254` says "Java has no piece validation yet" above a function that ports
   Java's step check for pieces; the sentence is about the validator only.
+
+# Round 2 (at 5611029), item 3: step counting, the wiring
+
+Reviewer: Fable 5.2, read-only. Commit 5611029 (code fd7fa73). Binary
+`~/.cache/blaze/work/root-runs/blaze-5611029`, oracle 9.3.2, both as daemons, one workspace and
+one output base per side; records in `~/.cache/blaze/work/review-steps-2/` (`probe.sh`,
+`bazel-steps.txt`, `blaze-steps.txt`). Only the two findings and what the task named were read
+again.
+
+**Verdict: PASS.**
+
+- **ST-1 fixed.** `NoSuchPackageKind::InvalidPackage` and `java_class_name` for the six kinds
+  (`exceptions.rs:104-147`) match the five subclasses of `NoSuchPackageException` at the pin
+  (`grep "extends NoSuchPackageException"`) and the class itself. Oracle and Blaze print the same
+  line: `ERROR: ...PackageValidator$InvalidPackageException: no such package
+  '@@bazel_tools//tools': BUILD file computation took 41 steps, ...`.
+- **ST-2 fixed.** `starlark_native_module.rs:789-799` and `:823-833` are
+  `StarlarkNativeModule.java:443-448` and `:515-520`: after the no-op check and
+  `fromOrFailDisallowNonFinalizerMacros`, before the lookup, same texts.
+- **Probe.** 20 commands, 130 lines of normalised output and exit codes: no difference. Among
+  them: s8 rebuilt (a legacy macro calling two symbolic macros around `existing_rules()`) under
+  lazy expansion: the error and exit 1, and with the limit "took 17 computation steps" on both
+  sides (109 eagerly on both); `-k` with the limit, eager (class `InvalidPackageException`) and
+  lazy (class `NoSuchPackageException`, the wrapped piece); the other kinds where the oracle
+  prints a class: `--platforms=//nopkg:p` and `--platforms=@@nonexist//:p`
+  (`BuildFileNotFoundException`); a package in error as platform, host platform, execution
+  platform, toolchain and build setting (no class printed, texts equal); cquery; BEP `aborted`
+  descriptions (two, equal).
+- **Sweep, five sites:** `StarlarkNativeModule.java:115` (`allow_empty`), `:225` (key not found
+  in view), `:556` (package group name), `:600`/`:604` (declared twice), `:665`
+  (`package_relative_label`): each text is in `starlark_native_module.rs` at the commit.
+
+Not done: `query` with the limit (my probe passed `--jobs` to query, an option error on both
+sides; the fixer's record covers it); `RepositoryFetchException` and
+`InvalidPackageNameException` were not provoked; the new unit tests were not read.
+
+Round 1's S2 to S4 notes stand as they were (not blocking).

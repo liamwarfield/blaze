@@ -187,7 +187,9 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 | Cycle reporters | 2 (at ebfc600) | PASS (C-3: the order with a top-level Starlark aspect is a declared deviation) |
 | Skymeld (merged analysis and execution) | 3 (at 94787e8) | PASS (open: R3-1, the BEP of a conflict on the path without Skymeld; the stall gate is with the incremental review) |
 | Server lifetimes (action cache, sandbox module, `info` order) | 1 (at 94787e8) | PASS (open: L-1 to L-3) |
-| Wiring of `--max_computation_steps` and package step counts | 1 (at 94787e8) | STOP: ST-1 (exception class name), ST-2 (`native.existing_rules()` under lazy macro expansion) |
+| Wiring of `--max_computation_steps` and package step counts | 2 (at 5611029) | PASS |
+| Thread dumps (SIGQUIT, `--experimental_enable_thread_dump`) | 1 (at 5611029) | PASS |
+| Starlark CPU profile | 1 (at 5611029) | STOP: CP-1 (rule and aspect implementations are never sampled) |
 | Java's HashMap with tree bins; the syscall cache family | 1 (at 94787e8) | PASS (open: HM-1, HM-2) |
 | Execution graph log | 1 (at 94787e8) | STOP: EG-1 (`unported!` on a shared action) |
 | Google credentials; Merkle-tree in-flight deduplication | 1 (at 94787e8) | credentials STOP: GC-1 (self-signed JWT branch); deduplication without finding |

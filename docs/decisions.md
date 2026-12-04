@@ -1391,3 +1391,13 @@ Each entry: date, decision, why, who decided.
   loaded and 6 targets configured after the edit), pushed. It holds the exact stall gate and
   the ST-1 and ST-2 fixes. Reviews start on it: incremental builds round 4, and the wiring
   of step counting round 2 with the Starlark CPU profile and the thread dumps. Root.
+- 2026-12-03, 19:46. Review at `5611029`: the wiring of step counting, round 2, PASS
+  (ST-1 and ST-2 closed; a 20-command probe without difference); thread dumps PASS (SIGQUIT
+  on a daemon during a build and idle; `--experimental_enable_thread_dump` files, names and
+  BEP entries as the oracle's); the Starlark CPU profile STOP on CP-1 (rule and aspect
+  implementations are never sampled: the hook is installed only on the loading evaluators),
+  with tick routing, the pprof structure and the sampled stacks faithful. Ruling for CP-1:
+  one constructor in blaze_starlark for every evaluator of the tree, which installs the
+  profiler hook, the debugger hook and step counting as the command requires. The server
+  thread reports AP-1 fixed (the allowed values of an attribute keep ints of any size, as
+  Java does; BUILD values and defaults stay 32-bit). Root.
