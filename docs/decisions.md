@@ -1345,3 +1345,13 @@ Each entry: date, decision, why, who decided.
   text); MD-1 to MD-3 closed. Open and assigned: T-1 (an enum-valued native option read by a
   transition has the type name `unknown`; older than this checkpoint), T-2 (a crash of the
   oracle that Blaze turns into exit 1), P-9. Root.
+- 2026-12-03, 19:18. Review at `94787e8` (docs/reviews/2026-12-02-skymeld.md "Round
+  3"; docs/reviews/2026-12-03-server-lifetimes-steps.md): Skymeld PASS (R2-1 closed; a
+  45-command server session per side equal to the oracle); the three server lifetimes PASS
+  (action cache per server, sandbox module with the server, `info` scanning first; a
+  28-command session equal apart from the declared JVM lines of `info`); the wiring of step
+  counting STOP on ST-1 (the limit's exception prints the wrong class name) and ST-2
+  (`native.existing_rules()` outside a finalizer does not fail under lazy macro expansion:
+  an unported check of the package-pieces port), with the counts themselves equal to the
+  oracle's on ten programs in both modes. New, on the path without Skymeld: R3-1 (a build
+  that fails on an action conflict writes a different BEP), to the execution thread. Root.

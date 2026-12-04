@@ -184,7 +184,9 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 | Build-metrics event for every command | 2 (at 94787e8) | PASS |
 | `transition.and_then` | 1 (at 94787e8) | PASS (open: T-1, T-2) |
 | Cycle reporters | 2 (at ebfc600) | PASS (C-3: the order with a top-level Starlark aspect is a declared deviation) |
-| Skymeld (merged analysis and execution) | 2 (at ebfc600) | STOP: R2-1 (a server skips the conflict check after targets were dirtied: a conflicting build succeeds); S1-1 closed |
+| Skymeld (merged analysis and execution) | 3 (at 94787e8) | PASS (open: R3-1, the BEP of a conflict on the path without Skymeld; the stall gate is with the incremental review) |
+| Server lifetimes (action cache, sandbox module, `info` order) | 1 (at 94787e8) | PASS (open: L-1 to L-3) |
+| Wiring of `--max_computation_steps` and package step counts | 1 (at 94787e8) | STOP: ST-1 (exception class name), ST-2 (`native.existing_rules()` under lazy macro expansion) |
 | Starlark debugger | 3 (at ebfc600) | STOP: R3-1 (comprehension variable scope at a call); R2-1 to R2-4 closed |
 | Starlark step counting (interpreter patch 0074) | 1 (at ebfc600) | PASS |
 
