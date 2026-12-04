@@ -162,18 +162,24 @@ not ported (proposed by the owning thread, ruled by root, listed in `docs/not-po
 console text exactly Bazel's, but as the last thing. Rules and the crate-to-thread table:
 `~/.cache/blaze/work/root-runs/briefs/priority-1203.md`.
 
-| Measure | 2026-12-03 23:27 | checkpoint 55 (`8a38014`) | 2026-12-04 04:54 (working tree) |
-| --- | ---: | ---: | ---: |
-| `unported!(` in `crates/` (334 in production code and 60 in test code at 23:27, by the sweep thread's census) | 394 | 300 | 205 |
-| `unimplemented!(` in `crates/` (test mocks of Java interfaces, but for 6 in blaze_protos at 23:27) | 183 | 147 | 143 |
+| Measure | 2026-12-03 23:27 | checkpoint 55 (`8a38014`) | checkpoint 56 (`2e043e0`) | 2026-12-04 06:21 (working tree, not reviewed) |
+| --- | ---: | ---: | ---: | ---: |
+| `unported!(` in `crates/` (334 in production code and 60 in test code at 23:27, by the sweep thread's census) | 394 | 300 | 198 | 171 |
+| `unimplemented!(` in `crates/` (test mocks of Java interfaces, but for 6 in blaze_protos at 23:27) | 183 | 147 | 143 | 128 |
+| `#[ignore]` in `crates/` (tests of ported classes that do not run; being audited at `2e043e0`, report `docs/reviews/2026-12-04-audit-ignored-tests.md` when done) | 1,300 | | | 1,366 |
 
-Crates at zero sites in the working tree at 04:54: blaze_query, blaze_query_engine, blaze_cquery,
+Crates at zero sites in the working tree at 06:21: blaze_query, blaze_query_engine, blaze_cquery,
 blaze_starlarkdocextract, blaze_actions, blaze_cc_features, blaze_shell, blaze_buildtool,
 blaze_remote, blaze_options, blaze_optdefs, blaze_bep, blaze_events, blaze_protos, blaze_vfs.
-Most left: blaze_exec 37, blaze_sky_top 24, blaze_analysis 24, blaze_packages 20,
-blaze_build_config 15, blaze_runtime 13, blaze_skyframe 10, blaze_repo_rules 10.
+Most left (`unported!`): blaze_exec 33, blaze_analysis 23, blaze_packages 19, blaze_sky_top 18,
+blaze_runtime 13, blaze_repo_rules 10. `unimplemented!`: blaze_skyframe 104 (test mocks),
+blaze_packages 11, blaze_exec 9. The ignored tests grow as test classes are ported with
+placeholders; the largest groups by stated reason are test protos of protobuf-java (81),
+partial reevaluation (77), `MockRule` (35), runfiles test pieces (33) and the in-process
+build driver (38).
 
-| `#[ignore]` in `crates/` | 1,300 | | |
+| Other measures | |
+| --- | --- |
 | Needed Java without a port, at `2a0c6b0` (`scripts/coverage/java-map build` on a `git archive` of the commit; output in `~/.cache/blaze/work/root-runs/map-54/`) | about 4.1k lines: 416 in 15 untouched files, about 3.7k inside 535 unmarked methods of 204 partly ported files |
 | The same map's other classes, not counted above | remote analysis caching 13.1k lines (out of scope, ruling of 11-19); JVM-only 49 files; other operating systems 32 files; Starlark interpreter (starlark-rust by decision) 91 files |
 | `PORT: skipped` comments (1,484 at `2a0c6b0`), audited (docs/reviews/2026-12-03-audit-port-skips.md) | 119 hide observable behaviour (3 S1, 70 S2, 46 S3; nearly all a profile task or a `java.log` line) and 23 are unsure: all now sites of their crate's owner; 1,342 valid |
