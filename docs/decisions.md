@@ -1693,3 +1693,21 @@ Each entry: date, decision, why, who decided.
   one-process run ends, never during a run; until a full run under the installed scripts,
   2,866 of 2,871 is cited only as a recount of a label run by the old harness (K2); H-7 and
   H-8 go into the next harness batch. Root.
+- 2026-12-04, 00:05. One cause under three findings: Blaze's evaluator does not restart a
+  function on a missing dependency as `ParallelEvaluator` does; `Environment::lookup`
+  evaluates the dependency on the spot and blocks the caller. From it: P1-1 (a value pending
+  in Java is done in Blaze: a second error block, other dep groups, 8 ignored
+  `StateMachineTest` cases); the CPU-bound analysis semaphore, on by default in Bazel, which
+  the analysis thread cannot port because a permit held across a blocking lookup deadlocks
+  (reported by that thread, which stopped rather than hold it); and the parked threads the
+  stall gate manages (R5-1, R5-3). The configuration thread proposes a deferring request in
+  the engine (`~/.cache/blaze/work/config-cluster/doneness.md`). Root asked the evaluator's
+  owner (the incremental thread) for one design note, `~/.cache/blaze/work/i3/restart-model.md`:
+  the restart model as Java has it against the smaller mechanisms, what each removes and
+  costs. No engine edit before root rules on the note; the engine part is that thread's.
+  Meanwhile: the `Semaphore` port and the public rate limiter go to blaze_util (sweep
+  thread); NON_SKYFRAME globbing under `--notrack_incremental_state` is split between the
+  configuration thread (`PackageFunctionWithoutGlobDeps`, the strategy field) and the
+  analysis thread (`getGlobbingStrategy` and the wiring); `RuleTransitionApplier` is ported
+  (36 tests); SK-1 is ported. The one-process suite run of checkpoint 54 started at 00:01
+  after 20 minutes of waiting for a quiet machine. Root.
