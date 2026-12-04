@@ -2153,3 +2153,21 @@ Each entry: date, decision, why, who decided.
   Six of its ignored tests go on the not-ported list (JVM stack frames, heap measurement).
   The execution thread's crate is at 2 sites; its three dispatch sites are invariants now
   that every real action type is found registered. Root.
+- 2026-12-04, 05:18. **Checkpoint 56 is `2e043e0`** (code commit `5350d39`): the second
+  snapshot built (the first failed on a lifetime in blaze_rules, fixed by its owner within
+  minutes), binary `blaze-2e043e0` (sha256 d7636a9d...), reuse-check ok on all five
+  scenarios, pushed. Sites at the commit: 198 `unported!(`, 143 `unimplemented!(`.
+  The crash of checkpoint 55 was two races in the engine's deferring path, both the
+  engine owner's finding (its report was read in its thread; it did not arrive as a
+  message): (1) a dependency's done snapshot is visible before it has signalled its
+  parents, and the restart returned on the snapshot, so the function committed with a
+  signal in flight (`evaluator.rs:3459`); now a restart waits for every signal, Java's
+  order; (2) a dependency was claimed under its lock but enqueued after the lock was
+  released, so a done node could stay listed as in flight and a later evaluation's
+  deletion pass removed it with everything above (the `ClassCastException`); now it is
+  enqueued under the lock. Each has an engine test that forces its window. Under load (a
+  re2 build looping beside it) the 19 targets that crashed pass 578 of 582 functions, as
+  at checkpoint 54 (539 at checkpoint 55). The engine's two-core repeat check stood at 104
+  of 200 clean when the checkpoint was cut. The server-mode suite run on checkpoint 56 is
+  scheduled behind that check (the driver waits for its unit and only then makes the suite
+  unit active, so Cargo is not held meanwhile); the referee guard follows it. Root.

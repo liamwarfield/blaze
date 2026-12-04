@@ -1,11 +1,17 @@
 # Status
 
-Updated 2026-12-04, 04:55 (root). **Running again on the user's word** (goal: complete the
+Updated 2026-12-04, 05:22 (root). **Running again on the user's word** (goal: complete the
 port). Numbers cite their evidence; history is in `git log` and `docs/decisions.md`.
 
 ## Where things stand
 
-- `main`: **checkpoint 55 (`8a38014`**, code `e171f9d`; builds from a clean snapshot worktree,
+- `main`: **checkpoint 56 (`2e043e0`**, code `5350d39`; builds from a clean snapshot worktree,
+  pushed, binary `~/.cache/blaze/work/root-runs/blaze-2e043e0`, sha256 d7636a9d…, reuse-check
+  ok on five scenarios; 198 `unported!(` and 143 `unimplemented!(` at the commit). It has the
+  fixes of the two engine races that broke checkpoint 55 in server mode. Its server-mode
+  suite run and the referee guard are scheduled (driver unit `root-suites-driver`, log
+  `suites-driver-1204b.log`); reviews at this commit are starting.
+- Before it: checkpoint 55 (`8a38014`**, code `e171f9d`; builds from a clean snapshot worktree,
   pushed, binary `~/.cache/blaze/work/root-runs/blaze-8a38014`, sha256 fbe92cfc…). Its reuse
   check FAILED on one of five scenarios (`failing-build`: 15 targets configured on the fourth
   command where the oracle has 14), and its server-mode suite run shows a crash regression
