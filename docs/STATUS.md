@@ -1,23 +1,21 @@
 # Status
 
-Updated 2026-12-03, 16:00 (root). **Running again on the user's word** (goal: complete the
+Updated 2026-12-03, 19:05 (root). **Running again on the user's word** (goal: complete the
 port). Numbers cite their evidence; history is in `git log` and `docs/decisions.md`.
 
 ## Where things stand
 
-- `main`: checkpoint 51 (`ebfc600`, builds from a clean snapshot worktree, pushed, binary
-  `~/.cache/blaze/work/root-runs/blaze-ebfc600`, sha256 84033fe7…, reuse-check ok). Checkpoint
-  50 is `9266a37`, 49 is `a3071cd` (referee guard: no regression in either mode).
+- `main`: checkpoint 52 (`94787e8`, builds from a clean snapshot worktree, pushed, binary
+  `~/.cache/blaze/work/root-runs/blaze-94787e8`, sha256 2c958e4f…, reuse-check ok). Checkpoint
+  51 is `ebfc600` (both suite modes measured), 50 is `9266a37`, 49 is `a3071cd`.
 - The crash of checkpoints 49 and 50 in server mode (a second build in one server on Java
   targets) is explained and fixed in checkpoint 51: a release of the builtins' Starlark heaps
   while two cross-command memos still held their functions (docs/decisions.md, 2026-12-03).
   The reuse check has a scenario for it and runs at every checkpoint.
-- Suite runs on checkpoint 51 are under way: `blaze-ebfc600-daemon`, then `blaze-ebfc600`
-  (driver unit `root-suites-driver`, log `~/.cache/blaze/work/root-runs/suites-driver-1203b.log`).
-- Review running at `ebfc600`: incremental builds round 3 with heap ownership. Fix reports
-  awaited for the STOPs of the table below (Skymeld R2-1, native providers, metrics event);
-  the evaluator (EV-2) and debugger (R3-1) fixes are reported and get their re-check at the
-  next checkpoint.
+- Re-reviews running at `94787e8` (three Fable): the evaluator (EV-2) with the debugger;
+  native providers with the metrics event and `transition.and_then`; Skymeld (R2-1) with the
+  server lifetimes and the wiring of step counting. Still being fixed: the two heap-ownership
+  findings and the stall gate's exact release (incremental builds round 3).
 - **New oracle baseline**: `corpus/upstream-tests/oracle-9.3.2-v2.json`, 213 targets and 2,891
   functions (three runs under the committed harness, each passing `compare check
   --baseline`; `docs/upstream-tests.md`). Labels measured before 2026-12-02 stay with the

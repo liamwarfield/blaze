@@ -1281,3 +1281,33 @@ Each entry: date, decision, why, who decided.
   1 lost. 111 of the 147 functions not retained pass in server mode. Both modes of checkpoint
   51 are now measured on the new baseline: 2,855 in server mode, 2,744 with one process per
   command. Checkpoint 52 follows for the re-reviews. Root.
+- 2026-12-03, 19:00. The server thread reports: step counting on by default in server
+  mode; the action cache held per server ("Loading action cache" once, as the oracle); the
+  sandbox module living with the server (tree deleter thread counts and shutdown equal);
+  `info` scanning the file system before the baseline configuration is injected (662 scanned
+  on both sides); Java's placeholder spawn cache registered without remote options; SIGQUIT
+  answered with a thread dump (not yet run end to end); the client's startup timeout with a
+  test; a table of what Blaze does with each JVM-only startup option; its `unported!` triage
+  at 13 ported, 20 unreachable with evidence, 7 declared, 28 open. It now prepares the switch
+  to the server as the default mode (docs/server-default.md: what depends on the opt-in, the
+  known differences from Bazel's server, the flip as a one-line change under a test); the
+  switch itself waits for the incremental-builds review. Root.
+- 2026-12-03, 19:02. Execution 3 reports R2-1 fixed (the two inputs of the conflict
+  decision are one server-lifetime state that every executor's receiver writes into, cleared
+  where Java clears them; the reviewer's twelve commands equal the oracle in server mode;
+  Java's `OutputArtifactConflictTest` cross-build cases ported, 10 passed, and one of them
+  fails without the fix) and S1-F explained: with an unchanged build id and something changed
+  below a completion key, the dirty driver key is checked without running, so no driver
+  reports its analysis concluded and the go-ahead never comes; Java's evaluation goes
+  quiescent there. Its fix releases the gate after about 200 ms without progress. Ruling:
+  not accepted as a timed rule (a stalled key let go early is a target not built in a build
+  that reports success); the release must be an exact quiescence count kept by the
+  evaluator, a timer only as a watchdog that panics. The 34 unfinished kept-graph nodes come
+  from the fixture's MODULE.bazel writing a lockfile between two builds (Java's fixture has
+  an empty one), not from the engine. Root's error: a decisions entry was committed while
+  the checkpoint job ran; root moved `main` back before the job's final step. Root.
+- 2026-12-03, 19:04. Checkpoint 52 is `94787e8` (code commit `9dc69a3`): the fourth
+  snapshot built (check and `cargo build -p blaze` rc 0), binary `blaze-94787e8` (sha256
+  2c958e4f…), reuse-check ok including the `exec-reload` scenario, pushed. Re-reviews start
+  on it. The stall gate's release in this commit is still the timed one (being replaced).
+  Root.
