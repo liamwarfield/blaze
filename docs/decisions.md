@@ -1334,3 +1334,14 @@ Each entry: date, decision, why, who decided.
   callable check before the arguments are evaluated, the order of a builtin's argument
   errors, the failing positional argument's column, and `len`/`type` pushing a call-stack
   entry when a hook is installed. Root.
+- 2026-12-03, 19:17. Re-review at `94787e8`: native providers round 3 PASS (every
+  `debugPrint` override equal to its Java; 42 earlier cases and 16 of 18 new ones equal; the
+  two that differ are a declared gap, P-9: `print()` of an unfrozen `Args` with a
+  `map_each` over values made in the rule); the build-metrics event round 2 PASS (the
+  dispatcher's order on every exit path; no non-timing field differs over 19 commands in both
+  modes beyond the declared ones); `transition.and_then` PASS on its first review (order,
+  what the second transition sees, validation texts, splits, three in a row, every cquery
+  hash and output directory equal; three oracle crashes repeated with the same exception
+  text); MD-1 to MD-3 closed. Open and assigned: T-1 (an enum-valued native option read by a
+  transition has the type name `unknown`; older than this checkpoint), T-2 (a crash of the
+  oracle that Blaze turns into exit 1), P-9. Root.

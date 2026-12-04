@@ -179,9 +179,10 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 | Multi-command test fixture, ConfigCommandTest, DumpCommandTest, `dump` over a kept graph | 1 (at 8ecc520) | PASS |
 | Materializers (dormant dependencies) | 2 (at ebfc600) | PASS |
 | `mobile-install`; `dump --skyframe=value` and `summary`; request log masking; cache-hit listing order | 1 (at 0e909d4) | PASS |
-| Native providers (equality, hash, repr) | 2 (at ebfc600) | STOP: P-6 (`debugPrint` overrides), P-8 (runtime class name); P-1 to P-5 closed |
-| `ctx.actions.map_directory` | 1 (at ebfc600) | PASS (open: MD-1 to MD-3) |
-| Build-metrics event for every command | 1 (at ebfc600) | STOP: MT-1, MT-2, MT-3 |
+| Native providers (equality, hash, repr, `debugPrint`) | 3 (at 94787e8) | PASS (open: P-9, `print()` of an unfrozen `Args` with `map_each`) |
+| `ctx.actions.map_directory` | 2 (at 94787e8) | PASS (MD-1 to MD-3 closed) |
+| Build-metrics event for every command | 2 (at 94787e8) | PASS |
+| `transition.and_then` | 1 (at 94787e8) | PASS (open: T-1, T-2) |
 | Cycle reporters | 2 (at ebfc600) | PASS (C-3: the order with a top-level Starlark aspect is a declared deviation) |
 | Skymeld (merged analysis and execution) | 2 (at ebfc600) | STOP: R2-1 (a server skips the conflict check after targets were dirtied: a conflicting build succeeds); S1-1 closed |
 | Starlark debugger | 3 (at ebfc600) | STOP: R3-1 (comprehension variable scope at a call); R2-1 to R2-4 closed |
