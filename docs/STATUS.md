@@ -164,7 +164,8 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 | Comparison tools; referee batches 3 and 3b | 2026-11-26 | PASS |
 | Byte strings | 2 (at 780fceb) | PASS |
 | Incremental evaluator I1; key equality I2 | at 5f68157 | PASS |
-| Incremental builds I3 (kept graph, `--watchfs`); heap ownership; the stall gate and the overlap percentage | 4 (at 5611029) | PASS (open: P2-1 to P2-3, S2-3 to S2-5; an intermittent hang of the gate's test binary is unexplained and is not closed by the PASS) |
+| Incremental builds I3 (kept graph, `--watchfs`); heap ownership | 4 (at 5611029) | PASS (open: S2-3 to S2-5) |
+| The stall gate and the overlap percentage | 4 (at 5611029) | PASS by reading and probes, SUSPENDED by root: a deadlock between a stalled key's thread and its root drainer was found afterwards by tests (5 of 10 runs on two cores); fix in progress, re-check owed |
 | Server and client; idle tasks, `info`, binary identity | at ce81d5a | PASS |
 | Loading, macros, Starlark front end | 2 (at 5f68157) | PASS |
 | Java rules and configuration; path mapping, analysis failures, validation aspect | at ce81d5a | PASS |

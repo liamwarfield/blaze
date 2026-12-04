@@ -1444,3 +1444,15 @@ Each entry: date, decision, why, who decided.
   passed, 0 failed, 42 ignored. Next for it: the error texts of malformed key files (the
   error paths of Gson's reader and google-http-client, from 19 recorded oracle cases), then
   BazelOutputService. Root.
+- 2026-12-03, 20:17. The stall gate's intermittent hang is explained by the execution
+  thread: a deadlock, not a lost wake-up. When a stallable key stalls while roots are still
+  queued, its thread starts a scoped thread to drain those roots and joins it before the
+  key's outcome is published; if a drained root needs the stalled key (or any key on the
+  stalled thread's stack), the two wait for each other, and the cycle detector does not see
+  the join. Reproduced in 5 of 10 runs of the test binary on two cores; every hang shows
+  that state. It is a production deadlock below an overlap percentage of 100 and wherever a
+  key stalls with roots queued. The round-4 review passed the gate by reading and probes and
+  did not find it; the review's PASS for the gate is therefore suspended by root until the
+  fix (the drainer as an extra root worker started and joined by the main thread, so that a
+  stalled thread never joins while it holds claims) is in a checkpoint and re-checked. No
+  edit of the execution thread was lost in the configuration thread's file swap. Root.
