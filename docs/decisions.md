@@ -2373,3 +2373,20 @@ Each entry: date, decision, why, who decided.
   (`FragmentFactory.fragmentCache`, one factory per registration as
   `BuildConfigurationFunction.java:47`), with one line of blaze_sky_top's test case in the
   same step. Root.
+- 2026-12-04, 07:07. The test rule class provider (the largest unblocker of ignored tests,
+  202): the query thread wrote it in one pass from about 2,070 lines of Java, in four new
+  files under `blaze_sky_top/src/testing` (the builder with Java's method names over
+  Blaze's three providers, `TestRuleClassProvider` with its test rules, `MockRule`, all of
+  `TestAspects`, `DummyTestFragment` and its options, `FeatureFlagSetterRule`); not
+  compiled, no test runs yet. It needs seams in five files of two other threads
+  (`~/.cache/blaze/work/query-6/seams/seams.patch`: the executor takes a provider bundle
+  when one is passed and Bazel's otherwise; `use_rule_class_provider` on the test case; a
+  public constructor for options classes; one late-bound resolver arm). Root read the patch
+  and allowed it as one scoped step by the query thread; order after the suite: the server
+  thread's compile fix, the seam patch, then the configuration thread's own step in two of
+  the same files. Also ruled: Blaze's harness default becomes Java's
+  (`TestRuleClassProvider.getRuleClassProvider()`) as a separate step after the new tests
+  pass, with the crate's test list compared before and after; `addMinimalRules` stays an
+  honest `unported!` until blaze_packages' rule sets are public (hand-off to come); native
+  aspects named from .bzl need a Starlark value Blaze lacks (hand-off to the analysis
+  thread to come). Root.
