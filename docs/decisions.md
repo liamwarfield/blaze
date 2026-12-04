@@ -1860,3 +1860,21 @@ Each entry: date, decision, why, who decided.
   is implemented as ruled. Twice more tonight a thread left a shared crate not compiling
   (blaze_sky_analysis, 01:07, the configuration thread); both threads that edit the engine
   and its callers now check before each pause. Root.
+- 2026-12-04, 01:29. Progress reports of the hour, all in working trees, none re-checked. The
+  configuration thread wrote P1-1's side on the engine's deferring lookup: the review's case
+  is identical to the oracle in 5 of 5 runs with and without `-k` (the oracle prints two
+  tracebacks with `-k`; "one" holds without it), the 8 `StateMachineTest` cases pass; P1-2
+  fell from 7 to 4 of 27 runs and its cause is found (an undone dep computed after a sibling
+  is already in error); the engine got `has_dep_error_key` (Java's `getDepErrorKey() != null`)
+  and the end-of-function rules of `AbstractParallelEvaluator` :625-684 and :975 for it. The
+  analysis thread ported the CPU-bound semaphore in `ConfiguredTargetFunction` and restored
+  the placeholders (29 and 128); the loading side has the field, and the configuration
+  thread may make the scoped part in blaze_packages (builders and `runGlobOperation`). The
+  sweep thread ported the native error prefix `[unix_jni.cc:<line>]` (two of three error
+  kinds equal; the third shows that with default options a symlink cycle under a glob gives
+  another error than Bazel's, to the configuration thread) and traced the
+  `dump --skyframe=value` stop to six value types without printers (four to the execution
+  thread, two to the analysis thread). The query thread ported the include hints except
+  PATH rules (two Skyframe reads asked of the execution thread) and wrote the safety
+  argument and a test for its thread-local; its Windows genrule sites wait on a
+  `CommandConstructor` trait in blaze_analysis (asked). Root.
