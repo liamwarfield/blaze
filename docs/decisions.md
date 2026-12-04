@@ -1721,3 +1721,10 @@ Each entry: date, decision, why, who decided.
   a figure with the new denominator is more than a recount (K2; at the next checkpoint), and
   one oracle run of `ui_test` for the renamed cache directory (K5). The implementer's report
   is docs/reviews/2026-12-04-harness-batch-c.md. Root.
+- 2026-12-04, 00:48. Audit condition K5 met: the oracle on
+  `//src/test/shell/integration:ui_test` under the installed scripts (label `oracle-ui-c`,
+  39 s): 39 of 39 functions pass, among them `test_version_nobuild_announce_rc`, which the
+  previous cache directory name (`actions`) made fail on the oracle. It is not in the v2
+  baseline's passing list, so a Blaze pass of it counts as new until a baseline is recorded
+  with these scripts; a new baseline (three oracle runs) is recorded with the next harness
+  batch (H-7, H-8), not for this one function. Root.
