@@ -1785,3 +1785,18 @@ Each entry: date, decision, why, who decided.
   thread left the engine crate not compiling for a time at 00:50 (three threads waited);
   told to write callee before caller and to keep the ordinary lookup on the parallel path.
   Root.
+- 2026-12-04, 01:00. The server thread reports: `client_test#test_sigquit` fixed (in suite
+  mode the function reuses a server and the first dump in a process spends about a second
+  reading debug information, so the file was empty when the test looked; the header is now
+  written and flushed first; the whole `client_test` target in suite mode passes 46 of 47,
+  the one left being the JVM debug agent); SK-2 and SK-3 ported (by default the line is
+  "Include scanning configured to use a pool with 80 threads", as the oracle writes); all 24
+  skip-audit rows of its crates ported, corrected, or argued with evidence (the five
+  `grpc_server_impl.rs` rows: grpc-java's `onNext` cannot throw there because a cancel
+  handler is always set; for the auditor's re-check); nine sites of blaze_packages ported;
+  L-1 to L-3 done. Ruled: `--extra_classpath` is not applicable, accepted and ignored but
+  kept in the startup-option comparison (docs/not-ported.md). Open with it: the
+  `SingleExtensionValue` difference (Java's is a record with value equality; the second
+  command reads the extension from the hidden lockfile instead of evaluating it, so the
+  differing field comes from that path), `type_.rs:966`, B9. It reports its own slip: two
+  session probes started while root's suite ran, results discarded. Root.
