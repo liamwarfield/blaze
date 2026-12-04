@@ -1607,3 +1607,12 @@ Each entry: date, decision, why, who decided.
   get an audit (a Fable auditor, read-only, when a slot is free) and every skip without a
   reason that holds today becomes a site; (b) a marked method is not a reviewed method.
   `docs/coverage` is regenerated at the next checkpoint. Root.
+- 2026-12-03, 23:30. Re-check batch at `2a0c6b0` (docs/reviews/2026-12-03-rechecks-54.md):
+  PASS for patch 0082, Google credentials (GC-1 to GC-3; new S2 GC-4, stdin of the credential
+  executable), aspect integers and `values`, the execution graph log, the Starlark CPU
+  profile (one constructor; no evaluator escapes it), `Args` printing. STOP for patches 0086
+  to 0093 on O89-1 (a call of a field declared as an attribute is accepted) and O89-2 (an
+  unassigned local's error comes before the callable or type error), to the patch owner
+  ahead of its sites; STOP for `ctx.created_actions()` on CA-1 (`map_each` results unmapped
+  under `--experimental_output_paths=strip`), to the analysis thread ahead of its sites, with
+  CA-2 (`by_file` order). Root.

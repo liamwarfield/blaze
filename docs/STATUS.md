@@ -204,13 +204,15 @@ exact but last.
 | Server lifetimes (action cache, sandbox module, `info` order) | 1 (at 94787e8) | PASS (open: L-1 to L-3) |
 | Wiring of `--max_computation_steps` and package step counts | 2 (at 5611029) | PASS |
 | Thread dumps (SIGQUIT, `--experimental_enable_thread_dump`) | 1 (at 5611029) | PASS |
-| Starlark CPU profile | 1 (at 5611029) | STOP: CP-1 (rule and aspect implementations are never sampled) |
+| Starlark CPU profile | 2 (at 2a0c6b0) | PASS |
 | Java's HashMap with tree bins; the syscall cache family | 1 (at 94787e8) | PASS (open: HM-1, HM-2) |
-| Execution graph log | 1 (at 94787e8) | STOP: EG-1 (`unported!` on a shared action) |
-| Google credentials; Merkle-tree in-flight deduplication | 1 (at 94787e8) | credentials STOP: GC-1 (self-signed JWT branch); deduplication without finding |
-| Tag values in MODULE.bazel; aspect integers | 1 (at 94787e8) | STOP: AP-1 (allowed values beyond 32 bits) |
+| Execution graph log | 2 (at 2a0c6b0) | PASS |
+| Google credentials; Merkle-tree in-flight deduplication | 2 (at 2a0c6b0) | PASS (open: GC-4, stdin of the credential executable) |
+| Tag values in MODULE.bazel; aspect integers | 2 (at 2a0c6b0) | PASS |
 | Starlark debugger | 4 (at 94787e8) | PASS |
-| Interpreter patches 0080-0086 | 1 (at 94787e8) | 0080, 0081, 0083, 0084, 0085 PASS; 0082 STOP: P82-1, P82-2 (a regression of traceback frames and columns); 0086 not compared |
+| Interpreter patches 0080-0085 | 2 (at 2a0c6b0) | PASS |
+| Interpreter patches 0086-0093 (call order, UTF-16 flag, callable lookup) | 1 (at 2a0c6b0) | STOP: O89-1 (a call of an attribute field is accepted), O89-2 (an unassigned local's error comes first) |
+| `print()` of an unfrozen `Args`; `ctx.created_actions()` | 1 (at 2a0c6b0) | `Args` PASS; `created_actions()` STOP: CA-1 (`map_each` results unmapped under `--experimental_output_paths=strip`) |
 | Starlark step counting (interpreter patch 0074) | 1 (at ebfc600) | PASS |
 
 Open items the reviewers left as non-blocking are listed at the end of each report.
