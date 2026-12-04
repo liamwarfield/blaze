@@ -2365,3 +2365,11 @@ Each entry: date, decision, why, who decided.
   the engine's port of `AbstractParallelEvaluator.java:457`, as Java's does. The hand-over
   for the type pass (what `bzl_compile.rs:508` needs: strict parse mode, the resolve flag,
   errors as entries of the compile error list) went to the sweep thread. Root.
+- 2026-12-04, 06:54. Two more answers to the configuration thread. `Target.reduceForSerialization`
+  (five ignored tests the audit had as product code): its one caller at the pin outside the
+  implementations is `skyframe/RemoteConfiguredTargetValue.java:188` (root's grep), remote
+  analysis caching; ruled not applicable, category `serialization` (now 56; 202 tests ruled
+  in all). Finding S2-2's fragment row: the thread ports Java's fragment cache
+  (`FragmentFactory.fragmentCache`, one factory per registration as
+  `BuildConfigurationFunction.java:47`), with one line of blaze_sky_top's test case in the
+  same step. Root.

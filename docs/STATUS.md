@@ -166,7 +166,7 @@ console text exactly Bazel's, but as the last thing. Rules and the crate-to-thre
 | --- | ---: | ---: | ---: | ---: |
 | `unported!(` in `crates/` (334 in production code and 60 in test code at 23:27, by the sweep thread's census) | 394 | 300 | 198 | 171 |
 | `unimplemented!(` in `crates/` (test mocks of Java interfaces, but for 6 in blaze_protos at 23:27) | 183 | 147 | 143 | 128 |
-| Ignored tests (tests of ported classes that do not run). The `grep` count of `#[ignore]` is shown; the audit at `2e043e0` counted 1,515 tests with macros expanded, of which 197 are ruled not applicable | 1,300 | | 1,374 | 1,366 |
+| Ignored tests (tests of ported classes that do not run). The `grep` count of `#[ignore]` is shown; the audit at `2e043e0` counted 1,515 tests with macros expanded, of which 202 are ruled not applicable | 1,300 | | 1,374 | 1,366 |
 
 Crates at zero sites in the working tree at 06:21: blaze_query, blaze_query_engine, blaze_cquery,
 blaze_starlarkdocextract, blaze_actions, blaze_cc_features, blaze_shell, blaze_buildtool,
@@ -181,7 +181,7 @@ Java, and 114 Java tests of six ported classes with neither port nor placeholder
 635 need nothing built (69 duplicates of tests running elsewhere, 292 whose named blocker
 exists, 274 unwritten), 202 wait on one test rule class provider (`MockRule`, `TestAspects`,
 test fragments; nothing of it exists; the query thread builds it), 106 on the restart model,
-83 are protobuf-java's text-format tests, and 197 are ruled not applicable (docs/not-ported.md,
+83 are protobuf-java's text-format tests, and 202 are ruled not applicable (docs/not-ported.md,
 "Tests ruled not applicable"; root refused 11 of the proposals). The work is handed out in
 the threads' brief (section of 06:42).
 

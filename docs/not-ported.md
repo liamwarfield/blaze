@@ -57,7 +57,7 @@ ignored tests leaves these rows out and gives their number beside it.
 | Category | Tests | Why |
 | --- | ---: | --- |
 | `java-ignored` | 22 | Java does not run the test at the pin (`@Ignore`, `skipIfBazel`, a false `assumeTrue`), each checked in the Java. |
-| `serialization` | 51 | Skyframe serialization, used only by remote analysis caching (out of scope, ruling of 2026-11-19; the last row of the table above). |
+| `serialization` | 56 | Skyframe serialization, used only by remote analysis caching (out of scope, ruling of 2026-11-19; the last row of the table above). Five of them are the tests of `Target.reduceForSerialization`, whose one caller at the pin is `skyframe/RemoteConfiguredTargetValue.java:188` (the audit had them as product code; ruled at 06:54 on the configuration thread's evidence and root's grep). |
 | `windows` | 15 | Needs a Windows host. |
 | `google` | 1 | Google-internal logging service. |
 | `jdk-cgroup` | 5 | Tests of HotSpot's `CgroupController::read_numerical_key_value`, which no code Bazel reaches calls. |
