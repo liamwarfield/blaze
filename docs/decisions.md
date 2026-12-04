@@ -2087,3 +2087,17 @@ Each entry: date, decision, why, who decided.
   checksum equal), `blaze-config-dev` retired, the single-glob function ported; ruling: a
   transition that puts a String into a label-map option stores it, as Java's erased types
   do, and crashes where Java's cast does. Root.
+- 2026-12-04, 04:31. R4-1 (profile task names): the default profile of the working tree has
+  915 of the oracle's 920 names (705 at checkpoint 55). The five left: the two JVM entries
+  (not applicable), three sandbox calls (patch owner); `executionPhaseStarting` is on both
+  sides and differs only by the identity hash in its name. The 176 module-phase names, the
+  two phase markers (Blaze's clock now counts as Java's monotonic clock), and the general
+  tasks were ported by the server, analysis and execution threads. Found on the way:
+  `detectModifiedOutputFiles` and package-loading sync ran only on a kept graph where Java
+  runs them on every graph; `outputService.finalizeAction` ran only with a remote output
+  service where Java's default runs it. Two actions have no `execute` port
+  (`CoverageReportAction`, `InstrumentedFileManifestAction`; the `coverage` command reaches
+  both): at the head of the analysis thread's sites. `ActionExecutionValueTest.serialization`
+  is out of scope with remote analysis caching (an ignored test, not a site). R6-1: no
+  mitigation; giving reservations back on a park would unbound the thread count. Sites in
+  the working tree: 216 `unported!(`, 143 `unimplemented!(`. Root.
