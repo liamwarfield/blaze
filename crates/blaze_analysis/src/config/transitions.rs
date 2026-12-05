@@ -329,12 +329,29 @@ impl StarlarkTransition {
     // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleTransitionProvider.java:265 StarlarkRuleTransitionProvider.FunctionPatchTransition.equals
     // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleTransitionProvider.java:276 StarlarkRuleTransitionProvider.FunctionPatchTransition.hashCode
     fn cache_key(&self) -> String {
+        use md5::Digest;
+        struct Md5Writer(md5::Md5);
+        impl fmt::Write for Md5Writer {
+            fn write_str(&mut self, s: &str) -> fmt::Result {
+                self.0.update(s.as_bytes());
+                Ok(())
+            }
+        }
+        let mut w = Md5Writer(md5::Md5::new());
+        let _ = fmt::write(&mut w, format_args!("{:?}", self.attr_object.entries));
+        let digest = w.0.finalize();
         format!(
-            "{:p}/{:?}/{:?}",
+            "{:p}/{:?}/{:x}",
             Arc::as_ptr(&self.definition),
             self.kind,
-            self.attr_object.entries
+            digest
         )
+    }
+
+    /// Identity for `starlark_build_settings_cache`: inputs/outputs depend only on the transition
+    /// definition, not on per-rule attribute values.
+    fn build_settings_cache_key(&self) -> String {
+        format!("{:p}", Arc::as_ptr(&self.definition))
     }
 }
 
@@ -504,6 +521,19 @@ impl ConfigurationTransition {
             ),
             ConfigurationTransition::Starlark(t) => t.cache_key(),
         }
+    }
+
+    /// Compact identity for `StarlarkTransitionCache::starlark_build_settings_cache`, depending
+    /// only on the Starlark transition definitions visited by `visit_starlark`.
+    pub fn build_settings_cache_key(&self) -> String {
+        let mut key = String::new();
+        self.visit_starlark(&mut |t| {
+            if !key.is_empty() {
+                key.push(',');
+            }
+            key.push_str(&t.build_settings_cache_key());
+        });
+        key
     }
 
     // PORT: skipped, no caller at the pin (documentation the interface asks implementers for): PatchTransition.reasonForOverride, SplitTransition.reasonForOverride

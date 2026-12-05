@@ -79,9 +79,29 @@ pub enum DepsetChild<V: starlark::values::ValueLifetimeless> {
 pub enum DepsetChildren<V: starlark::values::ValueLifetimeless> {
     Empty,
     Leaf(V),
-    Array(Vec<DepsetChild<V>>),
+    Array(Box<[DepsetChild<V>]>),
     /// Same array as the given depset (Java: a set that dereferenced a single nested array).
     Shared(V),
+}
+
+/// Compact cache storage for `NestedSetCache`: almost every depset has 0 or 1 cached `NestedSet`,
+/// so storing 0/1 inline avoids allocating a `Vec` on the heap.
+#[derive(Default)]
+enum CacheEntries {
+    #[default]
+    Empty,
+    One(
+        std::any::TypeId,
+        std::sync::Arc<dyn std::any::Any + Send + Sync>,
+    ),
+    Many(
+        Box<
+            Vec<(
+                std::any::TypeId,
+                std::sync::Arc<dyn std::any::Any + Send + Sync>,
+            )>,
+        >,
+    ),
 }
 
 /// The `NestedSet`s a depset node stands for, one per element type (Java: a `Depset` wraps one
@@ -95,14 +115,7 @@ pub enum DepsetChildren<V: starlark::values::ValueLifetimeless> {
 /// `Mutability` is frozen. The cache holds no Starlark value (nothing for the collector to
 /// trace).
 #[derive(Default)]
-pub struct NestedSetCache(
-    std::sync::Mutex<
-        Vec<(
-            std::any::TypeId,
-            std::sync::Arc<dyn std::any::Any + Send + Sync>,
-        )>,
-    >,
-);
+pub struct NestedSetCache(std::sync::Mutex<CacheEntries>);
 
 impl fmt::Debug for NestedSetCache {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -113,31 +126,59 @@ impl fmt::Debug for NestedSetCache {
 impl NestedSetCache {
     fn get<E: Send + Sync + 'static>(&self) -> Option<NestedSet<E>> {
         let type_id = std::any::TypeId::of::<E>();
-        self.0
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|(t, _)| *t == type_id)
-            .map(|(_, set)| {
+        match &*self.0.lock().unwrap() {
+            CacheEntries::Empty => None,
+            CacheEntries::One(t, set) if *t == type_id => Some(
+                set.downcast_ref::<NestedSet<E>>()
+                    .expect("keyed by element type")
+                    .clone(),
+            ),
+            CacheEntries::One(..) => None,
+            CacheEntries::Many(sets) => sets.iter().find(|(t, _)| *t == type_id).map(|(_, set)| {
                 set.downcast_ref::<NestedSet<E>>()
                     .expect("keyed by element type")
                     .clone()
-            })
+            }),
+        }
     }
 
     /// Records `set` unless a set of its element type is there already (a concurrent
     /// conversion won); returns the recorded one.
     fn put<E: Send + Sync + 'static>(&self, set: NestedSet<E>) -> NestedSet<E> {
         let type_id = std::any::TypeId::of::<E>();
-        let mut sets = self.0.lock().unwrap();
-        if let Some((_, existing)) = sets.iter().find(|(t, _)| *t == type_id) {
-            return existing
+        let mut guard = self.0.lock().unwrap();
+        match &mut *guard {
+            CacheEntries::Empty => {
+                *guard = CacheEntries::One(type_id, std::sync::Arc::new(set.clone()));
+                set
+            }
+            CacheEntries::One(t, existing) if *t == type_id => existing
                 .downcast_ref::<NestedSet<E>>()
                 .expect("keyed by element type")
-                .clone();
+                .clone(),
+            CacheEntries::One(..) => {
+                let CacheEntries::One(old_t, old_set) =
+                    std::mem::replace(&mut *guard, CacheEntries::Empty)
+                else {
+                    unreachable!()
+                };
+                *guard = CacheEntries::Many(Box::new(vec![
+                    (old_t, old_set),
+                    (type_id, std::sync::Arc::new(set.clone())),
+                ]));
+                set
+            }
+            CacheEntries::Many(sets) => {
+                if let Some((_, existing)) = sets.iter().find(|(t, _)| *t == type_id) {
+                    return existing
+                        .downcast_ref::<NestedSet<E>>()
+                        .expect("keyed by element type")
+                        .clone();
+                }
+                sets.push((type_id, std::sync::Arc::new(set.clone())));
+                set
+            }
         }
-        sets.push((type_id, std::sync::Arc::new(set.clone())));
-        set
     }
 }
 
@@ -217,9 +258,13 @@ impl<'v> Freeze for Depset<'v> {
             DepsetChildren::Empty => DepsetChildren::Empty,
             DepsetChildren::Leaf(v) => DepsetChildren::Leaf(f(v)?),
             DepsetChildren::Shared(v) => DepsetChildren::Shared(f(v)?),
-            DepsetChildren::Array(a) => {
-                DepsetChildren::Array(a.into_iter().map(child).collect::<FreezeResult<_>>()?)
-            }
+            DepsetChildren::Array(a) => DepsetChildren::Array(
+                a.into_vec()
+                    .into_iter()
+                    .map(child)
+                    .collect::<FreezeResult<Vec<_>>>()?
+                    .into_boxed_slice(),
+            ),
         };
         Ok(DepsetGen {
             order: self.order,
@@ -856,7 +901,7 @@ impl<'v> Depset<'v> {
                     DepsetChild::Array(owner) => DepsetChildren::Shared(owner),
                 }
             }
-            _ => DepsetChildren::Array(children),
+            _ => DepsetChildren::Array(children.into_boxed_slice()),
         };
         Ok(eval.heap().alloc(DepsetGen {
             order,

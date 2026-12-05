@@ -758,7 +758,7 @@ fn rewinding_a_node_that_is_not_done_keeps_its_outcome() {
                         await_condition("a ended undone", || {
                             ev.graph.get_if_present(&a).is_some_and(|node| {
                                 let state = node.lock();
-                                state.snapshot.is_none() && state.outcome.is_some()
+                                state.snapshot().is_none() && state.outcome.is_some()
                             })
                         });
                         let mut rewind_graph = Reset::new_rewind_graph_for(top.clone());

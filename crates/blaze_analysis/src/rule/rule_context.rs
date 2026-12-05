@@ -711,11 +711,11 @@ impl RuleContext {
         exec_properties: IndexMap<String, String>,
         execution_platform: Option<Arc<PlatformInfo>>,
     ) -> ActionOwner {
-        ActionOwner::create(
+        ActionOwner::create_shared(
             Some(rule.get_label().clone()),
             to_event_location(rule.get_location()),
             blaze_packages::target::TargetData::get_target_kind(rule),
-            config_util::to_build_configuration_info(build_configuration_value),
+            config_util::to_build_configuration_info_arc(build_configuration_value),
             execution_platform.map(|p| p as blaze_actions::PlatformInfoRef),
             // PORT: the actions layer's AspectDescriptor (blaze_actions) is a converted copy of
             // the packages one.

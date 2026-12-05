@@ -205,6 +205,33 @@ impl ProgressMessage {
     }
 }
 
+/// Interns identical `JavaCompileAction` execution_info maps (typically only 1–5 distinct maps
+/// across tens of thousands of Java targets) so each action shares one `Arc`.
+fn intern_execution_info(map: IndexMap<String, String>) -> Arc<IndexMap<String, String>> {
+    static INTERNED: std::sync::LazyLock<parking_lot::RwLock<Vec<Arc<IndexMap<String, String>>>>> =
+        std::sync::LazyLock::new(|| parking_lot::RwLock::new(Vec::new()));
+    const MAX_INTERNED: usize = 64;
+    {
+        let guard = INTERNED.read();
+        for existing in guard.iter() {
+            if **existing == map {
+                return Arc::clone(existing);
+            }
+        }
+    }
+    let arc = Arc::new(map);
+    let mut guard = INTERNED.write();
+    for existing in guard.iter() {
+        if **existing == *arc {
+            return Arc::clone(existing);
+        }
+    }
+    if guard.len() < MAX_INTERNED {
+        guard.push(Arc::clone(&arc));
+    }
+    arc
+}
+
 /// Action that represents a Java compilation.
 // Java: com/google/devtools/build/lib/rules/java/JavaCompileAction.java:96 JavaCompileAction
 pub struct JavaCompileAction {
@@ -212,7 +239,7 @@ pub struct JavaCompileAction {
     tools: NestedSet<Artifact>,
     compilation_type: CompilationType,
     env: Arc<ActionEnvironment>,
-    execution_info: IndexMap<String, String>,
+    execution_info: Arc<IndexMap<String, String>>,
     executable_line: CommandLineRef,
     flag_line: CommandLineRef,
     extra_command_line_args: Vec<CommandLineRef>,
@@ -353,8 +380,11 @@ impl JavaCompileAction {
             Self::all_inputs(&mandatory_inputs, &transitive_inputs, &dependency_artifacts),
             outputs,
         );
-        let execution_info =
-            modified_execution_info(&configuration, &execution_info, compilation_type.mnemonic());
+        let execution_info = intern_execution_info(modified_execution_info(
+            &configuration,
+            &execution_info,
+            compilation_type.mnemonic(),
+        ));
         let action = JavaCompileAction {
             base,
             tools,
@@ -1068,7 +1098,7 @@ impl Action for JavaCompileAction {
     /// Returns the out-of-band execution data for this action.
     // Java: com/google/devtools/build/lib/rules/java/JavaCompileAction.java:683 JavaCompileAction.getExecutionInfo
     fn get_execution_info(&self) -> IndexMap<String, String> {
-        let result = merge_maps(self.get_exec_properties(), self.execution_info.clone());
+        let result = merge_maps(self.get_exec_properties(), (*self.execution_info).clone());
         if self.output_deps_proto.is_none() || !inmemory_jdeps_files(&self.configuration) {
             return result;
         }

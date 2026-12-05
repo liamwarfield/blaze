@@ -34,7 +34,7 @@ use blaze_actions::analysis::actions::substitution::Substitution;
 use blaze_actions::analysis::actions::symlink_action::SymlinkAction;
 use blaze_actions::analysis::actions::template_expansion_action::TemplateExpansionAction;
 use blaze_actions::analysis::starlark::args::{
-    BuiltArgs, build_args, is_args, new_args, snapshot_args,
+    BuiltArgs, build_args_consuming, is_args, new_args, snapshot_args,
 };
 use blaze_actions::analysis::starlark::starlark_file::with_stored_path_mapper;
 use blaze_actions::analysis::starlark::starlark_file::{
@@ -2942,7 +2942,7 @@ pub(crate) fn finish_pending_actions(
                     .into_iter()
                     .map(|index| {
                         let args = FrozenAnalysisKeepAlive::get_owned(keep_alive, index);
-                        build_args(&args, &mut || {
+                        build_args_consuming(&args, &mut || {
                             rule_context
                                 .get_analysis_environment()
                                 .get_main_repo_mapping()
@@ -2986,7 +2986,7 @@ pub(crate) fn finish_pending_actions(
                             let args = FrozenAnalysisKeepAlive::get_owned(keep_alive, index);
                             // Java: builder.addCommandLine(args.build(repoMappingSupplier),
                             // args.getParamFileInfo())
-                            let built = build_args(&args, &mut || {
+                            let built = build_args_consuming(&args, &mut || {
                                 rule_context
                                     .get_analysis_environment()
                                     .get_main_repo_mapping()
@@ -3018,7 +3018,7 @@ pub(crate) fn finish_pending_actions(
                 unmodified_execution_requirements,
             } => {
                 let args = FrozenAnalysisKeepAlive::get_owned(keep_alive, args);
-                let built = build_args(&args, &mut || {
+                let built = build_args_consuming(&args, &mut || {
                     rule_context
                         .get_analysis_environment()
                         .get_main_repo_mapping()

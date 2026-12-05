@@ -15,6 +15,48 @@ use indexmap::IndexSet;
 use std::collections::HashSet;
 use std::fmt;
 
+/// Compact inline-0/1 reverse dependency storage (mirrors Java's `ReverseDepsUtility`, which
+/// stores empty, a bare single `SkyKey`, or a list).
+pub(crate) enum ReverseDeps {
+    Empty,
+    Single(SkyKey),
+    Many(Vec<SkyKey>),
+}
+
+impl ReverseDeps {
+    pub(crate) fn as_slice(&self) -> &[SkyKey] {
+        match self {
+            ReverseDeps::Empty => &[],
+            ReverseDeps::Single(k) => std::slice::from_ref(k),
+            ReverseDeps::Many(v) => v.as_slice(),
+        }
+    }
+
+    pub(crate) fn push(&mut self, key: SkyKey) {
+        match self {
+            ReverseDeps::Empty => *self = ReverseDeps::Single(key),
+            ReverseDeps::Single(_) => {
+                let ReverseDeps::Single(first) = std::mem::replace(self, ReverseDeps::Empty) else {
+                    unreachable!()
+                };
+                *self = ReverseDeps::Many(vec![first, key]);
+            }
+            ReverseDeps::Many(v) => v.push(key),
+        }
+    }
+
+    pub(crate) fn from_vec(mut v: Vec<SkyKey>) -> ReverseDeps {
+        match v.len() {
+            0 => ReverseDeps::Empty,
+            1 => ReverseDeps::Single(v.pop().expect("len == 1")),
+            _ => {
+                v.shrink_to_fit();
+                ReverseDeps::Many(v)
+            }
+        }
+    }
+}
+
 /// An `InMemoryNodeEntry` that `keepsEdges` for use in incremental evaluations.
 // Java: com/google/devtools/build/skyframe/IncrementalInMemoryNodeEntry.java:32 IncrementalInMemoryNodeEntry
 pub(crate) struct IncrementalInMemoryNodeEntry {
@@ -27,38 +69,14 @@ pub(crate) struct IncrementalInMemoryNodeEntry {
     /// is finished building, or the full direct deps after the node is done.
     ///
     /// It is initialized lazily in getTemporaryDirectDeps() to save a little memory.
-    ///
-    /// PORT: Java compresses the deps of a done node (`GroupedDeps.compress`); the Rust
-    /// `GroupedDeps` is kept as is (memory format).
     direct_deps: Option<GroupedDeps>,
 
-    /// This list stores the reverse dependencies of this node that have been declared so far.
-    ///
-    /// When an entry is being re-evaluated, this object stores the reverse deps from the previous
-    /// evaluation. At the end of evaluation, the changed reverse dep operations from
-    /// `reverseDepsDataToConsolidate` are merged in here.
-    ///
-    /// PORT: Java stores a single object unwrapped (memory format); see `ReverseDepsUtility`.
-    pub(crate) reverse_deps: Vec<SkyKey>,
+    /// This stores the reverse dependencies of this node that have been declared so far: empty,
+    /// inline single `SkyKey`, or `Vec<SkyKey>` (mirrors Java's `ReverseDepsUtility`).
+    pub(crate) reverse_deps: ReverseDeps,
 
-    /// This list stores `KeyToConsolidate` operations. Created lazily to save memory.
-    ///
-    /// This list serves double duty. For a done node, when a reverse dep is removed, checked for
-    /// presence, or possibly added, we store the mutation in this object instead of immediately
-    /// doing the operation. That is because removals/checks in reverseDeps are O(N). Originally
-    /// reverseDeps was a HashSet, but because of memory consumption we switched to a list.
-    ///
-    /// Internally, `ReverseDepsUtility` consolidates this data periodically, and when the set of
-    /// reverse deps is requested. While this operation is not free, it can be done more
-    /// effectively than trying to remove/check each dirty reverse dependency individually (O(N)
-    /// each time).
-    ///
-    /// When the node entry is evaluating, this list serves to declare the reverse dep operations
-    /// that have taken place on it during this evaluation. When evaluation finishes, this list
-    /// will be merged into the existing reverse deps if any, but furthermore, this list will also
-    /// be used to calculate the set of reverse deps to signal when this entry finishes
-    /// evaluating. That is done by `ReverseDepsUtility.consolidateDataAndReturnNewElements`.
-    pub(crate) reverse_deps_data_to_consolidate: Option<Vec<KeyToConsolidate>>,
+    /// This list stores `KeyToConsolidate` operations. Created lazily and boxed to save memory.
+    pub(crate) reverse_deps_data_to_consolidate: Option<Box<Vec<KeyToConsolidate>>>,
 }
 
 impl AbstractInMemoryNodeEntry for IncrementalInMemoryNodeEntry {
@@ -102,7 +120,7 @@ impl IncrementalInMemoryNodeEntry {
             base: AbstractInMemoryNodeEntryFields::new(key),
             version: NodeVersion::Version(Version::minimal()),
             direct_deps: None,
-            reverse_deps: Vec::new(),
+            reverse_deps: ReverseDeps::Empty,
             reverse_deps_data_to_consolidate: None,
         }
     }
@@ -153,7 +171,7 @@ impl IncrementalInMemoryNodeEntry {
         let reverse_deps_to_signal =
             ReverseDepsUtility::consolidate_data_and_return_new_elements(self);
         // Java: directDeps = getTemporaryDirectDeps().compress().
-        self.get_temporary_direct_deps();
+        self.get_temporary_direct_deps().compress();
         self.mark_done();
         reverse_deps_to_signal
     }
@@ -219,7 +237,8 @@ impl IncrementalInMemoryNodeEntry {
 
         let done = self.is_done();
         if !done && self.base.dirty_building_state.is_none() {
-            self.base.dirty_building_state = Some(DirtyBuildingState::new_initial_building_state());
+            self.base.dirty_building_state =
+                Some(Box::new(DirtyBuildingState::new_initial_building_state()));
         }
         if let Some(reverse_dep) = reverse_dep {
             if done {
@@ -242,7 +261,7 @@ impl IncrementalInMemoryNodeEntry {
     /// Sets `reverseDeps`. Does not alter `reverseDepsDataToConsolidate`.
     // Java: com/google/devtools/build/skyframe/IncrementalInMemoryNodeEntry.java:196 IncrementalInMemoryNodeEntry.setReverseDepsForReverseDepsUtil
     pub(crate) fn set_reverse_deps_for_reverse_deps_util(&mut self, reverse_deps: Vec<SkyKey>) {
-        self.reverse_deps = reverse_deps;
+        self.reverse_deps = ReverseDeps::from_vec(reverse_deps);
     }
 
     /// Sets `reverseDepsDataToConsolidate`. Does not alter `reverseDeps`.
@@ -251,19 +270,19 @@ impl IncrementalInMemoryNodeEntry {
         &mut self,
         data_to_consolidate: Option<Vec<KeyToConsolidate>>,
     ) {
-        self.reverse_deps_data_to_consolidate = data_to_consolidate;
+        self.reverse_deps_data_to_consolidate = data_to_consolidate.map(Box::new);
     }
 
     // Java: com/google/devtools/build/skyframe/IncrementalInMemoryNodeEntry.java:206 IncrementalInMemoryNodeEntry.getReverseDepsRawForReverseDepsUtil
-    pub(crate) fn get_reverse_deps_raw_for_reverse_deps_util(&self) -> &Vec<SkyKey> {
-        &self.reverse_deps
+    pub(crate) fn get_reverse_deps_raw_for_reverse_deps_util(&self) -> &[SkyKey] {
+        self.reverse_deps.as_slice()
     }
 
     // Java: com/google/devtools/build/skyframe/IncrementalInMemoryNodeEntry.java:210 IncrementalInMemoryNodeEntry.getReverseDepsDataToConsolidateForReverseDepsUtil
     pub(crate) fn get_reverse_deps_data_to_consolidate_for_reverse_deps_util(
         &self,
     ) -> Option<&Vec<KeyToConsolidate>> {
-        self.reverse_deps_data_to_consolidate.as_ref()
+        self.reverse_deps_data_to_consolidate.as_deref()
     }
 
     // Java: com/google/devtools/build/skyframe/IncrementalInMemoryNodeEntry.java:214 IncrementalInMemoryNodeEntry.appendToReverseDepOperations
@@ -276,7 +295,7 @@ impl IncrementalInMemoryNodeEntry {
             op
         );
         if self.reverse_deps_data_to_consolidate.is_none() {
-            self.reverse_deps_data_to_consolidate = Some(Vec::new());
+            self.reverse_deps_data_to_consolidate = Some(Box::new(Vec::new()));
         }
         check_state!(
             self.is_dirty() || op != Op::Check,
@@ -407,10 +426,8 @@ impl IncrementalInMemoryNodeEntry {
                 self.get_key()
             );
             let value = self.base.value.take().expect("done");
-            self.base.dirty_building_state = Some(self.create_dirty_building_state_for_done_node(
-                dirty_type,
-                direct_deps,
-                value,
+            self.base.dirty_building_state = Some(Box::new(
+                self.create_dirty_building_state_for_done_node(dirty_type, direct_deps, value),
             ));
             // Java: value = null (taken above).
             self.direct_deps = None;
@@ -562,8 +579,8 @@ impl IncrementalInMemoryNodeEntry {
             .dirty_building_state
             .take()
             .expect("checked by getResetDirectDeps");
-        self.base.dirty_building_state =
-            Some(match dirty_building_state.take_incremental_parts() {
+        self.base.dirty_building_state = Some(Box::new(
+            match dirty_building_state.take_incremental_parts() {
                 Some((last_build_direct_deps, last_build_value, dirty_direct_dep_index)) => {
                     DirtyBuildingState::new_reset_incremental_building_state(
                         last_build_direct_deps,
@@ -573,7 +590,8 @@ impl IncrementalInMemoryNodeEntry {
                     )
                 }
                 None => DirtyBuildingState::new_reset_initial_building_state(reset_deps),
-            });
+            },
+        ));
         self.direct_deps = None;
     }
 

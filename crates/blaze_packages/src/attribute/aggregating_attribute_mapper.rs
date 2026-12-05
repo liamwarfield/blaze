@@ -184,10 +184,15 @@ impl<'a> AggregatingAttributeMapper<'a> {
         if type_.get_label_class() == LabelClass::None {
             // The only way for LabelClass.NONE to contain labels is in select keys.
             if include_select_keys && attr.is_configurable() {
-                let raw_val = rule.attribute_container().get_attr_if_stored(i);
-                if let Some(AttrValue::SelectorList(selector_list)) = raw_val {
+                let selector_list = rule
+                    .attribute_container()
+                    .with_attr_if_stored(i, |raw_val| match raw_val {
+                        Some(AttrValue::SelectorList(selector_list)) => Some(selector_list.clone()),
+                        _ => None,
+                    });
+                if let Some(selector_list) = selector_list {
                     Self::visit_labels_in_select(
-                        selector_list,
+                        &selector_list,
                         attr,
                         type_,
                         visitor,
@@ -199,7 +204,7 @@ impl<'a> AggregatingAttributeMapper<'a> {
             }
             return;
         }
-        let mut raw_val = rule.attribute_container().get_attr_if_stored(i).cloned();
+        let mut raw_val = rule.attribute_container().get_attr_if_stored(i);
         if raw_val.is_none() {
             // Frozen rules don't store computed defaults.
             if !attr.has_computed_default() || rule.is_frozen() {

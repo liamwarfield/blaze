@@ -852,7 +852,7 @@ impl RuleOrMacroInstance for Rule {
     // Java: com/google/devtools/build/lib/packages/Rule.java:374 Rule.getAttrWithIndex
     fn get_attr_with_index(&self, attr_index: usize) -> Option<AttrValue> {
         if let Some(value) = self.container.get_attr_if_stored(attr_index) {
-            return Some(value.clone());
+            return Some(value);
         }
         let attr = self
             .rule_class

@@ -125,13 +125,10 @@ impl WalkableGraph for Evaluator {
     ) -> Option<SkyValue> {
         let node = self.node(key)?;
         let state = node.lock();
-        let value = state.snapshot.as_ref()?.value.clone()?;
-        check_state!(
-            state.entry.is_done(),
-            "Node {:?} (with key {:?}) isn't done yet.",
-            state.entry,
-            key
-        );
+        if !state.entry.is_done() {
+            return None;
+        }
+        let value = state.entry.get_value()?;
         state.entry.for_each_direct_dep(visit_dep);
         Some(value)
     }

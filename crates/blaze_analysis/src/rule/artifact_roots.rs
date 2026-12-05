@@ -21,8 +21,28 @@ fn to_actions_root_type(t: ConfigRootType) -> RootType {
 
 /// Converts a configuration's derived root to the `blaze_actions` root: the same
 /// `ArtifactRoot.asDerivedRoot(execRoot, rootType, execPath)`.
+/// Cached per `(file_system, root_path, exec_path, root_type)` so all targets in a configuration
+/// share one `ArtifactRoot` `Arc` instead of allocating one per `declare_file` / `get_bin_directory`.
 // Java: com/google/devtools/build/lib/actions/ArtifactRoot.java:135 ArtifactRoot.asDerivedRoot
 pub fn to_actions_root(root: &ConfigArtifactRoot) -> ArtifactRoot {
+    use std::collections::HashMap;
+    use std::sync::{Arc, LazyLock};
+    type Key = (usize, String, String, ConfigRootType);
+    static CACHE: LazyLock<parking_lot::Mutex<HashMap<Key, ArtifactRoot>>> =
+        LazyLock::new(|| parking_lot::Mutex::new(HashMap::new()));
+    let fs_ptr = Arc::as_ptr(root.get_root_path().get_file_system()) as *const () as usize;
+    let key: Key = (
+        fs_ptr,
+        root.get_root_path().get_path_string().to_owned(),
+        root.get_exec_path().get_path_string().to_owned(),
+        root.get_root_type(),
+    );
+    {
+        let cache = CACHE.lock();
+        if let Some(existing) = cache.get(&key) {
+            return existing.clone();
+        }
+    }
     let exec_path = root.get_exec_path().clone();
     // The root path is `execRoot.getRelative(execPath)`: strip the exec path's segments.
     let mut exec_root = root.get_root_path().clone();
@@ -31,11 +51,17 @@ pub fn to_actions_root(root: &ConfigArtifactRoot) -> ArtifactRoot {
             .get_parent_directory()
             .expect("derived root path is below its exec root");
     }
-    ArtifactRoot::as_derived_root_fragment(
+    let actions_root = ArtifactRoot::as_derived_root_fragment(
         &exec_root,
         to_actions_root_type(root.get_root_type()),
         exec_path,
-    )
+    );
+    let mut cache = CACHE.lock();
+    if cache.len() >= 256 {
+        cache.clear();
+    }
+    cache.insert(key, actions_root.clone());
+    actions_root
 }
 
 /// Alias of [`to_actions_root`] (the name the Starlark layer uses).

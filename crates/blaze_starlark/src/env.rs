@@ -144,6 +144,13 @@ pub fn caller_location(eval: &Evaluator) -> Option<Location> {
         .map(|l| Location::bazel_position(&l))
 }
 
+/// Shared, cached version of [`caller_location`] for values that retain their creation location
+/// (such as `struct` and provider instances).
+pub fn caller_location_arc(eval: &Evaluator) -> Option<std::sync::Arc<Location>> {
+    eval.call_stack_top_location()
+        .map(|l| Location::bazel_position_arc(&l))
+}
+
 #[starlark_module]
 fn register_print_fail(builder: &mut GlobalsBuilder) {
     /// Java: net/starlark/java/eval/MethodLibrary.java:918 MethodLibrary.print

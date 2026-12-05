@@ -127,7 +127,10 @@ where
                     }
                 }
             }
-            (Some(elem_type), DepsetChildren::Array(out))
+            (
+                Some(elem_type),
+                DepsetChildren::Array(out.into_boxed_slice()),
+            )
         }
     };
     // Java: this depset wraps `set`; `getSet` gives `set` back.
@@ -264,19 +267,25 @@ mod tests {
             Order::STABLE_ORDER,
             Some("string"),
             2,
-            DepsetChildren::Array(vec![
-                DepsetChild::Leaf(heap.alloc("x")),
-                DepsetChild::Leaf(heap.alloc("y")),
-            ]),
+            DepsetChildren::Array(
+                vec![
+                    DepsetChild::Leaf(heap.alloc("x")),
+                    DepsetChild::Leaf(heap.alloc("y")),
+                ]
+                .into_boxed_slice(),
+            ),
         ));
         let upper: FrozenValue = heap.alloc(FrozenDepset::new_frozen(
             Order::STABLE_ORDER,
             Some("string"),
             3,
-            DepsetChildren::Array(vec![
-                DepsetChild::Leaf(heap.alloc("z")),
-                DepsetChild::Array(lower),
-            ]),
+            DepsetChildren::Array(
+                vec![
+                    DepsetChild::Leaf(heap.alloc("z")),
+                    DepsetChild::Array(lower),
+                ]
+                .into_boxed_slice(),
+            ),
         ));
         let heap_ref = heap.into_ref();
         // SAFETY: `upper` was allocated on `heap_ref`.

@@ -2,6 +2,7 @@
 //! `BuildConfigurationEvent` and `AspectDescriptor` it carries.
 
 use std::fmt;
+use std::sync::Arc;
 
 use blaze_cmdline::Label;
 use blaze_events::location::Location;
@@ -77,13 +78,17 @@ pub struct AspectDescriptor {
 /// but to avoid storing heavyweight analysis objects in actions, and to avoid coupling between
 /// the analysis and actions packages, the RuleConfiguredTarget provides an instance of this class.
 // Java: com/google/devtools/build/lib/actions/ActionOwner.java:40 ActionOwner
-// PORT: Java's `LiteActionOwner` and `FullActionOwner` (a memory optimization) are one struct.
+// PORT: Java's `LiteActionOwner` and `FullActionOwner` (a memory optimization) are one struct
+// shared behind an `Arc` so cloning an owner onto every action of a target is O(1) and shares
+// the `BuildConfigurationInfo` across targets in the same configuration.
 #[derive(Clone)]
-pub struct ActionOwner {
+pub struct ActionOwner(Arc<ActionOwnerInner>);
+
+struct ActionOwnerInner {
     label: Option<Label>,
     location: Location,
     target_kind: String,
-    build_configuration_info: BuildConfigurationInfo,
+    build_configuration_info: Arc<BuildConfigurationInfo>,
     execution_platform: Option<PlatformInfoRef>,
     aspect_descriptors: Vec<AspectDescriptor>,
     exec_properties: IndexMap<String, String>,
@@ -101,7 +106,28 @@ impl ActionOwner {
         aspect_descriptors: Vec<AspectDescriptor>,
         exec_properties: IndexMap<String, String>,
     ) -> ActionOwner {
-        ActionOwner {
+        Self::create_shared(
+            label,
+            location,
+            target_kind,
+            Arc::new(build_configuration_info),
+            execution_platform,
+            aspect_descriptors,
+            exec_properties,
+        )
+    }
+
+    /// Creates a new `ActionOwner` sharing a cached [`BuildConfigurationInfo`].
+    pub fn create_shared(
+        label: Option<Label>,
+        location: Location,
+        target_kind: impl Into<String>,
+        build_configuration_info: Arc<BuildConfigurationInfo>,
+        execution_platform: Option<PlatformInfoRef>,
+        aspect_descriptors: Vec<AspectDescriptor>,
+        exec_properties: IndexMap<String, String>,
+    ) -> ActionOwner {
+        ActionOwner(Arc::new(ActionOwnerInner {
             label,
             location,
             target_kind: target_kind.into(),
@@ -109,7 +135,7 @@ impl ActionOwner {
             execution_platform,
             aspect_descriptors,
             exec_properties,
-        }
+        }))
     }
 
     /// Creates a dummy `ActionOwner` for testing and for `SYSTEM_ACTION_OWNER`.
@@ -145,19 +171,20 @@ impl ActionOwner {
     /// Returns a user-friendly description of the owner, or `None`.
     // Java: com/google/devtools/build/lib/actions/ActionOwner.java:106 ActionOwner.getDescription
     pub fn get_description(&self) -> Option<String> {
-        let label = self.label.as_ref()?;
-        let target_description = format!("{} target {}", self.target_kind, label);
-        if self.aspect_descriptors.is_empty() {
+        let label = self.0.label.as_ref()?;
+        let target_description = format!("{} target {}", self.0.target_kind, label);
+        if self.0.aspect_descriptors.is_empty() {
             return Some(target_description);
         }
         let aspect_names: Vec<&str> = self
+            .0
             .aspect_descriptors
             .iter()
             .map(|a| a.description.as_str())
             .collect();
         Some(format!(
             "aspect{} [{}] on {}",
-            if !self.aspect_descriptors.is_empty() {
+            if !self.0.aspect_descriptors.is_empty() {
                 "s"
             } else {
                 ""
@@ -170,41 +197,42 @@ impl ActionOwner {
     /// Returns the label for this `ActionOwner`, if any; `None` otherwise.
     // Java: com/google/devtools/build/lib/actions/ActionOwner.java:107 ActionOwner.getLabel
     pub fn get_label(&self) -> Option<&Label> {
-        self.label.as_ref()
+        self.0.label.as_ref()
     }
 
     /// Returns the location for this `ActionOwner`.
     // Java: com/google/devtools/build/lib/actions/ActionOwner.java:133 ActionOwner.getLocation
     pub fn get_location(&self) -> &Location {
-        &self.location
+        &self.0.location
     }
 
     /// Returns the target kind (rule class name) for this `ActionOwner`.
     // Java: com/google/devtools/build/lib/actions/ActionOwner.java:111 ActionOwner.getTargetKind
     pub fn get_target_kind(&self) -> &str {
-        &self.target_kind
+        &self.0.target_kind
     }
 
     // Java: com/google/devtools/build/lib/actions/ActionOwner.java:139 ActionOwner.getBuildConfigurationInfo
     pub fn get_build_configuration_info(&self) -> &BuildConfigurationInfo {
-        &self.build_configuration_info
+        &self.0.build_configuration_info
     }
 
     /// Returns the mnemonic for the configuration for this `ActionOwner`.
     // Java: com/google/devtools/build/lib/actions/ActionOwner.java:142 ActionOwner.getBuildConfigurationMnemonic
     pub fn get_build_configuration_mnemonic(&self) -> &str {
-        &self.build_configuration_info.mnemonic
+        &self.0.build_configuration_info.mnemonic
     }
 
     /// Returns the short cache key for the configuration of this `ActionOwner`.
     // Java: com/google/devtools/build/lib/actions/ActionOwner.java:152 ActionOwner.getConfigurationChecksum
     pub fn get_configuration_checksum(&self) -> &str {
-        &self.build_configuration_info.checksum
+        &self.0.build_configuration_info.checksum
     }
 
     // Java: com/google/devtools/build/lib/actions/ActionOwner.java:161 ActionOwner.getBuildConfigurationEvent
     pub fn get_build_configuration_event(&self) -> Option<&BuildConfigurationEvent> {
-        self.build_configuration_info
+        self.0
+            .build_configuration_info
             .build_configuration_event
             .as_ref()
     }
@@ -212,41 +240,45 @@ impl ActionOwner {
     /// Returns whether the configuration for this `ActionOwner` is a tool configuration.
     // Java: com/google/devtools/build/lib/actions/ActionOwner.java:169 ActionOwner.isBuildConfigurationForTool
     pub fn is_build_configuration_for_tool(&self) -> bool {
-        self.build_configuration_info.is_tool_configuration
+        self.0.build_configuration_info.is_tool_configuration
     }
 
     /// Returns the execution platform for this `ActionOwner`, if any.
     // Java: com/google/devtools/build/lib/actions/ActionOwner.java:178 ActionOwner.getExecutionPlatform
     pub fn get_execution_platform(&self) -> Option<&PlatformInfoRef> {
-        self.execution_platform.as_ref()
+        self.0.execution_platform.as_ref()
     }
 
     /// Returns the aspect descriptors, outermost first.
     // Java: com/google/devtools/build/lib/actions/ActionOwner.java:113 ActionOwner.getAspectDescriptors
     pub fn get_aspect_descriptors(&self) -> &[AspectDescriptor] {
-        &self.aspect_descriptors
+        &self.0.aspect_descriptors
     }
 
     /// Returns the execution properties of this owner (from the exec group / target).
     // Java: com/google/devtools/build/lib/actions/ActionOwner.java:189 ActionOwner.getExecProperties
     pub fn get_exec_properties(&self) -> &IndexMap<String, String> {
-        &self.exec_properties
+        &self.0.exec_properties
     }
 }
 
 impl fmt::Debug for ActionOwner {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ActionOwner")
-            .field("label", &self.label)
-            .field("location", &self.location)
-            .field("target_kind", &self.target_kind)
-            .field("build_configuration_info", &self.build_configuration_info)
+            .field("label", &self.0.label)
+            .field("location", &self.0.location)
+            .field("target_kind", &self.0.target_kind)
+            .field("build_configuration_info", &self.0.build_configuration_info)
             .field(
                 "execution_platform",
-                &self.execution_platform.as_ref().map(|p| p.label().clone()),
+                &self
+                    .0
+                    .execution_platform
+                    .as_ref()
+                    .map(|p| p.label().clone()),
             )
-            .field("aspect_descriptors", &self.aspect_descriptors)
-            .field("exec_properties", &self.exec_properties)
+            .field("aspect_descriptors", &self.0.aspect_descriptors)
+            .field("exec_properties", &self.0.exec_properties)
             .finish()
     }
 }

@@ -32,11 +32,11 @@ pub struct CcCompilationContext {
     non_code_inputs: NestedSet<Artifact>,
     cpp_module_map: Option<Artifact>,
     header_info: Arc<HeaderInfoData>,
-    include_dirs: Result<Vec<PathFragment>, String>,
-    quote_include_dirs: Result<Vec<PathFragment>, String>,
-    system_include_dirs: Result<Vec<PathFragment>, String>,
-    framework_include_dirs: Result<Vec<PathFragment>, String>,
-    external_include_dirs: Result<Vec<PathFragment>, String>,
+    include_dirs: Result<NestedSet<String>, String>,
+    quote_include_dirs: Result<NestedSet<String>, String>,
+    system_include_dirs: Result<NestedSet<String>, String>,
+    framework_include_dirs: Result<NestedSet<String>, String>,
+    external_include_dirs: Result<NestedSet<String>, String>,
 }
 
 /// Java `starlarkInfo.getValue(field, Depset.class).getSet(Artifact.class)` wrapped in
@@ -59,20 +59,26 @@ fn artifact_set_checked(info: &StarlarkInfo, field: &str) -> Result<NestedSet<Ar
     depset_get_set_artifacts(v)
 }
 
-/// Java `getPathFragmentList(fieldName)`.
+/// Java `getPathFragmentList(fieldName)`: keeps the shared `NestedSet<String>` during analysis
+/// and materializes `Vec<PathFragment>` lazily when an action executes.
 // Java: com/google/devtools/build/lib/rules/cpp/CcCompilationContext.java:82 CcCompilationContext.getPathFragmentList
-fn path_fragment_list(info: &StarlarkInfo, field: &str) -> Result<Vec<PathFragment>, String> {
+fn path_fragment_set(info: &StarlarkInfo, field: &str) -> Result<NestedSet<String>, String> {
     let Some(v) = info.get_field(field) else {
         return Err(format!("NullPointerException: field '{field}'"));
     };
     if Depset::from_value(v).is_none() {
         return Err(field_type_error(field, v, "depset").to_string());
     }
-    Ok(depset_get_set_strings(v)?
+    depset_get_set_strings(v)
+}
+
+fn materialize_path_fragments(set: &Result<NestedSet<String>, String>) -> Vec<PathFragment> {
+    set.as_ref()
+        .unwrap_or_else(|e| panic!("IllegalStateException: {e}"))
         .to_list()
         .iter()
         .map(|s| PathFragment::create(s))
-        .collect())
+        .collect()
 }
 
 impl CcCompilationContext {
@@ -97,11 +103,11 @@ impl CcCompilationContext {
             non_code_inputs: artifact_set(info, "_non_code_inputs"),
             cpp_module_map: get_cpp_module_map(info),
             header_info,
-            include_dirs: path_fragment_list(info, "includes"),
-            quote_include_dirs: path_fragment_list(info, "quote_includes"),
-            system_include_dirs: path_fragment_list(info, "system_includes"),
-            framework_include_dirs: path_fragment_list(info, "framework_includes"),
-            external_include_dirs: path_fragment_list(info, "external_includes"),
+            include_dirs: path_fragment_set(info, "includes"),
+            quote_include_dirs: path_fragment_set(info, "quote_includes"),
+            system_include_dirs: path_fragment_set(info, "system_includes"),
+            framework_include_dirs: path_fragment_set(info, "framework_includes"),
+            external_include_dirs: path_fragment_set(info, "external_includes"),
         }
     }
 
@@ -182,39 +188,29 @@ impl CcCompilationContext {
     /// but never null).
     // Java: com/google/devtools/build/lib/rules/cpp/CcCompilationContext.java:99 CcCompilationContext.getIncludeDirs
     pub fn get_include_dirs(&self) -> Vec<PathFragment> {
-        self.include_dirs
-            .clone()
-            .unwrap_or_else(|e| panic!("IllegalStateException: {e}"))
+        materialize_path_fragments(&self.include_dirs)
     }
 
     /// Returns the immutable list of include directories to be added with "-F" (possibly empty
     /// but never null).
     // Java: com/google/devtools/build/lib/rules/cpp/CcCompilationContext.java:131 CcCompilationContext.getFrameworkIncludeDirs
     pub fn get_framework_include_dirs(&self) -> Vec<PathFragment> {
-        self.framework_include_dirs
-            .clone()
-            .unwrap_or_else(|e| panic!("IllegalStateException: {e}"))
+        materialize_path_fragments(&self.framework_include_dirs)
     }
 
     // Java: com/google/devtools/build/lib/rules/cpp/CcCompilationContext.java:110 CcCompilationContext.getQuoteIncludeDirs
     pub fn get_quote_include_dirs(&self) -> Vec<PathFragment> {
-        self.quote_include_dirs
-            .clone()
-            .unwrap_or_else(|e| panic!("IllegalStateException: {e}"))
+        materialize_path_fragments(&self.quote_include_dirs)
     }
 
     // Java: com/google/devtools/build/lib/rules/cpp/CcCompilationContext.java:121 CcCompilationContext.getSystemIncludeDirs
     pub fn get_system_include_dirs(&self) -> Vec<PathFragment> {
-        self.system_include_dirs
-            .clone()
-            .unwrap_or_else(|e| panic!("IllegalStateException: {e}"))
+        materialize_path_fragments(&self.system_include_dirs)
     }
 
     // Java: com/google/devtools/build/lib/rules/cpp/CcCompilationContext.java:141 CcCompilationContext.getExternalIncludeDirs
     pub fn get_external_include_dirs(&self) -> Vec<PathFragment> {
-        self.external_include_dirs
-            .clone()
-            .unwrap_or_else(|e| panic!("IllegalStateException: {e}"))
+        materialize_path_fragments(&self.external_include_dirs)
     }
 
     /// Returns `None` when a required SkyValue is missing and a Skyframe restart is required.
@@ -528,11 +524,11 @@ mod tests {
             non_code_inputs: empty(),
             cpp_module_map: None,
             header_info,
-            include_dirs: Ok(Vec::new()),
-            quote_include_dirs: Ok(Vec::new()),
-            system_include_dirs: Ok(Vec::new()),
-            framework_include_dirs: Ok(Vec::new()),
-            external_include_dirs: Ok(Vec::new()),
+            include_dirs: Ok(NestedSetBuilder::empty_set(Order::STABLE_ORDER)),
+            quote_include_dirs: Ok(NestedSetBuilder::empty_set(Order::STABLE_ORDER)),
+            system_include_dirs: Ok(NestedSetBuilder::empty_set(Order::STABLE_ORDER)),
+            framework_include_dirs: Ok(NestedSetBuilder::empty_set(Order::STABLE_ORDER)),
+            external_include_dirs: Ok(NestedSetBuilder::empty_set(Order::STABLE_ORDER)),
         }
     }
 

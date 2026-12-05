@@ -1,13 +1,13 @@
 //! Port of `com/google/devtools/build/lib/profiler/JsonTraceFileWriter.java`.
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, BufWriter, Write};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::JoinHandle;
 
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 
 use super::java_hash_order::{Insertion, java_hash_map_order, long_hash_code};
 use super::json_writer::JsonWriter;
@@ -103,12 +103,51 @@ struct WriterConfig {
     bazel_version: String,
 }
 
+/// Bounded FIFO queue that grows lazily on demand (like Java's `LinkedBlockingQueue`), avoiding
+/// the ~69 MB eager ring-buffer allocation of `std::sync::mpsc::sync_channel(1_000_000)`.
+struct BoundedTraceQueue {
+    buf: Mutex<VecDeque<QueuedTraceData>>,
+    not_empty: Condvar,
+    not_full: Condvar,
+    cap: usize,
+}
+
+impl BoundedTraceQueue {
+    fn new(cap: usize) -> Self {
+        BoundedTraceQueue {
+            buf: Mutex::new(VecDeque::new()),
+            not_empty: Condvar::new(),
+            not_full: Condvar::new(),
+            cap,
+        }
+    }
+
+    fn send(&self, item: QueuedTraceData) {
+        let mut q = self.buf.lock();
+        while q.len() >= self.cap {
+            self.not_full.wait(&mut q);
+        }
+        q.push_back(item);
+        self.not_empty.notify_one();
+    }
+
+    fn recv(&self) -> QueuedTraceData {
+        let mut q = self.buf.lock();
+        while q.is_empty() {
+            self.not_empty.wait(&mut q);
+        }
+        let item = q.pop_front().expect("non-empty");
+        self.not_full.notify_one();
+        item
+    }
+}
+
 /// Writes the profile in Json Trace file format.
 // Java: com/google/devtools/build/lib/profiler/JsonTraceFileWriter.java:39 JsonTraceFileWriter
 pub struct JsonTraceFileWriter {
     id: u64,
-    queue: SyncSender<QueuedTraceData>,
-    pending: Mutex<Option<(Receiver<QueuedTraceData>, ProfileOutputStream, WriterConfig)>>,
+    queue: Arc<BoundedTraceQueue>,
+    pending: Mutex<Option<(ProfileOutputStream, WriterConfig)>>,
     thread: Mutex<Option<JoinHandle<Option<io::Error>>>>,
 }
 
@@ -128,12 +167,11 @@ impl JsonTraceFileWriter {
         build_id: String,
         bazel_version: String,
     ) -> Self {
-        let (queue, receiver) = sync_channel(AVAILABLE_EVENT_SLOTS);
+        let queue = Arc::new(BoundedTraceQueue::new(AVAILABLE_EVENT_SLOTS));
         JsonTraceFileWriter {
             id: NEXT_WRITER_ID.fetch_add(1, Ordering::Relaxed),
             queue,
             pending: Mutex::new(Some((
-                receiver,
                 out_stream,
                 WriterConfig {
                     profile_start_time_nanos,
@@ -151,7 +189,7 @@ impl JsonTraceFileWriter {
     // Java: com/google/devtools/build/lib/profiler/JsonTraceFileWriter.java:89 JsonTraceFileWriter.shutdown
     pub fn shutdown(&self) -> io::Result<()> {
         // Add poison pill to queue and then wait for writer thread to shut down.
-        let _ = self.queue.send(QueuedTraceData::PoisonPill);
+        self.queue.send(QueuedTraceData::PoisonPill);
         let handle = self.thread.lock().take();
         let saved_exception = match handle {
             Some(handle) => match handle.join() {
@@ -168,14 +206,15 @@ impl JsonTraceFileWriter {
 
     // Java: com/google/devtools/build/lib/profiler/JsonTraceFileWriter.java:105 JsonTraceFileWriter.start
     pub fn start(&self) {
-        let (receiver, out_stream, config) = self
+        let (out_stream, config) = self
             .pending
             .lock()
             .take()
             .expect("IllegalThreadStateException: profile-writer-thread already started");
+        let queue = Arc::clone(&self.queue);
         let handle = std::thread::Builder::new()
             .name("profile-writer-thread".to_string())
-            .spawn(move || run(receiver, out_stream, config))
+            .spawn(move || run(queue, out_stream, config))
             .expect("failed to start profile-writer-thread");
         *self.thread.lock() = Some(handle);
     }
@@ -194,13 +233,12 @@ impl JsonTraceFileWriter {
             }
         });
         if first {
-            let _ = self
-                .queue
+            self.queue
                 .send(QueuedTraceData::Other(Box::new(ThreadMetadata::current())));
         }
-        // PORT: the bounded channel is the semaphore of event slots and the condition the
+        // PORT: the bounded queue is the semaphore of event slots and the condition the
         // consumer waits on.
-        let _ = self.queue.send(data);
+        self.queue.send(data);
     }
 }
 
@@ -342,7 +380,7 @@ pub(crate) fn instant_to_string(millis: i64) -> String {
 /// by the Timer-based thread and at the end of profiling session. Returns the saved exception.
 // Java: com/google/devtools/build/lib/profiler/JsonTraceFileWriter.java:237 JsonTraceFileWriter.run
 fn run(
-    queue: Receiver<QueuedTraceData>,
+    queue: Arc<BoundedTraceQueue>,
     out_stream: ProfileOutputStream,
     config: WriterConfig,
 ) -> Option<io::Error> {
@@ -385,8 +423,8 @@ fn run(
             let mut event_count: i64 = 0;
             loop {
                 let data = match queue.recv() {
-                    Ok(QueuedTraceData::PoisonPill) | Err(_) => break,
-                    Ok(data) => data,
+                    QueuedTraceData::PoisonPill => break,
+                    data => data,
                 };
                 event_count += 1;
 
@@ -429,8 +467,8 @@ fn run(
         Err(e) => {
             if !received_poison_pill {
                 // We keep emptying the queue, but we can't write anything.
-                while let Ok(data) = queue.recv() {
-                    if matches!(data, QueuedTraceData::PoisonPill) {
+                loop {
+                    if matches!(queue.recv(), QueuedTraceData::PoisonPill) {
                         break;
                     }
                 }

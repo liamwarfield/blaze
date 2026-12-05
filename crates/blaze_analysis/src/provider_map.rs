@@ -69,7 +69,10 @@ impl fmt::Debug for ProviderInstance {
 // Java: com/google/devtools/build/lib/analysis/TransitiveInfoProviderMap.java:23 TransitiveInfoProviderMap
 #[derive(Clone, Debug, Default)]
 pub struct TransitiveInfoProviderMap {
-    map: IndexMap<ProviderMapKey, ProviderInstance>,
+    /// Exact-sized flat slice in insertion order (typically 4–10 entries per target): avoids
+    /// per-target `IndexMap` hash table + over-allocated bucket storage, and allows zero-copy
+    /// lookups by `&ProviderKey` / `&str` without cloning keys.
+    entries: Box<[(ProviderMapKey, ProviderInstance)]>,
 }
 
 impl TransitiveInfoProviderMap {
@@ -82,7 +85,12 @@ impl TransitiveInfoProviderMap {
     /// Java `getProvider(Class)`.
     // Java: com/google/devtools/build/lib/analysis/TransitiveInfoProviderMapImpl.java:70 TransitiveInfoProviderMapImpl.getProvider
     pub fn get_provider<P: TransitiveInfoProvider>(&self) -> Option<&P> {
-        match self.map.get(&ProviderMapKey::Class(TypeId::of::<P>()))? {
+        let tid = TypeId::of::<P>();
+        let (_, inst) = self
+            .entries
+            .iter()
+            .find(|(k, _)| matches!(k, ProviderMapKey::Class(t) if *t == tid))?;
+        match inst {
             ProviderInstance::Native(p) => p.as_any().downcast_ref::<P>(),
             _ => None,
         }
@@ -91,7 +99,11 @@ impl TransitiveInfoProviderMap {
     /// Java `get(Provider.Key)`.
     // Java: com/google/devtools/build/lib/analysis/TransitiveInfoProviderMapImpl.java:79 TransitiveInfoProviderMapImpl.get
     pub fn get(&self, key: &ProviderKey) -> Option<&OwnedFrozenValue> {
-        match self.map.get(&ProviderMapKey::Info(key.clone()))? {
+        let (_, inst) = self
+            .entries
+            .iter()
+            .find(|(k, _)| matches!(k, ProviderMapKey::Info(pk) if pk == key))?;
+        match inst {
             ProviderInstance::Info(v) => Some(v),
             _ => None,
         }
@@ -100,7 +112,11 @@ impl TransitiveInfoProviderMap {
     /// Java `get(String legacyKey)`.
     // Java: com/google/devtools/build/lib/analysis/TransitiveInfoProviderMapImpl.java:85 TransitiveInfoProviderMapImpl.get
     pub fn get_legacy(&self, key: &str) -> Option<&OwnedFrozenValue> {
-        match self.map.get(&ProviderMapKey::Legacy(key.to_owned()))? {
+        let (_, inst) = self
+            .entries
+            .iter()
+            .find(|(k, _)| matches!(k, ProviderMapKey::Legacy(lk) if lk == key))?;
+        match inst {
             ProviderInstance::Legacy(v) => Some(v),
             _ => None,
         }
@@ -109,18 +125,18 @@ impl TransitiveInfoProviderMap {
     /// Java `getProviderCount()`.
     // Java: com/google/devtools/build/lib/analysis/TransitiveInfoProviderMapImpl.java:91 TransitiveInfoProviderMapImpl.getProviderCount
     pub fn get_provider_count(&self) -> usize {
-        self.map.len()
+        self.entries.len()
     }
 
     /// Java `getProviderKeyAt(i)` / `getProviderInstanceAt(i)`.
     // Java: com/google/devtools/build/lib/analysis/TransitiveInfoProviderMapImpl.java:96 TransitiveInfoProviderMapImpl.getProviderKeyAt
     // Java: com/google/devtools/build/lib/analysis/TransitiveInfoProviderMapImpl.java:101 TransitiveInfoProviderMapImpl.getProviderInstanceAt
     pub fn entries(&self) -> impl Iterator<Item = (&ProviderMapKey, &ProviderInstance)> {
-        self.map.iter()
+        self.entries.iter().map(|(k, v)| (k, v))
     }
 
     pub fn contains(&self, key: &ProviderMapKey) -> bool {
-        self.map.contains_key(key)
+        self.entries.iter().any(|(k, _)| k == key)
     }
 }
 
@@ -175,7 +191,7 @@ impl TransitiveInfoProviderMapBuilder {
     /// Java `addAll(TransitiveInfoProviderMap)`.
     // Java: com/google/devtools/build/lib/analysis/TransitiveInfoProviderMapBuilder.java:87 TransitiveInfoProviderMapBuilder.addAll
     pub fn add_all(&mut self, other: &TransitiveInfoProviderMap) -> &mut Self {
-        for (k, v) in &other.map {
+        for (k, v) in other.entries.iter() {
             self.map.insert(k.clone(), v.clone());
         }
         self
@@ -228,8 +244,13 @@ impl TransitiveInfoProviderMapBuilder {
     // Java: com/google/devtools/build/lib/analysis/TransitiveInfoProviderMapBuilder.java:104 TransitiveInfoProviderMapBuilder.build
     // Java: com/google/devtools/build/lib/analysis/TransitiveInfoProviderMapImpl.java:53 TransitiveInfoProviderMapImpl.create
     pub fn build(&self) -> TransitiveInfoProviderMap {
+        let entries: Vec<(ProviderMapKey, ProviderInstance)> = self
+            .map
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
         TransitiveInfoProviderMap {
-            map: self.map.clone(),
+            entries: entries.into_boxed_slice(),
         }
     }
 }

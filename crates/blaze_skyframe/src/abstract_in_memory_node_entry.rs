@@ -37,8 +37,8 @@ pub(crate) struct AbstractInMemoryNodeEntryFields<D> {
     /// Actual data stored in this entry when it is done.
     pub(crate) value: Option<ValueWithMetadata>,
     /// Tracks state of this entry while it is evaluating (either on its initial build or after
-    /// being marked dirty).
-    pub(crate) dirty_building_state: Option<D>,
+    /// being marked dirty). Boxed so done entries do not pay for `D` inline.
+    pub(crate) dirty_building_state: Option<Box<D>>,
 }
 
 impl<D> AbstractInMemoryNodeEntryFields<D> {
@@ -103,14 +103,14 @@ pub(crate) trait AbstractInMemoryNodeEntry: fmt::Debug {
     fn dbs(&self) -> Option<&DirtyBuildingState> {
         self.base()
             .dirty_building_state
-            .as_ref()
+            .as_deref()
             .map(AsDirtyBuildingState::dirty_building_state)
     }
 
     fn dbs_mut(&mut self) -> Option<&mut DirtyBuildingState> {
         self.base_mut()
             .dirty_building_state
-            .as_mut()
+            .as_deref_mut()
             .map(AsDirtyBuildingState::dirty_building_state_mut)
     }
 

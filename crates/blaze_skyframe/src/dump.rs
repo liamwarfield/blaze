@@ -214,10 +214,7 @@ fn all_node_entries(evaluator: &Evaluator) -> Vec<DumpNode> {
             let keeps_edges = entry.keeps_edges();
             let (direct_dep_groups, reverse_deps) = if done && keeps_edges {
                 (
-                    entry
-                        .get_compressed_direct_deps_for_done_entry()
-                        .groups()
-                        .to_vec(),
+                    entry.get_compressed_direct_deps_for_done_entry().groups(),
                     entry.get_reverse_deps_for_done_entry(),
                 )
             } else {

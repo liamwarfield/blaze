@@ -20,7 +20,7 @@ use blaze_packages::build::glob_cache::{CachingPackageLocator, IgnoredSubdirecto
 use blaze_packages::build::glob_cache::{NonSkyframeGlobber, bad_glob_exception_all_excluded};
 use blaze_packages::build::package_factory::{DebugPrintHandler, PackageFactory};
 use blaze_packages::builtins::BazelStarlarkEnvironment;
-use blaze_packages::builtins::env::{EnvEntry, StarlarkEnv, build_globals};
+use blaze_packages::builtins::env::StarlarkEnv;
 use blaze_packages::bzl_context::BazelModuleContext;
 use blaze_packages::exceptions::{
     DetailedExitCode, FailureCode, NoSuchPackageException, NoSuchPackageKind, PackageLoadingCode,
@@ -1759,34 +1759,16 @@ impl PackageFunction {
         } else {
             &starlark_builtins_value.predeclared_for_build
         };
-        let guarded_symbol_errors;
-        let predeclared = match prelude_bindings {
-            None => {
-                guarded_symbol_errors = blaze_packages::builtins::env::guarded_symbol_errors(
+        let (predeclared, guarded_symbol_errors) = match prelude_bindings {
+            None => (
+                starlark_builtins_value.globals(predeclared_env, None, None),
+                Arc::new(blaze_packages::builtins::env::guarded_symbol_errors(
                     predeclared_env,
                     semantics,
                     None,
-                );
-                starlark_builtins_value.globals(predeclared_env, None, None)
-            }
-            Some(prelude) => {
-                let mut env = predeclared_env.clone();
-                // Java: PackageFunction.java:1068 `preludeBindings = prelude.getGlobals()` and
-                // :1400 `predeclared.putAll(preludeBindings)`. Module.getGlobals() has every
-                // global binding: names starting with `_` and, because the prelude is compiled
-                // with loadBindsGlobally (BzlCompileFunction.java:204), names bound by load().
-                // starlark-rust keeps both as private module bindings (patch 0021 lists them).
-                // A name declared but never assigned has no value and no entry, as in Java.
-                for name in prelude.names_any_visibility() {
-                    let name = name.as_str().to_owned();
-                    if let Ok((value, _visibility)) = prelude.get_any_visibility(&name) {
-                        env.insert(name, EnvEntry::plain(value));
-                    }
-                }
-                guarded_symbol_errors =
-                    blaze_packages::builtins::env::guarded_symbol_errors(&env, semantics, None);
-                Arc::new(build_globals(&env, None, semantics, None))
-            }
+                )),
+            ),
+            Some(prelude) => starlark_builtins_value.globals_with_prelude(predeclared_env, prelude),
         };
 
         // Parse (StarlarkFile.parse: a file with parse errors fails with them alone), check

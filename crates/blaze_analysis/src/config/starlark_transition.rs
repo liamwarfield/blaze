@@ -648,13 +648,28 @@ pub struct StarlarkTransitionCache {
 // Java: com/google/devtools/build/lib/analysis/config/StarlarkTransitionCache.java:213 StarlarkTransitionCache.Key.equals
 // Java: com/google/devtools/build/lib/analysis/config/StarlarkTransitionCache.java:226 StarlarkTransitionCache.Key.hashCode
 // PORT: Java's key holds the transition, the options and the details and compares them with
-// their equals; here each is its identity string (`cache_key`, the options checksum, the
-// details' identity).
+// their equals; here each is its compact identity (`cache_key`, the options checksum, and a
+// streaming MD5 digest of the details' Debug form).
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct CacheKey {
     transition: String,
     from_options: String,
-    details: String,
+    details_digest: [u8; 16],
+}
+
+fn details_digest(details: &StarlarkBuildSettingsDetailsValue) -> [u8; 16] {
+    use md5::Digest;
+    use std::fmt::Write as _;
+    struct Md5Writer<'a>(&'a mut md5::Md5);
+    impl std::fmt::Write for Md5Writer<'_> {
+        fn write_str(&mut self, s: &str) -> std::fmt::Result {
+            self.0.update(s.as_bytes());
+            Ok(())
+        }
+    }
+    let mut hasher = md5::Md5::new();
+    let _ = write!(Md5Writer(&mut hasher), "{details:?}");
+    hasher.finalize().into()
 }
 
 // Java: com/google/devtools/build/lib/analysis/config/StarlarkTransitionCache.java:244 StarlarkTransitionCache.Value.<init>
@@ -689,7 +704,7 @@ impl StarlarkTransitionCache {
         root: &ConfigurationTransition,
         flags_aliases: &IndexMap<String, Label>,
     ) -> IndexSet<Label> {
-        let cache_key = root.cache_key();
+        let cache_key = root.build_settings_cache_key();
         if let Some(cached_value) = self.starlark_build_settings_cache.read().get(&cache_key) {
             return cached_value.clone();
         }
@@ -769,7 +784,7 @@ impl StarlarkTransitionCache {
         let cache_key = CacheKey {
             transition: transition.cache_key(),
             from_options: from_options.checksum().to_owned(),
-            details: format!("{details:?}"),
+            details_digest: details_digest(details),
         };
         let cached_result = self.cache.read().get(&cache_key).cloned();
         if let Some(cached_result) = cached_result {

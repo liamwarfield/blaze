@@ -694,7 +694,7 @@ impl<'a> Environment<'a> {
         }
         self.check_external_interrupt()?;
         let deferred = std::mem::take(&mut self.st.deferred);
-        let blocks = deferred.iter().any(|d| d.node.snapshot().is_none());
+        let blocks = deferred.iter().any(|d| !d.node.is_done());
         if blocks && let Some(pre_fetch) = &mut self.pre_fetch {
             pre_fetch()?;
         }
@@ -836,15 +836,17 @@ impl<'a> Environment<'a> {
         }
         let mut entries: Vec<Option<Arc<DoneEntry>>> = Vec::with_capacity(keys.len());
         let mut nodes: Vec<Arc<Node>> = Vec::with_capacity(keys.len());
+        let mut canonical_keys: Vec<SkyKey> = Vec::with_capacity(keys.len());
         let mut undone: Vec<usize> = vec![];
         for (i, k) in keys.iter().enumerate() {
-            match self.run.ev.graph.get_if_present(k) {
-                Some(node) => {
+            match self.run.ev.graph.get_if_present_canonical(k) {
+                Some((canon_key, node)) => {
                     let snapshot = node.snapshot();
                     if snapshot.is_none() {
                         undone.push(i);
                     }
                     entries.push(snapshot);
+                    canonical_keys.push(canon_key);
                     nodes.push(node);
                 }
                 None => {
@@ -861,16 +863,18 @@ impl<'a> Environment<'a> {
                     );
                     undone.push(i);
                     entries.push(None);
-                    nodes.push(self.run.ev.graph.create_if_absent(k));
+                    let (canon_key, node) = self.run.ev.graph.create_if_absent_canonical(k);
+                    canonical_keys.push(canon_key);
+                    nodes.push(node);
                 }
             }
         }
-        self.st.deps.append_group(keys.to_vec());
+        self.st.deps.append_group(canonical_keys.clone());
         if undone.is_empty() {
-            self.st.pending_group_sizes.push(keys.len());
+            self.st.pending_group_sizes.push(canonical_keys.len());
             self.st.pending.extend(
-                keys.iter()
-                    .cloned()
+                canonical_keys
+                    .into_iter()
                     .zip(nodes)
                     .map(|(key, node)| PendingDep { key, node }),
             );
@@ -891,10 +895,12 @@ impl<'a> Environment<'a> {
         );
         {
             let mut state = self.node.lock();
-            state.entry.add_temporary_direct_dep_group(keys.to_vec());
+            state
+                .entry
+                .add_temporary_direct_dep_group(canonical_keys.clone());
         }
         let mut done_in_group: Vec<PendingDep> = vec![];
-        for (i, k) in keys.iter().enumerate() {
+        for (i, k) in canonical_keys.iter().enumerate() {
             if entries[i].is_some() {
                 done_in_group.push(PendingDep {
                     key: k.clone(),
@@ -909,7 +915,7 @@ impl<'a> Environment<'a> {
             let undone_deps: Vec<PendingDep> = undone
                 .iter()
                 .map(|&i| PendingDep {
-                    key: keys[i].clone(),
+                    key: canonical_keys[i].clone(),
                     node: nodes[i].clone(),
                 })
                 .collect();
@@ -926,7 +932,7 @@ impl<'a> Environment<'a> {
             }
             return Ok(entries.into_iter().map(|e| e.expect("filled")).collect());
         }
-        let undone_keys: Vec<SkyKey> = undone.iter().map(|&i| keys[i].clone()).collect();
+        let undone_keys: Vec<SkyKey> = undone.iter().map(|&i| canonical_keys[i].clone()).collect();
         if let Some(pre_fetch) = &mut self.pre_fetch {
             pre_fetch()?;
         }

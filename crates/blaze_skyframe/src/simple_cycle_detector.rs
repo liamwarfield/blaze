@@ -475,7 +475,7 @@ fn get_children_errors_for_cycle(
         let error_info = {
             let state = child_node.lock();
             check_state!(state.entry.is_done(), "{:?} {:?}", child_key, state.entry);
-            state.snapshot.as_ref().and_then(|s| s.error.clone())
+            state.snapshot().and_then(|s| s.error.clone())
         };
         if let Some(error_info) = error_info {
             found_cycle |= !error_info.get_cycle_info().is_empty();
@@ -500,7 +500,7 @@ fn get_error_maybe(ctx: &Run<'_>, key: &SkyKey, allow_unfinished: bool) -> Optio
     if !allow_unfinished {
         check_state!(state.entry.is_done(), "{:?} {:?}", key, state.entry);
     }
-    state.snapshot.as_ref().and_then(|s| s.error.clone())
+    state.snapshot().and_then(|s| s.error.clone())
 }
 
 /// Removes direct children of key from toVisit and from the entry itself, and makes the entry

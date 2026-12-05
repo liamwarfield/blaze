@@ -28,16 +28,16 @@ use std::collections::HashSet;
 // Java: com/google/devtools/build/skyframe/GroupedDeps.java:498 GroupedDeps.toString
 #[derive(Clone, Default)]
 pub struct GroupedDeps {
-    groups: Vec<Vec<SkyKey>>,
-    /// The number of keys in `groups` (Java: the size of its flat array, minus the markers), so
-    /// that `numElements` is constant time: an entry asks for it at every `signalDep`.
-    num_elements: usize,
+    elements: Vec<SkyKey>,
+    /// End offset of each group in `elements`. `None` means every element is its own singleton
+    /// group (the common case for single-key `get_value` calls), avoiding any extra allocation.
+    group_ends: Option<Box<Vec<u32>>>,
 }
 
 impl std::fmt::Debug for GroupedDeps {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("GroupedDeps")
-            .field("groups", &self.groups)
+            .field("groups", &self.groups())
             .finish()
     }
 }
@@ -47,12 +47,11 @@ impl std::fmt::Debug for GroupedDeps {
 // Java: com/google/devtools/build/skyframe/GroupedDeps.java:474 GroupedDeps.equals
 impl PartialEq for GroupedDeps {
     fn eq(&self, other: &Self) -> bool {
-        self.groups.len() == other.groups.len()
-            && self
-                .groups
-                .iter()
-                .zip(&other.groups)
-                .all(|(a, b)| check_unordered_equality_of_groups(a, b))
+        let n = self.num_groups();
+        n == other.num_groups()
+            && (0..n).all(|i| {
+                check_unordered_equality_of_groups(self.get_dep_group(i), other.get_dep_group(i))
+            })
     }
 }
 impl Eq for GroupedDeps {}
@@ -77,13 +76,35 @@ impl GroupedDeps {
         Self::default()
     }
 
+    /// Shrinks backing buffers to exact length when the node becomes done (Java
+    /// `GroupedDeps.compress`).
+    pub fn compress(&mut self) {
+        self.elements.shrink_to_fit();
+        if let Some(ends) = &mut self.group_ends {
+            ends.shrink_to_fit();
+        }
+    }
+
     /// Appends a group. Empty groups are dropped.
     // Java: com/google/devtools/build/skyframe/GroupedDeps.java:133 GroupedDeps.appendGroup
     pub fn append_group(&mut self, group: Vec<SkyKey>) {
-        if !group.is_empty() {
-            self.num_elements += group.len();
-            self.groups.push(group);
+        if group.is_empty() {
+            return;
         }
+        if group.len() == 1 {
+            self.append_singleton(group.into_iter().next().expect("len == 1"));
+            return;
+        }
+        if self.group_ends.is_none() {
+            let mut ends: Vec<u32> = Vec::with_capacity(self.elements.len() + 1);
+            ends.extend(1..=(self.elements.len() as u32));
+            self.group_ends = Some(Box::new(ends));
+        }
+        self.elements.extend(group);
+        self.group_ends
+            .as_mut()
+            .expect("initialized above")
+            .push(self.elements.len() as u32);
     }
 
     /// Appends the keys of `deps` in iteration order, split into groups of the given sizes. A
@@ -123,58 +144,71 @@ impl GroupedDeps {
             return;
         }
         let group: Vec<SkyKey> = (0..group_size).map(|_| next()).collect();
-        self.num_elements += group.len();
-        self.groups.push(group);
+        self.append_group(group);
     }
 
     // Java: com/google/devtools/build/skyframe/GroupedDeps.java:121 GroupedDeps.appendSingleton
     pub fn append_singleton(&mut self, key: SkyKey) {
-        self.num_elements += 1;
-        self.groups.push(vec![key]);
+        self.elements.push(key);
+        if let Some(ends) = &mut self.group_ends {
+            ends.push(self.elements.len() as u32);
+        }
     }
 
     /// Number of keys in all groups.
     // Java: com/google/devtools/build/skyframe/GroupedDeps.java:248 GroupedDeps.numElements
     pub fn num_elements(&self) -> usize {
-        self.num_elements
+        self.elements.len()
     }
 
     // Java: com/google/devtools/build/skyframe/GroupedDeps.java:322 GroupedDeps.isEmpty
     pub fn is_empty(&self) -> bool {
-        self.groups.is_empty()
+        self.elements.is_empty()
     }
 
     /// All keys, in request order.
     // Java: com/google/devtools/build/skyframe/GroupedDeps.java:469 GroupedDeps.getAllElementsAsIterable
-    pub fn get_all_elements_as_iterable(&self) -> impl Iterator<Item = &SkyKey> {
-        self.groups.iter().flatten()
+    pub fn get_all_elements_as_iterable(&self) -> std::slice::Iter<'_, SkyKey> {
+        self.elements.iter()
     }
 
     // Java: com/google/devtools/build/skyframe/GroupedDeps.java:336 GroupedDeps.contains
     pub fn contains(&self, key: &SkyKey) -> bool {
-        self.get_all_elements_as_iterable().any(|k| k == key)
+        self.elements.iter().any(|k| k == key)
     }
 
     // Java: com/google/devtools/build/skyframe/GroupedDeps.java:359 GroupedDeps.toSet
     pub fn to_set(&self) -> HashSet<SkyKey> {
-        self.get_all_elements_as_iterable().cloned().collect()
+        self.elements.iter().cloned().collect()
     }
 
     /// The groups, in request order.
-    pub fn groups(&self) -> &[Vec<SkyKey>] {
-        &self.groups
+    pub fn groups(&self) -> Vec<Vec<SkyKey>> {
+        (0..self.num_groups())
+            .map(|i| self.get_dep_group(i).to_vec())
+            .collect()
     }
 
     /// Returns the group at position `i`.
     // Java: com/google/devtools/build/skyframe/GroupedDeps.java:226 GroupedDeps.getDepGroup
     pub fn get_dep_group(&self, i: usize) -> &[SkyKey] {
-        &self.groups[i]
+        match &self.group_ends {
+            None => &self.elements[i..i + 1],
+            Some(ends) => {
+                let start = if i == 0 { 0 } else { ends[i - 1] as usize };
+                let end = ends[i] as usize;
+                &self.elements[start..end]
+            }
+        }
     }
 
     /// Returns the number of dependency groups.
     // Java: com/google/devtools/build/skyframe/GroupedDeps.java:238 GroupedDeps.numGroups
     pub fn num_groups(&self) -> usize {
-        self.groups.len()
+        match &self.group_ends {
+            None => self.elements.len(),
+            Some(ends) => ends.len(),
+        }
     }
 
     /// Removes the given keys, dropping groups that become empty.
@@ -184,25 +218,25 @@ impl GroupedDeps {
             return;
         }
         let size = self.num_elements();
-        let mut new_groups: Vec<Vec<SkyKey>> = Vec::with_capacity(self.groups.len());
-        for group in &self.groups {
+        let mut new_deps = GroupedDeps::new();
+        for i in 0..self.num_groups() {
+            let group = self.get_dep_group(i);
             let new_group: Vec<SkyKey> = group
                 .iter()
                 .filter(|k| !to_remove.contains(*k))
                 .cloned()
                 .collect();
             if !new_group.is_empty() {
-                new_groups.push(new_group);
+                new_deps.append_group(new_group);
             }
         }
-        let new_size: usize = new_groups.iter().map(Vec::len).sum();
+        let new_size = new_deps.num_elements();
         check_argument!(
             new_size + to_remove.len() == size,
             "Requested removal of absent element(s) (toRemove={:?}, elements={:?})",
             to_remove,
-            self.groups
+            self.groups()
         );
-        self.groups = new_groups;
-        self.num_elements = new_size;
+        *self = new_deps;
     }
 }

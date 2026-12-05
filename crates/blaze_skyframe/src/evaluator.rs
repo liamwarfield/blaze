@@ -1015,7 +1015,7 @@ impl Evaluator {
                     max_transitive_source_version,
                 );
                 state.refresh_snapshot();
-                state.outcome = state.snapshot.clone();
+                state.set_outcome_from_snapshot();
             }
             // Now that this key's injected value is set, it is no longer dirty.
             self.progress_receiver.injected(key);
@@ -2330,7 +2330,7 @@ impl<'e> Run<'e> {
     /// `DONE`).
     // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:171 Evaluate.enqueueChild
     pub(crate) fn eval_dep(&self, key: &SkyKey, requester: Option<&Requester<'_>>) -> Requested {
-        let node = match requester {
+        let (canon_key, node) = match requester {
             // A dep of the requester's last build must be in the graph (deletion takes the
             // reverse transitive closure). Reached from the dirty check (Java's
             // `handleKnownChildrenForDirtyNode`); an old dep re-requested by the function was
@@ -2339,15 +2339,16 @@ impl<'e> Run<'e> {
             // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:394 Evaluate.handleKnownChildrenForDirtyNode
             Some(r) if r.old_deps.contains(key) => {
                 check_not_null!(
-                    self.ev.graph.get_if_present(key),
+                    self.ev.graph.get_if_present_canonical(key),
                     "Dirty parent had missing child (child={:?}, parent={:?} {:?})",
                     key,
                     r.key,
                     r.node.lock().entry
                 )
             }
-            _ => self.ev.graph.create_if_absent(key),
+            _ => self.ev.graph.create_if_absent_canonical(key),
         };
+        let key = &canon_key;
         // The event of the call below for the graph listener of tests (Java's
         // NotifyingNodeEntry), computed only when one is installed.
         let listened =
@@ -2400,7 +2401,7 @@ impl<'e> Run<'e> {
         };
         match dependency_state {
             DependencyState::Done => {
-                let snapshot = state.snapshot.clone().expect("done entry has a snapshot");
+                let snapshot = state.snapshot().expect("done entry has a snapshot");
                 drop(state);
                 notify_after();
                 if let Some(r) = requester {
@@ -2457,7 +2458,7 @@ impl<'e> Run<'e> {
                         was_done: false,
                     };
                 }
-                if let Some(outcome) = state.outcome.clone() {
+                if let Some(outcome) = state.outcome_entry() {
                     drop(state);
                     notify_after();
                     // It ended in this evaluation without finishing.
@@ -3557,7 +3558,7 @@ impl<'e> Run<'e> {
                 // PORT: blocking engine. Java enqueues the dep at the registration and consults
                 // nothing later (AbstractParallelEvaluator.java:1127-1131); the requester is
                 // signalled when the dep is done.
-                if let Some(outcome) = state.outcome.clone() {
+                if let Some(outcome) = state.outcome_entry() {
                     return undone_kind(outcome);
                 }
                 if state.owner.is_none() {
@@ -3810,7 +3811,7 @@ impl<'e> Run<'e> {
                 // node's function returned null, and then it could not have committed. (Reached
                 // by a function that throws although a dep is missing; Java commits that error
                 // without ever evaluating what is below.)
-                let cycle_rdeps = node.lock().cycle_rdeps.clone();
+                let cycle_rdeps = node.lock().cycle_rdeps_vec();
                 failure.get_or_insert_with(|| SchedulerError {
                     error_info: snapshot.error.clone().expect("fail fast with an error"),
                     failed_value: key.clone(),
@@ -4209,10 +4210,7 @@ impl<'e> Run<'e> {
             state.refresh_snapshot();
             (
                 reverse_deps,
-                state
-                    .snapshot
-                    .clone()
-                    .expect("set_value made the node done"),
+                state.snapshot().expect("set_value made the node done"),
                 current_version != previous_version,
             )
         };
@@ -4360,12 +4358,12 @@ impl<'e> Run<'e> {
                 }
                 drop(w);
                 let mut state = node.lock();
-                if let Some(outcome) = &state.outcome {
-                    return outcome.clone();
+                if let Some(outcome) = state.outcome_entry() {
+                    return outcome;
                 }
                 if !state.entry.is_done() {
                     if let Some(requester) = requester {
-                        state.cycle_rdeps.push(requester.clone());
+                        state.push_cycle_rdep(requester.clone());
                     }
                     return Arc::new(DoneEntry::undone(DoneKind::InCycle));
                 }
@@ -4571,7 +4569,7 @@ impl<'e> Run<'e> {
         }
         let keys: Vec<SkyKey> = deferred.iter().map(|d| d.key.clone()).collect();
         let pending: Vec<usize> = (0..deferred.len())
-            .filter(|&i| deferred[i].node.snapshot().is_none())
+            .filter(|&i| !deferred[i].node.is_done())
             .collect();
         self.eval_batch(&keys, pending, &eval_one)
     }
@@ -4584,7 +4582,7 @@ impl<'e> Run<'e> {
         // signal: the restart waits for the dep's outcome, which is published after its signals
         // (Java's node runs again only when every dep it registered with has signalled it).
         if d.registered_done
-            && let Some(snapshot) = state.snapshot.clone()
+            && let Some(snapshot) = state.snapshot()
         {
             return Requested {
                 entry: snapshot,
@@ -4603,7 +4601,7 @@ impl<'e> Run<'e> {
                 was_done: false,
             };
         }
-        if let Some(outcome) = state.outcome.clone() {
+        if let Some(outcome) = state.outcome_entry() {
             return Requested {
                 entry: outcome,
                 was_done: false,
@@ -4618,7 +4616,7 @@ impl<'e> Run<'e> {
         }
         // No owner and no outcome: done before this evaluation claimed it, which only a dep
         // done at the registration is; or rewound since it finished.
-        if let Some(snapshot) = state.snapshot.clone() {
+        if let Some(snapshot) = state.snapshot() {
             return Requested {
                 entry: snapshot,
                 was_done: false,
@@ -4980,7 +4978,7 @@ impl<'e> Run<'e> {
                 (
                     state.entry.is_done(),
                     format!("{:?}", state.entry),
-                    state.snapshot.clone(),
+                    state.snapshot(),
                 )
             };
             let mut all_reverse_deps: Vec<SkyKey> = if error_entry_done {

@@ -150,22 +150,28 @@ pub(crate) struct Node {
     done: Condvar,
 }
 
+/// How the evaluation of a node ended in the current evaluation, stored compactly on [`NodeState`].
+/// For committed nodes, the snapshot is reconstructed on demand from `entry` so done nodes do not
+/// retain a separate heap-allocated `Arc<DoneEntry>`.
+pub(crate) enum NodeOutcome {
+    Committed,
+    Other(Arc<DoneEntry>),
+}
+
 /// Everything under a node's lock.
 pub(crate) struct NodeState {
     pub(crate) entry: InMemoryNodeEntry,
     /// PORT: blocking engine. The thread that evaluates the node in the current evaluation (Java:
     /// the node is enqueued or running). Used by the wait-for graph that detects cycles.
     pub(crate) owner: Option<ThreadId>,
-    /// The snapshot of the entry while it is done (`None` while it is not).
-    pub(crate) snapshot: Option<Arc<DoneEntry>>,
     /// PORT: blocking engine. How the evaluation of this node ended in the current evaluation:
-    /// the done snapshot, or an undone outcome. Cleared when a thread claims the node
-    /// (`NEEDS_SCHEDULING`); set by that thread when it is finished with the node, after the
-    /// parents the node signals have been signalled. Threads that wait for the node wait for it.
-    pub(crate) outcome: Option<Arc<DoneEntry>>,
+    /// committed (reconstructed from `entry`), or an undone outcome. Cleared when a thread claims
+    /// the node (`NEEDS_SCHEDULING`); set by that thread when it is finished with the node, after
+    /// the parents the node signals have been signalled. Threads that wait for the node wait for it.
+    pub(crate) outcome: Option<NodeOutcome>,
     /// PORT: blocking engine. Requesters whose request closed a dependency cycle through this
-    /// node (they are below it and got "not done" back at once).
-    pub(crate) cycle_rdeps: Vec<SkyKey>,
+    /// node (they are below it and got "not done" back at once). Boxed so normal nodes pay 8 bytes.
+    pub(crate) cycle_rdeps: Option<Box<Vec<SkyKey>>>,
     /// PORT: blocking engine. A dep this node registered was found undone when it registered it
     /// (it had been done when the node's function read it, and was rewound since): Java's
     /// `maybeHandleUndoneDepForDoneEntry` (`DEP_NOT_DONE`), after which the node is not
@@ -199,28 +205,58 @@ impl NodeState {
     pub(crate) fn claim(&mut self) {
         self.owner = Some(std::thread::current().id());
         self.outcome = None;
-        self.cycle_rdeps.clear();
+        self.cycle_rdeps = None;
         self.undone_dep = None;
         self.restart_requested = false;
+    }
+
+    pub(crate) fn push_cycle_rdep(&mut self, key: SkyKey) {
+        self.cycle_rdeps
+            .get_or_insert_with(|| Box::new(Vec::new()))
+            .push(key);
+    }
+
+    pub(crate) fn cycle_rdeps_vec(&self) -> Vec<SkyKey> {
+        self.cycle_rdeps.as_deref().cloned().unwrap_or_default()
     }
 
     /// Re-reads the done snapshot after an operation that may have changed the entry's
     /// doneness (`setValue`, `markClean`, `markDirty`).
     pub(crate) fn refresh_snapshot(&mut self) {
-        self.snapshot = if self.entry.is_done() {
-            let value = self
-                .entry
-                .get_value_maybe_with_metadata()
-                .expect("done entry has a value");
-            Some(Arc::new(DoneEntry::from_value(
-                value,
-                self.entry.get_version(),
-            )))
-        } else {
+        if !self.entry.is_done() {
             // A dirtied node's outcome from an earlier evaluation is gone.
             self.outcome = None;
-            None
-        };
+        }
+    }
+
+    /// Constructs a done snapshot on demand when the entry is done.
+    pub(crate) fn snapshot(&self) -> Option<Arc<DoneEntry>> {
+        if !self.entry.is_done() {
+            return None;
+        }
+        let value = self
+            .entry
+            .get_value_maybe_with_metadata()
+            .expect("done entry has a value");
+        Some(Arc::new(DoneEntry::from_value(
+            value,
+            self.entry.get_version(),
+        )))
+    }
+
+    /// Reconstructs this evaluation's outcome, if any.
+    pub(crate) fn outcome_entry(&self) -> Option<Arc<DoneEntry>> {
+        match &self.outcome {
+            None => None,
+            Some(NodeOutcome::Committed) => self.snapshot(),
+            Some(NodeOutcome::Other(e)) => Some(e.clone()),
+        }
+    }
+
+    /// Records the node's committed done state as this evaluation's outcome (used by value
+    /// injection).
+    pub(crate) fn set_outcome_from_snapshot(&mut self) {
+        self.outcome = self.entry.is_done().then_some(NodeOutcome::Committed);
     }
 }
 
@@ -230,9 +266,8 @@ impl Node {
             state: Mutex::new(NodeState {
                 entry,
                 owner: None,
-                snapshot: None,
                 outcome: None,
-                cycle_rdeps: vec![],
+                cycle_rdeps: None,
                 restart_requested: false,
                 claimed_not_started: false,
                 undone_dep: None,
@@ -246,21 +281,30 @@ impl Node {
         self.state.lock()
     }
 
+    /// Whether the node is done without allocating a snapshot.
+    pub(crate) fn is_done(&self) -> bool {
+        self.state.lock().entry.is_done()
+    }
+
     /// The snapshot of the node if it is done.
     pub(crate) fn snapshot(&self) -> Option<Arc<DoneEntry>> {
-        self.state.lock().snapshot.clone()
+        self.state.lock().snapshot()
     }
 
     /// The snapshot if the node is done, else this evaluation's outcome for it, if any.
     pub(crate) fn done_entry(&self) -> Option<Arc<DoneEntry>> {
         let state = self.state.lock();
-        state.snapshot.clone().or_else(|| state.outcome.clone())
+        state.snapshot().or_else(|| state.outcome_entry())
     }
 
     /// Publishes how the node ended in this evaluation and wakes the threads waiting for it.
     pub(crate) fn publish_outcome(&self, outcome: Arc<DoneEntry>) {
         let mut state = self.state.lock();
-        state.outcome = Some(outcome);
+        state.outcome = Some(if outcome.is_done() && state.entry.is_done() {
+            NodeOutcome::Committed
+        } else {
+            NodeOutcome::Other(outcome)
+        });
         state.owner = None;
         drop(state);
         self.done.notify_all();
@@ -276,9 +320,9 @@ impl Node {
     ) -> Arc<DoneEntry> {
         let mut state = self.state.lock();
         loop {
-            if let Some(outcome) = &state.outcome {
+            if let Some(outcome) = state.outcome_entry() {
                 seen.store(true, std::sync::atomic::Ordering::SeqCst);
-                return outcome.clone();
+                return outcome;
             }
             self.done.wait(&mut state);
         }
@@ -375,6 +419,15 @@ impl InMemoryGraphImpl {
         self.shard(key).lock().get(key).cloned()
     }
 
+    /// Returns the graph's canonical `SkyKey` along with the node, so direct/reverse dep edges
+    /// share a single `Arc` per unique key (mirrors Java's `SkyKeyInterner`).
+    pub(crate) fn get_if_present_canonical(&self, key: &SkyKey) -> Option<(SkyKey, Arc<Node>)> {
+        self.shard(key)
+            .lock()
+            .get_key_value(key)
+            .map(|(k, n)| (k.clone(), n.clone()))
+    }
+
     // Java: com/google/devtools/build/skyframe/InMemoryGraphImpl.java:195 InMemoryGraphImpl.newNodeEntry
     // Java: com/google/devtools/build/skyframe/InMemoryGraphImpl.java:316 EdgelessInMemoryGraphImpl.newNodeEntry
     fn new_node_entry(&self, key: SkyKey) -> InMemoryNodeEntry {
@@ -386,6 +439,11 @@ impl InMemoryGraphImpl {
     /// the graph's own `createIfAbsent`).
     // Java: src/test/java/com/google/devtools/build/skyframe/NotifyingHelper.java:127 NotifyingHelper.NotifyingProcessableGraph.createIfAbsentBatch
     pub(crate) fn create_if_absent(&self, sky_key: &SkyKey) -> Arc<Node> {
+        self.create_if_absent_canonical(sky_key).1
+    }
+
+    /// Like [`Self::create_if_absent`], also returning the canonical `SkyKey` stored in the graph.
+    pub(crate) fn create_if_absent_canonical(&self, sky_key: &SkyKey) -> (SkyKey, Arc<Node>) {
         notify_graph_listener!(
             self,
             sky_key,
@@ -393,7 +451,7 @@ impl InMemoryGraphImpl {
             Before,
             crate::graph_listener::Context::Null
         );
-        self.create_if_absent_unnotified(sky_key)
+        self.create_if_absent_unnotified_canonical(sky_key)
     }
 
     /// `createIfAbsent` as the in-memory graph calls it on itself (`getBatch` with
@@ -401,13 +459,20 @@ impl InMemoryGraphImpl {
     /// told (Java's notifying graph wraps only the evaluator's calls).
     // Java: com/google/devtools/build/skyframe/InMemoryGraphImpl.java:215 InMemoryGraphImpl.createIfAbsent
     pub(crate) fn create_if_absent_unnotified(&self, sky_key: &SkyKey) -> Arc<Node> {
+        self.create_if_absent_unnotified_canonical(sky_key).1
+    }
+
+    pub(crate) fn create_if_absent_unnotified_canonical(
+        &self,
+        sky_key: &SkyKey,
+    ) -> (SkyKey, Arc<Node>) {
         let mut shard = self.shard(sky_key).lock();
-        if let Some(node) = shard.get(sky_key) {
-            return node.clone();
+        if let Some((existing_key, node)) = shard.get_key_value(sky_key) {
+            return (existing_key.clone(), node.clone());
         }
         let node = Node::new(self.new_node_entry(sky_key.clone()));
         shard.insert(sky_key.clone(), node.clone());
-        node
+        (sky_key.clone(), node)
     }
 
     // Java: com/google/devtools/build/skyframe/InMemoryGraphImpl.java:201 InMemoryGraphImpl.createIfAbsentBatch
@@ -462,7 +527,10 @@ impl InMemoryGraphImpl {
                     .collect()
             };
             for (k, n) in matching {
-                if let Some(v) = n.snapshot().and_then(|d| d.value.clone()) {
+                let state = n.state.lock();
+                if state.entry.is_done()
+                    && let Some(v) = state.entry.get_value()
+                {
                     out.push((k, v));
                 }
             }
@@ -477,7 +545,12 @@ impl InMemoryGraphImpl {
             let guard = s.lock();
             for (k, n) in guard.iter() {
                 let state = n.state.lock();
-                if let Some(v) = state.snapshot.as_ref().and_then(|d| d.value.as_ref()) {
+                if state.entry.is_done()
+                    && let Some(v) = state
+                        .entry
+                        .get_value_maybe_with_metadata()
+                        .and_then(|m| m.get_value())
+                {
                     f(k, v);
                 }
             }

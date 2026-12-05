@@ -393,7 +393,7 @@ enum Entry {
     VectorArg(VectorArg),
     /// A `map_each` callable.
     MapEach(OwnedFrozenValue),
-    Location(Location),
+    Location(Box<Location>),
     NestedSet(NestedSet<ArgValue>),
     /// An element count (Java `Integer`).
     Count(i32),
@@ -401,7 +401,7 @@ enum Entry {
     Object(ArgValue),
     /// Java `SINGLE_FORMATTED_ARG_MARKER`.
     SingleFormattedArgMarker,
-    RepositoryMapping(RepositoryMapping),
+    RepositoryMapping(Box<RepositoryMapping>),
 }
 
 impl Entry {
@@ -711,7 +711,7 @@ impl VectorArg {
         }));
         if let Some(map_each) = &arg.map_each {
             arguments.push(Entry::MapEach(map_each.clone()));
-            arguments.push(Entry::Location(location));
+            arguments.push(Entry::Location(Box::new(location)));
         }
         if let Some(nested_set) = &arg.nested_set {
             arguments.push(Entry::NestedSet(nested_set.clone()));
@@ -1205,12 +1205,35 @@ impl Builder {
         }
         let mut args = self.arguments.clone();
         if let Some(mapping) = main_repo_mapping {
-            args.push(Entry::RepositoryMapping(mapping));
+            args.push(Entry::RepositoryMapping(Box::new(mapping)));
         }
         Arc::new(StarlarkCustomCommandLine {
-            arguments: args,
+            arguments: args.into_boxed_slice(),
             arg_start_indexes: if flag_per_line {
-                Some(self.arg_start_indexes.clone())
+                Some(self.arg_start_indexes.clone().into_boxed_slice())
+            } else {
+                None
+            },
+        })
+    }
+
+    /// Consuming version of [`Builder::build`] that moves `arguments` without cloning.
+    pub fn build_owned(
+        mut self,
+        flag_per_line: bool,
+        main_repo_mapping: Option<RepositoryMapping>,
+    ) -> CommandLineRef {
+        if self.arguments.is_empty() {
+            return command_line::empty();
+        }
+        if let Some(mapping) = main_repo_mapping {
+            self.arguments
+                .push(Entry::RepositoryMapping(Box::new(mapping)));
+        }
+        Arc::new(StarlarkCustomCommandLine {
+            arguments: self.arguments.into_boxed_slice(),
+            arg_start_indexes: if flag_per_line {
+                Some(self.arg_start_indexes.into_boxed_slice())
             } else {
                 None
             },
@@ -1227,15 +1250,15 @@ impl Builder {
 // PORT: Java's subclass `StarlarkCustomCommandLineWithIndexes` (used for `flag_per_line`) is the
 // `Some(arg_start_indexes)` case of this struct.
 // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:1002 StarlarkCustomCommandLine.StarlarkCustomCommandLineWithIndexes.<init>
-// PORT: skipped, the arguments are a Vec read directly (an unmodifiable view in Java): StarlarkCustomCommandLine.rawArgsAsList
+// PORT: skipped, the arguments are a slice read directly (an unmodifiable view in Java): StarlarkCustomCommandLine.rawArgsAsList
 pub struct StarlarkCustomCommandLine {
     /// Java `Object[] arguments`, possibly ending with the main `RepositoryMapping`.
-    arguments: Vec<Entry>,
+    arguments: Box<[Entry]>,
     /// Java `StarlarkCustomCommandLineWithIndexes.argStartIndexes`: an extra level of grouping
     /// on top of the 'arguments' list. Each element is the start of a group of args, with index 0
     /// omitted. The expanded version of these arguments will be concatenated together to support
     /// `flag_per_line` format.
-    arg_start_indexes: Option<Vec<usize>>,
+    arg_start_indexes: Option<Box<[usize]>>,
 }
 
 impl fmt::Debug for StarlarkCustomCommandLine {

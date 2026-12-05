@@ -109,6 +109,49 @@ fn java_compile_progress_message(
     )
 }
 
+/// Interns identical `JavaCompileAction` environments (base configuration env + UTF-8 overlay),
+/// avoiding cloning the full `ActionEnvironment` map for every `JavaCompileAction`.
+fn intern_java_action_environment(
+    configuration: &blaze_build_config::build_configuration_value::BuildConfigurationValue,
+    utf8_environment: &IndexMap<String, String>,
+) -> Arc<blaze_actions::actions::action_environment::ActionEnvironment> {
+    type CacheEntry = (
+        String,
+        IndexMap<String, String>,
+        Arc<blaze_actions::actions::action_environment::ActionEnvironment>,
+    );
+    static INTERNED: std::sync::LazyLock<parking_lot::RwLock<Vec<CacheEntry>>> =
+        std::sync::LazyLock::new(|| parking_lot::RwLock::new(Vec::new()));
+    const MAX_INTERNED: usize = 64;
+    let checksum = configuration.checksum();
+    {
+        let guard = INTERNED.read();
+        for (c, u, env) in guard.iter() {
+            if c == checksum && u == utf8_environment {
+                return Arc::clone(env);
+            }
+        }
+    }
+    let env = Arc::new(blaze_analysis::rule::action_environments::to_actions_env(
+        configuration.get_action_environment(),
+    ))
+    .with_additional_fixed_variables(utf8_environment.clone());
+    let mut guard = INTERNED.write();
+    for (c, u, existing) in guard.iter() {
+        if c == checksum && u == utf8_environment {
+            return Arc::clone(existing);
+        }
+    }
+    if guard.len() < MAX_INTERNED {
+        guard.push((
+            checksum.to_owned(),
+            utf8_environment.clone(),
+            Arc::clone(&env),
+        ));
+    }
+    env
+}
+
 /// Java compilation action builder.
 // Java: com/google/devtools/build/lib/rules/java/JavaCompileActionBuilder.java:52 JavaCompileActionBuilder
 pub struct JavaCompileActionBuilder<'a, 'v> {
@@ -273,13 +316,10 @@ impl<'a, 'v> JavaCompileActionBuilder<'a, 'v> {
 
         let executable_line = java_builder.get_command_line(&self.toolchain)?;
 
-        let action_environment =
-            Arc::new(blaze_analysis::rule::action_environments::to_actions_env(
-                self.rule_context
-                    .get_configuration()
-                    .get_action_environment(),
-            ))
-            .with_additional_fixed_variables(utf8_environment.clone());
+        let action_environment = intern_java_action_environment(
+            self.rule_context.get_configuration(),
+            &utf8_environment,
+        );
 
         let owner = self
             .rule_context

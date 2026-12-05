@@ -7,6 +7,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::{Arc, LazyLock, Mutex};
 
 use starlark::codemap::{CodeMapId, FileSpan, Span};
 use starlark::syntax::AstModule;
@@ -31,6 +32,36 @@ impl Location {
             line: 0,
             column: 0,
         }
+    }
+
+    /// Shared `Arc<Location>` for `Location.BUILTIN`.
+    pub fn builtin_arc() -> Arc<Location> {
+        static BUILTIN: LazyLock<Arc<Location>> = LazyLock::new(|| Arc::new(Location::builtin()));
+        BUILTIN.clone()
+    }
+
+    /// Cached shared `Arc<Location>` for `bazel_position(span)` so millions of Starlark provider
+    /// and struct instances created at the same `.bzl` call site share one `Location`.
+    pub fn bazel_position_arc(span: &FileSpan) -> Arc<Location> {
+        const LOCATION_CACHE_MAX: usize = 16_384;
+        static CACHE: LazyLock<Mutex<HashMap<(CodeMapId, Span), Arc<Location>>>> =
+            LazyLock::new(|| Mutex::new(HashMap::new()));
+        let key = (span.file.id(), span.span);
+        {
+            let map = CACHE.lock().unwrap();
+            if let Some(loc) = map.get(&key)
+                && loc.file == span.filename()
+            {
+                return loc.clone();
+            }
+        }
+        let loc = Arc::new(Location::bazel_position(span));
+        let mut map = CACHE.lock().unwrap();
+        if map.len() >= LOCATION_CACHE_MAX {
+            map.clear();
+        }
+        map.insert(key, loc.clone());
+        loc
     }
 
     /// The start of `span`, 1-based.
@@ -87,7 +118,7 @@ struct CachedOperatorOffset {
     offset: Option<usize>,
 }
 
-const OPERATOR_OFFSET_CACHE_MAX: usize = 4096;
+const OPERATOR_OFFSET_CACHE_MAX: usize = 128;
 
 thread_local! {
     static OPERATOR_OFFSET_CACHE: RefCell<HashMap<(CodeMapId, Span), CachedOperatorOffset>> =

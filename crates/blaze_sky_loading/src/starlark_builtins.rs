@@ -50,6 +50,20 @@ pub struct StarlarkBuiltinsValue {
     pub starlark_semantics: Arc<StarlarkSemantics>,
     /// `Globals` built from the environments above (Blaze only).
     pub globals_cache: GlobalsCache,
+    /// Cache of `(predeclared_env ptr, prelude FrozenHeapRef)` -> `(Globals, guarded_symbol_errors)`
+    /// so all BUILD files sharing a prelude reuse one `Globals` heap instead of allocating one per
+    /// package.
+    prelude_globals_cache: std::sync::Mutex<
+        Vec<(
+            usize,
+            starlark::values::FrozenHeapRef,
+            Arc<Globals>,
+            Arc<IndexMap<String, String>>,
+        )>,
+    >,
+    /// Single umbrella heap referencing every `@_builtins` module heap once, so each package and
+    /// configured target stores 1 `FrozenHeapRef` instead of ~150+ copies.
+    umbrella_heap: Option<starlark::values::FrozenHeapRef>,
 }
 
 impl fmt::Debug for StarlarkBuiltinsValue {
@@ -72,6 +86,29 @@ impl StarlarkBuiltinsValue {
         transitive_digest: Vec<u8>,
         starlark_semantics: Arc<StarlarkSemantics>,
     ) -> StarlarkBuiltinsValue {
+        let mut raw_heaps: Vec<starlark::values::FrozenHeapRef> = Vec::new();
+        for env in [
+            &predeclared_for_build_bzl,
+            &predeclared_for_module_bzl,
+            &predeclared_for_build,
+            &exported_to_java,
+        ] {
+            for entry in env.values() {
+                let owner = entry.value.owner();
+                if !raw_heaps.iter().any(|h| h == owner) {
+                    raw_heaps.push(owner.clone());
+                }
+            }
+        }
+        let umbrella_heap = if raw_heaps.is_empty() {
+            None
+        } else {
+            let umbrella = starlark::values::FrozenHeap::new();
+            for h in &raw_heaps {
+                umbrella.add_reference(h);
+            }
+            Some(umbrella.into_ref())
+        };
         StarlarkBuiltinsValue {
             predeclared_for_build_bzl,
             predeclared_for_module_bzl,
@@ -80,31 +117,19 @@ impl StarlarkBuiltinsValue {
             transitive_digest,
             starlark_semantics,
             globals_cache: GlobalsCache::default(),
+            prelude_globals_cache: std::sync::Mutex::new(Vec::new()),
+            umbrella_heap,
         }
     }
 
-    /// The frozen heaps the builtins' values live on (the owners of the environments' entries,
-    /// once each).
+    /// The frozen heaps the builtins' values live on (via a single umbrella `FrozenHeapRef`
+    /// referencing every builtins module heap).
     ///
     /// PORT: Blaze-only (decision D7, amended 2026-11-26): the users of builtins values (packages,
     /// .bzl modules, repository definitions) own these heaps, as Java's collector keeps the
     /// objects.
     pub fn heaps(&self) -> Vec<starlark::values::FrozenHeapRef> {
-        let mut heaps: Vec<starlark::values::FrozenHeapRef> = Vec::new();
-        for env in [
-            &self.predeclared_for_build_bzl,
-            &self.predeclared_for_module_bzl,
-            &self.predeclared_for_build,
-            &self.exported_to_java,
-        ] {
-            for entry in env.values() {
-                let owner = entry.value.owner();
-                if !heaps.iter().any(|h| h == owner) {
-                    heaps.push(owner.clone());
-                }
-            }
-        }
-        heaps
+        self.umbrella_heap.iter().cloned().collect()
     }
 
     /// Constructs a placeholder builtins value to be used when builtins injection is disabled, or
@@ -132,6 +157,72 @@ impl StarlarkBuiltinsValue {
     ) -> Arc<Globals> {
         self.globals_cache
             .get(env, guards, &self.starlark_semantics, label)
+    }
+
+    /// Cached `(Globals, guarded_symbol_errors)` for a BUILD file whose predeclared environment
+    /// `predeclared_env` is overlaid with `prelude`.
+    pub fn globals_with_prelude(
+        &self,
+        predeclared_env: &StarlarkEnv,
+        prelude: &FrozenModule,
+    ) -> (Arc<Globals>, Arc<IndexMap<String, String>>) {
+        let env_ptr = predeclared_env as *const StarlarkEnv as usize;
+        let prelude_heap = prelude.frozen_heap();
+        {
+            let cache = self
+                .prelude_globals_cache
+                .lock()
+                .expect("prelude_globals_cache lock");
+            for (ptr, heap, globals, errors) in cache.iter() {
+                if *ptr == env_ptr && heap == prelude_heap {
+                    return (globals.clone(), errors.clone());
+                }
+            }
+        }
+        let mut env = predeclared_env.clone();
+        // Java: PackageFunction.java:1068 `preludeBindings = prelude.getGlobals()` and
+        // :1400 `predeclared.putAll(preludeBindings)`. Module.getGlobals() has every
+        // global binding: names starting with `_` and, because the prelude is compiled
+        // with loadBindsGlobally (BzlCompileFunction.java:204), names bound by load().
+        // starlark-rust keeps both as private module bindings (patch 0021 lists them).
+        // A name declared but never assigned has no value and no entry, as in Java.
+        for name in prelude.names_any_visibility() {
+            let name = name.as_str().to_owned();
+            if let Ok((value, _visibility)) = prelude.get_any_visibility(&name) {
+                env.insert(name, EnvEntry::plain(value));
+            }
+        }
+        let guarded_symbol_errors = Arc::new(blaze_packages::builtins::env::guarded_symbol_errors(
+            &env,
+            &self.starlark_semantics,
+            None,
+        ));
+        let globals = Arc::new(blaze_packages::builtins::env::build_globals(
+            &env,
+            None,
+            &self.starlark_semantics,
+            None,
+        ));
+        let mut cache = self
+            .prelude_globals_cache
+            .lock()
+            .expect("prelude_globals_cache lock");
+        if let Some((_, _, existing_globals, existing_errors)) = cache
+            .iter()
+            .find(|(ptr, heap, _, _)| *ptr == env_ptr && heap == prelude_heap)
+        {
+            return (existing_globals.clone(), existing_errors.clone());
+        }
+        if cache.len() >= 16 {
+            cache.clear();
+        }
+        cache.push((
+            env_ptr,
+            prelude_heap.clone(),
+            globals.clone(),
+            guarded_symbol_errors.clone(),
+        ));
+        (globals, guarded_symbol_errors)
     }
 }
 

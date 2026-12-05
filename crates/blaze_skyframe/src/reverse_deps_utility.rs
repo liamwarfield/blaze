@@ -255,11 +255,11 @@ impl ReverseDepsUtility {
         // parents is deleted, and we can't handle that right now.
         let raw = entry.get_reverse_deps_raw_for_reverse_deps_util();
         if raw.len() == 1 {
-            return raw.clone();
+            return raw.to_vec();
         }
         let reverse_deps = raw;
         if !check_consistency {
-            return reverse_deps.clone();
+            return reverse_deps.to_vec();
         }
         let set: IndexSet<SkyKey> = reverse_deps.iter().cloned().collect();
         if set.len() != reverse_deps.len() {
@@ -420,6 +420,7 @@ impl ReverseDepsUtility {
         let Some(data_to_consolidate) = entry.reverse_deps_data_to_consolidate.take() else {
             return;
         };
+        let data_to_consolidate = *data_to_consolidate;
         if entry.get_reverse_deps_raw_for_reverse_deps_util().len() == 1 {
             let raw = entry.get_reverse_deps_raw_for_reverse_deps_util()[0].clone();
             check_state!(

@@ -100,14 +100,41 @@ impl TransitiveInfoProvider for CreatedInSymbolicMacroMarker {
 #[derive(Debug)]
 pub struct RuleConfiguredTarget {
     pub base: ConfiguredTargetBase,
-    /// The configuration transition keys of implicit deps (Java `implicitDeps`).
-    implicit_deps: IndexSet<ConfiguredTargetKey>,
+    /// The configuration transition keys of implicit deps (Java `implicitDeps`), interned so
+    /// targets with the same implicit deps share one set.
+    implicit_deps: Arc<IndexSet<ConfiguredTargetKey>>,
     providers: TransitiveInfoProviderMap,
     config_conditions: Arc<IndexMap<Label, ConfigMatchingProvider>>,
     /// Java `ruleClassId.name()`.
     rule_class_name: String,
     actions: Vec<ActionRef>,
     default_info: OnceLock<OwnedFrozenValue>,
+}
+
+fn intern_implicit_deps(deps: IndexSet<ConfiguredTargetKey>) -> Arc<IndexSet<ConfiguredTargetKey>> {
+    use std::collections::HashMap;
+    use std::sync::LazyLock;
+    if deps.is_empty() {
+        static EMPTY: LazyLock<Arc<IndexSet<ConfiguredTargetKey>>> =
+            LazyLock::new(|| Arc::new(IndexSet::new()));
+        return EMPTY.clone();
+    }
+    static CACHE: LazyLock<
+        parking_lot::Mutex<HashMap<Vec<ConfiguredTargetKey>, Arc<IndexSet<ConfiguredTargetKey>>>>,
+    > = LazyLock::new(|| parking_lot::Mutex::new(HashMap::new()));
+    let key: Vec<ConfiguredTargetKey> = deps.iter().cloned().collect();
+    let mut cache = CACHE.lock();
+    if let Some(existing) = cache.get(&key) {
+        return existing.clone();
+    }
+    let mut compact = deps;
+    compact.shrink_to_fit();
+    let arc = Arc::new(compact);
+    if cache.len() >= 4096 {
+        cache.clear();
+    }
+    cache.insert(key, arc.clone());
+    arc
 }
 
 impl RuleConfiguredTarget {
@@ -118,7 +145,7 @@ impl RuleConfiguredTarget {
         is_created_in_symbolic_macro: bool,
         providers: TransitiveInfoProviderMap,
         config_conditions: Arc<IndexMap<Label, ConfigMatchingProvider>>,
-        implicit_deps: IndexSet<ConfiguredTargetKey>,
+        implicit_deps: Arc<IndexSet<ConfiguredTargetKey>>,
         rule_class_name: String,
         actions: Vec<ActionRef>,
     ) -> RuleConfiguredTarget {
@@ -145,6 +172,8 @@ impl RuleConfiguredTarget {
         // Initialize every StarlarkApiProvider: no class extends StarlarkApiProvider at the
         // pin, so no provider is one.
         // PORT: skipped, no subclass at the pin: StarlarkApiProvider.init, StarlarkApiProvider.getInfo
+        let mut actions = actions;
+        actions.shrink_to_fit();
         RuleConfiguredTarget {
             base: base_of(action_lookup_key, visibility),
             implicit_deps,
@@ -170,7 +199,7 @@ impl RuleConfiguredTarget {
                 .is_created_in_symbolic_macro(),
             providers,
             rule_context.get_config_conditions().clone(),
-            find_implicit_deps(rule_context),
+            intern_implicit_deps(find_implicit_deps(rule_context)),
             rule_context
                 .get_rule()
                 .get_rule_class_object()
@@ -206,7 +235,7 @@ impl RuleConfiguredTarget {
             is_created_in_symbolic_macro,
             providers,
             config_conditions,
-            IndexSet::new(),
+            intern_implicit_deps(IndexSet::new()),
             rule_class_name,
             Vec::new(),
         )
@@ -307,12 +336,16 @@ pub fn find_implicit_deps(rule_context: &RuleContext) -> IndexSet<ConfiguredTarg
             .get_configuration()
             .get_fragment::<blaze_build_config::fragments::platform_configuration::PlatformConfiguration>()
         {
+            static EMPTY_OPTIONS_CONFIG_KEY: std::sync::LazyLock<BuildConfigurationKey> =
+                std::sync::LazyLock::new(|| {
+                    let opts = blaze_build_config::transitions::EMPTY_OPTIONS.clone();
+                    let _ = opts.checksum();
+                    BuildConfigurationKey::create(Arc::new(opts))
+                });
             maybe_implicit_deps.insert(
                 ConfiguredTargetKey::builder()
                     .set_label(platform_configuration.get_target_platform().clone())
-                    .set_configuration_key(Some(BuildConfigurationKey::create(Arc::new(
-                        blaze_build_config::transitions::EMPTY_OPTIONS.clone(),
-                    ))))
+                    .set_configuration_key(Some(EMPTY_OPTIONS_CONFIG_KEY.clone()))
                     .build(),
             );
         }

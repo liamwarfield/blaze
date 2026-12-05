@@ -283,7 +283,13 @@ impl PackageDeclarations {
         &self,
         heaps: impl IntoIterator<Item = starlark::values::FrozenHeapRef>,
     ) {
-        self.module_heaps.write().extend(heaps);
+        let mut stored = self.module_heaps.write();
+        for h in heaps {
+            if !stored.iter().any(|existing| existing == &h) {
+                stored.push(h);
+            }
+        }
+        stored.shrink_to_fit();
     }
 
     /// The heaps of the modules the package loaded (see `module_heaps`).

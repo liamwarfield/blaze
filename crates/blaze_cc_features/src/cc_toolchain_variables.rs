@@ -774,13 +774,60 @@ enum VariablesKind {
 
 /// Java: `CcToolchainVariables.MapVariables`.
 // Java: com/google/devtools/build/lib/rules/cpp/CcToolchainVariables.java:917 CcToolchainVariables.MapVariables
+fn intern_var_key_schema(sorted_keys: &[&str]) -> Arc<[Arc<str>]> {
+    use std::collections::{HashMap, HashSet};
+    use std::sync::{LazyLock, RwLock};
+    if sorted_keys.is_empty() {
+        static EMPTY: LazyLock<Arc<[Arc<str>]>> = LazyLock::new(|| Arc::from(Vec::new()));
+        return EMPTY.clone();
+    }
+    static NAMES: LazyLock<RwLock<HashSet<Arc<str>>>> =
+        LazyLock::new(|| RwLock::new(HashSet::new()));
+    static SCHEMAS: LazyLock<RwLock<HashMap<Vec<Arc<str>>, Arc<[Arc<str>]>>>> =
+        LazyLock::new(|| RwLock::new(HashMap::new()));
+    let intern_name = |s: &str| -> Arc<str> {
+        if let Ok(read) = NAMES.read()
+            && let Some(existing) = read.get(s)
+        {
+            return existing.clone();
+        }
+        let arc: Arc<str> = Arc::from(s);
+        if let Ok(mut write) = NAMES.write() {
+            if let Some(existing) = write.get(s) {
+                return existing.clone();
+            }
+            if write.len() >= 16_384 {
+                write.clear();
+            }
+            write.insert(arc.clone());
+        }
+        arc
+    };
+    let key_vec: Vec<Arc<str>> = sorted_keys.iter().map(|s| intern_name(s)).collect();
+    if let Ok(read) = SCHEMAS.read()
+        && let Some(existing) = read.get(&key_vec)
+    {
+        return existing.clone();
+    }
+    let schema: Arc<[Arc<str>]> = Arc::from(key_vec.as_slice());
+    if let Ok(mut write) = SCHEMAS.write() {
+        if let Some(existing) = write.get(&key_vec) {
+            return existing.clone();
+        }
+        if write.len() >= 4_096 {
+            write.clear();
+        }
+        write.insert(key_vec, schema.clone());
+    }
+    schema
+}
+
 struct MapVariables {
     parent: Option<CcToolchainVariablesRef>,
-    /// Maps from a variable name to the index of the corresponding value in values (sorted by
-    /// name).
-    key_to_index: IndexMap<String, usize>,
-    /// The values belonging to the keys stored in keyToIndex.
-    values: Vec<VariableObject>,
+    /// Sorted variable names, interned and shared across actions with the same variable set.
+    keys: Arc<[Arc<str>]>,
+    /// Exact-sized values parallel to `keys`.
+    values: Box<[VariableObject]>,
 }
 
 /// Java: `CcToolchainVariables.SingleVariables`.
@@ -797,7 +844,7 @@ impl fmt::Debug for CcToolchainVariables {
             VariablesKind::Map(m) => f
                 .debug_struct("MapVariables")
                 .field("parent", &m.parent)
-                .field("keys", &m.key_to_index.keys().collect::<Vec<_>>())
+                .field("keys", &m.keys)
                 .field("values", &m.values)
                 .finish(),
             VariablesKind::Single(s) => f
@@ -831,7 +878,7 @@ impl PartialEq for CcToolchainVariables {
         match (&self.kind, &other.kind) {
             (VariablesKind::Map(a), VariablesKind::Map(b)) => {
                 same_parent(&a.parent, &b.parent)
-                    && a.key_to_index == b.key_to_index
+                    && (Arc::ptr_eq(&a.keys, &b.keys) || a.keys == b.keys)
                     && a.values == b.values
             }
             (VariablesKind::Single(a), VariablesKind::Single(b)) => {
@@ -878,22 +925,21 @@ impl CcToolchainVariables {
         parent: Option<CcToolchainVariablesRef>,
         variables_map: &IndexMap<String, VariableObject>,
     ) -> CcToolchainVariablesRef {
-        let mut keys: Vec<&String> = variables_map.keys().collect();
+        let mut sorted_keys: Vec<&str> = variables_map.keys().map(String::as_str).collect();
         // ImmutableList.sortedCopyOf: natural String order.
         // PORT: Rust byte order equals Java's UTF-16 order for BMP-only strings.
-        keys.sort();
-        let mut key_to_index = IndexMap::new();
-        let mut values = Vec::new();
-        for (index, key) in keys.into_iter().enumerate() {
-            key_to_index.insert(key.clone(), index);
+        sorted_keys.sort();
+        let keys = intern_var_key_schema(&sorted_keys);
+        let mut values = Vec::with_capacity(sorted_keys.len());
+        for key in sorted_keys {
             // PORT: Depset values are unwrapped by the Starlark layer before they reach here.
             values.push(variables_map[key].clone());
         }
         Arc::new(CcToolchainVariables::from_kind(VariablesKind::Map(
             MapVariables {
                 parent,
-                key_to_index,
-                values,
+                keys,
+                values: values.into_boxed_slice(),
             },
         )))
     }
@@ -1124,7 +1170,7 @@ impl CcToolchainVariables {
     // Java: com/google/devtools/build/lib/rules/cpp/CcToolchainVariables.java:1026 CcToolchainVariables.SingleVariables.getVariableKeys
     pub fn get_variable_keys(&self) -> Vec<String> {
         match &self.kind {
-            VariablesKind::Map(m) => m.key_to_index.keys().cloned().collect(),
+            VariablesKind::Map(m) => m.keys.iter().map(|k| k.as_ref().to_owned()).collect(),
             VariablesKind::Single(s) => vec![s.name.clone()],
         }
     }
@@ -1134,8 +1180,8 @@ impl CcToolchainVariables {
     fn add_variables_to_map(&self, variables_map: &mut IndexMap<String, VariableObject>) {
         match &self.kind {
             VariablesKind::Map(m) => {
-                for (key, &index) in &m.key_to_index {
-                    variables_map.insert(key.clone(), m.values[index].clone());
+                for (key, value) in m.keys.iter().zip(m.values.iter()) {
+                    variables_map.insert(key.as_ref().to_owned(), value.clone());
                 }
             }
             VariablesKind::Single(s) => {
@@ -1149,7 +1195,7 @@ impl CcToolchainVariables {
     fn get_non_structured_variable(&self, name: &str) -> Option<VariableValue> {
         match &self.kind {
             VariablesKind::Map(m) => {
-                if let Some(&index) = m.key_to_index.get(name) {
+                if let Ok(index) = m.keys.binary_search_by(|k| k.as_ref().cmp(name)) {
                     return as_variable_value(&m.values[index]);
                 }
                 if let Some(parent) = &m.parent {

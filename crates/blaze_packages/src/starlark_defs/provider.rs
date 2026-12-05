@@ -737,10 +737,10 @@ impl<'v> StarlarkInfoFactory<'v> {
             } => {
                 // StarlarkProvider.fastcall: the instance's location is
                 // thread.getCallerLocation().
-                let location = blaze_starlark::env::caller_location(eval)
-                    .unwrap_or_else(blaze_starlark::Location::builtin);
+                let location = blaze_starlark::env::caller_location_arc(eval)
+                    .unwrap_or_else(blaze_starlark::Location::builtin_arc);
                 Ok(eval.heap().alloc(
-                    StarlarkInfo::new(provider, named_arg_map).with_creation_location(location),
+                    StarlarkInfo::new(provider, named_arg_map).with_creation_location_arc(location),
                 ))
             }
             // Java: com/google/devtools/build/lib/packages/StarlarkInfoWithSchema.java:108 StarlarkInfoWithSchema.StarlarkInfoFactory.createFromArgs
@@ -764,11 +764,11 @@ impl<'v> StarlarkInfoFactory<'v> {
                     .zip(value_table)
                     .filter_map(|(k, v)| v.map(|v| (k, v)))
                     .collect();
-                let location = blaze_starlark::env::caller_location(eval)
-                    .unwrap_or_else(blaze_starlark::Location::builtin);
+                let location = blaze_starlark::env::caller_location_arc(eval)
+                    .unwrap_or_else(blaze_starlark::Location::builtin_arc);
                 Ok(eval
                     .heap()
-                    .alloc(StarlarkInfo::new(provider, set).with_creation_location(location)))
+                    .alloc(StarlarkInfo::new(provider, set).with_creation_location_arc(location)))
             }
         }
     }
@@ -781,11 +781,11 @@ impl<'v> StarlarkInfoFactory<'v> {
         match self {
             // Java: com/google/devtools/build/lib/packages/StarlarkInfoNoSchema.java:143 StarlarkInfoNoSchema.StarlarkInfoFactory.createFromMap
             StarlarkInfoFactory::NoSchema { provider, .. } => {
-                let location = blaze_starlark::env::caller_location(eval)
-                    .unwrap_or_else(blaze_starlark::Location::builtin);
+                let location = blaze_starlark::env::caller_location_arc(eval)
+                    .unwrap_or_else(blaze_starlark::Location::builtin_arc);
                 Ok(eval
                     .heap()
-                    .alloc(StarlarkInfo::new(provider, map).with_creation_location(location)))
+                    .alloc(StarlarkInfo::new(provider, map).with_creation_location_arc(location)))
             }
             // Java: com/google/devtools/build/lib/packages/StarlarkInfoWithSchema.java:119 StarlarkInfoWithSchema.StarlarkInfoFactory.createFromMap
             StarlarkInfoFactory::WithSchema { .. } => {

@@ -209,6 +209,35 @@ pub fn to_build_configuration_info(
     info
 }
 
+/// Shared, cached `Arc<BuildConfigurationInfo>` per configuration so every `ActionOwner` in the
+/// same build configuration reuses one copy of the BEP configuration proto and make variables.
+pub fn to_build_configuration_info_arc(
+    config: &BuildConfigurationValue,
+) -> Arc<blaze_actions::BuildConfigurationInfo> {
+    use std::collections::HashMap;
+    use std::sync::LazyLock;
+    type Key = (String, String, bool, i32);
+    static CACHE: LazyLock<
+        parking_lot::Mutex<HashMap<Key, Arc<blaze_actions::BuildConfigurationInfo>>>,
+    > = LazyLock::new(|| parking_lot::Mutex::new(HashMap::new()));
+    let key: Key = (
+        config.checksum().to_owned(),
+        config.get_mnemonic().to_owned(),
+        config.is_tool_configuration(),
+        config.get_command_line_limits_max_length(),
+    );
+    let mut cache = CACHE.lock();
+    if let Some(existing) = cache.get(&key) {
+        return existing.clone();
+    }
+    let info = Arc::new(to_build_configuration_info(config));
+    if cache.len() >= 256 {
+        cache.clear();
+    }
+    cache.insert(key, info.clone());
+    info
+}
+
 /// A configuration as the action layer's `SpawnActionConfiguration` (the values
 /// `SpawnAction.Builder.build(owner, configuration)` reads from `BuildConfigurationValue`).
 // Java: com/google/devtools/build/lib/analysis/config/BuildConfigurationValue.java:89 BuildConfigurationValue
