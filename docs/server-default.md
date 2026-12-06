@@ -98,7 +98,7 @@ whether recorded baselines move to server mode is root's decision.
 
 ### 2d. Docs
 
-`README.md` (two places: "opt-in, `BLAZE_SERVER_MODE=daemon`"), `docs/upstream-tests.md`
+`docs/porting-status.md` (two places: "opt-in, `BLAZE_SERVER_MODE=daemon`"), `docs/upstream-tests.md`
 (server-mode runs through `ut-wrapper`), `docs/decisions.md` (the opt-in ruling; a new entry for
 the flip), `AGENTS.md` (probe-server rules already cover servers; add: probes that want one
 process per command pass `--batch`).
