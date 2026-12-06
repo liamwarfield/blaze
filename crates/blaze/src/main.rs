@@ -11,6 +11,20 @@ mod embedded;
 
 use std::sync::Arc;
 
+#[global_allocator]
+static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
+/// Tune jemalloc for Blaze's high-thread-count blocking Skyframe pool (`BatchPool` can spawn
+/// 100+ threads, so capping arenas avoids per-thread fragmentation while fast decay returns
+/// freed pages promptly).
+#[unsafe(export_name = "_rjem_malloc_conf")]
+pub static MALLOC_CONF: &[u8] = b"narenas:16,dirty_decay_ms:500,muzzy_decay_ms:500\0";
+
+fn trim_jemalloc() {
+    // MALLCTL_ARENAS_ALL = 4096: purge dirty/muzzy pages across all arenas immediately.
+    let _ = unsafe { tikv_jemalloc_ctl::raw::write::<()>(b"arena.4096.purge\0", ()) };
+}
+
 use blaze_client::server::{InProcessServer, ServerStartup};
 use blaze_protos::command_server::{RunRequest, RunResponse};
 use blaze_runtime::runtime::BlazeRuntime;
@@ -95,6 +109,7 @@ fn server_args(argv: &[String]) -> Option<Vec<String>> {
 const ADD_OPENS_FLAG: &str = "--add-opens=java.base/java.lang=ALL-UNNAMED";
 
 fn main() {
+    blaze_util::register_allocator_trim_hook(trim_jemalloc);
     // The raw bytes of each argument, as internal strings (one char per byte), as the C++
     // `main` gets them.
     // Java: src/main/cpp/main.cc:24 main
@@ -111,6 +126,7 @@ fn main() {
     // The in-process server's stdout and stderr are the client's: an EPIPE there is what the
     // client's SIGPIPE handler records (blaze_events::io::set_broken_pipe_listener).
     blaze_events::io::set_broken_pipe_listener(blaze_client::signal_handler::note_broken_pipe);
+    blaze_runtime::runtime::set_single_shot_fast_exit(true);
     let code = blaze_client::main(argv, &BazelServer, &embedded::archive());
     std::process::exit(code);
 }

@@ -10,12 +10,11 @@
 //! this crate by implementing `StarlarkValue::provide` with a [`ProviderInfo`].
 
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::hash::Hash;
 use std::hash::Hasher;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
-use std::sync::{Arc, LazyLock, RwLock};
+use std::sync::{Arc, LazyLock};
 
 use allocative::Allocative;
 use starlark::any::ProvidesStaticType;
@@ -192,24 +191,25 @@ pub fn register_struct(builder: &mut GlobalsBuilder) {
 
 /// Interns a `StarlarkInfo` field name so repeated provider/struct field names share one `Arc<str>`.
 pub fn intern_field_name(name: &str) -> Arc<str> {
-    const MAX_INTERNED_FIELDS: usize = 32_768;
-    static TABLE: LazyLock<RwLock<HashSet<Arc<str>>>> =
-        LazyLock::new(|| RwLock::new(HashSet::new()));
-    if let Ok(read) = TABLE.read()
-        && let Some(existing) = read.get(name)
-    {
+    const SHARDS: usize = 32;
+    const MAX_PER_SHARD: usize = 1024;
+    static TABLES: LazyLock<[parking_lot::RwLock<blaze_util::FastHashSet<Arc<str>>>; SHARDS]> =
+        LazyLock::new(|| {
+            std::array::from_fn(|_| parking_lot::RwLock::new(blaze_util::FastHashSet::default()))
+        });
+    let shard = &TABLES[(blaze_util::fast_hash_one(name) as usize) & (SHARDS - 1)];
+    if let Some(existing) = shard.read().get(name) {
         return existing.clone();
     }
     let arc: Arc<str> = Arc::from(name);
-    if let Ok(mut write) = TABLE.write() {
-        if let Some(existing) = write.get(name) {
-            return existing.clone();
-        }
-        if write.len() >= MAX_INTERNED_FIELDS {
-            write.clear();
-        }
-        write.insert(arc.clone());
+    let mut write = shard.write();
+    if let Some(existing) = write.get(name) {
+        return existing.clone();
     }
+    if write.len() >= MAX_PER_SHARD {
+        write.clear();
+    }
+    write.insert(arc.clone());
     arc
 }
 
@@ -221,23 +221,21 @@ fn intern_field_schema(keys: Vec<Arc<str>>) -> Arc<[Arc<str>]> {
         return EMPTY.clone();
     }
     const MAX_INTERNED_SCHEMAS: usize = 8_192;
-    static SCHEMAS: LazyLock<RwLock<HashMap<Vec<Arc<str>>, Arc<[Arc<str>]>>>> =
-        LazyLock::new(|| RwLock::new(HashMap::new()));
-    if let Ok(read) = SCHEMAS.read()
-        && let Some(existing) = read.get(&keys)
-    {
+    static SCHEMAS: LazyLock<
+        parking_lot::RwLock<blaze_util::FastHashMap<Vec<Arc<str>>, Arc<[Arc<str>]>>>,
+    > = LazyLock::new(|| parking_lot::RwLock::new(blaze_util::FastHashMap::default()));
+    if let Some(existing) = SCHEMAS.read().get(&keys) {
         return existing.clone();
     }
     let schema: Arc<[Arc<str>]> = Arc::from(keys.as_slice());
-    if let Ok(mut write) = SCHEMAS.write() {
-        if let Some(existing) = write.get(&keys) {
-            return existing.clone();
-        }
-        if write.len() >= MAX_INTERNED_SCHEMAS {
-            write.clear();
-        }
-        write.insert(keys, schema.clone());
+    let mut write = SCHEMAS.write();
+    if let Some(existing) = write.get(&keys) {
+        return existing.clone();
     }
+    if write.len() >= MAX_INTERNED_SCHEMAS {
+        write.clear();
+    }
+    write.insert(keys, schema.clone());
     schema
 }
 
@@ -388,8 +386,15 @@ impl<'v, V: ValueLike<'v>> StarlarkInfoGen<V> {
     // Java: com/google/devtools/build/lib/packages/StarlarkInfoNoSchema.java:210 StarlarkInfoNoSchema.getValue
     // Java: com/google/devtools/build/lib/packages/StarlarkInfoWithSchema.java:157 StarlarkInfoWithSchema.getValue
     pub fn get_field(&self, name: &str) -> Option<Value<'v>> {
+        let name_ascii = name.is_ascii();
         self.keys
-            .binary_search_by(|k| java_string_compare(k, name))
+            .binary_search_by(|k| {
+                if name_ascii && k.is_ascii() {
+                    k.as_bytes().cmp(name.as_bytes())
+                } else {
+                    java_string_compare(k, name)
+                }
+            })
             .ok()
             .map(|i| self.values[i].to_value())
     }

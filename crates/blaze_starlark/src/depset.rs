@@ -19,7 +19,6 @@
 //! equivalent `blaze_collect::NestedSet<E>` (same structure, hence same order and fingerprints).
 
 use std::alloc::Layout;
-use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fmt;
 use std::marker::PhantomData;
@@ -786,14 +785,27 @@ impl<'v, V: ValueLike<'v>> DepsetGen<V> {
         &self,
         f: &mut dyn FnMut(Value<'v>) -> starlark::Result<E>,
     ) -> starlark::Result<NestedSet<E>> {
-        let mut memo: HashMap<usize, NestedSet<E>> = HashMap::new();
+        let mut memo: blaze_util::FastHashMap<usize, NestedSet<E>> =
+            blaze_util::FastHashMap::default();
         self.to_nested_set_memo(f, &mut memo)
+    }
+
+    /// Like [`DepsetGen::to_nested_set`], using a caller-supplied cross-call memo map keyed by
+    /// depset node pointer address. Safe across calls when all visited nodes are frozen and live
+    /// for the lifetime of the memo (e.g. a per-command arena memo cleared at end of analysis),
+    /// preserving `NestedSet` DAG sharing without creating `FrozenHeap` reference cycles.
+    pub fn to_nested_set_with_memo<E: Clone + Eq + std::hash::Hash>(
+        &self,
+        memo: &mut blaze_util::FastHashMap<usize, NestedSet<E>>,
+        f: &mut dyn FnMut(Value<'v>) -> starlark::Result<E>,
+    ) -> starlark::Result<NestedSet<E>> {
+        self.to_nested_set_memo(f, memo)
     }
 
     fn to_nested_set_memo<E: Clone + Eq + std::hash::Hash>(
         &self,
         f: &mut dyn FnMut(Value<'v>) -> starlark::Result<E>,
-        memo: &mut HashMap<usize, NestedSet<E>>,
+        memo: &mut blaze_util::FastHashMap<usize, NestedSet<E>>,
     ) -> starlark::Result<NestedSet<E>> {
         let key = self as *const Self as usize;
         if let Some(s) = memo.get(&key) {

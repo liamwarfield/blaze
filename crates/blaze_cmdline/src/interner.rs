@@ -1,11 +1,12 @@
 //! A weak-value interner, the Rust counterpart of Bazel's `BlazeInterners.newWeakInterner()` /
 //! `SkyKeyInterner`: equal values created while an earlier one is alive share one `Arc`.
 
-use std::collections::HashMap;
-use std::hash::{Hash, Hasher};
-use std::sync::{Arc, Mutex, Weak};
+use blaze_util::FastHashMap;
+use parking_lot::Mutex;
+use std::hash::Hash;
+use std::sync::{Arc, Weak};
 
-const SHARDS: usize = 16;
+const SHARDS: usize = 64;
 const SWEEP_EVERY: usize = 4096;
 
 enum Bucket<T> {
@@ -14,7 +15,7 @@ enum Bucket<T> {
 }
 
 struct Shard<T> {
-    buckets: HashMap<u64, Bucket<T>>,
+    buckets: FastHashMap<u64, Bucket<T>>,
     inserts_since_sweep: usize,
 }
 
@@ -22,11 +23,10 @@ pub(crate) struct WeakInterner<T> {
     shards: [Mutex<Shard<T>>; SHARDS],
 }
 
-/// A stable hash (fixed SipHash keys) used for cached hash codes and interner buckets.
+/// A stable fast 64-bit hash used for cached hash codes and interner buckets.
+#[inline]
 pub(crate) fn stable_hash<T: Hash + ?Sized>(value: &T) -> u64 {
-    let mut h = std::hash::DefaultHasher::new();
-    value.hash(&mut h);
-    h.finish()
+    blaze_util::fast_hash_one(value)
 }
 
 impl<T: Eq> WeakInterner<T> {
@@ -34,7 +34,7 @@ impl<T: Eq> WeakInterner<T> {
         WeakInterner {
             shards: std::array::from_fn(|_| {
                 Mutex::new(Shard {
-                    buckets: HashMap::new(),
+                    buckets: FastHashMap::default(),
                     inserts_since_sweep: 0,
                 })
             }),
@@ -44,9 +44,7 @@ impl<T: Eq> WeakInterner<T> {
     /// Returns the live instance equal to `value`, or interns `value`. `hash` must be a function
     /// of the value consistent with `Eq`.
     pub(crate) fn intern(&self, hash: u64, value: T) -> Arc<T> {
-        let mut shard = self.shards[(hash as usize) % SHARDS]
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut shard = self.shards[(hash as usize) & (SHARDS - 1)].lock();
         let mut inserted = false;
         let result = match shard.buckets.entry(hash) {
             std::collections::hash_map::Entry::Vacant(v) => {

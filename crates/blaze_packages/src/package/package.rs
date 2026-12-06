@@ -261,6 +261,86 @@ fn intern_package_args(args: PackageArgs) -> Arc<PackageArgs> {
     arc
 }
 
+fn intern_transitive_loads(loads: Vec<Label>) -> Arc<[Label]> {
+    if loads.is_empty() {
+        static EMPTY: std::sync::LazyLock<Arc<[Label]>> =
+            std::sync::LazyLock::new(|| Arc::from(Vec::new()));
+        return Arc::clone(&EMPTY);
+    }
+    let hash = blaze_util::fast_hash_one(loads.as_slice());
+    static INTERNED: std::sync::LazyLock<RwLock<blaze_util::FastHashMap<u64, Vec<Arc<[Label]>>>>> =
+        std::sync::LazyLock::new(|| RwLock::new(blaze_util::FastHashMap::default()));
+    const MAX_BUCKETS: usize = 4096;
+    {
+        let guard = INTERNED.read();
+        if let Some(bucket) = guard.get(&hash)
+            && let Some(existing) = bucket.iter().find(|e| e.as_ref() == loads.as_slice())
+        {
+            return Arc::clone(existing);
+        }
+    }
+    let arc: Arc<[Label]> = Arc::from(loads);
+    let mut guard = INTERNED.write();
+    if guard.len() >= MAX_BUCKETS && !guard.contains_key(&hash) {
+        return arc;
+    }
+    let bucket = guard.entry(hash).or_default();
+    if let Some(existing) = bucket.iter().find(|e| e.as_ref() == arc.as_ref()) {
+        return Arc::clone(existing);
+    }
+    bucket.push(Arc::clone(&arc));
+    arc
+}
+
+#[derive(Default)]
+struct ModuleHeapUmbrellas(
+    RwLock<
+        blaze_util::FastHashMap<
+            Vec<starlark::values::FrozenHeapRef>,
+            starlark::values::FrozenHeapRef,
+        >,
+    >,
+);
+
+impl blaze_util::build_arena::ArenaSlot for ModuleHeapUmbrellas {
+    const RELEASE_ORDER: blaze_util::build_arena::ReleaseOrder =
+        blaze_util::build_arena::ReleaseOrder::State;
+    const PER_COMMAND: bool = true;
+}
+
+/// Collapses a package's module heaps into a single per-command interned umbrella `FrozenHeapRef`,
+/// so every configured target and aspect in the package adds 1 reference instead of up to ~100.
+fn intern_module_heaps_umbrella(
+    mut heaps: Vec<starlark::values::FrozenHeapRef>,
+) -> Option<starlark::values::FrozenHeapRef> {
+    heaps.sort_by_key(blaze_util::fast_hash_one);
+    heaps.dedup();
+    if heaps.is_empty() {
+        return None;
+    }
+    if heaps.len() == 1 {
+        return heaps.into_iter().next();
+    }
+    const MAX_UMBRELLAS: usize = 2048;
+    let slot = blaze_util::build_arena::slot::<ModuleHeapUmbrellas>();
+    if let Some(existing) = slot.0.read().get(&heaps) {
+        return Some(existing.clone());
+    }
+    let umbrella = starlark::values::FrozenHeap::new();
+    for h in &heaps {
+        umbrella.add_reference(h);
+    }
+    let umbrella_ref = umbrella.into_ref();
+    let mut guard = slot.0.write();
+    if let Some(existing) = guard.get(&heaps) {
+        return Some(existing.clone());
+    }
+    if guard.len() < MAX_UMBRELLAS {
+        guard.insert(heaps, umbrella_ref.clone());
+    }
+    Some(umbrella_ref)
+}
+
 #[derive(Debug, Clone)]
 struct DeclarationsInner {
     package_args: Arc<PackageArgs>,
@@ -268,7 +348,7 @@ struct DeclarationsInner {
     // PORT: Java keeps either the direct loads (Starlark Modules) or the transitive loads; the
     // loading code computes the transitive load labels and sets them here
     // (`setTransitiveLoads`).
-    transitive_loads: Option<Vec<Label>>,
+    transitive_loads: Option<Arc<[Label]>>,
     /// PORT: Java `Packageoid.failureDetail`, reachable from targets (see `contains_errors`).
     failure_detail: Option<Box<DetailedExitCode>>,
     /// PORT: Blaze-only (decision D7, amended 2026-11-26). The frozen heaps of the `.bzl` modules
@@ -278,7 +358,7 @@ struct DeclarationsInner {
     /// owns them for its targets; analysis references them from its own heaps
     /// ([`PackageDeclarations::get_module_heaps`]). Each module's heap references the heaps of its
     /// own loads, so the direct loads suffice. Java's collector keeps them through the objects.
-    module_heaps: Box<[starlark::values::FrozenHeapRef]>,
+    module_heaps: Option<starlark::values::FrozenHeapRef>,
 }
 
 impl PartialEq for DeclarationsInner {
@@ -320,7 +400,7 @@ impl PackageDeclarations {
                 make_env: None,
                 transitive_loads: None,
                 failure_detail: None,
-                module_heaps: Box::new([]),
+                module_heaps: None,
             }),
             mutable: AtomicBool::new(true),
             contains_errors: AtomicBool::new(false),
@@ -350,20 +430,23 @@ impl PackageDeclarations {
         heaps: impl IntoIterator<Item = starlark::values::FrozenHeapRef>,
     ) {
         let mut inner = self.inner.write();
-        let mut stored: Vec<starlark::values::FrozenHeapRef> = inner.module_heaps.to_vec();
+        let mut combined: Vec<starlark::values::FrozenHeapRef> = Vec::new();
+        if let Some(prev) = inner.module_heaps.take() {
+            combined.push(prev);
+        }
         for h in heaps {
-            if !stored.iter().any(|existing| existing == &h) {
-                stored.push(h);
+            if !combined.iter().any(|existing| existing == &h) {
+                combined.push(h);
             }
         }
-        inner.module_heaps = stored.into_boxed_slice();
+        inner.module_heaps = intern_module_heaps_umbrella(combined);
     }
 
     /// The heaps of the modules the package loaded (see `module_heaps`).
     ///
     /// PORT: Blaze-only (decision D7).
     pub fn get_module_heaps(&self) -> Vec<starlark::values::FrozenHeapRef> {
-        self.inner.read().module_heaps.to_vec()
+        self.inner.read().module_heaps.iter().cloned().collect()
     }
 
     // Java: com/google/devtools/build/lib/packages/Package.java:1608 Package.Declarations.getPackageArgs
@@ -386,13 +469,18 @@ impl PackageDeclarations {
         self.inner
             .read()
             .transitive_loads
-            .clone()
+            .as_ref()
             .expect("NullPointerException: Declarations not fully initialized")
+            .to_vec()
     }
 
     // Java: com/google/devtools/build/lib/packages/Package.java:1633 Package.Declarations.countTransitivelyLoadedStarlarkFiles
     pub fn count_transitively_loaded_starlark_files(&self) -> usize {
-        self.get_or_compute_transitively_loaded_starlark_files()
+        self.inner
+            .read()
+            .transitive_loads
+            .as_ref()
+            .expect("NullPointerException: Declarations not fully initialized")
             .len()
     }
 
@@ -457,7 +545,7 @@ impl PackageDeclarations {
         if let Some(t) = &inner.transitive_loads {
             panic!("IllegalStateException: Transitive loads already set: {t:?}");
         }
-        inner.transitive_loads = Some(transitive_loads);
+        inner.transitive_loads = Some(intern_transitive_loads(transitive_loads));
         drop(inner);
         self
     }
@@ -484,7 +572,7 @@ impl PackageDeclarations {
             .transitive_loads
             .clone()
             .expect("NullPointerException: Declarations not fully initialized");
-        for load in &transitive_loads {
+        for load in transitive_loads.iter() {
             visitor(load)?;
         }
         Ok(())

@@ -226,6 +226,10 @@ pub fn configure_targets(
 ) -> Result<SkyframeAnalysisResult, ConfigureTargetsError> {
     // PORT: skipped, incremental: enableAnalysis(true/false) guards the reuse of analysis nodes
     // between builds.
+    let _hwm_guard = crate::high_water_mark_limiter::HighWaterMarkGuard::start(
+        skyframe_executor.get_syscall_cache(),
+        &blaze_optdefs::command::memory_pressure_options::MemoryPressureOptions::default(),
+    );
     let result = skyframe_executor.configure_targets(
         event_handler.clone(),
         label_to_target_map,
@@ -233,6 +237,7 @@ pub fn configure_targets(
         top_level_aspects_keys,
         keep_going,
     )?;
+    drop(_hwm_guard);
 
     let mut cts = result.configured_targets;
     let mut aspects: IndexMap<AspectKey, Arc<AspectValue>> = result.aspects;
@@ -250,10 +255,11 @@ pub fn configure_targets(
         )
         .collect();
 
-    // Release per-command depset conversion memo and trim glibc arenas before conflict checking
-    // allocates its output-artifact map.
-    blaze_analysis::rule::depsets::clear_native_set_memo();
-    blaze_util::trim_allocator();
+    // Release temporary caches (syscall cache, depset conversion memos) and purge freed allocator
+    // pages before conflict checking allocates its output-artifact map.
+    crate::high_water_mark_limiter::drop_unnecessary_temporary_state(
+        skyframe_executor.get_syscall_cache().as_ref(),
+    );
 
     let mut inter_target_conflicts = ActionConflicts::new();
     let mut build_graph_metrics = None;
@@ -768,6 +774,18 @@ impl ActionLookupValuesTraversal {
         }
     }
 
+    fn merge(&mut self, mut other: ActionLookupValuesTraversal) {
+        self.action_lookup_values
+            .append(&mut other.action_lookup_values);
+        self.configured_object_count += other.configured_object_count;
+        self.configured_target_count += other.configured_target_count;
+        self.action_count += other.action_count;
+        self.action_count_not_including_aspects += other.action_count_not_including_aspects;
+        self.input_file_configured_target_count += other.input_file_configured_target_count;
+        self.output_file_configured_target_count += other.output_file_configured_target_count;
+        self.other_configured_target_count += other.other_configured_target_count;
+    }
+
     // Java: com/google/devtools/build/lib/skyframe/ActionLookupValuesTraversal.java:111 ActionLookupValuesTraversal.getMetrics
     fn get_metrics(&self) -> BuildGraphMetrics {
         BuildGraphMetrics {
@@ -854,64 +872,111 @@ fn collect_action_lookup_values_in_build(
     top_level_ct_keys: &[ConfiguredTargetKey],
     aspect_keys: &[AspectKey],
 ) -> ActionLookupValuesTraversal {
+    use blaze_util::FastHashSet;
+    use parking_lot::Mutex;
+    use rayon::prelude::*;
+
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3686 SkyframeExecutor.collectActionLookupValuesInBuild
     // (`Profiler.instance().profile(String)`: an INFO task)
     let _c = blaze_util::profiler::Profiler::instance().profile(
         blaze_util::profiler::ProfilerTask::INFO,
         "skyframeExecutor.collectActionLookupValuesInBuild",
     );
-    let mut alv_traversal = ActionLookupValuesTraversal::default();
-    let mut seen: HashSet<SkyKey> = HashSet::new();
-    // The pending subtasks of each key being visited (`invokeAll(subtasks)`), innermost last.
-    let mut stack: Vec<std::vec::IntoIter<SkyKey>> = Vec::new();
-    let mut roots: Vec<SkyKey> = Vec::new();
+    const SEEN_SHARDS: usize = 128;
+    let seen: Vec<Mutex<FastHashSet<SkyKey>>> = (0..SEEN_SHARDS)
+        .map(|_| Mutex::new(FastHashSet::default()))
+        .collect();
+    let mark_seen = |key: &SkyKey| -> bool {
+        let shard = (blaze_util::fast_hash_one(key) as usize) & (SEEN_SHARDS - 1);
+        let mut guard = seen[shard].lock();
+        if guard.contains(key) {
+            false
+        } else {
+            guard.insert(key.clone());
+            true
+        }
+    };
+
+    let mut frontier: Vec<SkyKey> = Vec::new();
     // Iterables.concat(topLevelCtKeys, aspectKeys)
     for key in top_level_ct_keys
         .iter()
         .map(|k| SkyKey::new(k.clone()))
         .chain(aspect_keys.iter().map(|k| SkyKey::new(k.clone())))
     {
-        if seen.insert(key.clone()) {
-            roots.push(key);
+        if mark_seen(&key) {
+            frontier.push(key);
         }
     }
-    stack.push(roots.into_iter());
-    while let Some(frame) = stack.last_mut() {
-        let Some(key) = frame.next() else {
-            stack.pop();
-            continue;
-        };
-        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4327 VisitActionLookupKey.compute
-        let mut subtasks: Vec<SkyKey> = Vec::new();
-        let Some(value) = walkable_graph.visit_value_and_direct_deps(&key, &mut |dep| {
-            // Besides PlatformFunction, the subgraph of dependencies of ActionLookupKeys never has
-            // a non-ActionLookupKey depending on an ActionLookupKey. So we can skip any other
-            // non-ActionLookupKeys in the traversal as an optimization.
-            if let Some(platform_key) = dep.downcast::<PlatformValueKey>() {
-                let mapped = SkyKey::new(PlatformFunction::configured_target_dep(
-                    &platform_key.platform_label,
-                ));
-                if !seen.contains(&mapped) {
-                    seen.insert(mapped.clone());
-                    subtasks.push(mapped);
-                }
-                return;
+
+    let mut alv_traversal = ActionLookupValuesTraversal::default();
+    while !frontier.is_empty() {
+        if frontier.len() < 64 {
+            let mut next_frontier = Vec::new();
+            for key in &frontier {
+                let Some(value) = walkable_graph.visit_value_and_direct_deps(key, &mut |dep| {
+                    if let Some(platform_key) = dep.downcast::<PlatformValueKey>() {
+                        let mapped = SkyKey::new(PlatformFunction::configured_target_dep(
+                            &platform_key.platform_label,
+                        ));
+                        if mark_seen(&mapped) {
+                            next_frontier.push(mapped);
+                        }
+                        return;
+                    }
+                    if !is_action_lookup_key(dep) {
+                        return;
+                    }
+                    if mark_seen(dep) {
+                        next_frontier.push(dep.clone());
+                    }
+                }) else {
+                    continue;
+                };
+                alv_traversal.accumulate_key(key, value);
             }
-            if !is_action_lookup_key(dep) {
-                return;
-            }
-            if !seen.contains(dep) {
-                let owned = dep.clone();
-                seen.insert(owned.clone());
-                subtasks.push(owned);
-            }
-        }) else {
-            // The value failed to evaluate.
-            continue;
-        };
-        alv_traversal.accumulate_key(&key, value);
-        if !subtasks.is_empty() {
-            stack.push(subtasks.into_iter());
+            frontier = next_frontier;
+        } else {
+            let (level_traversal, next_frontier) = frontier
+                .par_iter()
+                .fold(
+                    || (ActionLookupValuesTraversal::default(), Vec::<SkyKey>::new()),
+                    |(mut local_alv, mut local_next), key| {
+                        if let Some(value) =
+                            walkable_graph.visit_value_and_direct_deps(key, &mut |dep| {
+                                if let Some(platform_key) = dep.downcast::<PlatformValueKey>() {
+                                    let mapped =
+                                        SkyKey::new(PlatformFunction::configured_target_dep(
+                                            &platform_key.platform_label,
+                                        ));
+                                    if mark_seen(&mapped) {
+                                        local_next.push(mapped);
+                                    }
+                                    return;
+                                }
+                                if !is_action_lookup_key(dep) {
+                                    return;
+                                }
+                                if mark_seen(dep) {
+                                    local_next.push(dep.clone());
+                                }
+                            })
+                        {
+                            local_alv.accumulate_key(key, value);
+                        }
+                        (local_alv, local_next)
+                    },
+                )
+                .reduce(
+                    || (ActionLookupValuesTraversal::default(), Vec::new()),
+                    |(mut a_alv, mut a_next), (b_alv, mut b_next)| {
+                        a_alv.merge(b_alv);
+                        a_next.append(&mut b_next);
+                        (a_alv, a_next)
+                    },
+                );
+            alv_traversal.merge(level_traversal);
+            frontier = next_frontier;
         }
     }
     alv_traversal

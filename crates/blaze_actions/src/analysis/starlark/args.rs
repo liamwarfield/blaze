@@ -698,6 +698,29 @@ impl FrozenMutableArgs {
     }
 }
 
+/// Per-command memo for converting frozen non-primitive depsets (e.g. struct/provider depsets
+/// passed to `args.add_all(..., map_each = ...)`) into `NestedSet<ArgValue>` without rebuilding
+/// shared transitive sub-DAGs (`O(N^2)` -> `O(N)`) and without creating `FrozenHeap` reference
+/// cycles. Cleared post-analysis and at command end via [`blaze_util::build_arena::ArenaSlot`].
+#[derive(Default)]
+struct ArgDepsetMemo(
+    parking_lot::Mutex<blaze_util::FastHashMap<usize, blaze_collect::NestedSet<ArgValue>>>,
+);
+
+impl blaze_util::build_arena::ArenaSlot for ArgDepsetMemo {
+    const RELEASE_ORDER: blaze_util::build_arena::ReleaseOrder =
+        blaze_util::build_arena::ReleaseOrder::State;
+    const PER_COMMAND: bool = true;
+}
+
+/// Drops cached non-primitive `NestedSet<ArgValue>` conversions after analysis completes.
+pub fn clear_arg_depset_memo() {
+    blaze_util::build_arena::slot::<ArgDepsetMemo>()
+        .0
+        .lock()
+        .clear();
+}
+
 /// `MutableArgs.build` over the recorded calls of `state`: `to_value` reads a recorded value,
 /// `to_arg_value` makes it a command line value, `map_each` makes a `map_each` function callable
 /// from the command line.
@@ -734,7 +757,8 @@ fn build_command_line<'v, V>(
                         depset,
                         element_type,
                     } => {
-                        let d = Depset::from_value(to_value(depset)).expect("depset");
+                        let raw_val = to_value(depset);
+                        let d = Depset::from_value(raw_val).expect("depset");
                         // Primitive command-line element types convert without holding a
                         // `FrozenHeapRef` (`ArgValue::Starlark`), so memoizing per depset node
                         // preserves NestedSet DAG sharing (avoiding O(N^2) rebuilding and memory)
@@ -745,6 +769,18 @@ fn build_command_line<'v, V>(
                                 "empty" | "string" | "File" | "Label" | "root" | "mapped_root"
                             ) {
                             d.to_nested_set_cached(
+                                &mut |v: Value<'v>| -> starlark::Result<ArgValue> {
+                                    Ok(to_arg_value(v))
+                                },
+                            )
+                        } else if cache_primitive_depsets && raw_val.unpack_frozen().is_some() {
+                            // Non-primitive frozen depsets cannot cache inside `FrozenDepset.sets`
+                            // (which would form a `FrozenHeap` cycle via `ArgValue::Starlark`),
+                            // so memoize in a per-command arena table cleared post-analysis.
+                            let slot = blaze_util::build_arena::slot::<ArgDepsetMemo>();
+                            let mut memo = slot.0.lock();
+                            d.to_nested_set_with_memo(
+                                &mut memo,
                                 &mut |v: Value<'v>| -> starlark::Result<ArgValue> {
                                     Ok(to_arg_value(v))
                                 },

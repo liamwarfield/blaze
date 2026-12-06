@@ -9,8 +9,8 @@ use crate::value_with_metadata::{StoredReportable, ValueWithMetadata};
 use crate::version::Version;
 use crate::{SkyKey, SkyValue};
 use blaze_collect::NestedSet;
+use blaze_util::{FastBuildHasher, FastHashMap};
 use parking_lot::{Condvar, Mutex, MutexGuard};
-use std::collections::HashMap;
 use std::fmt;
 use std::hash::BuildHasher;
 use std::sync::Arc;
@@ -439,7 +439,7 @@ impl Node {
 // PORT: skipped, the graph interfaces: the engine has one graph type, InMemoryGraphImpl, whose methods are the in-memory implementations (get_if_present, create_if_absent, get_batch_map, remove); the reasons and size limits of the interfaces only matter for graphs that are not in memory (`Reason` survives as graph_listener::Reason, the context of GET_BATCH events): QueryableGraph.get, QueryableGraph.getBatch, QueryableGraph.getLookupHint, QueryableGraph.getBatchAsync, QueryableGraph.getBatchMap, QueryableGraph.getBatchMapWithSizeLimit, QueryableGraph.getBatchMapAsync, QueryableGraph.prefetchDeps, QueryableGraph.getAllKeysForTesting, QueryableGraph.Reason.isWalkable
 // PORT: skipped, (as above; nothing throws it in memory): QueryableGraph.NodeEntryTooBigException.<init>, QueryableGraph.NodeEntryTooBigException.getSkyKey, ProcessableGraph.remove, ProcessableGraph.createIfAbsentBatch, ProcessableGraph.createIfAbsentBatchAsync, ProcessableGraph.cancelLookups, ProcessableGraph.analyzeDepsDoneness
 
-const SHARDS: usize = 64;
+const SHARDS: usize = 128;
 
 /// An in-memory graph implementation. All operations are thread-safe with ConcurrentMap
 /// semantics.
@@ -456,7 +456,7 @@ const SHARDS: usize = 64;
 /// reads as empty.
 #[derive(Clone)]
 pub struct InMemoryGraphHandle {
-    shards: std::sync::Weak<Vec<Mutex<HashMap<SkyKey, Arc<Node>>>>>,
+    shards: std::sync::Weak<Vec<Mutex<FastHashMap<SkyKey, Arc<Node>>>>>,
 }
 
 impl InMemoryGraphHandle {
@@ -483,8 +483,8 @@ impl InMemoryGraphHandle {
 // Java: com/google/devtools/build/skyframe/InMemoryGraphImpl.java:55 InMemoryGraphImpl
 pub(crate) struct InMemoryGraphImpl {
     /// Shared with the [`InMemoryGraphHandle`]s of this graph (weakly).
-    shards: Arc<Vec<Mutex<HashMap<SkyKey, Arc<Node>>>>>,
-    hasher: std::collections::hash_map::RandomState,
+    shards: Arc<Vec<Mutex<FastHashMap<SkyKey, Arc<Node>>>>>,
+    hasher: FastBuildHasher,
     keep_edges: bool,
     /// Test hook: Java's `NotifyingHelper` graph transformers (`graph_listener`); a new graph
     /// starts with the listeners pending for new graphs.
@@ -496,8 +496,12 @@ impl InMemoryGraphImpl {
     // Java: com/google/devtools/build/skyframe/InMemoryGraph.java:39 InMemoryGraph.createEdgeless
     pub(crate) fn new(keep_edges: bool) -> Self {
         InMemoryGraphImpl {
-            shards: Arc::new((0..SHARDS).map(|_| Mutex::new(HashMap::new())).collect()),
-            hasher: Default::default(),
+            shards: Arc::new(
+                (0..SHARDS)
+                    .map(|_| Mutex::new(FastHashMap::default()))
+                    .collect(),
+            ),
+            hasher: FastBuildHasher::default(),
             keep_edges,
             listeners_for_testing: Default::default(),
         }
@@ -511,8 +515,9 @@ impl InMemoryGraphImpl {
         }
     }
 
-    fn shard(&self, key: &SkyKey) -> &Mutex<HashMap<SkyKey, Arc<Node>>> {
-        &self.shards[(self.hasher.hash_one(key) as usize) % SHARDS]
+    #[inline]
+    fn shard(&self, key: &SkyKey) -> &Mutex<FastHashMap<SkyKey, Arc<Node>>> {
+        &self.shards[(self.hasher.hash_one(key) as usize) & (SHARDS - 1)]
     }
 
     // Java: com/google/devtools/build/skyframe/InMemoryGraphImpl.java:103 InMemoryGraphImpl.remove

@@ -195,68 +195,171 @@ pub fn find_and_store_artifact_conflicts(
         .flat_map(|v| v.iter())
         .map(|a| a.get_outputs().len())
         .sum();
-    let mut generating_action_map: HashMap<OwnerlessArtifactWrapper, (u32, u32)> =
-        HashMap::with_capacity(total_outputs);
 
-    for (alv_idx, value) in action_lookup_values.iter().enumerate() {
-        'actions: for (act_idx, action) in value.iter().enumerate() {
-            for artifact in action.get_outputs() {
-                let prev_indices =
-                    match generating_action_map.entry(OwnerlessArtifactWrapper(artifact.clone())) {
+    let (output_artifact_count, artifacts): (i32, Vec<Artifact>) = if total_outputs <= 4096 {
+        let mut generating_action_map: blaze_util::FastHashMap<
+            OwnerlessArtifactWrapper,
+            (u32, u32),
+        > = blaze_util::FastHashMap::with_capacity_and_hasher(
+            total_outputs,
+            blaze_util::FastBuildHasher::default(),
+        );
+
+        for (alv_idx, value) in action_lookup_values.iter().enumerate() {
+            'actions: for (act_idx, action) in value.iter().enumerate() {
+                for artifact in action.get_outputs() {
+                    let prev_indices = match generating_action_map
+                        .entry(OwnerlessArtifactWrapper(artifact.clone()))
+                    {
                         std::collections::hash_map::Entry::Vacant(e) => {
                             e.insert((alv_idx as u32, act_idx as u32));
                             None
                         }
                         std::collections::hash_map::Entry::Occupied(e) => Some(*e.get()),
                     };
-                if let Some((prev_alv, prev_act)) = prev_indices {
-                    let previous_action =
-                        &action_lookup_values[prev_alv as usize][prev_act as usize];
-                    if !std::sync::Arc::ptr_eq(previous_action, action) {
-                        match can_be_shared_log_for_potential_false_positives(
-                            action_key_context,
-                            action,
-                            previous_action,
-                        ) {
-                            Ok(true) => {
-                                // All outputs can be shared. No need to register remaining outputs.
-                                break;
+                    if let Some((prev_alv, prev_act)) = prev_indices {
+                        let previous_action =
+                            &action_lookup_values[prev_alv as usize][prev_act as usize];
+                        if !std::sync::Arc::ptr_eq(previous_action, action) {
+                            match can_be_shared_log_for_potential_false_positives(
+                                action_key_context,
+                                action,
+                                previous_action,
+                            ) {
+                                Ok(true) => {
+                                    // All outputs can be shared. No need to register remaining outputs.
+                                    break;
+                                }
+                                Ok(false) => {
+                                    let e = ActionConflictException::create(
+                                        action_key_context,
+                                        &artifact,
+                                        previous_action,
+                                        action,
+                                    );
+                                    temporary_bad_action_map.put(action, e);
+                                    continue 'actions;
+                                }
+                                Err(_) => return Err(Interrupted),
                             }
-                            Ok(false) => {
-                                let e = ActionConflictException::create(
-                                    action_key_context,
-                                    &artifact,
-                                    previous_action,
-                                    action,
-                                );
-                                temporary_bad_action_map.put(action, e);
-                                continue 'actions;
-                            }
-                            Err(_) => return Err(Interrupted),
                         }
                     }
                 }
             }
         }
-    }
 
-    let output_artifact_count = generating_action_map.len() as i32;
-
-    // Extract the artifacts to sort for prefix checking, then drop `generating_action_map` BEFORE
-    // sorting so the hash table and sort buffer do not overlap at peak memory.
-    let artifacts: Vec<Artifact> = if temporary_bad_action_map.is_empty() {
-        generating_action_map.into_keys().map(|w| w.0).collect()
-    } else {
-        drop(generating_action_map);
-        let mut out = Vec::with_capacity(output_artifact_count.max(0) as usize);
-        for value in action_lookup_values {
-            for action in value {
-                if temporary_bad_action_map.get(action).is_none() {
-                    out.extend(action.get_outputs());
+        let output_artifact_count = generating_action_map.len() as i32;
+        let artifacts = if temporary_bad_action_map.is_empty() {
+            generating_action_map.into_keys().map(|w| w.0).collect()
+        } else {
+            drop(generating_action_map);
+            let mut out = Vec::with_capacity(output_artifact_count.max(0) as usize);
+            for value in action_lookup_values {
+                for action in value {
+                    if temporary_bad_action_map.get(action).is_none() {
+                        out.extend(action.get_outputs());
+                    }
                 }
             }
+            out
+        };
+        (output_artifact_count, artifacts)
+    } else {
+        use parking_lot::Mutex;
+        use rayon::prelude::*;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        const SHARDS: usize = 128;
+        let per_shard = (total_outputs / SHARDS).saturating_add(16);
+        let shards: Vec<Mutex<blaze_util::FastHashMap<OwnerlessArtifactWrapper, (u32, u32)>>> = (0
+            ..SHARDS)
+            .map(|_| {
+                Mutex::new(blaze_util::FastHashMap::with_capacity_and_hasher(
+                    per_shard,
+                    blaze_util::FastBuildHasher::default(),
+                ))
+            })
+            .collect();
+        let bad_actions: Mutex<ActionConflicts> = Mutex::new(ActionConflicts::new());
+        let interrupted = AtomicBool::new(false);
+
+        action_lookup_values
+            .par_iter()
+            .enumerate()
+            .for_each(|(alv_idx, value)| {
+                if interrupted.load(Ordering::Relaxed) {
+                    return;
+                }
+                'actions: for (act_idx, action) in value.iter().enumerate() {
+                    for artifact in action.get_outputs() {
+                        let wrapper = OwnerlessArtifactWrapper(artifact.clone());
+                        let shard_idx =
+                            (blaze_util::fast_hash_one(&wrapper) as usize) & (SHARDS - 1);
+                        let prev_indices = {
+                            let mut guard = shards[shard_idx].lock();
+                            match guard.entry(wrapper) {
+                                std::collections::hash_map::Entry::Vacant(e) => {
+                                    e.insert((alv_idx as u32, act_idx as u32));
+                                    None
+                                }
+                                std::collections::hash_map::Entry::Occupied(e) => Some(*e.get()),
+                            }
+                        };
+                        if let Some((prev_alv, prev_act)) = prev_indices {
+                            let previous_action =
+                                &action_lookup_values[prev_alv as usize][prev_act as usize];
+                            if !std::sync::Arc::ptr_eq(previous_action, action) {
+                                match can_be_shared_log_for_potential_false_positives(
+                                    action_key_context,
+                                    action,
+                                    previous_action,
+                                ) {
+                                    Ok(true) => break,
+                                    Ok(false) => {
+                                        let e = ActionConflictException::create(
+                                            action_key_context,
+                                            &artifact,
+                                            previous_action,
+                                            action,
+                                        );
+                                        bad_actions.lock().put(action, e);
+                                        continue 'actions;
+                                    }
+                                    Err(_) => {
+                                        interrupted.store(true, Ordering::Relaxed);
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+
+        if interrupted.load(Ordering::Relaxed) {
+            return Err(Interrupted);
         }
-        out
+        temporary_bad_action_map = bad_actions.into_inner();
+        let output_artifact_count: i32 = shards.iter().map(|s| s.lock().len() as i32).sum();
+        let artifacts = if temporary_bad_action_map.is_empty() {
+            let mut out = Vec::with_capacity(output_artifact_count.max(0) as usize);
+            for shard in shards {
+                out.extend(shard.into_inner().into_keys().map(|w| w.0));
+            }
+            out
+        } else {
+            drop(shards);
+            let mut out = Vec::with_capacity(output_artifact_count.max(0) as usize);
+            for value in action_lookup_values {
+                for action in value {
+                    if temporary_bad_action_map.get(action).is_none() {
+                        out.extend(action.get_outputs());
+                    }
+                }
+            }
+            out
+        };
+        (output_artifact_count, artifacts)
     };
 
     let actions_with_artifact_prefix_conflict =

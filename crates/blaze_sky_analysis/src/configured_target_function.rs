@@ -130,9 +130,13 @@ impl SkyFunction for ConfiguredTargetFunction {
 /// `DependencyResolver.evaluate` and the rest of `compute`).
 struct CpuBoundPermit {
     semaphore: Arc<blaze_util::semaphore::Semaphore>,
-    /// Whether the permit is held now (a blocking request releases it).
-    held: Arc<std::sync::atomic::AtomicBool>,
+    /// Bit 0: `held`; bit 1: `released` (around a blocking Skyframe fetch). Packed into one
+    /// `Arc<AtomicU8>` to avoid two separate heap allocations per configured target.
+    state: Arc<std::sync::atomic::AtomicU8>,
 }
+
+const PERMIT_HELD: u8 = 1;
+const PERMIT_RELEASED: u8 = 2;
 
 /// `logger.atInfo().atMostEvery(10, TimeUnit.SECONDS)` of `maybeAcquireSemaphoreWithLogging`.
 static SEMAPHORE_WAIT_LOG_RATE: blaze_util::rate_limit::RateLimitPeriod =
@@ -143,7 +147,7 @@ static SEMAPHORE_WAIT_LOG_RATE: blaze_util::rate_limit::RateLimitPeriod =
 // Java: com/google/devtools/build/lib/skyframe/ConfiguredTargetFunction.java:175 ConfiguredTargetFunction.maybeAcquireSemaphoreWithLogging
 fn acquire_semaphore_with_logging(
     semaphore: &blaze_util::semaphore::Semaphore,
-    key: &str,
+    key: &ConfiguredTargetKey,
 ) -> Result<(), blaze_skyframe::Interrupted> {
     let stopwatch = std::time::Instant::now();
     semaphore
@@ -169,7 +173,7 @@ impl CpuBoundPermit {
     /// `maybeAcquireSemaphoreWithLogging(key)`: `None` when there is no semaphore.
     fn acquire(
         semaphore: Option<Arc<blaze_util::semaphore::Semaphore>>,
-        key: &str,
+        key: &ConfiguredTargetKey,
     ) -> Result<Option<CpuBoundPermit>, blaze_skyframe::Interrupted> {
         let Some(semaphore) = semaphore else {
             return Ok(None);
@@ -183,7 +187,7 @@ impl CpuBoundPermit {
         }
         Ok(Some(CpuBoundPermit {
             semaphore,
-            held: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            state: Arc::new(std::sync::atomic::AtomicU8::new(PERMIT_HELD)),
         }))
     }
 
@@ -193,16 +197,14 @@ impl CpuBoundPermit {
     /// in the blocking evaluator).
     // Java: com/google/devtools/build/lib/skyframe/ConfiguredTargetFunction.java:188 ConfiguredTargetFunction.maybeReleaseSemaphore
     // Java: com/google/devtools/build/lib/skyframe/StateInformingSkyFunctionEnvironment.java:42 StateInformingSkyFunctionEnvironment.getValue
-    fn install_fetch_informees(&self, env: &mut Environment<'_>, key: &str) {
+    fn install_fetch_informees(&self, env: &mut Environment<'_>, key: &ConfiguredTargetKey) {
         use std::sync::atomic::Ordering;
-        let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let pre_fetch = {
             let semaphore = self.semaphore.clone();
-            let held = self.held.clone();
-            let released = released.clone();
+            let state = self.state.clone();
             Box::new(move || {
-                if held.swap(false, Ordering::SeqCst) {
-                    released.store(true, Ordering::SeqCst);
+                if (state.fetch_and(!PERMIT_HELD, Ordering::SeqCst) & PERMIT_HELD) != 0 {
+                    state.fetch_or(PERMIT_RELEASED, Ordering::SeqCst);
                     semaphore.release();
                 }
                 Ok(())
@@ -210,12 +212,12 @@ impl CpuBoundPermit {
         };
         let post_fetch = {
             let semaphore = self.semaphore.clone();
-            let held = self.held.clone();
-            let key = key.to_owned();
+            let state = self.state.clone();
+            let key = key.clone();
             Box::new(move || {
-                if released.swap(false, Ordering::SeqCst) {
+                if (state.fetch_and(!PERMIT_RELEASED, Ordering::SeqCst) & PERMIT_RELEASED) != 0 {
                     acquire_semaphore_with_logging(&semaphore, &key)?;
-                    held.store(true, Ordering::SeqCst);
+                    state.fetch_or(PERMIT_HELD, Ordering::SeqCst);
                 }
                 Ok(())
             })
@@ -228,7 +230,12 @@ impl Drop for CpuBoundPermit {
     // finally { maybeReleaseSemaphore(); }
     // Java: com/google/devtools/build/lib/skyframe/ConfiguredTargetFunction.java:188 ConfiguredTargetFunction.maybeReleaseSemaphore
     fn drop(&mut self) {
-        if self.held.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        if (self
+            .state
+            .fetch_and(!PERMIT_HELD, std::sync::atomic::Ordering::SeqCst)
+            & PERMIT_HELD)
+            != 0
+        {
             self.semaphore.release();
         }
     }
@@ -241,8 +248,6 @@ impl ConfiguredTargetFunction {
         env: &mut Environment<'_>,
     ) -> Result<Option<Arc<ConfiguredTargetValue>>, ComputeError> {
         let services = &*self.services;
-        // The SkyKey of the computation, as `maybeAcquireSemaphoreWithLogging` logs it.
-        let key_string = configured_target_key.to_string();
         // PORT: remote analysis caching (RemoteAnalysisCachingDependenciesProvider) is out of
         // scope.
         // Java's `State` (a SkyKeyComputeState kept across restarts) is the local
@@ -263,6 +268,7 @@ impl ConfiguredTargetFunction {
             .set_prerequisite_packages(services.prerequisite_packages.get().cloned());
 
         // computeTargetAndConfiguration
+        let original_key = configured_target_key;
         let configured_target_key =
             match self.compute_target_and_configuration(env, &mut state, configured_target_key)? {
                 // Null or an immediate `ConfiguredTargetValue`.
@@ -282,9 +288,9 @@ impl ConfiguredTargetFunction {
         // the semaphore (the guard). A request that blocks releases the permit and acquires it
         // again after (see `CpuBoundPermit::install_fetch_informees`).
         // Java: com/google/devtools/build/lib/skyframe/DependencyResolver.java:367 DependencyResolver.evaluate
-        let _permit = CpuBoundPermit::acquire(services.cpu_bound_semaphore.clone(), &key_string)?;
+        let _permit = CpuBoundPermit::acquire(services.cpu_bound_semaphore.clone(), original_key)?;
         if let Some(permit) = &_permit {
-            permit.install_fetch_informees(env, &key_string);
+            permit.install_fetch_informees(env, original_key);
         }
         // Perform all analysis through dependency evaluation.
         match prereqs.evaluate(&mut state, &configured_target_key, services, env) {

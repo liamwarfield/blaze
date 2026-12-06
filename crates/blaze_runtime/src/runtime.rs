@@ -34,6 +34,16 @@ use crate::workspace::BlazeWorkspace;
 // Java: com/google/devtools/build/lib/bazel/rules/BazelRuleClassProvider.java:232 BazelRuleClassProvider.setRunfilesPrefix
 pub const RUNFILES_PREFIX: &str = "_main";
 
+static SINGLE_SHOT_FAST_EXIT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Enables skipping in-memory graph destruction after `runtime.shutdown()` /
+/// `dispatcher.shutdown()` in single-command CLI processes that immediately call
+/// `std::process::exit`.
+pub fn set_single_shot_fast_exit(enabled: bool) {
+    SINGLE_SHOT_FAST_EXIT.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// The startup options classes of Blaze core.
 // Java: com/google/devtools/build/lib/runtime/BlazeCommandUtils.java:33 BlazeCommandUtils.DEFAULT_STARTUP_OPTIONS
 fn default_startup_options() -> Vec<OptionsClassRef> {
@@ -923,6 +933,10 @@ impl BlazeRuntime {
         };
         runtime.shutdown();
         dispatcher.shutdown();
+        if SINGLE_SHOT_FAST_EXIT.load(std::sync::atomic::Ordering::Relaxed) {
+            std::mem::forget(runtime);
+            std::mem::forget(dispatcher);
+        }
         // Java: com/google/devtools/build/lib/server/GrpcServerImpl.java:644 GrpcServerImpl.executeCommand
         // PORT: no cookie or command id (the in-process server has no gRPC request ids).
         RunResponse {

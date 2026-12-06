@@ -29,6 +29,9 @@ indexmap = "2"
 once_cell = "1"
 parking_lot = "0.12"
 rayon = "1"
+foldhash = "0.2"
+tikv-jemallocator = "0.6"
+tikv-jemalloc-ctl = "0.6"
 # The C zlib backend (libz-sys, the system libz through pkg-config): Bazel's JDK deflates with
 # the zlib its libzip.so links (the system libz.so.1 on Linux), and gzip streams Blaze writes
 # where Bazel writes them (genquery `compressed_output`, command.profile.gz) must be the same
@@ -87,3 +90,6 @@ opt-level = 1
 
 [profile.dev.build-override]
 opt-level = 3
+
+[profile.release]
+lto = "thin"

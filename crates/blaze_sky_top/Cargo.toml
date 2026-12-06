@@ -33,6 +33,7 @@ dupe.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 indexmap.workspace = true
+libc.workspace = true
 parking_lot.workspace = true
 rayon.workspace = true
 once_cell.workspace = true

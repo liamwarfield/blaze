@@ -15,6 +15,9 @@ blaze_client = { path = "../blaze_client" }
 blaze_events = { path = "../blaze_events" }
 blaze_runtime = { path = "../blaze_runtime" }
 blaze_protos = { path = "../blaze_protos" }
+blaze_util = { path = "../blaze_util" }
+tikv-jemallocator.workspace = true
+tikv-jemalloc-ctl.workspace = true
 
 [build-dependencies]
 tar.workspace = true
