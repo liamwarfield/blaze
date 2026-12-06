@@ -120,11 +120,142 @@ impl blaze_actions::actions::command_line::CommandLine for FilteredFeatureConfig
     }
 }
 
+fn intern_cpp_execution_info(map: IndexMap<String, String>) -> Arc<IndexMap<String, String>> {
+    static EMPTY: std::sync::LazyLock<Arc<IndexMap<String, String>>> =
+        std::sync::LazyLock::new(|| Arc::new(IndexMap::new()));
+    if map.is_empty() {
+        return Arc::clone(&EMPTY);
+    }
+    static INTERNED: std::sync::LazyLock<parking_lot::RwLock<Vec<Arc<IndexMap<String, String>>>>> =
+        std::sync::LazyLock::new(|| parking_lot::RwLock::new(Vec::new()));
+    const MAX_INTERNED: usize = 128;
+    {
+        let guard = INTERNED.read();
+        for existing in guard.iter() {
+            if **existing == map {
+                return Arc::clone(existing);
+            }
+        }
+    }
+    let arc = Arc::new(map);
+    let mut guard = INTERNED.write();
+    for existing in guard.iter() {
+        if **existing == *arc {
+            return Arc::clone(existing);
+        }
+    }
+    if guard.len() < MAX_INTERNED {
+        guard.push(Arc::clone(&arc));
+    }
+    arc
+}
+
+fn intern_cpp_action_name(name: String) -> Arc<str> {
+    static INTERNED: std::sync::LazyLock<parking_lot::RwLock<std::collections::HashSet<Arc<str>>>> =
+        std::sync::LazyLock::new(|| parking_lot::RwLock::new(std::collections::HashSet::new()));
+    const MAX_INTERNED: usize = 128;
+    if let Some(existing) = INTERNED.read().get(name.as_str()) {
+        return Arc::clone(existing);
+    }
+    let arc: Arc<str> = Arc::from(name);
+    let mut guard = INTERNED.write();
+    if let Some(existing) = guard.get(arc.as_ref()) {
+        return Arc::clone(existing);
+    }
+    if guard.len() < MAX_INTERNED {
+        guard.insert(Arc::clone(&arc));
+    }
+    arc
+}
+
+fn intern_cpp_include_dirs(dirs: Vec<PathFragment>) -> Arc<[PathFragment]> {
+    static EMPTY: std::sync::LazyLock<Arc<[PathFragment]>> =
+        std::sync::LazyLock::new(|| Arc::from(Vec::new()));
+    if dirs.is_empty() {
+        return Arc::clone(&EMPTY);
+    }
+    static INTERNED: std::sync::LazyLock<parking_lot::RwLock<Vec<Arc<[PathFragment]>>>> =
+        std::sync::LazyLock::new(|| parking_lot::RwLock::new(Vec::new()));
+    const MAX_INTERNED: usize = 64;
+    {
+        let guard = INTERNED.read();
+        for existing in guard.iter() {
+            if existing.as_ref() == dirs.as_slice() {
+                return Arc::clone(existing);
+            }
+        }
+    }
+    let arc: Arc<[PathFragment]> = Arc::from(dirs);
+    let mut guard = INTERNED.write();
+    for existing in guard.iter() {
+        if existing.as_ref() == arc.as_ref() {
+            return Arc::clone(existing);
+        }
+    }
+    if guard.len() < MAX_INTERNED {
+        guard.push(Arc::clone(&arc));
+    }
+    arc
+}
+
+fn intern_cpp_include_files(files: Vec<Artifact>) -> Arc<[Artifact]> {
+    static EMPTY: std::sync::LazyLock<Arc<[Artifact]>> =
+        std::sync::LazyLock::new(|| Arc::from(Vec::new()));
+    if files.is_empty() {
+        return Arc::clone(&EMPTY);
+    }
+    static INTERNED: std::sync::LazyLock<parking_lot::RwLock<Vec<Arc<[Artifact]>>>> =
+        std::sync::LazyLock::new(|| parking_lot::RwLock::new(Vec::new()));
+    const MAX_INTERNED: usize = 64;
+    {
+        let guard = INTERNED.read();
+        for existing in guard.iter() {
+            if existing.as_ref() == files.as_slice() {
+                return Arc::clone(existing);
+            }
+        }
+    }
+    let arc: Arc<[Artifact]> = Arc::from(files);
+    let mut guard = INTERNED.write();
+    for existing in guard.iter() {
+        if existing.as_ref() == arc.as_ref() {
+            return Arc::clone(existing);
+        }
+    }
+    if guard.len() < MAX_INTERNED {
+        guard.push(Arc::clone(&arc));
+    }
+    arc
+}
+
+/// Execution-time mutable state of `CppCompileAction`, allocated lazily so analysis-only actions
+/// do not pay ~220 bytes of inline `Mutex`/`OnceLock` fields.
+#[derive(Default)]
+struct CppCompileExecutionState {
+    command_line_key: OnceLock<Vec<u8>>,
+    additional_inputs: Mutex<Option<NestedSet<Artifact>>>,
+    used_cpp20_modules: Mutex<Option<Vec<Artifact>>>,
+    discovered_modules: Mutex<Option<NestedSet<Artifact>>>,
+    top_level_modules: Mutex<Option<NestedSet<Artifact>>>,
+    used_modules: Mutex<Option<Vec<Artifact>>>,
+    param_file_action_input: Mutex<Option<ParamFileActionInput>>,
+}
+
+/// Rarely-populated optional fields on [`CppCompileAction`], boxed so the common C++ compile
+/// action avoids ~96 bytes of inline empty vectors / `None` options.
+struct CppCompileOptional {
+    gcno_file: Option<Artifact>,
+    grep_includes: Option<Artifact>,
+    additional_include_scanning_roots: Box<[Artifact]>,
+    param_file_path: Option<PathFragment>,
+    module_files: Option<NestedSet<Artifact>>,
+    modmap_input_file: Option<Artifact>,
+}
+
 /// Action that represents some kind of C++ compilation step.
 // Java: com/google/devtools/build/lib/rules/cpp/CppCompileAction.java:120 CppCompileAction
 pub struct CppCompileAction {
     base: AbstractAction,
-    gcno_file: Option<Artifact>,
     source_file: Artifact,
     dotd_file: Option<Artifact>,
     configuration: Arc<BuildConfigurationValue>,
@@ -135,46 +266,24 @@ pub struct CppCompileAction {
     /// need to be added to the set of input artifacts of the action if we don't use input
     /// discovery. They may be pruned after execution.
     additional_prunable_headers: NestedSet<Artifact>,
-    grep_includes: Option<Artifact>,
     shareable: bool,
     should_scan_includes: bool,
     use_pic: bool,
     use_header_modules: bool,
     needs_include_validation: bool,
     cc_compilation_context: CcCompilationContext,
-    builtin_include_files: Vec<Artifact>,
-    // A list of files to include scan that are not source files, pcm files, or included via a
-    // command-line "-include file.h". Actions that use non C++ files as source files--such as
-    // Clif--may use this mechanism.
-    additional_include_scanning_roots: Vec<Artifact>,
+    builtin_include_files: Arc<[Artifact]>,
     pub compile_command_line: CompileCommandLine,
-    /// The fingerprint of `compile_command_line`. This is computed lazily so that the command
-    /// line is not unnecessarily flattened outside of action execution.
-    command_line_key: OnceLock<Vec<u8>>,
-    execution_info: IndexMap<String, String>,
-    action_name: String,
+    execution_info: Arc<IndexMap<String, String>>,
+    action_name: Arc<str>,
     feature_configuration: Arc<FeatureConfiguration>,
-    built_in_include_directories: Vec<PathFragment>,
-    /// Set when the action prepares for execution. Used to preserve state between preparation
-    /// and execution.
-    additional_inputs: Mutex<Option<NestedSet<Artifact>>>,
-    // PORT: `usedModules` is set only by the include-scanning path of `discoverInputs`, which is
-    // `unported!`; without include scanning it is always null.
-    used_cpp20_modules: Mutex<Option<Vec<Artifact>>>,
+    built_in_include_directories: Arc<[PathFragment]>,
     inputs_discovered: AtomicBool,
-    /// This field is set only for C++ module compiles (compiling .cppmap files into .pcm files).
-    /// It stores the modules necessary for building this module as they will later also be
-    /// required for building users of this module.
-    discovered_modules: Mutex<Option<NestedSet<Artifact>>>,
-    /// Used modules that are not transitively used through other topLevelModules.
-    top_level_modules: Mutex<Option<NestedSet<Artifact>>>,
-    /// `usedModules`: set by the include-scanning path of `discoverInputs` with header modules,
-    /// kept across a restart of discovery and cleared once the required modules are added.
-    used_modules: Mutex<Option<Vec<Artifact>>>,
-    param_file_action_input: Mutex<Option<ParamFileActionInput>>,
-    param_file_path: Option<PathFragment>,
-    module_files: Option<NestedSet<Artifact>>,
-    modmap_input_file: Option<Artifact>,
+    /// Lazily-allocated execution-time mutable state (command line key, discovered headers and
+    /// modules, param file input).
+    exec_state: OnceLock<Box<CppCompileExecutionState>>,
+    /// Rarely-set optional fields (coverage gcno, grep_includes, modules, param file, extra roots).
+    optional: Option<Box<CppCompileOptional>>,
     /// `configuration.getActionEnvironment()`.
     env: Arc<ActionEnvironment>,
     /// `PathMappers.getOutputPathsMode(configuration)`.
@@ -203,9 +312,9 @@ fn cpp_configuration(configuration: &BuildConfigurationValue) -> &CppConfigurati
 
 /// `ActionEnvironment` of a configuration as the action layer's type.
 fn action_environment(configuration: &BuildConfigurationValue) -> Arc<ActionEnvironment> {
-    Arc::new(blaze_analysis::rule::action_environments::to_actions_env(
+    blaze_analysis::rule::action_environments::to_actions_env_arc(
         configuration.get_action_environment(),
-    ))
+    )
 }
 
 /// `PathMappers.getOutputPathsMode(configuration)`.
@@ -310,9 +419,27 @@ impl CppCompileAction {
 
         let env = action_environment(&configuration);
         let output_paths_mode = get_output_paths_mode(&configuration);
+        let optional = if gcno_file.is_some()
+            || grep_includes.is_some()
+            || !additional_include_scanning_roots.is_empty()
+            || param_file_path.is_some()
+            || module_files.is_some()
+            || modmap_input_file.is_some()
+        {
+            Some(Box::new(CppCompileOptional {
+                gcno_file,
+                grep_includes,
+                additional_include_scanning_roots: additional_include_scanning_roots
+                    .into_boxed_slice(),
+                param_file_path,
+                module_files,
+                modmap_input_file,
+            }))
+        } else {
+            None
+        };
         let mut action = CppCompileAction {
             base,
-            gcno_file,
             source_file,
             dotd_file: if is_generate_dotd_file {
                 dotd_file
@@ -324,37 +451,32 @@ impl CppCompileAction {
             mandatory_spawn_inputs,
             allowed_derived_inputs,
             additional_prunable_headers,
-            grep_includes,
             shareable,
             should_scan_includes,
             use_pic,
             use_header_modules,
             needs_include_validation,
             cc_compilation_context,
-            builtin_include_files,
-            additional_include_scanning_roots,
+            builtin_include_files: intern_cpp_include_files(builtin_include_files),
             compile_command_line,
-            command_line_key: OnceLock::new(),
-            execution_info,
-            action_name,
+            execution_info: intern_cpp_execution_info(execution_info),
+            action_name: intern_cpp_action_name(action_name),
             feature_configuration,
-            built_in_include_directories,
-            additional_inputs: Mutex::new(None),
-            used_cpp20_modules: Mutex::new(None),
+            built_in_include_directories: intern_cpp_include_dirs(built_in_include_directories),
             inputs_discovered: AtomicBool::new(false),
-            discovered_modules: Mutex::new(None),
-            top_level_modules: Mutex::new(None),
-            used_modules: Mutex::new(None),
-            param_file_action_input: Mutex::new(None),
-            param_file_path,
-            module_files,
-            modmap_input_file,
+            exec_state: OnceLock::new(),
+            optional,
             env,
             output_paths_mode,
             execution_platform: None,
         };
         action.initialize_modules_upper_bounds_if_not_scanning_includes();
         action
+    }
+
+    fn exec_state(&self) -> &CppCompileExecutionState {
+        self.exec_state
+            .get_or_init(|| Box::new(CppCompileExecutionState::default()))
     }
 
     /// Without include scanning, the exact set of modules used by this compilation is unknown,
@@ -374,7 +496,8 @@ impl CppCompileAction {
             .cc_compilation_context
             .get_direct_modules(self.use_pic, separate);
         // Java: com/google/devtools/build/lib/rules/cpp/CppCompileAction.java:565 CppCompileAction.setTopLevelModules
-        *self.top_level_modules.get_mut() = Some(top_level_modules.clone());
+        let state = self.exec_state();
+        *state.top_level_modules.lock() = Some(top_level_modules.clone());
         if cpp_file_types::CPP_MODULE.matches_artifact(&primary_output)
             && !is_cpp20_module_compilation_action(&self.action_name)
         {
@@ -383,7 +506,7 @@ impl CppCompileAction {
                     .get_transitive_modules(self.use_pic),
             );
             b.add_transitive(&top_level_modules);
-            *self.discovered_modules.get_mut() = Some(b.build());
+            *state.discovered_modules.lock() = Some(b.build());
         }
     }
 
@@ -420,16 +543,18 @@ impl CppCompileAction {
 
     // Java: com/google/devtools/build/lib/rules/cpp/CppCompileAction.java:798 CppCompileAction.getGrepIncludes
     pub fn get_grep_includes(&self) -> Option<&Artifact> {
-        self.grep_includes.as_ref()
+        self.optional
+            .as_deref()
+            .and_then(|o| o.grep_includes.as_ref())
     }
 
     /// Set by `discoverInputs` or, when include scanning is disabled, in the constructor.
     /// Returns an empty `NestedSet`, if this is not a compile action producing a C++ module.
     // Java: com/google/devtools/build/lib/rules/cpp/CppCompileAction.java:807 CppCompileAction.getDiscoveredModules
     pub fn get_discovered_modules(&self) -> NestedSet<Artifact> {
-        self.discovered_modules
-            .lock()
-            .clone()
+        self.exec_state
+            .get()
+            .and_then(|s| s.discovered_modules.lock().clone())
             .unwrap_or_else(|| NestedSetBuilder::empty_set(Order::STABLE_ORDER))
     }
 
@@ -456,7 +581,9 @@ impl CppCompileAction {
     }
 
     pub fn get_additional_include_scanning_roots(&self) -> &[Artifact] {
-        &self.additional_include_scanning_roots
+        self.optional
+            .as_deref()
+            .map_or(&[], |o| &o.additional_include_scanning_roots)
     }
 
     pub fn needs_include_validation(&self) -> bool {
@@ -464,15 +591,25 @@ impl CppCompileAction {
     }
 
     pub fn get_module_files(&self) -> Option<&NestedSet<Artifact>> {
-        self.module_files.as_ref()
+        self.optional
+            .as_deref()
+            .and_then(|o| o.module_files.as_ref())
     }
 
     pub fn get_modmap_input_file(&self) -> Option<&Artifact> {
-        self.modmap_input_file.as_ref()
+        self.optional
+            .as_deref()
+            .and_then(|o| o.modmap_input_file.as_ref())
     }
 
     pub fn get_gcno_file(&self) -> Option<&Artifact> {
-        self.gcno_file.as_ref()
+        self.optional.as_deref().and_then(|o| o.gcno_file.as_ref())
+    }
+
+    fn param_file_path(&self) -> Option<&PathFragment> {
+        self.optional
+            .as_deref()
+            .and_then(|o| o.param_file_path.as_ref())
     }
 
     /// Returns the compiler options.
@@ -532,7 +669,8 @@ impl CppCompileAction {
 
     // Java: com/google/devtools/build/lib/rules/cpp/CppCompileAction.java:1463 CppCompileAction.getCommandLineKey
     fn get_command_line_key(&self) -> Result<&[u8], CommandLineError> {
-        if let Some(key) = self.command_line_key.get() {
+        let state = self.exec_state();
+        if let Some(key) = state.command_line_key.get() {
             return Ok(key);
         }
         // For the argv part of the cache key, ignore all compiler flags that explicitly denote
@@ -542,7 +680,7 @@ impl CppCompileAction {
         // correctness. The compile itself is fully determined by the input source files and
         // module maps.
         let key = compute_command_line_key(&self.get_compiler_options()?);
-        Ok(self.command_line_key.get_or_init(|| key))
+        Ok(state.command_line_key.get_or_init(|| key))
     }
 
     // Java: com/google/devtools/build/lib/rules/cpp/CppCompileAction.java:1669 CppCompileAction.shouldParseShowIncludes
@@ -883,7 +1021,7 @@ impl Action for CppCompileAction {
         if cpp_file_types::CPP_MODULE.matches_artifact(&self.get_primary_output())
             && !is_cpp20_module_compilation_action(&self.action_name)
         {
-            *self.discovered_modules.lock() = Some(NestedSetBuilder::wrap(
+            *self.exec_state().discovered_modules.lock() = Some(NestedSetBuilder::wrap(
                 Order::STABLE_ORDER,
                 inputs
                     .to_list()
@@ -968,7 +1106,7 @@ impl Action for CppCompileAction {
 
     // Java: com/google/devtools/build/lib/rules/cpp/CppCompileAction.java:1330 CppCompileAction.getRawProgressMessage
     fn get_raw_progress_message(&self) -> Option<String> {
-        let prefix = match self.action_name.as_str() {
+        let prefix = match self.action_name.as_ref() {
             CppActionNames::CPP_HEADER_ANALYSIS => "Header analysis for ",
             CppActionNames::CPP_MODULE_DEPS_SCANNING => "Deps scanning for ",
             _ => "Compiling ",
@@ -1096,7 +1234,7 @@ impl CommandAction for CppCompileAction {
     fn get_arguments(&self) -> Result<Vec<String>, CommandLineError> {
         let overwritten = self.get_overwritten_variables();
         self.compile_command_line
-            .get_arguments(self.param_file_path.as_ref(), Some(&*overwritten), &CC_NOOP)
+            .get_arguments(self.param_file_path(), Some(&*overwritten), &CC_NOOP)
             .map_err(cc_error)
     }
 }
@@ -1616,16 +1754,18 @@ impl CppCompileAction {
     /// execution.
     // Java: com/google/devtools/build/lib/rules/cpp/CppCompileAction.java:529 CppCompileAction.getAdditionalInputs
     pub fn get_additional_inputs(&self) -> NestedSet<Artifact> {
-        self.additional_inputs
-            .lock()
-            .clone()
+        self.exec_state
+            .get()
+            .and_then(|s| s.additional_inputs.lock().clone())
             .unwrap_or_else(|| panic!("NullPointerException: additionalInputs"))
     }
 
     /// Clears the discovered `additionalInputs`.
     // Java: com/google/devtools/build/lib/rules/cpp/CppCompileAction.java:534 CppCompileAction.clearAdditionalInputs
     fn clear_additional_inputs(&self) {
-        *self.additional_inputs.lock() = None;
+        if let Some(s) = self.exec_state.get() {
+            *s.additional_inputs.lock() = None;
+        }
     }
 
     /// Make sure to clear the additional inputs potentially left over from an old build (in case
@@ -1637,7 +1777,9 @@ impl CppCompileAction {
 
     // Java: com/google/devtools/build/lib/rules/cpp/CppCompileAction.java:569 CppCompileAction.getTopLevelModules
     fn get_top_level_modules(&self) -> Option<NestedSet<Artifact>> {
-        self.top_level_modules.lock().clone()
+        self.exec_state
+            .get()
+            .and_then(|s| s.top_level_modules.lock().clone())
     }
 
     // Java: com/google/devtools/build/lib/rules/cpp/CppCompileAction.java:484 CppCompileAction.enabledCppCompileResourcesEstimation
@@ -1853,7 +1995,7 @@ impl CppCompileAction {
                 .get_header_module_srcs(is_separate);
         }
         let mut builder = vec![self.source_file.clone()];
-        builder.extend(self.additional_include_scanning_roots.iter().cloned());
+        builder.extend(self.get_additional_include_scanning_roots().iter().cloned());
         builder
     }
 
@@ -1930,7 +2072,7 @@ impl CppCompileAction {
             return Ok(None);
         };
         // Update state used when forming the command line.
-        *self.top_level_modules.lock() = Some(required_modules.top_level);
+        *self.exec_state().top_level_modules.lock() = Some(required_modules.top_level);
 
         // Note that we do not update discoveredModules here even though it would allow to avoid
         // waste by sharing work with action execution (see discoverInputs).
@@ -1947,7 +2089,7 @@ impl CppCompileAction {
     ) -> Result<Vec<String>, cc::CommandLineExpansionException> {
         let overwritten = self.get_overwritten_variables();
         self.compile_command_line.get_arguments(
-            self.param_file_path.as_ref(),
+            self.param_file_path(),
             Some(&*overwritten),
             path_mapper,
         )
@@ -2266,7 +2408,7 @@ impl CppCompileAction {
             return Ok(Vec::new());
         }
         // Module dependency scanning only needs source and header files.
-        if self.action_name == CppActionNames::CPP_MODULE_DEPS_SCANNING {
+        if self.action_name.as_ref() == CppActionNames::CPP_MODULE_DEPS_SCANNING {
             return Ok(Vec::new());
         }
         if !is_cpp20_module_compilation_action(&self.action_name)
@@ -2275,8 +2417,7 @@ impl CppCompileAction {
             return Ok(Vec::new());
         }
         let modmap_input_file = self
-            .modmap_input_file
-            .as_ref()
+            .get_modmap_input_file()
             .unwrap_or_else(|| panic!("NullPointerException: modmapInputFile"));
         // Latin-1: the file paths as internal strings.
         let used_module_paths: HashSet<String> = match read_lines_as_latin1(&get_input_path(
@@ -2309,8 +2450,7 @@ impl CppCompileAction {
         // All module files referenced in the modmap input file are expected to be known modules.
         // We delegate error reporting to the compiler by silently skipping over unknown files.
         let module_files = self
-            .module_files
-            .as_ref()
+            .get_module_files()
             .unwrap_or_else(|| panic!("NullPointerException: moduleFiles"));
         Ok(module_files
             .to_list()
@@ -2340,7 +2480,11 @@ impl CppCompileAction {
         if self.discovers_inputs() {
             inputs_builder.add_transitive(&to_action_input_set(&self.get_additional_inputs()));
         }
-        if let Some(param_file_action_input) = self.param_file_action_input.lock().clone() {
+        if let Some(param_file_action_input) = self
+            .exec_state
+            .get()
+            .and_then(|s| s.param_file_action_input.lock().clone())
+        {
             inputs_builder.add(ActionInputRef::new(param_file_action_input));
         }
         let inputs = inputs_builder.build();
@@ -2379,7 +2523,7 @@ impl CppCompileAction {
         // Without a .gcno file all outputs must be created. In coverage mode, the .gcno file is
         // not produced for an empty translation unit, but the spawn should still succeed.
         let mandatory_outputs: Option<HashSet<ActionInputRef>> =
-            self.gcno_file.as_ref().map(|gcno_file| {
+            self.get_gcno_file().map(|gcno_file| {
                 outputs
                     .iter()
                     .filter(|output| *output != gcno_file)
@@ -2519,7 +2663,7 @@ impl CppCompileAction {
         &self,
         action_execution_context: &dyn ActionExecutionContext,
     ) -> Result<(), ActionExecutionException> {
-        let Some(gcno_file) = &self.gcno_file else {
+        let Some(gcno_file) = self.get_gcno_file() else {
             return Ok(());
         };
         if !cpp_file_types::COVERAGE_NOTES.matches_artifact(gcno_file) {
@@ -2583,7 +2727,8 @@ impl ExecutableAction for CppCompileAction {
                 || is_cpp20_module_compilation_action(&self.action_name)
         );
 
-        let additional_inputs_unset = self.additional_inputs.lock().is_none();
+        let state = self.exec_state();
+        let additional_inputs_unset = state.additional_inputs.lock().is_none();
         if additional_inputs_unset {
             let options = match self
                 .compile_command_line
@@ -2594,7 +2739,7 @@ impl ExecutableAction for CppCompileAction {
             };
             // commandLineKey = computeCommandLineKey(options);
             // PORT: the key is kept in a OnceLock; Java recomputes the same value here.
-            let _ = self
+            let _ = state
                 .command_line_key
                 .get_or_init(|| compute_command_line_key(&options));
             let system_include_dirs = self.get_system_include_dirs_from(&options);
@@ -2614,8 +2759,8 @@ impl ExecutableAction for CppCompileAction {
                     .add_transitive(&self.additional_prunable_headers)
                     .add_all(used_cpp20_modules.iter().cloned());
                 let additional_inputs = builder.build();
-                *self.used_cpp20_modules.lock() = Some(used_cpp20_modules);
-                *self.additional_inputs.lock() = Some(additional_inputs.clone());
+                *state.used_cpp20_modules.lock() = Some(used_cpp20_modules);
+                *state.additional_inputs.lock() = Some(additional_inputs.clone());
                 if self.needs_include_validation {
                     self.verify_action_include_paths(&system_include_dirs, sibling_layout)?;
                 }
@@ -2652,11 +2797,11 @@ impl ExecutableAction for CppCompileAction {
             else {
                 return Ok(None);
             };
-            *self.additional_inputs.lock() = Some(additional_inputs.clone());
-            *self.used_modules.lock() = self.find_used_modules(&additional_inputs);
+            *state.additional_inputs.lock() = Some(additional_inputs.clone());
+            *state.used_modules.lock() = self.find_used_modules(&additional_inputs);
         }
 
-        let used_modules = self.used_modules.lock().clone();
+        let used_modules = state.used_modules.lock().clone();
         let Some(used_modules) = used_modules else {
             // There are two paths in which this can be reached:
             // 1. This is not a modular compilation or one without include scanning. In either
@@ -2664,7 +2809,7 @@ impl ExecutableAction for CppCompileAction {
             // 2. This function has completed on a previous execution, adding all used modules to
             //    additionalInputs and resetting usedModules to null below.
             // In either case, there is nothing more to do here.
-            return Ok(self.additional_inputs.lock().clone());
+            return Ok(state.additional_inputs.lock().clone());
         };
 
         let Some(required_modules) = self
@@ -2673,9 +2818,9 @@ impl ExecutableAction for CppCompileAction {
         else {
             return Ok(None);
         };
-        *self.top_level_modules.lock() = Some(required_modules.top_level.clone());
+        *state.top_level_modules.lock() = Some(required_modules.top_level.clone());
         let additional_inputs = {
-            let current = self
+            let current = state
                 .additional_inputs
                 .lock()
                 .clone()
@@ -2684,13 +2829,13 @@ impl ExecutableAction for CppCompileAction {
             builder.add_transitive(&required_modules.transitively_used);
             builder.build()
         };
-        *self.additional_inputs.lock() = Some(additional_inputs.clone());
+        *state.additional_inputs.lock() = Some(additional_inputs.clone());
         if cpp_file_types::CPP_MODULE.matches_artifact(&self.get_primary_output())
             && !is_cpp20_module_compilation_action(&self.action_name)
         {
-            *self.discovered_modules.lock() = Some(required_modules.transitively_used);
+            *state.discovered_modules.lock() = Some(required_modules.transitively_used);
         }
-        *self.used_modules.lock() = None;
+        *state.used_modules.lock() = None;
         Ok(Some(additional_inputs))
     }
 
@@ -2716,22 +2861,26 @@ impl ExecutableAction for CppCompileAction {
                 .get_compiler_options(Some(&*overwritten), &path_mapper)
             {
                 Ok(compiler_options) => {
-                    *self.param_file_action_input.lock() = Some(ParamFileActionInput::new(
-                        self.param_file_path
-                            .clone()
-                            .unwrap_or_else(|| panic!("NullPointerException: paramFilePath")),
-                        compiler_options,
-                        // TODO(b/132888308): Support MSVC, which has its own method of escaping
-                        // strings.
-                        ParameterFileType::GCC_QUOTED,
-                    ));
+                    *self.exec_state().param_file_action_input.lock() =
+                        Some(ParamFileActionInput::new(
+                            self.param_file_path()
+                                .cloned()
+                                .unwrap_or_else(|| panic!("NullPointerException: paramFilePath")),
+                            compiler_options,
+                            // TODO(b/132888308): Support MSVC, which has its own method of escaping
+                            // strings.
+                            ParameterFileType::GCC_QUOTED,
+                        ));
                 }
                 Err(e) => return Err(self.command_generation_failure(&e.message)),
             }
         }
 
         if self.should_scan_includes {
-            let additional_inputs = self.additional_inputs.lock().clone();
+            let additional_inputs = self
+                .exec_state
+                .get()
+                .and_then(|s| s.additional_inputs.lock().clone());
             self.update_action_inputs(additional_inputs);
         }
 
@@ -2840,7 +2989,10 @@ impl ExecutableAction for CppCompileAction {
             &path_mapper,
         )?;
 
-        let used_cpp20_modules = self.used_cpp20_modules.lock().clone();
+        let used_cpp20_modules = self
+            .exec_state
+            .get()
+            .and_then(|s| s.used_cpp20_modules.lock().clone());
         if let Some(used_cpp20_modules) = used_cpp20_modules {
             let mut builder = NestedSetBuilder::<Artifact>::stable_order();
             builder

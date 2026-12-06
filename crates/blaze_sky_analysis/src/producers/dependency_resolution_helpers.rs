@@ -261,7 +261,7 @@ fn visit_rule(
 
     if let Err(ex) = attribute_map.validate_attributes() {
         return Err(Failure {
-            location: Some(rule.get_location().clone()),
+            location: Some(rule.get_location()),
             message: ex.0,
         });
     }

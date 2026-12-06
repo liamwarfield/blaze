@@ -225,7 +225,8 @@ impl NestedSetFingerprintCache {
     {
         match children {
             Children::Array(array) => {
-                if !digest_map.read_digest(array, fingerprint) {
+                let id = super::nested_set::array_identity(array);
+                if !digest_map.read_digest_by_id(id, fingerprint) {
                     let mut children_fingerprint = Fingerprint::new();
                     for child in array.iter() {
                         self.add_children_to_fingerprint(
@@ -235,8 +236,9 @@ impl NestedSetFingerprintCache {
                             child,
                         )?;
                     }
-                    digest_map.insert_and_read_digest(
-                        array,
+                    digest_map.insert_and_read_digest_by_id(
+                        id,
+                        array.clone(),
                         &mut children_fingerprint,
                         fingerprint,
                     );

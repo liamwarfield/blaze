@@ -184,12 +184,7 @@ impl<'a> AggregatingAttributeMapper<'a> {
         if type_.get_label_class() == LabelClass::None {
             // The only way for LabelClass.NONE to contain labels is in select keys.
             if include_select_keys && attr.is_configurable() {
-                let selector_list = rule
-                    .attribute_container()
-                    .with_attr_if_stored(i, |raw_val| match raw_val {
-                        Some(AttrValue::SelectorList(selector_list)) => Some(selector_list.clone()),
-                        _ => None,
-                    });
+                let selector_list = rule.attribute_container().get_selector_list_if_stored(i);
                 if let Some(selector_list) = selector_list {
                     Self::visit_labels_in_select(
                         &selector_list,

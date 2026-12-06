@@ -1,8 +1,13 @@
 //! Port of `NestedSet.java`.
 
+use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
 use std::collections::HashSet;
 use std::fmt;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::marker::PhantomData;
+use std::ops::Deref;
+use std::ptr::{self, NonNull};
+use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering, fence};
 use std::sync::{Arc, Weak};
 
 use blaze_util::{check_argument, check_state};
@@ -11,18 +16,135 @@ use parking_lot::Mutex;
 
 use super::{NestedSetBuilder, Order};
 
+#[repr(C)]
+struct ThinChildrenHeader {
+    refcount: AtomicUsize,
+    len: usize,
+}
+
+/// Thin-pointer reference-counted slice `[Children<E>]` (8 bytes instead of 16 bytes for
+/// `Arc<[Children<E>]>`), shrinking `Children<Artifact>` from 24 bytes to 16 bytes.
+pub(crate) struct ThinChildren<E> {
+    ptr: NonNull<ThinChildrenHeader>,
+    _marker: PhantomData<[Children<E>]>,
+}
+
+// SAFETY: Immutable once constructed; mirrors `Arc<[Children<E>]>`.
+unsafe impl<E: Send + Sync> Send for ThinChildren<E> {}
+unsafe impl<E: Send + Sync> Sync for ThinChildren<E> {}
+
+impl<E> ThinChildren<E> {
+    fn layout_for(len: usize) -> (Layout, usize) {
+        let header = Layout::new::<ThinChildrenHeader>();
+        let elems = Layout::array::<Children<E>>(len).expect("NestedSet array layout overflow");
+        let (layout, offset) = header
+            .extend(elems)
+            .expect("NestedSet array layout overflow");
+        (layout.pad_to_align(), offset)
+    }
+
+    fn from_vec(vec: Vec<Children<E>>) -> Self {
+        let len = vec.len();
+        let (layout, offset) = Self::layout_for(len);
+        // SAFETY: layout size >= size_of::<ThinChildrenHeader>() > 0.
+        let raw = unsafe { alloc(layout) };
+        if raw.is_null() {
+            handle_alloc_error(layout);
+        }
+        let header_ptr = raw as *mut ThinChildrenHeader;
+        unsafe {
+            ptr::write(
+                header_ptr,
+                ThinChildrenHeader {
+                    refcount: AtomicUsize::new(1),
+                    len,
+                },
+            );
+            let elem_ptr = raw.add(offset) as *mut Children<E>;
+            let mut vec = std::mem::ManuallyDrop::new(vec);
+            ptr::copy_nonoverlapping(vec.as_ptr(), elem_ptr, len);
+            // Free only the Vec's backing buffer without running element destructors (ownership
+            // moved into the thin allocation).
+            let cap = vec.capacity();
+            if cap > 0 {
+                drop(Vec::from_raw_parts(vec.as_mut_ptr(), 0, cap));
+            }
+            ThinChildren {
+                ptr: NonNull::new_unchecked(header_ptr),
+                _marker: PhantomData,
+            }
+        }
+    }
+
+    fn ptr_eq(&self, other: &Self) -> bool {
+        self.ptr == other.ptr
+    }
+
+    fn identity(&self) -> usize {
+        self.ptr.as_ptr() as usize
+    }
+}
+
+impl<E> Clone for ThinChildren<E> {
+    fn clone(&self) -> Self {
+        let prev = unsafe { self.ptr.as_ref() }
+            .refcount
+            .fetch_add(1, Ordering::Relaxed);
+        if prev > (isize::MAX as usize) {
+            std::process::abort();
+        }
+        ThinChildren {
+            ptr: self.ptr,
+            _marker: PhantomData,
+        }
+    }
+}
+
+impl<E> Deref for ThinChildren<E> {
+    type Target = [Children<E>];
+
+    fn deref(&self) -> &[Children<E>] {
+        unsafe {
+            let len = self.ptr.as_ref().len;
+            let (_, offset) = Self::layout_for(len);
+            let elem_ptr = (self.ptr.as_ptr() as *const u8).add(offset) as *const Children<E>;
+            std::slice::from_raw_parts(elem_ptr, len)
+        }
+    }
+}
+
+impl<E> Drop for ThinChildren<E> {
+    fn drop(&mut self) {
+        if unsafe { self.ptr.as_ref() }
+            .refcount
+            .fetch_sub(1, Ordering::Release)
+            != 1
+        {
+            return;
+        }
+        fence(Ordering::Acquire);
+        unsafe {
+            let len = self.ptr.as_ref().len;
+            let (layout, offset) = Self::layout_for(len);
+            let elem_ptr = (self.ptr.as_ptr() as *mut u8).add(offset) as *mut Children<E>;
+            ptr::drop_in_place(ptr::slice_from_raw_parts_mut(elem_ptr, len));
+            dealloc(self.ptr.as_ptr() as *mut u8, layout);
+        }
+    }
+}
+
 /// The physical representation of a NestedSet graph node (Java: the `Object children` field).
 ///
 /// Java stores either `EMPTY_CHILDREN` (the shared empty `Object[]`), a single element, or an
 /// `Object[]` whose entries are elements or nested `Object[]`s. Array identity (`==`) is
-/// significant; here it is the identity of the `Arc` allocation.
+/// significant; here it is the identity of the `ThinChildren` allocation.
 pub(crate) enum Children<E> {
     /// Java: `NestedSet.EMPTY_CHILDREN`. Only ever the top-level children of an empty set.
     Empty,
     /// A single element (a leaf of the graph).
     Leaf(E),
     /// Java: `Object[]` (a non-leaf node).
-    Array(Arc<[Children<E>]>),
+    Array(ThinChildren<E>),
 }
 
 impl<E: Clone> Clone for Children<E> {
@@ -30,13 +152,13 @@ impl<E: Clone> Clone for Children<E> {
         match self {
             Children::Empty => Children::Empty,
             Children::Leaf(e) => Children::Leaf(e.clone()),
-            Children::Array(a) => Children::Array(Arc::clone(a)),
+            Children::Array(a) => Children::Array(ThinChildren::clone(a)),
         }
     }
 }
 
-pub(crate) fn array_identity<E>(a: &Arc<[Children<E>]>) -> usize {
-    Arc::as_ptr(a) as *const () as usize
+pub(crate) fn array_identity<E>(a: &ThinChildren<E>) -> usize {
+    a.identity()
 }
 
 /// Java `Object.equals` on a children value: elements by `equals`, arrays by identity, and the
@@ -46,7 +168,7 @@ impl<E: PartialEq> PartialEq for Children<E> {
         match (self, other) {
             (Children::Empty, Children::Empty) => true,
             (Children::Leaf(a), Children::Leaf(b)) => a == b,
-            (Children::Array(a), Children::Array(b)) => Arc::ptr_eq(a, b),
+            (Children::Array(a), Children::Array(b)) => a.ptr_eq(b),
             _ => false,
         }
     }
@@ -81,6 +203,10 @@ struct NestedSetInner<E> {
     /// overapproximate the true depth.
     depth_and_order: i32,
 
+    /// True iff this set has transitive members (a non-leaf array child), i.e. caching `toList`
+    /// is worthwhile and `memoized_flatten_and_get_size` must flatten.
+    has_transitive: bool,
+
     /// Contains the "direct" elements and "transitive" nested sets.
     ///
     /// Direct elements are never arrays. Transitive elements may be arrays, but singletons are
@@ -92,17 +218,51 @@ struct NestedSetInner<E> {
     /// All empty sets have the value `EMPTY_CHILDREN` ([`Children::Empty`]).
     children: Children<E>,
 
-    /// Cached representation of `toList`.
-    ///
-    /// For instances with no transitive members, this is always `None` - caching is not
-    /// worthwhile, since no traversal is needed. For instances with transitive members, this is
-    /// initialized to an empty weak reference (`EMPTY_WEAK_REF`) and replaced with a populated
-    /// one when a traversal is performed.
+    /// Lazily allocated cache for `toList` when `has_transitive` is true; null until first
+    /// flattened, saving 8 bytes inline and avoiding a mutex slot on unflattened sets.
     // PORT: Java caches the un-reversed expansion in a WeakReference and reverses LINK_ORDER
     // lists on each call; this port caches the final (already reversed) list, which is not
     // observable. A Rust `Weak` drops the list as soon as the last caller drops it (Java keeps it
     // until the next GC), so cache hits are rarer; contents are identical.
-    cached: Option<Mutex<Weak<Vec<E>>>>,
+    cached: AtomicPtr<Mutex<Weak<Vec<E>>>>,
+}
+
+impl<E> Drop for NestedSetInner<E> {
+    fn drop(&mut self) {
+        let ptr = *self.cached.get_mut();
+        if !ptr.is_null() {
+            // SAFETY: `ptr` was created with `Box::into_raw` in `get_or_init_cache`.
+            unsafe {
+                drop(Box::from_raw(ptr));
+            }
+        }
+    }
+}
+
+impl<E> NestedSetInner<E> {
+    fn get_or_init_cache(&self) -> &Mutex<Weak<Vec<E>>> {
+        let ptr = self.cached.load(Ordering::Acquire);
+        if !ptr.is_null() {
+            // SAFETY: non-null pointers stored in `self.cached` live until `self` is dropped.
+            return unsafe { &*ptr };
+        }
+        let fresh = Box::into_raw(Box::new(Mutex::new(Weak::new())));
+        match self.cached.compare_exchange(
+            ptr::null_mut(),
+            fresh,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => unsafe { &*fresh },
+            Err(existing) => {
+                // SAFETY: another thread won the race; free our unused allocation.
+                unsafe {
+                    drop(Box::from_raw(fresh));
+                    &*existing
+                }
+            }
+        }
+    }
 }
 
 /// A NestedSet is an immutable ordered set of element values of type `E`.
@@ -199,19 +359,18 @@ impl<E> NestedSet<E> {
     // Java: com/google/devtools/build/lib/collect/nestedset/NestedSet.java:168 NestedSet.<init>
     pub(crate) fn with_children(order: Order, depth: i32, children: Children<E>) -> Self {
         let depth_and_order = (depth << 2) | order.ordinal();
-        // expandWithCaching() assumes that cached == null means there are no transitive members.
+        // expandWithCaching() assumes that !has_transitive means there are no transitive members.
         // We could use depth, but that's an approximation in some cases, so avoid relying on it.
-        let cached = match &children {
-            Children::Array(array) if Self::has_transitive_member(array) => {
-                Some(Mutex::new(Weak::new()))
-            }
-            _ => None,
+        let has_transitive = match &children {
+            Children::Array(array) => Self::has_transitive_member(array),
+            _ => false,
         };
         NestedSet {
             inner: Arc::new(NestedSetInner {
                 depth_and_order,
+                has_transitive,
                 children,
-                cached,
+                cached: AtomicPtr::new(ptr::null_mut()),
             }),
         }
     }
@@ -226,7 +385,7 @@ impl<E> NestedSet<E> {
     // W4-analysis: needed to convert NestedSets to Starlark depsets with the same structure.
     pub fn node_id(&self) -> usize {
         match &self.inner.children {
-            Children::Array(array) => Arc::as_ptr(array) as *const () as usize,
+            Children::Array(array) => array.identity(),
             _ => Arc::as_ptr(&self.inner) as *const () as usize,
         }
     }
@@ -265,8 +424,10 @@ impl<E> NestedSet<E> {
     /// NestedSet is expected.
     // Java: com/google/devtools/build/lib/collect/nestedset/NestedSet.java:288 NestedSet.clearCachedListRepresentation
     pub fn clear_cached_list_representation(&self) {
-        if let Some(cached) = &self.inner.cached {
-            *cached.lock() = Weak::new();
+        let ptr = self.inner.cached.load(Ordering::Acquire);
+        if !ptr.is_null() {
+            // SAFETY: non-null pointers stored in `self.inner.cached` live until `self.inner` drops.
+            *unsafe { &*ptr }.lock() = Weak::new();
         }
     }
 
@@ -404,7 +565,7 @@ impl<E: Clone + Eq + Hash> NestedSet<E> {
                             if a.len() < 2 {
                                 panic!("AssertionError: {}", a.len());
                             }
-                            children.push(Children::Array(Arc::clone(a)));
+                            children.push(Children::Array(ThinChildren::clone(a)));
                             shallow = false;
                         }
                         Children::Empty => {
@@ -440,19 +601,15 @@ impl<E: Clone + Eq + Hash> NestedSet<E> {
             approx_depth -= 1;
             children.pop().unwrap()
         } else {
-            Children::Array(Arc::from(children))
+            Children::Array(ThinChildren::from_vec(children))
         };
         let depth_and_order = (approx_depth << 2) | order.ordinal();
-        let cached = if shallow {
-            None
-        } else {
-            Some(Mutex::new(Weak::new()))
-        };
         NestedSet {
             inner: Arc::new(NestedSetInner {
                 depth_and_order,
+                has_transitive: !shallow,
                 children: final_children,
-                cached,
+                cached: AtomicPtr::new(ptr::null_mut()),
             }),
         }
     }
@@ -498,7 +655,7 @@ impl<E: Clone + Eq + Hash> NestedSet<E> {
     /// Returns the size of the nested set.
     // Java: com/google/devtools/build/lib/collect/nestedset/NestedSet.java:513 NestedSet.memoizedFlattenAndGetSize
     pub fn memoized_flatten_and_get_size(&self) -> i32 {
-        if self.inner.cached.is_none() {
+        if !self.inner.has_transitive {
             return match &self.inner.children {
                 Children::Array(array) => array.len() as i32,
                 // Java: EMPTY_CHILDREN is an Object[] of length 0.
@@ -566,8 +723,8 @@ impl<E: Clone + Eq + Hash> NestedSet<E> {
     }
 
     // Java: com/google/devtools/build/lib/collect/nestedset/NestedSet.java:582 NestedSet.expandWithCaching
-    fn expand_with_caching(&self, children: &Arc<[Children<E>]>) -> Arc<Vec<E>> {
-        let Some(cached) = &self.inner.cached else {
+    fn expand_with_caching(&self, children: &ThinChildren<E>) -> Arc<Vec<E>> {
+        if !self.inner.has_transitive {
             // Java: ImmutableList.copyOf(new ArraySharingCollection<>(children)). Without
             // transitive members every child is an element.
             let mut list: Vec<E> = children
@@ -581,9 +738,10 @@ impl<E: Clone + Eq + Hash> NestedSet<E> {
                 list.reverse();
             }
             return Arc::new(list);
-        };
+        }
 
         // Java: synchronized (this), with the field read again under the lock.
+        let cached = self.inner.get_or_init_cache();
         let mut guard = cached.lock();
         if let Some(result) = guard.upgrade() {
             return result;
@@ -599,7 +757,7 @@ impl<E: Clone + Eq + Hash> NestedSet<E> {
 
     /// Implementation of `to_list` for sets with > 1 element.
     // Java: com/google/devtools/build/lib/collect/nestedset/NestedSet.java:606 NestedSet.expand
-    fn expand(children: &Arc<[Children<E>]>) -> Vec<E> {
+    fn expand(children: &ThinChildren<E>) -> Vec<E> {
         let mut out: Vec<E> = Vec::with_capacity(128);
         let mut members: HashSet<&E> = HashSet::with_capacity(128);
         let mut sets: HashSet<usize> = HashSet::with_capacity(128);
@@ -617,7 +775,7 @@ impl<E: Clone + Eq + Hash> NestedSet<E> {
         sets: &mut HashSet<usize>,
         members: &mut HashSet<&'a E>,
         out: &mut Vec<E>,
-        children: &'a Arc<[Children<E>]>,
+        children: &'a ThinChildren<E>,
     ) {
         let mut stack: Vec<(&'a [Children<E>], usize)> = vec![(&children[..], 0)];
         while let Some(top) = stack.last_mut() {
@@ -662,7 +820,7 @@ impl<E: Clone + Eq + Hash> NestedSet<E> {
         }
         let pieces: Vec<Children<E>> = succs
             .chunks(max_degree)
-            .map(|piece| Children::Array(Arc::from(piece.to_vec())))
+            .map(|piece| Children::Array(ThinChildren::from_vec(piece.to_vec())))
             .collect();
         let depth = self.get_approx_depth() + 1; // may be an overapproximation
 
@@ -672,8 +830,12 @@ impl<E: Clone + Eq + Hash> NestedSet<E> {
         // Recursively split pieces. (The recursion affects only the root; it
         // does not traverse into successors.) In practice, maxDegree is large
         // enough that the recursion rarely does any work.
-        NestedSet::with_children(self.get_order(), depth, Children::Array(Arc::from(pieces)))
-            .split_if_exceeds_maximum_size(max_degree as i32)
+        NestedSet::with_children(
+            self.get_order(),
+            depth,
+            Children::Array(ThinChildren::from_vec(pieces)),
+        )
+        .split_if_exceeds_maximum_size(max_degree as i32)
     }
 
     /// Returns the list of this node's successors that are themselves non-leaf nodes.

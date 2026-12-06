@@ -86,7 +86,12 @@ fn case(lazy: bool, build_language_options: &[&str]) -> PackageLoadingTestCase {
 /// The rule names of `pkg` (what `//pkg:all` names), sorted as `query --output=label` prints them.
 fn rule_names(t: &PackageLoadingTestCase, pkg: &str) -> Vec<String> {
     let loaded = t.get_package_without_errors(pkg);
-    let mut names: Vec<String> = loaded.package.get_targets().keys().cloned().collect();
+    let mut names: Vec<String> = loaded
+        .package
+        .get_targets()
+        .keys()
+        .map(str::to_owned)
+        .collect();
     names.retain(|n| loaded.package.get_rule(n).is_some());
     names.sort();
     names

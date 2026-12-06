@@ -340,7 +340,7 @@ fn create_aspects_keys(
             rule_target.get_label(),
             rule_target.get_rule_class_object(),
             &rule_target.get_only_tags_attribute(),
-            rule_target.get_location(),
+            &rule_target.get_location(),
             env.listener(),
         ),
         None => compute_aspect_collection_no_aspects_filtering(

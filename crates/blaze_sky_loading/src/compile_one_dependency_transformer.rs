@@ -295,7 +295,7 @@ pub fn has_parse_headers_heuristic(rule: &Rule) -> bool {
 fn get_ordered_rule_list(pkg: &Package) -> Vec<&Arc<Rule>> {
     let mut ordered_list: Vec<&Arc<Rule>> = pkg.get_rules().collect();
     // Collections.sort is stable; Location.compareTo orders by file, then line, then column.
-    ordered_list.sort_by(|a, b| a.get_location().cmp(b.get_location()));
+    ordered_list.sort_by(|a, b| a.get_location().cmp(&b.get_location()));
     ordered_list
 }
 

@@ -63,6 +63,15 @@ fn native_set_memo() -> Arc<NativeSetMemo> {
     blaze_util::build_arena::slot::<NativeSetMemo>()
 }
 
+/// Drops all memoized `NestedSet -> Depset` entries for the current command (e.g. once analysis
+/// finishes and before conflict checking allocates its action graph).
+pub fn clear_native_set_memo() {
+    let memo = native_set_memo();
+    let mut map = memo.0.lock();
+    map.clear();
+    map.shrink_to_fit();
+}
+
 /// `Depset.getSet`: the `NestedSet` of depset `v` (which must be the value `d` was unpacked
 /// from), converting elements with `f`. See the module comment for the identity it keeps.
 // Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:207 Depset.getSet
@@ -91,46 +100,78 @@ where
 {
     let memo = native_set_memo();
     let mut memo = memo.0.lock();
-    convert_node(set, elem_type, convert, &mut memo)
+    let root_key = (TypeId::of::<E>(), set.node_id());
+    if let Some(entry) = memo.get(&root_key) {
+        return entry.depset.clone();
+    }
+    // Allocate all newly-converted nodes of this sub-DAG onto a single shared `FrozenHeap`
+    // instead of creating a fresh `FrozenHeap` per recursive DAG node.
+    let heap = FrozenHeap::new();
+    let mut pending: Vec<((TypeId, usize), NestedSet<E>, FrozenValue)> = Vec::new();
+    let mut local: HashMap<(TypeId, usize), FrozenValue> = HashMap::new();
+    let root_fv = convert_node(
+        set,
+        elem_type,
+        convert,
+        &heap,
+        &memo,
+        &mut local,
+        &mut pending,
+    );
+    let heap_ref = heap.into_ref();
+    for (k, s, fv) in pending {
+        // SAFETY: `fv` was allocated on `heap`, which became `heap_ref`.
+        let owned = unsafe { OwnedFrozenValue::new(heap_ref.clone(), fv) };
+        memo.insert(
+            k,
+            MemoEntry {
+                _keep_alive: Box::new(s),
+                depset: owned,
+            },
+        );
+    }
+    // SAFETY: `root_fv` was allocated on `heap` (since `root_key` was not in `memo`).
+    unsafe { OwnedFrozenValue::new(heap_ref, root_fv) }
 }
 
 fn convert_node<E>(
     set: &NestedSet<E>,
     elem_type: &'static str,
     convert: &dyn Fn(&E, &FrozenHeap) -> FrozenValue,
-    memo: &mut HashMap<(TypeId, usize), MemoEntry>,
-) -> OwnedFrozenValue
+    heap: &FrozenHeap,
+    memo: &HashMap<(TypeId, usize), MemoEntry>,
+    local: &mut HashMap<(TypeId, usize), FrozenValue>,
+    pending: &mut Vec<((TypeId, usize), NestedSet<E>, FrozenValue)>,
+) -> FrozenValue
 where
     E: Clone + Eq + Hash + Send + Sync + 'static,
 {
     let key = (TypeId::of::<E>(), set.node_id());
+    if let Some(&fv) = local.get(&key) {
+        return fv;
+    }
     if let Some(entry) = memo.get(&key) {
-        return entry.depset.clone();
+        heap.add_reference(entry.depset.owner());
+        // SAFETY: `entry.depset`'s heap is now referenced by `heap`.
+        return unsafe { entry.depset.unchecked_frozen_value() };
     }
     let order: Order = set.get_order();
-    let heap = FrozenHeap::new();
     let (elem, children) = match set.children() {
         NestedSetChildren::Empty => (None, DepsetChildren::Empty),
-        NestedSetChildren::Leaf(e) => (Some(elem_type), DepsetChildren::Leaf(convert(&e, &heap))),
+        NestedSetChildren::Leaf(e) => (Some(elem_type), DepsetChildren::Leaf(convert(&e, heap))),
         NestedSetChildren::Array(entries) => {
             let mut out = Vec::with_capacity(entries.len());
             for entry in entries {
                 match entry {
-                    NestedSetChild::Leaf(e) => out.push(DepsetChild::Leaf(convert(&e, &heap))),
+                    NestedSetChild::Leaf(e) => out.push(DepsetChild::Leaf(convert(&e, heap))),
                     NestedSetChild::Set(sub) => {
-                        let sub_depset = convert_node(&sub, elem_type, convert, memo);
-                        heap.add_reference(sub_depset.owner());
-                        // SAFETY: `sub_depset`'s heap is referenced by `heap`.
-                        out.push(DepsetChild::Array(unsafe {
-                            sub_depset.unchecked_frozen_value()
-                        }));
+                        let sub_fv =
+                            convert_node(&sub, elem_type, convert, heap, memo, local, pending);
+                        out.push(DepsetChild::Array(sub_fv));
                     }
                 }
             }
-            (
-                Some(elem_type),
-                DepsetChildren::Array(out.into_boxed_slice()),
-            )
+            (Some(elem_type), DepsetChildren::from_array(out))
         }
     };
     // Java: this depset wraps `set`; `getSet` gives `set` back.
@@ -142,17 +183,9 @@ where
         set.clone(),
     );
     let value: FrozenValue = heap.alloc(depset);
-    let heap_ref = heap.into_ref();
-    // SAFETY: `value` was allocated on `heap_ref`.
-    let owned = unsafe { OwnedFrozenValue::new(heap_ref, value) };
-    memo.insert(
-        key,
-        MemoEntry {
-            _keep_alive: Box::new(set.clone()),
-            depset: owned.clone(),
-        },
-    );
-    owned
+    local.insert(key, value);
+    pending.push((key, set.clone(), value));
+    value
 }
 
 /// `Depset.of(Artifact.class, set)`: a depset of `File`s.
@@ -267,25 +300,19 @@ mod tests {
             Order::STABLE_ORDER,
             Some("string"),
             2,
-            DepsetChildren::Array(
-                vec![
-                    DepsetChild::Leaf(heap.alloc("x")),
-                    DepsetChild::Leaf(heap.alloc("y")),
-                ]
-                .into_boxed_slice(),
-            ),
+            DepsetChildren::from_array(vec![
+                DepsetChild::Leaf(heap.alloc("x")),
+                DepsetChild::Leaf(heap.alloc("y")),
+            ]),
         ));
         let upper: FrozenValue = heap.alloc(FrozenDepset::new_frozen(
             Order::STABLE_ORDER,
             Some("string"),
             3,
-            DepsetChildren::Array(
-                vec![
-                    DepsetChild::Leaf(heap.alloc("z")),
-                    DepsetChild::Array(lower),
-                ]
-                .into_boxed_slice(),
-            ),
+            DepsetChildren::from_array(vec![
+                DepsetChild::Leaf(heap.alloc("z")),
+                DepsetChild::Array(lower),
+            ]),
         ));
         let heap_ref = heap.into_ref();
         // SAFETY: `upper` was allocated on `heap_ref`.

@@ -1,20 +1,163 @@
 //! Port of `packages/CallStack.java`: compact, interned call stacks of rule and macro
 //! instantiations.
 
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::{Arc, LazyLock};
 
 use blaze_starlark::Location;
 use blaze_starlark::error::StackEntry;
+use parking_lot::RwLock;
 
 use crate::target::Rule;
+
+fn intern_call_stack_str(s: &str) -> Arc<str> {
+    if s == TOP_LEVEL {
+        static TOP: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from(TOP_LEVEL));
+        return Arc::clone(&TOP);
+    }
+    if s == "<builtin>" {
+        static BUILTIN: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("<builtin>"));
+        return Arc::clone(&BUILTIN);
+    }
+    const SHARDS: usize = 32;
+    const MAX_PER_SHARD: usize = 4096;
+    static TABLE: LazyLock<[RwLock<HashSet<Arc<str>>>; SHARDS]> =
+        LazyLock::new(|| std::array::from_fn(|_| RwLock::new(HashSet::new())));
+    let mut h = DefaultHasher::new();
+    s.hash(&mut h);
+    let shard = &TABLE[(h.finish() as usize) & (SHARDS - 1)];
+    if let Some(existing) = shard.read().get(s) {
+        return Arc::clone(existing);
+    }
+    let arc: Arc<str> = Arc::from(s);
+    let mut guard = shard.write();
+    if let Some(existing) = guard.get(s) {
+        return Arc::clone(existing);
+    }
+    if guard.len() < MAX_PER_SHARD {
+        guard.insert(Arc::clone(&arc));
+    }
+    arc
+}
+
+/// Wrapper for O(1) interning of [`CallStackNode`] by `(name, file, line, col, next_ptr)`.
+/// Since `compact` and `concatenate` build stacks bottom-up, identical tails already share the
+/// same `Arc` pointer, matching Java's `CallStack.Node` weak interner.
+struct InternedNode(Arc<CallStackNode>);
+
+impl PartialEq for InternedNode {
+    fn eq(&self, other: &Self) -> bool {
+        let a = &*self.0;
+        let b = &*other.0;
+        a.line == b.line
+            && a.col == b.col
+            && a.name == b.name
+            && a.file == b.file
+            && match (&a.next, &b.next) {
+                (Some(an), Some(bn)) => Arc::ptr_eq(an, bn),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+
+impl Eq for InternedNode {}
+
+impl Hash for InternedNode {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let n = &*self.0;
+        n.name.hash(state);
+        n.file.hash(state);
+        n.line.hash(state);
+        n.col.hash(state);
+        n.next
+            .as_ref()
+            .map_or(0usize, |p| Arc::as_ptr(p) as usize)
+            .hash(state);
+    }
+}
+
+fn intern_node(
+    name: &str,
+    file: &str,
+    line: i32,
+    col: i32,
+    next: Option<Arc<CallStackNode>>,
+) -> Arc<CallStackNode> {
+    let next_ptr = next.as_ref().map_or(0usize, |p| Arc::as_ptr(p) as usize);
+    thread_local! {
+        static TL_CACHE: std::cell::RefCell<[Option<Arc<CallStackNode>>; 16]> =
+            const { std::cell::RefCell::new([const { None }; 16]) };
+    }
+    if let Some(hit) = TL_CACHE.with(|cell| {
+        let ring = cell.borrow();
+        for existing in ring.iter().flatten() {
+            if existing.line == line
+                && existing.col == col
+                && existing.name.as_ref() == name
+                && existing.file.as_ref() == file
+                && existing
+                    .next
+                    .as_ref()
+                    .map_or(0usize, |p| Arc::as_ptr(p) as usize)
+                    == next_ptr
+            {
+                return Some(Arc::clone(existing));
+            }
+        }
+        None
+    }) {
+        return hit;
+    }
+
+    const SHARDS: usize = 32;
+    const MAX_PER_SHARD: usize = 4096;
+    static TABLE: LazyLock<[RwLock<HashSet<InternedNode>>; SHARDS]> =
+        LazyLock::new(|| std::array::from_fn(|_| RwLock::new(HashSet::new())));
+    let mut h = DefaultHasher::new();
+    name.hash(&mut h);
+    file.hash(&mut h);
+    line.hash(&mut h);
+    col.hash(&mut h);
+    next_ptr.hash(&mut h);
+    let shard = &TABLE[(h.finish() as usize) & (SHARDS - 1)];
+    let candidate = InternedNode(Arc::new(CallStackNode {
+        name: intern_call_stack_str(name),
+        file: intern_call_stack_str(file),
+        line,
+        col,
+        next,
+    }));
+    let arc = if let Some(existing) = shard.read().get(&candidate) {
+        Arc::clone(&existing.0)
+    } else {
+        let mut guard = shard.write();
+        if let Some(existing) = guard.get(&candidate) {
+            Arc::clone(&existing.0)
+        } else {
+            let arc = Arc::clone(&candidate.0);
+            if guard.len() < MAX_PER_SHARD {
+                guard.insert(candidate);
+            }
+            arc
+        }
+    };
+    TL_CACHE.with(|cell| {
+        let mut ring = cell.borrow_mut();
+        ring.rotate_right(1);
+        ring[0] = Some(Arc::clone(&arc));
+    });
+    arc
+}
 
 /// One frame of a compacted call stack, linked to the next (inner) frame (Java
 /// `CallStack.Node`).
 // Java: com/google/devtools/build/lib/packages/CallStack.java:53 CallStack.Node
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CallStackNode {
-    name: String,
-    file: String,
+    name: Arc<str>,
+    file: Arc<str>,
     line: i32,
     col: i32,
     next: Option<Arc<CallStackNode>>,
@@ -30,8 +173,8 @@ impl CallStackNode {
         next: Option<Arc<CallStackNode>>,
     ) -> Self {
         CallStackNode {
-            name,
-            file,
+            name: intern_call_stack_str(&name),
+            file: intern_call_stack_str(&file),
             line,
             col,
             next,
@@ -41,7 +184,7 @@ impl CallStackNode {
     // Java: com/google/devtools/build/lib/packages/CallStack.java:84 CallStack.Node.toLocation
     pub fn to_location(&self) -> Location {
         Location {
-            file: self.file.clone(),
+            file: self.file.to_string(),
             line: self.line as usize,
             column: self.col as usize,
         }
@@ -50,9 +193,9 @@ impl CallStackNode {
     // Java: com/google/devtools/build/lib/packages/CallStack.java:88 CallStack.Node.toCallStackEntry
     pub fn to_call_stack_entry(&self) -> StackEntry {
         StackEntry {
-            name: self.name.clone(),
+            name: self.name.to_string(),
             // PORT: blaze_starlark represents Java's `Location.BUILTIN` frame location as None.
-            location: if self.to_location() == Location::builtin() {
+            location: if self.line == 0 && self.col == 0 && self.file.as_ref() == "<builtin>" {
                 None
             } else {
                 Some(self.to_location())
@@ -75,42 +218,34 @@ impl CallStackNode {
 /// The full call stack of a rule: its location frame plus its interior call stack.
 // Java: com/google/devtools/build/lib/packages/CallStack.java:47 CallStack.getFullCallStack
 pub fn get_full_call_stack(rule: &Rule) -> Option<Arc<CallStackNode>> {
-    let location = rule.get_location();
-    Some(Arc::new(CallStackNode::new(
-        TOP_LEVEL.to_owned(),
-        location.file.clone(),
-        location.line as i32,
-        location.column as i32,
-        rule.get_interior_call_stack().cloned(),
-    )))
+    rule.with_location_parts(|file, line, column| {
+        Some(intern_node(
+            TOP_LEVEL,
+            file,
+            line as i32,
+            column as i32,
+            rule.get_interior_call_stack().cloned(),
+        ))
+    })
 }
 
 /// Java `StarlarkThread.TOP_LEVEL`.
 // Java: net/starlark/java/eval/StarlarkThread.java StarlarkThread.TOP_LEVEL
 pub const TOP_LEVEL: &str = "<toplevel>";
 
-/// Java `new Node(entry.name, entry.location, next)`; a builtin frame has Java's
-/// `Location.BUILTIN` (`<builtin>`, 0, 0).
-fn node_of_entry(entry: &StackEntry, next: Option<Arc<CallStackNode>>) -> CallStackNode {
-    let location = entry.location.clone().unwrap_or_else(Location::builtin);
-    CallStackNode::new(
-        entry.name.clone(),
-        location.file,
-        location.line as i32,
-        location.column as i32,
-        next,
-    )
-}
-
 /// Compacts `stack[start..]` into a linked list of nodes (`None` for an empty suffix).
-// PORT: Java interns nodes in a weak interner (memory only); nodes are shared via Arc.
 // Java: com/google/devtools/build/lib/packages/CallStack.java:139 CallStack.compact
 pub fn compact(stack: &[StackEntry], start: usize) -> Option<Arc<CallStackNode>> {
     let mut node: Option<Arc<CallStackNode>> = None;
     let mut i = stack.len();
     while i > start {
         i -= 1;
-        node = Some(Arc::new(node_of_entry(&stack[i], node)));
+        let entry = &stack[i];
+        let (file, line, col) = match &entry.location {
+            Some(loc) => (loc.file.as_str(), loc.line as i32, loc.column as i32),
+            None => ("<builtin>", 0, 0),
+        };
+        node = Some(intern_node(&entry.name, file, line, col, node));
     }
     node
 }
@@ -130,13 +265,13 @@ pub fn concatenate(
     let mut node = inner;
     // Java iterates the deque built with addFirst: innermost outer frame first.
     for orig_outer_node in outer_reversed.into_iter().rev() {
-        node = Some(Arc::new(CallStackNode::new(
-            orig_outer_node.name.clone(),
-            orig_outer_node.file.clone(),
+        node = Some(intern_node(
+            &orig_outer_node.name,
+            &orig_outer_node.file,
             orig_outer_node.line,
             orig_outer_node.col,
             node,
-        )));
+        ));
     }
     node
 }
@@ -244,7 +379,6 @@ mod tests {
 
     // Java: src/test/java/com/google/devtools/build/lib/packages/CallStackTest.java:110 CallStackTest.sharesCommonTail
     #[test]
-    #[ignore = "needs CallStack.Node interning (Java weak interner; nodes are not interned here)"]
     fn shares_common_tail() {
         let stack1 = vec![
             entry_from_name_and_location(TOP_LEVEL, "a/BUILD", 1, 2),

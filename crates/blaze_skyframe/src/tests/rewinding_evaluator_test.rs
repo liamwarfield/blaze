@@ -440,7 +440,7 @@ fn await_b_claimed(slot: &EvSlot, b: &SkyKey, rewind_over: &AtomicBool) {
     let b_node = ev.graph.get_if_present(b).expect("b");
     await_condition("b claimed", || {
         let state = b_node.lock();
-        rewind_over.load(Ordering::SeqCst) && (state.owner.is_some() || state.outcome.is_some())
+        rewind_over.load(Ordering::SeqCst) && (state.owner().is_some() || state.has_outcome())
     });
 }
 
@@ -758,7 +758,7 @@ fn rewinding_a_node_that_is_not_done_keeps_its_outcome() {
                         await_condition("a ended undone", || {
                             ev.graph.get_if_present(&a).is_some_and(|node| {
                                 let state = node.lock();
-                                state.snapshot().is_none() && state.outcome.is_some()
+                                state.snapshot().is_none() && state.has_outcome()
                             })
                         });
                         let mut rewind_graph = Reset::new_rewind_graph_for(top.clone());

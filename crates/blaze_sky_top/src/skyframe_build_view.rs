@@ -250,6 +250,11 @@ pub fn configure_targets(
         )
         .collect();
 
+    // Release per-command depset conversion memo and trim glibc arenas before conflict checking
+    // allocates its output-artifact map.
+    blaze_analysis::rule::depsets::clear_native_set_memo();
+    blaze_util::trim_allocator();
+
     let mut inter_target_conflicts = ActionConflicts::new();
     let mut build_graph_metrics = None;
     // newKeys = ImmutableSet.<ActionLookupKey>builder().addAll(ctKeys).addAll(aspectKeys)
@@ -276,6 +281,8 @@ pub fn configure_targets(
         )?;
         let mut metrics = analysis_traversal_result.get_metrics();
         metrics.output_artifact_count = conflicts_and_stats.output_artifact_count();
+        drop(analysis_traversal_result);
+        blaze_util::trim_allocator();
         // eventBus.post(new AnalysisGraphStatsEvent(buildGraphMetrics)): posted here, before an
         // action conflict can end the analysis (its subscriber, the metrics collector, fills
         // `buildGraphMetrics` also for a build that fails on a conflict).

@@ -9,6 +9,53 @@ use blaze_vfs::{PathFragment, RootedPath};
 
 use crate::actions::file_state_value::{FileStateType, FileStateValue};
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct DifferentRealPathWithUnboundedData {
+    pub real_rooted_path: RootedPath,
+    pub real_file_state_value: FileStateValue,
+    pub logical_chain_during_resolution: Vec<RootedPath>,
+    pub path_to_unbounded_ancestor_symlink_expansion_chain: Vec<RootedPath>,
+    pub unbounded_ancestor_symlink_expansion_chain: Vec<RootedPath>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct DifferentRealPathWithStoredChainData {
+    pub real_rooted_path: RootedPath,
+    pub real_file_state_value: FileStateValue,
+    pub logical_chain_during_resolution: Vec<RootedPath>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct DifferentRealPathWithoutStoredChainData {
+    pub real_rooted_path: RootedPath,
+    pub real_file_state_value: FileStateValue,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct SymlinkWithUnboundedData {
+    pub real_rooted_path: RootedPath,
+    pub real_file_state_value: FileStateValue,
+    pub logical_chain_during_resolution: Vec<RootedPath>,
+    pub link_target: PathFragment,
+    pub path_to_unbounded_ancestor_symlink_expansion_chain: Vec<RootedPath>,
+    pub unbounded_ancestor_symlink_expansion_chain: Vec<RootedPath>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct SymlinkWithStoredChainData {
+    pub real_rooted_path: RootedPath,
+    pub real_file_state_value: FileStateValue,
+    pub logical_chain_during_resolution: Vec<RootedPath>,
+    pub link_target: PathFragment,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct SymlinkWithoutStoredChainData {
+    pub real_rooted_path: RootedPath,
+    pub real_file_state_value: FileStateValue,
+    pub link_target: PathFragment,
+}
+
 /// A value that corresponds to a file (or directory or symlink or non-existent file), fully
 /// accounting for symlinks (e.g. proper dependencies on ancestor symlinks so as to be incrementally
 /// correct). Anything in Skyframe that cares about the fully resolved path of a file (e.g.
@@ -27,53 +74,24 @@ pub enum FileValue {
     /// A non-symlink with an ancestor symlink whose resolution traversed a symlink chain caused by
     /// a symlink pointing to its own ancestor, but which eventually points to a real file.
     // Java: com/google/devtools/build/lib/actions/FileValue.java:255 FileValue.DifferentRealPathFileValueWithUnboundedAncestorExpansion
-    DifferentRealPathWithUnboundedAncestorExpansion {
-        real_rooted_path: RootedPath,
-        real_file_state_value: FileStateValue,
-        logical_chain_during_resolution: Vec<RootedPath>,
-        path_to_unbounded_ancestor_symlink_expansion_chain: Vec<RootedPath>,
-        unbounded_ancestor_symlink_expansion_chain: Vec<RootedPath>,
-    },
+    DifferentRealPathWithUnboundedAncestorExpansion(Box<DifferentRealPathWithUnboundedData>),
     /// A path whose fully resolved path differs from the requested path, but which is not
     /// itself a symlink.
     // Java: com/google/devtools/build/lib/actions/FileValue.java:332 FileValue.DifferentRealPathFileValueWithStoredChain
-    DifferentRealPathWithStoredChain {
-        real_rooted_path: RootedPath,
-        real_file_state_value: FileStateValue,
-        logical_chain_during_resolution: Vec<RootedPath>,
-    },
+    DifferentRealPathWithStoredChain(Box<DifferentRealPathWithStoredChainData>),
     /// Same as `DifferentRealPathWithStoredChain`, without the logical chain.
     // Java: com/google/devtools/build/lib/actions/FileValue.java:406 FileValue.DifferentRealPathFileValueWithoutStoredChain
-    DifferentRealPathWithoutStoredChain {
-        real_rooted_path: RootedPath,
-        real_file_state_value: FileStateValue,
-    },
+    DifferentRealPathWithoutStoredChain(Box<DifferentRealPathWithoutStoredChainData>),
     /// A symlink whose resolution traversed a symlink chain caused by a symlink pointing to its
     /// own ancestor.
     // Java: com/google/devtools/build/lib/actions/FileValue.java:474 FileValue.SymlinkFileValueWithUnboundedAncestorExpansion
-    SymlinkWithUnboundedAncestorExpansion {
-        real_rooted_path: RootedPath,
-        real_file_state_value: FileStateValue,
-        logical_chain_during_resolution: Vec<RootedPath>,
-        link_target: PathFragment,
-        path_to_unbounded_ancestor_symlink_expansion_chain: Vec<RootedPath>,
-        unbounded_ancestor_symlink_expansion_chain: Vec<RootedPath>,
-    },
+    SymlinkWithUnboundedAncestorExpansion(Box<SymlinkWithUnboundedData>),
     /// A path that is itself a symlink.
     // Java: com/google/devtools/build/lib/actions/FileValue.java:551 FileValue.SymlinkFileValueWithStoredChain
-    SymlinkWithStoredChain {
-        real_rooted_path: RootedPath,
-        real_file_state_value: FileStateValue,
-        logical_chain_during_resolution: Vec<RootedPath>,
-        link_target: PathFragment,
-    },
+    SymlinkWithStoredChain(Box<SymlinkWithStoredChainData>),
     /// Same as `SymlinkWithStoredChain`, without the logical chain.
     // Java: com/google/devtools/build/lib/actions/FileValue.java:607 FileValue.SymlinkFileValueWithoutStoredChain
-    SymlinkWithoutStoredChain {
-        real_rooted_path: RootedPath,
-        real_file_state_value: FileStateValue,
-        link_target: PathFragment,
-    },
+    SymlinkWithoutStoredChain(Box<SymlinkWithoutStoredChainData>),
 }
 
 impl FileValue {
@@ -89,9 +107,9 @@ impl FileValue {
     pub fn is_symlink(&self) -> bool {
         matches!(
             self,
-            FileValue::SymlinkWithUnboundedAncestorExpansion { .. }
-                | FileValue::SymlinkWithStoredChain { .. }
-                | FileValue::SymlinkWithoutStoredChain { .. }
+            FileValue::SymlinkWithUnboundedAncestorExpansion(_)
+                | FileValue::SymlinkWithStoredChain(_)
+                | FileValue::SymlinkWithoutStoredChain(_)
         )
     }
 
@@ -135,24 +153,18 @@ impl FileValue {
     ) -> Vec<RootedPath> {
         match self {
             FileValue::Regular(_) => vec![initial_rooted_path.clone()],
-            FileValue::DifferentRealPathWithUnboundedAncestorExpansion {
-                logical_chain_during_resolution,
-                ..
+            FileValue::DifferentRealPathWithUnboundedAncestorExpansion(d) => {
+                d.logical_chain_during_resolution.clone()
             }
-            | FileValue::DifferentRealPathWithStoredChain {
-                logical_chain_during_resolution,
-                ..
+            FileValue::DifferentRealPathWithStoredChain(d) => {
+                d.logical_chain_during_resolution.clone()
             }
-            | FileValue::SymlinkWithUnboundedAncestorExpansion {
-                logical_chain_during_resolution,
-                ..
+            FileValue::SymlinkWithUnboundedAncestorExpansion(d) => {
+                d.logical_chain_during_resolution.clone()
             }
-            | FileValue::SymlinkWithStoredChain {
-                logical_chain_during_resolution,
-                ..
-            } => logical_chain_during_resolution.clone(),
-            FileValue::DifferentRealPathWithoutStoredChain { .. }
-            | FileValue::SymlinkWithoutStoredChain { .. } => {
+            FileValue::SymlinkWithStoredChain(d) => d.logical_chain_during_resolution.clone(),
+            FileValue::DifferentRealPathWithoutStoredChain(_)
+            | FileValue::SymlinkWithoutStoredChain(_) => {
                 panic!("IllegalStateException: {}", self)
             }
         }
@@ -168,14 +180,12 @@ impl FileValue {
     // Java: com/google/devtools/build/lib/actions/FileValue.java:493 FileValue.SymlinkFileValueWithUnboundedAncestorExpansion.pathToUnboundedAncestorSymlinkExpansionChain
     pub fn path_to_unbounded_ancestor_symlink_expansion_chain(&self) -> Option<&[RootedPath]> {
         match self {
-            FileValue::DifferentRealPathWithUnboundedAncestorExpansion {
-                path_to_unbounded_ancestor_symlink_expansion_chain,
-                ..
+            FileValue::DifferentRealPathWithUnboundedAncestorExpansion(d) => {
+                Some(&d.path_to_unbounded_ancestor_symlink_expansion_chain)
             }
-            | FileValue::SymlinkWithUnboundedAncestorExpansion {
-                path_to_unbounded_ancestor_symlink_expansion_chain,
-                ..
-            } => Some(path_to_unbounded_ancestor_symlink_expansion_chain),
+            FileValue::SymlinkWithUnboundedAncestorExpansion(d) => {
+                Some(&d.path_to_unbounded_ancestor_symlink_expansion_chain)
+            }
             _ => None,
         }
     }
@@ -195,14 +205,12 @@ impl FileValue {
     // Java: com/google/devtools/build/lib/actions/FileValue.java:498 FileValue.SymlinkFileValueWithUnboundedAncestorExpansion.unboundedAncestorSymlinkExpansionChain
     pub fn unbounded_ancestor_symlink_expansion_chain(&self) -> Option<&[RootedPath]> {
         match self {
-            FileValue::DifferentRealPathWithUnboundedAncestorExpansion {
-                unbounded_ancestor_symlink_expansion_chain,
-                ..
+            FileValue::DifferentRealPathWithUnboundedAncestorExpansion(d) => {
+                Some(&d.unbounded_ancestor_symlink_expansion_chain)
             }
-            | FileValue::SymlinkWithUnboundedAncestorExpansion {
-                unbounded_ancestor_symlink_expansion_chain,
-                ..
-            } => Some(unbounded_ancestor_symlink_expansion_chain),
+            FileValue::SymlinkWithUnboundedAncestorExpansion(d) => {
+                Some(&d.unbounded_ancestor_symlink_expansion_chain)
+            }
             _ => None,
         }
     }
@@ -218,24 +226,14 @@ impl FileValue {
     pub fn real_rooted_path(&self, initial_rooted_path: &RootedPath) -> RootedPath {
         match self {
             FileValue::Regular(_) => initial_rooted_path.clone(),
-            FileValue::DifferentRealPathWithUnboundedAncestorExpansion {
-                real_rooted_path, ..
+            FileValue::DifferentRealPathWithUnboundedAncestorExpansion(d) => {
+                d.real_rooted_path.clone()
             }
-            | FileValue::DifferentRealPathWithStoredChain {
-                real_rooted_path, ..
-            }
-            | FileValue::DifferentRealPathWithoutStoredChain {
-                real_rooted_path, ..
-            }
-            | FileValue::SymlinkWithUnboundedAncestorExpansion {
-                real_rooted_path, ..
-            }
-            | FileValue::SymlinkWithStoredChain {
-                real_rooted_path, ..
-            }
-            | FileValue::SymlinkWithoutStoredChain {
-                real_rooted_path, ..
-            } => real_rooted_path.clone(),
+            FileValue::DifferentRealPathWithStoredChain(d) => d.real_rooted_path.clone(),
+            FileValue::DifferentRealPathWithoutStoredChain(d) => d.real_rooted_path.clone(),
+            FileValue::SymlinkWithUnboundedAncestorExpansion(d) => d.real_rooted_path.clone(),
+            FileValue::SymlinkWithStoredChain(d) => d.real_rooted_path.clone(),
+            FileValue::SymlinkWithoutStoredChain(d) => d.real_rooted_path.clone(),
         }
     }
 
@@ -245,30 +243,14 @@ impl FileValue {
     pub fn real_file_state_value(&self) -> &FileStateValue {
         match self {
             FileValue::Regular(state) => state,
-            FileValue::DifferentRealPathWithUnboundedAncestorExpansion {
-                real_file_state_value,
-                ..
+            FileValue::DifferentRealPathWithUnboundedAncestorExpansion(d) => {
+                &d.real_file_state_value
             }
-            | FileValue::DifferentRealPathWithStoredChain {
-                real_file_state_value,
-                ..
-            }
-            | FileValue::DifferentRealPathWithoutStoredChain {
-                real_file_state_value,
-                ..
-            }
-            | FileValue::SymlinkWithUnboundedAncestorExpansion {
-                real_file_state_value,
-                ..
-            }
-            | FileValue::SymlinkWithStoredChain {
-                real_file_state_value,
-                ..
-            }
-            | FileValue::SymlinkWithoutStoredChain {
-                real_file_state_value,
-                ..
-            } => real_file_state_value,
+            FileValue::DifferentRealPathWithStoredChain(d) => &d.real_file_state_value,
+            FileValue::DifferentRealPathWithoutStoredChain(d) => &d.real_file_state_value,
+            FileValue::SymlinkWithUnboundedAncestorExpansion(d) => &d.real_file_state_value,
+            FileValue::SymlinkWithStoredChain(d) => &d.real_file_state_value,
+            FileValue::SymlinkWithoutStoredChain(d) => &d.real_file_state_value,
         }
     }
 
@@ -283,9 +265,9 @@ impl FileValue {
     // Java: com/google/devtools/build/lib/actions/FileValue.java:623 FileValue.SymlinkFileValueWithoutStoredChain.getUnresolvedLinkTarget
     pub fn get_unresolved_link_target(&self) -> &PathFragment {
         match self {
-            FileValue::SymlinkWithUnboundedAncestorExpansion { link_target, .. }
-            | FileValue::SymlinkWithStoredChain { link_target, .. }
-            | FileValue::SymlinkWithoutStoredChain { link_target, .. } => link_target,
+            FileValue::SymlinkWithUnboundedAncestorExpansion(d) => &d.link_target,
+            FileValue::SymlinkWithStoredChain(d) => &d.link_target,
+            FileValue::SymlinkWithoutStoredChain(d) => &d.link_target,
             _ => panic!("IllegalStateException: {}", self),
         }
     }
@@ -343,49 +325,57 @@ impl FileValue {
         if file_state_value_from_ancestors.get_type() == FileStateType::Symlink {
             let symlink_target = file_state_value_from_ancestors.get_symlink_target().clone();
             if let Some(path_to_chain) = path_to_unbounded_ancestor_symlink_expansion_chain {
-                FileValue::SymlinkWithUnboundedAncestorExpansion {
+                FileValue::SymlinkWithUnboundedAncestorExpansion(Box::new(
+                    SymlinkWithUnboundedData {
+                        real_rooted_path,
+                        real_file_state_value,
+                        logical_chain_during_resolution,
+                        link_target: symlink_target,
+                        path_to_unbounded_ancestor_symlink_expansion_chain: path_to_chain,
+                        unbounded_ancestor_symlink_expansion_chain:
+                            unbounded_ancestor_symlink_expansion_chain.unwrap_or_default(),
+                    },
+                ))
+            } else if should_store_chain {
+                FileValue::SymlinkWithStoredChain(Box::new(SymlinkWithStoredChainData {
                     real_rooted_path,
                     real_file_state_value,
                     logical_chain_during_resolution,
                     link_target: symlink_target,
+                }))
+            } else {
+                FileValue::SymlinkWithoutStoredChain(Box::new(SymlinkWithoutStoredChainData {
+                    real_rooted_path,
+                    real_file_state_value,
+                    link_target: symlink_target,
+                }))
+            }
+        } else if let Some(path_to_chain) = path_to_unbounded_ancestor_symlink_expansion_chain {
+            FileValue::DifferentRealPathWithUnboundedAncestorExpansion(Box::new(
+                DifferentRealPathWithUnboundedData {
+                    real_rooted_path,
+                    real_file_state_value,
+                    logical_chain_during_resolution,
                     path_to_unbounded_ancestor_symlink_expansion_chain: path_to_chain,
                     unbounded_ancestor_symlink_expansion_chain:
                         unbounded_ancestor_symlink_expansion_chain.unwrap_or_default(),
-                }
-            } else if should_store_chain {
-                FileValue::SymlinkWithStoredChain {
+                },
+            ))
+        } else if should_store_chain {
+            FileValue::DifferentRealPathWithStoredChain(Box::new(
+                DifferentRealPathWithStoredChainData {
                     real_rooted_path,
                     real_file_state_value,
                     logical_chain_during_resolution,
-                    link_target: symlink_target,
-                }
-            } else {
-                FileValue::SymlinkWithoutStoredChain {
+                },
+            ))
+        } else {
+            FileValue::DifferentRealPathWithoutStoredChain(Box::new(
+                DifferentRealPathWithoutStoredChainData {
                     real_rooted_path,
                     real_file_state_value,
-                    link_target: symlink_target,
-                }
-            }
-        } else if let Some(path_to_chain) = path_to_unbounded_ancestor_symlink_expansion_chain {
-            FileValue::DifferentRealPathWithUnboundedAncestorExpansion {
-                real_rooted_path,
-                real_file_state_value,
-                logical_chain_during_resolution,
-                path_to_unbounded_ancestor_symlink_expansion_chain: path_to_chain,
-                unbounded_ancestor_symlink_expansion_chain:
-                    unbounded_ancestor_symlink_expansion_chain.unwrap_or_default(),
-            }
-        } else if should_store_chain {
-            FileValue::DifferentRealPathWithStoredChain {
-                real_rooted_path,
-                real_file_state_value,
-                logical_chain_during_resolution,
-            }
-        } else {
-            FileValue::DifferentRealPathWithoutStoredChain {
-                real_rooted_path,
-                real_file_state_value,
-            }
+                },
+            ))
         }
     }
 }
@@ -401,84 +391,55 @@ impl fmt::Display for FileValue {
         match self {
             FileValue::Regular(state) => fmt::Display::fmt(state, f),
             // Java: com/google/devtools/build/lib/actions/FileValue.java:318 DifferentRealPathFileValueWithUnboundedAncestorExpansion.toString
-            FileValue::DifferentRealPathWithUnboundedAncestorExpansion {
-                real_rooted_path,
-                real_file_state_value,
-                logical_chain_during_resolution,
-                path_to_unbounded_ancestor_symlink_expansion_chain,
-                unbounded_ancestor_symlink_expansion_chain,
-            } => write!(
+            FileValue::DifferentRealPathWithUnboundedAncestorExpansion(d) => write!(
                 f,
                 "symlink ancestor (real_path={}, real_state={}, chain={}, path={}, cycle={})",
-                real_rooted_path,
-                real_file_state_value,
-                fmt_list(logical_chain_during_resolution),
-                fmt_list(path_to_unbounded_ancestor_symlink_expansion_chain),
-                fmt_list(unbounded_ancestor_symlink_expansion_chain)
+                d.real_rooted_path,
+                d.real_file_state_value,
+                fmt_list(&d.logical_chain_during_resolution),
+                fmt_list(&d.path_to_unbounded_ancestor_symlink_expansion_chain),
+                fmt_list(&d.unbounded_ancestor_symlink_expansion_chain)
             ),
             // Java: com/google/devtools/build/lib/actions/FileValue.java:393 DifferentRealPathFileValueWithStoredChain.toString
-            FileValue::DifferentRealPathWithStoredChain {
-                real_rooted_path,
-                real_file_state_value,
-                logical_chain_during_resolution,
-            } => write!(
+            FileValue::DifferentRealPathWithStoredChain(d) => write!(
                 f,
                 "symlink ancestor (real_path={}, real_state={}, chain={})",
-                real_rooted_path,
-                real_file_state_value,
-                fmt_list(logical_chain_during_resolution)
+                d.real_rooted_path,
+                d.real_file_state_value,
+                fmt_list(&d.logical_chain_during_resolution)
             ),
             // Java: com/google/devtools/build/lib/actions/FileValue.java:463 DifferentRealPathFileValueWithoutStoredChain.toString
-            FileValue::DifferentRealPathWithoutStoredChain {
-                real_rooted_path,
-                real_file_state_value,
-            } => write!(
+            FileValue::DifferentRealPathWithoutStoredChain(d) => write!(
                 f,
                 "symlink ancestor (real_path={}, real_state={})",
-                real_rooted_path, real_file_state_value
+                d.real_rooted_path, d.real_file_state_value
             ),
             // Java: com/google/devtools/build/lib/actions/FileValue.java:536 SymlinkFileValueWithUnboundedAncestorExpansion.toString
-            FileValue::SymlinkWithUnboundedAncestorExpansion {
-                real_rooted_path,
-                real_file_state_value,
-                logical_chain_during_resolution,
-                link_target,
-                path_to_unbounded_ancestor_symlink_expansion_chain,
-                unbounded_ancestor_symlink_expansion_chain,
-            } => write!(
+            FileValue::SymlinkWithUnboundedAncestorExpansion(d) => write!(
                 f,
                 "symlink ancestor (real_path={}, real_state={}, target={}, chain={}, path={}, \
                  cycle={})",
-                real_rooted_path,
-                real_file_state_value,
-                link_target,
-                fmt_list(logical_chain_during_resolution),
-                fmt_list(path_to_unbounded_ancestor_symlink_expansion_chain),
-                fmt_list(unbounded_ancestor_symlink_expansion_chain)
+                d.real_rooted_path,
+                d.real_file_state_value,
+                d.link_target,
+                fmt_list(&d.logical_chain_during_resolution),
+                fmt_list(&d.path_to_unbounded_ancestor_symlink_expansion_chain),
+                fmt_list(&d.unbounded_ancestor_symlink_expansion_chain)
             ),
             // Java: com/google/devtools/build/lib/actions/FileValue.java:596 SymlinkFileValueWithStoredChain.toString
-            FileValue::SymlinkWithStoredChain {
-                real_rooted_path,
-                real_file_state_value,
-                logical_chain_during_resolution,
-                link_target,
-            } => write!(
+            FileValue::SymlinkWithStoredChain(d) => write!(
                 f,
                 "symlink (real_path={}, real_state={}, link_value={}, chain={})",
-                real_rooted_path,
-                real_file_state_value,
-                link_target,
-                fmt_list(logical_chain_during_resolution)
+                d.real_rooted_path,
+                d.real_file_state_value,
+                d.link_target,
+                fmt_list(&d.logical_chain_during_resolution)
             ),
             // Java: com/google/devtools/build/lib/actions/FileValue.java:646 SymlinkFileValueWithoutStoredChain.toString
-            FileValue::SymlinkWithoutStoredChain {
-                real_rooted_path,
-                real_file_state_value,
-                link_target,
-            } => write!(
+            FileValue::SymlinkWithoutStoredChain(d) => write!(
                 f,
                 "symlink (real_path={}, real_state={}, link_value={})",
-                real_rooted_path, real_file_state_value, link_target
+                d.real_rooted_path, d.real_file_state_value, d.link_target
             ),
         }
     }

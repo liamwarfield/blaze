@@ -2777,22 +2777,22 @@ fn java_source_jars_provider(target: &blaze_analysis::configured_target::Configu
         .providers()
         .entries()
         .find_map(|(k, v)| match (k, v) {
-            (
-                ProviderMapKey::Info(ProviderKey::Starlark {
+            (ProviderMapKey::Info(pk), ProviderInstance::Info(v)) => match pk.as_ref() {
+                ProviderKey::Starlark {
                     extension_label,
                     exported_name,
-                }),
-                ProviderInstance::Info(v),
-            ) if exported_name == "JavaInfo"
-                && extension_label.get_package_name() == "java/private"
-                && extension_label.get_name() == "java_info.bzl"
-                && extension_label
-                    .get_repository()
-                    .get_name()
-                    .starts_with("rules_java") =>
-            {
-                Some(v.clone())
-            }
+                } if exported_name == "JavaInfo"
+                    && extension_label.get_package_name() == "java/private"
+                    && extension_label.get_name() == "java_info.bzl"
+                    && extension_label
+                        .get_repository()
+                        .get_name()
+                        .starts_with("rules_java") =>
+                {
+                    Some(v.clone())
+                }
+                _ => None,
+            },
             _ => None,
         });
     let Some(java_info) = java_info else {

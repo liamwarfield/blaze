@@ -85,7 +85,7 @@ fn create_input_file_is_idempotent() {
     assert!(Arc::ptr_eq(&a, &b));
     builder.set_loads(Vec::new(), Vec::new());
     let pkg = builder.build().unwrap();
-    let mut names: Vec<&String> = pkg.get_targets().keys().collect();
+    let mut names: Vec<&str> = pkg.get_targets().keys().collect();
     names.sort();
     assert_eq!(names, vec!["BUILD", "a.txt"]);
 }
@@ -105,7 +105,7 @@ fn targets_packageoid_is_their_package() {
             other => panic!("{name}: {other:?}"),
         }
         let packageoid = target.get_packageoid();
-        let names: Vec<&String> = packageoid.get_targets().keys().collect();
+        let names: Vec<&str> = packageoid.get_targets().keys().collect();
         assert_eq!(names, vec!["BUILD", "a.txt"]);
     }
 }

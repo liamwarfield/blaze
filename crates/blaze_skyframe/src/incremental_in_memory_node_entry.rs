@@ -20,7 +20,7 @@ use std::fmt;
 pub(crate) enum ReverseDeps {
     Empty,
     Single(SkyKey),
-    Many(Vec<SkyKey>),
+    Many(Box<Vec<SkyKey>>),
 }
 
 impl ReverseDeps {
@@ -39,7 +39,7 @@ impl ReverseDeps {
                 let ReverseDeps::Single(first) = std::mem::replace(self, ReverseDeps::Empty) else {
                     unreachable!()
                 };
-                *self = ReverseDeps::Many(vec![first, key]);
+                *self = ReverseDeps::Many(Box::new(vec![first, key]));
             }
             ReverseDeps::Many(v) => v.push(key),
         }
@@ -51,7 +51,7 @@ impl ReverseDeps {
             1 => ReverseDeps::Single(v.pop().expect("len == 1")),
             _ => {
                 v.shrink_to_fit();
-                ReverseDeps::Many(v)
+                ReverseDeps::Many(Box::new(v))
             }
         }
     }

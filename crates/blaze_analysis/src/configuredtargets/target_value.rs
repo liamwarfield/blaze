@@ -15,7 +15,9 @@ use std::fmt;
 use std::hash::Hash;
 
 use allocative::Allocative;
-use blaze_packages::starlark_defs::builtin_providers::{OUTPUT_GROUP_INFO, builtin_provider_key};
+use blaze_packages::starlark_defs::builtin_providers::{
+    DEFAULT_INFO, OUTPUT_GROUP_INFO, builtin_provider_key,
+};
 use blaze_packages::starlark_defs::provider::provider_view;
 use blaze_starlark::ThreadContext;
 use blaze_starlark::label::LabelValue;
@@ -31,7 +33,9 @@ use starlark::values::{
 use starlark_map::StarlarkHasher;
 
 use crate::configured_target::ConfiguredTarget;
-use crate::configuredtargets::{get_default_info, get_info, get_legacy, get_rule_class_string};
+use crate::configuredtargets::{
+    get_default_info_on_heap, get_info, get_legacy, get_rule_class_string,
+};
 use crate::providers::default_info::DefaultInfo;
 use crate::rule::depsets::{artifacts_to_depset, depset_value};
 use crate::starlark::starlark_action::actions_to_starlark;
@@ -221,7 +225,6 @@ impl StarlarkTarget {
     /// Java `get(String providerKey)`.
     // Java: com/google/devtools/build/lib/analysis/configuredtargets/AbstractConfiguredTarget.java:217 AbstractConfiguredTarget.get
     fn get_by_string<'v>(&self, name: &str, heap: Heap<'v>) -> Option<Value<'v>> {
-        let default_info = || get_default_info(&self.target);
         match name {
             FILES_FIELD => {
                 // Java: AliasConfiguredTarget.getValue(FILES_FIELD) uses its own FileProvider
@@ -233,18 +236,18 @@ impl StarlarkTarget {
                 Some(depset_value(heap, &artifacts_to_depset(&files)))
             }
             DEFAULT_RUNFILES_FIELD => {
-                let d = default_info();
-                let info = DefaultInfo::from_value(Self::owned_to_value(&d, heap))?;
+                let d = get_default_info_on_heap(&self.target, heap);
+                let info = DefaultInfo::from_value(d)?;
                 Some(info.default_runfiles_value(heap))
             }
             DATA_RUNFILES_FIELD => {
-                let d = default_info();
-                let info = DefaultInfo::from_value(Self::owned_to_value(&d, heap))?;
+                let d = get_default_info_on_heap(&self.target, heap);
+                let info = DefaultInfo::from_value(d)?;
                 Some(info.data_runfiles_value(heap))
             }
             FILES_TO_RUN_FIELD => {
-                let d = default_info();
-                let info = DefaultInfo::from_value(Self::owned_to_value(&d, heap))?;
+                let d = get_default_info_on_heap(&self.target, heap);
+                let info = DefaultInfo::from_value(d)?;
                 Some(info.files_to_run_value(heap))
             }
             OUTPUT_GROUPS_FIELD => get_info(&self.target, &OUTPUT_GROUP_INFO.key())
@@ -309,7 +312,7 @@ impl StarlarkTarget {
             ConfiguredTarget::Rule(r) => {
                 for (k, _) in r.providers().entries() {
                     if let crate::provider_map::ProviderMapKey::Legacy(s) = k {
-                        result.push(s.clone());
+                        result.push(s.as_ref().to_owned());
                     }
                 }
                 result.push(ACTIONS_FIELD_NAME.to_owned());
@@ -322,7 +325,7 @@ impl StarlarkTarget {
                 }
                 for (k, _) in m.get_non_base_providers().entries() {
                     if let crate::provider_map::ProviderMapKey::Legacy(s) = k {
-                        result.push(s.clone());
+                        result.push(s.as_ref().to_owned());
                     }
                 }
                 result.push(ACTIONS_FIELD_NAME.to_owned());
@@ -381,6 +384,9 @@ impl<'v> StarlarkValue<'v> for StarlarkTarget {
             .at(index, heap);
         }
         let (key, printable_name) = self.select_exported_provider(index, "index")?;
+        if key == DEFAULT_INFO.key() {
+            return Ok(get_default_info_on_heap(&self.target, heap));
+        }
         if let Some(declared_provider) = get_info(&self.target, &key) {
             return Ok(Self::owned_to_value(&declared_provider, heap));
         }
@@ -404,6 +410,9 @@ impl<'v> StarlarkValue<'v> for StarlarkTarget {
             .is_in(other);
         }
         let (key, _) = self.select_exported_provider(other, "query")?;
+        if key == DEFAULT_INFO.key() {
+            return Ok(true);
+        }
         Ok(get_info(&self.target, &key).is_some())
     }
 

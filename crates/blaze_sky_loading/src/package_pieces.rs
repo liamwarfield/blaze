@@ -902,7 +902,9 @@ pub fn non_finalizer_package_pieces_function(
                 .pieces
                 .get_package_piece_for_build_file()
                 .get_targets()
-                .clone(),
+                .iter()
+                .map(|(k, v)| (k.to_owned(), v.clone()))
+                .collect(),
             package_pieces: expander.pieces.package_pieces,
             error_keys: expander.pieces.error_keys,
             name_conflict_between_package_pieces_exception: None,

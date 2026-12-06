@@ -289,7 +289,7 @@ impl StructureBuilder {
 
 pub fn create_structure_variables(name: &str, value: StructureBuilder) -> CcToolchainVariablesRef {
     let mut b = CcToolchainVariables::builder();
-    b.add_variable(name, VariableObject::Value(value.build()));
+    b.add_variable(name, VariableObject::Value(Box::new(value.build())));
     b.build()
 }
 
@@ -300,7 +300,12 @@ pub fn create_structure_sequence_variables(
     let mut b = CcToolchainVariables::builder();
     b.add_variable(
         name,
-        VariableObject::list(values.into_iter().map(VariableObject::Value).collect()),
+        VariableObject::list(
+            values
+                .into_iter()
+                .map(|v| VariableObject::Value(Box::new(v)))
+                .collect(),
+        ),
     );
     b.build()
 }

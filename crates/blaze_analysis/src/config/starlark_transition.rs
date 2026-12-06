@@ -640,6 +640,9 @@ fn unalias(options: BuildOptions, alias_to_actual: &IndexMap<Label, Label>) -> B
 #[derive(Default)]
 pub struct StarlarkTransitionCache {
     cache: RwLock<HashMap<CacheKey, CacheValue>>,
+    /// Checksum-keyed intern table for post-transition `BuildOptions` so transitions that produce
+    /// identical options share one `Arc<BuildOptions>` across cache entries.
+    options_by_checksum: RwLock<HashMap<String, Vec<Arc<BuildOptions>>>>,
     /// Cache of the set of Starlark build settings referenced by a transition.
     starlark_build_settings_cache: RwLock<HashMap<String, IndexSet<Label>>>,
 }
@@ -770,6 +773,31 @@ impl StarlarkTransitionCache {
         }
     }
 
+    fn intern_options(&self, opts: BuildOptions) -> Arc<BuildOptions> {
+        let checksum = opts.checksum();
+        {
+            let guard = self.options_by_checksum.read();
+            if let Some(bucket) = guard.get(checksum) {
+                for existing in bucket {
+                    if existing.as_ref() == &opts {
+                        return Arc::clone(existing);
+                    }
+                }
+            }
+        }
+        let checksum_owned = checksum.to_owned();
+        let arc = Arc::new(opts);
+        let mut guard = self.options_by_checksum.write();
+        let bucket = guard.entry(checksum_owned).or_default();
+        for existing in bucket.iter() {
+            if existing.as_ref() == arc.as_ref() {
+                return Arc::clone(existing);
+            }
+        }
+        bucket.push(Arc::clone(&arc));
+        arc
+    }
+
     /// Applies a Starlark transition, possibly returning a cached result with shared
     /// `Arc<BuildOptions>` values (preserving cached option checksums).
     // Java: com/google/devtools/build/lib/analysis/config/StarlarkTransitionCache.java:137 StarlarkTransitionCache.computeIfAbsent
@@ -820,10 +848,7 @@ impl StarlarkTransitionCache {
         let result = validate(transition, details, &flags_aliases, result)?;
         let result: IndexMap<String, Arc<BuildOptions>> = result
             .into_iter()
-            .map(|(k, opts)| {
-                let _ = opts.checksum();
-                (k, Arc::new(opts))
-            })
+            .map(|(k, opts)| (k, self.intern_options(opts)))
             .collect();
         // If the transition errored (like bad Starlark code), this method already exited with an
         // exception so the results won't go into the cache. We still want to collect non-error
@@ -861,6 +886,7 @@ impl StarlarkTransitionCache {
     // Java: com/google/devtools/build/lib/analysis/config/StarlarkTransitionCache.java:187 StarlarkTransitionCache.clear
     pub fn clear(&self) {
         self.cache.write().clear();
+        self.options_by_checksum.write().clear();
         self.starlark_build_settings_cache.write().clear();
     }
 }

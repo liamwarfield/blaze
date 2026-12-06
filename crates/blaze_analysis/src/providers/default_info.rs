@@ -99,6 +99,24 @@ pub fn delegating(
     })
 }
 
+/// Allocates a `DelegatingDefaultInfo` directly onto an evaluation `Heap<'v>` without creating a
+/// separate per-target `FrozenHeap`.
+pub fn delegating_on_heap<'v>(
+    heap: Heap<'v>,
+    files_to_build: NestedSet<Artifact>,
+    files_to_run: Option<Arc<FilesToRunProvider>>,
+    runfiles_provider: Option<RunfilesProvider>,
+) -> Value<'v> {
+    heap.alloc(DefaultInfoGen::<Value<'v>> {
+        files: Value::new_none(),
+        data: DefaultInfoData::Delegating {
+            files_to_build,
+            files_to_run,
+            runfiles_provider,
+        },
+    })
+}
+
 /// Java `DefaultInfo.createEmpty(location)`.
 // Java: com/google/devtools/build/lib/analysis/DefaultInfo.java:38 DefaultInfo.createEmpty
 pub fn create_empty(location: Location) -> OwnedFrozenValue {

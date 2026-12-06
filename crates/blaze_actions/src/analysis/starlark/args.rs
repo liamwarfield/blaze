@@ -21,7 +21,7 @@ use std::sync::Arc;
 use allocative::Allocative;
 use blaze_cmdline::RepositoryMapping;
 use blaze_starlark::depset::Depset;
-use blaze_starlark::env::caller_location;
+use blaze_starlark::env::caller_location_arc;
 use blaze_starlark::label::LabelValue;
 use blaze_starlark::{Location, StarlarkSemantics};
 use indexmap::IndexSet;
@@ -71,7 +71,7 @@ enum VectorValues<V> {
 #[derive(Clone)]
 struct VectorItem<V> {
     values: VectorValues<V>,
-    location: Location,
+    location: Arc<Location>,
     arg_name: Option<String>,
     expand_directories: bool,
     map_each: Option<V>,
@@ -520,7 +520,7 @@ impl<'v> MutableArgs<'v> {
         uniquify: bool,
         expand_directories: bool,
         terminate_with: Option<String>,
-        loc: Location,
+        loc: Arc<Location>,
         heap: Heap<'v>,
     ) -> starlark::Result<()> {
         validate_format_string("format_each", format_each.as_deref())?;
@@ -972,15 +972,15 @@ impl<'v> MutableArgs<'v> {
             &|v: &Value<'v>| *v,
             &|v: Value<'v>| {
                 if let Some(s) = v.unpack_str() {
-                    ArgValue::String(s.to_owned())
+                    ArgValue::from(s)
                 } else if let Some(f) = v.downcast_ref::<StarlarkFile>() {
                     ArgValue::Artifact(f.0.clone())
                 } else if let Some(l) = v.downcast_ref::<LabelValue>() {
                     ArgValue::Label(l.0.clone())
                 } else if let Some(r) = unpack_file_root(v) {
-                    ArgValue::FileRoot(r)
+                    ArgValue::from(r)
                 } else {
-                    ArgValue::String(starlark_custom_command_line::java_to_string(v))
+                    ArgValue::from(starlark_custom_command_line::java_to_string(v))
                 }
             },
             &|_: &Value<'v>| unreachable!("map_each functions were applied above"),
@@ -1121,6 +1121,7 @@ impl RegisteredArgs {
 
 /// What an action needs from an `Args` object (Java `Args.build`, `getParamFileInfo`,
 /// `getParameterFileType`, `getDirectoryArtifacts`).
+#[derive(Clone)]
 pub struct BuiltArgs {
     pub command_line: CommandLineRef,
     pub param_file_info: Option<ParamFileInfo>,
@@ -1135,6 +1136,75 @@ impl fmt::Debug for BuiltArgs {
             .field("directory_artifacts", &self.directory_artifacts)
             .finish_non_exhaustive()
     }
+}
+
+/// Attempts to build `args` directly from an unfrozen `Value` without needing to freeze it onto
+/// the rule module's `FrozenHeap`. Succeeds for `RegisteredArgs` (already built) and for any
+/// `MutableArgs` that has no `map_each` callbacks and contains only pure-Rust values (`str`,
+/// `File`, `Label`, `root`, `mapped_root`, or depsets of those types).
+pub fn try_build_pure_args<'v>(
+    args: Value<'v>,
+    main_repo_mapping_supplier: &mut dyn FnMut() -> Option<RepositoryMapping>,
+) -> Option<BuiltArgs> {
+    if let Some(a) = args.downcast_ref::<RegisteredArgs>() {
+        return Some(BuiltArgs {
+            command_line: a.build(),
+            param_file_info: a.get_param_file_info(),
+            parameter_file_type: a.get_parameter_file_type(),
+            directory_artifacts: a.get_directory_artifacts(),
+        });
+    }
+    let mutable = args.downcast_ref::<MutableArgs>()?;
+    let state = mutable.state.borrow();
+    for item in &state.items {
+        match item {
+            ArgsItem::RecordArgStart | ArgsItem::AddString(_) => {}
+            ArgsItem::Add(v) | ArgsItem::AddFormatted(v, _) => {
+                ArgValue::try_from_pure_value(*v)?;
+            }
+            ArgsItem::AddVector(vector) => {
+                if vector.map_each.is_some() {
+                    return None;
+                }
+                match &vector.values {
+                    VectorValues::List(values) => {
+                        for v in values {
+                            ArgValue::try_from_pure_value(*v)?;
+                        }
+                    }
+                    VectorValues::Depset { element_type, .. } => {
+                        if !matches!(
+                            *element_type,
+                            "empty" | "string" | "File" | "Label" | "root" | "mapped_root"
+                        ) {
+                            return None;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let main_repo_mapping = if state.may_stringify_external_label {
+        Some(main_repo_mapping_supplier()?)
+    } else {
+        None
+    };
+    let command_line = build_command_line(
+        &state,
+        &|v: &Value<'v>| *v,
+        &|v: Value<'v>| {
+            ArgValue::try_from_pure_value(v).expect("pre-validated pure command-line arg value")
+        },
+        &|_| unreachable!("pre-validated no map_each"),
+        main_repo_mapping,
+        true,
+    );
+    Some(BuiltArgs {
+        command_line,
+        param_file_info: state.get_param_file_info(),
+        parameter_file_type: state.get_parameter_file_type(),
+        directory_artifacts: state.get_directory_artifacts(),
+    })
 }
 
 /// Builds the command line of a frozen `Args` value (`args.value()` must be a frozen
@@ -1382,8 +1452,8 @@ fn mutable_args<'v>(this: Value<'v>) -> starlark::Result<&'v MutableArgs<'v>> {
     Err(err("trying to mutate a frozen Args value"))
 }
 
-fn caller(eval: &Evaluator) -> Location {
-    caller_location(eval).unwrap_or_else(Location::builtin)
+fn caller(eval: &Evaluator) -> Arc<Location> {
+    caller_location_arc(eval).unwrap_or_else(Location::builtin_arc)
 }
 
 #[starlark_module]

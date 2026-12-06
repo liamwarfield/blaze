@@ -27,6 +27,30 @@ pub use exit_code::DetailedExitCode;
 pub use exit_code::ExitCode;
 pub use fingerprint::Fingerprint;
 
+/// Returns unused freed pages from glibc malloc arenas back to the OS (`malloc_trim(0)`).
+/// Guarded by a non-blocking flag so concurrent callers skip rather than serialize.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+pub fn trim_allocator() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    unsafe extern "C" {
+        fn malloc_trim(pad: usize) -> std::ffi::c_int;
+    }
+    static TRIMMING: AtomicBool = AtomicBool::new(false);
+    if TRIMMING
+        .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .is_ok()
+    {
+        // SAFETY: `malloc_trim(0)` is a standard thread-safe glibc call.
+        unsafe {
+            malloc_trim(0);
+        }
+        TRIMMING.store(false, Ordering::Release);
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+pub fn trim_allocator() {}
+
 /// Marks a point the port has not reached yet. Always fails loudly; never returns a guess.
 /// Argument: the Java `Class.method` that would run here.
 #[macro_export]

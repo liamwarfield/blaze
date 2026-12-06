@@ -267,19 +267,47 @@ pub enum VariableObject {
     // PORT: blaze_cmdline::Label::expand_to_command_line is applied by whoever builds the value.
     Label(Arc<str>),
     Artifact(ArtifactRef),
-    PathFragment(PathFragment),
+    PathFragment(Box<PathFragment>),
     /// Any Java `Iterable` (Starlark list or tuple, `ImmutableList`).
     Iterable(Arc<Vec<VariableObject>>),
     /// A `NestedSet` or the set of a `Depset`.
     NestedSet(NestedSet<VariableObject>),
     Structure(Arc<dyn Structure>),
     /// An already-wrapped `VariableValue`.
-    Value(VariableValue),
+    Value(Box<VariableValue>),
+}
+
+fn intern_var_str(s: &str) -> Arc<str> {
+    if s.len() > 64 {
+        return Arc::from(s);
+    }
+    const SHARDS: usize = 32;
+    const MAX_PER_SHARD: usize = 2048;
+    static TABLE: std::sync::LazyLock<
+        [parking_lot::RwLock<std::collections::HashSet<Arc<str>>>; SHARDS],
+    > = std::sync::LazyLock::new(|| {
+        std::array::from_fn(|_| parking_lot::RwLock::new(std::collections::HashSet::new()))
+    });
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    s.hash(&mut h);
+    let shard = &TABLE[(h.finish() as usize) & (SHARDS - 1)];
+    if let Some(existing) = shard.read().get(s) {
+        return Arc::clone(existing);
+    }
+    let arc: Arc<str> = Arc::from(s);
+    let mut guard = shard.write();
+    if let Some(existing) = guard.get(s) {
+        return Arc::clone(existing);
+    }
+    if guard.len() < MAX_PER_SHARD {
+        guard.insert(Arc::clone(&arc));
+    }
+    arc
 }
 
 impl VariableObject {
     pub fn string(s: &str) -> VariableObject {
-        VariableObject::String(Arc::from(s))
+        VariableObject::String(intern_var_str(s))
     }
 
     /// A list of strings (Java `ImmutableList<String>`).
@@ -345,9 +373,9 @@ pub fn as_variable_value(o: &VariableObject) -> Option<VariableValue> {
         VariableObject::String(s) => Some(VariableValue::String(StringValue::new(s.clone()))),
         VariableObject::Label(s) => Some(VariableValue::String(StringValue::new(s.clone()))),
         VariableObject::Artifact(a) => Some(VariableValue::Artifact(ArtifactValue(a.clone()))),
-        VariableObject::PathFragment(p) => {
-            Some(VariableValue::PathFragment(PathFragmentValue(p.clone())))
-        }
+        VariableObject::PathFragment(p) => Some(VariableValue::PathFragment(PathFragmentValue(
+            (**p).clone(),
+        ))),
         VariableObject::Iterable(v) => {
             Some(VariableValue::Sequence(Sequence { values: v.clone() }))
         }
@@ -357,7 +385,7 @@ pub fn as_variable_value(o: &VariableObject) -> Option<VariableValue> {
         VariableObject::Structure(s) => Some(VariableValue::Structure(
             StarlarkStructureAdapter::new(s.clone()),
         )),
-        VariableObject::Value(v) => Some(v.clone()),
+        VariableObject::Value(v) => Some((**v).clone()),
     }
 }
 
@@ -764,7 +792,7 @@ pub struct CcToolchainVariables {
     // Values in this cache are either VariableValue, String error message, or NULL_MARKER.
     //
     // It is initialized lazily.
-    structured_variable_cache: Mutex<Option<HashMap<String, CachedVariable>>>,
+    structured_variable_cache: Mutex<Option<Box<HashMap<String, CachedVariable>>>>,
 }
 
 enum VariablesKind {
@@ -1029,8 +1057,8 @@ impl CcToolchainVariables {
         let cached = self
             .structured_variable_cache
             .lock()
-            .get_or_insert_with(HashMap::new)
-            .get(name)
+            .as_deref()
+            .and_then(|m| m.get(name))
             .cloned();
         let variable_or_error = match cached {
             Some(v) => v,
@@ -1057,7 +1085,7 @@ impl CcToolchainVariables {
                 };
                 self.structured_variable_cache
                     .lock()
-                    .get_or_insert_with(HashMap::new)
+                    .get_or_insert_with(|| Box::new(HashMap::new()))
                     .entry(name.to_string())
                     .or_insert_with(|| variable_or_error.clone());
                 variable_or_error

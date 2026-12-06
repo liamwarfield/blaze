@@ -156,7 +156,7 @@ pub enum SpawnActionClass {
     // Java: com/google/devtools/build/lib/analysis/actions/StarlarkAction.java:65 StarlarkAction
     Starlark,
     // Java: com/google/devtools/build/lib/analysis/actions/StarlarkAction.java:224 StarlarkAction.EnhancedStarlarkAction
-    EnhancedStarlark(EnhancedStarlarkData),
+    EnhancedStarlark(Box<EnhancedStarlarkData>),
 }
 
 /// The fields of `EnhancedStarlarkAction`.
@@ -170,6 +170,139 @@ pub struct EnhancedStarlarkData {
     inputs_discovered: Arc<parking_lot::Mutex<bool>>,
 }
 
+fn intern_sorted_execution_info(
+    execution_info: &IndexMap<String, String>,
+) -> Arc<BTreeMap<String, String>> {
+    static EMPTY: std::sync::LazyLock<Arc<BTreeMap<String, String>>> =
+        std::sync::LazyLock::new(|| Arc::new(BTreeMap::new()));
+    if execution_info.is_empty() {
+        return Arc::clone(&EMPTY);
+    }
+    static INTERNED: std::sync::LazyLock<parking_lot::RwLock<Vec<Arc<BTreeMap<String, String>>>>> =
+        std::sync::LazyLock::new(|| parking_lot::RwLock::new(Vec::new()));
+    const MAX_INTERNED: usize = 256;
+    {
+        let guard = INTERNED.read();
+        for existing in guard.iter() {
+            if existing.len() == execution_info.len()
+                && execution_info
+                    .iter()
+                    .all(|(k, v)| existing.get(k) == Some(v))
+            {
+                return Arc::clone(existing);
+            }
+        }
+    }
+    let map: BTreeMap<String, String> = execution_info
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let arc = Arc::new(map);
+    let mut guard = INTERNED.write();
+    for existing in guard.iter() {
+        if **existing == *arc {
+            return Arc::clone(existing);
+        }
+    }
+    if guard.len() < MAX_INTERNED {
+        guard.push(Arc::clone(&arc));
+    }
+    arc
+}
+
+fn intern_fixed_action_environment(
+    environment: &IndexMap<String, String>,
+) -> Arc<ActionEnvironment> {
+    static EMPTY: std::sync::LazyLock<Arc<ActionEnvironment>> =
+        std::sync::LazyLock::new(|| Arc::new(ActionEnvironment::create_fixed(IndexMap::new())));
+    if environment.is_empty() {
+        return Arc::clone(&EMPTY);
+    }
+    static INTERNED: std::sync::LazyLock<
+        parking_lot::RwLock<Vec<(IndexMap<String, String>, Arc<ActionEnvironment>)>>,
+    > = std::sync::LazyLock::new(|| parking_lot::RwLock::new(Vec::new()));
+    const MAX_INTERNED: usize = 256;
+    {
+        let guard = INTERNED.read();
+        for (k, v) in guard.iter() {
+            if k == environment {
+                return Arc::clone(v);
+            }
+        }
+    }
+    let arc = Arc::new(ActionEnvironment::create_fixed(environment.clone()));
+    let mut guard = INTERNED.write();
+    for (k, v) in guard.iter() {
+        if k == environment {
+            return Arc::clone(v);
+        }
+    }
+    if guard.len() < MAX_INTERNED {
+        guard.push((environment.clone(), Arc::clone(&arc)));
+    }
+    arc
+}
+
+fn intern_mnemonic(s: &str) -> Arc<str> {
+    static INTERNED: std::sync::LazyLock<parking_lot::RwLock<Vec<Arc<str>>>> =
+        std::sync::LazyLock::new(|| parking_lot::RwLock::new(Vec::new()));
+    const MAX_INTERNED: usize = 256;
+    {
+        let guard = INTERNED.read();
+        for existing in guard.iter() {
+            if existing.as_ref() == s {
+                return Arc::clone(existing);
+            }
+        }
+    }
+    let arc: Arc<str> = Arc::from(s);
+    let mut guard = INTERNED.write();
+    for existing in guard.iter() {
+        if existing.as_ref() == s {
+            return Arc::clone(existing);
+        }
+    }
+    if guard.len() < MAX_INTERNED {
+        guard.push(Arc::clone(&arc));
+    }
+    arc
+}
+
+/// Compact `ResourceSetOrBuilder` storage on [`SpawnAction`]: avoids 72 bytes of inline
+/// `ResourceSet` + 16 bytes of `Option<Arc<dyn ResourceSetBuilder>>` on the ~99.9% of actions
+/// that use `AbstractAction.DEFAULT_RESOURCE_SET`.
+enum StoredResourceSet {
+    Default,
+    Fixed(Box<ResourceSet>),
+    Builder(Arc<dyn ResourceSetBuilder>),
+}
+
+impl StoredResourceSet {
+    fn from_fixed(resource_set: ResourceSet) -> Self {
+        if resource_set == ResourceSet::default_resource_set() {
+            StoredResourceSet::Default
+        } else {
+            StoredResourceSet::Fixed(Box::new(resource_set))
+        }
+    }
+
+    fn as_resource_set(&self) -> &ResourceSet {
+        static DEFAULT: std::sync::LazyLock<ResourceSet> =
+            std::sync::LazyLock::new(ResourceSet::default_resource_set);
+        match self {
+            StoredResourceSet::Fixed(r) => r,
+            StoredResourceSet::Default | StoredResourceSet::Builder(_) => &DEFAULT,
+        }
+    }
+
+    fn as_builder(&self) -> Option<&Arc<dyn ResourceSetBuilder>> {
+        match self {
+            StoredResourceSet::Builder(b) => Some(b),
+            StoredResourceSet::Default | StoredResourceSet::Fixed(_) => None,
+        }
+    }
+}
+
 /// An Action representing an arbitrary subprocess to be forked and exec'd.
 // Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:99 SpawnAction
 pub struct SpawnAction {
@@ -177,14 +310,11 @@ pub struct SpawnAction {
     tools: NestedSet<Artifact>,
     command_lines: CommandLines,
     env: Arc<ActionEnvironment>,
-    progress_message: Option<String>,
-    mnemonic: String,
-    resource_set: ResourceSet,
-    /// Set instead of `resource_set` when the builder was given a [`ResourceSetBuilder`] (Java
-    /// keeps one `ResourceSetOrBuilder` field).
-    resource_set_builder: Option<Arc<dyn ResourceSetBuilder>>,
-    /// `ImmutableSortedMap` of the execution info.
-    sorted_execution_info: BTreeMap<String, String>,
+    progress_message: Option<Box<str>>,
+    mnemonic: Arc<str>,
+    resources: StoredResourceSet,
+    /// `ImmutableSortedMap` of the execution info, interned across actions.
+    sorted_execution_info: Arc<BTreeMap<String, String>>,
     output_paths_mode: OutputPathsMode,
     class: SpawnActionClass,
     /// The Java class of a native `SpawnAction`: `SpawnAction` itself, or the subclass a native
@@ -255,14 +385,10 @@ impl SpawnAction {
             tools,
             command_lines,
             env,
-            progress_message,
-            mnemonic,
-            resource_set,
-            resource_set_builder: None,
-            sorted_execution_info: execution_info
-                .iter()
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect(),
+            progress_message: progress_message.map(String::into_boxed_str),
+            mnemonic: intern_mnemonic(&mnemonic),
+            resources: StoredResourceSet::from_fixed(resource_set),
+            sorted_execution_info: intern_sorted_execution_info(execution_info),
             output_paths_mode,
             class,
             native_java_class: "com.google.devtools.build.lib.analysis.actions.SpawnAction",
@@ -316,14 +442,14 @@ impl SpawnAction {
 
     // Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:311 SpawnAction.getResourceSetOrBuilder
     pub fn get_resource_set_or_builder(&self) -> &ResourceSet {
-        &self.resource_set
+        self.resources.as_resource_set()
     }
 
     /// The `ResourceSetOrBuilder` when it is a builder (a Starlark `resource_set` callback);
     /// `None` when it is the fixed [`get_resource_set_or_builder`](Self::get_resource_set_or_builder).
     // Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:311 SpawnAction.getResourceSetOrBuilder
     pub fn get_resource_set_builder(&self) -> Option<&Arc<dyn ResourceSetBuilder>> {
-        self.resource_set_builder.as_ref()
+        self.resources.as_builder()
     }
 
     // PORT: skipped, a test-only accessor no ported test calls: SpawnAction.getPossibleInputsForTesting
@@ -378,7 +504,7 @@ impl SpawnAction {
             // This produces the same result as the previous case, but without the overhead.
             env = configuration.get_action_environment();
         } else {
-            env = Arc::new(ActionEnvironment::create_fixed(environment.clone()));
+            env = intern_fixed_action_environment(environment);
         }
         env
     }
@@ -469,7 +595,7 @@ impl Action for SpawnAction {
 
     // Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:462 SpawnAction.getMnemonic
     fn get_mnemonic(&self) -> String {
-        self.mnemonic.clone()
+        self.mnemonic.as_ref().to_owned()
     }
 
     // Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:396 SpawnAction.computeKey
@@ -580,7 +706,7 @@ impl Action for SpawnAction {
     // Java: com/google/devtools/build/lib/analysis/actions/SpawnAction.java:467 SpawnAction.getRawProgressMessage
     fn get_raw_progress_message(&self) -> Option<String> {
         if let Some(m) = &self.progress_message {
-            return Some(m.clone());
+            return Some(m.as_ref().to_owned());
         }
         Some(self.default_progress_message())
     }
@@ -993,7 +1119,9 @@ impl SpawnActionBuilder {
             self.output_paths_mode
                 .expect("NullPointerException: outputPathsMode"),
         );
-        action.resource_set_builder = self.resource_set_builder.clone();
+        if let Some(builder) = self.resource_set_builder.clone() {
+            action.resources = StoredResourceSet::Builder(builder);
+        }
         action
     }
 
@@ -1060,7 +1188,9 @@ impl SpawnActionBuilder {
             self.progress_message.clone(),
             self.mnemonic.clone(),
         );
-        action.resource_set_builder = self.resource_set_builder.clone();
+        if let Some(builder) = self.resource_set_builder.clone() {
+            action.resources = StoredResourceSet::Builder(builder);
+        }
         action
     }
 
@@ -1133,12 +1263,12 @@ impl SpawnActionBuilder {
                 progress_message,
                 mnemonic,
                 output_paths_mode,
-                SpawnActionClass::EnhancedStarlark(EnhancedStarlarkData {
+                SpawnActionClass::EnhancedStarlark(Box::new(EnhancedStarlarkData {
                     all_starlark_action_inputs: inputs_and_tools,
                     unused_inputs_list: starlark.unused_inputs_list.clone(),
                     shadowed_action: starlark.shadowed_action.clone(),
                     inputs_discovered: Arc::new(parking_lot::Mutex::new(false)),
-                }),
+                })),
             )
         } else {
             SpawnAction::new_with_class(

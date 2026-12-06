@@ -361,54 +361,140 @@ impl<K: Key> DynKey for K {
     }
 }
 
+#[repr(C)]
+struct ThinKeyHeader {
+    refcount: std::sync::atomic::AtomicUsize,
+    vtable: &'static KeyVTable,
+}
+
+struct KeyVTable {
+    drop_fn: unsafe fn(std::ptr::NonNull<ThinKeyHeader>),
+    as_dyn: unsafe fn(std::ptr::NonNull<ThinKeyHeader>) -> *const dyn DynKey,
+}
+
+#[repr(C)]
+struct ThinKeyInner<K> {
+    header: ThinKeyHeader,
+    key: K,
+}
+
+unsafe fn thin_key_drop<K: Key>(ptr: std::ptr::NonNull<ThinKeyHeader>) {
+    // SAFETY: `ptr` was allocated via `Box::into_raw(Box::new(ThinKeyInner::<K> { .. }))`.
+    unsafe {
+        drop(Box::from_raw(ptr.as_ptr() as *mut ThinKeyInner<K>));
+    }
+}
+
+unsafe fn thin_key_as_dyn<K: Key>(ptr: std::ptr::NonNull<ThinKeyHeader>) -> *const dyn DynKey {
+    // SAFETY: `ptr` points to a live `ThinKeyInner<K>`.
+    let inner = unsafe { &*(ptr.as_ptr() as *const ThinKeyInner<K>) };
+    &inner.key as &dyn DynKey as *const dyn DynKey
+}
+
 // PORT: skipped, only the parallel evaluator and its graph use them (canonical names for logging, shareability for remote caching, batch prefetch and partial reevaluation flags): SkyKey.getCanonicalName, SkyKey.valueIsShareable, SkyKey.skipsBatchPrefetch, SkyKey.supportsPartialReevaluation
 // PORT: skipped, keys are not interned (Arc keys compared by value): SkyKey.getSkyKeyInterner, SkyKey.newInterner, SkyKey.SkyKeyInterner.setGlobalPool, SkyKey.SkyKeyInterner.getPool, SkyKey.SkyKeyInterner.weakInternUnchecked
 // PORT: skipped, each key type is a struct with derived equality and hashing (Key impls), not an argument wrapper: AbstractSkyKey.<init>, AbstractSkyKey.argument, AbstractSkyKey.hashCode, AbstractSkyKey.equals, AbstractSkyKey.WithCachedHashCode.<init>, AbstractSkyKey.WithCachedHashCode.hashCode
 // PORT: skipped, values are never cleared (no `isCleared` state) and debug printing uses Debug: SkyValue.isCleared, SkyValue.debugPrint
-/// A type-erased, cheaply clonable key. Java: `SkyKey`.
-#[derive(Clone)]
-pub struct SkyKey(Arc<dyn DynKey>);
+/// A type-erased, cheaply clonable key (8-byte thin pointer to a single refcounted allocation).
+/// Java: `SkyKey`.
+pub struct SkyKey(std::ptr::NonNull<ThinKeyHeader>);
+
+// SAFETY: Every stored `K: Key` is `Send + Sync + 'static`, and the allocation is immutable.
+unsafe impl Send for SkyKey {}
+unsafe impl Sync for SkyKey {}
+
+impl Clone for SkyKey {
+    fn clone(&self) -> Self {
+        let prev = unsafe { self.0.as_ref() }
+            .refcount
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if prev > (isize::MAX as usize) {
+            std::process::abort();
+        }
+        SkyKey(self.0)
+    }
+}
+
+impl Drop for SkyKey {
+    fn drop(&mut self) {
+        if unsafe { self.0.as_ref() }
+            .refcount
+            .fetch_sub(1, std::sync::atomic::Ordering::Release)
+            != 1
+        {
+            return;
+        }
+        std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+        let drop_fn = unsafe { self.0.as_ref().vtable.drop_fn };
+        unsafe { drop_fn(self.0) };
+    }
+}
 
 impl SkyKey {
     pub fn new<K: Key>(key: K) -> Self {
-        SkyKey(Arc::new(key))
+        const {
+            assert!(std::mem::offset_of!(ThinKeyInner<K>, header) == 0);
+        }
+        let vtable: &'static KeyVTable = &const {
+            KeyVTable {
+                drop_fn: thin_key_drop::<K>,
+                as_dyn: thin_key_as_dyn::<K>,
+            }
+        };
+        let boxed = Box::new(ThinKeyInner {
+            header: ThinKeyHeader {
+                refcount: std::sync::atomic::AtomicUsize::new(1),
+                vtable,
+            },
+            key,
+        });
+        let raw = Box::into_raw(boxed) as *mut ThinKeyHeader;
+        // SAFETY: `Box::into_raw` is non-null.
+        SkyKey(unsafe { std::ptr::NonNull::new_unchecked(raw) })
     }
+
+    #[inline]
+    fn as_dyn(&self) -> &dyn DynKey {
+        // SAFETY: `self.0` points to a live `ThinKeyInner<K>` while `self` is borrowed.
+        unsafe { &*(self.0.as_ref().vtable.as_dyn)(self.0) }
+    }
+
     // Java: com/google/devtools/build/skyframe/SkyKey.java:42 SkyKey.functionName
     pub fn function_name(&self) -> SkyFunctionName {
-        self.0.function_name()
+        self.as_dyn().function_name()
     }
     /// Java: `skyKey.functionName().getHermeticity()` ([`Key::HERMETICITY`]).
     // Java: com/google/devtools/build/skyframe/SkyFunctionName.java:84 SkyFunctionName.getHermeticity
     pub fn hermeticity(&self) -> FunctionHermeticity {
-        self.0.hermeticity()
+        self.as_dyn().hermeticity()
     }
     pub fn downcast<K: Key>(&self) -> Option<&K> {
-        self.0.as_any().downcast_ref::<K>()
+        self.as_dyn().as_any().downcast_ref::<K>()
     }
     /// `key instanceof StallableSkykey` ([`Key::STALLABLE`]).
     pub fn is_stallable(&self) -> bool {
-        self.0.is_stallable()
+        self.as_dyn().is_stallable()
     }
     // Java: com/google/devtools/build/skyframe/SkyKey.java:44 SkyKey.argument
     pub fn argument(&self) -> &dyn DynKey {
-        &*self.0
+        self.as_dyn()
     }
 }
 
 impl PartialEq for SkyKey {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0) || self.0.dyn_eq(&*other.0)
+        self.0 == other.0 || self.as_dyn().dyn_eq(other.as_dyn())
     }
 }
 impl Eq for SkyKey {}
 impl Hash for SkyKey {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.0.dyn_hash(state)
+        self.as_dyn().dyn_hash(state)
     }
 }
 impl fmt::Debug for SkyKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(&*self.0, f)
+        fmt::Debug::fmt(self.as_dyn(), f)
     }
 }
 impl<K: Key> From<K> for SkyKey {

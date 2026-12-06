@@ -695,7 +695,7 @@ impl<'a> RuleConfiguredTargetBuilder<'a> {
     // Java: com/google/devtools/build/lib/analysis/RuleConfiguredTargetBuilder.java:598 RuleConfiguredTargetBuilder.containsLegacyKey
     pub fn contains_legacy_key(&self, legacy_id: &str) -> bool {
         self.providers_builder
-            .contains(&ProviderMapKey::Legacy(legacy_id.to_owned()))
+            .contains(&ProviderMapKey::legacy(legacy_id))
     }
 
     /// Add a Starlark transitive info. The provider value must be safe.

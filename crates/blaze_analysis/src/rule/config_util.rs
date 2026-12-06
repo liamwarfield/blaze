@@ -248,9 +248,7 @@ impl blaze_actions::analysis::actions::spawn_action::SpawnActionConfiguration
 {
     // Java: com/google/devtools/build/lib/analysis/config/BuildConfigurationValue.java BuildConfigurationValue.getActionEnvironment
     fn get_action_environment(&self) -> Arc<blaze_actions::ActionEnvironment> {
-        Arc::new(crate::rule::action_environments::to_actions_env(
-            self.0.get_action_environment(),
-        ))
+        crate::rule::action_environments::to_actions_env_arc(self.0.get_action_environment())
     }
 
     // Java: com/google/devtools/build/lib/analysis/config/BuildConfigurationValue.java:926 BuildConfigurationValue.modifiedExecutionInfo

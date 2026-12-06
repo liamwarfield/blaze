@@ -182,6 +182,9 @@ impl StarlarkAspectFactory {
                         }
                         required_config_fragments = handle.borrow().get_required_config_fragments();
                         ctx.close();
+                        // Do not retain `ctx` on the permanent frozen heap unless returned in a
+                        // provider.
+                        keep.clear_slot(ctx_index);
                     }
                 }
             }

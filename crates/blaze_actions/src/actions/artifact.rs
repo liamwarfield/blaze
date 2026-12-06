@@ -7,7 +7,8 @@
 use std::cmp::Ordering;
 use std::fmt;
 use std::hash::{Hash, Hasher};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 use blaze_cmdline::Label;
 use blaze_cmdline::label_constants::{EXTERNAL_PATH_PREFIX, EXTERNAL_RUNFILES_PATH_PREFIX};
@@ -59,12 +60,46 @@ enum ArtifactKind {
     Derived(DerivedData),
 }
 
+const GEN_ACTION_SET_BIT: u64 = 1u64 << 33;
+const GEN_ACTION_SHAREABLE_BIT: u64 = 1u64 << 32;
+
+fn encode_generating_action(key: &ActionLookupData) -> u64 {
+    GEN_ACTION_SET_BIT
+        | if key.value_is_shareable() {
+            GEN_ACTION_SHAREABLE_BIT
+        } else {
+            0
+        }
+        | (key.get_action_index() as u32 as u64)
+}
+
+fn decode_generating_action(owner_key: &ActionLookupKeyRef, raw: u64) -> Option<ActionLookupData> {
+    if (raw & GEN_ACTION_SET_BIT) == 0 {
+        return None;
+    }
+    let action_index = (raw as u32) as i32;
+    let shareable = (raw & GEN_ACTION_SHAREABLE_BIT) != 0;
+    Some(ActionLookupData::from_parts(
+        owner_key.clone(),
+        action_index,
+        shareable,
+    ))
+}
+
 /// The owner of a derived artifact: Java's `Object owner` field, first an `ActionLookupKey`,
 /// then (after `setGeneratingActionKey`) an `ActionLookupData`.
+///
+/// The `ActionLookupKey` is always `owner_key`; storing only the `(is_set, shareable, action_index)`
+/// bits in an `AtomicU64` avoids duplicating `owner_key` and saves 24 bytes per derived artifact.
 struct DerivedData {
     owner_key: ActionLookupKeyRef,
-    generating_action_key: OnceLock<ActionLookupData>,
+    generating_action: AtomicU64,
     class: DerivedClass,
+}
+
+struct TreeFileData {
+    parent: Artifact,
+    parent_relative_path: PathFragment,
 }
 
 /// The concrete Java class of a derived artifact.
@@ -73,14 +108,9 @@ enum DerivedClass {
     // Java: com/google/devtools/build/lib/actions/Artifact.java:840 Artifact.SpecialArtifact
     Special(SpecialArtifactType),
     // Java: com/google/devtools/build/lib/actions/Artifact.java:1056 Artifact.TreeFileArtifact
-    TreeFile {
-        parent: Artifact,
-        parent_relative_path: PathFragment,
-    },
+    TreeFile(Box<TreeFileData>),
     // Java: com/google/devtools/build/lib/actions/Artifact.java:933 Artifact.ArchivedTreeArtifact
-    ArchivedTree {
-        tree_artifact: Artifact,
-    },
+    ArchivedTree { tree_artifact: Artifact },
 }
 
 /// Java class identity, used by `equals` (distinct classes of Artifact are never equal).
@@ -150,16 +180,15 @@ impl Artifact {
             root,
             exec_path
         );
-        let lock = OnceLock::new();
-        if let Some(k) = generating_action_key {
-            let _ = lock.set(k);
-        }
+        let raw = generating_action_key
+            .as_ref()
+            .map_or(0, encode_generating_action);
         Artifact(Arc::new(ArtifactInner {
             root,
             exec_path,
             kind: ArtifactKind::Derived(DerivedData {
                 owner_key,
-                generating_action_key: lock,
+                generating_action: AtomicU64::new(raw),
                 class,
             }),
         }))
@@ -233,10 +262,10 @@ impl Artifact {
             exec_path,
             owner_key,
             generating_action_key,
-            DerivedClass::TreeFile {
+            DerivedClass::TreeFile(Box::new(TreeFileData {
                 parent: parent.clone(),
                 parent_relative_path: parent_relative_path.clone(),
-            },
+            })),
         );
         check_argument!(
             parent.is_tree_artifact(),
@@ -322,7 +351,7 @@ impl Artifact {
             ArtifactKind::Derived(d) => match d.class {
                 DerivedClass::Derived => ArtifactClass::DerivedArtifact,
                 DerivedClass::Special(_) => ArtifactClass::SpecialArtifact,
-                DerivedClass::TreeFile { .. } => ArtifactClass::TreeFileArtifact,
+                DerivedClass::TreeFile(_) => ArtifactClass::TreeFileArtifact,
                 DerivedClass::ArchivedTree { .. } => ArtifactClass::ArchivedTreeArtifact,
             },
         }
@@ -375,11 +404,12 @@ impl Artifact {
     // Java: com/google/devtools/build/lib/actions/Artifact.java:249 DerivedArtifact.setGeneratingActionKey
     pub fn set_generating_action_key(&self, generating_action_key: ActionLookupData) {
         let d = self.expect_derived();
+        let existing_raw = d.generating_action.load(AtomicOrdering::Acquire);
         check_state!(
-            d.generating_action_key.get().is_none(),
+            (existing_raw & GEN_ACTION_SET_BIT) == 0,
             "Already set generating action key: {} ({:?} {:?})",
             self,
-            d.generating_action_key.get(),
+            decode_generating_action(&d.owner_key, existing_raw),
             generating_action_key
         );
         check_state!(
@@ -389,20 +419,28 @@ impl Artifact {
             d.owner_key,
             generating_action_key
         );
-        let _ = d.generating_action_key.set(generating_action_key);
+        let encoded = encode_generating_action(&generating_action_key);
+        let _ = d.generating_action.compare_exchange(
+            0,
+            encoded,
+            AtomicOrdering::AcqRel,
+            AtomicOrdering::Acquire,
+        );
     }
 
     // Java: com/google/devtools/build/lib/actions/Artifact.java:266 DerivedArtifact.hasGeneratingActionKey
     pub fn has_generating_action_key(&self) -> bool {
-        self.derived()
-            .is_some_and(|d| d.generating_action_key.get().is_some())
+        self.derived().is_some_and(|d| {
+            (d.generating_action.load(AtomicOrdering::Acquire) & GEN_ACTION_SET_BIT) != 0
+        })
     }
 
     /// The generating action key. Panics if it has not been set.
     // Java: com/google/devtools/build/lib/actions/Artifact.java:271 DerivedArtifact.getGeneratingActionKey
-    pub fn get_generating_action_key(&self) -> &ActionLookupData {
+    pub fn get_generating_action_key(&self) -> ActionLookupData {
         let d = self.expect_derived();
-        match d.generating_action_key.get() {
+        let raw = d.generating_action.load(AtomicOrdering::Acquire);
+        match decode_generating_action(&d.owner_key, raw) {
             Some(k) => k,
             None => panic!("IllegalStateException: Bad owner: {} {}", self, d.owner_key),
         }
@@ -439,7 +477,7 @@ impl Artifact {
     // Java: com/google/devtools/build/lib/actions/Artifact.java:1137 Artifact.TreeFileArtifact.getParent
     pub fn get_parent(&self) -> Option<&Artifact> {
         match self.derived().map(|d| &d.class) {
-            Some(DerivedClass::TreeFile { parent, .. }) => Some(parent),
+            Some(DerivedClass::TreeFile(tf)) => Some(&tf.parent),
             Some(DerivedClass::ArchivedTree { tree_artifact }) => Some(tree_artifact),
             _ => None,
         }
@@ -597,10 +635,7 @@ impl Artifact {
     // Java: com/google/devtools/build/lib/actions/Artifact.java:1142 Artifact.TreeFileArtifact.getParentRelativePath
     pub fn get_parent_relative_path(&self) -> Option<PathFragment> {
         match self.derived().map(|d| &d.class) {
-            Some(DerivedClass::TreeFile {
-                parent_relative_path,
-                ..
-            }) => Some(parent_relative_path.clone()),
+            Some(DerivedClass::TreeFile(tf)) => Some(tf.parent_relative_path.clone()),
             // Java: com/google/devtools/build/lib/actions/Artifact.java:888 SpecialArtifact.getParentRelativePath
             Some(DerivedClass::Special(_)) => None,
             _ => Some(PathFragment::empty_fragment()),
@@ -613,10 +648,9 @@ impl Artifact {
     pub fn get_tree_relative_path_string(&self) -> Result<String, String> {
         match self.derived().map(|d| &d.class) {
             // Java: com/google/devtools/build/lib/actions/Artifact.java:1148 TreeFileArtifact.getTreeRelativePathString
-            Some(DerivedClass::TreeFile {
-                parent_relative_path,
-                ..
-            }) => Ok(parent_relative_path.get_path_string().to_string()),
+            Some(DerivedClass::TreeFile(tf)) => {
+                Ok(tf.parent_relative_path.get_path_string().to_string())
+            }
             _ => Err(
                 "tree_relative_path not allowed for files that are not tree artifact files."
                     .to_string(),
@@ -658,7 +692,7 @@ impl Artifact {
     pub fn is_child_of_declared_directory(&self) -> bool {
         match self.derived() {
             // Java: com/google/devtools/build/lib/actions/Artifact.java:1153 TreeFileArtifact.isChildOfDeclaredDirectory
-            Some(d) if matches!(d.class, DerivedClass::TreeFile { .. }) => {
+            Some(d) if matches!(d.class, DerivedClass::TreeFile(_)) => {
                 !is_action_template_expansion_key(&d.owner_key)
             }
             _ => false,
@@ -738,7 +772,10 @@ impl Artifact {
     pub fn to_debug_string(&self) -> String {
         if let ArtifactKind::Derived(d) = &self.0.kind {
             // Java: com/google/devtools/build/lib/actions/Artifact.java:299 DerivedArtifact.toDebugString
-            if let Some(k) = d.generating_action_key.get() {
+            if let Some(k) = decode_generating_action(
+                &d.owner_key,
+                d.generating_action.load(AtomicOrdering::Acquire),
+            ) {
                 return format!("{} ({})", self.to_detail_string(), k);
             }
         }
@@ -780,9 +817,12 @@ impl Artifact {
             (ArtifactKind::Source { .. }, ArtifactKind::Source { .. }) => true,
             // Java: com/google/devtools/build/lib/actions/Artifact.java:312 DerivedArtifact.ownersEqual
             (ArtifactKind::Derived(a), ArtifactKind::Derived(b)) => {
-                match (a.generating_action_key.get(), b.generating_action_key.get()) {
-                    (Some(ka), Some(kb)) => ka == kb,
-                    _ => a.owner_key == b.owner_key,
+                let ra = a.generating_action.load(AtomicOrdering::Acquire);
+                let rb = b.generating_action.load(AtomicOrdering::Acquire);
+                if (ra & GEN_ACTION_SET_BIT) != 0 && (rb & GEN_ACTION_SET_BIT) != 0 {
+                    ra == rb && a.owner_key == b.owner_key
+                } else {
+                    a.owner_key == b.owner_key
                 }
             }
             _ => false,

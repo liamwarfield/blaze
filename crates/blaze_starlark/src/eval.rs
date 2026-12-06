@@ -545,6 +545,36 @@ pub fn exec_module(
     std::panic::catch_unwind(run).unwrap_or_else(|p| Err(panic_error(p)))
 }
 
+/// Executes a compiled file whose resulting `FrozenModule` is not needed (e.g. a `BUILD` file).
+///
+/// When no debugger is attached, skips `freeze(module)` so the module's heap chunks are never
+/// split into `starlark-rust`'s per-thread chunk cache (which would otherwise let long-lived
+/// configured-target heaps pin entire BUILD-file chunks in memory for the rest of the build).
+pub fn exec_module_discard(
+    compiled: CompiledFile,
+    globals: &Globals,
+    loads: &LoadMap,
+    ctx: &ThreadContext,
+    opts: &EvalOptions,
+) -> Result<(), EvalError> {
+    if crate::debug::debugger().is_some() {
+        exec_module(compiled, globals, loads, ctx, opts).map(|_| ())
+    } else {
+        let ast = compiled.ast;
+        let run = AssertUnwindSafe(|| {
+            Module::with_temp_heap(|module| {
+                let mut eval = new_evaluator(&module, ctx, EvaluationKind::File, Some(opts));
+                eval.set_loader(loads);
+                let result = eval.eval_module(ast, globals);
+                record_computation_steps(&eval, opts);
+                result.map_err(|e| EvalError::from_starlark(&e))?;
+                Ok(())
+            })
+        });
+        std::panic::catch_unwind(run).unwrap_or_else(|p| Err(panic_error(p)))
+    }
+}
+
 /// Like [`exec_module`], but first sets the module's extra value to `extra_value(module)`
 /// (starlark-rust `Module::set_extra_value`), so it is frozen with the module. Blaze stores the
 /// .bzl's `BazelModuleContext` there (Java `Module.setClientData`).

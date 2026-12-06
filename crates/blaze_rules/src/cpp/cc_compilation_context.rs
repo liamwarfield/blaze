@@ -21,10 +21,21 @@ use super::header_info::{HeaderInfoData, header_info_of};
 use super::include_scanner::IncludeScanningHeaderDataBuilder;
 use super::util::{depset_get_set_artifacts, depset_get_set_strings, field_type_error};
 
-/// Immutable data of one compilation context, as the compile action uses it.
-// Java: com/google/devtools/build/lib/rules/cpp/CcCompilationContext.java:62 CcCompilationContext
+/// Rarely-present error messages for include-dir depset fields on [`CcCompilationContext`].
 #[derive(Debug, Clone)]
-pub struct CcCompilationContext {
+struct IncludeDirErrors {
+    include_dirs: Option<String>,
+    quote_include_dirs: Option<String>,
+    system_include_dirs: Option<String>,
+    framework_include_dirs: Option<String>,
+    external_include_dirs: Option<String>,
+}
+
+/// Shared inner data of [`CcCompilationContext`] behind `Arc`, so multiple compile actions of the
+/// same target (e.g. multiple `.cc` files or PIC + non-PIC) share one allocation and
+/// `CppCompileAction` only holds an 8-byte pointer instead of ~240 bytes inline.
+#[derive(Debug)]
+struct CcCompilationContextData {
     declared_include_srcs: NestedSet<Artifact>,
     transitive_modules: NestedSet<Artifact>,
     transitive_pic_modules: NestedSet<Artifact>,
@@ -32,11 +43,71 @@ pub struct CcCompilationContext {
     non_code_inputs: NestedSet<Artifact>,
     cpp_module_map: Option<Artifact>,
     header_info: Arc<HeaderInfoData>,
-    include_dirs: Result<NestedSet<String>, String>,
-    quote_include_dirs: Result<NestedSet<String>, String>,
-    system_include_dirs: Result<NestedSet<String>, String>,
-    framework_include_dirs: Result<NestedSet<String>, String>,
-    external_include_dirs: Result<NestedSet<String>, String>,
+    include_dirs: NestedSet<String>,
+    quote_include_dirs: NestedSet<String>,
+    system_include_dirs: NestedSet<String>,
+    framework_include_dirs: NestedSet<String>,
+    external_include_dirs: NestedSet<String>,
+    include_dir_errors: Option<Box<IncludeDirErrors>>,
+}
+
+impl CcCompilationContextData {
+    fn same_as(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.header_info, &other.header_info)
+            && self.declared_include_srcs.node_id() == other.declared_include_srcs.node_id()
+            && self.transitive_modules.node_id() == other.transitive_modules.node_id()
+            && self.transitive_pic_modules.node_id() == other.transitive_pic_modules.node_id()
+            && self.direct_module_maps.node_id() == other.direct_module_maps.node_id()
+            && self.non_code_inputs.node_id() == other.non_code_inputs.node_id()
+            && self.cpp_module_map == other.cpp_module_map
+            && self.include_dirs.node_id() == other.include_dirs.node_id()
+            && self.quote_include_dirs.node_id() == other.quote_include_dirs.node_id()
+            && self.system_include_dirs.node_id() == other.system_include_dirs.node_id()
+            && self.framework_include_dirs.node_id() == other.framework_include_dirs.node_id()
+            && self.external_include_dirs.node_id() == other.external_include_dirs.node_id()
+            && self.include_dir_errors.is_none()
+            && other.include_dir_errors.is_none()
+    }
+}
+
+/// Immutable data of one compilation context, as the compile action uses it.
+// Java: com/google/devtools/build/lib/rules/cpp/CcCompilationContext.java:62 CcCompilationContext
+#[derive(Debug, Clone)]
+pub struct CcCompilationContext(Arc<CcCompilationContextData>);
+
+fn split_dir_result(
+    res: Result<NestedSet<String>, String>,
+    err_slot: &mut Option<String>,
+) -> NestedSet<String> {
+    match res {
+        Ok(set) => set,
+        Err(e) => {
+            *err_slot = Some(e);
+            NestedSetBuilder::empty_set(Order::STABLE_ORDER)
+        }
+    }
+}
+
+fn dedup_context_data(data: CcCompilationContextData) -> Arc<CcCompilationContextData> {
+    use std::cell::RefCell;
+    thread_local! {
+        static RECENT: RefCell<[Option<Arc<CcCompilationContextData>>; 4]> =
+            const { RefCell::new([None, None, None, None]) };
+    }
+    RECENT.with(|cell| {
+        let mut ring = cell.borrow_mut();
+        for slot in ring.iter() {
+            if let Some(existing) = slot
+                && existing.same_as(&data)
+            {
+                return Arc::clone(existing);
+            }
+        }
+        let arc = Arc::new(data);
+        ring.rotate_right(1);
+        ring[0] = Some(Arc::clone(&arc));
+        arc
+    })
 }
 
 /// Java `starlarkInfo.getValue(field, Depset.class).getSet(Artifact.class)` wrapped in
@@ -72,10 +143,11 @@ fn path_fragment_set(info: &StarlarkInfo, field: &str) -> Result<NestedSet<Strin
     depset_get_set_strings(v)
 }
 
-fn materialize_path_fragments(set: &Result<NestedSet<String>, String>) -> Vec<PathFragment> {
-    set.as_ref()
-        .unwrap_or_else(|e| panic!("IllegalStateException: {e}"))
-        .to_list()
+fn materialize_path_fragments(set: &NestedSet<String>, err: Option<&str>) -> Vec<PathFragment> {
+    if let Some(e) = err {
+        panic!("IllegalStateException: {e}");
+    }
+    set.to_list()
         .iter()
         .map(|s| PathFragment::create(s))
         .collect()
@@ -95,7 +167,42 @@ impl CcCompilationContext {
             },
             None => panic!("NullPointerException: CcCompilationContext field '_header_info'"),
         };
-        CcCompilationContext {
+        let mut errs = IncludeDirErrors {
+            include_dirs: None,
+            quote_include_dirs: None,
+            system_include_dirs: None,
+            framework_include_dirs: None,
+            external_include_dirs: None,
+        };
+        let include_dirs =
+            split_dir_result(path_fragment_set(info, "includes"), &mut errs.include_dirs);
+        let quote_include_dirs = split_dir_result(
+            path_fragment_set(info, "quote_includes"),
+            &mut errs.quote_include_dirs,
+        );
+        let system_include_dirs = split_dir_result(
+            path_fragment_set(info, "system_includes"),
+            &mut errs.system_include_dirs,
+        );
+        let framework_include_dirs = split_dir_result(
+            path_fragment_set(info, "framework_includes"),
+            &mut errs.framework_include_dirs,
+        );
+        let external_include_dirs = split_dir_result(
+            path_fragment_set(info, "external_includes"),
+            &mut errs.external_include_dirs,
+        );
+        let include_dir_errors = if errs.include_dirs.is_some()
+            || errs.quote_include_dirs.is_some()
+            || errs.system_include_dirs.is_some()
+            || errs.framework_include_dirs.is_some()
+            || errs.external_include_dirs.is_some()
+        {
+            Some(Box::new(errs))
+        } else {
+            None
+        };
+        CcCompilationContext(dedup_context_data(CcCompilationContextData {
             declared_include_srcs: artifact_set(info, "headers"),
             transitive_modules: artifact_set(info, "_transitive_modules"),
             transitive_pic_modules: artifact_set(info, "_transitive_pic_modules"),
@@ -103,12 +210,13 @@ impl CcCompilationContext {
             non_code_inputs: artifact_set(info, "_non_code_inputs"),
             cpp_module_map: get_cpp_module_map(info),
             header_info,
-            include_dirs: path_fragment_set(info, "includes"),
-            quote_include_dirs: path_fragment_set(info, "quote_includes"),
-            system_include_dirs: path_fragment_set(info, "system_includes"),
-            framework_include_dirs: path_fragment_set(info, "framework_includes"),
-            external_include_dirs: path_fragment_set(info, "external_includes"),
-        }
+            include_dirs,
+            quote_include_dirs,
+            system_include_dirs,
+            framework_include_dirs,
+            external_include_dirs,
+            include_dir_errors,
+        }))
     }
 
     /// Java `CcCompilationContext.of((StarlarkInfo) value)` for a Starlark value.
@@ -127,41 +235,41 @@ impl CcCompilationContext {
     /// attribute (possibly empty but never null).
     // Java: com/google/devtools/build/lib/rules/cpp/CcCompilationContext.java:155 CcCompilationContext.getDeclaredIncludeSrcs
     pub fn get_declared_include_srcs(&self) -> &NestedSet<Artifact> {
-        &self.declared_include_srcs
+        &self.0.declared_include_srcs
     }
 
     // Java: com/google/devtools/build/lib/rules/cpp/CcCompilationContext.java:446 CcCompilationContext.getTransitiveModules
     pub fn get_transitive_modules(&self, use_pic: bool) -> &NestedSet<Artifact> {
         if use_pic {
-            &self.transitive_pic_modules
+            &self.0.transitive_pic_modules
         } else {
-            &self.transitive_modules
+            &self.0.transitive_modules
         }
     }
 
     /// Adds additional transitive inputs needed for compilation to builder.
     // Java: com/google/devtools/build/lib/rules/cpp/CcCompilationContext.java:477 CcCompilationContext.addAdditionalInputs
     pub fn add_additional_inputs(&self, builder: &mut NestedSetBuilder<Artifact>) {
-        builder.add_transitive(&self.direct_module_maps);
-        builder.add_transitive(&self.non_code_inputs);
-        if let Some(module_map) = &self.cpp_module_map {
+        builder.add_transitive(&self.0.direct_module_maps);
+        builder.add_transitive(&self.0.non_code_inputs);
+        if let Some(module_map) = &self.0.cpp_module_map {
             builder.add(module_map.clone());
         }
     }
 
     // Java: com/google/devtools/build/lib/rules/cpp/CcCompilationContext.java:210 CcCompilationContext.getHeaderInfo
     pub fn get_header_info(&self) -> &Arc<HeaderInfoData> {
-        &self.header_info
+        &self.0.header_info
     }
 
     // Java: com/google/devtools/build/lib/rules/cpp/CcCompilationContext.java:494 CcCompilationContext.getHeaderModule
     pub fn get_header_module(&self, use_pic: bool) -> Option<&Artifact> {
-        self.header_info.get_module(use_pic)
+        self.0.header_info.get_module(use_pic)
     }
 
     // Java: com/google/devtools/build/lib/rules/cpp/CcCompilationContext.java:498 CcCompilationContext.getSeparateHeaderModule
     pub fn get_separate_header_module(&self, use_pic: bool) -> Option<&Artifact> {
-        self.header_info.get_separate_module(use_pic)
+        self.0.header_info.get_separate_module(use_pic)
     }
 
     /// Returns the modules that a compilation in this context could use directly: the modules
@@ -169,7 +277,7 @@ impl CcCompilationContext {
     /// the compile of the separate module itself, which is indicated by `separate`).
     // Java: com/google/devtools/build/lib/rules/cpp/CcCompilationContext.java:409 CcCompilationContext.getDirectModules
     pub fn get_direct_modules(&self, use_pic: bool, separate: bool) -> NestedSet<Artifact> {
-        let header_info = &self.header_info;
+        let header_info = &self.0.header_info;
         let mut modules: IndexSet<Artifact> = IndexSet::new();
         for dep in &header_info.deps {
             collect_modules(dep, use_pic, &mut modules);
@@ -188,29 +296,59 @@ impl CcCompilationContext {
     /// but never null).
     // Java: com/google/devtools/build/lib/rules/cpp/CcCompilationContext.java:99 CcCompilationContext.getIncludeDirs
     pub fn get_include_dirs(&self) -> Vec<PathFragment> {
-        materialize_path_fragments(&self.include_dirs)
+        materialize_path_fragments(
+            &self.0.include_dirs,
+            self.0
+                .include_dir_errors
+                .as_deref()
+                .and_then(|e| e.include_dirs.as_deref()),
+        )
     }
 
     /// Returns the immutable list of include directories to be added with "-F" (possibly empty
     /// but never null).
     // Java: com/google/devtools/build/lib/rules/cpp/CcCompilationContext.java:131 CcCompilationContext.getFrameworkIncludeDirs
     pub fn get_framework_include_dirs(&self) -> Vec<PathFragment> {
-        materialize_path_fragments(&self.framework_include_dirs)
+        materialize_path_fragments(
+            &self.0.framework_include_dirs,
+            self.0
+                .include_dir_errors
+                .as_deref()
+                .and_then(|e| e.framework_include_dirs.as_deref()),
+        )
     }
 
     // Java: com/google/devtools/build/lib/rules/cpp/CcCompilationContext.java:110 CcCompilationContext.getQuoteIncludeDirs
     pub fn get_quote_include_dirs(&self) -> Vec<PathFragment> {
-        materialize_path_fragments(&self.quote_include_dirs)
+        materialize_path_fragments(
+            &self.0.quote_include_dirs,
+            self.0
+                .include_dir_errors
+                .as_deref()
+                .and_then(|e| e.quote_include_dirs.as_deref()),
+        )
     }
 
     // Java: com/google/devtools/build/lib/rules/cpp/CcCompilationContext.java:121 CcCompilationContext.getSystemIncludeDirs
     pub fn get_system_include_dirs(&self) -> Vec<PathFragment> {
-        materialize_path_fragments(&self.system_include_dirs)
+        materialize_path_fragments(
+            &self.0.system_include_dirs,
+            self.0
+                .include_dir_errors
+                .as_deref()
+                .and_then(|e| e.system_include_dirs.as_deref()),
+        )
     }
 
     // Java: com/google/devtools/build/lib/rules/cpp/CcCompilationContext.java:141 CcCompilationContext.getExternalIncludeDirs
     pub fn get_external_include_dirs(&self) -> Vec<PathFragment> {
-        materialize_path_fragments(&self.external_include_dirs)
+        materialize_path_fragments(
+            &self.0.external_include_dirs,
+            self.0
+                .include_dir_errors
+                .as_deref()
+                .and_then(|e| e.external_include_dirs.as_deref()),
+        )
     }
 
     /// Returns `None` when a required SkyValue is missing and a Skyframe restart is required.
@@ -516,7 +654,7 @@ mod tests {
 
     fn context(header_info: Arc<HeaderInfoData>) -> CcCompilationContext {
         let empty = || NestedSetBuilder::empty_set(Order::STABLE_ORDER);
-        CcCompilationContext {
+        CcCompilationContext(Arc::new(CcCompilationContextData {
             declared_include_srcs: empty(),
             transitive_modules: empty(),
             transitive_pic_modules: empty(),
@@ -524,12 +662,13 @@ mod tests {
             non_code_inputs: empty(),
             cpp_module_map: None,
             header_info,
-            include_dirs: Ok(NestedSetBuilder::empty_set(Order::STABLE_ORDER)),
-            quote_include_dirs: Ok(NestedSetBuilder::empty_set(Order::STABLE_ORDER)),
-            system_include_dirs: Ok(NestedSetBuilder::empty_set(Order::STABLE_ORDER)),
-            framework_include_dirs: Ok(NestedSetBuilder::empty_set(Order::STABLE_ORDER)),
-            external_include_dirs: Ok(NestedSetBuilder::empty_set(Order::STABLE_ORDER)),
-        }
+            include_dirs: NestedSetBuilder::empty_set(Order::STABLE_ORDER),
+            quote_include_dirs: NestedSetBuilder::empty_set(Order::STABLE_ORDER),
+            system_include_dirs: NestedSetBuilder::empty_set(Order::STABLE_ORDER),
+            framework_include_dirs: NestedSetBuilder::empty_set(Order::STABLE_ORDER),
+            external_include_dirs: NestedSetBuilder::empty_set(Order::STABLE_ORDER),
+            include_dir_errors: None,
+        }))
     }
 
     /// Review 2026-11-26 rewinding round 3, IS-2: Java's `modules` is a `CompactHashSet`, whose

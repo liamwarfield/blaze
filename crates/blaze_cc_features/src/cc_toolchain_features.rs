@@ -264,7 +264,7 @@ impl FlagGroup {
                     Some(variables.clone()),
                     iterate_over_variable,
                     match variable_value {
-                        Some(v) => VariableObject::Value(v),
+                        Some(v) => VariableObject::Value(Box::new(v)),
                         None => VariableObject::Null,
                     },
                 );

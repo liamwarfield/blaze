@@ -356,33 +356,95 @@ impl SortedDirents {
     }
 }
 
-/// A value of a Caffeine `LoadingCache`: computed once per key (concurrent `get`s of one key
-/// wait for the first).
-type Slot<V> = Arc<OnceLock<V>>;
+/// An entry in a bounded two-generation loading cache: stores `Computing(Arc<OnceLock<V>>)` only
+/// while the syscall is in flight, then replaces it with inline `Ready(V)` so completed entries
+/// do not retain per-entry heap-allocated `Arc<OnceLock>` wrappers.
+enum CacheEntry<V> {
+    Computing(Arc<OnceLock<V>>),
+    Ready(V),
+}
+
+struct BoundedCache<K, V> {
+    current: HashMap<K, CacheEntry<V>>,
+    previous: HashMap<K, CacheEntry<V>>,
+    gen_cap: usize,
+}
+
+impl<K: Eq + std::hash::Hash + Clone, V: Clone> BoundedCache<K, V> {
+    fn new(gen_cap: usize) -> Self {
+        Self {
+            current: HashMap::new(),
+            previous: HashMap::new(),
+            gen_cap,
+        }
+    }
+
+    fn clear(&mut self) {
+        self.current.clear();
+        self.previous.clear();
+    }
+
+    fn get_if_present(&self, key: &K) -> Option<V> {
+        let entry = self.current.get(key).or_else(|| self.previous.get(key))?;
+        match entry {
+            CacheEntry::Ready(v) => Some(v.clone()),
+            CacheEntry::Computing(lock) => lock.get().cloned(),
+        }
+    }
+
+    fn start_or_get(&mut self, key: &K) -> Result<V, (Arc<OnceLock<V>>, bool)> {
+        if let Some(entry) = self.current.get(key) {
+            return match entry {
+                CacheEntry::Ready(v) => Ok(v.clone()),
+                CacheEntry::Computing(lock) => Err((Arc::clone(lock), false)),
+            };
+        }
+        if let Some(entry) = self.previous.get(key) {
+            return match entry {
+                CacheEntry::Ready(v) => Ok(v.clone()),
+                CacheEntry::Computing(lock) => Err((Arc::clone(lock), false)),
+            };
+        }
+        if self.current.len() >= self.gen_cap {
+            self.previous = std::mem::take(&mut self.current);
+        }
+        let lock = Arc::new(OnceLock::new());
+        self.current
+            .insert(key.clone(), CacheEntry::Computing(Arc::clone(&lock)));
+        Err((lock, true))
+    }
+
+    fn finish(&mut self, key: &K, value: V) {
+        if let Some(slot) = self.current.get_mut(key) {
+            *slot = CacheEntry::Ready(value);
+        } else if let Some(slot) = self.previous.get_mut(key) {
+            *slot = CacheEntry::Ready(value);
+        }
+    }
+}
 
 /// `FileStatus` or `IOException` (`NO_STATUS` is `Ok(None)`).
 type StatResult = Result<Option<FileStatus>, Arc<io::Error>>;
 /// `Collection<Dirent>` or `IOException`.
 type ReaddirResult = Result<Arc<SortedDirents>, Arc<io::Error>>;
 
+const STAT_CACHE_GEN_CAP: usize = 32_768;
+const READDIR_CACHE_GEN_CAP: usize = 16_384;
+
 /// Java `DefaultSyscallCache`: caches `stat` and `readdir`, and answers `getType` from a cached
 /// stat or a cached listing of the parent when it can.
-///
-/// PORT: the bounds (`setMaxStats`, `setMaxReaddirs`) and the metric exporters of the builder
-/// are not ported: Bazel never sets them (`WorkspaceBuilder` sets only the initial capacity,
-/// which is a sizing hint).
 // Java: com/google/devtools/build/lib/skyframe/DefaultSyscallCache.java:44 DefaultSyscallCache
 pub struct DefaultSyscallCache {
-    stat_cache: Mutex<HashMap<(Path, Symlinks), Slot<StatResult>>>,
+    stat_cache: Mutex<BoundedCache<(Path, Symlinks), StatResult>>,
     /// Caches the result of `readdir(<path>, Symlinks.NOFOLLOW)` calls.
-    readdir_cache: Mutex<HashMap<Path, Slot<ReaddirResult>>>,
+    readdir_cache: Mutex<BoundedCache<Path, ReaddirResult>>,
 }
 
 impl Default for DefaultSyscallCache {
     fn default() -> Self {
         DefaultSyscallCache {
-            stat_cache: Mutex::new(HashMap::new()),
-            readdir_cache: Mutex::new(HashMap::new()),
+            stat_cache: Mutex::new(BoundedCache::new(STAT_CACHE_GEN_CAP)),
+            readdir_cache: Mutex::new(BoundedCache::new(READDIR_CACHE_GEN_CAP)),
         }
     }
 }
@@ -398,50 +460,51 @@ impl DefaultSyscallCache {
     /// `statCache.get(key)`.
     // Java: com/google/devtools/build/lib/skyframe/DefaultSyscallCache.java:321 DefaultSyscallCache.statImpl
     fn stat_get(&self, path: &Path, symlinks: Symlinks) -> StatResult {
-        let slot = self
-            .stat_cache
-            .lock()
-            .unwrap()
-            .entry((path.clone(), symlinks))
-            .or_default()
+        let key = (path.clone(), symlinks);
+        let (lock, owner) = match self.stat_cache.lock().unwrap().start_or_get(&key) {
+            Ok(v) => return v,
+            Err(pair) => pair,
+        };
+        let res = lock
+            .get_or_init(|| path.stat_if_found(symlinks).map_err(Arc::new))
             .clone();
-        slot.get_or_init(|| path.stat_if_found(symlinks).map_err(Arc::new))
-            .clone()
+        if owner {
+            self.stat_cache.lock().unwrap().finish(&key, res.clone());
+        }
+        res
     }
 
     /// `statCache.getIfPresent(key)`.
     fn stat_get_if_present(&self, path: &Path, symlinks: Symlinks) -> Option<StatResult> {
-        let slot = self
-            .stat_cache
+        self.stat_cache
             .lock()
             .unwrap()
-            .get(&(path.clone(), symlinks))
-            .cloned()?;
-        slot.get().cloned()
+            .get_if_present(&(path.clone(), symlinks))
     }
 
     /// `readdirCache.get(path)`.
     // Java: com/google/devtools/build/lib/skyframe/DefaultSyscallCache.java:331 DefaultSyscallCache.readdirImpl
     fn readdir_get(&self, path: &Path) -> ReaddirResult {
-        let slot = self
-            .readdir_cache
-            .lock()
-            .unwrap()
-            .entry(path.clone())
-            .or_default()
+        let (lock, owner) = match self.readdir_cache.lock().unwrap().start_or_get(path) {
+            Ok(v) => return v,
+            Err(pair) => pair,
+        };
+        let res = lock
+            .get_or_init(|| {
+                path.readdir(Symlinks::Nofollow)
+                    .map(|d| Arc::new(SortedDirents::create(d)))
+                    .map_err(Arc::new)
+            })
             .clone();
-        slot.get_or_init(|| {
-            path.readdir(Symlinks::Nofollow)
-                .map(|d| Arc::new(SortedDirents::create(d)))
-                .map_err(Arc::new)
-        })
-        .clone()
+        if owner {
+            self.readdir_cache.lock().unwrap().finish(path, res.clone());
+        }
+        res
     }
 
     /// `readdirCache.getIfPresent(path)`.
     fn readdir_get_if_present(&self, path: &Path) -> Option<ReaddirResult> {
-        let slot = self.readdir_cache.lock().unwrap().get(path).cloned()?;
-        slot.get().cloned()
+        self.readdir_cache.lock().unwrap().get_if_present(path)
     }
 
     // Java: com/google/devtools/build/lib/skyframe/DefaultSyscallCache.java:204 DefaultSyscallCache.ofStat
@@ -528,7 +591,7 @@ impl SyscallCache for DefaultSyscallCache {
     // Java: com/google/devtools/build/lib/skyframe/DefaultSyscallCache.java:209 DefaultSyscallCache.clear
     fn clear(&self) {
         // Drop not just the memory of the FileStatus objects but the maps themselves.
-        *self.stat_cache.lock().unwrap() = HashMap::new();
-        *self.readdir_cache.lock().unwrap() = HashMap::new();
+        self.stat_cache.lock().unwrap().clear();
+        self.readdir_cache.lock().unwrap().clear();
     }
 }

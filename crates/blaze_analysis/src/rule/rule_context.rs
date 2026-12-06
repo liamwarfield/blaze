@@ -53,7 +53,6 @@ use crate::rule::rule_error_consumer::{
 };
 use crate::rule::stringtemplate::TemplateContext;
 use crate::rule::target_context::TargetContext;
-use crate::rule::to_event_location;
 use crate::toolchains::aspect_base_target_resolved_toolchain_context::AspectBaseTargetResolvedToolchainContext;
 use crate::toolchains::exec_group_collection::{
     ExecGroupCollection, ExecGroupCollectionBuilder, InvalidExecGroupException,
@@ -713,7 +712,7 @@ impl RuleContext {
     ) -> ActionOwner {
         ActionOwner::create_shared(
             Some(rule.get_label().clone()),
-            to_event_location(rule.get_location()),
+            rule.get_event_location(),
             blaze_packages::target::TargetData::get_target_kind(rule),
             config_util::to_build_configuration_info_arc(build_configuration_value),
             execution_platform.map(|p| p as blaze_actions::PlatformInfoRef),

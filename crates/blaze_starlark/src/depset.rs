@@ -18,10 +18,15 @@
 //! Rust consumers (analysis, actions) convert with [`DepsetGen::to_nested_set`], which rebuilds an
 //! equivalent `blaze_collect::NestedSet<E>` (same structure, hence same order and fingerprints).
 
+use std::alloc::Layout;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fmt;
+use std::marker::PhantomData;
+use std::ptr::NonNull;
 use std::sync::LazyLock;
+use std::sync::atomic::AtomicPtr;
+use std::sync::atomic::Ordering;
 
 use allocative::Allocative;
 use blaze_collect::NestedSet;
@@ -74,14 +79,292 @@ pub enum DepsetChild<V: starlark::values::ValueLifetimeless> {
     Array(V),
 }
 
+#[repr(C, align(8))]
+struct DepsetArrayHeader {
+    len: u32,
+    /// When `len <= 32`, bit `i` is 1 iff child `i` is `DepsetChild::Array`.
+    /// When `len > 32`, the bitmap lives in `[u64; len.div_ceil(64)]` immediately after `[V; len]`.
+    inline_mask: u32,
+}
+
+/// Compact 8-byte thin pointer to a single-allocation array of depset children:
+/// `[DepsetArrayHeader, V; len, optional [u64; ceil(len/64)]]`.
+///
+/// Stores each `V` in 8 bytes instead of 16 bytes for `DepsetChild<V>`, and stores the
+/// `is_array` tag in 1 bit per child (inline in the 8-byte header for `len <= 32`).
+#[repr(transparent)]
+pub struct ThinDepsetArray<V: starlark::values::ValueLifetimeless> {
+    ptr: NonNull<DepsetArrayHeader>,
+    _marker: PhantomData<V>,
+}
+
+// SAFETY: `ThinDepsetArray<V>` exclusively owns its heap allocation of `V`s.
+unsafe impl<V: starlark::values::ValueLifetimeless + Send> Send for ThinDepsetArray<V> {}
+unsafe impl<V: starlark::values::ValueLifetimeless + Sync> Sync for ThinDepsetArray<V> {}
+
+impl<V: starlark::values::ValueLifetimeless> ThinDepsetArray<V> {
+    fn layout_offsets(len: usize) -> (Layout, usize, usize) {
+        assert!(len <= u32::MAX as usize, "depset array too large");
+        let header = Layout::new::<DepsetArrayHeader>();
+        let items = Layout::array::<V>(len).expect("depset array layout overflow");
+        let (l1, items_off) = header.extend(items).expect("depset array layout overflow");
+        if len <= 32 {
+            (l1.pad_to_align(), items_off, 0)
+        } else {
+            let words = len.div_ceil(64);
+            let bits = Layout::array::<u64>(words).expect("depset bitmap layout overflow");
+            let (l2, bits_off) = l1.extend(bits).expect("depset bitmap layout overflow");
+            (l2.pad_to_align(), items_off, bits_off)
+        }
+    }
+
+    pub fn from_children(children: Vec<DepsetChild<V>>) -> Self {
+        let len = children.len();
+        let (layout, items_off, bits_off) = Self::layout_offsets(len);
+        // SAFETY: `layout.size() >= size_of::<DepsetArrayHeader>() > 0`.
+        let raw = unsafe { std::alloc::alloc(layout) };
+        let Some(ptr) = NonNull::new(raw as *mut DepsetArrayHeader) else {
+            std::alloc::handle_alloc_error(layout);
+        };
+        unsafe {
+            ptr.as_ptr().write(DepsetArrayHeader {
+                len: len as u32,
+                inline_mask: 0,
+            });
+            let items_ptr = raw.add(items_off) as *mut V;
+            if len <= 32 {
+                let mut mask: u32 = 0;
+                for (i, c) in children.into_iter().enumerate() {
+                    let v = match c {
+                        DepsetChild::Leaf(v) => v,
+                        DepsetChild::Array(v) => {
+                            mask |= 1u32 << i;
+                            v
+                        }
+                    };
+                    items_ptr.add(i).write(v);
+                }
+                (*ptr.as_ptr()).inline_mask = mask;
+            } else {
+                let words = len.div_ceil(64);
+                let bits_ptr = raw.add(bits_off) as *mut u64;
+                std::ptr::write_bytes(bits_ptr, 0, words);
+                for (i, c) in children.into_iter().enumerate() {
+                    let v = match c {
+                        DepsetChild::Leaf(v) => v,
+                        DepsetChild::Array(v) => {
+                            *bits_ptr.add(i / 64) |= 1u64 << (i % 64);
+                            v
+                        }
+                    };
+                    items_ptr.add(i).write(v);
+                }
+            }
+        }
+        Self {
+            ptr,
+            _marker: PhantomData,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        unsafe { (*self.ptr.as_ptr()).len as usize }
+    }
+
+    fn items(&self) -> &[V] {
+        let len = self.len();
+        let (_, items_off, _) = Self::layout_offsets(len);
+        unsafe {
+            let items_ptr = (self.ptr.as_ptr() as *const u8).add(items_off) as *const V;
+            std::slice::from_raw_parts(items_ptr, len)
+        }
+    }
+
+    fn items_mut(&mut self) -> &mut [V] {
+        let len = self.len();
+        let (_, items_off, _) = Self::layout_offsets(len);
+        unsafe {
+            let items_ptr = (self.ptr.as_ptr() as *mut u8).add(items_off) as *mut V;
+            std::slice::from_raw_parts_mut(items_ptr, len)
+        }
+    }
+
+    fn is_array(&self, idx: usize) -> bool {
+        let len = self.len();
+        debug_assert!(idx < len);
+        if len <= 32 {
+            let mask = unsafe { (*self.ptr.as_ptr()).inline_mask };
+            (mask & (1u32 << idx)) != 0
+        } else {
+            let (_, _, bits_off) = Self::layout_offsets(len);
+            unsafe {
+                let bits_ptr = (self.ptr.as_ptr() as *const u8).add(bits_off) as *const u64;
+                ((*bits_ptr.add(idx / 64)) & (1u64 << (idx % 64))) != 0
+            }
+        }
+    }
+
+    fn try_map<U: starlark::values::ValueLifetimeless, E>(
+        self,
+        mut f: impl FnMut(V) -> Result<U, E>,
+    ) -> Result<ThinDepsetArray<U>, E>
+    where
+        V: Copy,
+    {
+        let len = self.len();
+        let (layout, items_off, bits_off) = ThinDepsetArray::<U>::layout_offsets(len);
+        let raw = unsafe { std::alloc::alloc(layout) };
+        let Some(ptr) = NonNull::new(raw as *mut DepsetArrayHeader) else {
+            std::alloc::handle_alloc_error(layout);
+        };
+
+        struct Guard<U> {
+            raw: *mut u8,
+            layout: Layout,
+            items_ptr: *mut U,
+            written: usize,
+        }
+        impl<U> Drop for Guard<U> {
+            fn drop(&mut self) {
+                unsafe {
+                    for i in 0..self.written {
+                        self.items_ptr.add(i).drop_in_place();
+                    }
+                    std::alloc::dealloc(self.raw, self.layout);
+                }
+            }
+        }
+
+        unsafe {
+            let src_hdr = &*self.ptr.as_ptr();
+            ptr.as_ptr().write(DepsetArrayHeader {
+                len: src_hdr.len,
+                inline_mask: src_hdr.inline_mask,
+            });
+            if len > 32 {
+                let words = len.div_ceil(64);
+                let (_, _, src_bits_off) = Self::layout_offsets(len);
+                let src_bits = (self.ptr.as_ptr() as *const u8).add(src_bits_off) as *const u64;
+                let dst_bits = raw.add(bits_off) as *mut u64;
+                std::ptr::copy_nonoverlapping(src_bits, dst_bits, words);
+            }
+            let items_ptr = raw.add(items_off) as *mut U;
+            let mut guard = Guard {
+                raw,
+                layout,
+                items_ptr,
+                written: 0,
+            };
+            for (i, &v) in self.items().iter().enumerate() {
+                let u = f(v)?;
+                items_ptr.add(i).write(u);
+                guard.written = i + 1;
+            }
+            std::mem::forget(guard);
+        }
+        Ok(ThinDepsetArray {
+            ptr,
+            _marker: PhantomData,
+        })
+    }
+}
+
+impl<V: starlark::values::ValueLifetimeless + Clone> Clone for ThinDepsetArray<V> {
+    fn clone(&self) -> Self {
+        let len = self.len();
+        let (layout, items_off, bits_off) = Self::layout_offsets(len);
+        let raw = unsafe { std::alloc::alloc(layout) };
+        let Some(ptr) = NonNull::new(raw as *mut DepsetArrayHeader) else {
+            std::alloc::handle_alloc_error(layout);
+        };
+        unsafe {
+            let src_hdr = &*self.ptr.as_ptr();
+            ptr.as_ptr().write(DepsetArrayHeader {
+                len: src_hdr.len,
+                inline_mask: src_hdr.inline_mask,
+            });
+            if len > 32 {
+                let words = len.div_ceil(64);
+                let src_bits = (self.ptr.as_ptr() as *const u8).add(bits_off) as *const u64;
+                let dst_bits = raw.add(bits_off) as *mut u64;
+                std::ptr::copy_nonoverlapping(src_bits, dst_bits, words);
+            }
+            let items_ptr = raw.add(items_off) as *mut V;
+            for (i, v) in self.items().iter().enumerate() {
+                items_ptr.add(i).write(v.clone());
+            }
+        }
+        Self {
+            ptr,
+            _marker: PhantomData,
+        }
+    }
+}
+
+impl<V: starlark::values::ValueLifetimeless + fmt::Debug> fmt::Debug for ThinDepsetArray<V> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut list = f.debug_list();
+        for (i, v) in self.items().iter().enumerate() {
+            if self.is_array(i) {
+                list.entry(&format_args!("Array({v:?})"));
+            } else {
+                list.entry(&format_args!("Leaf({v:?})"));
+            }
+        }
+        list.finish()
+    }
+}
+
+impl<V: starlark::values::ValueLifetimeless> Drop for ThinDepsetArray<V> {
+    fn drop(&mut self) {
+        let len = self.len();
+        let (layout, items_off, _) = Self::layout_offsets(len);
+        unsafe {
+            if std::mem::needs_drop::<V>() {
+                let items_ptr = (self.ptr.as_ptr() as *mut u8).add(items_off) as *mut V;
+                for i in 0..len {
+                    items_ptr.add(i).drop_in_place();
+                }
+            }
+            std::alloc::dealloc(self.ptr.as_ptr() as *mut u8, layout);
+        }
+    }
+}
+
+unsafe impl<'v, V: Trace<'v> + starlark::values::ValueLifetimeless> Trace<'v>
+    for ThinDepsetArray<V>
+{
+    fn trace(&mut self, tracer: &starlark::values::Tracer<'v>) {
+        for v in self.items_mut() {
+            v.trace(tracer);
+        }
+    }
+}
+
+impl<V: starlark::values::ValueLifetimeless> Allocative for ThinDepsetArray<V> {
+    fn visit<'a, 'b: 'a>(&self, visitor: &'a mut allocative::Visitor<'b>) {
+        let mut visitor = visitor.enter_self_sized::<Self>();
+        let (layout, _, _) = Self::layout_offsets(self.len());
+        visitor.visit_simple(allocative::Key::new("data"), layout.size());
+        visitor.exit();
+    }
+}
+
 /// A node's children (Java `NestedSet.children`).
 #[derive(Debug, Clone, Trace, Allocative)]
+#[repr(C)]
 pub enum DepsetChildren<V: starlark::values::ValueLifetimeless> {
     Empty,
     Leaf(V),
-    Array(Box<[DepsetChild<V>]>),
+    Array(ThinDepsetArray<V>),
     /// Same array as the given depset (Java: a set that dereferenced a single nested array).
     Shared(V),
+}
+
+impl<V: starlark::values::ValueLifetimeless> DepsetChildren<V> {
+    pub fn from_array(children: Vec<DepsetChild<V>>) -> Self {
+        DepsetChildren::Array(ThinDepsetArray::from_children(children))
+    }
 }
 
 /// Compact cache storage for `NestedSetCache`: almost every depset has 0 or 1 cached `NestedSet`,
@@ -114,8 +397,27 @@ enum CacheEntries {
 /// cache to the frozen copy, as Java's `Depset` is the same object before and after its
 /// `Mutability` is frozen. The cache holds no Starlark value (nothing for the collector to
 /// trace).
+/// Lazily allocated cache of converted `NestedSet`s: almost all depsets in Starlark rules are
+/// never converted to a Rust `NestedSet`, so storing an 8-byte `AtomicPtr` avoids 48 bytes of
+/// inline `Mutex<CacheEntries>` per depset on every `FrozenHeap`.
 #[derive(Default)]
-pub struct NestedSetCache(std::sync::Mutex<CacheEntries>);
+pub struct NestedSetCache(AtomicPtr<std::sync::Mutex<CacheEntries>>);
+
+// SAFETY: `AtomicPtr` points to a heap-allocated `Mutex<CacheEntries>`, which is `Send + Sync`.
+unsafe impl Send for NestedSetCache {}
+unsafe impl Sync for NestedSetCache {}
+
+impl Drop for NestedSetCache {
+    fn drop(&mut self) {
+        let p = *self.0.get_mut();
+        if !p.is_null() {
+            // SAFETY: `p` was allocated by `Box::into_raw` in `get_or_init`.
+            unsafe {
+                drop(Box::from_raw(p));
+            }
+        }
+    }
+}
 
 impl fmt::Debug for NestedSetCache {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -124,9 +426,38 @@ impl fmt::Debug for NestedSetCache {
 }
 
 impl NestedSetCache {
+    fn get_or_init(&self) -> &std::sync::Mutex<CacheEntries> {
+        let p = self.0.load(Ordering::Acquire);
+        if !p.is_null() {
+            // SAFETY: non-null pointer stays valid until `NestedSetCache::drop`.
+            return unsafe { &*p };
+        }
+        let boxed = Box::into_raw(Box::new(std::sync::Mutex::new(CacheEntries::Empty)));
+        match self.0.compare_exchange(
+            std::ptr::null_mut(),
+            boxed,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => unsafe { &*boxed },
+            Err(existing) => {
+                // SAFETY: another thread won the race; free our unused allocation.
+                unsafe {
+                    drop(Box::from_raw(boxed));
+                    &*existing
+                }
+            }
+        }
+    }
+
     fn get<E: Send + Sync + 'static>(&self) -> Option<NestedSet<E>> {
+        let p = self.0.load(Ordering::Acquire);
+        if p.is_null() {
+            return None;
+        }
         let type_id = std::any::TypeId::of::<E>();
-        match &*self.0.lock().unwrap() {
+        // SAFETY: non-null pointer stays valid until `NestedSetCache::drop`.
+        match &*unsafe { &*p }.lock().unwrap() {
             CacheEntries::Empty => None,
             CacheEntries::One(t, set) if *t == type_id => Some(
                 set.downcast_ref::<NestedSet<E>>()
@@ -146,7 +477,7 @@ impl NestedSetCache {
     /// conversion won); returns the recorded one.
     fn put<E: Send + Sync + 'static>(&self, set: NestedSet<E>) -> NestedSet<E> {
         let type_id = std::any::TypeId::of::<E>();
-        let mut guard = self.0.lock().unwrap();
+        let mut guard = self.get_or_init().lock().unwrap();
         match &mut *guard {
             CacheEntries::Empty => {
                 *guard = CacheEntries::One(type_id, std::sync::Arc::new(set.clone()));
@@ -204,7 +535,13 @@ pub struct DepsetGen<V: starlark::values::ValueLifetimeless> {
 
 starlark_complex_value!(pub Depset);
 
-// SAFETY: `repr(C)`; FrozenValue and Value have the same layout, and the enums only hold `V`.
+// SAFETY: `repr(C)`; `FrozenValue` and `Value` have the same size and alignment, `DepsetChildren`
+// is `repr(C)`, and `ThinDepsetArray<V>` is `repr(transparent)` over a `NonNull` pointer to an
+// identically laid out heap buffer.
+const _: () = {
+    assert!(std::mem::size_of::<Value<'static>>() == std::mem::size_of::<FrozenValue>());
+    assert!(std::mem::align_of::<Value<'static>>() == std::mem::align_of::<FrozenValue>());
+};
 unsafe impl<'v> Coerce<DepsetGen<Value<'v>>> for DepsetGen<FrozenValue> {}
 
 impl FrozenDepset {
@@ -248,23 +585,11 @@ impl<'v> Freeze for Depset<'v> {
     type Frozen = FrozenDepset;
     fn freeze(self, freezer: &Freezer) -> FreezeResult<FrozenDepset> {
         let f = |v: Value<'v>| freezer.freeze(v);
-        let child = |c: DepsetChild<Value<'v>>| -> FreezeResult<DepsetChild<FrozenValue>> {
-            Ok(match c {
-                DepsetChild::Leaf(v) => DepsetChild::Leaf(f(v)?),
-                DepsetChild::Array(v) => DepsetChild::Array(f(v)?),
-            })
-        };
         let children = match self.children {
             DepsetChildren::Empty => DepsetChildren::Empty,
             DepsetChildren::Leaf(v) => DepsetChildren::Leaf(f(v)?),
             DepsetChildren::Shared(v) => DepsetChildren::Shared(f(v)?),
-            DepsetChildren::Array(a) => DepsetChildren::Array(
-                a.into_vec()
-                    .into_iter()
-                    .map(child)
-                    .collect::<FreezeResult<Vec<_>>>()?
-                    .into_boxed_slice(),
-            ),
+            DepsetChildren::Array(a) => DepsetChildren::Array(a.try_map(f)?),
         };
         Ok(DepsetGen {
             order: self.order,
@@ -330,10 +655,15 @@ impl<'v, V: ValueLike<'v>> DepsetGen<V> {
         match &self.children {
             DepsetChildren::Array(a) => Some((
                 self as *const Self as usize,
-                a.iter()
-                    .map(|c| match c {
-                        DepsetChild::Leaf(v) => ChildRef::Leaf(v.to_value()),
-                        DepsetChild::Array(v) => ChildRef::Array(v.to_value()),
+                a.items()
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| {
+                        if a.is_array(i) {
+                            ChildRef::Array(v.to_value())
+                        } else {
+                            ChildRef::Leaf(v.to_value())
+                        }
                     })
                     .collect(),
             )),
@@ -901,7 +1231,7 @@ impl<'v> Depset<'v> {
                     DepsetChild::Array(owner) => DepsetChildren::Shared(owner),
                 }
             }
-            _ => DepsetChildren::Array(children.into_boxed_slice()),
+            _ => DepsetChildren::from_array(children),
         };
         Ok(eval.heap().alloc(DepsetGen {
             order,

@@ -416,8 +416,8 @@ fn compute_expanded_tests(
             // targets.
             env.listener().handle(&Event::error_at(
                 Some(blaze_sky_loading::starlark_util::event_location(
-                rule.get_location(),
-            )),
+                    &rule.get_location(),
+                )),
                 format!(
                     "in test_suite rule '{}': expecting a test or a test_suite rule but '{}' is not one.",
                     rule.get_label(),
@@ -1154,7 +1154,7 @@ fn maybe_report_deprecation(env: &mut Environment<'_>, targets: &IndexMap<Label,
             };
             env.listener().handle(&Event::warn_at(
                 Some(blaze_sky_loading::starlark_util::event_location(
-                    rule.get_location(),
+                    &rule.get_location(),
                 )),
                 format!(
                     "target '{}' is deprecated: {}",

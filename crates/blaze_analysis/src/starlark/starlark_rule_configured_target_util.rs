@@ -245,6 +245,9 @@ fn evaluate(
             required_config_fragments_provider = handle.borrow().get_required_config_fragments();
             // Java: finally { ruleContext.close(); }
             ctx.close();
+            // Do not retain `ctx` (or `ctx.actions`, `ctx.attr`, etc.) on the permanent frozen
+            // heap unless the rule implementation itself returned it inside a provider.
+            keep.clear_slot(ctx_index);
             raw_providers = raw.map(|v| keep.push(v));
         }
         let frozen = match module.freeze() {

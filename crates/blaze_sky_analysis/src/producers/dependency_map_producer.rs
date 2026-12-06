@@ -1805,7 +1805,7 @@ impl<'p> PrerequisitesProducer<'p> {
                     rule.get_label(),
                     rule.get_rule_class_object(),
                     &rule.get_only_tags_attribute(),
-                    rule.get_location(),
+                    &rule.get_location(),
                     parameters.event_handler,
                 )
             } else {

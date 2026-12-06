@@ -176,6 +176,18 @@ impl ActionLookupData {
         }
     }
 
+    pub(crate) fn from_parts(
+        action_lookup_key: ActionLookupKeyRef,
+        action_index: i32,
+        shareable: bool,
+    ) -> ActionLookupData {
+        ActionLookupData {
+            action_lookup_key,
+            action_index,
+            shareable,
+        }
+    }
+
     // Java: com/google/devtools/build/lib/actions/ActionLookupData.java:73 ActionLookupData.getActionLookupKey
     pub fn get_action_lookup_key(&self) -> &ActionLookupKeyRef {
         &self.action_lookup_key

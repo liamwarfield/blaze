@@ -618,10 +618,15 @@ impl ActionTemplate for StarlarkMapActionTemplate {
                     CommandLinePart::Strings(strings) => {
                         builder.add_command_line(blaze_actions::actions::command_line::of(strings));
                     }
-                    CommandLinePart::Args(index) => {
-                        let args = FrozenAnalysisKeepAlive::get_owned(&keep_alive, index);
-                        let built = build_args(&args, &mut || self.repo_mapping.clone())
-                            .expect("frozen Args");
+                    CommandLinePart::Args(args_part) => {
+                        let built = match args_part {
+                            crate::starlark::thread_payload::PendingArgs::Built(built) => built,
+                            crate::starlark::thread_payload::PendingArgs::Deferred(index) => {
+                                let args = FrozenAnalysisKeepAlive::get_owned(&keep_alive, index);
+                                build_args(&args, &mut || self.repo_mapping.clone())
+                                    .expect("frozen Args")
+                            }
+                        };
                         builder.add_command_line_with_param_file(
                             built.command_line,
                             built.param_file_info,

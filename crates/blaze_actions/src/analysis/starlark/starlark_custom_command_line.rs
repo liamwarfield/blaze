@@ -74,18 +74,47 @@ use super::starlark_file::{StarlarkFile, alloc_file_root, unpack_file_root};
 // ---------------------------------------------------------------------------------------------
 // Values
 
+/// Bounded sharded interner for short command-line strings (`len <= 64`, e.g. `-I`, `--output`,
+/// format templates, join separators) repeated across hundreds of thousands of Starlark actions.
+pub(crate) fn intern_arg_str(s: &str) -> Arc<str> {
+    if s.len() > 64 {
+        return Arc::from(s);
+    }
+    const SHARDS: usize = 32;
+    const MAX_PER_SHARD: usize = 2048;
+    static TABLE: std::sync::LazyLock<[parking_lot::RwLock<HashSet<Arc<str>>>; SHARDS]> =
+        std::sync::LazyLock::new(|| {
+            std::array::from_fn(|_| parking_lot::RwLock::new(HashSet::new()))
+        });
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    s.hash(&mut h);
+    let shard = &TABLE[(h.finish() as usize) & (SHARDS - 1)];
+    if let Some(existing) = shard.read().get(s) {
+        return Arc::clone(existing);
+    }
+    let arc: Arc<str> = Arc::from(s);
+    let mut guard = shard.write();
+    if let Some(existing) = guard.get(s) {
+        return Arc::clone(existing);
+    }
+    if guard.len() < MAX_PER_SHARD {
+        guard.insert(Arc::clone(&arc));
+    }
+    arc
+}
+
 /// A value on a Starlark command line (Java: the `Object`s stored in the arguments array, as
 /// produced by `Args.add`/`add_all`/`add_joined`).
 #[derive(Clone, Debug)]
 pub enum ArgValue {
-    String(String),
+    String(Arc<str>),
     /// A `File`.
     Artifact(Artifact),
     Label(Label),
-    /// A `root` (`ArtifactRoot` or `MappedArtifactRoot`).
-    FileRoot(FileRoot),
-    /// Any other Starlark value, kept frozen.
-    Starlark(StarlarkObject),
+    /// A `root` (`ArtifactRoot` or `MappedArtifactRoot`), boxed to keep `ArgValue` at 24 bytes.
+    FileRoot(Box<FileRoot>),
+    /// Any other Starlark value, kept frozen and boxed to keep `ArgValue` at 24 bytes.
+    Starlark(Box<StarlarkObject>),
 }
 
 /// A frozen Starlark value used as a command line element.
@@ -184,13 +213,13 @@ impl Hash for ArgValue {
 
 impl From<&str> for ArgValue {
     fn from(s: &str) -> ArgValue {
-        ArgValue::String(s.to_owned())
+        ArgValue::String(intern_arg_str(s))
     }
 }
 
 impl From<String> for ArgValue {
     fn from(s: String) -> ArgValue {
-        ArgValue::String(s)
+        ArgValue::String(intern_arg_str(&s))
     }
 }
 
@@ -214,43 +243,53 @@ impl From<Label> for ArgValue {
 
 impl From<ArtifactRoot> for ArgValue {
     fn from(r: ArtifactRoot) -> ArgValue {
-        ArgValue::FileRoot(FileRoot::Artifact(r))
+        ArgValue::FileRoot(Box::new(FileRoot::Artifact(r)))
     }
 }
 
 impl From<&ArtifactRoot> for ArgValue {
     fn from(r: &ArtifactRoot) -> ArgValue {
-        ArgValue::FileRoot(FileRoot::Artifact(r.clone()))
+        ArgValue::FileRoot(Box::new(FileRoot::Artifact(r.clone())))
     }
 }
 
 impl From<FileRoot> for ArgValue {
     fn from(r: FileRoot) -> ArgValue {
-        ArgValue::FileRoot(r)
+        ArgValue::FileRoot(Box::new(r))
     }
 }
 
 impl ArgValue {
+    /// Converts a Starlark value that needs no frozen heap ownership (`str`, `File`, `Label`,
+    /// `root`, or `mapped_root`) directly into an [`ArgValue`]. Returns `None` for arbitrary
+    /// Starlark objects that must be frozen onto a heap first.
+    pub fn try_from_pure_value(v: Value) -> Option<ArgValue> {
+        if let Some(s) = v.unpack_str() {
+            return Some(ArgValue::String(intern_arg_str(s)));
+        }
+        if let Some(f) = v.downcast_ref::<StarlarkFile>() {
+            return Some(ArgValue::Artifact(f.0.clone()));
+        }
+        if let Some(l) = v.downcast_ref::<LabelValue>() {
+            return Some(ArgValue::Label(l.0.clone()));
+        }
+        if let Some(r) = unpack_file_root(v) {
+            return Some(ArgValue::FileRoot(Box::new(r)));
+        }
+        None
+    }
+
     /// Converts a Starlark value of a frozen `Args` (or any value reachable from `owner`'s
     /// heap) into a command line value. `v` must be frozen unless it is a string, `File`, `Label`,
     /// `root` or `mapped_root`.
     pub fn from_frozen_value(owner: &OwnedFrozenValue, v: Value) -> ArgValue {
-        if let Some(s) = v.unpack_str() {
-            return ArgValue::String(s.to_owned());
-        }
-        if let Some(f) = v.downcast_ref::<StarlarkFile>() {
-            return ArgValue::Artifact(f.0.clone());
-        }
-        if let Some(l) = v.downcast_ref::<LabelValue>() {
-            return ArgValue::Label(l.0.clone());
-        }
-        if let Some(r) = unpack_file_root(v) {
-            return ArgValue::FileRoot(r);
+        if let Some(pure) = Self::try_from_pure_value(v) {
+            return pure;
         }
         let fv = v
             .unpack_frozen()
             .expect("command line values must be frozen before the command line is built");
-        ArgValue::Starlark(StarlarkObject::new(owner.map(|_| fv)))
+        ArgValue::Starlark(Box::new(StarlarkObject::new(owner.map(|_| fv))))
     }
 
     /// The value as a Starlark value on an evaluation's heap (for `map_each`).
@@ -259,7 +298,7 @@ impl ArgValue {
             ArgValue::String(s) => heap.alloc_str(s).to_value(),
             ArgValue::Artifact(a) => heap.alloc(StarlarkFile(a.clone())),
             ArgValue::Label(l) => heap.alloc(LabelValue(l.clone())),
-            ArgValue::FileRoot(r) => alloc_file_root(heap, r.clone()),
+            ArgValue::FileRoot(r) => alloc_file_root(heap, (**r).clone()),
             ArgValue::Starlark(o) => frozen_into(module, &o.value),
         }
     }
@@ -276,16 +315,18 @@ impl ArgValue {
 impl CommandLineItem for ArgValue {
     fn expand_to_command_line(&self) -> String {
         match self {
-            ArgValue::String(s) => s.clone(),
+            ArgValue::String(s) => s.to_string(),
             // Java: com/google/devtools/build/lib/actions/Artifact.java:431 Artifact.expandToCommandLine
             ArgValue::Artifact(a) => a.expand_to_command_line(),
             // Java: com/google/devtools/build/lib/cmdline/Label.java:757 Label.expandToCommandLine
             ArgValue::Label(l) => l.get_canonical_form(),
             // Java: com/google/devtools/build/lib/actions/ArtifactRoot.java:307 ArtifactRoot.expandToCommandLine
-            ArgValue::FileRoot(FileRoot::Artifact(r)) => r.expand_to_command_line(),
-            // MappedArtifactRoot is not a CommandLineItem: toString().
-            // Java: com/google/devtools/build/lib/actions/PathMapper.java:264 MappedArtifactRoot.toString
-            ArgValue::FileRoot(FileRoot::Mapped(m)) => m.to_string(),
+            ArgValue::FileRoot(root) => match root.as_ref() {
+                FileRoot::Artifact(r) => r.expand_to_command_line(),
+                // MappedArtifactRoot is not a CommandLineItem: toString().
+                // Java: com/google/devtools/build/lib/actions/PathMapper.java:264 MappedArtifactRoot.toString
+                FileRoot::Mapped(m) => m.to_string(),
+            },
             ArgValue::Starlark(o) => java_to_string(o.value.value()),
         }
     }
@@ -393,29 +434,47 @@ enum Entry {
     VectorArg(VectorArg),
     /// A `map_each` callable.
     MapEach(OwnedFrozenValue),
-    Location(Box<Location>),
+    Location(Arc<Location>),
     NestedSet(NestedSet<ArgValue>),
     /// An element count (Java `Integer`).
     Count(i32),
-    /// A value, an arg name, or a format/join string.
-    Object(ArgValue),
+    /// Flattened `ArgValue` variants so `Entry` stays 24 bytes instead of 32 bytes.
+    Str(Arc<str>),
+    Artifact(Artifact),
+    Label(Label),
+    FileRoot(Box<FileRoot>),
+    Starlark(Box<StarlarkObject>),
     /// Java `SINGLE_FORMATTED_ARG_MARKER`.
     SingleFormattedArgMarker,
     RepositoryMapping(Box<RepositoryMapping>),
 }
 
 impl Entry {
+    fn from_arg_value(v: ArgValue) -> Self {
+        match v {
+            ArgValue::String(s) => Entry::Str(s),
+            ArgValue::Artifact(a) => Entry::Artifact(a),
+            ArgValue::Label(l) => Entry::Label(l),
+            ArgValue::FileRoot(r) => Entry::FileRoot(r),
+            ArgValue::Starlark(o) => Entry::Starlark(o),
+        }
+    }
+
     /// Java `(String) arguments.get(i)`.
     fn as_string(&self) -> &str {
         match self {
-            Entry::Object(ArgValue::String(s)) => s,
+            Entry::Str(s) => s,
             _ => panic!("ClassCastException: expected a String in the arguments array"),
         }
     }
 
-    fn as_object(&self) -> &ArgValue {
+    fn to_arg_value(&self) -> ArgValue {
         match self {
-            Entry::Object(v) => v,
+            Entry::Str(s) => ArgValue::String(Arc::clone(s)),
+            Entry::Artifact(a) => ArgValue::Artifact(a.clone()),
+            Entry::Label(l) => ArgValue::Label(l.clone()),
+            Entry::FileRoot(r) => ArgValue::FileRoot(r.clone()),
+            Entry::Starlark(o) => ArgValue::Starlark(o.clone()),
             _ => panic!("ClassCastException: expected a value in the arguments array"),
         }
     }
@@ -473,7 +532,7 @@ pub struct VectorArgBuilder {
     list: Option<Vec<ArgValue>>,
     nested_set: Option<NestedSet<ArgValue>>,
     nested_set_stringification_type: StringificationType,
-    location: Option<Location>,
+    location: Option<Arc<Location>>,
     arg_name: Option<String>,
     expand_directories: bool,
     map_each: Option<OwnedFrozenValue>,
@@ -531,8 +590,8 @@ impl VectorArgBuilder {
     }
 
     // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:685 StarlarkCustomCommandLine.VectorArg.Builder.setLocation
-    pub fn set_location(mut self, location: Location) -> Self {
-        self.location = Some(location);
+    pub fn set_location(mut self, location: impl Into<Arc<Location>>) -> Self {
+        self.location = Some(location.into());
         self
     }
 
@@ -711,7 +770,7 @@ impl VectorArg {
         }));
         if let Some(map_each) = &arg.map_each {
             arguments.push(Entry::MapEach(map_each.clone()));
-            arguments.push(Entry::Location(Box::new(location)));
+            arguments.push(Entry::Location(location));
         }
         if let Some(nested_set) = &arg.nested_set {
             arguments.push(Entry::NestedSet(nested_set.clone()));
@@ -723,14 +782,14 @@ impl VectorArg {
                 arguments.push(Entry::Count(count as i32));
             }
             for v in list {
-                arguments.push(Entry::Object(v.clone()));
+                arguments.push(Entry::from_arg_value(v.clone()));
             }
         }
         if let Some(arg_name) = &arg.arg_name {
-            arguments.push(Entry::Object(ArgValue::String(arg_name.clone())));
+            arguments.push(Entry::Str(intern_arg_str(arg_name)));
         }
         if let Some(format_each) = &arg.format_each {
-            arguments.push(Entry::Object(ArgValue::String(format_each.clone())));
+            arguments.push(Entry::Str(intern_arg_str(format_each)));
         }
         if let Some(before_each) = &arg.before_each {
             check_state!(
@@ -741,19 +800,19 @@ impl VectorArg {
                 arg.format_joined.is_none(),
                 "before_each and format_joined are mutually exclusive"
             );
-            arguments.push(Entry::Object(ArgValue::String(before_each.clone())));
+            arguments.push(Entry::Str(intern_arg_str(before_each)));
         }
         if let Some(join_with) = &arg.join_with {
-            arguments.push(Entry::Object(ArgValue::String(join_with.clone())));
+            arguments.push(Entry::Str(intern_arg_str(join_with)));
         }
         if let Some(format_joined) = &arg.format_joined {
             if arg.join_with.is_none() {
                 panic!("NullPointerException: format_joined requires join_with");
             }
-            arguments.push(Entry::Object(ArgValue::String(format_joined.clone())));
+            arguments.push(Entry::Str(intern_arg_str(format_joined)));
         }
         if let Some(terminate_with) = &arg.terminate_with {
-            arguments.push(Entry::Object(ArgValue::String(terminate_with.clone())));
+            arguments.push(Entry::Str(intern_arg_str(terminate_with)));
         }
     }
 
@@ -793,7 +852,7 @@ impl VectorArg {
             };
             let values = arguments[argi..argi + count]
                 .iter()
-                .map(|e| e.as_object().clone())
+                .map(|e| e.to_arg_value())
                 .collect();
             argi += count;
             values
@@ -1005,7 +1064,7 @@ impl VectorArg {
             };
             let values: Vec<ArgValue> = arguments[argi..argi + count]
                 .iter()
-                .map(|e| e.as_object().clone())
+                .map(|e| e.to_arg_value())
                 .collect();
             let maybe_expanded_values = self.maybe_expand_directories(
                 input_metadata_provider,
@@ -1170,7 +1229,7 @@ impl Builder {
 
     // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:863 Builder.add(Object)
     pub fn add(&mut self, object: impl Into<ArgValue>) -> &mut Self {
-        self.arguments.push(Entry::Object(object.into()));
+        self.arguments.push(Entry::from_arg_value(object.into()));
         self
     }
 
@@ -1188,9 +1247,9 @@ impl Builder {
     ) -> &mut Self {
         // Java: SingleFormattedArg.push
         self.arguments.push(Entry::SingleFormattedArgMarker);
-        self.arguments.push(Entry::Object(object.into()));
+        self.arguments.push(Entry::from_arg_value(object.into()));
         self.arguments
-            .push(Entry::Object(ArgValue::String(format.into())));
+            .push(Entry::Str(intern_arg_str(&format.into())));
         self
     }
 
@@ -1315,7 +1374,10 @@ impl StarlarkCustomCommandLine {
                     );
                 }
                 other => {
-                    builder.add_arg(expand_to_command_line(other.as_object(), main_repo_mapping));
+                    builder.add_arg(expand_to_command_line(
+                        &other.to_arg_value(),
+                        main_repo_mapping,
+                    ));
                 }
             }
         }
@@ -1362,7 +1424,10 @@ impl StarlarkCustomCommandLine {
                         );
                     }
                     other => {
-                        line.add_arg(expand_to_command_line(other.as_object(), main_repo_mapping));
+                        line.add_arg(expand_to_command_line(
+                            &other.to_arg_value(),
+                            main_repo_mapping,
+                        ));
                     }
                 }
             }
@@ -1446,7 +1511,7 @@ impl CommandLine for StarlarkCustomCommandLine {
                 other => {
                     add_single_object_to_fingerprint(
                         fingerprint,
-                        other.as_object(),
+                        &other.to_arg_value(),
                         main_repo_mapping,
                     );
                 }
@@ -1510,11 +1575,11 @@ fn single_formatted_arg_preprocess(
     builder: &mut PreprocessedCommandLineBuilder,
     main_repo_mapping: Option<&RepositoryMapping>,
 ) -> usize {
-    let object = arguments[argi].as_object();
+    let object = arguments[argi].to_arg_value();
     argi += 1;
     let format_str = arguments[argi].as_string().to_owned();
     argi += 1;
-    match expand_to_command_line(object, main_repo_mapping) {
+    match expand_to_command_line(&object, main_repo_mapping) {
         Expanded::DerivedArtifact(artifact) => {
             builder.add_preprocessed_arg(PreprocessedArg::SingleFormattedArtifact {
                 format: format_str,
@@ -1538,9 +1603,9 @@ fn single_formatted_arg_add_to_fingerprint(
     fingerprint: &mut Fingerprint,
     main_repo_mapping: Option<&RepositoryMapping>,
 ) -> usize {
-    let object = arguments[argi].as_object();
+    let object = arguments[argi].to_arg_value();
     argi += 1;
-    add_single_object_to_fingerprint(fingerprint, object, main_repo_mapping);
+    add_single_object_to_fingerprint(fingerprint, &object, main_repo_mapping);
     let format_str = arguments[argi].as_string();
     argi += 1;
     fingerprint.add_string(format_str);

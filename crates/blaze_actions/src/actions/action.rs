@@ -18,7 +18,7 @@ use blaze_collect::command_line_item::{
     CommandLineExpansionException, InterruptedException, MapFnError,
 };
 use blaze_collect::{NestedSet, NestedSetBuilder, Order};
-use blaze_util::{Fingerprint, check_argument, check_state};
+use blaze_util::{Fingerprint, check_state};
 use indexmap::{IndexMap, IndexSet};
 use parking_lot::RwLock;
 
@@ -132,6 +132,52 @@ pub fn merge_maps(
     m
 }
 
+/// Compact storage for an action's outputs (mirrors Java `AbstractAction.singletonOrArray`):
+/// single-output actions (the vast majority) store the `Artifact` inline with zero heap
+/// allocation; multi-output actions store an exact-sized `Box<[Artifact]>`.
+#[derive(Debug)]
+enum ActionOutputs {
+    Single(Artifact),
+    Many(Box<[Artifact]>),
+}
+
+const _: () = assert!(std::mem::size_of::<ActionOutputs>() <= 24);
+
+impl ActionOutputs {
+    fn from_iter(outputs: impl IntoIterator<Item = Artifact>) -> Self {
+        let mut iter = outputs.into_iter();
+        let first = iter
+            .next()
+            .unwrap_or_else(|| panic!("IllegalArgumentException: Action outputs may not be empty"));
+        let Some(second) = iter.next() else {
+            return ActionOutputs::Single(first);
+        };
+        if second == first {
+            let mut set: IndexSet<Artifact> = IndexSet::new();
+            set.insert(first);
+            set.extend(iter);
+            return if set.len() == 1 {
+                ActionOutputs::Single(set.into_iter().next().unwrap())
+            } else {
+                ActionOutputs::Many(set.into_iter().collect::<Vec<_>>().into_boxed_slice())
+            };
+        }
+        let mut set: IndexSet<Artifact> = IndexSet::with_capacity(2 + iter.size_hint().0);
+        set.insert(first);
+        set.insert(second);
+        set.extend(iter);
+        ActionOutputs::Many(set.into_iter().collect::<Vec<_>>().into_boxed_slice())
+    }
+
+    #[inline]
+    fn as_slice(&self) -> &[Artifact] {
+        match self {
+            ActionOutputs::Single(a) => std::slice::from_ref(a),
+            ActionOutputs::Many(slice) => slice,
+        }
+    }
+}
+
 /// The fields of `AbstractAction`: owner, inputs (mutable for input-discovering actions) and
 /// outputs.
 // Java: com/google/devtools/build/lib/actions/AbstractAction.java:68 AbstractAction
@@ -141,7 +187,7 @@ pub struct AbstractAction {
     /// modify it.
     inputs: RwLock<NestedSet<Artifact>>,
     /// Duplicate-free outputs, in insertion order.
-    outputs: Vec<Artifact>,
+    outputs: ActionOutputs,
 }
 
 impl AbstractAction {
@@ -152,12 +198,10 @@ impl AbstractAction {
         outputs: impl IntoIterator<Item = Artifact>,
     ) -> AbstractAction {
         // Java: com/google/devtools/build/lib/actions/AbstractAction.java:106 AbstractAction.singletonOrArray
-        let set: IndexSet<Artifact> = outputs.into_iter().collect();
-        check_argument!(!set.is_empty(), "Action outputs may not be empty");
         AbstractAction {
             owner,
             inputs: RwLock::new(inputs),
-            outputs: set.into_iter().collect(),
+            outputs: ActionOutputs::from_iter(outputs),
         }
     }
 
@@ -170,7 +214,7 @@ impl AbstractAction {
     }
 
     pub fn outputs(&self) -> &[Artifact] {
-        &self.outputs
+        self.outputs.as_slice()
     }
 
     /// Replaces the inputs (Java's assignments to the `inputs` field by input-discovering

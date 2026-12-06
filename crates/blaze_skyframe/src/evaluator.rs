@@ -2166,7 +2166,7 @@ impl<'e> Run<'e> {
                 .is_some_and(|gate| gate.state() != StallGateState::Closed),
             Parked::Node(node, _, seen) => {
                 let state = node.lock();
-                seen.load(Ordering::SeqCst) || state.outcome.is_some()
+                seen.load(Ordering::SeqCst) || state.has_outcome()
             }
             Parked::Join(running) => running.load(Ordering::SeqCst) == 0,
         })
@@ -2192,9 +2192,9 @@ impl<'e> Run<'e> {
                         let state = node.lock();
                         format!(
                             "node {key:?} (outcome: {}, seen: {}, owner: {:?})",
-                            state.outcome.is_some(),
+                            state.has_outcome(),
                             seen.load(Ordering::SeqCst),
-                            state.owner
+                            state.owner()
                         )
                     }
                     Parked::Join(running) => {
@@ -2468,7 +2468,7 @@ impl<'e> Run<'e> {
                     };
                 }
                 check_state!(
-                    state.owner.is_some(),
+                    state.owner().is_some(),
                     "node in flight from an earlier evaluation: {:?} {:?}",
                     key,
                     state.entry
@@ -2554,7 +2554,7 @@ impl<'e> Run<'e> {
         {
             let mut w = self.ev.waits.lock();
             // The claiming thread may have handed the key to this thread (depth guard).
-            node.lock().owner = Some(me);
+            node.lock().set_owner(Some(me));
             let stack = w.stacks.entry(me).or_default();
             let idx = stack.len();
             stack.push(key.clone());
@@ -2656,7 +2656,7 @@ impl<'e> Run<'e> {
             }
             // An undone dep found at the registration of this node's deps ended undone: it will
             // not signal the node (see `NodeState::undone_dep`).
-            if let Some(kind) = node.lock().undone_dep.take() {
+            if let Some(kind) = node.lock().take_undone_dep() {
                 if kind == DoneKind::Interrupted {
                     self.saw_interrupt.store(true, Ordering::SeqCst);
                 }
@@ -2769,7 +2769,7 @@ impl<'e> Run<'e> {
             return None;
         }
 
-        if node.lock().restart_requested {
+        if node.lock().restart_requested() {
             // A dep registered while the function ran was found undone (rewound); the thread that
             // registered it evaluated it, and it signalled this node. The run is discarded and the
             // function runs again (Java: the node is not committed, and is re-enqueued when the
@@ -2782,7 +2782,7 @@ impl<'e> Run<'e> {
                 old_deps: &st.old_deps,
             };
             self.register_pending_deps(&requester, &mut st.pending, &mut st.pending_group_sizes);
-            node.lock().restart_requested = false;
+            node.lock().set_restart_requested(false);
             return None;
         }
 
@@ -2826,15 +2826,15 @@ impl<'e> Run<'e> {
         let outcome = self.resolve(key, node, env, r);
         {
             let mut state = node.lock();
-            if state.restart_requested && !state.entry.is_done() {
+            if state.restart_requested() && !state.entry.is_done() {
                 // An undone dep found while the function's deps were registered at commit
                 // (`maybeHandleRegisteringNewlyDiscoveredDepsForDoneEntry`): nothing was
                 // committed. The run again takes the unstarted claims of deferred deps.
-                state.restart_requested = false;
+                state.set_restart_requested(false);
                 return None;
             }
-            state.restart_requested = false;
-            state.undone_dep = None;
+            state.set_restart_requested(false);
+            state.set_undone_dep(None);
         }
         if !deferred.is_empty() {
             let kind = if self.ev.interrupted.load(Ordering::SeqCst) {
@@ -3110,9 +3110,7 @@ impl<'e> Run<'e> {
                         // Java: getValueMaybeWithMetadata() (null: not done), then
                         // ValueWithMetadata.getMaybeErrorInfo.
                         match state.entry.get_value_maybe_with_metadata() {
-                            Some(ValueWithMetadata::ErrorInfoValue { error_info, .. }) => {
-                                error_info.clone()
-                            }
+                            Some(ValueWithMetadata::ErrorInfoValue(d)) => d.error_info.clone(),
                             _ => continue,
                         }
                     };
@@ -3407,7 +3405,7 @@ impl<'e> Run<'e> {
                     // can be taken, or another thread could finish the dep first and leave a done
                     // node in flight, which the next evaluation deletes.
                     self.enqueue_evaluation(&dep.key);
-                    dep_state.claimed_not_started = true;
+                    dep_state.set_claimed_not_started(true);
                 }
                 drop(dep_state);
                 // Java: com/google/devtools/build/skyframe/AbstractParallelEvaluator.java:1115 AbstractParallelEvaluator.maybeHandleUndoneDepForDoneEntry
@@ -3481,7 +3479,7 @@ impl<'e> Run<'e> {
             // PORT: blocking engine: this thread evaluates (or waits for) each undone dep now,
             // which signals the node when it is done, and the node's thread runs its function
             // again (`NodeState::restart_requested`).
-            requester.node.lock().restart_requested = true;
+            requester.node.lock().set_restart_requested(true);
             let mut undone_kind: Option<DoneKind> = None;
             for (dep, dependency_state) in undone {
                 if let Some(kind) =
@@ -3492,7 +3490,8 @@ impl<'e> Run<'e> {
             }
             if let Some(kind) = undone_kind {
                 let mut state = requester.node.lock();
-                state.undone_dep = Some(worse_undone_kind(state.undone_dep, kind));
+                let merged = worse_undone_kind(state.undone_dep(), kind);
+                state.set_undone_dep(Some(merged));
             }
             return false;
         }
@@ -3511,10 +3510,10 @@ impl<'e> Run<'e> {
     /// included, when an earlier undone dep needs it), and every awaited node has an owner whose
     /// stack holds it, as `wait_for`'s cycle detection needs.
     fn take_unstarted_claim(&self, state: &mut crate::in_memory_graph::NodeState) -> bool {
-        if !state.claimed_not_started {
+        if !state.claimed_not_started() {
             return false;
         }
-        state.claimed_not_started = false;
+        state.set_claimed_not_started(false);
         state.claim();
         true
     }
@@ -3561,7 +3560,7 @@ impl<'e> Run<'e> {
                 if let Some(outcome) = state.outcome_entry() {
                     return undone_kind(outcome);
                 }
-                if state.owner.is_none() {
+                if state.owner().is_none() {
                     return None;
                 }
                 drop(state);
@@ -3662,7 +3661,7 @@ impl<'e> Run<'e> {
         };
         let self_signalled =
             self.register_pending_deps(&requester, &mut st.pending, &mut st.pending_group_sizes);
-        let dirty_dep_found = node.lock().restart_requested;
+        let dirty_dep_found = node.lock().restart_requested();
         check_state!(
             self_signalled || dirty_dep_found,
             "{:?} {:?}",
@@ -3966,7 +3965,7 @@ impl<'e> Run<'e> {
             };
             self.register_pending_deps(&requester, &mut st.pending, &mut st.pending_group_sizes);
         }
-        if node.lock().restart_requested {
+        if node.lock().restart_requested() {
             // A dep found undone (rewound) when registered: the node runs again
             // (`evaluate_node`).
             return Arc::new(DoneEntry::undone(DoneKind::Aborted));
@@ -4513,7 +4512,7 @@ impl<'e> Run<'e> {
                     // thread took and finished it, it would stay in flight although done, and the
                     // next evaluation would delete it with everything above it.
                     self.enqueue_evaluation(&dep.key);
-                    dep_state.claimed_not_started = true;
+                    dep_state.set_claimed_not_started(true);
                     drop(dep_state);
                 }
                 DependencyState::AlreadyEvaluating => drop(dep_state),
@@ -4607,7 +4606,7 @@ impl<'e> Run<'e> {
                 was_done: false,
             };
         }
-        if state.owner.is_some() {
+        if state.owner().is_some() {
             drop(state);
             return Requested {
                 entry: self.wait_for(&d.key, &d.node, Some(requester.key)),
@@ -4623,7 +4622,7 @@ impl<'e> Run<'e> {
             };
         }
         drop(state);
-        requester.node.lock().restart_requested = true;
+        requester.node.lock().set_restart_requested(true);
         Requested {
             entry: Arc::new(DoneEntry::undone(DoneKind::Pending)),
             was_done: false,

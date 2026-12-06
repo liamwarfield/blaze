@@ -84,14 +84,62 @@ pub struct AspectDescriptor {
 #[derive(Clone)]
 pub struct ActionOwner(Arc<ActionOwnerInner>);
 
+fn intern_target_kind(s: &str) -> Arc<str> {
+    static INTERNED: std::sync::LazyLock<parking_lot::RwLock<std::collections::HashSet<Arc<str>>>> =
+        std::sync::LazyLock::new(|| parking_lot::RwLock::new(std::collections::HashSet::new()));
+    const MAX_INTERNED: usize = 512;
+    if let Some(existing) = INTERNED.read().get(s) {
+        return Arc::clone(existing);
+    }
+    let arc: Arc<str> = Arc::from(s);
+    let mut guard = INTERNED.write();
+    if let Some(existing) = guard.get(s) {
+        return Arc::clone(existing);
+    }
+    if guard.len() < MAX_INTERNED {
+        guard.insert(Arc::clone(&arc));
+    }
+    arc
+}
+
+fn intern_exec_properties(map: IndexMap<String, String>) -> Arc<IndexMap<String, String>> {
+    static EMPTY: std::sync::LazyLock<Arc<IndexMap<String, String>>> =
+        std::sync::LazyLock::new(|| Arc::new(IndexMap::new()));
+    if map.is_empty() {
+        return Arc::clone(&EMPTY);
+    }
+    static INTERNED: std::sync::LazyLock<parking_lot::RwLock<Vec<Arc<IndexMap<String, String>>>>> =
+        std::sync::LazyLock::new(|| parking_lot::RwLock::new(Vec::new()));
+    const MAX_INTERNED: usize = 128;
+    {
+        let guard = INTERNED.read();
+        for existing in guard.iter() {
+            if **existing == map {
+                return Arc::clone(existing);
+            }
+        }
+    }
+    let arc = Arc::new(map);
+    let mut guard = INTERNED.write();
+    for existing in guard.iter() {
+        if **existing == *arc {
+            return Arc::clone(existing);
+        }
+    }
+    if guard.len() < MAX_INTERNED {
+        guard.push(Arc::clone(&arc));
+    }
+    arc
+}
+
 struct ActionOwnerInner {
     label: Option<Label>,
     location: Location,
-    target_kind: String,
+    target_kind: Arc<str>,
     build_configuration_info: Arc<BuildConfigurationInfo>,
     execution_platform: Option<PlatformInfoRef>,
-    aspect_descriptors: Vec<AspectDescriptor>,
-    exec_properties: IndexMap<String, String>,
+    aspect_descriptors: Option<Box<Vec<AspectDescriptor>>>,
+    exec_properties: Arc<IndexMap<String, String>>,
 }
 
 impl ActionOwner {
@@ -127,10 +175,17 @@ impl ActionOwner {
         aspect_descriptors: Vec<AspectDescriptor>,
         exec_properties: IndexMap<String, String>,
     ) -> ActionOwner {
+        let target_kind = intern_target_kind(&target_kind.into());
+        let aspect_descriptors = if aspect_descriptors.is_empty() {
+            None
+        } else {
+            Some(Box::new(aspect_descriptors))
+        };
+        let exec_properties = intern_exec_properties(exec_properties);
         ActionOwner(Arc::new(ActionOwnerInner {
             label,
             location,
-            target_kind: target_kind.into(),
+            target_kind,
             build_configuration_info,
             execution_platform,
             aspect_descriptors,
@@ -173,22 +228,14 @@ impl ActionOwner {
     pub fn get_description(&self) -> Option<String> {
         let label = self.0.label.as_ref()?;
         let target_description = format!("{} target {}", self.0.target_kind, label);
-        if self.0.aspect_descriptors.is_empty() {
+        let aspects = self.get_aspect_descriptors();
+        if aspects.is_empty() {
             return Some(target_description);
         }
-        let aspect_names: Vec<&str> = self
-            .0
-            .aspect_descriptors
-            .iter()
-            .map(|a| a.description.as_str())
-            .collect();
+        let aspect_names: Vec<&str> = aspects.iter().map(|a| a.description.as_str()).collect();
         Some(format!(
             "aspect{} [{}] on {}",
-            if !self.0.aspect_descriptors.is_empty() {
-                "s"
-            } else {
-                ""
-            },
+            if !aspects.is_empty() { "s" } else { "" },
             aspect_names.join(", "),
             target_description
         ))
@@ -252,7 +299,10 @@ impl ActionOwner {
     /// Returns the aspect descriptors, outermost first.
     // Java: com/google/devtools/build/lib/actions/ActionOwner.java:113 ActionOwner.getAspectDescriptors
     pub fn get_aspect_descriptors(&self) -> &[AspectDescriptor] {
-        &self.0.aspect_descriptors
+        self.0
+            .aspect_descriptors
+            .as_deref()
+            .map_or(&[], Vec::as_slice)
     }
 
     /// Returns the execution properties of this owner (from the exec group / target).

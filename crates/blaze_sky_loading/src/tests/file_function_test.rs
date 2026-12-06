@@ -676,10 +676,10 @@ fn test_child_of_nonexistent_parent() {
 fn is_instance_of_different_real_path_with_stored_chain(v: &FileValue) -> bool {
     matches!(
         v,
-        FileValue::DifferentRealPathWithStoredChain { .. }
-            | FileValue::DifferentRealPathWithUnboundedAncestorExpansion { .. }
-            | FileValue::SymlinkWithStoredChain { .. }
-            | FileValue::SymlinkWithUnboundedAncestorExpansion { .. }
+        FileValue::DifferentRealPathWithStoredChain(_)
+            | FileValue::DifferentRealPathWithUnboundedAncestorExpansion(_)
+            | FileValue::SymlinkWithStoredChain(_)
+            | FileValue::SymlinkWithUnboundedAncestorExpansion(_)
     )
 }
 
@@ -687,8 +687,7 @@ fn is_instance_of_different_real_path_with_stored_chain(v: &FileValue) -> bool {
 fn is_instance_of_different_real_path_without_stored_chain(v: &FileValue) -> bool {
     matches!(
         v,
-        FileValue::DifferentRealPathWithoutStoredChain { .. }
-            | FileValue::SymlinkWithoutStoredChain { .. }
+        FileValue::DifferentRealPathWithoutStoredChain(_) | FileValue::SymlinkWithoutStoredChain(_)
     )
 }
 
@@ -700,10 +699,7 @@ fn test_logical_chain_during_resolution_directory_simple_symlink() {
     f.directory("c");
     let rooted_path = f.rooted_path("a");
     let file_value = f.value_for_rooted_path(rooted_path.clone());
-    assert!(matches!(
-        file_value,
-        FileValue::SymlinkWithStoredChain { .. }
-    ));
+    assert!(matches!(file_value, FileValue::SymlinkWithStoredChain(_)));
     assert_eq!(
         *file_value.get_unresolved_link_target(),
         PathFragment::create("b")
@@ -749,7 +745,7 @@ fn test_logical_chain_during_resolution_file_simple_symlink() {
     let file_value = f.value_for_rooted_path(rooted_path.clone());
     assert!(matches!(
         file_value,
-        FileValue::SymlinkWithoutStoredChain { .. }
+        FileValue::SymlinkWithoutStoredChain(_)
     ));
     assert_eq!(
         *file_value.get_unresolved_link_target(),

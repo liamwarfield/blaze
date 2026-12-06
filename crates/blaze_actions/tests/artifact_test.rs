@@ -448,7 +448,7 @@ fn archived_tree_artifact_create_returns_artifact_with_generating_action_from_pa
         "root/:archived_tree_artifacts/tree.zip"
     );
     assert_eq!(*archived.get_action_lookup_key(), action_lookup_key);
-    assert_eq!(*archived.get_generating_action_key(), action_lookup_data);
+    assert_eq!(archived.get_generating_action_key(), action_lookup_data);
 }
 
 #[test]

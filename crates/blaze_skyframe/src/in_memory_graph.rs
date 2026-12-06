@@ -90,14 +90,11 @@ impl DoneEntry {
     pub(crate) fn from_value(value: &ValueWithMetadata, version: Version) -> DoneEntry {
         let (error, events) = match value {
             ValueWithMetadata::Bare(_) => (None, None),
-            ValueWithMetadata::ValueWithEvents {
-                transitive_events, ..
-            } => (None, Some(transitive_events.clone())),
-            ValueWithMetadata::ErrorInfoValue {
-                error_info,
-                transitive_events,
-                ..
-            } => (Some(error_info.clone()), Some(transitive_events.clone())),
+            ValueWithMetadata::ValueWithEvents(d) => (None, Some(d.transitive_events.clone())),
+            ValueWithMetadata::ErrorInfoValue(d) => (
+                Some(d.error_info.clone()),
+                Some(d.transitive_events.clone()),
+            ),
         };
         DoneEntry {
             kind: DoneKind::Committed,
@@ -150,50 +147,144 @@ pub(crate) struct Node {
     done: Condvar,
 }
 
-/// How the evaluation of a node ended in the current evaluation, stored compactly on [`NodeState`].
-/// For committed nodes, the snapshot is reconstructed on demand from `entry` so done nodes do not
-/// retain a separate heap-allocated `Arc<DoneEntry>`.
-pub(crate) enum NodeOutcome {
-    Committed,
-    Other(Arc<DoneEntry>),
+/// Boxed in-flight / non-committed evaluation state of a [`NodeState`].
+///
+/// Committed done nodes (>99.9% of nodes at peak) have `inflight = None` and pay 8 bytes instead
+/// of 48 bytes for `owner`, `other_outcome`, `cycle_rdeps`, flags, and `undone_dep`.
+#[derive(Default)]
+pub(crate) struct InFlightState {
+    /// PORT: blocking engine. The thread that evaluates the node in the current evaluation (Java:
+    /// the node is enqueued or running). Used by the wait-for graph that detects cycles.
+    pub(crate) owner: Option<ThreadId>,
+    /// PORT: blocking engine. Non-committed outcome of this evaluation (committed outcomes are
+    /// represented by `NodeState::committed_outcome` and reconstructed from `entry`).
+    pub(crate) other_outcome: Option<Arc<DoneEntry>>,
+    /// PORT: blocking engine. Requesters whose request closed a dependency cycle through this
+    /// node (they are below it and got "not done" back at once).
+    pub(crate) cycle_rdeps: Vec<SkyKey>,
+    /// PORT: blocking engine. A dep this node registered was found undone when it registered it.
+    pub(crate) restart_requested: bool,
+    /// PORT: blocking engine. The node needs scheduling and is claimed (`owner`) by a thread
+    /// that registered it as an undone dep of a done-checked node (`register_done_deps`) and has
+    /// not started evaluating it yet.
+    pub(crate) claimed_not_started: bool,
+    /// PORT: blocking engine. How an undone dep found at the registration of this node's deps
+    /// (`register_done_deps`) ended when it did not end done (in a cycle, aborted, interrupted).
+    pub(crate) undone_dep: Option<DoneKind>,
+}
+
+impl InFlightState {
+    fn is_empty(&self) -> bool {
+        self.owner.is_none()
+            && self.other_outcome.is_none()
+            && self.cycle_rdeps.is_empty()
+            && !self.restart_requested
+            && !self.claimed_not_started
+            && self.undone_dep.is_none()
+    }
 }
 
 /// Everything under a node's lock.
 pub(crate) struct NodeState {
     pub(crate) entry: InMemoryNodeEntry,
-    /// PORT: blocking engine. The thread that evaluates the node in the current evaluation (Java:
-    /// the node is enqueued or running). Used by the wait-for graph that detects cycles.
-    pub(crate) owner: Option<ThreadId>,
-    /// PORT: blocking engine. How the evaluation of this node ended in the current evaluation:
-    /// committed (reconstructed from `entry`), or an undone outcome. Cleared when a thread claims
-    /// the node (`NEEDS_SCHEDULING`); set by that thread when it is finished with the node, after
-    /// the parents the node signals have been signalled. Threads that wait for the node wait for it.
-    pub(crate) outcome: Option<NodeOutcome>,
-    /// PORT: blocking engine. Requesters whose request closed a dependency cycle through this
-    /// node (they are below it and got "not done" back at once). Boxed so normal nodes pay 8 bytes.
-    pub(crate) cycle_rdeps: Option<Box<Vec<SkyKey>>>,
-    /// PORT: blocking engine. A dep this node registered was found undone when it registered it
-    /// (it had been done when the node's function read it, and was rewound since): Java's
-    /// `maybeHandleUndoneDepForDoneEntry` (`DEP_NOT_DONE`), after which the node is not
-    /// committed and its function runs again when the dep signals it. The thread that
-    /// registered the dep evaluated it; the node's own thread runs its function again
-    /// ([`crate::evaluator`]'s `evaluate_node`).
-    pub(crate) restart_requested: bool,
-    /// PORT: blocking engine. The node needs scheduling and is claimed (`owner`) by a thread
-    /// that registered it as an undone dep of a done-checked node (`register_done_deps`) and has
-    /// not started evaluating it yet: Java has enqueued it (`enqueueEvaluation`) and waits for
-    /// nothing. Whoever needs it first evaluates it, the claiming thread or another
-    /// ([`crate::evaluator`]'s `take_unstarted_claim`); nobody waits on such a claim.
-    pub(crate) claimed_not_started: bool,
-    /// PORT: blocking engine. How an undone dep found at the registration of this node's deps
-    /// (`register_done_deps`) ended when it did not end done (in a cycle, aborted, interrupted):
-    /// such a dep never signals the node, so the node does not run again
-    /// (`restart_requested`) but ends the same way, as a node whose requested dep ended undone
-    /// (`DoneEntry::awaiting_deps`).
-    pub(crate) undone_dep: Option<DoneKind>,
+    /// PORT: blocking engine. True when this evaluation ended with the node committed (outcome
+    /// reconstructed on demand from `entry`).
+    pub(crate) committed_outcome: bool,
+    /// PORT: blocking engine. Boxed in-flight / non-committed state; `None` for committed nodes.
+    pub(crate) inflight: Option<Box<InFlightState>>,
 }
 
 impl NodeState {
+    fn inflight_mut(&mut self) -> &mut InFlightState {
+        self.inflight
+            .get_or_insert_with(|| Box::new(InFlightState::default()))
+    }
+
+    fn gc_inflight(&mut self) {
+        if self
+            .inflight
+            .as_deref()
+            .is_some_and(InFlightState::is_empty)
+        {
+            self.inflight = None;
+        }
+    }
+
+    pub(crate) fn owner(&self) -> Option<ThreadId> {
+        self.inflight.as_deref().and_then(|i| i.owner)
+    }
+
+    pub(crate) fn set_owner(&mut self, owner: Option<ThreadId>) {
+        if let Some(id) = owner {
+            self.inflight_mut().owner = Some(id);
+        } else if let Some(i) = self.inflight.as_deref_mut() {
+            i.owner = None;
+            self.gc_inflight();
+        }
+    }
+
+    pub(crate) fn has_outcome(&self) -> bool {
+        self.committed_outcome
+            || self
+                .inflight
+                .as_deref()
+                .is_some_and(|i| i.other_outcome.is_some())
+    }
+
+    pub(crate) fn restart_requested(&self) -> bool {
+        self.inflight
+            .as_deref()
+            .is_some_and(|i| i.restart_requested)
+    }
+
+    pub(crate) fn set_restart_requested(&mut self, value: bool) {
+        if value {
+            self.inflight_mut().restart_requested = true;
+        } else if let Some(i) = self.inflight.as_deref_mut() {
+            i.restart_requested = false;
+            self.gc_inflight();
+        }
+    }
+
+    pub(crate) fn claimed_not_started(&self) -> bool {
+        self.inflight
+            .as_deref()
+            .is_some_and(|i| i.claimed_not_started)
+    }
+
+    pub(crate) fn set_claimed_not_started(&mut self, value: bool) {
+        if value {
+            self.inflight_mut().claimed_not_started = true;
+        } else if let Some(i) = self.inflight.as_deref_mut() {
+            i.claimed_not_started = false;
+            self.gc_inflight();
+        }
+    }
+
+    pub(crate) fn undone_dep(&self) -> Option<DoneKind> {
+        self.inflight.as_deref().and_then(|i| i.undone_dep)
+    }
+
+    pub(crate) fn set_undone_dep(&mut self, kind: Option<DoneKind>) {
+        if let Some(k) = kind {
+            self.inflight_mut().undone_dep = Some(k);
+        } else if let Some(i) = self.inflight.as_deref_mut() {
+            i.undone_dep = None;
+            self.gc_inflight();
+        }
+    }
+
+    pub(crate) fn take_undone_dep(&mut self) -> Option<DoneKind> {
+        let kind = self
+            .inflight
+            .as_deref_mut()
+            .and_then(|i| i.undone_dep.take());
+        if kind.is_some() {
+            self.gc_inflight();
+        }
+        kind
+    }
+
     /// Makes the calling thread the node's owner for an evaluation that starts now: the state of
     /// an earlier evaluation of the node (its outcome, the requesters that closed a cycle through
     /// it, an undone dep found at its registration, a requested restart) is dropped.
@@ -203,21 +294,24 @@ impl NodeState {
     /// when it is evaluated again (dirty or changed) its old cycle requesters must not be dropped
     /// from the reverse deps its error bubbles up to (`rdeps_to_bubble_up_to`).
     pub(crate) fn claim(&mut self) {
-        self.owner = Some(std::thread::current().id());
-        self.outcome = None;
-        self.cycle_rdeps = None;
-        self.undone_dep = None;
-        self.restart_requested = false;
+        self.committed_outcome = false;
+        let i = self.inflight_mut();
+        i.owner = Some(std::thread::current().id());
+        i.other_outcome = None;
+        i.cycle_rdeps.clear();
+        i.undone_dep = None;
+        i.restart_requested = false;
     }
 
     pub(crate) fn push_cycle_rdep(&mut self, key: SkyKey) {
-        self.cycle_rdeps
-            .get_or_insert_with(|| Box::new(Vec::new()))
-            .push(key);
+        self.inflight_mut().cycle_rdeps.push(key);
     }
 
     pub(crate) fn cycle_rdeps_vec(&self) -> Vec<SkyKey> {
-        self.cycle_rdeps.as_deref().cloned().unwrap_or_default()
+        self.inflight
+            .as_deref()
+            .map(|i| i.cycle_rdeps.clone())
+            .unwrap_or_default()
     }
 
     /// Re-reads the done snapshot after an operation that may have changed the entry's
@@ -225,7 +319,11 @@ impl NodeState {
     pub(crate) fn refresh_snapshot(&mut self) {
         if !self.entry.is_done() {
             // A dirtied node's outcome from an earlier evaluation is gone.
-            self.outcome = None;
+            self.committed_outcome = false;
+            if let Some(i) = self.inflight.as_deref_mut() {
+                i.other_outcome = None;
+                self.gc_inflight();
+            }
         }
     }
 
@@ -246,17 +344,23 @@ impl NodeState {
 
     /// Reconstructs this evaluation's outcome, if any.
     pub(crate) fn outcome_entry(&self) -> Option<Arc<DoneEntry>> {
-        match &self.outcome {
-            None => None,
-            Some(NodeOutcome::Committed) => self.snapshot(),
-            Some(NodeOutcome::Other(e)) => Some(e.clone()),
+        if self.committed_outcome {
+            self.snapshot()
+        } else {
+            self.inflight
+                .as_deref()
+                .and_then(|i| i.other_outcome.clone())
         }
     }
 
     /// Records the node's committed done state as this evaluation's outcome (used by value
     /// injection).
     pub(crate) fn set_outcome_from_snapshot(&mut self) {
-        self.outcome = self.entry.is_done().then_some(NodeOutcome::Committed);
+        self.committed_outcome = self.entry.is_done();
+        if let Some(i) = self.inflight.as_deref_mut() {
+            i.other_outcome = None;
+            self.gc_inflight();
+        }
     }
 }
 
@@ -265,12 +369,8 @@ impl Node {
         Arc::new(Node {
             state: Mutex::new(NodeState {
                 entry,
-                owner: None,
-                outcome: None,
-                cycle_rdeps: None,
-                restart_requested: false,
-                claimed_not_started: false,
-                undone_dep: None,
+                committed_outcome: false,
+                inflight: None,
             }),
             done: Condvar::new(),
         })
@@ -300,12 +400,19 @@ impl Node {
     /// Publishes how the node ended in this evaluation and wakes the threads waiting for it.
     pub(crate) fn publish_outcome(&self, outcome: Arc<DoneEntry>) {
         let mut state = self.state.lock();
-        state.outcome = Some(if outcome.is_done() && state.entry.is_done() {
-            NodeOutcome::Committed
+        if outcome.is_done() && state.entry.is_done() {
+            state.committed_outcome = true;
+            if let Some(i) = state.inflight.as_deref_mut() {
+                i.owner = None;
+                i.other_outcome = None;
+                state.gc_inflight();
+            }
         } else {
-            NodeOutcome::Other(outcome)
-        });
-        state.owner = None;
+            state.committed_outcome = false;
+            let i = state.inflight_mut();
+            i.owner = None;
+            i.other_outcome = Some(outcome);
+        }
         drop(state);
         self.done.notify_all();
     }

@@ -16,6 +16,74 @@ use crate::package::RuleVisibility;
 use crate::target::TargetData;
 use crate::types::License;
 
+/// Compact location stored on [`InputFile`] and [`crate::target::Rule`]: omits the BUILD file
+/// path string (99.9% of targets live in their package's `build_filename`) and boxes non-BUILD
+/// file paths so the inline footprint is 16 bytes with zero heap allocation on the common path.
+#[derive(Debug, Clone)]
+pub(crate) enum CompactLocation {
+    BuildFile { line: u32, column: u32 },
+    Other(Box<(Arc<str>, u32, u32)>),
+}
+
+impl CompactLocation {
+    pub(crate) fn from_location(location: Location, package_metadata: &PackageMetadata) -> Self {
+        let build_path = package_metadata.build_filename.as_path();
+        if location.file == build_path.get_path_string() {
+            CompactLocation::BuildFile {
+                line: location.line as u32,
+                column: location.column as u32,
+            }
+        } else {
+            CompactLocation::Other(Box::new((
+                Arc::from(location.file),
+                location.line as u32,
+                location.column as u32,
+            )))
+        }
+    }
+
+    pub(crate) fn to_location(&self, package_metadata: &PackageMetadata) -> Location {
+        match self {
+            CompactLocation::BuildFile { line, column } => Location {
+                file: package_metadata
+                    .build_filename
+                    .as_path()
+                    .get_path_string()
+                    .to_owned(),
+                line: *line as usize,
+                column: *column as usize,
+            },
+            CompactLocation::Other(other) => Location {
+                file: other.0.to_string(),
+                line: other.1 as usize,
+                column: other.2 as usize,
+            },
+        }
+    }
+
+    pub(crate) fn with_parts<R>(
+        &self,
+        package_metadata: &PackageMetadata,
+        f: impl FnOnce(&str, usize, usize) -> R,
+    ) -> R {
+        match self {
+            CompactLocation::BuildFile { line, column } => {
+                let path = package_metadata.build_filename.as_path();
+                f(path.get_path_string(), *line as usize, *column as usize)
+            }
+            CompactLocation::Other(other) => f(&other.0, other.1 as usize, other.2 as usize),
+        }
+    }
+}
+
+/// Payload of [`InputFileKind::VisibilityLicenseSpecified`], boxed so plain and private
+/// [`InputFile`] instances do not carry ~80 bytes of inline visibility/license fields.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VisibilityLicenseData {
+    pub visibility: Option<RuleVisibility>,
+    pub license: Option<License>,
+}
+
 /// The Java subclass of an [`InputFile`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum InputFileKind {
@@ -23,14 +91,23 @@ pub enum InputFileKind {
     Plain,
     /// Java `VisibilityLicenseSpecifiedInputFile` (from `exports_files`).
     // Java: com/google/devtools/build/lib/packages/VisibilityLicenseSpecifiedInputFile.java:24 VisibilityLicenseSpecifiedInputFile
-    VisibilityLicenseSpecified {
-        visibility: Option<RuleVisibility>,
-        license: Option<License>,
-    },
+    VisibilityLicenseSpecified(Box<VisibilityLicenseData>),
     /// Java `PrivateVisibilityInputFile` (implicitly created inputs with
     /// `--incompatible_no_implicit_file_export`).
     // Java: com/google/devtools/build/lib/packages/PrivateVisibilityInputFile.java:21 PrivateVisibilityInputFile
     PrivateVisibility,
+}
+
+impl InputFileKind {
+    pub fn visibility_license_specified(
+        visibility: Option<RuleVisibility>,
+        license: Option<License>,
+    ) -> Self {
+        InputFileKind::VisibilityLicenseSpecified(Box::new(VisibilityLicenseData {
+            visibility,
+            license,
+        }))
+    }
 }
 
 /// A source file of a package (Java `InputFile`).
@@ -44,7 +121,7 @@ pub struct InputFile {
     package_declarations: Arc<PackageDeclarations>,
     /// PORT: stored on the target (see Rule).
     declaring_macro: Option<Arc<MacroInstance>>,
-    location: Location,
+    location: CompactLocation,
     kind: InputFileKind,
 }
 
@@ -55,6 +132,23 @@ impl InputFile {
         package_declarations: Arc<PackageDeclarations>,
         label: Label,
         location: Location,
+        kind: InputFileKind,
+    ) -> Self {
+        let compact_loc = CompactLocation::from_location(location, &package_metadata);
+        Self::new_with_compact_location(
+            package_metadata,
+            package_declarations,
+            label,
+            compact_loc,
+            kind,
+        )
+    }
+
+    pub(crate) fn new_with_compact_location(
+        package_metadata: Arc<PackageMetadata>,
+        package_declarations: Arc<PackageDeclarations>,
+        label: Label,
+        location: CompactLocation,
         kind: InputFileKind,
     ) -> Self {
         InputFile {
@@ -111,7 +205,7 @@ impl InputFile {
         match &self.kind {
             InputFileKind::Plain => false,
             // Java: com/google/devtools/build/lib/packages/VisibilityLicenseSpecifiedInputFile.java:41 VisibilityLicenseSpecifiedInputFile.isVisibilitySpecified
-            InputFileKind::VisibilityLicenseSpecified { visibility, .. } => visibility.is_some(),
+            InputFileKind::VisibilityLicenseSpecified(data) => data.visibility.is_some(),
             // Java: com/google/devtools/build/lib/packages/PrivateVisibilityInputFile.java:28 PrivateVisibilityInputFile.isVisibilitySpecified
             InputFileKind::PrivateVisibility => true,
         }
@@ -127,7 +221,7 @@ impl InputFile {
         match &self.kind {
             InputFileKind::Plain => None,
             // Java: com/google/devtools/build/lib/packages/VisibilityLicenseSpecifiedInputFile.java:47 VisibilityLicenseSpecifiedInputFile.getRawVisibility
-            InputFileKind::VisibilityLicenseSpecified { visibility, .. } => visibility.clone(),
+            InputFileKind::VisibilityLicenseSpecified(data) => data.visibility.clone(),
             // Java: com/google/devtools/build/lib/packages/PrivateVisibilityInputFile.java:33 PrivateVisibilityInputFile.getRawVisibility
             InputFileKind::PrivateVisibility => Some(RuleVisibility::Private),
         }
@@ -142,8 +236,8 @@ impl InputFile {
     pub fn is_license_specified(&self) -> bool {
         match &self.kind {
             // Java: com/google/devtools/build/lib/packages/VisibilityLicenseSpecifiedInputFile.java:52 VisibilityLicenseSpecifiedInputFile.isLicenseSpecified
-            InputFileKind::VisibilityLicenseSpecified { license, .. } => {
-                license.as_ref().is_some_and(License::is_specified)
+            InputFileKind::VisibilityLicenseSpecified(data) => {
+                data.license.as_ref().is_some_and(License::is_specified)
             }
             _ => false,
         }
@@ -153,7 +247,7 @@ impl InputFile {
     pub fn get_license(&self) -> License {
         match &self.kind {
             // Java: com/google/devtools/build/lib/packages/VisibilityLicenseSpecifiedInputFile.java:57 VisibilityLicenseSpecifiedInputFile.getLicense
-            InputFileKind::VisibilityLicenseSpecified { license, .. } => match license {
+            InputFileKind::VisibilityLicenseSpecified(data) => match &data.license {
                 Some(license) => license.clone(),
                 None => self
                     .package_declarations
@@ -204,7 +298,7 @@ impl TargetData for InputFile {
 
     // Java: com/google/devtools/build/lib/packages/InputFile.java:136 InputFile.getLocation
     fn get_location(&self) -> Location {
-        self.location.clone()
+        self.location.to_location(&self.package_metadata)
     }
 
     fn get_label(&self) -> &Label {

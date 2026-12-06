@@ -983,21 +983,51 @@ fn convert_list<'v>(
         return Err(ConversionException::of_type(type_, x, what));
     };
     let elem_type = type_.get_list_element_type().unwrap();
-    let mut result: Vec<AttrValue> = Vec::with_capacity(iterable.len());
-    for (index, elem) in iterable.into_iter().enumerate() {
-        let conversion_context = ConversionContext { what, index };
-        result.push(elem_type.convert_impl(
-            elem,
-            Some(&conversion_context),
-            label_converter,
-            heap,
-        )?);
+    let len = iterable.len();
+    // Convert directly into the exact target Vec<T> rather than collecting into a Vec<AttrValue>
+    // first: Rust's in-place collect reuses the 56-byte-per-element AttrValue allocation without
+    // shrinking when mapping to 8-byte Labels or 4-byte i32s.
+    match type_ {
+        Type::StringList => {
+            let mut result = Vec::with_capacity(len);
+            for (index, elem) in iterable.into_iter().enumerate() {
+                let conversion_context = ConversionContext { what, index };
+                result.push(into_string(elem_type.convert_impl(
+                    elem,
+                    Some(&conversion_context),
+                    label_converter,
+                    heap,
+                )?));
+            }
+            Ok(AttrValue::StringList(result))
+        }
+        Type::IntegerList => {
+            let mut result = Vec::with_capacity(len);
+            for (index, elem) in iterable.into_iter().enumerate() {
+                let conversion_context = ConversionContext { what, index };
+                result.push(into_int(elem_type.convert_impl(
+                    elem,
+                    Some(&conversion_context),
+                    label_converter,
+                    heap,
+                )?));
+            }
+            Ok(AttrValue::IntList(result))
+        }
+        _ => {
+            let mut result = Vec::with_capacity(len);
+            for (index, elem) in iterable.into_iter().enumerate() {
+                let conversion_context = ConversionContext { what, index };
+                result.push(into_label(elem_type.convert_impl(
+                    elem,
+                    Some(&conversion_context),
+                    label_converter,
+                    heap,
+                )?));
+            }
+            Ok(AttrValue::LabelList(result))
+        }
     }
-    Ok(match type_ {
-        Type::StringList => AttrValue::StringList(result.into_iter().map(into_string).collect()),
-        Type::IntegerList => AttrValue::IntList(result.into_iter().map(into_int).collect()),
-        _ => AttrValue::LabelList(result.into_iter().map(into_label).collect()),
-    })
 }
 
 // Java: com/google/devtools/build/lib/packages/Type.java:812 Type.SetType.convert

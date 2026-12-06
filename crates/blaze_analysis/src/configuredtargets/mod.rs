@@ -14,7 +14,7 @@ pub mod extra_action_artifacts_provider;
 pub mod target_value;
 
 use std::any::TypeId;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use blaze_actions::{ActionLookupKeyRef, ActionRef, Artifact};
 use blaze_build_config::build_configuration_key::BuildConfigurationKey;
@@ -108,7 +108,6 @@ pub struct RuleConfiguredTarget {
     /// Java `ruleClassId.name()`.
     rule_class_name: String,
     actions: Vec<ActionRef>,
-    default_info: OnceLock<OwnedFrozenValue>,
 }
 
 fn intern_implicit_deps(deps: IndexSet<ConfiguredTargetKey>) -> Arc<IndexSet<ConfiguredTargetKey>> {
@@ -181,7 +180,6 @@ impl RuleConfiguredTarget {
             config_conditions,
             rule_class_name,
             actions,
-            default_info: OnceLock::new(),
         }
     }
 
@@ -415,7 +413,6 @@ pub struct InputFileConfiguredTarget {
     single_file: NestedSet<Artifact>,
     is_created_in_symbolic_macro: bool,
     providers: TransitiveInfoProviderMap,
-    default_info: OnceLock<OwnedFrozenValue>,
 }
 
 impl InputFileConfiguredTarget {
@@ -449,7 +446,6 @@ impl InputFileConfiguredTarget {
             single_file,
             is_created_in_symbolic_macro,
             providers: b.build(),
-            default_info: OnceLock::new(),
         };
         // Java: checkArgument(getConfigurationKey() == null, getLabel()).
         check_argument!(
@@ -483,7 +479,6 @@ pub struct OutputFileConfiguredTarget {
     single_file: NestedSet<Artifact>,
     generating_rule: Arc<RuleConfiguredTarget>,
     providers: TransitiveInfoProviderMap,
-    default_info: OnceLock<OwnedFrozenValue>,
 }
 
 impl OutputFileConfiguredTarget {
@@ -547,7 +542,6 @@ impl OutputFileConfiguredTarget {
             single_file,
             generating_rule,
             providers: b.build(),
-            default_info: OnceLock::new(),
         }
     }
 
@@ -582,7 +576,6 @@ pub struct PackageGroupConfiguredTarget {
     pub base: ConfiguredTargetBase,
     package_specification_provider: Arc<PackageSpecificationProvider>,
     providers: TransitiveInfoProviderMap,
-    default_info: OnceLock<OwnedFrozenValue>,
 }
 
 impl PackageGroupConfiguredTarget {
@@ -620,7 +613,6 @@ impl PackageGroupConfiguredTarget {
             base: base_of(action_lookup_key, public_visibility()),
             package_specification_provider,
             providers: b.build(),
-            default_info: OnceLock::new(),
         }
     }
 
@@ -640,7 +632,6 @@ impl PackageGroupConfiguredTarget {
 pub struct EnvironmentGroupConfiguredTarget {
     pub base: ConfiguredTargetBase,
     providers: TransitiveInfoProviderMap,
-    default_info: OnceLock<OwnedFrozenValue>,
 }
 
 impl EnvironmentGroupConfiguredTarget {
@@ -656,7 +647,6 @@ impl EnvironmentGroupConfiguredTarget {
         EnvironmentGroupConfiguredTarget {
             base: base_of(action_lookup_key, private_visibility()),
             providers: b.build(),
-            default_info: OnceLock::new(),
         }
     }
 
@@ -800,7 +790,7 @@ impl AliasConfiguredTarget {
                 )),
             };
             // Object.toString(): getClass().getName() + "@" + Integer.toHexString(hashCode())
-            let address = Arc::as_ptr(provider) as *const () as usize as u64;
+            let address = Arc::as_ptr(&provider) as *const () as usize as u64;
             let identity_hash = ((address >> 4) ^ (address >> 36)) as u32 & 0x7fff_ffff;
             overrides.push(format!("{key}={value_class}@{identity_hash:x}"));
         }
@@ -1056,38 +1046,38 @@ impl MergedConfiguredTarget {
             ));
         }
 
-        let output_group_info_key = ProviderMapKey::Info(OUTPUT_GROUP_INFO.key());
-        let analysis_failure_info_key = ProviderMapKey::Info(ANALYSIS_FAILURE_INFO.key());
+        let output_group_info_key = ProviderMapKey::info(OUTPUT_GROUP_INFO.key());
+        let analysis_failure_info_key = ProviderMapKey::info(ANALYSIS_FAILURE_INFO.key());
         let file_provider_key = ProviderMapKey::Class(TypeId::of::<FileProvider>());
         let extra_action_artifacts_provider_key =
             ProviderMapKey::Class(TypeId::of::<ExtraActionArtifactsProvider>());
         let required_config_fragments_provider_key =
             ProviderMapKey::Class(TypeId::of::<RequiredConfigFragmentsProvider>());
-        let default_info_key = ProviderMapKey::Info(DEFAULT_INFO.key());
+        let default_info_key = ProviderMapKey::info(DEFAULT_INFO.key());
 
         for aspect in aspects {
             let providers = aspect.get_providers();
             for (provider_key, instance) in providers.entries() {
-                if *provider_key == output_group_info_key
-                    || *provider_key == analysis_failure_info_key
-                    || *provider_key == file_provider_key
-                    || *provider_key == extra_action_artifacts_provider_key
-                    || *provider_key == required_config_fragments_provider_key
+                if provider_key == output_group_info_key
+                    || provider_key == analysis_failure_info_key
+                    || provider_key == file_provider_key
+                    || provider_key == extra_action_artifacts_provider_key
+                    || provider_key == required_config_fragments_provider_key
                 {
                     continue;
                 }
 
-                if *provider_key == default_info_key {
+                if provider_key == default_info_key {
                     // This was handled when creating FileProvider above.
                     continue;
                 }
-                match provider_key {
+                match &provider_key {
                     ProviderMapKey::Class(_) => {
-                        let ProviderInstance::Native(native) = instance else {
+                        let ProviderInstance::Native(native) = &instance else {
                             continue;
                         };
-                        if base.providers().contains(provider_key)
-                            || non_base_providers.contains(provider_key)
+                        if base.providers().contains(&provider_key)
+                            || non_base_providers.contains(&provider_key)
                         {
                             // Java: "Provider " + providerKey + " provided twice", where
                             // providerKey is the provider's Class (`class <qualified name>`).
@@ -1097,17 +1087,17 @@ impl MergedConfiguredTarget {
                                 native.java_class_name()
                             )));
                         }
-                        non_base_providers.put_entry(provider_key.clone(), instance.clone());
+                        non_base_providers.put_entry(provider_key, instance);
                     }
                     ProviderMapKey::Legacy(legacy_id) => {
                         if get_legacy(&base, legacy_id).is_some()
-                            || non_base_providers.contains(provider_key)
+                            || non_base_providers.contains(&provider_key)
                         {
                             return Err(MergingException::new(format!(
                                 "Provider {legacy_id} provided twice"
                             )));
                         }
-                        non_base_providers.put_entry(provider_key.clone(), instance.clone());
+                        non_base_providers.put_entry(provider_key, instance);
                     }
                     ProviderMapKey::Info(key) => {
                         // If InstrumentedFilesInfo is on both the base target and an aspect,
@@ -1116,14 +1106,15 @@ impl MergedConfiguredTarget {
                         // related aspect (e.g. *_proto_library) can add an implicit brittle
                         // assumption that the underlying rule (e.g. proto_library) does not
                         // return InstrumentedFilesInfo.
-                        if (INSTRUMENTED_FILES_INFO.key() != *key && get_info(&base, key).is_some())
-                            || non_base_providers.contains(provider_key)
+                        if (INSTRUMENTED_FILES_INFO.key() != **key
+                            && get_info(&base, key).is_some())
+                            || non_base_providers.contains(&provider_key)
                         {
                             return Err(MergingException::new(format!(
                                 "Provider {key} provided twice"
                             )));
                         }
-                        non_base_providers.put_entry(provider_key.clone(), instance.clone());
+                        non_base_providers.put_entry(provider_key, instance);
                     }
                 }
             }
@@ -1239,8 +1230,8 @@ impl MergedConfiguredTarget {
             aspects_providers.put_info(output_groups);
         }
 
-        let output_group_info_key = ProviderMapKey::Info(OUTPUT_GROUP_INFO.key());
-        let analysis_failure_info_key = ProviderMapKey::Info(ANALYSIS_FAILURE_INFO.key());
+        let output_group_info_key = ProviderMapKey::info(OUTPUT_GROUP_INFO.key());
+        let analysis_failure_info_key = ProviderMapKey::info(ANALYSIS_FAILURE_INFO.key());
         let extra_action_artifacts_provider_key =
             ProviderMapKey::Class(TypeId::of::<ExtraActionArtifactsProvider>());
         let required_config_fragments_provider_key =
@@ -1248,14 +1239,14 @@ impl MergedConfiguredTarget {
 
         // Merge other aspects providers.
         for (provider_key, instance) in self.non_base_providers.entries() {
-            if *provider_key == output_group_info_key
-                || *provider_key == analysis_failure_info_key
-                || *provider_key == extra_action_artifacts_provider_key
-                || *provider_key == required_config_fragments_provider_key
+            if provider_key == output_group_info_key
+                || provider_key == analysis_failure_info_key
+                || provider_key == extra_action_artifacts_provider_key
+                || provider_key == required_config_fragments_provider_key
             {
                 continue;
             }
-            aspects_providers.put_entry(provider_key.clone(), instance.clone());
+            aspects_providers.put_entry(provider_key, instance);
         }
 
         Ok(aspects_providers.build())
@@ -1351,28 +1342,40 @@ pub fn get_info(ct: &ConfiguredTarget, key: &ProviderKey) -> Option<OwnedFrozenV
     ct.providers().get(key).cloned()
 }
 
-/// Java `DefaultInfo.build(this)` (a `DelegatingDefaultInfo`), cached per target.
+/// Java `DefaultInfo.build(this)` (a `DelegatingDefaultInfo`).
 // Java: com/google/devtools/build/lib/analysis/DefaultInfo.java:72 DefaultInfo.build
 pub fn get_default_info(ct: &ConfiguredTarget) -> OwnedFrozenValue {
-    let build = || {
-        let files_to_build = get_provider::<FileProvider>(ct)
-            .map(|p| p.get_files_to_build().clone())
-            .unwrap_or_else(|| NestedSetBuilder::empty_set(Order::STABLE_ORDER));
-        default_info::delegating(
-            files_to_build,
-            get_files_to_run_provider(ct),
-            get_provider::<RunfilesProvider>(ct).cloned(),
-        )
-    };
-    match ct {
-        ConfiguredTarget::Rule(t) => t.default_info.get_or_init(build).clone(),
-        ConfiguredTarget::InputFile(t) => t.default_info.get_or_init(build).clone(),
-        ConfiguredTarget::OutputFile(t) => t.default_info.get_or_init(build).clone(),
-        ConfiguredTarget::PackageGroup(t) => t.default_info.get_or_init(build).clone(),
-        ConfiguredTarget::EnvironmentGroup(t) => t.default_info.get_or_init(build).clone(),
-        ConfiguredTarget::Alias(a) => get_default_info(&a.actual),
-        ConfiguredTarget::Merged(_) => build(),
+    if let ConfiguredTarget::Alias(a) = ct {
+        return get_default_info(&a.actual);
     }
+    let files_to_build = get_provider::<FileProvider>(ct)
+        .map(|p| p.get_files_to_build().clone())
+        .unwrap_or_else(|| NestedSetBuilder::empty_set(Order::STABLE_ORDER));
+    default_info::delegating(
+        files_to_build,
+        get_files_to_run_provider(ct),
+        get_provider::<RunfilesProvider>(ct).cloned(),
+    )
+}
+
+/// Allocates Java `DefaultInfo.build(this)` directly on `heap` without creating a separate
+/// per-target `FrozenHeap`.
+pub fn get_default_info_on_heap<'v>(
+    ct: &ConfiguredTarget,
+    heap: starlark::values::Heap<'v>,
+) -> starlark::values::Value<'v> {
+    if let ConfiguredTarget::Alias(a) = ct {
+        return get_default_info_on_heap(&a.actual, heap);
+    }
+    let files_to_build = get_provider::<FileProvider>(ct)
+        .map(|p| p.get_files_to_build().clone())
+        .unwrap_or_else(|| NestedSetBuilder::empty_set(Order::STABLE_ORDER));
+    default_info::delegating_on_heap(
+        heap,
+        files_to_build,
+        get_files_to_run_provider(ct),
+        get_provider::<RunfilesProvider>(ct).cloned(),
+    )
 }
 
 /// Java `get(String legacyKey)` (the legacy struct fields of a target).
@@ -1400,7 +1403,7 @@ fn advertised_set_of(ct: &ConfiguredTarget) -> AdvertisedProviderSet {
                 b.add_builtin(p.java_class_name());
             }
             (ProviderMapKey::Info(key), _) => {
-                b.add_starlark(StarlarkProviderIdentifier::for_key(key.clone()));
+                b.add_starlark(StarlarkProviderIdentifier::for_key((*key).clone()));
             }
             _ => {}
         }

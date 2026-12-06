@@ -468,7 +468,7 @@ impl PackageFactory {
             cancelled: opts.cancelled.clone(),
             computation_steps: Some(steps.clone()),
         };
-        let result = blaze_starlark::eval::exec_module(
+        let result = blaze_starlark::eval::exec_module_discard(
             build_file_program,
             globals,
             loaded_modules,
@@ -477,7 +477,7 @@ impl PackageFactory {
         );
         with_builder(ctx, |b| b.close_started_thread(&steps));
         match result {
-            Ok(_module) => Ok(()),
+            Ok(()) => Ok(()),
             Err(ex) => Self::handle_eval_error(ctx, &ex),
         }
     }

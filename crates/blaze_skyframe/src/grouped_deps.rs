@@ -28,6 +28,19 @@ use std::collections::HashSet;
 // Java: com/google/devtools/build/skyframe/GroupedDeps.java:498 GroupedDeps.toString
 #[derive(Clone, Default)]
 pub struct GroupedDeps {
+    inner: GroupedDepsInner,
+}
+
+#[derive(Clone, Default)]
+enum GroupedDepsInner {
+    #[default]
+    Empty,
+    Single(SkyKey),
+    Multi(Box<GroupedDepsMulti>),
+}
+
+#[derive(Clone)]
+struct GroupedDepsMulti {
     elements: Vec<SkyKey>,
     /// End offset of each group in `elements`. `None` means every element is its own singleton
     /// group (the common case for single-key `get_value` calls), avoiding any extra allocation.
@@ -76,12 +89,58 @@ impl GroupedDeps {
         Self::default()
     }
 
+    fn as_slice(&self) -> &[SkyKey] {
+        match &self.inner {
+            GroupedDepsInner::Empty => &[],
+            GroupedDepsInner::Single(k) => std::slice::from_ref(k),
+            GroupedDepsInner::Multi(m) => m.elements.as_slice(),
+        }
+    }
+
+    fn ensure_multi(&mut self) -> &mut GroupedDepsMulti {
+        match &mut self.inner {
+            GroupedDepsInner::Empty => {
+                self.inner = GroupedDepsInner::Multi(Box::new(GroupedDepsMulti {
+                    elements: Vec::new(),
+                    group_ends: None,
+                }));
+            }
+            GroupedDepsInner::Single(_) => {
+                let GroupedDepsInner::Single(first) =
+                    std::mem::replace(&mut self.inner, GroupedDepsInner::Empty)
+                else {
+                    unreachable!()
+                };
+                self.inner = GroupedDepsInner::Multi(Box::new(GroupedDepsMulti {
+                    elements: vec![first],
+                    group_ends: None,
+                }));
+            }
+            GroupedDepsInner::Multi(_) => {}
+        }
+        let GroupedDepsInner::Multi(m) = &mut self.inner else {
+            unreachable!()
+        };
+        m
+    }
+
     /// Shrinks backing buffers to exact length when the node becomes done (Java
     /// `GroupedDeps.compress`).
     pub fn compress(&mut self) {
-        self.elements.shrink_to_fit();
-        if let Some(ends) = &mut self.group_ends {
-            ends.shrink_to_fit();
+        if let GroupedDepsInner::Multi(m) = &mut self.inner {
+            match m.elements.len() {
+                0 => self.inner = GroupedDepsInner::Empty,
+                1 => {
+                    let only = m.elements.pop().expect("len == 1");
+                    self.inner = GroupedDepsInner::Single(only);
+                }
+                _ => {
+                    m.elements.shrink_to_fit();
+                    if let Some(ends) = &mut m.group_ends {
+                        ends.shrink_to_fit();
+                    }
+                }
+            }
         }
     }
 
@@ -95,16 +154,17 @@ impl GroupedDeps {
             self.append_singleton(group.into_iter().next().expect("len == 1"));
             return;
         }
-        if self.group_ends.is_none() {
-            let mut ends: Vec<u32> = Vec::with_capacity(self.elements.len() + 1);
-            ends.extend(1..=(self.elements.len() as u32));
-            self.group_ends = Some(Box::new(ends));
+        let m = self.ensure_multi();
+        if m.group_ends.is_none() {
+            let mut ends: Vec<u32> = Vec::with_capacity(m.elements.len() + 1);
+            ends.extend(1..=(m.elements.len() as u32));
+            m.group_ends = Some(Box::new(ends));
         }
-        self.elements.extend(group);
-        self.group_ends
+        m.elements.extend(group);
+        m.group_ends
             .as_mut()
             .expect("initialized above")
-            .push(self.elements.len() as u32);
+            .push(m.elements.len() as u32);
     }
 
     /// Appends the keys of `deps` in iteration order, split into groups of the given sizes. A
@@ -149,37 +209,42 @@ impl GroupedDeps {
 
     // Java: com/google/devtools/build/skyframe/GroupedDeps.java:121 GroupedDeps.appendSingleton
     pub fn append_singleton(&mut self, key: SkyKey) {
-        self.elements.push(key);
-        if let Some(ends) = &mut self.group_ends {
-            ends.push(self.elements.len() as u32);
+        if matches!(self.inner, GroupedDepsInner::Empty) {
+            self.inner = GroupedDepsInner::Single(key);
+            return;
+        }
+        let m = self.ensure_multi();
+        m.elements.push(key);
+        if let Some(ends) = &mut m.group_ends {
+            ends.push(m.elements.len() as u32);
         }
     }
 
     /// Number of keys in all groups.
     // Java: com/google/devtools/build/skyframe/GroupedDeps.java:248 GroupedDeps.numElements
     pub fn num_elements(&self) -> usize {
-        self.elements.len()
+        self.as_slice().len()
     }
 
     // Java: com/google/devtools/build/skyframe/GroupedDeps.java:322 GroupedDeps.isEmpty
     pub fn is_empty(&self) -> bool {
-        self.elements.is_empty()
+        self.as_slice().is_empty()
     }
 
     /// All keys, in request order.
     // Java: com/google/devtools/build/skyframe/GroupedDeps.java:469 GroupedDeps.getAllElementsAsIterable
     pub fn get_all_elements_as_iterable(&self) -> std::slice::Iter<'_, SkyKey> {
-        self.elements.iter()
+        self.as_slice().iter()
     }
 
     // Java: com/google/devtools/build/skyframe/GroupedDeps.java:336 GroupedDeps.contains
     pub fn contains(&self, key: &SkyKey) -> bool {
-        self.elements.iter().any(|k| k == key)
+        self.as_slice().iter().any(|k| k == key)
     }
 
     // Java: com/google/devtools/build/skyframe/GroupedDeps.java:359 GroupedDeps.toSet
     pub fn to_set(&self) -> HashSet<SkyKey> {
-        self.elements.iter().cloned().collect()
+        self.as_slice().iter().cloned().collect()
     }
 
     /// The groups, in request order.
@@ -192,22 +257,30 @@ impl GroupedDeps {
     /// Returns the group at position `i`.
     // Java: com/google/devtools/build/skyframe/GroupedDeps.java:226 GroupedDeps.getDepGroup
     pub fn get_dep_group(&self, i: usize) -> &[SkyKey] {
-        match &self.group_ends {
-            None => &self.elements[i..i + 1],
-            Some(ends) => {
-                let start = if i == 0 { 0 } else { ends[i - 1] as usize };
-                let end = ends[i] as usize;
-                &self.elements[start..end]
-            }
+        match &self.inner {
+            GroupedDepsInner::Empty => &[][i..i + 1],
+            GroupedDepsInner::Single(k) => &std::slice::from_ref(k)[i..i + 1],
+            GroupedDepsInner::Multi(m) => match &m.group_ends {
+                None => &m.elements[i..i + 1],
+                Some(ends) => {
+                    let start = if i == 0 { 0 } else { ends[i - 1] as usize };
+                    let end = ends[i] as usize;
+                    &m.elements[start..end]
+                }
+            },
         }
     }
 
     /// Returns the number of dependency groups.
     // Java: com/google/devtools/build/skyframe/GroupedDeps.java:238 GroupedDeps.numGroups
     pub fn num_groups(&self) -> usize {
-        match &self.group_ends {
-            None => self.elements.len(),
-            Some(ends) => ends.len(),
+        match &self.inner {
+            GroupedDepsInner::Empty => 0,
+            GroupedDepsInner::Single(_) => 1,
+            GroupedDepsInner::Multi(m) => match &m.group_ends {
+                None => m.elements.len(),
+                Some(ends) => ends.len(),
+            },
         }
     }
 

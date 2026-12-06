@@ -209,16 +209,92 @@ impl PackageMetadata {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+fn default_package_args_arc() -> Arc<PackageArgs> {
+    static DEFAULT: std::sync::LazyLock<Arc<PackageArgs>> =
+        std::sync::LazyLock::new(|| Arc::new(PackageArgs::default_args()));
+    Arc::clone(&DEFAULT)
+}
+
+fn intern_package_args(args: PackageArgs) -> Arc<PackageArgs> {
+    let default_arc = default_package_args_arc();
+    if args == *default_arc {
+        return default_arc;
+    }
+    thread_local! {
+        static TL_ARGS: std::cell::RefCell<[Option<Arc<PackageArgs>>; 4]> =
+            const { std::cell::RefCell::new([None, None, None, None]) };
+    }
+    if let Some(hit) = TL_ARGS.with(|cell| {
+        let ring = cell.borrow();
+        for existing in ring.iter().flatten() {
+            if **existing == args {
+                return Some(Arc::clone(existing));
+            }
+        }
+        None
+    }) {
+        return hit;
+    }
+    static INTERNED: std::sync::LazyLock<RwLock<Vec<Arc<PackageArgs>>>> =
+        std::sync::LazyLock::new(|| RwLock::new(Vec::new()));
+    const MAX_INTERNED: usize = 256;
+    let arc = {
+        let guard = INTERNED.read();
+        guard.iter().find(|e| ***e == args).cloned()
+    }
+    .unwrap_or_else(|| {
+        let arc = Arc::new(args);
+        let mut guard = INTERNED.write();
+        if let Some(existing) = guard.iter().find(|e| ***e == *arc) {
+            return Arc::clone(existing);
+        }
+        if guard.len() < MAX_INTERNED {
+            guard.push(Arc::clone(&arc));
+        }
+        arc
+    });
+    TL_ARGS.with(|cell| {
+        let mut ring = cell.borrow_mut();
+        ring.rotate_right(1);
+        ring[0] = Some(Arc::clone(&arc));
+    });
+    arc
+}
+
+#[derive(Debug, Clone)]
 struct DeclarationsInner {
-    package_args: PackageArgs,
-    make_env: IndexMap<String, String>,
+    package_args: Arc<PackageArgs>,
+    make_env: Option<Box<IndexMap<String, String>>>,
     // PORT: Java keeps either the direct loads (Starlark Modules) or the transitive loads; the
     // loading code computes the transitive load labels and sets them here
     // (`setTransitiveLoads`).
     transitive_loads: Option<Vec<Label>>,
+    /// PORT: Java `Packageoid.failureDetail`, reachable from targets (see `contains_errors`).
+    failure_detail: Option<Box<DetailedExitCode>>,
+    /// PORT: Blaze-only (decision D7, amended 2026-11-26). The frozen heaps of the `.bzl` modules
+    /// the package's BUILD file loaded (and its prelude). Rule classes, macro classes, attribute
+    /// defaults and the other values a package's targets take from those modules live on these
+    /// heaps without owning them (a value inside a heap cannot own that heap), so the package
+    /// owns them for its targets; analysis references them from its own heaps
+    /// ([`PackageDeclarations::get_module_heaps`]). Each module's heap references the heaps of its
+    /// own loads, so the direct loads suffice. Java's collector keeps them through the objects.
+    module_heaps: Box<[starlark::values::FrozenHeapRef]>,
 }
 
+impl PartialEq for DeclarationsInner {
+    // Java: com/google/devtools/build/lib/packages/Package.java:1573 Package.Declarations.equals
+    fn eq(&self, other: &DeclarationsInner) -> bool {
+        (Arc::ptr_eq(&self.package_args, &other.package_args)
+            || *self.package_args == *other.package_args)
+            && match (&self.make_env, &other.make_env) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a == b,
+                (Some(a), None) => a.is_empty(),
+                (None, Some(b)) => b.is_empty(),
+            }
+            && self.transitive_loads == other.transitive_loads
+    }
+}
 /// Package-level declarations made during BUILD evaluation: `package()` args, make variables
 /// and loads (Java `Package.Declarations`; mutable through its `Builder` subclass until built).
 /// Shared by the package and its targets.
@@ -232,16 +308,6 @@ pub struct PackageDeclarations {
     /// PORT: Java `Packageoid.containsErrors`, reachable from targets (which cannot point to the
     /// Package) through their shared declarations.
     contains_errors: AtomicBool,
-    /// PORT: Java `Packageoid.failureDetail`, reachable from targets (see `contains_errors`).
-    failure_detail: RwLock<Option<DetailedExitCode>>,
-    /// PORT: Blaze-only (decision D7, amended 2026-11-26). The frozen heaps of the `.bzl` modules
-    /// the package's BUILD file loaded (and its prelude). Rule classes, macro classes, attribute
-    /// defaults and the other values a package's targets take from those modules live on these
-    /// heaps without owning them (a value inside a heap cannot own that heap), so the package
-    /// owns them for its targets; analysis references them from its own heaps
-    /// ([`PackageDeclarations::get_module_heaps`]). Each module's heap references the heaps of its
-    /// own loads, so the direct loads suffice. Java's collector keeps them through the objects.
-    module_heaps: RwLock<Vec<starlark::values::FrozenHeapRef>>,
 }
 
 impl PackageDeclarations {
@@ -250,14 +316,14 @@ impl PackageDeclarations {
     pub fn new_builder() -> PackageDeclarations {
         PackageDeclarations {
             inner: RwLock::new(DeclarationsInner {
-                package_args: PackageArgs::default_args(),
-                make_env: IndexMap::new(),
+                package_args: default_package_args_arc(),
+                make_env: None,
                 transitive_loads: None,
+                failure_detail: None,
+                module_heaps: Box::new([]),
             }),
             mutable: AtomicBool::new(true),
             contains_errors: AtomicBool::new(false),
-            failure_detail: RwLock::new(None),
-            module_heaps: RwLock::new(Vec::new()),
         }
     }
 
@@ -267,12 +333,12 @@ impl PackageDeclarations {
     /// declarations (see `contains_errors`), so each packageoid gets its own copy.
     pub fn copy_for_packageoid(&self) -> PackageDeclarations {
         self.check_immutable();
+        let mut inner = self.inner.read().clone();
+        inner.failure_detail = None;
         PackageDeclarations {
-            inner: RwLock::new(self.inner.read().clone()),
+            inner: RwLock::new(inner),
             mutable: AtomicBool::new(false),
             contains_errors: AtomicBool::new(false),
-            failure_detail: RwLock::new(None),
-            module_heaps: RwLock::new(self.module_heaps.read().clone()),
         }
     }
 
@@ -283,30 +349,36 @@ impl PackageDeclarations {
         &self,
         heaps: impl IntoIterator<Item = starlark::values::FrozenHeapRef>,
     ) {
-        let mut stored = self.module_heaps.write();
+        let mut inner = self.inner.write();
+        let mut stored: Vec<starlark::values::FrozenHeapRef> = inner.module_heaps.to_vec();
         for h in heaps {
             if !stored.iter().any(|existing| existing == &h) {
                 stored.push(h);
             }
         }
-        stored.shrink_to_fit();
+        inner.module_heaps = stored.into_boxed_slice();
     }
 
     /// The heaps of the modules the package loaded (see `module_heaps`).
     ///
     /// PORT: Blaze-only (decision D7).
     pub fn get_module_heaps(&self) -> Vec<starlark::values::FrozenHeapRef> {
-        self.module_heaps.read().clone()
+        self.inner.read().module_heaps.to_vec()
     }
 
     // Java: com/google/devtools/build/lib/packages/Package.java:1608 Package.Declarations.getPackageArgs
     pub fn get_package_args(&self) -> PackageArgs {
-        self.inner.read().package_args.clone()
+        (*self.inner.read().package_args).clone()
     }
 
     // Java: com/google/devtools/build/lib/packages/Package.java:1612 Package.Declarations.getMakeEnvironment
     pub fn get_make_environment(&self) -> IndexMap<String, String> {
-        self.inner.read().make_env.clone()
+        self.inner
+            .read()
+            .make_env
+            .as_deref()
+            .cloned()
+            .unwrap_or_default()
     }
 
     // Java: com/google/devtools/build/lib/packages/Package.java:1616 Package.Declarations.getOrComputeTransitivelyLoadedStarlarkFiles
@@ -352,7 +424,7 @@ impl PackageDeclarations {
     // Java: com/google/devtools/build/lib/packages/Package.java:1717 Package.Declarations.Builder.setPackageArgs
     pub fn set_package_args(&self, package_args: PackageArgs) -> &Self {
         self.check_mutable();
-        self.inner.write().package_args = package_args;
+        self.inner.write().package_args = intern_package_args(package_args);
         self
     }
 
@@ -360,7 +432,8 @@ impl PackageDeclarations {
     pub fn merge_package_args_from(&self, package_args: &PackageArgs) -> &Self {
         self.check_mutable();
         let mut inner = self.inner.write();
-        inner.package_args = inner.package_args.merge_with(package_args);
+        let merged = inner.package_args.merge_with(package_args);
+        inner.package_args = intern_package_args(merged);
         drop(inner);
         self
     }
@@ -368,7 +441,11 @@ impl PackageDeclarations {
     // Java: com/google/devtools/build/lib/packages/Package.java:1729 Package.Declarations.Builder.setMakeEnvironment
     pub fn set_make_environment(&self, make_env: IndexMap<String, String>) -> &Self {
         self.check_mutable();
-        self.inner.write().make_env = make_env;
+        self.inner.write().make_env = if make_env.is_empty() {
+            None
+        } else {
+            Some(Box::new(make_env))
+        };
         self
     }
 
@@ -424,11 +501,11 @@ impl PackageDeclarations {
 
     /// Java `Packageoid.getFailureDetail()`, reachable from targets (see `contains_errors`).
     pub fn get_failure_detail(&self) -> Option<DetailedExitCode> {
-        self.failure_detail.read().clone()
+        self.inner.read().failure_detail.as_deref().cloned()
     }
 
     pub(crate) fn set_failure_detail(&self, failure_detail: Option<DetailedExitCode>) {
-        *self.failure_detail.write() = failure_detail;
+        self.inner.write().failure_detail = failure_detail.map(Box::new);
     }
 
     /// True if the transitive loads have been set (Java `transitiveLoads != null`).
@@ -472,23 +549,9 @@ impl Default for PackageLimits {
     }
 }
 
-/// A loaded package: its targets and symbolic macros (Java `Package`). Immutable; Skyframe
-/// shares it as `Arc<Package>`.
-// Java: com/google/devtools/build/lib/packages/Package.java:96 Package
 #[derive(Debug)]
-pub struct Package {
-    // Java: Packageoid fields.
-    metadata: Arc<PackageMetadata>,
-    declarations: Arc<PackageDeclarations>,
-    contains_errors: bool,
+struct PackageExtras {
     failure_detail: Option<DetailedExitCode>,
-    computation_steps: i64,
-    /// Java `ImmutableSortedMap<String, Target>`.
-    // Java orders by String.compareTo (UTF-16 units). Target names are internal strings (chars
-    // <= U+00FF), for which `str` order (UTF-8 bytes) is the same order.
-    targets: BTreeMap<String, Target>,
-    // Java: Package fields.
-    build_file: Arc<InputFile>,
     /// By macro id (Java `ImmutableSortedMap`).
     macros: BTreeMap<String, Arc<MacroInstance>>,
     macro_namespace_violating_targets: IndexMap<String, String>,
@@ -498,6 +561,110 @@ pub struct Package {
     /// builder's `localEventHandler`, which PackageFunction keeps with the value).
     events: Vec<Event>,
     posts: Vec<Arc<dyn Postable>>,
+}
+
+fn empty_macros() -> &'static BTreeMap<String, Arc<MacroInstance>> {
+    static EMPTY: std::sync::LazyLock<BTreeMap<String, Arc<MacroInstance>>> =
+        std::sync::LazyLock::new(BTreeMap::new);
+    &EMPTY
+}
+
+fn empty_macro_violations() -> &'static IndexMap<String, String> {
+    static EMPTY: std::sync::LazyLock<IndexMap<String, String>> =
+        std::sync::LazyLock::new(IndexMap::new);
+    &EMPTY
+}
+
+fn empty_declaring_macro_map() -> &'static IndexMap<String, Arc<MacroInstance>> {
+    static EMPTY: std::sync::LazyLock<IndexMap<String, Arc<MacroInstance>>> =
+        std::sync::LazyLock::new(IndexMap::new);
+    &EMPTY
+}
+
+/// Compact sorted target table (Java `ImmutableSortedMap<String, Target>`).
+///
+/// Each [`Target`] already owns its name via [`Target::get_name`], so storing a name-sorted
+/// `Box<[Target]>` avoids both `BTreeMap` node overhead and duplicate `String` keys per package.
+// Java: com/google/devtools/build/lib/packages/Package.java:96 Package.targets
+#[derive(Clone, Default)]
+pub struct SortedTargetMap(Box<[Target]>);
+
+impl SortedTargetMap {
+    pub fn from_targets(mut targets: Vec<Target>) -> Self {
+        targets.sort_by(|a, b| a.get_name().cmp(b.get_name()));
+        SortedTargetMap(targets.into_boxed_slice())
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn get(&self, name: &str) -> Option<&Target> {
+        self.0
+            .binary_search_by(|t| t.get_name().cmp(name))
+            .ok()
+            .map(|i| &self.0[i])
+    }
+
+    pub fn contains_key(&self, name: &str) -> bool {
+        self.0.binary_search_by(|t| t.get_name().cmp(name)).is_ok()
+    }
+
+    pub fn values(&self) -> std::slice::Iter<'_, Target> {
+        self.0.iter()
+    }
+
+    pub fn keys(&self) -> impl ExactSizeIterator<Item = &str> + DoubleEndedIterator + '_ {
+        self.0.iter().map(Target::get_name)
+    }
+
+    pub fn iter(
+        &self,
+    ) -> impl ExactSizeIterator<Item = (&str, &Target)> + DoubleEndedIterator + '_ {
+        self.0.iter().map(|t| (t.get_name(), t))
+    }
+}
+
+impl fmt::Debug for SortedTargetMap {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_map().entries(self.iter()).finish()
+    }
+}
+
+impl<'a> IntoIterator for &'a SortedTargetMap {
+    type Item = (&'a str, &'a Target);
+    type IntoIter =
+        std::iter::Map<std::slice::Iter<'a, Target>, fn(&'a Target) -> (&'a str, &'a Target)>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter().map(|t| (t.get_name(), t))
+    }
+}
+
+/// A loaded package: its targets and symbolic macros (Java `Package`). Immutable; Skyframe
+/// shares it as `Arc<Package>`.
+// Java: com/google/devtools/build/lib/packages/Package.java:96 Package
+#[derive(Debug)]
+pub struct Package {
+    // Java: Packageoid fields.
+    metadata: Arc<PackageMetadata>,
+    declarations: Arc<PackageDeclarations>,
+    contains_errors: bool,
+    /// True when `targets_to_declaring_macro` was `Some(...)` (even if empty). Kept as a bit so
+    /// the common macro-free, error-free, event-free package does not allocate `PackageExtras`.
+    has_declaring_macro_map: bool,
+    computation_steps: i64,
+    /// Java `ImmutableSortedMap<String, Target>`.
+    // Java orders by String.compareTo (UTF-16 units). Target names are internal strings (chars
+    // <= U+00FF), for which `str` order (UTF-8 bytes) is the same order.
+    targets: SortedTargetMap,
+    // Java: Package fields.
+    build_file: Arc<InputFile>,
+    extras: Option<Box<PackageExtras>>,
 }
 
 impl Package {
@@ -523,7 +690,7 @@ impl Package {
 
     /// All targets by name, sorted.
     // Java: com/google/devtools/build/lib/packages/Packageoid.java:132 Packageoid.getTargets
-    pub fn get_targets(&self) -> &BTreeMap<String, Target> {
+    pub fn get_targets(&self) -> &SortedTargetMap {
         &self.targets
     }
 
@@ -534,7 +701,9 @@ impl Package {
 
     // Java: com/google/devtools/build/lib/packages/Packageoid.java:168 Packageoid.getFailureDetail
     pub fn get_failure_detail(&self) -> Option<&DetailedExitCode> {
-        self.failure_detail.as_ref()
+        self.extras
+            .as_deref()
+            .and_then(|e| e.failure_detail.as_ref())
     }
 
     // Java: com/google/devtools/build/lib/packages/Packageoid.java:176 Packageoid.getComputationSteps
@@ -544,11 +713,11 @@ impl Package {
 
     /// The events reported while building this package, in order.
     pub fn get_events(&self) -> &[Event] {
-        &self.events
+        self.extras.as_deref().map_or(&[], |e| e.events.as_slice())
     }
 
     pub fn get_posts(&self) -> &[Arc<dyn Postable>] {
-        &self.posts
+        self.extras.as_deref().map_or(&[], |e| e.posts.as_slice())
     }
 
     // Java: com/google/devtools/build/lib/packages/Package.java:205 Package.getName
@@ -616,7 +785,10 @@ impl Package {
 
     // Java: com/google/devtools/build/lib/packages/Package.java:295 Package.getMacroNamespaceViolatingTargets
     pub fn get_macro_namespace_violating_targets(&self) -> &IndexMap<String, String> {
-        &self.macro_namespace_violating_targets
+        match &self.extras {
+            Some(e) => &e.macro_namespace_violating_targets,
+            None => empty_macro_violations(),
+        }
     }
 
     /// Fails if `target` violates the naming rules of its declaring macro.
@@ -630,7 +802,7 @@ impl Package {
             "Target must belong to this package"
         );
         if let Some(macro_namespace_violated) = self
-            .macro_namespace_violating_targets
+            .get_macro_namespace_violating_targets()
             .get(target.get_name())
         {
             return Err(NameConflictException {
@@ -671,7 +843,7 @@ impl Package {
                 ),
             ))
         } else {
-            let other_targets: Vec<&str> = self.targets.keys().map(String::as_str).collect();
+            let other_targets: Vec<&str> = self.targets.keys().collect();
             let alternate_target_suggestion = Package::get_alternate_target_suggestion(
                 &self.metadata,
                 target_name,
@@ -744,12 +916,15 @@ impl Package {
     /// Symbolic macro instances by id.
     // Java: com/google/devtools/build/lib/packages/Package.java:415 Package.getMacrosById
     pub fn get_macros_by_id(&self) -> &BTreeMap<String, Arc<MacroInstance>> {
-        &self.macros
+        match &self.extras {
+            Some(e) => &e.macros,
+            None => empty_macros(),
+        }
     }
 
     // Java: com/google/devtools/build/lib/packages/Package.java:429 Package.getDeclaringMacroForTarget
     pub fn get_declaring_macro_for_target(&self, target: &str) -> Option<&Arc<MacroInstance>> {
-        let targets_to_declaring_macro = self.targets_to_declaring_macro.as_ref();
+        let targets_to_declaring_macro = self.get_targets_to_declaring_macro();
         blaze_util::check_state!(
             targets_to_declaring_macro.is_some(),
             "Cannot retrieve MacroInstance information from deserialized packages"
@@ -774,13 +949,12 @@ impl Package {
         );
         // Exactly one of targetsToDeclaringMacro and targetsToDeclaringPackage is non-null,
         // depending on whether this package was produced by deserialization.
-        if let Some(targets_to_declaring_macro) = &self.targets_to_declaring_macro {
+        if let Some(targets_to_declaring_macro) = self.get_targets_to_declaring_macro() {
             targets_to_declaring_macro
                 .get(target)
                 .map(|m| m.get_definition_package().clone())
         } else {
-            self.targets_to_declaring_package
-                .as_ref()
+            self.get_targets_to_declaring_package()
                 .expect("NullPointerException: targetsToDeclaringPackage")
                 .get(target)
                 .cloned()
@@ -976,7 +1150,7 @@ impl Package {
         contains_errors: bool,
         failure_detail: Option<DetailedExitCode>,
         computation_steps: i64,
-        targets: BTreeMap<String, Target>,
+        targets: SortedTargetMap,
         build_file: Arc<InputFile>,
         macros: BTreeMap<String, Arc<MacroInstance>>,
         macro_namespace_violating_targets: IndexMap<String, String>,
@@ -985,30 +1159,56 @@ impl Package {
         events: Vec<Event>,
         posts: Vec<Arc<dyn Postable>>,
     ) -> Package {
+        let has_declaring_macro_map = targets_to_declaring_macro.is_some();
+        let needs_extras = failure_detail.is_some()
+            || !macros.is_empty()
+            || !macro_namespace_violating_targets.is_empty()
+            || targets_to_declaring_macro
+                .as_ref()
+                .is_some_and(|m| !m.is_empty())
+            || targets_to_declaring_package.is_some()
+            || !events.is_empty()
+            || !posts.is_empty();
+        let extras = if needs_extras {
+            Some(Box::new(PackageExtras {
+                failure_detail,
+                macros,
+                macro_namespace_violating_targets,
+                targets_to_declaring_macro,
+                targets_to_declaring_package,
+                events,
+                posts,
+            }))
+        } else {
+            None
+        };
         Package {
             metadata,
             declarations,
             contains_errors,
-            failure_detail,
+            has_declaring_macro_map,
             computation_steps,
             targets,
             build_file,
-            macros,
-            macro_namespace_violating_targets,
-            targets_to_declaring_macro,
-            targets_to_declaring_package,
-            events,
-            posts,
+            extras,
         }
     }
 
     pub fn get_targets_to_declaring_macro(&self) -> Option<&IndexMap<String, Arc<MacroInstance>>> {
-        self.targets_to_declaring_macro.as_ref()
+        if let Some(extras) = &self.extras {
+            extras.targets_to_declaring_macro.as_ref()
+        } else if self.has_declaring_macro_map {
+            Some(empty_declaring_macro_map())
+        } else {
+            None
+        }
     }
 
     // Java: com/google/devtools/build/lib/packages/Package.java:306 Package.getTargetsToDeclaringPackage
     pub fn get_targets_to_declaring_package(&self) -> Option<&IndexMap<String, PackageIdentifier>> {
-        self.targets_to_declaring_package.as_ref()
+        self.extras
+            .as_deref()
+            .and_then(|e| e.targets_to_declaring_package.as_ref())
     }
 }
 

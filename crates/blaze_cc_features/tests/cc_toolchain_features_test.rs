@@ -580,16 +580,16 @@ fn test_structure_of_sequences_expansion() {
                 StructureBuilder::new().add_field_value(
                     "sequences",
                     VariableValue::Sequence(Sequence::new(vec![
-                        VariableObject::Value(
+                        VariableObject::Value(Box::new(
                             StructureBuilder::new()
                                 .add_field("foo", "foo1Value")
                                 .build(),
-                        ),
-                        VariableObject::Value(
+                        )),
+                        VariableObject::Value(Box::new(
                             StructureBuilder::new()
                                 .add_field("foo", "foo2Value")
                                 .build(),
-                        ),
+                        )),
                     ])),
                 ),
             ),
@@ -603,11 +603,11 @@ fn test_dotted_names_not_always_mean_structures() {
     let mut b = CcToolchainVariables::builder();
     b.add_variable(
         "struct",
-        VariableObject::Value(
+        VariableObject::Value(Box::new(
             StructureBuilder::new()
                 .add_field_list("sequence", &["first", "second"])
                 .build(),
-        ),
+        )),
     );
     b.add_string_sequence_variable("other_sequence", ["foo", "bar"]);
     assert_contains_exactly(
@@ -890,16 +890,16 @@ fn create_nested_sequence(depth: i32, count: i32, prefix: &str) -> Vec<VariableO
     if depth == 0 {
         for i in 0..count {
             let value = format!("{prefix}{i}");
-            builder.push(VariableObject::Value(VariableValue::String(
+            builder.push(VariableObject::Value(Box::new(VariableValue::String(
                 StringValue::new(value.as_str()),
-            )));
+            ))));
         }
     } else {
         for i in 0..count {
             let value = format!("{prefix}{i}");
-            builder.push(VariableObject::Value(VariableValue::Sequence(
+            builder.push(VariableObject::Value(Box::new(VariableValue::Sequence(
                 Sequence::new(create_nested_sequence(depth - 1, count, &value)),
-            )));
+            ))));
         }
     }
     builder

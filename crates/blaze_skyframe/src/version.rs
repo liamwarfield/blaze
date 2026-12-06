@@ -154,17 +154,15 @@ impl fmt::Debug for IntVersion {
 /// PORT: Java's interface is implemented by every `Version` (both versions are the same) and by
 /// `NodeVersion.ChangePruned`; here the two cases are the two variants.
 // Java: com/google/devtools/build/skyframe/NodeVersion.java:22 NodeVersion
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub enum NodeVersion {
     /// A single `Version`, both last changed and last evaluated.
     Version(Version),
     /// Basic implementation of `NodeVersion` for the case where `lastChanged` and
-    /// `lastEvaluated` are different versions.
+    /// `lastEvaluated` are different versions. Boxed so the common single-version case pays 16B
+    /// instead of 40B per Skyframe node.
     // Java: com/google/devtools/build/skyframe/NodeVersion.java:53 NodeVersion.ChangePruned
-    ChangePruned {
-        last_changed: Version,
-        last_evaluated: Version,
-    },
+    ChangePruned(Box<(Version, Version)>),
 }
 
 impl NodeVersion {
@@ -176,7 +174,7 @@ impl NodeVersion {
     pub fn last_changed(&self) -> &Version {
         match self {
             NodeVersion::Version(v) => v.last_changed(),
-            NodeVersion::ChangePruned { last_changed, .. } => last_changed,
+            NodeVersion::ChangePruned(pair) => &pair.0,
         }
     }
 
@@ -190,7 +188,7 @@ impl NodeVersion {
     pub fn last_evaluated(&self) -> &Version {
         match self {
             NodeVersion::Version(v) => v.last_evaluated(),
-            NodeVersion::ChangePruned { last_evaluated, .. } => last_evaluated,
+            NodeVersion::ChangePruned(pair) => &pair.1,
         }
     }
 
@@ -199,10 +197,7 @@ impl NodeVersion {
         if last_changed == last_evaluated {
             return NodeVersion::Version(last_changed);
         }
-        NodeVersion::ChangePruned {
-            last_changed,
-            last_evaluated,
-        }
+        NodeVersion::ChangePruned(Box::new((last_changed, last_evaluated)))
     }
 }
 
@@ -217,13 +212,13 @@ impl fmt::Debug for NodeVersion {
         match self {
             NodeVersion::Version(v) => fmt::Debug::fmt(v, f),
             // Java: AutoValue toString.
-            NodeVersion::ChangePruned {
-                last_changed,
-                last_evaluated,
-            } => write!(
-                f,
-                "ChangePruned{{lastChanged={last_changed:?}, lastEvaluated={last_evaluated:?}}}"
-            ),
+            NodeVersion::ChangePruned(pair) => {
+                let (last_changed, last_evaluated) = &**pair;
+                write!(
+                    f,
+                    "ChangePruned{{lastChanged={last_changed:?}, lastEvaluated={last_evaluated:?}}}"
+                )
+            }
         }
     }
 }

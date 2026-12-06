@@ -73,21 +73,24 @@ pub fn to_variable_object<'v>(v: Value<'v>, heap: Heap<'v>) -> starlark::Result<
         return Ok(VariableObject::NestedSet(set));
     }
     if let Some(s) = StarlarkInfo::from_value(v) {
-        let mut fields = IndexMap::new();
+        let mut keys = Vec::new();
+        let mut values = Vec::new();
         for (name, value) in s.fields() {
-            fields.insert(name.to_owned(), to_variable_object(value, heap)?);
+            keys.push(intern_struct_str(name));
+            values.push(to_variable_object(value, heap)?);
         }
         return Ok(VariableObject::Structure(Arc::new(ConvertedStructure {
-            type_name: v.get_type().to_owned(),
+            type_name: intern_struct_str(v.get_type()),
             truth: v.to_bool(),
-            fields,
+            keys: intern_struct_keys(keys),
+            values: values.into_boxed_slice(),
         })));
     }
     // Java: `default -> (VariableValue) o`.
-    Ok(VariableObject::Value(VariableValue::Custom(Arc::new(
-        UnwrappableValue {
+    Ok(VariableObject::Value(Box::new(VariableValue::Custom(
+        Arc::new(UnwrappableValue {
             java_type: v.get_type().to_owned(),
-        },
+        }),
     ))))
 }
 
@@ -117,22 +120,64 @@ pub fn cast_vars<'v>(
     Ok(result)
 }
 
+fn intern_struct_str(s: &str) -> Arc<str> {
+    static INTERNED: std::sync::LazyLock<parking_lot::RwLock<std::collections::HashSet<Arc<str>>>> =
+        std::sync::LazyLock::new(|| parking_lot::RwLock::new(std::collections::HashSet::new()));
+    const MAX_INTERNED: usize = 1024;
+    if let Some(existing) = INTERNED.read().get(s) {
+        return Arc::clone(existing);
+    }
+    let arc: Arc<str> = Arc::from(s);
+    let mut guard = INTERNED.write();
+    if let Some(existing) = guard.get(s) {
+        return Arc::clone(existing);
+    }
+    if guard.len() < MAX_INTERNED {
+        guard.insert(Arc::clone(&arc));
+    }
+    arc
+}
+
+fn intern_struct_keys(keys: Vec<Arc<str>>) -> Arc<[Arc<str>]> {
+    static INTERNED: std::sync::LazyLock<
+        parking_lot::RwLock<std::collections::HashSet<Arc<[Arc<str>]>>>,
+    > = std::sync::LazyLock::new(|| parking_lot::RwLock::new(std::collections::HashSet::new()));
+    const MAX_INTERNED: usize = 512;
+    if let Some(existing) = INTERNED.read().get(keys.as_slice()) {
+        return Arc::clone(existing);
+    }
+    let arc: Arc<[Arc<str>]> = Arc::from(keys);
+    let mut guard = INTERNED.write();
+    if let Some(existing) = guard.get(arc.as_ref()) {
+        return Arc::clone(existing);
+    }
+    if guard.len() < MAX_INTERNED {
+        guard.insert(Arc::clone(&arc));
+    }
+    arc
+}
+
 /// A Starlark struct or provider instance captured for `StarlarkStructureAdapter`.
 #[derive(Debug)]
 pub struct ConvertedStructure {
-    type_name: String,
+    type_name: Arc<str>,
     truth: bool,
-    fields: IndexMap<String, VariableObject>,
+    keys: Arc<[Arc<str>]>,
+    values: Box<[VariableObject]>,
 }
 
 impl Structure for ConvertedStructure {
     // Java: com/google/devtools/build/lib/packages/StarlarkInfo.java:57 StarlarkInfo.getValue
     fn get_value(&self, name: &str) -> Result<Option<VariableObject>, EvalException> {
-        Ok(self.fields.get(name).cloned())
+        Ok(self
+            .keys
+            .iter()
+            .position(|k| k.as_ref() == name)
+            .map(|i| self.values[i].clone()))
     }
 
     fn starlark_type(&self) -> String {
-        self.type_name.clone()
+        self.type_name.to_string()
     }
 
     fn truth(&self) -> bool {

@@ -34,6 +34,7 @@ pub use package::PackageDeclarations;
 pub use package::PackageLimits;
 pub use package::PackageMetadata;
 pub use package::PackageSettings;
+pub use package::SortedTargetMap;
 pub use package_args::FeatureSet;
 pub use package_args::PackageArgs;
 pub use package_args::PackageArgsBuilder;

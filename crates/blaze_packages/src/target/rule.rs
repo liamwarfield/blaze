@@ -43,6 +43,7 @@ use crate::target::OutputFile;
 use crate::target::PackageSpecification;
 use crate::target::RuleOrMacroInstance;
 use crate::target::TargetData;
+use crate::target::input_file::CompactLocation;
 use crate::target::rule_or_macro_instance::GENERATOR_FUNCTION;
 use crate::target::rule_or_macro_instance::GENERATOR_LOCATION;
 use crate::target::rule_or_macro_instance::GENERATOR_NAME;
@@ -82,10 +83,10 @@ pub struct Rule {
     // PORT: stored on the target (see Java's TODO in Target.getDeclaringMacro).
     declaring_macro: Option<Arc<MacroInstance>>,
     rule_class: Arc<RuleClass>,
-    location: Location,
+    location: CompactLocation,
     interior_call_stack: Option<Arc<CallStackNode>>,
     /// Implicit outputs first, then explicit ones (Java `outputFiles`).
-    output_files: Vec<RuleOutput>,
+    output_files: Box<[RuleOutput]>,
     /// Java `outputFiles != null`.
     output_files_populated: bool,
 }
@@ -102,6 +103,7 @@ impl Rule {
         interior_call_stack: Option<Arc<CallStackNode>>,
     ) -> Self {
         let attr_count = rule_class.get_attribute_provider().get_attribute_count();
+        let compact_loc = CompactLocation::from_location(location, &package_metadata);
         Rule {
             packageoid: crate::package::PackageoidCell::default(),
             container: AttributeContainer::new(label, attr_count),
@@ -109,9 +111,9 @@ impl Rule {
             package_declarations,
             declaring_macro,
             rule_class,
-            location,
+            location: compact_loc,
             interior_call_stack,
-            output_files: Vec::new(),
+            output_files: Box::new([]),
             output_files_populated: false,
         }
     }
@@ -279,7 +281,24 @@ impl Rule {
     }
 
     // Java: com/google/devtools/build/lib/packages/Rule.java:309 Rule.getLocation
-    pub fn get_location(&self) -> &Location {
+    pub fn get_location(&self) -> Location {
+        self.location.to_location(&self.package_metadata)
+    }
+
+    /// Visits `(file, line, column)` of this rule's location without allocating a `String`.
+    pub fn with_location_parts<R>(&self, f: impl FnOnce(&str, usize, usize) -> R) -> R {
+        self.location.with_parts(&self.package_metadata, f)
+    }
+
+    /// Converts this rule's location directly to a `blaze_events::Location` without an
+    /// intermediate `String` allocation.
+    pub fn get_event_location(&self) -> blaze_events::Location {
+        self.with_location_parts(|file, line, col| {
+            blaze_events::Location::new(file, line as i32, col as i32)
+        })
+    }
+
+    pub(crate) fn compact_location(&self) -> &CompactLocation {
         &self.location
     }
 
@@ -288,7 +307,7 @@ impl Rule {
     pub fn reconstruct_call_stack(&self) -> Vec<StackEntry> {
         let mut stack = vec![StackEntry {
             name: crate::package::call_stack::TOP_LEVEL.to_owned(),
-            location: Some(self.location.clone()),
+            location: Some(self.get_location()),
             source_line: None,
         }];
         let mut node = self.interior_call_stack.as_ref();
@@ -307,7 +326,7 @@ impl Rule {
         //
         // TODO(b/151165647): this logic has always been wrong:
         // it spuriously matches occurrences of the package name earlier in the path.
-        let absolute_path = self.location.to_string();
+        let absolute_path = self.get_location().to_string();
         let pos = absolute_path.find(self.get_label().get_package_name());
         pos.map(|pos| absolute_path[pos..].to_owned())
     }
@@ -554,7 +573,7 @@ impl Rule {
             });
         }
 
-        self.output_files = outputs;
+        self.output_files = outputs.into_boxed_slice();
         self.output_files_populated = true;
         Ok(())
     }
@@ -576,10 +595,7 @@ impl Rule {
 
     // Java: com/google/devtools/build/lib/packages/Rule.java:659 Rule.reportWarning
     pub(crate) fn report_warning(&self, message: &str, event_handler: &dyn EventHandler) {
-        event_handler.handle(&Event::warn_at(
-            Some(crate::package::package::to_event_location(&self.location)),
-            message,
-        ));
+        event_handler.handle(&Event::warn_at(Some(self.get_event_location()), message));
     }
 
     /// The `visibility` attribute value parsed, or `None` if unset.
@@ -841,8 +857,9 @@ impl RuleOrMacroInstance for Rule {
 
     // Java: com/google/devtools/build/lib/packages/Rule.java:654 Rule.reportError
     fn report_error(&self, message: &str, event_handler: &dyn EventHandler) {
+        let loc = self.get_location();
         event_handler.handle(&Package::error(
-            Some(&self.location),
+            Some(&loc),
             message,
             PackageLoadingCode::StarlarkEvalError,
         ));
@@ -916,7 +933,7 @@ impl TargetData for Rule {
     }
 
     fn get_location(&self) -> Location {
-        self.location.clone()
+        Rule::get_location(self)
     }
 
     fn get_rule_class(&self) -> String {

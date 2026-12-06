@@ -8,8 +8,13 @@ use std::sync::{Arc, Mutex, Weak};
 const SHARDS: usize = 16;
 const SWEEP_EVERY: usize = 4096;
 
+enum Bucket<T> {
+    One(Weak<T>),
+    Many(Box<Vec<Weak<T>>>),
+}
+
 struct Shard<T> {
-    buckets: HashMap<u64, Vec<Weak<T>>>,
+    buckets: HashMap<u64, Bucket<T>>,
     inserts_since_sweep: usize,
 }
 
@@ -42,30 +47,66 @@ impl<T: Eq> WeakInterner<T> {
         let mut shard = self.shards[(hash as usize) % SHARDS]
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let bucket = shard.buckets.entry(hash).or_default();
-        let mut found = None;
-        bucket.retain(|w| match w.upgrade() {
-            Some(a) => {
-                if found.is_none() && *a == value {
-                    found = Some(a);
-                }
-                true
+        let mut inserted = false;
+        let result = match shard.buckets.entry(hash) {
+            std::collections::hash_map::Entry::Vacant(v) => {
+                let a = Arc::new(value);
+                v.insert(Bucket::One(Arc::downgrade(&a)));
+                inserted = true;
+                a
             }
-            None => false,
-        });
-        if let Some(a) = found {
-            return a;
+            std::collections::hash_map::Entry::Occupied(mut o) => match o.get_mut() {
+                Bucket::One(w) => match w.upgrade() {
+                    Some(a) if *a == value => a,
+                    Some(_) => {
+                        let a = Arc::new(value);
+                        let prev = std::mem::replace(w, Weak::new());
+                        *o.get_mut() = Bucket::Many(Box::new(vec![prev, Arc::downgrade(&a)]));
+                        inserted = true;
+                        a
+                    }
+                    None => {
+                        let a = Arc::new(value);
+                        *w = Arc::downgrade(&a);
+                        inserted = true;
+                        a
+                    }
+                },
+                Bucket::Many(bucket) => {
+                    let mut found = None;
+                    bucket.retain(|w| match w.upgrade() {
+                        Some(a) => {
+                            if found.is_none() && *a == value {
+                                found = Some(a);
+                            }
+                            true
+                        }
+                        None => false,
+                    });
+                    if let Some(a) = found {
+                        a
+                    } else {
+                        let a = Arc::new(value);
+                        bucket.push(Arc::downgrade(&a));
+                        inserted = true;
+                        a
+                    }
+                }
+            },
+        };
+        if inserted {
+            shard.inserts_since_sweep += 1;
+            if shard.inserts_since_sweep >= SWEEP_EVERY {
+                shard.inserts_since_sweep = 0;
+                shard.buckets.retain(|_, b| match b {
+                    Bucket::One(w) => w.strong_count() > 0,
+                    Bucket::Many(v) => {
+                        v.retain(|w| w.strong_count() > 0);
+                        !v.is_empty()
+                    }
+                });
+            }
         }
-        let a = Arc::new(value);
-        bucket.push(Arc::downgrade(&a));
-        shard.inserts_since_sweep += 1;
-        if shard.inserts_since_sweep >= SWEEP_EVERY {
-            shard.inserts_since_sweep = 0;
-            shard.buckets.retain(|_, b| {
-                b.retain(|w| w.strong_count() > 0);
-                !b.is_empty()
-            });
-        }
-        a
+        result
     }
 }

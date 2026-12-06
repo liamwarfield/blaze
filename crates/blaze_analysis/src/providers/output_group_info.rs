@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::Arc;
 
 use allocative::Allocative;
 use blaze_actions::Artifact;
@@ -83,10 +84,121 @@ pub enum ValidationMode {
 // PORT: skipped, memory optimization (one struct): OutputGroupInfo.OtherGroupOnly.<init>, OutputGroupInfo.OtherGroupOnly.groupName
 // PORT: skipped, memory optimization (one struct): OutputGroupInfo.HiddenTopLevelAndOneOther.<init>, OutputGroupInfo.ArbitraryGroups.<init>
 // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:61 OutputGroupInfo
+fn intern_group_name(name: &str) -> Arc<str> {
+    static DEFAULT_ARC: std::sync::LazyLock<Arc<str>> =
+        std::sync::LazyLock::new(|| Arc::from(DEFAULT));
+    static HIDDEN_TOP_LEVEL_ARC: std::sync::LazyLock<Arc<str>> =
+        std::sync::LazyLock::new(|| Arc::from(HIDDEN_TOP_LEVEL));
+    static TEMP_FILES_ARC: std::sync::LazyLock<Arc<str>> =
+        std::sync::LazyLock::new(|| Arc::from(TEMP_FILES));
+    static VALIDATION_ARC: std::sync::LazyLock<Arc<str>> =
+        std::sync::LazyLock::new(|| Arc::from(VALIDATION));
+    static VALIDATION_TOP_LEVEL_ARC: std::sync::LazyLock<Arc<str>> =
+        std::sync::LazyLock::new(|| Arc::from(VALIDATION_TOP_LEVEL));
+    static VALIDATION_TRANSITIVE_ARC: std::sync::LazyLock<Arc<str>> =
+        std::sync::LazyLock::new(|| Arc::from(VALIDATION_TRANSITIVE));
+    static FILES_TO_COMPILE_ARC: std::sync::LazyLock<Arc<str>> =
+        std::sync::LazyLock::new(|| Arc::from(FILES_TO_COMPILE));
+    static COMPILATION_PREREQUISITES_ARC: std::sync::LazyLock<Arc<str>> =
+        std::sync::LazyLock::new(|| Arc::from(COMPILATION_PREREQUISITES));
+    match name {
+        DEFAULT => return Arc::clone(&DEFAULT_ARC),
+        HIDDEN_TOP_LEVEL => return Arc::clone(&HIDDEN_TOP_LEVEL_ARC),
+        TEMP_FILES => return Arc::clone(&TEMP_FILES_ARC),
+        VALIDATION => return Arc::clone(&VALIDATION_ARC),
+        VALIDATION_TOP_LEVEL => return Arc::clone(&VALIDATION_TOP_LEVEL_ARC),
+        VALIDATION_TRANSITIVE => return Arc::clone(&VALIDATION_TRANSITIVE_ARC),
+        FILES_TO_COMPILE => return Arc::clone(&FILES_TO_COMPILE_ARC),
+        COMPILATION_PREREQUISITES => return Arc::clone(&COMPILATION_PREREQUISITES_ARC),
+        _ => {}
+    }
+    static INTERNED: std::sync::LazyLock<parking_lot::RwLock<std::collections::HashSet<Arc<str>>>> =
+        std::sync::LazyLock::new(|| parking_lot::RwLock::new(std::collections::HashSet::new()));
+    const MAX_INTERNED: usize = 1024;
+    if let Some(existing) = INTERNED.read().get(name) {
+        return Arc::clone(existing);
+    }
+    let arc: Arc<str> = Arc::from(name);
+    let mut guard = INTERNED.write();
+    if let Some(existing) = guard.get(name) {
+        return Arc::clone(existing);
+    }
+    if guard.len() < MAX_INTERNED {
+        guard.insert(Arc::clone(&arc));
+    }
+    arc
+}
+
+/// Compact storage for `OutputGroupInfo`'s groups in insertion order: avoids `IndexMap` hash
+/// tables and per-target `String` allocations on the 0- and 1-group fast paths (mirroring Java's
+/// `EmptyFiles` / `SingleGroup` / `ArbitraryGroups`).
+#[derive(Clone, Debug)]
+enum OutputGroups {
+    Empty,
+    Single(Arc<str>, NestedSet<Artifact>),
+    Many(Box<[(Arc<str>, NestedSet<Artifact>)]>),
+}
+
+impl OutputGroups {
+    fn from_vec(mut entries: Vec<(Arc<str>, NestedSet<Artifact>)>) -> Self {
+        match entries.len() {
+            0 => OutputGroups::Empty,
+            1 => {
+                let (k, v) = entries.pop().unwrap();
+                OutputGroups::Single(k, v)
+            }
+            _ => OutputGroups::Many(entries.into_boxed_slice()),
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            OutputGroups::Empty => 0,
+            OutputGroups::Single(_, _) => 1,
+            OutputGroups::Many(s) => s.len(),
+        }
+    }
+
+    fn get(&self, name: &str) -> Option<&NestedSet<Artifact>> {
+        match self {
+            OutputGroups::Empty => None,
+            OutputGroups::Single(k, v) => (k.as_ref() == name).then_some(v),
+            OutputGroups::Many(s) => s.iter().find(|(k, _)| k.as_ref() == name).map(|(_, v)| v),
+        }
+    }
+
+    fn contains_key(&self, name: &str) -> bool {
+        self.get(name).is_some()
+    }
+
+    fn keys(&self) -> impl Iterator<Item = &str> {
+        let slice: &[(Arc<str>, NestedSet<Artifact>)] = match self {
+            OutputGroups::Empty => &[],
+            OutputGroups::Single(_, _) => &[],
+            OutputGroups::Many(s) => s,
+        };
+        let single = match self {
+            OutputGroups::Single(k, _) => Some(k.as_ref()),
+            _ => None,
+        };
+        single
+            .into_iter()
+            .chain(slice.iter().map(|(k, _)| k.as_ref()))
+    }
+
+    fn values_all_empty(&self) -> bool {
+        match self {
+            OutputGroups::Empty => true,
+            OutputGroups::Single(_, v) => v.is_empty(),
+            OutputGroups::Many(s) => s.iter().all(|(_, v)| v.is_empty()),
+        }
+    }
+}
+
 #[derive(Clone, Debug, ProvidesStaticType, NoSerialize, Allocative)]
 pub struct OutputGroupInfo {
     #[allocative(skip)]
-    groups: IndexMap<String, NestedSet<Artifact>>,
+    groups: OutputGroups,
 }
 
 starlark_simple_value!(OutputGroupInfo);
@@ -116,16 +228,18 @@ impl OutputGroupInfo {
         for provider in providers {
             for group in provider.groups.keys() {
                 output_group_builders
-                    .entry(group.clone())
+                    .entry(group.to_owned())
                     .or_insert_with(NestedSetBuilder::stable_order)
                     .add_transitive(&provider.get_output_group(group));
             }
         }
-        let output_groups: IndexMap<String, NestedSet<Artifact>> = output_group_builders
+        let entries: Vec<(Arc<str>, NestedSet<Artifact>)> = output_group_builders
             .into_iter()
-            .map(|(k, b)| (k, b.build()))
+            .map(|(k, b)| (intern_group_name(&k), b.build()))
             .collect();
-        Some(Self::create_internal(output_groups))
+        Some(OutputGroupInfo {
+            groups: OutputGroups::from_vec(entries),
+        })
     }
 
     /// Determines the output groups to build based on the flags.
@@ -176,9 +290,9 @@ impl OutputGroupInfo {
     /// Returns an `OutputGroupInfo` with a single group.
     // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:256 OutputGroupInfo.singleGroup
     pub fn single_group(group: &str, files: NestedSet<Artifact>) -> OutputGroupInfo {
-        let mut groups = IndexMap::new();
-        groups.insert(group.to_owned(), files);
-        OutputGroupInfo { groups }
+        OutputGroupInfo {
+            groups: OutputGroups::Single(intern_group_name(group), files),
+        }
     }
 
     /// Creates an instance from builders sorted by group name.
@@ -186,11 +300,13 @@ impl OutputGroupInfo {
     pub fn from_builders(
         builders: &BTreeMap<String, NestedSetBuilder<Artifact>>,
     ) -> OutputGroupInfo {
-        let output_groups: IndexMap<String, NestedSet<Artifact>> = builders
+        let entries: Vec<(Arc<str>, NestedSet<Artifact>)> = builders
             .iter()
-            .map(|(group, files)| (group.clone(), files.build()))
+            .map(|(group, files)| (intern_group_name(group), files.build()))
             .collect();
-        Self::create_internal(output_groups)
+        OutputGroupInfo {
+            groups: OutputGroups::from_vec(entries),
+        }
     }
 
     // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:275 OutputGroupInfo.createInternal
@@ -198,8 +314,12 @@ impl OutputGroupInfo {
         // PORT: all of Java's representations keep the input order of the group names (the
         // two-group case only specializes when HIDDEN_TOP_LEVEL comes first, which is the same
         // order).
+        let entries: Vec<(Arc<str>, NestedSet<Artifact>)> = output_groups
+            .into_iter()
+            .map(|(k, v)| (intern_group_name(&k), v))
+            .collect();
         OutputGroupInfo {
-            groups: output_groups,
+            groups: OutputGroups::from_vec(entries),
         }
     }
 
@@ -226,7 +346,7 @@ impl OutputGroupInfo {
     /// Whether Java would represent this as `EmptyFiles` (every group empty).
     // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:286 OutputGroupInfo.createInternal
     fn is_empty_files(&self) -> bool {
-        self.groups.values().all(|files| files.is_empty())
+        self.groups.values_all_empty()
     }
 
     /// The group names, in iteration order (Java `iterator()` / `getFieldNames()`).
@@ -239,7 +359,7 @@ impl OutputGroupInfo {
     // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:555 OutputGroupInfo.ArbitraryGroups.iterator
     // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:560 OutputGroupInfo.ArbitraryGroups.getFieldNames
     pub fn groups(&self) -> Vec<String> {
-        self.groups.keys().cloned().collect()
+        self.groups.keys().map(str::to_owned).collect()
     }
 
     // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:342 OutputGroupInfo.getValue
@@ -263,7 +383,7 @@ impl fmt::Display for OutputGroupInfo {
     // Java: com/google/devtools/build/lib/packages/StructImpl.java:139 StructImpl.repr
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "struct(")?;
-        let mut names: Vec<&String> = self.groups.keys().collect();
+        let mut names: Vec<&str> = self.groups.keys().collect();
         names.sort();
         for (i, name) in names.iter().enumerate() {
             if i > 0 {
@@ -300,7 +420,7 @@ impl<'v> StarlarkValue<'v> for OutputGroupInfo {
 
     // Java: OutputGroupInfo implements StarlarkIterable<String>.
     fn iterate_collect(&self, heap: Heap<'v>) -> starlark::Result<Vec<Value<'v>>> {
-        Ok(self.groups.keys().map(|k| heap.alloc(k.as_str())).collect())
+        Ok(self.groups.keys().map(|k| heap.alloc(k)).collect())
     }
 
     fn get_attr(&self, attribute: &str, heap: Heap<'v>) -> Option<Value<'v>> {
@@ -370,7 +490,7 @@ impl<'v> StarlarkValue<'v> for OutputGroupInfo {
             sum.hash(hasher);
             return Ok(());
         }
-        let mut names: Vec<&String> = self.groups.keys().collect();
+        let mut names: Vec<&str> = self.groups.keys().collect();
         names.sort();
         for name in names {
             name.hash(hasher);

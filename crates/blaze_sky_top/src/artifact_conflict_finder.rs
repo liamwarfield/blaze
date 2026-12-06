@@ -182,70 +182,106 @@ impl ActionConflictsAndStats {
 // Java: com/google/devtools/build/lib/skyframe/ArtifactConflictFinder.java:61 ArtifactConflictFinder.findAndStoreArtifactConflicts
 pub fn find_and_store_artifact_conflicts(
     action_lookup_values: &[Vec<ActionRef>],
-    action_count: i32,
+    _action_count: i32,
     action_key_context: &ActionKeyContext,
 ) -> Result<ActionConflictsAndStats, Interrupted> {
     let mut temporary_bad_action_map = ActionConflicts::new();
 
-    // Use the action count to presize - all actions have at least one output artifact.
-    let mut action_graph =
-        MapBasedActionGraph::with_size_hint(action_key_context, action_count.max(0) as usize);
-    let mut artifacts: Vec<Artifact> = Vec::with_capacity(action_count.max(0) as usize);
+    // Pre-count exact total outputs so the map allocates once at its final capacity (avoiding a
+    // mid-loop rehash that holds both old and new tables simultaneously at global peak RSS), and
+    // store `(alv_idx, action_idx)` indices (8 bytes) instead of cloned `ActionRef`s (16 bytes).
+    let total_outputs: usize = action_lookup_values
+        .iter()
+        .flat_map(|v| v.iter())
+        .map(|a| a.get_outputs().len())
+        .sum();
+    let mut generating_action_map: HashMap<OwnerlessArtifactWrapper, (u32, u32)> =
+        HashMap::with_capacity(total_outputs);
 
-    construct_action_graph_and_artifact_list(
-        &mut action_graph,
-        &mut artifacts,
-        action_lookup_values,
-        &mut temporary_bad_action_map,
-    )?;
+    for (alv_idx, value) in action_lookup_values.iter().enumerate() {
+        'actions: for (act_idx, action) in value.iter().enumerate() {
+            for artifact in action.get_outputs() {
+                let prev_indices =
+                    match generating_action_map.entry(OwnerlessArtifactWrapper(artifact.clone())) {
+                        std::collections::hash_map::Entry::Vacant(e) => {
+                            e.insert((alv_idx as u32, act_idx as u32));
+                            None
+                        }
+                        std::collections::hash_map::Entry::Occupied(e) => Some(*e.get()),
+                    };
+                if let Some((prev_alv, prev_act)) = prev_indices {
+                    let previous_action =
+                        &action_lookup_values[prev_alv as usize][prev_act as usize];
+                    if !std::sync::Arc::ptr_eq(previous_action, action) {
+                        match can_be_shared_log_for_potential_false_positives(
+                            action_key_context,
+                            action,
+                            previous_action,
+                        ) {
+                            Ok(true) => {
+                                // All outputs can be shared. No need to register remaining outputs.
+                                break;
+                            }
+                            Ok(false) => {
+                                let e = ActionConflictException::create(
+                                    action_key_context,
+                                    &artifact,
+                                    previous_action,
+                                    action,
+                                );
+                                temporary_bad_action_map.put(action, e);
+                                continue 'actions;
+                            }
+                            Err(_) => return Err(Interrupted),
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let output_artifact_count = generating_action_map.len() as i32;
+
+    // Extract the artifacts to sort for prefix checking, then drop `generating_action_map` BEFORE
+    // sorting so the hash table and sort buffer do not overlap at peak memory.
+    let artifacts: Vec<Artifact> = if temporary_bad_action_map.is_empty() {
+        generating_action_map.into_keys().map(|w| w.0).collect()
+    } else {
+        drop(generating_action_map);
+        let mut out = Vec::with_capacity(output_artifact_count.max(0) as usize);
+        for value in action_lookup_values {
+            for action in value {
+                if temporary_bad_action_map.get(action).is_none() {
+                    out.extend(action.get_outputs());
+                }
+            }
+        }
+        out
+    };
 
     let actions_with_artifact_prefix_conflict =
-        find_artifact_prefix_conflicts_owned(&action_graph, artifacts);
+        find_artifact_prefix_conflicts_with_lookup(artifacts, |artifact| {
+            let target = OwnerlessArtifactWrapper(artifact.clone());
+            for value in action_lookup_values {
+                for action in value {
+                    if action
+                        .get_outputs()
+                        .iter()
+                        .any(|out| OwnerlessArtifactWrapper(out.clone()) == target)
+                    {
+                        return Some(action.clone());
+                    }
+                }
+            }
+            None
+        });
     for (action, exception) in actions_with_artifact_prefix_conflict.entries() {
         temporary_bad_action_map.put(action, exception.clone());
     }
     Ok(ActionConflictsAndStats {
         conflicts: temporary_bad_action_map,
-        output_artifact_count: action_graph.get_size(),
+        output_artifact_count,
     })
-}
-
-/// Simultaneously construct an action graph for all the actions in Skyframe and a map from
-/// `PathFragment`s to their respective `Artifact`s.
-///
-/// PORT: one thread (see `find_and_store_artifact_conflicts`); `actionRegistration` is the loop
-/// body.
-// Java: com/google/devtools/build/lib/skyframe/ArtifactConflictFinder.java:93 ArtifactConflictFinder.constructActionGraphAndArtifactList
-// Java: com/google/devtools/build/lib/skyframe/ArtifactConflictFinder.java:112 ArtifactConflictFinder.actionRegistration
-fn construct_action_graph_and_artifact_list(
-    action_graph: &mut MapBasedActionGraph<'_>,
-    all_artifacts: &mut Vec<Artifact>,
-    values: &[Vec<ActionRef>],
-    bad_action_map: &mut ActionConflicts,
-) -> Result<(), Interrupted> {
-    for value in values {
-        for action in value {
-            match action_graph.register_action(action) {
-                Ok(()) => {}
-                Err(RegisterActionError::ActionConflict(e)) => {
-                    // It may be possible that we detect a conflict for the same action more than
-                    // once, if that action belongs to multiple aspect values. In this case we
-                    // will harmlessly overwrite the badActionMap entry.
-                    bad_action_map.put(action, e);
-                    // We skip the rest of the loop, and do not add the path->artifact mapping
-                    // for this artifact below -- we don't need to check it since this action is
-                    // already in error.
-                    continue;
-                }
-                Err(RegisterActionError::Interrupted) => {
-                    // Bail.
-                    return Err(Interrupted);
-                }
-            }
-            all_artifacts.extend(action.get_outputs());
-        }
-    }
-    Ok(())
 }
 
 // Java: com/google/devtools/build/lib/actions/Actions.java:288 Actions.EXEC_PATH_PREFIX_COMPARATOR
@@ -295,7 +331,16 @@ pub fn find_artifact_prefix_conflicts(
 
 fn find_artifact_prefix_conflicts_owned(
     action_graph: &MapBasedActionGraph<'_>,
+    artifact_array: Vec<Artifact>,
+) -> ActionConflicts {
+    find_artifact_prefix_conflicts_with_lookup(artifact_array, |a| {
+        action_graph.get_generating_action(a).cloned()
+    })
+}
+
+fn find_artifact_prefix_conflicts_with_lookup(
     mut artifact_array: Vec<Artifact>,
+    get_generating_action: impl Fn(&Artifact) -> Option<ActionRef>,
 ) -> ActionConflicts {
     // No actions in graph -- currently happens only in tests. Special-cased because .next() call
     // below is unconditional.
@@ -338,17 +383,15 @@ fn find_artifact_prefix_conflicts_owned(
                 && path_j.starts_with(path_i)
                 && !is_runfiles_artifact_pair(artifact_i, artifact_j)
             {
-                let action_i = action_graph
-                    .get_generating_action(artifact_i)
+                let action_i = get_generating_action(artifact_i)
                     .unwrap_or_else(|| panic!("NullPointerException: {}", artifact_i));
-                let action_j = action_graph
-                    .get_generating_action(artifact_j)
+                let action_j = get_generating_action(artifact_j)
                     .unwrap_or_else(|| panic!("NullPointerException: {}", artifact_j));
                 let exception = ActionConflictException::create_prefix(
-                    artifact_i, artifact_j, action_i, action_j,
+                    artifact_i, artifact_j, &action_i, &action_j,
                 );
-                bad_actions.put(action_i, exception.clone());
-                bad_actions.put(action_j, exception);
+                bad_actions.put(&action_i, exception.clone());
+                bad_actions.put(&action_j, exception);
             } else {
                 // pathJ didn't have prefix pathI, so no conflict possible for pathI.
                 break;

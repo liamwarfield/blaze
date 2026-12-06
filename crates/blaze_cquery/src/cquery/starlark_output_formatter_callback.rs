@@ -284,7 +284,7 @@ fn get_providers_dict_for_query<'v>(
                 if let Some(info) = output.providers().get(&key) {
                     try_add_provider_for_query(
                         &mut dict,
-                        &ProviderMapKey::Info(key.clone()),
+                        &ProviderMapKey::info(key.clone()),
                         Some(info_value(module, info)),
                     );
                 }
@@ -329,7 +329,7 @@ fn file_providers_dict_for_query<'v>(
     // dependencies.
     try_add_provider_for_query(
         &mut dict,
-        &ProviderMapKey::Info(DEFAULT_INFO.key()),
+        &ProviderMapKey::info(DEFAULT_INFO.key()),
         Some(info_value(module, &get_default_info(ct))),
     );
     dict
@@ -345,17 +345,17 @@ fn to_providers_dict_for_query<'v>(
     let heap = module.heap();
     let mut dict = IndexMap::new();
     for (key, instance) in providers.entries() {
-        let value = match instance {
+        let value = match &instance {
             ProviderInstance::Info(v) | ProviderInstance::Legacy(v) => Some(info_value(module, v)),
             ProviderInstance::Native(p) => native_provider_value(&**p, heap),
         };
-        try_add_provider_for_query(&mut dict, key, value);
+        try_add_provider_for_query(&mut dict, &key, value);
     }
     // DefaultInfo is not stored as a provider, but Starlark targets still observe it on
     // dependencies.
     try_add_provider_for_query(
         &mut dict,
-        &ProviderMapKey::Info(DEFAULT_INFO.key()),
+        &ProviderMapKey::info(DEFAULT_INFO.key()),
         Some(info_value(module, &get_default_info(ct))),
     );
     dict
@@ -395,13 +395,15 @@ fn try_add_provider_for_query<'v>(
 ) {
     // The key may be of many types, but we need a string for the intended use.
     let key_as_string = match key {
-        ProviderMapKey::Legacy(string) => string.clone(),
-        ProviderMapKey::Info(ProviderKey::Starlark {
-            extension_label,
-            exported_name,
-        }) => format!("{extension_label}%{exported_name}"),
-        // BuiltinProvider.Key.toString(): the provider's name.
-        ProviderMapKey::Info(ProviderKey::Builtin { name, .. }) => name.clone(),
+        ProviderMapKey::Legacy(string) => string.as_ref().to_owned(),
+        ProviderMapKey::Info(pk) => match pk.as_ref() {
+            ProviderKey::Starlark {
+                extension_label,
+                exported_name,
+            } => format!("{extension_label}%{exported_name}"),
+            // BuiltinProvider.Key.toString(): the provider's name.
+            ProviderKey::Builtin { name, .. } => name.clone(),
+        },
         ProviderMapKey::Class(_) => {
             // aClass.getSimpleName(): the class of a native provider is only known from its
             // instance, which `native_provider_value` converted.

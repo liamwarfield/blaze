@@ -23,13 +23,63 @@ pub trait TransitiveInfoProvider: Any + Send + Sync + fmt::Debug {
     fn as_any(&self) -> &dyn Any;
 }
 
+/// Interns a `ProviderKey` behind an `Arc<ProviderKey>` so every target's provider map shares the
+/// small set of provider identities instead of storing 48-byte `ProviderKey`s + `String`s inline.
+pub fn intern_provider_key(key: ProviderKey) -> Arc<ProviderKey> {
+    static INTERNED: std::sync::LazyLock<
+        parking_lot::RwLock<std::collections::HashSet<Arc<ProviderKey>>>,
+    > = std::sync::LazyLock::new(|| parking_lot::RwLock::new(std::collections::HashSet::new()));
+    const MAX_INTERNED: usize = 4096;
+    if let Some(existing) = INTERNED.read().get(&key) {
+        return Arc::clone(existing);
+    }
+    let arc = Arc::new(key);
+    let mut guard = INTERNED.write();
+    if let Some(existing) = guard.get(&arc) {
+        return Arc::clone(existing);
+    }
+    if guard.len() < MAX_INTERNED {
+        guard.insert(Arc::clone(&arc));
+    }
+    arc
+}
+
+/// Interns a legacy provider key string behind an `Arc<str>`.
+pub fn intern_legacy_key(key: &str) -> Arc<str> {
+    static INTERNED: std::sync::LazyLock<parking_lot::RwLock<std::collections::HashSet<Arc<str>>>> =
+        std::sync::LazyLock::new(|| parking_lot::RwLock::new(std::collections::HashSet::new()));
+    const MAX_INTERNED: usize = 2048;
+    if let Some(existing) = INTERNED.read().get(key) {
+        return Arc::clone(existing);
+    }
+    let arc: Arc<str> = Arc::from(key);
+    let mut guard = INTERNED.write();
+    if let Some(existing) = guard.get(key) {
+        return Arc::clone(existing);
+    }
+    if guard.len() < MAX_INTERNED {
+        guard.insert(Arc::clone(&arc));
+    }
+    arc
+}
+
 /// A key of [`TransitiveInfoProviderMap`]: Java uses `Class` (native providers), `Provider.Key`
 /// (infos) and `String` (legacy struct fields).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ProviderMapKey {
     Class(TypeId),
-    Info(ProviderKey),
-    Legacy(String),
+    Info(Arc<ProviderKey>),
+    Legacy(Arc<str>),
+}
+
+impl ProviderMapKey {
+    pub fn info(key: ProviderKey) -> Self {
+        ProviderMapKey::Info(intern_provider_key(key))
+    }
+
+    pub fn legacy(key: &str) -> Self {
+        ProviderMapKey::Legacy(intern_legacy_key(key))
+    }
 }
 
 /// A value of [`TransitiveInfoProviderMap`].
@@ -53,6 +103,70 @@ impl fmt::Debug for ProviderInstance {
     }
 }
 
+/// Compact single-enum entry for [`TransitiveInfoProviderMap`]: merges `(ProviderMapKey,
+/// ProviderInstance)` (48 bytes) into one 24- or 32-byte tagged enum, recovering the `TypeId` of
+/// native providers via `Any::type_id` instead of storing it alongside the `Arc<dyn ...>`.
+#[derive(Clone)]
+enum ProviderEntry {
+    Native(Arc<dyn TransitiveInfoProvider>),
+    Info(Arc<ProviderKey>, OwnedFrozenValue),
+    Legacy(Box<(Arc<str>, OwnedFrozenValue)>),
+}
+
+const _: () = assert!(std::mem::size_of::<ProviderEntry>() <= 32);
+
+impl fmt::Debug for ProviderEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ProviderEntry::Native(p) => write!(f, "Native({:?})", p),
+            ProviderEntry::Info(k, v) => write!(f, "Info({:?}, {})", k, v.value()),
+            ProviderEntry::Legacy(kv) => write!(f, "Legacy({:?}, {})", kv.0, kv.1.value()),
+        }
+    }
+}
+
+impl ProviderEntry {
+    fn from_pair(key: ProviderMapKey, instance: ProviderInstance) -> Self {
+        match (key, instance) {
+            (ProviderMapKey::Class(_), ProviderInstance::Native(p)) => ProviderEntry::Native(p),
+            (ProviderMapKey::Info(k), ProviderInstance::Info(v)) => ProviderEntry::Info(k, v),
+            (ProviderMapKey::Legacy(k), ProviderInstance::Legacy(v)) => {
+                ProviderEntry::Legacy(Box::new((k, v)))
+            }
+            (k, v) => panic!(
+                "IllegalStateException: mismatched provider entry ({:?}, {:?})",
+                k, v
+            ),
+        }
+    }
+
+    fn to_pair(&self) -> (ProviderMapKey, ProviderInstance) {
+        match self {
+            ProviderEntry::Native(p) => (
+                ProviderMapKey::Class(p.as_any().type_id()),
+                ProviderInstance::Native(Arc::clone(p)),
+            ),
+            ProviderEntry::Info(k, v) => (
+                ProviderMapKey::Info(Arc::clone(k)),
+                ProviderInstance::Info(v.clone()),
+            ),
+            ProviderEntry::Legacy(kv) => (
+                ProviderMapKey::Legacy(Arc::clone(&kv.0)),
+                ProviderInstance::Legacy(kv.1.clone()),
+            ),
+        }
+    }
+
+    fn matches_key(&self, key: &ProviderMapKey) -> bool {
+        match (self, key) {
+            (ProviderEntry::Native(p), ProviderMapKey::Class(t)) => p.as_any().type_id() == *t,
+            (ProviderEntry::Info(pk, _), ProviderMapKey::Info(k)) => pk.as_ref() == k.as_ref(),
+            (ProviderEntry::Legacy(kv), ProviderMapKey::Legacy(k)) => kv.0.as_ref() == k.as_ref(),
+            _ => false,
+        }
+    }
+}
+
 /// Provides a mapping between a `TransitiveInfoProvider` class (or `Provider.Key`, or legacy
 /// key string) and an instance, in insertion order.
 /// Also `TransitiveInfoProviderMapImpl`, its only implementation (an `IndexMap` keeps the
@@ -69,10 +183,10 @@ impl fmt::Debug for ProviderInstance {
 // Java: com/google/devtools/build/lib/analysis/TransitiveInfoProviderMap.java:23 TransitiveInfoProviderMap
 #[derive(Clone, Debug, Default)]
 pub struct TransitiveInfoProviderMap {
-    /// Exact-sized flat slice in insertion order (typically 4–10 entries per target): avoids
-    /// per-target `IndexMap` hash table + over-allocated bucket storage, and allows zero-copy
-    /// lookups by `&ProviderKey` / `&str` without cloning keys.
-    entries: Box<[(ProviderMapKey, ProviderInstance)]>,
+    /// Exact-sized flat slice in insertion order (typically 3–10 entries per target): avoids
+    /// per-target `IndexMap` hash table + over-allocated bucket storage, and merges key+value into
+    /// a single compact enum.
+    entries: Box<[ProviderEntry]>,
 }
 
 impl TransitiveInfoProviderMap {
@@ -85,41 +199,28 @@ impl TransitiveInfoProviderMap {
     /// Java `getProvider(Class)`.
     // Java: com/google/devtools/build/lib/analysis/TransitiveInfoProviderMapImpl.java:70 TransitiveInfoProviderMapImpl.getProvider
     pub fn get_provider<P: TransitiveInfoProvider>(&self) -> Option<&P> {
-        let tid = TypeId::of::<P>();
-        let (_, inst) = self
-            .entries
-            .iter()
-            .find(|(k, _)| matches!(k, ProviderMapKey::Class(t) if *t == tid))?;
-        match inst {
-            ProviderInstance::Native(p) => p.as_any().downcast_ref::<P>(),
+        self.entries.iter().find_map(|entry| match entry {
+            ProviderEntry::Native(p) => p.as_any().downcast_ref::<P>(),
             _ => None,
-        }
+        })
     }
 
     /// Java `get(Provider.Key)`.
     // Java: com/google/devtools/build/lib/analysis/TransitiveInfoProviderMapImpl.java:79 TransitiveInfoProviderMapImpl.get
     pub fn get(&self, key: &ProviderKey) -> Option<&OwnedFrozenValue> {
-        let (_, inst) = self
-            .entries
-            .iter()
-            .find(|(k, _)| matches!(k, ProviderMapKey::Info(pk) if pk == key))?;
-        match inst {
-            ProviderInstance::Info(v) => Some(v),
+        self.entries.iter().find_map(|entry| match entry {
+            ProviderEntry::Info(pk, v) if pk.as_ref() == key => Some(v),
             _ => None,
-        }
+        })
     }
 
     /// Java `get(String legacyKey)`.
     // Java: com/google/devtools/build/lib/analysis/TransitiveInfoProviderMapImpl.java:85 TransitiveInfoProviderMapImpl.get
     pub fn get_legacy(&self, key: &str) -> Option<&OwnedFrozenValue> {
-        let (_, inst) = self
-            .entries
-            .iter()
-            .find(|(k, _)| matches!(k, ProviderMapKey::Legacy(lk) if lk == key))?;
-        match inst {
-            ProviderInstance::Legacy(v) => Some(v),
+        self.entries.iter().find_map(|entry| match entry {
+            ProviderEntry::Legacy(kv) if kv.0.as_ref() == key => Some(&kv.1),
             _ => None,
-        }
+        })
     }
 
     /// Java `getProviderCount()`.
@@ -131,12 +232,12 @@ impl TransitiveInfoProviderMap {
     /// Java `getProviderKeyAt(i)` / `getProviderInstanceAt(i)`.
     // Java: com/google/devtools/build/lib/analysis/TransitiveInfoProviderMapImpl.java:96 TransitiveInfoProviderMapImpl.getProviderKeyAt
     // Java: com/google/devtools/build/lib/analysis/TransitiveInfoProviderMapImpl.java:101 TransitiveInfoProviderMapImpl.getProviderInstanceAt
-    pub fn entries(&self) -> impl Iterator<Item = (&ProviderMapKey, &ProviderInstance)> {
-        self.entries.iter().map(|(k, v)| (k, v))
+    pub fn entries(&self) -> impl Iterator<Item = (ProviderMapKey, ProviderInstance)> + '_ {
+        self.entries.iter().map(ProviderEntry::to_pair)
     }
 
     pub fn contains(&self, key: &ProviderMapKey) -> bool {
-        self.entries.iter().any(|(k, _)| k == key)
+        self.entries.iter().any(|entry| entry.matches_key(key))
     }
 }
 
@@ -174,25 +275,23 @@ impl TransitiveInfoProviderMapBuilder {
         let key = info_provider_key(info.value())
             .unwrap_or_else(|| panic!("IllegalArgumentException: not an Info: {}", info.value()));
         self.map
-            .insert(ProviderMapKey::Info(key), ProviderInstance::Info(info));
+            .insert(ProviderMapKey::info(key), ProviderInstance::Info(info));
         self
     }
 
     /// Java `put(String legacyKey, Object value)`.
     // Java: com/google/devtools/build/lib/analysis/TransitiveInfoProviderMapBuilder.java:74 TransitiveInfoProviderMapBuilder.put
     pub fn put_legacy(&mut self, key: &str, value: OwnedFrozenValue) -> &mut Self {
-        self.map.insert(
-            ProviderMapKey::Legacy(key.to_owned()),
-            ProviderInstance::Legacy(value),
-        );
+        self.map
+            .insert(ProviderMapKey::legacy(key), ProviderInstance::Legacy(value));
         self
     }
 
     /// Java `addAll(TransitiveInfoProviderMap)`.
     // Java: com/google/devtools/build/lib/analysis/TransitiveInfoProviderMapBuilder.java:87 TransitiveInfoProviderMapBuilder.addAll
     pub fn add_all(&mut self, other: &TransitiveInfoProviderMap) -> &mut Self {
-        for (k, v) in other.entries.iter() {
-            self.map.insert(k.clone(), v.clone());
+        for (k, v) in other.entries() {
+            self.map.insert(k, v);
         }
         self
     }
@@ -220,7 +319,9 @@ impl TransitiveInfoProviderMapBuilder {
     /// Java `contains(Provider.Key)`.
     // Java: com/google/devtools/build/lib/analysis/TransitiveInfoProviderMapBuilder.java:42 TransitiveInfoProviderMapBuilder.contains
     pub fn contains_info(&self, key: &ProviderKey) -> bool {
-        self.map.contains_key(&ProviderMapKey::Info(key.clone()))
+        self.map
+            .keys()
+            .any(|k| matches!(k, ProviderMapKey::Info(pk) if pk.as_ref() == key))
     }
 
     /// Java `getProvider(Class)`.
@@ -235,7 +336,11 @@ impl TransitiveInfoProviderMapBuilder {
     /// Java `getProvider(Provider.Key)`.
     // Java: com/google/devtools/build/lib/analysis/TransitiveInfoProviderMapBuilder.java:100 TransitiveInfoProviderMapBuilder.getProvider
     pub fn get_info(&self, key: &ProviderKey) -> Option<&OwnedFrozenValue> {
-        match self.map.get(&ProviderMapKey::Info(key.clone()))? {
+        let (_, inst) = self
+            .map
+            .iter()
+            .find(|(k, _)| matches!(k, ProviderMapKey::Info(pk) if pk.as_ref() == key))?;
+        match inst {
             ProviderInstance::Info(v) => Some(v),
             _ => None,
         }
@@ -244,10 +349,10 @@ impl TransitiveInfoProviderMapBuilder {
     // Java: com/google/devtools/build/lib/analysis/TransitiveInfoProviderMapBuilder.java:104 TransitiveInfoProviderMapBuilder.build
     // Java: com/google/devtools/build/lib/analysis/TransitiveInfoProviderMapImpl.java:53 TransitiveInfoProviderMapImpl.create
     pub fn build(&self) -> TransitiveInfoProviderMap {
-        let entries: Vec<(ProviderMapKey, ProviderInstance)> = self
+        let entries: Vec<ProviderEntry> = self
             .map
             .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
+            .map(|(k, v)| ProviderEntry::from_pair(k.clone(), v.clone()))
             .collect();
         TransitiveInfoProviderMap {
             entries: entries.into_boxed_slice(),

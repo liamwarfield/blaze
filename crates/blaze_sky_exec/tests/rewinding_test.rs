@@ -3207,7 +3207,7 @@ fn assert_tree_artifact_rewound(rewound_keys: &[SkyKey], lost_tree: &str) {
         .downcast::<ActionExecutionKey>()
         .unwrap_or_else(|| panic!("{:?} is not an action key", rewound_keys[0]));
     assert_eq!(
-        &generating_action.0,
+        generating_action.0,
         tree_artifact.0.get_generating_action_key()
     );
 }

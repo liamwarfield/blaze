@@ -7,7 +7,6 @@
 //! collects the target is built (`TargetDefinitionContext::finish_build`,
 //! `finish_build_piece`). A target created in a piece keeps the piece, as Java's `pkg` does.
 
-use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 use std::sync::OnceLock;
@@ -15,7 +14,7 @@ use std::sync::Weak;
 
 use crate::package::Package;
 use crate::package::PackagePiece;
-use crate::target::Target;
+use crate::package::SortedTargetMap;
 
 /// The package or package piece of a target (Java `Packageoid`, whose subclasses are `Package`
 /// and `PackagePiece`).
@@ -29,7 +28,7 @@ pub enum Packageoid {
 impl Packageoid {
     /// The targets of this packageoid, by name.
     // Java: com/google/devtools/build/lib/packages/Packageoid.java:132 Packageoid.getTargets
-    pub fn get_targets(&self) -> &BTreeMap<String, Target> {
+    pub fn get_targets(&self) -> &SortedTargetMap {
         match self {
             Packageoid::Package(pkg) => pkg.get_targets(),
             Packageoid::PackagePiece(piece) => piece.get_targets(),

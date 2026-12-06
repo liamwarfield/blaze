@@ -806,10 +806,7 @@ impl TargetDefinitionContext {
                     self.declarations.clone(),
                     cache_instance.get_label().clone(),
                     cache_target.get_location(),
-                    InputFileKind::VisibilityLicenseSpecified {
-                        visibility,
-                        license,
-                    },
+                    InputFileKind::visibility_license_specified(visibility, license),
                 )
                 .with_declaring_macro(self.current_macro().cloned()),
             ));
@@ -1073,10 +1070,10 @@ impl TargetDefinitionContext {
         for rule in self.recorder.get_rules() {
             if !self.recorder.is_rule_created_in_macro(rule) {
                 for label in self.recorder.get_rule_labels(rule) {
-                    self.maybe_create_assumed_input_file(
+                    self.maybe_create_assumed_input_file_compact(
                         &mut implicitly_created_input_files,
                         &label,
-                        rule.get_location().clone(),
+                        || rule.compact_location().clone(),
                     );
                 }
             }
@@ -1087,12 +1084,17 @@ impl TargetDefinitionContext {
                 let mut labels = Vec::new();
                 macro_.visit_explicit_attribute_labels(&mut |label| labels.push(label.clone()));
                 for label in labels {
-                    self.maybe_create_assumed_input_file(
+                    self.maybe_create_assumed_input_file_compact(
                         &mut implicitly_created_input_files,
                         &label,
                         // TODO(bazel-team): We don't save a MacroInstance's location information
                         // yet, but when we do, use that here.
-                        Location::builtin(),
+                        || {
+                            crate::target::input_file::CompactLocation::from_location(
+                                Location::builtin(),
+                                &self.metadata,
+                            )
+                        },
                     );
                 }
             }
@@ -1102,11 +1104,11 @@ impl TargetDefinitionContext {
     }
 
     // Java: com/google/devtools/build/lib/packages/Package.java:944 Package.AbstractBuilder.maybeCreateAssumedInputFile
-    fn maybe_create_assumed_input_file(
+    fn maybe_create_assumed_input_file_compact(
         &self,
         implicitly_created_input_files: &mut IndexMap<String, Arc<InputFile>>,
         label: &Label,
-        loc: Location,
+        loc: impl FnOnce() -> crate::target::input_file::CompactLocation,
     ) {
         let name = label.get_name();
         if label.get_package_identifier() != &self.metadata.package_identifier {
@@ -1121,11 +1123,11 @@ impl TargetDefinitionContext {
 
         implicitly_created_input_files.insert(
             name.to_owned(),
-            Arc::new(InputFile::new(
+            Arc::new(InputFile::new_with_compact_location(
                 self.metadata.clone(),
                 self.declarations.clone(),
                 label.clone(),
-                loc,
+                loc(),
                 if self.no_implicit_file_export {
                     InputFileKind::PrivateVisibility
                 } else {
@@ -1176,12 +1178,9 @@ impl TargetDefinitionContext {
         self.packageoid_initialized = true;
         let contains_errors = self.declarations.contains_errors() || self.contains_errors();
         let failure_detail = self.get_failure_detail();
-        let targets: BTreeMap<String, Target> = self
-            .recorder
-            .get_target_map()
-            .iter()
-            .map(|(name, target)| (name.clone(), target.clone()))
-            .collect();
+        let targets = crate::package::SortedTargetMap::from_targets(
+            self.recorder.get_target_map().values().cloned().collect(),
+        );
 
         // Java: com/google/devtools/build/lib/packages/Package.java:944 Package.AbstractBuilder.packageoidInitializationHook
         // Finish Package.Declarations construction (a package built from package pieces has the

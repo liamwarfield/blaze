@@ -13,7 +13,6 @@ use blaze_packages::target::Rule;
 use parking_lot::Mutex;
 
 use crate::rule::analysis_environment::CachingAnalysisEnvironment;
-use crate::rule::to_event_location;
 
 /// An exception to indicate that rule analysis failed (Java `RuleClass.RuleErrorException`).
 /// The error has already been reported on the rule context.
@@ -206,7 +205,7 @@ impl ErrorReporter {
         // getRuleLocation(): rule.getLocation().
         // Java: com/google/devtools/build/lib/analysis/RuleContext.java:2220 RuleContext.ErrorReporter.getRuleLocation
         self.env.get_event_handler().handle(&Event::error_at(
-            Some(to_event_location(self.rule.get_location())),
+            Some(self.rule.get_event_location()),
             message,
         ));
     }
@@ -214,7 +213,7 @@ impl ErrorReporter {
     // Java: com/google/devtools/build/lib/analysis/EventHandlingErrorReporter.java:63 EventHandlingErrorReporter.reportWarning
     pub fn report_warning(&self, message: String) {
         self.env.get_event_handler().handle(&Event::warn_at(
-            Some(to_event_location(self.rule.get_location())),
+            Some(self.rule.get_event_location()),
             message,
         ));
     }
@@ -288,7 +287,7 @@ impl RuleErrorConsumer for ErrorReporter {
     // Java: com/google/devtools/build/lib/analysis/EventHandlingErrorReporter.java:68 EventHandlingErrorReporter.ruleWarning
     fn rule_warning(&self, message: &str) {
         self.env.get_event_handler().handle(&Event::warn_at(
-            Some(to_event_location(self.rule.get_location())),
+            Some(self.rule.get_event_location()),
             self.prefix_rule_message(message),
         ));
     }

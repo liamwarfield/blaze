@@ -329,7 +329,7 @@ impl LostInputsActionExecutionException {
         self.primary_action
             .get_primary_output()
             .get_generating_action_key()
-            == action_lookup_data
+            == *action_lookup_data
     }
 }
 

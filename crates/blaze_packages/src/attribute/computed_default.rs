@@ -61,7 +61,7 @@ impl fmt::Debug for ComputedDefaultKind {
 #[derive(Debug, Clone)]
 pub struct ComputedDefault {
     /// Sorted (Java `Ordering.natural().immutableSortedCopy`).
-    dependencies: Vec<String>,
+    dependencies: Arc<[String]>,
     kind: ComputedDefaultKind,
     /// The Java class of a native computed default (`getClass().getName()`, usually an
     /// anonymous class such as `BaseRuleClasses$2`), which `StarlarkValue.repr` prints; `None`
@@ -82,7 +82,7 @@ impl ComputedDefault {
         let mut dependencies = dependencies;
         dependencies.sort();
         ComputedDefault {
-            dependencies,
+            dependencies: Arc::from(dependencies),
             kind: ComputedDefaultKind::Native(f),
             java_class_name: Some(java_class_name),
         }
@@ -95,9 +95,7 @@ impl ComputedDefault {
     }
 
     // Java: com/google/devtools/build/lib/packages/Attribute.java:1523 Attribute.StarlarkComputedDefault.<init>
-    pub(crate) fn new_starlark(dependencies: Vec<String>, s: StarlarkComputedDefault) -> Self {
-        let mut dependencies = dependencies;
-        dependencies.sort();
+    pub(crate) fn new_starlark(dependencies: Arc<[String]>, s: StarlarkComputedDefault) -> Self {
         ComputedDefault {
             dependencies,
             kind: ComputedDefaultKind::Starlark(s),
@@ -165,13 +163,13 @@ impl ComputedDefault {
 // Java: com/google/devtools/build/lib/packages/Attribute.java:1523 Attribute.StarlarkComputedDefault
 #[derive(Debug, Clone)]
 pub struct StarlarkComputedDefault {
-    dependency_types: Vec<Type>,
+    dependency_types: Box<[Type]>,
     // PORT: java-hash-order. Java `HashMap<List<Object>, Object>`; keys are the dependencies'
     // values in order. Its iteration order is observable through `values()` (getPossibleValues:
     // the possible values query prints and the order labels are visited in) and `keySet()` (the
     // "Available keys" message), so the entries are kept in Java's iteration order (see
     // `starlark_lookup_table_order`).
-    lookup_table: Vec<(Vec<Option<AttrValue>>, Option<AttrValue>)>,
+    lookup_table: Box<[(Box<[Option<AttrValue>]>, Option<AttrValue>)]>,
 }
 
 impl StarlarkComputedDefault {
@@ -180,8 +178,13 @@ impl StarlarkComputedDefault {
         dependency_types: Vec<Type>,
         lookup_table: Vec<(Vec<Option<AttrValue>>, Option<AttrValue>)>,
     ) -> Self {
+        let lookup_table = lookup_table
+            .into_iter()
+            .map(|(k, v)| (k.into_boxed_slice(), v))
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
         StarlarkComputedDefault {
-            dependency_types,
+            dependency_types: dependency_types.into_boxed_slice(),
             lookup_table,
         }
     }
@@ -192,14 +195,18 @@ impl StarlarkComputedDefault {
     }
 
     // Java: com/google/devtools/build/lib/packages/Attribute.java:1545 Attribute.StarlarkComputedDefault.getLookupTable
-    pub fn get_lookup_table(&self) -> &[(Vec<Option<AttrValue>>, Option<AttrValue>)] {
+    pub fn get_lookup_table(&self) -> &[(Box<[Option<AttrValue>]>, Option<AttrValue>)] {
         &self.lookup_table
     }
 
     // Java: com/google/devtools/build/lib/packages/Attribute.java:1550 Attribute.StarlarkComputedDefault.getDefault
     fn get_default(&self, dependencies: &[String], rule: &dyn AttributeMap) -> Option<AttrValue> {
         let key = create_dependency_assignment_tuple(dependencies, rule);
-        match self.lookup_table.iter().find(|(k, _)| *k == key) {
+        match self
+            .lookup_table
+            .iter()
+            .find(|(k, _)| k.as_ref() == key.as_slice())
+        {
             Some((_, v)) => v.clone(),
             None => panic!(
                 "IllegalStateException: Error in rule '{}': precomputed value missing for \
@@ -231,7 +238,7 @@ pub struct StarlarkComputedDefaultTemplate {
     /// Java `StarlarkCallbackHelper`: the function and its parameter names.
     callback: StarlarkCallable,
     /// Sorted.
-    dependencies: Vec<String>,
+    dependencies: Arc<[String]>,
     /// Java `StarlarkCallbackHelper.starlarkSemantics`: the semantics of the thread that defined
     /// the callback.
     semantics: Arc<StarlarkSemantics>,
@@ -253,7 +260,7 @@ impl StarlarkComputedDefaultTemplate {
         StarlarkComputedDefaultTemplate {
             type_,
             callback,
-            dependencies,
+            dependencies: Arc::from(dependencies),
             semantics,
         }
     }
@@ -282,7 +289,7 @@ impl StarlarkComputedDefaultTemplate {
         let mut caught_eval_exception_if_any: Option<String> = None;
         let mut dependency_types: Vec<Type> = Vec::new();
         let result: Result<Vec<_>, String> = (|| {
-            for dependency in &self.dependencies {
+            for dependency in self.dependencies.iter() {
                 let attribute = rule
                     .get_attribute_provider()
                     .get_attribute_by_name_maybe(dependency);

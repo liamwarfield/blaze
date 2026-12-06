@@ -105,14 +105,22 @@ impl fmt::Debug for RuleContextHandle {
 // -------------------------------------------------------------------------------------------
 // Pending actions
 
+/// An `Args` captured for a pending action: built immediately when it holds only pure-Rust
+/// values (avoiding freezing `MutableArgs` / `RegisteredArgs` onto the rule's `FrozenHeap`), or
+/// deferred by keep-alive index when it holds `map_each` or arbitrary Starlark objects.
+#[derive(Clone, Debug)]
+pub(crate) enum PendingArgs {
+    Built(blaze_actions::analysis::starlark::args::BuiltArgs),
+    Deferred(usize),
+}
+
 /// One part of a spawn action's command line (Java `StarlarkActionFactory.buildCommandLine`):
 /// a run of plain strings (`CommandLine.of(stringArgs)`) or an `Args` object (with its param
-/// file info) as it was when the action was created, referenced by the index of that copy in
-/// the [`AnalysisKeepAlive`] list.
+/// file info) as it was when the action was created.
 #[derive(Clone, Debug)]
 pub(crate) enum CommandLinePart {
     Strings(Vec<String>),
-    Args(usize),
+    Args(PendingArgs),
 }
 
 /// An action registered while the rule implementation runs, in registration order.
@@ -137,8 +145,8 @@ pub(crate) enum PendingAction {
     ParameterFileWrite {
         owner: ActionOwner,
         output: Artifact,
-        /// The index, in the keep-alive list, of the copy of the `Args` taken at the call.
-        args: usize,
+        /// The captured `Args` as it stood at the call.
+        args: PendingArgs,
         is_executable: bool,
         mnemonic: String,
         /// `TargetUtils.getFilteredExecutionInfo(...)` (before `modifiedExecutionInfo`).
@@ -170,7 +178,7 @@ pub(crate) enum PendingAction {
     /// the `Args`, and the function that builds the actions from their built command lines.
     /// See [`super::starlark_action_factory::register_native_actions_with_args`].
     NativeWithArgs {
-        args: Vec<usize>,
+        args: Vec<PendingArgs>,
         build: super::starlark_action_factory::NativeActionsWithArgsBuilder,
     },
     /// `ctx.actions.map_directory` (Java `registerAction(new StarlarkMapActionTemplate(...))`):
@@ -357,6 +365,15 @@ impl<'v> AnalysisKeepAlive<'v> {
 
     pub(crate) fn get(&self, index: usize) -> Option<Value<'v>> {
         self.values.borrow().get(index).copied()
+    }
+
+    /// Releases a keep-alive slot before `Module::freeze()` so values only needed while the rule
+    /// or aspect implementation ran (such as `ctx` after `ctx.close()`) are not frozen onto the
+    /// configured target's permanent `FrozenHeap`.
+    pub(crate) fn clear_slot(&self, index: usize) {
+        if let Some(slot) = self.values.borrow_mut().get_mut(index) {
+            *slot = Value::new_none();
+        }
     }
 }
 

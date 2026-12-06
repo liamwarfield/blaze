@@ -1237,7 +1237,7 @@ fn is_output_of(action_key: &ActionLookupData, input: &ActionInputRef) -> bool {
     as_blaze_artifact(input).is_some_and(|artifact| {
         !artifact.is_source_artifact()
             && artifact.has_known_generating_action()
-            && artifact.get_generating_action_key() == action_key
+            && artifact.get_generating_action_key() == *action_key
     })
 }
 

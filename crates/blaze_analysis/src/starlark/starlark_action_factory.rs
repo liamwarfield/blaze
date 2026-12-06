@@ -34,7 +34,7 @@ use blaze_actions::analysis::actions::substitution::Substitution;
 use blaze_actions::analysis::actions::symlink_action::SymlinkAction;
 use blaze_actions::analysis::actions::template_expansion_action::TemplateExpansionAction;
 use blaze_actions::analysis::starlark::args::{
-    BuiltArgs, build_args_consuming, is_args, new_args, snapshot_args,
+    BuiltArgs, build_args_consuming, is_args, new_args, snapshot_args, try_build_pure_args,
 };
 use blaze_actions::analysis::starlark::starlark_file::with_stored_path_mapper;
 use blaze_actions::analysis::starlark::starlark_file::{
@@ -73,7 +73,7 @@ use super::starlark_action::StarlarkAction;
 use super::starlark_configuration::allow_unresolved_symlinks;
 use super::starlark_toolchain_context::is_valid_group_name;
 use super::thread_payload::{
-    AnalysisThreadPayload, CommandLinePart, FrozenAnalysisKeepAlive, PendingAction,
+    AnalysisThreadPayload, CommandLinePart, FrozenAnalysisKeepAlive, PendingAction, PendingArgs,
     RuleContextHandle, keep_alive_get, keep_alive_push,
 };
 use super::util::{
@@ -602,9 +602,24 @@ fn register_action(
     Ok(())
 }
 
+fn capture_args_part<'v>(
+    value: Value<'v>,
+    eval: &Evaluator<'v, '_, '_>,
+) -> starlark::Result<PendingArgs> {
+    if let Some(built) = try_build_pure_args(value, &mut || {
+        blaze_starlark::ThreadContext::get(eval)
+            .ok()
+            .and_then(|cx| cx.main_repo_mapping.clone())
+    }) {
+        return Ok(PendingArgs::Built(built));
+    }
+    let snapshot = snapshot_args(value, eval.heap());
+    Ok(PendingArgs::Deferred(keep_alive_push(eval, snapshot)?))
+}
+
 /// Java `StarlarkActionFactory.buildCommandLine(builder, argumentsList, repoMappingSupplier)`:
-/// the command line parts, with a copy of each `Args` as it is now kept alive for the build
-/// after freezing.
+/// the command line parts, with pure-Rust `Args` built immediately and Starlark-callback `Args`
+/// copied for building after freezing.
 // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkActionFactory.java:695 StarlarkActionFactory.buildCommandLine
 pub(crate) fn build_command_line<'v>(
     arguments_list: &[Value<'v>],
@@ -619,17 +634,7 @@ pub(crate) fn build_command_line<'v>(
             if let Some(strings) = string_args.take() {
                 parts.push(CommandLinePart::Strings(strings));
             }
-            // Java: ParamFileInfo paramFileInfo = args.getParamFileInfo();
-            //       builder.addCommandLine(args.build(repoMappingSupplier), paramFileInfo);
-            // `args.build` copies the arguments added so far
-            // (com/google/devtools/build/lib/analysis/starlark/StarlarkCustomCommandLine.java:882
-            // StarlarkCustomCommandLine.Builder.build: `arguments.toArray()`), and the param file
-            // settings are read here, so `args.add(...)`, `use_param_file` or
-            // `set_param_file_format` called afterwards do not reach this action.
-            // PORT: the command line can only be built from frozen values, so the state of the
-            // Args object at this point is copied, and the copy is built after freezing.
-            let snapshot = snapshot_args(*value, eval.heap());
-            parts.push(CommandLinePart::Args(keep_alive_push(eval, snapshot)?));
+            parts.push(CommandLinePart::Args(capture_args_part(*value, eval)?));
         } else {
             return Err(errorf(format!(
                 "expected list of strings or ctx.actions.args() for arguments instead of {}",
@@ -1737,11 +1742,10 @@ fn actions_methods(builder: &mut MethodsBuilder) {
             // Java: args.getDirectoryArtifacts(), args.build(getMainRepoMappingSupplier()) and
             // args.getParameterFileType() are read here: a copy of the Args state as it is now
             // (see `build_command_line`).
-            let snapshot = snapshot_args(content, eval.heap());
             PendingAction::ParameterFileWrite {
                 owner,
                 output: output.artifact().clone(),
-                args: keep_alive_push(eval, snapshot)?,
+                args: capture_args_part(content, eval)?,
                 is_executable,
                 mnemonic,
                 unmodified_execution_requirements: unmodified_execution_requirements
@@ -2660,7 +2664,7 @@ pub(crate) fn actions_for_created_actions<'v>(
         ParameterFileWrite {
             owner: ActionOwner,
             output: Artifact,
-            args: usize,
+            args: PendingArgs,
             is_executable: bool,
             mnemonic: String,
             unmodified_execution_requirements: IndexMap<String, String>,
@@ -2676,7 +2680,7 @@ pub(crate) fn actions_for_created_actions<'v>(
         /// A `map_directory` template: its outputs (Java `getOutputs()`, the output directories).
         PendingTemplate(Vec<Artifact>),
         /// [`register_native_actions_with_args`]: the `Args` copies and the builder.
-        NativeWithArgs(Vec<usize>, NativeActionsWithArgsBuilder),
+        NativeWithArgs(Vec<PendingArgs>, NativeActionsWithArgsBuilder),
     }
     // The rule context is borrowed only briefly.
     let mut actions: Vec<CreatedAction> = handle
@@ -2714,7 +2718,7 @@ pub(crate) fn actions_for_created_actions<'v>(
             } => ViewOf::ParameterFileWrite {
                 owner: owner.clone(),
                 output: output.clone(),
-                args: *args,
+                args: args.clone(),
                 is_executable: *is_executable,
                 mnemonic: mnemonic.clone(),
                 unmodified_execution_requirements: unmodified_execution_requirements.clone(),
@@ -2775,7 +2779,12 @@ pub(crate) fn actions_for_created_actions<'v>(
             ViewOf::NativeWithArgs(args, build) => {
                 let built = args
                     .into_iter()
-                    .map(|index| unfrozen_args(index, eval, &mut || main_repo_mapping()))
+                    .map(|part| match part {
+                        PendingArgs::Built(b) => Ok(b),
+                        PendingArgs::Deferred(index) => {
+                            unfrozen_args(index, eval, &mut || main_repo_mapping())
+                        }
+                    })
                     .collect::<starlark::Result<Vec<BuiltArgs>>>()?;
                 let built_actions = build(built, &handle.borrow());
                 actions.extend(built_actions.into_iter().map(CreatedAction::Action));
@@ -2816,10 +2825,15 @@ pub(crate) fn actions_for_created_actions<'v>(
                         CommandLinePart::Strings(strings) => {
                             builder.add_command_line(command_line::of(strings));
                         }
-                        CommandLinePart::Args(index) => {
-                            let built = with_stored_path_mapper(path_mapper.as_ref(), || {
-                                unfrozen_args(index, eval, &mut || main_repo_mapping())
-                            })?;
+                        CommandLinePart::Args(part) => {
+                            let built = match part {
+                                PendingArgs::Built(b) => b,
+                                PendingArgs::Deferred(index) => {
+                                    with_stored_path_mapper(path_mapper.as_ref(), || {
+                                        unfrozen_args(index, eval, &mut || main_repo_mapping())
+                                    })?
+                                }
+                            };
                             builder.add_command_line_with_param_file(
                                 built.command_line,
                                 built.param_file_info,
@@ -2843,33 +2857,38 @@ pub(crate) fn actions_for_created_actions<'v>(
                 // As for a spawn above: the view's `content` runs `map_each` with the mapper of
                 // `getFileContents` (`PathMappers.create(this, ...)`), which depends on the
                 // action's inputs (the `Args`' directories), output, mnemonic and execution info.
-                let path_mapper = {
-                    let directories = keep_alive_get(eval, args)
-                        .expect("the Args copy is kept alive")
-                        .downcast_ref::<blaze_actions::analysis::starlark::args::MutableArgs>()
-                        .expect("the copy of an Args is a mutable Args")
-                        .get_directory_artifacts();
-                    let probe = ParameterFileWriteAction::with_inputs(
-                        owner.clone(),
-                        NestedSetBuilder::wrap(Order::STABLE_ORDER, directories),
-                        output.clone(),
-                        command_line::of(Vec::new()),
-                        blaze_actions::actions::parameter_file::ParameterFileType::SHELL_QUOTED,
-                        is_executable,
-                        &mnemonic,
-                        &execution_info,
-                        configuration.get_output_paths_mode(),
-                    );
-                    blaze_actions::analysis::actions::path_mappers::create(
-                        &probe,
-                        configuration.get_output_paths_mode(),
-                        /* is_starlark_action= */ false,
-                        /* input_metadata_provider= */ None,
-                    )
+                let built = match args {
+                    PendingArgs::Built(b) => b,
+                    PendingArgs::Deferred(index) => {
+                        let path_mapper = {
+                            let directories = keep_alive_get(eval, index)
+                                .expect("the Args copy is kept alive")
+                                .downcast_ref::<blaze_actions::analysis::starlark::args::MutableArgs>()
+                                .expect("the copy of an Args is a mutable Args")
+                                .get_directory_artifacts();
+                            let probe = ParameterFileWriteAction::with_inputs(
+                                owner.clone(),
+                                NestedSetBuilder::wrap(Order::STABLE_ORDER, directories),
+                                output.clone(),
+                                command_line::of(Vec::new()),
+                                blaze_actions::actions::parameter_file::ParameterFileType::SHELL_QUOTED,
+                                is_executable,
+                                &mnemonic,
+                                &execution_info,
+                                configuration.get_output_paths_mode(),
+                            );
+                            blaze_actions::analysis::actions::path_mappers::create(
+                                &probe,
+                                configuration.get_output_paths_mode(),
+                                /* is_starlark_action= */ false,
+                                /* input_metadata_provider= */ None,
+                            )
+                        };
+                        with_stored_path_mapper(path_mapper.as_ref(), || {
+                            unfrozen_args(index, eval, &mut || main_repo_mapping())
+                        })?
+                    }
                 };
-                let built = with_stored_path_mapper(path_mapper.as_ref(), || {
-                    unfrozen_args(args, eval, &mut || main_repo_mapping())
-                })?;
                 Arc::new(ParameterFileWriteAction::with_inputs(
                     owner,
                     NestedSetBuilder::wrap(Order::STABLE_ORDER, built.directory_artifacts),
@@ -2940,16 +2959,19 @@ pub(crate) fn finish_pending_actions(
                 // code's `registerAction` calls.
                 let built: Vec<BuiltArgs> = args
                     .into_iter()
-                    .map(|index| {
-                        let args = FrozenAnalysisKeepAlive::get_owned(keep_alive, index);
-                        build_args_consuming(&args, &mut || {
-                            rule_context
-                                .get_analysis_environment()
-                                .get_main_repo_mapping()
-                                .expect("main repository mapping")
-                                .clone()
-                        })
-                        .expect("frozen Args")
+                    .map(|part| match part {
+                        PendingArgs::Built(b) => b,
+                        PendingArgs::Deferred(index) => {
+                            let args = FrozenAnalysisKeepAlive::get_owned(keep_alive, index);
+                            build_args_consuming(&args, &mut || {
+                                rule_context
+                                    .get_analysis_environment()
+                                    .get_main_repo_mapping()
+                                    .expect("main repository mapping")
+                                    .clone()
+                            })
+                            .expect("frozen Args")
+                        }
                     })
                     .collect();
                 for action in build(built, rule_context) {
@@ -2982,18 +3004,22 @@ pub(crate) fn finish_pending_actions(
                         CommandLinePart::Strings(strings) => {
                             builder.add_command_line(command_line::of(strings));
                         }
-                        CommandLinePart::Args(index) => {
-                            let args = FrozenAnalysisKeepAlive::get_owned(keep_alive, index);
-                            // Java: builder.addCommandLine(args.build(repoMappingSupplier),
-                            // args.getParamFileInfo())
-                            let built = build_args_consuming(&args, &mut || {
-                                rule_context
-                                    .get_analysis_environment()
-                                    .get_main_repo_mapping()
-                                    .expect("main repository mapping")
-                                    .clone()
-                            })
-                            .expect("frozen Args");
+                        CommandLinePart::Args(part) => {
+                            let built = match part {
+                                PendingArgs::Built(b) => b,
+                                PendingArgs::Deferred(index) => {
+                                    let args =
+                                        FrozenAnalysisKeepAlive::get_owned(keep_alive, index);
+                                    build_args_consuming(&args, &mut || {
+                                        rule_context
+                                            .get_analysis_environment()
+                                            .get_main_repo_mapping()
+                                            .expect("main repository mapping")
+                                            .clone()
+                                    })
+                                    .expect("frozen Args")
+                                }
+                            };
                             builder.add_command_line_with_param_file(
                                 built.command_line,
                                 built.param_file_info,
@@ -3017,15 +3043,20 @@ pub(crate) fn finish_pending_actions(
                 mnemonic,
                 unmodified_execution_requirements,
             } => {
-                let args = FrozenAnalysisKeepAlive::get_owned(keep_alive, args);
-                let built = build_args_consuming(&args, &mut || {
-                    rule_context
-                        .get_analysis_environment()
-                        .get_main_repo_mapping()
-                        .expect("main repository mapping")
-                        .clone()
-                })
-                .expect("frozen Args");
+                let built = match args {
+                    PendingArgs::Built(b) => b,
+                    PendingArgs::Deferred(index) => {
+                        let args = FrozenAnalysisKeepAlive::get_owned(keep_alive, index);
+                        build_args_consuming(&args, &mut || {
+                            rule_context
+                                .get_analysis_environment()
+                                .get_main_repo_mapping()
+                                .expect("main repository mapping")
+                                .clone()
+                        })
+                        .expect("frozen Args")
+                    }
+                };
                 let configuration = rule_context.get_spawn_action_configuration();
                 let execution_info = configuration
                     .modified_execution_info(&unmodified_execution_requirements, &mnemonic);
@@ -3162,8 +3193,7 @@ pub fn register_native_actions_with_args<'v>(
             "ClassCastException: {} is not an Args",
             value.get_type()
         );
-        let snapshot = snapshot_args(*value, eval.heap());
-        indices.push(keep_alive_push(eval, snapshot)?);
+        indices.push(capture_args_part(*value, eval)?);
     }
     AnalysisThreadPayload::from_or_fail(eval, "registerAction")?.push_pending(
         PendingAction::NativeWithArgs {

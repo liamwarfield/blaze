@@ -175,7 +175,7 @@ impl TargetData for OutputFile {
 
     // Java: com/google/devtools/build/lib/packages/OutputFile.java:146 OutputFile.getLocation
     fn get_location(&self) -> Location {
-        self.generating_rule.get_location().clone()
+        self.generating_rule.get_location()
     }
 
     fn get_label(&self) -> &Label {

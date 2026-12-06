@@ -111,7 +111,7 @@ fn java_compile_progress_message(
 
 /// Interns identical `JavaCompileAction` environments (base configuration env + UTF-8 overlay),
 /// avoiding cloning the full `ActionEnvironment` map for every `JavaCompileAction`.
-fn intern_java_action_environment(
+pub(crate) fn intern_java_action_environment(
     configuration: &blaze_build_config::build_configuration_value::BuildConfigurationValue,
     utf8_environment: &IndexMap<String, String>,
 ) -> Arc<blaze_actions::actions::action_environment::ActionEnvironment> {
@@ -132,9 +132,9 @@ fn intern_java_action_environment(
             }
         }
     }
-    let env = Arc::new(blaze_analysis::rule::action_environments::to_actions_env(
+    let env = blaze_analysis::rule::action_environments::to_actions_env_arc(
         configuration.get_action_environment(),
-    ))
+    )
     .with_additional_fixed_variables(utf8_environment.clone());
     let mut guard = INTERNED.write();
     for (c, u, existing) in guard.iter() {

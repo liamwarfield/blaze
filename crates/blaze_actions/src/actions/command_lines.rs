@@ -75,26 +75,32 @@ enum NPartElement {
     ParamFileInfo(ParamFileInfo),
 }
 
-/// The sealed subclasses of `CommandLines` (memory-optimized shapes).
+/// The sealed subclasses of `CommandLines` (memory-optimized shapes). Multi-part variants are
+/// heap-allocated behind `Arc` so `CommandLines` stays 24 bytes inline (instead of ~168 bytes).
 #[derive(Clone, Debug)]
 enum Repr {
     // Java: com/google/devtools/build/lib/actions/CommandLines.java:394 CommandLines.OnePartCommandLines
-    OnePart(Part),
+    OnePart(CommandLineRef),
+    OnePartSingle(Arc<SingleArgument>),
     // Java: com/google/devtools/build/lib/actions/CommandLines.java:408 CommandLines.TwoPartCommandLines
-    TwoPart(Part, Part, Option<ParamFileInfo>),
+    TwoPart(Arc<(Part, Part, Option<ParamFileInfo>)>),
     // Java: com/google/devtools/build/lib/actions/CommandLines.java:427 CommandLines.ThreePartCommandLinesWithoutParamsFiles
-    ThreePartWithoutParamsFiles(Part, Part, Part),
+    ThreePartWithoutParamsFiles(Arc<(Part, Part, Part)>),
     // Java: com/google/devtools/build/lib/actions/CommandLines.java:447 CommandLines.ThreePartCommandLines
     ThreePart(
-        Part,
-        Part,
-        Option<ParamFileInfo>,
-        Part,
-        Option<ParamFileInfo>,
+        Arc<(
+            Part,
+            Part,
+            Option<ParamFileInfo>,
+            Part,
+            Option<ParamFileInfo>,
+        )>,
     ),
     // Java: com/google/devtools/build/lib/actions/CommandLines.java:476 CommandLines.NPartCommandLines
     NPart(Arc<[NPartElement]>),
 }
+
+const _: () = assert!(std::mem::size_of::<CommandLines>() <= 24);
 
 /// A class that keeps a list of command lines and optional associated parameter file info.
 ///
@@ -276,26 +282,40 @@ impl CommandLines {
     pub fn unpack(&self) -> Vec<CommandLineAndParamFileInfo> {
         match &self.0 {
             // Java: com/google/devtools/build/lib/actions/CommandLines.java:401 OnePartCommandLines.unpack
-            Repr::OnePart(part1) => vec![CommandLineAndParamFileInfo::new(
-                to_executable_command_line(part1),
+            Repr::OnePart(command_line) => vec![CommandLineAndParamFileInfo::new(
+                Arc::clone(command_line),
+                None,
+            )],
+            Repr::OnePartSingle(arg) => vec![CommandLineAndParamFileInfo::new(
+                Arc::new(SingletonCommandLine {
+                    arg: (**arg).clone(),
+                    has_executable_path: true,
+                }),
                 None,
             )],
             // Java: com/google/devtools/build/lib/actions/CommandLines.java:419 TwoPartCommandLines.unpack
-            Repr::TwoPart(part1, part2, part2_param_file_info) => vec![
-                CommandLineAndParamFileInfo::new(to_executable_command_line(part1), None),
-                CommandLineAndParamFileInfo::new(
-                    to_non_executable_command_line(part2),
-                    part2_param_file_info.clone(),
-                ),
-            ],
+            Repr::TwoPart(parts) => {
+                let (part1, part2, part2_param_file_info) = &**parts;
+                vec![
+                    CommandLineAndParamFileInfo::new(to_executable_command_line(part1), None),
+                    CommandLineAndParamFileInfo::new(
+                        to_non_executable_command_line(part2),
+                        part2_param_file_info.clone(),
+                    ),
+                ]
+            }
             // Java: com/google/devtools/build/lib/actions/CommandLines.java:438 ThreePartCommandLinesWithoutParamsFiles.unpack
-            Repr::ThreePartWithoutParamsFiles(part1, part2, part3) => vec![
-                CommandLineAndParamFileInfo::new(to_executable_command_line(part1), None),
-                CommandLineAndParamFileInfo::new(to_non_executable_command_line(part2), None),
-                CommandLineAndParamFileInfo::new(to_non_executable_command_line(part3), None),
-            ],
+            Repr::ThreePartWithoutParamsFiles(parts) => {
+                let (part1, part2, part3) = &**parts;
+                vec![
+                    CommandLineAndParamFileInfo::new(to_executable_command_line(part1), None),
+                    CommandLineAndParamFileInfo::new(to_non_executable_command_line(part2), None),
+                    CommandLineAndParamFileInfo::new(to_non_executable_command_line(part3), None),
+                ]
+            }
             // Java: com/google/devtools/build/lib/actions/CommandLines.java:467 ThreePartCommandLines.unpack
-            Repr::ThreePart(part1, part2, part2_param_file_info, part3, part3_param_file_info) => {
+            Repr::ThreePart(parts) => {
+                let (part1, part2, part2_param_file_info, part3, part3_param_file_info) = &**parts;
                 vec![
                     CommandLineAndParamFileInfo::new(to_executable_command_line(part1), None),
                     CommandLineAndParamFileInfo::new(
@@ -365,13 +385,13 @@ impl CommandLines {
     /// Returns an instance with a single command line.
     // Java: com/google/devtools/build/lib/actions/CommandLines.java:281 CommandLines.of
     pub fn of(command_line: CommandLineRef) -> CommandLines {
-        CommandLines(Repr::OnePart(Part::CommandLine(command_line)))
+        CommandLines(Repr::OnePart(command_line))
     }
 
     /// Returns an instance with a single trivial command line.
     // Java: com/google/devtools/build/lib/actions/CommandLines.java:286 CommandLines.of
     pub fn of_args(args: Vec<String>) -> CommandLines {
-        CommandLines(Repr::OnePart(Part::CommandLine(command_line::of(args))))
+        CommandLines(Repr::OnePart(command_line::of(args)))
     }
 
     // Java: com/google/devtools/build/lib/actions/CommandLines.java:290 CommandLines.concat
@@ -497,27 +517,32 @@ impl CommandLinesBuilder {
             Some(p) => p.clone(),
         };
         if self.parts == 1 {
-            return CommandLines(Repr::OnePart(part1));
+            return CommandLines(match part1 {
+                Part::CommandLine(cl) => Repr::OnePart(cl),
+                Part::Single(arg) => Repr::OnePartSingle(Arc::new(arg)),
+            });
         }
         let part2 = self.part2.clone().expect("part2");
         if self.parts == 2 {
-            return CommandLines(Repr::TwoPart(
+            return CommandLines(Repr::TwoPart(Arc::new((
                 part1,
                 part2,
                 self.part2_param_file_info.clone(),
-            ));
+            ))));
         }
         let part3 = self.part3.clone().expect("part3");
         if self.part2_param_file_info.is_none() && self.part3_param_file_info.is_none() {
-            return CommandLines(Repr::ThreePartWithoutParamsFiles(part1, part2, part3));
+            return CommandLines(Repr::ThreePartWithoutParamsFiles(Arc::new((
+                part1, part2, part3,
+            ))));
         }
-        CommandLines(Repr::ThreePart(
+        CommandLines(Repr::ThreePart(Arc::new((
             part1,
             part2,
             self.part2_param_file_info.clone(),
             part3,
             self.part3_param_file_info.clone(),
-        ))
+        ))))
     }
 }
 

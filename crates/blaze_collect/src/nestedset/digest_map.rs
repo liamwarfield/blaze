@@ -2,6 +2,7 @@
 
 use std::any::Any;
 use std::collections::HashMap;
+#[cfg(test)]
 use std::sync::Arc;
 
 use blaze_util::check_argument;
@@ -32,6 +33,7 @@ pub(crate) struct DigestMap {
     table: RwLock<HashMap<usize, Entry>>,
 }
 
+#[cfg(test)]
 fn key_identity<K: ?Sized>(key: &Arc<K>) -> usize {
     Arc::as_ptr(key) as *const () as usize
 }
@@ -49,21 +51,41 @@ impl DigestMap {
         }
     }
 
-    /// Finds the digest for the corresponding key and adds it to the passed fingerprint.
-    // Java: com/google/devtools/build/lib/collect/nestedset/DigestMap.java:68 DigestMap.readDigest
-    pub(crate) fn read_digest<K: ?Sized>(
-        &self,
-        key: &Arc<K>,
-        fingerprint: &mut Fingerprint,
-    ) -> bool {
+    pub(crate) fn read_digest_by_id(&self, id: usize, fingerprint: &mut Fingerprint) -> bool {
         let table = self.table.read();
-        match table.get(&key_identity(key)) {
+        match table.get(&id) {
             Some(entry) => {
                 fingerprint.add_bytes(&entry.digest);
                 true
             }
             None => false,
         }
+    }
+
+    pub(crate) fn insert_and_read_digest_by_id<K: Send + Sync + 'static>(
+        &self,
+        id: usize,
+        keep_alive: K,
+        digest: &mut Fingerprint,
+        read_to: &mut Fingerprint,
+    ) {
+        let mut table = self.table.write();
+        let entry = table.entry(id).or_insert_with(|| Entry {
+            _key: Box::new(keep_alive),
+            digest: digest.digest_and_reset().into_boxed_slice(),
+        });
+        read_to.add_bytes(&entry.digest);
+    }
+
+    /// Finds the digest for the corresponding key and adds it to the passed fingerprint.
+    // Java: com/google/devtools/build/lib/collect/nestedset/DigestMap.java:68 DigestMap.readDigest
+    #[cfg(test)]
+    pub(crate) fn read_digest<K: ?Sized>(
+        &self,
+        key: &Arc<K>,
+        fingerprint: &mut Fingerprint,
+    ) -> bool {
+        self.read_digest_by_id(key_identity(key), fingerprint)
     }
 
     /// Inserts a digest for the corresponding key, then immediately reads it into another
@@ -76,18 +98,14 @@ impl DigestMap {
     /// the key was not already present, as in Java). `read_to` is a fingerprint to read the
     /// just-added fingerprint into.
     // Java: com/google/devtools/build/lib/collect/nestedset/DigestMap.java:104 DigestMap.insertAndReadDigest
+    #[cfg(test)]
     pub(crate) fn insert_and_read_digest<K: ?Sized + Send + Sync + 'static>(
         &self,
         key: &Arc<K>,
         digest: &mut Fingerprint,
         read_to: &mut Fingerprint,
     ) {
-        let mut table = self.table.write();
-        let entry = table.entry(key_identity(key)).or_insert_with(|| Entry {
-            _key: Box::new(Arc::clone(key)),
-            digest: digest.digest_and_reset().into_boxed_slice(),
-        });
-        read_to.add_bytes(&entry.digest);
+        self.insert_and_read_digest_by_id(key_identity(key), Arc::clone(key), digest, read_to)
     }
 }
 

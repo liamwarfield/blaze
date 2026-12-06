@@ -4,11 +4,36 @@
 //! type. It is the plain-data location Bazel's events carry and print; converters from
 //! starlark-rust spans belong to the Starlark integration crate.
 
+use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::fmt;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use blaze_util::check_argument;
+
+/// Shares `Arc<str>` file names across locations created in the same BUILD / `.bzl` file without
+/// global lock contention or permanent retention.
+fn intern_location_file(file: &str) -> Arc<str> {
+    thread_local! {
+        static RECENT: RefCell<Vec<Arc<str>>> = RefCell::new(Vec::with_capacity(16));
+    }
+    RECENT.with(|cell| {
+        let mut recent = cell.borrow_mut();
+        if let Some(pos) = recent.iter().position(|s| s.as_ref() == file) {
+            if pos != 0 {
+                let hit = recent.remove(pos);
+                recent.insert(0, hit);
+            }
+            return Arc::clone(&recent[0]);
+        }
+        let arc: Arc<str> = Arc::from(file);
+        if recent.len() >= 16 {
+            recent.pop();
+        }
+        recent.insert(0, Arc::clone(&arc));
+        arc
+    })
+}
 
 /// Port of `net.starlark.java.syntax.Location`.
 ///
@@ -19,16 +44,16 @@ use blaze_util::check_argument;
 // Java: net/starlark/java/syntax/Location.java:30 Location
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Location {
-    file: String,
+    file: Arc<str>,
     line: i32,
     column: i32,
 }
 
 impl Location {
     // Java: net/starlark/java/syntax/Location.java:36 Location.Location
-    pub fn new(file: impl Into<String>, line: i32, column: i32) -> Self {
+    pub fn new(file: impl AsRef<str>, line: i32, column: i32) -> Self {
         Location {
-            file: file.into(),
+            file: intern_location_file(file.as_ref()),
             line,
             column,
         }
@@ -55,7 +80,7 @@ impl Location {
     /// Returns a Location for the given file, line and column. If `column` is non-zero, `line` too
     /// must be non-zero.
     // Java: net/starlark/java/syntax/Location.java:61 Location.fromFileLineColumn
-    pub fn from_file_line_column(file: impl Into<String>, line: i32, column: i32) -> Self {
+    pub fn from_file_line_column(file: impl AsRef<str>, line: i32, column: i32) -> Self {
         check_argument!(
             line != 0 || column == 0,
             "non-zero column but no line number"
@@ -65,7 +90,7 @@ impl Location {
 
     /// Returns a Location for the file as a whole.
     // Java: net/starlark/java/syntax/Location.java:67 Location.fromFile
-    pub fn from_file(file: impl Into<String>) -> Self {
+    pub fn from_file(file: impl AsRef<str>) -> Self {
         Location::new(file, 0, 0)
     }
 

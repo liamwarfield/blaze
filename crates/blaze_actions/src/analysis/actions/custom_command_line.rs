@@ -687,8 +687,14 @@ struct VectorArgFragment {
 /// One slot of the flat argument array (Java `Object[] arguments`).
 #[derive(Clone)]
 enum Obj {
-    /// A raw object whose string form is its `CommandLineItem` expansion.
-    Arg(CommandLineArg),
+    /// Interned/shared string argument (16 bytes; avoids per-action flag String clones).
+    Str(Arc<str>),
+    /// An `Artifact` argument (8 bytes).
+    Artifact(Artifact),
+    /// A `Label` argument (8 bytes).
+    Label(Label),
+    /// Rare `CommandLineArg` variants (`PathFragment`, `LazyString`), boxed to keep `Obj` at 24B.
+    Arg(Box<CommandLineArg>),
     /// `Integer` (FormatArg's argument count).
     Int(i32),
     /// A top-level `NestedSet` (Java `addAll(NestedSet)` and friends).
@@ -701,8 +707,8 @@ enum Obj {
     FormatArg,
     /// `PrefixArg.INSTANCE` marker.
     PrefixArg,
-    /// The main repo mapping slot of a `PrefixArg`.
-    RepositoryMapping(RepositoryMapping),
+    /// The main repo mapping slot of a `PrefixArg`, boxed to keep `Obj` compact.
+    RepositoryMapping(Box<RepositoryMapping>),
     /// `ExpandedTreeArtifactArg(treeArtifact)`.
     ExpandedTreeArtifactArg(Artifact),
     /// `TreeFileArtifactExecPathArg(placeHolderTreeArtifact)`.
@@ -712,6 +718,9 @@ enum Obj {
 impl fmt::Debug for Obj {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Obj::Str(s) => write!(f, "{:?}", s),
+            Obj::Artifact(a) => write!(f, "{:?}", a),
+            Obj::Label(l) => write!(f, "{:?}", l),
             Obj::Arg(a) => write!(f, "{:?}", a),
             Obj::Int(i) => write!(f, "{}", i),
             Obj::NestedSet(v) => write!(f, "{:?}", v),
@@ -738,7 +747,16 @@ impl fmt::Debug for Obj {
 
 impl Obj {
     fn string(s: &str) -> Obj {
-        Obj::Arg(CommandLineArg::String(s.to_string()))
+        Obj::Str(crate::analysis::starlark::starlark_custom_command_line::intern_arg_str(s))
+    }
+
+    fn from_arg(arg: CommandLineArg) -> Obj {
+        match arg {
+            CommandLineArg::String(s) => Self::string(&s),
+            CommandLineArg::Artifact(a) => Obj::Artifact(a),
+            CommandLineArg::Label(l) => Obj::Label(l),
+            other => Obj::Arg(Box::new(other)),
+        }
     }
 
     /// Java `instanceof ArgvFragment`.
@@ -755,6 +773,9 @@ impl Obj {
     /// `CommandLineItem.expandToCommandLine(object)` for a raw slot.
     fn expand_to_command_line(&self) -> String {
         match self {
+            Obj::Str(s) => s.to_string(),
+            Obj::Artifact(a) => a.get_exec_path_string().to_string(),
+            Obj::Label(l) => l.get_canonical_form(),
             Obj::Arg(a) => a.expand_to_command_line(),
             // Java: Integer.toString.
             Obj::Int(i) => i.to_string(),
@@ -769,7 +790,7 @@ impl Obj {
 /// `(String) arguments.get(argi)`.
 fn string_at(arguments: &[Obj], argi: usize) -> &str {
     match &arguments[argi] {
-        Obj::Arg(CommandLineArg::String(s)) => s,
+        Obj::Str(s) => s,
         other => panic!("ClassCastException: {:?} is not a String", other),
     }
 }
@@ -924,9 +945,9 @@ fn push_prefix_arg(
     arguments.push(Obj::PrefixArg);
     arguments.push(Obj::string(before));
     if let Some(m) = main_repo_mapping {
-        arguments.push(Obj::RepositoryMapping(m));
+        arguments.push(Obj::RepositoryMapping(Box::new(m)));
     }
-    arguments.push(Obj::Arg(arg));
+    arguments.push(Obj::from_arg(arg));
 }
 
 /// Shared by `PrefixArg.eval` and `PrefixArg.addToFingerprint`: reads the argument slot(s) and
@@ -936,7 +957,7 @@ fn prefix_arg_value(arguments: &[Obj], argi: &mut usize) -> String {
     *argi += 1;
     if let Obj::RepositoryMapping(main_repo_mapping) = arg {
         let label = match &arguments[*argi] {
-            Obj::Arg(CommandLineArg::Label(l)) => l,
+            Obj::Label(l) => l,
             other => panic!("ClassCastException: {:?} is not a Label", other),
         };
         *argi += 1;
@@ -1118,9 +1139,9 @@ impl CustomCommandLine {
                         place_holder_tree_artifact
                     ),
                 };
-                Obj::Arg(CommandLineArg::PathFragment(
+                Obj::Arg(Box::new(CommandLineArg::PathFragment(
                     artifact.get_exec_path().clone(),
-                ))
+                )))
             }
         }
     }
@@ -1169,18 +1190,21 @@ impl CustomCommandLine {
                         i = argv_fragment_eval(arg, arguments, i, &mut builder, path_mapper)?;
                     }
                 },
-                Obj::Arg(CommandLineArg::Artifact(action_input)) => {
+                Obj::Artifact(action_input) => {
                     builder.push(path_mapper.get_mapped_exec_path_string(action_input));
                 }
-                Obj::Arg(CommandLineArg::PathFragment(path_fragment)) => {
-                    builder.push(path_mapper.map(path_fragment).get_path_string().to_string());
-                }
+                Obj::Arg(arg) => match arg.as_ref() {
+                    CommandLineArg::PathFragment(path_fragment) => {
+                        builder.push(path_mapper.map(path_fragment).get_path_string().to_string());
+                    }
+                    _ => builder.push(arg.expand_to_command_line()),
+                },
                 _ => builder.push(arg.expand_to_command_line()),
             }
             // Track the last scalar string argument (e.g. "--javacopts") so that the PathMapper
             // can heuristically map subsequent argument collections that contain paths.
             previous_flag = match arg {
-                Obj::Arg(CommandLineArg::String(string)) => Some(string.clone()),
+                Obj::Str(string) => Some(string.to_string()),
                 _ => None,
             };
         }
@@ -1373,7 +1397,7 @@ impl CustomCommandLineBuilder {
         self.arguments.push(Obj::Int(args.len() as i32));
         self.arguments.push(Obj::string(format_str));
         for a in args {
-            self.arguments.push(Obj::Arg(a));
+            self.arguments.push(Obj::from_arg(a));
         }
         self
     }
@@ -1658,7 +1682,7 @@ impl CustomCommandLineBuilder {
 
     // Java: com/google/devtools/build/lib/analysis/actions/CustomCommandLine.java:1169 CustomCommandLine.Builder.addObjectInternal
     fn add_object_internal(&mut self, value: CommandLineArg) -> &mut Self {
-        self.arguments.push(Obj::Arg(value));
+        self.arguments.push(Obj::from_arg(value));
         self
     }
 
@@ -1690,7 +1714,7 @@ impl CustomCommandLineBuilder {
     // Java: com/google/devtools/build/lib/analysis/actions/CustomCommandLine.java:1198 CustomCommandLine.Builder.addCollectionInternal
     fn add_collection_internal(&mut self, values: Vec<CommandLineArg>) -> &mut Self {
         for v in values {
-            self.arguments.push(Obj::Arg(v));
+            self.arguments.push(Obj::from_arg(v));
         }
         self
     }

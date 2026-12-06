@@ -34,6 +34,7 @@ use crate::package::PackageDeclarations;
 use crate::package::PackageLimits;
 use crate::package::PackageMetadata;
 use crate::package::PackageSettings;
+use crate::package::SortedTargetMap;
 use crate::package::TargetDefinitionContext;
 use crate::package::TargetRecorder;
 use crate::target::InputFile;
@@ -273,7 +274,7 @@ pub struct PackagePiece {
     contains_errors: bool,
     failure_detail: Option<DetailedExitCode>,
     computation_steps: i64,
-    targets: BTreeMap<String, Target>,
+    targets: SortedTargetMap,
     macros_by_name: BTreeMap<String, Arc<MacroInstance>>,
     events: Vec<Event>,
     posts: Vec<Arc<dyn Postable>>,
@@ -327,7 +328,7 @@ impl PackagePiece {
     }
 
     // Java: com/google/devtools/build/lib/packages/Packageoid.java:143 Packageoid.getTargets
-    pub fn get_targets(&self) -> &BTreeMap<String, Target> {
+    pub fn get_targets(&self) -> &SortedTargetMap {
         &self.targets
     }
 
@@ -374,7 +375,7 @@ impl PackagePiece {
                 ),
             )
         } else {
-            let names: Vec<&str> = self.targets.keys().map(String::as_str).collect();
+            let names: Vec<&str> = self.targets.keys().collect();
             let alternate_target_suggestion =
                 Package::get_alternate_target_suggestion(&self.metadata, target_name, &names);
             NoSuchTargetException::with_label(
@@ -683,12 +684,9 @@ impl TargetDefinitionContext {
         self.packageoid_initialized = true;
         let contains_errors = self.contains_errors();
         let failure_detail = self.get_failure_detail();
-        let targets: BTreeMap<String, Target> = self
-            .recorder
-            .get_target_map()
-            .iter()
-            .map(|(name, target)| (name.clone(), target.clone()))
-            .collect();
+        let targets = SortedTargetMap::from_targets(
+            self.recorder.get_target_map().values().cloned().collect(),
+        );
 
         if is_for_build_file {
             // Java: com/google/devtools/build/lib/packages/Package.java:944 Package.AbstractBuilder.packageoidInitializationHook

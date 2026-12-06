@@ -771,10 +771,10 @@ impl<'a> JavaHeaderCompileActionBuilder<'a> {
             classpath_mode = JavaClasspathMode::OFF;
         }
         let action_environment =
-            Arc::new(blaze_analysis::rule::action_environments::to_actions_env(
-                configuration.get_action_environment(),
-            ))
-            .with_additional_fixed_variables(utf8_environment.clone());
+            crate::java::java_compile_action_builder::intern_java_action_environment(
+                &configuration,
+                &utf8_environment,
+            );
         let progress_message = java_header_compile_progress_message(
             &output_jar,
             &self.source_files,
