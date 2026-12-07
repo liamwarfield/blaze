@@ -1,4 +1,6 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+<p align="center">
+  <img src="assets/icon.svg" width="120" height="120" alt="Blaze">
+</p>
 
 # Blaze
 
