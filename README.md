@@ -18,6 +18,42 @@ Blaze is a faithful port of Bazel 9.3.2 rather than a clean-room reimplementatio
 
 For detailed porting progress, parity scores, and remaining gaps, see [docs/porting-status.md](docs/porting-status.md) and [docs/STATUS.md](docs/STATUS.md).
 
+## How Did I Make This?
+
+Like most things these days, the answer is ridiculous amounts of LLM usage! I set
+up a port similar to ts-rust and let it rip. In this case, I had the LLM match
+the following:
+
+- The brotli trees for builds had to be byte-perfect matches.
+- The output build artifacts of Blaze had to be byte-perfect for the
+  projects mentioned above.
+- Claude went file by file through the Bazel repository to port things to Rust.
+- Finally, I did a pass with Gemini Neon to fix some performance issues.
+
+## Known Issues
+
+1. The port is not complete. I'm at about 95% on this port, and I'm waiting for
+   my limits to recover.
+2. Memory consumption on large projects. Due to the nature of how I ported this,
+   the Rust code does not clean up memory where the original Bazel would have the
+   GC clean things up. As a result, projects with more than 400,000 targets use more
+   memory than Bazel.
+
+   ![Peak Memory (RSS) Across Project Sizes: Blaze vs Bazel 9.3.2](assets/bench-memory.png)
+
+## Known Wins!
+
+1. Cold starts. Since Blaze doesn't need to wait for the JVM to spool up, cold
+   starts are significantly faster. This disproportionately benefits smaller projects
+   and places where you aren't running the persistent server.
+
+   ![Cold Start Time: Blaze vs Bazel 9.3.2](assets/bench-cold-start.png)
+
+2. Below 400k targets, Blaze runs things significantly faster and with less memory
+   than Bazel.
+
+   ![Cold Analysis Elapsed Time Across Project Sizes: Blaze vs Bazel 9.3.2](assets/bench-elapsed.png)
+
 ## Building from Source
 
 Blaze currently targets **Linux x86-64** and requires:
@@ -61,4 +97,4 @@ A: Currently there are still a few outstanding unimplemented features in the cod
 
 **Q: What's the ultimate goal here?**
 
-A: I'd like to have something that's fully feature-complete with Bazel, and I'd also like to make a sister project called `blaze-light` where most of the features in a full Bazel build are thrown out to make a smaller, meaner, lighter-weight version of this. I don't think I'll maintain this, but if it does become popular I'll maintain it.
+A: I'd like to have something that's fully feature-complete with Bazel, and I'd also like to make a sister project called `blaze-light` where most of the features in a full Bazel build are thrown out to make a smaller, meaner, lighter-weight version of this. I don't think I'll maintain this, but if it does become popular, I'll maintain it.
