@@ -1,7 +1,3 @@
-<p align="center">
-  <img src="assets/icon.svg" width="120" height="120" alt="Blaze">
-</p>
-
 # Blaze
 
 Blaze is a Rust port of the [Bazel](https://github.com/bazelbuild/bazel) build system for Linux x86-64, aiming for feature completeness with **Bazel 9.3.2**.
@@ -23,25 +19,18 @@ For detailed porting progress, parity scores, and remaining gaps, see [docs/port
 ## How Did I Make This?
 
 Like most things these days, the answer is ridiculous amounts of LLM usage! I set
-up a port similar to ts-rust and let it rip. In this case, I had the LLM match
-the following:
+up a port similar to [ts-rust](https://github.com/pingdotgg/ts-rust) and let it
+rip. In this case, I had the LLM match the following:
 
-- The brotli trees for builds had to be byte-perfect matches.
-- The output build artifacts of Blaze had to be byte-perfect for the
-  projects mentioned above.
+- The build graphs (`query`, `cquery`, `aquery`), lockfiles, and execution logs
+  had to be byte-perfect matches against Bazel 9.3.2.
+- The output build artifacts of Blaze had to be byte-perfect for real-world
+  projects: [brotli](https://github.com/google/brotli),
+  [re2](https://github.com/google/re2), and
+  [workerd](https://github.com/cloudflare/workerd) (~44k targets across C++,
+  Rust, and V8).
 - Claude went file by file through the Bazel repository to port things to Rust.
 - Finally, I did a pass with Gemini Neon to fix some performance issues.
-
-## Known Issues
-
-1. The port is not complete. I'm at about 95% on this port, and I'm waiting for
-   my limits to recover.
-2. Memory consumption on large projects. Due to the nature of how I ported this,
-   the Rust code does not clean up memory where the original Bazel would have the
-   GC clean things up. As a result, projects with more than 400,000 targets use more
-   memory than Bazel.
-
-   ![Peak Memory (RSS) Across Project Sizes: Blaze vs Bazel 9.3.2](assets/bench-memory.png)
 
 ## Known Wins!
 
@@ -56,6 +45,18 @@ the following:
 
    ![Cold Analysis Elapsed Time Across Project Sizes: Blaze vs Bazel 9.3.2](assets/bench-elapsed.png)
 
+## Known Issues
+
+1. The port is not complete. I'm at about 95% on this port, and I'm waiting for
+   my limits to recover.
+2. Memory consumption on very large projects. Blaze currently keeps the full
+   build graph and per-target Starlark heaps resident with 64-bit pointers,
+   whereas Bazel's JVM uses 4-byte Compressed Oops and actively evicts temporary
+   Skyframe state under memory pressure. As a result, projects with more than
+   ~400,000 targets use more memory than Bazel.
+
+   ![Peak Memory (RSS) Across Project Sizes: Blaze vs Bazel 9.3.2](assets/bench-memory.png)
+
 ## Building from Source
 
 Blaze currently targets **Linux x86-64** and requires:
@@ -65,16 +66,16 @@ Blaze currently targets **Linux x86-64** and requires:
 - An extracted **Bazel 9.3.2 install base** at build time, which gets embedded into the `blaze` binary (set `BLAZE_ORACLE_INSTALL_BASE` or run Bazel 9.3.2 once so it exists under `~/.cache/blaze/oracle-out/ur/install/`; see [`crates/blaze/build.rs`](crates/blaze/build.rs))
 
 ```sh
-cargo build -p blaze
+cargo build --release -p blaze
 # or, using the repo's CPU/memory-capped wrapper:
-scripts/cargo-capped build -p blaze
+scripts/cargo-capped build --release -p blaze
 ```
 
-This produces `target/debug/blaze` (add `--release` for a release build). You can invoke it inside a Bazel workspace just like `bazel`:
+This produces `target/release/blaze` (omit `--release` for a faster-compiling debug build). You can invoke it inside a Bazel workspace just like `bazel`:
 
 ```sh
-target/debug/blaze version
-cd /path/to/your/workspace && /path/to/blaze/target/debug/blaze build //...
+target/release/blaze version
+cd /path/to/your/workspace && /path/to/blaze/target/release/blaze build //...
 ```
 
 ## Project Layout
@@ -100,3 +101,7 @@ A: Currently there are still a few outstanding unimplemented features in the cod
 **Q: What's the ultimate goal here?**
 
 A: I'd like to have something that's fully feature-complete with Bazel, and I'd also like to make a sister project called `blaze-light` where most of the features in a full Bazel build are thrown out to make a smaller, meaner, lighter-weight version of this. I don't think I'll maintain this, but if it does become popular, I'll maintain it.
+
+## License
+
+Blaze is licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE) for upstream attribution to [Bazel](https://github.com/bazelbuild/bazel) and [starlark-rust](https://github.com/facebook/starlark-rust).

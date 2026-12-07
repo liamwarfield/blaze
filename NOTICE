@@ -1,0 +1,13 @@
+Blaze
+Copyright 2026 Liam Warfield
+
+This product is a Rust port derived from Bazel 9.3.2
+(https://github.com/bazelbuild/bazel), copyright The Bazel Authors,
+licensed under the Apache License, Version 2.0. Files under crates/
+contain substantial modifications and Rust translations of Bazel's
+Java source, and build artifacts embed Bazel's install base.
+
+This product includes a vendored and patched copy of starlark-rust
+(https://github.com/facebook/starlark-rust), copyright Meta Platforms, Inc.
+and affiliates, licensed under the Apache License, Version 2.0
+(see third_party/starlark-rust/PATCHES.md for modifications).
