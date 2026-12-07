@@ -1,4 +1,49 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#e11d48"/>
-  <text x="32" y="32" dy="0.35em" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="32" font-weight="600" fill="#ffffff">B</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 212 212" fill="none">
+  <defs>
+    <clipPath id="clip">
+      <rect width="212" height="212"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#clip)">
+    <!-- Taller open-base candle body (top at y=114, flush open bottom at y=212) -->
+    <g transform="translate(9.19, -34.18)">
+      <path fill="#fce5cd" stroke="#000000" stroke-width="1" stroke-linejoin="round" d="m60.3832 160.20473c0 -6.7057037 5.436043 -12.141739 12.141731 -12.141739l48.566933 0c6.7056885 0 12.141731 5.436035 12.141731 12.141739l0 124.88188c0 6.7056885 -5.436043 12.141724 -12.141731 12.141724l-48.566933 0c-6.7056885 0 -12.141731 -5.436035 -12.141731 -12.141724z"/>
+    </g>
+
+    <!-- Lively flame scaled proportionally above the taller candle -->
+    <g transform="translate(106, 113.5) scale(0.84) translate(-106, -133.5)">
+      <path d="M106 134 C105.5 130 106.8 127 107.2 124" stroke="#2c1d11" stroke-width="2.6" stroke-linecap="round"/>
+      <path fill="#cc0000" d="
+        M 106 133.5
+        C 88 133.5, 67 123, 66.5 101
+        C 66 84, 76 69, 80.5 55
+        C 83 47, 81.5 40, 84 36
+        C 86.5 42, 89 47, 92 49
+        C 94 35, 102 18, 113 8.5
+        C 111 22, 117 34, 125 46
+        C 132 56.5, 134 65, 131.5 74
+        C 136 69, 139.5 63, 141.5 57
+        C 145.5 69, 147.5 85, 145 101
+        C 142 121, 124 133.5, 106 133.5
+        Z"/>
+      <path fill="#e69138" d="
+        M 106 133.5
+        C 93.5 133.5, 79 125.5, 79 108.5
+        C 79 94, 87.5 81, 90.5 68
+        C 92 61.5, 91.5 57, 93.5 54
+        C 95.5 58.5, 97.5 62, 99.5 63.5
+        C 101.5 52, 106.5 41, 113.5 34.5
+        C 113 46, 119 56, 125 67.5
+        C 132 81, 134 95, 132 108.5
+        C 129.5 124.5, 118.5 133.5, 106 133.5
+        Z"/>
+      <path fill="#ffe599" d="
+        M 106 133.5
+        C 97 133.5, 88.5 127.5, 89 115.5
+        C 89.5 103, 97 86, 107.5 68.5
+        C 113 80, 121.5 96, 122.5 113.5
+        C 123.5 126.5, 115 133.5, 106 133.5
+        Z"/>
+    </g>
+  </g>
 </svg>
