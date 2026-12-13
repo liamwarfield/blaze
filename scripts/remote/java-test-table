@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""Usage: scripts/remote/java-test-table [--out FILE] PKGDIR...
+       scripts/remote/java-test-table help
+
+For every Java test class (a .java file with at least one @Test method) under each PKGDIR (a
+directory relative to src/test/java/com/google/devtools/build/lib/ of the pinned Bazel source,
+for example `analysis`), finds the Rust files of this repository that port it and counts test
+methods on both sides. Read-only.
+
+Java side: the number of `@Test` annotations in the file (inherited tests of abstract bases are
+not added to subclasses; parameterized runners count once per method).
+
+Rust side: a Rust file ports the class when it contains a `// Java:` marker naming
+`<Class>.java` under src/test/java (any line), or a `Port of` doc line naming it. The Rust count
+is the number of distinct `<Class>.<method>` names in `// Java:` markers that name a Java test
+method of the class, split into those directly above a `#[test]` with `#[ignore` (ignored) and
+the others. Pointer lines (a marker for a test ported in another file) count where they are.
+
+Output: a Markdown table (stdout, or FILE with --out), sorted by package then class, then the
+classes without a port sorted by Java test count, largest first.
+"""
+import os
+import re
+import sys
+
+SRC = os.path.expanduser("~/.cache/blaze/src/bazel-9.3.2/src/test/java/com/google/devtools/build/lib")
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def java_classes(pkgdirs):
+    out = []
+    for pkg in pkgdirs:
+        root = os.path.join(SRC, pkg)
+        for dirpath, _, files in os.walk(root):
+            for f in sorted(files):
+                if not f.endswith(".java"):
+                    continue
+                path = os.path.join(dirpath, f)
+                text = open(path, encoding="utf-8", errors="replace").read()
+                methods = re.findall(r"@Test\b[^\n]*\n(?:\s*@[^\n]*\n)*\s*public\s+void\s+(\w+)\s*\(", text)
+                n = len(re.findall(r"^\s*@Test\b", text, re.M))
+                if n == 0:
+                    continue
+                rel = os.path.relpath(path, os.path.join(SRC, "..", "..", "..", "..", ".."))
+                out.append((os.path.relpath(dirpath, SRC), f[:-5], rel, n, set(methods)))
+    return out
+
+
+def rust_files():
+    for base in ("crates",):
+        for dirpath, dirs, files in os.walk(os.path.join(REPO, base)):
+            if "/target" in dirpath:
+                continue
+            for f in files:
+                if f.endswith(".rs"):
+                    yield os.path.join(dirpath, f)
+
+
+def main():
+    args = sys.argv[1:]
+    if not args or args[0] in ("help", "-h", "--help"):
+        print(__doc__.strip())
+        return 0
+    out_path = None
+    if args[0] == "--out":
+        out_path = args[1]
+        args = args[2:]
+    classes = java_classes(args)
+    by_name = {}
+    for c in classes:
+        by_name.setdefault(c[1], []).append(c)
+    ports = {c[2]: {} for c in classes}  # java rel path -> {rust file: [run, ignored]}
+    rust_methods = {c[2]: {} for c in classes}
+    texts = {}
+    for path in rust_files():
+        try:
+            text = open(path, encoding="utf-8", errors="replace").read()
+        except OSError:
+            continue
+        if "src/test/java" not in text and "Port of" not in text:
+            continue
+        texts[path] = text
+    for path, text in texts.items():
+        lines = text.split("\n")
+        rel = os.path.relpath(path, REPO)
+        for name, cs in by_name.items():
+            if name + ".java" not in text:
+                continue
+            for (_, cls, jrel, _, methods) in cs:
+                tail = jrel.split("src/test/java/", 1)[-1]
+                named = (tail in text) or re.search(r"Port of[^\n]*\b%s\.java" % re.escape(cls), text)
+                if not named:
+                    continue
+                seen = {}
+                for i, line in enumerate(lines):
+                    m = re.search(r"//\s*Java:\s*\S*%s:\d+\s+%s\.(\w+)" % (re.escape(tail), re.escape(cls)), line)
+                    if not m or m.group(1) not in methods:
+                        continue
+                    ignored = False
+                    for j in range(i + 1, min(i + 6, len(lines))):
+                        s = lines[j].strip()
+                        if s.startswith("#[ignore"):
+                            ignored = True
+                        if s.startswith("fn ") or s.startswith("async fn "):
+                            break
+                    seen[m.group(1)] = seen.get(m.group(1), False) or ignored
+                if seen or named:
+                    ports[jrel][rel] = seen
+                    for k, v in seen.items():
+                        rust_methods[jrel][k] = rust_methods[jrel].get(k, True) and v
+    rows = []
+    for (pkg, cls, jrel, n, methods) in sorted(classes):
+        files = ports[jrel]
+        rm = rust_methods[jrel]
+        ign = sum(1 for v in rm.values() if v)
+        rows.append((pkg, cls, n, len(rm), ign, sorted(files)))
+    o = []
+    o.append("| package | Java class | Java tests | Rust tests (marked) | of which ignored | Rust files |")
+    o.append("|---|---|---:|---:|---:|---|")
+    for pkg, cls, n, r, ign, files in rows:
+        o.append("| %s | %s | %d | %d | %d | %s |" % (pkg, cls, n, r, ign, "<br>".join(files) if files else "none"))
+    o.append("")
+    o.append("## Classes without a port, largest first")
+    o.append("")
+    o.append("| package | Java class | Java tests |")
+    o.append("|---|---|---:|")
+    for pkg, cls, n, r, ign, files in sorted([x for x in rows if not x[5]], key=lambda x: (-x[2], x[0], x[1])):
+        o.append("| %s | %s | %d |" % (pkg, cls, n))
+    tot_j = sum(x[2] for x in rows)
+    tot_r = sum(x[3] for x in rows)
+    o.append("")
+    o.append("Totals: %d classes, %d Java tests; %d classes with a Rust file, %d Rust-marked tests (%d ignored); %d classes without a port." % (
+        len(rows), tot_j, sum(1 for x in rows if x[5]), tot_r, sum(x[4] for x in rows), sum(1 for x in rows if not x[5])))
+    text = "\n".join(o) + "\n"
+    if out_path:
+        tmp = out_path + ".tmp"
+        open(tmp, "w").write(text)
+        os.replace(tmp, out_path)
+    else:
+        sys.stdout.write(text)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
