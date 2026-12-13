@@ -3854,3 +3854,36 @@ Each entry: date, decision, why, who decided.
   the analysis thread's two parts, the server thread's hook, `incremental.rs:2266`;
   `NetUtil` is ported once in `blaze_util` (it is in two crates with two caches today);
   `UnixDigestHashAttributeNameTest.testFoo` lives in `blaze_exec`'s tests. Root.
+
+- **2026-12-13 01:09, checkpoint 57f holds one failing engine unit test; an engine defect found and fixed.**
+  The snapshot of 57f was taken while the engine owner's step was half in: the commit has
+  the first version of `existing_entry_read_adds_no_dependency` (blaze_skyframe
+  `tests/engine_test.rs`), which fails in its own setup (it marks a hermetic key changed);
+  the repaired test is in the tree after the commit. The upstream-test suite does not run
+  crate unit tests, so the suite on 57f is not affected; a unit run of blaze_skyframe at
+  `2a0b980d` shows 1 failure, and it is this test. The step itself (in 57f): the edge-free
+  read `get_existing_entry_at_currently_evaluating_version` with `ExistingEntry::to_value`
+  (AbstractInMemoryMemoizingEvaluator.java:288, AbstractInMemoryNodeEntry.java:137-156),
+  for exec-6's `lookupInput`; and the second S4 of the 57d engine report turned out to be a
+  defect: a cycle detector's commit of a node owned by an unstarted claim left
+  `claimed_not_started` set, so a later claim was not counted and the node could be handed
+  to a second thread; `publish_locked` now clears it, with a test that fails before
+  (`publication_of_a_commit_ends_an_unstarted_claim`). Owner's focused run after the
+  repair: blaze_skyframe lib 566 passed, 0 failed, 118 ignored; 20 of 20 under
+  `taskset -c 0,1`. For about two minutes (until 01:07:59) the tree held the unfixed graph
+  file while the owner recorded the before-run. Root.
+
+- **2026-12-13 01:10, rest re-check 4 at 57f: PASS, bound to `2a0b980d`.** Environment N-5 is judged
+  repaired in both forms, by reading (the guard ran for the whole review, so no probe):
+  `split` interns through `blaze_actions::ActionEnvironment::create` and the configuration
+  holds the result from its creation, for every kind of configuration; every maker of an
+  action-layer environment from a configuration goes through the held instance; series D
+  and E carry the keys of `n5/out/oracle.keys`. **New, S1, open, not blocking, older than
+  the repair (environment N-7):** `ctx.configuration.default_shell_env` and `test_env`
+  iterate the sorted copy, where Java returns the interned instance's map
+  (BuildConfigurationValue.java:556-557, :710-711), which has a rule's order when the
+  rule's equal environment was in the table first (kept server, a transition setting
+  `action_env`); not probed. It goes to the config thread with the oracle probe first, once
+  the suite has ended. S4: a stale module comment at `action_environment.rs:3`; the
+  `keys.rs` doc comment still open. Report
+  `docs/reviews/2026-12-13-performance-rest-recheck4.md`. Root.
