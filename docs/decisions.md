@@ -4128,3 +4128,45 @@ Each entry: date, decision, why, who decided.
   again: several messages to the threads between 05:20 and 05:45 carried times marked "by
   date" that were not read from the clock and ran up to nine minutes ahead; this file's
   times are read from `date`. Root.
+- 2026-12-13, 06:30. **The engine series is half in; the audit of ignored tests is a STOP;
+  a fault in `scripts/try-swap-test`; a deadlock in the lease extension.** No checkpoint
+  since 57h (`040f6142`); the tree holds what landed after 05:15 and steps 1 to 3 of the
+  engine wiring (05:58, 06:17, 06:22 by the owner's report). Step 4 was tried twice
+  (06:23, 06:24) and is out of the tree since 06:27:44. Three cross-crate steps met in the
+  tree between 06:22 and 06:27 (the analysis thread's S1 repair, the execution thread's S1
+  repair, the engine owner's step 4) and judged each other's half-state: the fault was
+  root's, which had named no order. Order now, each at root's word: the analysis thread's
+  S1, the execution thread's S1, step 4, the server thread's `rso`, then the rest.
+  `scripts/try-swap-test` ended without restoring when the check was clean and the test
+  build then failed (a `grep` with no match under `set -e -o pipefail`); found by the
+  analysis thread, repaired by root at 06:25 (syntax-checked, not yet exercised by a failing
+  step); both threads that hit it put their own backups back by full path. The audit of
+  ignored tests (`docs/reviews/2026-12-13-ignored-tests-audit.md`, commit `67992709`): STOP
+  at `f9ba85c4`; 917 ignored tests: 187 not applicable, 23 ignored in Java, 498 blocked
+  (124 on production code, of which 106 on the evaluator's restart model; 374 on test
+  fixtures, 83 of them the protobuf test protos), 185 stale (the blocker named in the
+  reason exists), 7 stated gaps, 17 moved or manual. Its blocking findings and root's
+  answers: F-1 (the failure detail of a target pattern error) was repaired in the tree
+  after 57h by the query thread, to be re-checked at the next checkpoint; F-2
+  (`StarlarkProvider.optimizeField`) is not a row: Java's own comment (:547-560) names a
+  user-visible effect (an empty depset stored in a schemaful provider loses its element
+  type), so the observable part is ported by the server thread; F-3
+  (`BuildEventServiceUploadCompleteEvent`) is ported by the sweep thread (a post Java
+  makes; a struct and a line). Rulings on the audit: a stale ignore reason is an S2 and its
+  owner ports the test (queues sent to the query, server, config and execution threads);
+  the engine items stay open under the restart-model port and are not "not applicable",
+  including two the audit found unmarked (`getParallelEvaluationExecutor`, parallel
+  interruptible invalidation). The same auditor role re-checks at the checkpoint that
+  carries the repairs. The lease-extension hang is a deadlock in Blaze's own scheduler
+  (`blaze_remote` `ScheduledExecutor::shutdown_now` joins while holding the mutex the
+  running extension's reschedule waits for; 5 hangs in 60 runs, five stack dumps): an S1
+  in the product, the remote thread repairs it; the execution thread's equality changes
+  are cleared. A new S1 row for the server thread: a computed default made in a BUILD
+  thread (a lambda in the attrs of a legacy macro's `analysis_test`) is called by Java
+  while the thread runs (AttributeProvider.java:425, Attribute.java:1474); until ported it
+  is a loud `unported!` and one BLAZE GAP ignore. Accepted from owners' focused runs, not
+  verified by root: the sweep thread's Gson `getAsString` port (172 of 174 recorded lines)
+  and `Long.parseUnsignedLong`, the remote thread's counted uploaders, the server thread's
+  bzlmod key printers. Unported sites in the tree at 06:17: 70 `unported!(` (87 at 57h).
+  `target/` cleaned at 06:24 (99 to 137 GB free). Root's slip, a fourth time: two messages
+  at 06:23 said "06:24 by `date`" without a read. Root.
