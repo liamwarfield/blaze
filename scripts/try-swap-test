@@ -11,9 +11,10 @@
 #   the tree lock and before anything is swapped: for a staged copy that must be made from the
 #   tree as it is at that moment (a `mod` line added to a file other steps also add to). If it
 #   fails, the step ends with exit 2 and nothing is swapped.
-#   Exits 1 when the check or the tests fail.
+#   Exits 1 when the check or the tests fail, 3 when scripts/try-swap refused a stale staged
+#   copy (nothing swapped: make the staged copy again from the tree and retry).
 set -euo pipefail
-if [[ "${1:-}" == "help" || "${1:-}" == "--help" || $# -lt 4 ]]; then sed -n '2,14p' "$0"; exit 0; fi
+if [[ "${1:-}" == "help" || "${1:-}" == "--help" || $# -lt 4 ]]; then sed -n '2,15p' "$0"; exit 0; fi
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 swap_args=(); pairs=(); test_args=(); prepare=""
 while [[ $# -gt 0 ]]; do
@@ -25,7 +26,7 @@ while [[ $# -gt 0 ]]; do
     *) echo "try-swap-test: bad argument: $1" >&2; exit 2 ;;
   esac
 done
-[[ ${#pairs[@]} -gt 0 && ${#test_args[@]} -gt 0 ]] || { sed -n '2,14p' "$0"; exit 2; }
+[[ ${#pairs[@]} -gt 0 && ${#test_args[@]} -gt 0 ]] || { sed -n '2,15p' "$0"; exit 2; }
 cd "$root"
 # One tree-wide lock around every step, taken before the Cargo slot (always in that order, so
 # no step holds a slot while it waits for the tree). A step is wide when its targets lie in
@@ -125,8 +126,12 @@ done
 } > "$journal.tmp"
 mv -- "$journal.tmp" "$journal"
 drop_backups() { for pb in "${backups[@]}"; do rm -f -- "${pb#*=}"; done; rm -f -- "$journal"; }
-if ! "$root/scripts/try-swap" "${swap_args[@]}"; then
+swap_rc=0
+"$root/scripts/try-swap" "${swap_args[@]}" || swap_rc=$?
+if [[ $swap_rc -ne 0 ]]; then
   drop_backups
+  # 3: scripts/try-swap refused a stale staged copy (nothing was swapped; regenerate and retry).
+  [[ $swap_rc -eq 3 ]] && exit 3
   exit 1
 fi
 restore() {
