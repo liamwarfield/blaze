@@ -2589,3 +2589,22 @@ Each entry: date, decision, why, who decided.
   clears nothing that carries identity (not the `NestedSet`-to-depset memo); its log line
   stays its own; `populateStats` reports what Java reports in a run without a GC event.
   The user may reverse any part of this. Root.
+- 2026-12-12, 17:10. **Review of the performance commits in the engine: STOP** at `aad6e198`
+  (`docs/reviews/2026-12-12-performance-engine.md`; read-only, high effort). Blocking:
+  S1-1, `eval_batch` (`evaluator.rs:4747-4842`, from `d52c52e1`): a pooled helper locks
+  the parent's stack-allocated mutex and notifies after it has dropped the pending count
+  to 0, so a parent that reads 0 can leave the frame first and the helper writes into dead
+  stack (hang, crash or corruption; established by reading, frequency unknown). Assigned
+  to the engine owner before everything else. No S2, no S3; nine S4 (markers, stale
+  comments, a dropped pool-thread panic, idle pool threads outside the cap, a shard lock
+  held across a caller's closure) to the same owner. Found equal to Java: grouped deps
+  before and after `compress()`, reverse-dep storage, node state without the retained
+  snapshot, boxed state and `ValueWithMetadata`, canonical keys and the graph map, the
+  wait-graph index, the pool's lifetime and the thread cap, the `ConcurrentSet` fast path,
+  the thin `SkyKey`. No engine test weakened; none added for the new mechanisms. Outside
+  the verdict: O-1 (provisional, already at the base), a node rewound and re-claimed
+  between commit and publish, to the engine owner's response. Root.
+- 2026-12-12, 17:10. Configuration thread: the progress-line finding is fixed
+  (`done_read_package` as a guard created at Java's `committed = true`, firing when
+  `loadPackage` leaves, `PackageFunction.java:1253-1259`); cases `cdefault` and `cdefaultk`
+  equal to the oracle's logs line for line; package tests 74 passed (focused). Root.
