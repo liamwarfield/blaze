@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Usage: scripts/remote/swap-in-if-compiles <crate> <staged file> <target file>
+#        scripts/remote/swap-in-if-compiles help
+#   Warms the build on the current tree, then puts the staged copy in place of the target, runs
+#   `scripts/cargo-capped check -p <crate> --tests`, and puts the target back at once if the check
+#   reports an error (warnings do not count: root's ruling of 2026-12-12 for blaze_sky_top, where
+#   other threads' warnings stand). On success the staged copy is deleted. Prints the errors.
+#   Exits 1 on failure. The tree differs from its last compiling state only during that check.
+set -euo pipefail
+if [[ $# -ne 3 || "$1" == "help" ]]; then
+  sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
+  [[ "${1:-}" == "help" ]] && exit 0
+  exit 2
+fi
+crate="$1"; staged="$2"; target="$3"
+# Warm the build on the current tree first (this waits for a Cargo slot and for Cargo's
+# target-dir lock), so that the check with the staged copy in place is short.
+scripts/cargo-capped check -p "$crate" --tests > /dev/null 2>&1 || true
+backup="$(mktemp "${staged}.orig.XXXXXX")"
+cp "$target" "$backup"
+cp "$staged" "$target"
+log="$(mktemp "${staged}.log.XXXXXX")"
+if scripts/cargo-capped check -p "$crate" --tests > "$log" 2>&1 && ! grep -q '^error' "$log"; then
+  rm -f "$staged" "$backup" "$log"
+  echo "swap-in-if-compiles: moved in"
+else
+  cp "$backup" "$target"
+  rm -f "$backup"
+  grep -E '^error' -A12 "$log" | head -120 || true
+  rm -f "$log"
+  echo "swap-in-if-compiles: check failed; target restored (staged copy kept)"
+  exit 1
+fi

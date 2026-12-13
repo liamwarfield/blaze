@@ -1,0 +1,44 @@
+#!/usr/bin/env python3
+"""Replaces ignored placeholder tests of a Rust test file with written bodies.
+
+usage: scripts/remote/apply-test-batch <test file> <batch file> [<helpers file>]
+       scripts/remote/apply-test-batch help
+
+The batch file holds blocks that start with a line `//@@ <rust test name>`, followed by the
+test (its `#[test]` attribute and function). Each block replaces, in the test file, the
+placeholder of that name: `#[test]`, an `#[ignore = "..."]` line and `fn <name>() {}` (the
+`// Java:` marker line above it stays). The helpers file, if given, is inserted before the line
+`// The cases of ` that opens the placeholders. The file is written through a temporary file;
+the script fails without writing if a placeholder is missing or found twice.
+"""
+import os
+import re
+import sys
+
+def main():
+    if len(sys.argv) < 3 or sys.argv[1] == "help":
+        print(__doc__)
+        sys.exit(0 if len(sys.argv) > 1 and sys.argv[1] == "help" else 2)
+    path, batch = sys.argv[1], sys.argv[2]
+    s = open(path).read()
+    blocks = re.split(r"^//@@ (\w+)\n", open(batch).read(), flags=re.M)[1:]
+    for name, body in zip(blocks[0::2], blocks[1::2]):
+        pat = re.compile(r"#\[test\]\n#\[ignore = \"[^\n]*\"\]\nfn " + re.escape(name) + r"\(\) \{\}\n")
+        found = pat.findall(s)
+        if len(found) != 1:
+            sys.exit(f"{name}: {len(found)} placeholders")
+        s = pat.sub(lambda m: body.rstrip("\n") + "\n", s)
+    if len(sys.argv) > 3:
+        helpers = open(sys.argv[3]).read()
+        marker = "// The cases of "
+        if s.count(marker) != 1:
+            sys.exit("the placeholders' opening comment is missing")
+        s = s.replace(marker, helpers.strip("\n") + "\n\n" + marker)
+    tmp = path + ".new"
+    open(tmp, "w").write(s)
+    if os.path.getsize(tmp) == 0:
+        sys.exit("empty result")
+    os.rename(tmp, path)
+    print(f"{len(blocks) // 2} tests written")
+
+main()

@@ -82,7 +82,7 @@ by adding.
 | 0071 | applied | the locals of every call-stack entry for a debugger (`Evaluator::locals_of_call_stack_frames`; native entries have none and own no frame) |
 | 0072 | applied | a debugger statement in the module of the innermost Starlark function (`Evaluator::eval_statements_in_module`, Java `Starlark.execFile`): no locals, assignments are that module's globals |
 | 0073 | applied | a frame's locals for a debugger as Java's `getLocals`: comprehension variables only in their comprehension's scope, no free variables, a shadowing comprehension variable at the shadowed place; the module top level's locals (`Evaluator::locals_of_module_top_level`) |
-| 0074 | applied | Java's computation steps (`StarlarkThread.steps`): `Evaluator::enable_computation_steps` compiles one step per statement executed and per expression evaluated; `executed_steps`, `increment_executed_steps`, `set_max_execution_steps`, `max_execution_steps`; "Starlark computation cancelled: too many steps" |
+| 0074 | applied | Java's computation steps (`StarlarkThread.steps`): `Evaluator::enable_computation_steps` compiles one step per statement executed and per expression evaluated; `executed_steps`, `increment_executed_steps`, `set_max_execution_steps`, `max_execution_steps`; "Starlark computation cancelled: too many steps", located at Java's enclosing handler or the frame's location |
 | 0075 | applied | `x in list` and `x in tuple` compare `x.equals(elem)`, the left operand first (Java `MutableStarlarkList.contains`, `RegularTuple.contains`); visible with patch 0069's asymmetric equality |
 | 0080 | applied | `x[a, b]` is `x[(a, b)]` (Java `parseExpr` for a subscript key): index, assignment, augmented assignment, any number of elements, a slice's start; type expressions keep `dict[K, V]` |
 | 0081 | applied | a function's `isGlobal` (`DefModule::is_global`) and every callable's `getLocation` (`DefModule::callable_location`: a `def`'s or `lambda`'s declaration, a native's own location) |
@@ -1455,6 +1455,28 @@ before them.)
   (`u64::MAX`: no limit).
 - Test: `patch_0074_computation_steps` (step counts of five BUILD files from the oracle,
   `--max_computation_steps=1`).
+- Amendment (review re-check 56, the query thread's `cqstar` case): the location of "too many
+  steps". Java's error has no location of its own; it takes the innermost handler whose `try`
+  covers the step (`execAssignment` sets the operator, Eval.java:125, also for `n` in `n += 1`;
+  `execFor` the `for`'s start, :155), else the frame's location (`fr.loc`: the `(` of its last
+  call, else its function's location, StarlarkThread.java:295). The counts were equal; the
+  location was each step instruction's own expression (`n += 1` reported at the `1`, where Java
+  reports the `+=`). Fix:
+  - `ExprCompiled::Steps(n, handler, e)` and `StmtCompiled::Steps(n, handler)` carry the handler
+    span the compiler tracks for patch 0061 (`Compiler::java_handler`); `InstrSteps` takes
+    `(u32, Option<FrozenFileSpan>)` and puts its error there (`eval/compiler/expr.rs`,
+    `eval/compiler/stmt.rs`, `eval/bc/compiler/{expr,stmt,call}.rs`, `eval/bc/instr_impl.rs`,
+    `eval/bc/instr_arg.rs` `BcInstrArg for FrozenFileSpan`, `eval/runtime/visit_span.rs`).
+  - The batch of `name op= e` is split: the statement's step under the enclosing handler, the
+    name's step under the operator; an assignment's target is compiled under the assignment's
+    handler (Java's `assign` runs in the same `try`).
+  - With no handler, the error stands where the running frame stands
+    (`java_call::running_frame_location`: patch 0083's `java_frame_call`, patch 0091's statement,
+    the `def`'s name, the file's start).
+  - Rows: the oracle, `cquery --output=starlark` (limit 500,000) of ten `format` functions,
+    `~/.cache/blaze/work/debugger-fix/steps74/run.sh` (assignments, augmented assignments to a
+    name and an index, `for`, `if`, comprehensions, calls, a helper called from a loop, tuple
+    swap, conditional expression). Test: `patch_0074_step_limit_locations`.
 
 ## 0080 — a subscript's key is a tuple expression
 
@@ -1919,3 +1941,23 @@ of Bazel's Starlark environments, so no BUILD or `.bzl` file can call it.
   x11, f09 (flag on).
 - Tests: `patch_0096_host_argument_processors`, `patch_0096_materializer_argument_types`, the R1-4
   row in `patch_0094_parameter_disabled_by_a_flag`.
+- Amendment (review re-check 56, R1-1d): after the argument replay of a `Builtin` processor
+  finds nothing, `java_processor_on_error` applies Java's `call` check (BuiltinFunction.java:419):
+  a surplus positional argument fails as a call error at the call's `(` ("got unexpected
+  positional argument", or "accepts no more than N positional argument(s) but got M").
+  `java_positional_index` also reads a `Builtin` processor's parameters, so a positional
+  parameter's error stands at the `*args` argument that supplied it. Rows: the oracle,
+  `~/.cache/blaze/work/debugger-fix/r56/oracle.txt` (c1, c3, c5). Test:
+  `patch_0096_declared_provider_positionals`.
+- Amendment (2026-12-12, S1 in the tree): the replay of a builtin's own error made the table's
+  type test (`java_param_accepts`, patch 0062) decide calls it had not decided before, and two
+  faults of that test then rejected valid input (`glob(range(3))`: "want 'sequence'";
+  `proto.encode_text(struct(...))`: "want 'structure or NativeInfo'"). `values/unpack.rs`:
+  `sequence` also accepts a `range` (Java's `RangeList implements Sequence`, RangeList.java:54);
+  an embedder interface (`Info`, `NativeInfo`, `Provider`, `structure`) that no registered
+  matcher decides gives no answer instead of a comparison with the type name, so no type error
+  is made up for it. Rows: the oracle, `~/.cache/blaze/work/debugger-fix/s1-1212/run.sh` (both
+  calls fail on their elements, not on the parameter). Tests:
+  `patch_0096_type_table_accepts_what_java_accepts`; blaze_sky_loading
+  `glob_of_a_range_fails_on_its_elements`, `proto_encode_text_invalid_elements`,
+  `test_text_message_invalid_structure`.
