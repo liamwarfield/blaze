@@ -3153,3 +3153,10 @@ Each entry: date, decision, why, who decided.
   **Sweep thread:** two exit probes (an action that ignores SIGTERM; one that starts a child
   in its own session), client interrupted: both sides exit 8 and leave no process.
   `StoredEventHandler::forwarding_to` for BuildViewTestCase.java:826-835. Root.
+- 2026-12-12, 21:01. **The ruling "MapVariables in insertion order" (20:48) is void.** The patch
+  owner withdrew its finding and root read the lines: Java's constructor fills `keyToIndex`
+  from `ImmutableList.sortedCopyOf(variablesMap.keySet())` (CcToolchainVariables.java:939), so
+  `getVariableKeys` and `addVariablesToMap` go in name order in Java too, and Blaze's sorted
+  names are the port. `intern_var_key_schema` is the port of `MapVariables.keyInterner`
+  (:918); it is strong with a cap where Java's is weak, which cannot be seen because equality
+  falls back from identity to content. Root.
