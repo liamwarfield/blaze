@@ -3052,3 +3052,18 @@ Each entry: date, decision, why, who decided.
   against the oracle, one server a side): `test //dvtest:t` gives the oracle's 14
   mnemonics in the oracle's order with equal created and executed counts; `build //:g`
   equal (2 entries); the build tool logs and the test summary still equal. Root.
+- 2026-12-12, 20:40. Patch owner, on `9fc46f3d` plus the working tree, focused runs:
+  `check -p blaze_exec -p blaze_actions --all-targets` clean; `action_cache_checker_test`
+  42 passed, 0 failed, 0 ignored; `exec_standalone_test_strategy_test` 18/0/1;
+  `resource_manager_test` 32/0/2 (the two ignored need workers);
+  `test_xml_output_parser_test` 145/0/0, its review file 112/0/0, round 3 84/0/1.
+  **Sites by its grep: `blaze_exec` 1** (`action_template.rs:165`, waiting on the execution
+  thread's key factory); `blaze_actions`, `blaze_shell`, `blaze_cc_features` 0. Sweep
+  thread: the Starlark type pass is in `blaze_starlark`, compile half and runtime half
+  (eight files by one checked swap; 27 new tests passed; its focused regression clean);
+  what is left of type checking is the switch in `blaze_sky_loading`'s `bzl_compile.rs`
+  (configuration thread, with the sweep thread's wiring) and the interpreter's runtime
+  checks (patch owner, `Eval.java:186-197`, `StarlarkFunction.java:540-586`).
+  Configuration thread: `set_configuration_state` was Blaze's own helper without a Java
+  method and is deleted; the 13 placeholders in `tests_mappers.rs` become "runs in" lines;
+  the `addBzlToplevel` step with 8 `NativeExistingRules` tests is staged. Root.
