@@ -58,6 +58,18 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 
 ## To resume after a pause
 
+**2026-12-13 06:30.** **No checkpoint since 57h; the engine wiring is half in.** Steps 1 to 3
+of the engine series are in the tree (05:58, 06:17, 06:22); step 4 is out again after two
+tries and goes after two S1 repairs (the BUILD-thread `analysis_test` fault, the completion
+dependency order). No checkpoint is cut before step 4 and the owner's measurements; then the
+guard, the suite in both modes and a new engine review. The audit of ignored tests is a STOP
+at `f9ba85c4` (`docs/reviews/2026-12-13-ignored-tests-audit.md`): 917 ignored tests, 185 of
+them with a stale reason, 106 waiting on the evaluator's restart model, 83 on the protobuf
+test protos; three blocking findings are with their owners. In the tree at 06:17: 70
+`unported!(` (87 at 57h). New S1s found since 05:56: a deadlock in the lease extension's
+scheduler (remote thread), a computed default made in a BUILD thread (server thread).
+Details: `docs/decisions.md`, entry of 06:30.
+
 **2026-12-13 05:56.** **Checkpoint 57h is `75845a51` with `040f6142`** (binary
 `root-runs/blaze-040f614`; tree copied 05:15:36; 87 `unported!(`, 112 `unimplemented!(` at the
 commit). Guard: one process 145,498 matching, 58 allowed, of 145,505; server mode 145,504, 56
