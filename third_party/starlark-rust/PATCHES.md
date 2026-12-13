@@ -105,6 +105,7 @@ by adding.
 | 0098 | applied | Java's dynamic type checks under `--experimental_starlark_type_checking`: each default value of a `def` with a static type when it runs, each argument the call binds, the return value (`eval::JavaFunctionType`/`JavaFunctionTypes` from the embedder, `Evaluator::set_java_function_types`); a def's type for `TypeChecker.type` (TypeChecker.java:150, StarlarkFunction.java:96: `DefModule::def_java_function_type`) |
 | 0099 | applied | `repr`/`str` of a range as Java's `RangeList.repr`: `range(0, 3)` for `range(3)` (two arguments when the step is 1, else three) |
 | 0100 | applied | `values::function::java_builtin_key`: the `(receiver, name)` of a builtin function or bound method, the key of Java's `MethodDescriptor` whose `getStarlarkType` `BuiltinFunction.getStarlarkType` returns (BuiltinFunction.java:59), as `java_param_types.tsv` keys it |
+| 0101 | applied | `NativeFunction` carries its Java receiver class name (`GlobalsBuilder::java_receiver`, `GlobalsBuilder::namespace`); `java_builtin_key` gives `(Some(receiver), name)` for it, as Java's one `BuiltinFunction` for BUILD `glob` and `native.glob` (StarlarkNativeModule.java:88) |
 
 Conformance (Bazel ScriptTest, `starlark_conformance run`; strict = Java ScriptTest semantics,
 resilient = aborted chunks re-run statement by statement):
@@ -2075,3 +2076,33 @@ of Bazel's Starlark environments, so no BUILD or `.bzl` file can call it.
   patch 0058's `java_param_types.tsv` (and `java_builtin_binding`) key their rows by.
 - Test: `patch_0100_java_builtin_key` (a global builtin, methods of a list and a string, live and
   after freezing, a `def` and an int).
+
+## 0101 — a builtin function's Java receiver class
+
+- Gap: Java keys a builtin function by the class of the object whose method it is, not by the
+  path it is reached by. BUILD `glob` and `native.glob` are one `BuiltinFunction` of
+  `StarlarkNativeModule`: `Starlark.addMethods(bindings, new StarlarkNativeModule())`
+  (StarlarkNativeModule.java:88) makes `BINDINGS_FOR_BUILD_FILES`, which are BUILD's globals
+  (StarlarkGlobalsImpl.java:77) and the fields of the `native` struct
+  (BazelStarlarkEnvironment.java:281 `createNativeModule`). Its `MethodDescriptor`, whose callable
+  type `BuiltinFunction.getStarlarkType` returns (BuiltinFunction.java:59), is the one of
+  `StarlarkNativeModule`, `@StarlarkBuiltin(name = "native")`. Patch 0100's `java_builtin_key`
+  gave `(None, name)` for every `NativeFunction`, so an embedder's table keyed as Java's could
+  not find `glob` (its rows are under `native`).
+- Fix: `NativeFunction.java_receiver` (`values/types/function.rs`), set from the builder at
+  `GlobalsBuilder::set_function`. `GlobalsBuilder::java_receiver(receiver, f)`
+  (`environment/globals.rs`) registers what `f` adds with that receiver, as `Starlark.addMethods`
+  of an annotated class (Starlark.java:1064); `GlobalsBuilder::namespace` gives the functions it
+  adds the namespace's name (a namespace is a module object, as `proto`). Both restore the outer
+  receiver after `f`. A `#[starlark_module]` makes its functions once in its own static builder
+  and copies them into the caller's (`GlobalsStatic::populate`): `populate` gives each function
+  without a receiver a copy (`NativeFunction::with_java_receiver`) with the caller's receiver,
+  when the caller has one. `java_builtin_key` returns `(java_receiver, name)` for a `NativeFunction`;
+  a function registered outside both stays `(None, name)` (Java's global functions, the classes
+  without `@StarlarkBuiltin` given to `Starlark.addMethods`: MethodLibrary, Starlark.java:118, and
+  StarlarkGlobalsImpl.java:52, :63, :85, :96, :97, :119, :131, :138, :145).
+- The embedders' registrations enter the scope in their own crates (the `native` functions of
+  `blaze_packages`); this patch changes no key until they do.
+- Test: `patch_0101_java_receiver` (a global, a function in a `java_receiver("native")` scope
+  reached directly and through a struct, a namespace's function, a function after the scope, a
+  namespace inside the scope).
