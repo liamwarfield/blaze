@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""Usage: scripts/remote/swap-set-if-compiles SPEC
+       scripts/remote/swap-set-if-compiles help
+
+Applies a set of staged changes to the tree, runs `scripts/cargo-capped check -p <crate> --tests`
+for every crate named, and puts every change back before returning if any check reports an
+error (warnings in other files do not count: root's ruling of 2026-12-12; a warning located in a
+file this script puts in counts as an error: root, 2026-12-12). The tree differs from its last
+compiling state only during those checks.
+
+SPEC is a file of lines (blank lines and lines starting with # are ignored):
+  check <crate>                  a crate to check (at least one)
+  replace <staged> <target>      the target file is replaced by the staged copy (the target must
+                                 exist)
+  new <staged> <target>          the staged file is copied to a new target (the target must not
+                                 exist)
+  mod <mod.rs> <name>            the line `mod <name>;` is inserted in alphabetical place among
+                                 the `mod ...;` lines of mod.rs (it must not be there yet)
+
+Before the changes, the crates are checked once on the current tree (warming the build so that
+the window with the changes in place is short). On success the staged files are deleted and
+`moved in` is printed; on failure the errors are printed, every target is restored (new files
+deleted, replaced files and mod.rs files put back) and the script exits 1.
+"""
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def usage(code):
+    print(__doc__.strip())
+    sys.exit(code)
+
+
+def check(crates, own_files=()):
+    """Returns the error lines (with context) of the checks, or an empty list. A warning whose
+    location is one of `own_files` (the files this script puts in) counts as an error."""
+    own = {os.path.relpath(os.path.abspath(f), REPO) for f in own_files}
+    errors = []
+    for crate in crates:
+        r = subprocess.run(
+            [os.path.join(REPO, "scripts/cargo-capped"), "check", "-p", crate, "--tests"],
+            cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        lines = r.stdout.splitlines()
+        found = [i for i, l in enumerate(lines) if l.startswith("error")]
+        for i, l in enumerate(lines):
+            if not l.startswith("warning"):
+                continue
+            for k in range(i + 1, min(i + 6, len(lines))):
+                m = re.match(r"^\s*--> ([^:]+):\d+:\d+", lines[k])
+                if m:
+                    if m.group(1) in own:
+                        found.append(i)
+                    break
+        found = sorted(set(found))
+        if r.returncode != 0 and not found:
+            found = [max(len(lines) - 1, 0)]
+        for i in found:
+            errors.extend(lines[i:i + 13])
+    return errors
+
+
+def main():
+    if len(sys.argv) != 2 or sys.argv[1] == "help":
+        usage(0 if len(sys.argv) == 2 else 2)
+    crates, replaces, news, mods = [], [], [], []
+    for raw in open(sys.argv[1]):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split()
+        kind = parts[0]
+        if kind == "check" and len(parts) == 2:
+            crates.append(parts[1])
+        elif kind == "replace" and len(parts) == 3:
+            if not os.path.isfile(parts[2]):
+                sys.exit(f"replace: {parts[2]} does not exist")
+            replaces.append((parts[1], parts[2]))
+        elif kind == "new" and len(parts) == 3:
+            if os.path.exists(parts[2]):
+                sys.exit(f"new: {parts[2]} exists already")
+            news.append((parts[1], parts[2]))
+        elif kind == "mod" and len(parts) == 3:
+            mods.append((parts[1], parts[2]))
+        else:
+            sys.exit(f"bad SPEC line: {line}")
+    if not crates:
+        sys.exit("no `check <crate>` line")
+    for staged, _ in replaces + news:
+        if not os.path.isfile(staged) or os.path.getsize(staged) == 0:
+            sys.exit(f"staged file missing or empty: {staged}")
+
+    # New mod.rs contents, computed before anything is changed.
+    mod_texts = {}
+    for path, name in mods:
+        text = mod_texts.get(path) or open(path).read()
+        lines = text.split("\n")
+        mod_re = re.compile(r"^mod ([a-z0-9_]+);$")
+        if any(mod_re.match(l) and mod_re.match(l).group(1) == name for l in lines):
+            sys.exit(f"mod: `mod {name};` is in {path} already")
+        idx = [i for i, l in enumerate(lines) if mod_re.match(l)]
+        if not idx:
+            sys.exit(f"mod: no `mod ...;` lines in {path}")
+        pos = idx[-1] + 1
+        for i in idx:
+            if mod_re.match(lines[i]).group(1) > name:
+                pos = i
+                break
+        lines.insert(pos, f"mod {name};")
+        mod_texts[path] = "\n".join(lines)
+
+    check(crates)  # warm-up on the current tree; its result does not matter
+
+    backups = {}
+    for _, target in replaces:
+        backups[target] = open(target, "rb").read()
+    for path in mod_texts:
+        backups.setdefault(path, open(path, "rb").read())
+    created = []
+    try:
+        for staged, target in replaces:
+            shutil.copyfile(staged, target)
+        for staged, target in news:
+            shutil.copyfile(staged, target)
+            created.append(target)
+        for path, text in mod_texts.items():
+            with open(path, "w") as f:
+                f.write(text)
+        errors = check(crates, [t for _, t in replaces + news] + list(mod_texts))
+    except BaseException:
+        errors = ["interrupted or failed while applying the changes"]
+    if errors:
+        for target, data in backups.items():
+            with open(target, "wb") as f:
+                f.write(data)
+        for target in created:
+            os.remove(target)
+        print("\n".join(errors[:150]))
+        print("swap-set-if-compiles: check failed; every target restored (staged copies kept)")
+        sys.exit(1)
+    for staged, _ in replaces + news:
+        os.remove(staged)
+    print("swap-set-if-compiles: moved in")
+
+
+if __name__ == "__main__":
+    main()

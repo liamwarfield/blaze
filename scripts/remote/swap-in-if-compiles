@@ -3,7 +3,7 @@
 #        scripts/remote/swap-in-if-compiles help
 #   Warms the build on the current tree, then puts the staged copy in place of the target, runs
 #   `scripts/cargo-capped check -p <crate> --tests`, and puts the target back at once if the check
-#   reports an error (warnings do not count: root's ruling of 2026-12-12 for blaze_sky_top, where
+#   reports an error or a warning located in the target (other warnings do not count: root's ruling of 2026-12-12 for blaze_sky_top, where
 #   other threads' warnings stand). On success the staged copy is deleted. Prints the errors.
 #   Exits 1 on failure. The tree differs from its last compiling state only during that check.
 set -euo pipefail
@@ -20,13 +20,16 @@ backup="$(mktemp "${staged}.orig.XXXXXX")"
 cp "$target" "$backup"
 cp "$staged" "$target"
 log="$(mktemp "${staged}.log.XXXXXX")"
-if scripts/cargo-capped check -p "$crate" --tests > "$log" 2>&1 && ! grep -q '^error' "$log"; then
+rel="$(realpath --relative-to=. "$target")"
+# A warning located in the target counts as an error (root, 2026-12-12).
+own_warning() { awk -v f="$rel" '/^warning/ {w=NR} w && NR<=w+5 && $1=="-->" {split($2,a,":"); if (a[1]==f) {found=1}; w=0} END {exit !found}' "$log"; }
+if scripts/cargo-capped check -p "$crate" --tests > "$log" 2>&1 && ! grep -q '^error' "$log" && ! own_warning; then
   rm -f "$staged" "$backup" "$log"
   echo "swap-in-if-compiles: moved in"
 else
   cp "$backup" "$target"
   rm -f "$backup"
-  grep -E '^error' -A12 "$log" | head -120 || true
+  grep -E '^(error|warning)' -A12 "$log" | grep -B2 -A10 -E "^error|$rel" | head -150 || true
   rm -f "$log"
   echo "swap-in-if-compiles: check failed; target restored (staged copy kept)"
   exit 1

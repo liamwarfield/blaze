@@ -137,3 +137,148 @@ binary of the D-1 probe (`blaze45`) does not have this fix; `blaze46` (below) do
 - Five rows in `~/.cache/blaze/work/i3/not-applicable.tsv` (SkyKey-interner identity,
   `hashCode`, `validateExceptionType`).
 - The engine's library suite: 533 passed, 0 failed, 129 ignored.
+
+# Answers to the paused engine review (`2026-12-04-engine-diff-57.md`, F-1 to F-7)
+
+Answered on 2026-12-12. Tree: HEAD `27a89211` (checkpoint 57, `8e398a20`, holds F-1 to F-4)
+plus the uncommitted F-7 change and the F-2 and F-7 tests. Each test below was run against the
+code with its fix taken out, and failed as listed; with the fix it passes. Line numbers are
+today's.
+
+## F-1 (S2): stands, fixed
+
+A done entry without edges keeps no reverse deps. Java's `NonIncrementalInMemoryNodeEntry`:
+- `setValue` drops them with the building state (NonIncrementalInMemoryNodeEntry.java:62-64);
+- `removeReverseDep` requires that state (:175-177).
+
+The take-back now removes the node's reverse dep from a done dep only if the dep keeps edges
+(`evaluator.rs`, `remove_undone_newly_requested_deps`, with the two `// Java:` lines).
+
+Test: `throw_without_keep_going_takes_back_a_deferred_dep_another_thread_finished` now also runs
+on an evaluator built with `keep_edges(false)`, both cases. Without the fix:
+`NullPointerException: Not evaluating: NonIncrementalInMemoryNodeEntry{key=x, ...}`.
+
+## F-2 (S2): stands, fixed
+
+The throw path (`resolve`, the `Ret::Threw` branch) and the child-error path took back with
+`keep_unstarted_claims` false. That released unstarted claims with an aborted outcome before
+`maybe_handle_registering_newly_discovered_deps_for_done_entry` could still decide to run the node
+again. Both now keep the claims. `evaluate_node_once` releases them (`release_deferred_claims`,
+after `resolve`) only once the node ends, as before this diff; the doc of the take-back says so.
+
+Test: `throw_with_a_dep_deferred_and_a_rewound_dep_runs_again`. No race is needed:
+1. p defers z (an unstarted claim, one thread).
+2. p reads y done (pending).
+3. y is rewound, and p throws.
+4. The commit's registration finds y rewound, so p runs again.
+5. That run must evaluate z.
+
+Without the fix: `No result for keys [p]`: z was aborted, and nothing evaluated it.
+
+## F-3 (S2): stands, fixed
+
+The `CHECK` that the deferred request of an old dep added stayed on the unstarted claim. The
+re-run's request added a second one, and the dep's commit failed in
+`consolidateDataAndReturnNewElements` (`reverse_deps_utility.rs:344`, Java
+`ReverseDepsUtility.java`, `consolidateDataAndReturnNewElements`, `Duplicate new reverse dep`).
+
+The take-back now removes that `CHECK` from the claim:
+- a new entry method, `IncrementalInMemoryNodeEntry::take_back_check`, marked `PORT: no Java
+  counterpart`. Java registers a run's new deps only when the run is over, and never those of a
+  run that returns `Reset` (AbstractParallelEvaluator.java:569-579);
+- an in-flight entry's operations are not consolidated before its commit, so the operation is
+  still in the list.
+
+Test: `reset_with_a_deferred_dep_of_the_last_build`. It is incremental:
+1. p's groups are `[x]`, `[s]`.
+2. x changes, so p runs again with s unchecked, and s is dirty.
+3. p defers s and returns `Reset`.
+4. The re-run defers and completes s.
+
+Without the fix: `IllegalStateException: Duplicate new reverse dep: p [p] [p, p] ...{key=s, ...}`.
+
+## F-4 (S2): stands, fixed
+
+The `restart_requested` exit of `evaluate_node_once` now evaluates (or waits for) the deps the
+function deferred and did not complete, before the next run. It does this with
+`eval_registered_deps`, without informees, since the function has returned. Java registers the
+not-done deps of a run when it returns, and runs the node again only when every dep it registered
+with has signalled it (`IncrementalInMemoryNodeEntry.signalDep`, :267). If such a dep ends undone
+(the evaluation stops), it never signals, and the node stays in flight, as at the `Reset` exit.
+
+Test: `restart_requested_with_a_dep_deferred`. No race is needed:
+1. p reads y done (pending), and y is rewound.
+2. p's `lookup_deferring` of z registers the pending y first (`environment.rs:892`), finds it
+   rewound (`restart_requested`), evaluates it, then defers z.
+3. p returns `None`.
+
+Without the fix: `IllegalStateException: p has unsignaled deps`. The next run's
+`batch_prefetch` found z not done and reset the node. This confirms the review's reading:
+`deferred_dep_rewound_before_completion_restarts_the_function` passes only because its deferred
+deps are completed before the exit.
+
+## F-5: S2, fixed for the case with another parent; one case open
+
+Bubbling now drops, from the error node's reverse deps, a node that no longer declares the error
+node: its registration was taken back after the error node captured its reverse deps at the
+commit. Java never registered that node, so it is no parent. The filter keeps only parents that
+would pass the existing `parent_declared_dep` check.
+
+Open: when every requester of the failing dep D took D back and D is not a root, bubbling still
+fails, now at `Current key ... has to be a top-level key`. In Java no requester registered D, so D
+is never evaluated, and the first error is the requester's own. Reaching this case needs all of:
+- D's commit falls between a requester's abort check (`resolve`, the `should_fail_fast &&
+  aborting` test) and its take-back;
+- D has no other requester that awaits it;
+- no keep_going.
+
+My rank: S2 (masked). Not tested: it needs a hook that holds D's commit inside that window. I did
+not read the analysis thread's interrupt path the review names (`post_fetch`,
+`stop_in_flight_jobs`), which decides how common the second condition is.
+
+## F-6 (S4): stood; now resolved by checkpoint 57
+
+The two files were untracked, so `git diff` left them out: `graph_traversing_helper.rs` and
+`short_circuiting_cycle_detector.rs`. Both are in checkpoint 57 (`8e398a20`). The review was also
+right that the interrupt clearing in `Evaluator::evaluate`, `get_values_or_null` and the value
+printers in `dump.rs` were in `2e043e0` already, not in the diff; the task's list was wrong.
+
+Every engine file changed against `aad6e198` (the base of the performance review), all under
+`crates/blaze_skyframe/src/`:
+- product: `abstract_in_memory_node_entry.rs`, `dirty_building_state.rs`, `dump.rs`,
+  `environment.rs`, `evaluator.rs`, `graph_inconsistency_receiver.rs`,
+  `graph_traversing_helper.rs` (new), `grouped_deps.rs`, `in_memory_graph.rs`,
+  `in_memory_node_entry.rs`, `incremental_in_memory_node_entry.rs`, `lib.rs`,
+  `short_circuiting_cycle_detector.rs` (new), `value_with_metadata.rs`;
+- tests: `tests.rs`, `tests/deferring_lookup_test.rs`, `tests/engine_test.rs`,
+  `tests/graph_test.rs`, `tests/grouped_deps_test.rs`, `tests/in_memory_graph_test.rs`,
+  `tests/in_memory_node_entry_test.rs`, `tests/not_ported.rs`,
+  `tests/parallel_evaluator_test.rs`, `tests/rewinding_evaluator_test.rs`.
+
+Of these, four are uncommitted after checkpoint 57: `evaluator.rs`, `in_memory_node_entry.rs`,
+`incremental_in_memory_node_entry.rs` and `tests/deferring_lookup_test.rs` (F-7, and the F-2 and
+F-7 tests). No file is untracked.
+
+## F-7 (S4): stands, fixed
+
+An old dep that another thread evaluates and has not committed no longer makes the node wait for
+its end. The take-back removes the registration's `CHECK` from it under its lock (the same
+`take_back_check`). The dep's commit then does not signal the node, and the reverse dep of the last
+build stays, as in Java, which never registered the dep and fails at once. If the dep holds no
+`CHECK` from this registration (it was done when registered, and rewound since), the wait stays.
+
+Test: `throw_with_a_deferred_dep_of_the_last_build_another_thread_evaluates`. The dep waits up to
+5 s for the node's error to be committed. Without the fix the test fails after 5 s: `p's error was
+committed only after s ended`.
+
+## The review's unranked note (a dep that signalled at registration, rewound since)
+
+It stands as written and is not changed. The take-back's `continue` for a dep with no owner and no
+outcome does not take back the signal the dep gave at the registration. Rewinding only. I rank it
+S2 (masked).
+
+## Counts
+
+`blaze_skyframe --lib` on HEAD `27a89211` plus the uncommitted F-7 change: 554 passed, 0 failed,
+118 ignored. `check -p blaze_skyframe --all-targets` is clean. The new tests passed 10 of 10
+repeated runs.

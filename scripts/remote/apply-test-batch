@@ -23,7 +23,7 @@ def main():
     s = open(path).read()
     blocks = re.split(r"^//@@ (\w+)\n", open(batch).read(), flags=re.M)[1:]
     for name, body in zip(blocks[0::2], blocks[1::2]):
-        pat = re.compile(r"#\[test\]\n#\[ignore = \"[^\n]*\"\]\nfn " + re.escape(name) + r"\(\) \{\}\n")
+        pat = re.compile(r"#\[test\]\n#\[ignore = \"[^\n]*\"\]\nfn " + re.escape(name) + r"\(\)\s*\{\s*\}\n")
         found = pat.findall(s)
         if len(found) != 1:
             sys.exit(f"{name}: {len(found)} placeholders")
