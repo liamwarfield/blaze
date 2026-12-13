@@ -3575,3 +3575,19 @@ Each entry: date, decision, why, who decided.
   `keep_state_after_build` argument and field) in one swap with its `incremental.rs` change
   (SequencedSkyframeExecutor.java:454, :279/:284); if its session refuses, the server thread
   writes them. Root.
+
+- **2026-12-12 23:52, rest re-check 2: STOP at `b8fa4226`.** Report
+  `docs/reviews/2026-12-12-performance-rest-recheck2.md`. The interner is repaired and its
+  test takes the oracle's keys; R-3 and R-5 are repaired; N-2 closed. Blocking: N-1's
+  remaining part: with no `system_gc()` call site an interned environment is never
+  collected where Java's is certain to be (v1 `aquery`, edit, `clean`, `aquery`: Java gives
+  the new order, Blaze keeps the old), with N-4 (`ProcessMemoryBean::gc` must collect; Java's
+  MemoryProfiler.java:125/:145). N-3 (S2): two strong caches with no Java counterpart pin
+  interner entries (`to_actions_env_arc`, `intern_java_action_environment`). For a PASS:
+  the call at each of Java's seven sites under Java's condition (idle task :52, clean :308,
+  SequencedSkyframeExecutor :284, SkyframeExecutor :4703/:4755, the used-heap info item :38,
+  PostGCMemoryUseRecorder :301, MemoryProfiler :125/:145), N-3 emptied at the collection,
+  and tests that fail without the call with the oracle's keys (the `clean` sequence at
+  least). Routed: sites 1, 2, 5, 6, 7 to the server thread; 3 and 4 to the analysis thread
+  (4 is in the tree since 23:45); N-3 to the patch owner and the query thread; the tests and
+  the oracle recording of the `clean` sequence to the patch owner. Root.
