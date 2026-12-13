@@ -9,10 +9,11 @@ Usage:
   scripts/restart-inventory summary         lookup sites counted per crate and per file; marks the
                                             crates that register no function
   scripts/restart-inventory check [PLAN]    fails (exit 1) if any of these holds, printing each case:
-                                            - a registered name does not appear in PLAN between backticks
+                                            - a registered name is not the first cell (between
+                                              backticks) of a table row of PLAN's "## Appendix A"
                                             - a registration could not be parsed
-                                            - a file with lookup sites does not appear in PLAN
-                                              between backticks (as crates/<crate>/src/...)
+                                            - a file with lookup sites (crates/<crate>/src/...) is
+                                              not the first cell of a table row of "## Appendix B"
                                             PLAN defaults to docs/skyframe-restart.md
   scripts/restart-inventory help            this text
 
@@ -28,7 +29,8 @@ last segment). A call whose name cannot be derived is printed as `?` by `list` a
 A lookup site is, roughly (by name; anywhere in a file that takes blaze_skyframe's `Environment`
 as `&mut Environment` or `Environment<'_>`, elsewhere only on a receiver named `env` or
 `environment`, as in the closures of `get_skyframe_env` and
-`with_environment_for_discovering_inputs`): a call of one of the
+`with_environment_for_discovering_inputs`, or `env.get()` / `env()`, as through blaze_repo_rules'
+`SkyEnv`): a call of one of the
 request methods of blaze_skyframe's Environment (get_value, get_value_dyn, get_value_or_throw*,
 get_values, get_values_typed, get_values_and_exceptions, lookup_deferring, complete_deferred) or
 of values_missing(). Methods of the same name on other types are counted too: the counts are an
@@ -50,7 +52,7 @@ REQUEST = re.compile(
 )
 MISSING = re.compile(r"\.values_missing\s*\(\s*\)")
 SKY_ENV = re.compile(r"&\s*mut\s+(blaze_skyframe::)?Environment\b|\bEnvironment\s*<\s*'")
-ENV_RECEIVER = re.compile(r"\b(env|environment)\s*$")
+ENV_RECEIVER = re.compile(r"\b(env|environment)(\s*\.\s*get\s*\(\s*\)|\s*\(\s*\))?\s*$")
 
 
 def source_files():
@@ -160,6 +162,17 @@ def lookup_sites(only_crate=None):
     return rows
 
 
+def first_cells(text, heading):
+    """The first cells (between backticks) of the table rows in the section `heading` of the plan,
+    up to the next `## ` heading."""
+    start = text.find(heading)
+    if start < 0:
+        return set()
+    end = text.find("\n## ", start + len(heading))
+    section = text[start : end if end >= 0 else len(text)]
+    return set(re.findall(r"^\|\s*`([^`]+)`\s*\|", section, re.M))
+
+
 def registering_crates(rows):
     return {where.split("/")[1] for where, _ in rows}
 
@@ -211,13 +224,15 @@ def main(argv):
             if name == "?":
                 print(f"not parsed: {where}")
                 failures += 1
-        missing = sorted({n for _, n in rows if n != "?" and f"`{n}`" not in text})
+        table_a = first_cells(text, "## Appendix A")
+        table_b = first_cells(text, "## Appendix B")
+        missing = sorted({n for _, n in rows if n != "?" and n not in table_a})
         for n in missing:
             print(f"missing: {n}")
             failures += 1
         site_files = sorted({p for p, _l, _k, _m in lookup_sites()})
         for p in site_files:
-            if f"`{p}`" not in text:
+            if p not in table_b:
                 print(f"lookup sites without a stage: {p}")
                 failures += 1
         print(

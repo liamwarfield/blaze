@@ -3489,3 +3489,24 @@ Each entry: date, decision, why, who decided.
   pass an `int_list` check; SingleExtensionEvalFunction.java:360 for the crash branch) is
   being ported with the oracle's output as expectation. Root.
 - 2026-12-12, 22:25. **Correction to the entry above on .bzl inlining**: Java's analysis tests do not all run with inlining on. `usesInliningBzlLoadFunction()` returns false in BuildViewTestCase (BuildViewTestCase.java:407); only two subclasses turn it on, BuiltinsInjectionTestWithInlining (30 reruns) and StarlarkIntegrationTestsWithInlineCalls (133 reruns), and two overridden assertions differ (`testRecursiveLoad`, `testRecursiveLoad2`: the cycle as an exception "Starlark load cycle: [...]"). The base classes run with inlining off in Java too and are ported as they are; no ported test passes only because inlining is off. **Ruling**: the block stays not ported, and the two subclasses with it (they exercise a mode the bazel binary cannot turn on); the table records two classes, 163 runs, 2 differing assertions. The config thread recommended porting the block behind `testing`; root did not follow it, and the user may. Root.
+- 2026-12-12, 22:37. **Restart plan, revision 4** (`docs/skyframe-restart.md`, sha256
+  acf091d6…, 1132 lines; `scripts/restart-inventory`, sha256 88908a9f…, repaired for N-3 and
+  N-4: `check` gives 94 registrations, 91 files, 0 failures, run by root) is committed with
+  this entry. Root checked it against `docs/reviews/2026-12-12-restart-plan-r3.md`: its
+  section 16 maps N-1 to N-10; N-1 is answered in the reviewer's recommended form (state 8:
+  a blocking function's deferring lookup of a restartable dep is the blocking request of
+  state 1, so a restartable dep never meets a take-back), so by the review's own terms the
+  reviewer role does not re-check it. One wording owed at the plan's next edit: state 8
+  says every such dep "is committed (it signalled the node) or ended undone"; a dep marked
+  clean with a cached error without keep_going is done and signalled no one (NEW-1), which
+  the plan tests two paragraphs below and must say here too. **Stage 0a may start after
+  checkpoint 57c.** **This entry supersedes, for the executor classes of lib/concurrent
+  only** (AbstractQueueVisitor, ForkJoinQuiescingExecutor, NamedForkJoinPool,
+  MultiExecutorQueueVisitor, QuiescingExecutor, MultiThreadPoolsQuiescingExecutor,
+  ErrorClassifier), **the ruling of 2026-11-19 cited in the header of
+  `crates/blaze_util/src/concurrent.rs`** ("skipped, replaced by the evaluator scoped
+  workers and per-use visits"): these classes are ported in stage 0a as new files under
+  `crates/blaze_util/src/concurrent/` by the engine owner, who also edits `concurrent.rs`
+  (module lines, header, and the skip lines of each class it ports, removed in the same
+  swap). The other skip lines of that file and the rest of blaze_util stay as they are and
+  stay the sweep thread's. Root.

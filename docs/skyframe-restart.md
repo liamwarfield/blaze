@@ -1,17 +1,24 @@
-# The restart model in blaze_skyframe: plan (option A), revision 3
+# The restart model in blaze_skyframe: plan (option A), revision 4
 
-I3, owner of blaze_skyframe. Revision 3, 2026-12-12. Code cited at `084c8c44` (the engine as
-committed and reviewed; PASS of the second engine re-check,
-docs/reviews/2026-12-12-performance-engine-recheck2.md). Earlier revisions:
+I3, owner of blaze_skyframe. Revision 4, 2026-12-12. Code cited at `084c8c44`: the PASS of the
+second engine re-check (docs/reviews/2026-12-12-performance-engine-recheck2.md) and the STOP of the
+engine-diff review at the same commit (docs/reviews/2026-12-12-engine-diff-57b.md, NEW-1: the
+take-back of option B counts a signal for a dep marked clean with an error without keep_going,
+which signals no parent, AbstractParallelEvaluator.java:347-372). Its repair (with OPEN-1, N-5 and
+O-2) is staged for checkpoint 57c and re-checked there. Stage 0 is cut on the engine with those
+repairs in (risk 7, section 13): stage 0b needs them; stage 0a does not, and in root's order
+(2026-12-12) comes after checkpoint 57c too. Earlier revisions:
 
 - revision 1, 2026-12-04, sha256 `ce5dbe99…`, `~/.cache/blaze/work/i3/skyframe-restart-2026-12-04.md`,
   reviewed in part (docs/reviews/2026-12-04-restart-plan.md, no verdict);
 - revision 2, sha256 `a42b253b…` (at `60ff9325`), `~/.cache/blaze/work/i3/skyframe-restart-r2.md`,
-  STOP (docs/reviews/2026-12-12-restart-plan-r2.md: P1-1; P2-1 to P2-6; 14 P3; 4 P4).
+  STOP (docs/reviews/2026-12-12-restart-plan-r2.md: P1-1; P2-1 to P2-6; 14 P3; 4 P4);
+- revision 3, sha256 `62f999b2…` (at `43ffe9b6`), `~/.cache/blaze/work/i3/skyframe-restart-r3.md`,
+  PASS (docs/reviews/2026-12-12-restart-plan-r3.md, `a81b17c7`), with N-1 to N-10 owed.
 
-This revision answers every P1 and P2 of the STOP in the text where the plan changes, with the
-Java lines. Section 15 maps each finding to its answer and gives, in a table, the P3s taken and the
-reasons for any not taken. The estimate (section 4) is revised against the reviewer's.
+Revision 3 answered every P1 and P2 of the second review in the text, with the Java lines
+(section 15). Revision 4 answers N-1 to N-10 of the third review in the text where the plan
+changes; section 16 maps each to its answer.
 
 This is a plan for review. No code of the restart model is written before a revision passes, the
 type-only stage 1 included (root, 2026-12-12).
@@ -81,18 +88,34 @@ Java has four executor shapes, chosen per evaluation:
   Rust pool reproduces that order: a per-worker LIFO deque for tasks submitted by a worker of the
   pool, a FIFO queue for submissions from outside, stealing from the other end. The order is
   observable (which error is found first without `-k`, the order of events at
-  `--loading_phase_threads=1` and `--jobs=1`). The JDK's `ForkJoinPool` source is not in the pin's
-  tree, so stage 0 confirms the order against the oracle by a probe at one thread (events and the
-  first error of a two-error graph), with the probe's output recorded, before the pool lands.
-- `MultiExecutorQueueVisitor.createWithExecutorServices` submits through `execute` on the same
-  pools (lib/concurrent/MultiExecutorQueueVisitor.java:60-164); the same probe covers shape (2).
+  `--loading_phase_threads=1` and `--jobs=1`).
+- Only `ForkJoinQuiescingExecutor` forks (ForkJoinQuiescingExecutor.java:80-87): shape (1).
+  `MultiExecutorQueueVisitor` extends `AbstractQueueVisitor` and calls `execute` on its pools
+  (lib/concurrent/MultiExecutorQueueVisitor.java:60-164), and analysis uses it whenever the
+  CPU-heavy size is above 0 (QuiescingExecutorsImpl.java:134-141): shapes (2) and (3). Whether
+  `execute` called from a worker of the pool goes to that worker's own queue is a property of the
+  JDK's `ForkJoinPool`, whose source is not in the pin's tree. So the order is not taken from the
+  fork rule for every shape: stage 0a runs **two probes against the oracle, named apart**, each at
+  one thread (the events and the first error of a two-error graph): `fork-order-default` (shape
+  (1): `query` or a target-pattern evaluation at `--loading_phase_threads=1`) and
+  `fork-order-analysis` (shape (2): analysis with `--loading_phase_threads=1` and a CPU-heavy pool
+  of one thread). Each shape's pool takes its order (own-queue LIFO, or FIFO submission) from its
+  probe, with the probe's output recorded in stage 0a's report, before the pool lands (N-5 of the
+  third review).
 - Thread names are Java's (`<name>-<n>` for fork-join workers), because they reach the profile.
   "Pool size" in sections 9 and 12 means the size of the pool a key runs on in the shape of its
   evaluation, by this table.
-- Shape (4): virtual threads have no Rust counterpart. Proposed: not ported; with
-  `--experimental_async_execution` set (default false) the merged executor calls
-  `unported!("QuiescingExecutorsImpl.getMergedAnalysisAndExecutionExecutor async")`. **Root's
-  ruling is asked for, with a row in docs/not-ported.md**, before stage 0's executor work lands.
+- Shape (4) is not ported (root's ruling, 2026-12-12). Virtual threads have no Rust counterpart,
+  and the flag changes what the command does, so by docs/not-ported.md it is an ERROR naming the
+  flag, with exit code 2. The flag is read in four places: QuiescingExecutorsImpl.java:102, :157;
+  DynamicExecutionModule.java:81; IncludeScanningModule.java:327-375;
+  SkyframeActionExecutor.java:366-369. An `unported!` in the merged executor would let the other
+  three see `true` and take paths that are not ported. So the ERROR is raised where
+  `BuildRequestOptions` is processed for a command, for every command that has those options,
+  before any of the four reads it (N-6 of the third review). The site is in the execution
+  thread's file (`blaze_optdefs/src/command/build_request_options.rs` and its processing in
+  blaze_runtime); root writes the not-ported row when the site lands. No reader of the flag
+  needs a branch for `true` after that.
 
 ### 2.2 A request reads; registration happens after the run (P1-1)
 
@@ -124,8 +147,10 @@ Java has four executor shapes, chosen per evaluation:
   created, so graph listeners see Java's `ADD_REVERSE_DEP` and `SIGNAL` order, which the
   listener-ordered tests released in stage 0 (`cachedErrorCausesRestart`,
   `dirtyChildEnqueuesParentDuringCheckDependencies_*`) check.
-- B's registration at the request stays for blocking functions only, with its take-back, until
-  both are deleted in stage 7.
+- B's registration at the request stays for blocking functions only, and only for blocking deps,
+  with its take-back, until both are deleted in stage 7. A blocking function's deferring lookup
+  of a restartable dep registers nothing at the request: it is the blocking request of state 1
+  (section 6, state 8; N-1 of the third review).
 - Signals: stage 0 makes `signal_parents_and_enqueue_if_ready` enqueue a parent that became ready
   when the parent is restartable (`signalDep` → `enqueueEvaluation`), and only count for a
   blocking parent, as today.
@@ -240,7 +265,8 @@ Days are thread-days of the owners named. Reviewers' days are counted separately
 
 | Stage | Contents | Owner thread | Days |
 | --- | --- | --- | --- |
-| 0 | **Engine and executors.** See 4.1. No product function changes mode, but every product evaluation runs on the new pools from this stage on (P4-3). | I3; the files outside blaze_skyframe in 4.1 by their owners | 25-35 (I3) + 2-3 (others) |
+| 0a | **Executors under the blocking engine.** The `lib/concurrent` classes and the pools of 2.1, the two order probes, the activity account; the blocking engine runs every product evaluation on the new pools (P4-3). No mode flag, no restartable path. See 4.1. Its own checkpoint, with section 9's measurements, so that a regression of the pools is told apart from one of the restartable path (N-9 of the third review). | I3; the files outside blaze_skyframe in 4.1 by their owners | 10-13 (I3) + 2-3 (others) |
+| 0b | **The restartable path and the mixed mode.** The mode flag, 2.2, 2.3, section 5, the states of section 6, the test modes of section 8, the released tests of 10.2. Starts on the engine of checkpoint 57c (NEW-1, OPEN-1, N-5, O-2 repaired). No product function changes mode. See 4.1. | I3 | 15-22 |
 | 1 | **Driver ownership** (section 5.5). `StateMachine` and `Driver` become `Send + 'static` in the eight files of 5.5, `build_configuration_key_producer.rs` included (P3-1). Types only: every test of the touched crates passes unchanged. | I3 (state.rs), configuration thread (globs.rs, blaze_build_config), Analysis 2 (producers) | 6-9 |
 | 2 | **Loading and configuration.** The functions marked 2 in appendix A. GLOBS with `ConcurrentSkyFunctionEnvironment` and `SkipsBatchPrefetch` (P3-5). The files of 10.3 for stage 2. | configuration thread (+ I3) | 6-9 |
 | 3 | **Configured targets and aspects.** The functions marked 3. The CPU semaphore becomes Java's (released in `compute`'s finally, ConfiguredTargetFunction.java:403-412); its informee hook stays for blocking mode until stage 7. | Analysis 2 (+ I3; blaze_rules' owner for `gen_query.rs` and `starlark_doc_extract.rs`) | 7-10 |
@@ -255,13 +281,20 @@ Days are thread-days of the owners named. Reviewers' days are counted separately
 
 | Java | Lands in | Owner |
 | --- | --- | --- |
-| lib/concurrent: `AbstractQueueVisitor` (664 lines), `ForkJoinQuiescingExecutor`, `NamedForkJoinPool` (as a Rust fork-join pool, 2.1), `MultiExecutorQueueVisitor` (164), `QuiescingExecutor`, `MultiThreadPoolsQuiescingExecutor`, `ErrorClassifier` (with `AbstractQueueVisitor.ExecutorOwnership`, AbstractQueueVisitor.java:222) | `blaze_util/src/concurrent/` (replaces the "skipped" lines of `blaze_util/src/concurrent.rs:12-31`) | not I3's crate: **root names the owner, or grants these files to I3 for stage 0** |
+| lib/concurrent: `AbstractQueueVisitor` (664 lines), `ForkJoinQuiescingExecutor`, `NamedForkJoinPool` (as a Rust fork-join pool, 2.1), `MultiExecutorQueueVisitor` (164), `QuiescingExecutor`, `MultiThreadPoolsQuiescingExecutor`, `ErrorClassifier` (with `AbstractQueueVisitor.ExecutorOwnership`, AbstractQueueVisitor.java:222) | new files under `blaze_util/src/concurrent/`. `blaze_util/src/concurrent.rs` holds no code of these classes, only `PORT: skipped` lines (237 in all): `AbstractQueueVisitor`'s at :12-34, and 24 more lines for the other six classes elsewhere in the file. A skip line whose class is ported is removed in the same swap; the file gets the `mod` lines and a new header, since its header (:1-10) states the blocking model and ruling 2 of 2026-11-19 (N-7 of the third review) | I3, by root's grant of 2026-12-12 for stage 0a: the new files and `concurrent.rs` itself (module lines, header, skip lines). The rest of blaze_util stays the sweep thread's. A decisions entry by root supersedes ruling 2 of 2026-11-19 for these classes before the first swap |
 | skyframe: `NodeEntryVisitor` (263), `ParallelEvaluatorErrorClassifier`, `PartialReevaluationMailbox` (201), `ClassToInstanceMapSkyKeyComputeState`, the restart bookkeeping of `SkyFunctionEnvironment` (1,312) and `AbstractParallelEvaluator` (1,143) for the restartable path, `UnnecessaryTemporaryStateDropperReceiver` | blaze_skyframe | I3 |
 | lib/runtime: `QuiescingExecutorsImpl` (the four shapes from options) | blaze_runtime (where `command_environment.rs` and `workspace.rs` refer to `QuiescingExecutors` today) | blaze_runtime's owner, named by root |
 | lib/skyframe: the executor handed to analysis (SkyframeBuildView.java:694), to the merged phase (SkyframeExecutor.java:2330-2332), none to the default evaluations | `blaze_sky_top/src/skyframe_build_view.rs`, `blaze_sky_top/src/skyframe_executor.rs` | their owners, named by root |
 
-**Engine work (I3):**
-- the pools of 2.1 with the slot rule of section 6, state 1, and the activity account (state 4);
+**Engine work (I3), stage 0a:**
+- the pools of 2.1 and the activity account (state 4), under the blocking engine;
+- the two order probes (2.1);
+- the visitor tests (section 9);
+- every engine test, the rewinding tests and the take-back tests of option B passing on the new
+  pools, with section 9's measurements against the tree before stage 0a.
+
+**Engine work (I3), stage 0b:**
+- the slot rule of section 6, state 1; state 8;
 - the mode flag; the read-and-record request and the post-`compute` registration (2.2);
 - restart bookkeeping: previously requested deps, `batchPrefetch`, `doneBuilding`,
   `getDepErrorKey`, `ensurePreviouslyRequestedDepsFetched`;
@@ -274,14 +307,14 @@ Days are thread-days of the owners named. Reviewers' days are counted separately
 - 101 RESTART test bodies written from Java (section 10.2), plus
   `custom_keep_going_predicate_different_per_key`, plus `register_dependencies_is_not_ported`
   (engine_test.rs:523) replaced by Java's `registerDependencies` behaviour;
-- the visitor tests (section 9);
-- the mixed-mode quiescence and its test matrix (section 6, state 4);
-- the oracle probe for the fork-join order (2.1);
-- `scripts/restart/compare-dep-groups` (section 9), 2 days of the 25-35.
+- the mixed-mode quiescence and its test matrix (section 6, states 4 and 8), including the
+  clean-marked cached-error dep of NEW-1 (state 8);
+- `scripts/restart/compare-dep-groups` (section 9), 2 days of 0b's 15-22.
 
 ### 4.2 Order and parallelism
 
-- Stage 0 first. Stage 1 before stages 2 and 3.
+- Stage 0a first, then 0b. Stage 0a may start once this revision is committed (root, 2026-12-12);
+  0b starts on checkpoint 57c. Stage 1 before stages 2 and 3.
 - Stages 2 and 3 have different owners and can run in parallel. They share no file for a mode
   change (3.1); `build_configuration_key_producer.rs` and `platform_lookup_util.rs` are read in
   stage 2, their first function's stage (10.3), and stage 3 reads them again against its own
@@ -297,7 +330,8 @@ Days are thread-days of the owners named. Reviewers' days are counted separately
 
 | Item | Days |
 | --- | --- |
-| Stage 0, I3 | 25-35 |
+| Stage 0a, I3 | 10-13 |
+| Stage 0b, I3 | 15-22 |
 | Stage 0, executor wiring in other owners' crates | 2-3 |
 | Stage 1 (eight files, about 200 `Rc`/`RefCell` uses, types of blaze_analysis and blaze_packages the producers borrow) | 6-9 |
 | Stage 2 | 6-9 |
@@ -310,6 +344,9 @@ Days are thread-days of the owners named. Reviewers' days are counted separately
 | Defects found by test modes (a) and (b) and in the 17 files of 10.3 | 5-8 |
 | **Owners, in all** | **85-123** |
 | Reviewers (one pass and, by this project's record, one re-check per stage) | 10-16 |
+
+The repair of NEW-1, OPEN-1, N-5 and O-2 (checkpoint 57c) is outside this estimate: it is owed to
+the engine-diff review whatever this plan does. Cutting stage 0 in two changes no total.
 
 The reviewer's reading was 80 to 110 thread-days in all. Mine is higher at the top, for the
 reasons in the rows above; revision 2's 44-61 left out the stage 0 classes, the reviews, the
@@ -341,7 +378,11 @@ impl Environment<'_> {
   `compute` returns, the engine handles the slot:
   - `None` from a restartable function: the state goes back into the cache entry of the node;
   - the node completes, throws, or is reset: the entry is removed and `close` runs (Java's
-    invalidations at AbstractParallelEvaluator.java:480, :576, :605, :797);
+    invalidations at AbstractParallelEvaluator.java:480, :576, :605, :797). On a throw the
+    entry, mailbox included, is removed for every `SkyFunctionException`, the ignored one too:
+    Java invalidates at :480 before it decides at :487 to ignore the throw (keep_going with
+    values missing) and restart, so the restarted function gets a fresh state (N-8 of the third
+    review);
   - blocking mode: the state lives for the one run, then `close` and drop.
 - **Why one owner is enough.** One run of a node exists at a time (2.2), for partial
   reevaluation too (5.4).
@@ -517,6 +558,41 @@ environment delegate at each restart (`WorkerSkyFunctionEnvironment`, `signalFor
 **State 7. Deferring callers inside a restartable function.** Section 3.1: `lookup_deferring` is
 the plain request there, and the loops run once.
 
+**State 8. A blocking function defers onto a restartable dep** (N-1 of the third review).
+- **Where it happens.** Between stages 2 and 3, which run in parallel (4.2), the blocking
+  deferring callers of 3.2 (`CONFIGURED_TARGET`, `ASPECT`, `CqueryTransitionResolverKey`,
+  `TOP_LEVEL_ASPECTS`, through `transition_applier` and the producers) defer
+  `BuildConfigurationKeyValueKey` and `PACKAGE`, which stage 2 made restartable. Today
+  `register_deferred_deps` answers `NeedsScheduling` with a thread claim (`evaluator.rs:4737-4747`)
+  and `eval_registered_deps` computes the claim inline; for a restartable dep that contradicts
+  state 1 (no owning thread between runs), and the take-back has no case for a restartable dep that
+  is queued or between runs. Java has no counterpart: it registers only after `compute`
+  (AbstractParallelEvaluator.java:696, :741-770).
+- **The rule.** A deferring lookup (`lookup_deferring`) of a restartable dep by a blocking
+  function does not register the dep at the request and does not defer it: it is the blocking
+  request of state 1. The dep is enqueued on its pool if it needs scheduling, and the call parks
+  until it has an outcome; the restartable deps of one call are one batch, waited for on one
+  `BatchCompletion` (state 1). The blocking deps of the same call are deferred as today. So the
+  caller's loop (3.1) sees the restartable deps' values (or their errors) at once and only the
+  blocking deps as deferred.
+- **Why no take-back case is needed.** The blocking function's request registers it with the
+  restartable dep as any blocking request does (`eval_dep`), and returns only once the dep has an
+  outcome. When the function later throws, returns a `Reset`, or meets a child error, every such
+  dep is committed (it signalled the node) or ended undone (it never will): the take-back's
+  existing "committed or ended" case. A restartable dep that is queued or between runs never
+  meets a take-back.
+- **Tests (stage 0b's matrix).** A blocking deferring parent over a restartable dep: the parent
+  throws without keep_going, meets a dep error, is aborted; with the dep queued, running, between
+  runs, and done when the parent requests it. Expected results are Java's for the same graph,
+  written into each test before the code runs.
+- **NEW-1's dep in the mixed tests** (N-2 of the third review). A dep with a cached error, marked
+  clean in a build without keep_going (it signals no parent, AbstractParallelEvaluator.java:
+  365-370), requested by a node that then throws: once under a blocking deferring parent (the
+  take-back of option B, repaired in checkpoint 57c), once under a restartable parent (it
+  registers after its run and finds the dep done, or is never signalled in an aborting
+  evaluation, as in Java). Expected: the evaluation ends with an error, the first one Java's
+  schedule allows, and no crash.
+
 ## 7. Backing out a stage (F7, P2-6)
 
 | Stage | Back-out | What keeps both paths tested |
@@ -548,8 +624,8 @@ with the modes off.
 ## 9. What is measured at each stage (F11)
 
 A stage is done when all of these hold on the tree with its functions flipped. Results are written
-with the commit and the binary used. They apply to stage 0 too, which changes the threads of
-every product evaluation.
+with the commit and the binary used. They apply to stages 0a and 0b too: 0a changes the threads
+of every product evaluation, and its measurements are the base 0b is told apart from.
 
 **Run by the stage's owner (I3 for stages 0, 1 and 7):**
 - **The engine's test binary**, 200 times, 100 of them under `taskset -c 0,1`, all clean.
@@ -565,7 +641,7 @@ every product evaluation.
 - **Memory.** Peak RSS of the server for a clean build of re2, brotli and workerd (`VmHWM`, 3 runs):
   at most 10% above the previous checkpoint's, **and at most 20% above the tree before stage 0**.
 - **Threads.** The peak number of evaluator threads of a 1,500-target build. The workspace is
-  generated once in stage 0 by a script under `scripts/restart/` and named in stage 0's report;
+  generated once in stage 0a by a script under `scripts/restart/` and named in stage 0's report;
   every stage uses the same one. It must not grow; from stage 5 on it must fall to the sum of the
   pool sizes.
 - **Dep groups.** For each function the stage flips, `scripts/restart/compare-dep-groups` (written
@@ -600,7 +676,8 @@ reevaluation (stage 0; product user `GenQueryPackageProviderFactory`, stage 6).
 ### 10.2 The ignored tests each stage releases
 
 The audit at checkpoint 56 tags 106 tests `RESTART`: 102 in blaze_skyframe, 3 in blaze_sky_exec,
-1 in blaze_bzlmod. The reviewer counted the same at `084c8c44`. Each becomes a running test in the
+1 in blaze_bzlmod. The reviewer counted the same at `084c8c44`. "Stage 0" in the table below is
+stage 0b: stage 0a releases none of them. Each becomes a running test in the
 stage named; a test that then fails is a finding (the product is fixed, or the ignore stays with
 its true reason, and root is told).
 
@@ -656,7 +733,8 @@ evaluator.
 
 | Stage | Java tests |
 | --- | --- |
-| 0 | `ParallelEvaluatorTest`, `MemoizingEvaluatorTest`, `InMemoryNodeEntryTest` (both subclasses), `StateMachineTest`, `EagerInvalidatorTest`, `GraphTest`, `NodeEntryVisitorTest`, `MultiExecutorQueueVisitorTest`, `AbstractQueueVisitorTest`, `ForkJoinQuiescingExecutorTest` |
+| 0a | `MultiExecutorQueueVisitorTest`, `AbstractQueueVisitorTest`, `ForkJoinQuiescingExecutorTest`; every engine test class below, unchanged, on the new pools |
+| 0b | `ParallelEvaluatorTest`, `MemoizingEvaluatorTest`, `InMemoryNodeEntryTest` (both subclasses), `StateMachineTest`, `EagerInvalidatorTest`, `GraphTest`, `NodeEntryVisitorTest` |
 | 1 | `StateMachineTest`, `BuildConfigurationKeyProducerTest`, the producers' tests, unchanged |
 | 2 | `PackageFunctionTest`, `GlobsFunctionTest`, `GlobFunctionTest`, `BzlLoadFunctionTest`, `PackageLookupFunctionTest`, `ContainingPackageLookupFunctionTest`, `PlatformMappingFunctionTest`, `StateMachineTest.test_multipleStateMachinesInParallelDriver` |
 | 3 | the `BuildViewTestCase` families in blaze_sky_top, `ToolchainResolutionFunctionTest`, `RegisteredToolchainsFunctionTest` |
@@ -745,10 +823,14 @@ Each is measured against the oracle before and after the stage named.
 6. **Six owners in one mixed-mode engine.** A failure is held by I3 first: I3 decides within a
    working day whether its cause is in the engine (I3 fixes it) or in the family's function
    (handed to the family's owner with the evidence). Root settles a disagreement.
-7. **The frozen engine.** Stage 0 builds the restartable path beside B's code and keeps B right
-   until stage 7. Tests for B's paths under the new pools: the whole engine suite in forced-blocking
-   mode, the rewinding tests, the take-back tests of the option-B reviews (F-1 to F-9, N-1, N-1b,
-   OPEN-1, N-5, O-2), and the depres cases of section 12.
+7. **The frozen engine.** Stage 0 is cut on the engine of checkpoint 57c, with NEW-1 of the
+   engine-diff review (STOP at `084c8c44`) repaired and re-checked, and OPEN-1, N-5 and O-2 with
+   it. Stage 0b builds the restartable path beside B's code and keeps B right until stage 7. Tests
+   for B's paths under the new pools: the whole engine suite in forced-blocking mode, the
+   rewinding tests, the take-back tests of the option-B reviews (F-1 to F-9, N-1, N-1b, NEW-1,
+   OPEN-1, N-5, O-2), and the depres cases of section 12. NEW-1's class of schedule stays
+   reachable in forced-blocking tests and on a back-out of stage 2 or 3 (section 7) until stage 7
+   deletes the take-back.
 8. **Machine capacity.** Per stage: 200 engine runs, crate tests in two forced modes times two test
    modes, reuse-check, 200 fuzz rounds, timed builds on three projects, root's suites and guard,
    with two Cargo runs at a time. About two machine-days per stage, sixteen in all; stages that run
@@ -787,7 +869,7 @@ Each is measured against the oracle before and after the stage named.
 | P1-1 registration at the request | 2.2: a restartable request reads and records (SkyFunctionEnvironment.java:493-530, :549, :583-591); registration, signals and enqueueing after `compute` in Java's order (AbstractParallelEvaluator.java:693-780); no take-back on the restartable path (:975, SkyFunctionEnvironment.java:854-870); B's registration for blocking functions only; test mode (a) restated (section 8); state 2 restated |
 | P2-1 the mailbox | 5.4: the mailbox in the cache entry beside the state slot, reachable during a run; removal of the whole entry; one run at a time (NodeEntryVisitor.java:69-94) |
 | P2-2 executors, order, classes, crates | 2.1 (four shapes, pool per key, fork-join order with an oracle probe, shape (4) to root for a ruling); 4.1 (classes, crates, owners) |
-| P2-3 the tool and `ActionTemplateExpansionKey` | `scripts/restart-inventory` parses whole files (a turbofish over lines), prints what it cannot parse and fails `check` on it, lists lookup sites (`sites`, `summary`), and fails `check` for a file with lookup sites not in this plan; appendix A has the row (stage 5, CPU-heavy pool); appendix B gives every file with lookup sites a stage and an owner |
+| P2-3 the tool and `ActionTemplateExpansionKey` | `scripts/restart-inventory` parses whole files (a turbofish over lines), prints what it cannot parse and fails `check` on it, lists lookup sites (`sites`, `summary`), and fails `check` for a registered name that is not the first cell of an appendix A row and for a file with lookup sites that is not the first cell of an appendix B row (revision 4, N-4 of the third review); appendix A has the row (stage 5, CPU-heavy pool); appendix B gives every file with lookup sites a stage and an owner |
 | P2-4 four files in the wrong stage | 10.3 |
 | P2-5 keep_going per key | 2.3: ported in stage 0 with its test |
 | P2-6 one driver; `PACKAGE`'s back-out | 3.1 (the `Driver` is unchanged; `lookup_deferring` is the plain request in restartable mode; the seven loops run once; nothing converted at a flip); section 7 |
@@ -820,10 +902,25 @@ Each is measured against the oracle before and after the stage named.
 Answered in section 13: risk 1 (effects before a request), 2 (interrupts), 3 (thread-bound
 state), 4 (variance), 5 (compounding), 6 (six owners), 7 (the frozen engine), 8 (machine capacity).
 
+## 16. The third review's findings (2026-12-12, PASS at `43ffe9b6`)
+
+| Finding | Answer |
+| --- | --- |
+| N-1 a blocking function defers onto a restartable dep | section 6, state 8: the reviewer's recommended form (the blocking request of state 1, no registration at the request, so no take-back case for a restartable dep), with its tests in stage 0b's matrix; 2.2 |
+| N-2 the take-back's open S1 | header; risk 7 (stage 0 on checkpoint 57c); state 8 (the clean-marked cached-error dep under a blocking deferring parent and under a restartable parent); the repair is outside the estimate (4.3) |
+| N-3 `sites` misses requests through `SkyEnv` | `scripts/restart-inventory` takes `env.get()` and `env()` as receivers; appendix B has `base_external_context.rs` (stage 4, Server 2); `check` passes with 91 files |
+| N-4 `check` accepts a name anywhere | `check` reads the first cells of appendix A's and appendix B's rows only. Registrations through a wrapper other than `.function(` / `.typed_function(`: none found (`grep -rn 'fn function\b\|fn typed_function\b' crates`: only `EvaluatorBuilder`'s two) |
+| N-5 fork order per shape | 2.1: two probes, one per shape, each shape's order from its probe |
+| N-6 where the async flag's ERROR goes | 2.1, shape (4): where `BuildRequestOptions` is processed, for every command that has it |
+| N-7 `concurrent.rs` | 4.1, first row: the grant, the skip lines (:12-34 and 24 more), `mod` lines and header; root's decisions entry superseding ruling 2 |
+| N-8 the state on an ignored throw | 5.1 |
+| N-9 stage 0 in two | section 4 (0a, 0b), 4.1, 4.2, 4.3 |
+| N-10 a ruling already given | 2.1, shape (4) now states root's ruling |
+
 ## Appendix A. Every registered SkyFunction, with its stage and pool
 
-From `scripts/restart-inventory list` on 2026-12-12 (the working tree on `084c8c44`): 94
-registrations, 92 distinct names, 0 not parsed. Two names are registered twice (the placeholders in
+From `scripts/restart-inventory list` on 2026-12-12 (the working tree on `084c8c44`; again on
+`a81b17c7` for revision 4, unchanged): 94 registrations, 92 distinct names, 0 not parsed. Two names are registered twice (the placeholders in
 blaze_bzlmod/src/skyframe/extension_placeholder.rs and the real functions in
 blaze_repo_rules/src/registration.rs). `scripts/restart-inventory check` must pass before each stage
 starts. A function added later is put in a stage in the same change.
@@ -934,8 +1031,8 @@ which is out of scope.
 
 ## Appendix B. Every file with lookup sites, with the function it runs under
 
-From `scripts/restart-inventory summary` on 2026-12-12: 475 sites (requests and `values_missing()`
-checks, a rough count by name) in 90 files. `scripts/restart-inventory check` fails for a file with
+From `scripts/restart-inventory summary` on 2026-12-12 (revision 4, with N-3's receiver rule): 476
+sites (requests and `values_missing()` checks, a rough count by name) in 91 files. `scripts/restart-inventory check` fails for a file with
 lookup sites that is not in this table. A file is read, and its sites converted where needed, in
 the stage of the first function it runs under (10.3); the owner of the file's crate does the edit
 when that is not the stage's owner.
@@ -968,6 +1065,7 @@ when that is not the stage's owner.
 | `crates/blaze_repo_rules/src/repository/repository_fetch_function.rs` | 6 / 11 | `RepositoryDirectoryKey` | 4 | Server 2 |
 | `crates/blaze_repo_rules/src/repository/repository_utils.rs` | 1 / 0 | `RepositoryDirectoryKey` | 4 | Server 2 |
 | `crates/blaze_repo_rules/src/setup.rs` | 3 / 0 | `ModuleFileKey`, `BazelLockFileKey` | 4 | Server 2 |
+| `crates/blaze_repo_rules/src/starlark/base_external_context.rs` | 0 / 1 | `RepositoryDirectoryKey`, `SingleExtensionEvalKey` (the Starlark contexts of a fetch and an extension, through `SkyEnv`; :1580 hands the environment to a recorded input's request, :1584 checks): the worker-environment file of 5.6 | 4 | Server 2 |
 | `crates/blaze_rules/src/genquery/gen_query.rs` | 2 / 0 | `CONFIGURED_TARGET` (the genquery rule, :680, :722) | 3 | blaze_rules' owner, with Analysis 2 |
 | `crates/blaze_rules/src/genquery/gen_query_package_provider.rs` | 1 / 1 | `GenQueryScopeKey` | 6 | Query |
 | `crates/blaze_rules/src/includescanning/cpp_include_scanning_context_impl.rs` | 0 / 1 | `ActionExecutionKey` (:330) | 5 | blaze_rules' owner, with Execution 3 |
