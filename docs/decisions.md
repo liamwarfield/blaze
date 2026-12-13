@@ -3287,3 +3287,33 @@ Each entry: date, decision, why, who decided.
   `FrozenHeapRef` in the interpreter (about 25 lines, the patch owner's next patch). The
   Args memo (N-2 of that review) stays S2, masked, with the argument written at the memo.
   Root.
+- 2026-12-12, 21:47. Rulings and routings while the suite holds Cargo (nothing below is compiled;
+  all of it is staged outside the tree by its owner).
+  **Interpreter patch 0097**: a weak reference to a frozen heap (downgrade, upgrade,
+  is_alive), reviewed by the patch owner as sound; needed by the repair of N-1b; rule for the
+  table that uses it: no upgraded reference is dropped while the table's lock is held. The
+  runtime type check becomes 0098. **`OutputGroupInfo`'s hash** deviated across commands
+  (it hashed a depset made for the hash alone; Java: StructImpl.java:122 with
+  Depset.java:553, content plus set identity); repaired with N-1b; the oracle gives
+  `[True, True, True, 1]` in both commands of the probe, which is the new test's
+  expectation. **Exit codes**: every Java ActionExecutionException carries a
+  DetailedExitCode; the patch owner makes it non-optional (56 constructor call sites in
+  several crates), as one swap right after a checkpoint, mechanical at foreign sites, every
+  site that passes `None` today listed first; `build_info.rs:127` was such a guessed
+  `None` and gets `CrashFailureDetails.detailedExitCodeForThrowable` (already ported in
+  blaze_runtime). **`facts[missing]`** (a Java null reaching Starlark): no interpreter patch;
+  the site stays loud, a text item for the end. **Builtins stubs**: the binary already
+  installs the real objects (`blaze_rules` `bazel_environment.rs`); the registrations take
+  the rule-set objects as a parameter and the stand-ins move behind `cfg(test)`/`testing`,
+  as one cross-crate swap by the server thread after the next checkpoint, with a test that
+  the binary's environment holds no stub. **The analysis thread's table** (blaze_analysis
+  23, blaze_sky_top 10 product and harness sites, blaze_sky_analysis 7): closed sets by
+  Java become `unreachable!` with the Java line (12 sites, one more only with its Java
+  line); the two other-platform sites are not applicable, category `platform`, and end as a
+  reported error, not a panic; harness and test sites stay loud and are counted apart. The
+  Starlark type of ComputedDefault and LateBoundDefault belongs in blaze_packages (server
+  thread). **`get_bool_key`** in blaze_starlark answered by flag names where Java has key
+  names (three keys wrong, none passed by today's one caller: masked); repaired from one
+  table with getFlag's Java-keyed map. The query thread's port of SpawnIncludeScanner is
+  written and waits on two changes outside its crates (an empty primary output in
+  blaze_exec; ExecutionSetup carrying the include-scanning options). Root.
