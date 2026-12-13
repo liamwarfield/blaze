@@ -2713,3 +2713,24 @@ Each entry: date, decision, why, who decided.
   collected): no collection inside a running evaluation now; it changes memory only and
   its failure is memory corruption; taken up again only on a measured corpus case, and
   then starting with a GC-stress mode. The user may reverse. Root.
+- 2026-12-12, 17:55. Patch owner's site count (working tree on `aad6e198`): `blaze_actions`,
+  `blaze_shell`, `blaze_cc_features` 0 `unported!` and 0 `unimplemented!`; `blaze_exec` 35
+  `unported!`, 0 `unimplemented!`; no site of Blaze's in the vendored interpreter (12
+  `unimplemented!` there are upstream's own: test fixtures and the `pagable` feature that is
+  off). The `RunfilesTree` methods are required with each double answering as its Java
+  counterpart; `SingleBuildFileCacheTest.testUnreadableFileWhenFileSystemSupportsDigest`
+  ported. **Rulings** on three groups of `blaze_exec`: (A) the five sites of the `test.xml`
+  reader for a DTD, XML 1.1, UCS-4, EBCDIC and other Java charsets: not ported
+  (`jdk-internal`); such a file does not crash the build: the per-test-case detail is left
+  out as when Java's parser fails, with one WARNING per test naming the cause; a plain
+  DOCTYPE without an internal subset is passed over as the JDK does if that is cheap.
+  (B) `--experimental_cpu_load_scheduling` (three sites): ported; a CPU load reading is a
+  fact about the machine; it follows the JDK's `OperatingSystemMXBean.getCpuLoad()` on
+  Linux, from a JDK `src.zip` in the repository cache if one is there; any fetch asked
+  first. (C) the 15 in the two replay binaries (`blaze-exec-replay`, `blaze-test-replay`):
+  these are Blaze's own harnesses and port no Java; each becomes a harness error of one
+  shape ("replay harness limit: the compact execution log does not record …"), counted in
+  STATUS apart from sites as harness limits, not hidden. The rest of the 35 have owners:
+  tree-artifact factory 4, guards 3, output-metadata contexts 2 (patch owner);
+  `ActionTemplateExpansionValue.key` factory 1 (execution thread); remote setup and runner
+  2 (remote thread). The user may reverse (A) and (C). Root.
