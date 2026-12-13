@@ -58,6 +58,16 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 
 ## To resume after a pause
 
+**2026-12-13 11:53.** **No checkpoint since 57i (`b6d5c8b2`); HEAD is `31ab49aa` (records
+only).** In the tree, not committed: the action meter (engine finding F1, landed 11:39:19),
+the URI port (skew N1 to N3), the execution thread's S1, and every owner's landing since
+10:54:21. Open before checkpoint 57j: the engine thread's batch-order step F with its
+measurements (peak of running actions at `--jobs=8` must read 8); the execution thread's
+repair of the harness tests (red in the tree until then). Waiting on root's word: the server
+thread's computed-default step (after the patch owner's profiler re-key), then its crash
+row. Then: checkpoint 57j, guard, the suite in both modes, re-checks by the engine and skew
+reviewer roles. Details: `docs/decisions.md`, entry of 11:53.
+
 **2026-12-13 11:21.** **Checkpoint 57i (`b6d5c8b2`): guard equal to 57h in both modes
 (145,498 of 145,505 and 145,504 of 145,507); engine review STOP, skew re-check STOP,
 ignored-tests re-check PASS.** Open before the next checkpoint: the engine thread ports
@@ -526,8 +536,10 @@ by its owner's estimate; plan in `docs/skyframe-restart.md`, reviewed before cod
   in that thread or add a permission rule.
 - Licences, added 2026-12-13 09:22: the engine's worker pool
   (`blaze_util::concurrent::fork_join_pool`, in checkpoint 57i) follows
-  `java.util.concurrent.ForkJoinPool` of the JDK and cites its lines; it belongs to the
-  OpenJDK list below. Added 11:06, same list: the downloader's Digest and proxy
+  `java.util.concurrent.ForkJoinPool` of the JDK in behaviour; its structure is Blaze's own
+  (from the documented contract and the oracle's order), and the JDK 25.0.1 source was read
+  for two fixes, whose lines it cites (wording corrected 11:53 after the owner's account).
+  It belongs to the OpenJDK list below. Added 11:06, same list: the downloader's Digest and proxy
   authentication (`blaze_repo_fetch`, `jdk_http_auth.rs`, following the JDK's HTTP
   authentication classes), the URI and URLDecoder ports as brought to JDK 25, and
   `blaze_util::java_class`. Nothing of JDK source text is copied; behaviour and message

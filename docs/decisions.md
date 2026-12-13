@@ -4478,3 +4478,90 @@ Each entry: date, decision, why, who decided.
   by root: the analysis thread's no-network sitting of `blaze_sky_top` by module, 2,152
   tests, 2,038 passed, 0 failed, 114 ignored (09:13: 2,128, 1,952, 1, 175). Disk: clean at
   11:11 (86 to 129 GB free); 106 GB at 11:21. Root.
+
+- **2026-12-13, 11:53.** Record of the stretch since 11:21; nothing here is committed code (HEAD
+  is `31ab49aa`), all landings are in the tree and are the owners' focused runs, not
+  verified by root.
+  Engine: step M landed 11:39:19, `ActionConcurrencyMeter` at Java's place (new
+  `blaze_sky_exec action_concurrency_meter.rs`; acquired and released in
+  `action_execution_function.rs`; `SkyframeActionExecutor::with_jobs`, set from
+  `--jobs` in `blaze_buildtool execution_tool.rs`); the lines that said the evaluator
+  bounds the actions are gone; the meter's GC-notification heuristic is a not-ported row
+  (`31ab49aa`). Owner's runs: sky_exec lib 139 passed, 0 failed, 7 ignored; the meter test
+  1, 0, 0. F2 confirmed by the owner's probe on the 57i binary (oracle `leaf5, t5, leaf4`;
+  Blaze `leaf1, t1, leaf5, t5, leaf4`); step F (every pending key of a batch goes to a
+  task, taken last to first; the wiring test's expectation becomes `[4,3,2,1,0]`, from
+  Java's order, answering F3) was started after M and is not yet reported. fix4 (keys
+  routed to their own pool) stays staged and is not landed; it is a question for the 0b
+  plan. Measurements with the meter (peak of running actions at `--jobs=8` must read 8) are
+  owed before the checkpoint.
+  Correction to the entry of 11:06: the sweep thread's step 8 (Punycode, 10:55:37) landed
+  after the tree copy and is not in 57i; root had told the thread otherwise.
+  Harness: the execution thread's S1 (completion dependency groups) landed 11:25:20. The
+  repair of the tests the harness change turned red is one step, not yet reported: cause A
+  (own dispatch arguments drop the tools override, 6 tests), B (own `MODULE.bazel` with the
+  `platforms` dependency, 14 tests and `rewinding_test`), C (`blaze_runtime`
+  `tests/analysis_common/mod.rs write_tools` mirrors the real tools, 44 tests), D (one
+  skyfocus test, ignored with a reason and a row with an end). Grant to the execution
+  thread for two test files of `blaze_runtime`. The remote thread's
+  `BuildIntegrationTestCase` items (1) to (4) and (6) landed 11:36:54 and 11:45:53 with two
+  declared deviations (to be named to the engine reviewer); its worker is a direct child
+  since 11:25:39.
+  Kept-graph harness (analysis thread): approved with five gates. Gate 1, the event-replay
+  probe, passed (oracle and Blaze identical). Gate 2: staged with a reset table (resets
+  only for `use_rule_class_provider`, `set_extra_sky_functions`, `use_loading_only_mode`;
+  a `DiffAwarenessFactory` for file changes) and a dry count by a throwaway build before
+  landing; more than about 40 test-port faults, or faults in other threads' files, come to
+  root as a list first. Gate 3: not before the execution thread's repair is in and green.
+  Gate 4: focused judge inside the step, then the whole sitting at once, reverted on an
+  unexplained failure. Gate 5: a second step removes 13 ignores.
+  Computed defaults (server thread, S1): a Starlark computed default is called on the live
+  evaluator through a new `call_live` in `blaze_starlark eval.rs` (grant). Evidence root
+  read: the vendored interpreter collects only through `possible_gc`
+  (`eval/compiler/stmt.rs:585`, reached by `InstrPossibleGc`, `eval/bc/instr_impl.rs:2284`,
+  for module top-level statements) and `Evaluator::garbage_collect` (`evaluator.rs:1017`)
+  has no caller under `crates/`. Conditions: collection disabled on the inner evaluator,
+  the vendored lines cited, the function rooted, the result made a non-heap value before
+  return, a scope guard for stack and generation, class-A `unreachable!` where Java cannot
+  reach, oracle texts for cases c3 and c7, 50 repeat rounds. Hazard: the CPU profiler keys
+  evaluations in a way a nested call breaks; the patch owner re-keys it by evaluator
+  address first, and the staged step (`~/.cache/blaze/work/server-5/staged/s1cd`) waits for
+  root's word after that.
+  Crash row (server thread), on oracle probes of both classes run through
+  `scripts/crash-compare/run` on all three sides, warm and cold. A crash inside a command:
+  the oracle writes the FATAL text and the Java trace to the terminal through the
+  command's stream, no "Server terminated abruptly" line, `jvm.out` holds only the JVM
+  warning, exit 37, server gone; Blaze in one process and in server mode has the same
+  shape already (the trace body is the declared Rust wording). That path stays. A crash
+  before the command environment exists (the option-parsing crash the sweep thread found,
+  D1): the oracle puts the FATAL text in `<output_base>/server/jvm.out` and the client
+  prints "Server terminated abruptly (error code: 14, error message: 'Socket closed', log
+  file: ...)"; Blaze gets that. Grant 11:53: one forwarding impl in `crates/blaze/src/main.rs`
+  (`BazelServer`) of a new `InProcessServer::set_crash_report` whose default does nothing,
+  marked `PORT:` (daemonize.cc:71; blaze.cc:2156 with `GetExitCodeForAbruptExit`), because
+  `blaze_client` depends on neither `blaze_runtime` nor `blaze_events`; the alternative
+  (the runtime printing the client's text) was refused as duplication. Lands after the
+  computed-default step.
+  Landed besides, by the owners' reports: the transition printer with `JavaToStringLazy`
+  (11:43:31; a value whose `hashCode` is not ported fails at print time, the exact small
+  hash codes ported); the patch owner's P1-a to P1-c (`JavaToString`, `JavaToStringLazy` in
+  `blaze_starlark java_object.rs`; 11:28:29, 11:36:08, 11:44:45) and P2 to P6; the server
+  thread's dispatcher test repair (11:25:02); the config thread's item 5, cff2, 1b-a, 1b-b
+  (its end-to-end test is ignored until it runs offline with an oracle-made lockfile and
+  the shared repository cache), S4 across two crates (11:29:11); the analysis thread's
+  action-conflict message (11:22:52), six VisibilityTest ports, `get_legacy` (11:42:58);
+  the query thread's JavaStarlarkApiTest groups C and B (11:18:36, 11:29:50; new
+  `blaze_sky_top/src/testing/java_test_util.rs`), group A and the `testing/cpp/` wrappers
+  to come; the sweep thread's steps 7 to 10 and `scripts/crash-compare/run`.
+  ConvenienceSymlinkTest (31 tests; 10 need seams 2 and 3, 21 need seams 1 and 4) waits for
+  the four seams; the query thread stages it and moves it to
+  `blaze_buildtool_testing/tests/` under a two-path grant at landing.
+  New rows handed out: to the sweep thread, F5 (`blaze_shell java_file.rs`, taken from the
+  execution thread), stale ignores in its crates, a read-only inventory of the server
+  thread's `unported!` sites; low rows for the identity-hash copies outside
+  `blaze_util::java_class` (query `build_output_formatter.rs:82`, execution
+  `debug_print.rs:180`, the server thread's four and `quiescing_executors_impl.rs:146`,
+  the last not yet sent). Licence note to correct in STATUS: the fork-join pool's structure
+  is Blaze's own, from the documented contract and the oracle's order; the JDK 25.0.1
+  source was read for two fixes, lines cited, nothing copied. Disk: clean at 11:30 (80 to
+  126 GB free); 96 GB at 11:52. Root.
