@@ -69,8 +69,11 @@ the three STOP reviews of `27a89211`; R-3 (query) is not in it.
   (`remote_execution_tls_test` and `remote_execution_mtls_test`, `test_remote_grpc_cache`
   and `test_remote_grpcs_cache` in each). The same as checkpoint 56 in this mode
   (`blaze-2e043e0-daemon`): nothing lost, nothing new against it. The one-process run
-  follows (waiter in root's session), then the guard on brotli, re2 and workerd in both
-  modes (unit `root-suites-driver-1212b`, log `root-runs/suites-driver-1212b.log`).
+  (`blaze-084c8c4`, 22:06 to 22:43): 2,748 of 2,871 and 175 of 212, nothing lost against the
+  last one-process run (`blaze-2a0c6b0`, checkpoint 54), one function gained. The guard on
+  brotli, re2 and workerd in both modes runs since 22:43 (unit `root-guard-084c8c4`, started
+  by `root-suites-driver-1212b`; output `root-runs/guard-084c8c4.out`). Cargo is free for the
+  implementers since 22:44.
 - **Reviews bound to `084c8c44`**: depset re-check STOP (N-1b, S1: the native-set memo is a
   per-command slot; `docs/reviews/2026-12-12-performance-commits-recheck2.md`); rest
   re-check STOP (N-1, S1: environment order across commands in one server; R-3 and part of
@@ -176,6 +179,7 @@ The record below is the state at the pause, kept for the order of what was waiti
   | `8a38014` (checkpoint 55), server mode, harness of batch C | `blaze-8a38014-daemon` | 193 of 212 counted | **2,828 of 2,871 counted: a regression** (a crash from the engine's new deferring lookup on configured targets of toolchain repositories, 19 logs; 23 lost and 16 absent against checkpoint 54; assigned) |
   | `2e043e0` (checkpoint 56), server mode, harness of batch C | `blaze-2e043e0-daemon` | 210 of 212 counted | **2,867 of 2,871 counted** (the 4 lost are ruling D16's; 0 lost and 2 gained against checkpoint 54; the regression of 55 is gone) |
   | `084c8c44` (checkpoint 57b), server mode, harness of batch C | `blaze-084c8c4-daemon` | 210 of 212 counted | **2,867 of 2,871 counted** (the 4 lost are ruling D16's; 0 lost and 0 gained against checkpoint 56) |
+  | `084c8c44` (checkpoint 57b), one process, harness of batch C | `blaze-084c8c4` | 175 of 212 counted | **2,748 of 2,871 counted** (120 lost and 3 absent against the baseline, the known one-process set; 0 lost and 1 gained, `ui_test#test_version_nobuild_announce_rc`, against checkpoint 54's one-process run `blaze-2a0c6b0`) |
 
   With the 20 JVM-bound functions out of the denominator (the user's ruling; harness batch C,
   audited, installed 2026-12-04; recounts of the two labels above, not runs under the new

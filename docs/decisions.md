@@ -3510,3 +3510,13 @@ Each entry: date, decision, why, who decided.
   (module lines, header, and the skip lines of each class it ports, removed in the same
   swap). The other skip lines of that file and the rest of blaze_util stay as they are and
   stay the sweep thread's. Root.
+- 2026-12-12, 22:44. **Suite on checkpoint 57b, one process** (label `blaze-084c8c4`, 22:06 to
+  22:43, 237 of 237 targets ran): 2,748 of 2,871 counted functions and 175 of 212 counted
+  targets against `corpus/upstream-tests/oracle-9.3.2-v2.json` (120 lost, 3 absent). Against
+  the last one-process run (`blaze-2a0c6b0`, checkpoint 54): nothing lost, one gained
+  (`ui_test#test_version_nobuild_announce_rc`, also gained in server mode). With the
+  server-mode result of 22:10 (2,867 of 2,871): the four performance commits and the repairs
+  of 57b cost no function in either mode. The guard on brotli, re2 and workerd started at
+  22:43. Cargo is free for the implementers; order given: the patch owner's 0097 (running),
+  the sweep thread's `os_path_policy::of`, the engine owner's NEW-1 test and repair, then
+  each thread's staged swaps one at a time, the tree compiling after each. Root.
