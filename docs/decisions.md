@@ -3690,3 +3690,14 @@ Each entry: date, decision, why, who decided.
   output roots of labels up to 12-04, 15 output roots of guards on old checkpoints, 18
   checkpoint binaries up to `aad6e19`, the 7.7 GB execution log; the recordings themselves
   are kept). Root.
+
+- **2026-12-13 00:13, correction to the depset entry above: the repeated `print` lines are not a fault.**
+  The analysis thread's first probe ran Blaze in one process per command (no
+  `BLAZE_SERVER_MODE=daemon`), so each command analysed afresh. With a kept server the second
+  `build //:p` prints no DEBUG lines and reports "0 packages loaded, 0 targets configured",
+  as the oracle does. N-4, N-5 and the lost order stand: rerun on `blaze-b8fa422` with a kept
+  server (`~/.cache/blaze/work/ea-8/n45-blaze-daemon.txt`), the same wrong values in all
+  three commands. el-n (the pattern event) against the oracle's recorded brotli BEP: the
+  event is at index 6 on all sides with equal children and payload; `scripts/bep-compare`
+  gives the same result for 57c and for the tree with el-n (MATCH 22, ALLOWED 1, DIFF 19, the
+  diffs being the probe's own output-root paths). Root.
