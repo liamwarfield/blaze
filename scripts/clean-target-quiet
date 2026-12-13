@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Usage: scripts/clean-target-quiet [--older-than MINUTES] [--give-up-after MINUTES]
+#        scripts/clean-target-quiet help
+#   Runs scripts/clean-target at a moment when no step and no Cargo run is using target/:
+#   it takes the tree lock exclusively (as a wide scripts/try-swap step does, so it queues
+#   with them and no swap step runs beside it), then both Cargo slots, and only then cleans.
+#   It never holds one Cargo slot while it waits for the other (on 2026-12-13 a clean that
+#   did so kept one of the two slots idle for 43 minutes): both are tried without blocking
+#   every 15 seconds. If both slots are not free within --give-up-after minutes (default 10)
+#   it releases the tree lock and exits 3 without cleaning. --older-than is passed on
+#   (default 45).
+set -euo pipefail
+if [[ "${1:-}" == "help" || "${1:-}" == "--help" ]]; then sed -n '2,11p' "$0"; exit 0; fi
+older=45; give_up=10
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --older-than) older="$2"; shift 2 ;;
+    --give-up-after) give_up="$2"; shift 2 ;;
+    *) echo "clean-target-quiet: bad argument: $1" >&2; exit 2 ;;
+  esac
+done
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+lockdir="$HOME/.cache/blaze/locks"; mkdir -p "$lockdir"
+exec 5>"$lockdir/tree-step"
+flock -x 5
+echo "clean-target-quiet: tree lock held at $(date '+%H:%M:%S')"
+deadline=$(( $(date +%s) + give_up * 60 ))
+while :; do
+  exec 8>"$lockdir/cargo-slot-1" 9>"$lockdir/cargo-slot-2"
+  if flock -n 8 && flock -n 9; then break; fi
+  exec 8>&- 9>&-
+  if [[ $(date +%s) -ge $deadline ]]; then
+    echo "clean-target-quiet: Cargo slots still busy after $give_up minutes; nothing cleaned" >&2
+    exit 3
+  fi
+  sleep 15
+done
+echo "clean-target-quiet: both Cargo slots held at $(date '+%H:%M:%S'); free before: $(df -h --output=avail /home | tail -1 | tr -d ' ')"
+"$root/scripts/clean-target" --older-than "$older"
+echo "clean-target-quiet: done at $(date '+%H:%M:%S'); free after: $(df -h --output=avail /home | tail -1 | tr -d ' ')"
