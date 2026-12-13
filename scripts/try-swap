@@ -47,6 +47,13 @@ backups=(); created=()
 for pair in "${pairs[@]}"; do
   staged="${pair%%=*}"; target="${pair#*=}"
   [[ -s "$staged" ]] || { echo "try-swap: staged file missing or empty: $staged" >&2; exit 2; }
+  # A staged copy made before the target last changed would wipe out what another swap put there
+  # since (a whole stale `mod.rs` dropped 14 modules on 2026-12-12). Refuse it: make the staged
+  # copy again from the target as it is now.
+  if [[ -e "$target" && "$target" -nt "$staged" ]]; then
+    echo "try-swap: stale staged copy: $target changed after $staged was written; re-apply your edit onto the target as it is now" >&2
+    exit 3
+  fi
 done
 for pair in "${pairs[@]}"; do
   staged="${pair%%=*}"; target="${pair#*=}"
