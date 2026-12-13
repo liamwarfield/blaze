@@ -365,6 +365,23 @@ impl FileSystem for FaultInjectingFileSystem {
         self.delegate.create_read_write_byte_channel(path)
     }
 
+    fn get_io_file(&self, path: &PathFragment) -> Option<std::path::PathBuf> {
+        self.delegate.get_io_file(path)
+    }
+
+    fn getxattr(
+        &self,
+        path: &PathFragment,
+        name: &str,
+        follow_symlinks: bool,
+    ) -> io::Result<Option<Vec<u8>>> {
+        self.delegate.getxattr(path, name, follow_symlinks)
+    }
+
+    fn get_nio_path(&self, path: &PathFragment) -> Option<std::path::PathBuf> {
+        self.delegate.get_nio_path(path)
+    }
+
     fn rename_to(&self, source_path: &PathFragment, target_path: &PathFragment) -> io::Result<()> {
         self.delegate.rename_to(source_path, target_path)
     }

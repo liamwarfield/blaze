@@ -190,11 +190,8 @@ mod file_system_test {
         test_create_hard_link_neither_original_nor_link_exists,
         test_create_hard_link_original_does_not_exist_and_link_exists,
         test_create_hard_link_both_original_and_link_exist,
-        #[ignore = "not ported: FileSystem.getNioPath and FileSystem.getIoFile"]
         test_get_nio_path_basic,
-        #[ignore = "not ported: FileSystem.getNioPath and FileSystem.getIoFile"]
         test_get_nio_path_external_utf8,
-        #[ignore = "not ported: FileSystem.getNioPath and FileSystem.getIoFile"]
         test_get_nio_path_internal_utf8,
         test_create_temp_directory,
         test_type_via_readdir_cache(crate::fs_suite::file_system_test::TYPE_VIA_READDIR_CACHE_ENTRIES),
@@ -243,7 +240,6 @@ mod symlink_aware_file_system_test {
         test_directories_of_linked_directories_of_linked_directories,
         test_reading_file_from_linked_directory,
         test_creating_file_in_linked_directory,
-        #[ignore = "not ported: FileSystem.getNioPath and FileSystem.getIoFile"]
         test_utf8_symlink,
     );
 }

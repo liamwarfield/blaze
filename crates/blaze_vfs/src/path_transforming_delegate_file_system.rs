@@ -110,7 +110,7 @@ impl<T: PathTransformer> PathTransformingDelegateFileSystem<T> {
     }
 }
 
-// PORT: skipped, blaze_vfs's FileSystem trait has no such method (the one-argument exists: callers pass follow_symlinks; the file system type, extended attributes, asynchronous package prefetching, java.io.File and java.nio.file.Path): PathTransformingDelegateFileSystem.exists, PathTransformingDelegateFileSystem.getFileSystemType, PathTransformingDelegateFileSystem.getxattr, PathTransformingDelegateFileSystem.prefetchPackageAsync, PathTransformingDelegateFileSystem.getIoFile, PathTransformingDelegateFileSystem.getNioPath
+// PORT: skipped, blaze_vfs's FileSystem trait has no such method (the one-argument exists: callers pass follow_symlinks; the file system type, asynchronous package prefetching): PathTransformingDelegateFileSystem.exists, PathTransformingDelegateFileSystem.getFileSystemType, PathTransformingDelegateFileSystem.prefetchPackageAsync
 impl<T: PathTransformer> FileSystem for PathTransformingDelegateFileSystem<T> {
     fn get_digest_function(&self) -> DigestHashFunction {
         self.digest_function
@@ -379,6 +379,27 @@ impl<T: PathTransformer> FileSystem for PathTransformingDelegateFileSystem<T> {
     ) -> io::Result<Box<dyn Write + Send>> {
         self.delegate()
             .get_output_stream(&self.to_delegate_path(path), append, internal)
+    }
+
+    // Java: com/google/devtools/build/lib/vfs/PathTransformingDelegateFileSystem.java:243 PathTransformingDelegateFileSystem.getxattr
+    fn getxattr(
+        &self,
+        path: &PathFragment,
+        name: &str,
+        follow_symlinks: bool,
+    ) -> io::Result<Option<Vec<u8>>> {
+        self.delegate()
+            .getxattr(&self.to_delegate_path(path), name, follow_symlinks)
+    }
+
+    // Java: com/google/devtools/build/lib/vfs/PathTransformingDelegateFileSystem.java:311 PathTransformingDelegateFileSystem.getIoFile
+    fn get_io_file(&self, path: &PathFragment) -> Option<std::path::PathBuf> {
+        self.delegate().get_io_file(&self.to_delegate_path(path))
+    }
+
+    // Java: com/google/devtools/build/lib/vfs/PathTransformingDelegateFileSystem.java:317 PathTransformingDelegateFileSystem.getNioPath
+    fn get_nio_path(&self, path: &PathFragment) -> Option<std::path::PathBuf> {
+        self.delegate().get_nio_path(&self.to_delegate_path(path))
     }
 
     // Java: com/google/devtools/build/lib/vfs/PathTransformingDelegateFileSystem.java:217 PathTransformingDelegateFileSystem.renameTo

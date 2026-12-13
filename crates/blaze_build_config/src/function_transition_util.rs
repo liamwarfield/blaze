@@ -674,7 +674,7 @@ fn java_to_starlark_option(v: &JavaObject) -> Result<StarlarkOptionValue, Valida
     })
 }
 
-// PORT: skipped, the private constructor of a utility class (free functions here): FunctionTransitionUtil.<init>
+// PORT: skipped (rust-idiom): the private constructor of a utility class (free functions here): FunctionTransitionUtil.<init>
 // Java: com/google/devtools/build/lib/analysis/starlark/FunctionTransitionUtil.java:601 FunctionTransitionUtil.applyTransition
 /// Apply the transition dictionary to the build option, using optionInfoMap to look up the
 /// option info.

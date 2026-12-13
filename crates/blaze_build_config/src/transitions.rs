@@ -11,7 +11,7 @@ use crate::build_options::{BuildOptions, BuildOptionsView};
 use crate::build_options_cache::BuildOptionsCache;
 use crate::fragment_options_class::{CORE_OPTIONS, FragmentOptionsClass, TEST_OPTIONS};
 
-// PORT: skipped, a static utility class (private constructor; module items here): CommonOptions.<init>
+// PORT: skipped (rust-idiom): a static utility class (private constructor; module items here): CommonOptions.<init>
 // Java: com/google/devtools/build/lib/analysis/config/CommonOptions.java:32 CommonOptions.EMPTY_OPTIONS
 /// Ideally the empty build options should be actually empty: no fragment options and no flags.
 /// But core Bazel code assumes CoreOptions exists. For example CoreOptions.check_visibility is
@@ -76,7 +76,7 @@ pub fn test_trimming_trim_view(options: &BuildOptionsView) -> BuildOptions {
     (*TEST_TRIMMING_CACHE.apply_transition(options, true, /* event_handler= */ None)).clone()
 }
 
-// PORT: skipped, a static utility class (private constructor; module items here): TransitionUtil.<init>
+// PORT: skipped (rust-idiom): a static utility class (private constructor; module items here): TransitionUtil.<init>
 // Java: com/google/devtools/build/lib/analysis/config/transitions/TransitionUtil.java:27 TransitionUtil.restrict
 /// Returns a `BuildOptionsView` restricted to the transition's required fragments.
 pub fn restrict<'a>(

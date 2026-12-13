@@ -293,19 +293,23 @@ impl<'v> StarlarkValue<'v> for FactsValue {
         match self.dict().get(index)? {
             Some(v) => Ok(v),
             // Java returns null from getIndex, which EvalUtils.index passes on to the evaluator
-            // as a raw Java null (checked against the oracle): `print(facts["b"])` prints
-            // "null", `[facts["b"]]` is `[null]`, a local assigned it is unbound ("local variable
-            // 'x' is referenced before assignment" where it is read), and `facts["b"] == None`
-            // crashes the server (NullPointerException). starlark-rust has no such value; it
-            // would take an interpreter patch. Root's ruling (2026-12-12): no patch, the site stays
-            // unported and is on the end-of-port text list. Java's source of the null (the Gson
-            // adapter drops null members, so this index miss is the only one) and the probe that
-            // re-records the three observations: ~/.cache/blaze/work/debugger-fix/facts-null/.
-            None => blaze_util::unported!(
-                "Facts.getIndex",
-                "key {} is not in the facts (Java yields a raw null value)",
-                index.to_repr()
-            ),
+            // as a raw Java null: `print(facts["b"])` prints "null", `[facts["b"]]` is `[null]`, a
+            // local assigned it is unbound ("local variable 'x' is referenced before assignment"
+            // where it is read), and `facts["b"] == None` or `type(facts["b"])` crashes the server
+            // (NullPointerException). The Gson adapter drops null members, so this index miss is
+            // the only source of the null.
+            // PORT: not ported by ruling (docs/not-ported.md, 2026-12-13): an evaluation error at
+            // the index expression, never a value. Oracle:
+            // ~/.cache/blaze/work/server-5/staged/facts-null/ORACLE.txt (seven cases); size of a
+            // full port: ~/.cache/blaze/work/debugger-fix/facts-null/size-report.md.
+            None => {
+                let key = index.to_repr();
+                Err(starlark::Error::new_other(anyhow::anyhow!(
+                    "key {key} not found in facts: Bazel 9.3.2 yields a raw Java null here, which \
+                     Blaze does not reproduce (docs/not-ported.md, Facts.getIndex); use \
+                     '{key} in ctx.facts' or 'ctx.facts.get({key}, default)'"
+                )))
+            }
         }
     }
 

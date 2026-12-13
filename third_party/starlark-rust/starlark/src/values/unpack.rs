@@ -452,6 +452,13 @@ pub fn register_java_semantics_flag(reader: JavaSemanticsFlag) { // BLAZE PATCH 
     *JAVA_SEMANTICS_FLAG.write().unwrap() = Some(reader); // BLAZE PATCH 0094
 } // BLAZE PATCH 0094
 
+/// BLAZE PATCH 0098: the semantics flag `key` of the running evaluation, through the embedder's
+/// reader (`None` without a reader or when the reader does not know the key).
+pub(crate) fn java_semantics_flag(key: &str) -> Option<bool> { // BLAZE PATCH 0098
+    let reader = (*JAVA_SEMANTICS_FLAG.read().unwrap())?; // BLAZE PATCH 0098
+    reader(key) // BLAZE PATCH 0098
+} // BLAZE PATCH 0098
+
 /// BLAZE PATCH 0094: Java's "disabled" phrase for the parameter `param` of the builtin
 /// `function` (of a value of type `receiver`) when a semantics flag disables it for the running
 /// evaluation (`ParamDescriptor.isEnabled` false: `getDisabledErrorMessage`), `None` when it is

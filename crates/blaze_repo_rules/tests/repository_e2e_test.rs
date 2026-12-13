@@ -369,3 +369,60 @@ fn explicit_private_repo_rule_attribute_is_hashed() {
         assert_ne!(without, with);
     })
 }
+
+/// `ctx.facts[key]` for a key not in the facts. Bazel yields a raw Java null
+/// (Facts.java:132); Blaze does not port it (docs/not-ported.md, 2026-12-13) and fails the index
+/// expression with an evaluation error instead. The seven cases of the oracle
+/// (~/.cache/blaze/work/server-5/staged/facts-null/ORACLE.txt): case 1 matches the oracle
+/// ("False"); cases 2 to 7 (the null printed, in a list, through repr, held by a local, compared,
+/// passed to type) are the error.
+// Java: com/google/devtools/build/lib/bazel/bzlmod/Facts.java:132 Facts.getIndex
+#[test]
+fn facts_index_of_a_missing_key_is_an_error_not_a_null() {
+    run(|| {
+        let ext = |body: &str| {
+            format!(
+                "def _r_impl(rctx):\n\
+                 \x20 rctx.file('BUILD', '')\n\
+                 _r = repository_rule(implementation = _r_impl)\n\
+                 def _impl(ctx):\n\
+                 \x20 {body}\n\
+                 \x20 _r(name = 'r')\n\
+                 ext = module_extension(implementation = _impl)\n"
+            )
+        };
+        let s = Scratch::new();
+        s.file("BUILD", "");
+        s.file(
+            "MODULE.bazel",
+            "ext = use_extension('//:ext.bzl', 'ext')\nuse_repo(ext, 'r')\n",
+        );
+        // Case 1: the oracle's "DEBUG: <WS>/ext.bzl:5:10: False".
+        s.file("ext.bzl", &ext("print('b' in ctx.facts)"));
+        let ev = s.evaluator(&[]);
+        s.fetch(&ev, "+ext+r")
+            .unwrap_or_else(|e| panic!("{e}\n{:?}", s.events()));
+        assert!(
+            format!("{:?}", s.events()).contains("False"),
+            "{:?}",
+            s.events()
+        );
+        let expected = "key \"b\" not found in facts: Bazel 9.3.2 yields a raw Java null here, \
+                        which Blaze does not reproduce (docs/not-ported.md, Facts.getIndex); use \
+                        '\"b\" in ctx.facts' or 'ctx.facts.get(\"b\", default)'";
+        for body in [
+            "print(ctx.facts['b'])",
+            "print([ctx.facts['b']])",
+            "print(repr(ctx.facts['b']))",
+            "x = ctx.facts['b']; print(x)",
+            "print(ctx.facts['b'] == None)",
+            "print(type(ctx.facts['b']))",
+        ] {
+            s.file("ext.bzl", &ext(body));
+            let ev = s.evaluator(&[]);
+            let err = s.fetch(&ev, "+ext+r").unwrap_err();
+            let all = format!("{err}\n{}", s.events().join("\n"));
+            assert!(all.contains(expected), "{body}: {all}");
+        }
+    })
+}

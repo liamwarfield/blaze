@@ -390,6 +390,28 @@ impl<E> NestedSet<E> {
         }
     }
 
+    /// The identity of this set object: what `Depset.equals` and `Depset.hashCode` compare
+    /// (`NestedSet` overrides neither, so they are the object's identity). Two sets of different
+    /// order over one children array (NestedSet.java:253-256) are two objects.
+    // Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:559 Depset.equals
+    // Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:554 Depset.hashCode
+    pub fn set_id(&self) -> usize {
+        Arc::as_ptr(&self.inner) as *const () as usize
+    }
+
+    /// A weak reference to this set object. With [`NestedSet::set_id`] it keys a side table
+    /// without keeping the set alive; while it exists the allocation, and so the address, is not
+    /// reused.
+    ///
+    /// PORT: no Java counterpart (Java keys such a table by the object itself, weakly).
+    pub fn downgrade_any(&self) -> Weak<dyn std::any::Any + Send + Sync>
+    where
+        E: Send + Sync + 'static,
+    {
+        let weak: Weak<NestedSetInner<E>> = Arc::downgrade(&self.inner);
+        weak
+    }
+
     /// A public view of this set's node (Java `NestedSet.getChildren` walked one level): its
     /// direct leaves and sub-arrays in array order. A sub-array is returned as a set sharing the
     /// array, so its [`NestedSet::node_id`] is the array's identity.
@@ -835,7 +857,7 @@ impl<E: Clone + Eq + Hash> NestedSet<E> {
             depth,
             Children::Array(ThinChildren::from_vec(pieces)),
         )
-            .split_if_exceeds_maximum_size(max_degree as i32)
+        .split_if_exceeds_maximum_size(max_degree as i32)
     }
 
     /// Returns the list of this node's successors that are themselves non-leaf nodes.

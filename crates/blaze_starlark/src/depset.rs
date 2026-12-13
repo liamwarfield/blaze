@@ -409,7 +409,98 @@ enum CacheEntries {
 ///
 /// PORT: no Java counterpart (performance, 43a077f9).
 #[derive(Default)]
-pub struct NestedSetCache(AtomicPtr<std::sync::Mutex<CacheEntries>>);
+pub struct NestedSetCache(AtomicPtr<CacheBox>);
+
+/// The lazily allocated part of a depset node: its converted sets and the identity of the
+/// `NestedSet` object it stands for (see [`DepsetGen::identity`]).
+#[derive(Default)]
+struct CacheBox {
+    entries: std::sync::Mutex<CacheEntries>,
+    /// 0 until fixed: by the first set recorded, or by a hash of a depset not yet converted.
+    identity: std::sync::atomic::AtomicUsize,
+}
+
+/// Identities handed out to depsets hashed before they were converted (odd, so never a set's
+/// address; see [`DepsetGen::identity`]).
+static NEXT_IDENTITY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn new_identity() -> usize {
+    (NEXT_IDENTITY.fetch_add(1, Ordering::Relaxed) << 2) | 1
+}
+
+/// The identity of the empty set of `order` (Java: `Order.emptySet()` is one object per order).
+// Java: com/google/devtools/build/lib/collect/nestedset/Order.java:151 Order.emptySet
+fn empty_identity(order: Order) -> usize {
+    ((order.ordinal() as usize) << 2) | 2
+}
+
+/// The sets whose identity is not their own address: a set made from a depset that was hashed
+/// before it was converted takes that depset's identity, so that a native holder handing the set
+/// back gives a depset equal to it (Java: the holder keeps the depset's own `NestedSet` object).
+/// Keyed by [`NestedSet::set_id`]; an entry holds the set weakly, and its address stays reserved
+/// while the entry exists.
+///
+/// PORT: no Java counterpart (Blaze builds a depset's set when it is first converted, Java when
+/// the depset is made); entries are rare (a depset hashed, then converted).
+struct SetIdentities {
+    entries:
+        std::collections::HashMap<usize, (std::sync::Weak<dyn std::any::Any + Send + Sync>, usize)>,
+    prune_at: usize,
+}
+
+static SET_IDENTITIES: std::sync::LazyLock<parking_lot::Mutex<SetIdentities>> =
+    std::sync::LazyLock::new(|| {
+        parking_lot::Mutex::new(SetIdentities {
+            entries: std::collections::HashMap::new(),
+            prune_at: 64,
+        })
+    });
+
+/// Whether [`SET_IDENTITIES`] has ever had an entry (the lookups skip the lock until then).
+static SET_IDENTITIES_USED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// The identity of `set`: the one recorded for it in [`SET_IDENTITIES`], else its own address.
+fn identity_of_set<E: Send + Sync + 'static>(set: &NestedSet<E>) -> usize {
+    let id = set.set_id();
+    if !SET_IDENTITIES_USED.load(Ordering::Acquire) {
+        return id;
+    }
+    let table = SET_IDENTITIES.lock();
+    match table.entries.get(&id) {
+        Some((weak, identity)) if weak.strong_count() > 0 => *identity,
+        _ => id,
+    }
+}
+
+/// Records that `set` stands for the depset identity `identity`.
+fn record_identity_of_set<E: Send + Sync + 'static>(set: &NestedSet<E>, identity: usize) {
+    let id = set.set_id();
+    if identity == id {
+        return;
+    }
+    let weak = set.downgrade_any();
+    let stale = {
+        let mut table = SET_IDENTITIES.lock();
+        SET_IDENTITIES_USED.store(true, Ordering::Release);
+        let stale = table.entries.insert(id, (weak, identity));
+        let mut dead = Vec::new();
+        if table.entries.len() >= table.prune_at {
+            table.entries.retain(|_, (w, _)| {
+                if w.strong_count() > 0 {
+                    true
+                } else {
+                    dead.push(w.clone());
+                    false
+                }
+            });
+            table.prune_at = 64.max(2 * table.entries.len());
+        }
+        (stale, dead)
+    };
+    // Dropped after the lock: a dropped weak reference frees its set's allocation.
+    drop(stale);
+}
 
 // SAFETY: `AtomicPtr` points to a heap-allocated `Mutex<CacheEntries>`, which is `Send + Sync`.
 unsafe impl Send for NestedSetCache {}
@@ -434,13 +525,13 @@ impl fmt::Debug for NestedSetCache {
 }
 
 impl NestedSetCache {
-    fn get_or_init(&self) -> &std::sync::Mutex<CacheEntries> {
+    fn get_or_init(&self) -> &CacheBox {
         let p = self.0.load(Ordering::Acquire);
         if !p.is_null() {
             // SAFETY: non-null pointer stays valid until `NestedSetCache::drop`.
             return unsafe { &*p };
         }
-        let boxed = Box::into_raw(Box::new(std::sync::Mutex::new(CacheEntries::Empty)));
+        let boxed = Box::into_raw(Box::new(CacheBox::default()));
         match self.0.compare_exchange(
             std::ptr::null_mut(),
             boxed,
@@ -465,7 +556,7 @@ impl NestedSetCache {
         }
         let type_id = std::any::TypeId::of::<E>();
         // SAFETY: non-null pointer stays valid until `NestedSetCache::drop`.
-        match &*unsafe { &*p }.lock().unwrap() {
+        match &*unsafe { &*p }.entries.lock().unwrap() {
             CacheEntries::Empty => None,
             CacheEntries::One(t, set) if *t == type_id => Some(
                 set.downcast_ref::<NestedSet<E>>()
@@ -482,10 +573,52 @@ impl NestedSetCache {
     }
 
     /// Records `set` unless a set of its element type is there already (a concurrent
-    /// conversion won); returns the recorded one.
+    /// conversion won); returns the recorded one. The node's identity becomes the first set's;
+    /// a node whose identity was fixed before (a hash, another element type) gives it to `set`.
     fn put<E: Send + Sync + 'static>(&self, set: NestedSet<E>) -> NestedSet<E> {
         let type_id = std::any::TypeId::of::<E>();
-        let mut guard = self.get_or_init().lock().unwrap();
+        let cache_box = self.get_or_init();
+        let mut guard = cache_box.entries.lock().unwrap();
+        let identity = cache_box.identity.load(Ordering::Acquire);
+        let recorded = Self::put_entry(&mut guard, type_id, set);
+        if identity == 0 {
+            cache_box
+                .identity
+                .store(identity_of_set(&recorded), Ordering::Release);
+        } else {
+            record_identity_of_set(&recorded, identity);
+        }
+        recorded
+    }
+
+    /// The identity of the node, once fixed (0 before).
+    fn identity(&self) -> usize {
+        let p = self.0.load(Ordering::Acquire);
+        if p.is_null() {
+            return 0;
+        }
+        // SAFETY: non-null pointer stays valid until `NestedSetCache::drop`.
+        unsafe { &*p }.identity.load(Ordering::Acquire)
+    }
+
+    /// The identity of the node, fixing a new one if it has none yet.
+    fn fix_identity(&self) -> usize {
+        let cache_box = self.get_or_init();
+        let _guard = cache_box.entries.lock().unwrap();
+        let identity = cache_box.identity.load(Ordering::Acquire);
+        if identity != 0 {
+            return identity;
+        }
+        let identity = new_identity();
+        cache_box.identity.store(identity, Ordering::Release);
+        identity
+    }
+
+    fn put_entry<E: Send + Sync + 'static>(
+        guard: &mut CacheEntries,
+        type_id: std::any::TypeId,
+        set: NestedSet<E>,
+    ) -> NestedSet<E> {
         match &mut *guard {
             CacheEntries::Empty => {
                 *guard = CacheEntries::One(type_id, std::sync::Arc::new(set.clone()));
@@ -497,7 +630,7 @@ impl NestedSetCache {
                 .clone(),
             CacheEntries::One(..) => {
                 let CacheEntries::One(old_t, old_set) =
-                    std::mem::replace(&mut *guard, CacheEntries::Empty)
+                    std::mem::replace(guard, CacheEntries::Empty)
                 else {
                     unreachable!()
                 };
@@ -647,17 +780,32 @@ impl<'v, V: ValueLike<'v>> DepsetGen<V> {
         self.depth
     }
 
-    /// Identity of the array this node's children resolve to, without allocating a `Vec`.
+    /// The identity of the `NestedSet` object this depset wraps (Java: `Depset.equals` and
+    /// `hashCode` delegate to the set, which has neither, so they are the set object's identity).
+    /// - An empty depset: the empty set of its order (one object per order).
+    /// - A depset that wraps a set (made from a native set, or converted): that set's identity
+    ///   (its address, or the depset identity it was made from, see [`SET_IDENTITIES`]).
+    /// - A depset never converted: fixed when it is first hashed; until then (`None`) it is a set
+    ///   no other depset wraps, so its node is its identity ([`Self::identity_or_node`]).
     ///
-    /// PORT: no Java counterpart (performance, d52c52e1).
-    fn array_id(&self) -> Option<usize> {
-        match &self.children {
-            DepsetChildren::Array(_) => Some(self as *const Self as usize),
-            DepsetChildren::Shared(owner) => {
-                Depset::from_value(owner.to_value()).and_then(|d| d.array_id())
-            }
-            _ => None,
+    /// A depset made with another order over one array (`DepsetChildren::Shared`) is another
+    /// set, as in Java (NestedSet.java:253-256); one made with the same order is the same value
+    /// (NestedSetBuilder.java:192-198).
+    // Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:559 Depset.equals
+    fn identity(&self) -> Option<usize> {
+        if self.is_empty() {
+            return Some(empty_identity(self.order));
         }
+        match self.sets.identity() {
+            0 => None,
+            identity => Some(identity),
+        }
+    }
+
+    /// [`Self::identity`], or the node's address while it has none.
+    fn identity_or_node(&self) -> usize {
+        self.identity()
+            .unwrap_or(self as *const Self as *const u8 as usize)
     }
 
     /// The array this node's children resolve to, with the identity of its owner, if any.
@@ -1060,25 +1208,24 @@ where
         !self.is_empty()
     }
 
-    // Java: Depset.equals is NestedSet identity (same children array).
-    // Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:558 Depset.equals
+    // Java: Depset.equals is the identity of the wrapped NestedSet object.
+    // Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:559 Depset.equals
     fn equals(&self, other: Value<'v>) -> starlark::Result<bool> {
         let Some(o) = Depset::from_value(other) else {
             return Ok(false);
         };
-        Ok(match (self.array_id(), o.array_id()) {
-            (Some(a), Some(b)) => a == b,
-            _ => std::ptr::eq(
-                self as *const Self as *const u8,
-                o as *const Depset as *const u8,
-            ),
-        })
+        Ok(self.identity_or_node() == o.identity_or_node())
     }
 
-    // Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:553 Depset.hashCode
+    // Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:554 Depset.hashCode
     fn write_hash(&self, hasher: &mut starlark_map::StarlarkHasher) -> starlark::Result<()> {
         use std::hash::Hash;
-        let id = self.array_id().unwrap_or(self as *const Self as usize);
+        // A hash must not change while the depset lives (a dict keeps it), so a depset not yet
+        // converted fixes its identity now; its set, when made, takes it.
+        let id = match self.identity() {
+            Some(id) => id,
+            None => self.sets.fix_identity(),
+        };
         id.hash(hasher);
         Ok(())
     }
@@ -1206,9 +1353,9 @@ impl<'v> Depset<'v> {
                     d.order().get_starlark_name()
                 )));
             }
-            // Java: DefaultNestedSetBuilder keys a LinkedHashSet by NestedSet equality (identity
-            // of the children array); LinkOrderNestedSetBuilder keeps a list.
-            let id = d.array_id().unwrap_or(d as *const Depset as usize);
+            // Java: DefaultNestedSetBuilder keys a LinkedHashSet by NestedSet equality (the set
+            // object's identity); LinkOrderNestedSetBuilder keeps a list.
+            let id = d.identity_or_node();
             if order == Order::LINK_ORDER || seen.insert(id) {
                 trans.push((*x, d));
             }
@@ -1218,7 +1365,7 @@ impl<'v> Depset<'v> {
             let mut out = Vec::new();
             let mut seen = HashSet::new();
             for &(v, d) in trans.iter().rev() {
-                let id = d.array_id().unwrap_or(d as *const Depset as usize);
+                let id = d.identity_or_node();
                 if seen.insert(id) {
                     out.push((v, d));
                 }

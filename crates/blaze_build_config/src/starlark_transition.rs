@@ -901,7 +901,7 @@ fn canonicalize_setting(
     Label::parse_with_package_context(setting, package_context)
 }
 
-// PORT: skipped, a static utility class (private constructor; module items here): StarlarkExecTransitionLoader.<init>
+// PORT: skipped (rust-idiom): a static utility class (private constructor; module items here): StarlarkExecTransitionLoader.<init>
 // Java: com/google/devtools/build/lib/analysis/config/StarlarkExecTransitionLoader.java:38 StarlarkExecTransitionLoader.StarlarkExecTransitionLoadingException
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
@@ -1037,7 +1037,7 @@ pub fn load_starlark_exec_transition_with_interruptible_loader(
     }
 }
 
-// PORT: skipped, the record is the (label, symbol) pair returned below (both non-null by type): StarlarkExecTransitionLoader.TransitionReference.<init>
+// PORT: skipped (rust-idiom): the record is the (label, symbol) pair returned below (both non-null by type): StarlarkExecTransitionLoader.TransitionReference.<init>
 // Java: com/google/devtools/build/lib/analysis/config/StarlarkExecTransitionLoader.java:154 TransitionReference.create
 /// Returns a structured form of a user-specified Starlark transition reference
 /// (`//pkg:file.bzl%symbol`).

@@ -1,7 +1,8 @@
 //! Port of the shared file system suites `FileSystemTest` and `SymlinkAwareFileSystemTest`
 //! (src/test/java/com/google/devtools/build/lib/vfs), run by `in_memory_file_system_suite_test`
-//! (`InMemoryFileSystemTest`'s inherited methods) and `unix_file_system_suite_test`
-//! (`UnixFileSystemTest`'s inherited methods).
+//! (`InMemoryFileSystemTest`'s inherited methods), `unix_file_system_suite_test`
+//! (`UnixFileSystemTest`'s inherited methods) and `unix_digest_hash_attribute_name_test`
+//! (`UnixDigestHashAttributeNameTest`'s inherited methods, `FileSystemTest` only).
 //!
 //! Each test is a function of an [`FsTest`] (the fields and `@Before` of `FileSystemTest`); the
 //! macro [`suite_tests`] makes one `#[test]` per method for a file system factory.
@@ -34,6 +35,13 @@ pub trait FsFactory {
     /// Whether the file system is on disk: Java's `cleanUpWorkingDirectory` removes the working
     /// directory with `java.nio` (the disk) when the file system shows it exists.
     fn on_disk() -> bool;
+
+    /// Whether the test class extends `SymlinkAwareFileSystemTest`, whose `@Before`
+    /// (`createSymbolicLinks`) adds the four links to every fixture. `UnixFileSystemTest` and
+    /// `InMemoryFileSystemTest` do; `UnixDigestHashAttributeNameTest` extends `FileSystemTest`.
+    fn symlink_aware() -> bool {
+        true
+    }
 }
 
 /// The fixture of `FileSystemTest`.
@@ -113,7 +121,9 @@ impl FsTest {
         t.x_non_empty_directory.create_directory().unwrap();
         create_empty_file(&t.x_file_in_non_empty_directory).unwrap();
         t.x_empty_directory.create_directory().unwrap();
-        t.create_symbolic_links();
+        if F::symlink_aware() {
+            t.create_symbolic_links();
+        }
         t
     }
 

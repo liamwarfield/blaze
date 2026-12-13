@@ -55,13 +55,13 @@ pub struct Range {
 }
 
 impl Display for Range {
+    // BLAZE PATCH 0099: Java's RangeList.repr (RangeList.java:207), also its `str`: two arguments
+    // when the step is 1 (`range(0, 3)` for `range(3)`), else three.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.step.get() != 1 {
             write!(f, "range({}, {}, {})", self.start, self.stop, self.step)
-        } else if self.start != 0 {
-            write!(f, "range({}, {})", self.start, self.stop)
-        } else {
-            write!(f, "range({})", self.stop)
+        } else { // BLAZE PATCH 0099
+            write!(f, "range({}, {})", self.start, self.stop) // BLAZE PATCH 0099
         }
     }
 }

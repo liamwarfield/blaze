@@ -172,17 +172,23 @@ impl AbstractQueryTest {
         } else {
             DEFAULT_UNIVERSE
         });
-        if suite.is_post_analysis() {
-            // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryTest.java:77 PostAnalysisQueryTest.disableOrderedResults
-            helper.set_ordered_results(false);
-        }
+        let mut test = AbstractQueryTest { helper, suite };
+        // helper.useRuleClassProvider(setRuleClassProviders().build()): the standard rules and
+        // DummyTestFragment (its DummyTestOptions declares --foo); AbstractQueryTest.java:116.
+        let builder = test.set_rule_class_providers(vec![]);
+        test.helper.use_rule_class_provider(builder.build());
         // analysisMock.setupMockTestingRules(mockToolsConfig): written by the harness's mock
         // client (AnalysisMock.setupMockClient).
+        // The subclasses' @Before methods run after the superclass's (JUnit order).
+        if suite.is_post_analysis() {
+            // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryTest.java:77 PostAnalysisQueryTest.disableOrderedResults
+            test.helper.set_ordered_results(false);
+        }
         if suite == Suite::KeepGoing {
             // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/AbstractQueryKeepGoingTest.java:36 AbstractQueryKeepGoingTest.setKeepGoing
-            helper.set_keep_going(true);
+            test.helper.set_keep_going(true);
         }
-        AbstractQueryTest { helper, suite }
+        test
     }
 
     /// `testConfigurableAttributes()` (true for both suites).

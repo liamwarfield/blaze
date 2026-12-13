@@ -16,32 +16,20 @@
 //! each deletion, as `awaitQuiescence(true)` stops the work). The lines below name, per Java
 //! method, what plays its role.
 
+pub mod abstract_queue_visitor;
+#[cfg(test)]
+mod abstract_queue_visitor_test;
+pub mod blocking_queue;
+pub mod blocking_stack;
+pub mod count_down_latch;
 pub mod error_classifier;
+pub mod executor;
+pub mod interruptible_wait;
+pub mod listenable_future;
+pub mod quiescing_executor;
+pub mod thread_pool_executor;
 pub mod throwable;
 
-// PORT: skipped, replaced by the evaluator scoped workers and per-use visits: AbstractQueueVisitor.createExecutorService
-// PORT: skipped, replaced by the evaluator scoped workers and per-use visits: AbstractQueueVisitor.createWithExecutorService
-// PORT: skipped, replaced by the evaluator scoped workers and per-use visits: AbstractQueueVisitor.create
-// PORT: skipped, replaced by the evaluator scoped workers and per-use visits: AbstractQueueVisitor.awaitQuiescence
-// PORT: skipped, replaced by the evaluator scoped workers and per-use visits: AbstractQueueVisitor.awaitQuiescenceWithoutShutdown
-// PORT: skipped, replaced by the evaluator scoped workers and per-use visits: AbstractQueueVisitor.execute
-// PORT: skipped, replaced by the evaluator scoped workers and per-use visits: AbstractQueueVisitor.executeWithExecutorService
-// PORT: skipped, replaced by the evaluator scoped workers and per-use visits: AbstractQueueVisitor.executeWrappedRunnable
-// PORT: skipped, replaced by the evaluator scoped workers and per-use visits: AbstractQueueVisitor.maybeSaveUnhandledThrowable
-// PORT: skipped, replaced by the evaluator scoped workers and per-use visits: AbstractQueueVisitor.recordError
-// PORT: skipped, replaced by the evaluator scoped workers and per-use visits: AbstractQueueVisitor.compareTo
-// PORT: skipped, replaced by the evaluator scoped workers and per-use visits: AbstractQueueVisitor.setInterrupted
-// PORT: skipped, replaced by the evaluator scoped workers and per-use visits: AbstractQueueVisitor.decrementRemainingTasks
-// PORT: skipped, replaced by the evaluator scoped workers and per-use visits: AbstractQueueVisitor.blockNewActions
-// PORT: skipped, replaced by the evaluator scoped workers and per-use visits: AbstractQueueVisitor.getInterruptionLatchForTestingOnly
-// PORT: skipped, replaced by the evaluator scoped workers and per-use visits: AbstractQueueVisitor.isInterrupted
-// PORT: skipped, replaced by the evaluator scoped workers and per-use visits: AbstractQueueVisitor.getTaskCount
-// PORT: skipped, replaced by the evaluator scoped workers and per-use visits: AbstractQueueVisitor.getExecutorService
-// PORT: skipped, replaced by the evaluator scoped workers and per-use visits: AbstractQueueVisitor.dependOnFuture
-// PORT: skipped, replaced by the evaluator scoped workers and per-use visits: AbstractQueueVisitor.markFutureDone
-// PORT: skipped, replaced by the evaluator scoped workers and per-use visits: AbstractQueueVisitor.mustJobsBeStopped
-// PORT: skipped, replaced by the evaluator scoped workers and per-use visits: AbstractQueueVisitor.shutdownExecutorService
-// PORT: skipped, replaced by the evaluator scoped workers and per-use visits: AbstractQueueVisitor.cancelAllFutures
 // PORT: skipped, unused at the pin (no other class refers to it): AbstractShardedVisitor.scheduleVisitationsAndAwaitQuiescence
 // PORT: skipped, unused at the pin (no other class refers to it): AbstractShardedVisitor.checkComplete
 // PORT: skipped, unused at the pin (no other class refers to it): AbstractShardedVisitor.getMaxBatchSize
@@ -53,15 +41,6 @@ pub mod throwable;
 // PORT: skipped, replaced by blaze_cmdline::interner and by-value equality: BlazeInterners.newWeakInterner
 // PORT: skipped, replaced by blaze_cmdline::interner and by-value equality: BlazeInterners.newStrongInterner
 // PORT: skipped, replaced by blaze_cmdline::interner and by-value equality: BlazeInterners.intern
-// PORT: skipped, used by SkyQuery (not ported) and the replaced engine: BlockingStack.iterator
-// PORT: skipped, used by SkyQuery (not ported) and the replaced engine: BlockingStack.size
-// PORT: skipped, used by SkyQuery (not ported) and the replaced engine: BlockingStack.put
-// PORT: skipped, used by SkyQuery (not ported) and the replaced engine: BlockingStack.offer
-// PORT: skipped, used by SkyQuery (not ported) and the replaced engine: BlockingStack.take
-// PORT: skipped, used by SkyQuery (not ported) and the replaced engine: BlockingStack.poll
-// PORT: skipped, used by SkyQuery (not ported) and the replaced engine: BlockingStack.remainingCapacity
-// PORT: skipped, used by SkyQuery (not ported) and the replaced engine: BlockingStack.drainTo
-// PORT: skipped, used by SkyQuery (not ported) and the replaced engine: BlockingStack.peek
 // PORT: skipped, replaced by tokio tasks (blaze_remote): CancellableTask.run
 // PORT: skipped, replaced by tokio tasks (blaze_remote): CancellableTask.runIfNotCancelled
 // PORT: skipped, replaced by tokio tasks (blaze_remote): CancellableTask.awaitCompletion
@@ -154,10 +133,6 @@ pub mod throwable;
 // PORT: skipped, replaced by blaze_cmdline::interner (nothing to shrink): PooledInterner.shrinkAsNewWeakInterner
 // PORT: skipped, replaced by blaze_cmdline::interner (nothing to shrink): PooledInterner.getMapReflectively
 // PORT: skipped, replaced by blaze_cmdline::interner (nothing to shrink): PooledInterner.getOrWeakIntern
-// PORT: skipped, replaced by the evaluator scoped workers: QuiescingExecutor.awaitQuiescence
-// PORT: skipped, replaced by the evaluator scoped workers: QuiescingExecutor.awaitQuiescenceWithoutShutdown
-// PORT: skipped, replaced by the evaluator scoped workers: QuiescingExecutor.dependOnFuture
-// PORT: skipped, replaced by the evaluator scoped workers: QuiescingExecutor.getInterruptionLatchForTestingOnly
 // PORT: skipped, replaced by EvaluationContext.parallelism (blaze_skyframe): QuiescingExecutors.analysisParallelism
 // PORT: skipped, replaced by EvaluationContext.parallelism (blaze_skyframe): QuiescingExecutors.executionParallelism
 // PORT: skipped, replaced by EvaluationContext.parallelism (blaze_skyframe): QuiescingExecutors.globbingParallelism

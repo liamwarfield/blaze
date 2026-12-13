@@ -1442,3 +1442,67 @@ fn parse_test_result_not_supported_warns() {
          are left out"
     );
 }
+
+/// The `maybeReadCacheStatus` records of the server logger (one sink per process).
+static CACHE_STATUS_RECORDS: Mutex<Vec<(blaze_util::server_logger::Level, String, String)>> =
+    Mutex::new(Vec::new());
+
+fn capture_cache_status_records(
+    level: blaze_util::server_logger::Level,
+    class: &str,
+    method: &str,
+    message: &str,
+    _cause: Option<&str>,
+) {
+    if method == "maybeReadCacheStatus" {
+        CACHE_STATUS_RECORDS
+            .lock()
+            .unwrap()
+            .push((level, class.to_string(), message.to_string()));
+    }
+}
+
+// PORT: TestRunnerActionTest has no case for maybeReadCacheStatus. Java (TestRunnerAction.java:625-638):
+// a FileNotFoundException (a missing file; the open of a directory) gives no cached status
+// silently; any other IOException (here the InvalidProtocolBufferException of a file that is not
+// a TestResultData) gives none with an INFO record.
+#[test]
+fn maybe_read_cache_status_logs_only_an_io_exception_that_is_not_file_not_found() {
+    blaze_util::server_logger::set_sink(capture_cache_status_records);
+    let f = Fixture::new();
+    let count = || CACHE_STATUS_RECORDS.lock().unwrap().len();
+    let cache_status = |action: &TestRunnerAction| action.get_cache_status_artifact().get_path();
+
+    let missing = f.get_test_action("missing", &[], false);
+    let before = count();
+    assert!(missing.maybe_read_cache_status().is_none());
+    assert_eq!(count(), before);
+
+    let directory = f.get_test_action("directory", &[], false);
+    cache_status(&directory)
+        .create_directory_and_parents()
+        .unwrap();
+    let before = count();
+    assert!(directory.maybe_read_cache_status().is_none());
+    assert_eq!(count(), before);
+
+    let not_a_proto = f.get_test_action("not_a_proto", &[], false);
+    let path = cache_status(&not_a_proto);
+    path.get_parent_directory()
+        .unwrap()
+        .create_directory_and_parents()
+        .unwrap();
+    std::io::Write::write_all(&mut path.get_output_stream().unwrap(), &[0xff]).unwrap();
+    let before = count();
+    assert!(not_a_proto.maybe_read_cache_status().is_none());
+    let records = CACHE_STATUS_RECORDS.lock().unwrap();
+    assert_eq!(records.len(), before + 1);
+    assert_eq!(
+        records[before],
+        (
+            blaze_util::server_logger::Level::Info,
+            "com.google.devtools.build.lib.analysis.test.TestRunnerAction".to_string(),
+            "Unexpected IOException thrown while reading cached status.".to_string()
+        )
+    );
+}

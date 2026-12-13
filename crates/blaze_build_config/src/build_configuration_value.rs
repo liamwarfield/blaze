@@ -2,7 +2,7 @@
 //! targets and commands read; the Starlark API comes with the analysis wave) and
 //! `analysis/config/FeatureSet.java`.
 
-// PORT: skipped, no module posts it at the pin (CommandEnvironment.additionalConfigurationChangeEvent has no caller): AdditionalConfigurationChangeEvent.<init>, AdditionalConfigurationChangeEvent.getChangeDescription
+// PORT: skipped (dead-at-pin): no module posts it at the pin (CommandEnvironment.additionalConfigurationChangeEvent has no caller): AdditionalConfigurationChangeEvent.<init>, AdditionalConfigurationChangeEvent.getChangeDescription
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;

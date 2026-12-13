@@ -260,7 +260,7 @@ impl OutputDirectories {
 
     // Java: com/google/devtools/build/lib/analysis/config/OutputDirectories.java:178 OutputDirectories.getHostPathSeparator
     pub fn get_host_path_separator(&self) -> &'static str {
-        // PORT: skipped, Windows only (";").
+        // PORT: skipped (platform): Windows only (";").
         ":"
     }
 

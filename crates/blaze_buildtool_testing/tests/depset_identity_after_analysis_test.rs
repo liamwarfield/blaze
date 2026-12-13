@@ -363,6 +363,9 @@ fn starlark_depset_lines(t: &mut BuildIntegrationTestCase) -> Vec<String> {
 /// for its set are one identity, in the rule, after analysis and in a later command; also when
 /// the depset was hashed before it was converted. Oracle (`n45t-oracle.txt`): `[True, 1, [True,
 /// 1, True, 1]]` in both commands, `[True, 1]` for `//:c`.
+/// Before the repair (identity of the children array) every statement is `False` or `0`:
+/// `[False, 0, [False, 0, False, 0]]` in both commands and `[False, 0]` for `//:c`, because the
+/// holder's depset was a new node over an array of its own (run of 2026-12-13 00:40).
 // Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:559 Depset.equals
 // Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:207 Depset.getSet
 // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:342 OutputGroupInfo.getValue
@@ -385,6 +388,9 @@ fn starlark_depset_equals_its_set_handed_back_by_a_native_holder() {
 /// holder hands it back; that depset keeps its own order. Oracle (`n45t-oracle.txt`), both
 /// commands: `[False, "depset([<source file a.txt>, <source file b.txt>], order = \"postorder\")",
 /// [False, False, False, "depset([...], order = \"postorder\")"]]`.
+/// Before the repair every comparison is `True` and both `str` lines lose
+/// `order = \"postorder\"`: the two sets shared one array, and the holder handed back the first
+/// set's depset (run of 2026-12-13 00:40).
 // Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:559 Depset.equals
 // Java: com/google/devtools/build/lib/collect/nestedset/NestedSetBuilder.java:192 NestedSetBuilder.buildInternal
 #[test]

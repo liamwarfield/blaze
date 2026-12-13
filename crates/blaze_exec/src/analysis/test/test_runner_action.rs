@@ -676,9 +676,19 @@ impl TestRunnerAction {
         if cached.is_none() {
             match self.read_cache_status() {
                 Ok(testing) => *cached = Some(Some(testing)),
-                // FileNotFoundException and other IOExceptions ("Unexpected IOException thrown
-                // while reading cached status." is logged at INFO level in Java).
-                Err(_) => *cached = Some(None),
+                // Java: com/google/devtools/build/lib/analysis/test/TestRunnerAction.java:631 TestRunnerAction.maybeReadCacheStatus
+                Err(e) if blaze_vfs::java_exception_class::is_file_not_found_exception(&e) => {
+                    *cached = Some(None)
+                }
+                // Java: com/google/devtools/build/lib/analysis/test/TestRunnerAction.java:633 TestRunnerAction.maybeReadCacheStatus
+                Err(_) => {
+                    blaze_util::server_logger::info(
+                        "com.google.devtools.build.lib.analysis.test.TestRunnerAction",
+                        "maybeReadCacheStatus",
+                        "Unexpected IOException thrown while reading cached status.",
+                    );
+                    *cached = Some(None)
+                }
             }
         }
         cached.clone().expect("cachedTestResultData")

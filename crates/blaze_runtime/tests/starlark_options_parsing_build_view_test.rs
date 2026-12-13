@@ -611,7 +611,6 @@ fn test_options_are_parsed_with_build_tests_only() {
 /// which of the targets in `blaze build //foo:all //bar:all` were built.
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkOptionsParsingTest.java:440 StarlarkOptionsParsingTest.testExpectedBuildEventOutput_asFlag
 #[test]
-#[ignore = "finding: Blaze's TargetPatternPhaseFunction does not post TargetParsingCompleteEvent (blaze_sky_top target_pattern_phase.rs:1109, PORT note: the command builds it for the build event stream); Java posts it from TargetPatternPhaseFunction.compute (skyframe/TargetPatternPhaseFunction.java:237), so the test's event bus gets none"]
 fn test_expected_build_event_output_as_flag() {
     let mut t = StarlarkOptionsTestCase::new();
     t.write_basic_int_flag();
@@ -641,7 +640,6 @@ fn test_expected_build_event_output_as_flag() {
 /// produce `TargetParsingCompleteEvent` just like any other target.
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkOptionsParsingTest.java:466 StarlarkOptionsParsingTest.testExpectedBuildEventOutput_asTarget
 #[test]
-#[ignore = "finding: Blaze's TargetPatternPhaseFunction does not post TargetParsingCompleteEvent (blaze_sky_top target_pattern_phase.rs:1109, PORT note: the command builds it for the build event stream); Java posts it from TargetPatternPhaseFunction.compute (skyframe/TargetPatternPhaseFunction.java:237), so the test's event bus gets none"]
 fn test_expected_build_event_output_as_target() {
     let mut t = StarlarkOptionsTestCase::new();
     t.write_basic_int_flag();

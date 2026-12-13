@@ -1,0 +1,61 @@
+//! `QuiescingExecutor`: an executor that can wait until every task submitted to it, including
+//! the tasks those tasks submit, is complete.
+// Java: com/google/devtools/build/lib/concurrent/QuiescingExecutor.java:40 QuiescingExecutor
+
+use std::sync::Arc;
+
+use super::count_down_latch::CountDownLatch;
+use super::executor::Executor;
+use super::listenable_future::ListenableFuture;
+use crate::thread_interrupt::InterruptedException;
+
+/// QuiescingExecutor is an [`Executor`] which supports waiting until all submitted tasks are
+/// complete. This is useful when tasks may submit additional tasks.
+///
+/// QuiescingExecutor supports interruption. If the main thread is interrupted, tasks will no
+/// longer be started, and [`QuiescingExecutor::await_quiescence`] returns
+/// `Err(InterruptedException)`.
+///
+/// PORT: a throwable of a worker (Java's unchecked exception) is thrown again in the waiting
+/// thread as a panic with the same payload ([`super::throwable`]).
+// Java: com/google/devtools/build/lib/concurrent/QuiescingExecutor.java:40 QuiescingExecutor
+pub trait QuiescingExecutor: Executor {
+    /// Waits for all tasks to complete. If the executor owns its own executor service, the
+    /// service will also be shut down.
+    ///
+    /// Throws (the same) unchecked exception if any worker thread failed unexpectedly. If the
+    /// main thread is interrupted and a worker also throws an unchecked exception, the unchecked
+    /// exception is rethrown, since it may indicate a programming bug. If callers handle the
+    /// unchecked exception, they may check the interrupted bit to see if the pool was
+    /// interrupted.
+    ///
+    /// `interrupt_workers`: if true, interrupt worker threads if main thread gets an interrupt.
+    /// If false, just wait for them to terminate normally.
+    // Java: com/google/devtools/build/lib/concurrent/QuiescingExecutor.java:54 QuiescingExecutor.awaitQuiescence
+    fn await_quiescence(&self, interrupt_workers: bool) -> Result<(), InterruptedException>;
+
+    /// Similar to [`QuiescingExecutor::await_quiescence`], but without shutting down the
+    /// executor service.
+    // Java: com/google/devtools/build/lib/concurrent/QuiescingExecutor.java:62 QuiescingExecutor.awaitQuiescenceWithoutShutdown
+    fn await_quiescence_without_shutdown(
+        &self,
+        interrupt_workers: bool,
+    ) -> Result<(), InterruptedException>;
+
+    /// Prevent quiescence of the executor until the given future is completed. If the executor
+    /// is interrupted, then the executor will call [`ListenableFuture::cancel`] with a parameter
+    /// of `true`.
+    // Java: com/google/devtools/build/lib/concurrent/QuiescingExecutor.java:69 QuiescingExecutor.dependOnFuture
+    fn depend_on_future(
+        &self,
+        future: Arc<dyn ListenableFuture>,
+    ) -> Result<(), InterruptedException>;
+
+    /// Get latch that is released if a task throws an exception. Used only in tests.
+    // Java: com/google/devtools/build/lib/concurrent/QuiescingExecutor.java:73 QuiescingExecutor.getExceptionLatchForTestingOnly
+    fn get_exception_latch_for_testing_only(&self) -> Arc<CountDownLatch>;
+
+    /// Get latch that is released if a task is interrupted. Used only in tests.
+    // Java: com/google/devtools/build/lib/concurrent/QuiescingExecutor.java:77 QuiescingExecutor.getInterruptionLatchForTestingOnly
+    fn get_interruption_latch_for_testing_only(&self) -> Arc<CountDownLatch>;
+}

@@ -199,6 +199,8 @@ pub struct Evaluator<'v, 'a, 'e> {
     pub(crate) computation_steps_compiled: bool, // BLAZE PATCH 0074
     /// BLAZE PATCH 0085: called before every push and pop of the call stack.
     pub(crate) call_stack_hook: Option<CallStackHook<'a>>, // BLAZE PATCH 0085
+    /// BLAZE PATCH 0098: the static types of the functions of the files this evaluator compiles.
+    pub(crate) java_function_types: Option<&'a dyn crate::eval::JavaFunctionTypes>, // BLAZE PATCH 0098
     /// BLAZE PATCH 0083: the call the running frame made last (Java: the frame's location,
     /// which `Eval.evalCall` sets to each call's `(`); `None` while it has made none (it stands at
     /// its function's own location).
@@ -398,6 +400,7 @@ impl<'v, 'a, 'e: 'a> Evaluator<'v, 'a, 'e> {
             java_arg_marks: Vec::new(), // BLAZE PATCH 0082
             java_arg_marks_ready: None, // BLAZE PATCH 0082
             call_stack_hook: None, // BLAZE PATCH 0085
+            java_function_types: None, // BLAZE PATCH 0098
             executed_steps: 0, // BLAZE PATCH 0074
             max_execution_steps: u64::MAX, // BLAZE PATCH 0074
             max_heap_size: None,
@@ -1222,6 +1225,13 @@ impl<'v, 'a, 'e: 'a> Evaluator<'v, 'a, 'e> {
     pub fn set_call_stack_hook(&mut self, hook: Option<CallStackHook<'a>>) { // BLAZE PATCH 0085
         self.call_stack_hook = hook; // BLAZE PATCH 0085
     } // BLAZE PATCH 0085
+
+    /// BLAZE PATCH 0098: the static types of the functions of the files compiled from now on
+    /// (Java `Resolver.Function.getFunctionType`), for Java's dynamic type checks under
+    /// `--experimental_starlark_type_checking` (`eval::JavaFunctionType`). `None` removes them.
+    pub fn set_java_function_types(&mut self, types: Option<&'a dyn crate::eval::JavaFunctionTypes>) { // BLAZE PATCH 0098
+        self.java_function_types = types; // BLAZE PATCH 0098
+    } // BLAZE PATCH 0098
 
     /// BLAZE PATCH 0074: Java's computation steps (`StarlarkThread.steps`): code compiled by
     /// this evaluator from now on counts, while it runs on any evaluator, one step per statement

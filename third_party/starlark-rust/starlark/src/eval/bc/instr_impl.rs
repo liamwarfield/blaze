@@ -2080,6 +2080,41 @@ impl InstrNoFlowImpl for InstrJavaCalleeImpl { // BLAZE PATCH 0089
     } // BLAZE PATCH 0089
 } // BLAZE PATCH 0089
 
+/// BLAZE PATCH 0098: after a default value of a `def` or `lambda` with Java's static type is
+/// evaluated: Java's dynamic check of its type under `--experimental_starlark_type_checking`.
+/// The arguments: the default's slot, the function's info, the parameter's Java position and
+/// name. The error stands where the running frame stands (Java throws in `newFunction` without
+/// a location of its own: the frame's last call's `(`, else its function's location).
+// Java: net/starlark/java/eval/Eval.java:186 Eval.newFunction
+pub(crate) struct InstrJavaCheckDefaultImpl; // BLAZE PATCH 0098
+
+pub(crate) type InstrJavaCheckDefault = InstrNoFlow<InstrJavaCheckDefaultImpl>; // BLAZE PATCH 0098
+
+impl InstrNoFlowImpl for InstrJavaCheckDefaultImpl { // BLAZE PATCH 0098
+    type Arg = (BcSlotIn, FrozenAnyValue<DefInfo>, u32, String); // BLAZE PATCH 0098
+
+    fn run_with_args<'v>( // BLAZE PATCH 0098
+        eval: &mut Evaluator<'v, '_, '_>, // BLAZE PATCH 0098
+        frame: BcFramePtr<'v>, // BLAZE PATCH 0098
+        _ip: BcPtrAddr, // BLAZE PATCH 0098
+        (slot, info, index, param): &(BcSlotIn, FrozenAnyValue<DefInfo>, u32, String), // BLAZE PATCH 0098
+    ) -> crate::Result<()> { // BLAZE PATCH 0098
+        let Some(t) = &info.java_function_type else { return Ok(()) }; // BLAZE PATCH 0098
+        if !crate::eval::runtime::java_type_check::java_type_checking_enabled() { // BLAZE PATCH 0098
+            return Ok(()); // BLAZE PATCH 0098
+        } // BLAZE PATCH 0098
+        let value = frame.get_bc_slot(*slot); // BLAZE PATCH 0098
+        let Some((got, want)) = t.check_parameter(*index as usize, value) else { return Ok(()) }; // BLAZE PATCH 0098
+        let mut e = crate::eval::runtime::java_type_check::default_value_error( // BLAZE PATCH 0098
+            info.name.as_str(), param, &got, &want, // BLAZE PATCH 0098
+        ); // BLAZE PATCH 0098
+        if let Some(at) = crate::eval::runtime::java_call::running_frame_location(eval) { // BLAZE PATCH 0098
+            e.set_span(at.0.span(), &at.0.file()); // BLAZE PATCH 0098
+        } // BLAZE PATCH 0098
+        Err(e) // BLAZE PATCH 0098
+    } // BLAZE PATCH 0098
+} // BLAZE PATCH 0098
+
 /// BLAZE PATCH 0089: after an argument of a call with named or `*`/`**` arguments, when a later
 /// argument has effects: the error Java raises while adding the arguments evaluated so far
 /// (`ArgumentProcessor.addPositionalArg` / `addNamedArg`, `*`/`**` values), raised now as the

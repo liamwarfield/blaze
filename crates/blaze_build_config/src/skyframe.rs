@@ -440,7 +440,7 @@ fn platform_mapping_function_exception_missing_input_file(message: String) -> Co
     )))
 }
 
-// PORT: skipped, the function is a plain fn registered with the evaluator (the options classes come from the configuration client): PlatformMappingFunction.<init>
+// PORT: skipped (rust-idiom): the function is a plain fn registered with the evaluator (the options classes come from the configuration client): PlatformMappingFunction.<init>
 // PORT: skipped (dead-at-pin): the FailureDetail is built (PlatformMappingFunction.java:103, :139) inside a MissingInputFileException that is always wrapped in PlatformMappingException (PlatformMappingException.java:21), which is not a DetailedException; its four readers take getMessage() or rethrow it (SkyframeExecutor.java:2227 InvalidConfigurationException(PLATFORM_MAPPING_EVALUATION_FAILURE, e), DependencyResolver.java:785 ConfiguredValueCreationException(target, getMessage()), BaselineOptionsFunction.java:114 and BuildConfigurationKeyFunction.java:69 rethrow), none calls getCause(), and the codes PLATFORM_MAPPINGS_FILE_IS_DIRECTORY and PLATFORM_MAPPINGS_FILE_NOT_FOUND appear nowhere else in src/main/java; the error keeps the message: PlatformMappingFunction.createFailureDetail
 // Java: com/google/devtools/build/lib/skyframe/config/PlatformMappingFunction.java:70 PlatformMappingFunction.compute
 fn compute_platform_mapping(
@@ -577,7 +577,7 @@ const BUILD_OPTIONS_MAP_SINGLETON_KEY: &str = "key";
 // Java: com/google/devtools/build/lib/skyframe/config/BuildConfigurationKeyFunction.java:42 BuildConfigurationKeyFunction.compute
 // Java: com/google/devtools/build/lib/skyframe/config/BuildConfigurationKeyValue.java:90 BuildConfigurationKeyValue.create
 // Java: com/google/devtools/build/lib/skyframe/config/BuildConfigurationKeyValue.java:100 BuildConfigurationKeyValue.buildConfigurationKey
-// PORT: skipped, the value is the BuildConfigurationKey itself (Key::Value), which has its own equals, hashCode and toString: BuildConfigurationKeyValue.<init>, BuildConfigurationKeyValue.hashCode, BuildConfigurationKeyValue.toString
+// PORT: skipped (rust-idiom): the value is the BuildConfigurationKey itself (Key::Value), which has its own equals, hashCode and toString: BuildConfigurationKeyValue.<init>, BuildConfigurationKeyValue.hashCode, BuildConfigurationKeyValue.toString
 fn compute_build_configuration_key(
     key: &BuildConfigurationKeyValueKey,
     env: &mut Environment<'_>,
@@ -1203,8 +1203,8 @@ fn is_in_scope(label: Option<&Label>, scope_definition: Option<&ScopeDefinition>
     false
 }
 
-// PORT: skipped, the function is a plain fn registered with the evaluator: BaselineOptionsFunction.<init>
-// PORT: skipped, mapBuildOptions' errors are returned as a ComputeError of the configuration error (Java wraps them in this exception): BaselineOptionsFunction.BaselineOptionsFunctionException.<init>
+// PORT: skipped (rust-idiom): the function is a plain fn registered with the evaluator: BaselineOptionsFunction.<init>
+// PORT: skipped (rust-idiom): mapBuildOptions' errors are returned as a ComputeError of the configuration error (Java wraps them in this exception): BaselineOptionsFunction.BaselineOptionsFunctionException.<init>
 // Java: com/google/devtools/build/lib/skyframe/config/BaselineOptionsFunction.java:43 BaselineOptionsFunction.compute
 fn compute_baseline_options(
     key: &BaselineOptionsKey,

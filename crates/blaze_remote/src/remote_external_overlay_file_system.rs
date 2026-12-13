@@ -710,7 +710,7 @@ macro_rules! delegate {
 }
 
 impl FileSystem for RemoteExternalOverlayFileSystem {
-    // PORT: skipped, blaze_vfs's FileSystem trait has no such method (java.io.File, java.nio.file.Path, the file system type, extended attributes, read-write byte channels, asynchronous package prefetching; the trait has no one-argument exists: callers pass follow_symlinks): RemoteExternalOverlayFileSystem.getIoFile, RemoteExternalOverlayFileSystem.getNioPath, RemoteExternalOverlayFileSystem.getFileSystemType, RemoteExternalOverlayFileSystem.getxattr, RemoteExternalOverlayFileSystem.createReadWriteByteChannel, RemoteExternalOverlayFileSystem.prefetchPackageAsync, RemoteExternalOverlayFileSystem.exists
+    // PORT: skipped, blaze_vfs's FileSystem trait has no such method (the file system type, extended attributes, asynchronous package prefetching; the trait has no one-argument exists: callers pass follow_symlinks): RemoteExternalOverlayFileSystem.getFileSystemType, RemoteExternalOverlayFileSystem.getxattr, RemoteExternalOverlayFileSystem.prefetchPackageAsync, RemoteExternalOverlayFileSystem.exists
     fn get_digest_function(&self) -> DigestHashFunction {
         self.native_fs().get_digest_function()
     }
@@ -880,6 +880,14 @@ impl FileSystem for RemoteExternalOverlayFileSystem {
         delegate!(self, path, get_input_stream(path))
     }
 
+    // Java: com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystem.java:720 RemoteExternalOverlayFileSystem.createReadWriteByteChannel
+    fn create_read_write_byte_channel(
+        &self,
+        path: &PathFragment,
+    ) -> io::Result<Box<dyn blaze_vfs::file_system::SeekableByteChannel>> {
+        delegate!(self, path, create_read_write_byte_channel(path))
+    }
+
     // Java: com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystem.java:725 RemoteExternalOverlayFileSystem.getOutputStream
     fn get_output_stream(
         &self,
@@ -906,6 +914,16 @@ impl FileSystem for RemoteExternalOverlayFileSystem {
             original_path,
             create_fs_dependent_hard_link(link_path, original_path)
         )
+    }
+
+    // Java: com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystem.java:742 RemoteExternalOverlayFileSystem.getIoFile
+    fn get_io_file(&self, path: &PathFragment) -> Option<std::path::PathBuf> {
+        delegate!(self, path, get_io_file(path))
+    }
+
+    // Java: com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystem.java:747 RemoteExternalOverlayFileSystem.getNioPath
+    fn get_nio_path(&self, path: &PathFragment) -> Option<std::path::PathBuf> {
+        delegate!(self, path, get_nio_path(path))
     }
 
     // Java: com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystem.java:763 RemoteExternalOverlayFileSystem.resolveOneLink
@@ -1329,5 +1347,32 @@ impl blaze_repo_rules::repository::remote_helpers::RemoteRepoMaterializer
         reporter: &dyn ExtendedEventHandler,
     ) -> io::Result<()> {
         RemoteExternalOverlayFileSystem::ensure_materialized(self, repo, reporter)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use blaze_vfs::UnixFileSystem;
+
+    /// Not in the Java tests (root, 2026-12-13): `getIoFile` and `getNioPath` of a path outside
+    /// the external directory forward to the native file system
+    /// (RemoteExternalOverlayFileSystem.java:743/:748), not `FileSystem`'s null default.
+    #[test]
+    fn get_io_file_and_nio_path_forward_to_native_file_system() {
+        let native = UnixFileSystem::create(DigestHashFunction::Sha256);
+        let overlay = RemoteExternalOverlayFileSystem::new(
+            PathFragment::create("/output_base/external"),
+            native,
+        );
+        let path = PathFragment::create("/workspace/foo");
+        assert_eq!(
+            overlay.get_io_file(&path),
+            Some(std::path::PathBuf::from("/workspace/foo"))
+        );
+        assert_eq!(
+            overlay.get_nio_path(&path),
+            Some(std::path::PathBuf::from("/workspace/foo"))
+        );
     }
 }

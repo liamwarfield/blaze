@@ -50,6 +50,7 @@ pub use crate::eval::compiler::def::DefModule; // BLAZE PATCH 0017
 pub use crate::eval::compiler::def::{DefParameter, DefParameterRole}; // BLAZE PATCH 0065
 pub use crate::eval::runtime::evaluator::with_current_extra; // BLAZE PATCH 0064
 pub use crate::eval::runtime::evaluator::{JavaThreadInterrupt, JavaThreadInterruptSource, register_java_thread_interrupt}; // BLAZE PATCH 0095
+pub use crate::eval::runtime::java_type_check::{JavaFunctionType, JavaFunctionTypes}; // BLAZE PATCH 0098
 use starlark_syntax::slice_vec_ext::SliceExt;
 use starlark_syntax::syntax::module::AstModule;
 use starlark_syntax::syntax::module::AstModuleFields;

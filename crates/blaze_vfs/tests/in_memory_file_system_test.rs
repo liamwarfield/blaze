@@ -405,8 +405,23 @@ fn test_eloop_self() {
 
 // Java: src/test/java/com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileSystemTest.java:421 InMemoryFileSystemTest.getxattr_symlink_returnsNull
 #[test]
-#[ignore = "not applicable: xattrs are not ported (no getxattr in the Rust FileSystem trait)"]
-fn getxattr_symlink_returns_null() {}
+fn getxattr_symlink_returns_null() {
+    let test_fs = test_fs();
+    let dir = test_fs.get_path("/any/dir");
+    dir.create_directory_and_parents().unwrap();
+    // FileSystemUtils.writeContentAsLatin1(dir.getRelative("file.txt"), "contents")
+    dir.get_relative_str("file.txt")
+        .get_output_stream()
+        .unwrap()
+        .write_all(b"contents")
+        .unwrap();
+    let symlink = dir.get_relative_str("link");
+    symlink
+        .create_symbolic_link_to_fragment(&PathFragment::create("file.txt"))
+        .unwrap();
+
+    assert_eq!(symlink.getxattr("some.xattr").unwrap(), None);
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileSystemTest.java:432 InMemoryFileSystemTest.testLargeFile
 #[test]

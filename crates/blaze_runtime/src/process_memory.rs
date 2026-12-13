@@ -73,7 +73,8 @@ pub fn release_free_memory() {
 
 /// `System.gc()`: drops the weakly held entries no one else holds
 /// (`blaze_util::system_gc::system_gc`), then returns freed memory to the system (D15).
-// Java: java/lang/System.gc
+// PORT: stands for the JDK's `java.lang.System.gc()` (outside the pin's src/main/java), which
+// Bazel calls at the sites listed in blaze_util/src/system_gc.rs.
 pub fn system_gc() {
     blaze_util::system_gc::system_gc();
     release_free_memory();
@@ -176,7 +177,8 @@ mod tests {
 pub struct ProcessMemoryBean;
 
 impl blaze_util::profiler::memory_profiler::MemoryMXBean for ProcessMemoryBean {
-    // Java: java/lang/management/MemoryMXBean.java gc: "effectively equivalent to System.gc()"
+    // PORT: stands for the JDK's `java.lang.management.MemoryMXBean.gc()` (outside the pin's
+    // src/main/java), documented as "effectively equivalent to System.gc()".
     fn gc(&self) {
         system_gc();
     }

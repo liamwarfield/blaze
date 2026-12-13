@@ -715,7 +715,7 @@ pub fn test_creating_file_in_linked_directory(t: &FsTest) {
 
 // Java: src/test/java/com/google/devtools/build/lib/vfs/SymlinkAwareFileSystemTest.java:672 SymlinkAwareFileSystemTest.testUtf8Symlink
 pub fn test_utf8_symlink(t: &FsTest) {
-    // assumeUtf8CompatibleEncoding: Bazel runs with sun.jnu.encoding ISO-8859-1.
+    super::file_system_test::assume_utf8_compatible_encoding();
 
     let target = unicode_to_internal("入力_A_🌱.target");
     let link = t.absolutize(&unicode_to_internal("入力_A_🌱.txt"));
@@ -723,8 +723,13 @@ pub fn test_utf8_symlink(t: &FsTest) {
         .unwrap();
     assert_eq!(link.read_symbolic_link().unwrap().to_string(), target);
 
-    // The rest reads the link through `getJavaPathOrSkipIfUnsupported(link)`.
-    blaze_util::unported!(
-        "FileSystem.getNioPath / FileSystem.getIoFile (java.nio and java.io views of a path)"
+    let Some(java_path) = super::file_system_test::get_java_path_or_skip_if_unsupported(t, &link)
+    else {
+        return;
+    };
+    // platformToUnicode(Files.readSymbolicLink(javaPath).toString())
+    assert_eq!(
+        std::fs::read_link(&java_path).unwrap().to_str().unwrap(),
+        "入力_A_🌱.target"
     );
 }

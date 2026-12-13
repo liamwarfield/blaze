@@ -61,14 +61,16 @@ fn label(l: Option<&Label>) -> Option<AttrValue> {
     l.cloned().map(AttrValue::Label)
 }
 
-/// The ten native late-bound defaults, each with an arm in `resolve`. blaze_packages names every
-/// `LateBoundDefault` it creates with one of them or with `configuration_field:<fragment>:<name>`,
-/// except `alwaysNull` (the server thread's audit, root 2026-12-12).
+/// The ten native late-bound defaults and the tests' constant one, each with an arm in `resolve`.
+/// blaze_packages names every `LateBoundDefault` it creates with one of them or with
+/// `configuration_field:<fragment>:<name>`, except `alwaysNull` (the server thread's audit, root
+/// 2026-12-12); tests name `LateBoundDefault.fromConstantForTesting` themselves.
 const NAMED_RESOLVERS: &str = "BaseRuleClasses.ACTION_LISTENER, JavaSemantics.JAVA_PLUGINS, \
      TestAspects.PLUGINS_LABEL_LIST, BaseRuleClasses.coverageSupportAttribute, \
      BaseRuleClasses.coverageReportGeneratorAttribute, BaseRuleClasses.RUN_UNDER_EXEC_CONFIG, \
      BaseRuleClasses.RUN_UNDER_TARGET_CONFIG, LabelBuildSettings.ACTUAL, \
-     ConfigSettingRule.FLAG_ALIAS_REFERENCES, CcLibcTopAlias.SYSROOT";
+     ConfigSettingRule.FLAG_ALIAS_REFERENCES, CcLibcTopAlias.SYSROOT, \
+     LateBoundDefault.fromConstantForTesting";
 
 /// Java `lateBoundDefault.resolve(rule, attributes, input)`.
 // Java: com/google/devtools/build/lib/packages/Attribute.java:1594 Attribute.LateBoundDefault.resolve
@@ -197,6 +199,14 @@ pub fn resolve(
         // Java: com/google/devtools/build/lib/rules/cpp/CcLibcTopAlias.java:30 CcLibcTopAlias.getSysrootAttribute
         "CcLibcTopAlias.SYSROOT" => {
             label(input.fragment::<CppConfiguration>().get_libc_top_label())
+        }
+        // `(rule, attributes, unused) -> defaultValue`: the constant, which is also what the
+        // default's evaluator returns (`(rule) -> checkNotNull(defaultValue)`).
+        // Java: com/google/devtools/build/lib/packages/Attribute.java:1637 Attribute.LateBoundDefault.fromConstantForTesting
+        "LateBoundDefault.fromConstantForTesting" => {
+            late_bound_default.get_default(rule.map(|r| {
+                r as &dyn blaze_packages::target::rule_or_macro_instance::RuleOrMacroInstance
+            }))
         }
         other => unreachable!(
             "resolver {other}: blaze_packages names only the resolvers above ({NAMED_RESOLVERS})"

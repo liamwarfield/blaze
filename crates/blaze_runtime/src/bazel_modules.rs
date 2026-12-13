@@ -2144,8 +2144,16 @@ fn post_gc_recorder_reset() {
 /// `PostGCMemoryUseRecorder.get().getPeakPostGcHeap().isPresent()`.
 // Java: com/google/devtools/build/lib/metrics/PostGCMemoryUseRecorder.java:116 PostGCMemoryUseRecorder.getPeakPostGcHeap
 fn post_gc_recorder_peak_present() -> bool {
-    blaze_util::system_gc::collection_count()
-        != POST_GC_RECORDER_RESET_COUNT.load(std::sync::atomic::Ordering::SeqCst)
+    peak_present_since(
+        blaze_util::system_gc::collection_count(),
+        POST_GC_RECORDER_RESET_COUNT.load(std::sync::atomic::Ordering::SeqCst),
+    )
+}
+
+/// Whether a peak is present when the collection count is `collections` and was
+/// `collections_at_reset` at the recorder's reset.
+fn peak_present_since(collections: u64, collections_at_reset: u64) -> bool {
+    collections != collections_at_reset
 }
 
 /// Module to support "blaze info peak-heap-size".
@@ -2190,8 +2198,17 @@ impl PostGCMemoryUseRecorderGcAfterBuildModule {
     /// afterCommand's condition: `forceGc && !PostGCMemoryUseRecorder.get().getPeakPostGcHeap()
     /// .isPresent()`.
     // Java: com/google/devtools/build/lib/metrics/PostGCMemoryUseRecorder.java:300 PostGCMemoryUseRecorder.GcAfterBuildModule.afterCommand
-    fn collects_after_command(&self) -> bool {
-        self.force_gc.load(std::sync::atomic::Ordering::SeqCst) && !post_gc_recorder_peak_present()
+    fn collects_after_command(&self, peak_present: bool) -> bool {
+        self.force_gc.load(std::sync::atomic::Ordering::SeqCst) && !peak_present
+    }
+
+    /// afterCommand with the recorder's answer `peak_present`.
+    // Java: com/google/devtools/build/lib/metrics/PostGCMemoryUseRecorder.java:299 PostGCMemoryUseRecorder.GcAfterBuildModule.afterCommand
+    fn after_command_given(&self, peak_present: bool) {
+        if self.collects_after_command(peak_present) {
+            // Java: com/google/devtools/build/lib/metrics/PostGCMemoryUseRecorder.java:301 PostGCMemoryUseRecorder.GcAfterBuildModule.afterCommand
+            crate::process_memory::system_gc();
+        }
     }
 }
 
@@ -2224,10 +2241,7 @@ impl BlazeModule for PostGCMemoryUseRecorderGcAfterBuildModule {
 
     // Java: com/google/devtools/build/lib/metrics/PostGCMemoryUseRecorder.java:299 PostGCMemoryUseRecorder.GcAfterBuildModule.afterCommand
     fn after_command(&self) -> Result<(), AbruptExitException> {
-        if self.collects_after_command() {
-            // Java: com/google/devtools/build/lib/metrics/PostGCMemoryUseRecorder.java:301 PostGCMemoryUseRecorder.GcAfterBuildModule.afterCommand
-            crate::process_memory::system_gc();
-        }
+        self.after_command_given(post_gc_recorder_peak_present());
         Ok(())
     }
 }
@@ -2269,34 +2283,47 @@ impl BlazeModule for MetricsModule {
 mod tests {
     use super::*;
 
+    thread_local! {
+        /// Collections run on this thread: `system_gc` runs the sweeps on its caller's thread, so
+        /// another test's collection on another thread does not count here.
+        static COLLECTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    fn count_collection() -> bool {
+        COLLECTIONS.with(|c| c.set(c.get() + 1));
+        false
+    }
+
+    /// "A peak is present" is "the collection count changed since the reset" (root's ruling
+    /// 2026-12-12 on PostGCMemoryUseRecorder.java:300).
+    #[test]
+    fn a_peak_is_present_once_a_collection_ran_since_the_reset() {
+        assert!(!peak_present_since(5, 5));
+        assert!(peak_present_since(6, 5));
+    }
+
     /// --experimental_force_gc_after_build: a build in which no collection point ran since the
-    /// recorder's reset collects once in afterCommand; once a collection point ran, it does not
-    /// (PostGCMemoryUseRecorder.java:300-301). No Java test.
+    /// recorder's reset collects once in afterCommand; one in which a collection point ran does
+    /// not; without the flag (or for a command other than build and test) it never collects
+    /// (PostGCMemoryUseRecorder.java:300-301). No Java test. Collections are counted on this
+    /// thread only, so other tests' collections do not interfere.
     #[test]
     fn force_gc_after_build_collects_only_without_a_collection_since_the_reset() {
+        blaze_util::system_gc::register(count_collection);
+        let collections = || COLLECTIONS.with(|c| c.get());
         let module = PostGCMemoryUseRecorderGcAfterBuildModule::default();
         module
             .force_gc
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        post_gc_recorder_reset();
-        assert!(module.collects_after_command());
-        let before = blaze_util::system_gc::collection_count();
-        module.after_command().unwrap();
-        assert!(blaze_util::system_gc::collection_count() > before);
-        // The collection of afterCommand is a collection since the reset.
-        assert!(!module.collects_after_command());
-        // So is any other collection point of the command.
-        post_gc_recorder_reset();
-        crate::process_memory::system_gc();
-        assert!(!module.collects_after_command());
-    }
-
-    /// Without the flag (or for a command other than build and test) afterCommand never collects.
-    #[test]
-    fn without_force_gc_after_build_after_command_never_collects() {
-        let module = PostGCMemoryUseRecorderGcAfterBuildModule::default();
-        post_gc_recorder_reset();
-        assert!(!module.collects_after_command());
+        let before = collections();
+        module.after_command_given(false);
+        assert_eq!(collections(), before + 1);
+        module.after_command_given(true);
+        assert_eq!(collections(), before + 1);
+        let without_flag = PostGCMemoryUseRecorderGcAfterBuildModule::default();
+        without_flag.after_command_given(false);
+        without_flag.after_command_given(true);
+        assert_eq!(collections(), before + 1);
     }
 
     /// Not a Java test: `CacheFileDigestsModule`'s hit rate (`%g`); the expected strings are the

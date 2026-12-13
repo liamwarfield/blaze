@@ -262,6 +262,21 @@ pub trait FileSystem: std::any::Any + Send + Sync + fmt::Debug {
     // Java: com/google/devtools/build/lib/vfs/FileSystem.java:326 FileSystem.setLastModifiedTime
     fn set_last_modified_time(&self, path: &PathFragment, new_time: i64) -> io::Result<()>;
 
+    /// The value of the extended attribute `name` of `path` (of the link itself when
+    /// `follow_symlinks` is false): `None` if no such attribute is defined (ENODATA) or the file
+    /// system does not support extended attributes at all; an error if the call failed for any
+    /// other reason. The default assumes no support for extended attributes.
+    // Java: com/google/devtools/build/lib/vfs/FileSystem.java:344 FileSystem.getxattr
+    fn getxattr(
+        &self,
+        path: &PathFragment,
+        name: &str,
+        follow_symlinks: bool,
+    ) -> io::Result<Option<Vec<u8>>> {
+        let _ = (path, name, follow_symlinks);
+        Ok(None)
+    }
+
     /// A digest available without reading the file (e.g. from an xattr), if any.
     // Java: com/google/devtools/build/lib/vfs/FileSystem.java:355 FileSystem.getFastDigest
     fn get_fast_digest(&self, _path: &PathFragment) -> io::Result<Option<Vec<u8>>> {
@@ -475,6 +490,25 @@ pub trait FileSystem: std::any::Any + Send + Sync + fmt::Debug {
             "{}.createReadWriteByteChannel",
             std::any::type_name::<Self>()
         ))
+    }
+
+    /// The `java.io.File` view of `path`, or `None` if this file system is not backed by the
+    /// local file system.
+    ///
+    /// PORT: `java.io.File` and `java.nio.file.Path` are both a [`std::path::PathBuf`] holding the
+    /// platform path (`File.toPath()` is the identity).
+    // Java: com/google/devtools/build/lib/vfs/FileSystem.java:809 FileSystem.getIoFile
+    fn get_io_file(&self, path: &PathFragment) -> Option<std::path::PathBuf> {
+        let _ = path;
+        None
+    }
+
+    /// The `java.nio.file.Path` view of `path`, or `None` if this file system is not backed by
+    /// the local file system.
+    // Java: com/google/devtools/build/lib/vfs/FileSystem.java:818 FileSystem.getNioPath
+    fn get_nio_path(&self, path: &PathFragment) -> Option<std::path::PathBuf> {
+        let _ = path;
+        None
     }
 
     /// Atomically renames `source_path` to `target_path`, not following symlinks.

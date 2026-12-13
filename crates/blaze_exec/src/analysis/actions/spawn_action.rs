@@ -351,7 +351,10 @@ fn get_unused_input_list_input_stream(
     );
     let mut stream = match path.get_input_stream() {
         Ok(s) => s,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+        // `catch (FileNotFoundException e)`: every failure of the stream's open (a missing file,
+        // a directory) that Bazel does not re-class.
+        // Java: com/google/devtools/build/lib/analysis/actions/StarlarkAction.java:394 EnhancedStarlarkAction.getUnusedInputListInputStream
+        Err(e) if blaze_vfs::java_exception_class::is_file_not_found_exception(&e) => {
             let message = format!(
                 "Action did not create expected output file listing unused inputs: {}",
                 unused_inputs_list_artifact.get_exec_path_string()

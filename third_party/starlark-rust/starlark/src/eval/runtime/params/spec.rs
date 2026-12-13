@@ -747,6 +747,66 @@ impl<'v> ParametersSpec<Value<'v>> {
         }
     }
 
+    /// BLAZE PATCH 0098: the values a call of the `def` with these parameters binds explicitly
+    /// (Java's `locals` before `applyDefaultsReportMissingArgs`), one per parameter that is not
+    /// `*args`/`**kwargs`, in Java's order: a positional argument (`*x` values
+    /// included) for the ordinary parameter at its position, a named argument (`**x` entries
+    /// included) for the parameter of its name. `None` when Java rejects the call before that
+    /// point (`addPositionalArg` / `addNamedArg`, `*`/`**` values, too many positional arguments,
+    /// unexpected names).
+    // Java: net/starlark/java/eval/StarlarkFunction.java:509 StarlarkFunction.ArgumentProcessor.call
+    #[cold] // BLAZE PATCH 0098
+    #[inline(never)] // BLAZE PATCH 0098
+    fn java_def_bound_values_impl<'a, A: ArgumentsImpl<'v, 'a>>( // BLAZE PATCH 0098
+        &self, // BLAZE PATCH 0098
+        args: &A, // BLAZE PATCH 0098
+        heap: Heap<'v>, // BLAZE PATCH 0098
+    ) -> Option<Vec<Option<Value<'v>>>> // BLAZE PATCH 0098
+    where
+        'v: 'a,
+    {
+        let mut p = JavaArgs::new(self); // BLAZE PATCH 0098
+        let n = p.num_positional(); // BLAZE PATCH 0098
+        let mut bound: Vec<Option<Value<'v>>> = vec![None; self.param_kinds.len()]; // BLAZE PATCH 0098
+        let positional = |p: &mut JavaArgs<'_, Value<'v>>, bound: &mut Vec<Option<Value<'v>>>, v: Value<'v>| { // BLAZE PATCH 0098
+            let at = p.positional; // BLAZE PATCH 0098
+            p.add_positional().ok()?; // BLAZE PATCH 0098
+            if at < n { // BLAZE PATCH 0098
+                bound[at] = Some(v); // BLAZE PATCH 0098
+            } // BLAZE PATCH 0098
+            Some(()) // BLAZE PATCH 0098
+        }; // BLAZE PATCH 0098
+        let named = |p: &mut JavaArgs<'_, Value<'v>>, bound: &mut Vec<Option<Value<'v>>>, name: &str, v: Value<'v>| { // BLAZE PATCH 0098
+            p.add_named(name).ok()?; // BLAZE PATCH 0098
+            if let Some(i) = p.param_index(name) { // BLAZE PATCH 0098
+                bound[i] = Some(v); // BLAZE PATCH 0098
+            } // BLAZE PATCH 0098
+            Some(()) // BLAZE PATCH 0098
+        }; // BLAZE PATCH 0098
+        for v in args.pos() { // BLAZE PATCH 0098
+            positional(&mut p, &mut bound, *v)?; // BLAZE PATCH 0098
+        } // BLAZE PATCH 0098
+        for ((_, name), v) in args.names().names().iter().zip(args.named()) { // BLAZE PATCH 0098
+            named(&mut p, &mut bound, name.as_str(), *v)?; // BLAZE PATCH 0098
+        } // BLAZE PATCH 0098
+        if let Some(star) = args.args() { // BLAZE PATCH 0098
+            for v in star.iterate(heap).ok()? { // BLAZE PATCH 0098
+                positional(&mut p, &mut bound, v)?; // BLAZE PATCH 0098
+            } // BLAZE PATCH 0098
+        } // BLAZE PATCH 0098
+        if let Some(kwargs) = args.kwargs() { // BLAZE PATCH 0098
+            let entries: Vec<(Value<'v>, Value<'v>)> = DictRef::from_value(kwargs)?.iter().collect(); // BLAZE PATCH 0098
+            for (k, v) in entries { // BLAZE PATCH 0098
+                named(&mut p, &mut bound, k.unpack_str()?, v)?; // BLAZE PATCH 0098
+            } // BLAZE PATCH 0098
+        } // BLAZE PATCH 0098
+        p.call_before_defaults().ok()?; // BLAZE PATCH 0098
+        Some( // BLAZE PATCH 0098
+            p.non_residual() // BLAZE PATCH 0098
+                .map(|i| bound[i]) // BLAZE PATCH 0098
+                .collect(), // BLAZE PATCH 0098
+        ) // BLAZE PATCH 0098
+    } // BLAZE PATCH 0098
 
     fn collect_slow<'a, A: ArgumentsImpl<'v, 'a>>(
         &self,
@@ -1123,6 +1183,27 @@ impl<'v, V: ValueLike<'v>> ParametersSpec<V> {
         self.as_value().collect_inline_impl(args, slots, heap)
     }
 
+    /// BLAZE PATCH 0098: see `java_def_bound_values_impl`.
+    pub(crate) fn java_def_bound_values<'a, A: ArgumentsImpl<'v, 'a>>( // BLAZE PATCH 0098
+        &self, // BLAZE PATCH 0098
+        args: &A, // BLAZE PATCH 0098
+        heap: Heap<'v>, // BLAZE PATCH 0098
+    ) -> Option<Vec<Option<Value<'v>>>> // BLAZE PATCH 0098
+    where
+        'v: 'a,
+    {
+        self.as_value().java_def_bound_values_impl(args, heap) // BLAZE PATCH 0098
+    } // BLAZE PATCH 0098
+
+    /// BLAZE PATCH 0098: the name of the parameter at Java position `index` (Java
+    /// `getParameterNames().get(index)`: the parameters that are not `*args`/`**kwargs`, in
+    /// order).
+    pub(crate) fn java_parameter_name(&self, index: usize) -> Option<String> { // BLAZE PATCH 0098
+        let p = JavaArgs::new(self); // BLAZE PATCH 0098
+        let i = p.non_residual().nth(index)?; // BLAZE PATCH 0098
+        Some(self.param_names[i].clone()) // BLAZE PATCH 0098
+    } // BLAZE PATCH 0098
+
     /// Check if current parameters can be filled with given arguments signature.
     pub fn can_fill_with_args(&self, pos: usize, names: &[&str]) -> bool {
         self.as_value().can_fill_with_args_impl(pos, names)
@@ -1287,42 +1368,52 @@ impl<'s, V> JavaArgs<'s, V> {
         }
     }
 
+    /// BLAZE PATCH 0098: the checks of a `def`'s `call` before its dynamic type check (moved
+    /// here from `call`, patch 0052): too many positional arguments, unexpected names.
+    // Java: net/starlark/java/eval/StarlarkFunction.java:509 StarlarkFunction.ArgumentProcessor.call
+    fn call_before_defaults(&self) -> Result<(), String> { // BLAZE PATCH 0098
+        let f = self.name(); // BLAZE PATCH 0098
+        let n = self.num_positional(); // BLAZE PATCH 0098
+        if self.positional > n {
+            if n > 0 {
+                return Err(format!(
+                    "{f}() accepts no more than {n} positional argument{} but got {}",
+                    Self::plural(n),
+                    self.positional
+                ));
+            }
+            return Err(format!(
+                "{f}() does not accept positional arguments, but got {}",
+                self.positional
+            ));
+        }
+        if !self.unexpected_named.is_empty() {
+            let u = &self.unexpected_named;
+            let hint = if u.len() == 1 {
+                let names: Vec<&str> = self
+                    .non_residual()
+                    .map(|i| self.spec.param_names[i].as_str())
+                    .collect();
+                crate::errors::spell_checker::did_you_mean(&u[0], names)
+            } else {
+                String::new()
+            };
+            return Err(format!(
+                "{f}() got unexpected keyword argument{}: {}{hint}",
+                Self::plural(u.len()),
+                u.join(", ")
+            ));
+        }
+        Ok(()) // BLAZE PATCH 0098
+    } // BLAZE PATCH 0098
+
     fn call(&mut self) -> Result<(), String> {
         let f = self.name().to_owned();
         let n = self.num_positional();
         let required = |i: usize| matches!(self.spec.param_kinds[i], ParameterKind::Required);
         if self.spec.java_def_name.is_some() {
             // Java: StarlarkFunction.java:497 ArgumentProcessor.call
-            if self.positional > n {
-                if n > 0 {
-                    return Err(format!(
-                        "{f}() accepts no more than {n} positional argument{} but got {}",
-                        Self::plural(n),
-                        self.positional
-                    ));
-                }
-                return Err(format!(
-                    "{f}() does not accept positional arguments, but got {}",
-                    self.positional
-                ));
-            }
-            if !self.unexpected_named.is_empty() {
-                let u = &self.unexpected_named;
-                let hint = if u.len() == 1 {
-                    let names: Vec<&str> = self
-                        .non_residual()
-                        .map(|i| self.spec.param_names[i].as_str())
-                        .collect();
-                    crate::errors::spell_checker::did_you_mean(&u[0], names)
-                } else {
-                    String::new()
-                };
-                return Err(format!(
-                    "{f}() got unexpected keyword argument{}: {}{hint}",
-                    Self::plural(u.len()),
-                    u.join(", ")
-                ));
-            }
+            self.call_before_defaults()?; // BLAZE PATCH 0098
             // Java: StarlarkFunction.java:399 applyDefaultsReportMissingArgs
             let mut missing_positional = Vec::new();
             let mut missing_kwonly = Vec::new();

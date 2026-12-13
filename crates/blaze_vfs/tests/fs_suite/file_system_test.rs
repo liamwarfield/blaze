@@ -2005,23 +2005,99 @@ fn is_hard_linked(t: &FsTest, a: &Path, b: &Path) -> bool {
             .get_node_id()
 }
 
-const NIO_PATH: &str =
-    "FileSystem.getNioPath / FileSystem.getIoFile (java.nio and java.io views of a path)";
-
 // Java: src/test/java/com/google/devtools/build/lib/vfs/FileSystemTest.java:2020 FileSystemTest.testGetNioPath_basic
-pub fn test_get_nio_path_basic(_t: &FsTest) {
-    blaze_util::unported!(NIO_PATH);
+pub fn test_get_nio_path_basic(t: &FsTest) {
+    let Some(java_path) = get_java_path_or_skip_if_unsupported(t, &t.x_file) else {
+        return;
+    };
+    assert!(java_path.is_file());
 }
 
 // Java: src/test/java/com/google/devtools/build/lib/vfs/FileSystemTest.java:2026 FileSystemTest.testGetNioPath_externalUtf8
-pub fn test_get_nio_path_external_utf8(_t: &FsTest) {
-    blaze_util::unported!(NIO_PATH);
+pub fn test_get_nio_path_external_utf8(t: &FsTest) {
+    assume_utf8_compatible_encoding();
+
+    // Simulates a Starlark string constant, which is read from a presumably UTF-8 encoded source
+    // file into Bazel's internal representation.
+    let utf8_file = t.absolutize(&unicode_to_internal("some_dir/入力_A_🌱.txt"));
+    utf8_file
+        .get_parent_directory()
+        .unwrap()
+        .create_directory_and_parents()
+        .unwrap();
+    // FileSystemUtils.writeContent(utf8File, UTF_8, "hello 入力_A_🌱")
+    write_content(&utf8_file, "hello 入力_A_🌱".as_bytes()).unwrap();
+
+    let Some(java_path) = get_java_path_or_skip_if_unsupported(t, &utf8_file) else {
+        return;
+    };
+    assert!(java_path.is_file());
+    assert_eq!(
+        std::fs::read_to_string(&java_path).unwrap(),
+        "hello 入力_A_🌱"
+    );
+
+    // Ensure that the view of the file as a directory entry is consistent with how it was created.
+    assert_contains_exactly(
+        utf8_file
+            .get_parent_directory()
+            .unwrap()
+            .get_directory_entries()
+            .unwrap(),
+        &[&utf8_file],
+    );
 }
 
 // Java: src/test/java/com/google/devtools/build/lib/vfs/FileSystemTest.java:2044 FileSystemTest.testGetNioPath_internalUtf8
-pub fn test_get_nio_path_internal_utf8(_t: &FsTest) {
-    blaze_util::unported!(NIO_PATH);
+pub fn test_get_nio_path_internal_utf8(t: &FsTest) {
+    assume_utf8_compatible_encoding();
+
+    let dir_path = t.absolutize("some_dir");
+    dir_path.create_directory_and_parents().unwrap();
+
+    // Create a file through Java APIs.
+    let Some(java_dir_path) = get_java_path_or_skip_if_unsupported(t, &dir_path) else {
+        return;
+    };
+    // Files.writeString(javaDirPath.resolve(unicodeToPlatform("入力_A_🌱.txt")), ...): the
+    // platform name is the UTF-8 bytes of the name.
+    std::fs::write(java_dir_path.join("入力_A_🌱.txt"), "hello 入力_A_🌱").unwrap();
+
+    // Retrieve its path through the filesystem API.
+    let entries = dir_path.get_directory_entries().unwrap();
+    assert_eq!(entries.len(), 1);
+    let file_path = &entries[0];
+    assert!(file_path.exists());
+
+    // Verify the file content through the Java APIs.
+    let java_file_path = get_java_path_or_skip_if_unsupported(t, file_path).unwrap();
+    assert!(java_file_path.is_file());
+    assert_eq!(
+        std::fs::read_to_string(&java_file_path).unwrap(),
+        "hello 入力_A_🌱"
+    );
 }
+
+/// `getJavaPathOrSkipIfUnsupported(path)`: the `java.nio.file.Path` of `path`, or `None` when the
+/// file system has none (Java's `assumeTrue` then skips the rest of the test).
+// Java: src/test/java/com/google/devtools/build/lib/vfs/FileSystemTest.java:2066 FileSystemTest.getJavaPathOrSkipIfUnsupported
+pub fn get_java_path_or_skip_if_unsupported(t: &FsTest, path: &Path) -> Option<std::path::PathBuf> {
+    let java_path = t.test_fs.get_nio_path(path.as_fragment());
+    let java_file = t.test_fs.get_io_file(path.as_fragment());
+
+    assert_eq!(java_path.is_none(), java_file.is_none());
+    let (java_path, java_file) = (java_path?, java_file?);
+    // javaFile.toPath()
+    assert_eq!(java_file, java_path);
+
+    Some(java_path)
+}
+
+/// `assumeUtf8CompatibleEncoding()`: `sun.jnu.encoding` is UTF-8 or ISO-8859-1. PORT: always
+/// true here; a platform path is its bytes, and Blaze passes them through unchanged as Bazel does
+/// with ISO-8859-1.
+// Java: src/test/java/com/google/devtools/build/lib/vfs/FileSystemTest.java:2140 FileSystemTest.assumeUtf8CompatibleEncoding
+pub fn assume_utf8_compatible_encoding() {}
 
 // Java: src/test/java/com/google/devtools/build/lib/vfs/FileSystemTest.java:2078 FileSystemTest.testCreateTempDirectory
 pub fn test_create_temp_directory(t: &FsTest) {

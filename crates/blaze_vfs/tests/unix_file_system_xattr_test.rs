@@ -1,6 +1,8 @@
-//! `UnixFileSystem.getxattr` / `getFastDigest` (`--unix_digest_hash_attribute_name`). No Java
-//! unit test exists for them at the pin; Bazel's integration tests
-//! `unix_digest_hash_attribute_name_test` and `remote_execution_with_xattr_test` exercise them.
+//! `UnixFileSystem.getxattr` / `getFastDigest` (`--unix_digest_hash_attribute_name`) on real
+//! extended attributes. Blaze's own tests: the Java unit tests (`NativePosixFilesTest`,
+//! `UnixDigestHashAttributeNameTest`) skip real attributes on Linux or fake them; Bazel's
+//! integration tests `unix_digest_hash_attribute_name_test` and `remote_execution_with_xattr_test`
+//! exercise them.
 
 use std::ffi::CString;
 use std::os::unix::ffi::OsStrExt;

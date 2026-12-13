@@ -483,7 +483,7 @@ fn alias_minus() {
 
 // Java: testutil/PostAnalysisQueryTest.java inconsistentSkyQueryIncremental
 #[test]
-#[ignore = "needs SkyframeQueryHelper/AnalysisTestCase.setSyscallCache with TestUtils.makeDisappearingFileCache; the harness has no syscall cache hook"]
+#[ignore = "waits on BuildViewTestCase holding a DelegatingSyscallCache given to the executor, with a setter (AnalysisTestCase.java:163/:170/:208, PostAnalysisQueryHelper.java:113/:365); blaze_sky_top testing/build_view_test_case.rs has none"]
 fn inconsistent_sky_query_incremental() {}
 
 // Java: testutil/PostAnalysisQueryTest.java testBuildfilesFunctionDoesNotWork
@@ -496,17 +496,17 @@ fn test_buildfiles_function_does_not_work() {
 
 // Java: testutil/PostAnalysisQueryTest.java testMultipleTopLevelConfigurations
 #[test]
-#[ignore = "needs a native MockRule (MockRule.define) through useRuleClassProvider; Blaze rule class providers have no native test rules"]
+#[ignore = "waits on a native test transition (PostAnalysisQueryTest.java:707 FooPatchRuleTransitionFactory / :733 FooPatchTransition): blaze_analysis config/transitions.rs:1379 create_native is unreachable! for every name but NoConfigTransition and ConfigurationTransition (:369) has no variant for a transition defined outside blaze_analysis; blaze_packages TransitionFactory::Native (transition_factory.rs:60) carries no payload"]
 fn test_multiple_top_level_configurations() {}
 
 // Java: testutil/PostAnalysisQueryTest.java testMultipleTopLevelConfigurations_multipleConfigsPrefersTopLevel
 #[test]
-#[ignore = "needs a native MockRule (MockRule.define) through useRuleClassProvider; Blaze rule class providers have no native test rules"]
+#[ignore = "waits on a native test transition (PostAnalysisQueryTest.java:707 FooPatchRuleTransitionFactory / :733 FooPatchTransition): blaze_analysis config/transitions.rs:1379 create_native is unreachable! for every name but NoConfigTransition and ConfigurationTransition (:369) has no variant for a transition defined outside blaze_analysis; blaze_packages TransitionFactory::Native (transition_factory.rs:60) carries no payload"]
 fn test_multiple_top_level_configurations_multiple_configs_prefers_top_level() {}
 
 // Java: testutil/PostAnalysisQueryTest.java testNoImplicitDeps
 #[test]
-#[ignore = "needs a native MockRule (MockRule.define) through useRuleClassProvider; Blaze rule class providers have no native test rules"]
+#[ignore = "waits on a LateBoundDefault.fromConstantForTesting arm (Attribute.java:1641) in blaze_sky_analysis late_bound_defaults.rs:66 resolve"]
 fn test_no_implicit_deps() {}
 
 // Java: testutil/PostAnalysisQueryTest.java testNoImplicitDeps_computedDefault
@@ -597,7 +597,6 @@ fn test_config_null_config() {
 }
 
 #[test]
-#[ignore = "config_setting values {'foo': ...} needs a --foo option. Java lines read for it: ConfiguredTargetQuerySemanticsTest.java:71 (the test, which does not call setRuleClassProviders); AbstractQueryTest.java:583 writeBuildFilesWithConfigurableAttributesUnconditionally and :99-106 setRuleClassProviders (the only place adding DummyTestFragment, whose DummyTestOptions declares --foo); PostAnalysisQueryTest.java:150 testConfigurableAttributes; PostAnalysisQueryHelper.java:379 AnalysisHelper.useRuleClassProvider; AnalysisTestCase.java:192 (the default provider is analysisMock.createRuleClassProvider()); LoadingMock.java:39 (TestRuleClassProvider.getRuleClassProvider()); TestRuleClassProvider.java:70-93 (BazelRuleClassProvider.setup + TestingDummyRule + MockToolchainRule, no fragment with --foo); no main-source option is named foo. How --foo exists in this test in Java is not found; not guessed"]
 fn test_configuration_respected() {
     common::configured_target_query_semantics_tests::test_configuration_respected(
         &mut AbstractQueryTest::new(Suite::Cquery),
@@ -711,40 +710,40 @@ fn test_get_prerequisites_from_alias_returns_actual_prerequisites() {
 
 // Java: cquery/ConfiguredTargetQuerySemanticsTest.java testLabelFunction_getCorrectlyConfiguredDeps
 #[test]
-#[ignore = "needs a native MockRule (MockRule.define) through useRuleClassProvider; Blaze rule class providers have no native test rules"]
+#[ignore = "waits on a native test transition (PostAnalysisQueryTest.java:681 FooPatchAttrTransitionFactory, :761 FooSplitTransitionFactory): blaze_analysis config/transitions.rs:1379 create_native is unreachable! for every name but NoConfigTransition and ConfigurationTransition (:369) has no variant for a transition defined outside blaze_analysis; blaze_packages TransitionFactory::Native (transition_factory.rs:60) carries no payload"]
 fn test_label_function_get_correctly_configured_deps() {}
 
 // Java: cquery/ConfiguredTargetQuerySemanticsTest.java testLabelFunction_getsCorrectConfigurations
 #[test]
-#[ignore = "needs a native MockRule (MockRule.define) through useRuleClassProvider; Blaze rule class providers have no native test rules"]
+#[ignore = "waits on a native test transition (PostAnalysisQueryTest.java:681 FooPatchAttrTransitionFactory, :761 FooSplitTransitionFactory): blaze_analysis config/transitions.rs:1379 create_native is unreachable! for every name but NoConfigTransition and ConfigurationTransition (:369) has no variant for a transition defined outside blaze_analysis; blaze_packages TransitionFactory::Native (transition_factory.rs:60) carries no payload"]
 fn test_label_function_gets_correct_configurations() {}
 
 // Java: cquery/ConfiguredTargetQuerySemanticsTest.java testLabelsFunction_errorsOnBadAttribute
 #[test]
-#[ignore = "needs a native MockRule (MockRule.define) through useRuleClassProvider; Blaze rule class providers have no native test rules"]
+#[ignore = "waits on a native test transition (PostAnalysisQueryTest.java:681 FooPatchAttrTransitionFactory, :761 FooSplitTransitionFactory): blaze_analysis config/transitions.rs:1379 create_native is unreachable! for every name but NoConfigTransition and ConfigurationTransition (:369) has no variant for a transition defined outside blaze_analysis; blaze_packages TransitionFactory::Native (transition_factory.rs:60) carries no payload"]
 fn test_labels_function_errors_on_bad_attribute() {}
 
 // Java: cquery/ConfiguredTargetQuerySemanticsTest.java testLabelsFunction_labelListAttribute
 #[test]
-#[ignore = "needs a native MockRule (MockRule.define) through useRuleClassProvider; Blaze rule class providers have no native test rules"]
+#[ignore = "waits on a native test transition (PostAnalysisQueryTest.java:681 FooPatchAttrTransitionFactory, :761 FooSplitTransitionFactory): blaze_analysis config/transitions.rs:1379 create_native is unreachable! for every name but NoConfigTransition and ConfigurationTransition (:369) has no variant for a transition defined outside blaze_analysis; blaze_packages TransitionFactory::Native (transition_factory.rs:60) carries no payload"]
 fn test_labels_function_label_list_attribute() {}
 
 // Java: cquery/ConfiguredTargetQuerySemanticsTest.java testLabelsFunction_nonLabelAttribute
 #[test]
-#[ignore = "needs a native MockRule (MockRule.define) through useRuleClassProvider; Blaze rule class providers have no native test rules"]
+#[ignore = "waits on a native test transition (PostAnalysisQueryTest.java:681 FooPatchAttrTransitionFactory, :761 FooSplitTransitionFactory): blaze_analysis config/transitions.rs:1379 create_native is unreachable! for every name but NoConfigTransition and ConfigurationTransition (:369) has no variant for a transition defined outside blaze_analysis; blaze_packages TransitionFactory::Native (transition_factory.rs:60) carries no payload"]
 fn test_labels_function_non_label_attribute() {}
 
 // Java: cquery/ConfiguredTargetQuerySemanticsTest.java testLabelsFunction_splitTransitionAttribute
 #[test]
-#[ignore = "needs a native MockRule (MockRule.define) through useRuleClassProvider; Blaze rule class providers have no native test rules"]
+#[ignore = "waits on a native test transition (PostAnalysisQueryTest.java:681 FooPatchAttrTransitionFactory, :761 FooSplitTransitionFactory): blaze_analysis config/transitions.rs:1379 create_native is unreachable! for every name but NoConfigTransition and ConfigurationTransition (:369) has no variant for a transition defined outside blaze_analysis; blaze_packages TransitionFactory::Native (transition_factory.rs:60) carries no payload"]
 fn test_labels_function_split_transition_attribute() {}
 
 // Java: cquery/ConfiguredTargetQuerySemanticsTest.java testQueryHandlesDroppingFragments
 #[test]
-#[ignore = "needs a native MockRule (MockRule.define) through useRuleClassProvider; Blaze rule class providers have no native test rules"]
+#[ignore = "waits on a native test transition (ConfiguredTargetQuerySemanticsTest.java:645 RemoveTestOptionsTransitionFactory): blaze_analysis config/transitions.rs:1379 create_native is unreachable! for every name but NoConfigTransition and ConfigurationTransition (:369) has no variant for a transition defined outside blaze_analysis; blaze_packages TransitionFactory::Native (transition_factory.rs:60) carries no payload"]
 fn test_query_handles_dropping_fragments() {}
 
 // Java: cquery/ConfiguredTargetQuerySemanticsTest.java testTopLevelTransition
 #[test]
-#[ignore = "needs a native MockRule (MockRule.define) through useRuleClassProvider; Blaze rule class providers have no native test rules"]
+#[ignore = "waits on a native test transition (PostAnalysisQueryTest.java:707 FooPatchRuleTransitionFactory / :733 FooPatchTransition): blaze_analysis config/transitions.rs:1379 create_native is unreachable! for every name but NoConfigTransition and ConfigurationTransition (:369) has no variant for a transition defined outside blaze_analysis; blaze_packages TransitionFactory::Native (transition_factory.rs:60) carries no payload"]
 fn test_top_level_transition() {}

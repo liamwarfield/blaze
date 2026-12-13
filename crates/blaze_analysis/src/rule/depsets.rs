@@ -8,10 +8,12 @@
 //! - Rust -> Starlark ([`nested_set_to_depset`]): each NestedSet node becomes one frozen depset
 //!   node whose children array has the same entries in the same order (leaves converted with the
 //!   element converter, sub-arrays converted recursively). The new depset wraps the set it was
-//!   made from (its `getSet` gives the set back). Nodes are memoized by node identity for as
-//!   long as the depset made from them lives, so converting a set twice yields the same depset
+//!   made from (its `getSet` gives the set back), and so its identity (`Depset.equals` is the
+//!   set object's identity, `blaze_starlark::depset`). The depset of a set is memoized by the set
+//!   object for as long as that depset lives, so converting a set twice yields the same depset
 //!   value whenever the first one can still be compared with it (in any later command of a
-//!   server that kept it), and shared sub-DAGs stay shared.
+//!   server that kept it); sub-arrays are memoized by array and order, so shared sub-DAGs stay
+//!   shared. A set of another order over the same array is another set, with its own depset.
 //! - Starlark -> Rust ([`depset_to_nested_set_shared`]): `DepsetGen::to_nested_set_cached`
 //!   (same structure). The depset node keeps the set it converts to
 //!   (`blaze_starlark::depset::NestedSetCache`), because Java's `Depset.getSet` returns the one
@@ -61,12 +63,22 @@ impl MemoEntry {
     }
 }
 
-/// The memo of [`nested_set_to_depset`] (PORT: memory, see the module comment): native set node
-/// -> the depset made from it, for as long as that depset lives. Java needs none: a `Depset` is
+/// The key of a [`NativeSetMemo`] entry.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum MemoKey {
+    /// The depset of a set object ([`NestedSet::set_id`]): what [`nested_set_to_depset`] returns.
+    Set(TypeId, usize),
+    /// The depset node of a children array ([`NestedSet::node_id`]) read in `order`: a node of
+    /// the structure under a depset, never handed out by itself.
+    Array(TypeId, usize, Order),
+}
+
+/// The memo of [`nested_set_to_depset`] (PORT: memory, see the module comment): native set ->
+/// the depset made from it, for as long as that depset lives. Java needs none: a `Depset` is
 /// a view of its `NestedSet`, and `Depset.equals` is the set's identity
-/// (Depset.java:558-560), so the identity lives exactly as long as the set.
+/// (Depset.java:554-560), so the identity lives exactly as long as the set.
 struct NativeSetMemo {
-    entries: HashMap<(TypeId, usize), MemoEntry>,
+    entries: HashMap<MemoKey, MemoEntry>,
     /// The size at which the dead entries are dropped next (twice the live ones at the last
     /// sweep), so the sweeps cost O(1) per insertion.
     prune_at: usize,
@@ -133,7 +145,7 @@ where
     E: Clone + Eq + Hash + Send + Sync + 'static,
 {
     let mut memo = NATIVE_SET_MEMO.lock();
-    let root_key = (TypeId::of::<E>(), set.node_id());
+    let root_key = MemoKey::Set(TypeId::of::<E>(), set.set_id());
     if let Some(depset) = memo.entries.get(&root_key).and_then(MemoEntry::get) {
         // Moved out to the caller, not dropped under the lock.
         return depset;
@@ -141,12 +153,13 @@ where
     // Allocate all newly-converted nodes of this sub-DAG onto a single shared `FrozenHeap`
     // instead of creating a fresh `FrozenHeap` per recursive DAG node.
     let heap = FrozenHeap::new();
-    let mut pending: Vec<((TypeId, usize), FrozenValue)> = Vec::new();
+    let mut pending: Vec<(MemoKey, FrozenValue)> = Vec::new();
     // The references taken by `MemoEntry::get` for reused sub-nodes, dropped after the lock.
     let mut hits: Vec<OwnedFrozenValue> = Vec::new();
-    let mut local: HashMap<(TypeId, usize), FrozenValue> = HashMap::new();
+    let mut local: HashMap<MemoKey, FrozenValue> = HashMap::new();
     let root_fv = convert_node(
         set,
+        true,
         elem_type,
         convert,
         &heap,
@@ -155,6 +168,7 @@ where
         &mut pending,
         &mut hits,
     );
+    pending.push((root_key, root_fv));
     let heap_ref = heap.into_ref();
     let weak_heap = heap_ref.downgrade();
     for (k, fv) in pending {
@@ -176,33 +190,38 @@ where
     unsafe { OwnedFrozenValue::new(heap_ref, root_fv) }
 }
 
+/// The depset node of `set`; `root` is the set handed to [`nested_set_to_depset`] (its depset is
+/// that set's, so it is not taken from another set over the same array).
 #[allow(clippy::too_many_arguments)]
 fn convert_node<E>(
     set: &NestedSet<E>,
+    root: bool,
     elem_type: &'static str,
     convert: &dyn Fn(&E, &FrozenHeap) -> FrozenValue,
     heap: &FrozenHeap,
-    memo: &HashMap<(TypeId, usize), MemoEntry>,
-    local: &mut HashMap<(TypeId, usize), FrozenValue>,
-    pending: &mut Vec<((TypeId, usize), FrozenValue)>,
+    memo: &HashMap<MemoKey, MemoEntry>,
+    local: &mut HashMap<MemoKey, FrozenValue>,
+    pending: &mut Vec<(MemoKey, FrozenValue)>,
     hits: &mut Vec<OwnedFrozenValue>,
 ) -> FrozenValue
 where
     E: Clone + Eq + Hash + Send + Sync + 'static,
 {
-    let key = (TypeId::of::<E>(), set.node_id());
-    if let Some(&fv) = local.get(&key) {
-        return fv;
-    }
-    if let Some(depset) = memo.get(&key).and_then(MemoEntry::get) {
-        heap.add_reference(depset.owner());
-        // SAFETY: `depset`'s heap is now referenced by `heap`.
-        let fv = unsafe { depset.unchecked_frozen_value() };
-        // Not dropped here: the caller holds the table's lock.
-        hits.push(depset);
-        return fv;
-    }
     let order: Order = set.get_order();
+    let key = MemoKey::Array(TypeId::of::<E>(), set.node_id(), order);
+    if !root {
+        if let Some(&fv) = local.get(&key) {
+            return fv;
+        }
+        if let Some(depset) = memo.get(&key).and_then(MemoEntry::get) {
+            heap.add_reference(depset.owner());
+            // SAFETY: `depset`'s heap is now referenced by `heap`.
+            let fv = unsafe { depset.unchecked_frozen_value() };
+            // Not dropped here: the caller holds the table's lock.
+            hits.push(depset);
+            return fv;
+        }
+    }
     let (elem, children) = match set.children() {
         NestedSetChildren::Empty => (None, DepsetChildren::Empty),
         NestedSetChildren::Leaf(e) => (Some(elem_type), DepsetChildren::Leaf(convert(&e, heap))),
@@ -213,7 +232,7 @@ where
                     NestedSetChild::Leaf(e) => out.push(DepsetChild::Leaf(convert(&e, heap))),
                     NestedSetChild::Set(sub) => {
                         let sub_fv = convert_node(
-                            &sub, elem_type, convert, heap, memo, local, pending, hits,
+                            &sub, false, elem_type, convert, heap, memo, local, pending, hits,
                         );
                         out.push(DepsetChild::Array(sub_fv));
                     }

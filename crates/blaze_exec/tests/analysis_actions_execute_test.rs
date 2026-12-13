@@ -1027,3 +1027,147 @@ mod workspace_status_action_test {
         assert_eq!(event.get_build_info_map().len(), 5);
     }
 }
+
+/// `EnhancedStarlarkAction.getUnusedInputListInputStream`: the list the spawn did not leave.
+// PORT: StarlarkActionTest has no execution case for it; the expected text and code are
+// StarlarkAction.java:394-397's.
+mod starlark_action_unused_inputs_list_test {
+    use super::*;
+    use std::sync::Arc;
+
+    use blaze_actions::ActionEnvironment;
+    use blaze_actions::actions::path_mapper::OutputPathsMode;
+    use blaze_actions::analysis::actions::spawn_action::{SpawnAction, SpawnActionConfiguration};
+    use blaze_actions::analysis::actions::starlark_action::{
+        set_unused_inputs_list, starlark_action_builder,
+    };
+    use blaze_exec::actions::spawn_strategy::SpawnStrategy;
+    use blaze_exec::actions::{ExecException, SpawnResult, SpawnResultBuilder, Status};
+    use blaze_exec::exec::action_execution_context::{
+        ActionContextRegistry, ActionExecutionContext,
+    };
+    use blaze_exec::exec::spawn_strategy_registry::SpawnStrategyRegistry;
+    use blaze_protos::failure_details::{self, FailureDetail, failure_detail::Category};
+    use indexmap::{IndexMap, IndexSet};
+
+    struct TestConfiguration;
+
+    impl SpawnActionConfiguration for TestConfiguration {
+        fn get_action_environment(&self) -> Arc<ActionEnvironment> {
+            Arc::new(ActionEnvironment::create(IndexMap::new(), IndexSet::new()))
+        }
+        fn modified_execution_info(
+            &self,
+            execution_info: &IndexMap<String, String>,
+            _mnemonic: &str,
+        ) -> IndexMap<String, String> {
+            execution_info.clone()
+        }
+        fn get_output_paths_mode(&self) -> OutputPathsMode {
+            OutputPathsMode::OFF
+        }
+    }
+
+    /// A strategy whose spawns succeed without writing anything.
+    struct SucceedingStrategy;
+
+    impl std::fmt::Display for SucceedingStrategy {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("succeeding")
+        }
+    }
+
+    impl SpawnStrategy for SucceedingStrategy {
+        fn exec(
+            &self,
+            _spawn: &dyn blaze_exec::actions::Spawn,
+            _ctx: &dyn ActionExecutionContext,
+        ) -> Result<Vec<SpawnResult>, ExecException> {
+            Ok(vec![
+                SpawnResultBuilder::new()
+                    .set_status(Status::Success)
+                    .set_exit_code(0)
+                    .set_runner_name("succeeding")
+                    .build(),
+            ])
+        }
+        fn can_exec(
+            &self,
+            _spawn: &dyn blaze_exec::actions::Spawn,
+            _registry: &dyn ActionContextRegistry,
+        ) -> bool {
+            true
+        }
+        fn get_simple_class_name(&self) -> String {
+            "SucceedingStrategy".to_string()
+        }
+    }
+
+    fn action_with_unused_inputs_list(dirs: &TestDirs) -> SpawnAction {
+        let unused = dirs.bin_artifact("unused.txt");
+        let mut b = starlark_action_builder();
+        b.add_input(dirs.source_artifact("in"))
+            .add_output(dirs.bin_artifact("out"))
+            .add_output(unused.clone())
+            .set_executable_path(&blaze_vfs::PathFragment::create("/bin/true"))
+            .set_mnemonic("Probe");
+        set_unused_inputs_list(&mut b, Some(unused));
+        b.build(null_action_owner(), &TestConfiguration)
+    }
+
+    fn context(dirs: &TestDirs) -> analysis_actions_common::TestContext {
+        let mut ctx = dirs.context();
+        let strategy: Arc<dyn SpawnStrategy> = Arc::new(SucceedingStrategy);
+        ctx.spawn_strategy_registry = Some(Arc::new(
+            SpawnStrategyRegistry::builder()
+                .register_strategy(strategy, &["succeeding"])
+                .build()
+                .unwrap(),
+        ));
+        ctx
+    }
+
+    /// The detail of the action's failure: "<progress message> failed: " (the action's
+    /// `ActionExecutionException`), then the `UserExecException`'s message, the detail's message
+    /// and the cause's (StarlarkAction.java:394-397), here the failed open of `<path>`.
+    fn expected_detail(dirs: &TestDirs, strerror: &str) -> FailureDetail {
+        FailureDetail {
+            message: format!(
+                "Probe out failed: Action did not create expected output file listing unused \
+                 inputs: bazel-out/k8-fastbuild/bin/unused.txt: {} ({strerror})",
+                dirs.bin_artifact("unused.txt").get_path().get_path_string()
+            ),
+            category: Some(Category::StarlarkAction(failure_details::StarlarkAction {
+                code: failure_details::starlark_action::Code::UnusedInputListFileNotFound as i32,
+            })),
+        }
+    }
+
+    #[test]
+    fn a_missing_unused_inputs_list_is_a_user_failure() {
+        let dirs = TestDirs::new();
+        let action = action_with_unused_inputs_list(&dirs);
+        let e = execute(&context(&dirs), &action).unwrap_err();
+        assert_eq!(
+            e.get_failure_detail(),
+            Some(&expected_detail(&dirs, "No such file or directory"))
+        );
+    }
+
+    /// `new FileInputStream` of a directory throws `FileNotFoundException` ("(Is a directory)"),
+    /// so a directory at the list's path is the same failure as a missing file.
+    #[test]
+    fn a_directory_at_the_unused_inputs_list_path_is_the_same_failure() {
+        let dirs = TestDirs::new();
+        let action = action_with_unused_inputs_list(&dirs);
+        dirs.bin_artifact("unused.txt")
+            .get_path()
+            .create_directory_and_parents()
+            .unwrap();
+        let e = execute(&context(&dirs), &action).unwrap_err();
+        assert_eq!(
+            e.get_failure_detail(),
+            Some(&expected_detail(&dirs, "Is a directory"))
+        );
+    }
+}

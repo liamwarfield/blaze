@@ -281,7 +281,9 @@ impl Visitor<'_> {
         depth: i32,
         count: i32,
     ) {
-        if let Some(target) = self.loaded_targets.borrow().get(&label).cloned() {
+        // The borrow ends before the visit, which may load (and insert) further targets.
+        let loaded = self.loaded_targets.borrow().get(&label).cloned();
+        if let Some(target) = loaded {
             self.visit(from.as_ref(), attr.as_ref(), target, depth + 1, count);
             return;
         }

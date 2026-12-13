@@ -1386,6 +1386,31 @@ impl FileSystem for InMemoryFileSystem {
         )))
     }
 
+    // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileSystem.java:649 InMemoryFileSystem.getxattr
+    fn getxattr(
+        &self,
+        path: &PathFragment,
+        name: &str,
+        follow_symlinks: bool,
+    ) -> io::Result<Option<Vec<u8>>> {
+        let _ = name;
+        let _monitor = self.monitor.lock();
+        let status = self.inode_stat(path, follow_symlinks)?;
+        if status.is_directory() {
+            return Err(Errno::Eisdir.exception(path));
+        }
+        if !self.is_readable(path)? {
+            return Err(Errno::Eacces.exception(path));
+        }
+        if !follow_symlinks && status.is_symbolic_link() {
+            return Ok(None); // xattr on symlinks not supported.
+        }
+        blaze_util::check_state!(matches!(status.kind, ContentKind::File(_)), "{status}");
+        // ((FileInfo) status).getxattr(name)
+        // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileInfo.java:69 InMemoryFileInfo.getxattr
+        Ok(None)
+    }
+
     // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileSystem.java:624 InMemoryFileSystem.createReadWriteByteChannel
     // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileInfo.java:99 InMemoryFileInfo.createReadWriteByteChannel
     fn create_read_write_byte_channel(
@@ -1517,8 +1542,8 @@ impl FileSystem for InMemoryFileSystem {
 // Not in the Rust `FileSystem` trait (no caller in Blaze reaches them):
 // PORT: skipped, no getFileSystemType in the Rust FileSystem trait: InMemoryFileSystem.getFileSystemType
 // PORT: skipped, a channel is closed by dropping it (see InMemoryByteChannel): InMemoryFileInfo.InMemoryByteChannel.isOpen, InMemoryFileInfo.InMemoryByteChannel.close, InMemoryFileInfo.InMemoryByteChannel.ensureOpen
-// PORT: skipped, FileInfo is not a separate type (an inode's file part is InMemoryFileInfo): FileInfo.createReadWriteByteChannel
-// PORT: skipped, no getxattr in the Rust FileSystem trait (xattrs are not ported): InMemoryFileSystem.getxattr, FileInfo.getxattr, InMemoryFileInfo.getxattr
+// PORT: skipped, an abstract declaration; its one implementation, InMemoryFileInfo.createReadWriteByteChannel, is ported in InMemoryFileSystem::create_read_write_byte_channel: FileInfo.createReadWriteByteChannel
+// PORT: skipped, an abstract declaration; its one implementation, InMemoryFileInfo.getxattr (null), is ported in InMemoryFileSystem::getxattr: FileInfo.getxattr
 
 // Other classes of `lib/vfs` that a Bazel server does not use.
 // PORT: skipped, unused at the pin (no other class refers to it): ReadonlyFileSystem.modificationException, ReadonlyFileSystem.getOutputStream, ReadonlyFileSystem.createReadWriteByteChannel

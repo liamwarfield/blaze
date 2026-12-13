@@ -28,17 +28,29 @@ fn copy_io_error(e: &io::Error) -> io::Error {
 
 /// Java `XattrProvider`: reads extended attributes and the fast digest of a path. The defaults
 /// ask the path's file system.
-///
-/// PORT: `getxattr(path, name)` and `getxattr(path, name, followSymlinks)` are not ported:
-/// Blaze's `Path` has no `getxattr` (the only extended attribute Bazel reads at the pin is the
-/// digest attribute of `--unix_digest_hash_attribute_name`, which the file system reads inside
-/// `getFastDigest`).
 // Java: com/google/devtools/build/lib/vfs/XattrProvider.java:28 XattrProvider
 pub trait XattrProvider: Send + Sync {
     /// `getFastDigest(path)`.
-    // Java: com/google/devtools/build/lib/vfs/XattrProvider.java:34 XattrProvider.getFastDigest
+    // Java: com/google/devtools/build/lib/vfs/XattrProvider.java:30 XattrProvider.getFastDigest
     fn get_fast_digest(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
         path.get_fast_digest()
+    }
+
+    /// `getxattr(path, xattrName)`: follows symlinks.
+    // Java: com/google/devtools/build/lib/vfs/XattrProvider.java:34 XattrProvider.getxattr
+    fn getxattr(&self, path: &Path, xattr_name: &str) -> io::Result<Option<Vec<u8>>> {
+        path.getxattr(xattr_name)
+    }
+
+    /// `getxattr(path, xattrName, followSymlinks)`.
+    // Java: com/google/devtools/build/lib/vfs/XattrProvider.java:38 XattrProvider.getxattr
+    fn getxattr_with(
+        &self,
+        path: &Path,
+        xattr_name: &str,
+        follow_symlinks: Symlinks,
+    ) -> io::Result<Option<Vec<u8>>> {
+        path.getxattr_with(xattr_name, follow_symlinks)
     }
 }
 
@@ -59,6 +71,22 @@ impl XattrProvider for DelegatingXattrProvider {
     // Java: com/google/devtools/build/lib/vfs/XattrProvider.java:60 XattrProvider.DelegatingXattrProvider.getFastDigest
     fn get_fast_digest(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
         self.delegate.get_fast_digest(path)
+    }
+
+    // Java: com/google/devtools/build/lib/vfs/XattrProvider.java:56 XattrProvider.DelegatingXattrProvider.getxattr
+    fn getxattr(&self, path: &Path, xattr_name: &str) -> io::Result<Option<Vec<u8>>> {
+        self.delegate.getxattr(path, xattr_name)
+    }
+
+    // Java: com/google/devtools/build/lib/vfs/XattrProvider.java:61 XattrProvider.DelegatingXattrProvider.getxattr
+    fn getxattr_with(
+        &self,
+        path: &Path,
+        xattr_name: &str,
+        follow_symlinks: Symlinks,
+    ) -> io::Result<Option<Vec<u8>>> {
+        self.delegate
+            .getxattr_with(path, xattr_name, follow_symlinks)
     }
 }
 
@@ -215,6 +243,22 @@ impl XattrProvider for DelegatingSyscallCache {
     fn get_fast_digest(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
         self.delegate().get_fast_digest(path)
     }
+
+    // Java: com/google/devtools/build/lib/vfs/DelegatingSyscallCache.java:54 DelegatingSyscallCache.getxattr
+    fn getxattr(&self, path: &Path, xattr_name: &str) -> io::Result<Option<Vec<u8>>> {
+        self.delegate().getxattr(path, xattr_name)
+    }
+
+    // Java: com/google/devtools/build/lib/vfs/DelegatingSyscallCache.java:59 DelegatingSyscallCache.getxattr
+    fn getxattr_with(
+        &self,
+        path: &Path,
+        xattr_name: &str,
+        follow_symlinks: Symlinks,
+    ) -> io::Result<Option<Vec<u8>>> {
+        self.delegate()
+            .getxattr_with(path, xattr_name, follow_symlinks)
+    }
 }
 
 impl SyscallCache for DelegatingSyscallCache {
@@ -274,6 +318,22 @@ impl XattrProvider for SingleFileSystemSyscallCache {
     // Java: com/google/devtools/build/lib/vfs/SingleFileSystemSyscallCache.java:65 SingleFileSystemSyscallCache.getFastDigest
     fn get_fast_digest(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
         self.delegate_for(path).get_fast_digest(path)
+    }
+
+    // Java: com/google/devtools/build/lib/vfs/SingleFileSystemSyscallCache.java:73 SingleFileSystemSyscallCache.getxattr
+    fn getxattr(&self, path: &Path, xattr_name: &str) -> io::Result<Option<Vec<u8>>> {
+        self.delegate_for(path).getxattr(path, xattr_name)
+    }
+
+    // Java: com/google/devtools/build/lib/vfs/SingleFileSystemSyscallCache.java:78 SingleFileSystemSyscallCache.getxattr
+    fn getxattr_with(
+        &self,
+        path: &Path,
+        xattr_name: &str,
+        follow_symlinks: Symlinks,
+    ) -> io::Result<Option<Vec<u8>>> {
+        self.delegate_for(path)
+            .getxattr_with(path, xattr_name, follow_symlinks)
     }
 }
 

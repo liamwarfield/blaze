@@ -81,7 +81,7 @@ pub fn get_shell_executable_for_os(options: &ShellConfigurationOptions) -> PathF
 
 // Java: com/google/devtools/build/lib/bazel/rules/BazelRuleClassProvider.java:163 BazelRuleClassProvider.pathOrDefault
 pub fn path_or_default(_path: Option<&str>, _sh: Option<&PathFragment>) -> String {
-    // PORT: skipped, Windows only (MSYS root computation).
+    // PORT: skipped (platform): Windows only (MSYS root computation).
     "/bin:/usr/bin:/usr/local/bin".to_string()
 }
 

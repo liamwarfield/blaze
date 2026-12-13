@@ -196,13 +196,12 @@ impl PackageRootResolver for PackageRootResolverWithEnvironment<'_, '_> {
             "resolver should only be called once: {:?}",
             exec_paths
         );
-        if exec_paths.is_empty() {
-            // PORT: with no exec paths Java requests only PrecomputedValue.STARLARK_SEMANTICS
-            // (present in every build) and an empty set of package lookups, and returns an empty
-            // map.
-            return Ok(Some(HashMap::new()));
+        // Java adds a key to `packageLookupsRequested` for each exec path with a package; with no
+        // exec paths it stays empty, and Java still requests PrecomputedValue.STARLARK_SEMANTICS
+        // (an edge of the action: a change of the semantics re-runs it).
+        if !exec_paths.is_empty() {
+            self.package_lookups_requested.set(true);
         }
-        self.package_lookups_requested.set(true);
         // The Skyframe lookups of Java's method (`SkyframeContainingPackageRootLookup`), unless
         // the build gave the executor another lookup.
         let lookup: &dyn ContainingPackageRootLookup = match &self.lookup {
@@ -2110,6 +2109,25 @@ mod timestamp_builder_tests {
             outputs: &[&Artifact],
             remote: &RemoteSetup,
         ) -> (blaze_skyframe::EvaluationResult, Arc<StoredEventHandler>) {
+            let (result, events, _) =
+                self.evaluate_roots_with_deps(actions, cache, outputs, remote, None);
+            (result, events)
+        }
+
+        /// [`Fixture::evaluate_roots_with`], and the `dump --skyframe=deps` text of the keys
+        /// that `deps_filter` accepts after the build.
+        fn evaluate_roots_with_deps(
+            &self,
+            actions: &[ActionRef],
+            cache: &Arc<dyn ActionCache>,
+            outputs: &[&Artifact],
+            remote: &RemoteSetup,
+            deps_filter: Option<&dyn Fn(&str) -> bool>,
+        ) -> (
+            blaze_skyframe::EvaluationResult,
+            Arc<StoredEventHandler>,
+            Option<String>,
+        ) {
             blaze_exec::analysis::actions::register();
             let mut contexts = ActionContexts::default();
             for (type_id, ctx) in blaze_exec::analysis::actions::default_action_contexts("_main") {
@@ -2239,7 +2257,9 @@ mod timestamp_builder_tests {
                 })
                 .collect();
             let result = evaluator.evaluate(&roots, &ctx).unwrap();
-            (result, events)
+            let deps =
+                deps_filter.map(|filter| blaze_skyframe::dump::dump_deps(&evaluator, filter));
+            (result, events, deps)
         }
     }
 
@@ -2985,6 +3005,165 @@ mod timestamp_builder_tests {
             }
             Ok(())
         }
+    }
+
+    /// The dep groups of an input-discovering action on a build that finds it in the action cache
+    /// (a new server: a fresh evaluator and fresh action objects on the same persistent cache).
+    /// `collectInputs` asks the action cache for the cached inputs
+    /// (`ActionExecutionFunction.java:552`), whose `ArtifactFactory.resolveSourceArtifacts` calls
+    /// `PackageRootResolverWithEnvironment.findPackageRootsForFiles` with no exec path here (the
+    /// only input is mandatory, so the entry stores no discovered input path,
+    /// `ActionCacheChecker.java:711-722`); Java's method requests
+    /// `PrecomputedValue.STARLARK_SEMANTICS` before looking at the paths
+    /// (`ActionExecutionFunction.java:609`). Groups as Java orders them: STARLARK_SEMANTICS
+    /// (`collectInputs`, :271), then the input deps (`getInputDepKeys`, :294). (Java's first group,
+    /// the action's lookup key, is absent: this fixture's seam answers the lookup value without a
+    /// Skyframe key.)
+    #[test]
+    fn cached_discovering_action_depends_on_starlark_semantics() {
+        let f = Fixture::new();
+        let cache = f.create_cache("cache");
+        let new_actions = |f: &Fixture| {
+            let modmap = f.create_derived_artifact("mod.map");
+            let out = f.create_derived_artifact("mod.o");
+            let discovering: ActionRef = Arc::new(ReadingDiscoveryAction {
+                base: blaze_actions::actions::action::AbstractAction::new(
+                    owner(),
+                    blaze_collect::NestedSetBuilder::stable_order()
+                        .add(modmap.clone())
+                        .build(),
+                    [out.clone()],
+                ),
+                read: modmap.clone(),
+                out: out.clone(),
+                discovered: parking_lot::Mutex::new(false),
+                read_content: Arc::default(),
+            });
+            blaze_exec::actions::action_execution::register_executable_action::<
+                ReadingDiscoveryAction,
+            >();
+            let actions =
+                f.register_actions(vec![write_action(f, &modmap, "a.pcm\n"), discovering]);
+            (actions, out)
+        };
+        let is_discovering_action =
+            |name: &str| name.starts_with("ACTION_EXECUTION:") && name.contains("actionIndex=1}");
+
+        let (actions, out) = new_actions(&f);
+        let (result, _, first) = f.evaluate_roots_with_deps(
+            &actions,
+            &cache,
+            &[&out],
+            &RemoteSetup::default(),
+            Some(&is_discovering_action),
+        );
+        assert!(!result.has_error(), "{:?}", result.error_map());
+        // No cache entry yet: getCachedInputs returns an empty list before resolving.
+        assert!(!first.unwrap().contains("PRECOMPUTED:starlark_semantics"));
+
+        let (actions, out) = new_actions(&f);
+        let (result, _, second) = f.evaluate_roots_with_deps(
+            &actions,
+            &cache,
+            &[&out],
+            &RemoteSetup::default(),
+            Some(&is_discovering_action),
+        );
+        assert!(!result.has_error(), "{:?}", result.error_map());
+        let second = second.unwrap();
+        let groups: Vec<Vec<&str>> = second
+            .split("  Group ")
+            .skip(1)
+            .map(|group| {
+                group
+                    .lines()
+                    .skip(1)
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .map(|l| l.split(':').next().unwrap())
+                    .collect()
+            })
+            .collect();
+        assert_eq!(
+            groups,
+            vec![vec!["PRECOMPUTED"], vec!["ACTION_EXECUTION"]],
+            "{second}"
+        );
+        assert!(
+            second.contains("PRECOMPUTED:starlark_semantics"),
+            "{second}"
+        );
+    }
+
+    /// O3-1 (a), (b), (d): an input beneath a requested `ArtifactNestedSetKey` is read without an
+    /// edge (`ActionExecutionFunction.lookupInput`, :1128-1142, through
+    /// `MemoizingEvaluator.getExistingEntryAtCurrentlyEvaluatingVersion`), so the action's groups
+    /// are only its input deps (`getInputDepKeys`, :294): the leaf `mod.map` and the nested set
+    /// of `b` and `c`, with no single-key group for `b` or `c`.
+    #[test]
+    #[ignore = "waits on the engine read without a dependency (Environment::get_existing_value_at_currently_evaluating_version); root routes it to the blaze_skyframe owner"]
+    fn input_beneath_a_nested_set_is_read_without_a_dependency() {
+        let f = Fixture::new();
+        let cache = f.create_cache("cache");
+        let modmap = f.create_derived_artifact("mod.map");
+        let b = f.create_derived_artifact("b");
+        let c = f.create_derived_artifact("c");
+        let out = f.create_derived_artifact("mod.o");
+        let beneath = blaze_collect::NestedSetBuilder::stable_order()
+            .add(b.clone())
+            .add(c.clone())
+            .build();
+        let discovering: ActionRef = Arc::new(ReadingDiscoveryAction {
+            base: blaze_actions::actions::action::AbstractAction::new(
+                owner(),
+                blaze_collect::NestedSetBuilder::stable_order()
+                    .add(modmap.clone())
+                    .add_transitive(&beneath)
+                    .build(),
+                [out.clone()],
+            ),
+            read: modmap.clone(),
+            out: out.clone(),
+            discovered: parking_lot::Mutex::new(false),
+            read_content: Arc::default(),
+        });
+        blaze_exec::actions::action_execution::register_executable_action::<ReadingDiscoveryAction>(
+        );
+        let actions = f.register_actions(vec![
+            write_action(&f, &modmap, "a.pcm\n"),
+            write_action(&f, &b, "b"),
+            write_action(&f, &c, "c"),
+            discovering,
+        ]);
+        let is_discovering_action =
+            |name: &str| name.starts_with("ACTION_EXECUTION:") && name.contains("actionIndex=3}");
+        let (result, _, deps) = f.evaluate_roots_with_deps(
+            &actions,
+            &cache,
+            &[&out],
+            &RemoteSetup::default(),
+            Some(&is_discovering_action),
+        );
+        assert!(!result.has_error(), "{:?}", result.error_map());
+        let deps = deps.unwrap();
+        let groups: Vec<Vec<&str>> = deps
+            .split("  Group ")
+            .skip(1)
+            .map(|group| {
+                group
+                    .lines()
+                    .skip(1)
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .map(|l| l.split(':').next().unwrap())
+                    .collect()
+            })
+            .collect();
+        assert_eq!(
+            groups,
+            vec![vec!["ACTION_EXECUTION", "ARTIFACT_NESTED_SET"]],
+            "{deps}"
+        );
     }
 
     /// Two actions in one build without the bytes: `mod.map` is a remote cache hit that is not

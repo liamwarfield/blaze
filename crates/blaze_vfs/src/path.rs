@@ -440,6 +440,25 @@ impl Path {
             .set_last_modified_time(&self.path_fragment, new_time)
     }
 
+    /// The value of the extended attribute `name`, or `None` if it does not exist or the file
+    /// system does not support extended attributes. Follows symlinks.
+    // Java: com/google/devtools/build/lib/vfs/Path.java:741 Path.getxattr
+    pub fn getxattr(&self, name: &str) -> io::Result<Option<Vec<u8>>> {
+        self.getxattr_with(name, Symlinks::Follow)
+    }
+
+    /// The value of the extended attribute `name`, or `None` if it does not exist or the file
+    /// system does not support extended attributes.
+    // Java: com/google/devtools/build/lib/vfs/Path.java:751 Path.getxattr
+    pub fn getxattr_with(
+        &self,
+        name: &str,
+        follow_symlinks: Symlinks,
+    ) -> io::Result<Option<Vec<u8>>> {
+        self.file_system
+            .getxattr(&self.path_fragment, name, follow_symlinks.to_boolean())
+    }
+
     /// A digest obtainable without reading the file, if any.
     // Java: com/google/devtools/build/lib/vfs/Path.java:759 Path.getFastDigest
     pub fn get_fast_digest(&self) -> io::Result<Option<Vec<u8>>> {

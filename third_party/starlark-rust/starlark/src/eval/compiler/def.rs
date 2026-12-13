@@ -409,6 +409,12 @@ pub(crate) struct DefInfo {
     /// Globals captured during function or module creation.
     /// Only needed for debugger evaluation.
     pub(crate) globals: FrozenAnyValue<Globals>,
+    /// BLAZE PATCH 0098: the function's static type for Java's dynamic type checks (Java
+    /// `Resolver.Function.getFunctionType`), from the evaluator's `JavaFunctionTypes` when the
+    /// function was compiled. Not paged (Blaze does not page modules).
+    #[starlark_pagable(skip)] // BLAZE PATCH 0098
+    #[derivative(Debug = "ignore")] // BLAZE PATCH 0098
+    pub(crate) java_function_type: Option<std::sync::Arc<dyn crate::eval::JavaFunctionType>>, // BLAZE PATCH 0098
 }
 
 impl DefInfo {
@@ -435,6 +441,7 @@ impl DefInfo {
             stmt_compile_context: StmtCompileContext::default(),
             inline_def_body: None,
             globals,
+            java_function_type: None, // BLAZE PATCH 0098
         }
     }
 }
@@ -544,7 +551,15 @@ impl Compiler<'_, '_, '_, '_> {
 
         let has_types = return_type.is_some() || params.has_types();
 
-        let inline_def_body = if has_types {
+        // BLAZE PATCH 0098: Java's static type of this function, keyed by where it is declared.
+        let java_function_type = self // BLAZE PATCH 0098
+            .eval // BLAZE PATCH 0098
+            .java_function_types // BLAZE PATCH 0098
+            .and_then(|t| t.function_type(declaration_span.span().begin().get())); // BLAZE PATCH 0098
+
+        // BLAZE PATCH 0098: a function with Java's dynamic type checks is not inlined (the checks
+        // run in its call).
+        let inline_def_body = if has_types || java_function_type.is_some() { // BLAZE PATCH 0098
             // It is harder to inline if a function declares parameter types or return type.
             None
         } else {
@@ -587,6 +602,7 @@ impl Compiler<'_, '_, '_, '_> {
             inline_def_body,
             stmt_compile_context: self.compile_context(return_type.is_some()),
             globals: self.globals,
+            java_function_type, // BLAZE PATCH 0098
         });
 
         Ok(ExprCompiled::Def(DefCompiled {
@@ -1162,6 +1178,63 @@ where
         e // BLAZE PATCH 0028
     } // BLAZE PATCH 0028
 
+    /// BLAZE PATCH 0098: Java's dynamic check of the arguments the call binds explicitly (an
+    /// unset parameter's default was checked when the `def` ran), when the flag is set; `None`
+    /// also when Java rejects the call before the check.
+    // Java: net/starlark/java/eval/StarlarkFunction.java:540 StarlarkFunction.ArgumentProcessor.call
+    #[cold] // BLAZE PATCH 0098
+    #[inline(never)] // BLAZE PATCH 0098
+    fn java_check_arguments<'a, A: ArgumentsImpl<'v, 'a>>( // BLAZE PATCH 0098
+        &self, // BLAZE PATCH 0098
+        t: &dyn crate::eval::JavaFunctionType, // BLAZE PATCH 0098
+        args: &A, // BLAZE PATCH 0098
+        heap: Heap<'v>, // BLAZE PATCH 0098
+    ) -> Option<crate::Error> // BLAZE PATCH 0098
+    where
+        'v: 'a,
+    {
+        if !crate::eval::runtime::java_type_check::java_type_checking_enabled() { // BLAZE PATCH 0098
+            return None; // BLAZE PATCH 0098
+        } // BLAZE PATCH 0098
+        let bound = self.parameters.java_def_bound_values(args, heap)?; // BLAZE PATCH 0098
+        debug_assert_eq!(bound.len(), t.parameter_count()); // BLAZE PATCH 0098
+        for (i, value) in bound.iter().enumerate().take(t.parameter_count()) { // BLAZE PATCH 0098
+            let Some(value) = value else { continue }; // BLAZE PATCH 0098
+            if let Some((got, want)) = t.check_parameter(i, *value) { // BLAZE PATCH 0098
+                let name = self.parameters.java_parameter_name(i).expect("a bound value has a parameter"); // BLAZE PATCH 0098
+                return Some(crate::eval::runtime::java_type_check::argument_error( // BLAZE PATCH 0098
+                    self.def_info.name.as_str(), &name, &got, &want, // BLAZE PATCH 0098
+                )); // BLAZE PATCH 0098
+            } // BLAZE PATCH 0098
+        } // BLAZE PATCH 0098
+        None // BLAZE PATCH 0098
+    } // BLAZE PATCH 0098
+
+    /// BLAZE PATCH 0098: Java's dynamic check of the return value, when the flag is set; the
+    /// error stands where the callee's frame stands (`fr.loc`: its last call's `(`, else its
+    /// declaration).
+    // Java: net/starlark/java/eval/StarlarkFunction.java:580 StarlarkFunction.ArgumentProcessor.call
+    #[cold] // BLAZE PATCH 0098
+    #[inline(never)] // BLAZE PATCH 0098
+    fn java_check_return( // BLAZE PATCH 0098
+        &self, // BLAZE PATCH 0098
+        t: &dyn crate::eval::JavaFunctionType, // BLAZE PATCH 0098
+        ret: Value<'v>, // BLAZE PATCH 0098
+        eval: &Evaluator<'v, '_, '_>, // BLAZE PATCH 0098
+    ) -> crate::Result<()> { // BLAZE PATCH 0098
+        if !crate::eval::runtime::java_type_check::java_type_checking_enabled() { // BLAZE PATCH 0098
+            return Ok(()); // BLAZE PATCH 0098
+        } // BLAZE PATCH 0098
+        let Some((got, want)) = t.check_return(ret) else { return Ok(()) }; // BLAZE PATCH 0098
+        let mut e = crate::eval::runtime::java_type_check::return_error( // BLAZE PATCH 0098
+            self.def_info.name.as_str(), &got, &want, // BLAZE PATCH 0098
+        ); // BLAZE PATCH 0098
+        if let Some(at) = crate::eval::runtime::java_call::running_frame_location(eval) { // BLAZE PATCH 0098
+            e.set_span(at.0.span(), &at.0.file()); // BLAZE PATCH 0098
+        } // BLAZE PATCH 0098
+        Err(e) // BLAZE PATCH 0098
+    } // BLAZE PATCH 0098
+
     #[inline(always)]
     fn invoke_impl<'a, A: ArgumentsImpl<'v, 'a>>(
         &self,
@@ -1188,9 +1261,16 @@ where
                 // declaration (Java: StarlarkThread.push sets the new frame's location to
                 // StarlarkFunction.getLocation; ArgumentProcessor and the recursion check,
                 // StarlarkFunction.java:572, throw inside that frame).
-                self.parameters // BLAZE PATCH 0028
-                    .collect_inline(args, slots, eval.heap()) // BLAZE PATCH 0028
-                    .map_err(|e| self.at_declaration(e))?; // BLAZE PATCH 0028
+                let collected = self.parameters.collect_inline(args, slots, eval.heap()); // BLAZE PATCH 0098
+                // BLAZE PATCH 0098: Java checks the type of each argument the call bound after
+                // the positional count and unexpected names, before the missing arguments
+                // (StarlarkFunction.java:540-560).
+                if let Some(t) = &self.def_info.java_function_type { // BLAZE PATCH 0098
+                    if let Some(e) = self.java_check_arguments(&**t, args, eval.heap()) { // BLAZE PATCH 0098
+                        return Err(self.at_declaration(e)); // BLAZE PATCH 0098
+                    } // BLAZE PATCH 0098
+                } // BLAZE PATCH 0098
+                collected.map_err(|e| self.at_declaration(e))?; // BLAZE PATCH 0028
                 self.check_recursion(eval).map_err(|e| self.at_declaration(e))?; // BLAZE PATCH 0028
                 // BLAZE PATCH 0095: Java `Eval.execFunctionBody` checks the thread's interrupt
                 // before the body (Eval.java:66), also for a function a builtin calls.
@@ -1250,8 +1330,13 @@ where
             debug_assert!(self.module.load_relaxed().is_some());
         }
 
-        eval.eval_bc(me, self.bc())
-            .map_err(EvalException::into_error)
+        let ret = eval.eval_bc(me, self.bc()) // BLAZE PATCH 0098
+            .map_err(EvalException::into_error)?; // BLAZE PATCH 0098
+        // BLAZE PATCH 0098: Java checks the return value's type after the body.
+        if let Some(t) = &self.def_info.java_function_type { // BLAZE PATCH 0098
+            self.java_check_return(&**t, ret, eval)?; // BLAZE PATCH 0098
+        } // BLAZE PATCH 0098
+        Ok(ret) // BLAZE PATCH 0098
     }
 
     pub(crate) fn resolve_arg_name(&self, name: Hashed<&str>) -> ResolvedArgName {

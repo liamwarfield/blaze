@@ -362,32 +362,6 @@ impl UnixFileSystem {
         }
     }
 
-    /// The value of the extended attribute `name` of `path`, `None` when it has none or the file
-    /// system does not support extended attributes.
-    // Java: com/google/devtools/build/lib/unix/UnixFileSystem.java:372 UnixFileSystem.getxattr
-    pub fn getxattr(
-        &self,
-        path: &PathFragment,
-        name: &str,
-        follow_symlinks: bool,
-    ) -> io::Result<Option<Vec<u8>>> {
-        let path_name = path.get_path_string();
-        let start_time = blaze_util::profiler::profiler::Profiler::nano_time_maybe();
-        let result = native_getxattr(path_name, name, follow_symlinks);
-        blaze_util::profiler::profiler::Profiler::instance().log_simple_task(
-            start_time,
-            blaze_util::profiler::profiler_task::ProfilerTask::VFS_XATTR,
-            path_name,
-        );
-        match result {
-            // getxattr() syscall is not supported by the underlying filesystem (it returned
-            // ENOTSUP). Per method contract, treat this as ENODATA.
-            Err(e) if e.raw_os_error() == Some(libc::ENOTSUP) => Ok(None),
-            Err(e) => Err(native_error(jni_line::GETXATTR_COMMON, path_name, e)),
-            Ok(value) => Ok(value),
-        }
-    }
-
     /// Creates a new instance behind a shared [`FileSystemRef`]. Each call yields a distinct file
     /// system identity.
     pub fn create(digest_function: DigestHashFunction) -> FileSystemRef {
@@ -415,6 +389,30 @@ impl FileSystem for UnixFileSystem {
     // Java: com/google/devtools/build/lib/vfs/FileSystem.java:71 FileSystem.getDigestFunction
     fn get_digest_function(&self) -> DigestHashFunction {
         self.digest_function
+    }
+
+    // Java: com/google/devtools/build/lib/unix/UnixFileSystem.java:372 UnixFileSystem.getxattr
+    fn getxattr(
+        &self,
+        path: &PathFragment,
+        name: &str,
+        follow_symlinks: bool,
+    ) -> io::Result<Option<Vec<u8>>> {
+        let path_name = path.get_path_string();
+        let start_time = blaze_util::profiler::profiler::Profiler::nano_time_maybe();
+        let result = native_getxattr(path_name, name, follow_symlinks);
+        blaze_util::profiler::profiler::Profiler::instance().log_simple_task(
+            start_time,
+            blaze_util::profiler::profiler_task::ProfilerTask::VFS_XATTR,
+            path_name,
+        );
+        match result {
+            // getxattr() syscall is not supported by the underlying filesystem (it returned
+            // ENOTSUP). Per method contract, treat this as ENODATA.
+            Err(e) if e.raw_os_error() == Some(libc::ENOTSUP) => Ok(None),
+            Err(e) => Err(native_error(jni_line::GETXATTR_COMMON, path_name, e)),
+            Ok(value) => Ok(value),
+        }
     }
 
     // Java: com/google/devtools/build/lib/unix/UnixFileSystem.java:393 UnixFileSystem.getFastDigest
@@ -803,17 +801,36 @@ impl FileSystem for UnixFileSystem {
         })
     }
 
+    // Java: com/google/devtools/build/lib/unix/UnixFileSystem.java:436 UnixFileSystem.getIoFile
+    fn get_io_file(&self, path: &PathFragment) -> Option<std::path::PathBuf> {
+        // new File(StringEncoding.internalToPlatform(path.getPathString()))
+        Some(std::path::PathBuf::from(
+            os(path.get_path_string()).into_owned(),
+        ))
+    }
+
+    // Java: com/google/devtools/build/lib/unix/UnixFileSystem.java:441 UnixFileSystem.getNioPath
+    fn get_nio_path(&self, path: &PathFragment) -> Option<std::path::PathBuf> {
+        let name = path.get_path_string();
+        // java.nio.file.Path.of(StringEncoding.internalToPlatform(path.getPathString())): a NUL
+        // in the path is an InvalidPathException (unchecked).
+        // Java (JDK): java.base/sun/nio/fs/UnixPath.java UnixPath.normalizeAndCheck
+        if name.contains('\0') {
+            panic!("java.nio.file.InvalidPathException: Nul character not allowed: {name}");
+        }
+        Some(std::path::PathBuf::from(os(name).into_owned()))
+    }
+
     // Java: com/google/devtools/build/lib/vfs/DiskBackedFileSystem.java:119 DiskBackedFileSystem.createReadWriteByteChannel
     fn create_read_write_byte_channel(
         &self,
         path: &PathFragment,
     ) -> io::Result<Box<dyn SeekableByteChannel>> {
         let name = path.get_path_string();
-        // getNioPath(path): Path.of(StringEncoding.internalToPlatform(path.getPathString())).
-        // Java (JDK): java.base/sun/nio/fs/UnixPath.java UnixPath.normalizeAndCheck
-        if name.contains('\0') {
-            panic!("java.nio.file.InvalidPathException: Nul character not allowed: {name}");
-        }
+        // checkNotNull(getNioPath(path), "getNioPath() must not be null")
+        let nio_path = self
+            .get_nio_path(path)
+            .expect("getNioPath() must not be null");
         let profiler = Profiler::instance();
         let profile_open = profiler.is_active() && profiler.is_profiling(ProfilerTask::VFS_OPEN);
         let start_time = Profiler::nano_time_maybe();
@@ -826,7 +843,7 @@ impl FileSystem for UnixFileSystem {
             .create(true)
             .truncate(true)
             .mode(0o666)
-            .open(os(name))
+            .open(nio_path)
             .map_err(|e| NioFileSystemException::from_errno(name, &e));
         // finally: profiler.logSimpleTask(startTime, ProfilerTask.VFS_OPEN, path.toString())
         if profile_open {
@@ -947,7 +964,7 @@ impl UnixFileSystem {
 
 // PORT: skipped, a JDK 25 work-around (FileChannel close-on-interrupt of FileInputStream and FileOutputStream); a Rust file has no channel that an interrupt closes: DiskBackedFileSystem.PatchedFileInputStream.getChannel, DiskBackedFileSystem.PatchedFileOutputStream.getChannel
 // PORT: skipped, the plain streams are std's File (the patch above is all they add): DiskBackedFileSystem.PatchedFileInputStream.<init>, DiskBackedFileSystem.PatchedFileOutputStream.<init>
-// PORT: skipped, the trait opens files by their path string, so there is no java.io.File or java.nio.file.Path to give: DiskBackedFileSystem.getIoFile, DiskBackedFileSystem.getNioPath
+// PORT: skipped, abstract declarations; UnixFileSystem::get_io_file and get_nio_path implement them: DiskBackedFileSystem.getIoFile, DiskBackedFileSystem.getNioPath
 // PORT: skipped, an abstract class's constructor (UnixFileSystem::create takes the digest function): DiskBackedFileSystem.<init>
 
 /// A file input stream that adds profile traces (`VFS_READ`, with the path) around reads.

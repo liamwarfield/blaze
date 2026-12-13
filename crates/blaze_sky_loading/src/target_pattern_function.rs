@@ -755,7 +755,8 @@ impl RecursivePackageProvider for EnvironmentBackedRecursivePackageProvider<'_, 
 // PORT: getTarget is the trait's default (AbstractRecursivePackageProvider.getTarget below), the same
 // getPackage(...).getTarget(name).
 // Java: com/google/devtools/build/lib/pkgcache/RecursivePackageProvider.java:154 RecursivePackageProvider.PackageBackedRecursivePackageProvider.getTarget
-// PORT: skipped, the Rust trait has no getBuildFile (the target pattern resolver this provider serves never asks for one): RecursivePackageProvider.PackageBackedRecursivePackageProvider.getBuildFile
+// PORT: getBuildFile is an inherent method (the Rust trait has no getBuildFile; Java declares it on
+// PackageProvider).
 // PORT: skipped, only SkyQueryEnvironment calls it, on GraphBackedRecursivePackageProvider, whose override is ported (graph_backed_recursive_package_provider.rs): RecursivePackageProvider.bulkIsPackage
 pub struct PackageBackedRecursivePackageProvider {
     packages: HashMap<PackageIdentifier, Arc<Package>>,
@@ -764,6 +765,19 @@ pub struct PackageBackedRecursivePackageProvider {
 impl PackageBackedRecursivePackageProvider {
     pub fn new(packages: HashMap<PackageIdentifier, Arc<Package>>) -> Self {
         PackageBackedRecursivePackageProvider { packages }
+    }
+
+    /// The BUILD file of a pre-fetched package; `NoSuchPackageException` for any other package.
+    // Java: com/google/devtools/build/lib/pkgcache/RecursivePackageProvider.java:144 RecursivePackageProvider.PackageBackedRecursivePackageProvider.getBuildFile
+    pub fn get_build_file(
+        &self,
+        event_handler: &dyn ExtendedEventHandler,
+        package_name: &PackageIdentifier,
+    ) -> Result<Arc<blaze_packages::target::InputFile>, ProviderError> {
+        Ok(self
+            .get_package(event_handler, package_name)?
+            .get_build_file()
+            .clone())
     }
 }
 

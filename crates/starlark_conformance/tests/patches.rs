@@ -5876,3 +5876,199 @@ fn patch_0008_java_double_to_string() {
         assert_eq!(&format_17g(*v), expected, "{v:e}");
     }
 }
+
+/// Patch 0098: static types of the tests (Java `Types.CallableType` as the dynamic checks use
+/// it): each parameter and the return value declare `int`, `str` or `Any`; a value's type is
+/// its Starlark type name (`str` for a string, as Java's `TypeChecker.type` prints it).
+mod java_types {
+    use std::sync::Arc;
+
+    use starlark::eval::JavaFunctionType;
+    use starlark::eval::JavaFunctionTypes;
+    use starlark::values::Value;
+
+    pub struct Callable {
+        pub params: Vec<&'static str>,
+        pub ret: &'static str,
+    }
+
+    fn type_name(v: Value) -> String {
+        match v.get_type() {
+            "string" => "str".to_owned(),
+            t => t.to_owned(),
+        }
+    }
+
+    fn check(want: &str, v: Value) -> Option<(String, String)> {
+        let got = type_name(v);
+        if want == "Any" || got == want {
+            None
+        } else {
+            Some((got, want.to_owned()))
+        }
+    }
+
+    impl JavaFunctionType for Callable {
+        fn parameter_count(&self) -> usize {
+            self.params.len()
+        }
+
+        fn check_parameter<'v>(&self, index: usize, value: Value<'v>) -> Option<(String, String)> {
+            check(self.params[index], value)
+        }
+
+        fn check_return<'v>(&self, value: Value<'v>) -> Option<(String, String)> {
+            check(self.ret, value)
+        }
+    }
+
+    /// The type of each function by the offset of its name.
+    pub struct Types(pub Vec<(u32, Arc<dyn JavaFunctionType>)>);
+
+    impl JavaFunctionTypes for Types {
+        fn function_type(&self, declaration_offset: u32) -> Option<Arc<dyn JavaFunctionType>> {
+            self.0
+                .iter()
+                .find(|(o, _)| *o == declaration_offset)
+                .map(|(_, t)| Arc::clone(t))
+        }
+    }
+}
+
+/// Runs `src` as `t.bzl` with annotations parsed (Bazel's `allowTypeSyntax`), the function named
+/// in each row of `types` given its type, and `--experimental_starlark_type_checking` set when
+/// `flag`; Java's traceback text, or "ok".
+fn patch_0098_run(
+    src: &'static str,
+    types: Vec<(&'static str, Vec<&'static str>, &'static str)>,
+    flag: bool,
+) -> String {
+    starlark::values::register_java_semantics_flag(flag_params::defaults);
+    std::thread::Builder::new()
+        .stack_size(1 << 30)
+        .spawn(move || {
+            if flag {
+                flag_params::ON
+                    .with(|on| on.borrow_mut().push("experimental_starlark_type_checking"));
+            }
+            let types = java_types::Types(
+                types
+                    .into_iter()
+                    .map(|(def, params, ret)| {
+                        // The name, after `def `.
+                        let at = src.find(def).expect("the function's `def`") + "def ".len();
+                        let t: std::sync::Arc<dyn starlark::eval::JavaFunctionType> =
+                            std::sync::Arc::new(java_types::Callable { params, ret });
+                        (at as u32, t)
+                    })
+                    .collect(),
+            );
+            let (builder, _, _) = dialect::bazel_universe_builder();
+            let globals = builder.build();
+            let dialect = starlark::syntax::Dialect {
+                enable_types: starlark::syntax::DialectTypes::ParseOnly,
+                ..dialect::bzl_dialect()
+            };
+            let ast = AstModule::parse("t.bzl", src.to_owned(), &dialect).unwrap();
+            Module::with_temp_heap(|module| {
+                let mut e = Evaluator::new(&module);
+                e.set_java_function_types(Some(&types));
+                match e.eval_module(ast, &globals) {
+                    Ok(_) => "ok".to_owned(),
+                    Err(err) => blaze_starlark::error::EvalError::from_starlark(&err).to_string(),
+                }
+            })
+        })
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+/// Patch 0098: Java's dynamic type checks under `--experimental_starlark_type_checking`
+/// (Eval.java:186-197 default values; StarlarkFunction.java:540-586 arguments and the return
+/// value). Expected: the oracle (Bazel 9.3.2, `~/.cache/blaze/work/sweep-2/types-oracle-2.txt`,
+/// cases //a, //c, //d: the frames and the message's form; //d's list type is replaced here by
+/// `int`, the test's types being plain names).
+#[test]
+fn patch_0098_dynamic_type_checks() {
+    // //a: the return value, in the callee's frame at its declaration (no call ran in it).
+    let t = patch_0098_run(
+        "def f(x: int) -> str:\n    return x\nv = f(1)\n",
+        vec![("def f", vec!["int"], "str")],
+        true,
+    );
+    assert_eq!(
+        traceback_frames(&t),
+        [
+            "File \"t.bzl\", line 3, column 6, in <toplevel>",
+            "File \"t.bzl\", line 1, column 5, in f",
+            "Error: f(): returns value of type 'int', declares 'str'",
+        ],
+        "{t}"
+    );
+    // //c: a default value, when the `def` runs, where the top level stands (no call yet).
+    let t = patch_0098_run(
+        "def h(x: str = 1):\n    pass\n",
+        vec![("def h", vec!["str"], "Any")],
+        true,
+    );
+    assert_eq!(
+        traceback_frames(&t),
+        [
+            "File \"t.bzl\", line 1, column 1, in <toplevel>",
+            "Error: h(): parameter 'x' has default value of type 'int', declares 'str'",
+        ],
+        "{t}"
+    );
+    // //d: an argument, in the callee's frame at its declaration.
+    let t = patch_0098_run(
+        "def f(a: int):\n    pass\n\nf(\"s\")\n",
+        vec![("def f", vec!["int"], "Any")],
+        true,
+    );
+    assert_eq!(
+        traceback_frames(&t),
+        [
+            "File \"t.bzl\", line 4, column 2, in <toplevel>",
+            "File \"t.bzl\", line 1, column 5, in f",
+            "Error: in call to f(), parameter 'a' got value of type 'str', want 'int'",
+        ],
+        "{t}"
+    );
+    // Values of the declared types pass.
+    assert_eq!(
+        patch_0098_run(
+            "def f(a: int, b: str = \"x\") -> str:\n    return b\nv = f(1, b = \"y\")\n",
+            vec![("def f", vec!["int", "str"], "str")],
+            true,
+        ),
+        "ok"
+    );
+}
+
+/// Patch 0098: without the flag no check runs (Java: `functionType` is null unless the thread's
+/// semantics enable `EXPERIMENTAL_STARLARK_TYPE_CHECKING`, StarlarkFunction.java:540-544,
+/// Eval.java:175).
+#[test]
+fn patch_0098_no_checks_without_the_flag() {
+    assert_eq!(
+        patch_0098_run(
+            "def f(x: int, y: str = 1) -> str:\n    return x\nv = f(\"a\")\n",
+            vec![("def f", vec!["int", "str"], "str")],
+            false,
+        ),
+        "ok"
+    );
+}
+
+/// Patch 0099: repr of a range. Expected: the oracle's `print` of the same nine forms
+/// (~/.cache/blaze/work/debugger-fix/range-repr/run.sh, bazel-9.3.2).
+#[test]
+fn patch_0099_range_repr() {
+    assert_eq!(
+        eval(
+            "r = (repr(range(3)), str(range(3)), repr(range(1, 5)), repr(range(1, 5, 2)), repr(range(0)), repr(range(5, 0, -1)), \"%s\" % range(2), \"%r\" % range(2), str([range(2)]))"
+        ),
+        Ok(r#"("range(0, 3)", "range(0, 3)", "range(1, 5)", "range(1, 5, 2)", "range(0, 0)", "range(5, 0, -1)", "range(0, 2)", "range(0, 2)", "[range(0, 2)]")"#.to_owned())
+    );
+}

@@ -1455,14 +1455,11 @@ fn test_error_stating_bzl_file_in_file_state_function_is_persistent() {
     assert!(!error.is_transitively_transient(), "{error:?}");
 }
 
-// Java: BzlLoadFunctionTest.bzlCompileCacheHitFromNodeWithOtherKeyKind_registersFileDep
-//   Regression test for https://github.com/bazelbuild/bazel/issues/30900: evaluates
-//   keyForBuild(//pkg:foo.bzl) on a thread that blocks in the stat of pkg/bar.bzl
-//   (CustomInMemoryFs.pathToBlockOnStat), interrupts it, invalidates pkg/bar.bzl, evaluates
-//   keyForBzlmod(//pkg:foo.bzl) on the same SkyframeExecutor (y == 1), overwrites foo.bzl,
-//   invalidates it and evaluates again (y == 2).
-#[test]
-fn bzl_compile_cache_hit_from_node_with_other_key_kind_registers_file_dep() {
+/// The first half of Java's `bzlCompileCacheHitFromNodeWithOtherKeyKind_registersFileDep`: the
+/// KeyForBuild node of `//pkg:foo.bzl` is interrupted after foo.bzl was compiled into the
+/// bzlCompileCache, so the entry stays there for the KeyForBzlmod node of the same file.
+fn strand_bzl_compile_cache_entry_of_key_for_build()
+-> (TestSetup, blaze_skyframe::Evaluator, blaze_vfs::Root) {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     /// Java `CustomInMemoryFs.pathToBlockOnStat` with its two latches (`blockedStatReached`,
@@ -1560,6 +1557,19 @@ fn bzl_compile_cache_hit_from_node_with_other_key_kind_registers_file_dep() {
         &root,
     );
 
+    (s, evaluator, root)
+}
+
+// Java: BzlLoadFunctionTest.bzlCompileCacheHitFromNodeWithOtherKeyKind_registersFileDep
+//   Regression test for https://github.com/bazelbuild/bazel/issues/30900: evaluates
+//   keyForBuild(//pkg:foo.bzl) on a thread that blocks in the stat of pkg/bar.bzl
+//   (CustomInMemoryFs.pathToBlockOnStat), interrupts it, invalidates pkg/bar.bzl, evaluates
+//   keyForBzlmod(//pkg:foo.bzl) on the same SkyframeExecutor (y == 1), overwrites foo.bzl,
+//   invalidates it and evaluates again (y == 2).
+#[test]
+fn bzl_compile_cache_hit_from_node_with_other_key_kind_registers_file_dep() {
+    let (s, evaluator, root) = strand_bzl_compile_cache_entry_of_key_for_build();
+
     // The KeyForBzlmod node gets a bzlCompileCache hit for the entry compiled on behalf of the
     // KeyForBuild node above.
     let key_for_bzlmod =
@@ -1591,6 +1601,58 @@ fn bzl_compile_cache_hit_from_node_with_other_key_kind_registers_file_dep() {
         &root,
     );
     assert_eq!(y_of(&evaluator), Some(2));
+}
+
+// Not a Java test: the dep groups of the two nodes of that test. The node that misses the
+// bzlCompileCache compiles the file inline and so requests PrecomputedValue.STARLARK_SEMANTICS
+// itself (BzlCompileFunction.java:146 via InliningAndCachingGetter.getBzlCompileValue,
+// BzlLoadFunction.java:1491); the node that hits the entry another node compiled requests only
+// the .bzl's FileValue (BzlLoadFunction.java:1500). KeyForBuild and KeyForBzlmod nodes do not
+// request the semantics otherwise (getBuiltins reads it only for keys without builtins
+// injection, BzlLoadFunction.java:606). Which node of a shared compile key misses depends on
+// timing, so a whole-graph comparison sees the edge PRECOMPUTED:starlark_semantics <- BZL_LOAD
+// on different keys from run to run, in Bazel as here.
+#[test]
+fn bzl_compile_cache_hit_requests_no_starlark_semantics() {
+    use blaze_skyframe::WalkableGraph;
+
+    let (_s, evaluator, _root) = strand_bzl_compile_cache_entry_of_key_for_build();
+    let semantics = SkyKey::new(crate::precomputed::STARLARK_SEMANTICS.get_key());
+    let foo_bzl_file = |deps: &[SkyKey]| {
+        deps.iter().any(|k| {
+            k.function_name() == crate::sky_functions::FILE
+                && format!("{k:?}").contains("pkg/foo.bzl")
+        })
+    };
+
+    // The KeyForBzlmod node hits the entry compiled on behalf of the KeyForBuild node.
+    let key_for_bzlmod = SkyKey::new(BzlLoadKey::key_for_bzlmod(
+        Label::parse_canonical_unchecked("//pkg:foo.bzl"),
+    ));
+    let result = evaluate(
+        &evaluator,
+        vec![key_for_bzlmod.clone()],
+        false,
+        Arc::new(StoredEventHandler::new()),
+    );
+    assert!(!result.has_error(), "{result:?}");
+    let deps = evaluator.get_direct_deps(&key_for_bzlmod);
+    assert!(foo_bzl_file(&deps), "{deps:?}");
+    assert!(!deps.contains(&semantics), "{deps:?}");
+
+    // Its completion released the entry, so the KeyForBuild node, evaluated again, misses and
+    // compiles foo.bzl itself.
+    let key_for_build = SkyKey::new(key("//pkg:foo.bzl"));
+    let result = evaluate(
+        &evaluator,
+        vec![key_for_build.clone()],
+        false,
+        Arc::new(StoredEventHandler::new()),
+    );
+    assert!(!result.has_error(), "{result:?}");
+    let deps = evaluator.get_direct_deps(&key_for_build);
+    assert!(foo_bzl_file(&deps), "{deps:?}");
+    assert!(deps.contains(&semantics), "{deps:?}");
 }
 
 // Not a Java test: the transitive digest is Java's Fingerprint of the file's digest followed by

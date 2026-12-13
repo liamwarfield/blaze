@@ -7,7 +7,7 @@
 //!
 //! - [`InMemoryFileSystem`]: the file system Bazel's tests build their trees on.
 //!
-//! Not ported: serialization codecs, interning, globbing, xattrs.
+//! Not ported: serialization codecs, interning, globbing.
 
 mod delete_trees_below;
 pub mod detailed_io_exception;

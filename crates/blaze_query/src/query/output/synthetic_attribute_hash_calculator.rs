@@ -128,38 +128,9 @@ impl SyntheticAttributeHashCalculator {
 
 #[cfg(test)]
 mod tests {
-    // Ports of SyntheticAttributeHashCalculatorTest
-    // (src/test/java/com/google/devtools/build/lib/query2/query/output). Each test loads a
-    // package from scratch files with `getTarget`, which needs a package-loading test harness
-    // Blaze does not have yet.
-
-    #[test]
-    #[ignore = "needs a package-loading test harness (scratch files + getTarget)"]
-    fn test_compute_attribute_change_changes_hash() {}
-
-    #[test]
-    #[ignore = "needs a package-loading test harness (scratch files + getTarget)"]
-    fn test_compute_location_doesnt_change_hash() {}
-
-    #[test]
-    #[ignore = "needs a package-loading test harness (scratch files + getTarget)"]
-    fn test_compute_serialized_attributes_used_over_available() {}
-
-    #[test]
-    #[ignore = "needs a package-loading test harness (scratch files + getTarget)"]
-    fn test_compute_extra_data_changes_hash() {}
-
-    #[test]
-    #[ignore = "needs a package-loading test harness (scratch files + getTarget)"]
-    fn test_compute_package_error_status_changes_hash() {}
-
-    #[test]
-    #[ignore = "needs a package-loading test harness (scratch files + getTarget)"]
-    fn test_compute_include_attribute_source_aspects_changes_hash() {}
-
-    #[test]
-    #[ignore = "needs a package-loading test harness (scratch files + getTarget)"]
-    fn test_starlark_rule_env_changes() {}
+    // Java: src/test/java/com/google/devtools/build/lib/query2/query/output/SyntheticAttributeHashCalculatorTest.java
+    // runs in crates/blaze_query_testing/tests/synthetic_attribute_hash_calculator_test.rs (it
+    // needs a package-loading harness).
 
     #[test]
     fn varint_encoding() {

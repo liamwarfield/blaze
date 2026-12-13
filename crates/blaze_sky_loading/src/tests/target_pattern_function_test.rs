@@ -91,3 +91,36 @@ fn missing_package_is_skipped_with_error() {
         messages
     );
 }
+
+// Not a Java test (RecursivePackageProvider.java:144 has none): the BUILD file of a pre-fetched
+// package is that package's own (`getPackage(...).getBuildFile()`), and a package outside the
+// map is a NoSuchPackageException (`getPackage` throws `new NoSuchPackageException(pkg, "")`).
+#[test]
+fn package_backed_provider_get_build_file() {
+    use crate::target_pattern_function::{PackageBackedRecursivePackageProvider, ProviderError};
+    use blaze_cmdline::PackageIdentifier;
+    use blaze_packages::exceptions::NoSuchThingException;
+
+    let s = setup();
+    file(&s, "a/BUILD", "filegroup(name = 'x')");
+    let a = PackageIdentifier::create_in_main_repo_str("a");
+    let pkg = manager(&s)
+        .get_package(Arc::new(StoredEventHandler::new()), &a)
+        .expect("package a");
+    let provider = PackageBackedRecursivePackageProvider::new(
+        [(a.clone(), pkg.clone())].into_iter().collect(),
+    );
+    let events = StoredEventHandler::new();
+    let build_file = provider
+        .get_build_file(&events, &a)
+        .expect("the BUILD file");
+    assert!(Arc::ptr_eq(&build_file, pkg.get_build_file()));
+    let missing = PackageIdentifier::create_in_main_repo_str("b");
+    match provider.get_build_file(&events, &missing) {
+        Err(ProviderError::NoSuchThing(NoSuchThingException::Package(e))) => {
+            assert_eq!(e.get_package_id(), &missing);
+        }
+        Err(_) => panic!("not a NoSuchPackageException"),
+        Ok(_) => panic!("a BUILD file for a package outside the map"),
+    }
+}
