@@ -13,8 +13,10 @@ use super::blocking_stack::BlockingStack;
 use super::count_down_latch::CountDownLatch;
 use super::error_classifier::{ErrorClassification, ErrorClassifier};
 use super::executor::{Executor, ExecutorService, RejectedExecutionException, Runnable};
+use super::fork_join_quiescing_executor::ForkJoinQuiescingExecutor;
 use super::interruptible_wait::Monitor;
 use super::listenable_future::ListenableFuture;
+use super::named_fork_join_pool::new_named_pool;
 use super::quiescing_executor::QuiescingExecutor;
 use super::thread_pool_executor::{NameFormatThreadFactory, ThreadPoolExecutor};
 use super::throwable::Throwable;
@@ -236,9 +238,13 @@ impl AbstractQueueVisitor {
         ))
     }
 
+    /// A fork-join pool of `parallelism` threads named `<pool_name>-<n>`.
     // Java: com/google/devtools/build/lib/concurrent/AbstractQueueVisitor.java:165 AbstractQueueVisitor.createExecutorService
-    pub fn create_executor_service(_parallelism: usize, _pool_name: &str) -> ! {
-        unported!("NamedForkJoinPool.newNamedPool")
+    pub fn create_executor_service(
+        parallelism: usize,
+        pool_name: &str,
+    ) -> Arc<dyn ExecutorService> {
+        new_named_pool(pool_name, parallelism)
     }
 
     // Java: com/google/devtools/build/lib/concurrent/AbstractQueueVisitor.java:169 AbstractQueueVisitor.createWithExecutorService
@@ -248,7 +254,11 @@ impl AbstractQueueVisitor {
         error_classifier: Arc<dyn ErrorClassifier>,
     ) -> AbstractQueueVisitor {
         if executor_service.is_fork_join_pool() {
-            unported!("ForkJoinQuiescingExecutor.newBuilder");
+            return ForkJoinQuiescingExecutor::new_builder()
+                .with_ownership_of_service(executor_service)
+                .set_error_classifier(error_classifier)
+                .build()
+                .into();
         }
         AbstractQueueVisitor::with_executor_service(
             executor_service,
@@ -260,11 +270,15 @@ impl AbstractQueueVisitor {
 
     // Java: com/google/devtools/build/lib/concurrent/AbstractQueueVisitor.java:183 AbstractQueueVisitor.create
     pub fn create(
-        _name: &str,
-        _parallelism: usize,
-        _error_classifier: Arc<dyn ErrorClassifier>,
+        name: &str,
+        parallelism: usize,
+        error_classifier: Arc<dyn ErrorClassifier>,
     ) -> AbstractQueueVisitor {
-        unported!("NamedForkJoinPool.newNamedPool")
+        AbstractQueueVisitor::create_with_executor_service(
+            new_named_pool(name, parallelism),
+            ExceptionHandlingMode::KeepGoing, // Not actually used.
+            error_classifier,
+        )
     }
 
     /// Create the visitor on a new thread pool of `parallelism` threads named
@@ -342,6 +356,14 @@ impl AbstractQueueVisitor {
 
     fn catastrophe(&self) -> Option<Arc<Saved>> {
         self.core.catastrophe.lock().clone()
+    }
+
+    /// `if (catastrophe != null) Throwables.throwIfUnchecked(catastrophe)` in a subclass's
+    /// `shutdownExecutorService(catastrophe)`: throws the visitor's catastrophe, if it has one.
+    pub(crate) fn rethrow_catastrophe_if_any(&self) {
+        if let Some(catastrophe) = self.catastrophe() {
+            catastrophe.rethrow();
+        }
     }
 
     fn remaining_or_stopped(&self) -> bool {

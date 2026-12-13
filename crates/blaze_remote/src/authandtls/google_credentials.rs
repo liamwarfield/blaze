@@ -71,11 +71,7 @@ fn io_exception(message: impl Into<String>) -> io::Error {
 
 /// The message of an `IOException` a Java socket call would throw for `e`.
 fn java_message(e: &io::Error) -> String {
-    let message = e.to_string();
-    match message.find(" (os error ") {
-        Some(i) => message[..i].to_string(),
-        None => message,
-    }
+    blaze_util::io::io_exception_message(e)
 }
 
 fn from_repo_fetch(e: IoException) -> io::Error {
@@ -4430,6 +4426,16 @@ fn send_http_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `IOException.getMessage()` of a refused connection: the strerror text of ECONNREFUSED
+    /// (the JDK's `Net.connect`: "Connection refused").
+    #[test]
+    fn java_message_of_an_os_error_is_its_strerror_text() {
+        assert_eq!(
+            java_message(&io::Error::from_raw_os_error(111)),
+            "Connection refused"
+        );
+    }
 
     /// An external account with an executable source running `script` (written to `dir`).
     fn executable_account(

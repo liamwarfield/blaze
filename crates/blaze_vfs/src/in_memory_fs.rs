@@ -1540,20 +1540,20 @@ impl FileSystem for InMemoryFileSystem {
 }
 
 // Not in the Rust `FileSystem` trait (no caller in Blaze reaches them):
-// PORT: skipped, no getFileSystemType in the Rust FileSystem trait: InMemoryFileSystem.getFileSystemType
-// PORT: skipped, a channel is closed by dropping it (see InMemoryByteChannel): InMemoryFileInfo.InMemoryByteChannel.isOpen, InMemoryFileInfo.InMemoryByteChannel.close, InMemoryFileInfo.InMemoryByteChannel.ensureOpen
-// PORT: skipped, an abstract declaration; its one implementation, InMemoryFileInfo.createReadWriteByteChannel, is ported in InMemoryFileSystem::create_read_write_byte_channel: FileInfo.createReadWriteByteChannel
-// PORT: skipped, an abstract declaration; its one implementation, InMemoryFileInfo.getxattr (null), is ported in InMemoryFileSystem::getxattr: FileInfo.getxattr
+// PORT: skipped (dead-at-pin): no getFileSystemType in the Rust FileSystem trait: InMemoryFileSystem.getFileSystemType
+// PORT: skipped (rust-idiom): a channel is closed by dropping it (see InMemoryByteChannel): InMemoryFileInfo.InMemoryByteChannel.isOpen, InMemoryFileInfo.InMemoryByteChannel.close, InMemoryFileInfo.InMemoryByteChannel.ensureOpen
+// PORT: skipped (rust-idiom): an abstract declaration; its one implementation, InMemoryFileInfo.createReadWriteByteChannel, is ported in InMemoryFileSystem::create_read_write_byte_channel: FileInfo.createReadWriteByteChannel
+// PORT: skipped (rust-idiom): an abstract declaration; its one implementation, InMemoryFileInfo.getxattr (null), is ported in InMemoryFileSystem::getxattr: FileInfo.getxattr
 
 // Other classes of `lib/vfs` that a Bazel server does not use.
-// PORT: skipped, unused at the pin (no other class refers to it): ReadonlyFileSystem.modificationException, ReadonlyFileSystem.getOutputStream, ReadonlyFileSystem.createReadWriteByteChannel
-// PORT: skipped, unused at the pin (no other class refers to it): ReadonlyFileSystem.setReadable, ReadonlyFileSystem.setWritable, ReadonlyFileSystem.setExecutable
-// PORT: skipped, unused at the pin (no other class refers to it): ReadonlyFileSystem.supportsModifications, ReadonlyFileSystem.supportsSymbolicLinksNatively
-// PORT: skipped, unused at the pin (no other class refers to it): ReadonlyFileSystem.supportsHardLinksNatively, ReadonlyFileSystem.createDirectory, ReadonlyFileSystem.createDirectoryAndParents
-// PORT: skipped, unused at the pin (no other class refers to it): ReadonlyFileSystem.createSymbolicLink, ReadonlyFileSystem.createFSDependentHardLink, ReadonlyFileSystem.renameTo
-// PORT: skipped, unused at the pin (no other class refers to it): ReadonlyFileSystem.delete, ReadonlyFileSystem.setLastModifiedTime
-// PORT: skipped, unused at the pin (no other class refers to it): SearchPath.parse, SearchPath.which
-// PORT: skipped, serialization for remote analysis caching (not ported, ruling 2026-11-19 (1)): FileAccessException.getEncodedClass, FileAccessException.serialize, FileAccessException.deserialize
+// PORT: skipped (dead-at-pin): unused at the pin (no other class refers to it): ReadonlyFileSystem.modificationException, ReadonlyFileSystem.getOutputStream, ReadonlyFileSystem.createReadWriteByteChannel
+// PORT: skipped (dead-at-pin): unused at the pin (no other class refers to it): ReadonlyFileSystem.setReadable, ReadonlyFileSystem.setWritable, ReadonlyFileSystem.setExecutable
+// PORT: skipped (dead-at-pin): unused at the pin (no other class refers to it): ReadonlyFileSystem.supportsModifications, ReadonlyFileSystem.supportsSymbolicLinksNatively
+// PORT: skipped (dead-at-pin): unused at the pin (no other class refers to it): ReadonlyFileSystem.supportsHardLinksNatively, ReadonlyFileSystem.createDirectory, ReadonlyFileSystem.createDirectoryAndParents
+// PORT: skipped (dead-at-pin): unused at the pin (no other class refers to it): ReadonlyFileSystem.createSymbolicLink, ReadonlyFileSystem.createFSDependentHardLink, ReadonlyFileSystem.renameTo
+// PORT: skipped (dead-at-pin): unused at the pin (no other class refers to it): ReadonlyFileSystem.delete, ReadonlyFileSystem.setLastModifiedTime
+// PORT: skipped (dead-at-pin): unused at the pin (no other class refers to it): SearchPath.parse, SearchPath.which
+// PORT: skipped (serialization): serialization for remote analysis caching (not ported, ruling 2026-11-19 (1)): FileAccessException.getEncodedClass, FileAccessException.serialize, FileAccessException.deserialize
 
 #[cfg(test)]
 mod tests {

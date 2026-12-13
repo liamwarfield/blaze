@@ -20,7 +20,7 @@ use blaze_exec::actions::{
 };
 use blaze_exec::exec::bin_tools::BinTools;
 use blaze_exec::exec::local::local_env_provider::{self, LocalEnvProvider};
-use blaze_exec::exec::local::local_spawn_runner::{LocalSpawnRunner, get_cached_short_host_name};
+use blaze_exec::exec::local::local_spawn_runner::LocalSpawnRunner;
 use blaze_exec::exec::runfiles_tree_updater::RunfilesTreeUpdater;
 use blaze_exec::exec::spawn_runner::{ProgressStatus, SpawnExecutionContext, SpawnRunner};
 use blaze_exec::runtime::ProcessWrapper;
@@ -32,6 +32,7 @@ use blaze_shell::{
     JavaFile, JavaSubprocessFactory, Subprocess, SubprocessBuilder, SubprocessBuilderStreamAction,
     SubprocessFactory,
 };
+use blaze_util::net_util::get_cached_short_host_name;
 use blaze_vfs::{DigestHashFunction, FileSystemRef, Path, PathFragment, UnixFileSystem};
 use indexmap::IndexMap;
 use parking_lot::Mutex;

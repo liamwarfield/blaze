@@ -425,3 +425,51 @@ fn get_build_file_does_not_expand_macros_in_lazy_macro_expansion_mode_lazy_macro
 fn get_build_file_does_not_expand_macros_in_lazy_macro_expansion_mode_lazy_macro_expansion_true() {
     get_build_file_does_not_expand_macros_in_lazy_macro_expansion_mode(true);
 }
+
+// Java's valueLookupLock (SkyframeExecutor.java:424) is taken by the legacy entry points only:
+// an evaluation proceeds while another thread holds it, and getPackage (:2840) waits for it.
+#[test]
+fn value_lookup_lock_is_taken_only_by_the_legacy_entry_points() {
+    let t = PackageLoadingTestCase::new();
+    create_pkg1(&t);
+    let evaluator = Arc::new(t.setup.evaluator());
+    let manager = package_manager(&t, &evaluator);
+    let reporter: Arc<dyn ExtendedEventHandler> = Arc::new(StoredEventHandler::new());
+    let pkg1 = PackageIdentifier::create_in_main_repo_str("pkg1");
+    let timeout = std::time::Duration::from_secs(120);
+    let guard = manager.value_lookup_lock();
+    let (manager, reporter, pkg1) = (&manager, &reporter, &pkg1);
+    std::thread::scope(|s| {
+        let (evaluated, evaluated_rx) = std::sync::mpsc::channel();
+        s.spawn(move || {
+            manager
+                .evaluate(
+                    &[SkyKey::new(PackageKey::key(pkg1.clone()))],
+                    /* keep_going= */ true,
+                    crate::package_manager::DEFAULT_THREAD_COUNT,
+                    reporter.clone(),
+                )
+                .expect("not interrupted");
+            evaluated.send(()).unwrap();
+        });
+        evaluated_rx
+            .recv_timeout(timeout)
+            .expect("evaluate proceeds while valueLookupLock is held");
+
+        let (loaded, loaded_rx) = std::sync::mpsc::channel();
+        s.spawn(move || {
+            manager.get_package(reporter.clone(), &pkg1).expect("pkg1");
+            loaded.send(()).unwrap();
+        });
+        assert!(
+            loaded_rx
+                .recv_timeout(std::time::Duration::from_millis(500))
+                .is_err(),
+            "getPackage waits for valueLookupLock"
+        );
+        drop(guard);
+        loaded_rx
+            .recv_timeout(timeout)
+            .expect("getPackage proceeds once valueLookupLock is released");
+    });
+}

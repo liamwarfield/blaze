@@ -32,7 +32,9 @@ use parking_lot::Mutex;
 /// [.setBuiltForToolConfiguration(tool)]`.
 pub fn spawn(args: &[&str], mnemonic: &str, primary_output: &str, tool: bool) -> Arc<SimpleSpawn> {
     let mut owner = FakeOwner::new(mnemonic, None, None);
-    owner.primary_output = ActionInputRef::new(BasicActionInput::from_path(primary_output));
+    owner.primary_output = Some(ActionInputRef::new(BasicActionInput::from_path(
+        primary_output,
+    )));
     owner.owner.is_build_configuration_for_tool = tool;
     Arc::new(SimpleSpawn::new_simple(
         Arc::new(owner) as Arc<dyn ActionExecutionMetadata>,
@@ -49,7 +51,9 @@ pub fn spawn(args: &[&str], mnemonic: &str, primary_output: &str, tool: bool) ->
 /// `NullAction` (which has an execution platform) with the given execution info.
 pub fn custom_spawn(mnemonic: &str, execution_info: &[(&str, &str)]) -> Arc<SimpleSpawn> {
     let mut owner = FakeOwner::new(mnemonic, None, None);
-    owner.primary_output = ActionInputRef::new(BasicActionInput::from_path("output.txt"));
+    owner.primary_output = Some(ActionInputRef::new(BasicActionInput::from_path(
+        "output.txt",
+    )));
     owner.platform = Some(blaze_exec::actions::PlatformInfo {
         label: blaze_cmdline::Label::parse_canonical_unchecked(
             "@bazel_tools//tools:internal_platform",

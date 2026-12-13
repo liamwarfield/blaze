@@ -11,7 +11,7 @@ use starlark::values::set::SetRef;
 use starlark::values::tuple::TupleRef;
 
 use crate::types;
-use crate::types::StarlarkType;
+use crate::types::{CallableType, StarlarkType};
 
 /// The type a Starlark value declares, for a value type whose Java class overrides
 /// `StarlarkValue.getStarlarkType` (for example bzlmod's `Facts`, `dict[str, Any]`). Provided via
@@ -20,6 +20,50 @@ use crate::types::StarlarkType;
 // Java: net/starlark/java/eval/StarlarkValue.java:22 StarlarkValue.getStarlarkType
 #[derive(Clone, Debug, ProvidesStaticType)]
 pub struct DeclaredStarlarkType(pub StarlarkType);
+
+/// The static type of a `def` (Java `Resolver.Function.getFunctionType()`, a `CallableType`), as
+/// blaze_starlark hands it to the evaluator (starlark-rust patch 0098) and reads it back in
+/// [`type_of`]. The evaluator asks it for the dynamic checks of a call.
+// Java: net/starlark/java/types/Types.java:225 Types.CallableType
+pub struct JavaCallable(pub CallableType);
+
+impl starlark::eval::JavaFunctionType for JavaCallable {
+    // Java: net/starlark/java/eval/StarlarkFunction.java:548 StarlarkFunction.ArgumentProcessor.call (functionType.getParameterTypes().size())
+    fn parameter_count(&self) -> usize {
+        self.0.parameter_types.len()
+    }
+
+    // Java: net/starlark/java/eval/StarlarkFunction.java:553 StarlarkFunction.ArgumentProcessor.call (the argument's dynamic type check)
+    fn check_parameter<'v>(&self, index: usize, value: Value<'v>) -> Option<(String, String)> {
+        let parameter_type = self.0.get_parameter_type_by_pos(index);
+        (!is_value_subtype_of(value, parameter_type))
+            .then(|| (type_of(value).to_string(), parameter_type.to_string()))
+    }
+
+    // Java: net/starlark/java/eval/StarlarkFunction.java:582 StarlarkFunction.ArgumentProcessor.call (the return value's dynamic type check)
+    fn check_return<'v>(&self, value: Value<'v>) -> Option<(String, String)> {
+        let return_type = &self.0.return_type;
+        (!is_value_subtype_of(value, return_type))
+            .then(|| (type_of(value).to_string(), return_type.to_string()))
+    }
+}
+
+/// The `def` types of one file, by the byte offset of a `def`'s name or a `lambda`'s keyword
+/// (Java: each resolved function's `getFunctionType()`), for
+/// `Evaluator::set_java_function_types`.
+pub struct JavaTypes(pub Vec<(u32, std::sync::Arc<dyn starlark::eval::JavaFunctionType>)>);
+
+impl starlark::eval::JavaFunctionTypes for JavaTypes {
+    fn function_type(
+        &self,
+        declaration_offset: u32,
+    ) -> Option<std::sync::Arc<dyn starlark::eval::JavaFunctionType>> {
+        self.0
+            .iter()
+            .find(|(offset, _)| *offset == declaration_offset)
+            .map(|(_, t)| std::sync::Arc::clone(t))
+    }
+}
 
 // Java: net/starlark/java/eval/TypeChecker.java:42 TypeChecker.isTupleSubtypeOf
 fn is_tuple_subtype_of(tuple1: &[StarlarkType], tuple2: &[StarlarkType]) -> bool {
@@ -135,6 +179,224 @@ pub fn is_value_subtype_of(value: Value, type2: &StarlarkType) -> bool {
     is_subtype_of(&type_of(value), type2)
 }
 
+/// The callable types of Bazel's builtin functions: Java's own `MethodDescriptor.getStarlarkType`
+/// (MethodDescriptor.java:390) of every builtin of the oracle's server jar, written by
+/// `scripts/java-callable-types/run` (which says how each builtin's descriptor is chosen). Columns:
+/// receiver (the Java receiver's `Starlark.classType`; "" for a global function of a class without
+/// a `@StarlarkBuiltin`, so `glob` is `native.glob` in both places it is reached), method, type
+/// (encoded, see [`parse_encoded_type`]), Java classes, the `@StarlarkMethod`'s file and line, the
+/// `Starlark.addMethods` call site of a global, and the method's semantics flags.
+const JAVA_CALLABLE_TYPES: &str = include_str!("java_callable_types.tsv");
+
+/// The rows of [`JAVA_CALLABLE_TYPES`] by (receiver, method).
+fn java_callable_types() -> &'static std::collections::HashMap<(String, String), Vec<StarlarkType>>
+{
+    static TABLE: std::sync::OnceLock<
+        std::collections::HashMap<(String, String), Vec<StarlarkType>>,
+    > = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| parse_java_callable_types(JAVA_CALLABLE_TYPES))
+}
+
+/// Parses the rows of a `scripts/java-callable-types` table.
+fn parse_java_callable_types(
+    tsv: &str,
+) -> std::collections::HashMap<(String, String), Vec<StarlarkType>> {
+    let mut table: std::collections::HashMap<(String, String), Vec<StarlarkType>> =
+        std::collections::HashMap::new();
+    for line in tsv.lines() {
+        let columns: Vec<&str> = line.split('\t').collect();
+        assert_eq!(columns.len(), 8, "a row of java_callable_types.tsv: {line}");
+        table
+            .entry((columns[0].to_owned(), columns[1].to_owned()))
+            .or_default()
+            .push(parse_encoded_type(columns[2]));
+    }
+    table
+}
+
+/// A type as `scripts/java-callable-types` encodes it: `Any`, `object`, `None`, `bool`, `int`,
+/// `float`, `str`, `list(T)`, `set(T)`, `Collection(T)`, `Sequence(T)`, `dict(K,V)`,
+/// `Mapping(K,V)`, `tuple(T,...)`, `union(T,...)`, and
+/// `callable([names],[types],positional_only,positional,[mandatory],varargs,kwargs,return)` with
+/// `-` for an absent varargs or kwargs type. Each is the Java type's own value (a union keeps its
+/// `getTypes()` order, so it is built as it is, not through `Types.union`).
+fn parse_encoded_type(text: &str) -> StarlarkType {
+    struct Parser<'a> {
+        text: &'a str,
+        pos: usize,
+    }
+    impl Parser<'_> {
+        fn fail(&self) -> ! {
+            panic!(
+                "a malformed type in java_callable_types.tsv at {}: {}",
+                self.pos, self.text
+            )
+        }
+        fn peek(&self) -> Option<u8> {
+            self.text.as_bytes().get(self.pos).copied()
+        }
+        fn eat(&mut self, c: u8) {
+            if self.peek() != Some(c) {
+                self.fail();
+            }
+            self.pos += 1;
+        }
+        fn word(&mut self) -> &str {
+            let start = self.pos;
+            while matches!(self.peek(), Some(c) if c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+            {
+                self.pos += 1;
+            }
+            &self.text[start..self.pos]
+        }
+        fn number(&mut self) -> usize {
+            self.word().parse().unwrap_or_else(|_| self.fail())
+        }
+        /// `[a,b,...]` of words.
+        fn names(&mut self) -> Vec<String> {
+            self.eat(b'[');
+            let mut names = Vec::new();
+            while self.peek() != Some(b']') {
+                names.push(self.word().to_owned());
+                if self.peek() == Some(b',') {
+                    self.pos += 1;
+                }
+            }
+            self.eat(b']');
+            names
+        }
+        /// `T,T,...` up to `close`.
+        fn types(&mut self, close: u8) -> Vec<StarlarkType> {
+            let mut types = Vec::new();
+            while self.peek() != Some(close) {
+                types.push(self.ty());
+                if self.peek() == Some(b',') {
+                    self.pos += 1;
+                }
+            }
+            types
+        }
+        fn optional(&mut self) -> Option<StarlarkType> {
+            if self.peek() == Some(b'-') {
+                self.pos += 1;
+                Option::None
+            } else {
+                Some(self.ty())
+            }
+        }
+        fn ty(&mut self) -> StarlarkType {
+            let name = self.word().to_owned();
+            let simple = match name.as_str() {
+                "Any" => Some(StarlarkType::Any),
+                "object" => Some(StarlarkType::Object),
+                "None" => Some(StarlarkType::None),
+                "bool" => Some(StarlarkType::Bool),
+                "int" => Some(StarlarkType::Int),
+                "float" => Some(StarlarkType::Float),
+                "str" => Some(StarlarkType::Str),
+                _ => Option::None,
+            };
+            if let Some(t) = simple {
+                return t;
+            }
+            self.eat(b'(');
+            let t = if name == "callable" {
+                let parameter_names = self.names();
+                self.eat(b',');
+                self.eat(b'[');
+                let parameter_types = self.types(b']');
+                self.eat(b']');
+                self.eat(b',');
+                let num_positional_only = self.number();
+                self.eat(b',');
+                let num_positional = self.number();
+                self.eat(b',');
+                let mandatory = self.names();
+                self.eat(b',');
+                let varargs = self.optional();
+                self.eat(b',');
+                let kwargs = self.optional();
+                self.eat(b',');
+                let return_type = self.ty();
+                StarlarkType::Callable(std::sync::Arc::new(types::callable(
+                    parameter_names,
+                    parameter_types,
+                    num_positional_only,
+                    num_positional,
+                    mandatory,
+                    varargs,
+                    kwargs,
+                    return_type,
+                )))
+            } else {
+                let mut args = self.types(b')');
+                let mut one = || {
+                    if args.len() != 1 {
+                        self.fail();
+                    }
+                    args.pop().unwrap()
+                };
+                match name.as_str() {
+                    "list" => types::list(one()),
+                    "set" => types::set(one()),
+                    "Collection" => types::collection(one()),
+                    "Sequence" => types::sequence(one()),
+                    "dict" | "Mapping" if args.len() == 2 => {
+                        let value = args.pop().unwrap();
+                        let key = args.pop().unwrap();
+                        if name == "dict" {
+                            types::dict(key, value)
+                        } else {
+                            types::mapping(key, value)
+                        }
+                    }
+                    "tuple" => types::tuple(args),
+                    "union" => StarlarkType::Union(std::sync::Arc::new(args)),
+                    _ => self.fail(),
+                }
+            };
+            self.eat(b')');
+            t
+        }
+    }
+    let mut parser = Parser { text, pos: 0 };
+    let t = parser.ty();
+    if parser.pos != text.len() {
+        parser.fail();
+    }
+    t
+}
+
+/// `BuiltinFunction.getStarlarkType()`: `desc.getStarlarkType()`, the callable type of the method
+/// descriptor the function holds, looked up by patch 0100's key: `(Some(receiver), method)` for a
+/// method bound to a value, `(None, name)` for a global function (receiver "" in the table). A
+/// builtin without a row fails loudly, naming it.
+// Java: net/starlark/java/eval/BuiltinFunction.java:59 BuiltinFunction.getStarlarkType
+fn builtin_function_type(value: Value) -> StarlarkType {
+    let Some((receiver, method)) = starlark::values::function::java_builtin_key(value) else {
+        blaze_util::unported!(
+            "BuiltinFunction.getStarlarkType: a builtin_function_or_method value without a \
+             descriptor key (patch 0100)"
+        )
+    };
+    let receiver = receiver.unwrap_or_default();
+    match java_callable_types()
+        .get(&(receiver.clone(), method.clone()))
+        .map(Vec::as_slice)
+    {
+        Some([t]) => t.clone(),
+        Some(ts) => blaze_util::unported!(
+            "BuiltinFunction.getStarlarkType",
+            "{receiver}.{method} has {} types in java_callable_types.tsv",
+            ts.len()
+        ),
+        Option::None => blaze_util::unported!(
+            "BuiltinFunction.getStarlarkType",
+            "no row for ({receiver:?}, {method:?}) in java_callable_types.tsv"
+        ),
+    }
+}
+
 /// `Types.union` of the types of some values, which are never empty here.
 fn union_of_types<'v>(values: impl Iterator<Item = Value<'v>>) -> StarlarkType {
     // `stream().map(TypeChecker::type).collect(toImmutableSet())`; `Types.union` dedups again.
@@ -158,12 +420,28 @@ pub fn type_of(value: Value) -> StarlarkType {
         "int" => return StarlarkType::Int,
         // Java: net/starlark/java/eval/StarlarkFloat.java:30 StarlarkFloat.getStarlarkType
         "float" => return StarlarkType::Float,
-        // A `def` (`StarlarkFunction.getStarlarkType`: the function type the type resolver gave
-        // it, `ANY` for a lambda) or a builtin (`BuiltinFunction.getStarlarkType`: the callable
-        // type of its method descriptor). Neither is recorded on starlark-rust's functions.
-        "function" => blaze_util::unported!(
-            "StarlarkFunction.getStarlarkType / BuiltinFunction.getStarlarkType (the type of a function value)"
-        ),
+        "function" => {
+            return match starlark::eval::DefModule::def_java_function_type(value) {
+                // A `def` or `lambda`: the function type the type resolver gave it, `ANY` when
+                // it has none (a lambda, or a file that is not type checked).
+                // Java: net/starlark/java/eval/StarlarkFunction.java:96 StarlarkFunction.getStarlarkType
+                Some(Some(t)) => {
+                    let t: &dyn std::any::Any = &*t;
+                    StarlarkType::Callable(std::sync::Arc::new(
+                        t.downcast_ref::<JavaCallable>()
+                            .expect("blaze_starlark gives the evaluator only JavaCallable types")
+                            .0
+                            .clone(),
+                    ))
+                }
+                Some(None) => StarlarkType::Any,
+                // Not a `def` or `lambda`: no other value has the type "function".
+                None => unreachable!("a value of type 'function' that is not a def or lambda"),
+            };
+        }
+        // A builtin function or a method bound to a value (patch 0009's type name, Java's
+        // `BuiltinFunction`): the callable type of its method descriptor.
+        starlark::values::function::BUILTIN_FUNCTION_TYPE => return builtin_function_type(value),
         _ => {}
     }
     // Java: net/starlark/java/eval/StarlarkList.java:97 StarlarkList.getStarlarkType
@@ -206,6 +484,325 @@ mod tests {
 
     fn u(ts: Vec<StarlarkType>) -> StarlarkType {
         union(ts).unwrap()
+    }
+
+    /// `TypeChecker.type` of function values (TypeChecker.java:150): a `def` the evaluator was
+    /// given a type for has that `CallableType` (StarlarkFunction.java:96), a `lambda` without one
+    /// is `ANY`, a `def` of a file that is not type checked is `ANY`, and a builtin has its method
+    /// descriptor's type (BuiltinFunction.java:59). Blaze-only test: Java's DynamicTypeCheckTest reaches these
+    /// through whole evaluations (`runtimeTypecheck_primitiveTypes`'s `f(g)`, `lambdaDoesntFail`),
+    /// which need the embedder wiring of patch 0098 in eval.rs.
+    #[test]
+    fn type_of_a_function_value() {
+        use starlark::environment::{Globals, Module};
+        use starlark::eval::{Evaluator, JavaFunctionType};
+        use starlark::syntax::{AstModule, Dialect};
+        use std::sync::Arc;
+
+        let src = "def f(x):\n    return x\ng = lambda: 1\nb = len\n";
+        let at = src.find("def f").unwrap() + "def ".len();
+        let ty = types::callable(
+            vec!["x".to_owned()],
+            vec![Int],
+            0,
+            1,
+            vec!["x".to_owned()],
+            Option::None,
+            Option::None,
+            Str,
+        );
+        let java_types = JavaTypes(vec![(
+            at as u32,
+            Arc::new(JavaCallable(ty.clone())) as Arc<dyn JavaFunctionType>,
+        )]);
+        let globals = Globals::standard();
+        for typed in [true, false] {
+            let ast = AstModule::parse("t.bzl", src.to_owned(), &Dialect::Extended).unwrap();
+            Module::with_temp_heap(|module| {
+                let mut eval = Evaluator::new(&module);
+                if typed {
+                    eval.set_java_function_types(Some(&java_types));
+                }
+                eval.eval_module(ast, &globals).unwrap();
+                drop(eval);
+                let f = module.get("f").unwrap();
+                if typed {
+                    assert_eq!(type_of(f), Callable(Arc::new(ty.clone())));
+                    assert_eq!(ty.to_signature_string(), "(x: int) -> str");
+                    assert!(is_value_subtype_of(f, &Callable(Arc::new(ty.clone()))));
+                    assert!(!is_value_subtype_of(f, &Int));
+                } else {
+                    assert_eq!(type_of(f), Any);
+                }
+                assert!(is_value_subtype_of(f, &Any));
+                assert_eq!(type_of(module.get("g").unwrap()), Any);
+                // A builtin: its row of java_callable_types.tsv (MethodLibrary.len).
+                let Callable(len_type) = type_of(module.get("b").unwrap()) else {
+                    panic!("len's type is a callable type")
+                };
+                assert_eq!(
+                    len_type.to_signature_string(),
+                    "(Collection[object]|str, /) -> int"
+                );
+                starlark::Result::Ok(())
+            })
+            .unwrap();
+        }
+    }
+
+    /// `name: type` as DynamicTypeCheckTest prints a type: a callable type by its
+    /// `toSignatureString()`, any other by `toString()`.
+    fn describe(name: &str, t: &StarlarkType) -> String {
+        match t {
+            Callable(c) => format!("{name}: {}", c.to_signature_string()),
+            t => format!("{name}: {t}"),
+        }
+    }
+
+    /// `name: type` of every attribute of `value` (`Starlark.dir`, `Starlark.getattr`).
+    fn attribute_types(src: &str) -> Vec<String> {
+        use starlark::environment::{Globals, Module};
+        use starlark::eval::Evaluator;
+        use starlark::syntax::{AstModule, Dialect};
+        let ast = AstModule::parse("t.bzl", src.to_owned(), &Dialect::Extended).unwrap();
+        let globals = Globals::extended_internal();
+        Module::with_temp_heap(|module| {
+            let mut eval = Evaluator::new(&module);
+            eval.eval_module(ast, &globals).unwrap();
+            drop(eval);
+            let value = module.get("v").unwrap();
+            let names = value.dir_attr();
+            let described = names
+                .iter()
+                .map(|name| {
+                    let attribute = value.get_attr(name, module.heap()).unwrap().unwrap();
+                    describe(name, &type_of(attribute))
+                })
+                .collect::<Vec<_>>();
+            starlark::Result::Ok(described)
+        })
+        .unwrap()
+    }
+
+    fn assert_contains_at_least(actual: &[String], expected: &[&str]) {
+        for e in expected {
+            assert!(actual.iter().any(|a| a == e), "{e} not in {actual:#?}");
+        }
+    }
+
+    // Java: net/starlark/java/eval/DynamicTypeCheckTest.java:272 DynamicTypeCheckTest.testStarlarkUniverseTypes
+    #[test]
+    fn test_starlark_universe_types() {
+        // `Starlark.UNIVERSE`: Blaze's universe (crate::env::universe_builder) and the
+        // constants True, False and None, which starlark-rust resolves without a global.
+        let globals =
+            crate::env::universe_builder(&crate::semantics::StarlarkSemantics::default()).build();
+        let mut described = vec![
+            describe("False", &type_of(Value::new_bool(false))),
+            describe("True", &type_of(Value::new_bool(true))),
+            describe("None", &type_of(Value::new_none())),
+        ];
+        for (name, value) in globals.iter() {
+            described.push(describe(name, &type_of(value.to_value())));
+        }
+        assert_contains_at_least(
+            &described,
+            &[
+                "False: bool",
+                "True: bool",
+                "None: None",
+                "hash: (str, /) -> int",
+                "bool: ([object], /) -> bool",
+                "getattr: (object, str, [object], /) -> Any",
+                "hasattr: (object, str, /) -> bool",
+                "repr: (object, /) -> str",
+                "str: (object, /) -> str",
+                "type: (object, /) -> str",
+                "float: ([str|bool|int|float], /) -> float",
+                "int: (str|bool|int|float, /, base: [int]) -> int",
+                "dir: (object, /) -> list[str]",
+                "all: (Collection[object], /) -> bool",
+                "any: (Collection[object], /) -> bool",
+                "range: (int, [int], [int], /) -> Sequence[int]",
+                "len: (Collection[object]|str, /) -> int",
+            ],
+        );
+    }
+
+    // Java: net/starlark/java/eval/DynamicTypeCheckTest.java:305 DynamicTypeCheckTest.testStringFields
+    #[test]
+    fn test_string_fields() {
+        let described = attribute_types("v = 'Hello!'\n");
+        assert_contains_at_least(
+            &described,
+            &[
+                "capitalize: (str, /) -> str",
+                "count: (str, str, [int|None], [int|None], /) -> int",
+                "elems: (str, /) -> Sequence[str]",
+                "find: (str, str, [int|None], [int|None], /) -> int",
+                "index: (str, str, [int|None], [int|None], /) -> int",
+                "isalnum: (str, /) -> bool",
+                "isalpha: (str, /) -> bool",
+                "isdigit: (str, /) -> bool",
+                "islower: (str, /) -> bool",
+                "isspace: (str, /) -> bool",
+                "istitle: (str, /) -> bool",
+                "isupper: (str, /) -> bool",
+                "join: (str, Collection[str], /) -> str",
+                "lower: (str, /) -> str",
+                "lstrip: (str, [str|None], /) -> str",
+                "removeprefix: (str, str, /) -> str",
+                "removesuffix: (str, str, /) -> str",
+                "replace: (str, str, str, [int], /) -> str",
+                "rfind: (str, str, [int|None], [int|None], /) -> int",
+                "rindex: (str, str, [int|None], [int|None], /) -> int",
+                "rsplit: (str, /, sep: str, maxsplit: [int]) -> list[str]",
+                "rstrip: (str, [str|None], /) -> str",
+                "split: (str, /, sep: str, maxsplit: [int]) -> list[str]",
+                "splitlines: (str, [bool], /) -> Sequence[str]",
+                "strip: (str, [str|None], /) -> str",
+                "title: (str, /) -> str",
+                "upper: (str, /) -> str",
+            ],
+        );
+        // TODO(ilist@): format (args,kwargs), partition, rpartition (returns tuple), startswith,
+        // endswith (takes tuple)
+    }
+
+    // Java: net/starlark/java/eval/DynamicTypeCheckTest.java:353 DynamicTypeCheckTest.testListFields
+    #[test]
+    fn test_list_fields() {
+        let mut described = attribute_types("v = ['abc']\n");
+        described.sort();
+        // TODO(ilist@): Any should be string. Handle type variables
+        let mut expected = vec![
+            "append: (Any, /) -> None",
+            "clear: () -> None",
+            "extend: (Collection[Any], /) -> None",
+            "index: (Any, [int], [int], /) -> int",
+            "insert: (int, Any, /) -> None",
+            "pop: ([int], /) -> Any",
+            "remove: (Any, /) -> None",
+        ];
+        expected.sort();
+        assert_eq!(described, expected);
+    }
+
+    /// Every row of java_callable_types.tsv parses, and its encoding reads back the Java type:
+    /// the signature strings of a few rows, compared with Java's `toSignatureString()` as
+    /// DynamicTypeCheckTest records them.
+    #[test]
+    fn java_callable_types_table_parses() {
+        let table = java_callable_types();
+        assert!(table.len() > 500, "{} keys", table.len());
+        for ((receiver, method), types) in table {
+            assert_eq!(
+                types.len(),
+                1,
+                "{receiver}.{method} has {} types",
+                types.len()
+            );
+        }
+        let signature = |r: &str, m: &str| match &table[&(r.to_owned(), m.to_owned())][0] {
+            Callable(c) => c.to_signature_string(),
+            t => panic!("{r}.{m}: {t}"),
+        };
+        assert_eq!(signature("", "len"), "(Collection[object]|str, /) -> int");
+        assert_eq!(signature("list", "pop"), "([int], /) -> Any");
+        assert_eq!(
+            signature("string", "split"),
+            "(str, /, sep: str, maxsplit: [int]) -> list[str]"
+        );
+    }
+
+    /// The table equals what the generator prints now (Blaze-only: the regenerate-and-compare
+    /// check of root's ruling). Skipped, with a message, where the oracle's server jar, the
+    /// pinned source or a JDK 21 or newer is absent; it fetches nothing.
+    #[test]
+    fn java_callable_types_table_is_regenerated() {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let jar = format!(
+            "{home}/.cache/blaze/oracle-out/ur/install/58cf1ecbff441bac762b0050d6da21e9/A-server.jar"
+        );
+        let src = format!("{home}/.cache/blaze/src/bazel-9.3.2");
+        if !std::path::Path::new(&jar).is_file() || !std::path::Path::new(&src).is_dir() {
+            eprintln!(
+                "SKIPPED java_callable_types_table_is_regenerated: no oracle jar {jar} or source {src}"
+            );
+            return;
+        }
+        let version = std::process::Command::new("java").arg("-version").output();
+        let major = version.ok().filter(|o| o.status.success()).and_then(|o| {
+            let text = String::from_utf8_lossy(&o.stderr).into_owned();
+            let quoted = text.split('"').nth(1)?.to_owned();
+            quoted.split('.').next()?.parse::<u32>().ok()
+        });
+        if !major.is_some_and(|m| m >= 21) {
+            eprintln!(
+                "SKIPPED java_callable_types_table_is_regenerated: no JDK 21 or newer on PATH"
+            );
+            return;
+        }
+        let script = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../scripts/java-callable-types/run"
+        );
+        let output = std::process::Command::new(script)
+            .arg(&jar)
+            .arg(&src)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{script} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stdout) == JAVA_CALLABLE_TYPES,
+            "crates/blaze_starlark/src/java_callable_types.tsv differs from the generator's output; \
+             regenerate it with scripts/java-callable-types/run"
+        );
+    }
+
+    /// The builtins of the core values (the universe, and the methods of a string, list, dict,
+    /// set and tuple) all have a row (Blaze-only: a builtin without one would be `unported!`).
+    #[test]
+    fn every_core_builtin_has_a_row() {
+        use starlark::environment::{Globals, Module};
+        use starlark::eval::Evaluator;
+        use starlark::syntax::{AstModule, Dialect};
+        let mut missing = Vec::new();
+        let mut check = |value: Value| {
+            if let Some((receiver, method)) = starlark::values::function::java_builtin_key(value) {
+                let key = (receiver.unwrap_or_default(), method);
+                if !java_callable_types().contains_key(&key) {
+                    missing.push(format!("{}.{}", key.0, key.1));
+                }
+            }
+        };
+        let universe =
+            crate::env::universe_builder(&crate::semantics::StarlarkSemantics::default()).build();
+        for (_, value) in universe.iter() {
+            check(value.to_value());
+        }
+        let src = "values = ['s', [1], {1: 2}, set([1]), (1,), range(1)]\n";
+        let ast = AstModule::parse("t.bzl", src.to_owned(), &Dialect::Extended).unwrap();
+        let globals = Globals::extended_internal();
+        Module::with_temp_heap(|module| {
+            let mut eval = Evaluator::new(&module);
+            eval.eval_module(ast, &globals).unwrap();
+            drop(eval);
+            let values = module.get("values").unwrap();
+            for value in ListRef::from_value(values).unwrap().iter() {
+                for name in value.dir_attr() {
+                    check(value.get_attr(&name, module.heap()).unwrap().unwrap());
+                }
+            }
+            starlark::Result::Ok(())
+        })
+        .unwrap();
+        missing.sort();
+        assert!(missing.is_empty(), "builtins without a row: {missing:?}");
     }
 
     // Java: net/starlark/java/eval/DynamicTypeCheckTest.java:230 DynamicTypeCheckTest.isSubtypeOf_union

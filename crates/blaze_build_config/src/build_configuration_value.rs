@@ -610,8 +610,9 @@ impl BuildConfigurationValue {
     }
 
     // Java: com/google/devtools/build/lib/analysis/config/BuildConfigurationValue.java:710 BuildConfigurationValue.getTestEnv
-    pub fn get_test_env(&self) -> &BTreeMap<String, String> {
-        self.test_env.get_fixed_env()
+    pub fn get_test_env(&self) -> Arc<IndexMap<String, String>> {
+        // testEnv.getFixedEnv(): the ImmutableMap in the order the variables were set.
+        self.test_env.actions_environment().get_fixed_env_shared()
     }
 
     // Java: com/google/devtools/build/lib/analysis/config/BuildConfigurationValue.java:721 BuildConfigurationValue.getTestActionEnvironment

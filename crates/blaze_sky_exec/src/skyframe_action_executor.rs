@@ -1335,7 +1335,12 @@ impl SkyframeActionExecutor {
         &self,
         owner: &dyn blaze_exec::actions::ActionExecutionMetadata,
     ) -> bool {
-        let Some(primary_output) = as_blaze_artifact(&owner.get_primary_output()).cloned() else {
+        let Some(primary_output) = owner
+            .get_primary_output()
+            .as_ref()
+            .and_then(as_blaze_artifact)
+            .cloned()
+        else {
             return false;
         };
         let ownerless_artifact_wrapper = OwnerlessArtifactWrapper(primary_output);

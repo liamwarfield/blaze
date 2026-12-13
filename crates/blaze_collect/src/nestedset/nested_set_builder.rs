@@ -243,6 +243,25 @@ impl<E: Clone + Eq + Hash> NestedSetBuilder<E> {
         NestedSet::from_direct_and_transitive(self.get_order(), direct, &transitive)
     }
 
+    /// The set a depset's conversion makes: when the depset was made, Java's `build` either
+    /// returned the transitive set it reused (then the depset is that depset itself, route (a)
+    /// of `blaze_starlark::depset`) or made a new set object with `new NestedSet<>(order,
+    /// direct, transitive)`. A conversion therefore makes a new object too, and never returns one
+    /// of its transitive members.
+    ///
+    /// PORT: no Java counterpart (Blaze builds a depset's set when the depset is converted; the
+    /// reuse test of `buildInternal` ran when the depset was made).
+    // Java: com/google/devtools/build/lib/collect/nestedset/NestedSetBuilder.java:203 NestedSetBuilder.buildInternal
+    pub fn build_new_object(&self) -> NestedSet<E> {
+        if self.is_empty() {
+            return self.get_order().empty_set();
+        }
+        let no_items = IndexSet::new();
+        let direct: &IndexSet<E> = self.items.as_ref().unwrap_or(&no_items);
+        let transitive = self.get_transitive();
+        NestedSet::from_direct_and_transitive(self.get_order(), direct, &transitive)
+    }
+
     /// Same as [`NestedSetBuilder::build`].
     // Java: com/google/devtools/build/lib/collect/nestedset/NestedSetBuilder.java:177 NestedSetBuilder.buildInterruptibly
     // PORT: skipped, serialization (InterruptedException only arises from deserialization

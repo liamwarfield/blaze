@@ -659,18 +659,71 @@ impl BazelMockCcSupport {
         cc_toolchain_configs: Vec<CcToolchainConfig>,
     ) {
         if config.is_real_file_system() && self.should_use_real_file_system_crosstool() {
-            blaze_util::unported!("MockCcSupport.writeToolchainsForRealFilesystemTools");
+            let crosstool_top_path = self.get_real_filesystem_crosstool_top_path();
+            // config.linkTools(getRealFilesystemToolsToLink(crosstoolTopPath)): Bazel links none
+            // (BazelMockCcSupport.java:53).
+            // config.copyTools(getRealFilesystemToolsToCopy(crosstoolTopPath)): copyTool(path)
+            // reads the main repository's runfiles, the pinned source's resources here.
+            for tool in self.get_real_filesystem_tools_to_copy(crosstool_top_path) {
+                config.copy_tool(&test_deps().resource(&tool), &tool);
+            }
+            self.write_toolchains_for_real_filesystem_tools(config, crosstool_top_path);
+        } else {
+            Crosstool::new(
+                config,
+                self.get_mock_crosstool_path(),
+                self.get_mock_crosstool_package(),
+            )
+            .set_cc_toolchain_file(self.read_cc_toolchain_config_file())
+            .set_supported_archs(CROSSTOOL_ARCHS)
+            .set_toolchain_configs(cc_toolchain_configs)
+            .set_supports_header_parsing(true)
+            .write();
         }
-        Crosstool::new(
-            config,
-            self.get_mock_crosstool_path(),
-            self.get_mock_crosstool_package(),
-        )
-        .set_cc_toolchain_file(self.read_cc_toolchain_config_file())
-        .set_supported_archs(CROSSTOOL_ARCHS)
-        .set_toolchain_configs(cc_toolchain_configs)
-        .set_supports_header_parsing(true)
-        .write();
+    }
+
+    // Java: com/google/devtools/build/lib/packages/util/BazelMockCcSupport.java:45 BazelMockCcSupport.getRealFilesystemCrosstoolTopPath
+    fn get_real_filesystem_crosstool_top_path(&self) -> &'static str {
+        // OS.getCurrent() == OS.LINUX (Blaze runs on Linux x86-64 only).
+        "src/test/java/com/google/devtools/build/lib/packages/util/real/linux"
+    }
+
+    // Java: com/google/devtools/build/lib/packages/util/BazelMockCcSupport.java:58 BazelMockCcSupport.getRealFilesystemToolsToCopy
+    fn get_real_filesystem_tools_to_copy(&self, crosstool_top: &str) -> Vec<String> {
+        vec![format!("{crosstool_top}/BUILD")]
+    }
+
+    /// Writes a basic toolchain definition to keep the CC tests working.
+    // Java: com/google/devtools/build/lib/packages/util/MockCcSupport.java:235 MockCcSupport.writeToolchainsForRealFilesystemTools
+    fn write_toolchains_for_real_filesystem_tools(
+        &self,
+        config: &MockToolsConfig,
+        crosstool_top_path: &str,
+    ) {
+        config.create(
+            "toolchains/BUILD",
+            &[
+                "toolchain(",
+                "    name = 'k8-toolchain',",
+                &format!("    toolchain = '//{crosstool_top_path}:cc-compiler-k8-llvm.k8',"),
+                &format!("    toolchain_type = '{TOOLS_REPOSITORY}//tools/cpp:toolchain_type',"),
+                "    target_compatible_with = [",
+                &format!("        '{CONSTRAINTS_PACKAGE_ROOT}cpu:x86_64',"),
+                &format!("        '{CONSTRAINTS_PACKAGE_ROOT}os:linux',"),
+                "    ],",
+                ")",
+                "toolchain(",
+                "    name = 'arm-toolchain',",
+                &format!("    toolchain = '//{crosstool_top_path}:cc-compiler-arm-llvm.k8',"),
+                &format!("    toolchain_type = '{TOOLS_REPOSITORY}//tools/cpp:toolchain_type',"),
+                "    target_compatible_with = [",
+                &format!("        '{CONSTRAINTS_PACKAGE_ROOT}cpu:armv7',"),
+                &format!("        '{CONSTRAINTS_PACKAGE_ROOT}os:android',"),
+                "    ],",
+                ")",
+            ],
+        );
+        config.append("MODULE.bazel", &["register_toolchains('//toolchains:all')"]);
     }
 
     /// `shouldUseRealFileSystemCrosstool()`: `OS.getCurrent() == OS.LINUX`.
@@ -894,7 +947,47 @@ impl BazelMockCcSupport {
             ],
         );
         if config.is_real_file_system() && self.should_use_real_file_system_crosstool() {
-            blaze_util::unported!("BazelMockCcSupport.setup (real file system crosstool)");
+            config.append(
+                &format!("{TOOLS_REPOSITORY_SCRATCH}tools/cpp/BUILD"),
+                &["toolchain_type(name = 'toolchain_type')
+cc_library(
+    name = 'link_extra_lib',
+    srcs = ['linkextra.cc'],
+    tags = ['__DONT_DEPEND_ON_DEF_PARSER__'],
+)
+cc_library(
+    name = 'malloc',
+    srcs = ['malloc.cc'],
+    tags = ['__DONT_DEPEND_ON_DEF_PARSER__'],
+)
+filegroup(
+    name = 'aggregate-ddi',
+    srcs = ['aggregate-ddi.sh'],
+)
+filegroup(
+    name = 'generate-modmap',
+    srcs = ['generate-modmap.sh'],
+)
+filegroup(
+    name = 'interface_library_builder',
+    srcs = ['interface_library_builder.sh'],
+)
+filegroup(
+    name = 'link_dynamic_library',
+    srcs = ['link_dynamic_library.sh'],
+)
+"],
+            );
+            for s in [
+                "linkextra.cc",
+                "malloc.cc",
+                "aggregate-ddi.sh",
+                "generate-modmap.sh",
+                "interface_library_builder.sh",
+                "link_dynamic_library.sh",
+            ] {
+                config.create(&format!("{TOOLS_REPOSITORY_SCRATCH}tools/cpp/{s}"), &[]);
+            }
         }
 
         // Copies rules_cc from real @rules_cc

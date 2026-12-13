@@ -1,6 +1,7 @@
 //! Execution of `lib/analysis/actions/SymlinkTreeAction.java`, and
 //! `lib/analysis/actions/SymlinkTreeActionContext.java`.
 
+use blaze_actions::actions::action::Action;
 use blaze_actions::analysis::actions::symlink_tree_action::SymlinkTreeAction;
 
 use crate::actions::{ActionExecutionException, ActionResult, ExecutableAction};
@@ -31,13 +32,18 @@ impl ExecutableAction for SymlinkTreeAction {
             "SymlinkTreeActionContext",
         )
         .create_symlinks(self, ctx)?;
-        // PORT: Java then forwards the Fileset metadata when the primary output isFileset()
-        // (ctx.setRichArtifactData(FilesetOutputTree.forward(...))): dead at the pin
-        // (decisions.md 2026-12-04 01:36, fileset sites): a fileset artifact comes only from
-        // RuleContext.java:668 for an output of kind FILESET, which only
-        // RuleClass.Builder.setOutputFileKind sets, and nothing in the source at the pin
-        // calls it (packages/OutputFile.java:123: "only supported for a non-open-sourced
-        // fileset rule").
+        // Java: com/google/devtools/build/lib/analysis/actions/SymlinkTreeAction.java:242 SymlinkTreeAction.execute (getPrimaryOutput().isFileset(): FilesetOutputTree.forward)
+        // PORT: skipped (dead-at-pin): grep -rn setOutputFileKind src/main/java at the pin finds only
+        // its declaration, RuleClass.java:1517 (javadoc: it exists only for the non-open-sourced
+        // fileset rule); no rule class gives an output the FILESET kind, so RuleContext.java:668
+        // never creates a fileset artifact.
+        if self.get_primary_output().is_fileset() {
+            unreachable!(
+                "fileset output {}: no rule class at the pin sets the FILESET output kind \
+                 (RuleClass.java:1517 RuleClass.Builder.setOutputFileKind)",
+                self.get_primary_output()
+            );
+        }
         Ok(ActionResult::empty())
     }
 }

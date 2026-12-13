@@ -1381,3 +1381,295 @@ rule_with_list(
         ""
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// Tests on the native test transitions of PostAnalysisQueryTest.
+// ---------------------------------------------------------------------------------------------
+
+use std::sync::Arc;
+
+use super::post_analysis_query_tests::{
+    dummy_test_options_of, foo_patch_attr_transition_factory, foo_patch_rule_transition_factory,
+    foo_split_transition_factory,
+};
+
+// Java: src/test/java/com/google/devtools/build/lib/query2/cquery/ConfiguredTargetQuerySemanticsTest.java:77 ConfiguredTargetQuerySemanticsTest.setUpLabelsFunctionTests
+fn set_up_labels_function_tests(t: &mut AbstractQueryTest) {
+    let rule_with_transitions =
+        MockRule::new(|| {
+            MockRule::define(
+                "rule_with_transitions",
+                vec![
+                    attribute("patch_dep", Type::Label, |a| {
+                        a.allowed_file_types(FileTypeSet::AnyFile)
+                            .cfg(foo_patch_attr_transition_factory("SET BY PATCH"));
+                    }),
+                    attribute("string_dep", Type::String, |_| {}),
+                    attribute("split_dep", Type::Label, |a| {
+                        a.allowed_file_types(FileTypeSet::AnyFile).cfg(
+                            foo_split_transition_factory("SET BY SPLIT 1", "SET BY SPLIT 2"),
+                        );
+                    }),
+                    attribute("patch_dep_list", Type::LabelList, |a| {
+                        a.allowed_file_types(FileTypeSet::AnyFile)
+                            .cfg(foo_patch_attr_transition_factory("SET BY PATCH 2"));
+                    }),
+                ],
+            )
+        });
+    let no_attribute_rule = MockRule::new(|| MockRule::define("no_attribute_rule", vec![]));
+
+    let builder = t.set_rule_class_providers(vec![rule_with_transitions, no_attribute_rule]);
+    t.helper.use_rule_class_provider(builder.build());
+
+    t.write_file(
+        "test/BUILD",
+        &[r#"rule_with_transitions(
+    name = "my_rule",
+    patch_dep = ":dep-1",
+    patch_dep_list = [
+        ":dep-3",
+        ":dep-4",
+    ],
+    split_dep = ":dep-2",
+    string_dep = "some string",
+)
+
+no_attribute_rule(name = "dep-1")
+
+no_attribute_rule(name = "dep-2")
+
+no_attribute_rule(name = "dep-3")
+
+no_attribute_rule(name = "dep-4")
+"#],
+    );
+
+    t.helper.set_universe_scope("//test:*");
+}
+
+/// The configuration checksums of a result's nodes, in the result's order
+/// (`CqueryNode.getConfigurationChecksum()`).
+fn configuration_checksums(t: &mut AbstractQueryTest, query: &str) -> Vec<Option<String>> {
+    let result = t.eval_result(query);
+    (0..result.labels.len())
+        .map(|i| {
+            t.get_configuration(&result, i)
+                .map(|c| c.checksum().to_owned())
+        })
+        .collect()
+}
+
+/// `Iterables.getOnlyElement(eval(query)).getConfigurationChecksum()`.
+fn only_configuration_checksum(t: &mut AbstractQueryTest, query: &str) -> Option<String> {
+    let checksums = configuration_checksums(t, query);
+    assert_eq!(checksums.len(), 1, "getOnlyElement: {checksums:?}");
+    checksums.into_iter().next().unwrap()
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/query2/cquery/ConfiguredTargetQuerySemanticsTest.java:124 ConfiguredTargetQuerySemanticsTest.testLabelFunction_getsCorrectConfigurations
+pub fn test_label_function_gets_correct_configurations(t: &mut AbstractQueryTest) {
+    set_up_labels_function_tests(t);
+
+    // (Test that you can use the labels function without an error (b/112593112)).
+    // Note - 'labels' as a command for cquery is a slight misnomer since it always prints
+    // labels AND configurations. But still a helpful function so oh well.
+    let result = t.eval_result("labels('patch_dep', //test:my_rule)");
+    assert_eq!(
+        result.labels.len(),
+        1,
+        "getOnlyElement: {:?}",
+        result.labels
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/query2/cquery/ConfiguredTargetQuerySemanticsTest.java:134 ConfiguredTargetQuerySemanticsTest.testLabelFunction_getCorrectlyConfiguredDeps
+pub fn test_label_function_get_correctly_configured_deps(t: &mut AbstractQueryTest) {
+    set_up_labels_function_tests(t);
+
+    // Test that this retrieves the correctly configured version(s) of the dep(s).
+    let patch_dep = only_configuration_checksum(t, "labels('patch_dep', //test:my_rule)");
+    let target_configuration = only_configuration_checksum(t, "//test:my_rule");
+    // doesNotMatch(regex): a checksum is hex digits, so a full match is equality.
+    assert_ne!(patch_dep, target_configuration);
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/query2/cquery/ConfiguredTargetQuerySemanticsTest.java:145 ConfiguredTargetQuerySemanticsTest.testLabelsFunction_splitTransitionAttribute
+pub fn test_labels_function_split_transition_attribute(t: &mut AbstractQueryTest) {
+    set_up_labels_function_tests(t);
+
+    let target_configuration = only_configuration_checksum(t, "//test:my_rule");
+
+    let split_deps = configuration_checksums(t, "labels('split_dep', //test:my_rule)");
+    assert_eq!(split_deps.len(), 2, "{split_deps:?}");
+    for kct in split_deps {
+        assert_ne!(kct, target_configuration);
+    }
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/query2/cquery/ConfiguredTargetQuerySemanticsTest.java:159 ConfiguredTargetQuerySemanticsTest.testLabelsFunction_labelListAttribute
+pub fn test_labels_function_label_list_attribute(t: &mut AbstractQueryTest) {
+    set_up_labels_function_tests(t);
+
+    let target_configuration = only_configuration_checksum(t, "//test:my_rule");
+
+    // Test that this works for label_lists as well.
+    let deps = configuration_checksums(t, "labels('patch_dep_list', //test:my_rule)");
+    assert_eq!(deps.len(), 2, "{deps:?}");
+    for kct in deps {
+        assert_ne!(kct, target_configuration);
+    }
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/query2/cquery/ConfiguredTargetQuerySemanticsTest.java:174 ConfiguredTargetQuerySemanticsTest.testLabelsFunction_errorsOnBadAttribute
+pub fn test_labels_function_errors_on_bad_attribute(t: &mut AbstractQueryTest) {
+    set_up_labels_function_tests(t);
+
+    // Test that the proper error is thrown when requesting an attribute that doesn't exist.
+    let eval_throws_result = t.eval_throws("labels('fake_attr', //test:my_rule)", true);
+    assert_configurable_query_code(
+        &eval_throws_result.failure_detail,
+        configurable_query::Code::AttributeMissing,
+    );
+    assert_eq!(
+        eval_throws_result.message,
+        "in 'fake_attr' of rule //test:my_rule: configured target of type \
+         rule_with_transitions does not have attribute 'fake_attr'"
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/query2/cquery/ConfiguredTargetQuerySemanticsTest.java:188 ConfiguredTargetQuerySemanticsTest.testLabelsFunction_nonLabelAttribute
+pub fn test_labels_function_non_label_attribute(t: &mut AbstractQueryTest) {
+    set_up_labels_function_tests(t);
+    assert!(t.eval("labels('string_dep', //test:my_rule)").is_empty());
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/query2/cquery/ConfiguredTargetQuerySemanticsTest.java:284 ConfiguredTargetQuerySemanticsTest.testTopLevelTransition
+pub fn test_top_level_transition(t: &mut AbstractQueryTest) {
+    let rule_class_transition = MockRule::new(|| {
+        MockRule::define_custom(
+            "rule_class_transition",
+            Arc::new(|builder, _env| {
+                builder.cfg(foo_patch_rule_transition_factory("SET BY PATCH"));
+            }),
+        )
+    });
+
+    let builder = t.set_rule_class_providers(vec![rule_class_transition]);
+    t.helper.use_rule_class_provider(builder.build());
+    t.helper.set_universe_scope("//test:rule_class");
+
+    t.write_file("test/BUILD", &["rule_class_transition(name='rule_class')"]);
+
+    let rule_class = t.eval_result("//test:rule_class");
+    assert_eq!(
+        rule_class.labels.len(),
+        1,
+        "getOnlyElement: {:?}",
+        rule_class.labels
+    );
+    let configuration = t
+        .get_configuration(&rule_class, 0)
+        .expect("a configuration");
+    let test_options = dummy_test_options_of(configuration.get_options());
+    assert_eq!(test_options.foo, "SET BY PATCH");
+}
+
+/// Return an empty BuildOptions for testing fragment dropping.
+///
+/// `new RemoveTestOptionsTransitionFactory()`; neither the factory nor its anonymous
+/// `PatchTransition` defines `equals`, so both compare by identity.
+// Java: src/test/java/com/google/devtools/build/lib/query2/cquery/ConfiguredTargetQuerySemanticsTest.java:645 ConfiguredTargetQuerySemanticsTest.RemoveTestOptionsTransitionFactory
+// Java: src/test/java/com/google/devtools/build/lib/query2/cquery/ConfiguredTargetQuerySemanticsTest.java:649 ConfiguredTargetQuerySemanticsTest.RemoveTestOptionsTransitionFactory.create
+// Java: src/test/java/com/google/devtools/build/lib/query2/cquery/ConfiguredTargetQuerySemanticsTest.java:671 ConfiguredTargetQuerySemanticsTest.RemoveTestOptionsTransitionFactory.transitionType
+fn remove_test_options_transition_factory() -> blaze_packages::attribute::TransitionFactory {
+    blaze_analysis::config::transitions::NativeTestTransitionFactory::attribute(
+        "RemoveTestOptionsTransitionFactory",
+        /* is_split= */ false,
+        |_data| {
+            blaze_analysis::config::transitions::ConfigurationTransition::Native(Arc::new(
+                RemoveTestOptionsTransition,
+            ))
+        },
+    )
+}
+
+/// The anonymous `PatchTransition` of `RemoveTestOptionsTransitionFactory.create`.
+// Java: src/test/java/com/google/devtools/build/lib/query2/cquery/ConfiguredTargetQuerySemanticsTest.java:650 ConfiguredTargetQuerySemanticsTest.RemoveTestOptionsTransitionFactory.create
+#[derive(Debug)]
+struct RemoveTestOptionsTransition;
+
+impl blaze_analysis::config::transitions::NativeTransition for RemoveTestOptionsTransition {
+    /// The interface's default: the simple name of an anonymous class, `""`.
+    // Java: com/google/devtools/build/lib/analysis/config/transitions/ConfigurationTransition.java:89 ConfigurationTransition.getName
+    fn get_name(&self) -> String {
+        String::new()
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/query2/cquery/ConfiguredTargetQuerySemanticsTest.java:652 ConfiguredTargetQuerySemanticsTest.RemoveTestOptionsTransitionFactory.create
+    fn requires_option_fragments(
+        &self,
+    ) -> Vec<blaze_build_config::fragment_options_class::FragmentOptionsClass> {
+        vec![&blaze_build_config::fragment_options_class::TEST_OPTIONS]
+    }
+
+    fn is_split(&self) -> bool {
+        false
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/query2/cquery/ConfiguredTargetQuerySemanticsTest.java:657 ConfiguredTargetQuerySemanticsTest.RemoveTestOptionsTransitionFactory.create
+    fn patch(
+        &self,
+        options: &blaze_build_config::build_options::BuildOptionsView,
+        _event_handler: &dyn blaze_events::EventHandler,
+    ) -> blaze_build_config::build_options::BuildOptions {
+        let mut builder = blaze_build_config::build_options::BuildOptions::builder();
+        for (class, option) in options.underlying().get_native_options() {
+            // !(option instanceof TestOptions)
+            if !std::ptr::eq(
+                class,
+                &blaze_build_config::fragment_options_class::TEST_OPTIONS,
+            ) {
+                builder.add_fragment_options_dyn(class, option);
+            }
+        }
+        // This does not copy over Starlark options!!
+        builder.build()
+    }
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/query2/cquery/ConfiguredTargetQuerySemanticsTest.java:677 ConfiguredTargetQuerySemanticsTest.testQueryHandlesDroppingFragments
+pub fn test_query_handles_dropping_fragments(t: &mut AbstractQueryTest) {
+    let rule_drop_options = MockRule::new(|| {
+        MockRule::define(
+            "rule_drop_options",
+            vec![attribute("dep", Type::Label, |a| {
+                a.allowed_file_types(FileTypeSet::AnyFile)
+                    .cfg(remove_test_options_transition_factory());
+            })],
+        )
+    });
+    let simple_rule =
+        MockRule::new(|| MockRule::define("simple_rule", vec![any_file("deps", Type::LabelList)]));
+
+    let builder = t.set_rule_class_providers(vec![rule_drop_options, simple_rule]);
+    t.helper.use_rule_class_provider(builder.build());
+    t.write_file(
+        "test/BUILD",
+        &[r#"rule_drop_options(
+    name = "top",
+    dep = ":foo",
+)
+
+simple_rule(
+    name = "foo",
+    deps = [":bar"],
+)
+
+simple_rule(name = "bar")
+"#],
+    );
+
+    let result = t.eval("somepath(//test:top, filter(//test:bar, deps(//test:top)))");
+    assert!(!result.is_empty());
+}

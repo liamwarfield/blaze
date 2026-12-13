@@ -972,6 +972,23 @@ option_field_type!(
     raw = unreachable!("Scrubber fields are always nullable")
 );
 
+/// `getMessage()` of the exception `Files.newByteChannel` throws when the open of `path` fails:
+/// `NoSuchFileException` and `AccessDeniedException` are the path; a symbolic link loop adds
+/// " or unable to access attributes of symbolic link" to the OS error text; any other
+/// `FileSystemException` is `<path>: <OS error text>`.
+// Java (JDK): sun/nio/fs/UnixException.java UnixException.translateToIOException
+fn open_exception_message(path: &str, e: &std::io::Error) -> String {
+    match e.raw_os_error() {
+        Some(libc::ENOENT) | Some(libc::EACCES) => path.to_string(),
+        Some(libc::ELOOP) => format!(
+            "{path}: {} or unable to access attributes of symbolic link",
+            blaze_util::io::io_exception_message(e)
+        ),
+        Some(_) => format!("{path}: {}", blaze_util::io::io_exception_message(e)),
+        None => blaze_util::io::io_exception_message(e),
+    }
+}
+
 /// `Scrubber.ConfigParseException`'s message, or the parsed `Config`: the reading part of
 /// `Scrubber.parse(configPath)`, and the patterns `new Scrubber(config)` compiles, compiled in
 /// its order (`SpawnScrubber.<init>`: mnemonic, label, kind, omitted inputs, argument
@@ -981,23 +998,28 @@ pub fn parse_scrubbing_config(
     config_path: &str,
 ) -> Result<blaze_protos::remote_scrubbing::Config, String> {
     use blaze_protos::remote_scrubbing::{Config, config};
-    // Files.newBufferedReader(Paths.get(configPath)): UTF-8, malformed input is an error.
-    // PORT: the IOException messages are the JDK's for the common cases (NoSuchFileException
-    // and AccessDeniedException carry the path, MalformedInputException "Input length = <n>");
-    // any other I/O error carries the OS error text.
-    let bytes = match std::fs::read(blaze_util::string_encoding::internal_to_platform(
+    // Files.newBufferedReader(Paths.get(configPath)): UTF-8, malformed input is an error. The
+    // IOException's message is the JDK's (the oracle's JDK 25.0.2, work/sweep-2/ioerr-probe
+    // ReadProbe.java, oracle-jdk.txt): the open fails as UnixException.translateToIOException
+    // says, and a failed read is the plain OS error text.
+    let mut file = match std::fs::File::open(&*blaze_util::string_encoding::internal_to_platform(
         config_path,
     )) {
-        Ok(bytes) => bytes,
+        Ok(file) => file,
+        // The exception names `Paths.get(configPath)`, whose text is normalised.
         Err(e) => {
-            return Err(match e.kind() {
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied => {
-                    config_path.to_string()
-                }
-                _ => e.to_string(),
-            });
+            return Err(open_exception_message(
+                &blaze_util::io::unix_path_normalize(config_path),
+                &e,
+            ));
         }
     };
+    let mut bytes = Vec::new();
+    if let Err(e) = std::io::Read::read_to_end(&mut file, &mut bytes) {
+        // ChannelInputStream.read: `JNU_ThrowIOExceptionWithLastError(env, "Read failed")`, the
+        // OS error text alone (a directory: "Is a directory").
+        return Err(blaze_util::io::io_exception_message(&e));
+    }
     let text = match std::str::from_utf8(&bytes) {
         Ok(text) => text,
         Err(e) => match e.error_len() {
@@ -1206,6 +1228,58 @@ mod tests {
             );
         }
         std::fs::remove_file(dir.join("config")).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+    }
+
+    /// The open and read failures of `Files.newBufferedReader`, as the oracle's JDK 25.0.2 gives
+    /// them (work/sweep-2/ioerr-probe/oracle-jdk.txt): a directory opens and fails to read; a
+    /// symbolic link loop, a file below a file and a missing file fail to open, named by the
+    /// normalised path.
+    #[test]
+    fn scrubbing_config_io_exception_messages() {
+        let dir = std::env::temp_dir().join(format!("scrub-io-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("d")).unwrap();
+        std::os::unix::fs::symlink("loop2", dir.join("loop1")).unwrap();
+        std::os::unix::fs::symlink("loop1", dir.join("loop2")).unwrap();
+        std::fs::write(dir.join("g"), b"y").unwrap();
+        let path = |name: &str| dir.join(name).to_str().unwrap().to_owned();
+        let message = |name: &str| parse_scrubbing_config(&path(name)).err();
+        assert_eq!(message("d").as_deref(), Some("Is a directory"));
+        assert_eq!(
+            message("loop1"),
+            Some(format!(
+                "{}: Too many levels of symbolic links or unable to access attributes of \
+                 symbolic link",
+                path("loop1")
+            ))
+        );
+        assert_eq!(
+            message("g/x"),
+            Some(format!("{}: Not a directory", path("g/x")))
+        );
+        assert_eq!(message("missing"), Some(path("missing")));
+        // The path as `Paths.get` normalises it: runs of '/' collapse, a trailing '/' goes.
+        let message_of = |p: String| parse_scrubbing_config(&p).err();
+        assert_eq!(
+            message_of(format!("{}//x", path("g"))),
+            Some(format!("{}: Not a directory", path("g/x")))
+        );
+        assert_eq!(
+            message_of(format!("{}/", path("missing"))),
+            Some(path("missing"))
+        );
+        assert_eq!(
+            message_of(format!("{}/", path("loop1"))),
+            Some(format!(
+                "{}: Too many levels of symbolic links or unable to access attributes of \
+                 symbolic link",
+                path("loop1")
+            ))
+        );
+        std::fs::remove_file(dir.join("g")).unwrap();
+        std::fs::remove_file(dir.join("loop2")).unwrap();
+        std::fs::remove_file(dir.join("loop1")).unwrap();
+        std::fs::remove_dir(dir.join("d")).unwrap();
         std::fs::remove_dir(&dir).unwrap();
     }
 

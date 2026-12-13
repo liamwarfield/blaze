@@ -433,7 +433,7 @@ fn main() -> ExitCode {
             )),
         });
         if let Some(first) = outputs.first() {
-            owner.primary_output = first.clone();
+            owner.primary_output = Some(first.clone());
         }
         let mut env_map = IndexMap::new();
         for kv in s["env"].as_array().unwrap() {

@@ -4,7 +4,7 @@
 //! of `hashObjects` is the same expression `h_n + 31 * (h_{n-1} + 31 * (... (h1 + 31)))`, which
 //! is Horner's scheme from 1 in 32-bit wrapping arithmetic.
 
-// PORT: skipped, a private constructor of a static-only class: HashCodes.HashCodes
+// PORT: skipped (rust-idiom): a private constructor of a static-only class: HashCodes.HashCodes
 
 /// `HashCodes.MULTIPLIER`.
 // Java: com/google/devtools/build/lib/util/HashCodes.java:37 HashCodes.MULTIPLIER

@@ -180,7 +180,7 @@ impl<W: Write> ReadOut<'_, W> {
         if let ReadOut::Zstd(out) = self
             && let Err(e) = out.close_shallow()
         {
-            errors::log_warning(
+            errors::log_file_system_warning(
                 "com.google.devtools.build.lib.remote.GrpcCacheClient$1",
                 "releaseOut",
                 "failed to cleanly close output stream",

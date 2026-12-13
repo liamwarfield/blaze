@@ -5,7 +5,7 @@
 //! ([`DynamicMessage::from_message`], the message parsed back from its Java encoding against the
 //! runtime descriptors of [`crate::descriptors`]). No per-message code.
 //!
-//! PORT: skipped, no caller at the pin (root's ruling, 2026-12-04): the safe debug format
+//! PORT: skipped (dead-at-pin): no caller at the pin (root's ruling, 2026-12-04): the safe debug format
 //! (`enablingSafeDebugFormat`, `TextFormat.debugFormatPrinter()`: redaction of `debug_redact`
 //! fields); no Bazel code calls it. The field reporter levels are a no-op by default. A generated message's set extensions (Blaze holds them as
 //! fields, see `build.rs`) are printed as extensions: [`DynamicMessage::from_message`] parses

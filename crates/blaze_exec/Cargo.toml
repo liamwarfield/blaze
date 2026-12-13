@@ -36,3 +36,5 @@ zstd.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+# FakeAttributeFileSystem and FAKE_DIGEST (unix_digest_hash_attribute_name_test).
+blaze_vfs = { path = "../blaze_vfs", features = ["testing"] }

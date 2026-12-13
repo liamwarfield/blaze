@@ -380,7 +380,7 @@ impl CollectPackagesUnderDirectoryFunction {
 
 /// The key of COLLECT_TARGETS_IN_PACKAGE.
 // Java: com/google/devtools/build/lib/skyframe/CollectTargetsInPackageValue.java:45 CollectTargetsInPackageValue.CollectTargetsInPackageKey
-// PORT: skipped, the key is a plain struct (derived equality and hashing, no interner) and its function name is `Key::FUNCTION`: CollectTargetsInPackageValue.CollectTargetsInPackageKey.<init>, CollectTargetsInPackageValue.CollectTargetsInPackageKey.create, CollectTargetsInPackageValue.CollectTargetsInPackageKey.functionName, CollectTargetsInPackageValue.CollectTargetsInPackageKey.getSkyKeyInterner
+// PORT: skipped (rust-idiom): the key is a plain struct (derived equality and hashing, no interner) and its function name is `Key::FUNCTION`: CollectTargetsInPackageValue.CollectTargetsInPackageKey.<init>, CollectTargetsInPackageValue.CollectTargetsInPackageKey.create, CollectTargetsInPackageValue.CollectTargetsInPackageKey.functionName, CollectTargetsInPackageValue.CollectTargetsInPackageKey.getSkyKeyInterner
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct CollectTargetsInPackageKey {
     package_id: PackageIdentifier,
@@ -424,7 +424,7 @@ impl Key for CollectTargetsInPackageKey {
 
 /// A marker value: the package's targets (and their transitive dependencies) are in the graph.
 // Java: com/google/devtools/build/lib/skyframe/CollectTargetsInPackageValue.java:28 CollectTargetsInPackageValue
-// PORT: skipped, a unit struct stands for the INSTANCE singleton: CollectTargetsInPackageValue.<init>
+// PORT: skipped (rust-idiom): a unit struct stands for the INSTANCE singleton: CollectTargetsInPackageValue.<init>
 #[derive(Debug)]
 pub struct CollectTargetsInPackageValue;
 
@@ -474,7 +474,7 @@ pub fn collect_targets_in_package_function(
 
 /// The key of PREPARE_DEPS_OF_TARGETS_UNDER_DIRECTORY: a directory and a filtering policy.
 // Java: com/google/devtools/build/lib/skyframe/PrepareDepsOfTargetsUnderDirectoryValue.java:76 PrepareDepsOfTargetsUnderDirectoryValue.PrepareDepsOfTargetsUnderDirectoryKey
-// PORT: skipped, the key is a plain struct (derived equality and hashing, no interner; the fields are read directly) and its function name is `Key::FUNCTION`: PrepareDepsOfTargetsUnderDirectoryValue.PrepareDepsOfTargetsUnderDirectoryKey.<init>, PrepareDepsOfTargetsUnderDirectoryValue.PrepareDepsOfTargetsUnderDirectoryKey.create, PrepareDepsOfTargetsUnderDirectoryValue.PrepareDepsOfTargetsUnderDirectoryKey.intern, PrepareDepsOfTargetsUnderDirectoryValue.PrepareDepsOfTargetsUnderDirectoryKey.getRecursivePkgKey, PrepareDepsOfTargetsUnderDirectoryValue.PrepareDepsOfTargetsUnderDirectoryKey.getFilteringPolicy, PrepareDepsOfTargetsUnderDirectoryValue.PrepareDepsOfTargetsUnderDirectoryKey.functionName, PrepareDepsOfTargetsUnderDirectoryValue.PrepareDepsOfTargetsUnderDirectoryKey.equals, PrepareDepsOfTargetsUnderDirectoryValue.PrepareDepsOfTargetsUnderDirectoryKey.hashCode
+// PORT: skipped (rust-idiom): the key is a plain struct (derived equality and hashing, no interner; the fields are read directly) and its function name is `Key::FUNCTION`: PrepareDepsOfTargetsUnderDirectoryValue.PrepareDepsOfTargetsUnderDirectoryKey.<init>, PrepareDepsOfTargetsUnderDirectoryValue.PrepareDepsOfTargetsUnderDirectoryKey.create, PrepareDepsOfTargetsUnderDirectoryValue.PrepareDepsOfTargetsUnderDirectoryKey.intern, PrepareDepsOfTargetsUnderDirectoryValue.PrepareDepsOfTargetsUnderDirectoryKey.getRecursivePkgKey, PrepareDepsOfTargetsUnderDirectoryValue.PrepareDepsOfTargetsUnderDirectoryKey.getFilteringPolicy, PrepareDepsOfTargetsUnderDirectoryValue.PrepareDepsOfTargetsUnderDirectoryKey.functionName, PrepareDepsOfTargetsUnderDirectoryValue.PrepareDepsOfTargetsUnderDirectoryKey.equals, PrepareDepsOfTargetsUnderDirectoryValue.PrepareDepsOfTargetsUnderDirectoryKey.hashCode
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct PrepareDepsOfTargetsUnderDirectoryKey {
     recursive_pkg_key: RecursivePkgKey,
@@ -525,7 +525,7 @@ impl Key for PrepareDepsOfTargetsUnderDirectoryKey {
 /// A marker value: the targets in the directory's package and in the non-excluded packages
 /// beneath it, and their transitive dependencies, are in the graph.
 // Java: com/google/devtools/build/lib/skyframe/PrepareDepsOfTargetsUnderDirectoryValue.java:44 PrepareDepsOfTargetsUnderDirectoryValue
-// PORT: skipped, a unit struct stands for the INSTANCE singleton: PrepareDepsOfTargetsUnderDirectoryValue.<init>
+// PORT: skipped (rust-idiom): a unit struct stands for the INSTANCE singleton: PrepareDepsOfTargetsUnderDirectoryValue.<init>
 #[derive(Debug)]
 pub struct PrepareDepsOfTargetsUnderDirectoryValue;
 
@@ -611,7 +611,7 @@ impl PrepareDepsOfTargetsUnderDirectoryFunction {
 // Java: com/google/devtools/build/lib/skyframe/PrepareDepsOfPatternValue.java:194 PrepareDepsOfPatternValue.PrepareDepsOfPatternSkyKeyValue.Key
 // Java: com/google/devtools/build/lib/skyframe/PrepareDepsOfPatternValue.java:185 PrepareDepsOfPatternValue.PrepareDepsOfPatternSkyKeyValue.<init>
 // Java: com/google/devtools/build/lib/skyframe/PrepareDepsOfPatternValue.java:189 PrepareDepsOfPatternValue.PrepareDepsOfPatternSkyKeyValue.getSkyKey
-// PORT: skipped, the key is a newtype key (Key::FUNCTION; no interning): PrepareDepsOfPatternValue.PrepareDepsOfPatternSkyKeyValue.Key.create, PrepareDepsOfPatternValue.PrepareDepsOfPatternSkyKeyValue.Key.functionName, PrepareDepsOfPatternValue.PrepareDepsOfPatternSkyKeyValue.Key.getSkyKeyInterner
+// PORT: skipped (rust-idiom): the key is a newtype key (Key::FUNCTION; no interning): PrepareDepsOfPatternValue.PrepareDepsOfPatternSkyKeyValue.Key.create, PrepareDepsOfPatternValue.PrepareDepsOfPatternSkyKeyValue.Key.functionName, PrepareDepsOfPatternValue.PrepareDepsOfPatternSkyKeyValue.Key.getSkyKeyInterner
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct PrepareDepsOfPatternKey(pub TargetPatternKey);
 
@@ -628,7 +628,7 @@ impl Key for PrepareDepsOfPatternKey {
     // Java: com/google/devtools/build/lib/skyframe/SkyFunctions.java:75 SkyFunctions.PREPARE_DEPS_OF_PATTERN (createHermetic)
     const HERMETICITY: FunctionHermeticity = FunctionHermeticity::Hermetic;
     // Java: com/google/devtools/build/lib/skyframe/PrepareDepsOfPatternValue.java:55 PrepareDepsOfPatternValue.equals
-    // PORT: skipped, a marker value is never hashed (all values are equal): PrepareDepsOfPatternValue.hashCode
+    // PORT: skipped (rust-idiom): a marker value is never hashed (all values are equal): PrepareDepsOfPatternValue.hashCode
     fn values_equal(_old: &PrepareDepsOfPatternValue, _new: &PrepareDepsOfPatternValue) -> bool {
         true
     }

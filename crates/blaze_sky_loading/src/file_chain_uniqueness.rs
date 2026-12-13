@@ -54,7 +54,7 @@ fn fmt_chain(
 
 /// Key of FILE_SYMLINK_CYCLE_UNIQUENESS: a canonicalized cycle.
 // Java: com/google/devtools/build/lib/io/FileSymlinkCycleUniquenessFunction.java:39 FileSymlinkCycleUniquenessFunction.Key
-// PORT: skipped, a newtype key (Key::FUNCTION; no interning): FileSymlinkCycleUniquenessFunction.Key.create, FileSymlinkCycleUniquenessFunction.Key.functionName, FileSymlinkCycleUniquenessFunction.Key.getSkyKeyInterner
+// PORT: skipped (rust-idiom): a newtype key (Key::FUNCTION; no interning): FileSymlinkCycleUniquenessFunction.Key.create, FileSymlinkCycleUniquenessFunction.Key.functionName, FileSymlinkCycleUniquenessFunction.Key.getSkyKeyInterner
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct FileSymlinkCycleUniquenessKey(Vec<RootedPath>);
 
@@ -85,7 +85,7 @@ impl Key for FileSymlinkCycleUniquenessKey {
 
 /// Key of FILE_SYMLINK_INFINITE_EXPANSION_UNIQUENESS: a canonicalized chain.
 // Java: com/google/devtools/build/lib/io/FileSymlinkInfiniteExpansionUniquenessFunction.java:40 FileSymlinkInfiniteExpansionUniquenessFunction.Key
-// PORT: skipped, a newtype key (Key::FUNCTION; no interning): FileSymlinkInfiniteExpansionUniquenessFunction.Key.create, FileSymlinkInfiniteExpansionUniquenessFunction.Key.functionName, FileSymlinkInfiniteExpansionUniquenessFunction.Key.getSkyKeyInterner
+// PORT: skipped (rust-idiom): a newtype key (Key::FUNCTION; no interning): FileSymlinkInfiniteExpansionUniquenessFunction.Key.create, FileSymlinkInfiniteExpansionUniquenessFunction.Key.functionName, FileSymlinkInfiniteExpansionUniquenessFunction.Key.getSkyKeyInterner
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct FileSymlinkInfiniteExpansionUniquenessKey(Vec<RootedPath>);
 

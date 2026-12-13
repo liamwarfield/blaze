@@ -566,7 +566,10 @@ fn router(mut pipe: std::fs::File) {
             match pipe.read(&mut buf) {
                 Ok(n) => break n,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) => panic!("java.lang.IllegalStateException: unexpected I/O error: {e}"),
+                // `new IllegalStateException("unexpected I/O error", ex)`: the message is the
+                // text alone (CpuProfiler.java:212). PORT: the IOException is the Java
+                // exception's cause; a panic payload carries no cause, so it is not printed.
+                Err(_) => panic!("java.lang.IllegalStateException: unexpected I/O error"),
             }
         };
         if n == 0 {

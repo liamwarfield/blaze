@@ -2089,3 +2089,67 @@ mod bazel_repository_module {
         }
     }
 }
+
+/// `BlazeRuntime.newRuntime` with an install base that cannot be listed: `BinTools.forProduction`
+/// fails and the runtime is not created (BlazeRuntime.java:1526-1533).
+// PORT: no Java counterpart (root's condition with the runtime-sc landing, 2026-12-13); the
+// expected values are Java's: the message `"Cannot enumerate embedded binaries: " +
+// e.getMessage()`, where `e` is the native `readdir` exception (unix_jni.cc:562
+// `POST_EXCEPTION_FROM_ERRNO(env, errno, path)`, `<path> (<strerror>)`), and
+// `EMBEDDED_BINARIES_ENUMERATION_FAILURE`'s exit code 36 (failure_details.proto:571).
+mod embedded_binaries_enumeration_failure_test {
+    use super::*;
+
+    // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:1528 BlazeRuntime.newRuntime
+    #[test]
+    fn an_install_base_that_cannot_be_listed_fails_the_new_runtime() {
+        let _serial = TEST_SERIAL.lock();
+        // The publishers newRuntime sets go back as `Fixture`'s drop puts them.
+        struct ResetPublishers;
+        impl Drop for ResetPublishers {
+            fn drop(&mut self) {
+                CustomExitCodePublisher::reset_abrupt_exit_status_file();
+                CustomFailureDetailPublisher::reset_failure_detail_file_path();
+            }
+        }
+        let _reset = ResetPublishers;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap().to_string();
+        // Everything but the install base (the embedded binaries root).
+        for d in ["output_base", "user_root", "scratch"] {
+            std::fs::create_dir_all(format!("{root}/{d}")).unwrap();
+        }
+        let args = vec![
+            format!("--install_base={root}/install_base"),
+            format!("--output_base={root}/output_base"),
+            format!("--output_user_root={root}/user_root"),
+            format!("--workspace_directory={root}/scratch"),
+            format!("--failure_detail_out={root}/output_base/failure_detail.rawproto"),
+        ];
+        let e = match BlazeRuntime::new_runtime(Vec::new(), &args, None) {
+            Ok(_) => panic!("newRuntime succeeded without an install base"),
+            Err(crate::runtime::NewRuntimeError::Abrupt(e)) => e,
+            Err(crate::runtime::NewRuntimeError::Options(e)) => {
+                panic!("unexpected OptionsParsingException: {e:?}")
+            }
+        };
+        let detailed_exit_code = e.get_detailed_exit_code();
+        assert_eq!(
+            detailed_exit_code.get_exit_code(),
+            ExitCode::LOCAL_ENVIRONMENTAL_ERROR
+        );
+        assert_eq!(
+            detailed_exit_code.get_failure_detail().cloned(),
+            Some(FailureDetail {
+                message: format!(
+                    "Cannot enumerate embedded binaries: [unix_jni.cc:562] {root}/install_base \
+                     (No such file or directory)"
+                ),
+                category: Some(Category::Filesystem(failure_details::Filesystem {
+                    code: failure_details::filesystem::Code::EmbeddedBinariesEnumerationFailure
+                        as i32,
+                })),
+            })
+        );
+    }
+}

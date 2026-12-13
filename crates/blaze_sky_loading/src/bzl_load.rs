@@ -437,26 +437,26 @@ impl BzlLoadFailedException {
 }
 
 // CachedBzlLoadData records the loads of the inlining mode, which never runs at the pin.
-// PORT: skipped, inlining is never enabled at the pin: CachedBzlLoadData.traverse, CachedBzlLoadData.getValue, CachedBzlLoadData.equals, CachedBzlLoadData.hashCode
-// PORT: skipped, inlining is never enabled at the pin: CachedBzlLoadData.addDep, CachedBzlLoadData.addDeps, CachedBzlLoadData.noteException, CachedBzlLoadData.addTransitiveDeps
-// PORT: skipped, inlining is never enabled at the pin: CachedBzlLoadData.setValue, CachedBzlLoadData.setKey, CachedBzlLoadData.build, CachedBzlLoadData.toString
-// PORT: skipped, inlining is never enabled at the pin: CachedBzlLoadDataBuilderFactory.newCachedBzlLoadDataBuilder
+// PORT: skipped (dead-at-pin): inlining is never enabled at the pin: CachedBzlLoadData.traverse, CachedBzlLoadData.getValue, CachedBzlLoadData.equals, CachedBzlLoadData.hashCode
+// PORT: skipped (dead-at-pin): inlining is never enabled at the pin: CachedBzlLoadData.addDep, CachedBzlLoadData.addDeps, CachedBzlLoadData.noteException, CachedBzlLoadData.addTransitiveDeps
+// PORT: skipped (dead-at-pin): inlining is never enabled at the pin: CachedBzlLoadData.setValue, CachedBzlLoadData.setKey, CachedBzlLoadData.build, CachedBzlLoadData.toString
+// PORT: skipped (dead-at-pin): inlining is never enabled at the pin: CachedBzlLoadDataBuilderFactory.newCachedBzlLoadDataBuilder
 // BzlLoadThreadOwner is the owner of a .bzl thread's SymbolGenerator (identity tokens for
 // providers, rules and aspects defined there); blaze_starlark's ThreadContext generates the tokens
 // and the bzl key is the BzlInitThreadContext's.
-// PORT: skipped, the token owner is the thread context's bzl key (see above); its codec is serialization (ruling 2026-11-19 (1)): BzlLoadThreadOwner.of, BzlLoadThreadOwner.createGenerator, BzlLoadThreadOwner.codec, BzlLoadThreadOwner.getEncodedClass
-// PORT: skipped, the token owner is the thread context's bzl key (see above); its codec is serialization (ruling 2026-11-19 (1)): BzlLoadThreadOwner.serialize, BzlLoadThreadOwner.deserializeDeferred, BzlLoadThreadOwner.getSemanticsFingerprint, BzlLoadThreadOwner.getTransitiveDigest
-// PORT: skipped, the token owner is the thread context's bzl key (see above); its codec is serialization (ruling 2026-11-19 (1)): BzlLoadThreadOwner.call, BzlLoadThreadOwner.setBzlLoadValue
+// PORT: skipped (serialization): the token owner is the thread context's bzl key (see above); its codec is serialization (ruling 2026-11-19 (1)): BzlLoadThreadOwner.of, BzlLoadThreadOwner.createGenerator, BzlLoadThreadOwner.codec, BzlLoadThreadOwner.getEncodedClass
+// PORT: skipped (serialization): the token owner is the thread context's bzl key (see above); its codec is serialization (ruling 2026-11-19 (1)): BzlLoadThreadOwner.serialize, BzlLoadThreadOwner.deserializeDeferred, BzlLoadThreadOwner.getSemanticsFingerprint, BzlLoadThreadOwner.getTransitiveDigest
+// PORT: skipped (serialization): the token owner is the thread context's bzl key (see above); its codec is serialization (ruling 2026-11-19 (1)): BzlLoadThreadOwner.call, BzlLoadThreadOwner.setBzlLoadValue
 // Bazel's SkyframeExecutor never enables .bzl inlining (`getBzlLoadFunctionForInliningPackageAndWorkspaceNodes`
 // returns null and nothing overrides it), so the inlining machinery does not run at the pin.
-// PORT: skipped, inlining is never enabled at the pin: BzlLoadFunction.InliningState.<init>, BzlLoadFunction.InliningAndCachingGetter.<init>, BzlLoadFunction.InlineCacheManager.<init>
-// PORT: skipped, inlining is never enabled at the pin: BzlLoadFunction.createForInlining, BzlLoadFunction.computeInline, BzlLoadFunction.computeInlineCachedData
-// PORT: skipped, inlining is never enabled at the pin: BzlLoadFunction.computeInlineForCacheMiss, BzlLoadFunction.resetInliningCache, BzlLoadFunction.computeBzlLoadsWithInlining
-// PORT: skipped, inlining is never enabled at the pin: BzlLoadFunction.create, BzlLoadFunction.createChildState, BzlLoadFunction.buildCachedData, BzlLoadFunction.beginLoad
-// PORT: skipped, inlining is never enabled at the pin: BzlLoadFunction.finishLoad, BzlLoadFunction.getEnvironment, BzlLoadFunction.cachedDataBuilder, BzlLoadFunction.reset
-// PORT: skipped, the getter of the regular (non-inlining) path is direct env lookups: BzlLoadFunction.getBzlCompileValue, BzlLoadFunction.doneWithBzlCompileValue
-// PORT: skipped, test-only: BzlLoadFunction.resetInliningCacheAndBuiltinsForTesting
-// PORT: skipped, no caller at the pin: BzlLoadFunction.getLoadsFromStarlarkFiles
+// PORT: skipped (dead-at-pin): inlining is never enabled at the pin: BzlLoadFunction.InliningState.<init>, BzlLoadFunction.InliningAndCachingGetter.<init>, BzlLoadFunction.InlineCacheManager.<init>
+// PORT: skipped (dead-at-pin): inlining is never enabled at the pin: BzlLoadFunction.createForInlining, BzlLoadFunction.computeInline, BzlLoadFunction.computeInlineCachedData
+// PORT: skipped (dead-at-pin): inlining is never enabled at the pin: BzlLoadFunction.computeInlineForCacheMiss, BzlLoadFunction.resetInliningCache, BzlLoadFunction.computeBzlLoadsWithInlining
+// PORT: skipped (dead-at-pin): inlining is never enabled at the pin: BzlLoadFunction.create, BzlLoadFunction.createChildState, BzlLoadFunction.buildCachedData, BzlLoadFunction.beginLoad
+// PORT: skipped (dead-at-pin): inlining is never enabled at the pin: BzlLoadFunction.finishLoad, BzlLoadFunction.getEnvironment, BzlLoadFunction.cachedDataBuilder, BzlLoadFunction.reset
+// PORT: skipped (rust-idiom): the getter of the regular (non-inlining) path is direct env lookups: BzlLoadFunction.getBzlCompileValue, BzlLoadFunction.doneWithBzlCompileValue
+// PORT: skipped (dead-at-pin; two Java test subclasses run with it on): only BuildViewTestCase calls it (src/test/java/.../analysis/util/BuildViewTestCase.java:395, :399, :608), when usesInliningBzlLoadFunction() is true, which it is not by default (:407); BuiltinsInjectionTestWithInlining and StarlarkIntegrationTestsWithInlineCalls turn it on, and porting it means porting the .bzl inlining machinery (ruling 2026-12-12): BzlLoadFunction.resetInliningCacheAndBuiltinsForTesting
+// PORT: skipped (dead-at-pin): no caller at the pin: BzlLoadFunction.getLoadsFromStarlarkFiles
 
 // Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:1197 BzlLoadFunction.whileLoadingDep
 fn while_loading_dep(loc: &Location, cause: &BzlLoadFailedException) -> BzlLoadFailedException {
@@ -548,7 +548,7 @@ fn error_reading_bzl(file: &PathFragment, cause: &FailedIOException) -> BzlLoadF
     .with_root_io_cause(Some(cause.get_cause().get_message().to_owned()))
 }
 
-// PORT: skipped, the SkyFunctionException wrapper is `SkyFunctionException::new(e, e.transience)` at the throw sites: BzlLoadFunction.BzlLoadFunctionException.<init>
+// PORT: skipped (rust-idiom): the SkyFunctionException wrapper is `SkyFunctionException::new(e, e.transience)` at the throw sites: BzlLoadFunction.BzlLoadFunctionException.<init>
 // Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:688 BzlLoadFunction.noBuildFile
 fn no_build_file(file: &Label, reason: Option<&str>) -> BzlLoadFailedException {
     if let Some(reason) = reason {

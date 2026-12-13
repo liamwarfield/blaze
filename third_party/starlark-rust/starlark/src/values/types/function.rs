@@ -844,3 +844,22 @@ pub(crate) fn java_positional_index(function: Value, name: &str) -> Option<usize
     }; // BLAZE PATCH 0082
     f.params.pos_only.iter().chain(&f.params.pos_or_named).position(|p| p.name == name) // BLAZE PATCH 0082
 } // BLAZE PATCH 0082
+
+/// BLAZE PATCH 0100: the key of the method descriptor Java's `BuiltinFunction` of `function` // BLAZE PATCH 0100
+/// holds (net/starlark/java/eval/BuiltinFunction.java:59 `getStarlarkType` returns // BLAZE PATCH 0100
+/// `desc.getStarlarkType()`, MethodDescriptor.java:390, built from the `@StarlarkMethod` and // BLAZE PATCH 0100
+/// `@Param` annotations of that method): `(None, name)` for a global function, `(Some(receiver), // BLAZE PATCH 0100
+/// name)` for a method bound to a value, the receiver being the value's type name (the // BLAZE PATCH 0100
+/// `@StarlarkBuiltin` name, as patch 0058's `java_param_types.tsv` keys its rows); `None` for // BLAZE PATCH 0100
+/// values that are not a builtin function or bound method. // BLAZE PATCH 0100
+pub fn java_builtin_key<'v>(function: Value<'v>) -> Option<(Option<String>, String)> { // BLAZE PATCH 0100
+    if let Some(f) = function.downcast_ref::<NativeFunction>() { // BLAZE PATCH 0100
+        return Some((None, f.name.clone())); // BLAZE PATCH 0100
+    } // BLAZE PATCH 0100
+    if let Some(m) = function.downcast_ref::<BoundMethod<'v>>() { // BLAZE PATCH 0100
+        return Some((Some(m.this.get_type().to_owned()), m.method.name.clone())); // BLAZE PATCH 0100
+    } // BLAZE PATCH 0100
+    function // BLAZE PATCH 0100
+        .downcast_ref::<FrozenBoundMethod>() // BLAZE PATCH 0100
+        .map(|m| (Some(m.this.to_value().get_type().to_owned()), m.method.name.clone())) // BLAZE PATCH 0100
+} // BLAZE PATCH 0100

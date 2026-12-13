@@ -55,7 +55,7 @@ impl RuleClassProviderRegistrations {
     // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:341 ConfiguredRuleClassProvider.Builder.addStarlarkBuiltinsInternal
     // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:814 ConfiguredRuleClassProvider.createRegisteredBzlToplevels
     pub fn bazel() -> RuleClassProviderRegistrations {
-        let build_file = StarlarkEnv::new();
+        let mut build_file = StarlarkEnv::new();
         let mut bzl = StarlarkEnv::new();
         let mut internals = StarlarkEnv::new();
 
@@ -67,8 +67,16 @@ impl RuleClassProviderRegistrations {
                 m.heap().alloc(crate::builtins::cc_internal::cc_internal())
             })),
         );
-        // PORT: `package()` (Java PackageCallable, an addBuildFileToplevel) is registered by
-        // agent C's build::register_build_globals; Java also exposes it as `native.package`.
+        // Add the package() function: Starlark.addMethods(symbols, PackageCallable.INSTANCE), each
+        // entry an addBuildFileToplevel. Being a registered BUILD toplevel, it is both a BUILD
+        // global and a member of `native` (BazelStarlarkEnvironment.java:252
+        // createUninjectedBuildBzlNativeBindings), one value in both.
+        // Java: com/google/devtools/build/lib/bazel/rules/BazelRuleClassProvider.java:242 BazelRuleClassProvider.BAZEL_SETUP
+        for (name, entry) in crate::builtins::env::env_from_registration(
+            &crate::build::package_callable::package_callable,
+        ) {
+            build_file.insert(name, entry);
+        }
 
         // GenericRules
         // Java: com/google/devtools/build/lib/bazel/rules/GenericRules.java:57

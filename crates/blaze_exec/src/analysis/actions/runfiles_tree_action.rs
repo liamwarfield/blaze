@@ -158,12 +158,17 @@ pub fn create_runfiles_artifact_value(
     sorted_inputs.sort_by(blaze_actions::Artifact::exec_path_comparator);
     for input in &sorted_inputs {
         let input_ref = artifact_input(input);
-        // PORT: Java first takes a fileset input (input.isFileset(): its FilesetOutputTree): dead
-        // at the pin (decisions.md 2026-12-04 01:36, fileset sites): a fileset artifact comes
-        // only from RuleContext.java:668 for an output of kind FILESET, which only
-        // RuleClass.Builder.setOutputFileKind sets, and nothing in the source at the pin
-        // calls it (packages/OutputFile.java:123: "only supported for a non-open-sourced
-        // fileset rule").
+        // Java: com/google/devtools/build/lib/actions/RunfilesTreeAction.java:74 RunfilesTreeAction.createRunfilesArtifactValue (input.isFileset(): its FilesetOutputTree)
+        // PORT: skipped (dead-at-pin): grep -rn setOutputFileKind src/main/java at the pin finds only
+        // its declaration, RuleClass.java:1517 (javadoc: it exists only for the non-open-sourced
+        // fileset rule); no rule class gives an output the FILESET kind, so RuleContext.java:668
+        // never creates a fileset artifact.
+        if input.is_fileset() {
+            unreachable!(
+                "fileset input {input}: no rule class at the pin sets the FILESET output kind \
+                 (RuleClass.java:1517 RuleClass.Builder.setOutputFileKind)"
+            );
+        }
         if input.is_tree_artifact() {
             // ImmutableList.Builder.add: a null element is a NullPointerException.
             let tree_value = input_metadata_provider

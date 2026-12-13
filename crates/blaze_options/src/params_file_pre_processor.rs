@@ -69,17 +69,7 @@ impl NioFileSystem {
         if input.contains('\0') {
             panic!("java.nio.file.InvalidPathException: Nul character not allowed: {input}");
         }
-        let mut text = String::with_capacity(input.len());
-        let mut previous = '\0';
-        for c in input.chars() {
-            if !(c == '/' && previous == '/') {
-                text.push(c);
-            }
-            previous = c;
-        }
-        if text.len() > 1 && text.ends_with('/') {
-            text.pop();
-        }
+        let text = blaze_util::io::unix_path_normalize(input);
         let resolved = self
             .working_directory
             .join(&*blaze_util::string_encoding::internal_to_platform(&text));
@@ -151,14 +141,8 @@ impl NioPath {
     }
 }
 
-/// The JDK's text of an errno (`strerror`): Rust's text without its " (os error N)".
-fn os_error_text(e: &std::io::Error) -> String {
-    let text = e.to_string();
-    match (e.raw_os_error(), text.rfind(" (os error ")) {
-        (Some(_), Some(i)) => text[..i].to_string(),
-        _ => text,
-    }
-}
+// The JDK's text of an errno (`strerror`): Rust's text without its " (os error N)".
+use blaze_util::io::io_exception_message as os_error_text;
 
 /// The `parse` of a [`ParamsFilePreProcessor`]: the params file's argument tokens, or the
 /// message of the `IOException` or `RuntimeException` it threw.

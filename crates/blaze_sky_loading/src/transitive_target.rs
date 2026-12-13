@@ -41,7 +41,7 @@ impl TransitiveTargetKey {
     // Java: com/google/devtools/build/lib/skyframe/TransitiveTargetKey.java:50 TransitiveTargetKey.argument
     // Java: com/google/devtools/build/lib/skyframe/TransitiveTargetKey.java:64 TransitiveTargetKey.hashCode
     // Java: com/google/devtools/build/lib/skyframe/TransitiveTargetKey.java:69 TransitiveTargetKey.equals
-    // PORT: skipped, key interning: TransitiveTargetKey.getSkyKeyInterner
+    // PORT: skipped (rust-idiom): key interning: TransitiveTargetKey.getSkyKeyInterner
     // Java: com/google/devtools/build/lib/skyframe/TransitiveTargetKey.java:35 TransitiveTargetKey.of
     pub fn of(label: Label) -> Self {
         TransitiveTargetKey(label)
@@ -151,7 +151,7 @@ pub enum LoadTargetError {
     NoSuchPackage(NoSuchPackageException),
 }
 
-// PORT: skipped, the private constructor of a static-only class: TargetLoadingUtil.<init>
+// PORT: skipped (rust-idiom): the private constructor of a static-only class: TargetLoadingUtil.<init>
 // Java: com/google/devtools/build/lib/skyframe/TargetLoadingUtil.java:107 TargetLoadingUtil.getContainingDirectory
 fn get_containing_directory(label: &Label) -> PathFragment {
     let pkg = label.get_package_fragment();

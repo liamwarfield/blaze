@@ -22,6 +22,7 @@ use blaze_optdefs::command::remote_analysis_caching_options::{
 };
 use blaze_optdefs::fragment::core_options::CoreOptions;
 use blaze_sky_analysis::flag_set_function::{ConfigFlagDefinitions, FlagSetKey, FlagSetValue};
+use blaze_sky_loading::path_fragment_prefix_trie::PathFragmentPrefixTrie;
 use blaze_sky_loading::project_function::ProjectKey;
 use blaze_skyframe::SkyKey;
 use indexmap::{IndexMap, IndexSet};
@@ -74,16 +75,18 @@ pub fn find_project_files(
         .map(|(_, key)| SkyKey::new(key.clone()))
         .collect();
     let sky_keys: Vec<SkyKey> = sky_keys.into_iter().collect();
-    let eval_result = match skyframe_executor.evaluate(
-        &sky_keys,
-        /* keep_going= */ false,
-        DEFAULT_THREAD_COUNT,
-        event_handler,
-    ) {
-        Ok(result) => result,
-        // Java: evaluateSkyKeys turns an interrupt into an IllegalStateException.
-        Err(_) => panic!("IllegalStateException: java.lang.InterruptedException"),
-    };
+    // evaluateSkyKeys: callUninterruptibly (SkyframeExecutor.java:2266).
+    // Java: com/google/devtools/build/lib/analysis/Project.java:284 Project.findProjectFiles
+    let eval_result = skyframe_executor.call_uninterruptibly(|| {
+        // synchronized (valueLookupLock) (SkyframeExecutor.java:2270)
+        let _lock = skyframe_executor.get_package_manager().value_lookup_lock();
+        skyframe_executor.evaluate(
+            &sky_keys,
+            /* keep_going= */ false,
+            DEFAULT_THREAD_COUNT,
+            event_handler.clone(),
+        )
+    });
     if eval_result.has_error() {
         // ProjectResolutionException(String msg, Throwable cause): getMessage() is msg.
         return Err(ProjectResolutionException(
@@ -215,16 +218,18 @@ pub fn get_project_files(
         .keys()
         .map(|k| SkyKey::new(k.clone()))
         .collect();
-    let eval_result = match skyframe_executor.evaluate(
-        &sky_keys,
-        /* keep_going= */ false,
-        DEFAULT_THREAD_COUNT,
-        event_handler.clone(),
-    ) {
-        Ok(result) => result,
-        // Java: evaluateSkyKeys turns an interrupt into an IllegalStateException.
-        Err(_) => panic!("IllegalStateException: java.lang.InterruptedException"),
-    };
+    // evaluateSkyKeys: callUninterruptibly (SkyframeExecutor.java:2266).
+    // Java: com/google/devtools/build/lib/analysis/Project.java:164 Project.getProjectFiles
+    let eval_result = skyframe_executor.call_uninterruptibly(|| {
+        // synchronized (valueLookupLock) (SkyframeExecutor.java:2270)
+        let _lock = skyframe_executor.get_package_manager().value_lookup_lock();
+        skyframe_executor.evaluate(
+            &sky_keys,
+            /* keep_going= */ false,
+            DEFAULT_THREAD_COUNT,
+            event_handler.clone(),
+        )
+    });
     if eval_result.has_error() {
         let message = eval_result
             .get_first_error()
@@ -390,15 +395,18 @@ pub fn apply_scl_config(
         .iter()
         .map(|k| SkyKey::new(k.clone()))
         .collect();
-    let result = match skyframe_executor.evaluate(
-        &sky_keys,
-        /* keep_going= */ false,
-        DEFAULT_THREAD_COUNT,
-        event_handler.clone(),
-    ) {
-        Ok(result) => result,
-        Err(_) => panic!("IllegalStateException: java.lang.InterruptedException"),
-    };
+    // evaluateSkyKeys: callUninterruptibly (SkyframeExecutor.java:2266).
+    // Java: com/google/devtools/build/lib/analysis/Project.java:350 Project.applySclConfig
+    let result = skyframe_executor.call_uninterruptibly(|| {
+        // synchronized (valueLookupLock) (SkyframeExecutor.java:2270)
+        let _lock = skyframe_executor.get_package_manager().value_lookup_lock();
+        skyframe_executor.evaluate(
+            &sky_keys,
+            /* keep_going= */ false,
+            DEFAULT_THREAD_COUNT,
+            event_handler.clone(),
+        )
+    });
     if result.has_error() {
         let message = result
             .get_first_error()
@@ -466,19 +474,21 @@ pub fn apply_scl_config(
     Ok(value.get_options_from_flagset().clone())
 }
 
-/// `AnalysisPhaseRunner.ProjectEvaluationResult` (without the active directories matcher, which
-/// only remote analysis caching and Skyfocus read).
+/// `AnalysisPhaseRunner.ProjectEvaluationResult`.
 // Java: com/google/devtools/build/lib/buildtool/AnalysisPhaseRunner.java:183 AnalysisPhaseRunner.ProjectEvaluationResult
 // (the builder is `Default` and the fields)
 // Java: com/google/devtools/build/lib/buildtool/AnalysisPhaseRunner.java:194 AnalysisPhaseRunner.ProjectEvaluationResult.builder
 // Java: com/google/devtools/build/lib/buildtool/AnalysisPhaseRunner.java:200 AnalysisPhaseRunner.ProjectEvaluationResult.Builder.buildOptions
 // Java: com/google/devtools/build/lib/buildtool/AnalysisPhaseRunner.java:204 AnalysisPhaseRunner.ProjectEvaluationResult.Builder.projectFile
 // Java: com/google/devtools/build/lib/buildtool/AnalysisPhaseRunner.java:206 AnalysisPhaseRunner.ProjectEvaluationResult.Builder.build
-// PORT: skipped, the matcher only serves remote analysis caching and Skyfocus (see above): AnalysisPhaseRunner.ProjectEvaluationResult.Builder.activeDirectoriesMatcher
+// Java: com/google/devtools/build/lib/buildtool/AnalysisPhaseRunner.java:202 AnalysisPhaseRunner.ProjectEvaluationResult.Builder.activeDirectoriesMatcher
 // PORT: skipped, the private constructor of a static class: AnalysisPhaseRunner.<init>
 #[derive(Clone, Debug, Default)]
 pub struct ProjectEvaluationResult {
     pub build_options: IndexSet<String>,
+    /// `activeDirectoriesMatcher()`: the default project directories of the single project file
+    /// when Skyfocus is enabled (`Optional.empty()` otherwise, and when there is no project file).
+    pub active_directories_matcher: Option<Arc<PathFragmentPrefixTrie>>,
     pub project_file: Option<Label>,
 }
 
@@ -493,9 +503,8 @@ pub enum ProjectEvaluationError {
 
 /// Evaluates project files and sets up `ProjectEvaluationResult`.
 ///
-/// PORT: `SKYFOCUS` is not a feature here (Skyfocus is not ported; its flags fail where they are
-/// read), and remote analysis caching is an option error, so the active directories matcher is never
-/// computed.
+/// Remote analysis caching is an option error here (below), so of the features that use a project
+/// file only `SCL_CONFIG` and `SKYFOCUS` remain.
 // Java: com/google/devtools/build/lib/buildtool/AnalysisPhaseRunner.java:226 AnalysisPhaseRunner.evaluateProjectFile
 pub fn evaluate_project_file(
     remote_analysis_caching_options: Option<&RemoteAnalysisCachingOptions>,
@@ -548,8 +557,46 @@ pub fn evaluate_project_file(
         scl_config_feature = true;
     }
 
-    if !scl_config_feature {
+    // env.getSkyframeExecutor().getSkyfocusState().enabled(): the server's Skyfocus state, which
+    // the executor of this command shares (an executor without one, in tests, has Skyfocus off).
+    let skyfocus_feature = skyframe_executor
+        .incremental_state()
+        .is_some_and(|state| state.skyfocus().state.enabled);
+
+    // featureFlags.isEmpty()
+    if !scl_config_feature && !skyfocus_feature {
         return Ok(ProjectEvaluationResult::default());
+    }
+
+    // featureFlags.contains(SKYFOCUS) && (featureFlags.contains(ANALYSIS_CACHING_UPLOAD) ||
+    // featureFlags.contains(ANALYSIS_CACHING_DOWNLOAD)).
+    // PORT: unreachable in Blaze: every remote analysis caching mode but `off` is the option
+    // error "--experimental_remote_analysis_cache_mode cannot be honoured in Blaze" above, so
+    // neither caching feature is ever set here. Kept in Java's order.
+    // Java: com/google/devtools/build/lib/buildtool/AnalysisPhaseRunner.java:265 AnalysisPhaseRunner.evaluateProjectFile
+    let analysis_caching_upload_feature = false;
+    let analysis_caching_download_feature = false;
+    if skyfocus_feature && (analysis_caching_upload_feature || analysis_caching_download_feature) {
+        let message =
+            "Skyfocus and remote analysis caching are incompatible. Enable one or the other.";
+        let failure_detail = blaze_protos::failure_details::FailureDetail {
+            message: message.to_owned(),
+            category: Some(
+                blaze_protos::failure_details::failure_detail::Category::RemoteAnalysisCaching(
+                    blaze_protos::failure_details::RemoteAnalysisCaching {
+                        code: blaze_protos::failure_details::remote_analysis_caching::Code::IncompatibleOptions
+                            as i32,
+                    },
+                ),
+            ),
+        };
+        return Err(ProjectEvaluationError::LoadingFailed(
+            LoadingFailedException {
+                message: message.to_owned(),
+                exit_code: blaze_query_engine::DetailedExitCode::get_exit_code_for(&failure_detail),
+                failure_detail,
+            },
+        ));
     }
 
     let active_projects =
@@ -568,7 +615,51 @@ pub fn evaluate_project_file(
         };
 
     let mut result = ProjectEvaluationResult::default();
-    if !active_projects.is_empty() {
+    if analysis_caching_upload_feature || skyfocus_feature {
+        // Features that can work with zero or one project file.
+        // Java: com/google/devtools/build/lib/buildtool/AnalysisPhaseRunner.java:291 AnalysisPhaseRunner.evaluateProjectFile
+        if active_projects.project_files_to_target_labels.len() > 1 {
+            let message = format!(
+                "This is a {}. {}",
+                active_projects.build_type(),
+                active_projects.different_projects_details
+            );
+            let failure_detail = blaze_protos::failure_details::FailureDetail {
+                message: message.clone(),
+                category: Some(
+                    blaze_protos::failure_details::failure_detail::Category::RemoteAnalysisCaching(
+                        blaze_protos::failure_details::RemoteAnalysisCaching {
+                            code: blaze_protos::failure_details::remote_analysis_caching::Code::ProjectFileNotFound
+                                as i32,
+                        },
+                    ),
+                ),
+            };
+            return Err(ProjectEvaluationError::LoadingFailed(
+                LoadingFailedException {
+                    message,
+                    exit_code: blaze_query_engine::DetailedExitCode::get_exit_code_for(
+                        &failure_detail,
+                    ),
+                    failure_detail,
+                },
+            ));
+        }
+        let project_matcher = match active_projects.project_files_to_target_labels.keys().next() {
+            None => None,
+            Some(project_file) => Some(Arc::new(
+                crate::build_tool::get_active_directories_matcher(
+                    project_file,
+                    skyframe_executor,
+                    reporter.clone(),
+                )
+                .map_err(ProjectEvaluationError::InvalidConfiguration)?,
+            )),
+        };
+        // resultBuilder.activeDirectoriesMatcher(Optional.ofNullable(projectMatcher))
+        result.active_directories_matcher = project_matcher;
+    }
+    if scl_config_feature && !active_projects.is_empty() {
         // Do not apply canonical configurations if there are no project files.
         let options = apply_scl_config(
             build_options,
@@ -588,4 +679,88 @@ pub fn evaluate_project_file(
             .cloned();
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod active_directories_matcher_test {
+    //! `BuildTool.getActiveDirectoriesMatcher` over a project file (the PROJECT.scl forms of
+    //! ProjectFunctionTest).
+
+    use blaze_cmdline::Label;
+    use blaze_vfs::PathFragment;
+
+    use crate::testing::BuildViewTestCase;
+
+    fn set_up(project: &[&str]) -> BuildViewTestCase {
+        let mut t = BuildViewTestCase::new();
+        t.set_build_language_options(&["--experimental_enable_scl_dialect=true"]);
+        t.scratch.file("test/PROJECT.scl", project);
+        t.scratch.file("test/BUILD", &[]);
+        t
+    }
+
+    fn matcher(
+        t: &mut BuildViewTestCase,
+    ) -> Result<
+        blaze_sky_loading::path_fragment_prefix_trie::PathFragmentPrefixTrie,
+        blaze_build_config::fragment::InvalidConfigurationException,
+    > {
+        let handler = t.event_handler();
+        crate::build_tool::get_active_directories_matcher(
+            &Label::parse_canonical("//test:PROJECT.scl").unwrap(),
+            t.skyframe_executor(),
+            handler,
+        )
+    }
+
+    #[test]
+    fn returns_the_default_project_directories() {
+        let mut t = set_up(&[
+            "project = {",
+            "  \"active_directories\": { 'default': ['a', 'b/c', '-b/c/d'], 'x': ['d'] },",
+            "}",
+        ]);
+        let trie = matcher(&mut t).unwrap();
+        assert!(trie.includes(&PathFragment::create("a")));
+        assert!(trie.includes(&PathFragment::create("b/c")));
+        assert!(!trie.includes(&PathFragment::create("b/c/d")));
+        assert!(!trie.includes(&PathFragment::create("d")));
+    }
+
+    #[test]
+    fn project_error_is_an_invalid_project() {
+        t_error(
+            &[
+                "project = {",
+                "  \"active_directories\": { 'foo': ['a', 'b/c'] },",
+                "}",
+            ],
+            "unexpected error reading project configuration: ErrorInfo{exception=",
+        );
+    }
+
+    #[test]
+    fn trie_error_is_an_invalid_project() {
+        t_error(
+            &[
+                "project = {",
+                "  \"active_directories\": { 'default': ['a', '-a'] },",
+                "}",
+            ],
+            "Active directories configuration error: a has already been explicitly marked as ",
+        );
+    }
+
+    fn t_error(project: &[&str], expected_prefix: &str) {
+        let mut t = set_up(project);
+        t.remove_fail_fast_handler();
+        let e = matcher(&mut t).unwrap_err();
+        assert!(
+            e.get_message().starts_with(expected_prefix),
+            "{:?} does not start with {:?}",
+            e.get_message(),
+            expected_prefix
+        );
+        assert_eq!(e.code, "INVALID_PROJECT");
+    }
 }

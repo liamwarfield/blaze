@@ -920,3 +920,268 @@ pub fn test_buildfiles_function_does_not_work(t: &mut AbstractQueryTest) {
         configurable_query::Code::BuildfilesFunctionNotSupported,
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// The native test transitions of PostAnalysisQueryTest (its nested classes on --foo).
+// ---------------------------------------------------------------------------------------------
+
+use blaze_analysis::config::transitions::{
+    ConfigurationTransition, NativeTestTransitionFactory, NativeTransition,
+};
+use blaze_build_config::build_options::{BuildOptions, BuildOptionsView};
+use blaze_build_config::fragment_options_class::FragmentOptionsClass;
+use blaze_events::EventHandler;
+use blaze_packages::attribute::TransitionFactory;
+use blaze_sky_top::testing::dummy_test_fragment::{DummyTestOptions, dummy_test_options};
+use indexmap::IndexMap;
+
+/// Attribute transition factory on --foo: `new FooPatchAttrTransitionFactory(toOption)`.
+// Java: src/test/java/com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryTest.java:690 PostAnalysisQueryTest.FooPatchAttrTransitionFactory.<init>
+pub(crate) fn foo_patch_attr_transition_factory(to_option: &str) -> TransitionFactory {
+    foo_patch_attr_transition_factory_named(to_option, "FooPatchAttrTransitionFactory")
+}
+
+/// `new FooPatchAttrTransitionFactory(toOption, name)`.
+// Java: src/test/java/com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryTest.java:680 PostAnalysisQueryTest.FooPatchAttrTransitionFactory
+// Java: src/test/java/com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryTest.java:685 PostAnalysisQueryTest.FooPatchAttrTransitionFactory.<init>
+// Java: src/test/java/com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryTest.java:695 PostAnalysisQueryTest.FooPatchAttrTransitionFactory.create
+// Java: src/test/java/com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryTest.java:700 PostAnalysisQueryTest.FooPatchAttrTransitionFactory.transitionType
+pub(crate) fn foo_patch_attr_transition_factory_named(
+    to_option: &str,
+    name: &str,
+) -> TransitionFactory {
+    let to_option = to_option.to_owned();
+    let name = name.to_owned();
+    NativeTestTransitionFactory::attribute(
+        "FooPatchAttrTransitionFactory",
+        /* is_split= */ false,
+        move |_unused| {
+            ConfigurationTransition::Native(Arc::new(FooPatchTransition::new(&to_option, &name)))
+        },
+    )
+}
+
+/// Rule transition factory on --foo: `new FooPatchRuleTransitionFactory(toOption)`.
+// Java: src/test/java/com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryTest.java:716 PostAnalysisQueryTest.FooPatchRuleTransitionFactory.<init>
+pub(crate) fn foo_patch_rule_transition_factory(to_option: &str) -> TransitionFactory {
+    let to_option = to_option.to_owned();
+    // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryTest.java:706 PostAnalysisQueryTest.FooPatchRuleTransitionFactory
+    // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryTest.java:721 PostAnalysisQueryTest.FooPatchRuleTransitionFactory.create
+    // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryTest.java:726 PostAnalysisQueryTest.FooPatchRuleTransitionFactory.transitionType
+    NativeTestTransitionFactory::rule("FooPatchRuleTransitionFactory", move |_unused| {
+        ConfigurationTransition::Native(Arc::new(FooPatchTransition::new(
+            &to_option,
+            "FooPatchRuleTransitionFactory",
+        )))
+    })
+}
+
+/// PatchTransition on --foo. No `equals`: compared by identity (`ConfigurationTransition::Native`).
+// Java: src/test/java/com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryTest.java:732 PostAnalysisQueryTest.FooPatchTransition
+#[derive(Debug)]
+pub(crate) struct FooPatchTransition {
+    to_option: String,
+    name: String,
+}
+
+impl FooPatchTransition {
+    // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryTest.java:736 PostAnalysisQueryTest.FooPatchTransition.<init>
+    pub(crate) fn new(to_option: &str, name: &str) -> FooPatchTransition {
+        FooPatchTransition {
+            to_option: to_option.to_owned(),
+            name: name.to_owned(),
+        }
+    }
+}
+
+impl NativeTransition for FooPatchTransition {
+    // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryTest.java:742 PostAnalysisQueryTest.FooPatchTransition.getName
+    fn get_name(&self) -> String {
+        self.name.clone()
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryTest.java:747 PostAnalysisQueryTest.FooPatchTransition.requiresOptionFragments
+    fn requires_option_fragments(&self) -> Vec<FragmentOptionsClass> {
+        vec![dummy_test_options()]
+    }
+
+    fn is_split(&self) -> bool {
+        false
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryTest.java:752 PostAnalysisQueryTest.FooPatchTransition.patch
+    fn patch(&self, options: &BuildOptionsView, _event_handler: &dyn EventHandler) -> BuildOptions {
+        foo_patched(options, &self.to_option)
+    }
+}
+
+/// `BuildOptionsView result = options.clone(); result.get(DummyTestOptions.class).foo =
+/// toOption; return result.underlying();`
+fn foo_patched(options: &BuildOptionsView, to_option: &str) -> BuildOptions {
+    // result.get(DummyTestOptions.class) checks the fragment is declared. The class handle,
+    // since BuildOptions' typed accessors know only the main-source classes.
+    assert!(
+        options.contains(dummy_test_options()),
+        "NullPointerException: DummyTestOptions"
+    );
+    let mut result = options.underlying().clone();
+    dummy_test_options_mut(&mut result).foo = to_option.to_owned();
+    result
+}
+
+/// `options.get(DummyTestOptions.class)`.
+pub(crate) fn dummy_test_options_of(options: &BuildOptions) -> &DummyTestOptions {
+    options
+        .get_dyn(dummy_test_options())
+        .expect("NullPointerException: DummyTestOptions")
+        .as_any()
+        .downcast_ref::<DummyTestOptions>()
+        .expect("class matches")
+}
+
+fn dummy_test_options_mut(options: &mut BuildOptions) -> &mut DummyTestOptions {
+    options
+        .get_dyn_mut(dummy_test_options())
+        .expect("NullPointerException: DummyTestOptions")
+        .as_any_mut()
+        .downcast_mut::<DummyTestOptions>()
+        .expect("class matches")
+}
+
+/// Split transition factory on --foo: `new FooSplitTransitionFactory(toOption1, toOption2)`.
+// Java: src/test/java/com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryTest.java:760 PostAnalysisQueryTest.FooSplitTransitionFactory
+// Java: src/test/java/com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryTest.java:765 PostAnalysisQueryTest.FooSplitTransitionFactory.<init>
+// Java: src/test/java/com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryTest.java:771 PostAnalysisQueryTest.FooSplitTransitionFactory.create
+// Java: src/test/java/com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryTest.java:796 PostAnalysisQueryTest.FooSplitTransitionFactory.transitionType
+// Java: src/test/java/com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryTest.java:801 PostAnalysisQueryTest.FooSplitTransitionFactory.isSplit
+pub(crate) fn foo_split_transition_factory(
+    to_option1: &str,
+    to_option2: &str,
+) -> TransitionFactory {
+    let to_option1 = to_option1.to_owned();
+    let to_option2 = to_option2.to_owned();
+    NativeTestTransitionFactory::attribute(
+        "FooSplitTransitionFactory",
+        /* is_split= */ true,
+        move |_data| {
+            ConfigurationTransition::Native(Arc::new(FooSplitTransition {
+                to_option1: to_option1.clone(),
+                to_option2: to_option2.clone(),
+            }))
+        },
+    )
+}
+
+/// The anonymous `SplitTransition` of `FooSplitTransitionFactory.create`. No `equals`: compared
+/// by identity.
+// Java: src/test/java/com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryTest.java:772 PostAnalysisQueryTest.FooSplitTransitionFactory.create
+#[derive(Debug)]
+struct FooSplitTransition {
+    to_option1: String,
+    to_option2: String,
+}
+
+impl NativeTransition for FooSplitTransition {
+    // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryTest.java:774 PostAnalysisQueryTest.FooSplitTransitionFactory.create
+    fn get_name(&self) -> String {
+        "FooSplitTransitionFactory".to_owned()
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryTest.java:779 PostAnalysisQueryTest.FooSplitTransitionFactory.create
+    fn requires_option_fragments(&self) -> Vec<FragmentOptionsClass> {
+        vec![dummy_test_options()]
+    }
+
+    fn is_split(&self) -> bool {
+        true
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryTest.java:784 PostAnalysisQueryTest.FooSplitTransitionFactory.create
+    fn split(
+        &self,
+        options: &BuildOptionsView,
+        _event_handler: &dyn EventHandler,
+    ) -> IndexMap<String, BuildOptions> {
+        let mut result = IndexMap::new();
+        result.insert("result1".to_owned(), foo_patched(options, &self.to_option1));
+        result.insert("result2".to_owned(), foo_patched(options, &self.to_option2));
+        result
+    }
+}
+
+/// `MockRule.define(name, (builder, env) -> builder.cfg(new
+/// FooPatchRuleTransitionFactory("SET BY PATCH")).build())`.
+fn rule_with_foo_patch_rule_transition(name: &'static str) -> MockRule {
+    MockRule::new(move || {
+        MockRule::define_custom(
+            name,
+            Arc::new(|builder, _env| {
+                builder.cfg(foo_patch_rule_transition_factory("SET BY PATCH"));
+            }),
+        )
+    })
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryTest.java:807 PostAnalysisQueryTest.testMultipleTopLevelConfigurations
+pub fn test_multiple_top_level_configurations(t: &mut AbstractQueryTest) {
+    let transitioned_rule = rule_with_foo_patch_rule_transition("transitioned_rule");
+    let untransitioned_rule = MockRule::new(|| MockRule::define("untransitioned_rule", vec![]));
+    let builder = t.set_rule_class_providers(vec![transitioned_rule, untransitioned_rule]);
+    t.helper.use_rule_class_provider(builder.build());
+
+    t.write_file(
+        "test/BUILD",
+        &[r#"transitioned_rule(name = "transitioned_rule")
+
+untransitioned_rule(name = "untransitioned_rule")
+"#],
+    );
+
+    let result = t.eval_result("//test:transitioned_rule+//test:untransitioned_rule");
+
+    assert_eq!(result.labels.len(), 2, "{:?}", result.labels);
+
+    let first = t
+        .get_configuration(&result, 0)
+        .map(|c| c.checksum().to_owned());
+    let second = t
+        .get_configuration(&result, 1)
+        .map(|c| c.checksum().to_owned());
+    assert_ne!(first, second);
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryTest.java:841 PostAnalysisQueryTest.testMultipleTopLevelConfigurations_multipleConfigsPrefersTopLevel
+pub fn test_multiple_top_level_configurations_multiple_configs_prefers_top_level(
+    t: &mut AbstractQueryTest,
+) {
+    let rule_with_transition_and_dep = MockRule::new(|| {
+        MockRule::define_custom(
+            "rule_with_transition_and_dep",
+            Arc::new(|builder, _env| {
+                builder
+                    .cfg(foo_patch_rule_transition_factory("SET BY PATCH"))
+                    .add_attribute(any_file_dep().build());
+            }),
+        )
+    });
+    let simple_rule = MockRule::new(|| MockRule::define("simple_rule", vec![]));
+    let builder = t.set_rule_class_providers(vec![rule_with_transition_and_dep, simple_rule]);
+    t.helper.use_rule_class_provider(builder.build());
+
+    t.write_file(
+        "test/BUILD",
+        &[r#"rule_with_transition_and_dep(
+    name = "top-level",
+    dep = ":dep",
+)
+
+simple_rule(name = "dep")
+"#],
+    );
+
+    t.helper.set_universe_scope("//test:*");
+
+    // `//test:dep` has two configurations.
+    let result = t.eval_result("//test:dep");
+    assert_eq!(result.labels.len(), 2, "{:?}", result.labels);
+}

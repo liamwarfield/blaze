@@ -125,8 +125,8 @@ impl EventHandler for PrintingEventHandler {
             // Note: we can't print to System.out or System.err here, because those will normally
             // be set to streams which translate I/O to STDOUT and STDERR events, which would
             // result in infinite recursion.
-            // PORT: Java prints IOException.getMessage(); io::Error's text differs.
-            out_err.print_err_ln(&e.to_string());
+            // IOException.getMessage() (PrintingEventHandler.java:116).
+            out_err.print_err_ln(&blaze_util::io::io_exception_message(&e));
         }
         self.handle_follow_up_events(event);
     }

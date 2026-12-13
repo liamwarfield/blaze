@@ -2,6 +2,7 @@
 """Materialises the repositories that Bazel's analysis test mocks copy from their runfiles.
 
 Usage: scripts/test-deps/prepare [help] [--dest DIR] [--force]
+       scripts/test-deps/prepare resources [--dest DIR]
 
 Bazel's analysis tests (BuildViewTestCase with BazelAnalysisMock) copy the real rules_cc,
 rules_java, rules_python, bazel_skylib, platforms and protobuf sources from the test's runfiles
@@ -24,6 +25,9 @@ This script:
   5. writes DEST/manifest.json: per repository its version, the archive URLs, the archive's
      sha256 (hex, from the registry's integrity) and the patches applied, and the sha256 of each
      resource file, so a test run can be tied to its inputs.
+
+`resources` does step 4 alone on an existing DEST: it re-copies the resource files and
+rewrites only the manifest's "resources" entries (no oracle run, nothing fetched).
 
 The heavy oracle run goes through systemd-run with a memory cap, as AGENTS.md requires.
 """
@@ -66,6 +70,7 @@ RESOURCES = [
     "tools/python/toolchain.bzl",
     "tools/python/utils.bzl",
     "tools/python/python_bootstrap_template.txt",
+    "src/test/java/com/google/devtools/build/lib/packages/util/real/linux/BUILD",
 ]
 
 # Overrides of the pinned MODULE.bazel that apply to these modules (patches relative to the
@@ -115,10 +120,43 @@ def integrity_to_sha256(integrity):
     return base64.b64decode(b64).hex()
 
 
+def copy_resources(dest, manifest):
+    """Step 4: copies RESOURCES to DEST/bazel-resources/ and records their sha256."""
+    resources = dest / "bazel-resources"
+    if resources.exists():
+        shutil.rmtree(resources)
+    manifest["resources"] = {}
+    for r in RESOURCES:
+        target = resources / r
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(BAZEL_SRC / r, target)
+        manifest["resources"][r] = hashlib.sha256(target.read_bytes()).hexdigest()
+
+
+def resources_only(argv):
+    """`resources [--dest DIR]`: step 4 alone, on the existing manifest."""
+    dest = Path(os.environ.get("BLAZE_TEST_DEPS", DEFAULT_DEST))
+    if argv[:1] == ["--dest"] and len(argv) == 2:
+        dest = Path(argv[1]).expanduser()
+    elif argv:
+        usage()
+        return 2
+    manifest_path = dest / "manifest.json"
+    if not manifest_path.is_file():
+        sys.exit(f"prepare: {manifest_path} does not exist; run prepare without `resources` first")
+    manifest = json.loads(manifest_path.read_text())
+    copy_resources(dest, manifest)
+    manifest_path.write_text(json.dumps(manifest, indent=1, sort_keys=True) + "\n")
+    print(f"prepare: rewrote the resources of {manifest_path}")
+    return 0
+
+
 def main(argv):
     if argv and argv[0] in ("help", "-h", "--help"):
         usage()
         return 0
+    if argv and argv[0] == "resources":
+        return resources_only(argv[1:])
     dest = Path(os.environ.get("BLAZE_TEST_DEPS", DEFAULT_DEST))
     force = False
     i = 0
@@ -195,15 +233,7 @@ def main(argv):
             "patches": patch_list,
             "show_repo": show,
         }
-    resources = dest / "bazel-resources"
-    if resources.exists():
-        shutil.rmtree(resources)
-    manifest["resources"] = {}
-    for r in RESOURCES:
-        target = resources / r
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(BAZEL_SRC / r, target)
-        manifest["resources"][r] = hashlib.sha256(target.read_bytes()).hexdigest()
+    copy_resources(dest, manifest)
     (dest / "manifest.json").write_text(json.dumps(manifest, indent=1, sort_keys=True) + "\n")
     print(f"prepare: wrote {dest}/manifest.json")
     return 0

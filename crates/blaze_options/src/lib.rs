@@ -11,28 +11,28 @@
 #![allow(clippy::mutable_key_type)]
 
 // Java classes with no Rust counterpart (each method on its own line, see docs/coverage):
-// PORT: skipped, an annotation attribute; the options! macro attribute of the same name carries it: Option.name
-// PORT: skipped, an annotation attribute; the options! macro attribute of the same name carries it: Option.abbrev
-// PORT: skipped, an annotation attribute; the options! macro attribute of the same name carries it: Option.help
-// PORT: skipped, an annotation attribute; the options! macro attribute of the same name carries it: Option.valueHelp
-// PORT: skipped, an annotation attribute; the options! macro attribute of the same name carries it: Option.defaultValue
-// PORT: skipped, an annotation attribute; the options! macro attribute of the same name carries it: Option.category
-// PORT: skipped, an annotation attribute; the options! macro attribute of the same name carries it: Option.documentationCategory
-// PORT: skipped, an annotation attribute; the options! macro attribute of the same name carries it: Option.effectTags
-// PORT: skipped, an annotation attribute; the options! macro attribute of the same name carries it: Option.metadataTags
-// PORT: skipped, an annotation attribute; the options! macro attribute of the same name carries it: Option.converter
-// PORT: skipped, an annotation attribute; the options! macro attribute of the same name carries it: Option.allowMultiple
-// PORT: skipped, an annotation attribute; the options! macro attribute of the same name carries it: Option.expansion
-// PORT: skipped, an annotation attribute; the options! macro attribute of the same name carries it: Option.implicitRequirements
-// PORT: skipped, an annotation attribute; the options! macro attribute of the same name carries it: Option.deprecationWarning
-// PORT: skipped, an annotation attribute; the options! macro attribute of the same name carries it: Option.oldName
-// PORT: skipped, an annotation attribute; the options! macro attribute of the same name carries it: Option.oldNameWarning
-// PORT: skipped, JVM reflection on converter type parameters (the options! macro types each field): GenericTypeHelper.getRawType
-// PORT: skipped, JVM reflection on converter type parameters (the options! macro types each field): GenericTypeHelper.matchTypeVariable
-// PORT: skipped, JVM reflection on converter type parameters (the options! macro types each field): GenericTypeHelper.getActualReturnType
-// PORT: skipped, JVM reflection on converter type parameters (the options! macro types each field): GenericTypeHelper.isAssignableFrom
-// PORT: skipped, the opaque holder of OptionsData for other packages (Rust shares OptionsData itself): OpaqueOptionsData.<init>
-// PORT: skipped, the exception's constructor (its class name is exception::DUPLICATE_OPTION_DECLARATION_EXCEPTION): DuplicateOptionDeclarationException.<init>
+// PORT: skipped (rust-idiom): an annotation attribute; the options! macro attribute of the same name carries it: Option.name
+// PORT: skipped (rust-idiom): an annotation attribute; the options! macro attribute of the same name carries it: Option.abbrev
+// PORT: skipped (rust-idiom): an annotation attribute; the options! macro attribute of the same name carries it: Option.help
+// PORT: skipped (rust-idiom): an annotation attribute; the options! macro attribute of the same name carries it: Option.valueHelp
+// PORT: skipped (rust-idiom): an annotation attribute; the options! macro attribute of the same name carries it: Option.defaultValue
+// PORT: skipped (rust-idiom): an annotation attribute; the options! macro attribute of the same name carries it: Option.category
+// PORT: skipped (rust-idiom): an annotation attribute; the options! macro attribute of the same name carries it: Option.documentationCategory
+// PORT: skipped (rust-idiom): an annotation attribute; the options! macro attribute of the same name carries it: Option.effectTags
+// PORT: skipped (rust-idiom): an annotation attribute; the options! macro attribute of the same name carries it: Option.metadataTags
+// PORT: skipped (rust-idiom): an annotation attribute; the options! macro attribute of the same name carries it: Option.converter
+// PORT: skipped (rust-idiom): an annotation attribute; the options! macro attribute of the same name carries it: Option.allowMultiple
+// PORT: skipped (rust-idiom): an annotation attribute; the options! macro attribute of the same name carries it: Option.expansion
+// PORT: skipped (rust-idiom): an annotation attribute; the options! macro attribute of the same name carries it: Option.implicitRequirements
+// PORT: skipped (rust-idiom): an annotation attribute; the options! macro attribute of the same name carries it: Option.deprecationWarning
+// PORT: skipped (rust-idiom): an annotation attribute; the options! macro attribute of the same name carries it: Option.oldName
+// PORT: skipped (rust-idiom): an annotation attribute; the options! macro attribute of the same name carries it: Option.oldNameWarning
+// PORT: skipped (rust-idiom): JVM reflection on converter type parameters (the options! macro types each field): GenericTypeHelper.getRawType
+// PORT: skipped (rust-idiom): JVM reflection on converter type parameters (the options! macro types each field): GenericTypeHelper.matchTypeVariable
+// PORT: skipped (rust-idiom): JVM reflection on converter type parameters (the options! macro types each field): GenericTypeHelper.getActualReturnType
+// PORT: skipped (rust-idiom): JVM reflection on converter type parameters (the options! macro types each field): GenericTypeHelper.isAssignableFrom
+// PORT: skipped (rust-idiom): the opaque holder of OptionsData for other packages (Rust shares OptionsData itself): OpaqueOptionsData.<init>
+// PORT: skipped (rust-idiom): the exception's constructor (its class name is exception::DUPLICATE_OPTION_DECLARATION_EXCEPTION): DuplicateOptionDeclarationException.<init>
 
 #[macro_use]
 mod macros;

@@ -59,6 +59,26 @@ const N5_T_ENVF_OWN_ORDER: &str =
 /// `//:d` (Envd, the default environment) with `--action_env=A=1`, series E step 1 (step e1).
 const N5_D_ENVD: &str = "64dd8c2e30b03ac16526f9ac989a9d3e1d4c444682a827ffa6be63aa7e79137f";
 
+/// Review N-7 (`n7.bzl`), from the oracle (~/.cache/blaze/work/debugger-fix/n7/run.sh,
+/// out/oracle.txt, steps k1, k2, f): step k1's rule environments, `//:t` (Envf,
+/// `{PATH, C, A}`) and `//:t2` (Envf, `{B, A}`).
+const N7_T_ENVF: &str = "baec6ea4b26488111cdb773e338ebe7a713045d2c9f0928f27eaa21126ccccfc";
+const N7_T2_ENVF: &str = "7381d47590357622fe149fe1f96f0b8e48f9e3a28d7887fe8bdd097bec3b26f4";
+/// Step k2 (same server): `//:p_test`'s Envp (both maps in the rule environments' order).
+const N7_K2_P_ENVP: &str = "82dee99c3bfe8e05e97c8526b9410e2b04237e28f103ccdb8da15d420af2401f";
+/// Step k2: `//:p_test`'s TestRunner (the configuration's environments in the
+/// rule environments' order, TestRunnerAction.java:542-543).
+const N7_K2_P_TESTRUNNER: &str = "182da9f34bb148a6901e5630b161d183d0314ac91628ac7488b95ee9db82b258";
+/// Step f (fresh server): `//:p_test`'s Envp and TestRunner (the flags' order).
+const N7_F_P_ENVP: &str = "84af5b352b501a3014dd94210a81888c15c3803c632895ce937353968594bed8";
+const N7_F_P_TESTRUNNER: &str = "fa636f8a714acaaf25084b2e1bc90385309a1265697ddd6c04ea86aaf9f97b5b";
+/// `ctx.configuration.default_shell_env` and `test_env` as `//:p_test` prints them (and puts
+/// them into Envp's arguments): step k2 (the rule environments' order), step f (the flags').
+const N7_K2_SHELL: [&str; 3] = ["PATH=/bin:/usr/bin:/usr/local/bin", "C=3", "A=1"];
+const N7_K2_TEST: [&str; 2] = ["B=2", "A=1"];
+const N7_F_SHELL: [&str; 3] = ["A=1", "C=3", "PATH=/bin:/usr/bin:/usr/local/bin"];
+const N7_F_TEST: [&str; 2] = ["A=1", "B=2"];
+
 /// The probe's rule file with the environment line `env` (`defs.bzl`, or `keep.bzl` with the
 /// rule named `keep_envs`).
 fn rules(env: &str, envs_rule: &str) -> Vec<String> {
@@ -155,6 +175,11 @@ fn aquery_keys(
     t: &mut BuildIntegrationTestCase,
     extra: &[&str],
 ) -> BTreeMap<(String, String), String> {
+    parse_keys(&aquery_out(t, extra, "//:all"))
+}
+
+/// The output of `aquery --output=text [extra...] <expr>`.
+fn aquery_out(t: &mut BuildIntegrationTestCase, extra: &[&str], expr: &str) -> String {
     // The fixture's options are build options; a command dispatched with its own arguments gets
     // the shared repository cache and the terminal options only (as in
     // action_conflict_across_commands_test).
@@ -170,10 +195,14 @@ fn aquery_keys(
         "--output=text",
     ];
     args.extend_from_slice(extra);
-    args.push("//:all");
+    args.push(expr);
     let result = t.dispatch(&args).clone();
     assert!(result.is_success(), "{:?}", result.get_failure_detail());
-    let out = t.out_err().out_as_latin1();
+    t.out_err().out_as_latin1()
+}
+
+/// Each action's `(target, mnemonic)` and `ActionKey` in an `aquery --output=text` output.
+fn parse_keys(out: &str) -> BTreeMap<(String, String), String> {
     let mut keys = BTreeMap::new();
     let (mut mnemonic, mut target) = (String::new(), String::new());
     for line in out.lines() {
@@ -187,6 +216,99 @@ fn aquery_keys(
         }
     }
     keys
+}
+
+/// Review N-7's rule file (`n7.bzl`, the probe's `defs.bzl`): `envs` (Envf) with an `env` equal
+/// to the configuration's environment in another order (`kind = "action"`: `{PATH, C, A}`
+/// against `default_shell_env`; otherwise `{B, A}` against `test_env`); `p_test` prints
+/// `ctx.configuration.default_shell_env` and `test_env` and puts their items into Envp's
+/// arguments; `u_test`'s deps go through a transition setting `action_env = ["A=1", "C=3"]`
+/// and `test_env = ["B=2", "A=1"]` (test rules: the test options are trimmed from others).
+fn write_n7(t: &BuildIntegrationTestCase, with_tests: bool) {
+    t.write(
+        "n7.bzl",
+        &[
+            "def _envs_impl(ctx):",
+            r#"    o = ctx.actions.declare_file(ctx.label.name + ".out")"#,
+            r#"    env = {"PATH": "/bin:/usr/bin:/usr/local/bin", "C": "3", "A": "1"} if ctx.attr.kind == "action" else {"B": "2", "A": "1"}"#,
+            r#"    ctx.actions.run_shell(outputs = [o], command = "env > $1", arguments = [o.path], env = env, mnemonic = "Envf")"#,
+            "    return [DefaultInfo(files = depset([o]))]",
+            "",
+            r#"envs = rule(implementation = _envs_impl, attrs = {"kind": attr.string()})"#,
+            "",
+            "def _tr_impl(settings, attr):",
+            "    return {",
+            r#"        "//command_line_option:action_env": ["A=1", "C=3"],"#,
+            r#"        "//command_line_option:test_env": ["B=2", "A=1"],"#,
+            "    }",
+            "",
+            "tr = transition(",
+            "    implementation = _tr_impl,",
+            "    inputs = [],",
+            r#"    outputs = ["//command_line_option:action_env", "//command_line_option:test_env"],"#,
+            ")",
+            "",
+            "def _exe(ctx):",
+            r#"    x = ctx.actions.declare_file(ctx.label.name + ".sh")"#,
+            r##"    ctx.actions.write(x, "#!/bin/sh\nexit 0\n", is_executable = True)"##,
+            "    return x",
+            "",
+            "def _p_impl(ctx):",
+            "    shell = ctx.configuration.default_shell_env",
+            "    test = ctx.configuration.test_env",
+            r#"    print("default_shell_env", shell)"#,
+            r#"    print("test_env", test)"#,
+            r#"    o = ctx.actions.declare_file(ctx.label.name + ".out")"#,
+            "    ctx.actions.run_shell(",
+            "        outputs = [o],",
+            r#"        command = "env > $1","#,
+            r#"        arguments = [o.path] + ["%s=%s" % (k, v) for k, v in shell.items()] + ["%s=%s" % (k, v) for k, v in test.items()],"#,
+            "        use_default_shell_env = True,",
+            r#"        mnemonic = "Envp","#,
+            "    )",
+            "    return [DefaultInfo(files = depset([o]), executable = _exe(ctx))]",
+            "",
+            "p_test = rule(implementation = _p_impl, test = True)",
+            "",
+            "def _u_impl(ctx):",
+            "    return [DefaultInfo(files = depset(transitive = [d[DefaultInfo].files for d in ctx.attr.deps]), executable = _exe(ctx))]",
+            "",
+            r#"u_test = rule(implementation = _u_impl, test = True, attrs = {"deps": attr.label_list(cfg = tr)})"#,
+        ],
+    );
+    let mut build = vec![
+        r#"load(":n7.bzl", "envs", "p_test", "u_test")"#,
+        r#"envs(name = "t", kind = "action")"#,
+        r#"envs(name = "t2", kind = "test")"#,
+    ];
+    if with_tests {
+        build.push(r#"p_test(name = "p_test")"#);
+        build.push(r#"u_test(name = "u_test", deps = [":p_test"])"#);
+    }
+    t.write("BUILD.bazel", &build);
+}
+
+/// The items `//:p_test`'s Envp puts after its output path (`default_shell_env`'s, then
+/// `test_env`'s), from its `Command Line` in an `aquery --output=text` output.
+fn envp_arguments(out: &str) -> Vec<String> {
+    let mut lines = out.lines().skip_while(|l| l.trim() != "Mnemonic: Envp");
+    let mut args = Vec::new();
+    let mut after_output = false;
+    for line in lines.by_ref() {
+        let line = line.trim();
+        if line.ends_with("/p_test.out \\") {
+            after_output = true;
+            continue;
+        }
+        if after_output {
+            let arg = line.trim_end_matches(" \\").trim_end_matches(')');
+            args.push(arg.trim_matches('\'').to_owned());
+            if line.ends_with(')') {
+                break;
+            }
+        }
+    }
+    args
 }
 
 fn expected(entries: &[(&str, &str, &str)]) -> BTreeMap<(String, String), String> {
@@ -229,6 +351,22 @@ fn expected(entries: &[(&str, &str, &str)]) -> BTreeMap<(String, String), String
 /// environment in another order, on a fresh server (D) and after a collection while the
 /// configuration lives but no action holds its environment (E); keys from the oracle
 /// (`~/.cache/blaze/work/debugger-fix/n5/run.sh`, out/oracle.keys).
+///
+/// Series K (review N-7): the Starlark readers of a configuration's environments
+/// (`ctx.configuration.default_shell_env`, BuildConfigurationValue.java:556; `test_env`,
+/// :710-711) return the interned instance's map, so after equal rule environments in another
+/// order were interned (step k1) a configuration made later on the same server (step k2) shows
+/// their order; series F, a fresh server, the flags' order. From the oracle
+/// (`~/.cache/blaze/work/debugger-fix/n7/run.sh`, out/oracle.txt).
+/// The order of the inherited set (`TestRunnerAction`'s `requiredClientEnvVariables`,
+/// test_runner_action.rs) is not visible: `TestRunnerAction.computeKey` adds no inherited set
+/// ("The 'requiredClientEnvVariables' are handled by Skyframe", TestRunnerAction.java:544), the
+/// action cache digests the client environment with `combineUnordered`
+/// (`ActionCache.computeMapDigest`, ActionCache.java:419-427), and
+/// `ActionExecutionFunction` copies the variables into an `ImmutableSet` for its Skyframe keys
+/// (ActionExecutionFunction.java:221-233). The fixed environments' order is visible, in the
+/// TestRunner key (`getActionEnvironment().addTo`, `getTestActionEnvironment().addTo`,
+/// TestRunnerAction.java:542-543).
 #[test]
 fn order_only_edit_keeps_the_old_order_until_a_collection() {
     let v1 = expected(&[
@@ -407,5 +545,67 @@ fn order_only_edit_keeps_the_old_order_until_a_collection() {
         aquery_keys(&mut t, &["--action_env=A=1"]),
         expected(&[("//:t", "Envf", N5_T_ENVF_CONFIG_ORDER)]),
         "series E step 4 (after the collection: the configuration's order)"
+    );
+
+    // Series K (review N-7). Before the repair (blaze-2a0b980, the probe's out/blaze.txt): step
+    // k2 printed both maps sorted, `{A, C, PATH}` and `{A, B}` (the configuration value's sorted
+    // copy), and Envp's key was d850ed5d…; on the tree with get_test_env already reading the
+    // interned instance, the default_shell_env half failed here (n7/before/swap.log).
+    let mut t = fresh_server(t);
+    write_n7(&t, false);
+    let k1 = parse_keys(&aquery_out(&mut t, &[], "//:t + //:t2"));
+    assert_eq!(
+        k1,
+        expected(&[("//:t", "Envf", N7_T_ENVF), ("//:t2", "Envf", N7_T2_ENVF)]),
+        "series K step k1 (the rule environments)"
+    );
+    write_n7(&t, true);
+    let k2 = aquery_out(&mut t, &[], "deps(//:u_test)");
+    let args = envp_arguments(&k2);
+    assert_eq!(
+        args.get(..3),
+        Some(&N7_K2_SHELL.map(str::to_owned)[..]),
+        "series K step k2: default_shell_env in //:t's order ({args:?})"
+    );
+    assert_eq!(
+        args.get(3..),
+        Some(&N7_K2_TEST.map(str::to_owned)[..]),
+        "series K step k2: test_env in //:t2's order ({args:?})"
+    );
+    let keys = parse_keys(&k2);
+    assert_eq!(
+        (
+            keys.get(&("//:p_test".to_owned(), "Envp".to_owned())),
+            keys.get(&("//:p_test".to_owned(), "TestRunner".to_owned()))
+        ),
+        (
+            Some(&N7_K2_P_ENVP.to_owned()),
+            Some(&N7_K2_P_TESTRUNNER.to_owned())
+        ),
+        "series K step k2: //:p_test Envp and TestRunner"
+    );
+    let mut t = fresh_server(t);
+    write_n7(&t, true);
+    let f = aquery_out(&mut t, &[], "deps(//:u_test)");
+    let args = envp_arguments(&f);
+    assert_eq!(
+        (args.get(..3), args.get(3..)),
+        (
+            Some(&N7_F_SHELL.map(str::to_owned)[..]),
+            Some(&N7_F_TEST.map(str::to_owned)[..])
+        ),
+        "series F: the flags' order ({args:?})"
+    );
+    let keys = parse_keys(&f);
+    assert_eq!(
+        (
+            keys.get(&("//:p_test".to_owned(), "Envp".to_owned())),
+            keys.get(&("//:p_test".to_owned(), "TestRunner".to_owned()))
+        ),
+        (
+            Some(&N7_F_P_ENVP.to_owned()),
+            Some(&N7_F_P_TESTRUNNER.to_owned())
+        ),
+        "series F: //:p_test Envp and TestRunner"
     );
 }

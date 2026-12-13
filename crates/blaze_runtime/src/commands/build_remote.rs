@@ -16,6 +16,7 @@ use std::sync::Arc;
 
 use blaze_actions::Artifact;
 use blaze_analysis::configured_target::ConfiguredTarget;
+use blaze_analysis::configuredtargets::extra_action_artifacts_provider::ExtraActionArtifactsProvider;
 use blaze_analysis::providers::file_provider::FilesToRunProvider;
 use blaze_analysis::providers::output_group_info::HIDDEN_TOP_LEVEL;
 use blaze_analysis::test::test_provider::{TestOutput, TestProvider};
@@ -34,7 +35,6 @@ use blaze_exec::exec::executor_setup::RemoteModuleContributions;
 use blaze_exec::exec::spawn_strategy_registry::AbruptExitException;
 use blaze_optdefs::command::build_language_options::BuildLanguageOptions;
 use blaze_optdefs::command::build_request_options::BuildRequestOptions;
-use blaze_optdefs::command::common_command_options::CommonCommandOptions;
 use blaze_optdefs::command::execution_options::ExecutionOptions;
 use blaze_optdefs::misc::auth_and_tls_options::AuthAndTLSOptions;
 use blaze_optdefs::misc::remote_options::RemoteOptions;
@@ -163,7 +163,7 @@ pub(crate) fn before_command(
                 .get_blaze_workspace()
                 .persistent_action_cache()
                 .is_loaded(),
-            build_request_id: build_request_id(options),
+            build_request_id: env.get_build_request_id().to_owned(),
             command_id: env.get_command_id().to_owned(),
             combined_cache: combined_cache.clone(),
             remote_cache_ttl: options
@@ -276,7 +276,7 @@ fn set_up_module(
 
     let exec_root = env.get_exec_root();
     let directories = env.get_directories();
-    let build_request_id = build_request_id(options);
+    let build_request_id = env.get_build_request_id().to_owned();
     let build_request_id_for_repo_helpers = build_request_id.clone();
     let accept_cached = remote_options.remote_accept_cached;
     let upload_local_results = remote_options.remote_upload_local_results;
@@ -482,73 +482,6 @@ pub(crate) fn reset_repo_helpers_and_overlay_fs(env: &CommandEnvironment) {
     if let Some(remote_fs) = remote_external_overlay_file_system(env) {
         remote_fs.after_command();
     }
-}
-
-/// `CommandEnvironment.buildRequestId`: `--build_request_id`, else the dispatcher's
-/// `buildRequestIdOverride` (the id of the first attempt, when this is an attempt retried after
-/// a remote cache eviction), else a random UUID. The id is recorded for the dispatcher's retry
-/// (`RemoteCacheTransientErrorException.getBuildRequestId`).
-///
-/// PORT: Blaze's `CommandEnvironment` does not hold the build request id (its only reader is
-/// the remote module), so it is computed here and the override travels through
-/// [`BUILD_REQUEST_ID_OVERRIDE`] / [`LAST_BUILD_REQUEST_ID`] instead of `initCommand`'s
-/// parameter.
-// Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:226 CommandEnvironment.<init>
-fn build_request_id(options: &OptionsParsingResult) -> String {
-    build_request_id_for(
-        options
-            .get_options::<CommonCommandOptions>()
-            .and_then(|o| o.build_request_id.clone()),
-    )
-}
-
-/// `env.getBuildRequestId()`: the build request id of this attempt of the command, shared by
-/// the modules that read it (the Build Event Service module and the remote module).
-pub(crate) fn command_build_request_id(options: &OptionsParsingResult) -> String {
-    build_request_id(options)
-}
-
-/// [`build_request_id`] given `--build_request_id`.
-///
-/// PORT: Java computes `env.getBuildRequestId()` once, when the command's environment is
-/// created; here the first module that asks computes it and the later ones get the same value
-/// (cleared at the start of each command by [`reset_build_request_id_override`]).
-fn build_request_id_for(explicit: Option<String>) -> String {
-    if explicit.is_none()
-        && let Some(last) = LAST_BUILD_REQUEST_ID.lock().clone()
-    {
-        return last;
-    }
-    let build_request_id = explicit
-        .or_else(|| BUILD_REQUEST_ID_OVERRIDE.lock().clone())
-        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    *LAST_BUILD_REQUEST_ID.lock() = Some(build_request_id.clone());
-    build_request_id
-}
-
-/// `BlazeCommandDispatcher.exec`'s `buildRequestIdOverride`: `None` for the first attempt, then
-/// the build request id of the attempt that failed with a remote cache eviction ("Use a fixed
-/// build request ID across cache eviction retries to tie together the individual invocations,
-/// which all have different invocation IDs").
-// Java: com/google/devtools/build/lib/runtime/BlazeCommandDispatcher.java:162 BlazeCommandDispatcher.exec
-static BUILD_REQUEST_ID_OVERRIDE: Mutex<Option<String>> = Mutex::new(None);
-
-/// The build request id of the last attempt that set the remote module up (`env.getBuildRequestId()`
-/// of `new RemoteCacheTransientErrorException(env.getBuildRequestId(), env.getCommandId())`).
-static LAST_BUILD_REQUEST_ID: Mutex<Option<String>> = Mutex::new(None);
-
-/// `buildRequestIdOverride = null` at the start of `BlazeCommandDispatcher.exec`.
-// Java: com/google/devtools/build/lib/runtime/BlazeCommandDispatcher.java:162 BlazeCommandDispatcher.exec
-pub(crate) fn reset_build_request_id_override() {
-    *BUILD_REQUEST_ID_OVERRIDE.lock() = None;
-    *LAST_BUILD_REQUEST_ID.lock() = None;
-}
-
-/// `catch (RemoteCacheTransientErrorException e) { buildRequestIdOverride = e.getBuildRequestId(); }`.
-// Java: com/google/devtools/build/lib/runtime/BlazeCommandDispatcher.java:162 BlazeCommandDispatcher.exec
-pub(crate) fn retry_with_build_request_id_of_last_attempt() {
-    let last = LAST_BUILD_REQUEST_ID.lock().clone();
-    *BUILD_REQUEST_ID_OVERRIDE.lock() = last;
 }
 
 /// `RemoteModule.afterCommand` for a command that has `RemoteOptions` but enables nothing
@@ -1347,11 +1280,12 @@ impl TopLevelTarget for ConfiguredTargetView<'_> {
         })
     }
 
+    // Java: com/google/devtools/build/lib/remote/RemoteOutputChecker.java:215 RemoteOutputChecker.addExtraActionArtifacts
     fn get_extra_action_artifacts(&self) -> Option<Vec<ActionInputRef>> {
-        // PORT: ExtraActionArtifactsProvider is not ported; its artifacts come from action
-        // listeners (`--experimental_action_listener`), which Blaze does not run, so the
-        // provider would be empty.
-        None
+        let provider = self.target.get_provider::<ExtraActionArtifactsProvider>()?;
+        Some(inputs_of(
+            provider.get_extra_action_artifacts().to_list().iter(),
+        ))
     }
 }
 
@@ -1403,9 +1337,13 @@ impl TopLevelTarget for ConfiguredAspectView<'_> {
         })
     }
 
+    // Java: com/google/devtools/build/lib/remote/RemoteOutputChecker.java:215 RemoteOutputChecker.addExtraActionArtifacts
     fn get_extra_action_artifacts(&self) -> Option<Vec<ActionInputRef>> {
-        // PORT: as for a configured target (ExtraActionArtifactsProvider is not ported).
-        None
+        let providers = self.aspect.get_providers();
+        let provider = providers.get_provider::<ExtraActionArtifactsProvider>()?;
+        Some(inputs_of(
+            provider.get_extra_action_artifacts().to_list().iter(),
+        ))
     }
 }
 
@@ -1437,31 +1375,6 @@ impl TargetUnderTest for TestTargetView<'_> {
                 .get_coverage_artifacts()
                 .iter(),
         )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Review 2026-11-19 R6: an attempt retried after a remote cache eviction keeps the build
-    /// request id of the attempt it retries; `--build_request_id` wins; a new command starts
-    /// without the override.
-    // Java: com/google/devtools/build/lib/runtime/BlazeCommandDispatcher.java:162 BlazeCommandDispatcher.exec
-    #[test]
-    fn retried_attempt_keeps_the_build_request_id() {
-        reset_build_request_id_override();
-        let first = build_request_id_for(None);
-        retry_with_build_request_id_of_last_attempt();
-        assert_eq!(build_request_id_for(None), first);
-        retry_with_build_request_id_of_last_attempt();
-        assert_eq!(build_request_id_for(None), first);
-        assert_eq!(
-            build_request_id_for(Some("explicit".to_string())),
-            "explicit"
-        );
-        reset_build_request_id_override();
-        assert_ne!(build_request_id_for(None), first);
     }
 }
 

@@ -636,6 +636,22 @@ pub trait BuildEventHooks {
     // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:343 BuildTool.buildTargets
     fn project_evaluated(&self, _project_flags_applied: bool) {}
 
+    /// The project file's active directories (`ProjectEvaluationResult.activeDirectoriesMatcher`),
+    /// for Skyfocus at the end of a successful build.
+    // PORT: no Java counterpart (Blaze calls run_skyfocus from the command, blaze_runtime
+    // commands/build.rs, because three of its inputs are the command's: the build result's actual
+    // targets (RuntimeExecutionPhase.build_result, set at build.rs:1615, :3083, :3276), the
+    // persistent action cache (env.get_blaze_workspace(), build.rs:1125) and the output stream
+    // (env.get_reporter_out_err(), build.rs:1138); Java passes the matcher to runSkyfocus in
+    // BuildTool.buildTargets, BuildTool.java:425).
+    fn active_directories_matcher(
+        &self,
+        _active_directories_matcher: Option<
+            Arc<blaze_sky_loading::path_fragment_prefix_trie::PathFragmentPrefixTrie>,
+        >,
+    ) {
+    }
+
     /// The finally block of `BuildTool.buildTargets` when there was no catastrophe:
     /// `env.ensureBuildInfoPosted()`. The workspace status actions will not run with certain
     /// flags, or if an error occurs early in the build; build info is posted on every build.
@@ -1029,6 +1045,9 @@ impl<'a> BuildTool<'a> {
         }
         if let Some(hooks) = self.build_event_hooks {
             hooks.project_evaluated(!project_evaluation_result.build_options.is_empty());
+            hooks.active_directories_matcher(
+                project_evaluation_result.active_directories_matcher.clone(),
+            );
         }
 
         self.analysis_and_execution_entered
@@ -1516,4 +1535,54 @@ mod skyframe_memory_dump_tests {
              JVM objects"
         );
     }
+}
+
+/// Returns the project directories found in a project file.
+// Java: com/google/devtools/build/lib/buildtool/BuildTool.java:1218 BuildTool.getActiveDirectoriesMatcher
+pub fn get_active_directories_matcher(
+    project_file: &Label,
+    skyframe_executor: &SkyframeExecutor,
+    event_handler: Arc<dyn ExtendedEventHandler>,
+) -> Result<
+    blaze_sky_loading::path_fragment_prefix_trie::PathFragmentPrefixTrie,
+    InvalidConfigurationException,
+> {
+    let key = blaze_sky_loading::project_function::ProjectKey::new(project_file.clone());
+    // skyframeExecutor.evaluateSkyKeys(eventHandler, ImmutableList.of(key), /* keepGoing= */ false):
+    // callUninterruptibly (SkyframeExecutor.java:2266).
+    let sky_key = blaze_skyframe::SkyKey::new(key.clone());
+    let result = skyframe_executor.call_uninterruptibly(|| {
+        // synchronized (valueLookupLock) (SkyframeExecutor.java:2270)
+        let _lock = skyframe_executor.get_package_manager().value_lookup_lock();
+        skyframe_executor.evaluate(
+            std::slice::from_ref(&sky_key),
+            /* keep_going= */ false,
+            crate::skyframe_executor::DEFAULT_THREAD_COUNT,
+            event_handler.clone(),
+        )
+    });
+
+    if result.has_error() {
+        // InvalidConfigurationException is chosen for convenience, and it's distinguished from
+        // the other InvalidConfigurationException cases by Code.INVALID_PROJECT.
+        // result.getError(): ErrorInfo.toString.
+        return Err(InvalidConfigurationException::with_code(
+            format!(
+                "unexpected error reading project configuration: {:?}",
+                result.get_first_error().expect("an error")
+            ),
+            "INVALID_PROJECT",
+        ));
+    }
+
+    let value = result.get(&key).expect("PROJECT value");
+    blaze_sky_loading::path_fragment_prefix_trie::PathFragmentPrefixTrie::of(
+        &value.get_default_project_directories(),
+    )
+    .map_err(|e| {
+        InvalidConfigurationException::with_code(
+            format!("Active directories configuration error: {}", e),
+            "INVALID_PROJECT",
+        )
+    })
 }

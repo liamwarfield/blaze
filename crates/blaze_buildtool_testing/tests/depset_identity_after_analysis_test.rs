@@ -400,3 +400,146 @@ fn depset_of_another_order_over_one_array_is_another_set() {
     let n5 = r#"[False, "depset([<source file a.txt>, <source file b.txt>], order = \"postorder\")", [False, False, False, "depset([<source file a.txt>, <source file b.txt>], order = \"postorder\")"]]"#;
     assert_eq!([&lines[1], &lines[3]], [n5, n5]);
 }
+
+/// The workspace of the depset reviewer's probe of 2026-12-13 (fourth re-check,
+/// docs/reviews/2026-12-13-performance-commits-recheck4.md): `r.bzl` verbatim from
+/// `~/.cache/blaze/work/review-performance-commits-57e/`, whose `oracle.txt` (Bazel 9.3.2, one
+/// `cquery //:q --output=starlark` of `providers(target)["//:r.bzl%Res"].r`) gives the expected
+/// lines.
+fn review_probe_workspace() -> BuildIntegrationTestCase {
+    let t = BuildIntegrationTestCase::new();
+    t.write(
+        "r.bzl",
+        &[
+            r#"Res = provider(fields = ["r"])"#,
+            r#""#,
+            r#"def _q_impl(ctx):"#,
+            r#"    # A: a third set over d's array, of d's own order, reached through another order."#,
+            r#"    d = depset(ctx.files.srcs)"#,
+            r#"    e = depset(transitive = [d], order = "postorder")"#,
+            r#"    g = depset(transitive = [e])"#,
+            r#"    a0 = [g == d, g == e]"#,
+            r#"    og = OutputGroupInfo(a = d, b = g)"#,
+            r#"    a1 = [g == d, og.a == og.b, og.a == d, og.b == g, {d: 1}.get(g, 0)]"#,
+            r#""#,
+            r#"    # B: the same, the third set hashed before it is converted."#,
+            r#"    d2 = depset(ctx.files.srcs)"#,
+            r#"    e2 = depset(transitive = [d2], order = "postorder")"#,
+            r#"    g2 = depset(transitive = [e2])"#,
+            r#"    k = {g2: 1}"#,
+            r#"    og2 = OutputGroupInfo(a = d2, b = g2)"#,
+            r#"    b1 = [g2 == d2, og2.a == d2, og2.b == g2, og2.a == og2.b, k.get(og2.b, 0), k.get(og2.a, 0), {d2: 1}.get(og2.a, 0)]"#,
+            r#""#,
+            r#"    # C: typed order, through the default order and back."#,
+            r#"    d3 = depset(ctx.files.srcs, order = "postorder")"#,
+            r#"    e3 = depset(transitive = [d3])"#,
+            r#"    g3 = depset(transitive = [e3], order = "postorder")"#,
+            r#"    og3 = OutputGroupInfo(a = d3, b = g3)"#,
+            r#"    c1 = [g3 == d3, og3.a == og3.b, og3.a == d3, og3.b == g3]"#,
+            r#""#,
+            r#"    # E: a depset converted for Args and for a holder."#,
+            r#"    d4 = depset(ctx.files.srcs)"#,
+            r#"    args = ctx.actions.args()"#,
+            r#"    args.add_all(d4)"#,
+            r#"    out = ctx.actions.declare_file(ctx.label.name + ".out")"#,
+            r#"    ctx.actions.run_shell(outputs = [out], inputs = d4, arguments = [args], command = "touch " + out.path)"#,
+            r#"    og4 = OutputGroupInfo(a = d4)"#,
+            r#"    e1 = [og4.a == d4, {d4: 1}.get(og4.a, 0)]"#,
+            r#""#,
+            r#"    # F: empty sets."#,
+            r#"    f1 = ["#,
+            r#"        depset() == depset(),"#,
+            r#"        depset(order = "postorder") == depset(),"#,
+            r#"        OutputGroupInfo(a = depset()).a == depset(),"#,
+            r#"        OutputGroupInfo(a = depset(order = "postorder")).a == depset(),"#,
+            r#"        OutputGroupInfo(a = depset(order = "postorder")).a == depset(order = "postorder"),"#,
+            r#"        {depset(): 1}.get(depset(), 0),"#,
+            r#"    ]"#,
+            r#"    return [DefaultInfo(files = depset([out])), Res(r = [a0, a1, b1, c1, e1, f1])]"#,
+            r#""#,
+            r#"q = rule(implementation = _q_impl, attrs = {"srcs": attr.label_list(allow_files = True)})"#,
+        ],
+    );
+    t.write("a.txt", &["a"]);
+    t.write("b.txt", &["b"]);
+    t.write(
+        "BUILD",
+        &[
+            r#"load(":r.bzl", "q")"#,
+            "",
+            r#"q(name = "q", srcs = ["a.txt", "b.txt"])"#,
+        ],
+    );
+    t
+}
+
+/// Element `index` of the probe's result list `r` (`a0, a1, b1, c1, e1, f1`).
+fn review_probe_line(t: &mut BuildIntegrationTestCase, index: usize) -> String {
+    let expr = format!(r#"providers(target)["//:r.bzl%Res"].r[{index}]"#);
+    kept_graph_cquery(t, "//:q", &expr, &[])
+}
+
+/// N-7: an `OutputGroupInfo` whose groups are all empty hands back the stable-order empty set
+/// (Java `EmptyFiles.getOutputGroup` returns `EMPTY_FILES`) for a group given an empty set of
+/// another order. Oracle (`oracle.txt`, `f1`): `[True, False, True, True, False, 1]`.
+/// Before the repair: `[True, False, True, False, True, 1]` (the stored postorder empty set came
+/// back; reviewer's `blaze.txt` at f4e0f01b).
+// Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:286 OutputGroupInfo.createInternal
+// Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:375 OutputGroupInfo.EmptyFiles.getOutputGroup
+#[test]
+fn output_group_info_of_empty_groups_hands_back_the_stable_order_empty_set() {
+    let mut t = review_probe_workspace();
+    assert_eq!(
+        review_probe_line(&mut t, 5),
+        "[True, False, True, True, False, 1]"
+    );
+}
+
+/// N-6, case A: a depset of `d`'s order over `d`'s array, reached through another order, is a
+/// set of its own (Java: `new NestedSet` when it was made, NestedSetBuilder.java:203), before and
+/// after the depsets are converted for a native holder. Oracle (`oracle.txt`, `a0` and `a1`):
+/// `[False, False]`, `[False, False, True, True, 0]`. Before the repair `a1` was
+/// `[True, True, True, True, 1]` (the conversion returned `d`'s set; reviewer's `blaze.txt` at
+/// f4e0f01b).
+// Java: com/google/devtools/build/lib/collect/nestedset/NestedSetBuilder.java:203 NestedSetBuilder.buildInternal
+// Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:559 Depset.equals
+#[test]
+fn depset_of_one_order_over_another_depsets_array_is_its_own_set() {
+    let mut t = review_probe_workspace();
+    assert_eq!(review_probe_line(&mut t, 0), "[False, False]");
+    assert_eq!(
+        review_probe_line(&mut t, 1),
+        "[False, False, True, True, 0]"
+    );
+}
+
+/// N-6, case B: the same, the third depset hashed before it is converted: one set keeps one
+/// identity. Oracle (`oracle.txt`, `b1`): `[False, True, True, False, 1, 0, 1]`. Before the
+/// repair: `[False, False, True, True, 1, 1, 0]`.
+// Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:554 Depset.hashCode
+#[test]
+fn depset_hashed_before_conversion_keeps_one_identity() {
+    let mut t = review_probe_workspace();
+    assert_eq!(
+        review_probe_line(&mut t, 2),
+        "[False, True, True, False, 1, 0, 1]"
+    );
+}
+
+/// N-6, case C: a postorder depset through the default order and back. Oracle (`oracle.txt`,
+/// `c1`): `[False, False, True, True]`. Before the repair: `[True, True, True, True]`.
+// Java: com/google/devtools/build/lib/collect/nestedset/NestedSet.java:253 NestedSet.<init>
+#[test]
+fn typed_order_through_the_default_order_and_back_is_another_set() {
+    let mut t = review_probe_workspace();
+    assert_eq!(review_probe_line(&mut t, 3), "[False, False, True, True]");
+}
+
+/// A depset given to `Args.add_all`, to an action's inputs and to a holder is one identity.
+/// Oracle (`oracle.txt`, `e1`): `[True, 1]` (also Blaze before the repair).
+// Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:207 Depset.getSet
+#[test]
+fn depset_converted_for_args_and_a_holder_is_one_identity() {
+    let mut t = review_probe_workspace();
+    assert_eq!(review_probe_line(&mut t, 4), "[True, 1]");
+}

@@ -872,7 +872,7 @@ fn invalid_compare_version() {
 
 // Java: src/test/cpp/rc_file_test.cc BlazercImportTest.BazelRcTryImportDoesNotFailForInvalidPosixPathOnWindows
 #[test]
-#[ignore = "not applicable (root, 2026-12-04, windows): Windows-only test (PORT: skipped, windows only)"]
+#[ignore = "not applicable (root, 2026-12-04, windows): Windows-only test (PORT: skipped (platform): windows only)"]
 fn bazel_rc_try_import_does_not_fail_for_invalid_posix_path_on_windows() {}
 
 // Byte-strings review 2026-11-20 S1-1. Expected value from the C++ client: workspace_layout.cc:80

@@ -117,6 +117,11 @@ pub struct SkyframeExecutorInputs {
     /// The server's kept graph and this command's part in it (`None`: a new graph that is
     /// dropped with the executor, as before; see [`crate::incremental`]).
     pub incremental: Option<crate::incremental::IncrementalCommand>,
+    /// The executor's syscall cache, when the caller gives one (the test cases give `NO_CACHE`
+    /// or their `DelegatingSyscallCache`); `None`: the workspace's, as `WorkspaceBuilder`
+    /// builds it.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:706 SkyframeExecutor.<init>
+    pub syscall_cache: Option<Arc<dyn blaze_vfs::syscall_cache::SyscallCache>>,
 }
 
 /// Java `ConfiguredRuleClassProvider`, in Blaze's three parts: the loading provider (rule
@@ -629,16 +634,22 @@ impl SkyframeExecutor {
         // by the server; a new one for an executor without server state) seen through
         // `new SingleFileSystemSyscallCache(syscallCache, runtime.getFileSystem())`.
         // Java: com/google/devtools/build/lib/runtime/WorkspaceBuilder.java:114 WorkspaceBuilder.build
-        let default_syscall_cache: Arc<dyn blaze_vfs::syscall_cache::SyscallCache> =
-            match &incremental {
-                Some(incremental) => incremental.state.syscall_cache(),
-                None => Arc::new(blaze_vfs::syscall_cache::DefaultSyscallCache::new()),
-            };
-        loading_config.syscall_cache =
-            Arc::new(blaze_vfs::syscall_cache::SingleFileSystemSyscallCache::new(
-                default_syscall_cache,
-                directories.get_output_base().get_file_system().clone(),
-            ));
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:706 SkyframeExecutor.<init>
+        // `this.syscallCache = syscallCache`: the builder's, which a test case sets itself.
+        loading_config.syscall_cache = match &inputs.syscall_cache {
+            Some(syscall_cache) => syscall_cache.clone(),
+            None => {
+                let default_syscall_cache: Arc<dyn blaze_vfs::syscall_cache::SyscallCache> =
+                    match &incremental {
+                        Some(incremental) => incremental.state.syscall_cache(),
+                        None => Arc::new(blaze_vfs::syscall_cache::DefaultSyscallCache::new()),
+                    };
+                Arc::new(blaze_vfs::syscall_cache::SingleFileSystemSyscallCache::new(
+                    default_syscall_cache,
+                    directories.get_output_base().get_file_system().clone(),
+                ))
+            }
+        };
         // Java: BazelRepositoryModule.beforeCommand
         // `repositoryFetchFunction.setSyscallCache(env.getSyscallCache())`.
         // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:296 BazelRepositoryModule.beforeCommand
@@ -2002,7 +2013,7 @@ impl SkyframeExecutor {
     /// became interrupted. The evaluator's interrupt flag follows the thread's.
     // Java: com/google/devtools/build/lib/concurrent/Uninterruptibles.java:30 Uninterruptibles.callUninterruptibly
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2260 SkyframeExecutor.evaluateSkyKeys
-    fn call_uninterruptibly<T>(&self, call: impl Fn() -> Result<T, Interrupted>) -> T {
+    pub(crate) fn call_uninterruptibly<T>(&self, call: impl Fn() -> Result<T, Interrupted>) -> T {
         let evaluator = self.get_evaluator();
         let mut interrupted = false;
         let result = loop {
@@ -2729,7 +2740,7 @@ pub fn analysis_evaluation_context(
 /// name, not cut at a dot), an internal string (`platformToInternal`), or "unknown".
 // Java: com/google/devtools/build/lib/util/NetUtil.java:39 NetUtil.getCachedShortHostName
 pub fn short_host_name() -> String {
-    blaze_exec::exec::local::local_spawn_runner::get_cached_short_host_name()
+    blaze_util::net_util::get_cached_short_host_name()
 }
 
 /// `env.getValue(RepositoryMappingValue.key(RepositoryName.MAIN))` for PlatformMappingFunction

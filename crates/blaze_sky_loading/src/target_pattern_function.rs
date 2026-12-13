@@ -43,9 +43,9 @@ use crate::target_pattern_eval::{self, TargetPatternEvalError, TargetPatternReso
 /// A filtering policy for targets (Java `FilteringPolicy` and the `FilteringPolicies`
 /// constants).
 // Java: com/google/devtools/build/lib/pkgcache/FilteringPolicies.java:27 FilteringPolicies
-// PORT: skipped, derived PartialEq/Hash: a variant equals itself (AbstractFilteringPolicy, by class) and And compares both parts: FilteringPolicies.hashCode, FilteringPolicies.equals
-// PORT: skipped, the variant's fields (And(x, y)): FilteringPolicies.getFirstPolicy, FilteringPolicies.getSecondPolicy
-// PORT: skipped, RuleTypeFilter and ruleTypeExplicit are the Custom policies of their users (toolchain and execution platform registration, by name): FilteringPolicies.ruleTypeExplicit, FilteringPolicies.create
+// PORT: skipped (rust-idiom): derived PartialEq/Hash: a variant equals itself (AbstractFilteringPolicy, by class) and And compares both parts: FilteringPolicies.hashCode, FilteringPolicies.equals
+// PORT: skipped (rust-idiom): the variant's fields (And(x, y)): FilteringPolicies.getFirstPolicy, FilteringPolicies.getSecondPolicy
+// PORT: skipped (rust-idiom): RuleTypeFilter and ruleTypeExplicit are the Custom policies of their users (toolchain and execution platform registration, by name): FilteringPolicies.ruleTypeExplicit, FilteringPolicies.create
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub enum FilteringPolicy {
     NoFilter,
@@ -57,7 +57,7 @@ pub enum FilteringPolicy {
     /// in `skyframe`); the labels in insertion order without duplicates (`ImmutableSet`).
     // Java: com/google/devtools/build/lib/skyframe/TargetExcludingFilteringPolicy.java:27 TargetExcludingFilteringPolicy
     // Java: com/google/devtools/build/lib/skyframe/TargetExcludingFilteringPolicy.java:30 TargetExcludingFilteringPolicy.<init>
-    // PORT: skipped, derived PartialEq/Hash compare the label lists (ImmutableSet.equals is order-insensitive; the only producer builds them in pattern order, so equal sets are equal lists): TargetExcludingFilteringPolicy.equals, TargetExcludingFilteringPolicy.hashCode
+    // PORT: skipped (rust-idiom): derived PartialEq/Hash compare the label lists (ImmutableSet.equals is order-insensitive; the only producer builds them in pattern order, so equal sets are equal lists): TargetExcludingFilteringPolicy.equals, TargetExcludingFilteringPolicy.hashCode
     ExcludedTargets(Vec<Label>),
     /// A filtering policy defined elsewhere (Java: other `FilteringPolicy` implementations,
     /// e.g. `PlatformLookupUtil.HAS_PLATFORM_INFO`, `RegisteredToolchainsFunction`'s
@@ -414,7 +414,7 @@ pub trait RecursivePackageProvider {
         excluded_subdirectories: &[PathFragment],
     ) -> Result<(), ProviderError>;
 
-    // PORT: skipped, an abstract class: the trait's default methods (no constructor): AbstractRecursivePackageProvider.<init>
+    // PORT: skipped (rust-idiom): an abstract class: the trait's default methods (no constructor): AbstractRecursivePackageProvider.<init>
     // Java: com/google/devtools/build/lib/pkgcache/AbstractRecursivePackageProvider.java:39 AbstractRecursivePackageProvider.getTarget
     fn get_target(
         &self,
@@ -757,7 +757,7 @@ impl RecursivePackageProvider for EnvironmentBackedRecursivePackageProvider<'_, 
 // Java: com/google/devtools/build/lib/pkgcache/RecursivePackageProvider.java:154 RecursivePackageProvider.PackageBackedRecursivePackageProvider.getTarget
 // PORT: getBuildFile is an inherent method (the Rust trait has no getBuildFile; Java declares it on
 // PackageProvider).
-// PORT: skipped, only SkyQueryEnvironment calls it, on GraphBackedRecursivePackageProvider, whose override is ported (graph_backed_recursive_package_provider.rs): RecursivePackageProvider.bulkIsPackage
+// PORT: skipped (dead-at-pin): only SkyQueryEnvironment calls it, on GraphBackedRecursivePackageProvider, whose override is ported (graph_backed_recursive_package_provider.rs): RecursivePackageProvider.bulkIsPackage
 pub struct PackageBackedRecursivePackageProvider {
     packages: HashMap<PackageIdentifier, Arc<Package>>,
 }
@@ -881,7 +881,7 @@ impl<'a> RecursivePackageProviderBackedTargetPatternResolver<'a> {
     //
     // Java: com/google/devtools/build/lib/skyframe/RecursivePackageProviderBackedTargetPatternResolver.java:244 RecursivePackageProviderBackedTargetPatternResolver.findTargetsBeneathDirectoryAsync
     // Java: com/google/devtools/build/lib/skyframe/RecursivePackageProviderBackedTargetPatternResolver.java:408 RecursivePackageProviderBackedTargetPatternResolver.isSuccessful
-    // PORT: skipped, the futures. Java's only asynchronous caller is SkyQueryEnvironment's
+    // PORT: skipped (rust-idiom): the futures. Java's only asynchronous caller is SkyQueryEnvironment's
     // parallel pattern evaluation (TargetPattern.evalAsync), which this port runs synchronously
     // through `find_targets_beneath_directory`. The two differ only for exceptions that cannot
     // reach a SkyQuery (ProcessPackageDirectoryException and NoSuchPackageException from a

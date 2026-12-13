@@ -332,7 +332,9 @@ fn test_unconditional_query_exception() {
 
 #[test]
 fn test_unsuccessful_inner_future_in_nested_let_transform_async_fast_path() {
-    common::abstract_query_tests::test_unsuccessful_inner_future_in_nested_let_transform_async_fast_path(&mut AbstractQueryTest::new(Suite::Cquery));
+    common::abstract_query_tests::test_unsuccessful_inner_future_in_nested_let_transform_async_fast_path(
+        &mut AbstractQueryTest::new(Suite::Cquery),
+    );
 }
 
 #[test]
@@ -358,7 +360,9 @@ fn test_bad_target_literals() {
 
 #[test]
 fn test_default_visibility_returned_in_deps_non_empty_dependency_filter() {
-    common::post_analysis_query_tests::test_default_visibility_returned_in_deps_non_empty_dependency_filter(&mut AbstractQueryTest::new(Suite::Cquery));
+    common::post_analysis_query_tests::test_default_visibility_returned_in_deps_non_empty_dependency_filter(
+        &mut AbstractQueryTest::new(Suite::Cquery),
+    );
 }
 
 #[test]
@@ -403,12 +407,16 @@ fn test_no_implicit_deps_cc_toolchains() {
 
 #[test]
 fn test_no_implicit_deps_from_auto_exec_groups_auto_exec_groups_enabled() {
-    common::post_analysis_query_tests::test_no_implicit_deps_from_auto_exec_groups_auto_exec_groups_enabled(&mut AbstractQueryTest::new(Suite::Cquery));
+    common::post_analysis_query_tests::test_no_implicit_deps_from_auto_exec_groups_auto_exec_groups_enabled(
+        &mut AbstractQueryTest::new(Suite::Cquery),
+    );
 }
 
 #[test]
 fn test_no_implicit_deps_from_custom_exec_groups_auto_exec_groups_enabled() {
-    common::post_analysis_query_tests::test_no_implicit_deps_from_custom_exec_groups_auto_exec_groups_enabled(&mut AbstractQueryTest::new(Suite::Cquery));
+    common::post_analysis_query_tests::test_no_implicit_deps_from_custom_exec_groups_auto_exec_groups_enabled(
+        &mut AbstractQueryTest::new(Suite::Cquery),
+    );
 }
 
 #[test]
@@ -441,7 +449,9 @@ fn test_non_idempotent_rule_transition() {
 
 #[test]
 fn test_non_idempotent_rule_transition_transitioned_config_is_also_toplevel() {
-    common::post_analysis_query_tests::test_non_idempotent_rule_transition_transitioned_config_is_also_toplevel(&mut AbstractQueryTest::new(Suite::Cquery));
+    common::post_analysis_query_tests::test_non_idempotent_rule_transition_transitioned_config_is_also_toplevel(
+        &mut AbstractQueryTest::new(Suite::Cquery),
+    );
 }
 
 #[test]
@@ -465,7 +475,9 @@ fn test_visible_with_non_package_group_visibility() {
 
 #[test]
 fn test_visible_with_package_group_with_non_package_group_includes() {
-    common::post_analysis_query_tests::test_visible_with_package_group_with_non_package_group_includes(&mut AbstractQueryTest::new(Suite::Cquery));
+    common::post_analysis_query_tests::test_visible_with_package_group_with_non_package_group_includes(
+        &mut AbstractQueryTest::new(Suite::Cquery),
+    );
 }
 
 #[test]
@@ -496,18 +508,26 @@ fn test_buildfiles_function_does_not_work() {
 
 // Java: testutil/PostAnalysisQueryTest.java testMultipleTopLevelConfigurations
 #[test]
-#[ignore = "waits on a native test transition (PostAnalysisQueryTest.java:707 FooPatchRuleTransitionFactory / :733 FooPatchTransition): blaze_analysis config/transitions.rs:1379 create_native is unreachable! for every name but NoConfigTransition and ConfigurationTransition (:369) has no variant for a transition defined outside blaze_analysis; blaze_packages TransitionFactory::Native (transition_factory.rs:60) carries no payload"]
-fn test_multiple_top_level_configurations() {}
+fn test_multiple_top_level_configurations() {
+    common::post_analysis_query_tests::test_multiple_top_level_configurations(
+        &mut AbstractQueryTest::new(Suite::Cquery),
+    );
+}
 
 // Java: testutil/PostAnalysisQueryTest.java testMultipleTopLevelConfigurations_multipleConfigsPrefersTopLevel
 #[test]
-#[ignore = "waits on a native test transition (PostAnalysisQueryTest.java:707 FooPatchRuleTransitionFactory / :733 FooPatchTransition): blaze_analysis config/transitions.rs:1379 create_native is unreachable! for every name but NoConfigTransition and ConfigurationTransition (:369) has no variant for a transition defined outside blaze_analysis; blaze_packages TransitionFactory::Native (transition_factory.rs:60) carries no payload"]
-fn test_multiple_top_level_configurations_multiple_configs_prefers_top_level() {}
+fn test_multiple_top_level_configurations_multiple_configs_prefers_top_level() {
+    common::post_analysis_query_tests::test_multiple_top_level_configurations_multiple_configs_prefers_top_level(
+        &mut AbstractQueryTest::new(Suite::Cquery),
+    );
+}
 
 // Java: testutil/PostAnalysisQueryTest.java testNoImplicitDeps
 #[test]
 fn test_no_implicit_deps() {
-    common::post_analysis_query_tests::test_no_implicit_deps(&mut AbstractQueryTest::new(Suite::Cquery));
+    common::post_analysis_query_tests::test_no_implicit_deps(&mut AbstractQueryTest::new(
+        Suite::Cquery,
+    ));
 }
 
 // Java: testutil/PostAnalysisQueryTest.java testNoImplicitDeps_computedDefault
@@ -566,7 +586,9 @@ fn test_aspect_deps_appear_in_cquery_rdeps() {
 
 #[test]
 fn test_aspect_on_aspect_deps_appear_in_cquery_deps() {
-    common::configured_target_query_semantics_tests::test_aspect_on_aspect_deps_appear_in_cquery_deps(&mut AbstractQueryTest::new(Suite::Cquery));
+    common::configured_target_query_semantics_tests::test_aspect_on_aspect_deps_appear_in_cquery_deps(
+        &mut AbstractQueryTest::new(Suite::Cquery),
+    );
 }
 
 #[test]
@@ -606,7 +628,9 @@ fn test_configuration_respected() {
 
 #[test]
 fn test_label_expressions_matches_all_configured_targets_with_label() {
-    common::configured_target_query_semantics_tests::test_label_expressions_matches_all_configured_targets_with_label(&mut AbstractQueryTest::new(Suite::Cquery));
+    common::configured_target_query_semantics_tests::test_label_expressions_matches_all_configured_targets_with_label(
+        &mut AbstractQueryTest::new(Suite::Cquery),
+    );
 }
 
 #[test]
@@ -625,7 +649,9 @@ fn test_materializer_rule_real_deps_query() {
 
 #[test]
 fn test_multiple_top_level_configurations_null_configs() {
-    common::configured_target_query_semantics_tests::test_multiple_top_level_configurations_null_configs(&mut AbstractQueryTest::new(Suite::Cquery));
+    common::configured_target_query_semantics_tests::test_multiple_top_level_configurations_null_configs(
+        &mut AbstractQueryTest::new(Suite::Cquery),
+    );
 }
 
 #[test]
@@ -637,12 +663,16 @@ fn test_only_selected_dormant_deps_returned() {
 
 #[test]
 fn test_recursive_target_pattern_never_throws_error() {
-    common::configured_target_query_semantics_tests::test_recursive_target_pattern_never_throws_error(&mut AbstractQueryTest::new(Suite::Cquery));
+    common::configured_target_query_semantics_tests::test_recursive_target_pattern_never_throws_error(
+        &mut AbstractQueryTest::new(Suite::Cquery),
+    );
 }
 
 #[test]
 fn test_recursive_target_pattern_outside_of_scope_fails_gracefully() {
-    common::configured_target_query_semantics_tests::test_recursive_target_pattern_outside_of_scope_fails_gracefully(&mut AbstractQueryTest::new(Suite::Cquery));
+    common::configured_target_query_semantics_tests::test_recursive_target_pattern_outside_of_scope_fails_gracefully(
+        &mut AbstractQueryTest::new(Suite::Cquery),
+    );
 }
 
 #[test]
@@ -654,7 +684,9 @@ fn test_some_path_dep_in_custom_configuration() {
 
 #[test]
 fn test_toolchain_propagating_aspect_deps_appear_in_cquery_deps() {
-    common::configured_target_query_semantics_tests::test_toolchain_propagating_aspect_deps_appear_in_cquery_deps(&mut AbstractQueryTest::new(Suite::Cquery));
+    common::configured_target_query_semantics_tests::test_toolchain_propagating_aspect_deps_appear_in_cquery_deps(
+        &mut AbstractQueryTest::new(Suite::Cquery),
+    );
 }
 
 // Java: cquery/ConfiguredTargetQuerySemanticsTest.java testAlias_filtering
@@ -700,51 +732,79 @@ fn test_config_target() {
 // Java: cquery/ConfiguredTargetQuerySemanticsTest.java testExecTransitionNotFilteredByNoToolDeps
 #[test]
 fn test_exec_transition_not_filtered_by_no_tool_deps() {
-    common::configured_target_query_semantics_tests::test_exec_transition_not_filtered_by_no_tool_deps(&mut AbstractQueryTest::new(Suite::Cquery));
+    common::configured_target_query_semantics_tests::test_exec_transition_not_filtered_by_no_tool_deps(
+        &mut AbstractQueryTest::new(Suite::Cquery),
+    );
 }
 
 // Java: cquery/ConfiguredTargetQuerySemanticsTest.java testGetPrerequisitesFromAliasReturnsActualPrerequisites
 #[test]
 fn test_get_prerequisites_from_alias_returns_actual_prerequisites() {
-    common::configured_target_query_semantics_tests::test_get_prerequisites_from_alias_returns_actual_prerequisites(&mut AbstractQueryTest::new(Suite::Cquery));
+    common::configured_target_query_semantics_tests::test_get_prerequisites_from_alias_returns_actual_prerequisites(
+        &mut AbstractQueryTest::new(Suite::Cquery),
+    );
 }
 
 // Java: cquery/ConfiguredTargetQuerySemanticsTest.java testLabelFunction_getCorrectlyConfiguredDeps
 #[test]
-#[ignore = "waits on a native test transition (PostAnalysisQueryTest.java:681 FooPatchAttrTransitionFactory, :761 FooSplitTransitionFactory): blaze_analysis config/transitions.rs:1379 create_native is unreachable! for every name but NoConfigTransition and ConfigurationTransition (:369) has no variant for a transition defined outside blaze_analysis; blaze_packages TransitionFactory::Native (transition_factory.rs:60) carries no payload"]
-fn test_label_function_get_correctly_configured_deps() {}
+fn test_label_function_get_correctly_configured_deps() {
+    common::configured_target_query_semantics_tests::test_label_function_get_correctly_configured_deps(
+        &mut AbstractQueryTest::new(Suite::Cquery),
+    );
+}
 
 // Java: cquery/ConfiguredTargetQuerySemanticsTest.java testLabelFunction_getsCorrectConfigurations
 #[test]
-#[ignore = "waits on a native test transition (PostAnalysisQueryTest.java:681 FooPatchAttrTransitionFactory, :761 FooSplitTransitionFactory): blaze_analysis config/transitions.rs:1379 create_native is unreachable! for every name but NoConfigTransition and ConfigurationTransition (:369) has no variant for a transition defined outside blaze_analysis; blaze_packages TransitionFactory::Native (transition_factory.rs:60) carries no payload"]
-fn test_label_function_gets_correct_configurations() {}
+fn test_label_function_gets_correct_configurations() {
+    common::configured_target_query_semantics_tests::test_label_function_gets_correct_configurations(
+        &mut AbstractQueryTest::new(Suite::Cquery),
+    );
+}
 
 // Java: cquery/ConfiguredTargetQuerySemanticsTest.java testLabelsFunction_errorsOnBadAttribute
 #[test]
-#[ignore = "waits on a native test transition (PostAnalysisQueryTest.java:681 FooPatchAttrTransitionFactory, :761 FooSplitTransitionFactory): blaze_analysis config/transitions.rs:1379 create_native is unreachable! for every name but NoConfigTransition and ConfigurationTransition (:369) has no variant for a transition defined outside blaze_analysis; blaze_packages TransitionFactory::Native (transition_factory.rs:60) carries no payload"]
-fn test_labels_function_errors_on_bad_attribute() {}
+fn test_labels_function_errors_on_bad_attribute() {
+    common::configured_target_query_semantics_tests::test_labels_function_errors_on_bad_attribute(
+        &mut AbstractQueryTest::new(Suite::Cquery),
+    );
+}
 
 // Java: cquery/ConfiguredTargetQuerySemanticsTest.java testLabelsFunction_labelListAttribute
 #[test]
-#[ignore = "waits on a native test transition (PostAnalysisQueryTest.java:681 FooPatchAttrTransitionFactory, :761 FooSplitTransitionFactory): blaze_analysis config/transitions.rs:1379 create_native is unreachable! for every name but NoConfigTransition and ConfigurationTransition (:369) has no variant for a transition defined outside blaze_analysis; blaze_packages TransitionFactory::Native (transition_factory.rs:60) carries no payload"]
-fn test_labels_function_label_list_attribute() {}
+fn test_labels_function_label_list_attribute() {
+    common::configured_target_query_semantics_tests::test_labels_function_label_list_attribute(
+        &mut AbstractQueryTest::new(Suite::Cquery),
+    );
+}
 
 // Java: cquery/ConfiguredTargetQuerySemanticsTest.java testLabelsFunction_nonLabelAttribute
 #[test]
-#[ignore = "waits on a native test transition (PostAnalysisQueryTest.java:681 FooPatchAttrTransitionFactory, :761 FooSplitTransitionFactory): blaze_analysis config/transitions.rs:1379 create_native is unreachable! for every name but NoConfigTransition and ConfigurationTransition (:369) has no variant for a transition defined outside blaze_analysis; blaze_packages TransitionFactory::Native (transition_factory.rs:60) carries no payload"]
-fn test_labels_function_non_label_attribute() {}
+fn test_labels_function_non_label_attribute() {
+    common::configured_target_query_semantics_tests::test_labels_function_non_label_attribute(
+        &mut AbstractQueryTest::new(Suite::Cquery),
+    );
+}
 
 // Java: cquery/ConfiguredTargetQuerySemanticsTest.java testLabelsFunction_splitTransitionAttribute
 #[test]
-#[ignore = "waits on a native test transition (PostAnalysisQueryTest.java:681 FooPatchAttrTransitionFactory, :761 FooSplitTransitionFactory): blaze_analysis config/transitions.rs:1379 create_native is unreachable! for every name but NoConfigTransition and ConfigurationTransition (:369) has no variant for a transition defined outside blaze_analysis; blaze_packages TransitionFactory::Native (transition_factory.rs:60) carries no payload"]
-fn test_labels_function_split_transition_attribute() {}
+fn test_labels_function_split_transition_attribute() {
+    common::configured_target_query_semantics_tests::test_labels_function_split_transition_attribute(
+        &mut AbstractQueryTest::new(Suite::Cquery),
+    );
+}
 
 // Java: cquery/ConfiguredTargetQuerySemanticsTest.java testQueryHandlesDroppingFragments
 #[test]
-#[ignore = "waits on a native test transition (ConfiguredTargetQuerySemanticsTest.java:645 RemoveTestOptionsTransitionFactory): blaze_analysis config/transitions.rs:1379 create_native is unreachable! for every name but NoConfigTransition and ConfigurationTransition (:369) has no variant for a transition defined outside blaze_analysis; blaze_packages TransitionFactory::Native (transition_factory.rs:60) carries no payload"]
-fn test_query_handles_dropping_fragments() {}
+fn test_query_handles_dropping_fragments() {
+    common::configured_target_query_semantics_tests::test_query_handles_dropping_fragments(
+        &mut AbstractQueryTest::new(Suite::Cquery),
+    );
+}
 
 // Java: cquery/ConfiguredTargetQuerySemanticsTest.java testTopLevelTransition
 #[test]
-#[ignore = "waits on a native test transition (PostAnalysisQueryTest.java:707 FooPatchRuleTransitionFactory / :733 FooPatchTransition): blaze_analysis config/transitions.rs:1379 create_native is unreachable! for every name but NoConfigTransition and ConfigurationTransition (:369) has no variant for a transition defined outside blaze_analysis; blaze_packages TransitionFactory::Native (transition_factory.rs:60) carries no payload"]
-fn test_top_level_transition() {}
+fn test_top_level_transition() {
+    common::configured_target_query_semantics_tests::test_top_level_transition(
+        &mut AbstractQueryTest::new(Suite::Cquery),
+    );
+}

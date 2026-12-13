@@ -867,7 +867,7 @@ pub struct SpawnExecutedEvent {
     action_owner: ActionOwner,
     action_mnemonic: String,
     action_progress_message: Option<String>,
-    action_primary_output: ActionInputRef,
+    action_primary_output: Option<ActionInputRef>,
     /// `getSpawn().getResourceOwner().prettyPrint()`.
     action_pretty_print: String,
     /// `getSpawn().getInputFiles()`.
@@ -940,8 +940,8 @@ impl SpawnExecutedEvent {
         self.action_progress_message.as_deref()
     }
     /// `getActionMetadata().getPrimaryOutput()`.
-    pub fn get_action_primary_output(&self) -> &ActionInputRef {
-        &self.action_primary_output
+    pub fn get_action_primary_output(&self) -> Option<&ActionInputRef> {
+        self.action_primary_output.as_ref()
     }
     /// `getExitCode()`.
     // Java: com/google/devtools/build/lib/actions/SpawnExecutedEvent.java:72 SpawnExecutedEvent.getExitCode

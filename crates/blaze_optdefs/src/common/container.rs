@@ -440,21 +440,8 @@ fn java_paths_get(first: &str, more: &str) -> String {
     java_normalize_unix_path(&joined)
 }
 
-/// `UnixPath.normalizeAndCheck`: repeated slashes collapsed, a trailing slash removed.
-fn java_normalize_unix_path(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut previous = '\0';
-    for c in input.chars() {
-        if !(c == '/' && previous == '/') {
-            out.push(c);
-        }
-        previous = c;
-    }
-    if out.len() > 1 && out.ends_with('/') {
-        out.pop();
-    }
-    out
-}
+// `UnixPath.normalizeAndCheck`: repeated slashes collapsed, a trailing slash removed.
+use blaze_util::io::unix_path_normalize as java_normalize_unix_path;
 
 /// `CgroupV1SubsystemController.setPath(cgroupPath)`: the controller's directory, or `None`
 /// when the root or the cgroup path is null.

@@ -50,7 +50,7 @@ pub trait Clock: Send + Sync {
     // Java: com/google/devtools/build/lib/clock/Clock.java:32 Clock.nanoTime
     fn nano_time(&self) -> i64;
 }
-// PORT: skipped, Instant.ofEpochMilli(currentTimeMillis()): Rust callers use current_time_millis: Clock.now
+// PORT: skipped (rust-idiom): Instant.ofEpochMilli(currentTimeMillis()): Rust callers use current_time_millis: Clock.now
 
 /// The wall clock (`JavaClock`).
 pub struct JavaClock;

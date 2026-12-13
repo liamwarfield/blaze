@@ -186,6 +186,28 @@ impl DeleteOnMtimeUpdateFileSystem {
 }
 
 impl FileSystem for DeleteOnMtimeUpdateFileSystem {
+    // The InMemoryFileSystem overrides the Java class inherits (InMemoryFileSystem.java:363
+    // statNullable, :624 createReadWriteByteChannel, :631 getFastDigest, :649 getxattr).
+    fn stat_nullable(&self, path: &PathFragment, follow_symlinks: bool) -> Option<FileStatus> {
+        self.inner.stat_nullable(path, follow_symlinks)
+    }
+    fn create_read_write_byte_channel(
+        &self,
+        path: &PathFragment,
+    ) -> io::Result<Box<dyn blaze_vfs::file_system::SeekableByteChannel>> {
+        self.inner.create_read_write_byte_channel(path)
+    }
+    fn get_fast_digest(&self, path: &PathFragment) -> io::Result<Option<Vec<u8>>> {
+        self.inner.get_fast_digest(path)
+    }
+    fn getxattr(
+        &self,
+        path: &PathFragment,
+        name: &str,
+        follow_symlinks: bool,
+    ) -> io::Result<Option<Vec<u8>>> {
+        self.inner.getxattr(path, name, follow_symlinks)
+    }
     fn get_digest_function(&self) -> DigestHashFunction {
         self.inner.get_digest_function()
     }

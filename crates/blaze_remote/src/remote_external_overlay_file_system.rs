@@ -304,6 +304,11 @@ impl RemoteExternalOverlayFileSystem {
             // The repo has not been injected into the in-memory file system.
             return Ok(());
         }
+        // PORT: a test seam. Java's test (RemoteExternalOverlayFileSystemTest) runs code at this
+        // point by mocking `RepositoryName.getName()` (its second call, the key of
+        // `materializations.execute`); Blaze's `RepositoryName` is a value type.
+        #[cfg(test)]
+        tests::run_after_presence_check_hook();
         let lock = self
             .materializations
             .lock()
@@ -1384,6 +1389,119 @@ impl blaze_repo_rules::repository::remote_helpers::RemoteRepoMaterializer
 mod tests {
     use super::*;
     use blaze_vfs::UnixFileSystem;
+
+    thread_local! {
+        /// See the PORT note in `ensure_materialized`.
+        static AFTER_PRESENCE_CHECK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn run_after_presence_check_hook() {
+        if let Some(hook) = AFTER_PRESENCE_CHECK.with(|h| h.borrow_mut().take()) {
+            hook();
+        }
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystemTest.java:52 RemoteExternalOverlayFileSystemTest.ensureMaterialized_previousCallerFinishesBeforeTaskSubmission
+    #[test]
+    fn ensure_materialized_previous_caller_finishes_before_task_submission() {
+        use blaze_exec::actions::action_output_directory_helper::ActionOutputDirectoryHelper;
+        use blaze_exec::actions::cache::OutputPermissions;
+        use blaze_optdefs::misc::remote_outputs_mode::RemoteOutputsMode;
+
+        let digest_util = DigestUtil::new(DigestHashFunction::Sha256);
+        let native_fs: FileSystemRef = Arc::new(blaze_vfs::InMemoryFileSystem::new(
+            DigestHashFunction::Sha256,
+        ));
+        // var cache = new InMemoryCombinedCache(digestUtil)
+        // PORT: the in-memory remote cache client is a test utility of the integration tests
+        // (tests/util); a disk cache in an empty directory of the native file system stands in
+        // for it (nothing is read from the cache: the injected tree is empty).
+        let disk_cache_root = Path::create(PathFragment::create("/disk_cache"), &native_fs);
+        let cache = Arc::new(CombinedCache::new(
+            None,
+            Some(Arc::new(
+                crate::disk::disk_cache_client::DiskCacheClient::new(
+                    disk_cache_root,
+                    &digest_util,
+                    /* check_action_result_integrity= */ true,
+                )
+                .unwrap(),
+            )),
+            None,
+            digest_util.clone(),
+            None,
+        ));
+        let external_root = PathFragment::create("/output/external");
+        let overlay = Arc::new(RemoteExternalOverlayFileSystem::new(
+            external_root.clone(),
+            native_fs.clone(),
+        ));
+        let reporter = blaze_events::Reporter::new(None);
+        // var prefetcher = mock(AbstractActionInputPrefetcher.class), whose
+        // prefetchFilesInterruptibly returns immediately.
+        // PORT: the state holds a real RemoteActionInputFetcher (a concrete type here); nothing
+        // is prefetched for the empty repo.
+        let exec_root = Path::create(PathFragment::create("/exec_root"), &native_fs);
+        let prefetcher = Arc::new(RemoteActionInputFetcher::new(
+            reporter.clone(),
+            "build-request",
+            "command",
+            cache.clone(),
+            exec_root,
+            Arc::new(crate::util::temp_path_generator::TempPathGenerator::new(
+                Path::create(PathFragment::create("/tmp_dir"), &native_fs),
+            )),
+            Arc::new(crate::remote_output_checker::RemoteOutputChecker::new(
+                "build",
+                RemoteOutputsMode::MINIMAL,
+                Vec::new(),
+            )),
+            Some(Arc::new(ActionOutputDirectoryHelper::new())),
+            OutputPermissions::Readonly,
+        ));
+        // mock(MemoizingEvaluator.class): nothing is invalidated.
+        overlay.before_command(CommandState {
+            cache,
+            input_prefetcher: prefetcher,
+            reporter: reporter.clone(),
+            build_request_id: "build-request".to_string(),
+            command_id: "command".to_string(),
+            invalidate_repo_directories: Arc::new(|_| {}),
+            remote_cache_ttl: Duration::from_secs(60),
+        });
+        let repo = RepositoryName::create_unvalidated("repo");
+        assert!(
+            overlay
+                .inject_remote_repo(&repo, &Tree::default(), "marker")
+                .unwrap()
+        );
+        // Finish another caller after the presence check but before task submission.
+        {
+            let overlay = overlay.clone();
+            let repo = repo.clone();
+            let reporter = reporter.clone();
+            AFTER_PRESENCE_CHECK.with(|h| {
+                *h.borrow_mut() = Some(Box::new(move || {
+                    overlay.ensure_materialized(&repo, &*reporter).unwrap();
+                }))
+            });
+        }
+
+        let result = overlay.ensure_materialized(&repo, &*reporter);
+        // finally { overlay.afterCommand(); }
+        overlay.after_command();
+        result.unwrap();
+
+        let marker = Path::create(
+            external_root.get_child(&repo.get_marker_file_name()),
+            &native_fs,
+        );
+        assert_eq!(
+            String::from_utf8(blaze_repo_fetch::fs_utils::read_content(&marker).unwrap()).unwrap(),
+            "marker"
+        );
+    }
 
     /// Not in the Java tests (root, 2026-12-13): `getIoFile` and `getNioPath` of a path outside
     /// the external directory forward to the native file system

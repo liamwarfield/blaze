@@ -81,8 +81,12 @@ pub trait ActionExecutionMetadata: Send + Sync + fmt::Debug {
     fn get_progress_message(&self) -> Option<String>;
     /// `getOwner()`.
     fn get_owner(&self) -> &ActionOwner;
-    /// `getPrimaryOutput()`.
-    fn get_primary_output(&self) -> ActionInputRef;
+    /// `getPrimaryOutput()`: `None` where Java's is null (despite ActionAnalysisMetadata.java:214,
+    /// `GrepIncludesAction` returns null, SpawnIncludeScanner.java:258).
+    // PORT: no Blaze action returns `None` today: the include scanner's `GrepIncludesAction` is
+    // skipped (blaze_rules includescanning/mod.rs:22-23), so only test fakes reach the `None`
+    // branches; they are Java's and stay.
+    fn get_primary_output(&self) -> Option<ActionInputRef>;
     /// `getExecutionPlatform()`.
     fn get_execution_platform(&self) -> Option<&PlatformInfo>;
     /// `prettyPrint()`.
@@ -110,7 +114,7 @@ pub struct FakeOwner {
     pub mnemonic: String,
     pub progress_message: Option<String>,
     pub owner: ActionOwner,
-    pub primary_output: ActionInputRef,
+    pub primary_output: Option<ActionInputRef>,
     pub platform: Option<PlatformInfo>,
     /// `mayModifySpawnOutputsAfterExecution()` (false, as `FakeOwner` does not override it;
     /// harnesses standing in for a `TestRunnerAction` set it).
@@ -130,8 +134,8 @@ impl FakeOwner {
                 exec_properties: IndexMap::new(),
                 ..ActionOwner::default()
             },
-            primary_output: ActionInputRef::new(super::action_input::BasicActionInput::from_path(
-                "/dummy/output",
+            primary_output: Some(ActionInputRef::new(
+                super::action_input::BasicActionInput::from_path("/dummy/output"),
             )),
             platform: None,
             may_modify_spawn_outputs_after_execution: false,
@@ -149,7 +153,7 @@ impl ActionExecutionMetadata for FakeOwner {
     fn get_owner(&self) -> &ActionOwner {
         &self.owner
     }
-    fn get_primary_output(&self) -> ActionInputRef {
+    fn get_primary_output(&self) -> Option<ActionInputRef> {
         self.primary_output.clone()
     }
     fn get_execution_platform(&self) -> Option<&PlatformInfo> {

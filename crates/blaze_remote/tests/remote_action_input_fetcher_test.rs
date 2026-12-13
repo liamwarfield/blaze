@@ -138,6 +138,43 @@ impl SpiedFileSystem {
 }
 
 impl FileSystem for SpiedFileSystem {
+    // The forwards of PathTransformingDelegateFileSystem the Java class inherits
+    // (PathTransformingDelegateFileSystem.java:206 createReadWriteByteChannel, :243 getxattr,
+    // :300 createHardLink, :311 getIoFile, :317 getNioPath, :322 createTempDirectory).
+    fn create_read_write_byte_channel(
+        &self,
+        path: &PathFragment,
+    ) -> io::Result<Box<dyn blaze_vfs::file_system::SeekableByteChannel>> {
+        self.delegate.create_read_write_byte_channel(path)
+    }
+    fn getxattr(
+        &self,
+        path: &PathFragment,
+        name: &str,
+        follow_symlinks: bool,
+    ) -> io::Result<Option<Vec<u8>>> {
+        self.delegate.getxattr(path, name, follow_symlinks)
+    }
+    fn create_hard_link(
+        &self,
+        link_path: &PathFragment,
+        original_path: &PathFragment,
+    ) -> io::Result<()> {
+        self.delegate.create_hard_link(link_path, original_path)
+    }
+    fn get_io_file(&self, path: &PathFragment) -> Option<std::path::PathBuf> {
+        self.delegate.get_io_file(path)
+    }
+    fn get_nio_path(&self, path: &PathFragment) -> Option<std::path::PathBuf> {
+        self.delegate.get_nio_path(path)
+    }
+    fn create_temp_directory(
+        &self,
+        parent: &PathFragment,
+        prefix: &str,
+    ) -> io::Result<PathFragment> {
+        self.delegate.create_temp_directory(parent, prefix)
+    }
     fn get_digest_function(&self) -> DigestHashFunction {
         self.delegate.get_digest_function()
     }

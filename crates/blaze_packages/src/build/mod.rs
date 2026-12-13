@@ -8,8 +8,8 @@
 //!
 //! Environment contract (DESIGN.md "Environment composition contract"): agent D composes the
 //! per-file-kind environments from
-//! - [`register_build_globals`]: BUILD-only functions (`package`, `licenses`,
-//!   `environment_group`);
+//! - [`register_build_globals`]: BUILD-only functions (`licenses`, `environment_group`);
+//!   `package` is a registered BUILD toplevel (`builtins::registered`), so also in `native`;
 //! - [`register_native_module_functions`]: the non-rule members of `native` (`glob`,
 //!   `existing_rule(s)`, `package_group`, `exports_files`, `package_name`, ...), which Java also
 //!   adds to the BUILD toplevel;
@@ -34,12 +34,13 @@ use blaze_starlark::error::StackEntry;
 use starlark::environment::GlobalsBuilder;
 use starlark::eval::Evaluator;
 
-/// Adds the BUILD-only globals: Java `BuildGlobals` (`environment_group`, `licenses`) and
-/// `PackageCallable` (`package`, added by `BazelRuleClassProvider.BAZEL_SETUP` as a BUILD
-/// toplevel).
+/// Adds the BUILD-only globals: Java `BuildGlobals` (`environment_group`, `licenses`).
+/// `PackageCallable` (`package`) is not one: `BazelRuleClassProvider.BAZEL_SETUP` adds it as a
+/// registered BUILD toplevel (`builtins::registered::RuleClassProviderRegistrations::bazel`),
+/// which also puts it in `native`.
+// Java: com/google/devtools/build/lib/analysis/starlark/StarlarkGlobalsImpl.java:82 StarlarkGlobalsImpl.getFixedBuildFileToplevelsNotInNative
 pub fn register_build_globals(builder: &mut GlobalsBuilder) {
     build_globals::build_globals(builder);
-    package_callable::package_callable(builder);
 }
 
 /// Adds `select` (Java `SelectorList.SelectLibrary`, in BUILD and .bzl environments).

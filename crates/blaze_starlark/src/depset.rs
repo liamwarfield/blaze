@@ -17,6 +17,35 @@
 //!
 //! Rust consumers (analysis, actions) convert with [`DepsetGen::to_nested_set`], which rebuilds an
 //! equivalent `blaze_collect::NestedSet<E>` (same structure, hence same order and fingerprints).
+//!
+//! Identity (the contract; Java: `Depset.equals` and `hashCode`, Depset.java:554-560, delegate
+//! to the wrapped `NestedSet`, which has neither, so a depset's identity is its set object's).
+//! Every depset node and every `NestedSet` object carries one identity, a token
+//! (`blaze_collect::nestedset::new_set_identity`, one process-wide counter, never reused),
+//! decided when the object it stands for is made and never changed; the empty set of each order
+//! has one identity (Order.java:151). Equality and hash are that token. The routes by which
+//! Java makes or hands out a set object, and their counterparts here:
+//!
+//! - (a) `depset()`: `NestedSetBuilder.build` reuses a lone transitive set of the same order
+//!   (NestedSetBuilder.java:192-198); then [`Depset::from_direct_and_transitive`] returns that
+//!   depset value itself, with its token. Otherwise Java makes a new object (:203), and the new
+//!   node takes a new token.
+//! - (b) `Depset.getSet` (Depset.java:207): Java returns the depset's one object. Here each
+//!   conversion to an element type ([`DepsetGen::to_nested_set_cached`] and the uncached forms)
+//!   makes a new `NestedSet` object (`NestedSetBuilder::build_new_object`, never a transitive
+//!   member) stamped with the depset's token, so every element type's object has the depset's
+//!   identity. A depset that wraps a set (route (c)) returns that set object itself.
+//! - (c) `Depset.of(set)` (Depset.java:161/:180): the depset takes the set's token
+//!   ([`FrozenDepset::new_frozen_wrapping`]); a native set is named on first need
+//!   (`NestedSet::identity`, compare-and-set).
+//! - (d) native `NestedSetBuilder.build`: ported step for step, it returns the existing Rust
+//!   object exactly where Java returns the existing object, else a new object with a new token.
+//! - (e) the `NestedSet` constructor over a shared array with another order
+//!   (NestedSet.java:253-256): a new object, a new token (here a [`DepsetChildren::Shared`]
+//!   node, whose conversion makes a new object over its owner's array).
+//!
+//! No other route makes or hands out a set. Freezing and the collector's copy move a node with
+//! its token.
 
 use std::alloc::Layout;
 use std::collections::HashSet;
@@ -66,6 +95,8 @@ use starlark_map::small_set::SmallSet;
 use crate::structs::DeeplyImmutable;
 use crate::structs::is_immutable;
 use crate::thread::ThreadContext;
+
+use blaze_collect::nestedset::{empty_set_identity, new_set_identity};
 
 fn err(msg: String) -> starlark::Error {
     starlark::Error::new_other(anyhow::anyhow!("{msg}"))
@@ -393,114 +424,20 @@ enum CacheEntries {
     ),
 }
 
-/// The `NestedSet`s a depset node stands for, one per element type (Java: a `Depset` wraps one
-/// `NestedSet` object, and `getSet` returns it).
+/// The `NestedSet`s a depset node has been converted to, one per element type (Java: a `Depset`
+/// wraps one `NestedSet` object, and `getSet` returns it).
 ///
-/// PORT: Java's depset holds its set from construction; Blaze builds the set the first time the
-/// depset is converted ([`DepsetGen::to_nested_set_cached`]) and keeps it in the node, so that
-/// every later conversion, on any thread and in any later command, gives the same `NestedSet`
-/// node (`ActionGraphDump`'s `KnownNestedSets` numbers sets by node identity). Freezing moves the
-/// cache to the frozen copy, as Java's `Depset` is the same object before and after its
-/// `Mutability` is frozen. The cache holds no Starlark value (nothing for the collector to
-/// trace).
-/// Lazily allocated cache of converted `NestedSet`s: almost all depsets in Starlark rules are
-/// never converted to a Rust `NestedSet`, so storing an 8-byte `AtomicPtr` avoids 48 bytes of
-/// inline `Mutex<CacheEntries>` per depset on every `FrozenHeap`.
+/// PORT: Java's depset holds its set from construction; Blaze keeps a depset's elements as
+/// Starlark values (module documentation) and builds a set the first time the depset is
+/// converted to an element type ([`DepsetGen::to_nested_set_cached`]), stamped with the depset's
+/// identity (route (b)). The identity does not depend on this cache. Freezing moves the cache to
+/// the frozen copy. The cache holds no Starlark value (nothing for the collector to trace).
+/// Lazily allocated: almost all depsets in Starlark rules are never converted to a Rust
+/// `NestedSet`, so an 8-byte `AtomicPtr` replaces an inline `Mutex<CacheEntries>`.
 ///
 /// PORT: no Java counterpart (performance, 43a077f9).
 #[derive(Default)]
-pub struct NestedSetCache(AtomicPtr<CacheBox>);
-
-/// The lazily allocated part of a depset node: its converted sets and the identity of the
-/// `NestedSet` object it stands for (see [`DepsetGen::identity`]).
-#[derive(Default)]
-struct CacheBox {
-    entries: std::sync::Mutex<CacheEntries>,
-    /// 0 until fixed: by the first set recorded, or by a hash of a depset not yet converted.
-    identity: std::sync::atomic::AtomicUsize,
-}
-
-/// Identities handed out to depsets hashed before they were converted (odd, so never a set's
-/// address; see [`DepsetGen::identity`]).
-static NEXT_IDENTITY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-fn new_identity() -> usize {
-    (NEXT_IDENTITY.fetch_add(1, Ordering::Relaxed) << 2) | 1
-}
-
-/// The identity of the empty set of `order` (Java: `Order.emptySet()` is one object per order).
-// Java: com/google/devtools/build/lib/collect/nestedset/Order.java:151 Order.emptySet
-fn empty_identity(order: Order) -> usize {
-    ((order.ordinal() as usize) << 2) | 2
-}
-
-/// The sets whose identity is not their own address: a set made from a depset that was hashed
-/// before it was converted takes that depset's identity, so that a native holder handing the set
-/// back gives a depset equal to it (Java: the holder keeps the depset's own `NestedSet` object).
-/// Keyed by [`NestedSet::set_id`]; an entry holds the set weakly, and its address stays reserved
-/// while the entry exists.
-///
-/// PORT: no Java counterpart (Blaze builds a depset's set when it is first converted, Java when
-/// the depset is made); entries are rare (a depset hashed, then converted).
-struct SetIdentities {
-    entries:
-        std::collections::HashMap<usize, (std::sync::Weak<dyn std::any::Any + Send + Sync>, usize)>,
-    prune_at: usize,
-}
-
-static SET_IDENTITIES: std::sync::LazyLock<parking_lot::Mutex<SetIdentities>> =
-    std::sync::LazyLock::new(|| {
-        parking_lot::Mutex::new(SetIdentities {
-            entries: std::collections::HashMap::new(),
-            prune_at: 64,
-        })
-    });
-
-/// Whether [`SET_IDENTITIES`] has ever had an entry (the lookups skip the lock until then).
-static SET_IDENTITIES_USED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-/// The identity of `set`: the one recorded for it in [`SET_IDENTITIES`], else its own address.
-fn identity_of_set<E: Send + Sync + 'static>(set: &NestedSet<E>) -> usize {
-    let id = set.set_id();
-    if !SET_IDENTITIES_USED.load(Ordering::Acquire) {
-        return id;
-    }
-    let table = SET_IDENTITIES.lock();
-    match table.entries.get(&id) {
-        Some((weak, identity)) if weak.strong_count() > 0 => *identity,
-        _ => id,
-    }
-}
-
-/// Records that `set` stands for the depset identity `identity`.
-fn record_identity_of_set<E: Send + Sync + 'static>(set: &NestedSet<E>, identity: usize) {
-    let id = set.set_id();
-    if identity == id {
-        return;
-    }
-    let weak = set.downgrade_any();
-    let stale = {
-        let mut table = SET_IDENTITIES.lock();
-        SET_IDENTITIES_USED.store(true, Ordering::Release);
-        let stale = table.entries.insert(id, (weak, identity));
-        let mut dead = Vec::new();
-        if table.entries.len() >= table.prune_at {
-            table.entries.retain(|_, (w, _)| {
-                if w.strong_count() > 0 {
-                    true
-                } else {
-                    dead.push(w.clone());
-                    false
-                }
-            });
-            table.prune_at = 64.max(2 * table.entries.len());
-        }
-        (stale, dead)
-    };
-    // Dropped after the lock: a dropped weak reference frees its set's allocation.
-    drop(stale);
-}
+pub struct NestedSetCache(AtomicPtr<std::sync::Mutex<CacheEntries>>);
 
 // SAFETY: `AtomicPtr` points to a heap-allocated `Mutex<CacheEntries>`, which is `Send + Sync`.
 unsafe impl Send for NestedSetCache {}
@@ -525,19 +462,21 @@ impl fmt::Debug for NestedSetCache {
 }
 
 impl NestedSetCache {
-    fn get_or_init(&self) -> &CacheBox {
+    /// PORT: no Java counterpart (performance, 43a077f9).
+    fn get_or_init(&self) -> &std::sync::Mutex<CacheEntries> {
         let p = self.0.load(Ordering::Acquire);
         if !p.is_null() {
             // SAFETY: non-null pointer stays valid until `NestedSetCache::drop`.
             return unsafe { &*p };
         }
-        let boxed = Box::into_raw(Box::new(CacheBox::default()));
+        let boxed = Box::into_raw(Box::new(std::sync::Mutex::new(CacheEntries::Empty)));
         match self.0.compare_exchange(
             std::ptr::null_mut(),
             boxed,
             Ordering::AcqRel,
             Ordering::Acquire,
         ) {
+            // SAFETY: `boxed` is now owned by the cache, valid until `NestedSetCache::drop`.
             Ok(_) => unsafe { &*boxed },
             Err(existing) => {
                 // SAFETY: another thread won the race; free our unused allocation.
@@ -549,6 +488,9 @@ impl NestedSetCache {
         }
     }
 
+    /// The set of element type `E`, if the depset was converted to it or wraps it.
+    ///
+    /// PORT: no Java counterpart (performance, 43a077f9).
     fn get<E: Send + Sync + 'static>(&self) -> Option<NestedSet<E>> {
         let p = self.0.load(Ordering::Acquire);
         if p.is_null() {
@@ -556,7 +498,7 @@ impl NestedSetCache {
         }
         let type_id = std::any::TypeId::of::<E>();
         // SAFETY: non-null pointer stays valid until `NestedSetCache::drop`.
-        match &*unsafe { &*p }.entries.lock().unwrap() {
+        match &*unsafe { &*p }.lock().unwrap() {
             CacheEntries::Empty => None,
             CacheEntries::One(t, set) if *t == type_id => Some(
                 set.downcast_ref::<NestedSet<E>>()
@@ -573,47 +515,16 @@ impl NestedSetCache {
     }
 
     /// Records `set` unless a set of its element type is there already (a concurrent
-    /// conversion won); returns the recorded one. The node's identity becomes the first set's;
-    /// a node whose identity was fixed before (a hash, another element type) gives it to `set`.
+    /// conversion won, with an object of the same identity); returns the recorded one.
+    ///
+    /// PORT: no Java counterpart (performance, 43a077f9).
     fn put<E: Send + Sync + 'static>(&self, set: NestedSet<E>) -> NestedSet<E> {
         let type_id = std::any::TypeId::of::<E>();
-        let cache_box = self.get_or_init();
-        let mut guard = cache_box.entries.lock().unwrap();
-        let identity = cache_box.identity.load(Ordering::Acquire);
-        let recorded = Self::put_entry(&mut guard, type_id, set);
-        if identity == 0 {
-            cache_box
-                .identity
-                .store(identity_of_set(&recorded), Ordering::Release);
-        } else {
-            record_identity_of_set(&recorded, identity);
-        }
-        recorded
+        let mut guard = self.get_or_init().lock().unwrap();
+        Self::put_entry(&mut guard, type_id, set)
     }
 
-    /// The identity of the node, once fixed (0 before).
-    fn identity(&self) -> usize {
-        let p = self.0.load(Ordering::Acquire);
-        if p.is_null() {
-            return 0;
-        }
-        // SAFETY: non-null pointer stays valid until `NestedSetCache::drop`.
-        unsafe { &*p }.identity.load(Ordering::Acquire)
-    }
-
-    /// The identity of the node, fixing a new one if it has none yet.
-    fn fix_identity(&self) -> usize {
-        let cache_box = self.get_or_init();
-        let _guard = cache_box.entries.lock().unwrap();
-        let identity = cache_box.identity.load(Ordering::Acquire);
-        if identity != 0 {
-            return identity;
-        }
-        let identity = new_identity();
-        cache_box.identity.store(identity, Ordering::Release);
-        identity
-    }
-
+    /// PORT: no Java counterpart (performance, 43a077f9).
     fn put_entry<E: Send + Sync + 'static>(
         guard: &mut CacheEntries,
         type_id: std::any::TypeId,
@@ -672,6 +583,11 @@ pub struct DepsetGen<V: starlark::values::ValueLifetimeless> {
     #[allocative(skip)]
     #[trace(unsafe_ignore)]
     sets: NestedSetCache,
+    /// The identity of the `NestedSet` object this depset stands for ([`DepsetGen::identity`]),
+    /// decided when the node is made.
+    #[allocative(skip)]
+    #[trace(unsafe_ignore)]
+    identity: u64,
 }
 
 starlark_complex_value!(pub Depset);
@@ -697,12 +613,18 @@ impl FrozenDepset {
         depth: i32,
         children: DepsetChildren<FrozenValue>,
     ) -> FrozenDepset {
+        // Route (c) for a wrap (`new_frozen_wrapping` renames it); else a node of a structure.
+        let identity = match children {
+            DepsetChildren::Empty => empty_set_identity(order),
+            _ => new_set_identity(),
+        };
         DepsetGen {
             order,
             elem_type,
             depth,
             children,
             sets: NestedSetCache::default(),
+            identity,
         }
     }
 
@@ -716,7 +638,9 @@ impl FrozenDepset {
         children: DepsetChildren<FrozenValue>,
         set: NestedSet<E>,
     ) -> FrozenDepset {
-        let depset = Self::new_frozen(order, elem_type, depth, children);
+        let mut depset = Self::new_frozen(order, elem_type, depth, children);
+        // Route (c): the depset is the set's (`getSet` gives `set` back, route (b)).
+        depset.identity = set.identity();
         depset.sets.put(set);
         depset
     }
@@ -737,8 +661,9 @@ impl<'v> Freeze for Depset<'v> {
             elem_type: self.elem_type,
             depth: self.depth,
             children,
-            // The frozen copy is the same Java object: it keeps the sets.
+            // The frozen copy is the same Java object: it keeps the sets and the identity.
             sets: self.sets,
+            identity: self.identity,
         })
     }
 }
@@ -780,32 +705,14 @@ impl<'v, V: ValueLike<'v>> DepsetGen<V> {
         self.depth
     }
 
-    /// The identity of the `NestedSet` object this depset wraps (Java: `Depset.equals` and
-    /// `hashCode` delegate to the set, which has neither, so they are the set object's identity).
-    /// - An empty depset: the empty set of its order (one object per order).
-    /// - A depset that wraps a set (made from a native set, or converted): that set's identity
-    ///   (its address, or the depset identity it was made from, see [`SET_IDENTITIES`]).
-    /// - A depset never converted: fixed when it is first hashed; until then (`None`) it is a set
-    ///   no other depset wraps, so its node is its identity ([`Self::identity_or_node`]).
-    ///
-    /// A depset made with another order over one array (`DepsetChildren::Shared`) is another
-    /// set, as in Java (NestedSet.java:253-256); one made with the same order is the same value
-    /// (NestedSetBuilder.java:192-198).
+    /// The identity of the `NestedSet` object this depset wraps: what `Depset.equals` and
+    /// `hashCode` compare (they delegate to the set, which has neither, so they are the set
+    /// object's identity). Decided when the node was made (module documentation, routes (a) to
+    /// (e)); an empty depset has its order's empty-set identity.
     // Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:559 Depset.equals
-    fn identity(&self) -> Option<usize> {
-        if self.is_empty() {
-            return Some(empty_identity(self.order));
-        }
-        match self.sets.identity() {
-            0 => None,
-            identity => Some(identity),
-        }
-    }
-
-    /// [`Self::identity`], or the node's address while it has none.
-    fn identity_or_node(&self) -> usize {
-        self.identity()
-            .unwrap_or(self as *const Self as *const u8 as usize)
+    // Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:554 Depset.hashCode
+    pub fn identity(&self) -> u64 {
+        self.identity
     }
 
     /// The array this node's children resolve to, with the identity of its owner, if any.
@@ -937,14 +844,14 @@ fn array_to_list<'v>(
 }
 
 /// The memo of [`DepsetGen::to_nested_set_with_memo`]: the conversion of each depset node, keyed
-/// by the node's address, and the heaps that keep those nodes alive, pinned once each until
-/// [`DepsetMemo::clear`]. Memory: no cost per entry beyond the entry itself; one `FrozenHeapRef`
+/// by the node's identity token ([`DepsetGen::identity`], never reused), and the heaps that keep
+/// those nodes alive, pinned once each until [`DepsetMemo::clear`]. Memory: no cost per entry beyond the entry itself; one `FrozenHeapRef`
 /// (a pointer, plus its set slot) per distinct owner heap, and that heap is kept alive until the
 /// memo is cleared.
 ///
 /// PORT: no Java counterpart (performance, 43a077f9).
 pub struct DepsetMemo<E> {
-    map: blaze_util::FastHashMap<usize, NestedSet<E>>,
+    map: blaze_util::FastHashMap<u64, NestedSet<E>>,
     pins: blaze_util::FastHashSet<FrozenHeapRef>,
 }
 
@@ -988,7 +895,7 @@ impl<'v, V: ValueLike<'v>> DepsetGen<V> {
         &self,
         f: &mut dyn FnMut(Value<'v>) -> starlark::Result<E>,
     ) -> starlark::Result<NestedSet<E>> {
-        let mut memo: blaze_util::FastHashMap<usize, NestedSet<E>> =
+        let mut memo: blaze_util::FastHashMap<u64, NestedSet<E>> =
             blaze_util::FastHashMap::default();
         self.to_nested_set_memo(f, &mut memo)
     }
@@ -998,11 +905,13 @@ impl<'v, V: ValueLike<'v>> DepsetGen<V> {
     ///
     /// `owner` must keep this depset alive (the heap of a frozen value that holds it, or that
     /// references the heap holding it): every node the conversion visits is reachable from this
-    /// depset, so it lives as long as `owner`. The memo pins `owner` until it is cleared, so no
-    /// visited node can be freed, and its address reused by another depset node, while its entry
-    /// exists (review 2026-12-12 F-9). The condition on `owner` is not asserted: starlark-rust
-    /// cannot tell whether an address belongs to a heap, and the one caller converts only a
-    /// frozen root under that root's own heap (`args.rs`, a runtime condition there).
+    /// depset, so it lives as long as `owner`. The memo pins `owner` until it is cleared (review
+    /// 2026-12-12 F-9). The entries are keyed by identity tokens, which are never reused, so a
+    /// freed node's entry can no longer be taken by another node; the pin now only keeps the
+    /// visited nodes alive while their entries exist. The condition on `owner` is not asserted:
+    /// starlark-rust cannot tell whether an address belongs to a heap, and the one caller
+    /// converts only a frozen root under that root's own heap (`args.rs`, a runtime condition
+    /// there).
     ///
     /// PORT: no Java counterpart (performance, 43a077f9).
     pub fn to_nested_set_with_memo<E: Clone + Eq + std::hash::Hash>(
@@ -1020,9 +929,11 @@ impl<'v, V: ValueLike<'v>> DepsetGen<V> {
     fn to_nested_set_memo<E: Clone + Eq + std::hash::Hash>(
         &self,
         f: &mut dyn FnMut(Value<'v>) -> starlark::Result<E>,
-        memo: &mut blaze_util::FastHashMap<usize, NestedSet<E>>,
+        memo: &mut blaze_util::FastHashMap<u64, NestedSet<E>>,
     ) -> starlark::Result<NestedSet<E>> {
-        let key = self as *const Self as usize;
+        // Keyed by the node's identity (never reused; the empty depsets of an order share one,
+        // and all convert to the empty set).
+        let key = self.identity;
         if let Some(s) = memo.get(&key) {
             return Ok(s.clone());
         }
@@ -1055,7 +966,8 @@ impl<'v, V: ValueLike<'v>> DepsetGen<V> {
                 }
             }
         }
-        let s = b.build();
+        // Route (b): a new object named with the depset's identity.
+        let s = b.build_new_object().with_identity(self.identity);
         memo.insert(key, s.clone());
         Ok(s)
     }
@@ -1108,11 +1020,17 @@ impl<'v, V: ValueLike<'v>> DepsetGen<V> {
                 }
             }
         }
-        Ok(self.sets.put(b.build()))
+        // Route (b): a new object named with the depset's identity (a wrap returned its set
+        // above).
+        Ok(self
+            .sets
+            .put(b.build_new_object().with_identity(self.identity)))
     }
 
     /// Like [`DepsetGen::to_nested_set_cached`], keeping only elements for which `f` returns
-    /// `Some(e)` and memoizing the filtered `NestedSet<E>` per depset node.
+    /// `Some(e)` and memoizing the filtered `NestedSet<E>` per depset node. A filtered set is not
+    /// the depset's set: it takes none of the depset's identity (it is named on first need, as a
+    /// native set).
     ///
     /// PORT: no Java counterpart (performance, d52c52e1).
     pub fn to_nested_set_filtered_cached<
@@ -1214,19 +1132,13 @@ where
         let Some(o) = Depset::from_value(other) else {
             return Ok(false);
         };
-        Ok(self.identity_or_node() == o.identity_or_node())
+        Ok(self.identity == o.identity)
     }
 
     // Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:554 Depset.hashCode
     fn write_hash(&self, hasher: &mut starlark_map::StarlarkHasher) -> starlark::Result<()> {
         use std::hash::Hash;
-        // A hash must not change while the depset lives (a dict keeps it), so a depset not yet
-        // converted fixes its identity now; its set, when made, takes it.
-        let id = match self.identity() {
-            Some(id) => id,
-            None => self.sets.fix_identity(),
-        };
-        id.hash(hasher);
+        self.identity.hash(hasher);
         Ok(())
     }
 
@@ -1267,6 +1179,7 @@ static EMPTY_DEPSETS: LazyLock<Vec<OwnedFrozenValue>> = LazyLock::new(|| {
                 depth: 0,
                 children: DepsetChildren::Empty,
                 sets: NestedSetCache::default(),
+                identity: empty_set_identity(*o),
             })
         })
         .collect();
@@ -1334,7 +1247,7 @@ impl<'v> Depset<'v> {
         }
         // NestedSetBuilder.addTransitive: deduplicated by identity; LINK_ORDER reverses.
         let mut trans: Vec<(Value<'v>, &'v Depset<'v>)> = Vec::new();
-        let mut seen: HashSet<usize> = HashSet::new();
+        let mut seen: HashSet<u64> = HashSet::new();
         for x in transitive {
             let d = Depset::from_value(*x).ok_or_else(|| {
                 err(format!(
@@ -1355,7 +1268,7 @@ impl<'v> Depset<'v> {
             }
             // Java: DefaultNestedSetBuilder keys a LinkedHashSet by NestedSet equality (the set
             // object's identity); LinkOrderNestedSetBuilder keeps a list.
-            let id = d.identity_or_node();
+            let id = d.identity();
             if order == Order::LINK_ORDER || seen.insert(id) {
                 trans.push((*x, d));
             }
@@ -1365,7 +1278,7 @@ impl<'v> Depset<'v> {
             let mut out = Vec::new();
             let mut seen = HashSet::new();
             for &(v, d) in trans.iter().rev() {
-                let id = d.identity_or_node();
+                let id = d.identity();
                 if seen.insert(id) {
                     out.push((v, d));
                 }
@@ -1461,12 +1374,18 @@ impl<'v> Depset<'v> {
             }
             _ => DepsetChildren::from_array(children),
         };
+        // Route (a): not a reuse, so a new set object.
+        let identity = match children {
+            DepsetChildren::Empty => empty_set_identity(order),
+            _ => new_set_identity(),
+        };
         Ok(eval.heap().alloc(DepsetGen {
             order,
             elem_type,
             depth: approx_depth,
             children,
             sets: NestedSetCache::default(),
+            identity,
         }))
     }
 }
@@ -1492,9 +1411,9 @@ fn sequence<'v>(x: Value<'v>, what: &str) -> starlark::Result<Vec<Value<'v>>> {
 
 /// Registers `depset` (Java `Depset.DepsetLibrary`, in the BUILD and .bzl environments).
 #[starlark_module]
-// PORT: skipped, a depset's element type is its elements' Starlark type name here; the typed views are checked by their users ("got a depset of ..."): Depset.getSet, Depset.toList, Depset.cast, Depset.noneableCast
-// PORT: skipped, a depset's element type is its elements' Starlark type name here; the typed views are checked by their users ("got a depset of ..."): Depset.getElementClass, Depset.canBeCastTo
-// PORT: skipped, the element type is a &'static str (string equality) (ElementType.equals, hashCode): Depset.equals, Depset.hashCode
+// PORT: skipped (rust-idiom): a depset's element type is its elements' Starlark type name here; the typed views are checked by their users ("got a depset of ..."): Depset.getSet, Depset.toList, Depset.cast, Depset.noneableCast
+// PORT: skipped (rust-idiom): a depset's element type is its elements' Starlark type name here; the typed views are checked by their users ("got a depset of ..."): Depset.getElementClass, Depset.canBeCastTo
+// PORT: skipped (rust-idiom): the element type is a &'static str compared by string equality (Depset.java:512/:517; the depset's own equals and hashCode, Depset.java:554/:559, are ported on its identity token): Depset.ElementType.equals, Depset.ElementType.hashCode
 pub fn register_depset(builder: &mut GlobalsBuilder) {
     /// Java: Depset.java DepsetLibrary.depset and Depset.depset
     // Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:571 Depset.DepsetLibrary.depset

@@ -7,7 +7,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::marker::PhantomData;
 use std::ops::Deref;
 use std::ptr::{self, NonNull};
-use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering, fence};
+use std::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering, fence};
 use std::sync::{Arc, Weak};
 
 use blaze_util::{check_argument, check_state};
@@ -225,6 +225,9 @@ struct NestedSetInner<E> {
     // observable. A Rust `Weak` drops the list as soon as the last caller drops it (Java keeps it
     // until the next GC), so cache hits are rarer; contents are identical.
     cached: AtomicPtr<Mutex<Weak<Vec<E>>>>,
+
+    /// The identity of this set object ([`NestedSet::identity`]); 0 until assigned.
+    identity: AtomicU64,
 }
 
 impl<E> Drop for NestedSetInner<E> {
@@ -291,6 +294,25 @@ impl<E> NestedSetInner<E> {
 ///
 /// The element type only needs `Clone + Eq + Hash`; a Starlark `depset` supplies its own
 /// equality/hash through a wrapper element type.
+/// The next identity a set object is named with ([`NestedSet::identity`]); the values below the
+/// first are the empty sets' ([`empty_set_identity`]). One counter for the process, never reset.
+///
+/// PORT: no Java counterpart (Java's identity is the object's).
+static NEXT_SET_IDENTITY: AtomicU64 = AtomicU64::new(Order::VALUES.len() as u64);
+
+/// A new set identity, never handed out before.
+///
+/// PORT: no Java counterpart (see [`NestedSet::identity`]).
+pub fn new_set_identity() -> u64 {
+    NEXT_SET_IDENTITY.fetch_add(1, Ordering::Relaxed)
+}
+
+/// The identity of the empty set of `order`: Java has one empty set object per order.
+// Java: com/google/devtools/build/lib/collect/nestedset/Order.java:151 Order.emptySet
+pub fn empty_set_identity(order: Order) -> u64 {
+    order.ordinal() as u64
+}
+
 // Java: com/google/devtools/build/lib/collect/nestedset/NestedSet.java:82 NestedSet
 pub struct NestedSet<E> {
     inner: Arc<NestedSetInner<E>>,
@@ -309,19 +331,23 @@ impl<E> Clone for NestedSet<E> {
 impl<E: std::panic::RefUnwindSafe> std::panic::RefUnwindSafe for NestedSet<E> {}
 impl<E: std::panic::RefUnwindSafe> std::panic::UnwindSafe for NestedSet<E> {}
 
-/// Java: `NestedSet` does not override `equals`, so equality is reference identity.
+/// Java: `NestedSet` does not override `equals`, so equality is reference identity: here the
+/// object's identity token ([`NestedSet::identity`]), the one identity a set has. The Rust objects
+/// made from one depset for one element type, in one command or several, are Java's one object.
+// Java: java/lang/Object.java Object.equals
 impl<E> PartialEq for NestedSet<E> {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.inner, &other.inner)
+        Arc::ptr_eq(&self.inner, &other.inner) || self.identity() == other.identity()
     }
 }
 
 impl<E> Eq for NestedSet<E> {}
 
-/// Java: identity hash code.
+/// Java: identity hash code, here of the identity token.
+// Java: java/lang/Object.java Object.hashCode
 impl<E> Hash for NestedSet<E> {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        state.write_usize(Arc::as_ptr(&self.inner) as *const () as usize);
+        state.write_u64(self.identity());
     }
 }
 
@@ -371,6 +397,7 @@ impl<E> NestedSet<E> {
                 has_transitive,
                 children,
                 cached: AtomicPtr::new(ptr::null_mut()),
+                identity: AtomicU64::new(0),
             }),
         }
     }
@@ -393,23 +420,54 @@ impl<E> NestedSet<E> {
     /// The identity of this set object: what `Depset.equals` and `Depset.hashCode` compare
     /// (`NestedSet` overrides neither, so they are the object's identity). Two sets of different
     /// order over one children array (NestedSet.java:253-256) are two objects.
+    ///
+    /// A token of [`new_set_identity`], never reused, assigned once to the object: when it is
+    /// made from a depset ([`NestedSet::with_identity`]), else the first time it is asked for, by
+    /// compare-and-set (threads asking at once get the same token). An empty set has its order's
+    /// identity ([`empty_set_identity`]): Java has one empty set object per order.
+    ///
+    /// PORT: Java's identity is the object's; Blaze names the object with a token, carried in it,
+    /// because one Java set object can be several Rust objects (one per element type, see
+    /// `blaze_starlark::depset`).
     // Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:559 Depset.equals
     // Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:554 Depset.hashCode
-    pub fn set_id(&self) -> usize {
-        Arc::as_ptr(&self.inner) as *const () as usize
+    pub fn identity(&self) -> u64 {
+        if self.is_empty() {
+            return empty_set_identity(self.get_order());
+        }
+        let current = self.inner.identity.load(Ordering::Acquire);
+        if current != 0 {
+            return current;
+        }
+        let token = new_set_identity();
+        match self
+            .inner
+            .identity
+            .compare_exchange(0, token, Ordering::AcqRel, Ordering::Acquire)
+        {
+            Ok(_) => token,
+            Err(existing) => existing,
+        }
     }
 
-    /// A weak reference to this set object. With [`NestedSet::set_id`] it keys a side table
-    /// without keeping the set alive; while it exists the allocation, and so the address, is not
-    /// reused.
+    /// This set object, named `identity` (the identity of the depset it is made from). The
+    /// object must be new (no identity assigned yet); an empty set keeps its order's identity.
     ///
-    /// PORT: no Java counterpart (Java keys such a table by the object itself, weakly).
-    pub fn downgrade_any(&self) -> Weak<dyn std::any::Any + Send + Sync>
-    where
-        E: Send + Sync + 'static,
-    {
-        let weak: Weak<NestedSetInner<E>> = Arc::downgrade(&self.inner);
-        weak
+    /// PORT: no Java counterpart (see [`NestedSet::identity`]).
+    pub fn with_identity(self, identity: u64) -> NestedSet<E> {
+        if !self.is_empty() {
+            let assigned = self.inner.identity.compare_exchange(
+                0,
+                identity,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+            check_state!(
+                assigned.is_ok(),
+                "a set object made from a depset already has an identity"
+            );
+        }
+        self
     }
 
     /// A public view of this set's node (Java `NestedSet.getChildren` walked one level): its
@@ -632,6 +690,7 @@ impl<E: Clone + Eq + Hash> NestedSet<E> {
                 has_transitive: !shallow,
                 children: final_children,
                 cached: AtomicPtr::new(ptr::null_mut()),
+                identity: AtomicU64::new(0),
             }),
         }
     }
@@ -995,4 +1054,59 @@ pub enum NestedSetChildren<E> {
 pub enum NestedSetChild<E> {
     Leaf(E),
     Set(NestedSet<E>),
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+
+    /// Threads asking a native set for its identity at once get the same token; another set
+    /// gets another; an empty set has its order's identity.
+    #[test]
+    fn identity_is_assigned_once_under_concurrency() {
+        for _ in 0..50 {
+            let set: NestedSet<String> = NestedSetBuilder::stable_order()
+                .add("a".to_owned())
+                .add("b".to_owned())
+                .build();
+            let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+            let handles: Vec<_> = (0..8)
+                .map(|_| {
+                    let set = set.clone();
+                    let barrier = barrier.clone();
+                    std::thread::spawn(move || {
+                        barrier.wait();
+                        set.identity()
+                    })
+                })
+                .collect();
+            let ids: Vec<u64> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+            assert!(ids.iter().all(|id| *id == ids[0]), "{ids:?}");
+            assert_eq!(set.identity(), ids[0]);
+            let other: NestedSet<String> = NestedSetBuilder::stable_order()
+                .add("a".to_owned())
+                .add("b".to_owned())
+                .build();
+            assert_ne!(other.identity(), ids[0]);
+            assert!(ids[0] >= Order::VALUES.len() as u64);
+        }
+        for order in Order::VALUES {
+            assert_eq!(
+                order.empty_set::<String>().identity(),
+                empty_set_identity(order)
+            );
+        }
+    }
+
+    /// A set made from a depset takes the depset's identity; it cannot be named twice.
+    #[test]
+    fn with_identity_names_a_new_object() {
+        let set: NestedSet<String> = NestedSetBuilder::stable_order()
+            .add("a".to_owned())
+            .build_new_object()
+            .with_identity(1_000_000_007);
+        assert_eq!(set.identity(), 1_000_000_007);
+        let named = std::panic::catch_unwind(|| set.clone().with_identity(5));
+        assert!(named.is_err());
+    }
 }

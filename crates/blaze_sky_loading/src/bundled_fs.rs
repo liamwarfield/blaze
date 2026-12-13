@@ -8,13 +8,13 @@
 //! Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java
 //! (`BundledFileSystem`, `unpackBuiltinsBzlZipResource`, `getBundledBuiltinsRoot`).
 
-use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::sync::{Arc, OnceLock};
 
 use blaze_vfs::{
-    DigestHashFunction, FileStatus, FileSystem, FileSystemRef, Path, PathFragment, Root,
+    DigestHashFunction, FileStatus, FileSystem, FileSystemRef, InMemoryFileSystem, Path,
+    PathFragment, Root,
 };
 
 /// The bundled builtins: path relative to the builtins root, contents.
@@ -134,150 +134,126 @@ pub const BUILTINS_BZL_FILES: &[(&str, &str)] = &[
 // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:539 ConfiguredRuleClassProvider.Builder.build
 pub const BUILTINS_PATH: &str = "/virtual_builtins_bzl";
 
-const S_IFREG: u32 = 0o100000;
-const S_IFDIR: u32 = 0o040000;
-
-#[derive(Debug)]
-enum Node {
-    Directory(Vec<String>),
-    File(&'static str),
-}
-
-/// An in-memory, read-only file system for bundled builtins .bzl files.
+/// An `InMemoryFileSystem` for bundled builtins .bzl files.
 ///
 /// Java pretends the digest of a bundled file is uniquely determined by its name, not its
 /// contents: the contents are guaranteed to not change throughout the lifetime of the server, and
 /// different bundled files must have different digests (bzl environment hashes of rule classes
-/// defined in two bundled files must differ). So the fast digest of a file is the hash of its
-/// path string.
+/// defined in two bundled files must differ). So the digest and the fast digest of a file are the
+/// hash of its path string.
+///
+/// PORT: Java's class extends `InMemoryFileSystem` and overrides only `getFastDigest` and
+/// `getDigest`. Here it holds one and forwards every method `InMemoryFileSystem` implements; the
+/// `FileSystem` methods neither class implements keep their trait defaults, which dispatch on
+/// this file system as Java's do.
 // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:105 ConfiguredRuleClassProvider.BundledFileSystem
 pub struct BundledFileSystem {
-    nodes: BTreeMap<String, Node>,
+    in_memory: InMemoryFileSystem,
 }
 
 impl fmt::Debug for BundledFileSystem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "BundledFileSystem({} entries)", self.nodes.len())
+        f.debug_struct("BundledFileSystem").finish_non_exhaustive()
     }
-}
-
-fn read_only(path: &PathFragment) -> io::Error {
-    io::Error::new(
-        io::ErrorKind::PermissionDenied,
-        format!("{} (Read-only file system)", path),
-    )
-}
-
-fn not_found(path: &PathFragment) -> io::Error {
-    io::Error::new(
-        io::ErrorKind::NotFound,
-        format!("{} (No such file or directory)", path),
-    )
 }
 
 impl BundledFileSystem {
-    /// Unpacks `files` (root-relative path, contents) under `root`.
-    // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:575 ConfiguredRuleClassProvider.Builder.unpackBuiltinsBzlZipResource
-    fn new(root: &str, files: &[(&'static str, &'static str)]) -> BundledFileSystem {
-        let mut nodes: BTreeMap<String, Node> = BTreeMap::new();
-        nodes.insert("/".to_owned(), Node::Directory(Vec::new()));
-        let add_dir = |nodes: &mut BTreeMap<String, Node>, dir: &PathFragment| {
-            let mut cur = dir.clone();
-            let mut chain = Vec::new();
-            while !nodes.contains_key(cur.get_path_string()) {
-                chain.push(cur.clone());
-                match cur.get_parent_directory() {
-                    Some(p) => cur = p,
-                    None => break,
-                }
-            }
-            for d in chain.into_iter().rev() {
-                let parent = d.get_parent_directory().expect("not the root");
-                if let Some(Node::Directory(children)) = nodes.get_mut(parent.get_path_string()) {
-                    children.push(d.get_base_name().to_owned());
-                }
-                nodes.insert(d.get_path_string().to_owned(), Node::Directory(Vec::new()));
-            }
-        };
-        let root = PathFragment::create(root);
-        add_dir(&mut nodes, &root);
-        for (rel, contents) in files {
-            let path = root.get_relative_str(rel);
-            let parent = path.get_parent_directory().expect("has a parent");
-            add_dir(&mut nodes, &parent);
-            if let Some(Node::Directory(children)) = nodes.get_mut(parent.get_path_string()) {
-                children.push(path.get_base_name().to_owned());
-            }
-            nodes.insert(path.get_path_string().to_owned(), Node::File(contents));
+    // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:106 ConfiguredRuleClassProvider.BundledFileSystem.<init>
+    fn new() -> BundledFileSystem {
+        BundledFileSystem {
+            in_memory: InMemoryFileSystem::new(DigestHashFunction::Sha256),
         }
-        BundledFileSystem { nodes }
     }
 
-    fn node(&self, path: &PathFragment) -> io::Result<&Node> {
-        self.nodes
-            .get(path.get_path_string())
-            .ok_or_else(|| not_found(path))
+    /// Writes `files` (root-relative path, contents) under `root`, as Java unpacks the entries of
+    /// the builtins zip resource.
+    ///
+    /// PORT: the zip resource's entries are compiled in ([`BUILTINS_BZL_FILES`]).
+    // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:502 ConfiguredRuleClassProvider.Builder.unpackBuiltinsBzlZipResource
+    fn unpack(&self, root: &PathFragment, files: &[(&'static str, &'static str)]) {
+        let unpack_entry = |rel: &str, contents: &str| -> io::Result<()> {
+            let dest = root.get_relative_str(rel);
+            self.create_directory_and_parents(
+                &dest.get_parent_directory().expect("an entry has a parent"),
+            )?;
+            let mut os = self.get_output_stream(&dest, false, false)?;
+            os.write_all(contents.as_bytes())?;
+            os.flush()
+        };
+        for (rel, contents) in files {
+            if let Err(ex) = unpack_entry(rel, contents) {
+                panic!("Error while unpacking builtins_bzl zip resource file: {ex}");
+            }
+        }
     }
 }
 
 impl FileSystem for BundledFileSystem {
+    // Java: com/google/devtools/build/lib/vfs/FileSystem.java:71 FileSystem.getDigestFunction
     fn get_digest_function(&self) -> DigestHashFunction {
-        DigestHashFunction::Sha256
+        self.in_memory.get_digest_function()
     }
 
-    fn supports_modifications(&self, _path: &PathFragment) -> bool {
-        false
+    // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileSystem.java:454 InMemoryFileSystem.supportsModifications
+    fn supports_modifications(&self, path: &PathFragment) -> bool {
+        self.in_memory.supports_modifications(path)
     }
 
-    fn supports_symbolic_links_natively(&self, _path: &PathFragment) -> bool {
-        false
+    // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileSystem.java:459 InMemoryFileSystem.supportsSymbolicLinksNatively
+    fn supports_symbolic_links_natively(&self, path: &PathFragment) -> bool {
+        self.in_memory.supports_symbolic_links_natively(path)
     }
 
-    fn supports_hard_links_natively(&self, _path: &PathFragment) -> bool {
-        false
+    // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileSystem.java:464 InMemoryFileSystem.supportsHardLinksNatively
+    fn supports_hard_links_natively(&self, path: &PathFragment) -> bool {
+        self.in_memory.supports_hard_links_natively(path)
     }
 
+    // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileSystem.java:469 InMemoryFileSystem.mayBeCaseOrNormalizationInsensitive
     fn may_be_case_or_normalization_insensitive(&self) -> bool {
-        false
+        self.in_memory.may_be_case_or_normalization_insensitive()
     }
 
+    // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileSystem.java:474 InMemoryFileSystem.createDirectory
     fn create_directory(&self, path: &PathFragment) -> io::Result<bool> {
-        Err(read_only(path))
+        self.in_memory.create_directory(path)
     }
 
+    // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileSystem.java:517 InMemoryFileSystem.createDirectoryAndParents
     fn create_directory_and_parents(&self, path: &PathFragment) -> io::Result<()> {
-        Err(read_only(path))
+        self.in_memory.create_directory_and_parents(path)
     }
 
-    fn get_file_size(&self, path: &PathFragment, _follow_symlinks: bool) -> io::Result<i64> {
-        match self.node(path)? {
-            Node::File(c) => Ok(c.len() as i64),
-            Node::Directory(_) => Ok(0),
-        }
+    // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileSystem.java:553 InMemoryFileSystem.getFileSize
+    fn get_file_size(&self, path: &PathFragment, follow_symlinks: bool) -> io::Result<i64> {
+        self.in_memory.get_file_size(path, follow_symlinks)
     }
 
+    // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileSystem.java:575 InMemoryFileSystem.delete
     fn delete(&self, path: &PathFragment) -> io::Result<bool> {
-        Err(read_only(path))
+        self.in_memory.delete(path)
     }
 
+    // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileSystem.java:607 InMemoryFileSystem.getLastModifiedTime
     fn get_last_modified_time(
         &self,
         path: &PathFragment,
-        _follow_symlinks: bool,
+        follow_symlinks: bool,
     ) -> io::Result<i64> {
-        self.node(path).map(|_| 0)
+        self.in_memory.get_last_modified_time(path, follow_symlinks)
     }
 
-    fn set_last_modified_time(&self, path: &PathFragment, _new_time: i64) -> io::Result<()> {
-        Err(read_only(path))
+    // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileSystem.java:612 InMemoryFileSystem.setLastModifiedTime
+    fn set_last_modified_time(&self, path: &PathFragment, new_time: i64) -> io::Result<()> {
+        self.in_memory.set_last_modified_time(path, new_time)
     }
 
-    // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:126 ConfiguredRuleClassProvider.BundledFileSystem.getFastDigest
+    // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:127 ConfiguredRuleClassProvider.BundledFileSystem.getFastDigest
     fn get_fast_digest(&self, path: &PathFragment) -> io::Result<Option<Vec<u8>>> {
         self.get_digest(path).map(Some)
     }
 
-    // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:131 ConfiguredRuleClassProvider.BundledFileSystem.getDigest
+    // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:132 ConfiguredRuleClassProvider.BundledFileSystem.getDigest
     fn get_digest(&self, path: &PathFragment) -> io::Result<Vec<u8>> {
         // `hashBytes(StringUnsafe.getInternalStringBytes(path.getPathString()))`: one byte per
         // char of the internal path string.
@@ -287,97 +263,144 @@ impl FileSystem for BundledFileSystem {
             ))
     }
 
-    /// A plain stat: no file here is remote.
+    // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileSystem.java:399 InMemoryFileSystem.resolveOneLink
+    fn resolve_one_link(&self, path: &PathFragment) -> io::Result<Option<PathFragment>> {
+        self.in_memory.resolve_one_link(path)
+    }
+
+    // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileSystem.java:347 InMemoryFileSystem.stat
+    fn stat(&self, path: &PathFragment, follow_symlinks: bool) -> io::Result<FileStatus> {
+        self.in_memory.stat(path, follow_symlinks)
+    }
+
+    // PORT: no Java method; a file system that wraps another forwards it (FileSystem.stat_metadata).
     fn stat_metadata(
         &self,
-        _path: &PathFragment,
-        _follow_symlinks: bool,
-    ) -> io::Result<Option<std::sync::Arc<dyn blaze_vfs::StatMetadata>>> {
-        Ok(None)
-    }
-    fn stat(&self, path: &PathFragment, _follow_symlinks: bool) -> io::Result<FileStatus> {
-        // PORT: Java's InMemoryFileSystem records creation times and node ids; bundled files have
-        // fast digests, so FileStateValue never uses them.
-        match self.node(path)? {
-            Node::File(c) => Ok(FileStatus::new(S_IFREG | 0o555, 0, 0, c.len() as i64, 0)),
-            Node::Directory(_) => Ok(FileStatus::new(S_IFDIR | 0o555, 0, 0, 0, 0)),
-        }
+        path: &PathFragment,
+        follow_symlinks: bool,
+    ) -> io::Result<Option<Arc<dyn blaze_vfs::StatMetadata>>> {
+        self.in_memory.stat_metadata(path, follow_symlinks)
     }
 
+    // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileSystem.java:363 InMemoryFileSystem.statNullable
+    fn stat_nullable(&self, path: &PathFragment, follow_symlinks: bool) -> Option<FileStatus> {
+        self.in_memory.stat_nullable(path, follow_symlinks)
+    }
+
+    // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileSystem.java:353 InMemoryFileSystem.statIfFound
+    fn stat_if_found(
+        &self,
+        path: &PathFragment,
+        follow_symlinks: bool,
+    ) -> io::Result<Option<FileStatus>> {
+        self.in_memory.stat_if_found(path, follow_symlinks)
+    }
+
+    // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileSystem.java:526 InMemoryFileSystem.createSymbolicLink
     fn create_symbolic_link(
         &self,
-        link_path: &PathFragment,
-        _target_fragment: &PathFragment,
+        path: &PathFragment,
+        target_fragment: &PathFragment,
     ) -> io::Result<()> {
-        Err(read_only(link_path))
+        self.in_memory.create_symbolic_link(path, target_fragment)
     }
 
+    // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileSystem.java:543 InMemoryFileSystem.readSymbolicLink
     fn read_symbolic_link(&self, path: &PathFragment) -> io::Result<PathFragment> {
-        self.node(path)?;
-        Err(blaze_vfs::NotASymlinkException::new_error(path))
+        self.in_memory.read_symbolic_link(path)
     }
 
-    fn exists(&self, path: &PathFragment, _follow_symlinks: bool) -> bool {
-        self.nodes.contains_key(path.get_path_string())
+    // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileSystem.java:407 InMemoryFileSystem.exists
+    fn exists(&self, path: &PathFragment, follow_symlinks: bool) -> bool {
+        self.in_memory.exists(path, follow_symlinks)
     }
 
+    // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileSystem.java:558 InMemoryFileSystem.getDirectoryEntries
     fn get_directory_entries(&self, path: &PathFragment) -> io::Result<Vec<String>> {
-        match self.node(path)? {
-            Node::Directory(children) => Ok(children.clone()),
-            Node::File(_) => Err(io::Error::other(format!("{} (Not a directory)", path))),
-        }
+        self.in_memory.get_directory_entries(path)
     }
 
+    // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileSystem.java:418 InMemoryFileSystem.isReadable
     fn is_readable(&self, path: &PathFragment) -> io::Result<bool> {
-        self.node(path).map(|_| true)
+        self.in_memory.is_readable(path)
     }
 
-    fn set_readable(&self, path: &PathFragment, _readable: bool) -> io::Result<()> {
-        Err(read_only(path))
+    // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileSystem.java:424 InMemoryFileSystem.setReadable
+    fn set_readable(&self, path: &PathFragment, readable: bool) -> io::Result<()> {
+        self.in_memory.set_readable(path, readable)
     }
 
+    // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileSystem.java:430 InMemoryFileSystem.isWritable
     fn is_writable(&self, path: &PathFragment) -> io::Result<bool> {
-        self.node(path).map(|_| false)
+        self.in_memory.is_writable(path)
     }
 
-    fn set_writable(&self, path: &PathFragment, _writable: bool) -> io::Result<()> {
-        Err(read_only(path))
+    // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileSystem.java:436 InMemoryFileSystem.setWritable
+    fn set_writable(&self, path: &PathFragment, writable: bool) -> io::Result<()> {
+        self.in_memory.set_writable(path, writable)
     }
 
+    // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileSystem.java:442 InMemoryFileSystem.isExecutable
     fn is_executable(&self, path: &PathFragment) -> io::Result<bool> {
-        self.node(path).map(|_| true)
+        self.in_memory.is_executable(path)
     }
 
-    fn set_executable(&self, path: &PathFragment, _executable: bool) -> io::Result<()> {
-        Err(read_only(path))
+    // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileSystem.java:448 InMemoryFileSystem.setExecutable
+    fn set_executable(&self, path: &PathFragment, executable: bool) -> io::Result<()> {
+        self.in_memory.set_executable(path, executable)
     }
 
+    // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileSystem.java:412 InMemoryFileSystem.chmod
+    fn chmod(&self, path: &PathFragment, mode: u32) -> io::Result<()> {
+        self.in_memory.chmod(path, mode)
+    }
+
+    // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileSystem.java:619 InMemoryFileSystem.getInputStream
     fn get_input_stream(&self, path: &PathFragment) -> io::Result<Box<dyn Read + Send>> {
-        match self.node(path)? {
-            Node::File(c) => Ok(Box::new(io::Cursor::new(c.as_bytes()))),
-            Node::Directory(_) => Err(io::Error::other(format!("{} (Is a directory)", path))),
-        }
+        self.in_memory.get_input_stream(path)
     }
 
+    // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileSystem.java:649 InMemoryFileSystem.getxattr
+    fn getxattr(
+        &self,
+        path: &PathFragment,
+        name: &str,
+        follow_symlinks: bool,
+    ) -> io::Result<Option<Vec<u8>>> {
+        self.in_memory.getxattr(path, name, follow_symlinks)
+    }
+
+    // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileSystem.java:624 InMemoryFileSystem.createReadWriteByteChannel
+    fn create_read_write_byte_channel(
+        &self,
+        path: &PathFragment,
+    ) -> io::Result<Box<dyn blaze_vfs::SeekableByteChannel>> {
+        self.in_memory.create_read_write_byte_channel(path)
+    }
+
+    // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileSystem.java:683 InMemoryFileSystem.getOutputStream
     fn get_output_stream(
         &self,
         path: &PathFragment,
-        _append: bool,
-        _internal: bool,
+        append: bool,
+        internal: bool,
     ) -> io::Result<Box<dyn Write + Send>> {
-        Err(read_only(path))
+        self.in_memory.get_output_stream(path, append, internal)
     }
 
-    fn rename_to(&self, source_path: &PathFragment, _target_path: &PathFragment) -> io::Result<()> {
-        Err(read_only(source_path))
+    // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileSystem.java:690 InMemoryFileSystem.renameTo
+    fn rename_to(&self, source_path: &PathFragment, target_path: &PathFragment) -> io::Result<()> {
+        self.in_memory.rename_to(source_path, target_path)
     }
 
+    // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileSystem.java:738 InMemoryFileSystem.createFSDependentHardLink
     fn create_fs_dependent_hard_link(
         &self,
         link_path: &PathFragment,
-        _original_path: &PathFragment,
+        original_path: &PathFragment,
     ) -> io::Result<()> {
-        Err(read_only(link_path))
+        self.in_memory
+            .create_fs_dependent_hard_link(link_path, original_path)
     }
 }
 
@@ -386,7 +409,11 @@ static BUNDLED_FS: OnceLock<FileSystemRef> = OnceLock::new();
 /// The process-wide bundled file system holding [`BUILTINS_BZL_FILES`] under
 /// [`BUILTINS_PATH`].
 pub fn bundled_file_system() -> &'static FileSystemRef {
-    BUNDLED_FS.get_or_init(|| Arc::new(BundledFileSystem::new(BUILTINS_PATH, BUILTINS_BZL_FILES)))
+    BUNDLED_FS.get_or_init(|| {
+        let fs = BundledFileSystem::new();
+        fs.unpack(&PathFragment::create(BUILTINS_PATH), BUILTINS_BZL_FILES);
+        Arc::new(fs)
+    })
 }
 
 /// Java `rootedPath.getRoot().getFileSystem() instanceof BundledFileSystem`.
@@ -398,4 +425,59 @@ pub fn is_bundled_file_system(fs: &FileSystemRef) -> bool {
 // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:751 ConfiguredRuleClassProvider.getBundledBuiltinsRoot
 pub fn bundled_builtins_root() -> Root {
     Root::from_path(Path::create_from_str(BUILTINS_PATH, bundled_file_system()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bundled_file() -> PathFragment {
+        PathFragment::create(BUILTINS_PATH).get_relative_str("bazel/exports.bzl")
+    }
+
+    // A bundled file's digest is the hash of its path string, not of its contents.
+    #[test]
+    fn digest_is_the_hash_of_the_path_string() {
+        let fs = bundled_file_system();
+        let path = bundled_file();
+        let expected = DigestHashFunction::Sha256
+            .hash_reader(&mut path.get_path_string().as_bytes())
+            .unwrap();
+        assert_eq!(fs.get_digest(&path).unwrap(), expected);
+        assert_eq!(fs.get_fast_digest(&path).unwrap(), Some(expected));
+    }
+
+    // Java inherits createReadWriteByteChannel and getxattr from InMemoryFileSystem.
+    #[test]
+    fn inherited_methods_are_the_in_memory_file_systems() {
+        let fs = BundledFileSystem::new();
+        let root = PathFragment::create(BUILTINS_PATH);
+        fs.unpack(&root, &[("a/b.bzl", "x = 1\n")]);
+        let file = root.get_relative_str("a/b.bzl");
+
+        // The channel truncates the file (FileSystem.java:744, InMemoryFileInfo.java:100).
+        let mut channel = fs.create_read_write_byte_channel(&file).unwrap();
+        assert_eq!(fs.get_file_size(&file, true).unwrap(), 0);
+        channel.write_all(b"y = 2\n").unwrap();
+        channel.set_position(0).unwrap();
+        let mut buf = [0u8; 16];
+        let n = channel.read(&mut buf).unwrap();
+        assert_eq!(&buf[..n], b"y = 2\n");
+        drop(channel);
+        assert_eq!(fs.get_file_size(&file, true).unwrap(), 6);
+
+        assert_eq!(fs.getxattr(&file, "user.foo", true).unwrap(), None);
+        let dir_err = fs.getxattr(&root.get_relative_str("a"), "user.foo", true);
+        assert!(
+            dir_err
+                .unwrap_err()
+                .to_string()
+                .contains("(Is a directory)")
+        );
+        assert!(fs.supports_modifications(&file));
+        assert_eq!(
+            fs.get_directory_entries(&root).unwrap(),
+            vec!["a".to_owned()]
+        );
+    }
 }

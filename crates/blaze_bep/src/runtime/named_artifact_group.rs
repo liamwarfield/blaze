@@ -206,7 +206,7 @@ impl NamedArtifactGroup {
                     .push(ExpandedArtifact::normal(artifact.clone(), metadata.clone()));
             }
             fn accept_fileset_mapping(&mut self, fileset: &Artifact) {
-                // PORT: skipped, Google-internal: only the unreleased fileset rule creates
+                // PORT: skipped (platform): Google-internal: only the unreleased fileset rule creates
                 // filesets (root's ruling, 2026-12-04; RuleClass.Builder.setOutputFileKind has
                 // no caller at the pin, packages/OutputFile.java:123): res.add(new
                 // FilesetExpandedArtifact(fileset, link)).

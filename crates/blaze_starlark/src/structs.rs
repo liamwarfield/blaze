@@ -336,16 +336,16 @@ impl<'v> StarlarkInfo<'v> {
     /// Java: StarlarkInfoNoSchema(provider, values) — fields sorted by name. Later duplicates
     /// replace earlier ones (callers pass maps).
     // Java: com/google/devtools/build/lib/packages/StarlarkInfo.java:36 StarlarkInfo.create
-    // PORT: skipped, values are not re-laid-out in memory: StarlarkInfo.unsafeOptimizeMemoryLayout
+    // PORT: skipped (rust-idiom): values are not re-laid-out in memory: StarlarkInfo.unsafeOptimizeMemoryLayout
     // Java: com/google/devtools/build/lib/packages/StarlarkInfoNoSchema.java:58 StarlarkInfoNoSchema.StarlarkInfoNoSchema
     // Java: com/google/devtools/build/lib/packages/StarlarkInfoNoSchema.java:78 StarlarkInfoNoSchema.createSchemaless
     // Java: com/google/devtools/build/lib/packages/StarlarkInfoWithSchema.java:50 StarlarkInfoWithSchema.StarlarkInfoWithSchema
     // PORT: a schemaful instance keeps its set fields sorted by name like a schemaless one: the
     // schema is sorted (StarlarkProvider.java:238 `sortedCopyOf`), so its table order is this order.
-    // PORT: skipped, the table indexed by the schema is not kept: StarlarkInfoWithSchema.getTable
+    // PORT: skipped (rust-idiom): the table indexed by the schema is not kept: StarlarkInfoWithSchema.getTable
     // Java: com/google/devtools/build/lib/packages/StarlarkInfoNoSchema.java:87 StarlarkInfoNoSchema.toTable
     // Java: com/google/devtools/build/lib/packages/StarlarkInfoNoSchema.java:154 StarlarkInfoNoSchema.sortPairs
-    // PORT: skipped, a sort of the Rust pairs takes the place of the in-place quicksort: StarlarkInfoNoSchema.swap
+    // PORT: skipped (rust-idiom): a sort of the Rust pairs takes the place of the in-place quicksort: StarlarkInfoNoSchema.swap
     pub fn new(provider: Value<'v>, fields: Vec<(String, Value<'v>)>) -> Self {
         let interned: Vec<(Arc<str>, Value<'v>)> = fields
             .into_iter()
@@ -434,7 +434,7 @@ impl<'v, V: ValueLike<'v>> StarlarkInfoGen<V> {
         self.keys.iter().map(|k| k.as_ref())
     }
 
-    // PORT: skipped, typed accessors for Java rule code (cc rules); Rust callers use `get_field`: StructImpl.getNoneableValue, StructImpl.getValueOrNull
+    // PORT: skipped (rust-idiom): typed accessors for Java rule code (cc rules); Rust callers use `get_field`: StructImpl.getNoneableValue, StructImpl.getValueOrNull
     /// Java `getValue(name)`.
     // Java: com/google/devtools/build/lib/packages/StarlarkInfoNoSchema.java:210 StarlarkInfoNoSchema.getValue
     // Java: com/google/devtools/build/lib/packages/StarlarkInfoWithSchema.java:157 StarlarkInfoWithSchema.getValue
@@ -667,8 +667,8 @@ where
 // Java: com/google/devtools/build/lib/packages/StarlarkInfoNoSchema.java:239 StarlarkInfoNoSchema.plus
 // Java: com/google/devtools/build/lib/packages/StarlarkInfoNoSchema.java:52 StarlarkInfoNoSchema.StarlarkInfoNoSchema
 // Java: com/google/devtools/build/lib/packages/StarlarkInfoWithSchema.java:184 StarlarkInfoWithSchema.plus
-// PORT: skipped, values are not re-laid-out in memory: StarlarkInfoWithSchema.unsafeOptimizeMemoryLayout
-// PORT: skipped, values are not re-laid-out in memory (no ImmutableStarlarkList duplicates to merge): StarlarkInfoNoSchema.unsafeOptimizeMemoryLayout
+// PORT: skipped (rust-idiom): values are not re-laid-out in memory: StarlarkInfoWithSchema.unsafeOptimizeMemoryLayout
+// PORT: skipped (rust-idiom): values are not re-laid-out in memory (no ImmutableStarlarkList duplicates to merge): StarlarkInfoNoSchema.unsafeOptimizeMemoryLayout
 fn plus<'v, V: ValueLike<'v>>(
     x: &StarlarkInfoGen<V>,
     y: &StarlarkInfo<'v>,

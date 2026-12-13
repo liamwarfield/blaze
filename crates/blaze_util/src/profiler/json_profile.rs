@@ -148,7 +148,7 @@ impl TraceEvent {
         })
     }
 
-    // PORT: skipped, `args` keeps serde_json's parsed values (see the module doc): TraceEvent.parseMap, TraceEvent.parseArray, TraceEvent.parseSingleValueRecursively
+    // PORT: skipped (rust-idiom): `args` keeps serde_json's parsed values (see the module doc): TraceEvent.parseMap, TraceEvent.parseArray, TraceEvent.parseSingleValueRecursively
 
     // Java: com/google/devtools/build/lib/profiler/TraceEvent.java:183 TraceEvent.parseTraceEvents
     pub fn parse_trace_events(value: &Value) -> io::Result<Vec<TraceEvent>> {

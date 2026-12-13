@@ -57,7 +57,11 @@ pub struct BuildStartingEvent {
 }
 
 impl BuildStartingEvent {
-    // Java: com/google/devtools/build/lib/buildtool/buildevent/BuildStartingEvent.java:67 BuildStartingEvent.create
+    /// The factory of the event's values (`@VisibleForTesting`, also the end of the production
+    /// factory `create(env, request)`, BuildStartingEvent.java:67, whose reads of the command
+    /// environment are `blaze_runtime`'s `BepCommandSupport::build_starting`). Its
+    /// `outputFileSystem` and `usesInMemoryFileSystem` arguments are not kept (no reader, below).
+    // Java: com/google/devtools/build/lib/buildtool/buildevent/BuildStartingEvent.java:80 BuildStartingEvent.create
     pub fn create(data: BuildStartingData) -> Self {
         BuildStartingEvent { data }
     }
@@ -71,9 +75,8 @@ impl BuildStartingEvent {
     }
 }
 
-// PORT: skipped, no reader in Bazel: BuildStartingEvent.outputFileSystem, BuildStartingEvent.usesInMemoryFileSystem
-// PORT: skipped, it only names the file system for `BuildStartingEvent.outputFileSystem`, which has no reader (above): RemoteOutputService.getFileSystemName
-// PORT: skipped, test-only factory (@VisibleForTesting; tests build the data directly): BuildStartingEvent.create
+// PORT: skipped (dead-at-pin): no reader at the pin (`outputFileSystem()` and `usesInMemoryFileSystem()` appear only at their declarations, BuildStartingEvent.java:45, :51; the event's proto, BuildStartingEvent.java:111 asStreamProto, does not read them): BuildStartingEvent.outputFileSystem, BuildStartingEvent.usesInMemoryFileSystem
+// PORT: skipped (dead-at-pin): its only caller, CommandEnvironment.java:997 determineOutputFileSystem, feeds only `BuildStartingEvent.outputFileSystem`, which has no reader (above): RemoteOutputService.getFileSystemName
 
 impl BuildEvent for BuildStartingEvent {
     // Java: com/google/devtools/build/lib/buildtool/buildevent/BuildStartingEvent.java:91 BuildStartingEvent.getEventId

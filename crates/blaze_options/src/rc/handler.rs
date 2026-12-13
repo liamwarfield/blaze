@@ -351,7 +351,7 @@ impl<'p> BlazeOptionHandler<'p> {
         // null.
         // Java: com/google/devtools/build/lib/runtime/BlazeOptionHandler.java:258 BlazeOptionHandler.parseArgsAndConfigs
         // Java: com/google/devtools/build/lib/runtime/ProjectFileSupport.java:46 ProjectFileSupport.handleProjectFiles
-        // PORT: skipped, posted only when a project file is read (never in Bazel, see above): GotProjectFileEvent.<init>, GotProjectFileEvent.getProjectFile
+        // PORT: skipped (dead-at-pin): posted only when a project file is read (never in Bazel, see above): GotProjectFileEvent.<init>, GotProjectFileEvent.getProjectFile
 
         self.expand_config_options(event_handler, &command_to_rc_args)?;
         Ok(command_to_rc_args)
@@ -673,7 +673,7 @@ pub struct ConfigExpander;
 
 impl ConfigExpander {
     // Java: com/google/devtools/build/lib/runtime/ConfigExpander.java:42 ConfigExpander.getPlatformName
-    /// Linux only (PORT: skipped, other OSes).
+    /// Linux only (PORT: skipped (platform): other OSes).
     pub fn get_platform_name() -> &'static str {
         "linux"
     }

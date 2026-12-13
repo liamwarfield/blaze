@@ -41,8 +41,9 @@ pub(crate) const EXPERIMENTAL_STARLARK_TYPE_CHECKING: &str =
     "-experimental_starlark_type_checking";
 
 /// The static type of one `def` or `lambda` (Java `Types.CallableType`), as the dynamic checks
-/// use it.
-pub trait JavaFunctionType: Send + Sync + 'static {
+/// use it. `Any` is a supertrait so that the embedder can downcast a type it gave back to its
+/// own type (`&*t as &dyn Any`), as Java's `TypeChecker.type` returns the `CallableType` itself.
+pub trait JavaFunctionType: std::any::Any + Send + Sync + 'static {
     /// Java `getParameterTypes().size()`: the parameters that are not `*args`/`**kwargs`, in
     /// Java's order (ordinary, then keyword-only).
     fn parameter_count(&self) -> usize;

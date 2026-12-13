@@ -198,6 +198,68 @@ impl FileSystem for TrackingFileSystem {
         self.delegate
             .create_fs_dependent_hard_link(link_path, original_path)
     }
+
+    // The rest of Java's `DelegateFileSystem` (by way of `PathTransformingDelegateFileSystem`).
+    // Java: com/google/devtools/build/lib/vfs/PathTransformingDelegateFileSystem.java:206 PathTransformingDelegateFileSystem.createReadWriteByteChannel
+    fn create_read_write_byte_channel(
+        &self,
+        path: &PathFragment,
+    ) -> io::Result<Box<dyn blaze_vfs::SeekableByteChannel>> {
+        self.delegate.create_read_write_byte_channel(path)
+    }
+    // Java: com/google/devtools/build/lib/vfs/PathTransformingDelegateFileSystem.java:322 PathTransformingDelegateFileSystem.createTempDirectory
+    fn create_temp_directory(
+        &self,
+        parent: &PathFragment,
+        prefix: &str,
+    ) -> io::Result<PathFragment> {
+        self.delegate.create_temp_directory(parent, prefix)
+    }
+    // Java: com/google/devtools/build/lib/vfs/PathTransformingDelegateFileSystem.java:233 PathTransformingDelegateFileSystem.deleteTree
+    fn delete_tree(&self, path: &PathFragment) -> io::Result<()> {
+        self.delegate.delete_tree(path)
+    }
+    // Java: com/google/devtools/build/lib/vfs/PathTransformingDelegateFileSystem.java:238 PathTransformingDelegateFileSystem.deleteTreesBelow
+    fn delete_trees_below(&self, dir: &PathFragment) -> io::Result<()> {
+        self.delegate.delete_trees_below(dir)
+    }
+    // Java: com/google/devtools/build/lib/vfs/PathTransformingDelegateFileSystem.java:311 PathTransformingDelegateFileSystem.getIoFile
+    fn get_io_file(&self, path: &PathFragment) -> Option<std::path::PathBuf> {
+        self.delegate.get_io_file(path)
+    }
+    // Java: com/google/devtools/build/lib/vfs/PathTransformingDelegateFileSystem.java:317 PathTransformingDelegateFileSystem.getNioPath
+    fn get_nio_path(&self, path: &PathFragment) -> Option<std::path::PathBuf> {
+        self.delegate.get_nio_path(path)
+    }
+    // Java: com/google/devtools/build/lib/vfs/PathTransformingDelegateFileSystem.java:243 PathTransformingDelegateFileSystem.getxattr
+    fn getxattr(
+        &self,
+        path: &PathFragment,
+        name: &str,
+        follow_symlinks: bool,
+    ) -> io::Result<Option<Vec<u8>>> {
+        self.delegate.getxattr(path, name, follow_symlinks)
+    }
+    // Java: com/google/devtools/build/lib/vfs/PathTransformingDelegateFileSystem.java:129 PathTransformingDelegateFileSystem.isDirectory
+    fn is_directory(&self, path: &PathFragment, follow_symlinks: bool) -> bool {
+        self.delegate.is_directory(path, follow_symlinks)
+    }
+    // Java: com/google/devtools/build/lib/vfs/PathTransformingDelegateFileSystem.java:134 PathTransformingDelegateFileSystem.isFile
+    fn is_file(&self, path: &PathFragment, follow_symlinks: bool) -> bool {
+        self.delegate.is_file(path, follow_symlinks)
+    }
+    // Java: com/google/devtools/build/lib/vfs/PathTransformingDelegateFileSystem.java:139 PathTransformingDelegateFileSystem.isSpecialFile
+    fn is_special_file(&self, path: &PathFragment, follow_symlinks: bool) -> bool {
+        self.delegate.is_special_file(path, follow_symlinks)
+    }
+    // Java: com/google/devtools/build/lib/vfs/PathTransformingDelegateFileSystem.java:124 PathTransformingDelegateFileSystem.isSymbolicLink
+    fn is_symbolic_link(&self, path: &PathFragment) -> bool {
+        self.delegate.is_symbolic_link(path)
+    }
+    // Java: com/google/devtools/build/lib/vfs/PathTransformingDelegateFileSystem.java:285 PathTransformingDelegateFileSystem.readSymbolicLinkUnchecked
+    fn read_symbolic_link_unchecked(&self, path: &PathFragment) -> io::Result<PathFragment> {
+        self.delegate.read_symbolic_link_unchecked(path)
+    }
 }
 
 // Java: FileSystemValueCheckerInferringAncestorsTestBase

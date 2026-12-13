@@ -15,6 +15,7 @@ mod order;
 
 pub use nested_set::{
     MAX_ELEMENTS_TO_STRING, NestedSet, NestedSetChild, NestedSetChildren, NestedSetNode,
+    empty_set_identity, new_set_identity,
 };
 pub use nested_set_builder::NestedSetBuilder;
 pub use nested_set_fingerprint_cache::NestedSetFingerprintCache;

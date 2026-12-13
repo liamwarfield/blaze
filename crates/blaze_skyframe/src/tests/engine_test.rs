@@ -931,8 +931,8 @@ fn batch_helper_notifies_after_the_requester_left_the_batch() {
 
 /// The value of `name`'s node read without a dependency (Java
 /// `getExistingEntryAtCurrentlyEvaluatingVersion(key).toValue()`), as a string.
-fn existing_value(env: &Environment<'_>, name: &'static str) -> Option<String> {
-    env.get_existing_entry_at_currently_evaluating_version(&k(name))
+fn existing_value(env: &Environment<'_>, key: &SkyKey) -> Option<String> {
+    env.get_existing_entry_at_currently_evaluating_version(key)
         .and_then(|entry| entry.to_value())
         .map(|v| v.downcast_ref::<String>().expect("a string").clone())
 }
@@ -948,13 +948,16 @@ fn existing_value(env: &Environment<'_>, name: &'static str) -> Option<String> {
 #[test]
 fn existing_entry_read_adds_no_dependency() {
     let tester = MemoizingTester::new();
-    tester.set("leaf", "x").add_dependency("set", "leaf");
+    // A non-hermetic leaf, so that it can be changed.
+    tester
+        .set_key(nk("leaf"), "x")
+        .add_dependency_key(k("set"), nk("leaf"));
     tester.set_builder("top", |_, env| {
         let Some(set) = env.get_value(T("set"))? else {
             return Ok(None);
         };
-        let leaf = existing_value(env, "leaf");
-        let own = existing_value(env, "top");
+        let leaf = existing_value(env, &nk("leaf"));
+        let own = existing_value(env, &k("top"));
         let absent = env
             .get_existing_entry_at_currently_evaluating_version(&k("absent"))
             .is_none();
@@ -965,7 +968,7 @@ fn existing_entry_read_adds_no_dependency() {
     assert_eq!(*r.get(&T("top")).unwrap(), first);
     assert_eq!(tester.evaluator.get_direct_deps(&k("top")), vec![k("set")]);
     assert!(
-        tester.evaluator.get_reverse_deps(&[k("leaf")])[0]
+        tester.evaluator.get_reverse_deps(&[nk("leaf")])[0]
             .1
             .iter()
             .all(|rdep| *rdep != k("top"))
@@ -979,7 +982,7 @@ fn existing_entry_read_adds_no_dependency() {
     );
 
     // A node that is not done reads as its last build: `top` itself while it is rebuilt.
-    tester.set("leaf", "y");
+    tester.set_key(nk("leaf"), "y");
     tester.invalidate();
     let r = tester.eval(false, &[k("top")]);
     assert_eq!(

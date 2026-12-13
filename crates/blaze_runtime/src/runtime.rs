@@ -863,8 +863,21 @@ impl BlazeRuntime {
         let dispatcher = BlazeCommandDispatcher::new(runtime.clone(), server_pid);
 
         // Java: com/google/devtools/build/lib/server/GrpcServerImpl.java:539 GrpcServerImpl.executeCommand
-        // PORT: the request cookie, cancellation and preemption are not ported; output streams
-        // go straight to this process's stdout/stderr.
+        // PORT: not applicable to the server of one command in the client's process (ruling A):
+        // - the request cookie (GrpcServerImpl.java:540 `isValidRequestCookie`) checks a client in
+        //   another process against the `request_cookie` file the server wrote (:504); here the
+        //   client hands the request over in memory and no server file is written;
+        // - preemption (GrpcServerImpl.java:578 `commandManager.preemptEligibleCommands()`) is
+        //   ported for the daemon mode (blaze_server grpc_server_impl.rs). In-process, the
+        //   `--preemptible` command's client publishes a marker beside the output base lock, and
+        //   a client that finds the lock held by that command interrupts it once with SIGUSR2
+        //   (blaze_client platform.rs `preemption_target`, signal_handler.rs), so the command
+        //   ends as Java's preempted command does ("build interrupted");
+        // - the output streams (GrpcServerImpl.java:597 `RpcOutputStream`) carry output to a
+        //   client in another process; here it goes straight to this process's stdout and
+        //   stderr, which the client shares.
+        // Cancellation is ported: the client's cancel thread calls the command thread's
+        // `interrupt::command_thread_canceller` (CommandManager.java:99 `doCancel`).
         // Java: com/google/devtools/build/lib/server/GrpcServerImpl.java:784 GrpcServerImpl.platformBytesToInternalString
         let platform_bytes_to_internal_string =
             |bytes: &[u8]| blaze_util::string_encoding::latin1_decode(bytes).into_owned();
@@ -1303,10 +1316,21 @@ impl BlazeRuntime {
             default_system_javabase_path,
             &runtime.product_name.clone(),
         );
-        // PORT: BinTools.forProduction is not ported.
+        // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:1525 BlazeRuntime.newRuntime
+        let bin_tools = match blaze_exec::exec::bin_tools::BinTools::for_production(
+            directories.get_embedded_binaries_root().clone(),
+        ) {
+            Ok(bin_tools) => Arc::new(bin_tools),
+            Err(e) => {
+                return Err(NewRuntimeError::Abrupt(create_filesystem_exit_exception(
+                    &format!("Cannot enumerate embedded binaries: {e}"),
+                    failure_details::filesystem::Code::EmbeddedBinariesEnumerationFailure,
+                )));
+            }
+        };
         // Keep this line last in this method, so that all other initialization is available to
         // it.
-        runtime.init_workspace(directories);
+        runtime.init_workspace(directories, bin_tools);
         let runtime = Arc::new(runtime);
         // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:1792 BlazeRuntime.Builder.build
         crate::bugreport::BugReport::set_runtime(runtime.clone());
@@ -1318,10 +1342,22 @@ impl BlazeRuntime {
     }
 
     // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:271 BlazeRuntime.initWorkspace
-    fn init_workspace(&mut self, directories: BlazeDirectories) {
-        // PORT: the WorkspaceBuilder (the server's Skyframe executor) is not ported: each
-        // command creates its own executor (see BlazeModule::workspace_init).
-        let mut builder = crate::workspace::WorkspaceBuilder::default();
+    fn init_workspace(
+        &mut self,
+        directories: BlazeDirectories,
+        bin_tools: Arc<blaze_exec::exec::bin_tools::BinTools>,
+    ) {
+        // PORT: of WorkspaceBuilder's state, the diff awareness factories, the syscall cache,
+        // allowExternalRepositories, the workspace status action factory and BinTools are held by
+        // the workspace. The rest builds the server's SkyframeExecutor (WorkspaceBuilder.java:110
+        // `build`), which Blaze creates per command from the workspace's state (decision D6):
+        // the sky functions (BazelRepositoryModule.java:241, IncludeScanningModule.java:141) and
+        // the repo contents cache path (BazelRepositoryModule.java:217) are given to each
+        // command's executor; the analysis serialization suppliers come only from
+        // SerializationModule (SerializationModule.java:44/:48, skipped, see bazel_modules.rs);
+        // the allocation tracker only from AllocationTrackerModule (AllocationTrackerModule.java
+        // :91); no Bazel module sets a SkyframeExecutorFactory or a SkyKeyStateReceiver.
+        let mut builder = crate::workspace::WorkspaceBuilder::new(bin_tools);
         for module in &self.blaze_modules {
             module.workspace_init(&directories, &mut builder);
         }

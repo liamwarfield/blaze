@@ -825,6 +825,17 @@ impl<'v> DefModule<'v> {
         Some(def_info.docstring.clone()) // BLAZE PATCH 0065
     } // BLAZE PATCH 0065
 
+    /// BLAZE PATCH 0098: the static type of a `def` or `lambda` that the evaluator's // BLAZE PATCH 0098
+    /// `JavaFunctionTypes` gave it when it was compiled (Java `StarlarkFunction.getStarlarkType`, // BLAZE PATCH 0098
+    /// net/starlark/java/eval/StarlarkFunction.java:96: `rfn.getFunctionType()`, `ANY` when it // BLAZE PATCH 0098
+    /// is null, read by `TypeChecker.type`, TypeChecker.java:150); `Some(None)` for one without a // BLAZE PATCH 0098
+    /// type, `None` for values that are not a `def` or `lambda`. // BLAZE PATCH 0098
+    pub fn def_java_function_type( // BLAZE PATCH 0098
+        function: Value<'v>, // BLAZE PATCH 0098
+    ) -> Option<Option<std::sync::Arc<dyn crate::eval::JavaFunctionType>>> { // BLAZE PATCH 0098
+        Self::def_info_of_function(function).map(|d| d.java_function_type.clone()) // BLAZE PATCH 0098
+    } // BLAZE PATCH 0098
+
     /// BLAZE PATCH 0024: where `function` (a `def` or `lambda`) is declared, Java
     /// `StarlarkFunction.getLocation()` (net/starlark/java/eval/StarlarkFunction.java:172): the
     /// span of the name of a `def`, or of the whole `lambda` expression. Its start is the

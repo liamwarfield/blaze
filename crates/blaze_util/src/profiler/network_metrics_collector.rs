@@ -30,8 +30,8 @@ impl NetIoCounter {
     }
 }
 
-// PORT: skipped, a static utility class with no state (module functions here): SystemNetworkStats.<init>
-// PORT: skipped, Linux x86-64 only (the OS.LINUX branch of getNetIoCounters); the JNI path serves other systems: SystemNetworkStats.getNetIoCountersNative
+// PORT: skipped (rust-idiom): a static utility class with no state (module functions here): SystemNetworkStats.<init>
+// PORT: skipped (platform): Linux x86-64 only (the OS.LINUX branch of getNetIoCounters); the JNI path serves other systems: SystemNetworkStats.getNetIoCountersNative
 
 /// Returns a map from network interface name to the respective I/O counters.
 // Java: com/google/devtools/build/lib/profiler/SystemNetworkStats.java:54 SystemNetworkStats.getNetIoCounters

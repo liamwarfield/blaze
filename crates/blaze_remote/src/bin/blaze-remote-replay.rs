@@ -579,7 +579,7 @@ fn main() -> ExitCode {
             )),
         });
         if let Some(first) = outputs.first() {
-            owner.primary_output = first.clone();
+            owner.primary_output = Some(first.clone());
         }
         // The configuration checksum of the action owner (from the oracle; see
         // scripts/remote/replay --owner-metadata-from).

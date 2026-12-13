@@ -163,19 +163,19 @@ impl CleanCommand {
             &format!("Executing daemonic shell command {command}"),
         );
 
-        // BinTools.getEmbeddedPath("daemonize"): the tool extracted into the install base.
-        let daemonize = env
-            .get_directories()
-            .get_embedded_binaries_root()
-            .get_relative_str("daemonize");
-        if !daemonize.exists() {
+        // Java: com/google/devtools/build/lib/runtime/commands/CleanCommand.java:204 CleanCommand.asyncClean
+        let Some(daemonize) = env
+            .get_blaze_workspace()
+            .get_bin_tools()
+            .get_embedded_path("daemonize")
+        else {
             // BinTools.getEmbeddedPath returns null for a tool that is not in the install base,
             // and CleanCommand calls getPathString() on it.
             // Java: com/google/devtools/build/lib/exec/BinTools.java:155 BinTools.getEmbeddedPath
             panic!(
                 "java.lang.NullPointerException: Cannot invoke \"com.google.devtools.build.lib.vfs.Path.getPathString()\" because the return value of \"com.google.devtools.build.lib.exec.BinTools.getEmbeddedPath(String)\" is null"
             );
-        }
+        };
 
         // Daemonize the shell to ensure that the shell exits even while the "rm
         // -rf" command continues.

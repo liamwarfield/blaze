@@ -126,7 +126,7 @@ impl CompletionContext {
             if artifact.is_runfiles_tree() {
                 continue;
             }
-            // PORT: skipped, Google-internal: only the unreleased fileset rule creates filesets
+            // PORT: skipped (platform): Google-internal: only the unreleased fileset rule creates filesets
             // (root's ruling, 2026-12-04; RuleClass.Builder.setOutputFileKind has no caller at
             // the pin, packages/OutputFile.java:123): with expandFilesets, each
             // FilesetOutputSymlink of a fileset goes to receiver.acceptFilesetMapping.

@@ -78,11 +78,7 @@ pub fn read_file_default(filename: &str) -> Result<String, String> {
                 Some(code) => format!(
                     "(error: {}): {}",
                     code,
-                    std::io::Error::from_raw_os_error(code)
-                        .to_string()
-                        .split(" (os error")
-                        .next()
-                        .unwrap_or("")
+                    blaze_util::io::io_exception_message(&std::io::Error::from_raw_os_error(code))
                 ),
                 None => e.to_string(),
             }

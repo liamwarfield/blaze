@@ -163,6 +163,14 @@ extern "C" fn handler(signum: libc::c_int) {
             // SignalHandler::Get().TerminalSizeChanged() -> BlazeServer::TerminalSizeChanged()
             send_action(CancelThreadAction::TerminalSizeChanged);
         }
+        // PORT: no Java counterpart (one process per command: the client holds the lock for the
+        // whole command, blaze.rs:570). A waiting client preempts this `--preemptible` command
+        // ([`install_preemption_handler`]): the command thread is interrupted as Java's
+        // CommandManager.preemptEligibleCommands does (CommandManager.java:77
+        // `command.thread.interrupt()`), with no message.
+        libc::SIGUSR2 => {
+            send_action(CancelThreadAction::Cancel);
+        }
         _ => {}
     }
     // SAFETY: errno location of this thread.
@@ -222,6 +230,20 @@ pub fn install(product_name: &str, _output_base: &Path, server_pid: i32, jvm_log
         // its EPIPE on stdout/stderr (`write_to_std_out_err`) sets the flag.
         libc::signal(libc::SIGPIPE, libc::SIG_IGN);
         libc::signal(libc::SIGQUIT, h);
+    }
+}
+
+/// Installs the handler for SIGUSR2, by which a client waiting for the output base lock preempts
+/// this in-process `--preemptible` command (`crate::platform::PreemptibleMarker`). Call after
+/// [`install`] and before the marker is published.
+// PORT: no Java counterpart (one process per command: the client holds the lock for the whole command, blaze.rs:570)
+pub(crate) fn install_preemption_handler() {
+    // SAFETY: `handler` is async-signal-safe for SIGUSR2 (one write(2)).
+    unsafe {
+        libc::signal(
+            libc::SIGUSR2,
+            handler as extern "C" fn(libc::c_int) as libc::sighandler_t,
+        );
     }
 }
 

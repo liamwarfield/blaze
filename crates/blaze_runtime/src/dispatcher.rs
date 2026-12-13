@@ -58,8 +58,9 @@ pub struct BlazeCommandDispatcher {
     /// [`BlazeRuntime::before_command`]).
     shutdown_reason: Arc<Mutex<Option<String>>>,
     /// Set by [`Self::exec_exclusively`] when the command ended with `REMOTE_CACHE_EVICTED` and
-    /// may be retried: Java's `RemoteCacheTransientErrorException`.
-    remote_cache_transient_error: Mutex<bool>,
+    /// may be retried: Java's `RemoteCacheTransientErrorException`, holding its
+    /// `getBuildRequestId()`.
+    remote_cache_transient_error: Mutex<Option<String>>,
     /// The `TimestampGranularityMonitor` of the running command, for execExclusively's
     /// `finally` when the command crashes (its environment is gone with the unwinding).
     crash_timestamp_granularity_monitor: Mutex<
@@ -88,7 +89,7 @@ impl BlazeCommandDispatcher {
             server_pid,
             current_client_description: Monitor::new(None),
             shutdown_reason: Arc::new(Mutex::new(None)),
-            remote_cache_transient_error: Mutex::new(false),
+            remote_cache_transient_error: Mutex::new(None),
             crash_timestamp_granularity_monitor: Mutex::new(None),
             release_build_arena: false,
         }
@@ -270,12 +271,10 @@ impl BlazeCommandDispatcher {
             // Java: com/google/devtools/build/lib/runtime/BlazeCommandDispatcher.java:347 BlazeCommandDispatcher.exec
             let mut attempt_number = 0;
             let mut attempted_commands = 0;
-            // String buildRequestIdOverride = null (kept by crate::commands::build_remote, which
-            // computes the build request id).
-            crate::commands::build::build_remote::reset_build_request_id_override();
+            let mut build_request_id_override: Option<String> = None;
             let result = loop {
                 attempt_number += 1;
-                *self.remote_cache_transient_error.lock() = false;
+                *self.remote_cache_transient_error.lock() = None;
                 // Java: execExclusively's `catch (Throwable e)` (BlazeCommandDispatcher.java:862):
                 // a crash is handled and the command ends with the crash's exit code.
                 // PORT: caught here, around the call; the panic unwinds out of the command (no
@@ -296,6 +295,7 @@ impl BlazeCommandDispatcher {
                         startup_options_tagged_with_bazel_rc.clone(),
                         attempt_number,
                         attempted_commands,
+                        build_request_id_override.as_deref(),
                     )
                 });
                 let result = match exec {
@@ -321,11 +321,12 @@ impl BlazeCommandDispatcher {
                     }
                 };
                 // catch (RemoteCacheTransientErrorException e)
-                if std::mem::take(&mut *self.remote_cache_transient_error.lock()) {
+                let transient_error = self.remote_cache_transient_error.lock().take();
+                if let Some(build_request_id) = transient_error {
                     attempted_commands += 1;
                     // Use a fixed build request ID across cache eviction retries to tie together
                     // the individual invocations, which all have different invocation IDs.
-                    crate::commands::build::build_remote::retry_with_build_request_id_of_last_attempt();
+                    build_request_id_override = Some(build_request_id);
                     continue;
                 }
                 break result;
@@ -397,6 +398,7 @@ impl BlazeCommandDispatcher {
         startup_options_tagged_with_bazel_rc: Option<Vec<(String, String)>>,
         attempt_number: i32,
         attempted_commands: i32,
+        build_request_id_override: Option<&str>,
     ) -> BlazeCommandResult {
         // Record the start time for the profiler. Do not put anything before this!
         // Java: com/google/devtools/build/lib/runtime/BlazeCommandDispatcher.java:363 BlazeCommandDispatcher.execExclusively
@@ -459,6 +461,7 @@ impl BlazeCommandDispatcher {
             wait_time_in_ms,
             first_contact_time,
             attempt_number,
+            build_request_id_override,
         );
         env.set_client_command_line(args.to_vec(), startup_options_tagged_with_bazel_rc.clone());
         env.set_config_flag_definitions(config_flag_definitions);
@@ -1058,8 +1061,9 @@ impl BlazeCommandDispatcher {
                 .get_options::<blaze_optdefs::command::execution_options::ExecutionOptions>()
                 .expect("NullPointerException: ExecutionOptions");
             if attempted_commands < execution_options.remote_retry_on_transient_cache_error {
-                // throw new RemoteCacheTransientErrorException(...)
-                *self.remote_cache_transient_error.lock() = true;
+                // throw new RemoteCacheTransientErrorException(env.getBuildRequestId(), ...)
+                *self.remote_cache_transient_error.lock() =
+                    Some(env.get_build_request_id().to_owned());
             }
         }
         new_result

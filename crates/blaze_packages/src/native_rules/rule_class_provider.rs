@@ -352,8 +352,8 @@ pub fn bazel_rule_class_provider_setup(builder: &mut RuleClassProviderBuilder) {
 }
 
 /// Java `BazelRuleClassProvider.BAZEL_SETUP` (loading-phase part).
-// PORT: `package()` is a BUILD toplevel registered by `build::register_build_globals`;
-// shell executables, the prerequisite validator, action environment and universal fragments
+// PORT: `package()` is a registered BUILD toplevel, added by
+// `builtins::registered::RuleClassProviderRegistrations::bazel`; shell executables, the prerequisite validator, action environment and universal fragments
 // are analysis (W4).
 // Java: com/google/devtools/build/lib/bazel/rules/BazelRuleClassProvider.java:224 BazelRuleClassProvider.BAZEL_SETUP
 fn bazel_setup(builder: &mut RuleClassProviderBuilder) {

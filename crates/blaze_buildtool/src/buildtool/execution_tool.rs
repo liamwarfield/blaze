@@ -285,8 +285,7 @@ impl ExecutionEventCollector {
             // getActionMetadata().getPrimaryOutput(): the action's primary output artifact.
             let primary_output = e
                 .get_action_primary_output()
-                .as_any()
-                .downcast_ref::<Artifact>();
+                .and_then(|o| o.as_any().downcast_ref::<Artifact>());
             let spawn_result = e.get_spawn_result();
             computer.spawn_executed(
                 primary_output,

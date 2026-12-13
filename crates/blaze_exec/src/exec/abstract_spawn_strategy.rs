@@ -452,9 +452,13 @@ impl SpawnExecutionContext for SpawnExecutionContextImpl<'_> {
 
     // Java: com/google/devtools/build/lib/exec/AbstractSpawnStrategy.java:368 SpawnExecutionContextImpl.report
     fn report(&self, progress: ProgressStatus) {
-        // PORT: Java returns early when the owner or the primary output is null; neither is
-        // nullable in the seam.
+        // PORT: Java also returns early when the owner is null; the seam's owner is not nullable.
         let action = self.spawn.get_resource_owner();
+        // "This should not happen as per the contract of ActionExecutionMetadata, but there are
+        // implementations that violate the contract" (GrepIncludesAction).
+        if action.get_primary_output().is_none() {
+            return;
+        }
         self.action_execution_context
             .post_progress(action, &progress);
     }

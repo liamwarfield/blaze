@@ -24,8 +24,17 @@ pub mod blocking_stack;
 pub mod count_down_latch;
 pub mod error_classifier;
 pub mod executor;
+pub mod fork_join_pool;
+pub mod fork_join_quiescing_executor;
+#[cfg(test)]
+mod fork_join_quiescing_executor_test;
 pub mod interruptible_wait;
 pub mod listenable_future;
+pub mod multi_executor_queue_visitor;
+#[cfg(test)]
+mod multi_executor_queue_visitor_test;
+pub mod multi_thread_pools_quiescing_executor;
+pub mod named_fork_join_pool;
 pub mod quiescing_executor;
 pub mod thread_pool_executor;
 pub mod throwable;
@@ -73,11 +82,6 @@ pub mod throwable;
 // PORT: skipped, unused at the pin (no other class refers to it): FastHotKeyAtomicLongMap.asImmutableMap
 // PORT: skipped, unused at the pin (no other class refers to it): FastHotKeyAtomicLongMap.getCounter
 // PORT: skipped, unused at the pin (no other class refers to it): FastHotKeyAtomicLongMap.clear
-// PORT: skipped, replaced by the evaluator scoped workers: ForkJoinQuiescingExecutor.withOwnershipOf
-// PORT: skipped, replaced by the evaluator scoped workers: ForkJoinQuiescingExecutor.setErrorClassifier
-// PORT: skipped, replaced by the evaluator scoped workers: ForkJoinQuiescingExecutor.build
-// PORT: skipped, replaced by the evaluator scoped workers: ForkJoinQuiescingExecutor.newBuilder
-// PORT: skipped, replaced by the evaluator scoped workers: ForkJoinQuiescingExecutor.executeWrappedRunnable
 // PORT: skipped, replaced by std::thread::scope joins: IncrementableCountDownLatch.getCount
 // PORT: skipped, replaced by std::thread::scope joins: IncrementableCountDownLatch.tryAcquireShared
 // PORT: skipped, replaced by std::thread::scope joins: IncrementableCountDownLatch.tryReleaseShared
@@ -98,18 +102,7 @@ pub mod throwable;
 // PORT: skipped, replaced by synchronous NestedSet expansion (blaze_collect): MoreFutures.allAsListOrCancelAll
 // PORT: skipped, replaced by synchronous NestedSet expansion (blaze_collect): MoreFutures.waitForFutureAndGet
 // PORT: skipped, replaced by synchronous NestedSet expansion (blaze_collect): MoreFutures.waitForFutureAndGetWithCheckedException
-// PORT: skipped, replaced by the evaluator scoped workers: MultiExecutorQueueVisitor.<init>
-// PORT: skipped, replaced by the evaluator scoped workers: MultiExecutorQueueVisitor.createWithExecutorServices
 // PORT: skipped, documentation annotations with no behaviour (Rust states thread safety through Send and Sync): ThreadSafety.Immutable, ThreadSafety.ThreadSafe, ThreadSafety.ThreadCompatible, ThreadSafety.ThreadHostile, ThreadSafety.ConditionallyThreadSafe, ThreadSafety.ConditionallyThreadCompatible
-// PORT: skipped, replaced by the evaluator scoped workers: MultiExecutorQueueVisitor.execute
-// PORT: skipped, replaced by the evaluator scoped workers: MultiExecutorQueueVisitor.getExecutorServiceByThreadPoolType
-// PORT: skipped, replaced by the evaluator scoped workers: MultiExecutorQueueVisitor.shutdownExecutorService
-// PORT: skipped, replaced by the evaluator scoped workers: MultiExecutorQueueVisitor.internalShutdownExecutorService
-// PORT: skipped, replaced by the evaluator scoped workers: MultiExecutorQueueVisitor.launchQueuedUpExecutionPhaseTasks
-// PORT: skipped, replaced by the evaluator scoped workers: MultiExecutorQueueVisitor.hasSeparatePoolForExecutionTasks
-// PORT: skipped, replaced by the evaluator scoped workers: MultiThreadPoolsQuiescingExecutor.execute
-// PORT: skipped, replaced by the evaluator scoped workers: MultiThreadPoolsQuiescingExecutor.launchQueuedUpExecutionPhaseTasks
-// PORT: skipped, replaced by the evaluator scoped workers: MultiThreadPoolsQuiescingExecutor.hasSeparatePoolForExecutionTasks
 // PORT: skipped, used by SkyQuery (not ported) and the replaced engine: MultisetSemaphore.acquireAll
 // PORT: skipped, used by SkyQuery (not ported) and the replaced engine: MultisetSemaphore.releaseAll
 // PORT: skipped, used by SkyQuery (not ported) and the replaced engine: MultisetSemaphore.estimateCurrentNumUniqueValues
@@ -119,8 +112,6 @@ pub mod throwable;
 // PORT: skipped, used by SkyQuery (not ported) and the replaced engine: MultisetSemaphore.newBuilder
 // PORT: skipped, used by SkyQuery (not ported) and the replaced engine: MultisetSemaphore.instance
 // PORT: skipped, used by SkyQuery (not ported) and the replaced engine: MultisetSemaphore.computeNumNeededPermitsLocked
-// PORT: skipped, replaced by the evaluator scoped workers: NamedForkJoinPool.newNamedPool
-// PORT: skipped, replaced by the evaluator scoped workers: NamedForkJoinPool.newThread
 // PORT: skipped, replaced by the evaluator work queue (blaze_skyframe): PaddedAddresses.createPaddedBaseAddress
 // PORT: skipped, replaced by the evaluator work queue (blaze_skyframe): PaddedAddresses.getAlignedAddress
 // PORT: skipped, replaced by blaze_cmdline::interner (nothing to shrink): PooledInterner.weakIntern

@@ -449,7 +449,7 @@ struct ActionMetadataSnapshot {
     mnemonic: String,
     progress_message: Option<String>,
     owner: blaze_exec::actions::action_execution_metadata::ActionOwner,
-    primary_output: ActionInputRef,
+    primary_output: Option<ActionInputRef>,
     execution_platform: Option<blaze_exec::actions::action_execution_metadata::PlatformInfo>,
     pretty_print: String,
     describe: String,
@@ -482,7 +482,7 @@ impl ActionExecutionMetadata for ActionMetadataSnapshot {
     fn get_owner(&self) -> &blaze_exec::actions::action_execution_metadata::ActionOwner {
         &self.owner
     }
-    fn get_primary_output(&self) -> ActionInputRef {
+    fn get_primary_output(&self) -> Option<ActionInputRef> {
         self.primary_output.clone()
     }
     fn get_execution_platform(
@@ -687,7 +687,7 @@ impl Drop for TempPathGuard {
 // Java: com/google/devtools/build/lib/remote/AbstractActionInputPrefetcher.java:784 AbstractActionInputPrefetcher.deletePartialDownload
 fn delete_partial_download(path: &Path) {
     if let Err(e) = path.delete() {
-        crate::common::errors::log_warning(
+        crate::common::errors::log_file_system_warning(
             "com.google.devtools.build.lib.remote.AbstractActionInputPrefetcher",
             "deletePartialDownload",
             &format!(

@@ -332,7 +332,9 @@ fn test_unconditional_query_exception() {
 
 #[test]
 fn test_unsuccessful_inner_future_in_nested_let_transform_async_fast_path() {
-    common::abstract_query_tests::test_unsuccessful_inner_future_in_nested_let_transform_async_fast_path(&mut AbstractQueryTest::new(Suite::Aquery));
+    common::abstract_query_tests::test_unsuccessful_inner_future_in_nested_let_transform_async_fast_path(
+        &mut AbstractQueryTest::new(Suite::Aquery),
+    );
 }
 
 #[test]
@@ -358,7 +360,9 @@ fn test_bad_target_literals() {
 
 #[test]
 fn test_default_visibility_returned_in_deps_non_empty_dependency_filter() {
-    common::post_analysis_query_tests::test_default_visibility_returned_in_deps_non_empty_dependency_filter(&mut AbstractQueryTest::new(Suite::Aquery));
+    common::post_analysis_query_tests::test_default_visibility_returned_in_deps_non_empty_dependency_filter(
+        &mut AbstractQueryTest::new(Suite::Aquery),
+    );
 }
 
 #[test]
@@ -403,12 +407,16 @@ fn test_no_implicit_deps_cc_toolchains() {
 
 #[test]
 fn test_no_implicit_deps_from_auto_exec_groups_auto_exec_groups_enabled() {
-    common::post_analysis_query_tests::test_no_implicit_deps_from_auto_exec_groups_auto_exec_groups_enabled(&mut AbstractQueryTest::new(Suite::Aquery));
+    common::post_analysis_query_tests::test_no_implicit_deps_from_auto_exec_groups_auto_exec_groups_enabled(
+        &mut AbstractQueryTest::new(Suite::Aquery),
+    );
 }
 
 #[test]
 fn test_no_implicit_deps_from_custom_exec_groups_auto_exec_groups_enabled() {
-    common::post_analysis_query_tests::test_no_implicit_deps_from_custom_exec_groups_auto_exec_groups_enabled(&mut AbstractQueryTest::new(Suite::Aquery));
+    common::post_analysis_query_tests::test_no_implicit_deps_from_custom_exec_groups_auto_exec_groups_enabled(
+        &mut AbstractQueryTest::new(Suite::Aquery),
+    );
 }
 
 #[test]
@@ -441,7 +449,9 @@ fn test_non_idempotent_rule_transition() {
 
 #[test]
 fn test_non_idempotent_rule_transition_transitioned_config_is_also_toplevel() {
-    common::post_analysis_query_tests::test_non_idempotent_rule_transition_transitioned_config_is_also_toplevel(&mut AbstractQueryTest::new(Suite::Aquery));
+    common::post_analysis_query_tests::test_non_idempotent_rule_transition_transitioned_config_is_also_toplevel(
+        &mut AbstractQueryTest::new(Suite::Aquery),
+    );
 }
 
 #[test]
@@ -465,7 +475,9 @@ fn test_visible_with_non_package_group_visibility() {
 
 #[test]
 fn test_visible_with_package_group_with_non_package_group_includes() {
-    common::post_analysis_query_tests::test_visible_with_package_group_with_non_package_group_includes(&mut AbstractQueryTest::new(Suite::Aquery));
+    common::post_analysis_query_tests::test_visible_with_package_group_with_non_package_group_includes(
+        &mut AbstractQueryTest::new(Suite::Aquery),
+    );
 }
 
 #[test]
@@ -496,18 +508,26 @@ fn test_buildfiles_function_does_not_work() {
 
 // Java: testutil/PostAnalysisQueryTest.java testMultipleTopLevelConfigurations
 #[test]
-#[ignore = "waits on a native test transition (PostAnalysisQueryTest.java:707 FooPatchRuleTransitionFactory / :733 FooPatchTransition): blaze_analysis config/transitions.rs:1379 create_native is unreachable! for every name but NoConfigTransition and ConfigurationTransition (:369) has no variant for a transition defined outside blaze_analysis; blaze_packages TransitionFactory::Native (transition_factory.rs:60) carries no payload"]
-fn test_multiple_top_level_configurations() {}
+fn test_multiple_top_level_configurations() {
+    common::post_analysis_query_tests::test_multiple_top_level_configurations(
+        &mut AbstractQueryTest::new(Suite::Aquery),
+    );
+}
 
 // Java: testutil/PostAnalysisQueryTest.java testMultipleTopLevelConfigurations_multipleConfigsPrefersTopLevel
 #[test]
-#[ignore = "waits on a native test transition (PostAnalysisQueryTest.java:707 FooPatchRuleTransitionFactory / :733 FooPatchTransition): blaze_analysis config/transitions.rs:1379 create_native is unreachable! for every name but NoConfigTransition and ConfigurationTransition (:369) has no variant for a transition defined outside blaze_analysis; blaze_packages TransitionFactory::Native (transition_factory.rs:60) carries no payload"]
-fn test_multiple_top_level_configurations_multiple_configs_prefers_top_level() {}
+fn test_multiple_top_level_configurations_multiple_configs_prefers_top_level() {
+    common::post_analysis_query_tests::test_multiple_top_level_configurations_multiple_configs_prefers_top_level(
+        &mut AbstractQueryTest::new(Suite::Aquery),
+    );
+}
 
 // Java: testutil/PostAnalysisQueryTest.java testNoImplicitDeps
 #[test]
 fn test_no_implicit_deps() {
-    common::post_analysis_query_tests::test_no_implicit_deps(&mut AbstractQueryTest::new(Suite::Aquery));
+    common::post_analysis_query_tests::test_no_implicit_deps(&mut AbstractQueryTest::new(
+        Suite::Aquery,
+    ));
 }
 
 // Java: testutil/PostAnalysisQueryTest.java testNoImplicitDeps_computedDefault

@@ -143,6 +143,16 @@ enum OutputGroups {
 
 impl OutputGroups {
     fn from_vec(mut entries: Vec<(Arc<str>, NestedSet<Artifact>)>) -> Self {
+        // Every group empty: Java's `EmptyFiles`, whose `getOutputGroup` gives `EMPTY_FILES` (the
+        // stable-order empty set) for every group, whatever empty set each group was given.
+        // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:286 OutputGroupInfo.createInternal
+        // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:266 OutputGroupInfo.singleGroup
+        // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:375 OutputGroupInfo.EmptyFiles.getOutputGroup
+        if !entries.is_empty() && entries.iter().all(|(_, files)| files.is_empty()) {
+            for (_, files) in entries.iter_mut() {
+                *files = empty_files();
+            }
+        }
         match entries.len() {
             0 => OutputGroups::Empty,
             1 => {
@@ -293,7 +303,7 @@ impl OutputGroupInfo {
     // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:256 OutputGroupInfo.singleGroup
     pub fn single_group(group: &str, files: NestedSet<Artifact>) -> OutputGroupInfo {
         OutputGroupInfo {
-            groups: OutputGroups::Single(intern_group_name(group), files),
+            groups: OutputGroups::from_vec(vec![(intern_group_name(group), files)]),
         }
     }
 

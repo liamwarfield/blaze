@@ -287,7 +287,7 @@ fn filesystem_code_of(detailed_exit_code: &DetailedExitCode) -> &str {
     }
 }
 
-// PORT: skipped, Bazel's one ActionOnIOExceptionReadingBuildFile, a singleton with no state (see below): PackageFunction.ActionOnIOExceptionReadingBuildFile.UseOriginalIOException.<init>
+// PORT: skipped (dead-at-pin): Bazel's one ActionOnIOExceptionReadingBuildFile, a singleton with no state (see below): PackageFunction.ActionOnIOExceptionReadingBuildFile.UseOriginalIOException.<init>
 /// The builder of a `PackageFunctionException` and its `NoSuchPackageException` cause.
 ///
 /// PORT: Bazel's `ActionOnIOExceptionReadingBuildFile` is `UseOriginalIOException`, so it is not
@@ -512,91 +512,91 @@ enum Packageoid {
 }
 
 /// What PACKAGE is constructed with (Java `PackageFunction.Builder` settings).
-// PORT: skipped, the function's parameters are the fields of PackageFunctionConfig: PackageFunction.newBuilder, PackageFunction.setPackageFactory, PackageFunction.setPackageLocator
-// PORT: skipped, the function's parameters are the fields of PackageFunctionConfig: PackageFunction.setShowLoadingProgress, PackageFunction.setNumPackagesSuccessfullyLoaded
-// PORT: skipped, the function's parameters are the fields of PackageFunctionConfig: PackageFunction.setPackageProgress, PackageFunction.setShouldUseRepoDotBazel
-// PORT: skipped, MULTIPLE_GLOB_HYBRID is never selected at the pin (SequencedSkyframeExecutor.Builder.globUnderSingleDep is always true): PackageFunctionWithMultipleGlobDeps.handleGlobDepsAndPropagateFilesystemExceptions
-// PORT: skipped, MULTIPLE_GLOB_HYBRID is never selected at the pin (SequencedSkyframeExecutor.Builder.globUnderSingleDep is always true): SkyframeHybridGlobber.getGlobDepsRequested
-// PORT: skipped, MULTIPLE_GLOB_HYBRID is never selected at the pin (SequencedSkyframeExecutor.Builder.globUnderSingleDep is always true): SkyframeHybridGlobber.getGlobKey
-// PORT: skipped, MULTIPLE_GLOB_HYBRID is never selected at the pin (SequencedSkyframeExecutor.Builder.globUnderSingleDep is always true): SkyframeHybridGlobber.runAsync
-// PORT: skipped, MULTIPLE_GLOB_HYBRID is never selected at the pin (SequencedSkyframeExecutor.Builder.globUnderSingleDep is always true): SkyframeHybridGlobber.fetchUnsorted
-// PORT: skipped, MULTIPLE_GLOB_HYBRID is never selected at the pin (SequencedSkyframeExecutor.Builder.globUnderSingleDep is always true): SkyframeHybridGlobber.onInterrupt
-// PORT: skipped, MULTIPLE_GLOB_HYBRID is never selected at the pin (SequencedSkyframeExecutor.Builder.globUnderSingleDep is always true): SkyframeHybridGlobber.onCompletion
-// PORT: skipped, MULTIPLE_GLOB_HYBRID is never selected at the pin (SequencedSkyframeExecutor.Builder.globUnderSingleDep is always true): HybridToken.resolve
-// PORT: skipped, MULTIPLE_GLOB_HYBRID is never selected at the pin (SequencedSkyframeExecutor.Builder.globUnderSingleDep is always true): HybridToken.getGlobMatches
-// PORT: skipped, MULTIPLE_GLOB_HYBRID is never selected at the pin (SequencedSkyframeExecutor.Builder.globUnderSingleDep is always true): PackageFunctionWithMultipleGlobDeps.makeGlobber
-// PORT: skipped, MULTIPLE_GLOB_HYBRID is never selected at the pin (SequencedSkyframeExecutor.Builder.globUnderSingleDep is always true): PackageFunctionWithMultipleGlobDeps.newLoadedPackage
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.makePreinjectedDiff
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.close
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.loadPackage
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.LoadingContext.loadPackages
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.LoadingContext.loadModules
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.LoadingContext.getRepositoryMapping
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.LoadingContext.starlarkModuleLoadingExceptionFromErrorInfo
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.makeLoadingContext
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.getRuleClassProvider
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.exceptionFromErrorInfo
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.makeFreshEvaluator
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.getCrossRepositoryLabelViolationStrategy
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.getBuildFilesByPriority
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.getActionOnIOExceptionReadingBuildFile
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.shouldUseRepoDotBazel
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.makeFreshSkyFunctions
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: BazelPackageLoader.builder
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: BazelPackageLoader.getCrossRepositoryLabelViolationStrategy
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: BazelPackageLoader.getBuildFilesByPriority
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: BazelPackageLoader.getActionOnIOExceptionReadingBuildFile
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: BazelPackageLoader.shouldUseRepoDotBazel
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: PackageLoader.loadPackage
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: PackageLoader.StarlarkModuleLoadingException.getFailureDetail
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: PackageLoader.makeLoadingContext
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: PackageLoader.close
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: PackageLoader.Result.getLoadedValues
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: PackageLoader.Result.getEvents
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.<init>
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.Builder.<init>
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.Builder.setRuleClassProvider
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.Builder.setStarlarkSemantics
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.Builder.useDefaultStarlarkSemantics
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.Builder.setLazyMacroExpansionPackages
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.Builder.setCommonReporter
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.Builder.addExtraSkyFunctions
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.Builder.addExtraPrecomputedValues
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.Builder.setNonSkyframeGlobbingThreads
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.Builder.setSkyframeThreads
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.Builder.setCpuBoundSemaphoreTokenCount
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.Builder.setExternalFileAction
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.Builder.validate
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.Builder.build
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.Builder.buildImpl
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.Builder.getDefaultRuleClassProvider
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.LoadingContext.<init>
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: BazelPackageLoader.<init>
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: BazelPackageLoader.Builder.<init>
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: BazelPackageLoader.Builder.createRuleClassProvider
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: BazelPackageLoader.Builder.enableFetchForTesting
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: BazelPackageLoader.Builder.buildImpl
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: BazelPackageLoader.Builder.getDefaultRuleClassProvider
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: PackageLoader.StarlarkModuleLoadingException.<init>
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: PackageLoader.Result.<init>
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: PackageLoader.LoadingContext.loadPackages
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: PackageLoader.LoadingContext.loadModules
-// PORT: skipped, the standalone package loader is a library for other tools; the bazel binary does not link it: PackageLoader.LoadingContext.getRepositoryMapping
+// PORT: skipped (rust-idiom): the function's parameters are the fields of PackageFunctionConfig: PackageFunction.newBuilder, PackageFunction.setPackageFactory, PackageFunction.setPackageLocator
+// PORT: skipped (rust-idiom): the function's parameters are the fields of PackageFunctionConfig: PackageFunction.setShowLoadingProgress, PackageFunction.setNumPackagesSuccessfullyLoaded
+// PORT: skipped (rust-idiom): the function's parameters are the fields of PackageFunctionConfig: PackageFunction.setPackageProgress, PackageFunction.setShouldUseRepoDotBazel
+// PORT: skipped (dead-at-pin): MULTIPLE_GLOB_HYBRID is never selected at the pin (SequencedSkyframeExecutor.Builder.globUnderSingleDep is always true): PackageFunctionWithMultipleGlobDeps.handleGlobDepsAndPropagateFilesystemExceptions
+// PORT: skipped (dead-at-pin): MULTIPLE_GLOB_HYBRID is never selected at the pin (SequencedSkyframeExecutor.Builder.globUnderSingleDep is always true): SkyframeHybridGlobber.getGlobDepsRequested
+// PORT: skipped (dead-at-pin): MULTIPLE_GLOB_HYBRID is never selected at the pin (SequencedSkyframeExecutor.Builder.globUnderSingleDep is always true): SkyframeHybridGlobber.getGlobKey
+// PORT: skipped (dead-at-pin): MULTIPLE_GLOB_HYBRID is never selected at the pin (SequencedSkyframeExecutor.Builder.globUnderSingleDep is always true): SkyframeHybridGlobber.runAsync
+// PORT: skipped (dead-at-pin): MULTIPLE_GLOB_HYBRID is never selected at the pin (SequencedSkyframeExecutor.Builder.globUnderSingleDep is always true): SkyframeHybridGlobber.fetchUnsorted
+// PORT: skipped (dead-at-pin): MULTIPLE_GLOB_HYBRID is never selected at the pin (SequencedSkyframeExecutor.Builder.globUnderSingleDep is always true): SkyframeHybridGlobber.onInterrupt
+// PORT: skipped (dead-at-pin): MULTIPLE_GLOB_HYBRID is never selected at the pin (SequencedSkyframeExecutor.Builder.globUnderSingleDep is always true): SkyframeHybridGlobber.onCompletion
+// PORT: skipped (dead-at-pin): MULTIPLE_GLOB_HYBRID is never selected at the pin (SequencedSkyframeExecutor.Builder.globUnderSingleDep is always true): HybridToken.resolve
+// PORT: skipped (dead-at-pin): MULTIPLE_GLOB_HYBRID is never selected at the pin (SequencedSkyframeExecutor.Builder.globUnderSingleDep is always true): HybridToken.getGlobMatches
+// PORT: skipped (dead-at-pin): MULTIPLE_GLOB_HYBRID is never selected at the pin (SequencedSkyframeExecutor.Builder.globUnderSingleDep is always true): PackageFunctionWithMultipleGlobDeps.makeGlobber
+// PORT: skipped (dead-at-pin): MULTIPLE_GLOB_HYBRID is never selected at the pin (SequencedSkyframeExecutor.Builder.globUnderSingleDep is always true): PackageFunctionWithMultipleGlobDeps.newLoadedPackage
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.makePreinjectedDiff
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.close
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.loadPackage
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.LoadingContext.loadPackages
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.LoadingContext.loadModules
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.LoadingContext.getRepositoryMapping
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.LoadingContext.starlarkModuleLoadingExceptionFromErrorInfo
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.makeLoadingContext
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.getRuleClassProvider
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.exceptionFromErrorInfo
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.makeFreshEvaluator
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.getCrossRepositoryLabelViolationStrategy
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.getBuildFilesByPriority
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.getActionOnIOExceptionReadingBuildFile
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.shouldUseRepoDotBazel
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.makeFreshSkyFunctions
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: BazelPackageLoader.builder
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: BazelPackageLoader.getCrossRepositoryLabelViolationStrategy
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: BazelPackageLoader.getBuildFilesByPriority
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: BazelPackageLoader.getActionOnIOExceptionReadingBuildFile
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: BazelPackageLoader.shouldUseRepoDotBazel
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: PackageLoader.loadPackage
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: PackageLoader.StarlarkModuleLoadingException.getFailureDetail
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: PackageLoader.makeLoadingContext
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: PackageLoader.close
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: PackageLoader.Result.getLoadedValues
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: PackageLoader.Result.getEvents
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.<init>
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.Builder.<init>
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.Builder.setRuleClassProvider
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.Builder.setStarlarkSemantics
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.Builder.useDefaultStarlarkSemantics
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.Builder.setLazyMacroExpansionPackages
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.Builder.setCommonReporter
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.Builder.addExtraSkyFunctions
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.Builder.addExtraPrecomputedValues
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.Builder.setNonSkyframeGlobbingThreads
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.Builder.setSkyframeThreads
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.Builder.setCpuBoundSemaphoreTokenCount
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.Builder.setExternalFileAction
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.Builder.validate
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.Builder.build
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.Builder.buildImpl
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.Builder.getDefaultRuleClassProvider
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: AbstractPackageLoader.LoadingContext.<init>
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: BazelPackageLoader.<init>
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: BazelPackageLoader.Builder.<init>
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: BazelPackageLoader.Builder.createRuleClassProvider
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: BazelPackageLoader.Builder.enableFetchForTesting
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: BazelPackageLoader.Builder.buildImpl
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: BazelPackageLoader.Builder.getDefaultRuleClassProvider
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: PackageLoader.StarlarkModuleLoadingException.<init>
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: PackageLoader.Result.<init>
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: PackageLoader.LoadingContext.loadPackages
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: PackageLoader.LoadingContext.loadModules
+// PORT: skipped (dead-at-pin): the standalone package loader is a library for other tools; the bazel binary does not link it: PackageLoader.LoadingContext.getRepositoryMapping
 // Bazel's SkyframeExecutor uses SINGLE_GLOBS_HYBRID (`globUnderSingleDep` is true and nothing sets it
 // false), so the classes of the other strategies never run.
-// PORT: skipped, the MULTIPLE_GLOB_HYBRID strategy, never used at the pin (nothing calls setGlobUnderSingleDep(false)): GlobFunctionWithMultipleRecursiveFunctions.compute, GlobFunctionWithMultipleRecursiveFunctions.processSubdir, GlobFunctionWithMultipleRecursiveFunctions.containsGlobs, GlobFunctionWithMultipleRecursiveFunctions.addToMatches
-// PORT: skipped, the MULTIPLE_GLOB_HYBRID strategy, never used at the pin (nothing calls setGlobUnderSingleDep(false)): GlobFunctionWithMultipleRecursiveFunctions.getSkyKeyForSubdir, GlobFunctionWithMultipleRecursiveFunctions.getSubdirMatchesFromSkyValue
-// PORT: skipped, the MULTIPLE_GLOB_HYBRID strategy, never used at the pin (nothing calls setGlobUnderSingleDep(false)): GlobValueWithNestedSet.getMatchesInNestedSet, GlobValueWithNestedSet.getMatches, GlobValueWithNestedSet.equals, GlobValueWithNestedSet.hashCode
-// PORT: skipped, the MULTIPLE_GLOB_HYBRID strategy, never used at the pin (nothing calls setGlobUnderSingleDep(false)): PackageFunctionWithMultipleGlobDeps.handleGlobDepsAndPropagateFilesystemExceptions, PackageFunctionWithMultipleGlobDeps.getGlobDepsRequested, PackageFunctionWithMultipleGlobDeps.getGlobKey, PackageFunctionWithMultipleGlobDeps.runAsync
-// PORT: skipped, the MULTIPLE_GLOB_HYBRID strategy, never used at the pin (nothing calls setGlobUnderSingleDep(false)): PackageFunctionWithMultipleGlobDeps.fetchUnsorted, PackageFunctionWithMultipleGlobDeps.onInterrupt, PackageFunctionWithMultipleGlobDeps.onCompletion, PackageFunctionWithMultipleGlobDeps.resolve
-// PORT: skipped, the MULTIPLE_GLOB_HYBRID strategy, never used at the pin (nothing calls setGlobUnderSingleDep(false)): PackageFunctionWithMultipleGlobDeps.getGlobMatches, PackageFunctionWithMultipleGlobDeps.makeGlobber, PackageFunctionWithMultipleGlobDeps.newLoadedPackage
-// PORT: skipped, the function's parameters are the fields of PackageFunctionConfig: PackageFunction.setThreadStateReceiverFactoryForMetrics, PackageFunction.setCpuBoundSemaphore
-// PORT: skipped, Bazel's values are fixed (UseOriginalIOException, see PackageFunctionExceptionBuilder): PackageFunction.setActionOnIOExceptionReadingBuildFile, PackageFunction.setActionOnFilesystemErrorCodeLoadingBzlFile
-// PORT: skipped, Bazel's value is UseOriginalIOException (no replacement contents): PackageFunction.maybeGetBuildFileContentsToUse
-// PORT: skipped, .bzl inlining is never enabled at the pin (see bzl_load.rs): PackageFunction.setBzlLoadFunctionForInlining, PackageFunction.computeBzlLoadsWithInlining
-// PORT: skipped, test-only: PackageFunction.setBzlLoadFunctionForInliningForTesting
-// PORT: skipped, ExceptionType is a Rust enum: PackageFunction.create
-// PORT: skipped, the builder is consumed by build/build_cause (never hashed or compared): PackageFunction.hashCode, PackageFunction.equals
+// PORT: skipped (dead-at-pin): the MULTIPLE_GLOB_HYBRID strategy, never used at the pin (nothing calls setGlobUnderSingleDep(false)): GlobFunctionWithMultipleRecursiveFunctions.compute, GlobFunctionWithMultipleRecursiveFunctions.processSubdir, GlobFunctionWithMultipleRecursiveFunctions.containsGlobs, GlobFunctionWithMultipleRecursiveFunctions.addToMatches
+// PORT: skipped (dead-at-pin): the MULTIPLE_GLOB_HYBRID strategy, never used at the pin (nothing calls setGlobUnderSingleDep(false)): GlobFunctionWithMultipleRecursiveFunctions.getSkyKeyForSubdir, GlobFunctionWithMultipleRecursiveFunctions.getSubdirMatchesFromSkyValue
+// PORT: skipped (dead-at-pin): the MULTIPLE_GLOB_HYBRID strategy, never used at the pin (nothing calls setGlobUnderSingleDep(false)): GlobValueWithNestedSet.getMatchesInNestedSet, GlobValueWithNestedSet.getMatches, GlobValueWithNestedSet.equals, GlobValueWithNestedSet.hashCode
+// PORT: skipped (dead-at-pin): the MULTIPLE_GLOB_HYBRID strategy, never used at the pin (nothing calls setGlobUnderSingleDep(false)): PackageFunctionWithMultipleGlobDeps.handleGlobDepsAndPropagateFilesystemExceptions, PackageFunctionWithMultipleGlobDeps.getGlobDepsRequested, PackageFunctionWithMultipleGlobDeps.getGlobKey, PackageFunctionWithMultipleGlobDeps.runAsync
+// PORT: skipped (dead-at-pin): the MULTIPLE_GLOB_HYBRID strategy, never used at the pin (nothing calls setGlobUnderSingleDep(false)): PackageFunctionWithMultipleGlobDeps.fetchUnsorted, PackageFunctionWithMultipleGlobDeps.onInterrupt, PackageFunctionWithMultipleGlobDeps.onCompletion, PackageFunctionWithMultipleGlobDeps.resolve
+// PORT: skipped (dead-at-pin): the MULTIPLE_GLOB_HYBRID strategy, never used at the pin (nothing calls setGlobUnderSingleDep(false)): PackageFunctionWithMultipleGlobDeps.getGlobMatches, PackageFunctionWithMultipleGlobDeps.makeGlobber, PackageFunctionWithMultipleGlobDeps.newLoadedPackage
+// PORT: skipped (rust-idiom): the function's parameters are the fields of PackageFunctionConfig: PackageFunction.setThreadStateReceiverFactoryForMetrics, PackageFunction.setCpuBoundSemaphore
+// PORT: skipped (dead-at-pin): Bazel's values are fixed (UseOriginalIOException, see PackageFunctionExceptionBuilder): PackageFunction.setActionOnIOExceptionReadingBuildFile, PackageFunction.setActionOnFilesystemErrorCodeLoadingBzlFile
+// PORT: skipped (dead-at-pin): Bazel's value is UseOriginalIOException (no replacement contents): PackageFunction.maybeGetBuildFileContentsToUse
+// PORT: skipped (dead-at-pin): .bzl inlining is never enabled at the pin (see bzl_load.rs): PackageFunction.setBzlLoadFunctionForInlining, PackageFunction.computeBzlLoadsWithInlining
+// PORT: skipped (dead-at-pin; two Java test subclasses run with it on): only BuildViewTestCase calls it (src/test/java/.../analysis/util/BuildViewTestCase.java:395, :399, :608), when usesInliningBzlLoadFunction() is true, which it is not by default (:407); BuiltinsInjectionTestWithInlining and StarlarkIntegrationTestsWithInlineCalls turn it on, and porting it means porting the .bzl inlining machinery (ruling 2026-12-12): PackageFunction.setBzlLoadFunctionForInliningForTesting
+// PORT: skipped (rust-idiom): ExceptionType is a Rust enum: PackageFunction.create
+// PORT: skipped (rust-idiom): the builder is consumed by build/build_cause (never hashed or compared): PackageFunction.hashCode, PackageFunction.equals
 pub struct PackageFunctionConfig {
     pub package_factory: Arc<PackageFactory>,
     /// Java `packageLocator` (`SkyframePackageManager`).
@@ -620,7 +620,7 @@ pub struct PackageFunctionConfig {
 
 /// Ways that PACKAGE can perform globbing (Java `PackageFunction.GlobbingStrategy`).
 // Java: com/google/devtools/build/lib/skyframe/PackageFunction.java:276 PackageFunction.GlobbingStrategy
-// PORT: skipped, MULTIPLE_GLOB_HYBRID is never selected at the pin (SequencedSkyframeExecutor.Builder.globUnderSingleDep is always true): PackageFunction.GlobbingStrategy.MULTIPLE_GLOB_HYBRID
+// PORT: skipped (dead-at-pin): MULTIPLE_GLOB_HYBRID is never selected at the pin (SequencedSkyframeExecutor.Builder.globUnderSingleDep is always true): PackageFunction.GlobbingStrategy.MULTIPLE_GLOB_HYBRID
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum GlobbingStrategy {
     /// Globs are resolved through one GLOBS dependency holding all globs of the BUILD file

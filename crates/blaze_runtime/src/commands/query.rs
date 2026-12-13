@@ -283,6 +283,7 @@ fn create_skyframe_executor_internal(
         keep_going,
         top_level_build_options,
         incremental: Some(incremental),
+        syscall_cache: None,
     };
     let created = SkyframeExecutor::create(inputs);
     if let Ok(skyframe_executor) = &created {

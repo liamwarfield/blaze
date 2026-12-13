@@ -86,10 +86,15 @@ pub fn is_file_not_found_exception(e: &io::Error) -> bool {
 }
 
 /// `Throwable.toString()` of the exception the native layer throws for `e`: its class, then
-/// `": "` and the message.
+/// `": "` and the message. A bare OS error (a stream's failed read or write: the JDK's
+/// `IOException` with the OS error text alone) has its `strerror` text as the message.
 // Java: java/lang/Throwable.java Throwable.toString
 pub fn vfs_exception_to_string(e: &io::Error) -> String {
-    format!("{}: {e}", vfs_exception_class_name(e))
+    format!(
+        "{}: {}",
+        vfs_exception_class_name(e),
+        crate::unix_file_system::strerror(e)
+    )
 }
 
 #[cfg(test)]
@@ -156,6 +161,11 @@ mod tests {
                 "/a/b (File exists)"
             )),
             "java.io.IOException: /a/b (File exists)"
+        );
+        // A stream write to a full device (FileOutputStream: the OS error text alone).
+        assert_eq!(
+            vfs_exception_to_string(&io::Error::from_raw_os_error(28)),
+            "java.io.IOException: No space left on device"
         );
     }
 }

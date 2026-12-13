@@ -1035,17 +1035,8 @@ fn run_build_with_bep(
     let worker_options = Arc::new(options_or_default::<
         blaze_optdefs::misc::worker_options::WorkerOptions,
     >(options));
-    // env.getBlazeWorkspace().getBinTools(): only read for the hardened worker sandbox (scanning
-    // the install base is not free).
-    let worker_bin_tools = if worker_options.sandbox_hardening {
-        blaze_exec::exec::bin_tools::BinTools::for_production(
-            env.get_directories().get_install_base().clone(),
-        )
-        .ok()
-        .map(Arc::new)
-    } else {
-        None
-    };
+    // Java: com/google/devtools/build/lib/worker/WorkerModule.java:244 WorkerModule.buildStarting
+    let worker_bin_tools = Some(env.get_blaze_workspace().get_bin_tools().clone());
     blaze_exec::worker::worker_module::WorkerModule::build_starting(
         blaze_exec::worker::worker_module::WorkerBuildStarting {
             worker_options,
@@ -1130,6 +1121,7 @@ fn run_build_with_bep(
                 &skyframe_executor,
                 incremental,
                 &top_level_targets,
+                None,
                 reporter.as_ref(),
                 &mut out,
                 action_cache.as_deref(),

@@ -80,7 +80,7 @@ impl ProcessPackageDirectoryException {
 // the evaluator compares with the key; the fields are compared by the derived `PartialEq`.
 // Java: com/google/devtools/build/lib/skyframe/RecursivePkgSkyKey.java:24 RecursivePkgSkyKey.<init>
 // Java: com/google/devtools/build/lib/skyframe/RecursivePkgValue.java:77 RecursivePkgValue.Key.<init>
-// PORT: skipped, the key is a plain struct key (Key::FUNCTION; no interning): RecursivePkgValue.Key.create, RecursivePkgValue.Key.intern, RecursivePkgValue.Key.functionName, RecursivePkgValue.Key.getSkyKeyInterner
+// PORT: skipped (rust-idiom): the key is a plain struct key (Key::FUNCTION; no interning): RecursivePkgValue.Key.create, RecursivePkgValue.Key.intern, RecursivePkgValue.Key.functionName, RecursivePkgValue.Key.getSkyKeyInterner
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct RecursivePkgKey {
     repository_name: RepositoryName,
@@ -185,7 +185,7 @@ impl RecursivePkgValue {
 pub(crate) struct ProcessPackageDirectoryResult {
     // Java: com/google/devtools/build/lib/skyframe/ProcessPackageDirectoryResult.java:39 ProcessPackageDirectoryResult.packageExists
     // Java: com/google/devtools/build/lib/skyframe/ProcessPackageDirectoryResult.java:43 ProcessPackageDirectoryResult.getChildDeps
-    // PORT: skipped, always empty at the pin (its one constructor call passes ImmutableMap.of()): ProcessPackageDirectoryResult.getAdditionalValuesToAggregate
+    // PORT: skipped (dead-at-pin): always empty at the pin (its one constructor call passes ImmutableMap.of()): ProcessPackageDirectoryResult.getAdditionalValuesToAggregate
     pub(crate) package_exists: bool,
     /// Java `getChildDeps()`: the subdirectories to visit, as the RECURSIVE_PKG keys whose fields
     /// are Java's `getSkyKeyForSubdirectory` arguments (callers map them to their own keys).
@@ -668,9 +668,9 @@ impl Key for PackageErrorMessageKey {
 // Java: com/google/devtools/build/lib/skyframe/PackageErrorMessageValue.java:66 PackageErrorMessageValue.ofPackageWithErrors
 // Java: com/google/devtools/build/lib/skyframe/PackageErrorMessageValue.java:70 PackageErrorMessageValue.ofNoSuchPackageException
 // Java: com/google/devtools/build/lib/skyframe/PackageErrorMessageValue.java:139 PackageErrorMessageValue.NoSuchPackageExceptionValue.<init>
-// PORT: skipped, the variant and its field (see above): PackageErrorMessageValue.getResult, PackageErrorMessageValue.getNoSuchPackageExceptionMessage
-// PORT: skipped, derived PartialEq; the value is not hashed: PackageErrorMessageValue.hashCode
-// PORT: skipped, the key is a newtype key (Key::FUNCTION; no interning): PackageErrorMessageValue.create, PackageErrorMessageValue.intern, PackageErrorMessageValue.functionName, PackageErrorMessageValue.getSkyKeyInterner
+// PORT: skipped (rust-idiom): the variant and its field (see above): PackageErrorMessageValue.getResult, PackageErrorMessageValue.getNoSuchPackageExceptionMessage
+// PORT: skipped (rust-idiom): derived PartialEq; the value is not hashed: PackageErrorMessageValue.hashCode
+// PORT: skipped (rust-idiom): the key is a newtype key (Key::FUNCTION; no interning): PackageErrorMessageValue.create, PackageErrorMessageValue.intern, PackageErrorMessageValue.functionName, PackageErrorMessageValue.getSkyKeyInterner
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PackageErrorMessageValue {
     NoError,
@@ -711,7 +711,7 @@ pub fn package_error_message_function(
 // Java: com/google/devtools/build/lib/skyframe/PackageErrorFunction.java:45 PackageErrorFunction.key
 #[derive(Clone, PartialEq, Eq, Hash)]
 // Java: com/google/devtools/build/lib/skyframe/PackageErrorFunction.java:53 PackageErrorFunction.Key.<init>
-// PORT: skipped, a newtype key (Key::FUNCTION; no interning): PackageErrorFunction.Key.create, PackageErrorFunction.Key.intern, PackageErrorFunction.Key.functionName, PackageErrorFunction.Key.getSkyKeyInterner
+// PORT: skipped (rust-idiom): a newtype key (Key::FUNCTION; no interning): PackageErrorFunction.Key.create, PackageErrorFunction.Key.intern, PackageErrorFunction.Key.functionName, PackageErrorFunction.Key.getSkyKeyInterner
 pub struct PackageErrorKey(pub PackageIdentifier);
 
 impl fmt::Debug for PackageErrorKey {

@@ -537,3 +537,81 @@ fn depset_memo_pins_the_owner_heap() {
     assert!(!memo.pins(&owner));
     assert!(memo.is_empty());
 }
+
+/// The identity of a depset node is decided when it is made and moves with the node through the
+/// collector's copy and through freeze; a dict keyed by the depset still finds it after the copy.
+/// (blaze_starlark depset.rs module documentation, the identity contract.)
+// Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:554 Depset.hashCode
+// Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:559 Depset.equals
+#[test]
+fn depset_identity_moves_with_the_node_through_the_collector_and_freeze() {
+    use starlark::environment::{GlobalsBuilder, Module};
+    use starlark::eval::Evaluator;
+    use starlark::syntax::{AstModule, Dialect};
+    let globals = GlobalsBuilder::standard()
+        .with(blaze_starlark::depset::register_depset)
+        .build();
+    let parse = |src: &str| AstModule::parse("t.bzl", src.to_owned(), &Dialect::Extended).unwrap();
+    Module::with_temp_heap(|module| {
+        let mut eval = Evaluator::new(&module);
+        eval.eval_module(parse("d = depset([1, 2])\nk = {d: 1}\n"), &globals)
+            .unwrap();
+        let d = module.get("d").unwrap();
+        let address_before = format!("{:?}", d.identity());
+        let before = Depset::from_value(d).unwrap().identity();
+        // The collector runs between top-level statements once the heap has grown past its
+        // threshold (starlark-rust `possible_gc`, 100 kB at first): grow it, drop the garbage,
+        // and run one more statement.
+        eval.eval_module(
+            parse("x = [str(i) for i in range(20000)]\nx = None\ny = 1\n"),
+            &globals,
+        )
+        .unwrap();
+        let d = module.get("d").unwrap();
+        assert_ne!(
+            format!("{:?}", d.identity()),
+            address_before,
+            "the collector copied the node"
+        );
+        assert_eq!(Depset::from_value(d).unwrap().identity(), before);
+        eval.eval_module(parse("r = k.get(d, 0)\ns = d == d\n"), &globals)
+            .unwrap();
+        assert_eq!(module.get("r").unwrap().unpack_i32(), Some(1));
+        drop(eval);
+        let frozen = module.freeze().unwrap();
+        let d = frozen.get("d").unwrap();
+        assert_eq!(Depset::from_value(d.value()).unwrap().identity(), before);
+    });
+}
+
+/// A second element type of one depset (Java: one `NestedSet` object, `getSet` of any class
+/// returns it): every converted set object, cached or not, has the depset's identity, and another
+/// depset's sets do not (review finding N-8, docs/reviews/2026-12-13-performance-commits-recheck4.md).
+// Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:207 Depset.getSet
+#[test]
+fn every_element_type_of_one_depset_has_the_depset_identity() {
+    #[derive(Clone, PartialEq, Eq, Hash)]
+    struct Other(String);
+    let m = exec("d = depset(['a', 'b'])\ne = depset(['a', 'b'])\n").unwrap();
+    let dv = m.get("d").unwrap();
+    let d = Depset::from_value(dv.value()).unwrap();
+    let strings = d
+        .to_nested_set_cached(&mut |v| Ok(v.unpack_str().unwrap().to_owned()))
+        .unwrap();
+    let others = d
+        .to_nested_set_cached(&mut |v| Ok(Other(v.unpack_str().unwrap().to_owned())))
+        .unwrap();
+    let uncached = d
+        .to_nested_set(&mut |v| Ok(v.unpack_str().unwrap().to_owned()))
+        .unwrap();
+    assert_eq!(strings.identity(), d.identity());
+    assert_eq!(others.identity(), d.identity());
+    assert_eq!(uncached.identity(), d.identity());
+    let ev = m.get("e").unwrap();
+    let e = Depset::from_value(ev.value()).unwrap();
+    let e_strings = e
+        .to_nested_set_cached(&mut |v| Ok(v.unpack_str().unwrap().to_owned()))
+        .unwrap();
+    assert_ne!(e_strings.identity(), d.identity());
+    assert_ne!(e.identity(), d.identity());
+}

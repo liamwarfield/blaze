@@ -21,7 +21,7 @@ pub enum DigestHashFunction {
     // Java: com/google/devtools/build/lib/vfs/DigestHashFunction.java:69 DigestHashFunction.SHA256
     Sha256,
     /// BLAKE3 (`BazelHashFunctions.BLAKE3`, name "BLAKE3").
-    // PORT: skipped, the private constructor of a static-only class: BazelHashFunctions.<init>
+    // PORT: skipped (rust-idiom): the private constructor of a static-only class: BazelHashFunctions.<init>
     // Java: com/google/devtools/build/lib/vfs/bazel/BazelHashFunctions.java:25 BazelHashFunctions.BLAKE3
     Blake3,
     /// The SHA-1 of the Git blob of the content (`BazelHashFunctions.GITSHA1`, name "GITSHA1").
@@ -29,13 +29,13 @@ pub enum DigestHashFunction {
     GitSha1,
 }
 
-// PORT: skipped, the registry is the enum (a server registers the same four functions): DigestHashFunction.register, DigestHashFunction.getPossibleHashFunctions
-// PORT: skipped, JCA plumbing (each function's hasher is a Rust crate): DigestHashFunction.cloneOrCreateMessageDigest, DigestHashFunction.getMessageDigestInstance, DigestHashFunction.supportsClone
-// PORT: skipped, JCA plumbing (each function's hasher is a Rust crate): BazelHashFunctions.ensureRegistered, Blake3Provider.<init>, GitSha1Provider.<init>
-// PORT: skipped, the Guava HashFunction interface is DigestHashFunction::new_hasher and hash_bytes: GitSha1HashFunction.hashObject, GitSha1HashFunction.hashUnencodedChars
-// PORT: skipped, the Guava HashFunction interface is DigestHashFunction::new_hasher and hash_bytes: GitSha1HashFunction.hashInt, GitSha1HashFunction.hashLong
-// PORT: skipped, the Guava HashFunction interface is DigestHashFunction::new_hasher and hash_bytes: Blake3HashFunction.hashObject, Blake3HashFunction.hashUnencodedChars
-// PORT: skipped, the Guava HashFunction interface is DigestHashFunction::new_hasher and hash_bytes: Blake3HashFunction.hashString, Blake3HashFunction.hashInt, Blake3HashFunction.hashLong
+// PORT: skipped (rust-idiom): the registry is the enum (a server registers the same four functions): DigestHashFunction.register, DigestHashFunction.getPossibleHashFunctions
+// PORT: skipped (rust-idiom): JCA plumbing (each function's hasher is a Rust crate): DigestHashFunction.cloneOrCreateMessageDigest, DigestHashFunction.getMessageDigestInstance, DigestHashFunction.supportsClone
+// PORT: skipped (rust-idiom): JCA plumbing (each function's hasher is a Rust crate): BazelHashFunctions.ensureRegistered, Blake3Provider.<init>, GitSha1Provider.<init>
+// PORT: skipped (rust-idiom): the Guava HashFunction interface is DigestHashFunction::new_hasher and hash_bytes: GitSha1HashFunction.hashObject, GitSha1HashFunction.hashUnencodedChars
+// PORT: skipped (rust-idiom): the Guava HashFunction interface is DigestHashFunction::new_hasher and hash_bytes: GitSha1HashFunction.hashInt, GitSha1HashFunction.hashLong
+// PORT: skipped (rust-idiom): the Guava HashFunction interface is DigestHashFunction::new_hasher and hash_bytes: Blake3HashFunction.hashObject, Blake3HashFunction.hashUnencodedChars
+// PORT: skipped (rust-idiom): the Guava HashFunction interface is DigestHashFunction::new_hasher and hash_bytes: Blake3HashFunction.hashString, Blake3HashFunction.hashInt, Blake3HashFunction.hashLong
 
 impl DigestHashFunction {
     /// The functions in registration order (`DigestHashFunction`'s statics, then
@@ -151,21 +151,21 @@ enum HasherState {
     GitSha1(Vec<u8>),
 }
 
-// PORT: skipped, Guava Hasher primitives (callers put bytes): GitSha1HashFunction.putBoolean, GitSha1HashFunction.putByte, GitSha1HashFunction.putShort
-// PORT: skipped, Guava Hasher primitives (callers put bytes): GitSha1HashFunction.putInt, GitSha1HashFunction.putLong, GitSha1HashFunction.putFloat, GitSha1HashFunction.putDouble
-// PORT: skipped, Guava Hasher primitives (callers put bytes): GitSha1HashFunction.putChar, GitSha1HashFunction.putUnencodedChars, GitSha1HashFunction.putString, GitSha1HashFunction.putObject
-// PORT: skipped, Guava Hasher identity and ByteArrayOutput plumbing: GitSha1HashFunction.hashCode, GitSha1HashFunction.equals, GitSha1HashFunction.toByteArray
-// PORT: skipped, a GitSha1 string is hashed from its bytes (no Rust caller hashes a Java string with a char-count header): GitSha1HashFunction.hashString
-// PORT: skipped, Guava Hasher primitives (callers put bytes): Blake3Hasher.putByte, Blake3Hasher.putShort, Blake3Hasher.putInt, Blake3Hasher.putLong, Blake3Hasher.putChar
-// PORT: skipped, Guava Hasher primitives (callers put bytes): Blake3Hasher.putFloat, Blake3Hasher.putDouble, Blake3Hasher.putBoolean, Blake3Hasher.putUnencodedChars
-// PORT: skipped, Guava Hasher primitives (callers put bytes): Blake3Hasher.putString, Blake3Hasher.putObject
-// PORT: skipped, JCA MessageDigest plumbing of the blake3 crate's hasher: Blake3MessageDigest.engineUpdate, Blake3MessageDigest.getOutput, Blake3MessageDigest.clone
-// PORT: skipped, JCA MessageDigest plumbing of the blake3 crate's hasher: Blake3MessageDigest.engineReset, Blake3MessageDigest.engineGetDigestLength, Blake3MessageDigest.engineDigest
-// PORT: skipped, a DigestLength interface with one implementation: DigestHashFunction.getDigestMaximumLength
-// PORT: skipped, JNI of the C BLAKE3 library (the blake3 crate): Blake3MessageDigest.hasher_size, Blake3MessageDigest.initialize_hasher
-// PORT: skipped, JNI of the C BLAKE3 library (the blake3 crate): Blake3MessageDigest.blake3_hasher_update, Blake3MessageDigest.blake3_hasher_finalize
-// PORT: skipped, JCA MessageDigest plumbing (DigestHasher's GitSha1 state): GitSha1MessageDigest.engineUpdate, GitSha1MessageDigest.engineReset
-// PORT: skipped, JCA MessageDigest plumbing (DigestHasher's GitSha1 state): GitSha1MessageDigest.engineDigest, GitSha1MessageDigest.internalReset
+// PORT: skipped (rust-idiom): Guava Hasher primitives (callers put bytes): GitSha1HashFunction.putBoolean, GitSha1HashFunction.putByte, GitSha1HashFunction.putShort
+// PORT: skipped (rust-idiom): Guava Hasher primitives (callers put bytes): GitSha1HashFunction.putInt, GitSha1HashFunction.putLong, GitSha1HashFunction.putFloat, GitSha1HashFunction.putDouble
+// PORT: skipped (rust-idiom): Guava Hasher primitives (callers put bytes): GitSha1HashFunction.putChar, GitSha1HashFunction.putUnencodedChars, GitSha1HashFunction.putString, GitSha1HashFunction.putObject
+// PORT: skipped (rust-idiom): Guava Hasher identity and ByteArrayOutput plumbing: GitSha1HashFunction.hashCode, GitSha1HashFunction.equals, GitSha1HashFunction.toByteArray
+// PORT: skipped (rust-idiom): a GitSha1 string is hashed from its bytes (no Rust caller hashes a Java string with a char-count header): GitSha1HashFunction.hashString
+// PORT: skipped (rust-idiom): Guava Hasher primitives (callers put bytes): Blake3Hasher.putByte, Blake3Hasher.putShort, Blake3Hasher.putInt, Blake3Hasher.putLong, Blake3Hasher.putChar
+// PORT: skipped (rust-idiom): Guava Hasher primitives (callers put bytes): Blake3Hasher.putFloat, Blake3Hasher.putDouble, Blake3Hasher.putBoolean, Blake3Hasher.putUnencodedChars
+// PORT: skipped (rust-idiom): Guava Hasher primitives (callers put bytes): Blake3Hasher.putString, Blake3Hasher.putObject
+// PORT: skipped (rust-idiom): JCA MessageDigest plumbing of the blake3 crate's hasher: Blake3MessageDigest.engineUpdate, Blake3MessageDigest.getOutput, Blake3MessageDigest.clone
+// PORT: skipped (rust-idiom): JCA MessageDigest plumbing of the blake3 crate's hasher: Blake3MessageDigest.engineReset, Blake3MessageDigest.engineGetDigestLength, Blake3MessageDigest.engineDigest
+// PORT: skipped (rust-idiom): a DigestLength interface with one implementation: DigestHashFunction.getDigestMaximumLength
+// PORT: skipped (rust-idiom): JNI of the C BLAKE3 library (the blake3 crate): Blake3MessageDigest.hasher_size, Blake3MessageDigest.initialize_hasher
+// PORT: skipped (rust-idiom): JNI of the C BLAKE3 library (the blake3 crate): Blake3MessageDigest.blake3_hasher_update, Blake3MessageDigest.blake3_hasher_finalize
+// PORT: skipped (rust-idiom): JCA MessageDigest plumbing (DigestHasher's GitSha1 state): GitSha1MessageDigest.engineUpdate, GitSha1MessageDigest.engineReset
+// PORT: skipped (rust-idiom): JCA MessageDigest plumbing (DigestHasher's GitSha1 state): GitSha1MessageDigest.engineDigest, GitSha1MessageDigest.internalReset
 
 impl DigestHasher {
     /// `putBytes(bytes)`.

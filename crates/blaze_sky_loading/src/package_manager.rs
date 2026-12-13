@@ -186,14 +186,18 @@ impl From<Interrupted> for RepositoryMappingResolutionOrInterrupted {
 /// Loads packages through the evaluator (Java `SkyframePackageManager` over
 /// `SkyframeExecutor.SkyframePackageLoader`).
 // Java: com/google/devtools/build/lib/skyframe/SkyframePackageManager.java:42 SkyframePackageManager
-// PORT: skipped, the statistic is counted by the build view (skyframe_build_view.rs `packages_successfully_loaded`): SkyframePackageManager.getAndClearStatistics
-// PORT: skipped, `dump --packages` is in commands/dump.rs (SequencedSkyframeExecutor.dumpPackages): SkyframePackageManager.dump
-// PORT: skipped, the query and aquery/cquery commands take the package path from the locator (`SkyframePackageLocator`): SkyframePackageManager.getPackagePath
+// PORT: skipped (rust-idiom): the statistic is counted by the build view (skyframe_build_view.rs `packages_successfully_loaded`): SkyframePackageManager.getAndClearStatistics
+// PORT: skipped (rust-idiom): `dump --packages` is in commands/dump.rs (SequencedSkyframeExecutor.dumpPackages): SkyframePackageManager.dump
+// PORT: skipped (rust-idiom): the query and aquery/cquery commands take the package path from the locator (`SkyframePackageLocator`): SkyframePackageManager.getPackagePath
 pub struct SkyframePackageManager {
     evaluator: Arc<Evaluator>,
     locator: SkyframePackageLocator,
-    /// Java's `valueLookupLock`: evaluations are not re-entrant.
-    value_lookup_lock: parking_lot::Mutex<()>,
+    /// Java `valueLookupLock`: "Used to lock evaluator on legacy calls to get existing values".
+    /// Java holds it (a reentrant monitor) in five places only: `getPackage`, `getBuildFile`
+    /// (here), `evaluateSkyKeys`, `getGeneratingAction` and `evaluateSkyKeyForExecutionSetup`
+    /// (through [`Self::value_lookup_lock`]); `evaluate` itself does not take it.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:424 SkyframeExecutor.valueLookupLock
+    value_lookup_lock: parking_lot::ReentrantMutex<()>,
     /// Java `SkyframeExecutor.cyclesReporter`, which the package loader, the main repository
     /// mapping and the target pattern evaluator share with the executor. The reporters live in
     /// `blaze_sky_top` and hold this package manager, so the executor sets a weak handle here.
@@ -217,7 +221,7 @@ impl SkyframePackageManager {
         SkyframePackageManager {
             evaluator,
             locator,
-            value_lookup_lock: parking_lot::Mutex::new(()),
+            value_lookup_lock: parking_lot::ReentrantMutex::new(()),
             cycles_reporter: std::sync::OnceLock::new(),
         }
     }
@@ -254,19 +258,7 @@ impl SkyframePackageManager {
         num_threads: usize,
         event_handler: Arc<dyn ExtendedEventHandler>,
     ) -> Result<EvaluationResult, Interrupted> {
-        let _lock = self.value_lookup_lock.lock();
-        self.evaluate_with_lock_held(keys, keep_going, num_threads, event_handler)
-    }
-
-    /// [`Self::evaluate`] for a caller that holds `value_lookup_lock` (Java's `synchronized
-    /// (valueLookupLock)` is reentrant; the Rust mutex is not).
-    fn evaluate_with_lock_held(
-        &self,
-        keys: &[SkyKey],
-        keep_going: bool,
-        num_threads: usize,
-        event_handler: Arc<dyn ExtendedEventHandler>,
-    ) -> Result<EvaluationResult, Interrupted> {
+        // Java's evaluate does not take valueLookupLock; the legacy entry points do.
         let ctx = EvaluationContext {
             keep_going,
             parallelism: num_threads,
@@ -274,6 +266,13 @@ impl SkyframePackageManager {
             ..EvaluationContext::default()
         };
         self.evaluator.evaluate(keys, &ctx)
+    }
+
+    /// `synchronized (valueLookupLock)`: the lock of the legacy evaluation entry points (see the
+    /// field). Reentrant, as Java's monitor.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:424 SkyframeExecutor.valueLookupLock
+    pub fn value_lookup_lock(&self) -> parking_lot::ReentrantMutexGuard<'_, ()> {
+        self.value_lookup_lock.lock()
     }
 
     /// Returns the package (possibly in error), loading it in keep-going mode.
@@ -284,15 +283,19 @@ impl SkyframePackageManager {
         pkg_name: &PackageIdentifier,
     ) -> Result<Arc<Package>, NoSuchPackageOrInterrupted> {
         let key = PackageKey::key(pkg_name.clone());
-        // Loading a single package shouldn't be too bad to do in keep_going mode even if the
-        // build overall is in nokeep_going mode: the worst that happens is we parse some
-        // unnecessary .bzl files.
-        let result = self.evaluate(
-            &[SkyKey::new(key.clone())],
-            /* keep_going= */ true,
-            DEFAULT_THREAD_COUNT,
-            event_handler.clone(),
-        )?;
+        let result = {
+            // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2840 SkyframeExecutor.SkyframePackageLoader.getPackage
+            let _lock = self.value_lookup_lock.lock();
+            // Loading a single package shouldn't be too bad to do in keep_going mode even if the
+            // build overall is in nokeep_going mode: the worst that happens is we parse some
+            // unnecessary .bzl files.
+            self.evaluate(
+                &[SkyKey::new(key.clone())],
+                /* keep_going= */ true,
+                DEFAULT_THREAD_COUNT,
+                event_handler.clone(),
+            )?
+        };
         if let Some(error) = result.get_error(&SkyKey::new(key.clone())) {
             self.check_cycles(&event_handler, &SkyKey::new(key.clone()), pkg_name, error)?;
             let e = error
@@ -351,12 +354,13 @@ impl SkyframePackageManager {
         let piece_key = PackagePieceForBuildFileKey(package_piece_identifier.clone());
         let mut result_for_build_file = None;
         {
+            // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2883 SkyframeExecutor.SkyframePackageLoader.getBuildFile
             let _lock = self.value_lookup_lock.lock();
             if self
                 .get_lazy_macro_expansion_packages(&event_handler)?
                 .contains(pkg_name)
             {
-                result_for_build_file = Some(self.evaluate_with_lock_held(
+                result_for_build_file = Some(self.evaluate(
                     &[SkyKey::new(piece_key.clone())],
                     /* keep_going= */ true,
                     DEFAULT_THREAD_COUNT,
@@ -415,7 +419,7 @@ impl SkyframePackageManager {
         event_handler: &Arc<dyn ExtendedEventHandler>,
     ) -> Result<Arc<LazyMacroExpansionPackages>, Interrupted> {
         let key = LAZY_MACRO_EXPANSION_PACKAGES.get_key();
-        let lazy_macro_expansion_packages_result = self.evaluate_with_lock_held(
+        let lazy_macro_expansion_packages_result = self.evaluate(
             &[SkyKey::new(key)],
             /* keep_going= */ true,
             DEFAULT_THREAD_COUNT,

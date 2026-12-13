@@ -116,9 +116,9 @@ impl ExitCode {
     }
 }
 
-// PORT: skipped, the registry is the constant table above (no other module registers a code): ExitCode.create, ExitCode.createInfrastructureFailure, ExitCode.createUnregistered
-// PORT: skipped, the registry is the constant table above (no other module registers a code): ExitCode.register, ExitCode.values
-// PORT: skipped, derived (PartialEq, Eq, Hash over the same three fields): ExitCode.hashCode, ExitCode.equals
+// PORT: skipped (rust-idiom): the registry is the constant table above (no other module registers a code): ExitCode.create, ExitCode.createInfrastructureFailure, ExitCode.createUnregistered
+// PORT: skipped (rust-idiom): the registry is the constant table above (no other module registers a code): ExitCode.register, ExitCode.values
+// PORT: skipped (rust-idiom): derived (PartialEq, Eq, Hash over the same three fields): ExitCode.hashCode, ExitCode.equals
 // Java: com/google/devtools/build/lib/util/ExitCode.java:182 ExitCode.toString
 impl fmt::Display for ExitCode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -127,7 +127,7 @@ impl fmt::Display for ExitCode {
 }
 
 /// An [`ExitCode`] and its optional [`FailureDetail`].
-// PORT: skipped, a private constructor of the comparator's singleton (the comparison functions are free functions): DetailedExitCode.DetailedExitCodeComparator.<init>
+// PORT: skipped (rust-idiom): a private constructor of the comparator's singleton (the comparison functions are free functions): DetailedExitCode.DetailedExitCodeComparator.<init>
 // Java: com/google/devtools/build/lib/util/DetailedExitCode.java:31 DetailedExitCode
 #[derive(Clone, Debug, PartialEq)]
 pub struct DetailedExitCode {
@@ -274,7 +274,7 @@ impl DetailedExitCode {
     }
 }
 
-// PORT: skipped, derived PartialEq over exit code and failure detail (no Rust caller hashes one): DetailedExitCode.hashCode, DetailedExitCode.equals
+// PORT: skipped (rust-idiom): derived PartialEq over exit code and failure detail (no Rust caller hashes one): DetailedExitCode.hashCode, DetailedExitCode.equals
 impl fmt::Display for DetailedExitCode {
     // Java: com/google/devtools/build/lib/util/DetailedExitCode.java:109 DetailedExitCode.toString
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

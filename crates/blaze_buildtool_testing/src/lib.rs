@@ -460,6 +460,28 @@ impl BuildIntegrationTestCase {
         path
     }
 
+    /// Copies the protolark-provided `project` scl definition into the given scratch file path.
+    ///
+    /// `PROJECT.scl` files load this file to define their configuration. This method loads the
+    /// actual (non-mocked) file, so tests can effectively match production code.
+    // PORT: Java reads `TestConstants.PROJECT_SCL_DEFINITION_PATH`
+    // ("src/main/protobuf/project/project_proto.scl", TestConstants.java:91) from the runfiles;
+    // here it is read from the pinned source tree, as blaze_sky_top's project_function_test does.
+    // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:1369 BuildIntegrationTestCase.writeProjectSclDefinition
+    pub fn write_project_scl_definition(&self, dest: &str, also_write_build_file: bool) {
+        let path = std::path::Path::new(&std::env::var_os("HOME").expect("HOME"))
+            .join(".cache/blaze/src/bazel-9.3.2/src/main/protobuf/project/project_proto.scl");
+        let contents =
+            std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {}", path.display(), e));
+        // write(dest, Files.readString(...)): one "line".
+        self.write(dest, &[contents.as_str()]);
+        if also_write_build_file {
+            // dest.substring(0, dest.lastIndexOf('/') + 1) + "BUILD"
+            let dir = &dest[..dest.rfind('/').map_or(0, |i| i + 1)];
+            self.write(&format!("{dir}BUILD"), &[]);
+        }
+    }
+
     /// `buildTarget(targets...)`: `build` with the fixture's options and `targets`.
     ///
     /// PORT: Java returns the `BuildResult` and throws on a failed build; here the command's

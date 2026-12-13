@@ -64,10 +64,13 @@ impl MemoEntry {
 }
 
 /// The key of a [`NativeSetMemo`] entry.
+///
+/// PORT: no Java counterpart (memory, see the module comment).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum MemoKey {
-    /// The depset of a set object ([`NestedSet::set_id`]): what [`nested_set_to_depset`] returns.
-    Set(TypeId, usize),
+    /// The depset of a set object, by the set's identity ([`NestedSet::identity`], a token never
+    /// reused): what [`nested_set_to_depset`] returns.
+    Set(TypeId, u64),
     /// The depset node of a children array ([`NestedSet::node_id`]) read in `order`: a node of
     /// the structure under a depset, never handed out by itself.
     Array(TypeId, usize, Order),
@@ -145,7 +148,7 @@ where
     E: Clone + Eq + Hash + Send + Sync + 'static,
 {
     let mut memo = NATIVE_SET_MEMO.lock();
-    let root_key = MemoKey::Set(TypeId::of::<E>(), set.set_id());
+    let root_key = MemoKey::Set(TypeId::of::<E>(), set.identity());
     if let Some(depset) = memo.entries.get(&root_key).and_then(MemoEntry::get) {
         // Moved out to the caller, not dropped under the lock.
         return depset;
@@ -504,5 +507,96 @@ mod tests {
             .collect();
         let expected: Vec<String> = set.to_list().iter().cloned().collect();
         assert_eq!(list, expected);
+    }
+
+    /// Two frozen depsets `["z", ["x", "y"]]` of one heap: the outer one and its inner one.
+    fn frozen_depset_and_its_child() -> (OwnedFrozenValue, OwnedFrozenValue) {
+        let heap = FrozenHeap::new();
+        let lower: FrozenValue = heap.alloc(FrozenDepset::new_frozen(
+            Order::STABLE_ORDER,
+            Some("string"),
+            2,
+            DepsetChildren::from_array(vec![
+                DepsetChild::Leaf(heap.alloc("x")),
+                DepsetChild::Leaf(heap.alloc("y")),
+            ]),
+        ));
+        let upper: FrozenValue = heap.alloc(FrozenDepset::new_frozen(
+            Order::STABLE_ORDER,
+            Some("string"),
+            3,
+            DepsetChildren::from_array(vec![
+                DepsetChild::Leaf(heap.alloc("z")),
+                DepsetChild::Array(lower),
+            ]),
+        ));
+        let heap_ref = heap.into_ref();
+        // SAFETY: `upper` and `lower` were allocated on `heap_ref`.
+        unsafe {
+            (
+                OwnedFrozenValue::new(heap_ref.clone(), upper),
+                OwnedFrozenValue::new(heap_ref, lower),
+            )
+        }
+    }
+
+    /// The memo path of `Args` (blaze_actions args.rs:792: `to_nested_set_with_memo` into a
+    /// `DepsetMemo<ArgValue>`, with `ArgValue::from_frozen_value`): one frozen depset converted in
+    /// two commands, the memo released between (`build_arena::end_command` drops the per-command
+    /// `ArgDepsetMemo`; it comes back empty, as the new memo here), gives sets that are equal and
+    /// hash equal, also for a transitive child that the first command took from the memo. Two
+    /// depsets of equal content give sets that are not equal. Java: a `Depset` wraps one
+    /// `NestedSet` object, which lives as long as the depset (Depset.java:207 getSet).
+    // Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:207 Depset.getSet
+    #[test]
+    fn args_memo_conversion_in_two_commands_is_one_identity() {
+        use blaze_actions::analysis::starlark::starlark_custom_command_line::ArgValue;
+        use blaze_starlark::depset::DepsetMemo;
+        use std::hash::{DefaultHasher, Hasher};
+
+        fn convert(memo: &mut DepsetMemo<ArgValue>, v: &OwnedFrozenValue) -> NestedSet<ArgValue> {
+            Depset::from_value(v.value())
+                .unwrap()
+                .to_nested_set_with_memo(v.owner(), memo, &mut |e| {
+                    Ok(ArgValue::from_frozen_value(v, e))
+                })
+                .unwrap()
+        }
+        fn hash_of(set: &NestedSet<ArgValue>) -> u64 {
+            let mut h = DefaultHasher::new();
+            set.hash(&mut h);
+            h.finish()
+        }
+
+        let (upper, lower) = frozen_depset_and_its_child();
+        // Command 1: the outer depset, then the inner one, which the memo holds by then.
+        let mut memo: DepsetMemo<ArgValue> = DepsetMemo::default();
+        let upper_1 = convert(&mut memo, &upper);
+        let lower_1 = convert(&mut memo, &lower);
+        drop(memo);
+        // Command 2: a new memo; the inner depset first this time.
+        let mut memo: DepsetMemo<ArgValue> = DepsetMemo::default();
+        let lower_2 = convert(&mut memo, &lower);
+        let upper_2 = convert(&mut memo, &upper);
+        drop(memo);
+        assert!(
+            upper_1 == upper_2,
+            "the outer depset's set differs between commands"
+        );
+        assert_eq!(hash_of(&upper_1), hash_of(&upper_2));
+        assert!(
+            lower_1 == lower_2,
+            "the inner depset's set differs between commands"
+        );
+        assert_eq!(hash_of(&lower_1), hash_of(&lower_2));
+
+        // Two depsets of equal content are two sets.
+        let (other_upper, other_lower) = frozen_depset_and_its_child();
+        let mut memo: DepsetMemo<ArgValue> = DepsetMemo::default();
+        let other_upper_1 = convert(&mut memo, &other_upper);
+        let other_lower_1 = convert(&mut memo, &other_lower);
+        assert!(other_upper_1 != upper_1);
+        assert!(other_lower_1 != lower_1);
+        assert_eq!(other_upper_1.to_list().len(), upper_1.to_list().len());
     }
 }

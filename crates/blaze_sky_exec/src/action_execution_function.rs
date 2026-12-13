@@ -1320,11 +1320,13 @@ fn lookup_input(
         // env.getLookupHandleForPreviouslyRequestedDeps().get(key)
         input_deps_result.get(&key)
     } else {
-        // PORT: Java reads the done node without a dependency
-        // (MemoizingEvaluator.getExistingEntryAtCurrentlyEvaluatingVersion; the node is beneath a
-        // requested ArtifactNestedSetKey). The engine has no such read, so the key is requested:
-        // it is done, and the extra edge is only used by incremental builds.
-        env.get_value_dyn(&key)?
+        // evaluator.get().getExistingEntryAtCurrentlyEvaluatingVersion(key): no dependency.
+        // Use toValue() so that in case the input's generating action was rewound, we still get
+        // some value. It might end up being a lost input when we execute the consuming action,
+        // but it may be available if its generating action was rewound due to losing a different
+        // output. In the rare case that rewinding completed with an error, this will return null.
+        env.get_existing_entry_at_currently_evaluating_version(&key)
+            .and_then(|entry| entry.to_value())
     };
     let Some(value) = value else {
         return Ok(None);
@@ -1369,8 +1371,14 @@ pub(crate) fn add_to_map(input_map: &ActionInputMetadata, key: &Artifact, value:
                     input_map,
                 );
             }
-            // PORT: skipped, Google-internal: only the unreleased fileset rule creates filesets (RuleClass.java:1517 has no caller at the pin).
-            check_state!(!key.is_fileset(), "fileset input {}", key);
+            // Java: com/google/devtools/build/lib/skyframe/ActionInputMapHelper.java:53 ActionInputMapHelper.addToMap
+            // PORT: skipped (dead-at-pin): grep -rn setOutputFileKind src/main/java at the pin finds only its declaration, RuleClass.java:1517 (javadoc: it exists only for the non-open-sourced fileset rule); no rule class gives an output the FILESET kind, so RuleContext.java:668 never creates a fileset artifact (inputMap.putFileset, :58).
+            if key.is_fileset() {
+                unreachable!(
+                    "fileset input {key}: no rule class at the pin sets the FILESET output kind \
+                     (RuleClass.java:1517 RuleClass.Builder.setOutputFileKind)"
+                );
+            }
             if key.is_runfiles_tree() {
                 let runfiles_artifact_value = action_execution_value
                     .get_rich_artifact_data()
@@ -3019,6 +3027,10 @@ mod timestamp_builder_tests {
     /// (`collectInputs`, :271), then the input deps (`getInputDepKeys`, :294). (Java's first group,
     /// the action's lookup key, is absent: this fixture's seam answers the lookup value without a
     /// Skyframe key.)
+    ///
+    /// Before (2026-12-13, O3-1 (c)): the resolver returned an empty map for no exec paths without
+    /// reading STARLARK_SEMANTICS; run against that early return (try-swap-test), this test fails
+    /// at the group assertion (no PRECOMPUTED group).
     #[test]
     fn cached_discovering_action_depends_on_starlark_semantics() {
         let f = Fixture::new();
@@ -3100,8 +3112,11 @@ mod timestamp_builder_tests {
     /// `MemoizingEvaluator.getExistingEntryAtCurrentlyEvaluatingVersion`), so the action's groups
     /// are only its input deps (`getInputDepKeys`, :294): the leaf `mod.map` and the nested set
     /// of `b` and `c`, with no single-key group for `b` or `c`.
+    ///
+    /// Before (2026-12-13, O3-1 (a), (b), (d)): `lookup_input` requested such an input, so this
+    /// test failed with the groups [ACTION_EXECUTION, ARTIFACT_NESTED_SET], [ACTION_EXECUTION b],
+    /// [ACTION_EXECUTION c].
     #[test]
-    #[ignore = "waits on the engine read without a dependency (Environment::get_existing_value_at_currently_evaluating_version); root routes it to the blaze_skyframe owner"]
     fn input_beneath_a_nested_set_is_read_without_a_dependency() {
         let f = Fixture::new();
         let cache = f.create_cache("cache");
@@ -3414,7 +3429,7 @@ mod timestamp_builder_tests {
     }
 
     #[test]
-    #[ignore = "needs an action with non-mandatory source inputs (Java's TestAction button)"]
+    #[ignore = "needs an action with non-mandatory source inputs (Java's TestAction button); waits on exec-6 (TestAction and this fixture's source-artifact resolver are not written yet)"]
     fn test_unneeded_inputs() {}
 
     /// From `TimestampBuilderWithCompactPersistentActionCacheTest.testUnneededInputs`: "Creating

@@ -118,7 +118,13 @@ fn configuration_methods(builder: &mut MethodsBuilder) {
         this: &StarlarkConfiguration,
         heap: Heap<'v>,
     ) -> starlark::Result<Value<'v>> {
-        let env = this.0.get_action_environment().get_fixed_env();
+        // Java returns the interned instance's map (`actionEnv.getFixedEnv()`): an equal
+        // environment interned first gives its order (review N-7).
+        let env = this
+            .0
+            .get_action_environment()
+            .actions_environment()
+            .get_fixed_env_shared();
         Ok(heap.alloc(AllocDict(env.iter().map(|(k, v)| {
             (heap.alloc_str(k).to_value(), heap.alloc_str(v).to_value())
         }))))

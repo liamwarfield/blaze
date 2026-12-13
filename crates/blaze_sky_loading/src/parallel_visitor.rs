@@ -94,8 +94,8 @@ pub fn partition<T>(items: Vec<T>, size: usize) -> Vec<Vec<T>> {
 
 /// Visits `keys` and everything reachable from them, passing the results to the callback.
 // Java: com/google/devtools/build/lib/cmdline/ParallelVisitor.java:183 ParallelVisitor.visitAndWaitForCompletion
-// PORT: skipped, the tasks run on the calling thread (see the module comment): ParallelVisitor.process, ParallelVisitor.awaitTerminationAndPropagateErrorsIfAny
-// PORT: skipped, Bazel's status callback is NULL_INSTANCE (see the module comment): ParallelVisitor.onVisitTaskDiscovered, ParallelVisitor.onVisitTaskCompleted
+// PORT: skipped (rust-idiom): the tasks run on the calling thread (see the module comment): ParallelVisitor.process, ParallelVisitor.awaitTerminationAndPropagateErrorsIfAny
+// PORT: skipped (dead-at-pin): Bazel's status callback is NULL_INSTANCE (see the module comment): ParallelVisitor.onVisitTaskDiscovered, ParallelVisitor.onVisitTaskCompleted
 // Java: com/google/devtools/build/lib/cmdline/ParallelVisitor.java:312 ParallelVisitor.VisitingTaskExecutor.visitAndWaitForCompletion
 // Java: com/google/devtools/build/lib/cmdline/ParallelVisitor.java:352 ParallelVisitor.VisitingTaskExecutor.moreWorkToDo
 // Java: com/google/devtools/build/lib/cmdline/ParallelVisitor.java:216 ParallelVisitor.addToVisitQueue

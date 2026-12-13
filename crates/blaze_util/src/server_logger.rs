@@ -160,7 +160,7 @@ fn suppressed_prefix(s: &str) -> Option<&str> {
 /// to remove anything that looks private. The current filter criteria removes any variable whose
 /// name includes "auth", "pass", "cookie" or "token".
 // Java: com/google/devtools/build/lib/runtime/SafeRequestLogging.java:35 SafeRequestLogging.getRequestLogString
-// PORT: skipped, the private constructor of a static-only class: SafeRequestLogging.<init>
+// PORT: skipped (rust-idiom): the private constructor of a static-only class: SafeRequestLogging.<init>
 pub fn safe_request_log_string(request_strings: &[String]) -> String {
     let mut buf = String::from("[");
     let mut sep = "";

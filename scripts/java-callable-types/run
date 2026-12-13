@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Prints the Starlark callable type of every builtin function of Bazel's server jar, from Bazel's
+# own MethodDescriptor.getStarlarkType (CallableTypes.java, by reflection), on the system JDK (21
+# or newer; the jar's classes are Java 21). Output: the TSV that blaze_starlark's type_checker
+# reads (receiver, method, type, classes, annotated_at, installed_at, enable_flag, disable_flag),
+# sorted; a summary and any (receiver, method) with two types on stderr. Fetches nothing.
+# Usage: scripts/java-callable-types/run [JAR [SRC_ROOT]]   (defaults: the oracle install base's
+#        A-server.jar, ~/.cache/blaze/src/bazel-9.3.2)
+#        scripts/java-callable-types/run help
+# Regenerate the table with
+#   scripts/java-callable-types/run > crates/blaze_starlark/src/java_callable_types.tsv
+set -euo pipefail
+if [[ "${1:-}" == "help" || "${1:-}" == "--help" ]]; then sed -n '2,11p' "$0"; exit 0; fi
+here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+jar="${1:-$HOME/.cache/blaze/oracle-out/ur/install/58cf1ecbff441bac762b0050d6da21e9/A-server.jar}"
+src="${2:-$HOME/.cache/blaze/src/bazel-9.3.2}"
+java -Xmx2g -cp "$jar" "$here/CallableTypes.java" "$jar" "$src"

@@ -60,7 +60,7 @@ impl LocalSpawnRunner {
             exec_root,
             process_wrapper,
             local_execution_options,
-            host_name: get_cached_short_host_name(),
+            host_name: blaze_util::net_util::get_cached_short_host_name(),
             resource_manager,
             local_env_provider,
             bin_tools,
@@ -583,51 +583,4 @@ fn make_failure_detail(exit_code: i32, status: Status, action_type: &str) -> Fai
         message: format!("local spawn failed for {action_type}"),
         category: Some(failure_detail::Category::Spawn(spawn_failure)),
     }
-}
-
-/// `NetUtil.getCachedShortHostName()`: `InetAddress.getLocalHost().getHostName()`, i.e. the name
-/// from `gethostname(2)` if the name service can resolve it, else "unknown".
-// Java: com/google/devtools/build/lib/util/NetUtil.java:39 NetUtil.getCachedShortHostName
-pub fn get_cached_short_host_name() -> String {
-    static HOSTNAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    HOSTNAME.get_or_init(compute_short_host_name).clone()
-}
-
-// Java: com/google/devtools/build/lib/util/NetUtil.java:67 NetUtil.computeShortHostName
-fn compute_short_host_name() -> String {
-    let mut buf = [0u8; 256];
-    // SAFETY: gethostname writes at most buf.len() bytes.
-    let rc = unsafe { libc::gethostname(buf.as_mut_ptr() as *mut libc::c_char, buf.len()) };
-    if rc != 0 {
-        return "unknown".to_string();
-    }
-    let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-    // A platform string (the JVM decodes it with `sun.jnu.encoding`, ISO-8859-1).
-    let local = blaze_util::string_encoding::latin1_decode(&buf[..len]).into_owned();
-    // InetAddress.getLocalHost() resolves the name and throws UnknownHostException when it
-    // cannot ("localhost" is special-cased to the loopback address).
-    if local == "localhost" {
-        return local;
-    }
-    // The JDK resolves the name through `getaddrinfo` with its platform bytes
-    // (`JNU_GetStringPlatformChars`, ISO-8859-1): the bytes `gethostname` returned.
-    let Ok(c_name) = std::ffi::CString::new(&buf[..len]) else {
-        return "unknown".to_string();
-    };
-    let mut res: *mut libc::addrinfo = std::ptr::null_mut();
-    // SAFETY: `c_name` is NUL-terminated; `res` is freed below when the call succeeds.
-    let rc = unsafe {
-        libc::getaddrinfo(
-            c_name.as_ptr(),
-            std::ptr::null(),
-            std::ptr::null(),
-            &mut res,
-        )
-    };
-    if rc != 0 {
-        return "unknown".to_string();
-    }
-    // SAFETY: `res` was allocated by the successful getaddrinfo call above.
-    unsafe { libc::freeaddrinfo(res) };
-    local
 }

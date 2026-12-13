@@ -76,6 +76,9 @@ pub struct CommandEnvironment {
     relative_working_directory: PathFragment,
     client_env: IndexMap<String, String>,
     command_id: String,
+    /// Unique identifier for the build being run.
+    // Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:115 CommandEnvironment.buildRequestId
+    build_request_id: String,
     /// Blaze-only: the server's token for this command (see [`CommandEnvironment::incremental_command_token`]).
     incremental_command_token: u64,
     /// Java: `attemptNumber` (1 for the first attempt; the dispatcher retries a build after a
@@ -204,6 +207,7 @@ impl CommandEnvironment {
         wait_time_in_ms: i64,
         command_start_time: i64,
         attempt_number: i32,
+        build_request_id_override: Option<&str>,
     ) -> CommandEnvironment {
         blaze_util::check_argument!(attempt_number >= 1);
         let directories = workspace.get_directories().clone();
@@ -267,7 +271,11 @@ impl CommandEnvironment {
         let client_env = make_map_from_map_entries(&client_options.client_env);
         let command_id =
             Self::compute_command_id(&command_options, &client_env, warnings, attempt_number);
-        // PORT: buildRequestId is not ported.
+        // Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:335 CommandEnvironment.<init>
+        let build_request_id = compute_build_request_id(
+            command_options.build_request_id.as_deref(),
+            build_request_id_override,
+        );
         // Java: ALWAYS_INHERITED_REPO_ENV (Linux: PATH).
         let mut repo_env_builder: std::collections::BTreeMap<String, String> = client_env
             .iter()
@@ -370,6 +378,7 @@ impl CommandEnvironment {
             relative_working_directory,
             client_env,
             command_id,
+            build_request_id,
             incremental_command_token: NEXT_INCREMENTAL_COMMAND_TOKEN
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             attempt_number,
@@ -725,6 +734,13 @@ impl CommandEnvironment {
     // Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:668 CommandEnvironment.getCommandId
     pub fn get_command_id(&self) -> &str {
         &self.command_id
+    }
+
+    /// Returns the ID that Blaze uses to identify everything logged from the current build
+    /// request.
+    // Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:678 CommandEnvironment.getBuildRequestId
+    pub fn get_build_request_id(&self) -> &str {
+        &self.build_request_id
     }
 
     /// A token unique to this command in the server, which keys the per-command Skyframe sync
@@ -1110,11 +1126,40 @@ impl blaze_events::EventBus for CommandEventBus {
     }
 }
 
+/// `commandOptions.buildRequestId != null ? commandOptions.buildRequestId :
+/// buildRequestIdOverride != null ? buildRequestIdOverride : UUID.randomUUID().toString()`.
+// Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:335 CommandEnvironment.<init>
+fn compute_build_request_id(
+    command_option: Option<&str>,
+    build_request_id_override: Option<&str>,
+) -> String {
+    command_option
+        .or(build_request_id_override)
+        .map(str::to_owned)
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use blaze_events::{EventKind, StoredEventHandler};
 
     use super::*;
+
+    /// Review 2026-11-19 R6: `--build_request_id` wins; an attempt retried after a remote cache
+    /// eviction gets the build request id of the attempt it retries (the dispatcher's
+    /// `buildRequestIdOverride`); otherwise each command gets a new random UUID.
+    // Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:335 CommandEnvironment.<init>
+    #[test]
+    fn build_request_id_is_the_option_then_the_override_then_a_random_uuid() {
+        assert_eq!(
+            compute_build_request_id(Some("explicit"), Some("override")),
+            "explicit"
+        );
+        assert_eq!(compute_build_request_id(None, Some("override")), "override");
+        let first = compute_build_request_id(None, None);
+        assert!(uuid::Uuid::parse_str(&first).is_ok(), "{first}");
+        assert_ne!(compute_build_request_id(None, None), first);
+    }
 
     fn decide(
         batch: bool,

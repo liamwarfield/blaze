@@ -94,6 +94,12 @@ impl<'a> TransitionsOutputFormatterCallback<'a> {
         }
     }
 
+    /// Java `getResult()`, inherited from `CqueryThreadsafeCallback`.
+    // Java: com/google/devtools/build/lib/query2/cquery/CqueryThreadsafeCallback.java:86 CqueryThreadsafeCallback.getResult
+    pub fn get_result(&self) -> Vec<String> {
+        self.base.get_result()
+    }
+
     /// Marks for deletion the nodes one resolver evaluation computed and the resolver's nodes:
     /// Java's `DependencyResolver.evaluate` over a lookup environment computes none of them.
     fn delete_computed_nodes(evaluator: &blaze_skyframe::Evaluator, computed_keys: Vec<SkyKey>) {
@@ -539,33 +545,6 @@ impl OutputFormatterCallback<CqueryNode> for TransitionsOutputFormatterCallback<
     }
 }
 
-#[cfg(test)]
-mod tests {
-    // Port of src/test/java/com/google/devtools/build/lib/query2/cquery/TransitionsOutputFormatterTest.java
-    // (a ConfiguredTargetQueryTest).
-
-    // Java: src/test/java/com/google/devtools/build/lib/query2/cquery/TransitionsOutputFormatterTest.java:64 TransitionsOutputFormatterTest.testTransitions_full
-    #[test]
-    #[ignore = "waits on a native test transition (PostAnalysisQueryTest.java:681/:707/:733/:761, TransitionsOutputFormatterTest.java:223) and a trimming-factory override (ConfiguredRuleClassProvider.Builder.overrideTrimmingTransitionFactoryForTesting; blaze_analysis transitions.rs:1467 create_trimming_transition has none): blaze_analysis config/transitions.rs:1379 create_native is unreachable! for every name but NoConfigTransition and ConfigurationTransition (:369) has no variant for a transition defined outside blaze_analysis; blaze_packages TransitionFactory::Native (transition_factory.rs:60) carries no payload"]
-    fn test_transitions_full() {}
-
-    // Java: src/test/java/com/google/devtools/build/lib/query2/cquery/TransitionsOutputFormatterTest.java:115 TransitionsOutputFormatterTest.testTransitions_lite
-    #[test]
-    #[ignore = "waits on a native test transition (PostAnalysisQueryTest.java:681/:707/:733/:761, TransitionsOutputFormatterTest.java:223) and a trimming-factory override (ConfiguredRuleClassProvider.Builder.overrideTrimmingTransitionFactoryForTesting; blaze_analysis transitions.rs:1467 create_trimming_transition has none): blaze_analysis config/transitions.rs:1379 create_native is unreachable! for every name but NoConfigTransition and ConfigurationTransition (:369) has no variant for a transition defined outside blaze_analysis; blaze_packages TransitionFactory::Native (transition_factory.rs:60) carries no payload"]
-    fn test_transitions_lite() {}
-
-    // Java: src/test/java/com/google/devtools/build/lib/query2/cquery/TransitionsOutputFormatterTest.java:153 TransitionsOutputFormatterTest.testTransitions_getRightConfigurations
-    #[test]
-    #[ignore = "waits on a native test transition (PostAnalysisQueryTest.java:681/:707/:733/:761, TransitionsOutputFormatterTest.java:223) and a trimming-factory override (ConfiguredRuleClassProvider.Builder.overrideTrimmingTransitionFactoryForTesting; blaze_analysis transitions.rs:1467 create_trimming_transition has none): blaze_analysis config/transitions.rs:1379 create_native is unreachable! for every name but NoConfigTransition and ConfigurationTransition (:369) has no variant for a transition defined outside blaze_analysis; blaze_packages TransitionFactory::Native (transition_factory.rs:60) carries no payload"]
-    fn test_transitions_get_right_configurations() {}
-
-    // Java: src/test/java/com/google/devtools/build/lib/query2/cquery/TransitionsOutputFormatterTest.java:176 TransitionsOutputFormatterTest.testTransitions_noTransitions
-    #[test]
-    #[ignore = "waits on a native test transition (PostAnalysisQueryTest.java:681/:707/:733/:761, TransitionsOutputFormatterTest.java:223) and a trimming-factory override (ConfiguredRuleClassProvider.Builder.overrideTrimmingTransitionFactoryForTesting; blaze_analysis transitions.rs:1467 create_trimming_transition has none): blaze_analysis config/transitions.rs:1379 create_native is unreachable! for every name but NoConfigTransition and ConfigurationTransition (:369) has no variant for a transition defined outside blaze_analysis; blaze_packages TransitionFactory::Native (transition_factory.rs:60) carries no payload"]
-    fn test_transitions_no_transitions() {}
-
-    // Java: src/test/java/com/google/devtools/build/lib/query2/cquery/TransitionsOutputFormatterTest.java:192 TransitionsOutputFormatterTest.nonAttributeDependencySkipped
-    #[test]
-    #[ignore = "waits on a native test transition (PostAnalysisQueryTest.java:681/:707/:733/:761, TransitionsOutputFormatterTest.java:223) and a trimming-factory override (ConfiguredRuleClassProvider.Builder.overrideTrimmingTransitionFactoryForTesting; blaze_analysis transitions.rs:1467 create_trimming_transition has none): blaze_analysis config/transitions.rs:1379 create_native is unreachable! for every name but NoConfigTransition and ConfigurationTransition (:369) has no variant for a transition defined outside blaze_analysis; blaze_packages TransitionFactory::Native (transition_factory.rs:60) carries no payload"]
-    fn non_attribute_dependency_skipped() {}
-}
+// The tests of TransitionsOutputFormatterTest are in
+// crates/blaze_query_testing/tests/transitions_output_formatter_callback_test.rs (they need the
+// PostAnalysisQueryHelper of blaze_query_testing, which depends on this crate).

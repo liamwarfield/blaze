@@ -18,7 +18,7 @@ macro_rules! colors {
             $($name),*
         }
 
-        // PORT: skipped, the macro's arms give each constant its value: CounterSeriesTask.Color.<init>
+        // PORT: skipped (rust-idiom): the macro's arms give each constant its value: CounterSeriesTask.Color.<init>
         impl CounterSeriesTaskColor {
             // Java: com/google/devtools/build/lib/profiler/CounterSeriesTask.java:74 CounterSeriesTask.Color.value
             pub fn value(self) -> &'static str {

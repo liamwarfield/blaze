@@ -298,6 +298,26 @@ pub fn log_warning(class_name: &str, method_name: &str, message: &str, cause: &i
     );
 }
 
+/// `logger.atWarning().withCause(cause).log(message)` where the cause is what Bazel's file system
+/// layer throws (a `blaze_vfs` operation, or a stream over a file): its `toString()` names the
+/// class the native layer or the JDK throws, and a bare OS error's message is its `strerror` text
+/// ([`blaze_vfs::java_exception_class::vfs_exception_to_string`]).
+pub fn log_file_system_warning(
+    class_name: &str,
+    method_name: &str,
+    message: &str,
+    cause: &io::Error,
+) {
+    blaze_util::server_logger::warning(
+        class_name,
+        method_name,
+        message,
+        Some(&blaze_vfs::java_exception_class::vfs_exception_to_string(
+            cause,
+        )),
+    );
+}
+
 /// [`java_to_string`] of a cause: the `StatusRuntimeException` of a failed `GetCapabilities`
 /// is carried as an [`IoExceptionWithCause`] holding it (see
 /// `remote_module::capabilities_failure_cause`).
@@ -356,5 +376,27 @@ mod tests {
             "java.io.IOException: io.grpc.StatusRuntimeException: UNAVAILABLE: io exception"
         );
         assert_eq!(java_to_string(&io_exception("x")), "java.io.IOException: x");
+    }
+
+    /// The cause text of [`log_file_system_warning`]: `Path.delete()` refused with EACCES throws
+    /// `FileAccessException` (unix_jni.cc PostException), whose message is the native layer's
+    /// `<path> (<strerror>)`; a failed close or write of a `FileOutputStream` throws the JDK's
+    /// `IOException` with the `strerror` text alone (io_util.c, `JNU_ThrowIOExceptionWithLastError`;
+    /// the oracle's JDK text "No space left on device", work/sweep-2/ioerr-probe).
+    #[test]
+    fn file_system_causes_keep_their_java_class_and_message() {
+        let delete = io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "/out/f.tmp (Permission denied)",
+        );
+        assert_eq!(
+            blaze_vfs::java_exception_class::vfs_exception_to_string(&delete),
+            "com.google.devtools.build.lib.vfs.FileAccessException: /out/f.tmp (Permission denied)"
+        );
+        let close = io::Error::from_raw_os_error(28);
+        assert_eq!(
+            blaze_vfs::java_exception_class::vfs_exception_to_string(&close),
+            "java.io.IOException: No space left on device"
+        );
     }
 }

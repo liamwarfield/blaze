@@ -6,7 +6,7 @@ use blaze_vfs::PathFragment;
 
 // Java: com/google/devtools/build/lib/skyframe/config/PlatformMappingKey.java:29 PlatformMappingKey
 /// Key for `PlatformMappingValue` based on the location of the mapping file.
-// PORT: skipped, incremental (SkyKeyInterner interning; equality is by value).
+// PORT: skipped (rust-idiom): incremental (SkyKeyInterner interning; equality is by value).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct PlatformMappingKey {
     path: PathFragment,

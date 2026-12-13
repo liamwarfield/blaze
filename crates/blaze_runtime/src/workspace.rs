@@ -40,16 +40,22 @@ pub struct WorkspaceBuilder {
             dyn blaze_actions::analysis::workspace_status_action::WorkspaceStatusActionFactory,
         >,
     >,
+    // Java: com/google/devtools/build/lib/runtime/WorkspaceBuilder.java:50 WorkspaceBuilder.binTools
+    bin_tools: std::sync::Arc<blaze_exec::exec::bin_tools::BinTools>,
 }
 
-impl Default for WorkspaceBuilder {
-    fn default() -> WorkspaceBuilder {
+impl WorkspaceBuilder {
+    /// PORT: Java also takes the `BlazeDirectories`, which the runtime hands to
+    /// [`BlazeWorkspace::new`] here.
+    // Java: com/google/devtools/build/lib/runtime/WorkspaceBuilder.java:72 WorkspaceBuilder.<init>
+    pub(crate) fn new(bin_tools: std::sync::Arc<blaze_exec::exec::bin_tools::BinTools>) -> Self {
         WorkspaceBuilder {
             diff_awareness_factories: Vec::new(),
             // The field's default in Java (WorkspaceBuilder.java line 65).
             allow_external_repositories: true,
             syscall_cache: None,
             workspace_status_action_factory: None,
+            bin_tools,
         }
     }
 }
@@ -135,6 +141,8 @@ pub struct BlazeWorkspace {
             dyn blaze_actions::analysis::workspace_status_action::WorkspaceStatusActionFactory,
         >,
     >,
+    // Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:76 BlazeWorkspace.binTools
+    bin_tools: std::sync::Arc<blaze_exec::exec::bin_tools::BinTools>,
 }
 
 impl BlazeWorkspace {
@@ -151,6 +159,7 @@ impl BlazeWorkspace {
                 blaze_buildtool::buildtool::execution_tool::PersistentActionCacheHolder::new(),
             ),
             workspace_status_action_factory: builder.workspace_status_action_factory,
+            bin_tools: builder.bin_tools,
             // PORT: Blaze-only (decision D6): `BLAZE_INCREMENTAL` of the server's environment.
             incremental_state: std::sync::Arc::new(
                 blaze_sky_top::incremental::SkyframeIncrementalState::new(
@@ -185,6 +194,11 @@ impl BlazeWorkspace {
         >,
     > {
         self.workspace_status_action_factory.as_ref()
+    }
+
+    // Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:212 BlazeWorkspace.getBinTools
+    pub fn get_bin_tools(&self) -> &std::sync::Arc<blaze_exec::exec::bin_tools::BinTools> {
+        &self.bin_tools
     }
 
     // Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:200 BlazeWorkspace.getDirectories

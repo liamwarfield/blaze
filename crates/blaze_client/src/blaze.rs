@@ -594,7 +594,20 @@ impl BlazeServer {
         // loop belong to the gRPC client (W8). The cancel thread runs while the command does
         // (Ctrl-C: `signal_handler`) and is joined when it returns, as SendAction(JOIN) and
         // cancel_thread.join() do before the ExecRequest is handled.
+        // PORT: no Java counterpart (one process per command: the client holds the lock for the
+        // whole command, blaze.rs:570). Java's server preempts a running `--preemptible` command
+        // when another command arrives (GrpcServerImpl.java:578); here the command publishes
+        // itself beside the output base lock while it runs, so that a client waiting for that
+        // lock interrupts it (`platform::acquire_lock`), through the cancel thread.
+        let preemptible = self.preemptible_;
+        let output_base_lock = self.output_base_.get_relative("lock");
         let final_response = crate::signal_handler::with_cancel_thread(server.canceller(), || {
+            let _preemptible_marker = if preemptible {
+                crate::signal_handler::install_preemption_handler();
+                crate::platform::PreemptibleMarker::publish(&output_base_lock)
+            } else {
+                None
+            };
             server.run_command(startup, request)
         });
 

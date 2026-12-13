@@ -20,6 +20,20 @@ while [[ $# -gt 0 ]]; do
 done
 [[ ${#pairs[@]} -gt 0 && ${#test_args[@]} -gt 0 ]] || { sed -n '2,8p' "$0"; exit 2; }
 cd "$root"
+# One Cargo slot for the whole step, taken before the tree changes and held until this script
+# exits (as scripts/try-swap does for its check): the tree then differs from its last accepted
+# state only while this step holds a slot, also between the check and the tests and while the
+# tests run. Root's checkpoint copies the tree while it holds both slots, so it never sees a
+# step that is still to be judged. try-swap and cargo-capped below see BLAZE_CARGO_SLOT_HELD=1
+# and take no second slot.
+wait_for_cargo_slot() {
+  local lockdir="$HOME/.cache/blaze/locks"; mkdir -p "$lockdir"
+  while systemctl --user is-active --quiet root-suite-5f68157 2>/dev/null; do sleep 20; done
+  exec 6>"$lockdir/cargo-slot-1" 7>"$lockdir/cargo-slot-2"
+  if flock -n 6; then exec 7>&-; elif flock -n 7; then exec 6>&-; else exec 7>&-; flock 6; fi
+  export BLAZE_CARGO_SLOT_HELD=1
+}
+[[ "${BLAZE_CARGO_SLOT_HELD:-}" == 1 ]] || wait_for_cargo_slot
 # The state before the swap, kept beside each target until the step ends.
 backups=(); created=()
 for pair in "${pairs[@]}"; do
@@ -43,6 +57,9 @@ restore() {
   done
   for pb in "${backups[@]}"; do t="${pb%%=*}"; b="${pb#*=}"; [[ -s "$b" ]] && mv -- "$b" "$t" && touch -- "$t"; done
   for t in "${created[@]}"; do rm -f -- "$t"; done
+  # Staged copies newer than the restored targets, so the owner's next try is not refused as
+  # stale (see scripts/try-swap).
+  for pair in "${pairs[@]}"; do s="${pair%%=*}"; [[ -s "$s" ]] && touch -- "$s"; done
 }
 trap 'restore; echo "try-swap-test: interrupted; targets restored, staged copies kept" >&2; exit 130' TERM INT HUP
 out="$("$root/scripts/cargo-capped" test "${test_args[@]}" 2>&1)" && rc=0 || rc=$?

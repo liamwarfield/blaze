@@ -648,18 +648,29 @@ impl BuildOptions {
 
     // Java: com/google/devtools/build/lib/analysis/config/BuildOptions.java:153 BuildOptions.get
     /// Returns the actual instance of a `FragmentOptions` class, or `None` if the options class
-    /// is not present.
+    /// is not present. Any class in the map answers, test classes included (Java's map is keyed
+    /// by `Class`).
     pub fn get<T: OptionsClass>(&self) -> Option<&T> {
-        self.get_dyn(fragment_options_class::<T>())
+        self.get_dyn(self.fragment_options_key::<T>()?)
             .map(|o| o.as_any().downcast_ref::<T>().expect("class matches"))
     }
 
     /// Mutable access to a fragment (Java mutates the object `get` returns). Like Java, an
     /// already computed checksum is not recomputed: clone first.
     pub fn get_mut<T: OptionsClass>(&mut self) -> Option<&mut T> {
+        let key = self.fragment_options_key::<T>()?;
         self.fragment_options_map
-            .get_mut(fragment_options_class::<T>())
+            .get_mut(key)
             .map(|o| o.as_any_mut().downcast_mut::<T>().expect("class matches"))
+    }
+
+    /// The map's key of `T`: the class whose options class is `T`'s (`Class` identity).
+    fn fragment_options_key<T: OptionsClass>(&self) -> Option<FragmentOptionsClass> {
+        let class = T::class();
+        self.fragment_options_map
+            .keys()
+            .copied()
+            .find(|key| std::ptr::eq(key.options_class(), class))
     }
 
     /// `get(Class)` with a class handle.
@@ -1113,7 +1124,24 @@ impl<'a> BuildOptionsView<'a> {
 
     // Java: com/google/devtools/build/lib/analysis/config/BuildOptionsView.java:44 BuildOptionsView.get
     pub fn get<T: OptionsClass>(&self) -> Option<&T> {
-        self.check_fragment(fragment_options_class::<T>());
+        // checkArgument(allowedFragments.contains(optionsClass), ...): `T`'s class in the allowed
+        // set, else its registered class (the check then fails naming it).
+        let class = T::class();
+        let options_class = self
+            .allowed_fragments
+            .iter()
+            .copied()
+            .find(|c| std::ptr::eq(c.options_class(), class))
+            .or_else(|| crate::fragment_options_class::fragment_options_class_of(class))
+            .unwrap_or_else(|| {
+                // PORT: a class neither allowed nor registered has no `Class.toString()` here;
+                // the Rust options class is named instead.
+                panic!(
+                    "IllegalArgumentException: Can't access {:?} in allowed fragments {:?}",
+                    class, self.allowed_fragments
+                )
+            });
+        self.check_fragment(options_class);
         self.options.get::<T>()
     }
 

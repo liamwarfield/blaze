@@ -816,7 +816,7 @@ impl ActionExecutionMetadata for JavaActionMetadata {
     fn get_owner(&self) -> &blaze_exec::actions::ActionOwner {
         self.0.get_owner()
     }
-    fn get_primary_output(&self) -> ActionInputRef {
+    fn get_primary_output(&self) -> Option<ActionInputRef> {
         self.0.get_primary_output()
     }
     fn get_execution_platform(&self) -> Option<&blaze_exec::actions::PlatformInfo> {

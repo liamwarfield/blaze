@@ -750,7 +750,7 @@ struct SpawnOwner {
     mnemonic: String,
     progress_message: Option<String>,
     owner: ActionOwner,
-    primary_output: ActionInputRef,
+    primary_output: Option<ActionInputRef>,
     execution_platform: Option<PlatformInfo>,
     pretty_print: String,
     describe: String,
@@ -780,7 +780,7 @@ impl ActionExecutionMetadata for SpawnOwner {
     fn get_owner(&self) -> &ActionOwner {
         &self.owner
     }
-    fn get_primary_output(&self) -> ActionInputRef {
+    fn get_primary_output(&self) -> Option<ActionInputRef> {
         self.primary_output.clone()
     }
     fn get_execution_platform(&self) -> Option<&PlatformInfo> {

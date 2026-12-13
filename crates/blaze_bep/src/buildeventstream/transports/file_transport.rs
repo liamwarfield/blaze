@@ -249,13 +249,19 @@ impl<S: SerializeEvent + 'static> FileTransport<S> {
         shared.uploader.release();
     }
 
-    // Java: com/google/devtools/build/lib/buildeventstream/transports/FileTransport.java:156 SequentialWriter.exitFailure
+    /// `exitFailure(e)` for a write's `IOException`: its `getMessage()` is the OS error's text
+    /// alone (`blaze_util::io::io_exception_message`).
+    // Java: com/google/devtools/build/lib/buildeventstream/transports/FileTransport.java:173 SequentialWriter.exitFailure
     fn exit_failure(state: &mut WriterState, e: &std::io::Error) {
-        Self::exit_failure_with(state, e.to_string(), "BES_FILE_WRITE_IO_ERROR");
+        Self::exit_failure_with(
+            state,
+            blaze_util::io::io_exception_message(e),
+            "BES_FILE_WRITE_IO_ERROR",
+        );
     }
 
     /// `exitFailure(e)` with `e.getMessage()` and the code `getBuildProgressCode(e)` gives.
-    // Java: com/google/devtools/build/lib/buildeventstream/transports/FileTransport.java:156 SequentialWriter.exitFailure
+    // Java: com/google/devtools/build/lib/buildeventstream/transports/FileTransport.java:173 SequentialWriter.exitFailure
     fn exit_failure_with(state: &mut WriterState, e_message: String, code: &'static str) {
         let message = format!("Unable to write all BEP events to file due to '{e_message}'");
         state.failure = Some(TransportCloseError { message, code });
@@ -496,5 +502,32 @@ impl SerializeEvent for TextFormatSerializer {
             blaze_protos::text_format::printer().print_to_string(build_event);
         // getBytes(UTF_8); the printer escapes every non-ASCII byte, so the text is ASCII.
         format!("event {{\n{proto_text_representation}}}\n\n").into_bytes()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A write that fails with an OS error ends the transport with the oracle's line
+    /// (`--build_event_binary_file=/dev/full`: ENOSPC; ~/.cache/blaze/work/server-5
+    /// bw-order-oracle.txt, "ERROR: Unable to write all BEP events to file due to 'No space left on
+    /// device'"). Blaze-only.
+    #[test]
+    fn exit_failure_on_a_full_device_prints_the_strerror_text() {
+        let mut state = WriterState {
+            out: None,
+            failure: None,
+        };
+        FileTransport::<BinaryFormatSerializer>::exit_failure(
+            &mut state,
+            &std::io::Error::from_raw_os_error(28),
+        );
+        let failure = state.failure.expect("a failure");
+        assert_eq!(
+            failure.message,
+            "Unable to write all BEP events to file due to 'No space left on device'"
+        );
+        assert_eq!(failure.code, "BES_FILE_WRITE_IO_ERROR");
     }
 }

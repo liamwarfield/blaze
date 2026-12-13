@@ -189,6 +189,7 @@ struct TestActionExecutionContext {
     file_out_err: FileOutErr,
     client_env: IndexMap<String, String>,
     spawn_cache_lookups: AtomicI32,
+    progress_posts: AtomicI32,
 }
 
 impl TestActionExecutionContext {
@@ -209,6 +210,7 @@ impl TestActionExecutionContext {
             ),
             client_env: IndexMap::new(),
             spawn_cache_lookups: AtomicI32::new(0),
+            progress_posts: AtomicI32::new(0),
         }
     }
 }
@@ -249,7 +251,9 @@ impl ActionExecutionContext for TestActionExecutionContext {
         &*self.clock
     }
     fn maybe_report_subcommand(&self, _spawn: &dyn Spawn, _spawn_runner: Option<&str>) {}
-    fn post_progress(&self, _action: &dyn ActionExecutionMetadata, _progress: &ProgressStatus) {}
+    fn post_progress(&self, _action: &dyn ActionExecutionMetadata, _progress: &ProgressStatus) {
+        self.progress_posts.fetch_add(1, Ordering::SeqCst);
+    }
 }
 
 /// A mocked `SpawnCache` returning a mocked `CacheHandle`.
@@ -719,4 +723,78 @@ fn resolver_picks_first_execable_strategy() {
         .unwrap();
     let names: Vec<String> = strategies.iter().map(|s| s.to_string()).collect();
     assert_eq!(names, vec!["linux-sandbox", "local"]);
+}
+
+/// A `SpawnRunner` that reports one progress status and succeeds.
+struct ReportingSpawnRunner;
+
+impl SpawnRunner for ReportingSpawnRunner {
+    fn exec(
+        &self,
+        _spawn: &dyn Spawn,
+        context: &dyn SpawnExecutionContext,
+    ) -> Result<SpawnResult, ExecException> {
+        context.report(ProgressStatus::Executing("reporting".to_owned()));
+        Ok(success_result())
+    }
+    fn can_exec(&self, _spawn: &dyn Spawn) -> bool {
+        true
+    }
+    fn handles_caching(&self) -> bool {
+        false
+    }
+    fn get_name(&self) -> String {
+        "reporting".to_owned()
+    }
+}
+
+/// `simple_spawn()` whose owner has no primary output (as Java's `GrepIncludesAction`,
+/// SpawnIncludeScanner.java:258).
+fn spawn_without_primary_output() -> SimpleSpawn {
+    let mut owner = FakeOwner::new(
+        "Mnemonic",
+        Some("progress message"),
+        Some(Label::parse_canonical_unchecked("//dummy:label")),
+    );
+    owner.platform = Some(empty_platform_info());
+    owner.primary_output = None;
+    SimpleSpawn::new_simple(
+        Arc::new(owner),
+        vec!["/bin/echo".to_string(), "Hi!".to_string()],
+        IndexMap::new(),
+        IndexMap::new(),
+        NestedSetBuilder::empty_set(Order::STABLE_ORDER),
+        vec![],
+        Arc::new(ResourceSet::zero()),
+    )
+}
+
+/// AbstractSpawnStrategy.java:376 `SpawnExecutionContextImpl.report`: an owner without a primary
+/// output posts no progress; with one, the status is posted.
+#[test]
+fn report_posts_nothing_when_the_owner_has_no_primary_output() {
+    let mut ctx = TestActionExecutionContext::new();
+    ctx.spawn_cache = Some(no_cache());
+    tested_spawn_strategy(Arc::new(ReportingSpawnRunner))
+        .exec(&spawn_without_primary_output(), &ctx)
+        .unwrap();
+    assert_eq!(ctx.progress_posts.load(Ordering::SeqCst), 0);
+    tested_spawn_strategy(Arc::new(ReportingSpawnRunner))
+        .exec(&simple_spawn(), &ctx)
+        .unwrap();
+    assert_eq!(ctx.progress_posts.load(Ordering::SeqCst), 1);
+}
+
+/// Spawns.java:193-203 `Spawns.prettyPrint`: without a primary output, "<simple class name> for
+/// <mnemonic> action without primary output".
+#[test]
+fn pretty_print_without_a_primary_output_names_the_mnemonic() {
+    assert_eq!(
+        blaze_exec::actions::spawns::pretty_print(&spawn_without_primary_output()),
+        "SimpleSpawn for Mnemonic action without primary output"
+    );
+    assert_eq!(
+        blaze_exec::actions::spawns::pretty_print(&simple_spawn()),
+        "SimpleSpawn for /dummy/output"
+    );
 }

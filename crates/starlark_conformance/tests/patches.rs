@@ -6072,3 +6072,84 @@ fn patch_0099_range_repr() {
         Ok(r#"("range(0, 3)", "range(0, 3)", "range(1, 5)", "range(1, 5, 2)", "range(0, 0)", "range(5, 0, -1)", "range(0, 2)", "range(0, 2)", "[range(0, 2)]")"#.to_owned())
     );
 }
+
+/// Patch 0098, amendment: a def's static type as `TypeChecker.type` reads it
+/// (TypeChecker.java:150 -> StarlarkFunction.java:96): the type the evaluator stored for a `def`,
+/// none for a `lambda` given none (Java: `ANY`), nothing for a builtin or another value.
+#[test]
+fn patch_0098_def_java_function_type() {
+    let src = "def f(x):\n    return x\ng = lambda: 1\nb = len\nn = 1\n";
+    let at = src.find("def f").unwrap() + "def ".len();
+    let types = java_types::Types(vec![(
+        at as u32,
+        std::sync::Arc::new(java_types::Callable {
+            params: vec!["int"],
+            ret: "str",
+        }) as std::sync::Arc<dyn starlark::eval::JavaFunctionType>,
+    )]);
+    let (builder, _, _) = dialect::bazel_universe_builder();
+    let globals = builder.build();
+    let ast = AstModule::parse("t.bzl", src.to_owned(), &dialect::bzl_dialect()).unwrap();
+    Module::with_temp_heap(|module| {
+        let mut e = Evaluator::new(&module);
+        e.set_java_function_types(Some(&types));
+        e.eval_module(ast, &globals).unwrap();
+        drop(e);
+        let f = starlark::eval::DefModule::def_java_function_type(module.get("f").unwrap())
+            .expect("a def")
+            .expect("its type");
+        let callable = (&*f as &dyn std::any::Any)
+            .downcast_ref::<java_types::Callable>()
+            .expect("the embedder's type");
+        assert_eq!(
+            (callable.params.clone(), callable.ret),
+            (vec!["int"], "str")
+        );
+        assert!(matches!(
+            starlark::eval::DefModule::def_java_function_type(module.get("g").unwrap()),
+            Some(None)
+        ));
+        for name in ["b", "n"] {
+            assert!(
+                starlark::eval::DefModule::def_java_function_type(module.get(name).unwrap())
+                    .is_none(),
+                "{name}"
+            );
+        }
+    });
+}
+
+/// Patch 0100: the descriptor key of a builtin function value (Java's `BuiltinFunction` holds
+/// the `MethodDescriptor` of the receiver's class and the method's name, BuiltinFunction.java:59).
+#[test]
+fn patch_0100_java_builtin_key() {
+    use starlark::values::function::java_builtin_key;
+    let src = "b = len\nm = [].append\ns = 'x'.upper\ndef f():\n    pass\nn = 1\n";
+    let (builder, _, _) = dialect::bazel_universe_builder();
+    let globals = builder.build();
+    let ast = AstModule::parse("t.bzl", src.to_owned(), &dialect::bzl_dialect()).unwrap();
+    let expected = [
+        ("b", Some((None, "len".to_owned()))),
+        ("m", Some((Some("list".to_owned()), "append".to_owned()))),
+        ("s", Some((Some("string".to_owned()), "upper".to_owned()))),
+        ("f", None),
+        ("n", None),
+    ];
+    let frozen = Module::with_temp_heap(|module| {
+        let mut e = Evaluator::new(&module);
+        e.eval_module(ast, &globals).unwrap();
+        drop(e);
+        for (name, key) in &expected {
+            assert_eq!(&java_builtin_key(module.get(name).unwrap()), key, "{name}");
+        }
+        module.freeze()
+    })
+    .unwrap();
+    for (name, key) in &expected {
+        assert_eq!(
+            &java_builtin_key(frozen.get(name).unwrap().value()),
+            key,
+            "frozen {name}"
+        );
+    }
+}

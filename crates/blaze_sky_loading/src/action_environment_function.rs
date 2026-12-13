@@ -18,7 +18,7 @@ use crate::sky_functions::ACTION_ENVIRONMENT_VARIABLE;
 /// `ActionEnvironmentFunction.Key`: the name of an environment variable. `Debug` is
 /// `ACTION_ENVIRONMENT_VARIABLE:<name>` (Java `AbstractSkyKey.toString`).
 // Java: com/google/devtools/build/lib/skyframe/ActionEnvironmentFunction.java:58 ActionEnvironmentFunction.Key
-// PORT: skipped, a struct key (Key::FUNCTION; no interning): ActionEnvironmentFunction.Key.<init>, ActionEnvironmentFunction.Key.create, ActionEnvironmentFunction.Key.intern, ActionEnvironmentFunction.Key.getSkyKeyInterner
+// PORT: skipped (rust-idiom): a struct key (Key::FUNCTION; no interning): ActionEnvironmentFunction.Key.<init>, ActionEnvironmentFunction.Key.create, ActionEnvironmentFunction.Key.intern, ActionEnvironmentFunction.Key.getSkyKeyInterner
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct ActionEnvironmentKey(pub String);
 

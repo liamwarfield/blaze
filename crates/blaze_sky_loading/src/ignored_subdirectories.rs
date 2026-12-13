@@ -277,7 +277,7 @@ impl InvalidIgnorePathException {
 }
 
 /// Repository-relative path of the bazelignore file.
-// PORT: skipped, the function is a plain function (no state to construct): IgnoredSubdirectoriesFunction.<init>
+// PORT: skipped (rust-idiom): the function is a plain function (no state to construct): IgnoredSubdirectoriesFunction.<init>
 // Java: com/google/devtools/build/lib/skyframe/IgnoredSubdirectoriesFunction.java:58 IgnoredSubdirectoriesFunction.BAZELIGNORE_REPOSITORY_RELATIVE_PATH
 pub const BAZELIGNORE_REPOSITORY_RELATIVE_PATH: &str = ".bazelignore";
 

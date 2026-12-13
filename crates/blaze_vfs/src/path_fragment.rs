@@ -44,7 +44,7 @@ static EMPTY_FRAGMENT: LazyLock<PathFragment> = LazyLock::new(|| PathFragment {
 // PORT: one type for Java's three subclasses (the Unix OS only: relative and Unix-style absolute).
 // Java: com/google/devtools/build/lib/vfs/PathFragment.java:194 PathFragment.RelativePathFragment.<init>
 // Java: com/google/devtools/build/lib/vfs/PathFragment.java:209 PathFragment.UnixStyleAbsolutePathFragment.<init>
-// PORT: skipped, Windows only: PathFragment.WindowsStyleAbsolutePathFragment.<init>
+// PORT: skipped (platform): Windows only: PathFragment.WindowsStyleAbsolutePathFragment.<init>
 pub struct PathFragment {
     normalized_path: Arc<str>,
     /// 0 for relative paths (Java `RelativePathFragment`), 1 for Unix-style absolute paths (Java
@@ -111,7 +111,7 @@ impl PathFragment {
     }
 
     // Java: com/google/devtools/build/lib/vfs/PathFragment.java:146 PathFragment.makePathFragment
-    // PORT: skipped, the subclasses are the `drive_str_length` field (0 RelativePathFragment, 1 UnixStyleAbsolutePathFragment, 3 WindowsStyleAbsolutePathFragment): PathFragment.getDriveStrLength
+    // PORT: skipped (rust-idiom): the subclasses are the `drive_str_length` field (0 RelativePathFragment, 1 UnixStyleAbsolutePathFragment, 3 WindowsStyleAbsolutePathFragment): PathFragment.getDriveStrLength
     fn make_path_fragment(normalized_path: Arc<str>, drive_str_length: usize) -> PathFragment {
         match drive_str_length {
             0 | 1 | 3 => PathFragment {
@@ -1014,6 +1014,6 @@ impl<'a> Iterator for PathSegmentIterator<'a> {
     }
 }
 
-// PORT: skipped, PathStrippable.expand is inlined where command lines map paths (blaze_actions command_lines, custom_command_line): PathFragment.expand
-// PORT: skipped, serialization for remote analysis caching (not ported, ruling 2026-11-19 (1)): PathFragment.pathFragmentCodec, PathFragment.getEncodedClass
-// PORT: skipped, serialization for remote analysis caching (not ported, ruling 2026-11-19 (1)): PathFragment.serialize, PathFragment.deserialize
+// PORT: skipped (rust-idiom): PathStrippable.expand is inlined where command lines map paths (blaze_actions command_lines, custom_command_line): PathFragment.expand
+// PORT: skipped (serialization): serialization for remote analysis caching (not ported, ruling 2026-11-19 (1)): PathFragment.pathFragmentCodec, PathFragment.getEncodedClass
+// PORT: skipped (serialization): serialization for remote analysis caching (not ported, ruling 2026-11-19 (1)): PathFragment.serialize, PathFragment.deserialize

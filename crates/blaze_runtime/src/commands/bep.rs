@@ -929,9 +929,7 @@ fn create_bes_transport(
             auth_and_tls_options: &auth_and_tls_options,
             bep_options,
             is_runs_per_test_over_the_limit,
-            build_request_id: crate::commands::build::build_remote::command_build_request_id(
-                parsing_result,
-            ),
+            build_request_id: env.get_build_request_id().to_owned(),
             invocation_id: env.get_command_id().to_string(),
             attempt_number: env.get_attempt_number(),
             command_name: env.get_command_name().to_string(),
@@ -1683,9 +1681,7 @@ impl BepCommandSupport {
                 );
                 blaze_bes::module::construct_and_maybe_report_build_request_id_url(
                     env.get_reporter().as_ref(),
-                    &crate::commands::build::build_remote::command_build_request_id(
-                        env.get_options(),
-                    ),
+                    env.get_build_request_id(),
                 );
                 Some(transport)
             },

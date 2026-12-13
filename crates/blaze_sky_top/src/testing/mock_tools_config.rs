@@ -3,7 +3,8 @@
 //!
 //! PORT: `copyTool` / `copyDirectory` read from the prepared test dependencies
 //! (`test_deps.rs`) where Java reads from the runfiles. Java's tests run on an in-memory file
-//! system, so `isRealFileSystem()` is false and `linkTool` is not ported.
+//! system, so `isRealFileSystem()` is false for them. `linkTool` is not ported: the one caller
+//! on a real file system links nothing in Bazel (BazelMockCcSupport.java:53).
 
 use blaze_vfs::{Path, PathFragment};
 
@@ -20,11 +21,28 @@ fn java_trim(s: &str) -> &str {
 // Java: com/google/devtools/build/lib/packages/util/MockToolsConfig.java:31 MockToolsConfig
 pub struct MockToolsConfig {
     root_directory: Path,
+    // Java: com/google/devtools/build/lib/packages/util/MockToolsConfig.java:32 MockToolsConfig.realFileSystem
+    real_file_system: bool,
 }
 
 impl MockToolsConfig {
+    // Java: com/google/devtools/build/lib/packages/util/MockToolsConfig.java:39 MockToolsConfig.<init>
     pub fn new(root_directory: Path) -> MockToolsConfig {
-        MockToolsConfig { root_directory }
+        MockToolsConfig::new_with_real_file_system(root_directory, false)
+    }
+
+    /// PORT: Java's runfiles directory (the third constructor argument) is not kept: `copyTool`
+    /// reads the prepared test dependencies (see the module comment).
+    // Java: com/google/devtools/build/lib/packages/util/MockToolsConfig.java:43 MockToolsConfig.<init>
+    // Java: com/google/devtools/build/lib/packages/util/MockToolsConfig.java:47 MockToolsConfig.<init>
+    pub fn new_with_real_file_system(
+        root_directory: Path,
+        real_file_system: bool,
+    ) -> MockToolsConfig {
+        MockToolsConfig {
+            root_directory,
+            real_file_system,
+        }
     }
 
     // Java: com/google/devtools/build/lib/packages/util/MockToolsConfig.java:64 MockToolsConfig.getPath
@@ -91,10 +109,11 @@ impl MockToolsConfig {
         path
     }
 
-    /// `isRealFileSystem()`: Java's analysis tests run on an in-memory file system.
+    /// `isRealFileSystem()`: false for the analysis tests (an in-memory file system in Java),
+    /// true for the integration tests' workspace (BuildIntegrationTestCase.java:271).
     // Java: com/google/devtools/build/lib/packages/util/MockToolsConfig.java:62 MockToolsConfig.isRealFileSystem
     pub fn is_real_file_system(&self) -> bool {
-        false
+        self.real_file_system
     }
 
     /// `copyTool(rlocationPath, dest)`: overwrites `dest` with the lines of `source` (read as

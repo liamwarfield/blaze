@@ -4278,7 +4278,7 @@ fn output_upload_task_completes_unregisters_itself() {
         Some("bar"),
         Some(Label::parse_canonical("//dummy:label").unwrap()),
     );
-    owner.primary_output = input(&primary_output);
+    owner.primary_output = Some(input(&primary_output));
     let spawn: Arc<dyn Spawn> = Arc::new(SimpleSpawn::new_simple(
         Arc::new(owner),
         /* arguments= */ Vec::new(),

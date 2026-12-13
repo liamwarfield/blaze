@@ -29,7 +29,8 @@ wait_for_cargo_slot() {
   if flock -n 6; then exec 7>&-; elif flock -n 7; then exec 6>&-; else exec 7>&-; flock 6; fi
   export BLAZE_CARGO_SLOT_HELD=1
 }
-wait_for_cargo_slot
+# scripts/try-swap-test already holds a slot for its whole step (check and tests) and says so.
+[[ "${BLAZE_CARGO_SLOT_HELD:-}" == 1 ]] || wait_for_cargo_slot
 # One swap at a time per target file: two swaps that both back up and restore one shared file
 # (a `mod.rs`, a `Cargo.toml`) would undo each other's lines. Each target gets a lock file named
 # by its path, taken in sorted order (no deadlock) and held until this script exits.
@@ -58,6 +59,11 @@ done
 restore() {
   for pb in "${backups[@]}"; do t="${pb%%=*}"; b="${pb#*=}"; [[ -s "$b" ]] && mv -- "$b" "$t" && touch -- "$t"; done
   for t in "${created[@]}"; do rm -f -- "$t"; done
+  # The restore made each target newer than its staged copy. The copy was fresh when this swap
+  # began and the target is back to that text, so mark the copy fresh again; without this the
+  # owner's next try is refused as stale. Another thread's staged copy of the same target is
+  # still refused, and its owner compares it with the target.
+  for pair in "${pairs[@]}"; do s="${pair%%=*}"; [[ -s "$s" ]] && touch -- "$s"; done
 }
 # From the first copy on, any exit that is not the clean end puts the targets back: a copy that
 # fails half-way (a target directory that did not exist left `concurrent.rs` swapped in without

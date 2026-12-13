@@ -234,7 +234,7 @@ impl LoadingFunctionsConfig {
     ) {
         // Java: BlazeWorkspace.getOrCreatePackageLocatorForCommand (the event handler is
         // NullEventHandler.INSTANCE and the client working directory is the workspace).
-        // PORT: skipped, `directories.getVirtualSourceRoot()` (Google-internal).
+        // PORT: skipped (platform): `directories.getVirtualSourceRoot()` (Google-internal).
         let workspace = self.directories.get_workspace().clone();
         let pkg_locator = PathPackageLocator::create(
             Some(self.directories.get_output_base().clone()),

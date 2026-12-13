@@ -171,9 +171,15 @@ pub fn computed_default_to_starlark<'v>(
             } else if is_anonymous_java_class(class) {
                 heap.alloc(AnonymousComputedDefaultValue(c))
             } else {
-                blaze_util::unported!(
-                    "Starlark.classType",
-                    "the Starlark type of the native ComputedDefault class {class}"
+                // Every named ComputedDefault subclass in the main source at the pin is one of
+                // the kinds above: CcStarlarkInternal.java:330 StlComputedDefault (a
+                // NativeComputedDefaultApi) and Attribute.java:1523 StarlarkComputedDefault
+                // (ComputedDefaultKind::Starlark); every other ComputedDefault is an anonymous
+                // class (Class.isAnonymousClass).
+                unreachable!(
+                    "native ComputedDefault class {class}: the named subclasses at the pin are \
+                     CcStarlarkInternal.java:330 StlComputedDefault and Attribute.java:1523 \
+                     StarlarkComputedDefault; every other one is anonymous"
                 )
             }
         }

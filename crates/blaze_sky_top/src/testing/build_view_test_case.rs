@@ -462,6 +462,10 @@ pub struct BuildViewTestCase {
     loading_only: bool,
     /// `AnalysisTestCase.analysisResult`.
     analysis_result: Option<AnalysisResult>,
+    /// `AnalysisTestCase.delegatingSyscallCache` (used by the `Analysis` kind only), kept across
+    /// the executors of the test case as Java's field is.
+    // Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:163 AnalysisTestCase.delegatingSyscallCache
+    delegating_syscall_cache: Arc<blaze_vfs::syscall_cache::DelegatingSyscallCache>,
 }
 
 impl BuildViewTestCase {
@@ -548,6 +552,12 @@ impl BuildViewTestCase {
             state: None,
             loading_only: false,
             analysis_result: None,
+            // `delegatingSyscallCache.setDelegate(SyscallCache.NO_CACHE)` (the delegate a new
+            // DelegatingSyscallCache starts with).
+            // Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:170 AnalysisTestCase.createMocks
+            delegating_syscall_cache: Arc::new(
+                blaze_vfs::syscall_cache::DelegatingSyscallCache::new(),
+            ),
         };
         // useConfiguration()
         if kind != TestCaseKind::Configuration {
@@ -1079,6 +1089,35 @@ impl BuildViewTestCase {
         self.invalidate_executor();
     }
 
+    /// The syscall cache the test case's executors are built with: `NO_CACHE`
+    /// (`BuildViewTestCase`, `ConfigurationTestCase`) or the test case's `delegatingSyscallCache`
+    /// (`AnalysisTestCase`).
+    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:336 BuildViewTestCase.initializeSkyframeExecutor
+    // Java: com/google/devtools/build/lib/analysis/util/ConfigurationTestCase.java:123 ConfigurationTestCase.initializeSkyframeExecutor
+    // Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:208 AnalysisTestCase.createSkyframeExecutor
+    fn executor_syscall_cache(&self) -> Arc<dyn blaze_vfs::syscall_cache::SyscallCache> {
+        match self.kind {
+            TestCaseKind::Analysis => self.delegating_syscall_cache.clone(),
+            TestCaseKind::BuildView | TestCaseKind::Configuration => {
+                blaze_vfs::syscall_cache::no_cache()
+            }
+        }
+    }
+
+    /// Sets the delegate of the `AnalysisTestCase`'s `delegatingSyscallCache`, which every
+    /// executor of the test case reads.
+    // Java: com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryHelper.java:365 PostAnalysisQueryHelper.AnalysisHelper.setSyscallCache
+    pub fn set_syscall_cache(
+        &self,
+        syscall_cache: Arc<dyn blaze_vfs::syscall_cache::SyscallCache>,
+    ) {
+        blaze_util::check_state!(
+            self.kind == TestCaseKind::Analysis,
+            "only AnalysisTestCase holds a DelegatingSyscallCache"
+        );
+        self.delegating_syscall_cache.set_delegate(syscall_cache);
+    }
+
     fn invalidate_executor(&mut self) {
         if let Some(state) = self.state.take() {
             state.executor.after_command();
@@ -1232,6 +1271,7 @@ impl BuildViewTestCase {
             keep_going: false,
             top_level_build_options: Some((**build_options).clone()),
             execution: None,
+            syscall_cache: Some(self.executor_syscall_cache()),
         };
         // The harness's own test function (`getRuleContextForTesting`), then the test's.
         let slot = self.rule_context_services.clone();

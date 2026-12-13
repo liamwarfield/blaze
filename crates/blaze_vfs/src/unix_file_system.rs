@@ -40,7 +40,7 @@ use crate::stream_open::{
 /// A path string that is not internal (a char above U+00FF: "not well-formed but must be
 /// tolerated") gets `?` for each UTF-16 unit above 0xFF, as the native layer writes it.
 // Java: (native) src/main/native/latin1_jni_path.cc GetStringLatin1Chars
-// PORT: skipped, NativePosixFiles.NativePosixFiles: the private constructor of a static utility class.
+// PORT: skipped (rust-idiom): NativePosixFiles.NativePosixFiles: the private constructor of a static utility class.
 pub(crate) fn os(path: &str) -> std::borrow::Cow<'_, std::ffi::OsStr> {
     use std::borrow::Cow;
     use std::ffi::{OsStr, OsString};
@@ -149,15 +149,9 @@ pub(crate) fn posix_error(message: &str, e: io::Error) -> io::Error {
     io::Error::new(e.kind(), format!("{} ({})", message, strerror))
 }
 
-/// The `strerror` text of an OS error (`std` appends ` (os error <n>)`, which is dropped); the
-/// message of any other error.
-pub(crate) fn strerror(e: &io::Error) -> String {
-    let text = e.to_string();
-    match text.rfind(" (os error ") {
-        Some(i) if e.raw_os_error().is_some() => text[..i].to_owned(),
-        _ => text,
-    }
-}
+// The `strerror` text of an OS error (`std` appends ` (os error <n>)`, which is dropped); the
+// message of any other error.
+pub(crate) use blaze_util::io::io_exception_message as strerror;
 
 /// `DiskBackedFileSystem`'s fix-up of a stream's open error: "FileInputStream throws
 /// FileNotFoundException if opening fails for any reason, including permissions"; a message
@@ -1015,10 +1009,10 @@ impl UnixFileSystem {
     }
 }
 
-// PORT: skipped, a JDK 25 work-around (FileChannel close-on-interrupt of FileInputStream and FileOutputStream); a Rust file has no channel that an interrupt closes: DiskBackedFileSystem.PatchedFileInputStream.getChannel, DiskBackedFileSystem.PatchedFileOutputStream.getChannel
-// PORT: skipped, the plain streams are std's File (the patch above is all they add): DiskBackedFileSystem.PatchedFileInputStream.<init>, DiskBackedFileSystem.PatchedFileOutputStream.<init>
-// PORT: skipped, abstract declarations; UnixFileSystem::get_io_file and get_nio_path implement them: DiskBackedFileSystem.getIoFile, DiskBackedFileSystem.getNioPath
-// PORT: skipped, an abstract class's constructor (UnixFileSystem::create takes the digest function): DiskBackedFileSystem.<init>
+// PORT: skipped (rust-idiom): a JDK 25 work-around (FileChannel close-on-interrupt of FileInputStream and FileOutputStream); a Rust file has no channel that an interrupt closes: DiskBackedFileSystem.PatchedFileInputStream.getChannel, DiskBackedFileSystem.PatchedFileOutputStream.getChannel
+// PORT: skipped (rust-idiom): the plain streams are std's File (the patch above is all they add): DiskBackedFileSystem.PatchedFileInputStream.<init>, DiskBackedFileSystem.PatchedFileOutputStream.<init>
+// PORT: skipped (rust-idiom): abstract declarations; UnixFileSystem::get_io_file and get_nio_path implement them: DiskBackedFileSystem.getIoFile, DiskBackedFileSystem.getNioPath
+// PORT: skipped (rust-idiom): an abstract class's constructor (UnixFileSystem::create takes the digest function): DiskBackedFileSystem.<init>
 
 /// A file input stream that adds profile traces (`VFS_READ`, with the path) around reads.
 // Java: com/google/devtools/build/lib/vfs/DiskBackedFileSystem.java:206 DiskBackedFileSystem.ProfiledPatchedFileInputStream

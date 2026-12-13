@@ -953,7 +953,7 @@ impl blaze_events::EventBus for ExecutionGraphSubscriber {
                 owner_target_kind: Some(owner.get_target_kind()),
                 metrics: result.get_metrics(),
                 start_millis,
-                resource_owner_primary_output: Some(e.get_action_primary_output().clone()),
+                resource_owner_primary_output: e.get_action_primary_output().cloned(),
                 output_files: e.get_spawn_output_files(),
                 output_edges: e.get_spawn_output_files(),
                 input_files: e.get_spawn_input_files().to_list().to_vec(),

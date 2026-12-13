@@ -411,3 +411,80 @@ impl FileSystem for FaultInjectingFileSystem {
         self.delegate.create_temp_directory(parent, prefix)
     }
 }
+
+/// `UnixDigestHashAttributeNameTest.FAKE_DIGEST`: the digest [`FakeAttributeFileSystem`]'s
+/// `getxattr` returns.
+// Java: src/test/java/com/google/devtools/build/lib/unix/UnixDigestHashAttributeNameTest.java:28 UnixDigestHashAttributeNameTest.FAKE_DIGEST
+#[cfg(any(test, feature = "testing"))]
+pub const FAKE_DIGEST: [u8; 32] = [
+    0x18, 0x5f, 0x3d, 0x33, 0x22, 0x71, 0x7e, 0x25, 0x55, 0x61, 0x26, 0x0c, 0x03, 0x6b, 0x2e, 0x26,
+    0x43, 0x06, 0x7c, 0x30, 0x4e, 0x3a, 0x51, 0x20, 0x07, 0x71, 0x76, 0x48, 0x26, 0x38, 0x19, 0x69,
+];
+
+/// `UnixDigestHashAttributeNameTest.FakeAttributeFileSystem`: a `UnixFileSystem` with the hash
+/// attribute name `user.checksum.sha256` whose `getxattr` returns [`FAKE_DIGEST`].
+///
+/// PORT: Java subclasses `UnixFileSystem` and overrides `getxattr`, which
+/// `UnixFileSystem.getFastDigest` calls virtually. Here a [`FaultInjectingFileSystem`] over that
+/// `UnixFileSystem` answers `get_fast_digest` with `UnixFileSystem.getFastDigest`'s body calling
+/// the fake `getxattr`. The fake's own check of the path (`absolutize("myfile")`) needs the test's
+/// fixture, which the file system does not see: the fake records each path it is asked for, in
+/// order, and the test compares them ([`FakeAttributeFileSystem::getxattr_paths`]). It still
+/// asserts the attribute name and that symbolic links are followed.
+// Java: src/test/java/com/google/devtools/build/lib/unix/UnixDigestHashAttributeNameTest.java:49 UnixDigestHashAttributeNameTest.FakeAttributeFileSystem
+#[cfg(any(test, feature = "testing"))]
+pub struct FakeAttributeFileSystem {
+    file_system: FileSystemRef,
+    getxattr_paths: Arc<parking_lot::Mutex<Vec<String>>>,
+}
+
+#[cfg(any(test, feature = "testing"))]
+impl FakeAttributeFileSystem {
+    /// `new FakeAttributeFileSystem(digestHashFunction)`.
+    // Java: src/test/java/com/google/devtools/build/lib/unix/UnixDigestHashAttributeNameTest.java:50 UnixDigestHashAttributeNameTest.FakeAttributeFileSystem.<init>
+    pub fn new(digest_hash_function: DigestHashFunction) -> FakeAttributeFileSystem {
+        const HASH_ATTRIBUTE_NAME: &str = "user.checksum.sha256";
+        let delegate: FileSystemRef = Arc::new(
+            crate::unix_file_system::UnixFileSystem::with_hash_attribute_name(
+                digest_hash_function,
+                HASH_ATTRIBUTE_NAME.to_owned(),
+            ),
+        );
+        let getxattr_paths = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&getxattr_paths);
+        // Java: src/test/java/com/google/devtools/build/lib/unix/UnixDigestHashAttributeNameTest.java:55 UnixDigestHashAttributeNameTest.FakeAttributeFileSystem.getxattr
+        let fake_getxattr = move |path: &str, name: &str, follow_symlinks: bool| {
+            // assertThat(path).isEqualTo(absolutize("myfile").asFragment()): recorded for the test.
+            recorded.lock().push(path.to_owned());
+            assert_eq!(name, HASH_ATTRIBUTE_NAME);
+            assert!(follow_symlinks);
+            Some(FAKE_DIGEST.to_vec())
+        };
+        let file_system: FileSystemRef = FaultInjectingFileSystem::new(
+            delegate,
+            Hooks {
+                // UnixFileSystem.getFastDigest: the hash attribute name is not empty, so
+                // getxattr(path, hashAttributeName, true).
+                // Java: com/google/devtools/build/lib/unix/UnixFileSystem.java:393 UnixFileSystem.getFastDigest
+                get_fast_digest: Some(Box::new(move |path| {
+                    Some(Ok(fake_getxattr(path, HASH_ATTRIBUTE_NAME, true)))
+                })),
+                ..Default::default()
+            },
+        );
+        FakeAttributeFileSystem {
+            file_system,
+            getxattr_paths,
+        }
+    }
+
+    /// The file system (a clone of the shared reference).
+    pub fn file_system(&self) -> FileSystemRef {
+        Arc::clone(&self.file_system)
+    }
+
+    /// The path strings the fake `getxattr` was asked for so far, in order (from any thread).
+    pub fn getxattr_paths(&self) -> Vec<String> {
+        self.getxattr_paths.lock().clone()
+    }
+}

@@ -7,7 +7,7 @@ use parking_lot::RwLock;
 
 use crate::ui::{Clock, JavaClock};
 
-// PORT: skipped, a private constructor of a static-only class: BlazeClock.BlazeClock
+// PORT: skipped (rust-idiom): a private constructor of a static-only class: BlazeClock.BlazeClock
 
 static INSTANCE: LazyLock<RwLock<Arc<dyn Clock>>> =
     LazyLock::new(|| RwLock::new(Arc::new(JavaClock)));

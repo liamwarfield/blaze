@@ -1419,7 +1419,7 @@ struct CloseAndFinish<'r> {
 impl Drop for CloseAndFinish<'_> {
     fn drop(&mut self) {
         if let Err(e) = self.out.close() {
-            crate::common::errors::log_warning(
+            crate::common::errors::log_file_system_warning(
                 "com.google.devtools.build.lib.remote.CombinedCache",
                 "lambda$downloadFile$1",
                 &format!(

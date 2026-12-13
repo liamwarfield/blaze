@@ -13,6 +13,7 @@ pub mod java_hash_map;
 pub mod java_idioms;
 pub mod java_regex;
 pub mod java_stack;
+pub mod net_util;
 pub mod process_utils;
 pub mod profiler;
 pub mod rate_limit;

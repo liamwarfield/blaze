@@ -129,6 +129,7 @@ impl BuildConfigurationSupplier {
             keep_going: true,
             top_level_build_options: Some(build_options.clone()),
             execution: None,
+            syscall_cache: None,
         });
         let executor = match executor {
             Ok(e) => e,

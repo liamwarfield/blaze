@@ -507,24 +507,7 @@ mod tests {
         assert_eq!(super::get_rule_language(""), "");
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/packages/TargetUtilsTest.java:42 TargetUtilsTest.testFilterByTag
-    #[test]
-    #[ignore = "needs BUILD loading (PackageLoadingTestCase)"]
-    fn test_filter_by_tag() {
-        unimplemented!("scratch BUILD with tagged sh_binary targets; tagFilter combinations")
-    }
-
-    // Java: src/test/java/com/google/devtools/build/lib/packages/TargetUtilsTest.java:100 TargetUtilsTest.testExecutionInfo
-    #[test]
-    #[ignore = "needs BUILD loading (PackageLoadingTestCase)"]
-    fn test_execution_info() {
-        unimplemented!("scratch BUILD; getExecutionInfo of tagged rules")
-    }
-
-    // Java: src/test/java/com/google/devtools/build/lib/packages/TestTargetUtilsTest.java:105 TestTargetUtilsTest.testFilterBySize
-    #[test]
-    #[ignore = "needs BUILD loading (PackageLoadingTestCase)"]
-    fn test_filter_by_size() {
-        unimplemented!("scratch BUILD with tests of each size; test_suite filtering")
-    }
+    // TargetUtilsTest.testFilterByTag, TargetUtilsTest.testExecutionInfo and
+    // TestTargetUtilsTest.testFilterBySize load BUILD files (PackageLoadingTestCase): they are in
+    // crates/blaze_query_testing/tests/target_utils_test.rs.
 }

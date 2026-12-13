@@ -22,7 +22,7 @@ use crate::sky_functions;
 /// the entry, if any, for a given basename.
 ///
 /// PORT: Java packs the types into a `BitSet` for memory; Blaze keeps a sorted `Vec<Dirent>`.
-// PORT: skipped, the dirents are a sorted Vec, not names and packed types in arrays: CompactSortedDirents.unpackType, CompactSortedDirents.packType, CompactSortedDirents.pack, CompactSortedDirents.direntAt
+// PORT: skipped (rust-idiom): the dirents are a sorted Vec, not names and packed types in arrays: CompactSortedDirents.unpackType, CompactSortedDirents.packType, CompactSortedDirents.pack, CompactSortedDirents.direntAt
 // Java: com/google/devtools/build/lib/skyframe/CompactSortedDirents.java:66 CompactSortedDirents.hashCode
 // Java: com/google/devtools/build/lib/skyframe/CompactSortedDirents.java:31 CompactSortedDirents
 // Java: com/google/devtools/build/lib/skyframe/Dirents.java:24 Dirents
@@ -244,7 +244,7 @@ impl DirectoryListingValue {
 
 /// Key for [`directory_listing_function`]. The path is assumed to be an existing directory (e.g.
 /// via `FileValue.is_directory` or from a directory listing on its parent directory).
-// PORT: skipped, a newtype key (Key::FUNCTION; no interning): DirectoryListingKey.create, DirectoryListingKey.intern, DirectoryListingKey.functionName, DirectoryListingKey.getSkyKeyInterner
+// PORT: skipped (rust-idiom): a newtype key (Key::FUNCTION; no interning): DirectoryListingKey.create, DirectoryListingKey.intern, DirectoryListingKey.functionName, DirectoryListingKey.getSkyKeyInterner
 // Java: com/google/devtools/build/lib/skyframe/DirectoryListingKey.java:25 DirectoryListingKey
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct DirectoryListingKey(pub RootedPath);

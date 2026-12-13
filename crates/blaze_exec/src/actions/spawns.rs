@@ -192,12 +192,17 @@ pub fn should_prefetch_inputs_for_local_execution(spawn: &dyn Spawn) -> bool {
 /// `prettyPrint(Spawn)`.
 // Java: com/google/devtools/build/lib/actions/Spawns.java:192 Spawns.prettyPrint
 pub fn pretty_print(spawn: &dyn Spawn) -> String {
-    // PORT: Java's primary output is nullable; the seam's is not. Artifact.prettyPrint() prints the
-    // exec path for non-source artifacts.
-    let primary = spawn.get_resource_owner().get_primary_output();
-    format!(
-        "{} for {}",
-        spawn.get_simple_class_name(),
-        primary.get_exec_path_string()
-    )
+    // Artifact.prettyPrint() prints the exec path for non-source artifacts.
+    match spawn.get_resource_owner().get_primary_output() {
+        Some(primary) => format!(
+            "{} for {}",
+            spawn.get_simple_class_name(),
+            primary.get_exec_path_string()
+        ),
+        None => format!(
+            "{} for {} action without primary output",
+            spawn.get_simple_class_name(),
+            spawn.get_mnemonic()
+        ),
+    }
 }

@@ -668,7 +668,15 @@ pub(crate) fn stop_branch(
 // Java: com/google/devtools/build/lib/dynamic/DynamicSpawnStrategy.java:750 DynamicSpawnStrategy.getSpawnReadableId
 pub(crate) fn get_spawn_readable_id(spawn: &dyn Spawn) -> String {
     let action = spawn.get_resource_owner();
-    let primary_output = action.get_primary_output();
+    // In some cases the primary output is null despite the method's promise, and then
+    // action.prettyPrint cannot be used.
+    let Some(primary_output) = action.get_primary_output() else {
+        let label = match action.get_owner().get_label() {
+            Some(label) => format!(" {label}"),
+            None => String::new(),
+        };
+        return spawn.get_mnemonic() + &label;
+    };
     // Artifact.prettyPrint(): the root-relative path.
     match primary_output.0.as_artifact() {
         Some(artifact) => artifact
@@ -823,5 +831,48 @@ impl SpawnStrategy for DynamicSpawnStrategy {
 
     fn get_simple_class_name(&self) -> String {
         "DynamicSpawnStrategy".to_string()
+    }
+}
+
+#[cfg(test)]
+mod primary_output_tests {
+    use std::sync::Arc;
+
+    use blaze_cmdline::Label;
+    use blaze_collect::{NestedSetBuilder, Order};
+    use indexmap::IndexMap;
+
+    use super::get_spawn_readable_id;
+    use crate::actions::{ActionExecutionMetadata, FakeOwner, ResourceSet, SimpleSpawn};
+
+    fn spawn(owner: FakeOwner) -> SimpleSpawn {
+        SimpleSpawn::new_simple(
+            Arc::new(owner) as Arc<dyn ActionExecutionMetadata>,
+            vec!["/bin/true".to_owned()],
+            IndexMap::new(),
+            IndexMap::new(),
+            NestedSetBuilder::empty_set(Order::STABLE_ORDER),
+            vec![],
+            Arc::new(ResourceSet::zero()),
+        )
+    }
+
+    /// DynamicSpawnStrategy.java:750-759: without a primary output, the spawn's mnemonic and,
+    /// when the owner has one, " " and its label.
+    #[test]
+    fn readable_id_without_a_primary_output_is_the_mnemonic_and_the_owner_label() {
+        let mut owner = FakeOwner::new(
+            "Mnemonic",
+            None,
+            Some(Label::parse_canonical_unchecked("//dummy:label")),
+        );
+        owner.primary_output = None;
+        assert_eq!(
+            get_spawn_readable_id(&spawn(owner)),
+            "Mnemonic //dummy:label"
+        );
+        let mut owner = FakeOwner::new("Mnemonic", None, None);
+        owner.primary_output = None;
+        assert_eq!(get_spawn_readable_id(&spawn(owner)), "Mnemonic");
     }
 }

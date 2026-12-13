@@ -1,0 +1,64 @@
+//! Port of `NamedForkJoinPool`: a [`ForkJoinPool`] with support for thread naming.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use super::fork_join_pool::{ForkJoinPool, ForkJoinWorkerThreadFactory};
+
+/// Creates a new `NamedForkJoinPool`: a pool of at most `num_threads` threads (see
+/// [`ForkJoinPool`]) named `<name>-<n>`, `n` counting from 0, with `asyncMode` false and no
+/// uncaught exception handler of its own.
+///
+/// `name`: a string identifying the pool. It must not contain any formatting parameters.
+///
+/// PORT: Java's `NamedForkJoinPool` is a subclass of `ForkJoinPool` that adds only its
+/// constructor; this returns the pool.
+// Java: com/google/devtools/build/lib/concurrent/NamedForkJoinPool.java:30 NamedForkJoinPool.newNamedPool
+pub fn new_named_pool(name: &str, num_threads: usize) -> Arc<ForkJoinPool> {
+    Arc::new(new_pool(name, num_threads))
+}
+
+// Java: com/google/devtools/build/lib/concurrent/NamedForkJoinPool.java:34 NamedForkJoinPool.<init>
+fn new_pool(name: &str, pool_size: usize) -> ForkJoinPool {
+    ForkJoinPool::with_factory(
+        pool_size,
+        Box::new(NamedForkJoinWorkerThreadFactory::new(format!("{name}-%s"))),
+        /* async_mode= */ false,
+    )
+}
+
+// PORT: skipped, the worker thread is named when it is started (the factory gives the name): NamedForkJoinPool.NamedForkJoinWorkerThread.<init>
+
+/// A factory for named worker threads that names those threads using a client-provided name
+/// format that consumes a thread index.
+// Java: com/google/devtools/build/lib/concurrent/NamedForkJoinPool.java:55 NamedForkJoinPool.NamedForkJoinWorkerThreadFactory
+struct NamedForkJoinWorkerThreadFactory {
+    name_format: String,
+    next_unused_thread_index: AtomicU64,
+}
+
+impl NamedForkJoinWorkerThreadFactory {
+    // Java: com/google/devtools/build/lib/concurrent/NamedForkJoinPool.java:60 NamedForkJoinPool.NamedForkJoinWorkerThreadFactory.<init>
+    fn new(name_format: String) -> NamedForkJoinWorkerThreadFactory {
+        // `String.format(nameFormat, index)` with the one `%s` the constructor appends; a name
+        // with formatting parameters of its own is outside the method's contract.
+        if name_format.matches('%').count() != 1 {
+            crate::unported!(
+                "NamedForkJoinPool.newNamedPool",
+                "a pool name with formatting parameters: {name_format:?}"
+            );
+        }
+        NamedForkJoinWorkerThreadFactory {
+            name_format,
+            next_unused_thread_index: AtomicU64::new(0),
+        }
+    }
+}
+
+impl ForkJoinWorkerThreadFactory for NamedForkJoinWorkerThreadFactory {
+    // Java: com/google/devtools/build/lib/concurrent/NamedForkJoinPool.java:65 NamedForkJoinPool.NamedForkJoinWorkerThreadFactory.newThread
+    fn new_thread_name(&self) -> String {
+        let index = self.next_unused_thread_index.fetch_add(1, Ordering::SeqCst);
+        self.name_format.replacen("%s", &index.to_string(), 1)
+    }
+}

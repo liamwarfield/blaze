@@ -22,6 +22,7 @@ use blaze_optdefs::command::skyfocus_options::{
 };
 use blaze_sky_loading::directory_listing::DirectoryListingStateKey;
 use blaze_sky_loading::file_state::FileStateKey;
+use blaze_sky_loading::path_fragment_prefix_trie::PathFragmentPrefixTrie;
 use blaze_sky_loading::pkgcache::PathPackageLocator;
 use blaze_skyframe::{Evaluator, SkyKey};
 use blaze_vfs::{PathFragment, Root, RootedPath};
@@ -617,6 +618,7 @@ fn concurrent_hash_set_order(keys: IndexSet<FileStateKey>) -> IndexSet<FileState
 // Java: com/google/devtools/build/lib/skyframe/SkyfocusExecutor.java:63 SkyfocusExecutor.prepareActiveDirectories
 pub fn prepare_active_directories(
     top_level_target_labels: &IndexSet<Label>,
+    active_directories_matcher: Option<&PathFragmentPrefixTrie>,
     evaluator: &Evaluator,
     skyfocus_state: &SkyfocusState,
     package_manager: &dyn blaze_sky_loading::package_manager::CachingPackageLocator,
@@ -643,8 +645,6 @@ pub fn prepare_active_directories(
             .iter()
             .map(|l| l.get_package_fragment().clone())
             .collect();
-        // PORT: activeDirectoriesMatcher (the project file's active directories) is
-        // Optional.empty(): project files fail loudly elsewhere (crate::project).
         // For each FSK, add to the active directories if the FSK's parent dir shares the same
         // package as one of the top level targets.
         for (key, done) in evaluator.skyfocus_all_keys() {
@@ -667,7 +667,20 @@ pub fn prepare_active_directories(
             {
                 continue;
             }
-            // Check if the file belongs to the package of a top level target being built.
+
+            if let Some(active_directories_matcher) = active_directories_matcher {
+                // Check if the file belongs to the given active directories prefixes.
+                // Java: com/google/devtools/build/lib/skyframe/SkyfocusExecutor.java:116 SkyfocusExecutor.prepareActiveDirectories
+                if active_directories_matcher
+                    .includes(file_state_key.argument().get_root_relative_path())
+                {
+                    new_active_directories.insert(file_state_key.clone());
+                }
+                continue;
+            }
+
+            // If project directories are not defined, check if the file belongs to the
+            // package of a top level target being built.
             let mut curr_path = Some(file_state_key.argument().get_root_relative_path().clone());
             while let Some(path) = curr_path {
                 let package_id = PackageIdentifier::create(MAIN.clone(), path.clone());
@@ -822,6 +835,7 @@ pub fn run_skyfocus(
     executor: &crate::skyframe_executor::SkyframeExecutor,
     incremental: &crate::incremental::SkyframeIncrementalState,
     top_level_targets: &IndexSet<Label>,
+    active_directories_matcher: Option<&PathFragmentPrefixTrie>,
     reporter: &dyn ExtendedEventHandler,
     out: &mut dyn std::io::Write,
     action_cache: Option<&dyn blaze_exec::actions::cache::action_cache::ActionCache>,
@@ -855,6 +869,7 @@ pub fn run_skyfocus(
     };
     let Some(new_skyfocus_state) = prepare_active_directories(
         top_level_targets,
+        active_directories_matcher,
         evaluator,
         &skyfocus_state,
         executor.get_package_manager().as_ref(),

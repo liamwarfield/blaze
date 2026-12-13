@@ -5,6 +5,10 @@ version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# `NetUtil.overrideHostnameSupplier` (`@VisibleForTesting`), for other crates' tests.
+testing = []
+
 [dependencies]
 sha2.workspace = true
 sha1.workspace = true
@@ -23,3 +27,6 @@ blaze_protos = { path = "../blaze_protos" }
 # ThreadDumper: other threads' stacks, captured as instruction pointers in a signal handler
 # and symbolized afterwards (std captures only the current thread).
 backtrace = "0.3"
+
+[dev-dependencies]
+blaze_util = { path = ".", features = ["testing"] }

@@ -237,7 +237,7 @@ pub struct ActionMetadataSnapshot {
     mnemonic: String,
     progress_message: Option<String>,
     owner: ActionOwner,
-    primary_output: ActionInputRef,
+    primary_output: Option<ActionInputRef>,
     platform: Option<PlatformInfo>,
     pretty_print: String,
     describe: String,
@@ -250,7 +250,7 @@ impl ActionMetadataSnapshot {
             mnemonic: action.get_mnemonic(),
             progress_message: action.get_progress_message(None),
             owner: convert_owner(action.get_owner()),
-            primary_output: artifact_input(&action.get_primary_output()),
+            primary_output: Some(artifact_input(&action.get_primary_output())),
             platform: convert_platform(action),
             pretty_print: action.pretty_print(),
             describe: action.describe(),
@@ -285,7 +285,7 @@ impl ActionExecutionMetadata for ActionMetadataSnapshot {
     fn get_owner(&self) -> &ActionOwner {
         &self.owner
     }
-    fn get_primary_output(&self) -> ActionInputRef {
+    fn get_primary_output(&self) -> Option<ActionInputRef> {
         self.primary_output.clone()
     }
     fn get_execution_platform(&self) -> Option<&PlatformInfo> {

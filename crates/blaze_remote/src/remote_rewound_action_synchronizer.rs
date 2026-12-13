@@ -359,7 +359,11 @@ impl RemoteRewoundActionSynchronizer {
         action: &dyn ActionExecutionMetadata,
         task: Arc<dyn Cancellable>,
     ) -> Box<dyn FnOnce() + Send> {
-        let key = action_key_for_input(&action.get_primary_output());
+        let key = action_key_for_input(
+            &action
+                .get_primary_output()
+                .expect("NullPointerException: RemoteRewoundActionSynchronizer.actionKeyFor"),
+        );
         // merge is atomic with respect to the removal of the entry in prepareOutputsForRewinding.
         self.output_upload_tasks
             .lock()
@@ -375,7 +379,9 @@ impl RemoteRewoundActionSynchronizer {
     pub fn has_registered_output_upload_tasks(&self, action: &dyn ActionExecutionMetadata) -> bool {
         self.output_upload_tasks
             .lock()
-            .contains_key(&action_key_for_input(&action.get_primary_output()))
+            .contains_key(&action_key_for_input(&action.get_primary_output().expect(
+                "NullPointerException: RemoteRewoundActionSynchronizer.actionKeyFor",
+            )))
     }
 
     // Java: com/google/devtools/build/lib/remote/RemoteRewoundActionSynchronizer.java:317 RemoteRewoundActionSynchronizer.unregisterOutputUploadTask

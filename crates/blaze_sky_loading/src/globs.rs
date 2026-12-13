@@ -226,7 +226,7 @@ type GlobError = IOException;
 // PORT: GlobFunction.complete (GlobFunction.java:58) only resets `regexPatternCache`; Blaze's glob
 // matching keeps no such cache (each wildcard is compiled per match, `unix_glob::matches` below),
 // so there is nothing to reset. Its caller is blaze_sky_top `SkyframeExecutor::notify_command_complete`.
-// PORT: skipped, Bazel always creates the variant with the recursion in one function (SkyframeExecutor.newGlobFunction passes true): GlobFunction.create
+// PORT: skipped (dead-at-pin): Bazel always creates the variant with the recursion in one function (SkyframeExecutor.newGlobFunction passes true): GlobFunction.create
 /// Wraps the first error of a glob computation (Java `GlobException.handleExceptions`).
 // Java: com/google/devtools/build/lib/skyframe/GlobException.java:39 GlobException.handleExceptions
 fn handle_exceptions(error: Option<GlobError>) -> Result<(), ComputeError> {
@@ -935,7 +935,7 @@ pub fn globs_function(
 // Java: com/google/devtools/build/lib/skyframe/GlobDescriptor.java:36 GlobDescriptor
 // Java: com/google/devtools/build/lib/skyframe/GlobDescriptor.java:129 GlobDescriptor.equals
 // Java: com/google/devtools/build/lib/skyframe/GlobDescriptor.java:144 GlobDescriptor.hashCode
-// PORT: skipped, keys are not interned (a SkyKey is compared by value): GlobDescriptor.intern, GlobDescriptor.getSkyKeyInterner
+// PORT: skipped (rust-idiom): keys are not interned (a SkyKey is compared by value): GlobDescriptor.intern, GlobDescriptor.getSkyKeyInterner
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct GlobDescriptor {
     package_id: PackageIdentifier,
@@ -1022,7 +1022,7 @@ impl Key for GlobDescriptor {
 // Java: com/google/devtools/build/lib/skyframe/GlobValueWithImmutableSet.java:28 GlobValueWithImmutableSet
 // Java: com/google/devtools/build/lib/skyframe/GlobValueWithImmutableSet.java:47 GlobValueWithImmutableSet.equals
 // Java: com/google/devtools/build/lib/skyframe/GlobValueWithImmutableSet.java:58 GlobValueWithImmutableSet.hashCode
-// PORT: skipped, GLOB makes the ImmutableSet value only (GlobFunctionWithMultipleRecursiveFunctions is never created): GlobValueWithNestedSet.<init>, GlobValueWithNestedSet.getMatches, GlobValueWithNestedSet.equals, GlobValueWithNestedSet.hashCode
+// PORT: skipped (dead-at-pin): GLOB makes the ImmutableSet value only (GlobFunctionWithMultipleRecursiveFunctions is never created): GlobValueWithNestedSet.<init>, GlobValueWithNestedSet.getMatches, GlobValueWithNestedSet.equals, GlobValueWithNestedSet.hashCode
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GlobValue {
     matches: HashSet<PathFragment>,

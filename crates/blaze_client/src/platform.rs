@@ -1034,6 +1034,9 @@ pub fn acquire_lock(
     let start_time = get_milliseconds_monotonic();
     let mut multiple_attempts = false;
     let mut owner: Vec<u8> = Vec::new();
+    // PORT: no Java counterpart (one process per command: the client holds the lock for the
+    // whole command, blaze.rs:570). Whether this wait already preempted the lock holder.
+    let mut preempted = false;
 
     loop {
         let mut flags = libc::O_CREAT
@@ -1107,6 +1110,30 @@ pub fn acquire_lock(
             }
         }
 
+        // PORT: no Java counterpart (one process per command: the client holds the lock for the
+        // whole command, blaze.rs:570). Java's server interrupts a running `--preemptible`
+        // command when another command arrives, before that command waits for the server's
+        // command lock (GrpcServerImpl.java:578, CommandManager.java:71
+        // preemptEligibleCommands). In-process the running command is the lock holder: it is
+        // interrupted (SIGUSR2, which its cancel thread turns into the command thread's
+        // interrupt) once per wait, and only when the holder named by the lock file published
+        // itself as preemptible ([`PreemptibleMarker`]).
+        if mode == LockMode::Exclusive && !preempted {
+            let marker = std::fs::read_to_string(preemptible_marker_path(path).as_native_path());
+            if let Some(pid) = preemption_target(&owner, marker.ok().as_deref(), process_start_time)
+            {
+                preempted = true;
+                bazel_log(
+                    LogLevel::Info,
+                    file!(),
+                    line!(),
+                    format!("Preempting the preemptible command of pid={pid}"),
+                );
+                // SAFETY: plain system call; the pid names the lock holder (see preemption_target).
+                unsafe { libc::kill(pid, libc::SIGUSR2) };
+            }
+        }
+
         if !block {
             bazel_die(
                 exit_code::LOCK_HELD_NOBLOCK_FOR_LOCK,
@@ -1125,6 +1152,105 @@ pub fn acquire_lock(
         unsafe { libc::close(fd) };
         try_sleep(500);
     }
+}
+
+/// The file beside the lock at `lock_path` in which an in-process `--preemptible` command
+/// publishes itself ([`PreemptibleMarker`]).
+// PORT: no Java counterpart (one process per command: the client holds the lock for the whole command, blaze.rs:570)
+pub(crate) fn preemptible_marker_path(lock_path: &Path) -> Path {
+    Path::new(&format!("{}.preemptible", lock_path.as_native_path()))
+}
+
+/// The start time of process `pid` (field 22 of `/proc/<pid>/stat`, in clock ticks since boot),
+/// which tells a process from a later one that reuses its pid.
+fn process_start_time(pid: i32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The command name (field 2) is in parentheses and may contain spaces.
+    let rest = &stat[stat.rfind(')')? + 1..];
+    rest.split_whitespace().nth(19)?.parse().ok()
+}
+
+/// The marker of an in-process `--preemptible` command: its pid and start time, beside the
+/// output base lock it holds, removed when the command ends (on drop). A marker left by a
+/// holder that was killed is harmless: a waiting client signals only the pid that the lock file
+/// names, with the same start time ([`preemption_target`]).
+///
+/// In Bazel the running command is preempted by the server (GrpcServerImpl.java:578), which
+/// knows it from its `RunRequest` (`preemptible`); here the waiting client needs to learn it
+/// from the holder.
+// PORT: no Java counterpart (one process per command: the client holds the lock for the whole command, blaze.rs:570)
+pub(crate) struct PreemptibleMarker {
+    path: Path,
+}
+
+impl PreemptibleMarker {
+    /// Writes the marker beside `lock_path` (atomically: a temporary file renamed into place).
+    /// `None`, logged, if it cannot be written: the command then runs as a command that is not
+    /// preemptible.
+    pub(crate) fn publish(lock_path: &Path) -> Option<PreemptibleMarker> {
+        let pid = std::process::id() as i32;
+        let path = preemptible_marker_path(lock_path);
+        let result = (|| {
+            let start_time = process_start_time(pid).ok_or_else(|| {
+                std::io::Error::other(format!("cannot read the start time of pid {pid}"))
+            })?;
+            let tmp = format!("{}.tmp.{pid}", path.as_native_path());
+            std::fs::write(&tmp, format!("pid={pid}\nstarttime={start_time}\n"))?;
+            std::fs::rename(&tmp, path.as_native_path()).inspect_err(|_| {
+                let _ = std::fs::remove_file(&tmp);
+            })
+        })();
+        match result {
+            Ok(()) => Some(PreemptibleMarker { path }),
+            Err(e) => {
+                bazel_log(
+                    LogLevel::Info,
+                    file!(),
+                    line!(),
+                    format!(
+                        "Cannot write {}: {e}; the command is not preemptible",
+                        path.as_native_path()
+                    ),
+                );
+                None
+            }
+        }
+    }
+}
+
+impl Drop for PreemptibleMarker {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(self.path.as_native_path());
+    }
+}
+
+/// The pid a client waiting for a lock preempts: the pid named by the lock file's owner
+/// information (`pid=N`, first line, as `WriteOwnerInformation` writes it), if the marker
+/// names the same pid and that process has the start time the marker records. `None` in every
+/// other case (no marker, a marker of another or an earlier process, a pid reused since).
+fn preemption_target(
+    owner: &[u8],
+    marker: Option<&str>,
+    start_time_of: impl Fn(i32) -> Option<u64>,
+) -> Option<i32> {
+    let owner = std::str::from_utf8(owner).ok()?;
+    let owner_pid: i32 = owner.lines().next()?.strip_prefix("pid=")?.parse().ok()?;
+    let mut marker_pid: Option<i32> = None;
+    let mut marker_start_time: Option<u64> = None;
+    for line in marker?.lines() {
+        if let Some(v) = line.strip_prefix("pid=") {
+            marker_pid = v.parse().ok();
+        } else if let Some(v) = line.strip_prefix("starttime=") {
+            marker_start_time = v.parse().ok();
+        }
+    }
+    if owner_pid <= 0 || marker_pid? != owner_pid {
+        return None;
+    }
+    if start_time_of(owner_pid)? != marker_start_time? {
+        return None;
+    }
+    Some(owner_pid)
 }
 
 // Java: src/main/cpp/blaze_util_posix.cc:759 ReleaseLock
@@ -1618,4 +1744,70 @@ pub fn get_processed_env() -> Vec<String> {
         }
     }
     processed_env
+}
+
+#[cfg(test)]
+mod preemption_tests {
+    use super::*;
+
+    const OWNER: &[u8] = b"pid=4242\nowner=client\ncwd=/ws\n";
+
+    #[test]
+    fn the_lock_holder_is_preempted_when_its_marker_names_it() {
+        let target = preemption_target(OWNER, Some("pid=4242\nstarttime=77\n"), |pid| {
+            (pid == 4242).then_some(77)
+        });
+        assert_eq!(target, Some(4242));
+    }
+
+    #[test]
+    fn no_marker_means_no_preemption() {
+        assert_eq!(preemption_target(OWNER, None, |_| Some(77)), None);
+    }
+
+    #[test]
+    fn a_marker_of_another_process_is_ignored() {
+        // A marker left by a killed preemptible holder; the lock is now held by pid 4242.
+        let target = preemption_target(OWNER, Some("pid=1717\nstarttime=77\n"), |_| Some(77));
+        assert_eq!(target, None);
+    }
+
+    #[test]
+    fn a_reused_pid_is_not_signalled() {
+        // The marker's process died and its pid now names a process started later.
+        let target = preemption_target(OWNER, Some("pid=4242\nstarttime=77\n"), |_| Some(90));
+        assert_eq!(target, None);
+        let gone = preemption_target(OWNER, Some("pid=4242\nstarttime=77\n"), |_| None);
+        assert_eq!(gone, None);
+    }
+
+    #[test]
+    fn a_pid_named_only_by_the_marker_is_not_signalled() {
+        let target = preemption_target(b"", Some("pid=4242\nstarttime=77\n"), |_| Some(77));
+        assert_eq!(target, None);
+        let garbled =
+            preemption_target(b"owner=client\n", Some("pid=4242\nstarttime=77\n"), |_| {
+                Some(77)
+            });
+        assert_eq!(garbled, None);
+    }
+
+    #[test]
+    fn the_marker_is_published_with_this_process_and_removed_on_drop() {
+        let dir = std::env::temp_dir().join(format!("blaze-preempt-marker-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let lock = Path::new(&dir.join("lock").to_string_lossy());
+        let marker_path = preemptible_marker_path(&lock);
+        {
+            let _marker = PreemptibleMarker::publish(&lock).expect("marker written");
+            let content = std::fs::read_to_string(marker_path.as_native_path()).unwrap();
+            let owner = format!("pid={}\nowner=client\n", std::process::id());
+            assert_eq!(
+                preemption_target(owner.as_bytes(), Some(&content), process_start_time),
+                Some(std::process::id() as i32)
+            );
+        }
+        assert!(!std::path::Path::new(&marker_path.as_native_path()).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

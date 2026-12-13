@@ -412,12 +412,7 @@ fn test_multi_value_option_immutability() {
     // PORT: Java's `dummyTestOptions.accumulatingOption.add("foo")` throws
     // UnsupportedOperationException (an immutable list); `BuildOptions::get` hands out a shared
     // reference, so the mutation does not compile here. The value is the immutable default.
-    // `options.get(DummyTestOptions.class)` (a class handle: the test class is not in the
-    // product's registry that `get::<T>` reads).
-    let dummy_test_options: &DummyTestOptions = options
-        .get_dyn(&DUMMY_TEST_OPTIONS)
-        .and_then(|o| o.as_any().downcast_ref::<DummyTestOptions>())
-        .unwrap();
+    let dummy_test_options: &DummyTestOptions = options.get::<DummyTestOptions>().unwrap();
     assert!(dummy_test_options.accumulating_option.is_empty());
 }
 
@@ -544,4 +539,49 @@ fn native_options_ordered_lexicographically() {
             ]
         );
     }
+}
+
+// `BuildOptions.get(Class)` answers for any `FragmentOptions` class in the map: the typed
+// accessors find a test options class, and a class not in the map is absent.
+#[test]
+fn typed_accessors_answer_for_a_test_options_class() {
+    let mut options = BuildOptions::of(
+        &build_config_options(),
+        &parser_for(&build_config_options()),
+    );
+    assert!(std::ptr::eq(
+        options.get::<DummyTestOptions>().unwrap(),
+        options
+            .get_dyn(&DUMMY_TEST_OPTIONS)
+            .and_then(|o| o.as_any().downcast_ref::<DummyTestOptions>())
+            .unwrap()
+    ));
+    assert!(options.get::<SecondDummyTestOptions>().is_none());
+    options.get_mut::<DummyTestOptions>().unwrap().dummy_option = "changed".to_owned();
+    assert_eq!(
+        options.get::<DummyTestOptions>().unwrap().dummy_option,
+        "changed"
+    );
+    assert!(options.get_mut::<SecondDummyTestOptions>().is_none());
+
+    let view = blaze_build_config::build_options::BuildOptionsView::new(
+        &options,
+        vec![&DUMMY_TEST_OPTIONS],
+    );
+    assert_eq!(
+        view.get::<DummyTestOptions>().unwrap().dummy_option,
+        "changed"
+    );
+}
+
+// BuildOptionsView.get of a test class that is not allowed fails the check.
+#[test]
+#[should_panic(expected = "IllegalArgumentException")]
+fn view_get_of_a_test_options_class_not_allowed() {
+    let options = BuildOptions::of(&both_options(), &parser_for(&both_options()));
+    let view = blaze_build_config::build_options::BuildOptionsView::new(
+        &options,
+        vec![&DUMMY_TEST_OPTIONS],
+    );
+    view.get::<SecondDummyTestOptions>();
 }
