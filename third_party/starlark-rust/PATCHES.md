@@ -102,6 +102,8 @@ by adding.
 | 0095 | applied | Java `StarlarkThread.checkInterrupt`: the thread's interrupt status checked at every call, `for` and comprehension iteration, function body and file top level (one atomic load); a set status ends the evaluation as an interrupt (`Evaluation cancelled`) and is cleared; the status read through the embedder's `register_java_thread_interrupt` |
 | 0096 | applied | Java's argument processing of a call where the builtin itself decides otherwise: a host callable names its Java `ArgumentProcessor` (`StarlarkValue::java_argument_processor`: a `selfCall` builtin's parameters, a delegate such as a provider's `init`, or `RawArgumentProcessor`'s refusal of positionals), used by 0089's check and on its call's failure; a documented builtin's own error is replaced by Java's first argument error from its annotations; an explicit `None` that Java's annotation does not allow is rejected before the call |
 | 0097 | applied | `FrozenHeapRef::downgrade` and `WeakFrozenHeapRef` (`upgrade`, `is_alive`): a weak reference to a frozen heap, for an embedder memo that must not keep its values alive (Java's identity that lives as long as the set) |
+| 0098 | applied | Java's dynamic type checks under `--experimental_starlark_type_checking`: each default value of a `def` with a static type when it runs, each argument the call binds, the return value (`eval::JavaFunctionType`/`JavaFunctionTypes` from the embedder, `Evaluator::set_java_function_types`) |
+| 0099 | applied | `repr`/`str` of a range as Java's `RangeList.repr`: `range(0, 3)` for `range(3)` (two arguments when the step is 1, else three) |
 
 Conformance (Bazel ScriptTest, `starlark_conformance run`; strict = Java ScriptTest semantics,
 resilient = aborted chunks re-run statement by statement):
@@ -1993,3 +1995,57 @@ of Bazel's Starlark environments, so no BUILD or `.bzl` file can call it.
 - Embedder: an `upgrade`d reference that is dropped last frees the heap where it is dropped; a
   memo must not hold its own lock across that drop if the heap's values can reach the memo.
 - Test: `patch_0097_weak_frozen_heap_ref`.
+
+## 0098 — Java's dynamic type checks
+
+- Gap: with `--experimental_starlark_type_checking`, Java checks the values of a `def` that has a
+  static type (`Resolver.Function.getFunctionType`, a `CallableType`) at run time: each default
+  value right after it is evaluated (net/starlark/java/eval/Eval.java:186-197
+  `Eval.newFunction`: "F(): parameter 'P' has default value of type 'T', declares 'D'"); each
+  argument the call bound, after the positional count and the unexpected names and before the
+  missing arguments (StarlarkFunction.java:540-560 `ArgumentProcessor.call`: "in call to F(),
+  parameter 'P' got value of type 'T', want 'D'"; a parameter left to its default is not checked
+  again; `*args`/`**kwargs` are not checked); the return value after the body (:580-586: "F():
+  returns value of type 'T', declares 'D'"). starlark-rust had none of them (its own type checks
+  do not run under `DialectTypes::ParseOnly`). The oracle: `~/.cache/blaze/work/sweep-2/
+  types-oracle-2.txt` (//a return, //c default, //d and //e arguments).
+- Fix:
+  - `eval/runtime/java_type_check.rs` (new): `JavaFunctionType` (`parameter_count`,
+    `check_parameter`, `check_return`: `None`, or Java's `TypeChecker.type(value)` and the
+    declared type as their `toString`), `JavaFunctionTypes` (a function's type by the offset of
+    its declaration: a `def`'s name, a `lambda`'s keyword, patch 0024's `declaration_span`), the
+    flag read through patch 0094's `register_java_semantics_flag` (`values/unpack.rs`
+    `java_semantics_flag`, key `-experimental_starlark_type_checking`) at each check, as Java
+    reads the thread's semantics; Java's three messages. Exported from `starlark::eval`.
+  - `Evaluator::set_java_function_types`: the types of the files compiled from now on;
+    `Compiler::function_body` stores a function's type in its `DefInfo`
+    (`java_function_type`, not paged); such a function is not inlined.
+  - Defaults: bytecode `JavaCheckDefault` after each default of a typed function (its slot, the
+    `DefInfo`, the Java position among the parameters that are not `*args`/`**kwargs`, the
+    name); its error stands where the running frame stands (patch 0074's
+    `running_frame_location`: Java throws without a location, so the frame's `fr.loc`: its last
+    call's `(`, else its function's location; the top level's is the file's start).
+  - Arguments: `DefGen::invoke_impl` checks after binding (also when binding failed: the type
+    error comes before Java's missing-argument error); the explicitly bound values are Java's
+    argument processing replayed (`ParametersSpec::java_def_bound_values`, patch 0052's
+    `JavaArgs`: positional arguments and `*x` values to the ordinary parameters, named
+    arguments and `**x` entries by name); `None`, so no check, when Java fails before the check
+    (`JavaArgs::call_before_defaults`, the first part of patch 0052's `call` moved out). The
+    error stands at the callee's declaration (patch 0028).
+  - Return value: `DefGen::invoke_raw` after the body; the error stands where the callee's frame
+    stands (`running_frame_location`).
+- Embedder: blaze_starlark gives the evaluator the types of a type-checked file
+  (`TypeAnnotations.function_types`) and implements `JavaFunctionType` with
+  `type_checker::is_value_subtype_of` / `type_of`.
+- Tests: `patch_0098_dynamic_type_checks`, `patch_0098_no_checks_without_the_flag`.
+
+## 0099 — repr of a range
+
+- Gap: `repr(range(3))` and `str(range(3))` were `range(3)` (also `"%s" %`, `"%r" %`, inside a
+  list), `repr(range(0))` `range(0)`; Java prints `range(0, 3)` and `range(0, 0)`
+  (net/starlark/java/eval/RangeList.java:207 `repr`: `range(%d, %d)` when `step == 1`, else
+  `range(%d, %d, %d)`). Found by the server thread (an error text "but got range(0, 3)
+  (range)"); probe ~/.cache/blaze/work/debugger-fix/range-repr/run.sh, oracle against
+  blaze-084c8c4, 2026-12-12.
+- Fix: `types/range/range_type.rs` `Display for Range` drops the one-argument form.
+- Test: `patch_0099_range_repr` (the probe's nine forms, from the oracle).
