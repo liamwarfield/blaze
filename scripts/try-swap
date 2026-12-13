@@ -17,6 +17,34 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 [[ ${#crates[@]} -gt 0 && ${#pairs[@]} -gt 0 ]] || { sed -n '2,7p' "$0"; exit 2; }
+# One tree-wide lock around every step, taken before the Cargo slot (always in that order, so
+# no step holds a slot while it waits for the tree). A step is wide when its targets lie in
+# more than one crate, outside `crates/`, or in a crate under most of the tree; a wide step
+# takes the lock exclusively, so it never judges another step's half-state and no other step
+# swaps under it. A step inside one other crate takes it shared: such steps may overlap each
+# other, but not a wide step. (2026-12-13: three steps judged each other's half-state at
+# 06:22, and an own-crate swap went in under a workspace-wide step at 08:20.)
+take_tree_lock() {
+  local lockdir="$HOME/.cache/blaze/locks"; mkdir -p "$lockdir"
+  local wide=0 t c first=""
+  for pair in "${pairs[@]}"; do
+    t="$(realpath -m --relative-to="$root" -- "${pair#*=}")"
+    case "$t" in
+      crates/blaze_util/*|crates/blaze_vfs/*|crates/blaze_starlark/*|crates/blaze_collect/*|crates/blaze_protos/*) wide=1 ;;
+      crates/*/*) c="${t#crates/}"; c="${c%%/*}"; [[ -n "$first" ]] || first="$c"; [[ "$c" == "$first" ]] || wide=1 ;;
+      *) wide=1 ;;
+    esac
+  done
+  local mode=-s name=shared
+  if [[ $wide -eq 1 ]]; then mode=-x; name=exclusive; fi
+  exec 5>"$lockdir/tree-step"
+  if ! flock -n "$mode" 5; then
+    echo "$(basename -- "$0"): waiting for the tree lock ($name)" >&2
+    flock "$mode" 5
+  fi
+  export BLAZE_TREE_LOCK_HELD=1
+}
+[[ "${BLAZE_TREE_LOCK_HELD:-}" == 1 ]] || take_tree_lock
 # Take a Cargo slot (as scripts/cargo-capped does: the first free one, else block on slot 1)
 # before changing the tree and hold it until this script exits, so that the tree differs from
 # its checked state only while the check runs, never while it queues. Blocking in `flock`
