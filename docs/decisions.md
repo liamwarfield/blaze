@@ -2812,3 +2812,85 @@ Each entry: date, decision, why, who decided.
   with a known S1; the tree with the repair is better than `main`, and the re-checks need
   a commit to bind to. The suite on `aad6e198` is run only if the suite on checkpoint 57
   shows losses that must be attributed. Root.
+- 2026-12-12, 18:38. **Checkpoint 57** is `8e398a20` (the tree of 18:14) with `27a89211` (its
+  protected paths: three review responses, the patch list, two tools of the remote thread),
+  checked and built in a clean worktree, pushed. Binary `root-runs/blaze-27a8921` (debug,
+  sha256 `95c676f1…`), reuse-check ok. Not yet measured: no suite and no guard has run on it
+  (see the stall below). The guard on `aad6e198` was **stopped by root at 18:27** in
+  workerd's build (one-process mode, 65 minutes in, 7.2 GB peak): brotli and re2 were
+  recorded (rc 0), workerd and the whole daemon half were not, and no scoreboard exists for
+  it. Reason: one workerd build instead of two, and the suite cannot start while a guard
+  runs. Root.
+- 2026-12-12, 18:38. **Found: oracle records run outside the agents' slice.**
+  `scripts/oracle/record` re-executes itself with `systemd-run --user --scope` and no slice;
+  `scripts/cpu-cap`'s drop-in reaches `run-*.service` only, so the scope lands in
+  `app.slice` (seen on the guard's workerd run, `run-p699413-….scope`). The memory limit of
+  the record holds (its own 12 G); the quota that keeps two cores free does not count it.
+  This has been so for every record since the cap exists. Root tried a second drop-in for
+  `run-*.scope` in `scripts/cpu-cap` at 18:29 (it routes the scope as wanted) and took it
+  out again at 18:32 together with the edit, because of the stall below; whether it had a
+  part in it is not shown. Open; until it is closed root's guards pass `--no-scope` to the
+  record tool and carry the memory limit on their own unit, which is in the slice.
+- 2026-12-12, 18:38. **Stall of the systemd user manager since about 18:29, not ended.**
+  New units do not start (`start waiting`): every `scripts/cargo-capped`, every record, the
+  suite and the guard. Cause as measured on the user bus: `uresourced` (the desktop's
+  resource daemon, PID 5221) calls `SetUnitProperties` on `t3code.service` about 1,270
+  times a second (CPUWeight and IOWeight 100, each call succeeding); the manager answers at
+  100 % CPU and its job queue is never served. What set it off is not known; root's two
+  `daemon-reload`s (18:29:05, 18:32:37) and the test scope are close in time and cannot be
+  excluded. Root's `kill -TERM` of that daemon was refused by the permission classifier and
+  root does not go around it; **the user is asked** to stop it (`systemctl --user kill
+  uresourced.service`). All nine threads are told: no bare `cargo`, no other way round,
+  work that needs no Cargo continues, steps that need a check wait staged. Root.
+- 2026-12-12, 18:38. Reports since 18:14, none re-checked, numbers from the owners' focused
+  runs on the working tree. Sweep thread: one-process exit now goes through
+  `BlazeRuntime::exit` (`BlazeRuntime.java:922`), every hook once, Java's batch order; the
+  interrupt probe agrees with the oracle but does not show the new kill step at work (both
+  sides cancel the action first): a probe with a child that ignores the cancel is owed.
+  `json.encode`: `Json.Encodable` as a hook, a field's own error reported as Java's
+  "in <type> field .<f>: …", Java's dispatch order (iterable before structure); the `File`
+  value's implementation goes to the patch owner. Its read of the limiter: three findings,
+  given to the analysis thread; ruled by root: the two Java tests that fit `DropDecider`
+  are ported, the third (the full-GC branch) is not applicable, and the java.log line stays
+  Blaze's own text because Java's says "minor GC" and the trigger is not one.
+  `EXTRACT_SUFFIX_MATCH` is on the ported matcher; the server and query threads move their
+  two callers, then the translation and the fancy-regex dependency go. Analysis thread:
+  the BEP `actionData` order was its fault and is fixed (Java lists the counts in the
+  order of a `ConcurrentHashMap`, `SkyframeBuildView.java:211`; Blaze listed them in
+  insertion order; a simulator over 5,000 registration orders agrees with the oracle;
+  the order of two concurrent first insertions into one bin is not modelled and says so);
+  `OutputGroupInfo` carries the structure marker; the `ctx.fragments` error text is the
+  oracle's; 50 passed, 0 failed, 10 ignored in its focused run. Its proposal for
+  `getArtifactsToBuild` (`BuildView.createResult` :624-750): ruled, part A now in its own
+  crate, part B as its scoped edit in `blaze_runtime` after an oracle check with
+  `--experimental_action_listener`. The 613/614 graph node: `ArtifactNestedSetKey`
+  (`blaze_sky_exec/src/keys.rs:153-165`) compares contents where Java compares the
+  children array's identity (`ArtifactNestedSetKey.java:195-205`); assigned to the
+  execution thread. Configuration thread: 32 attribute-mapper tests that load `@rules_cc`
+  pass on `BuildViewTestCase`; its first attempt at the file broke `blaze_sky_top`'s test
+  target for the length of one check (it had the rollback); scope granted for Java's
+  `addBzlToplevel` (a `bzl_toplevels` field on `RuleClassProviders`, two lines in the
+  executor, a test builtin file) for the 8 `NativeExistingRules` rows. Query thread: **F-5
+  fixed** with three order-sensitive interner tests; 41 formerly ignored tests run
+  (cquery semantics 101 passed, 0 failed, 13 ignored); ignored now `blaze_query_testing`
+  19 (51 on 12-04), `blaze_cquery` 7 (11), `blaze_query` 7, `blaze_rules` 23 (26); its
+  blocked groups are routed (native test transitions and one resolver entry to the
+  analysis thread, five include-scanning tests into a file of its own under
+  `blaze_sky_top/src/tests`). Server thread: `blaze_packages` 528 passed, 0 failed, 95
+  ignored (9 ruled not applicable); `RuleClassTest` on a test-only port of `newRuleClass`;
+  `BuildViewTest` 55 passed, 3 ignored (reported earlier, not recorded then). Remote
+  thread: its fenced file at 121 passed, 0 failed, 33 ignored (129 placeholders at the
+  resume, 29 now); a new S1 in `blaze_actions` (`DirectoryExpander.expand` accepts any
+  value where Java's parameter is a `FileApi`, `starlarkbuildapi/DirectoryExpander.java:47`),
+  given to the patch owner; `blaze_exec`'s two remote sites are dead code by its reading
+  (`executor_setup.rs:372`, `:445`), given to the patch owner to check and close. Root.
+- 2026-12-12, 18:38. **For the user: the licences of the JDK sources that were read.** The
+  sweep thread's table (its report of today): 28 files under GPL-2.0 with the Classpath
+  exception (`java.util.regex` and the classes it needs; the platform classes for cgroups),
+  21 files under GPL-2.0 only (HotSpot's cgroup code, the JDK's regex tests and test
+  inputs, the cgroup tests), one Unicode file. Ported by hand from them: the regex engine
+  under `blaze_util/src/java_regex/` (from Classpath-exception sources), its tests (from
+  GPL-2.0-only test files), `blaze_optdefs/src/common/container.rs` and its tests (from
+  GPL-2.0-only HotSpot sources). No fetched file is in the repository; the test inputs
+  are read from `~/.cache` at run time. `LICENSE` and `NOTICE` are untouched and name
+  none of this. What follows for the repository's licence is the user's to rule. Root.
