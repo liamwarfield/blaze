@@ -40,9 +40,6 @@ use crate::stream_open::{
 /// A path string that is not internal (a char above U+00FF: "not well-formed but must be
 /// tolerated") gets `?` for each UTF-16 unit above 0xFF, as the native layer writes it.
 // Java: (native) src/main/native/latin1_jni_path.cc GetStringLatin1Chars
-// PORT: skipped, NativePosixFiles.logBadPath: the Java side reports such a path once (a non-fatal
-// bug report).
-// PORT: skipped, NativePosixFiles.mkfifo: only the Java tests call it.
 // PORT: skipped, NativePosixFiles.NativePosixFiles: the private constructor of a static utility class.
 pub(crate) fn os(path: &str) -> std::borrow::Cow<'_, std::ffi::OsStr> {
     use std::borrow::Cow;
@@ -60,6 +57,28 @@ pub(crate) fn os(path: &str) -> std::borrow::Cow<'_, std::ffi::OsStr> {
         }
     }
     Cow::Owned(OsString::from_vec(bytes))
+}
+
+/// `JStringLatin1Holder` of a `NativePosixFiles` call: the platform string of `path` (see
+/// [`os`]), after reporting a path string without a Latin-1 coder (a char above U+00FF). Each
+/// path string a native function converts is checked, as each `JStringLatin1Holder` is; the
+/// paths that reach the system through `java.io` or `java.nio` (stream opens, `getIoFile`,
+/// `getNioPath`) are not.
+// Java: (native) src/main/native/latin1_jni_path.cc:78 GetStringLatin1Chars
+pub(crate) fn jni_path(path: &str) -> std::borrow::Cow<'_, std::ffi::OsStr> {
+    if !path.is_ascii() && path.chars().any(|c| (c as u32) > 0xff) {
+        // Java: (native) src/main/native/latin1_jni_path.cc:114 LogBadPath
+        log_bad_path(path);
+    }
+    os(path)
+}
+
+/// Logs a path string that does not have a Latin-1 coder. Called from JNI.
+// Java: com/google/devtools/build/lib/unix/NativePosixFiles.java:248 NativePosixFiles.logBadPath
+fn log_bad_path(path: &str) {
+    blaze_util::bug_report::send_non_fatal_bug_report(&format!(
+        "java.lang.IllegalStateException: Path string does not have a Latin-1 coder: {path}"
+    ));
 }
 
 /// The internal string of a platform string (a directory entry, a symlink target).
@@ -103,6 +122,9 @@ pub(crate) mod jni_line {
     pub const RENAME: u32 = 638;
     // Java: (native) src/main/native/unix_jni.cc:660 Java_com_google_devtools_build_lib_unix_NativePosixFiles_remove
     pub const REMOVE: u32 = 660;
+    // Java: (native) src/main/native/unix_jni.cc:684 Java_com_google_devtools_build_lib_unix_NativePosixFiles_mkfifo
+    #[cfg(any(test, feature = "testing"))]
+    pub const MKFIFO: u32 = 684;
     // Java: (native) src/main/native/unix_jni.cc:1041 getxattr_common
     pub const GETXATTR_COMMON: u32 = 1041;
 }
@@ -296,8 +318,8 @@ impl SeekableByteChannel for FileChannel {
 // Java: com/google/devtools/build/lib/unix/NativePosixFiles.java:235 NativePosixFiles.lgetxattr
 fn native_getxattr(path: &str, name: &str, follow_symlinks: bool) -> io::Result<Option<Vec<u8>>> {
     let invalid = || io::Error::from_raw_os_error(libc::EINVAL);
-    let c_path = std::ffi::CString::new(os(path).as_bytes()).map_err(|_| invalid())?;
-    let c_name = std::ffi::CString::new(os(name).as_bytes()).map_err(|_| invalid())?;
+    let c_path = std::ffi::CString::new(jni_path(path).as_bytes()).map_err(|_| invalid())?;
+    let c_name = std::ffi::CString::new(jni_path(name).as_bytes()).map_err(|_| invalid())?;
     let mut value = [0u8; 4096];
     loop {
         // SAFETY: both strings are NUL-terminated and `value` is a writable buffer of the given
@@ -329,6 +351,37 @@ fn native_getxattr(path: &str, name: &str, follow_symlinks: bool) -> io::Result<
             // portable_getxattr: attr_not_found = (errno == ENODATA)
             Some(libc::ENODATA) => return Ok(None),
             _ => return Err(e),
+        }
+    }
+}
+
+/// `NativePosixFiles.mkfifo`: creates the FIFO special file `path` with `mode` (less the umask),
+/// retrying on EINTR. Only the tests call it (`@VisibleForTesting`), so it exists with the
+/// `testing` feature.
+///
+/// The native side copies the path into a NUL-terminated buffer (`JStringLatin1Holder`), so the
+/// system call and the error message see the path up to its first NUL.
+// Java: com/google/devtools/build/lib/unix/NativePosixFiles.java:206 NativePosixFiles.mkfifo
+// Java: (native) src/main/native/unix_jni.cc:673 Java_com_google_devtools_build_lib_unix_NativePosixFiles_mkfifo
+#[cfg(any(test, feature = "testing"))]
+pub fn mkfifo(path: &str, mode: i32) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let os_path = jni_path(path);
+    let bytes = os_path.as_bytes();
+    let bytes = &bytes[..bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len())];
+    let path_chars: String = bytes.iter().map(|&b| b as char).collect();
+    let c_path = std::ffi::CString::new(bytes).expect("the path was cut at its first NUL");
+    loop {
+        // SAFETY: `c_path` is a NUL-terminated string.
+        if unsafe { libc::mkfifo(c_path.as_ptr(), mode as libc::mode_t) } == 0 {
+            return Ok(());
+        }
+        let e = io::Error::last_os_error();
+        match e.raw_os_error() {
+            // RESTARTABLE
+            Some(libc::EINTR) => continue,
+            // POST_EXCEPTION_FROM_ERRNO(env, errno, path_chars)
+            _ => return Err(native_error(jni_line::MKFIFO, &path_chars, e)),
         }
     }
 }
@@ -469,7 +522,7 @@ impl FileSystem for UnixFileSystem {
     fn create_directory(&self, path: &PathFragment) -> io::Result<bool> {
         match fs::DirBuilder::new()
             .mode(0o777)
-            .create(os(path.get_path_string()))
+            .create(jni_path(path.get_path_string()))
         {
             Ok(()) => return Ok(true), // successfully created
             Err(e) if e.raw_os_error() == Some(EEXIST) => {}
@@ -519,7 +572,7 @@ impl FileSystem for UnixFileSystem {
     fn delete(&self, path: &PathFragment) -> io::Result<bool> {
         // remove(3): unlink, or rmdir for directories.
         let name = path.get_path_string();
-        let result = match fs::remove_file(os(name)) {
+        let result = match fs::remove_file(jni_path(name)) {
             Err(e) if e.raw_os_error() == Some(EISDIR) => fs::remove_dir(os(name)),
             r => r,
         };
@@ -563,7 +616,7 @@ impl FileSystem for UnixFileSystem {
         // needed, not ownership).
         // Java: (native) src/main/native/unix_jni.cc Java_com_google_devtools_build_lib_unix_NativePosixFiles_utimensat
         let name = path.get_path_string();
-        let c_name = std::ffi::CString::new(os(name).as_bytes()).map_err(|_| {
+        let c_name = std::ffi::CString::new(jni_path(name).as_bytes()).map_err(|_| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!("{name} (Invalid argument)"),
@@ -611,9 +664,9 @@ impl FileSystem for UnixFileSystem {
         let name = path.get_path_string();
         let start_time = Profiler::nano_time_maybe();
         let m = if follow_symlinks {
-            fs::metadata(os(name))
+            fs::metadata(jni_path(name))
         } else {
-            fs::symlink_metadata(os(name))
+            fs::symlink_metadata(jni_path(name))
         };
         // finally: profiler.logSimpleTask(startTime, ProfilerTask.VFS_STAT, name)
         Profiler::instance().log_simple_task(start_time, ProfilerTask::VFS_STAT, name);
@@ -651,8 +704,8 @@ impl FileSystem for UnixFileSystem {
         target_fragment: &PathFragment,
     ) -> io::Result<()> {
         std::os::unix::fs::symlink(
-            os(target_fragment.get_safe_path_string()),
-            os(link_path.get_path_string()),
+            jni_path(target_fragment.get_safe_path_string()),
+            jni_path(link_path.get_path_string()),
         )
         .map_err(|e| native_error(jni_line::LINK_COMMON, link_path.get_path_string(), e))
     }
@@ -661,7 +714,7 @@ impl FileSystem for UnixFileSystem {
     // Java: com/google/devtools/build/lib/unix/NativePosixFiles.java:42 NativePosixFiles.readlink
     fn read_symbolic_link(&self, path: &PathFragment) -> io::Result<PathFragment> {
         let name = path.get_path_string();
-        match fs::read_link(os(name)) {
+        match fs::read_link(jni_path(name)) {
             Ok(target) => Ok(PathFragment::create(&from_os(target.as_os_str()))),
             Err(e) if e.raw_os_error() == Some(EINVAL) => {
                 Err(NotASymlinkException::new_error(path))
@@ -681,7 +734,7 @@ impl FileSystem for UnixFileSystem {
         let start_time = Profiler::nano_time_maybe();
         let result = (|| {
             let mut result = Vec::new();
-            for entry in fs::read_dir(os(name))
+            for entry in fs::read_dir(jni_path(name))
                 .map_err(|e| native_error(jni_line::READDIR_OPENDIR, name, e))?
             {
                 let entry = entry.map_err(|e| native_error(jni_line::READDIR_READDIR, name, e))?;
@@ -738,7 +791,7 @@ impl FileSystem for UnixFileSystem {
     // Java: com/google/devtools/build/lib/unix/NativePosixFiles.java:52 NativePosixFiles.chmod
     fn chmod(&self, path: &PathFragment, mode: u32) -> io::Result<()> {
         let name = path.get_path_string();
-        fs::set_permissions(os(name), fs::Permissions::from_mode(mode))
+        fs::set_permissions(jni_path(name), fs::Permissions::from_mode(mode))
             .map_err(|e| native_error(jni_line::CHMOD, name, e))
     }
 
@@ -856,8 +909,8 @@ impl FileSystem for UnixFileSystem {
     // Java: com/google/devtools/build/lib/unix/NativePosixFiles.java:187 NativePosixFiles.rename
     fn rename_to(&self, source_path: &PathFragment, target_path: &PathFragment) -> io::Result<()> {
         fs::rename(
-            os(source_path.get_path_string()),
-            os(target_path.get_path_string()),
+            jni_path(source_path.get_path_string()),
+            jni_path(target_path.get_path_string()),
         )
         .map_err(|e| {
             native_error(
@@ -881,8 +934,8 @@ impl FileSystem for UnixFileSystem {
     ) -> io::Result<()> {
         // link_common in unix_jni.cc reports the new path.
         fs::hard_link(
-            os(original_path.get_path_string()),
-            os(link_path.get_path_string()),
+            jni_path(original_path.get_path_string()),
+            jni_path(link_path.get_path_string()),
         )
         .map_err(|e| native_error(jni_line::LINK_COMMON, link_path.get_path_string(), e))
     }
@@ -899,8 +952,8 @@ impl UnixFileSystem {
     ) -> io::Result<Vec<Dirent>> {
         let name = path.get_path_string();
         let mut result = Vec::new();
-        for entry in
-            fs::read_dir(os(name)).map_err(|e| native_error(jni_line::READDIR_OPENDIR, name, e))?
+        for entry in fs::read_dir(jni_path(name))
+            .map_err(|e| native_error(jni_line::READDIR_OPENDIR, name, e))?
         {
             let entry = entry.map_err(|e| native_error(jni_line::READDIR_READDIR, name, e))?;
             // PORT: Java takes the type from the entry's d_type; std looks a DT_UNKNOWN entry up
@@ -948,9 +1001,9 @@ impl UnixFileSystem {
     ) -> io::Result<Option<FileStatus>> {
         let name = path.get_path_string();
         let m = if follow_symlinks {
-            fs::metadata(os(name))
+            fs::metadata(jni_path(name))
         } else {
-            fs::symlink_metadata(os(name))
+            fs::symlink_metadata(jni_path(name))
         };
         match m {
             Ok(m) => Ok(Some(FileStatus::from_metadata(&m))),

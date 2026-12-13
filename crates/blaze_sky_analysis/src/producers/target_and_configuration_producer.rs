@@ -514,6 +514,9 @@ pub fn apply_rule_transition(
     );
     let rule_transition: ConfigurationTransition = create_rule_transition_with_trimming(
         rule.get_rule_class_object().get_transition_factory(),
+        services
+            .rule_class_provider
+            .get_trimming_transition_factory(),
         &transition_data,
     );
     let configuration_key_after = match apply_and_take_patch(

@@ -1,6 +1,6 @@
 //! Port of `UnixFileSystemTest`: the tests `UnixFileSystemTest` inherits from `FileSystemTest` and
 //! `SymlinkAwareFileSystemTest` (src/test/java/com/google/devtools/build/lib/vfs), run by the
-//! shared suites in `fs_suite`.
+//! shared suites in `fs_suite`, and its own tests (`unix_file_system_test`).
 
 mod fs_suite;
 
@@ -242,4 +242,197 @@ mod symlink_aware_file_system_test {
         test_creating_file_in_linked_directory,
         test_utf8_symlink,
     );
+}
+
+/// `UnixFileSystemTest`'s own tests, on the fixture of `FileSystemTest`.
+mod unix_file_system_test {
+    use std::io::{Read, Write};
+    use std::sync::{Arc, Barrier, mpsc};
+
+    use blaze_util::thread_interrupt::{ThreadInterrupt, is_current_interrupted};
+    use blaze_vfs::unix_file_system::mkfifo;
+    use blaze_vfs::{Dirent, DirentType, Symlinks};
+
+    use super::Factory;
+    use crate::fs_suite::{
+        self, assert_contains_exactly, assert_file_access_exception, assert_io_error,
+        create_empty_file, read_content_as_latin1, write_content_as_latin1,
+    };
+
+    /// `assertThat(dirents).containsExactly(expected...)`: in any order.
+    fn assert_dirents_exactly(actual: Vec<Dirent>, expected: &[Dirent]) {
+        assert_eq!(actual.len(), expected.len(), "{actual:?}");
+        for e in expected {
+            assert!(actual.contains(e), "{actual:?} lacks {e:?}");
+        }
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/unix/UnixFileSystemTest.java:55 UnixFileSystemTest.testPermissions
+    #[test]
+    fn test_permissions() {
+        fs_suite::run::<Factory>("test_permissions", |t| {
+            let file = t.absolutize("file");
+            create_empty_file(&file).unwrap();
+            for bits in 0..=0o777u32 {
+                let msg = format!("for permissions 0{bits:o}");
+                file.chmod(bits).unwrap();
+                assert_eq!(file.stat().unwrap().get_permissions(), bits, "{msg}");
+                assert_eq!(file.is_readable().unwrap(), (bits & 0o400) != 0, "{msg}");
+                assert_eq!(file.is_writable().unwrap(), (bits & 0o200) != 0, "{msg}");
+                assert_eq!(file.is_executable().unwrap(), (bits & 0o100) != 0, "{msg}");
+            }
+        });
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/unix/UnixFileSystemTest.java:69 UnixFileSystemTest.testPermissionsError
+    #[test]
+    fn test_permissions_error() {
+        fs_suite::run::<Factory>("test_permissions_error", |t| {
+            let file = t.absolutize("/");
+            assert_io_error(file.chmod(0o777));
+        });
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/unix/UnixFileSystemTest.java:75 UnixFileSystemTest.testCircularSymlinkFound
+    #[test]
+    fn test_circular_symlink_found() {
+        fs_suite::run::<Factory>("test_circular_symlink_found", |t| {
+            let link_a = t.absolutize("link-a");
+            let link_b = t.absolutize("link-b");
+            link_a.create_symbolic_link(&link_b).unwrap();
+            link_b.create_symbolic_link(&link_a).unwrap();
+            assert!(!link_a.exists_with(Symlinks::Follow));
+            assert_io_error(link_a.stat_if_found(Symlinks::Follow));
+        });
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/unix/UnixFileSystemTest.java:85 UnixFileSystemTest.testIsSpecialFile
+    #[test]
+    fn test_is_special_file() {
+        fs_suite::run::<Factory>("test_is_special_file", |t| {
+            let regular = t.absolutize("regular");
+            let fifo = t.absolutize("fifo");
+            create_empty_file(&regular).unwrap();
+            mkfifo(fifo.get_path_string(), 0o777).unwrap();
+
+            assert!(regular.is_file());
+            assert!(!regular.is_special_file());
+            assert!(regular.stat().unwrap().is_file());
+            assert!(!regular.stat().unwrap().is_special_file());
+            assert!(fifo.is_file());
+            assert!(fifo.is_special_file());
+            assert!(fifo.stat().unwrap().is_file());
+            assert!(fifo.stat().unwrap().is_special_file());
+        });
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/unix/UnixFileSystemTest.java:102 UnixFileSystemTest.testReaddirSpecialFile
+    #[test]
+    fn test_readdir_special_file() {
+        fs_suite::run::<Factory>("test_readdir_special_file", |t| {
+            let dir = t.absolutize("dir");
+            let symlink = dir.get_child("symlink");
+            let fifo = dir.get_child("fifo");
+            dir.create_directory_and_parents().unwrap();
+            t.create_symbolic_link_to_fragment(&symlink, fifo.as_fragment())
+                .unwrap();
+            mkfifo(fifo.get_path_string(), 0o777).unwrap();
+
+            assert_contains_exactly(dir.get_directory_entries().unwrap(), &[&symlink, &fifo]);
+
+            assert_dirents_exactly(
+                dir.readdir(Symlinks::Nofollow).unwrap(),
+                &[
+                    Dirent::new("symlink", DirentType::Symlink),
+                    Dirent::new("fifo", DirentType::Unknown),
+                ],
+            );
+
+            assert_dirents_exactly(
+                dir.readdir(Symlinks::Follow).unwrap(),
+                &[
+                    Dirent::new("symlink", DirentType::Unknown),
+                    Dirent::new("fifo", DirentType::Unknown),
+                ],
+            );
+        });
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/unix/UnixFileSystemTest.java:122 UnixFileSystemTest.testReaddirPermissionError
+    #[test]
+    fn test_readdir_permission_error() {
+        fs_suite::run::<Factory>("test_readdir_permission_error", |t| {
+            let dir = t.absolutize("dir");
+            dir.create_directory_and_parents().unwrap();
+            dir.chmod(0o333).unwrap(); // unreadable
+
+            assert_file_access_exception(dir.get_directory_entries());
+            assert_file_access_exception(dir.readdir(Symlinks::Nofollow));
+        });
+    }
+
+    /// Java guards a JDK 25 change: `FileInputStream.transferTo(FileOutputStream)` closes the
+    /// streams' channels when the thread's interrupt bit is set. Blaze's interrupt bit is
+    /// `blaze_util::thread_interrupt`; the test checks the same things: the copy succeeds with the
+    /// bit set, the bit stays set, and both streams are still open afterwards (`getChannel().isOpen()`:
+    /// the input still reads, at its end, and the output still flushes).
+    // Java: src/test/java/com/google/devtools/build/lib/unix/UnixFileSystemTest.java:132 UnixFileSystemTest.testTransferToWorksWhenCallingThreadHasInterruptBitSet
+    #[test]
+    fn test_transfer_to_works_when_calling_thread_has_interrupt_bit_set() {
+        fs_suite::run::<Factory>(
+            "test_transfer_to_works_when_calling_thread_has_interrupt_bit_set",
+            |t| {
+                let src = t.absolutize("src");
+                let dst = t.absolutize("dst");
+
+                // FileSystemUtils.writeContent(src, UTF_8, "hello world"): ASCII, so Latin-1 too.
+                write_content_as_latin1(&src, "hello world").unwrap();
+
+                let ready = Arc::new(Barrier::new(2));
+                let (handle_sender, handle_receiver) = mpsc::channel();
+                let thread = {
+                    let (src, dst, ready) = (src.clone(), dst.clone(), Arc::clone(&ready));
+                    std::thread::spawn(move || {
+                        handle_sender.send(ThreadInterrupt::current()).unwrap();
+                        let mut input = src.get_input_stream().unwrap();
+                        let mut out = dst.get_output_stream().unwrap();
+                        // Uninterruptibles.awaitUninterruptibly(ready)
+                        ready.wait();
+                        assert!(is_current_interrupted());
+                        std::io::copy(&mut input, &mut out).unwrap();
+                        assert!(is_current_interrupted());
+                        assert_eq!(input.read(&mut [0u8; 1]).unwrap(), 0);
+                        out.flush().unwrap();
+                    })
+                };
+
+                // thread.start(); thread.interrupt(); ready.countDown(); thread.join()
+                handle_receiver.recv().unwrap().interrupt();
+                ready.wait();
+                if let Err(caught_exception) = thread.join() {
+                    std::panic::resume_unwind(caught_exception);
+                }
+                assert!(dst.exists());
+                assert_eq!(read_content_as_latin1(&dst).unwrap(), "hello world");
+            },
+        );
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/unix/UnixFileSystemTest.java:169 UnixFileSystemTest.testInputStreamIsFileInputStream
+    #[test]
+    #[ignore = "not applicable (root's ruling 2026-12-13, row in docs/not-ported.md): asserts the JVM class of the stream; `assertThat(in).isInstanceOf(FileInputStream.class)`; Path::get_input_stream returns an opaque Box<dyn Read + Send> with no runtime class, and the Java callers' `instanceof FileInputStream` branches (DiskCacheClient.syncFile, ChunkedBlobUploader, HttpCacheClient) are ported without the class test"]
+    fn test_input_stream_is_file_input_stream() {
+        fs_suite::run::<Factory>("test_input_stream_is_file_input_stream", |t| {
+            let _in = t.x_file.get_input_stream().unwrap();
+        });
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/unix/UnixFileSystemTest.java:176 UnixFileSystemTest.testOutputStreamIsFileOutputStream
+    #[test]
+    #[ignore = "not applicable (root's ruling 2026-12-13, row in docs/not-ported.md): asserts the JVM class of the stream; `assertThat(out).isInstanceOf(FileOutputStream.class)`; Path::get_output_stream returns an opaque Box<dyn Write + Send> with no runtime class, and the Java callers' `instanceof FileOutputStream` branches (DiskCacheClient, LazyFileOutputStream.syncIfPossible) are ported without the class test"]
+    fn test_output_stream_is_file_output_stream() {
+        fs_suite::run::<Factory>("test_output_stream_is_file_output_stream", |t| {
+            let _out = t.x_file.get_output_stream().unwrap();
+        });
+    }
 }

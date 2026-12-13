@@ -382,6 +382,7 @@ version = "0.1.0"
 dependencies = [
  "allocative",
  "anyhow",
+ "blaze_actions",
  "blaze_analysis",
  "blaze_bzlmod_model",
  "blaze_cmdline",
@@ -1318,6 +1319,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "blaze_util",
+ "blaze_vfs",
  "indexmap",
  "libc",
  "parking_lot",

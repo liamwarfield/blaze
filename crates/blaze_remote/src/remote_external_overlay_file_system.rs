@@ -710,7 +710,7 @@ macro_rules! delegate {
 }
 
 impl FileSystem for RemoteExternalOverlayFileSystem {
-    // PORT: skipped, blaze_vfs's FileSystem trait has no such method (the file system type, extended attributes, asynchronous package prefetching; the trait has no one-argument exists: callers pass follow_symlinks): RemoteExternalOverlayFileSystem.getFileSystemType, RemoteExternalOverlayFileSystem.getxattr, RemoteExternalOverlayFileSystem.prefetchPackageAsync, RemoteExternalOverlayFileSystem.exists
+    // PORT: skipped, blaze_vfs's FileSystem trait has no such method (the file system type, asynchronous package prefetching; the trait has no one-argument exists: callers pass follow_symlinks): RemoteExternalOverlayFileSystem.getFileSystemType, RemoteExternalOverlayFileSystem.prefetchPackageAsync, RemoteExternalOverlayFileSystem.exists
     fn get_digest_function(&self) -> DigestHashFunction {
         self.native_fs().get_digest_function()
     }
@@ -924,6 +924,16 @@ impl FileSystem for RemoteExternalOverlayFileSystem {
     // Java: com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystem.java:747 RemoteExternalOverlayFileSystem.getNioPath
     fn get_nio_path(&self, path: &PathFragment) -> Option<std::path::PathBuf> {
         delegate!(self, path, get_nio_path(path))
+    }
+
+    // Java: com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystem.java:757 RemoteExternalOverlayFileSystem.getxattr
+    fn getxattr(
+        &self,
+        path: &PathFragment,
+        name: &str,
+        follow_symlinks: bool,
+    ) -> io::Result<Option<Vec<u8>>> {
+        delegate!(self, path, getxattr(path, name, follow_symlinks))
     }
 
     // Java: com/google/devtools/build/lib/remote/RemoteExternalOverlayFileSystem.java:763 RemoteExternalOverlayFileSystem.resolveOneLink
@@ -1223,6 +1233,26 @@ impl FileSystem for RemoteExternalFileSystem {
     fn get_fast_digest(&self, path: &PathFragment) -> io::Result<Option<Vec<u8>>> {
         inner!(self.get_fast_digest(path))
     }
+    /// Inherited from `InMemoryFileSystem` (through `RemoteInMemoryFileSystem`, which does not
+    /// override it).
+    // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileSystem.java:647 InMemoryFileSystem.getxattr
+    fn getxattr(
+        &self,
+        path: &PathFragment,
+        name: &str,
+        follow_symlinks: bool,
+    ) -> io::Result<Option<Vec<u8>>> {
+        inner!(self.getxattr(path, name, follow_symlinks))
+    }
+    /// Inherited from `InMemoryFileSystem` (through `RemoteInMemoryFileSystem`, which does not
+    /// override it).
+    // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileSystem.java:623 InMemoryFileSystem.createReadWriteByteChannel
+    fn create_read_write_byte_channel(
+        &self,
+        path: &PathFragment,
+    ) -> io::Result<Box<dyn blaze_vfs::file_system::SeekableByteChannel>> {
+        inner!(self.create_read_write_byte_channel(path))
+    }
     /// All regular files in this file system are remote files, whose digest is known in advance
     /// and returned by the base implementation of getFastDigest, which also correctly reports
     /// errors such as EISDIR for paths that don't resolve to regular files. The base
@@ -1374,5 +1404,45 @@ mod tests {
             overlay.get_nio_path(&path),
             Some(std::path::PathBuf::from("/workspace/foo"))
         );
+    }
+
+    /// Not in the Java tests (root, 2026-12-13): `getxattr` of a path outside the external
+    /// directory forwards to the native file system (RemoteExternalOverlayFileSystem.java:758),
+    /// which fails for a missing file, where `FileSystem`'s default would return null.
+    #[test]
+    fn getxattr_forwards_to_native_file_system() {
+        let dir = tempfile::tempdir().unwrap();
+        let native = UnixFileSystem::create(DigestHashFunction::Sha256);
+        let overlay = RemoteExternalOverlayFileSystem::new(
+            PathFragment::create("/output_base/external"),
+            native,
+        );
+        let missing = PathFragment::create(dir.path().join("missing").to_str().unwrap());
+        let e = overlay
+            .getxattr(&missing, "user.checksum.sha256", true)
+            .expect_err("getxattr of a missing file");
+        assert_eq!(e.kind(), io::ErrorKind::NotFound, "{e:?}");
+    }
+
+    /// Not in the Java tests (root, 2026-12-13): the in-memory part of the overlay inherits
+    /// `getxattr` from `InMemoryFileSystem` (InMemoryFileSystem.java:647), which fails with EISDIR
+    /// for a directory.
+    #[test]
+    fn external_file_system_getxattr_of_directory_fails_with_eisdir() {
+        let native = UnixFileSystem::create(DigestHashFunction::Sha256);
+        let overlay = RemoteExternalOverlayFileSystem::new(
+            PathFragment::create("/output_base/external"),
+            native,
+        );
+        let dir = PathFragment::create("/output_base/external/repo/dir");
+        overlay
+            .external_fs
+            .create_directory_and_parents(&dir)
+            .unwrap();
+        let e = overlay
+            .external_fs
+            .getxattr(&dir, "user.checksum.sha256", true)
+            .expect_err("getxattr of a directory");
+        assert!(e.to_string().contains("Is a directory"), "{e:?}");
     }
 }

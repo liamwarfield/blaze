@@ -1,6 +1,8 @@
 //! Port of `SkyFunction.Environment` (`SkyFunctionEnvironment`) and `SkyframeLookupResult`.
 
-use crate::evaluator::{DoneEntry, DoneKind, ERROR_TRANSIENCE_KEY, Node, Requester, Run};
+use crate::evaluator::{
+    DoneEntry, DoneKind, ERROR_TRANSIENCE_KEY, ExistingEntry, Node, Requester, Run,
+};
 use crate::graph_inconsistency_receiver::Inconsistency;
 use crate::node_entry::NodeEntry;
 use crate::value_with_metadata::{StoredReportable, no_events};
@@ -744,6 +746,23 @@ impl<'a> Environment<'a> {
     pub fn set_fetch_informees(&mut self, pre_fetch: Informee<'a>, post_fetch: Informee<'a>) {
         self.pre_fetch = Some(pre_fetch);
         self.post_fetch = Some(post_fetch);
+    }
+
+    /// `evaluator.getExistingEntryAtCurrentlyEvaluatingVersion(key)` from a function that holds
+    /// the evaluator, as ActionExecutionFunction does (ActionExecutionFunction.java:1134): the
+    /// node of `key` read without adding a dependency of the computing node.
+    ///
+    /// PORT: Java's function is given the evaluator by SkyframeExecutor (a
+    /// `Supplier<MemoizingEvaluator>`); a Blaze function is owned by the evaluator and reaches it
+    /// through the environment of its run, which is the evaluator evaluating it.
+    // Java: com/google/devtools/build/skyframe/AbstractInMemoryMemoizingEvaluator.java:288 AbstractInMemoryMemoizingEvaluator.getExistingEntryAtCurrentlyEvaluatingVersion
+    pub fn get_existing_entry_at_currently_evaluating_version(
+        &self,
+        key: &SkyKey,
+    ) -> Option<ExistingEntry> {
+        self.run
+            .ev
+            .get_existing_entry_at_currently_evaluating_version(key)
     }
 
     /// A result over every dep this environment has requested, without requesting any.

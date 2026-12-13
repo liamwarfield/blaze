@@ -3,6 +3,7 @@
 //! PORT: move `ActionEnvironment` to `blaze_actions` when it exists.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use blaze_optdefs::fragment::bazel_rule_class_provider::BazelRuleClassProviderStrictActionEnvOptions;
 use blaze_optdefs::fragment::core_options::CoreOptions;
@@ -15,16 +16,27 @@ use crate::build_options::BuildOptions;
 // Java: com/google/devtools/build/lib/actions/ActionEnvironment.java:48 ActionEnvironment
 /// Environment variables for build or test actions: fixed values and names inherited from the
 /// client environment.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone)]
 pub struct ActionEnvironment {
     fixed_env: BTreeMap<String, String>,
     inherited_env: BTreeSet<String>,
+    /// The action layer's instance of this environment, interned when this one was made.
+    // PORT: Java has one class, whose `split` interns the instance it makes
+    // (ActionEnvironment.java:80 -> :67-72); this port of the configuration's part holds the
+    // action layer's interned instance from the moment it is made, so a configuration's
+    // environment is interned when the configuration value is created and stays interned while
+    // the value lives (review N-5, 2026-12-13). Not part of equality or the hash.
+    actions_environment: Arc<blaze_actions::ActionEnvironment>,
 }
 
 impl ActionEnvironment {
     // Java: com/google/devtools/build/lib/actions/ActionEnvironment.java:50 ActionEnvironment.EMPTY
     pub fn empty() -> Self {
-        ActionEnvironment::default()
+        ActionEnvironment {
+            fixed_env: BTreeMap::new(),
+            inherited_env: BTreeSet::new(),
+            actions_environment: Arc::new(blaze_actions::ActionEnvironment::Empty),
+        }
     }
 
     // Java: com/google/devtools/build/lib/actions/ActionEnvironment.java:80 ActionEnvironment.split
@@ -44,10 +56,27 @@ impl ActionEnvironment {
                 }
             }
         }
+        // Java: com/google/devtools/build/lib/actions/ActionEnvironment.java:90 ActionEnvironment.split
+        let actions_environment = Arc::new(blaze_actions::ActionEnvironment::create(
+            fixed_env
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+            inherited_env.iter().cloned().collect(),
+        ));
         ActionEnvironment {
             fixed_env,
             inherited_env,
+            actions_environment,
         }
+    }
+
+    /// The action layer's instance of this environment (`BuildConfigurationValue
+    /// .getActionEnvironment()` as the object actions fingerprint): the one interned when this
+    /// environment was made.
+    // PORT: no Java counterpart (one class in Java; see the field).
+    pub fn actions_environment(&self) -> &Arc<blaze_actions::ActionEnvironment> {
+        &self.actions_environment
     }
 
     pub fn get_fixed_env(&self) -> &BTreeMap<String, String> {
@@ -56,6 +85,38 @@ impl ActionEnvironment {
 
     pub fn get_inherited_env(&self) -> &BTreeSet<String> {
         &self.inherited_env
+    }
+}
+
+impl Default for ActionEnvironment {
+    fn default() -> Self {
+        ActionEnvironment::empty()
+    }
+}
+
+// Java: com/google/devtools/build/lib/actions/ActionEnvironment.java:199 ActionEnvironment.SimpleActionEnvironment.equals
+impl PartialEq for ActionEnvironment {
+    fn eq(&self, other: &Self) -> bool {
+        self.fixed_env == other.fixed_env && self.inherited_env == other.inherited_env
+    }
+}
+
+impl Eq for ActionEnvironment {}
+
+// Java: com/google/devtools/build/lib/actions/ActionEnvironment.java:210 ActionEnvironment.SimpleActionEnvironment.hashCode
+impl std::hash::Hash for ActionEnvironment {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.fixed_env.hash(state);
+        self.inherited_env.hash(state);
+    }
+}
+
+impl std::fmt::Debug for ActionEnvironment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ActionEnvironment")
+            .field("fixed_env", &self.fixed_env)
+            .field("inherited_env", &self.inherited_env)
+            .finish()
     }
 }
 
@@ -146,4 +207,40 @@ pub fn shell_action_env(options: &BuildOptions) -> ActionEnvironment {
     }
 
     ActionEnvironment::split(&env)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Not a Java test: ActionEnvironment.split interns what it makes (ActionEnvironment.java:90
+    // -> create :72), so while one configuration's environment lives an equal environment made
+    // later is the same instance, and an empty one is EMPTY (:69).
+    #[test]
+    fn split_holds_the_interned_action_layer_environment() {
+        let env: BTreeMap<String, Option<String>> = BTreeMap::from([
+            ("PATH".to_string(), Some("/bin".to_string())),
+            ("HOME".to_string(), None),
+        ]);
+        let first = ActionEnvironment::split(&env);
+        let second = ActionEnvironment::split(&env);
+        match (
+            &**first.actions_environment(),
+            &**second.actions_environment(),
+        ) {
+            (
+                blaze_actions::ActionEnvironment::Simple(a),
+                blaze_actions::ActionEnvironment::Simple(b),
+            ) => assert!(std::sync::Arc::ptr_eq(a, b)),
+            other => panic!("not two simple environments: {other:?}"),
+        }
+        assert_eq!(
+            first.actions_environment().get_inherited_env(),
+            indexmap::IndexSet::from(["HOME".to_string()])
+        );
+        assert_eq!(
+            **ActionEnvironment::split(&BTreeMap::new()).actions_environment(),
+            blaze_actions::ActionEnvironment::Empty
+        );
+    }
 }

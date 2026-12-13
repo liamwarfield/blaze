@@ -1,0 +1,224 @@
+#!/usr/bin/env python3
+"""Fork-join order probes of stage 0a (docs/skyframe-restart.md 2.1), oracle and Blaze.
+
+usage: scripts/skyframe/fork-order-probe help
+       scripts/skyframe/fork-order-probe run [--blaze B] [--oracle O] [--side oracle|blaze|both]
+                                             [--repeat N] [--only CASE[,CASE]] [--keep]
+
+The question: does a Skyframe task enqueued from a worker of the same pool run before the tasks
+queued earlier (own-queue LIFO) or after them (FIFO), per executor shape, at one thread?
+
+The order inside a batch of deps is not the order of the names (Skyframe hashes), so each
+sibling has a child of its own: with own-queue LIFO at one thread a sibling's child runs right
+after the sibling and before the next sibling ("bzl pN" just before "load pN"; "analyze
+//top:leafN" just before "analyze //top:tN"); with FIFO every sibling starts before any child.
+
+The workspace: //rules:defs.bzl defines a rule `r` whose implementation prints
+"analyze <label>" and fails with its attribute `fail_msg` when set; packages p1..p5 each load
+their own pN/pN.bzl (which prints "bzl pN"), print "load pN" and hold `r(name = "t")`; //top
+holds //top:top, an `r` with deps :t1..:t5, each :tN with the dep :leafN; //rules and //top
+print "load rules" and "load top". Error variants add `fail("load-error pN")` to p2 and p4
+(shape 1) or set `fail_msg = "analysis-error leafN"` on //top:leaf2 and //top:leaf4 (shape 2).
+
+Cases (every command gets --loading_phase_threads=1, no --keep_going):
+  fork-order-default/events        build --nobuild //... (shape 1: the target-pattern phase runs
+                                   at --loading_phase_threads, SkyframeExecutor.java:3179-3212;
+                                   read its "bzl"/"load" lines; the "analyze" lines that follow
+                                   are the analysis phase, CPU-heavy size 0, no Skymeld)
+  fork-order-default/first-error   the same with load errors in p2, p4
+  query-default-threads/events     query //... (for the record only: query evaluates patterns at
+                                   SkyframeExecutor.DEFAULT_THREAD_COUNT, not at
+                                   --loading_phase_threads, SkyframeTargetPatternEvaluator.java:89-91)
+  fork-order-analysis/events       build --nobuild //top:top, CPU-heavy pool of 1 thread, no
+                                   Skymeld (shape 2: MultiExecutorQueueVisitor)
+  fork-order-analysis/first-error  the same with analysis errors in //p2:t, //p4:t
+  control-analysis/events          as fork-order-analysis/events with a CPU-heavy pool size of 0
+                                   (AbstractQueueVisitor.create, ForkJoinQuiescingExecutor forks)
+  control-analysis/first-error     the same with analysis errors
+
+Each case starts a fresh server (startup --max_idle_secs=60 --nohome_rc --nosystem_rc) on the
+side's one workspace and output user root under ~/.cache/blaze/work/i3/0a/fork-order/<side>/,
+and shuts it down after the command. It prints, per case and run, the exit code, the order of the
+"load ..." / "analyze ..." DEBUG lines and the ERROR lines naming p2 or p4. Full outputs go to
+~/.cache/blaze/work/i3/0a/fork-order/<side>/<case>.<run>.txt. Directories other than the outputs
+are deleted at the end unless --keep. Run it under
+`flock ~/.cache/blaze/locks/probe-big systemd-run --user --collect --wait -p MemoryMax=12G
+-p MemorySwapMax=0 ...` (probes-1213.md).
+"""
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+HOME = os.path.expanduser("~")
+ROOT = os.path.join(HOME, ".cache/blaze/work/i3/0a/fork-order")
+ORACLE = os.path.join(HOME, ".cache/blaze/oracle/bazel-9.3.2-linux-x86_64")
+BLAZE = os.path.join(HOME, ".cache/blaze/work/root-runs/blaze-7a01607")
+REPO_CACHE = os.path.join(HOME, ".cache/blaze/repo-cache")
+PKGS = ["p1", "p2", "p3", "p4", "p5"]
+
+DEFS = '''def _impl(ctx):
+    print("analyze " + str(ctx.label))
+    if ctx.attr.fail_msg:
+        fail(ctx.attr.fail_msg)
+    return []
+
+r = rule(_impl, attrs = {"deps": attr.label_list(), "fail_msg": attr.string()})
+'''
+
+COMMON = ["--loading_phase_threads=1", "--color=no", "--curses=no",
+          "--repository_cache=" + REPO_CACHE]
+ANALYSIS = ["build", "--nobuild", "--jobs=4", "--noexperimental_merged_skyframe_analysis_execution"]
+
+# name -> (variant, command args)
+CASES = [
+    ("fork-order-default/events", "clean",
+     ANALYSIS + ["--experimental_skyframe_cpu_heavy_skykeys_thread_pool_size=0", "//..."]),
+    ("fork-order-default/first-error", "load-errors",
+     ANALYSIS + ["--experimental_skyframe_cpu_heavy_skykeys_thread_pool_size=0", "//..."]),
+    ("query-default-threads/events", "clean", ["query", "//..."]),
+    ("fork-order-analysis/events", "clean",
+     ANALYSIS + ["--experimental_skyframe_cpu_heavy_skykeys_thread_pool_size=1", "//top:top"]),
+    ("fork-order-analysis/first-error", "analysis-errors",
+     ANALYSIS + ["--experimental_skyframe_cpu_heavy_skykeys_thread_pool_size=1", "//top:top"]),
+    ("control-analysis/events", "clean",
+     ANALYSIS + ["--experimental_skyframe_cpu_heavy_skykeys_thread_pool_size=0", "//top:top"]),
+    ("control-analysis/first-error", "analysis-errors",
+     ANALYSIS + ["--experimental_skyframe_cpu_heavy_skykeys_thread_pool_size=0", "//top:top"]),
+]
+
+
+def write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(text)
+
+
+def make_workspace(ws, variant):
+    write(os.path.join(ws, "MODULE.bazel"), "")
+    write(os.path.join(ws, "rules/defs.bzl"), DEFS)
+    write(os.path.join(ws, "rules/BUILD"), 'print("load rules")\n')
+    top = 'load("//rules:defs.bzl", "r")\nprint("load top")\n'
+    top += 'r(name = "top", deps = [%s])\n' % ", ".join('":t%d"' % i for i in range(1, 6))
+    for i in range(1, 6):
+        top += 'r(name = "t%d", deps = [":leaf%d"])\n' % (i, i)
+        if variant == "analysis-errors" and i in (2, 4):
+            top += 'r(name = "leaf%d", fail_msg = "analysis-error leaf%d")\n' % (i, i)
+        else:
+            top += 'r(name = "leaf%d")\n' % i
+    write(os.path.join(ws, "top/BUILD"), top)
+    for p in PKGS:
+        bad = p in ("p2", "p4")
+        write(os.path.join(ws, p, p + ".bzl"), 'print("bzl %s")\nv = 1\n' % p)
+        text = 'load("//rules:defs.bzl", "r")\nload(":%s.bzl", "v")\nprint("load %s")\n' % (p, p)
+        if variant == "load-errors" and bad:
+            text += 'fail("load-error %s")\n' % p
+        text += 'r(name = "t")\n'
+        write(os.path.join(ws, p, "BUILD"), text)
+
+
+DEBUG_RE = re.compile(r"^DEBUG: .*?: ((?:load|bzl|analyze) \S+)\s*$")
+
+
+def summarize(text):
+    order = []
+    errors = []
+    for line in text.splitlines():
+        m = DEBUG_RE.match(line)
+        if m:
+            order.append(m.group(1))
+        elif line.startswith("ERROR") and re.search(r"\b(?:p|leaf)[24]\b", line):
+            errors.append(line.strip())
+    return order, errors
+
+
+def run_side(side, binary, repeat, only, keep):
+    base = os.path.join(ROOT, side)
+    ws = os.path.join(base, "ws")
+    out_root = os.path.join(base, "out")
+    os.makedirs(base, exist_ok=True)
+    env = dict(os.environ)
+    if side == "blaze":
+        env["BLAZE_SERVER_MODE"] = "daemon"
+    startup = [binary, "--output_user_root=" + out_root, "--max_idle_secs=60", "--nohome_rc",
+               "--nosystem_rc"]
+    try:
+        for name, variant, args in CASES:
+            if only and name not in only:
+                continue
+            if os.path.isdir(ws):
+                shutil.rmtree(ws)
+            make_workspace(ws, variant)
+            for run in range(1, repeat + 1):
+                try:
+                    p = subprocess.run(startup + args + COMMON, cwd=ws, env=env,
+                                       capture_output=True, timeout=900)
+                    code = p.returncode
+                    text = p.stderr.decode(errors="replace") + p.stdout.decode(errors="replace")
+                except subprocess.TimeoutExpired:
+                    code, text = "timeout", ""
+                finally:
+                    subprocess.run(startup + ["shutdown"], cwd=ws, env=env, capture_output=True,
+                                   timeout=120)
+                out_file = os.path.join(base, name.replace("/", ".") + ".%d.txt" % run)
+                write(out_file, text)
+                order, errors = summarize(text)
+                print("%s %s run %d exit=%s" % (side, name, run, code))
+                print("  order: %s" % (", ".join(order) or "-"))
+                for e in errors:
+                    print("  %s" % e)
+                sys.stdout.flush()
+    finally:
+        subprocess.run(startup + ["shutdown"], cwd=ws if os.path.isdir(ws) else base, env=env,
+                       capture_output=True, timeout=120)
+        if not keep:
+            for d in (ws, out_root):
+                if os.path.isdir(d):
+                    subprocess.run(["chmod", "-R", "u+w", d], capture_output=True)
+                    shutil.rmtree(d, ignore_errors=True)
+
+
+def main(argv):
+    if len(argv) < 2 or argv[1] in ("help", "--help", "-h"):
+        print(__doc__)
+        return 0
+    if argv[1] != "run":
+        print(__doc__)
+        return 2
+    blaze, oracle, side, repeat, only, keep = BLAZE, ORACLE, "both", 2, None, False
+    i = 2
+    while i < len(argv):
+        a = argv[i]
+        if a == "--keep":
+            keep = True
+            i += 1
+            continue
+        if i + 1 >= len(argv):
+            print("missing value for " + a, file=sys.stderr)
+            return 2
+        v = argv[i + 1]
+        if a == "--blaze":
+            blaze = v
+        elif a == "--oracle":
+            oracle = v
+        elif a == "--side":
+            side = v
+        elif a == "--repeat":
+            repeat = int(v)
+        elif a == "--only":
+            only = set(v.split(","))
+        else:
+            print("unknown option " + a, file=sys.stderr)
+            return 2
+        i += 2
+    if side in ("oracle", "both"):
+        run_side("oracle", oracle, repeat, only, keep)
+    if side in ("blaze", "both"):
+        run_side("blaze", blaze, repeat, only, keep)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -264,6 +264,7 @@ fn test_split_transition_provider() {
         name: "TestSplitTransitionProvider".to_owned(),
         is_tool: false,
         is_split: true,
+        payload: None,
     };
     let attr_ = attr("foo", Type::Label)
         .cfg(split)

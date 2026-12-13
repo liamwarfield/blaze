@@ -1194,6 +1194,18 @@ impl Evaluator {
             .and_then(|n| n.lock().entry.to_value())
     }
 
+    /// The node of `key` in the graph, in whatever state it is (done, dirty, evaluating), or
+    /// `None` when the graph has no node for `key`. Reading it adds no edge to the graph.
+    // Java: com/google/devtools/build/skyframe/AbstractInMemoryMemoizingEvaluator.java:288 AbstractInMemoryMemoizingEvaluator.getExistingEntryAtCurrentlyEvaluatingVersion
+    pub fn get_existing_entry_at_currently_evaluating_version(
+        &self,
+        key: &SkyKey,
+    ) -> Option<ExistingEntry> {
+        self.graph
+            .get_if_present(key)
+            .map(|node| ExistingEntry { node })
+    }
+
     /// The keys of every node in the graph (Java `getInMemoryGraph().parallelForEach(entry ->
     /// entry.getKey())`).
     pub fn get_all_keys(&self) -> Vec<SkyKey> {
@@ -1645,6 +1657,33 @@ impl Drop for BatchPool {
 
 /// State of one `evaluate` call. Java: `ParallelEvaluatorContext` plus the visitor's
 /// error/abort state.
+/// A node entry handed out by [`Evaluator::get_existing_entry_at_currently_evaluating_version`].
+///
+/// PORT: Java hands out the `InMemoryNodeEntry` itself. Here the entry lives under its node's
+/// lock, so the handle holds the node and offers the entry's reads that ported callers make:
+/// `toValue` (ActionExecutionFunction.lookupInput, ActionExecutionFunction.java:1134-1141).
+pub struct ExistingEntry {
+    node: Arc<Node>,
+}
+
+impl ExistingEntry {
+    /// The node's value: its value when it is done (`None` for an error without a value); for a
+    /// node that is not done, the value of its last build (a dirty or rewound node built before:
+    /// the value of another version); `None` for a node that has never been built.
+    // Java: com/google/devtools/build/skyframe/AbstractInMemoryNodeEntry.java:137 AbstractInMemoryNodeEntry.toValue
+    pub fn to_value(&self) -> Option<SkyValue> {
+        self.node.lock().entry.to_value()
+    }
+}
+
+impl fmt::Debug for ExistingEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("ExistingEntry")
+            .field(&self.node.lock().entry)
+            .finish()
+    }
+}
+
 pub(crate) struct Run<'e> {
     pub(crate) ev: &'e Evaluator,
     pub(crate) ctx: &'e EvaluationContext,
@@ -2937,6 +2976,16 @@ impl<'e> Run<'e> {
                     } else {
                         DoneKind::InCycle
                     };
+                    // An interrupted dep gives `awaiting_deps(Interrupted)` here and
+                    // `undone(Interrupted)` in `resolve` (review S4 of 2026-12-13, 57d): this
+                    // node's function returned null and registered its deps, which Java does
+                    // (`enqueueChild`), where `resolve` covers every way a function ends. They
+                    // differ only in `awaits_deps`, which only error bubbling reads
+                    // (`bubble_error_up`), and an interrupted outcome sets `saw_interrupt`, so
+                    // the evaluation ends with `Interrupted` before any bubbling
+                    // (`wait_for_completion_and_construct_result`), as Java's
+                    // `propagateInterruption` comes before `bubbleErrorUp`
+                    // (ParallelEvaluator.java:210-218).
                     if kind == DoneKind::Interrupted {
                         self.saw_interrupt.store(true, Ordering::SeqCst);
                     }

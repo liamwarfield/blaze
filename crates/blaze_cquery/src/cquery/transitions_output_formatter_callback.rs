@@ -393,6 +393,11 @@ impl<'a> TransitionsOutputFormatterCallback<'a> {
             // ComposingTransitionFactory.ofUnchecked(transitionFactory, trimmingTransitionFactory)
             Some(create_rule_transition_with_trimming(
                 transition_factory,
+                self.skyframe_executor
+                    .get_analysis_services()
+                    .expect("analysis services")
+                    .rule_class_provider
+                    .get_trimming_transition_factory(),
                 &transition_data,
             ))
         } else {

@@ -26,6 +26,7 @@ use std::sync::{Arc, Weak};
 use blaze_vfs::{
     DigestHashFunction, Dirent, DirentType, FileStatus, FileSymlinkLoopException, FileSystem,
     FileSystemRef, MAX_SYMLINKS, NOW_SENTINEL_TIME, NotASymlinkException, Path, PathFragment,
+    SeekableByteChannel,
 };
 
 use crate::actions::{
@@ -866,6 +867,16 @@ impl FileSystem for RemoteActionFileSystem {
             _ => Ok(()),
         }
     }
+    // Java: com/google/devtools/build/lib/remote/RemoteActionFileSystem.java:454 RemoteActionFileSystem.getxattr
+    fn getxattr(
+        &self,
+        path: &PathFragment,
+        name: &str,
+        follow_symlinks: bool,
+    ) -> io::Result<Option<Vec<u8>>> {
+        // localFs.getPath(path).getxattr(name, followSymlinks ? FOLLOW : NOFOLLOW)
+        self.local_fs.getxattr(path, name, follow_symlinks)
+    }
     // Java: com/google/devtools/build/lib/remote/RemoteActionFileSystem.java:463 RemoteActionFileSystem.getFastDigest
     fn get_fast_digest(&self, path: &PathFragment) -> io::Result<Option<Vec<u8>>> {
         let path = self.canonicalize(path)?;
@@ -1087,6 +1098,13 @@ impl FileSystem for RemoteActionFileSystem {
         internal: bool,
     ) -> io::Result<Box<dyn Write + Send>> {
         self.local_fs.get_output_stream(path, append, internal)
+    }
+    // Java: com/google/devtools/build/lib/remote/RemoteActionFileSystem.java:422 RemoteActionFileSystem.createReadWriteByteChannel
+    fn create_read_write_byte_channel(
+        &self,
+        path: &PathFragment,
+    ) -> io::Result<Box<dyn SeekableByteChannel>> {
+        self.local_fs.create_read_write_byte_channel(path)
     }
     // Java: com/google/devtools/build/lib/remote/RemoteActionFileSystem.java:773 RemoteActionFileSystem.renameTo
     fn rename_to(&self, source_path: &PathFragment, target_path: &PathFragment) -> io::Result<()> {
@@ -1409,7 +1427,8 @@ enum InodeKind {
     Link(PathFragment),
     /// `RemoteInMemoryFileInfo`: its metadata, `None` until `set`.
     // Java: com/google/devtools/build/lib/remote/RemoteActionFileSystem.java:956 RemoteActionFileSystem.RemoteInMemoryFileInfo
-    // PORT: skipped, `blaze_vfs`'s `FileSystem` has no xattr or byte-channel method, so nothing reaches them: RemoteActionFileSystem.RemoteInMemoryFileInfo.createReadWriteByteChannel, RemoteActionFileSystem.RemoteInMemoryFileInfo.getxattr
+    // (`createReadWriteByteChannel` and `getxattr` of the file info are reached through
+    // `RemoteInMemoryFileSystem`'s methods of the same names, which throw as they do.)
     // PORT: skipped, nothing asks a file info for its digest: `InMemoryFileSystem.getDigest` is `FileSystem`'s default, which reads the stream (and fails here, as in Java): RemoteActionFileSystem.RemoteInMemoryFileInfo.getDigest
     File(Option<FileArtifactValue>),
 }
@@ -2204,6 +2223,42 @@ impl FileSystem for RemoteInMemoryFileSystem {
         _internal: bool,
     ) -> io::Result<Box<dyn Write + Send>> {
         // To get an output stream from remote file, we need to first stage it.
+        panic!("IllegalStateException: Shouldn't be called directly")
+    }
+    // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileSystem.java:624 InMemoryFileSystem.createReadWriteByteChannel
+    fn create_read_write_byte_channel(
+        &self,
+        path: &PathFragment,
+    ) -> io::Result<Box<dyn SeekableByteChannel>> {
+        self.inodes.lock().get_or_create_writable_inode(path)?;
+        // ((FileInfo) status).createReadWriteByteChannel(): RemoteInMemoryFileSystem.newFile
+        // makes every file a RemoteInMemoryFileInfo.
+        // Java: com/google/devtools/build/lib/remote/RemoteActionFileSystem.java:978 RemoteActionFileSystem.RemoteInMemoryFileInfo.createReadWriteByteChannel
+        panic!("IllegalStateException: Shouldn't be called directly")
+    }
+    // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileSystem.java:649 InMemoryFileSystem.getxattr
+    fn getxattr(
+        &self,
+        path: &PathFragment,
+        _name: &str,
+        follow_symlinks: bool,
+    ) -> io::Result<Option<Vec<u8>>> {
+        let mut inodes = self.inodes.lock();
+        let status = inodes.inode_stat(path, follow_symlinks)?;
+        if inodes.get(status).is_directory() {
+            return Err(Errno::Eisdir.exception(path));
+        }
+        // isReadable(path): the inode with symlinks followed.
+        let readable_inode = inodes.inode_stat(path, /* follow_symlinks= */ true)?;
+        if !inodes.get(readable_inode).is_readable() {
+            return Err(Errno::Eacces.exception(path));
+        }
+        if !follow_symlinks && matches!(inodes.get(status).kind, InodeKind::Link(_)) {
+            return Ok(None); // xattr on symlinks not supported.
+        }
+        blaze_util::check_state!(matches!(inodes.get(status).kind, InodeKind::File(_)));
+        // ((FileInfo) status).getxattr(name)
+        // Java: com/google/devtools/build/lib/remote/RemoteActionFileSystem.java:983 RemoteActionFileSystem.RemoteInMemoryFileInfo.getxattr
         panic!("IllegalStateException: Shouldn't be called directly")
     }
     // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileSystem.java:690 InMemoryFileSystem.renameTo

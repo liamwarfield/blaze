@@ -928,3 +928,63 @@ fn batch_helper_notifies_after_the_requester_left_the_batch() {
     rx.recv_timeout(Duration::from_secs(20))
         .expect("the batch helper never finished its notification");
 }
+
+/// The value of `name`'s node read without a dependency (Java
+/// `getExistingEntryAtCurrentlyEvaluatingVersion(key).toValue()`), as a string.
+fn existing_value(env: &Environment<'_>, name: &'static str) -> Option<String> {
+    env.get_existing_entry_at_currently_evaluating_version(&k(name))
+        .and_then(|entry| entry.to_value())
+        .map(|v| v.downcast_ref::<String>().expect("a string").clone())
+}
+
+/// A function reads a done node that is not one of its deps, its own node while it is evaluated,
+/// and a key the graph does not have, through
+/// `MemoizingEvaluator.getExistingEntryAtCurrentlyEvaluatingVersion` and `NodeEntry.toValue`
+/// (ActionExecutionFunction.lookupInput reads the inputs beneath a requested nested set so,
+/// ActionExecutionFunction.java:1128-1142). Java: the read adds no edge
+/// (AbstractInMemoryMemoizingEvaluator.java:288 only looks the node up); `toValue` gives a done
+/// node's value, the last built value of a node that is not done, and null for a node never built
+/// (AbstractInMemoryNodeEntry.java:137-156); a key without a node gives a null entry.
+#[test]
+fn existing_entry_read_adds_no_dependency() {
+    let tester = MemoizingTester::new();
+    tester.set("leaf", "x").add_dependency("set", "leaf");
+    tester.set_builder("top", |_, env| {
+        let Some(set) = env.get_value(T("set"))? else {
+            return Ok(None);
+        };
+        let leaf = existing_value(env, "leaf");
+        let own = existing_value(env, "top");
+        let absent = env
+            .get_existing_entry_at_currently_evaluating_version(&k("absent"))
+            .is_none();
+        Ok(Some(format!("{set}|{leaf:?}|{own:?}|{absent}")))
+    });
+    let r = tester.eval(false, &[k("top")]);
+    let first = r#"x|Some("x")|None|true"#;
+    assert_eq!(*r.get(&T("top")).unwrap(), first);
+    assert_eq!(tester.evaluator.get_direct_deps(&k("top")), vec![k("set")]);
+    assert!(
+        tester.evaluator.get_reverse_deps(&[k("leaf")])[0]
+            .1
+            .iter()
+            .all(|rdep| *rdep != k("top"))
+    );
+    assert!(
+        tester
+            .evaluator
+            .graph
+            .get_if_present(&k("absent"))
+            .is_none()
+    );
+
+    // A node that is not done reads as its last build: `top` itself while it is rebuilt.
+    tester.set("leaf", "y");
+    tester.invalidate();
+    let r = tester.eval(false, &[k("top")]);
+    assert_eq!(
+        *r.get(&T("top")).unwrap(),
+        format!(r#"y|Some("y")|Some({first:?})|true"#)
+    );
+    assert_eq!(tester.evaluator.get_direct_deps(&k("top")), vec![k("set")]);
+}

@@ -801,9 +801,9 @@ enum VariablesKind {
     Single(SingleVariables),
 }
 
-// Java: com/google/devtools/build/lib/rules/cpp/CcToolchainVariables.java:918 CcToolchainVariables.MapVariables.keyInterner
-// PORT: interns the sorted name array (Java interns `keyToIndex`, built from the same sorted
-// names); strong and cleared at 4,096 schemas / 16,384 names in place of Java's weak interner
+// PORT: no Java counterpart (performance, 43a077f9): interns the sorted name array, where Java
+// interns `keyToIndex`, built from the same sorted names, with `MapVariables.keyInterner`
+// (CcToolchainVariables.java:918); strong and cleared at 4,096 schemas / 16,384 names in place of Java's weak interner
 // (performance, 43a077f9). Unobservable: equal sorted name arrays are identical, and
 // `PartialEq for CcToolchainVariables` compares the names by content when the arrays are not
 // the same `Arc` (`ptr_eq || ==`), so a schema made again after a clear compares equal.

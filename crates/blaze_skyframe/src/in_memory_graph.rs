@@ -543,6 +543,13 @@ impl Node {
                 i.owner = None;
                 i.other_outcome = None;
                 i.committed_generation = None;
+                // The cycle detector commits a node that an unstarted claim owns (a dep
+                // registered by `register_done_deps` that no thread took): the node is done and
+                // nothing is left to start. Left set, the flag would keep the in-flight state
+                // alive, and in a later evaluation that dirties the node, `claim` would not
+                // count a new claim and `take_unstarted_claim` would give a second thread the
+                // node another thread evaluates (review S4 of 2026-12-13, 57d).
+                i.claimed_not_started = false;
                 state.gc_inflight();
             }
         } else {

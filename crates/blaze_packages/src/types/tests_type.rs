@@ -484,17 +484,8 @@ fn test_string_dict_throws_conversion_exception() {
 /// iterable_elements.
 #[test]
 fn range_converts_to_a_list_without_a_heap() {
-    starlark::environment::Module::with_temp_heap(|module| {
-        let ast = starlark::syntax::AstModule::parse(
-            "t.bzl",
-            "range(3)".to_owned(),
-            &starlark::syntax::Dialect::Standard,
-        )
-        .unwrap();
-        let mut eval = starlark::eval::Evaluator::new(&module);
-        let x = eval
-            .eval_module(ast, &starlark::environment::Globals::standard())
-            .unwrap();
+    with_eval(|eval| {
+        let x = eval_expr(eval, "range(3)");
         assert_eq!(
             Type::IntegerList.convert(x, None, None).unwrap(),
             AttrValue::IntList(vec![0, 1, 2])

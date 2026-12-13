@@ -39,6 +39,24 @@ impl HookFs {
 }
 
 impl FileSystem for HookFs {
+    // CustomInMemoryFileSystem inherits InMemoryFileSystem's; the stand-in forwards to the real
+    // file system.
+    // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileSystem.java:624 InMemoryFileSystem.createReadWriteByteChannel
+    fn create_read_write_byte_channel(
+        &self,
+        path: &blaze_vfs::PathFragment,
+    ) -> std::io::Result<Box<dyn blaze_vfs::SeekableByteChannel>> {
+        self.inner.create_read_write_byte_channel(path)
+    }
+    // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileSystem.java:649 InMemoryFileSystem.getxattr
+    fn getxattr(
+        &self,
+        path: &blaze_vfs::PathFragment,
+        name: &str,
+        follow_symlinks: bool,
+    ) -> std::io::Result<Option<Vec<u8>>> {
+        self.inner.getxattr(path, name, follow_symlinks)
+    }
     fn get_digest_function(&self) -> DigestHashFunction {
         self.inner.get_digest_function()
     }

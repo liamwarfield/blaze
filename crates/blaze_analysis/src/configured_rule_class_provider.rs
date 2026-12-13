@@ -7,6 +7,7 @@ use std::sync::Arc;
 use blaze_cmdline::RepositoryName;
 use indexmap::IndexMap;
 
+use crate::config::transitions::TrimmingTransitionFactory;
 use crate::configured_target::ConfiguredTarget;
 use crate::rule::{RuleContext, RuleErrorException};
 
@@ -76,6 +77,8 @@ pub struct ConfiguredRuleClassProvider {
     native_aspect_classes: IndexMap<String, NativeAspectEntry>,
     /// Java `getToolsRepository()` (`@bazel_tools`).
     pub tools_repository: RepositoryName,
+    // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:789 ConfiguredRuleClassProvider.getTrimmingTransitionFactory
+    trimming_transition_factory: TrimmingTransitionFactory,
 }
 
 impl ConfiguredRuleClassProvider {
@@ -83,6 +86,7 @@ impl ConfiguredRuleClassProvider {
         ConfiguredRuleClassProviderBuilder {
             factories: IndexMap::new(),
             native_aspect_classes: IndexMap::new(),
+            trimming_transition_factory: TrimmingTransitionFactory::Bazel,
         }
     }
 
@@ -118,6 +122,12 @@ impl ConfiguredRuleClassProvider {
             .map(|e| e.factory.clone())
     }
 
+    /// The trimming transition factory (never null in Bazel).
+    // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:789 ConfiguredRuleClassProvider.getTrimmingTransitionFactory
+    pub fn get_trimming_transition_factory(&self) -> &TrimmingTransitionFactory {
+        &self.trimming_transition_factory
+    }
+
     /// The factory registered under `name` (the native rule class's
     /// `get_configured_target_factory()`).
     pub fn get_configured_target_factory(
@@ -131,6 +141,7 @@ impl ConfiguredRuleClassProvider {
 pub struct ConfiguredRuleClassProviderBuilder {
     factories: IndexMap<String, Arc<dyn RuleConfiguredTargetFactory>>,
     native_aspect_classes: IndexMap<String, NativeAspectEntry>,
+    trimming_transition_factory: TrimmingTransitionFactory,
 }
 
 /// A registered native aspect: its class and its factory.
@@ -141,6 +152,18 @@ struct NativeAspectEntry {
 }
 
 impl ConfiguredRuleClassProviderBuilder {
+    /// Replaces the trimming transition factories with `factory` alone.
+    // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:414 ConfiguredRuleClassProvider.Builder.overrideTrimmingTransitionFactoryForTesting
+    pub fn override_trimming_transition_factory_for_testing(
+        &mut self,
+        factory: blaze_packages::attribute::TransitionFactory,
+    ) -> &mut Self {
+        // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:387 ConfiguredRuleClassProvider.Builder.addTrimmingTransitionFactory
+        blaze_util::check_argument!(!factory.is_split());
+        self.trimming_transition_factory = TrimmingTransitionFactory::OverriddenForTesting(factory);
+        self
+    }
+
     pub fn add_factory(
         &mut self,
         name: &str,
@@ -173,6 +196,7 @@ impl ConfiguredRuleClassProviderBuilder {
             factories: self.factories,
             native_aspect_classes: self.native_aspect_classes,
             tools_repository: blaze_cmdline::repository_name::BAZEL_TOOLS.clone(),
+            trimming_transition_factory: self.trimming_transition_factory,
         }
     }
 }

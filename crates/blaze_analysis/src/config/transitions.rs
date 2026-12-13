@@ -39,6 +39,9 @@ use blaze_events::{Event, EventHandler};
 use blaze_optdefs::fragment::config_feature_flag_options::ConfigFeatureFlagOptions;
 use blaze_optdefs::fragment::core_options::{CoreOptions, CoreOptionsOutputDirectoryNamingScheme};
 use blaze_optdefs::fragment::test_configuration::TestConfigurationTestOptions;
+use blaze_packages::attribute::transition_factory::{
+    NativeFactoryPayload, NativeFactoryPayloadRef,
+};
 use blaze_packages::attribute::{
     Attribute, AttributeMap, NonconfigurableAttributeMapper, NonconfiguredAttributeMapper,
     RawAttributeMapper, TransitionFactory,
@@ -401,6 +404,8 @@ pub enum ConfigurationTransition {
     },
     /// Java `StarlarkTransition` subclasses.
     Starlark(StarlarkTransition),
+    /// A `PatchTransition` or `SplitTransition` class of test code (see [`NativeTransition`]).
+    Native(Arc<dyn NativeTransition>),
 }
 
 impl ConfigurationTransition {
@@ -427,6 +432,8 @@ impl ConfigurationTransition {
             ConfigurationTransition::NoTransition
             | ConfigurationTransition::Composing(..)
             | ConfigurationTransition::Starlark(_) => Vec::new(),
+            // Java: com/google/devtools/build/lib/analysis/config/transitions/ConfigurationTransition.java:42 ConfigurationTransition.requiresOptionFragments
+            ConfigurationTransition::Native(t) => t.requires_option_fragments(),
         }
     }
 
@@ -434,6 +441,15 @@ impl ConfigurationTransition {
     // Java: com/google/devtools/build/lib/analysis/config/transitions/NoTransition.java:56 NoTransition.isInstance
     pub fn is_no_transition(&self) -> bool {
         matches!(self, ConfigurationTransition::NoTransition)
+    }
+
+    /// Whether a part of this transition is compared by object identity (a [`NativeTransition`]):
+    /// a cache keyed by [`Self::cache_key`] keeps such a transition with its entry, as Java's key
+    /// holds the transition, so its address names no other transition while the entry lives.
+    pub fn holds_object_identity(&self) -> bool {
+        let mut found = false;
+        self.visit(&mut |t| found |= matches!(t, ConfigurationTransition::Native(_)));
+        found
     }
 
     // Java: com/google/devtools/build/lib/analysis/config/transitions/ConfigurationTransition.java:89 ConfigurationTransition.getName
@@ -456,6 +472,8 @@ impl ConfigurationTransition {
                 "ConfigFeatureFlagValuesTransition".to_owned()
             }
             ConfigurationTransition::Starlark(t) => t.get_name(),
+            // Java: com/google/devtools/build/lib/analysis/config/transitions/ConfigurationTransition.java:89 ConfigurationTransition.getName
+            ConfigurationTransition::Native(t) => t.get_name(),
         }
     }
 
@@ -522,6 +540,13 @@ impl ConfigurationTransition {
                     .join(", ")
             ),
             ConfigurationTransition::Starlark(t) => t.cache_key(),
+            // Object.equals / Object.hashCode: the test transition classes define neither
+            // (PostAnalysisQueryTest.java:732 FooPatchTransition, the anonymous SplitTransition
+            // of :772 and PatchTransition of ConfiguredTargetQuerySemanticsTest.java:650), so a
+            // transition equals only itself. See `holds_object_identity`.
+            ConfigurationTransition::Native(t) => {
+                format!("{}@{:p}", t.get_name(), Arc::as_ptr(t) as *const ())
+            }
         }
     }
 
@@ -733,6 +758,14 @@ impl ConfigurationTransition {
                     semantics,
                 )?)),
             },
+            // Java: com/google/devtools/build/lib/analysis/config/transitions/SplitTransition.java:63 SplitTransition.apply
+            ConfigurationTransition::Native(t) if t.is_split() => {
+                let split_options = t.split(build_options, event_handler);
+                if split_options.is_empty() {
+                    panic!("VerifyException: Split transition output may not be empty");
+                }
+                Ok(split_options)
+            }
             _ => Ok(singleton(self.patch(
                 build_options,
                 event_handler,
@@ -899,6 +932,8 @@ impl ConfigurationTransition {
                 }
                 result.into_values().next().unwrap()
             }
+            // Java: com/google/devtools/build/lib/analysis/config/transitions/PatchTransition.java:69 PatchTransition.patch
+            ConfigurationTransition::Native(t) => t.patch(options, event_handler),
             ConfigurationTransition::Composing(..) => {
                 unreachable!("ComposingTransition is not a PatchTransition")
             }
@@ -1286,6 +1321,131 @@ pub fn starlark_defined_config_transition_of(
 }
 
 // -------------------------------------------------------------------------------------------
+// Native transitions and transition factories of test code.
+
+/// A `PatchTransition` or `SplitTransition` class of test code (`FooPatchTransition` and the
+/// split transition of `FooSplitTransitionFactory` in PostAnalysisQueryTest.java:732/:772, the
+/// patch transition of `RemoveTestOptionsTransitionFactory` in
+/// ConfiguredTargetQuerySemanticsTest.java:650). Every transition class of the pin's main
+/// sources has its own [`ConfigurationTransition`] variant.
+///
+/// A transition equals only itself (the test classes define no `equals`).
+// Java: com/google/devtools/build/lib/analysis/config/transitions/PatchTransition.java:57 PatchTransition
+// Java: com/google/devtools/build/lib/analysis/config/transitions/SplitTransition.java:39 SplitTransition
+pub trait NativeTransition: fmt::Debug + Send + Sync {
+    /// Java `getName()`; the interface's default is the class's simple name (`""` for an
+    /// anonymous class).
+    // Java: com/google/devtools/build/lib/analysis/config/transitions/ConfigurationTransition.java:89 ConfigurationTransition.getName
+    fn get_name(&self) -> String;
+
+    /// Java `requiresOptionFragments()`; the interface's default is empty.
+    // Java: com/google/devtools/build/lib/analysis/config/transitions/ConfigurationTransition.java:42 ConfigurationTransition.requiresOptionFragments
+    fn requires_option_fragments(&self) -> Vec<FragmentOptionsClass> {
+        Vec::new()
+    }
+
+    /// `true` for a `SplitTransition`, `false` for a `PatchTransition`.
+    fn is_split(&self) -> bool;
+
+    /// Java `PatchTransition.patch`; called only when `!is_split()`.
+    // Java: com/google/devtools/build/lib/analysis/config/transitions/PatchTransition.java:69 PatchTransition.patch
+    fn patch(
+        &self,
+        _options: &BuildOptionsView,
+        _event_handler: &dyn EventHandler,
+    ) -> BuildOptions {
+        unreachable!(
+            "{} is a SplitTransition, not a PatchTransition",
+            self.get_name()
+        )
+    }
+
+    /// Java `SplitTransition.split`; called only when `is_split()`.
+    // Java: com/google/devtools/build/lib/analysis/config/transitions/SplitTransition.java:50 SplitTransition.split
+    fn split(
+        &self,
+        _options: &BuildOptionsView,
+        _event_handler: &dyn EventHandler,
+    ) -> IndexMap<String, BuildOptions> {
+        unreachable!(
+            "{} is a PatchTransition, not a SplitTransition",
+            self.get_name()
+        )
+    }
+}
+
+/// A `TransitionFactory` class of test code (`FooPatchAttrTransitionFactory`,
+/// `FooPatchRuleTransitionFactory`, `FooSplitTransitionFactory` in
+/// PostAnalysisQueryTest.java:680/:706/:760, `RemoveTestOptionsTransitionFactory` in
+/// ConfiguredTargetQuerySemanticsTest.java:645, the trimming factory of
+/// TransitionsOutputFormatterTest.java:224): the payload of `TransitionFactory::Native`. A
+/// factory equals only itself (the test classes define no `equals`), which
+/// `TransitionFactory`'s equality gives by comparing the payloads' `Arc`s.
+// Java: com/google/devtools/build/lib/analysis/config/transitions/TransitionFactory.java:65 TransitionFactory.create
+// Java: com/google/devtools/build/lib/analysis/config/transitions/TransitionFactory.java:71 TransitionFactory.transitionType
+pub enum NativeTestTransitionFactory {
+    /// `TransitionFactory<AttributeTransitionData>` (`transitionType()` ATTRIBUTE).
+    Attribute(Box<dyn Fn(&AttributeTransitionData<'_>) -> ConfigurationTransition + Send + Sync>),
+    /// `TransitionFactory<RuleTransitionData>` (`transitionType()` RULE).
+    Rule(Box<dyn Fn(&RuleTransitionData) -> ConfigurationTransition + Send + Sync>),
+}
+
+impl fmt::Debug for NativeTestTransitionFactory {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NativeTestTransitionFactory::Attribute(_) => {
+                write!(f, "NativeTestTransitionFactory::Attribute")
+            }
+            NativeTestTransitionFactory::Rule(_) => write!(f, "NativeTestTransitionFactory::Rule"),
+        }
+    }
+}
+
+impl NativeFactoryPayload for NativeTestTransitionFactory {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+impl NativeTestTransitionFactory {
+    /// An attribute transition factory named `name` (the Java class's simple name) whose
+    /// `create` is `create`; `is_split` is the class's `isSplit()`.
+    // Java: com/google/devtools/build/lib/analysis/config/transitions/TransitionFactory.java:85 TransitionFactory.isSplit
+    pub fn attribute(
+        name: &str,
+        is_split: bool,
+        create: impl Fn(&AttributeTransitionData<'_>) -> ConfigurationTransition + Send + Sync + 'static,
+    ) -> TransitionFactory {
+        TransitionFactory::native_for_testing(
+            name.to_owned(),
+            /* is_tool= */ false,
+            is_split,
+            Arc::new(NativeTestTransitionFactory::Attribute(Box::new(create))),
+        )
+    }
+
+    /// A rule transition factory named `name` (the Java class's simple name) whose `create` is
+    /// `create` (a rule transition factory is never a split).
+    pub fn rule(
+        name: &str,
+        create: impl Fn(&RuleTransitionData) -> ConfigurationTransition + Send + Sync + 'static,
+    ) -> TransitionFactory {
+        TransitionFactory::native_for_testing(
+            name.to_owned(),
+            /* is_tool= */ false,
+            /* is_split= */ false,
+            Arc::new(NativeTestTransitionFactory::Rule(Box::new(create))),
+        )
+    }
+}
+
+/// The data a native factory is created with: Java's `T data` of `TransitionFactory<T>`.
+enum NativeTransitionData<'d, 'a> {
+    Attribute(&'d AttributeTransitionData<'a>),
+    Rule(&'d RuleTransitionData),
+}
+
+// -------------------------------------------------------------------------------------------
 // TransitionFactory.create.
 
 /// Java `TransitionFactory<AttributeTransitionData>.create(data)` for the loading-phase factory
@@ -1313,7 +1473,11 @@ pub fn create_attribute_transition(
             let transition2 = create_attribute_transition(second, data)?;
             ConfigurationTransition::Composing(Box::new(transition1), Box::new(transition2))
         }
-        TransitionFactory::Native { name, .. } => create_native(name),
+        TransitionFactory::Native { name, payload, .. } => create_native(
+            name,
+            payload.as_ref(),
+            NativeTransitionData::Attribute(data),
+        ),
         TransitionFactory::ConfigFeatureFlag { .. } => {
             panic!("IllegalStateException: ConfigFeatureFlagTransitionFactory is a rule transition")
         }
@@ -1344,7 +1508,9 @@ pub fn create_rule_transition(
             Box::new(create_rule_transition(first, data)),
             Box::new(create_rule_transition(second, data)),
         ),
-        TransitionFactory::Native { name, .. } => create_native(name),
+        TransitionFactory::Native { name, payload, .. } => {
+            create_native(name, payload.as_ref(), NativeTransitionData::Rule(data))
+        }
         TransitionFactory::ConfigFeatureFlag { attribute_name } => {
             config_feature_flag_transition_factory_create(attribute_name, data)
         }
@@ -1376,17 +1542,45 @@ fn config_feature_flag_transition_factory_create(
     }
 }
 
-fn create_native(name: &str) -> ConfigurationTransition {
+fn create_native(
+    name: &str,
+    payload: Option<&NativeFactoryPayloadRef>,
+    data: NativeTransitionData<'_, '_>,
+) -> ConfigurationTransition {
+    if let Some(payload) = payload {
+        // A factory class of test code.
+        // Java: com/google/devtools/build/lib/analysis/config/transitions/TransitionFactory.java:65 TransitionFactory.create
+        let factory = payload
+            .0
+            .as_any()
+            .downcast_ref::<NativeTestTransitionFactory>()
+            .unwrap_or_else(|| {
+                panic!("native transition factory {name}: payload {payload:?} has no create")
+            });
+        return match (factory, data) {
+            (
+                NativeTestTransitionFactory::Attribute(create),
+                NativeTransitionData::Attribute(d),
+            ) => create(d),
+            (NativeTestTransitionFactory::Rule(create), NativeTransitionData::Rule(d)) => create(d),
+            // The factory's type parameter is checked by javac.
+            _ => panic!(
+                "ClassCastException: transition factory {name} ({factory:?}) is given the data of \
+                 another transition type"
+            ),
+        };
+    }
     match name {
         // Java: com/google/devtools/build/lib/analysis/config/transitions/NoConfigTransition.java:87 NoConfigTransition.Factory.create
         "NoConfigTransition" => ConfigurationTransition::NoConfigTransition,
         // Every TransitionFactory class at the pin has its own variant (Composing, Exec,
         // ConfigFeatureFlag, the Starlark providers, ...) or is NoConfigTransition; blaze_packages
-        // creates `Native` only for NoConfigTransition, so this is reached by no build.
+        // creates `Native` without a payload only for NoConfigTransition, so this is reached by
+        // no build.
         other => unreachable!(
             "native transition factory {other}: blaze_packages makes TransitionFactory::Native \
-             only for NoConfigTransition (NoConfigTransition.java:77 getFactory); every other \
-             TransitionFactory class at the pin has its own variant"
+             without a payload only for NoConfigTransition (NoConfigTransition.java:77 \
+             getFactory); every other TransitionFactory class at the pin has its own variant"
         ),
     }
 }
@@ -1458,14 +1652,33 @@ pub fn find_execution_transition_factory(factory: &TransitionFactory) -> Option<
 // -------------------------------------------------------------------------------------------
 // Trimming transition factories (Java `ConfiguredRuleClassProvider.getTrimmingTransitionFactory`).
 
+/// The trimming transition factory of a rule class provider (Java
+/// `ConfiguredRuleClassProvider.trimmingTransitionFactory`).
+// Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:387 ConfiguredRuleClassProvider.Builder.addTrimmingTransitionFactory
+#[derive(Clone, Debug, Default)]
+pub enum TrimmingTransitionFactory {
+    /// The factories Bazel's rule sets register (see [`create_trimming_transition`]).
+    #[default]
+    Bazel,
+    /// `overrideTrimmingTransitionFactoryForTesting(factory)`: `trimmingTransitionFactory =
+    /// null`, then `addTrimmingTransitionFactory(factory)`, which keeps `factory` alone.
+    // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:414 ConfiguredRuleClassProvider.Builder.overrideTrimmingTransitionFactoryForTesting
+    OverriddenForTesting(TransitionFactory),
+}
+
 /// The rule-trimming transition factories Bazel's rule sets register, in registration order
 /// (`CoreRules`: `TestTrimmingTransitionFactory`; `ConfigRules`:
 /// `ConfigFeatureFlagTaggedTrimmingTransitionFactory(TAGGED_TRIMMING_ATTR)`), composed with
 /// `ComposingTransitionFactory.ofUnchecked`.
 // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:387 ConfiguredRuleClassProvider.Builder.addTrimmingTransitionFactory
 // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:789 ConfiguredRuleClassProvider.getTrimmingTransitionFactory
-// PORT: skipped, a test-only override; no ported test calls it: ConfiguredRuleClassProvider.Builder.overrideTrimmingTransitionFactoryForTesting
-pub fn create_trimming_transition(rule_data: &RuleTransitionData) -> ConfigurationTransition {
+pub fn create_trimming_transition(
+    trimming_transition_factory: &TrimmingTransitionFactory,
+    rule_data: &RuleTransitionData,
+) -> ConfigurationTransition {
+    if let TrimmingTransitionFactory::OverriddenForTesting(factory) = trimming_transition_factory {
+        return create_rule_transition(factory, rule_data);
+    }
     // ComposingTransitionFactory.create(t1, t2): both are rule factories, neither is
     // NoTransition.getFactory().
     // Java: com/google/devtools/build/lib/rules/config/ConfigFeatureFlagTaggedTrimmingTransitionFactory.java:105 ConfigFeatureFlagTaggedTrimmingTransitionFactory.<init>
@@ -1486,18 +1699,28 @@ pub fn create_trimming_transition(rule_data: &RuleTransitionData) -> Configurati
 // Java: com/google/devtools/build/lib/analysis/producers/RuleTransitionApplier.java:247 RuleTransitionApplier.computeTransition
 pub fn create_rule_transition_with_trimming(
     rule_class_factory: &TransitionFactory,
+    trimming_transition_factory: &TrimmingTransitionFactory,
     rule_data: &RuleTransitionData,
 ) -> ConfigurationTransition {
     // Java: com/google/devtools/build/lib/analysis/config/transitions/ComposingTransitionFactory.java:50 ComposingTransitionFactory.of
-    // The trimming factories are RULE transitions and not tools, so the compatibility checks
-    // pass for every rule class factory.
+    // The trimming factories are RULE transitions and not tools (addTrimmingTransitionFactory
+    // rejects a split), so the compatibility checks pass for every rule class factory.
     if rule_class_factory.is_no_transition() {
         // Since transitionFactory1 causes no changes, use transitionFactory2 directly.
-        return create_trimming_transition(rule_data);
+        return create_trimming_transition(trimming_transition_factory, rule_data);
+    }
+    if let TrimmingTransitionFactory::OverriddenForTesting(factory) = trimming_transition_factory
+        && factory.is_no_transition()
+    {
+        // Since transitionFactory2 causes no changes, use transitionFactory1 directly.
+        return create_rule_transition(rule_class_factory, rule_data);
     }
     ConfigurationTransition::Composing(
         Box::new(create_rule_transition(rule_class_factory, rule_data)),
-        Box::new(create_trimming_transition(rule_data)),
+        Box::new(create_trimming_transition(
+            trimming_transition_factory,
+            rule_data,
+        )),
     )
 }
 

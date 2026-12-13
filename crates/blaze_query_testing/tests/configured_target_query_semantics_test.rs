@@ -506,8 +506,9 @@ fn test_multiple_top_level_configurations_multiple_configs_prefers_top_level() {
 
 // Java: testutil/PostAnalysisQueryTest.java testNoImplicitDeps
 #[test]
-#[ignore = "waits on a LateBoundDefault.fromConstantForTesting arm (Attribute.java:1641) in blaze_sky_analysis late_bound_defaults.rs:66 resolve"]
-fn test_no_implicit_deps() {}
+fn test_no_implicit_deps() {
+    common::post_analysis_query_tests::test_no_implicit_deps(&mut AbstractQueryTest::new(Suite::Cquery));
+}
 
 // Java: testutil/PostAnalysisQueryTest.java testNoImplicitDeps_computedDefault
 #[test]

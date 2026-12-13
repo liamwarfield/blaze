@@ -695,6 +695,9 @@ struct CacheValue {
     result: IndexMap<String, Arc<BuildOptions>>,
     /// Non-error events (`print()` output) of a successful transition.
     non_error_events: Option<Vec<Event>>,
+    /// The transition, when its key names it by address (Java's key holds the transition; see
+    /// `ConfigurationTransition::holds_object_identity`).
+    _transition: Option<ConfigurationTransition>,
 }
 
 impl blaze_util::build_arena::ArenaSlot for StarlarkTransitionCache {
@@ -886,6 +889,9 @@ impl StarlarkTransitionCache {
         let entry = cache.entry(cache_key).or_insert_with(|| CacheValue {
             result: result.clone(),
             non_error_events,
+            _transition: transition
+                .holds_object_identity()
+                .then(|| transition.clone()),
         });
         Ok(entry.result.clone())
     }

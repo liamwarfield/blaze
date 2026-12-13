@@ -219,6 +219,30 @@ impl SpiedFileSystem {
 }
 
 impl FileSystem for SpiedFileSystem {
+    // Java: com/google/devtools/build/lib/vfs/PathTransformingDelegateFileSystem.java:206 PathTransformingDelegateFileSystem.createReadWriteByteChannel
+    fn create_read_write_byte_channel(
+        &self,
+        path: &blaze_vfs::PathFragment,
+    ) -> std::io::Result<Box<dyn blaze_vfs::SeekableByteChannel>> {
+        self.delegate.create_read_write_byte_channel(path)
+    }
+    // Java: com/google/devtools/build/lib/vfs/PathTransformingDelegateFileSystem.java:243 PathTransformingDelegateFileSystem.getxattr
+    fn getxattr(
+        &self,
+        path: &blaze_vfs::PathFragment,
+        name: &str,
+        follow_symlinks: bool,
+    ) -> std::io::Result<Option<Vec<u8>>> {
+        self.delegate.getxattr(path, name, follow_symlinks)
+    }
+    // Java: com/google/devtools/build/lib/vfs/PathTransformingDelegateFileSystem.java:311 PathTransformingDelegateFileSystem.getIoFile
+    fn get_io_file(&self, path: &blaze_vfs::PathFragment) -> Option<std::path::PathBuf> {
+        self.delegate.get_io_file(path)
+    }
+    // Java: com/google/devtools/build/lib/vfs/PathTransformingDelegateFileSystem.java:317 PathTransformingDelegateFileSystem.getNioPath
+    fn get_nio_path(&self, path: &blaze_vfs::PathFragment) -> Option<std::path::PathBuf> {
+        self.delegate.get_nio_path(path)
+    }
     fn get_digest_function(&self) -> DigestHashFunction {
         self.delegate.get_digest_function()
     }
@@ -3612,5 +3636,71 @@ mod prefetch_inputs {
                 )
             );
         }
+    }
+}
+
+/// `RemoteActionFileSystem.createReadWriteByteChannel` and `getxattr` work on the local file
+/// system (RemoteActionFileSystem.java:422, :454). No Java test. Before the port both were
+/// `FileSystem`'s defaults: the channel failed as unported and `getxattr` answered no attribute
+/// (`Ok(None)`) for any path, also a missing one.
+#[test]
+fn create_read_write_byte_channel_and_getxattr_go_to_the_local_file_system() {
+    let f = Fixture::new();
+    let action_fs = f.create_action_file_system();
+    let path = f.get_output_path("file");
+    {
+        let mut channel = action_fs.create_read_write_byte_channel(&path).unwrap();
+        channel.write_all(b"via channel").unwrap();
+    }
+    let mut content = String::new();
+    local_fs(&action_fs)
+        .get_input_stream(&path)
+        .unwrap()
+        .read_to_string(&mut content)
+        .unwrap();
+    assert_eq!(content, "via channel");
+
+    assert_file_not_found(action_fs.getxattr(&f.get_output_path("missing"), "user.x", true));
+    // A remote file is not on the local file system.
+    let remote = f.get_output_path("remote");
+    inject_remote_file(&action_fs, &remote, "remote contents");
+    assert_file_not_found(action_fs.getxattr(&remote, "user.x", true));
+}
+
+/// The remote output tree (`RemoteInMemoryFileSystem`, an `InMemoryFileSystem` whose files are
+/// `RemoteInMemoryFileInfo`s): `getxattr` checks the inode as `InMemoryFileSystem.getxattr` does
+/// (InMemoryFileSystem.java:649) and the file info throws (RemoteActionFileSystem.java:983); so
+/// does its `createReadWriteByteChannel` (:978). No Java test.
+#[test]
+fn remote_output_tree_getxattr_and_byte_channel_throw_on_a_file() {
+    let f = Fixture::new();
+    let action_fs = f.create_action_file_system();
+    let remote = f.get_output_path("remote");
+    inject_remote_file(&action_fs, &remote, "remote contents");
+    let tree = remote_fs(&action_fs);
+
+    let dir = remote.get_parent_directory().unwrap();
+    let e = tree.getxattr(&dir, "user.x", true).unwrap_err();
+    assert!(e.to_string().contains("Is a directory"), "{e}");
+    assert_file_not_found(tree.getxattr(&f.get_output_path("missing"), "user.x", true));
+
+    for result in [
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = tree.getxattr(&remote, "user.x", true);
+        })),
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = tree.create_read_write_byte_channel(&remote);
+        })),
+    ] {
+        let panic = result.expect_err("IllegalStateException");
+        let message = panic
+            .downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| panic.downcast_ref::<String>().cloned())
+            .unwrap_or_default();
+        assert_eq!(
+            message,
+            "IllegalStateException: Shouldn't be called directly"
+        );
     }
 }

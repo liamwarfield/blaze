@@ -69,9 +69,7 @@ use blaze_sky_top::execution_seam::{
     configured_aspect_views, configured_target_views, get_explicit_target_patterns,
     top_level_output_groups, validation_mode,
 };
-use blaze_sky_top::skyframe_error_processor::{
-    ExecutionExceptionCause, RethrownException, rethrow,
-};
+use blaze_sky_top::skyframe_error_processor::RethrownException;
 use blaze_sky_top::skyframe_executor::SkyframeExecutor;
 use blaze_sky_top::target_pattern_phase::TargetPatternPhaseValue;
 use blaze_vfs::{Path, PathFragment};
@@ -2237,6 +2235,7 @@ impl RuntimeExecutionPhase {
             if test_run_result.has_error() {
                 match process_execution_errors(
                     test_run_result.error_map(),
+                    test_run_result.get_catastrophe(),
                     keep_going,
                     skyframe_executor.get_cycles_reporter(),
                     &reporter,
@@ -2938,6 +2937,7 @@ impl ExecutionPhase for RuntimeExecutionPhase {
                     if additional_artifacts_result.has_error() {
                         coverage_report_errors = Some(process_execution_errors(
                             additional_artifacts_result.error_map(),
+                            additional_artifacts_result.get_catastrophe(),
                             request.keep_going,
                             skyframe_executor.get_cycles_reporter(),
                             &reporter,
@@ -2976,6 +2976,7 @@ impl ExecutionPhase for RuntimeExecutionPhase {
                             skyframe_executor.get_evaluator(),
                             &self.top_level_artifact_context_flags(),
                         ),
+                        evaluation.get_catastrophe(),
                         request.keep_going,
                         skyframe_executor.get_cycles_reporter(),
                         &reporter,
@@ -3612,124 +3613,35 @@ impl blaze_sky_top::skyframe_build_view::SkymeldExecutionHooks for RuntimeExecut
     }
 }
 
-/// The part of `SkyframeErrorProcessor.processErrors` (with `includeExecutionPhase`) that
-/// handles execution exceptions, for the evaluation of the build driver keys.
-///
-/// - `--keep_going`: returns the most important exit code of the execution errors (`None` when
-///   there was none); nothing is printed for them (`logOrPrintWarningsKeepGoing`).
-/// - `--nokeep_going`: throws for the first error (`throwOrReturnAspectAnalysisException` →
-///   `rethrow`).
-///
-/// With `uses_process_errors` false it is `processResult` (the path without merged analysis and
-/// execution): the same results, but no keep-going warning for a cycle; its keep-going exit code
-/// (`getDetailedExitCodeKeepGoing`) is the most important detailed one, a cycle's `CYCLE_CODE`,
-/// as here.
-///
-/// PORT: Blaze analyzes before it executes (module comment), so the loading and analysis errors
-/// of the top-level keys were processed by blaze_sky_top's `SkyframeErrorProcessor` and the keys
-/// evaluated here are those of analyzed targets: an error that is not an execution exception or
-/// an execution cycle fails loudly. The failure events of execution errors
-/// (`maybePostFailureEventsForNonConflictError` posts an `AnalysisFailureEvent` only for
-/// analysis errors) are none.
-// Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:302 SkyframeErrorProcessor.processErrors
-// Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:899 SkyframeErrorProcessor.processResult
-// Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:936 SkyframeErrorProcessor.getDetailedExitCodeKeepGoing
+/// `SkyframeErrorProcessor.processExecutionErrors` of an execution evaluation (the shared port in
+/// blaze_sky_top): `processErrors(..., includeExecutionPhase=true)` with `uses_process_errors`
+/// (skyframeErrorHandlingRefactor), `processResult` without. It reports the cycles, and with
+/// `--keep_going` returns the most important execution exit code (`None` when there was none);
+/// without it, it throws for the first error.
 ///
 /// `error_map` is `result.errorMap()` in Java's iteration order (see
 /// [`non_merged_execution_error_map_in_java_order`] for the main evaluation); the other
 /// evaluations of this path have one root (an exclusive test) or only artifact roots (the
-/// coverage report) and pass their error map as it is.
+/// coverage report) and pass their error map as it is. `catastrophe` is
+/// `result.getCatastrophe()`.
+// Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:245 SkyframeErrorProcessor.processExecutionErrors
 fn process_execution_errors(
     error_map: &[(blaze_skyframe::SkyKey, blaze_skyframe::ErrorInfo)],
+    catastrophe: Option<&blaze_skyframe::SkyError>,
     keep_going: bool,
     cycles_reporter: &blaze_sky_top::cycles_reporter::CyclesReporter,
     event_handler: &Arc<dyn ExtendedEventHandler>,
     uses_process_errors: bool,
 ) -> Result<Option<blaze_util::DetailedExitCode>, RethrownException> {
-    let mut execution_detailed_exit_code: Option<blaze_util::DetailedExitCode> = None;
-    for (error_key, error_info) in error_map {
-        // The cycle reporter requires that the path to the cycle starts at the top level key
-        // (requested via SkyframeExecutor), hence we need to provide the original top level key
-        // here.
-        cycles_reporter.report_cycles(error_info.get_cycle_info(), error_key, event_handler);
-        let nullable_cause = error_info.get_exception();
-        blaze_util::check_state!(
-            nullable_cause.is_some() || !error_info.get_cycle_info().is_empty(),
-            "{:?}",
-            error_info
-        );
-        let Some(cause) = nullable_cause else {
-            // processIndividualError: a cycle (the cause is null). Analysis cycles were
-            // processed before execution (module comment).
-            if !blaze_sky_top::skyframe_error_processor::is_execution_cycle(
-                error_info.get_cycle_info(),
-            ) {
-                blaze_util::unported!(
-                    "SkyframeErrorProcessor.processErrors",
-                    "analysis cycle at {:?} during execution",
-                    error_key
-                );
-            }
-            // If we have a cycle, cause would be null, so it's guaranteed that this
-            // executionDetailedExitCode is final.
-            let cycle_code = blaze_sky_top::skyframe_error_processor::cycle_code();
-            if keep_going {
-                execution_detailed_exit_code =
-                    blaze_util::DetailedExitCode::choose_more_important_with_first_if_tie(
-                        execution_detailed_exit_code.take(),
-                        Some(cycle_code),
-                    );
-                // logOrPrintWarningsKeepGoing: a cycle is not an execution exception (the cause
-                // is null).
-                // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:665 SkyframeErrorProcessor.logOrPrintWarningsKeepGoing
-                if uses_process_errors {
-                    let label = effective_error_key_label(error_key)
-                        .map_or_else(|| "null".to_string(), |l| l.to_string());
-                    event_handler.handle(&Event::warn(format!(
-                        "errors encountered while analyzing target '{}', it will not be built.",
-                        label
-                    )));
-                }
-                continue;
-            }
-            // If a --nokeep_going build found a cycle, that means there were no other errors
-            // thrown during evaluation (otherwise, it wouldn't have bothered to find a cycle). So
-            // the best we can do is throw a generic build failure exception, since we've already
-            // reported the cycles above.
-            // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:490 SkyframeErrorProcessor.throwOrReturnAspectAnalysisException
-            return Err(RethrownException::build_failed(
-                BuildToolError::BuildFailed {
-                    // new BuildFailedException(null, CYCLE_CODE): no message (already shown).
-                    message: String::new(),
-                    failure_detail: cycle_code
-                        .get_failure_detail()
-                        .cloned()
-                        .expect("CYCLE_CODE has a failure detail"),
-                },
-            ));
-        };
-        let Some(execution_exception) = ExecutionExceptionCause::of(cause) else {
-            blaze_util::unported!(
-                "SkyframeErrorProcessor.processErrors",
-                "exception at {:?} during execution that is not an execution exception: {}",
-                error_key,
-                cause
-            );
-        };
-        if keep_going {
-            // aggregateSingleResult; for execution exceptions, we don't print any extra warning.
-            execution_detailed_exit_code =
-                blaze_util::DetailedExitCode::choose_more_important_with_first_if_tie(
-                    execution_detailed_exit_code.take(),
-                    Some(execution_exception.get_execution_detailed_exit_code()),
-                );
-        } else {
-            // If the error is execution-related: straightaway rethrow. No further steps
-            // required.
-            return Err(rethrow(&execution_exception));
-        }
-    }
-    Ok(execution_detailed_exit_code)
+    blaze_sky_top::skyframe_error_processor::process_execution_errors(
+        error_map,
+        catastrophe,
+        cycles_reporter,
+        event_handler,
+        keep_going,
+        uses_process_errors,
+    )
+    .map(|result| result.execution_detailed_exit_code().cloned())
 }
 
 /// The error map of Java's `SkyframeExecutor.buildArtifacts` evaluation, in the iteration order
@@ -3883,25 +3795,6 @@ fn non_merged_execution_error_map_in_java_order(
         }
     }
     ordered
-}
-
-/// `getLabel(getEffectiveErrorKey(errorEntry))`: the label of the action lookup key a build
-/// driver, test completion, target completion or aspect completion key stands for.
-// Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:698 SkyframeErrorProcessor.getEffectiveErrorKey
-// Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:717 SkyframeErrorProcessor.getLabel
-fn effective_error_key_label(error_key: &blaze_skyframe::SkyKey) -> Option<blaze_cmdline::Label> {
-    if let Some(key) = error_key.downcast::<BuildDriverKey>() {
-        key.action_lookup_key.get_label()
-    } else if let Some(key) = error_key.downcast::<TestCompletionKey>() {
-        key.configured_target_key.get_label()
-    } else if let Some(key) = error_key.downcast::<TargetCompletionKey>() {
-        key.action_lookup_key.get_label()
-    } else if let Some(key) = error_key.downcast::<AspectCompletionKey>() {
-        key.action_lookup_key.get_label()
-    } else {
-        // errorKey instanceof ActionLookupKey: the other keys of these evaluations are not.
-        None
-    }
 }
 
 /// The UI's `TestSummary` subscription (`UiStateTracker.testSummary`): the failed-test count of
@@ -4149,9 +4042,7 @@ fn auto_output_filter_get_pkg_regex<'a>(strings: impl Iterator<Item = &'a String
 mod tests {
     use blaze_exec::actions::action_execution::ActionExecutionException;
     use blaze_exec::actions::action_execution::FailedActionInfo;
-    use blaze_skyframe::{
-        ERROR_TRANSIENCE_KEY, ErrorInfo, EvaluationResult, SkyFunctionException, Transience,
-    };
+    use blaze_skyframe::{ErrorInfo, EvaluationResult, SkyFunctionException, Transience};
 
     use super::*;
 
@@ -4164,6 +4055,7 @@ mod tests {
             Arc::new(blaze_events::StoredEventHandler::new());
         process_execution_errors(
             result.error_map(),
+            result.get_catastrophe(),
             keep_going,
             &blaze_sky_top::cycles_reporter::CyclesReporter::new(Vec::new()),
             &event_handler,
@@ -4206,11 +4098,20 @@ mod tests {
         )
     }
 
+    /// An evaluation whose one root, the configured target //p:uses_missing (the effective error
+    /// key of its build driver or completion key, SkyframeErrorProcessor.getEffectiveErrorKey),
+    /// failed with `e`.
     fn result_with_error(e: ActionExecutionException) -> EvaluationResult {
         EvaluationResult {
             values: Vec::new(),
             errors: vec![(
-                ERROR_TRANSIENCE_KEY.clone(),
+                blaze_skyframe::SkyKey::new(
+                    blaze_analysis::configured_target_key::ConfiguredTargetKey::builder()
+                        .set_label(blaze_cmdline::Label::parse_canonical_unchecked(
+                            "//p:uses_missing",
+                        ))
+                        .build(),
+                ),
                 ErrorInfo::from_exception(
                     &SkyFunctionException::new(e, Transience::Transient),
                     false,

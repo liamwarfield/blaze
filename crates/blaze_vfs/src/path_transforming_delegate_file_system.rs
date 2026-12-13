@@ -110,7 +110,9 @@ impl<T: PathTransformer> PathTransformingDelegateFileSystem<T> {
     }
 }
 
-// PORT: skipped, blaze_vfs's FileSystem trait has no such method (the one-argument exists: callers pass follow_symlinks; the file system type, asynchronous package prefetching): PathTransformingDelegateFileSystem.exists, PathTransformingDelegateFileSystem.getFileSystemType, PathTransformingDelegateFileSystem.prefetchPackageAsync
+// PORT: skipped (rust-idiom): the one-argument exists is `exists(path, true)` (FileSystem.java:576); its only overrides forward it (PathTransformingDelegateFileSystem.java:161, RemoteExternalOverlayFileSystem.java:676), so blaze_vfs's callers pass follow_symlinks to the one trait method: PathTransformingDelegateFileSystem.exists
+// PORT: skipped (dead-at-pin): the file system type's only use is BlazeWorkspace.java:190 (FileSystemUtils.getFileSystem), read by CommandEnvironment.java:989 determineOutputFileSystem into BuildStartingEvent.outputFileSystem, which has no reader (`outputFileSystem()` appears only at its declaration, BuildStartingEvent.java:45): PathTransformingDelegateFileSystem.getFileSystemType
+// PORT: skipped (dead-at-pin): FileSystem.prefetchPackageAsync is a no-op (FileSystem.java:802) and its only overrides forward to it (PathTransformingDelegateFileSystem.java:305, RemoteExternalOverlayFileSystem.java:828), so GlobCache.java:170's call does nothing: PathTransformingDelegateFileSystem.prefetchPackageAsync
 impl<T: PathTransformer> FileSystem for PathTransformingDelegateFileSystem<T> {
     fn get_digest_function(&self) -> DigestHashFunction {
         self.digest_function

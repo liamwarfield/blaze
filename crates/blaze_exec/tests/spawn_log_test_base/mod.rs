@@ -639,6 +639,30 @@ pub struct FakeActionFileSystem {
 }
 
 impl FileSystem for FakeActionFileSystem {
+    // Java: com/google/devtools/build/lib/vfs/PathTransformingDelegateFileSystem.java:206 PathTransformingDelegateFileSystem.createReadWriteByteChannel
+    fn create_read_write_byte_channel(
+        &self,
+        path: &blaze_vfs::PathFragment,
+    ) -> std::io::Result<Box<dyn blaze_vfs::SeekableByteChannel>> {
+        self.delegate.create_read_write_byte_channel(path)
+    }
+    // Java: com/google/devtools/build/lib/vfs/PathTransformingDelegateFileSystem.java:243 PathTransformingDelegateFileSystem.getxattr
+    fn getxattr(
+        &self,
+        path: &blaze_vfs::PathFragment,
+        name: &str,
+        follow_symlinks: bool,
+    ) -> std::io::Result<Option<Vec<u8>>> {
+        self.delegate.getxattr(path, name, follow_symlinks)
+    }
+    // Java: com/google/devtools/build/lib/vfs/PathTransformingDelegateFileSystem.java:311 PathTransformingDelegateFileSystem.getIoFile
+    fn get_io_file(&self, path: &blaze_vfs::PathFragment) -> Option<std::path::PathBuf> {
+        self.delegate.get_io_file(path)
+    }
+    // Java: com/google/devtools/build/lib/vfs/PathTransformingDelegateFileSystem.java:317 PathTransformingDelegateFileSystem.getNioPath
+    fn get_nio_path(&self, path: &blaze_vfs::PathFragment) -> Option<std::path::PathBuf> {
+        self.delegate.get_nio_path(path)
+    }
     fn get_fast_digest(&self, path: &PathFragment) -> io::Result<Option<Vec<u8>>> {
         self.delegate.get_digest(path).map(Some)
     }

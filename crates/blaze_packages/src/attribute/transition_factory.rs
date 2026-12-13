@@ -6,6 +6,10 @@
 //! (exec) or split transition, and which Starlark transition object it is; creating transitions
 //! belongs to analysis (W4).
 
+use std::any::Any;
+use std::fmt::Debug;
+use std::sync::Arc;
+
 use blaze_cmdline::Label;
 
 use crate::attribute::AttributeMap;
@@ -57,11 +61,42 @@ pub enum TransitionFactory {
     // PORT: skipped, TransitionFactory is never hashed here and no output prints a factory at the pin: ConfigFeatureFlagTransitionFactory.hashCode, ConfigFeatureFlagTransitionFactory.toString
     ConfigFeatureFlag { attribute_name: String },
     /// A native transition factory, named by its Java class simple name.
+    ///
+    /// `payload` is `None` for the production factory (`NoConfigTransition`). A factory a test
+    /// class defines (Java `TransitionFactory` is an interface the test classes implement, e.g.
+    /// `PostAnalysisQueryTest.FooPatchAttrTransitionFactory`) carries its object as the payload;
+    /// analysis downcasts it to create the transition.
+    // Java: com/google/devtools/build/lib/analysis/config/transitions/TransitionFactory.java:32 TransitionFactory
     Native {
         name: String,
         is_tool: bool,
         is_split: bool,
+        payload: Option<NativeFactoryPayloadRef>,
     },
+}
+
+/// The object of a transition factory defined outside the main source (a test class), opaque to
+/// loading; analysis downcasts it through [`NativeFactoryPayload::as_any`].
+// Java: com/google/devtools/build/lib/analysis/config/transitions/TransitionFactory.java:32 TransitionFactory
+pub trait NativeFactoryPayload: Any + Debug + Send + Sync {
+    fn as_any(&self) -> &dyn Any;
+}
+
+/// A shared [`NativeFactoryPayload`], equal only to itself.
+///
+/// The test factory classes (PostAnalysisQueryTest.java:680 FooPatchAttrTransitionFactory, :706
+/// FooPatchRuleTransitionFactory, :760 FooSplitTransitionFactory;
+/// ConfiguredTargetQuerySemanticsTest.java:645 RemoveTestOptionsTransitionFactory; the anonymous
+/// factory of TransitionsOutputFormatterTest.java:224) define no `equals`, so Java compares them
+/// with `Object.equals`, by identity.
+#[derive(Debug, Clone)]
+pub struct NativeFactoryPayloadRef(pub Arc<dyn NativeFactoryPayload>);
+
+impl PartialEq for NativeFactoryPayloadRef {
+    // Java: java/lang/Object.equals (identity), for the test factory classes above.
+    fn eq(&self, other: &NativeFactoryPayloadRef) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 
 impl TransitionFactory {
@@ -75,6 +110,24 @@ impl TransitionFactory {
             name: "NoConfigTransition".to_owned(),
             is_tool: true,
             is_split: false,
+            payload: None,
+        }
+    }
+
+    /// A factory a test class defines (Java: a class implementing the `TransitionFactory`
+    /// interface in test code), named by its class simple name, with its object as `payload`.
+    // Java: com/google/devtools/build/lib/analysis/config/transitions/TransitionFactory.java:32 TransitionFactory
+    pub fn native_for_testing(
+        name: String,
+        is_tool: bool,
+        is_split: bool,
+        payload: Arc<dyn NativeFactoryPayload>,
+    ) -> TransitionFactory {
+        TransitionFactory::Native {
+            name,
+            is_tool,
+            is_split,
+            payload: Some(NativeFactoryPayloadRef(payload)),
         }
     }
 

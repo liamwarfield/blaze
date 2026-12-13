@@ -609,6 +609,83 @@ fn any_file_dep() -> blaze_packages::attribute::AttributeBuilder {
     })
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryTest.java:185 PostAnalysisQueryTest.testNoImplicitDeps
+pub fn test_no_implicit_deps(t: &mut AbstractQueryTest) {
+    let rule_with_implicit_deps = MockRule::new(|| {
+        let latebound = Label::parse_canonical_unchecked("//test:latebound");
+        MockRule::define(
+            "implicit_deps_rule",
+            vec![
+                attribute("explicit", Type::Label, |a| {
+                    a.allowed_file_types(FileTypeSet::AnyFile);
+                }),
+                attribute("explicit_with_default", Type::Label, |a| {
+                    a.value(Some(AttrValue::Label(Label::parse_canonical_unchecked(
+                        "//test:explicit_with_default",
+                    ))))
+                    .allowed_file_types(FileTypeSet::AnyFile);
+                }),
+                attribute("$implicit", Type::Label, |a| {
+                    a.value(Some(AttrValue::Label(Label::parse_canonical_unchecked(
+                        "//test:implicit",
+                    ))));
+                }),
+                attribute(":latebound", Type::Label, move |a| {
+                    // Attribute.LateBoundDefault.fromConstantForTesting(//test:latebound)
+                    // Java: com/google/devtools/build/lib/packages/Attribute.java:1637 Attribute.LateBoundDefault.fromConstantForTesting
+                    let latebound = latebound.clone();
+                    a.value_late_bound(Arc::new(
+                        blaze_packages::attribute::computed_default::LateBoundDefault::new(
+                            None,
+                            Arc::new(move |_| Some(AttrValue::Label(latebound.clone()))),
+                            blaze_packages::attribute::computed_default::LateBoundDefaultKind::Label,
+                        )
+                        .with_resolver_name("LateBoundDefault.fromConstantForTesting"),
+                    ));
+                }),
+            ],
+        )
+    });
+    let builder = t.set_rule_class_providers(vec![rule_with_implicit_deps]);
+    t.helper.use_rule_class_provider(builder.build());
+
+    t.write_file(
+        "test/BUILD",
+        &[r#"load("@rules_cc//cc:cc_library.bzl", "cc_library")
+implicit_deps_rule(
+    name = "my_rule",
+    explicit = ":explicit",
+    explicit_with_default = ":explicit_with_default",
+)
+
+cc_library(name = "explicit")
+
+cc_library(name = "explicit_with_default")
+
+cc_library(name = "implicit")
+
+cc_library(name = "latebound")
+"#],
+    );
+
+    let implicits = "//test:implicit + //test:latebound";
+    let explicits = "//test:my_rule + //test:explicit + //test:explicit_with_default";
+
+    // Check for implicit dependencies (late bound attributes, implicit attributes, platforms)
+    let deps = t.eval_to_list_of_strings("deps(//test:my_rule)");
+    let expected =
+        unique(t.eval_to_list_of_strings(&format!("{explicits} + {implicits} + {PLATFORM_LABEL}")));
+    assert_contains_at_least(&deps, &expected);
+
+    t.helper.set_query_settings(&[Setting::NoImplicitDeps]);
+    let deps = t.eval_to_list_of_strings("deps(//test:my_rule)");
+    assert_contains_at_least(&deps, &t.eval_to_list_of_strings(explicits));
+    let deps = t.eval_to_list_of_strings("deps(//test:my_rule)");
+    for implicit in t.eval_to_list_of_strings(implicits) {
+        assert!(!deps.contains(&implicit), "{deps:?} contains {implicit}");
+    }
+}
+
 // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryTest.java:519 PostAnalysisQueryTest.testNoImplicitDeps_platformDeps
 pub fn test_no_implicit_deps_platform_deps(t: &mut AbstractQueryTest) {
     let simple_rule = MockRule::new(|| MockRule::define("simple_rule", vec![]));

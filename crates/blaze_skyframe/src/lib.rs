@@ -227,7 +227,7 @@ pub use error_info::ErrorInfo;
 pub use evaluation_result::EvaluationResult;
 pub use evaluator::{
     ERROR_TRANSIENCE_KEY, EmittedEventState, ErrorTransienceKey, ErrorTransienceValue,
-    EvaluationContext, Evaluator, EvaluatorBuilder, IN_FLIGHT_INTERRUPT_POLL,
+    EvaluationContext, Evaluator, EvaluatorBuilder, ExistingEntry, IN_FLIGHT_INTERRUPT_POLL,
 };
 pub use event_filter::EventFilter;
 pub use function_hermeticity::FunctionHermeticity;

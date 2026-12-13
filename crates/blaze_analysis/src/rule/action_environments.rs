@@ -6,106 +6,87 @@
 //! actions fingerprint. The configuration's environment is built by `ActionEnvironment.split`
 //! (sorted keys), so the converted value iterates in the same order.
 
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
 use blaze_actions::ActionEnvironment;
 use blaze_build_config::action_environment::ActionEnvironment as ConfigActionEnvironment;
-use indexmap::{IndexMap, IndexSet};
-use parking_lot::RwLock;
 
 /// `configuration.getActionEnvironment()` / `getTestActionEnvironment()` as the action layer's
-/// type.
-// Java: com/google/devtools/build/lib/actions/ActionEnvironment.java:56 ActionEnvironment.create
+/// type: the instance the configuration's environment interned when it was made
+/// (`ActionEnvironment.split`, ActionEnvironment.java:90 -> :67-72, when the configuration value
+/// is created, BuildConfigurationValue.java:228, :289).
+// Java: com/google/devtools/build/lib/analysis/config/BuildConfigurationValue.java:530 BuildConfigurationValue.getActionEnvironment
 pub fn to_actions_env(env: &ConfigActionEnvironment) -> ActionEnvironment {
-    let fixed: IndexMap<String, String> = env
-        .get_fixed_env()
-        .iter()
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
-    let inherited: IndexSet<String> = env.get_inherited_env().iter().cloned().collect();
-    ActionEnvironment::create(fixed, inherited)
+    (**env.actions_environment()).clone()
 }
 
-/// Shared interned `Arc<ActionEnvironment>` for a configuration's environment.
-///
-/// There are typically only a handful of distinct configuration environments per build, whereas
-/// hundreds of thousands of `SpawnAction` and `CppCompileAction` instances request them.
-// PORT: no Java counterpart (performance, baab60e9): an interner of the configurations' action
-// environments. It holds its entries like the action layer's interners do: an entry no one else
-// holds is released at `blaze_util::system_gc` (Java's collection points), so the cache never
-// keeps an interned environment alive past a collection (review N-3, 2026-12-12).
+/// [`to_actions_env`] as the shared `Arc` the configuration's environment holds (the same
+/// instance for every action of the configuration, as Java's one object).
+// Java: com/google/devtools/build/lib/analysis/config/BuildConfigurationValue.java:530 BuildConfigurationValue.getActionEnvironment
 pub fn to_actions_env_arc(env: &ConfigActionEnvironment) -> Arc<ActionEnvironment> {
-    const MAX_INTERNED: usize = 64;
-    {
-        let guard = INTERNED.read();
-        for (k, v) in guard.iter() {
-            if k == env {
-                return Arc::clone(v);
-            }
-        }
-    }
-    let converted = Arc::new(to_actions_env(env));
-    let mut guard = INTERNED.write();
-    for (k, v) in guard.iter() {
-        if k == env {
-            return Arc::clone(v);
-        }
-    }
-    if guard.len() < MAX_INTERNED {
-        guard.push((env.clone(), Arc::clone(&converted)));
-    }
-    converted
-}
-
-/// The cache of [`to_actions_env_arc`]; its sweep is registered on first use.
-// PORT: no Java counterpart (performance, baab60e9).
-type InternedEnvironments = RwLock<Vec<(ConfigActionEnvironment, Arc<ActionEnvironment>)>>;
-static INTERNED: LazyLock<InternedEnvironments> = LazyLock::new(|| {
-    blaze_util::system_gc::register(sweep_interned);
-    RwLock::new(Vec::new())
-});
-
-/// The collector's part for [`INTERNED`]: drops every entry that only the cache holds and returns
-/// whether it dropped any; the dropped values are released after the lock (their drop frees
-/// entries of the action layer's interners, which `system_gc` sweeps in its next pass).
-// PORT: no Java counterpart (performance, baab60e9).
-fn sweep_interned() -> bool {
-    let mut released = Vec::new();
-    {
-        let mut guard = INTERNED.write();
-        let mut i = 0;
-        while i < guard.len() {
-            if Arc::strong_count(&guard[i].1) == 1 {
-                released.push(guard.swap_remove(i));
-            } else {
-                i += 1;
-            }
-        }
-    }
-    let any = !released.is_empty();
-    drop(released);
-    any
+    Arc::clone(env.actions_environment())
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
 
+    use indexmap::{IndexMap, IndexSet};
+
     use super::*;
 
-    /// Review N-3: the cache does not keep an environment that no one else holds past
-    /// `system_gc()` (Java has no cache; its configuration's environment is collected with the
-    /// configuration).
+    fn config_env(vars: &[(&str, &str)]) -> ConfigActionEnvironment {
+        let map: BTreeMap<String, Option<String>> = vars
+            .iter()
+            .map(|(k, v)| (k.to_string(), Some(v.to_string())))
+            .collect();
+        ConfigActionEnvironment::split(&map)
+    }
+
+    /// The order of a rule's environment `{PATH, A}` (review N-5's probe), equal to the
+    /// configuration's `{A, PATH}`.
+    fn rule_env(path_key: &str, a_key: &str) -> ActionEnvironment {
+        let fixed: IndexMap<String, String> = [(path_key, "/bin"), (a_key, "1")]
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        ActionEnvironment::create(fixed, IndexSet::new())
+    }
+
+    fn keys(env: &ActionEnvironment) -> Vec<String> {
+        env.get_fixed_env().keys().cloned().collect()
+    }
+
+    /// Review N-5: the configuration's environment is interned when it is made, so an equal
+    /// environment made later gets its (sorted) order, before and after a collection while the
+    /// configuration's environment lives (Java: the configuration value holds it). Before the
+    /// repair the configuration's environment was interned only when an action asked for it
+    /// (`to_actions_env_arc`'s cache), so an equal environment made first kept its own order
+    /// (series D of action_environment_order_across_commands_test failed with the rule's key).
     #[test]
-    fn to_actions_env_arc_does_not_keep_an_environment_past_a_collection() {
-        let mut vars = BTreeMap::new();
-        vars.insert("N3_ONLY_HERE".to_owned(), Some("1".to_owned()));
-        let env = ConfigActionEnvironment::split(&vars);
-        let first = to_actions_env_arc(&env);
-        assert!(Arc::ptr_eq(&first, &to_actions_env_arc(&env)));
-        let weak = Arc::downgrade(&first);
-        drop(first);
+    fn the_configuration_environment_wins_over_an_equal_environment_made_later() {
+        let env = config_env(&[("N5_PATH", "/bin"), ("N5_A", "1")]);
+        let held = to_actions_env_arc(&env);
+        assert!(Arc::ptr_eq(&held, &to_actions_env_arc(&env)));
+        drop(held);
+        assert_eq!(keys(&rule_env("N5_PATH", "N5_A")), ["N5_A", "N5_PATH"]);
+        blaze_util::system_gc::system_gc();
+        assert_eq!(keys(&rule_env("N5_PATH", "N5_A")), ["N5_A", "N5_PATH"]);
+        assert_eq!(rule_env("N5_PATH", "N5_A"), to_actions_env(&env));
+    }
+
+    /// Nothing keeps the configuration's instance once its environment is gone (review N-3: no
+    /// cache beside the configuration): after a collection an equal environment has its own order.
+    #[test]
+    fn nothing_keeps_the_environment_after_the_configuration_environment_is_gone() {
+        let env = config_env(&[("N5_GONE_PATH", "/bin"), ("N5_GONE_A", "1")]);
+        let weak = Arc::downgrade(&to_actions_env_arc(&env));
+        drop(env);
         blaze_util::system_gc::system_gc();
         assert!(weak.upgrade().is_none());
+        assert_eq!(
+            keys(&rule_env("N5_GONE_PATH", "N5_GONE_A")),
+            ["N5_GONE_PATH", "N5_GONE_A"]
+        );
     }
 }
