@@ -4856,3 +4856,49 @@ Each entry: date, decision, why, who decided.
   after "Build did NOT complete successfully" on a lockfile error (S1 as it stands) and a
   differing extension name in that error (one run each) are with the server thread.
   `unported!(` lines: 42 (sweep thread, 13:53). Root.
+
+- 2026-12-13, 14:11. **/tmp ran out of inodes at about 14:05; every harness test on the
+  machine failed with "No space left on device" until 14:08.** 1,045,983 of 1,048,576 inodes
+  used, 25% of the bytes. Source: 271 directories `/tmp/.tmpXXXXXX` (about 3,300 inodes
+  each) left by blaze_buildtool_testing's integration harness
+  (`crates/blaze_buildtool_testing/src/lib.rs:366`), most of them from the engine thread's
+  repeat rounds of rewinding_test, plus 90 `blaze_build_view_test_<pid>_<n>` of killed
+  processes. Cause, found by the engine thread: a test leaves read-only directories (tree
+  artifacts), TempDir's removal fails silently on them and the tree stays; Java's cleanUp
+  uses FileSystemUtils.deleteTree, which makes directories writable. A harness defect, with
+  the execution thread (port of that teardown, with a test).
+  **Root removed the leftovers** with a new tool, `scripts/reap-tmp-scratch` (dry run by
+  default; only the two name patterns directly in /tmp, the user's own, with the harness
+  layout or a dead pid, named by no live process, untouched for 30 minutes; every path
+  logged in `root-runs/reap-tmp-scratch.log`): 233 directories at 14:08, their remnants at
+  14:10; 644,635 inodes free after. 113 younger ones stay until they have aged. This is a
+  deletion by root of test scratch of dead processes in RAM-backed /tmp, under the user's
+  "you can delete old runs" (2026-12-03); the deletions the user has not answered (old
+  binaries and probe outputs under `~/.cache/blaze`) remain untouched. No agent deleted
+  anything.
+  **Runs spoiled by it, not counted:** rounds 6 to 13 of the routing fix's rewinding unit
+  (all ENOSPC by the engine thread's reading; the unit was stopped by its owner at 14:08
+  with 5 clean rounds and restarts with `TMPDIR` on disk); repo-tests-1's focused pass of
+  three targets and the analysis thread's `java_starlark_api_test` (both rerun). **Unit a of
+  the repeat rounds ended: 50 of 50 rounds, 0 failures** (skyframe lib, sky_exec lib, meter
+  test).
+  Also landed since 13:57 (owners' focused results): the engine thread's class A step (five
+  `unported!` to `unreachable!` naming the only caller's Java line; a catastrophe is thrown
+  again at every later wait, AbstractQueueVisitor.java:264-265, :288-290, :586, :611; util
+  concurrent 46/0/0, skyframe lib 578/0/119; the remainder ruled class A on its classifier
+  table); the remote thread's NTLM step (site 4: repo_fetch lib 72/0/0,
+  proxy_authentication_test 60/0/0, 60 recordings 34 full / 26 prefix / 0 not-ported;
+  MD4 from RFC 1320, HMAC-MD5 from RFC 2104; NTLM itself is a port of JDK classes, added to
+  the licence list); the patch owner's identity-hash row for the workspace status key and a
+  reworded comment (5/0/0); the analysis thread's `subList` harness site (Guava's order and
+  texts read with javap from the oracle's jar); repo-tests-1 steps s1 to s8.
+  **Rulings:** the 12 `unported!` lines left in the downloader: three reachable only through
+  a JVM system property (`ntlm.version`, `http.auth.digest.reEnabledAlgorithms`,
+  `socksProxyVersion`) are class C (Blaze's server takes no `-D`; no DES port; the row is
+  written when the remote thread's proposal is checked); four where the JDK throws an
+  unchecked exception are REAL and are ported as the oracle's crash; three reachable through
+  a proxy's answer are REAL (SOCKS5 with a name that does not resolve locally first); two
+  on the host's name are REAL, last. The "starlark-eval" lane S2: GO to the patch owner (a
+  helper thread adopts its caller's Java thread id and name; the panic-message part was
+  withdrawn, no evaluation reaches it). ActionOwner: the trait form with Java's five methods
+  (the owner holds the configuration value itself), after the lane step. Root.

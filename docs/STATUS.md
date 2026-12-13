@@ -58,6 +58,13 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 
 ## To resume after a pause
 
+**2026-12-13 14:11.** **/tmp ran out of inodes at 14:05 (leaked harness scratch); root
+cleaned it with `scripts/reap-tmp-scratch` by 14:10.** Test runs between about 13:55 and
+14:08 that failed with "No space left on device" do not count and are being rerun. The leak
+(read-only directories under a TempDir) is with the execution thread. NTLM proxy
+authentication and the engine's class A step landed. Checkpoint 57k still waits on the
+execution thread's N1 repair. Details: `docs/decisions.md`, entry of 14:11.
+
 **2026-12-13 13:57.** **Plan revision 6: STOP on N-21** (the requester's help loop
 runs tasks not below its own node; a false cycle). Four STOPs stand: engine re-check, skew
 re-check, plan r5 (answered), plan r6. Parts of stage 0b that do not touch the mixed mode
