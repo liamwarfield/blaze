@@ -300,6 +300,9 @@ by its owner's estimate; plan in `docs/skyframe-restart.md`, reviewed before cod
   check refused (root does not delete them in its place; the list is in that thread's report of
   00:14). The same for about 7.3 GB of the patch owner's own old binaries and output roots
   under `~/.cache/blaze/work/debugger-fix` (its report of 00:2x).
+  Also refused, to root itself (00:25): removing the 27 stored suite binaries of runs up to
+  12-04 under `~/.cache/blaze/work/server/tools/ut-bin` (about 11 GB of its 12 GB) with
+  `scripts/server/ut-wrapper remove`; root deletes nothing further until the user says.
 - Ruling D16 (X.509 v1 certificate chains are refused; 4 suite functions): keep or overrule.
 - Whether the vendored starlark-rust crates' own unit tests may be run (the command was
   refused by the permission check; AGENTS.md forbids bare Cargo and a separate target
