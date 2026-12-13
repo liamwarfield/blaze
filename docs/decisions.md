@@ -2787,3 +2787,28 @@ Each entry: date, decision, why, who decided.
   `veryBrokenPackagePostsDoneToProgressReceiver` comes from (Blaze returns a value in
   error), with an oracle probe. Disk: `scripts/clean-target --older-than 600` at 18:08,
   107 to 117 GB. Root.
+- 2026-12-12, 18:14. Analysis thread: **F-3 repaired in the tree** as ruled: the two false
+  `// Java:` markers gone, PORT lines saying the trigger has no Java counterpart; the
+  command's `MemoryPressureOptions` read (`MemoryPressureModule.java:46`); the threshold
+  compared as Java does (`actual >= threshold`), the minor-GC number as the budget; a drop
+  in the middle of analysis clears only the syscall cache (as Java's `handle` :97) and
+  trims the allocator, and no longer the two memos that carry identity, which are cleared
+  only after analysis; `populateStats` posts to an event nothing subscribes to at the pin,
+  so nothing is reported on either side; three tests. **Correction to root's ruling**:
+  Java has no off switch at 100 (it then drops only when the space is full); Blaze does
+  the same against its budget and never drops above 100. With this all four blocking
+  findings of the review outside the engine (F-1 to F-4) and the engine's S1-1 are
+  repaired in the working tree; none is re-checked. Patch owner: `blaze_exec` at 11 sites
+  (tree-artifact factory ported, three guards now invariants with Java's types, the
+  contexts without a store answer as Java's null store, a missing forward of
+  `reset_outputs` found and fixed, the 15 replay sites now harness limits). Configuration
+  thread: the oracle and Blaze agree on the very broken package (a value in error, the
+  BUILD file still a target); the Java test's `hasErrorEntryForKeyThat(key)` with nothing
+  chained asserts nothing (`EvaluationResultSubject.java:53-57`, read by root), so the
+  test is ported whole and un-ignored; 23 such bare lines exist in the Java tests (19 in
+  the engine's), and the owners check that no port is stricter than Java where a test is
+  ignored for it. **Changed by root**: checkpoint 57 no longer waits for the engine
+  review's PASS. `main` already holds the unreviewed engine of the performance commits
+  with a known S1; the tree with the repair is better than `main`, and the re-checks need
+  a commit to bind to. The suite on `aad6e198` is run only if the suite on checkpoint 57
+  shows losses that must be attributed. Root.
