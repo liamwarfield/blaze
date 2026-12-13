@@ -601,7 +601,7 @@ by its owner's estimate; plan in `docs/skyframe-restart.md`, reviewed before cod
   the other JDK-following files are reading theirs for the same; but the copied comments are
   in the pushed history of the private repository (`e9959782` and after). Whether that
   history needs anything done to it is yours to say; root rewrites no history on its own.
-  **Wider, 13:10:** a read-only pass with the new `scripts/jdk-comment-overlap` over 66
+  **Wider, 13:08:** a read-only pass with the new `scripts/jdk-comment-overlap` over 66
   JDK-citing files of the sweep thread's crates and four others judged 290 more comment lines
   to be JDK wording (`~/.cache/blaze/work/sweep-2/reports/jdk-comment-overlap.tsv`, positions
   only): 222 in `blaze_util` (the regex engine, 111 of them in its matcher and parser, and

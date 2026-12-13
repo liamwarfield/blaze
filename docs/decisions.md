@@ -4754,7 +4754,7 @@ Each entry: date, decision, why, who decided.
   a node only Blaze's graph has, is an S2 row with the query thread; a `.scl` file's
   non-ASCII characters (Java reports each, Blaze the first) is an S1 row with the patch
   owner, as is patch 0103 (the parser folds `"a" + "b"`, Parser.java:1045; staged). Root.
-- 2026-12-13, 13:10. **JDK comment wording: 290 more lines, outside the reviewer's finding.**
+- 2026-12-13, 13:08. **JDK comment wording: 290 more lines, outside the reviewer's finding.**
   The sweep thread ran `scripts/jdk-comment-overlap --n 5` read-only over 66 JDK-citing files
   (its crates and four files root named), each against the JDK files it cites
   (`~/.cache/blaze/work/sweep-2/reports/jdk-comment-overlap.tsv`; positions only): 324
