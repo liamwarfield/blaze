@@ -2689,3 +2689,27 @@ Each entry: date, decision, why, who decided.
   port side. Server thread's own read of the files of `blaze_packages` the reviewer did not
   reach: no difference found (compact attribute container keeps Java's rule of
   `RuleOrMacroInstance.java:410-428`; sorted target map in the old order). Root.
+- 2026-12-12, 17:50. Engine owner: **S1-1 fixed in the tree** (the completion count, lock and
+  condition variable of `eval_batch` live in a shared `Arc<BatchCompletion>` held by the
+  requester and each helper; the SAFETY comment rewritten); a test with a test-only delay
+  (`engine_test::batch_helper_notifies_after_the_requester_left_the_batch`) killed the test
+  process twice on the old code (SIGABRT, SIGSEGV) and passes 3 of 3 on the new. The lib
+  suite of `blaze_skyframe` on the merged tree: 548 passed, 0 failed, 118 ignored before
+  the fix, 549 after (this answers the reviewer's request for the suite on the rewritten
+  `GroupedDeps` and `SkyKey`). S4-1 to S4-9 repaired or documented; of them S4-6 (a panic
+  of a pool thread lost) could have hidden a crash and is repaired. D-1 and D-2 survived
+  the hand merge. O-1 holds at the base and now (a node rewound and re-claimed between
+  commit and publish: a waiter can get the old value, the wait graph loses the node; only
+  action rewinding makes such a rewind): its repair (publish only while the thread owns
+  the node) is approved. AddressSanitizer: allowed in a narrow form (lib tests of
+  `blaze_skyframe`, own `--target` subtree of the shared target, toolchain already
+  installed, nothing fetched). Response: `docs/reviews/2026-12-12-performance-engine-response.md`.
+  Not re-checked yet. Its work directory went from 23 GB to 1.5 GB. Root.
+- 2026-12-12, 17:50. Patch owner: patch 0074 (step counts) checked on ten `cquery
+  --output=starlark` functions against the oracle, nine equal at once; the tenth (limit
+  inside a helper: Java reports the def's name) repaired in the vendored interpreter
+  (conformance patches 98 passed); the run of that case through a binary rides on root's
+  next checkpoint binary. **Ruling on I1-3** (garbage of a running evaluation is not
+  collected): no collection inside a running evaluation now; it changes memory only and
+  its failure is memory corruption; taken up again only on a measured corpus case, and
+  then starting with a GC-stress mode. The user may reverse. Root.
