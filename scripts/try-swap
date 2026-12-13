@@ -17,19 +17,17 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 [[ ${#crates[@]} -gt 0 && ${#pairs[@]} -gt 0 ]] || { sed -n '2,7p' "$0"; exit 2; }
-# Wait until a Cargo slot is free and root's suite run is not active before changing the tree,
-# so that the tree differs from its checked state only while the check runs (not while it
-# queues). A small race with another Cargo run remains.
+# Take a Cargo slot (as scripts/cargo-capped does: the first free one, else block on slot 1)
+# before changing the tree and hold it until this script exits, so that the tree differs from
+# its checked state only while the check runs, never while it queues. Blocking in `flock`
+# queues with the other Cargo runs (a poll with `flock -n` never won against them). The check
+# below runs with BLAZE_CARGO_SLOT_HELD=1 so that cargo-capped does not take a second slot.
 wait_for_cargo_slot() {
-  local lockdir="$HOME/.cache/blaze/locks"
-  while :; do
-    if ! systemctl --user is-active --quiet root-suite-5f68157 2>/dev/null; then
-      for s in 1 2; do
-        if flock -n "$lockdir/cargo-slot-$s" true 2>/dev/null; then return 0; fi
-      done
-    fi
-    sleep 5
-  done
+  local lockdir="$HOME/.cache/blaze/locks"; mkdir -p "$lockdir"
+  while systemctl --user is-active --quiet root-suite-5f68157 2>/dev/null; do sleep 20; done
+  exec 6>"$lockdir/cargo-slot-1" 7>"$lockdir/cargo-slot-2"
+  if flock -n 6; then exec 7>&-; elif flock -n 7; then exec 6>&-; else exec 7>&-; flock 6; fi
+  export BLAZE_CARGO_SLOT_HELD=1
 }
 wait_for_cargo_slot
 backups=(); created=()

@@ -28,7 +28,10 @@ suite_gate() {
   done
 }
 suite_gate
-if flock -n 8; then exec 9>&-; elif flock -n 9; then exec 8>&-; else exec 9>&-; flock 8; fi
+# BLAZE_CARGO_SLOT_HELD=1: the caller (scripts/try-swap) already holds a slot's lock for the
+# whole of its swap and check; do not take a second one.
+if [[ "${BLAZE_CARGO_SLOT_HELD:-}" == 1 ]]; then exec 8>&- 9>&-
+elif flock -n 8; then exec 9>&-; elif flock -n 9; then exec 8>&-; else exec 9>&-; flock 8; fi
 suite_gate
 exec systemd-run --user --collect --quiet --pipe --wait --same-dir \
   -p MemoryMax="$mem" -p MemorySwapMax=0 \
