@@ -165,6 +165,11 @@ fn kept_graph_run(t: &mut BuildIntegrationTestCase, command: &str, args: &[&str]
 
 /// Cases 1 to 3 of `probe.sh` (one server): `//:fw` twice, then `//:c1` analysed while `//:fw`
 /// is kept from the first command. Oracle (`out-o.txt`): `True`, `True`, `[True, True]`.
+/// On the old per-command memo the second statement prints `False` and the third
+/// `[False, False]`
+/// (`t.run_command` runs `BlazeCommandDispatcher.exec`, which calls `build_arena::end_command`
+/// after each command, dispatcher.rs:341; run of 2026-12-12 23:05,
+/// `~/.cache/blaze/work/ea-8/e-tests-before.log`).
 // Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:559 Depset.equals
 // Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:180 Depset.of
 #[test]
@@ -181,6 +186,10 @@ fn kept_graph_depset_equals_depset_of_a_later_command() {
 /// Cases 4 to 9 of `probe.sh` (a new server): `//:c1`, `//:fw` kept from it, `clean`,
 /// `--discard_analysis_cache`, `--nokeep_state_after_build`, a `build` of `//:fw2`, then
 /// `//:fw2` and `//:c1`. Oracle (`out-o.txt`): every line `True` (`[True, True]` for `//:c1`).
+/// On the old per-command memo lines 5, 7a, 7c and 8 print `False` and line 9 `[False, False]`
+/// (`t.run_command` runs `BlazeCommandDispatcher.exec`, which calls `build_arena::end_command`
+/// after each command, dispatcher.rs:341; run of 2026-12-12 23:05,
+/// `~/.cache/blaze/work/ea-8/e-tests-before.log`).
 // Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:559 Depset.equals
 #[test]
 fn kept_graph_depset_equality_across_clean_discard_and_build() {
@@ -232,6 +241,11 @@ fn kept_graph_depset_equality_across_clean_discard_and_build() {
 /// OutputGroupInfo.java:317), `StructImpl.equals`/`hashCode` over the groups' depsets, whose
 /// equality and hash are the identity of their nested set (Depset.java:553-560). Expected output
 /// from the oracle: `~/.cache/blaze/work/ea-8/ogh-oracle.txt` (`ogh-run.sh`, workspace `ogh-oracle`).
+/// On the old per-command memo the second statement prints `[False, False, True, 1]` (`og in d`
+/// and `og2 in d` fail)
+/// (`t.run_command` runs `BlazeCommandDispatcher.exec`, which calls `build_arena::end_command`
+/// after each command, dispatcher.rs:341; run of 2026-12-12 23:05,
+/// `~/.cache/blaze/work/ea-8/e-tests-before.log`).
 // Java: com/google/devtools/build/lib/packages/StructImpl.java:122 StructImpl.hashCode
 // Java: com/google/devtools/build/lib/packages/StructImpl.java:98 StructImpl.equals
 #[test]
@@ -270,4 +284,113 @@ fn kept_graph_output_group_info_in_a_kept_dict() {
         kept_graph_cquery(&mut t, "//:o", &expr, &[]),
     ];
     assert_eq!(lines, ["[True, True, True, 1]", "[True, True, True, 1]"]);
+}
+
+/// The workspace of review findings N-4 and N-5
+/// (docs/reviews/2026-12-12-performance-commits-recheck3.md): `//:p` puts depsets made in Starlark into `OutputGroupInfo` and compares what the holder hands
+/// back (`n4`: one converted before it is hashed, one hashed before it is converted), and makes
+/// depsets of another order over one array (`n5`); `//:c` compares, in a later command, the kept
+/// `OutputGroupInfo` group with the kept depset. Expected output from the oracle, the same
+/// workspace and command sequence: `~/.cache/blaze/work/ea-8/n45t-oracle` (BUILD, r.bzl),
+/// `n45t-oracle.txt` (`n45t-run.sh`).
+fn starlark_depset_workspace() -> BuildIntegrationTestCase {
+    let t = BuildIntegrationTestCase::new();
+    t.write(
+        "r.bzl",
+        &[
+            r#"Res = provider(fields = ["d", "og2", "n4", "n5"])"#,
+            r#"CRes = provider(fields = ["c"])"#,
+            "",
+            "def _p_impl(ctx):",
+            "    d = depset(ctx.files.srcs)",
+            "    og = OutputGroupInfo(g = d)",
+            "    h = depset(ctx.files.srcs)",
+            "    k = {h: 1}",
+            "    ogh = OutputGroupInfo(g = h)",
+            r#"    s = depset(["a", "b"])"#,
+            r#"    e = depset(transitive = [s], order = "postorder")"#,
+            r#"    f2 = depset(transitive = [d], order = "postorder")"#,
+            "    og2 = OutputGroupInfo(g1 = d, g2 = f2)",
+            "    n4 = [og.g == d, {d: 1}.get(og.g, 0), ogh.g == h, k.get(ogh.g, 0)]",
+            "    n5 = [s == e, d == f2, og2.g1 == og2.g2, str(og2.g2)]",
+            "    return [og, Res(d = d, og2 = og2, n4 = n4, n5 = n5)]",
+            "",
+            r#"p = rule(implementation = _p_impl, attrs = {"srcs": attr.label_list(allow_files = True)})"#,
+            "",
+            "def _c_impl(ctx):",
+            "    g = ctx.attr.dep[OutputGroupInfo].g",
+            "    d = ctx.attr.dep[Res].d",
+            "    return [CRes(c = [g == d, {d: 1}.get(g, 0)])]",
+            "",
+            r#"c = rule(implementation = _c_impl, attrs = {"dep": attr.label()})"#,
+        ],
+    );
+    t.write("a.txt", &["a"]);
+    t.write("b.txt", &["b"]);
+    t.write(
+        "BUILD",
+        &[
+            r#"load(":r.bzl", "c", "p")"#,
+            "",
+            r#"p(name = "p", srcs = ["a.txt", "b.txt"])"#,
+            "",
+            r#"c(name = "c", dep = ":p")"#,
+        ],
+    );
+    t
+}
+
+/// The lines of `n45t-run.sh`: per command, `//:p`'s `n4` and `n5` expressions, twice, then
+/// `//:c`'s, on one runtime.
+fn starlark_depset_lines(t: &mut BuildIntegrationTestCase) -> Vec<String> {
+    let p = "providers(target)";
+    let r = format!(r#"{p}["//:r.bzl%Res"]"#);
+    let n4 = format!(
+        r#"[{p}["OutputGroupInfo"].g == {r}.d, {{{r}.d: 1}}.get({p}["OutputGroupInfo"].g, 0), {r}.n4]"#
+    );
+    let n5 = format!("[{r}.og2.g1 == {r}.og2.g2, str({r}.og2.g2), {r}.n5]");
+    let c = format!(r#"{p}["//:r.bzl%CRes"].c"#);
+    let mut lines = Vec::new();
+    for _ in 0..2 {
+        lines.push(kept_graph_cquery(t, "//:p", &n4, &[]));
+        lines.push(kept_graph_cquery(t, "//:p", &n5, &[]));
+    }
+    lines.push(kept_graph_cquery(t, "//:c", &c, &[]));
+    lines
+}
+
+/// N-4: a depset made in Starlark and the depset a native holder (`OutputGroupInfo`) hands back
+/// for its set are one identity, in the rule, after analysis and in a later command; also when
+/// the depset was hashed before it was converted. Oracle (`n45t-oracle.txt`): `[True, 1, [True,
+/// 1, True, 1]]` in both commands, `[True, 1]` for `//:c`.
+// Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:559 Depset.equals
+// Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:207 Depset.getSet
+// Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:342 OutputGroupInfo.getValue
+#[test]
+fn starlark_depset_equals_its_set_handed_back_by_a_native_holder() {
+    let mut t = starlark_depset_workspace();
+    let lines = starlark_depset_lines(&mut t);
+    assert_eq!(
+        [&lines[0], &lines[2], &lines[4]],
+        [
+            "[True, 1, [True, 1, True, 1]]",
+            "[True, 1, [True, 1, True, 1]]",
+            "[True, 1]"
+        ]
+    );
+}
+
+/// N-5: a depset of another order over the same array is another set (Java: a new `NestedSet`
+/// object that shares the children array, NestedSet.java:253-256), in Starlark and when a native
+/// holder hands it back; that depset keeps its own order. Oracle (`n45t-oracle.txt`), both
+/// commands: `[False, "depset([<source file a.txt>, <source file b.txt>], order = \"postorder\")",
+/// [False, False, False, "depset([...], order = \"postorder\")"]]`.
+// Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:559 Depset.equals
+// Java: com/google/devtools/build/lib/collect/nestedset/NestedSetBuilder.java:192 NestedSetBuilder.buildInternal
+#[test]
+fn depset_of_another_order_over_one_array_is_another_set() {
+    let mut t = starlark_depset_workspace();
+    let lines = starlark_depset_lines(&mut t);
+    let n5 = r#"[False, "depset([<source file a.txt>, <source file b.txt>], order = \"postorder\")", [False, False, False, "depset([<source file a.txt>, <source file b.txt>], order = \"postorder\")"]]"#;
+    assert_eq!([&lines[1], &lines[3]], [n5, n5]);
 }

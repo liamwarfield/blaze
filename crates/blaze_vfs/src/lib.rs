@@ -24,6 +24,7 @@ pub mod path_fragment;
 pub mod path_transforming_delegate_file_system;
 pub mod root;
 pub mod rooted_path;
+pub mod stream_open;
 pub mod symlinks;
 pub mod syscall_cache;
 pub mod testing;
@@ -35,7 +36,7 @@ pub use dirent::{Dirent, DirentType};
 pub use file_status::{FileStatus, StatMetadata};
 pub use file_system::{
     FileSymlinkLoopException, FileSystem, FileSystemExt, FileSystemRef, MAX_SYMLINKS,
-    NotASymlinkException,
+    NotASymlinkException, SeekableByteChannel,
 };
 pub use in_memory_fs::InMemoryFileSystem;
 pub use modified_file_set::ModifiedFileSet;
@@ -43,5 +44,8 @@ pub use path::{NOW_SENTINEL_TIME, Path};
 pub use path_fragment::{InvalidBaseNameException, PathFragment, PathSegmentIterator};
 pub use root::Root;
 pub use rooted_path::RootedPath;
+pub use stream_open::{
+    StreamOpenFileNotFoundException, open_file_input_stream, open_file_output_stream,
+};
 pub use symlinks::Symlinks;
-pub use unix_file_system::UnixFileSystem;
+pub use unix_file_system::{NioFileSystemException, UnixFileSystem};

@@ -1604,11 +1604,16 @@ fn deferred_dep_verified_clean_with_an_error_without_keep_going_is_taken_back_wi
 }
 
 /// The evaluation of the OPEN-1 tests: "n" defers "d" while "w"'s thread computes it; "d"
-/// commits (signalling "n") and publishes; "p" reads it and rewinds it (`Reset`), and nobody
-/// claims it again before "n" ends its run, with `end_of_n_run` once "d" is rewound. "p" does
-/// not read "d" again.
+/// commits (signalling "n") and publishes; "p" reads it and rewinds it (`Reset`), and "n" ends
+/// its run with `end_of_n_run` once "d" is rewound.
+///
+/// Without `p_claims_d_again`, nobody claims "d" again before "n" ends its run, and "p" does not
+/// read "d" again. With it (review R-1 of 2026-12-12), "p"'s second run requests "d" and claims
+/// it again, and "n" ends its run while that claim computes "d", which ends only after "n"'s run
+/// (and its take-back) is over.
 fn deferred_dep_signalled_then_rewound(
     keep_going: bool,
+    p_claims_d_again: bool,
     end_of_n_run: impl Fn(&mut Environment<'_>, usize) -> ComputeResult + Send + Sync + 'static,
 ) -> (EvaluationResult, Arc<Builders>) {
     use crate::graph_listener::{Context as ListenerContext, EventType, Order};
@@ -1616,10 +1621,32 @@ fn deferred_dep_signalled_then_rewound(
     let slot: EvSlot = Arc::default();
     let n_deferred = Arc::new(AtomicBool::new(false));
     let d_rewound = Arc::new(AtomicBool::new(false));
+    let d_claimed_again = Arc::new(AtomicBool::new(false));
+    let n_runs = Arc::new(AtomicUsize::new(0));
+    let d_runs = Arc::new(AtomicUsize::new(0));
     builders.set("d", {
-        let n_deferred = n_deferred.clone();
+        let (n_deferred, d_claimed_again, n_runs, d_runs, slot) = (
+            n_deferred.clone(),
+            d_claimed_again.clone(),
+            n_runs.clone(),
+            d_runs.clone(),
+            slot.clone(),
+        );
         move |_| {
-            await_condition("n deferred d", || n_deferred.load(Ordering::SeqCst));
+            if d_runs.fetch_add(1, Ordering::SeqCst) == 0 {
+                await_condition("n deferred d", || n_deferred.load(Ordering::SeqCst));
+            } else if p_claims_d_again {
+                d_claimed_again.store(true, Ordering::SeqCst);
+                // "n"'s first run and its take-back are over: it committed (the throw route),
+                // or it runs again (the `Reset` route).
+                await_condition("n's first run over", || {
+                    n_runs.load(Ordering::SeqCst) >= 2
+                        || ev_of(&slot)
+                            .graph
+                            .get_if_present(&d("n"))
+                            .is_some_and(|n| n.is_done())
+                });
+            }
             val("D")
         }
     });
@@ -1629,11 +1656,11 @@ fn deferred_dep_signalled_then_rewound(
         };
         val(&format!("w({v})"))
     });
-    let n_runs = Arc::new(AtomicUsize::new(0));
     builders.set("n", {
-        let (n_deferred, d_rewound, slot, n_runs) = (
+        let (n_deferred, d_rewound, d_claimed_again, slot, n_runs) = (
             n_deferred.clone(),
             d_rewound.clone(),
+            d_claimed_again.clone(),
             slot.clone(),
             n_runs.clone(),
         );
@@ -1652,6 +1679,9 @@ fn deferred_dep_signalled_then_rewound(
                 env.lookup_deferring(&[d("d")])?;
                 n_deferred.store(true, Ordering::SeqCst);
                 await_condition("d rewound", || d_rewound.load(Ordering::SeqCst));
+                if p_claims_d_again {
+                    await_condition("d claimed again", || d_claimed_again.load(Ordering::SeqCst));
+                }
             }
             end_of_n_run(env, run)
         }
@@ -1661,7 +1691,13 @@ fn deferred_dep_signalled_then_rewound(
         let (slot, p_runs) = (slot.clone(), p_runs.clone());
         move |env| {
             if p_runs.fetch_add(1, Ordering::SeqCst) > 0 {
-                return val("P");
+                if !p_claims_d_again {
+                    return val("P");
+                }
+                let Some(v) = env.get_value(D("d"))? else {
+                    return Ok(None);
+                };
+                return val(&format!("P({v})"));
             }
             await_condition("d published", || {
                 ev_of(&slot)
@@ -1704,7 +1740,7 @@ fn deferred_dep_signalled_then_rewound(
 fn throw_takes_back_the_signal_of_a_deferred_dep_rewound_after_it_signalled() {
     within(60, || {
         let (r, builders) =
-            deferred_dep_signalled_then_rewound(false, |_env, _run| fail("n failed"));
+            deferred_dep_signalled_then_rewound(false, false, |_env, _run| fail("n failed"));
         assert!(r.has_error());
         assert_eq!(
             exception_message(r.get_error(&d("n")).expect("n's error")),
@@ -1723,20 +1759,21 @@ fn throw_takes_back_the_signal_of_a_deferred_dep_rewound_after_it_signalled() {
 fn reset_takes_back_the_signal_of_a_deferred_dep_rewound_after_it_signalled() {
     for keep_going in [false, true] {
         within(60, move || {
-            let (r, builders) = deferred_dep_signalled_then_rewound(keep_going, |env, run| {
-                if run == 1 {
-                    let rewind_graph = crate::reset::Reset::new_rewind_graph_for(d("n"));
-                    return Ok(Some(
-                        Arc::new(crate::reset::Reset::of(rewind_graph)) as SkyValue
-                    ));
-                }
-                env.lookup_deferring(&[d("d")])?;
-                env.complete_deferred()?;
-                let Some(v) = env.get_value(D("d"))? else {
-                    return Ok(None);
-                };
-                val(&format!("n({v})"))
-            });
+            let (r, builders) =
+                deferred_dep_signalled_then_rewound(keep_going, false, |env, run| {
+                    if run == 1 {
+                        let rewind_graph = crate::reset::Reset::new_rewind_graph_for(d("n"));
+                        return Ok(Some(
+                            Arc::new(crate::reset::Reset::of(rewind_graph)) as SkyValue
+                        ));
+                    }
+                    env.lookup_deferring(&[d("d")])?;
+                    env.complete_deferred()?;
+                    let Some(v) = env.get_value(D("d"))? else {
+                        return Ok(None);
+                    };
+                    val(&format!("n({v})"))
+                });
             assert!(
                 !r.has_error(),
                 "keep_going {keep_going}: {:?}",
@@ -1745,6 +1782,62 @@ fn reset_takes_back_the_signal_of_a_deferred_dep_rewound_after_it_signalled() {
             assert_eq!(
                 r.get(&D("n")).as_deref().map(String::as_str),
                 Some("n(D)"),
+                "keep_going {keep_going}"
+            );
+            assert_eq!(builders.runs("d"), 2, "keep_going {keep_going}");
+            assert_eq!(builders.runs("n"), 2, "keep_going {keep_going}");
+        });
+    }
+}
+
+/// Review R-1 of 2026-12-12: as the two OPEN-1 tests, but "p" claims "d" again (and its claim
+/// is still computing) before "n" ends its run. The claim "n" registered under published, which
+/// freed the dep's in-flight state, so the take-back must still tell the new claim from the one
+/// that signalled "n": it takes that signal back on both routes. Before the repair the new claim
+/// counted from 1 again, the take-back read it as the claim "n" registered under, and "n" kept a
+/// signal more than its deps (its commit, or `has_unsignaled_deps`, failed).
+#[test]
+fn take_back_tells_a_new_claim_of_a_rewound_deferred_dep_from_the_one_that_signalled() {
+    within(60, || {
+        let (r, builders) =
+            deferred_dep_signalled_then_rewound(false, true, |_env, _run| fail("n failed"));
+        assert!(r.has_error());
+        assert_eq!(
+            exception_message(r.get_error(&d("n")).expect("n's error")),
+            "n failed"
+        );
+        assert_eq!(builders.runs("d"), 2);
+    });
+    for keep_going in [false, true] {
+        within(60, move || {
+            let (r, builders) =
+                deferred_dep_signalled_then_rewound(keep_going, true, |env, run| {
+                    if run == 1 {
+                        let rewind_graph = crate::reset::Reset::new_rewind_graph_for(d("n"));
+                        return Ok(Some(
+                            Arc::new(crate::reset::Reset::of(rewind_graph)) as SkyValue
+                        ));
+                    }
+                    env.lookup_deferring(&[d("d")])?;
+                    env.complete_deferred()?;
+                    let Some(v) = env.get_value(D("d"))? else {
+                        return Ok(None);
+                    };
+                    val(&format!("n({v})"))
+                });
+            assert!(
+                !r.has_error(),
+                "keep_going {keep_going}: {:?}",
+                r.get_error(&d("n")).map(exception_message)
+            );
+            assert_eq!(
+                r.get(&D("n")).as_deref().map(String::as_str),
+                Some("n(D)"),
+                "keep_going {keep_going}"
+            );
+            assert_eq!(
+                r.get(&D("p")).as_deref().map(String::as_str),
+                Some("P(D)"),
                 "keep_going {keep_going}"
             );
             assert_eq!(builders.runs("d"), 2, "keep_going {keep_going}");

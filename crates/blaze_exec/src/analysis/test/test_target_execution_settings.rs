@@ -2,12 +2,13 @@
 //!
 //! PORT: the Java constructor reads the `RuleContext`, `RunfilesSupport` and execution platform
 //! during analysis; here the struct is built from those already-computed values. `getRunfiles()`
-//! (the `Runfiles` object) is not kept: nothing in test execution reads it. The execution OS is
-//! always Linux (`getOsFromConstraintsOrHost`), so `getExecutionOs()` is not stored.
+//! (the `Runfiles` object) is not kept: nothing in test execution reads it. The execution OS
+//! (`getOsFromConstraintsOrHost` of the execution platform) comes from the analysis half.
 
 use blaze_actions::Artifact;
 use blaze_actions::actions::command_line::CommandLineRef;
 use blaze_optdefs::fragment::run_under::RunUnder;
+use blaze_shell::util::os::OS;
 use blaze_vfs::Path;
 
 /// Container for common test execution settings shared by all `TestRunnerAction` instances for
@@ -27,6 +28,7 @@ pub struct TestTargetExecutionSettings {
     runfiles_input_manifest: Option<Artifact>,
     instrumented_file_manifest: Option<Artifact>,
     test_runner_fail_fast: bool,
+    execution_os: OS,
 }
 
 impl TestTargetExecutionSettings {
@@ -49,6 +51,7 @@ impl TestTargetExecutionSettings {
         runfiles_input_manifest: Option<Artifact>,
         instrumented_file_manifest: Option<Artifact>,
         test_runner_fail_fast: bool,
+        execution_os: OS,
     ) -> TestTargetExecutionSettings {
         blaze_util::check_argument!(shards >= 0);
         TestTargetExecutionSettings {
@@ -64,7 +67,13 @@ impl TestTargetExecutionSettings {
             runfiles_input_manifest,
             instrumented_file_manifest,
             test_runner_fail_fast,
+            execution_os,
         }
+    }
+
+    // Java: com/google/devtools/build/lib/analysis/test/TestTargetExecutionSettings.java:163 TestTargetExecutionSettings.getExecutionOs
+    pub fn get_execution_os(&self) -> OS {
+        self.execution_os
     }
 
     // Java: com/google/devtools/build/lib/analysis/test/TestTargetExecutionSettings.java:78 TestTargetExecutionSettings.getRunUnderExecutable
@@ -140,8 +149,7 @@ impl TestTargetExecutionSettings {
             // be located on the PATH env, so we wrap them in a shell invocation. Note that we
             // shell-tokenize the --run_under parameter and getCommand only returns the first such
             // token.
-            // PORT: skipped, Windows only (the `\\` check for a Windows execution OS).
-            !command.contains('/')
+            !command.contains('/') && (self.execution_os != OS::Windows || !command.contains('\\'))
         } else {
             false
         }

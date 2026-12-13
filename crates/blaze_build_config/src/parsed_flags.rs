@@ -282,6 +282,20 @@ impl fmt::Debug for NativeAndStarlarkFlags {
 pub struct ParsedFlagsValue {
     flags: NativeAndStarlarkFlags,
     parsing_result: OptionsParser,
+    /// PORT: Java's `LoadingCache` has weak keys, compared by identity (`weakKeys()`): an entry
+    /// lives as long as its source `BuildOptions` object. Rust has no object identity to key
+    /// on, so the key is the source's checksum, and the entries live as long as this value.
+    /// A hit cannot return a wrong merge: `mergeWithImpl` reads only the source's contents
+    /// (`source.toBuilder()`: its fragment options, Starlark options and scopes), and the
+    /// checksum (BuildOptions.java:180) is a SHA-256 fingerprint of exactly those: each
+    /// fragment's `cacheKey` (its Java class name and every option value; the options structs
+    /// have one field per option), the Starlark options map (user-defined flags included) and
+    /// the scopes. Two sources with equal checksums are equal by Java's own
+    /// `BuildOptions.equals` (BuildOptions.java:273, checksum equality), so the merge of one is
+    /// the merge of the other. Memory: the entries live as long as this value (in Java, as
+    /// long as each source).
+    // Java: com/google/devtools/build/lib/skyframe/config/ParsedFlagsValue.java:119 ParsedFlagsValue.mergeCache
+    merge_cache: parking_lot::Mutex<std::collections::HashMap<String, BuildConfigurationKey>>,
 }
 
 impl ParsedFlagsValue {
@@ -293,6 +307,7 @@ impl ParsedFlagsValue {
         Ok(ParsedFlagsValue {
             flags,
             parsing_result,
+            merge_cache: Default::default(),
         })
     }
 
@@ -322,10 +337,14 @@ impl ParsedFlagsValue {
     ///
     /// To preserve fragment trimming, this method will not expand the set of included native
     /// fragments from the original `BuildOptions`.
-    ///
-    /// PORT: skipped, incremental: Java memoizes the result per source (`mergeCache`).
     pub fn merge_with(&self, source: &BuildOptions) -> BuildConfigurationKey {
-        self.merge_with_impl(source)
+        // mergeCache.get(source)
+        let key = source.checksum().to_owned();
+        if let Some(cached) = self.merge_cache.lock().get(&key) {
+            return cached.clone();
+        }
+        let merged = self.merge_with_impl(source);
+        self.merge_cache.lock().entry(key).or_insert(merged).clone()
     }
 
     // Java: com/google/devtools/build/lib/skyframe/config/ParsedFlagsValue.java:165 ParsedFlagsValue.mergeWithImpl

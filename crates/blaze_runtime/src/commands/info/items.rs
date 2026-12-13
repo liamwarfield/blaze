@@ -625,11 +625,12 @@ env_info_item!(
     "The amount of used memory in bytes after a call to System.gc().",
     true,
     // Java: com/google/devtools/build/lib/runtime/commands/info/UsedHeapSizeAfterGcInfoItem.java:36 UsedHeapSizeAfterGcInfoItem.get
-    // PORT: `System.gc()` is the allocator's release of free memory (D15); the subtraction of
+    // PORT: `System.gc()` is `crate::process_memory::system_gc` (D15); the subtraction of
     // `HeapOffsetHelper.getSizeOfFillerArrayOnHeap` (JVM filler arrays in a heap histogram) is
     // 0: Blaze's heap has none.
     |_env| {
-        crate::process_memory::release_free_memory();
+        // Java: com/google/devtools/build/lib/runtime/commands/info/UsedHeapSizeAfterGcInfoItem.java:38 UsedHeapSizeAfterGcInfoItem.get
+        crate::process_memory::system_gc();
         print(pretty_print_bytes(get_memory_usage().get_used()))
     }
 );

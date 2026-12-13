@@ -158,6 +158,8 @@ fn path_fragment_set(info: &StarlarkInfo, field: &str) -> Result<NestedSet<Strin
     depset_get_set_strings(v)
 }
 
+// PORT: no Java counterpart (performance, 43a077f9): the include-dir getters keep the depset of
+// strings and build the `PathFragment` list on each call; Java's getPathFragmentList builds it once.
 fn materialize_path_fragments(set: &NestedSet<String>, err: Option<&str>) -> Vec<PathFragment> {
     if let Some(e) = err {
         panic!("IllegalStateException: {e}");

@@ -18,9 +18,10 @@ use crate::commands::info::items::pretty_print_bytes;
 
 /// An idle task that triggers a garbage collection and shrinks interner pools.
 ///
-/// PORT: Blaze has no garbage collector; `System.gc()` is the allocator's release of free memory
-/// (ruling D15, `malloc_trim`). Blaze has no `PooledInterner`s to shrink. The log lines go to
-/// the server log (`crate::server_log`).
+/// PORT: Blaze has no garbage collector; `System.gc()` is `crate::process_memory::system_gc`
+/// (the sweep of weakly held entries, then the allocator's release of free memory, ruling D15).
+/// Blaze has no `PooledInterner`s to shrink. The log lines go to the server log
+/// (`crate::server_log`).
 // Java: com/google/devtools/build/lib/server/GcAndInternerShrinkingIdleTask.java:26 GcAndInternerShrinkingIdleTask
 pub struct GcAndInternerShrinkingIdleTask {
     state_kept_after_build: bool,
@@ -58,8 +59,9 @@ impl IdleTask for GcAndInternerShrinkingIdleTask {
         let before = crate::process_memory::get_heap_memory_usage();
         {
             // try (var p = GoogleAutoProfilerUtils.logged("Idle GC")) { System.gc(); }
+            // Java: com/google/devtools/build/lib/server/GcAndInternerShrinkingIdleTask.java:52 GcAndInternerShrinkingIdleTask.run
             let start = std::time::Instant::now();
-            crate::process_memory::release_free_memory();
+            crate::process_memory::system_gc();
             log_spent(CLASS, start, "Idle GC");
         }
         // Shrinking interner pools can take multiple seconds for large builds, and is maximally

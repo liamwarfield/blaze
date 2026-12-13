@@ -52,9 +52,12 @@ blaze_repo_rules = { path = "../blaze_repo_rules" }
 blaze_sky_exec = { path = "../blaze_sky_exec" }
 blaze_exec = { path = "../blaze_exec" }
 blaze_buildtool = { path = "../blaze_buildtool" }
+blaze_bep = { path = "../blaze_bep" }
 # The command thread's interrupt status (Uninterruptibles.callUninterruptibly).
 blaze_shell = { path = "../blaze_shell" }
 
 [dev-dependencies]
+# The shared ActionsTestUtil helpers (action_template_expansion_function_test).
+blaze_analysis = { path = "../blaze_analysis", features = ["testing"] }
 # OS of the resource-set tests (StarlarkRuleContextTest).
 blaze_shell = { path = "../blaze_shell" }

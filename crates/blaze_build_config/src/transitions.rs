@@ -8,6 +8,7 @@ use blaze_optdefs::fragment::run_under::RunUnder;
 use blaze_options::Options;
 
 use crate::build_options::{BuildOptions, BuildOptionsView};
+use crate::build_options_cache::BuildOptionsCache;
 use crate::fragment_options_class::{CORE_OPTIONS, FragmentOptionsClass, TEST_OPTIONS};
 
 // PORT: skipped, a static utility class (private constructor; module items here): CommonOptions.<init>
@@ -42,11 +43,25 @@ pub fn test_trimming_required_fragments() -> Vec<FragmentOptionsClass> {
     vec![&CORE_OPTIONS, &TEST_OPTIONS]
 }
 
-// PORT: skipped, a cache of TestTrimmingLogic.trim per input options (the result is computed each time; not observable): BuildOptionsCache.CacheRetrievalFunction.apply, BuildOptionsCache.<init>, BuildOptionsCache.applyTransition, BuildOptionsCache.CacheKey.<init>, BuildOptionsCache.CacheKey.create
+// Java: com/google/devtools/build/lib/analysis/test/TestTrimmingLogic.java:45 TestTrimmingLogic.CACHE
+static TEST_TRIMMING_CACHE: LazyLock<BuildOptionsCache<bool>> = LazyLock::new(|| {
+    BuildOptionsCache::new(Box::new(|options, _unused, _unused_non_event_handler| {
+        let mut builder = options.underlying().to_builder();
+        builder.remove_fragment_options(&TEST_OPTIONS);
+        // Only the label of the --run_under target (if any) needs to be part of the
+        // configuration for non-test targets, all other information is directly obtained from
+        // the options in RunCommand.
+        let core_options = builder
+            .get_fragment_options::<CoreOptions>()
+            .expect("CoreOptions");
+        core_options.run_under =
+            RunUnder::trim_for_non_test_configuration(core_options.run_under.as_ref());
+        builder.build()
+    }))
+});
+
 // Java: com/google/devtools/build/lib/analysis/test/TestTrimmingLogic.java:61 TestTrimmingLogic.trim
 /// Returns a new `BuildOptions` instance with test configuration removed.
-///
-/// PORT: Java caches the result per input options (`BuildOptionsCache`); skipped (incremental).
 pub fn test_trimming_trim(build_options: &BuildOptions) -> BuildOptions {
     test_trimming_trim_view(&BuildOptionsView::new(
         build_options,
@@ -54,19 +69,11 @@ pub fn test_trimming_trim(build_options: &BuildOptions) -> BuildOptions {
     ))
 }
 
-// Java: com/google/devtools/build/lib/analysis/test/TestTrimmingLogic.java:61 TestTrimmingLogic.trim
+/// PORT: Java returns the cached instance itself; callers here own their `BuildOptions`, so
+/// they get a clone of it (the transition still runs once per `(checksum, context)`).
+// Java: com/google/devtools/build/lib/analysis/test/TestTrimmingLogic.java:66 TestTrimmingLogic.trim
 pub fn test_trimming_trim_view(options: &BuildOptionsView) -> BuildOptions {
-    let mut builder = options.underlying().to_builder();
-    builder.remove_fragment_options(&TEST_OPTIONS);
-    // Only the label of the --run_under target (if any) needs to be part of the configuration for
-    // non-test targets, all other information is directly obtained from the options in
-    // RunCommand.
-    let core_options = builder
-        .get_fragment_options::<CoreOptions>()
-        .expect("CoreOptions");
-    core_options.run_under =
-        RunUnder::trim_for_non_test_configuration(core_options.run_under.as_ref());
-    builder.build()
+    (*TEST_TRIMMING_CACHE.apply_transition(options, true, /* event_handler= */ None)).clone()
 }
 
 // PORT: skipped, a static utility class (private constructor; module items here): TransitionUtil.<init>

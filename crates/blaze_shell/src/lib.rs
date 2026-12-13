@@ -18,7 +18,7 @@ pub mod shell_utils;
 pub mod subprocess;
 pub mod subprocess_builder;
 pub mod termination_status;
-pub mod thread_interrupt;
+pub use blaze_util::thread_interrupt;
 pub mod util;
 
 pub use command::Command;

@@ -111,33 +111,41 @@ fn java_compile_progress_message(
 
 /// Interns identical `JavaCompileAction` environments (base configuration env + UTF-8 overlay),
 /// avoiding cloning the full `ActionEnvironment` map for every `JavaCompileAction`.
-// PORT: no Java counterpart (performance, 43a077f9).
+// PORT: no Java counterpart (performance, 43a077f9). It holds its entries like the action layer's
+// interners do: an entry no one else holds is released at `blaze_util::system_gc` (Java's
+// collection points), so the cache never keeps an interned environment alive past a collection
+// (review N-3, 2026-12-12).
 pub(crate) fn intern_java_action_environment(
     configuration: &blaze_build_config::build_configuration_value::BuildConfigurationValue,
     utf8_environment: &IndexMap<String, String>,
 ) -> Arc<blaze_actions::actions::action_environment::ActionEnvironment> {
-    type CacheEntry = (
-        String,
-        IndexMap<String, String>,
-        Arc<blaze_actions::actions::action_environment::ActionEnvironment>,
-    );
-    static INTERNED: std::sync::LazyLock<parking_lot::RwLock<Vec<CacheEntry>>> =
-        std::sync::LazyLock::new(|| parking_lot::RwLock::new(Vec::new()));
+    intern_java_action_environment_for(configuration.checksum(), utf8_environment, || {
+        blaze_analysis::rule::action_environments::to_actions_env_arc(
+            configuration.get_action_environment(),
+        )
+        .with_additional_fixed_variables(utf8_environment.clone())
+    })
+}
+
+/// [`intern_java_action_environment`] keyed by the configuration's checksum; `create` builds the
+/// environment on a miss.
+// PORT: no Java counterpart (performance, 43a077f9).
+fn intern_java_action_environment_for(
+    checksum: &str,
+    utf8_environment: &IndexMap<String, String>,
+    create: impl FnOnce() -> Arc<blaze_actions::actions::action_environment::ActionEnvironment>,
+) -> Arc<blaze_actions::actions::action_environment::ActionEnvironment> {
     const MAX_INTERNED: usize = 64;
-    let checksum = configuration.checksum();
     {
-        let guard = INTERNED.read();
+        let guard = INTERNED_JAVA_ENVIRONMENTS.read();
         for (c, u, env) in guard.iter() {
             if c == checksum && crate::ordered_map::same_entries_in_order(u, utf8_environment) {
                 return Arc::clone(env);
             }
         }
     }
-    let env = blaze_analysis::rule::action_environments::to_actions_env_arc(
-        configuration.get_action_environment(),
-    )
-    .with_additional_fixed_variables(utf8_environment.clone());
-    let mut guard = INTERNED.write();
+    let env = create();
+    let mut guard = INTERNED_JAVA_ENVIRONMENTS.write();
     for (c, u, existing) in guard.iter() {
         if c == checksum && crate::ordered_map::same_entries_in_order(u, utf8_environment) {
             return Arc::clone(existing);
@@ -151,6 +159,70 @@ pub(crate) fn intern_java_action_environment(
         ));
     }
     env
+}
+
+/// The cache of [`intern_java_action_environment`]; its sweep is registered on first use.
+// PORT: no Java counterpart (performance, 43a077f9).
+type InternedJavaEnvironments = parking_lot::RwLock<
+    Vec<(
+        String,
+        IndexMap<String, String>,
+        Arc<blaze_actions::actions::action_environment::ActionEnvironment>,
+    )>,
+>;
+static INTERNED_JAVA_ENVIRONMENTS: std::sync::LazyLock<InternedJavaEnvironments> =
+    std::sync::LazyLock::new(|| {
+        blaze_util::system_gc::register(sweep_interned_java_environments);
+        parking_lot::RwLock::new(Vec::new())
+    });
+
+/// The collector's part for [`INTERNED_JAVA_ENVIRONMENTS`]: drops every entry that only the cache
+/// holds and returns whether it dropped any; the dropped values are released after the lock
+/// (their drop frees entries of the other interners, which `system_gc` sweeps in its next pass).
+// PORT: no Java counterpart (performance, 43a077f9).
+fn sweep_interned_java_environments() -> bool {
+    let mut released = Vec::new();
+    {
+        let mut guard = INTERNED_JAVA_ENVIRONMENTS.write();
+        let mut i = 0;
+        while i < guard.len() {
+            if Arc::strong_count(&guard[i].2) == 1 {
+                released.push(guard.swap_remove(i));
+            } else {
+                i += 1;
+            }
+        }
+    }
+    let any = !released.is_empty();
+    drop(released);
+    any
+}
+
+#[cfg(test)]
+mod intern_java_action_environment_tests {
+    use super::*;
+    use blaze_actions::actions::action_environment::ActionEnvironment;
+
+    /// Review N-3: the cache does not keep an environment that no one else holds past
+    /// `system_gc()` (Java has no cache; each `JavaCompileAction`'s environment is collected with
+    /// the action).
+    #[test]
+    fn intern_java_action_environment_does_not_keep_an_environment_past_a_collection() {
+        let utf8: IndexMap<String, String> = [("N3_JAVA_ONLY_HERE".to_owned(), "1".to_owned())]
+            .into_iter()
+            .collect();
+        let checksum = "n3-java-checksum-only-here";
+        let make = || Arc::new(ActionEnvironment::create_fixed(utf8.clone()));
+        let first = intern_java_action_environment_for(checksum, &utf8, make);
+        assert!(Arc::ptr_eq(
+            &first,
+            &intern_java_action_environment_for(checksum, &utf8, make)
+        ));
+        let weak = Arc::downgrade(&first);
+        drop(first);
+        blaze_util::system_gc::system_gc();
+        assert!(weak.upgrade().is_none());
+    }
 }
 
 /// Java compilation action builder.
@@ -409,9 +481,10 @@ impl<'a, 'v> JavaCompileActionBuilder<'a, 'v> {
         result.add_exec_paths_with_arg("--source_jars", self.source_jars.iter().cloned());
         result.add_exec_paths_with_arg("--sources", self.source_files.iter().cloned());
         if !javac_opts.is_empty() {
+            // Java: com/google/devtools/build/lib/rules/java/JavaCompileActionBuilder.java:304 JavaCompileActionBuilder.buildParamFileContents
             result
                 .add("--javacopts")
-                .add_all(javac_opts.iter().cloned());
+                .add_object_iterable(javac_opts.to_vec());
             // terminate --javacopts with `--` to support javac flags that start with `--`
             result.add("--");
         }

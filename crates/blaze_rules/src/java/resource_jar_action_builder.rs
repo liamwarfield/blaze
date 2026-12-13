@@ -205,17 +205,28 @@ impl<'v> ResourceJarActionBuilder<'v> {
                 .chain(self.messages.iter().cloned())
                 .collect();
         } else {
-            command.add_all(
+            // Java: com/google/devtools/build/lib/rules/java/ResourceJarActionBuilder.java:166 ResourceJarActionBuilder.addResources
+            command.add_object_iterable(
                 self.resources
                     .iter()
-                    .map(|(k, v)| resource_prefixed_exec_path(k, v)),
+                    .map(|(k, v)| resource_prefixed_exec_path(k, v))
+                    .collect::<Vec<String>>(),
             );
             resources_with_default_path = self.messages.clone();
         }
         if !resources_with_default_path.is_empty() {
-            command.add_all(resources_with_default_path.iter().map(|artifact| {
-                resource_prefixed_exec_path(&default_resource_path(artifact, semantics), artifact)
-            }));
+            // Java: com/google/devtools/build/lib/rules/java/ResourceJarActionBuilder.java:174 ResourceJarActionBuilder.addResources
+            command.add_object_iterable(
+                resources_with_default_path
+                    .iter()
+                    .map(|artifact| {
+                        resource_prefixed_exec_path(
+                            &default_resource_path(artifact, semantics),
+                            artifact,
+                        )
+                    })
+                    .collect::<Vec<String>>(),
+            );
         }
     }
 }

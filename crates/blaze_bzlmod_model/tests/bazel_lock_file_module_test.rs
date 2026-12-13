@@ -276,6 +276,33 @@ fn starlark_float_formatting() {
     assert_eq!(starlark_float_repr(123.456), "123.456");
 }
 
+/// Float facts in the lockfile are written as Java's `StarlarkFloat.toString` (oracle, an
+/// extension returning these facts: ~/.cache/blaze/work/server-5/facts-oracle.lock lines
+/// 210-217, probe-facts.sh). No Java test.
+// Java: com/google/devtools/build/lib/bazel/bzlmod/FactsAdapter.java:44 FactsAdapter.write
+#[test]
+fn float_facts_are_written_as_java_prints_them() {
+    let f = set_up();
+    let facts = Facts::validate_and_create(FactValue::Dict(vec![
+        ("a".into(), FactValue::Float(5e-324)),
+        ("b".into(), FactValue::Float(1e-323)),
+        ("c".into(), FactValue::Float(2e-323)),
+        ("d".into(), FactValue::Float(1e23)),
+        ("e".into(), FactValue::Float(0.1)),
+        ("f".into(), FactValue::Float(1e16)),
+    ]))
+    .unwrap();
+    let mut lockfile = BazelLockFileValue::empty_lockfile();
+    lockfile.facts.insert(f.extension_id.clone(), facts);
+    let json = lockfile.to_json();
+    assert!(
+        json.ends_with(
+            "  \"facts\": {\n    \"//:ext.bzl%ext\": {\n      \"a\": 4.9e-324,\n      \"b\": 9.9e-324,\n      \"c\": 2e-323,\n      \"d\": 1e+23,\n      \"e\": 0.1,\n      \"f\": 10000000000000000.0\n    }\n  },\n  \"factsVersions\": {}\n}"
+        ),
+        "{json}"
+    );
+}
+
 #[test]
 fn facts_too_deep() {
     let mut v = FactValue::Int(1.into());

@@ -202,11 +202,6 @@ pub(crate) struct InFlightState {
     /// (`restart_requested`) but ends the same way, as a node whose requested dep ended undone
     /// (`DoneEntry::awaiting_deps`).
     pub(crate) undone_dep: Option<DoneKind>,
-    /// PORT: blocking engine (review O-2 of 2026-12-12). Counts the claims of the node: each
-    /// [`NodeState::claim`] that starts a new one adds one. A claim's thread reads it when it
-    /// starts computing ([`NodeState::claim_generation`]) and passes it to
-    /// [`Node::publish_outcome_of_claim`], which tells by it whether the claim was superseded.
-    pub(crate) claim_generation: u32,
     /// PORT: blocking engine (review O-2 of 2026-12-12). Claims of the node that a later claim
     /// superseded before they published: the node was committed by the earlier claim, rewound
     /// (`markDirty(REWIND)`) and claimed again while the earlier claim's thread was still between
@@ -246,6 +241,16 @@ pub(crate) struct NodeState {
     pub(crate) committed_outcome: bool,
     /// PORT: blocking engine. Boxed in-flight / non-committed state; `None` for committed nodes.
     pub(crate) inflight: Option<Box<InFlightState>>,
+    /// PORT: blocking engine (reviews O-2 and R-1 of 2026-12-12). Counts the claims of the node:
+    /// each [`NodeState::claim`] that starts a new one adds one. A claim's thread reads it when
+    /// it starts computing ([`NodeState::claim_generation`]) and passes it to
+    /// [`Node::publish_outcome_of_claim`], which tells by it whether the claim was superseded; a
+    /// node that registers with the node records it ([`crate::environment`]'s `DeferredDep`).
+    /// It lives here, not in [`InFlightState`], because it must outlive that state: a claim
+    /// that published frees it, and a claim made after a rewind must not count from zero again,
+    /// or a registration under the first claim would read the second as the same one (review
+    /// R-1 of 2026-12-12). It fits in the padding after `committed_outcome`.
+    claims: u32,
 }
 
 impl NodeState {
@@ -357,12 +362,12 @@ impl NodeState {
     pub(crate) fn claim(&mut self) {
         self.committed_outcome = false;
         let me = std::thread::current().id();
+        if !self.claimed_not_started() {
+            self.claims = self.claims.wrapping_add(1);
+        }
         let i = self.inflight_mut();
-        if !i.claimed_not_started {
-            if i.owner.is_some_and(|owner| owner != me) {
-                i.superseded_unpublished += 1;
-            }
-            i.claim_generation = i.claim_generation.wrapping_add(1);
+        if !i.claimed_not_started && i.owner.is_some_and(|owner| owner != me) {
+            i.superseded_unpublished += 1;
         }
         i.committed_generation = None;
         i.owner = Some(me);
@@ -372,9 +377,9 @@ impl NodeState {
         i.restart_requested = false;
     }
 
-    /// The generation of the node's current claim ([`InFlightState::claim_generation`]).
+    /// The generation of the node's current claim ([`NodeState::claims`]).
     pub(crate) fn claim_generation(&self) -> u32 {
-        self.inflight.as_deref().map_or(0, |i| i.claim_generation)
+        self.claims
     }
 
     /// Records that the current claim committed the node and signals the parents its commit
@@ -398,7 +403,7 @@ impl NodeState {
         self.inflight.as_deref().is_some_and(|i| {
             i.superseded_unpublished > 0
                 || (i.owner.is_some()
-                    && i.claim_generation == generation
+                    && self.claims == generation
                     && i.committed_generation == Some(generation))
         })
     }
@@ -490,6 +495,7 @@ impl Node {
                 entry,
                 committed_outcome: false,
                 inflight: None,
+                claims: 0,
             }),
             done: Condvar::new(),
         })
@@ -527,11 +533,16 @@ impl Node {
     /// [`Node::publish_outcome`] on the node's state, under a hold of its lock that the caller
     /// keeps; the caller wakes the waiters after it releases the lock.
     fn publish_locked(state: &mut NodeState, outcome: Arc<DoneEntry>) {
+        // A publication follows every signal of the commit it publishes, whoever committed (a
+        // claim, or the cycle detector while an unstarted claim owns the node): the commit's
+        // signals are no longer pending (review S4 of 2026-12-12, 57c;
+        // [`InFlightState::committed_generation`]).
         if outcome.is_done() && state.entry.is_done() {
             state.committed_outcome = true;
             if let Some(i) = state.inflight.as_deref_mut() {
                 i.owner = None;
                 i.other_outcome = None;
+                i.committed_generation = None;
                 state.gc_inflight();
             }
         } else {
@@ -539,6 +550,7 @@ impl Node {
             let i = state.inflight_mut();
             i.owner = None;
             i.other_outcome = Some(outcome);
+            i.committed_generation = None;
         }
     }
 

@@ -125,3 +125,24 @@ fn negative_time_is_a_negative_java_duration() {
     assert_eq!((user.to_seconds(), user.get_nano()), (-1, 500_000));
     assert_eq!(user.to_millis(), -999);
 }
+
+// PORT: ExecutionStatisticsTest has no case for a missing file or a directory. Java's
+// `catch (FileNotFoundException)` (ExecutionStatistics.java:44) covers every failure of the open
+// (`new FileInputStream`: a missing file, a directory), so both give no resource usage.
+#[test]
+fn a_missing_file_or_a_directory_at_the_path_gives_no_resource_usage() {
+    let dir = working_dir("fnfe");
+    let missing = dir.get_relative_str("missing");
+    assert!(
+        ExecutionStatistics::get_resource_usage(&missing)
+            .unwrap()
+            .is_none()
+    );
+    let directory = dir.get_relative_str("a_directory");
+    directory.create_directory().unwrap();
+    assert!(
+        ExecutionStatistics::get_resource_usage(&directory)
+            .unwrap()
+            .is_none()
+    );
+}

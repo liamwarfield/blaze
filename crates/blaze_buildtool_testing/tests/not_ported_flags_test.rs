@@ -19,7 +19,13 @@ fn async_execution_is_an_option_error() {
     t.add_options(&["--experimental_async_execution"]);
     let result = t.build_target(&["//x"]);
     assert_eq!(result.get_exit_code().get_numeric_exit_code(), 2);
-    t.assert_contains_event(ASYNC_EXECUTION_ERROR);
+    // An option error exits before the command's reporter exists: the dispatcher replays the
+    // stored ERROR to the client's stderr (replay_early_exit_events).
+    let stderr = t.out_err().err_as_latin1();
+    assert!(
+        stderr.contains(&format!("ERROR: {ASYNC_EXECUTION_ERROR}")),
+        "{stderr}"
+    );
 }
 
 /// A command whose options do not include BuildRequestOptions (`version`) is not affected.

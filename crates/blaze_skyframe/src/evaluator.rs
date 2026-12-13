@@ -2925,11 +2925,21 @@ impl<'e> Run<'e> {
                     // beside the rewound one (review N-5 of 2026-12-12): the node ends as a node
                     // whose function returned null with such a dep (`resolve`), and the cycle
                     // detector reports it.
-                    let kind = if st.aborted_dep || !st.in_cycle_dep {
+                    // The kind of an undone dep found at a registration comes first, as in
+                    // `evaluate_node`; then the kinds of the deps the function requested, as in
+                    // `resolve` (review S4 of 2026-12-12, 57c).
+                    let kind = if let Some(kind) = state.take_undone_dep() {
+                        kind
+                    } else if st.interrupted_dep {
+                        DoneKind::Interrupted
+                    } else if st.aborted_dep || !st.in_cycle_dep {
                         DoneKind::Aborted
                     } else {
                         DoneKind::InCycle
                     };
+                    if kind == DoneKind::Interrupted {
+                        self.saw_interrupt.store(true, Ordering::SeqCst);
+                    }
                     return Some(Arc::new(DoneEntry::awaiting_deps(kind)));
                 }
                 // A deferred dep ended undone (the evaluation stops), as in the `Reset` case

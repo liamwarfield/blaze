@@ -37,6 +37,16 @@ const T_ENVD_V2: &str = "98404edc748cac44573df2c1f90b46068cb9988f8a782ac1687ab03
 const KEEP_ENVF: &str = "5d69e098cfb2d1574e58f845874e98a0474c68b6dea03fabd4b9c4789678c008";
 const KEEP_ENVD: &str = "00a964e85ce36c5b2938364c72a64699ea7d57521e545e37077eb4837c2006c1";
 
+/// `//:t` after `clean` (series C step 3), from the oracle
+/// (~/.cache/blaze/work/debugger-fix/gc-probe/run.sh, step c3).
+const T_ENVF_CLEAN: &str = "668a13c2b4688d5fc715c9d85f9a14149d5024dace1d926a545da723bf9d3cc4";
+const T_ENVD_CLEAN: &str = "98404edc748cac44573df2c1f90b46068cb9988f8a782ac1687ab03f72a665f8";
+/// `//:t` after the evaluator resets (series R step 3, after `build --nobuild
+/// --notrack_incremental_state` that followed a command that kept state), from the oracle (step
+/// r3).
+const T_ENVF_RESET: &str = "668a13c2b4688d5fc715c9d85f9a14149d5024dace1d926a545da723bf9d3cc4";
+const T_ENVD_RESET: &str = "98404edc748cac44573df2c1f90b46068cb9988f8a782ac1687ab03f72a665f8";
+
 /// The probe's rule file with the environment line `env` (`defs.bzl`, or `keep.bzl` with the
 /// rule named `keep_envs`).
 fn rules(env: &str, envs_rule: &str) -> Vec<String> {
@@ -167,7 +177,21 @@ fn expected(entries: &[(&str, &str, &str)]) -> BTreeMap<(String, String), String
 /// `--define=probe=1` (the analysis cache is discarded; still no collection point: the old
 /// order); step 4 a fresh server with v2 (the new order). Series B: steps 1 and 2 of series A
 /// with `//:keep` in the same package (its rule, `keep.bzl`, has the v1 order and is never
-/// edited): every key stays.
+/// edited): every key stays. Series C and R: the edit to v2, then a collection point of Java's
+/// (`clean`; the evaluator reset of the next command that turns incremental tracking off): the
+/// new order, as the oracle. Keys of series C and R from the oracle:
+/// `~/.cache/blaze/work/debugger-fix/gc-probe/run.sh` (out/oracle.keys, steps c1, c3, r1, r3).
+/// In series R the reset comes from `build --nobuild --notrack_incremental_state` and the keys from
+/// the aquery after it: the oracle refuses `aquery --notrack_incremental_state` with exit 2,
+/// "Queries based on analysis results are not allowed if incrementality state is not being kept"
+/// (gc-probe/out/oracle.aquery-notrack.stderr).
+///
+/// The idle task's collection (GcAndInternerShrinkingIdleTask.java:52) is not a series here:
+/// `BlazeRuntime.afterCommand` only records the task (BlazeRuntime.java:657), the gRPC server's
+/// `CommandManager` runs it between commands (CommandManager.java:181, `IdleTaskManager`), and
+/// this in-process fixture dispatches commands without that server. The oracle's recording of
+/// it (series I: v1, remove `//:t`, wait past the task's delay, put `//:t` back with v2: the new
+/// order) is kept as evidence in the same file (steps i1, i2, i3).
 #[test]
 fn order_only_edit_keeps_the_old_order_until_a_collection() {
     let v1 = expected(&[
@@ -226,5 +250,61 @@ fn order_only_edit_keeps_the_old_order_until_a_collection() {
         aquery_keys(&mut t, &[]),
         keep,
         "series B keep2 (v2, same server)"
+    );
+
+    // Series C: `clean` collects (CleanCommand.java:276 resets the evaluator, :308 System.gc()).
+    let mut t = fresh_server(t);
+    write_lines(&t, "defs.bzl", &rules(ENV_V1, "envs"));
+    write_build(&t, false);
+    assert_eq!(aquery_keys(&mut t, &[]), v1, "series C step 1 (v1)");
+    write_lines(&t, "defs.bzl", &rules(ENV_V2, "envs"));
+    let clean = t.dispatch(&["clean", "--color=no", "--curses=no"]).clone();
+    assert!(clean.is_success(), "{:?}", clean.get_failure_detail());
+    assert_eq!(
+        aquery_keys(&mut t, &[]),
+        expected(&[
+            ("//:p1", "Props", P1),
+            ("//:p2", "Props", P2),
+            ("//:t", "Envf", T_ENVF_CLEAN),
+            ("//:t", "Envd", T_ENVD_CLEAN),
+        ]),
+        "series C step 3 (v2 after clean)"
+    );
+
+    // Series R: the evaluator reset collects (SequencedSkyframeExecutor.java:274-284: the command
+    // after one that kept state turns incremental tracking off, :448-455). aquery refuses
+    // `--notrack_incremental_state` ("Queries based on analysis results are not allowed if
+    // incrementality state is not being kept", on the oracle too), so step 2 is a build without
+    // execution and step 3 (tracking on again, another reset) gives the keys.
+    let mut t = fresh_server(t);
+    write_lines(&t, "defs.bzl", &rules(ENV_V1, "envs"));
+    write_build(&t, false);
+    assert_eq!(aquery_keys(&mut t, &[]), v1, "series R step 1 (v1)");
+    write_lines(&t, "defs.bzl", &rules(ENV_V2, "envs"));
+    let repository_cache = format!(
+        "--repository_cache={}/.cache/blaze/repo-cache",
+        std::env::var("HOME").expect("HOME")
+    );
+    let reset = t
+        .dispatch(&[
+            "build",
+            repository_cache.as_str(),
+            "--color=no",
+            "--curses=no",
+            "--notrack_incremental_state",
+            "--nobuild",
+            "//:all",
+        ])
+        .clone();
+    assert!(reset.is_success(), "{:?}", reset.get_failure_detail());
+    assert_eq!(
+        aquery_keys(&mut t, &[]),
+        expected(&[
+            ("//:p1", "Props", P1),
+            ("//:p2", "Props", P2),
+            ("//:t", "Envf", T_ENVF_RESET),
+            ("//:t", "Envd", T_ENVD_RESET),
+        ]),
+        "series R step 3 (v2 after the evaluator reset)"
     );
 }

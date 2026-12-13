@@ -158,6 +158,8 @@ fn test_action(shard_num: i32) -> Arc<TestRunnerAction> {
         None,
         None,
         false,
+        // Java's test mocks the settings; the aggregator never reads getExecutionOs.
+        blaze_shell::util::os::OS::Linux,
     );
     let properties = TestTargetProperties::new(
         TestSize::MEDIUM,

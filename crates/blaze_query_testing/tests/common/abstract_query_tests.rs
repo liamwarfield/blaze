@@ -2179,3 +2179,77 @@ pub fn test_deep_nested_let(t: &mut AbstractQueryTest) {
 
     assert_eq!(t.eval_to_string(&query_string), "//foo:foo");
 }
+
+// Java: src/test/java/com/google/devtools/build/lib/query2/testutil/AbstractQueryTest.java:2572 AbstractQueryTest.testNoImplicitDeps_computedDefault
+pub fn test_no_implicit_deps_computed_default(t: &mut AbstractQueryTest) {
+    use std::sync::Arc;
+
+    use blaze_cmdline::Label;
+    use blaze_packages::attribute::AttributeMap;
+    use blaze_packages::attribute::computed_default::ComputedDefault;
+    use blaze_packages::types::{AttrValue, FileTypeSet, Type};
+    use blaze_sky_top::testing::test_rule_class_provider::attribute;
+
+    // This rule cannot be defined in Starlark because the latter requires attributes with a
+    // computed default to be private.
+    let computed_default_rule = MockRule::new(|| {
+        MockRule::define(
+            "computed_default_rule",
+            vec![
+                attribute("use_default", Type::Boolean, |_| {}),
+                attribute("dep", Type::Label, |a| {
+                    a.allowed_file_types(FileTypeSet::AnyFile)
+                        .value_computed_default(Arc::new(ComputedDefault::new_native(
+                            vec!["use_default".to_owned()],
+                            "com.google.devtools.build.lib.query2.testutil.AbstractQueryTest$1",
+                            Arc::new(|rule: &dyn AttributeMap| {
+                                if rule
+                                    .get("use_default", Type::Boolean)
+                                    .as_ref()
+                                    .and_then(AttrValue::as_bool)
+                                    .expect("use_default is a boolean")
+                                {
+                                    Some(AttrValue::Label(Label::parse_canonical_unchecked(
+                                        "//x:default",
+                                    )))
+                                } else {
+                                    None
+                                }
+                            }),
+                        )));
+                }),
+            ],
+        )
+    });
+
+    let builder = t.set_rule_class_providers(vec![computed_default_rule]);
+    t.helper.use_rule_class_provider(builder.build());
+
+    t.write_file(
+        "x/BUILD",
+        &[r#"load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+computed_default_rule(name='x1')
+computed_default_rule(name='x2', use_default = True)
+computed_default_rule(name='x3', dep = ':custom')
+computed_default_rule(name='x4', dep = ':custom', use_default = True)
+computed_default_rule(name='x5', dep = '//x:default')
+computed_default_rule(name='x6', dep = '//x:default', use_default = True)
+cc_binary(name='default')
+cc_binary(name='custom')
+"#],
+    );
+
+    t.assert_depends_not_filtered("//x:x1", "//x:default", &[]);
+    t.assert_depends_filtered("//x:x2", "//x:default", &[]);
+    t.assert_depends_filtered("//x:x3", "//x:custom", &[]);
+    t.assert_depends_filtered("//x:x4", "//x:custom", &[]);
+    t.assert_depends_filtered("//x:x5", "//x:default", &[]);
+    t.assert_depends_filtered("//x:x6", "//x:default", &[]);
+
+    t.assert_depends_not_filtered("//x:x1", "//x:default", &[Setting::NoImplicitDeps]);
+    t.assert_depends_not_filtered("//x:x2", "//x:default", &[Setting::NoImplicitDeps]);
+    t.assert_depends_filtered("//x:x3", "//x:custom", &[Setting::NoImplicitDeps]);
+    t.assert_depends_filtered("//x:x4", "//x:custom", &[Setting::NoImplicitDeps]);
+    t.assert_depends_filtered("//x:x5", "//x:default", &[Setting::NoImplicitDeps]);
+    t.assert_depends_filtered("//x:x6", "//x:default", &[Setting::NoImplicitDeps]);
+}

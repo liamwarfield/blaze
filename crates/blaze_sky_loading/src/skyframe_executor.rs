@@ -438,6 +438,10 @@ pub fn register_loading_functions(
     );
 
     builder
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:776 SkyframeExecutor.skyFunctions
+        .typed_function::<crate::action_environment_function::ActionEnvironmentKey, _>(
+            crate::action_environment_function::action_environment_function,
+        )
         .typed_function::<FileStateKey, _>(move |k, env| file_state_function.compute(k, env))
         .typed_function::<DirectoryListingStateKey, _>(move |k, env| {
             directory_listing_state_function.compute(k, env)

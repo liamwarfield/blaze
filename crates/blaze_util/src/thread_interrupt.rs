@@ -4,7 +4,6 @@
 //! Rust threads have no interrupt flag. Each thread gets one here, plus an `eventfd` that becomes
 //! readable when the thread is interrupted, so blocking waits (`poll`) wake up exactly like a Java
 //! `Object.wait` does.
-// PORT: move to blaze_util (thread interruption is needed by every blocking port).
 
 use std::cell::RefCell;
 use std::fmt;
@@ -228,7 +227,7 @@ pub fn interrupt_current() {
 /// Blocks until `fd` (if any) is readable, `timeout` passes, or the current thread is
 /// interrupted. Like Java's `Object.wait`, an interrupt is reported (and the flag cleared) by
 /// returning `Err(InterruptedException)`. Spurious returns are allowed; callers loop.
-pub(crate) fn wait_readable(
+pub fn wait_readable(
     fd: Option<RawFd>,
     timeout: Option<Duration>,
 ) -> Result<(), InterruptedException> {

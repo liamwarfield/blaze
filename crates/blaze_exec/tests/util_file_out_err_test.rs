@@ -179,3 +179,22 @@ fn test_file_recording_output_stream_error_during_read() {
     assert!(os.had_error());
     path.set_readable(true).unwrap();
 }
+
+// PORT: FileOutErrTest has no case for a directory at the output path. Java's
+// `catch (FileNotFoundException e)` around the open of the stream (FileOutErr.java:442, :484)
+// covers it (`new FileInputStream` of a directory: "(Is a directory)"): no output, no error.
+#[test]
+fn a_directory_at_the_output_path_reads_as_no_output() {
+    let f = set_up();
+    f.root.get_relative_str("dir").create_directory().unwrap();
+
+    let os = new_file_recording_output_stream(&f, "dir");
+    assert!(os.get_recorded_output().is_empty());
+    assert_eq!(os.get_recorded_output_size().unwrap(), 0);
+    assert!(!os.had_error());
+
+    let os = new_file_recording_output_stream(&f, "dir");
+    assert!(dump(&os).is_empty());
+    assert_eq!(os.get_recorded_output_size().unwrap(), 0);
+    assert!(!os.had_error());
+}

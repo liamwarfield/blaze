@@ -1,14 +1,18 @@
 //! Names of the SkyFunctions in this crate.
 //!
 //! Java: com/google/devtools/build/lib/skyframe/SkyFunctions.java, plus
-//! `vfs/FileStateKey.FILE_STATE` and the `lib/io` uniqueness function names. Hermeticity
-//! (`createHermetic` / `createNonHermetic` / `createSemiHermetic`) only matters for incremental
-//! builds and is not represented. PORT: skipped, incremental.
+//! `vfs/FileStateKey.FILE_STATE` and the `lib/io` uniqueness function names. A name's
+//! hermeticity (where Java creates it with `createHermetic` / `createNonHermetic` /
+//! `createSemiHermetic`) is declared by each key type that uses the name, as
+//! `blaze_skyframe::Key::HERMETICITY`.
 
 use blaze_skyframe::SkyFunctionName;
 
 // Java: com/google/devtools/build/lib/skyframe/SkyFunctions.java:22 SkyFunctions.PRECOMPUTED
 pub const PRECOMPUTED: SkyFunctionName = SkyFunctionName("PRECOMPUTED");
+// Java: com/google/devtools/build/lib/skyframe/SkyFunctions.java:26 SkyFunctions.ACTION_ENVIRONMENT_VARIABLE
+pub const ACTION_ENVIRONMENT_VARIABLE: SkyFunctionName =
+    SkyFunctionName("ACTION_ENVIRONMENT_VARIABLE");
 // Java: com/google/devtools/build/lib/vfs/FileStateKey.java:26 FileStateKey.FILE_STATE
 pub const FILE_STATE: SkyFunctionName = SkyFunctionName("FILE_STATE");
 // Java: com/google/devtools/build/lib/skyframe/SkyFunctions.java:32 SkyFunctions.DIRECTORY_LISTING_STATE

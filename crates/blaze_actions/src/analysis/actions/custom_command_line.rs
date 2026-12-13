@@ -697,7 +697,8 @@ enum Obj {
     Arg(Box<CommandLineArg>),
     /// `Integer` (FormatArg's argument count).
     Int(i32),
-    /// A top-level `NestedSet` (Java `addAll(NestedSet)` and friends).
+    /// A top-level `NestedSet` (Java `addAll(NestedSet)` and friends), or a top-level `Iterable`
+    /// (Java `addObject(iterable)`: [`CustomCommandLineBuilder::add_object_iterable`]).
     NestedSet(Arc<dyn ErasedVectorValues>),
     /// `VectorArgFragment` marker.
     VectorArgFragment(VectorArgFragment),
@@ -1320,6 +1321,24 @@ impl CustomCommandLineBuilder {
     // Java: com/google/devtools/build/lib/analysis/actions/CustomCommandLine.java:799 CustomCommandLine.Builder.addObject
     pub fn add_object(&mut self, value: CommandLineArg) -> &mut Self {
         self.add_object_internal(value)
+    }
+
+    /// Java `addObject(value)` with an `Iterable` value (such as an `ImmutableList<String>`): one
+    /// argument slot, which `arguments()` expands to its elements with the path mapper's map
+    /// function for the scalar string argument before it (`arg instanceof Iterable`,
+    /// `evalSimpleVectorArg(iterable, ..., previousFlag)`, CustomCommandLine.java:1315), so that
+    /// `StrippingPathMapper.getMapFn("--javacopts" | "--resources")` applies; the fingerprint adds
+    /// each element's string (:1381). [`Self::add_all`] (Java `addAll`, :1200) copies the elements
+    /// into separate slots instead. An empty iterable adds an empty slot (it expands to nothing).
+    // Java: com/google/devtools/build/lib/analysis/actions/CustomCommandLine.java:799 CustomCommandLine.Builder.addObject
+    pub fn add_object_iterable<T: VectorArgElement>(&mut self, values: Vec<T>) -> &mut Self {
+        // Java: com/google/devtools/build/lib/analysis/actions/CustomCommandLine.java:1169 CustomCommandLine.Builder.addObjectInternal
+        self.arguments
+            .push(Obj::NestedSet(Arc::new(TypedVectorValues {
+                values: VectorValues::Collection(values),
+                map_fn: None,
+            })));
+        self
     }
 
     /// Adds a dynamically calculated string.

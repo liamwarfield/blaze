@@ -960,3 +960,48 @@ fn concurrent_upload_download() {
         });
     }
 }
+
+/// Not in the Java tests (root, 2026-12-13, FileNotFoundException sweep): a CAS entry that is a
+/// directory fails at the open of its input stream with Java's `FileNotFoundException`
+/// ("(Is a directory)", DiskCacheClient.java:170), which `download` reports as a cache miss.
+#[test]
+fn download_blob_when_entry_is_a_directory_throws_cache_not_found_exception() {
+    let f = Fixture::new();
+    let digest = get_digest("contents");
+    f.get_cas_path(&digest)
+        .create_directory_and_parents()
+        .unwrap();
+
+    let mut out: Vec<u8> = Vec::new();
+    let e = get_from_future(f.client.download_blob(&digest, &mut out)).unwrap_err();
+    assert!(is_cache_not_found_exception(&e), "{e:?}");
+}
+
+/// Not in the Java tests (root, 2026-12-13, FileNotFoundException sweep): a referenced tree whose
+/// CAS entry is a directory fails at the open with Java's `FileNotFoundException`
+/// (DiskCacheClient.java:265), which `refreshOutputDirectory` treats as a missing tree.
+#[test]
+fn download_action_result_with_referenced_tree_a_directory_returns_null() {
+    let f = Fixture::new();
+    let file_digest = get_digest("contents");
+    let tree = get_tree_with_file(&file_digest);
+    let tree_digest = get_digest_of_message(&tree);
+    let action_key = ActionKey::new(get_digest("key"));
+    let action_result = ActionResult {
+        output_directories: vec![OutputDirectory {
+            tree_digest: Some(tree_digest.clone()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+
+    f.populate_ac(&action_key, &action_result);
+    f.populate_cas(&file_digest, b"contents");
+    f.get_cas_path(&tree_digest)
+        .create_directory_and_parents()
+        .unwrap();
+
+    let result = get_from_future(f.client.download_action_result(&action_key)).unwrap();
+
+    assert_eq!(result, None);
+}

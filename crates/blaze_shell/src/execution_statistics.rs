@@ -248,8 +248,10 @@ impl ExecutionStatistics {
             Ok(s) => s,
             // Collecting resource usage is best-effort and the file may be missing if the wrapper
             // around the command terminated abnormally.
-            // PORT: Java catches FileNotFoundException; blaze_vfs reports it as NotFound.
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            // Java: com/google/devtools/build/lib/shell/ExecutionStatistics.java:44 ExecutionStatistics.getResourceUsage
+            Err(e) if blaze_vfs::java_exception_class::is_file_not_found_exception(&e) => {
+                return Ok(None);
+            }
             Err(e) => return Err(e),
         };
         let mut buf = Vec::new();

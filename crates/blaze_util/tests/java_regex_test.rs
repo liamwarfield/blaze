@@ -9,7 +9,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use blaze_util::java_regex::{self, Pattern};
+use blaze_util::java_regex::Pattern;
 
 type Expectation = Result<(Option<(usize, usize)>, bool), &'static str>;
 
@@ -584,49 +584,6 @@ fn rows_follow_java_util_regex_pattern() {
 }
 
 #[test]
-fn translate_and_compile_agree_with_pattern_find() {
-    for &(pattern, flags, input, ref expected, loud) in ROWS {
-        if loud {
-            continue;
-        }
-        let Ok((find, _)) = expected else {
-            assert!(
-                java_regex::translate(pattern, flags).is_err(),
-                "{pattern:?}"
-            );
-            continue;
-        };
-        // A pattern with lookaround runs on fancy-regex; `translate` and `compile` (the
-        // regex crate's syntax) refuse it loudly.
-        if ["(?=", "(?!", "(?<=", "(?<!"]
-            .iter()
-            .any(|l| pattern.contains(l))
-        {
-            continue;
-        }
-        // Backreferences, `\G`, and atomic groups or possessive quantifiers followed by more of
-        // the pattern also need fancy-regex: `translate` refuses them loudly.
-        let backtracking = ["\\1", "\\2", "\\k<", "\\G", "(?>", "*+", "++", "?+", "}+"]
-            .iter()
-            .any(|l| pattern.contains(l));
-        let regex = match catch_unwind(|| java_regex::compile(pattern, flags)) {
-            Ok(regex) => regex.unwrap(),
-            Err(e) => {
-                let text = panic_text(e);
-                if backtracking && text.contains("not ported yet") {
-                    continue;
-                }
-                panic!("{pattern:?}: {text}");
-            }
-        };
-        let got = regex
-            .find(input)
-            .map(|m| (char_index(input, m.start()), char_index(input, m.end())));
-        assert_eq!(got, *find, "pattern {pattern:?} input {input:?}");
-    }
-}
-
-#[test]
 fn syntax_error_message_has_javas_layout() {
     // Java: Pattern.compile("a{2") -> PatternSyntaxException.getMessage().
     let message = Pattern::compile("a{2", 0).unwrap_err();
@@ -648,7 +605,7 @@ fn nullable_repetitions_follow_java_or_are_loud() {
     const NULLABLE_ROWS: &[(&str, &str, Option<(usize, usize)>, bool)] =
         include!("data/java_regex_nullable_rows.rs");
     let mut failures = Vec::new();
-    let (mut loud_compile, mut loud_find, mut loud_find_equal, mut exact) = (0, 0, 0, 0);
+    let (mut loud_compile, mut loud_find, mut exact) = (0, 0, 0);
     for &(pattern, input, find, matches) in NULLABLE_ROWS {
         let compiled = match catch_unwind(|| Pattern::compile(pattern, 0)) {
             Ok(Ok(c)) => c,
@@ -695,22 +652,11 @@ fn nullable_repetitions_follow_java_or_are_loud() {
                 let text = panic_text(e);
                 failures.push(format!("{pattern:?} on {input:?}: find panic {text}"));
                 loud_find += 1;
-                // The regex crate's span (a pattern on fancy-regex has none).
-                let crate_span = catch_unwind(AssertUnwindSafe(|| {
-                    compiled
-                        .regex()
-                        .find(input)
-                        .map(|m| (char_index(input, m.start()), char_index(input, m.end())))
-                }));
-                if crate_span.is_ok_and(|span| span == find) {
-                    loud_find_equal += 1;
-                }
             }
         }
     }
     eprintln!(
-        "{} rows: {exact} exact, {loud_find} loud find() ({loud_find_equal} of them would have \
-         agreed), {loud_compile} loud at compile",
+        "{} rows: {exact} exact, {loud_find} loud find(), {loud_compile} loud at compile",
         NULLABLE_ROWS.len()
     );
     assert!(

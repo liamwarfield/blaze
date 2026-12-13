@@ -502,6 +502,7 @@ impl CommandEnvironment {
             .decide_keep_incremental_state_for_command(
                 self.incremental_command_token,
                 self.track_incremental_state,
+                common_options.keep_state_after_build,
             );
     }
 

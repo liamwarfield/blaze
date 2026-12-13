@@ -109,7 +109,8 @@ impl SingleExtensionUsagesValue {
         hasher.finalize().to_vec()
     }
 
-    /// `SINGLE_EXTENSION_USAGES_VALUE_GSON.toJson(value)`.
+    /// `SINGLE_EXTENSION_USAGES_VALUE_GSON.toJson(value)` of a trimmed value (`trim_for_evaluation`;
+    /// Java serializes no other).
     // Java: com/google/devtools/build/lib/bazel/bzlmod/GsonTypeAdapterUtil.java:408 GsonTypeAdapterUtil.SINGLE_EXTENSION_USAGES_VALUE_GSON
     pub fn to_json(value: &SingleExtensionUsagesValue) -> String {
         let mut out = JsonWriter::new(false);
@@ -267,12 +268,13 @@ fn write_single_extension_usages_value(out: &mut JsonWriter, value: &SingleExten
     out.begin_object();
     if let Some((key, _mapping)) = value.repo_mappings.iter().next() {
         out.name(&internal_to_unicode(&key.to_string()));
-        // PORT: RepositoryMapping has no type adapter (Gson's reflective adapter would apply);
-        // only trimmed values, whose repo mappings are empty, are serialized.
-        blaze_util::unported!(
-            "GsonTypeAdapterUtil.SINGLE_EXTENSION_USAGES_VALUE_GSON",
-            "reflective serialization of RepositoryMapping"
-        );
+        // RepositoryMapping has no type adapter. The gson serializes a SingleExtensionUsagesValue
+        // only in hashForEvaluation, of `trimForEvaluation()`, whose repo mappings are empty
+        // (its callers: SingleExtensionEvalFunction.java:301 and :360; DigestWriter.java:188
+        // serializes AttributeValues).
+        // Java: com/google/devtools/build/lib/bazel/bzlmod/SingleExtensionUsagesValue.java:78 SingleExtensionUsagesValue.hashForEvaluation
+        // Java: com/google/devtools/build/lib/bazel/bzlmod/SingleExtensionUsagesValue.java:88 SingleExtensionUsagesValue.trimForEvaluation
+        unreachable!("the repo mappings of an untrimmed SingleExtensionUsagesValue");
     }
     out.end_object();
     out.name("repoOverrides");
@@ -332,12 +334,10 @@ fn write_module_extension_usage(out: &mut JsonWriter, usage: &ModuleExtensionUsa
 
 /// The generated adapter of `ModuleExtensionUsage.Proxy`.
 fn write_proxy(_out: &mut JsonWriter, _proxy: &ModuleExtensionUsageProxy) {
-    // PORT: `containingModuleFilePath` (a PathFragment) has no type adapter (Gson's reflective
-    // adapter would apply); trimmed usages have no proxies.
-    blaze_util::unported!(
-        "GsonTypeAdapterUtil.SINGLE_EXTENSION_USAGES_VALUE_GSON",
-        "serialization of ModuleExtensionUsage.Proxy"
-    );
+    // `containingModuleFilePath` (a PathFragment) has no type adapter. Only trimmed usages are
+    // serialized (see `write_single_extension_usages_value`), and trimming clears the proxies.
+    // Java: com/google/devtools/build/lib/bazel/bzlmod/ModuleExtensionUsage.java:164 ModuleExtensionUsage.trimForEvaluation
+    unreachable!("a proxy of an untrimmed ModuleExtensionUsage");
 }
 
 /// The generated adapter of the record `ModuleExtensionUsage.RepoOverride`.

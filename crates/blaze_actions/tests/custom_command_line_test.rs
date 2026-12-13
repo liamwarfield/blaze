@@ -997,3 +997,29 @@ fn add_to_finger_print_computes_unique_key_for_different_command_lines() {
         digests.insert(digest, command_line);
     }
 }
+
+/// Java `addObject(Iterable)` (CustomCommandLine.java:799): one slot that `arguments()` expands
+/// to its elements (`arg instanceof Iterable`, :1315); an empty one expands to nothing.
+// PORT: CustomCommandLineTest has no `addObject` case; the expectations follow
+// CustomCommandLine.arguments with the no-op path mapper.
+#[test]
+fn add_object_iterable_expands_its_elements_in_one_slot() {
+    assert_eq!(
+        args(
+            &CustomCommandLine::builder()
+                .add("--javacopts")
+                .add_object_iterable(strs(&["-a", "-b"]))
+                .add("--")
+                .build()
+        ),
+        strs(&["--javacopts", "-a", "-b", "--"])
+    );
+    assert_eq!(
+        args(
+            &CustomCommandLine::builder()
+                .add_object_iterable(Vec::<String>::new())
+                .build()
+        ),
+        Vec::<String>::new()
+    );
+}

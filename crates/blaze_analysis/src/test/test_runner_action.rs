@@ -610,11 +610,7 @@ impl TestRunnerAction {
 /// `PathFragment.getCallablePathStringForOs(os)`.
 // Java: com/google/devtools/build/lib/vfs/PathFragment.java:806 PathFragment.getCallablePathStringForOs
 fn callable_path_string_for_os(path: &PathFragment, os: OS) -> String {
-    if os == OS::Windows {
-        // PORT: Windows only.
-        blaze_util::unported!("PathFragment.getCallablePathStringForOs(WINDOWS)");
-    }
-    path.get_callable_path_string()
+    path.get_callable_path_string_for_os(blaze_vfs::os_path_policy::of(os == OS::Windows))
 }
 
 /// For an given environment, returns a subset containing all variables in the given list if

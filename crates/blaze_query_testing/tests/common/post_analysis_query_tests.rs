@@ -726,7 +726,7 @@ pub fn test_no_implicit_deps_computed_default(t: &mut AbstractQueryTest) {
                     a.allowed_file_types(FileTypeSet::AnyFile)
                         .value_computed_default(Arc::new(ComputedDefault::new_native(
                             vec!["conspiracy".to_owned()],
-                            "PostAnalysisQueryTest$1",
+                            "com.google.devtools.build.lib.query2.testutil.PostAnalysisQueryTest$1",
                             Arc::new(|rule: &dyn AttributeMap| {
                                 let conspiracy = rule.get("conspiracy", Type::String);
                                 if conspiracy.as_ref().and_then(AttrValue::as_str)

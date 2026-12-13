@@ -206,6 +206,8 @@ pub struct IncrementalCommand {
     pub track_incremental_state: bool,
     /// `--discard_analysis_cache`.
     pub discard_analysis_cache: bool,
+    /// `--keep_state_after_build`.
+    pub keep_state_after_build: bool,
 }
 
 /// What the executor computed that the sync reads.
@@ -323,6 +325,12 @@ struct Inner {
     /// `evaluatorNeedsReset`: set by `decideKeepIncrementalState`, applied by the next `sync`
     /// (a command that does not sync, as `dump`, still sees the previous command's graph).
     evaluator_needs_reset: bool,
+    /// `SequencedSkyframeExecutor.lastCommandKeptState`.
+    // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:140 SequencedSkyframeExecutor.lastCommandKeptState
+    last_command_kept_state: bool,
+    /// `SequencedSkyframeExecutor.needGcAfterResettingEvaluator`.
+    // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:141 SequencedSkyframeExecutor.needGcAfterResettingEvaluator
+    need_gc_after_resetting_evaluator: bool,
     /// `SkyframeExecutor.lastExecutionSalt`.
     last_execution_salt: Option<String>,
     /// Blaze-only: the evaluator of the current generation while an executor holds it (Java's
@@ -434,6 +442,8 @@ impl SkyframeIncrementalState {
                 generation: 0,
                 decided_command: None,
                 evaluator_needs_reset: false,
+                last_command_kept_state: false,
+                need_gc_after_resetting_evaluator: false,
                 should_discard_analysis_cache: None,
                 last_execution_salt: None,
                 handed_out: None,
@@ -807,6 +817,7 @@ impl SkyframeIncrementalState {
                     &mut inner,
                     command.command_token,
                     track,
+                    command.keep_state_after_build,
                 );
             }
             Self::reset_if_needed(state, &mut inner);
@@ -995,12 +1006,23 @@ impl SkyframeIncrementalState {
     /// runtime computed with its warnings (blaze_runtime `CommandEnvironment`); runs for every
     /// command, also one that builds no executor.
     // Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:896 CommandEnvironment.decideKeepIncrementalState
-    pub fn decide_keep_incremental_state_for_command(&self, command_token: u64, track: bool) {
+    pub fn decide_keep_incremental_state_for_command(
+        &self,
+        command_token: u64,
+        track: bool,
+        keep_state_after_build: bool,
+    ) {
         let mut inner = self.inner.lock();
         if inner.decided_command == Some(command_token) {
             return;
         }
-        Self::decide_keep_incremental_state(self, &mut inner, command_token, track);
+        Self::decide_keep_incremental_state(
+            self,
+            &mut inner,
+            command_token,
+            track,
+            keep_state_after_build,
+        );
     }
 
     fn decide_keep_incremental_state(
@@ -1008,6 +1030,7 @@ impl SkyframeIncrementalState {
         inner: &mut Inner,
         command_token: u64,
         track: bool,
+        keep_state_after_build: bool,
     ) {
         inner.decided_command = Some(command_token);
         let old_value_of_track_incremental_state = inner.track_incremental_state;
@@ -1022,6 +1045,11 @@ impl SkyframeIncrementalState {
         {
             inner.evaluator_needs_reset = true;
         }
+        // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:454 SequencedSkyframeExecutor.decideKeepIncrementalState
+        if inner.evaluator_needs_reset && inner.last_command_kept_state {
+            inner.need_gc_after_resetting_evaluator = true;
+        }
+        inner.last_command_kept_state = keep_state_after_build;
         let _ = state;
     }
 
@@ -1044,6 +1072,14 @@ impl SkyframeIncrementalState {
         inner.last_analysis_discarded = false;
         inner.last_top_level_build_options = None;
         inner.main_repo_mapping = None;
+        // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:279 SequencedSkyframeExecutor.sync
+        if inner.need_gc_after_resetting_evaluator {
+            // Collect weakly reachable objects to avoid resurrection. See b/291641466.
+            // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:284 SequencedSkyframeExecutor.sync
+            blaze_util::system_gc::system_gc();
+            // PooledInterner.shrinkAll(): memory only, no port.
+            inner.need_gc_after_resetting_evaluator = false;
+        }
     }
 
     /// `invalidate(SkyFunctionName.functionIsIn(PACKAGE_LOCATOR_DEPENDENT_VALUES))`: the value
@@ -2303,3 +2339,65 @@ fn describe_configuration_difference(
 /// also one per server, so the counter is process-wide.
 // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:505 SkyframeExecutor.modifiedFiles
 static MODIFIED_FILES: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    thread_local! {
+        /// Collections run on this thread: `system_gc` runs the sweeps on its caller's thread, so
+        /// another test's collection on another thread does not count here.
+        static COLLECTIONS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    fn count_collection() -> bool {
+        COLLECTIONS.with(|c| c.set(c.get() + 1));
+        false
+    }
+
+    /// One command: its `decideKeepIncrementalState` and the reset of its `sync`. Returns the
+    /// number of collections the command ran.
+    fn command(
+        state: &SkyframeIncrementalState,
+        token: u64,
+        track_incremental_state: bool,
+        keep_state_after_build: bool,
+    ) -> usize {
+        let before = COLLECTIONS.with(Cell::get);
+        let mut inner = state.inner.lock();
+        SkyframeIncrementalState::decide_keep_incremental_state(
+            state,
+            &mut inner,
+            token,
+            track_incremental_state,
+            keep_state_after_build,
+        );
+        SkyframeIncrementalState::reset_if_needed(state, &mut inner);
+        COLLECTIONS.with(Cell::get) - before
+    }
+
+    // PORT: no Java test covers it (root's request, 2026-12-12): the reset of a command's sync
+    // collects only when the command before it kept its state.
+    // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:454 SequencedSkyframeExecutor.decideKeepIncrementalState
+    // Java: com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutor.java:279 SequencedSkyframeExecutor.sync
+    #[test]
+    fn reset_collects_only_after_a_command_that_kept_state() {
+        blaze_util::system_gc::register(count_collection);
+        let state = SkyframeIncrementalState::new(KeepGraphMode::Keep, Vec::new());
+        // Tracks and keeps: no reset.
+        assert_eq!(command(&state, 1, true, true), 0);
+        // --notrack_incremental_state resets; the command before kept its state: collects.
+        assert_eq!(command(&state, 2, false, false), 1);
+        // Resets again; the command before did not keep its state: no collection.
+        assert_eq!(command(&state, 3, false, false), 0);
+        // Tracking again resets (the decision changed); the command before did not keep its
+        // state: no collection.
+        assert_eq!(command(&state, 4, true, true), 0);
+        // --notrack_incremental_state resets after a command that kept its state: collects.
+        assert_eq!(command(&state, 5, false, true), 1);
+        // Resets after that command, which kept its state: collects.
+        assert_eq!(command(&state, 6, false, false), 1);
+    }
+}

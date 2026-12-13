@@ -516,9 +516,11 @@ fn sync_file(path: &Path) -> io::Result<()> {
     synced
 }
 
-/// `e instanceof FileNotFoundException` (the native layer raises it for ENOENT).
+/// `e instanceof FileNotFoundException`: Bazel's file system throws it for a missing file and,
+/// at the open of a stream (`Path.getInputStream`/`getOutputStream`, `FileSystemUtils.copyFile`),
+/// for every failure of the open (a directory, ENOTDIR, ELOOP, ...).
 fn is_file_not_found(e: &io::Error) -> bool {
-    e.kind() == io::ErrorKind::NotFound
+    blaze_vfs::java_exception_class::is_file_not_found_exception(e)
 }
 
 /// `path.getParentDirectory()` of a cache entry, which is never the root.

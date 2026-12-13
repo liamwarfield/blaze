@@ -2,6 +2,7 @@
 //! (`crate::testing`, Java `BuildViewTestCase` / `AnalysisTestCase`).
 
 mod alias_test;
+mod analysis_caching_test;
 mod apple_fragment_test;
 mod aspect_auto_exec_groups_test;
 mod aspect_aware_attribute_mapper_test;
@@ -29,6 +30,7 @@ mod instrumentation_filter_test;
 mod instrumented_file_manifest_action_test;
 mod java_compile_action_builder_test;
 mod java_param_types_test;
+mod java_path_mapping_oracle_test;
 mod java_runtime_test;
 mod java_starlark_api_test;
 mod kept_graph_references_test;

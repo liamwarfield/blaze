@@ -135,12 +135,6 @@ trait Connection: Read + Write + Send {}
 impl Connection for TcpStream {}
 impl Connection for UnixStream {}
 
-fn read_request(reader: &mut BufReader<Box<dyn Connection>>) -> Option<Request> {
-    let mut request = read_request_head(reader)?;
-    read_request_body(reader, &mut request)?;
-    Some(request)
-}
-
 fn read_request_body(
     reader: &mut BufReader<Box<dyn Connection>>,
     request: &mut Request,

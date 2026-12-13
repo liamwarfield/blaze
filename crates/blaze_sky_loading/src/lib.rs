@@ -43,6 +43,7 @@
     clippy::doc_nested_refdefs
 )]
 
+pub mod action_environment_function;
 pub mod actions;
 pub mod build_file_name;
 pub mod bundled_fs;

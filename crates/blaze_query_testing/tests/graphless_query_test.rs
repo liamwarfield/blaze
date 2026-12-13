@@ -839,10 +839,13 @@ fn test_wildcards_dont_load_unnecessary_packages() {
     );
 }
 
-// Java: testutil/AbstractQueryTest.java testNoImplicitDeps_computedDefault
+// Java: src/test/java/com/google/devtools/build/lib/query2/testutil/AbstractQueryTest.java:2572 AbstractQueryTest.testNoImplicitDeps_computedDefault
 #[test]
-#[ignore = "needs a native MockRule with an Attribute.ComputedDefault (MockRule.define) through SkyframeQueryHelper.useRuleClassProvider; Blaze rule class providers have no native test rules"]
-fn test_no_implicit_deps_computed_default() {}
+fn test_no_implicit_deps_computed_default() {
+    common::abstract_query_tests::test_no_implicit_deps_computed_default(
+        &mut AbstractQueryTest::new(Suite::Graphless),
+    );
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/query2/engine/GraphlessQueryTest.java:41 GraphlessQueryTest.boundedRdepsWithError
 #[test]

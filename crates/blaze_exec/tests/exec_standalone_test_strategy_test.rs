@@ -272,6 +272,8 @@ impl Fixture {
                 Some(bin(&format!("standalone/{name}.runfiles_manifest"))),
                 None,
                 false,
+                // The execution platform of Java's test is the host's (Linux).
+                blaze_shell::util::os::OS::Linux,
             );
             let properties = TestTargetProperties::new(
                 TestSize::SMALL,

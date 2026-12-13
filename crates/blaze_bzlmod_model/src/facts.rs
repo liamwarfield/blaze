@@ -216,60 +216,12 @@ fn decoded_string(s: &str) -> String {
     out
 }
 
-/// `StarlarkFloat.toString` (`format(v, 'g')`): Java's `%.17g`, cleaned of trailing zeros.
-// PORT: Java's Formatter starts from FloatingDecimal's digits, which are the shortest
-// round-trip digits except in rare cases; this uses Rust's shortest digits.
+/// `StarlarkFloat.toString` (`format(v, 'g')`), which the interpreter's float renders (patch
+/// 0008: Java's `%.17g` of the decimal `Double.toString` renders, then its clean-up).
+// Java: net/starlark/java/eval/StarlarkFloat.java:51 StarlarkFloat.toString
 // Java: net/starlark/java/eval/StarlarkFloat.java:120 StarlarkFloat.format
 pub fn starlark_float_repr(v: f64) -> String {
-    if !v.is_finite() {
-        if v == f64::INFINITY {
-            return "+inf".to_string();
-        } else if v == f64::NEG_INFINITY {
-            return "-inf".to_string();
-        } else {
-            return "nan".to_string();
-        }
-    }
-    let sign = if v.is_sign_negative() { "-" } else { "" };
-    let a = v.abs();
-    if a == 0.0 {
-        return format!("{sign}0.0");
-    }
-    // Shortest digits and decimal exponent: a = d.ddd x 10^exp.
-    let e_form = format!("{a:e}");
-    let (mantissa, exp) = e_form.split_once('e').unwrap();
-    let exp: i32 = exp.parse().unwrap();
-    let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
-    if (-4..17).contains(&exp) {
-        // Decimal format, then trailing zeros removed (keeping one digit after the point).
-        let (int_part, frac_part) = if exp >= 0 {
-            let int_len = (exp + 1) as usize;
-            let mut int_part = digits.chars().take(int_len).collect::<String>();
-            while int_part.len() < int_len {
-                int_part.push('0');
-            }
-            let frac: String = digits.chars().skip(int_len).collect();
-            (int_part, frac)
-        } else {
-            let zeros = "0".repeat((-exp - 1) as usize);
-            ("0".to_string(), format!("{zeros}{digits}"))
-        };
-        let frac = frac_part.trim_end_matches('0');
-        let frac = if frac.is_empty() { "0" } else { frac };
-        format!("{sign}{int_part}.{frac}")
-    } else {
-        // Scientific: mantissa without trailing zeros (and without a bare '.'), exponent with at
-        // least two digits.
-        let first = &digits[..1];
-        let rest = digits[1..].trim_end_matches('0');
-        let mantissa = if rest.is_empty() {
-            first.to_string()
-        } else {
-            format!("{first}.{rest}")
-        };
-        let exp_sign = if exp < 0 { '-' } else { '+' };
-        format!("{sign}{mantissa}e{exp_sign}{:02}", exp.abs())
-    }
+    starlark::values::float::StarlarkFloat(v).to_string()
 }
 
 #[cfg(test)]

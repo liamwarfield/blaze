@@ -207,6 +207,17 @@ pub struct TopLevelTargetReadyForSymlinkPlanting {
     >,
 }
 
+/// Posted when an action's node is change-pruned: its inputs did not change, so the action was
+/// not executed again (`ExecutionProgressReceiver.changePruned`).
+// Java: com/google/devtools/build/lib/actions/ActionChangePrunedEvent.java:17 ActionChangePrunedEvent
+#[derive(Clone, Debug)]
+pub struct ActionChangePrunedEvent {
+    pub action_lookup_data: blaze_actions::ActionLookupData,
+    pub finish_time_nanos: i64,
+}
+
+impl Postable for ActionChangePrunedEvent {}
+
 /// Posted when a top-level target finished analysis and starts execution (Skymeld).
 // Java: com/google/devtools/build/lib/skyframe/TopLevelStatusEvents.java:80 TopLevelStatusEvents.TopLevelTargetPendingExecutionEvent
 // Java: com/google/devtools/build/lib/skyframe/TopLevelStatusEvents.java:134 TopLevelStatusEvents.TopLevelTargetPendingExecutionEvent.create

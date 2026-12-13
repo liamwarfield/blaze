@@ -102,6 +102,32 @@ impl fmt::Display for FileSymlinkLoopException {
 
 impl std::error::Error for FileSymlinkLoopException {}
 
+/// A byte channel that keeps a current position and can be read, written, sized and truncated
+/// (Java `java.nio.channels.SeekableByteChannel`). It is closed when dropped, so Java's
+/// `ClosedChannelException` has no case. [`Read`] and [`Write`] are its `read(ByteBuffer)` and
+/// `write(ByteBuffer)`; Java's `read` result -1 at the end of the channel is `Ok(0)`.
+// Java (JDK): java.base/java/nio/channels/SeekableByteChannel.java SeekableByteChannel
+pub trait SeekableByteChannel: Read + Write + Send {
+    /// `position()`: the channel's position.
+    // Java (JDK): java.base/java/nio/channels/SeekableByteChannel.java SeekableByteChannel.position()
+    fn position(&mut self) -> io::Result<i64>;
+
+    /// `position(newPosition)`: sets the position; a position past the end leaves a hole that a
+    /// later write fills with zeros. Panics (`IllegalArgumentException`) if it is negative.
+    // Java (JDK): java.base/java/nio/channels/SeekableByteChannel.java SeekableByteChannel.position(long)
+    fn set_position(&mut self, new_position: i64) -> io::Result<()>;
+
+    /// `size()`: the size of the entity the channel is connected to.
+    // Java (JDK): java.base/java/nio/channels/SeekableByteChannel.java SeekableByteChannel.size
+    fn size(&mut self) -> io::Result<i64>;
+
+    /// `truncate(size)`: shrinks the entity to `size` if it is larger (a larger `size` changes
+    /// nothing), then moves a position past `size` back to `size`. Panics
+    /// (`IllegalArgumentException`) if `size` is negative.
+    // Java (JDK): java.base/java/nio/channels/SeekableByteChannel.java SeekableByteChannel.truncate
+    fn truncate(&mut self, size: i64) -> io::Result<()>;
+}
+
 pub(crate) const ELOOP: i32 = 40;
 pub(crate) const ENOTDIR: i32 = 20;
 
@@ -433,6 +459,23 @@ pub trait FileSystem: std::any::Any + Send + Sync + fmt::Debug {
         append: bool,
         internal: bool,
     ) -> io::Result<Box<dyn Write + Send>>;
+
+    /// Creates a [`SeekableByteChannel`] on the file, truncating it if it exists (creating it
+    /// otherwise).
+    ///
+    /// PORT: abstract in Java. The file systems of `blaze_vfs` implement it; the default fails
+    /// loudly for an implementation elsewhere that has not ported it yet.
+    // Java: com/google/devtools/build/lib/vfs/FileSystem.java:749 FileSystem.createReadWriteByteChannel
+    fn create_read_write_byte_channel(
+        &self,
+        path: &PathFragment,
+    ) -> io::Result<Box<dyn SeekableByteChannel>> {
+        let _ = path;
+        blaze_util::unported!(format!(
+            "{}.createReadWriteByteChannel",
+            std::any::type_name::<Self>()
+        ))
+    }
 
     /// Atomically renames `source_path` to `target_path`, not following symlinks.
     // Java: com/google/devtools/build/lib/vfs/FileSystem.java:758 FileSystem.renameTo

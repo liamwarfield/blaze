@@ -839,7 +839,8 @@ impl<'a> JavaHeaderCompileActionBuilder<'a> {
         if !self.javac_opts.is_empty() || self.add_turbine_hjar_javac_opt {
             command_line.add("--javacopts");
             if !self.javac_opts.is_empty() {
-                command_line.add_all(self.javac_opts.iter().cloned());
+                // Java: com/google/devtools/build/lib/rules/java/JavaHeaderCompileAction.java:511 JavaHeaderCompileAction.Builder.build
+                command_line.add_object_iterable(self.javac_opts.clone());
             }
             if self.add_turbine_hjar_javac_opt {
                 command_line.add("-Aexperimental_turbine_hjar");

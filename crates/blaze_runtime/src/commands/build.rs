@@ -2041,8 +2041,14 @@ impl RuntimeExecutionPhase {
     fn executor_created(&self) {
         const CLASS: &str = "com.google.devtools.build.lib.includescanning.IncludeScanningModule$IncludeScannerLifecycleManager";
         // useAsyncExecution(env): BuildRequestOptions.useAsyncExecution (virtual threads, no line).
+        // Java: com/google/devtools/build/lib/includescanning/IncludeScanningModule.java:327 IncludeScanningModule.IncludeScannerLifecycleManager.executorCreated
         if self.build_request_options.use_async_execution {
-            return;
+            // --experimental_async_execution is an option error in the dispatcher
+            // (crates/blaze_runtime/src/dispatcher.rs:486; docs/not-ported.md, 2026-12-12): no
+            // command with the flag set reaches execution.
+            unreachable!(
+                "--experimental_async_execution reached execution: the dispatcher refuses it"
+            );
         }
         let threads = self.include_scanning_parallelism;
         if threads > 0 {

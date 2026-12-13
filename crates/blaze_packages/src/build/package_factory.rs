@@ -305,7 +305,12 @@ impl PackageFactory {
     }
 
     /// The non-Skyframe globber of a package (Java `createNonSkyframeGlobber`).
-    // PORT: the thread-state receiver is not ported (see GlobCache::new).
+    // Java's `threadStateReceiverForMetrics` parameter is left out: in Bazel it is always
+    // `ThreadStateReceiver.NULL_INSTANCE` (whose `started()` does nothing), because no Bazel
+    // module calls `WorkspaceBuilder.setSkyKeyStateReceiver`, so the executor gets
+    // `SkyKeyStateReceiver.NULL_INSTANCE`, whose `makeThreadStateReceiver` is NULL_INSTANCE.
+    // Java: com/google/devtools/build/lib/runtime/WorkspaceBuilder.java:130 WorkspaceBuilder.build
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4425 SkyframeExecutor.SkyKeyStateReceiver.makeThreadStateReceiver
     // Java: com/google/devtools/build/lib/packages/PackageFactory.java:347 PackageFactory.createNonSkyframeGlobber
     pub fn create_non_skyframe_globber(
         &self,

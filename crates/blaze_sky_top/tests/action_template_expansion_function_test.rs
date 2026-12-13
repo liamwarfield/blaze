@@ -1,8 +1,5 @@
 //! Port of `ActionTemplateExpansionFunctionTest`
 //! (src/test/java/com/google/devtools/build/lib/skyframe), on a real temporary directory.
-//!
-//! The tests over `SpawnActionTemplate` (`ActionsTestUtil.createDummySpawnActionTemplate`, the
-//! conflict tests) are ignored: `SpawnActionTemplate` is not ported.
 
 use std::any::Any;
 use std::collections::HashMap;
@@ -13,10 +10,13 @@ use blaze_actions::actions::action::{
 };
 use blaze_actions::actions::action_key_context::ActionKeyContext;
 use blaze_actions::actions::action_lookup::ActionLookupKey;
-use blaze_actions::actions::action_owner::ActionOwner;
 use blaze_actions::actions::artifact::SpecialArtifactType;
 use blaze_actions::{
     ActionLookupData, ActionLookupKeyRef, Artifact, ArtifactOwner, ArtifactRoot, RootType,
+};
+use blaze_analysis::actions::spawn_action_template::SpawnActionTemplateBuilder;
+use blaze_analysis::testing::actions_test_util::{
+    create_dummy_spawn_action_template, null_action_owner,
 };
 use blaze_cmdline::Label;
 use blaze_collect::{NestedSet, NestedSetBuilder, Order};
@@ -36,6 +36,7 @@ use blaze_sky_exec::keys::ArtifactKey;
 use blaze_sky_exec::skyframe_action_executor::{
     ActionContexts, OutputPermissions, SkyframeActionExecutor, SkyframeActionExecutorConfig,
 };
+use blaze_sky_top::action_conflict_exception::ActionConflictException;
 use blaze_sky_top::action_template_expansion_function::ActionTemplateExpansionFunction;
 use blaze_skyframe::{ComputeError, Environment, EvaluationContext, EvaluatorBuilder, SkyKey};
 use blaze_util::Fingerprint;
@@ -78,22 +79,6 @@ impl ActionLookupKey for InjectedActionLookupKey {
 
 fn ctkey() -> ActionLookupKeyRef {
     ActionLookupKeyRef::new(InjectedActionLookupKey("key"))
-}
-
-/// `ActionsTestUtil.NULL_ACTION_OWNER`.
-fn null_action_owner() -> ActionOwner {
-    ActionOwner::create_dummy(
-        None,
-        blaze_events::location::Location::new("dummy-file", 0, 0),
-        "dummy-kind",
-        "dummy-configuration-mnemonic",
-        "dummy-configuration",
-        None,
-        false,
-        None,
-        Vec::new(),
-        IndexMap::new(),
-    )
 }
 
 /// `DummyAction(inputs, output)` (lib/actions/util/DummyAction.java).
@@ -386,6 +371,7 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Fixture {
+        blaze_analysis::actions::register_action_templates();
         register_action_template::<TestActionTemplate>();
         let dir = TempDir::new();
         let fs = UnixFileSystem::create(DigestHashFunction::Sha256);
@@ -436,7 +422,15 @@ impl Fixture {
     /// Evaluates the expansion of `action_template`; `Err` is the panic message (Java's
     /// `RuntimeException` caused by an `IllegalStateException`).
     fn evaluate(&self, action_template: TestActionTemplate) -> Result<Vec<ActionRef>, String> {
-        let action_template: ActionRef = Arc::new(action_template);
+        match self.evaluate_action(Arc::new(action_template)) {
+            Ok(actions) => Ok(actions),
+            Err(Thrown::Panic(message)) => Err(message),
+            Err(Thrown::Exception(e)) => panic!("unexpected exception: {e}"),
+        }
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/ActionTemplateExpansionFunctionTest.java:382 ActionTemplateExpansionFunctionTest.evaluate
+    fn evaluate_action(&self, action_template: ActionRef) -> Result<Vec<ActionRef>, Thrown> {
         // createActionLookupValue: Actions.assignOwnersAndThrowIfConflict then a value.
         blaze_analysis::rule::actions_util::assign_owners_and_throw_if_conflict(
             &ActionKeyContext::new(),
@@ -481,15 +475,49 @@ impl Fixture {
         let result = match result {
             Ok(r) => r.unwrap(),
             Err(p) => {
-                return Err(p
-                    .downcast_ref::<String>()
-                    .cloned()
-                    .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
-                    .unwrap_or_default());
+                return Err(Thrown::Panic(
+                    p.downcast_ref::<String>()
+                        .cloned()
+                        .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
+                        .unwrap_or_default(),
+                ));
             }
         };
+        // if (result.hasError()) throw result.getError().getException();
+        if let Some(error) = result.get_error(&SkyKey::new(template_key.clone())) {
+            return Err(Thrown::Exception(
+                error.get_exception().expect("an exception").clone(),
+            ));
+        }
         let value = result.get(&template_key).expect("no error");
         Ok(value.get_actions().to_vec())
+    }
+}
+
+/// What `evaluate` throws: a panic (Java's `RuntimeException`) or the error's exception.
+enum Thrown {
+    Panic(String),
+    Exception(blaze_skyframe::SkyError),
+}
+
+impl std::fmt::Debug for Thrown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Thrown::Panic(message) => write!(f, "panic: {message}"),
+            Thrown::Exception(e) => write!(f, "exception: {e}"),
+        }
+    }
+}
+
+/// `assertThrows(ActionConflictException.class, () -> evaluate(spawnActionTemplate))`.
+fn expect_action_conflict(thrown: Thrown) -> String {
+    match thrown {
+        Thrown::Exception(e) => e
+            .downcast_ref::<ActionConflictException>()
+            .unwrap_or_else(|| panic!("not an ActionConflictException: {e}"))
+            .get_message()
+            .to_string(),
+        Thrown::Panic(message) => panic!("expected an ActionConflictException, got: {message}"),
     }
 }
 
@@ -500,17 +528,106 @@ fn exec_paths(artifacts: impl IntoIterator<Item = Artifact>) -> Vec<String> {
         .collect()
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/ActionTemplateExpansionFunctionTest.java:111 ActionTemplateExpansionFunctionTest.testActionTemplateExpansionFunction
 #[test]
-#[ignore = "needs SpawnActionTemplate (ActionsTestUtil.createDummySpawnActionTemplate), not ported"]
-fn test_action_template_expansion_function() {}
+fn test_action_template_expansion_function() {
+    let mut f = Fixture::new();
+    let input_tree_artifact =
+        f.create_and_populate_tree_artifact("inputTreeArtifact", &["child0", "child1", "child2"]);
+    let output_tree_artifact = f.create_tree_artifact("outputTreeArtifact");
 
-#[test]
-#[ignore = "needs SpawnActionTemplate with an OutputPathMapper, not ported"]
-fn test_throws_on_action_conflict() {}
+    let spawn_action_template =
+        create_dummy_spawn_action_template(&input_tree_artifact, &output_tree_artifact);
+    let actions = f.evaluate_action(spawn_action_template).unwrap();
+    assert_eq!(actions.len(), 3);
 
+    let owner = ActionTemplateExpansionValue::key(ctkey(), 0);
+    for (i, action) in actions.iter().enumerate() {
+        let child_name = format!("child{i}");
+        assert!(
+            exec_paths(action.get_inputs().to_list().iter().cloned())
+                .contains(&format!("out/inputTreeArtifact/{child_name}"))
+        );
+        assert_eq!(
+            exec_paths(action.get_outputs()),
+            vec![format!("out/outputTreeArtifact/{child_name}")]
+        );
+        let outputs: Vec<Artifact> = action.get_outputs().into_iter().collect();
+        assert_eq!(outputs.len(), 1);
+        assert!(
+            outputs[0].get_artifact_owner()
+                == ArtifactOwner::ActionLookupKey(ActionLookupKeyRef::new(owner.clone())),
+            "{:?}",
+            outputs[0].get_artifact_owner()
+        );
+    }
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/ActionTemplateExpansionFunctionTest.java:135 ActionTemplateExpansionFunctionTest.testThrowsOnActionConflict
 #[test]
-#[ignore = "needs SpawnActionTemplate with an OutputPathMapper, not ported"]
-fn test_throws_on_artifact_prefix_conflict() {}
+fn test_throws_on_action_conflict() {
+    let mut f = Fixture::new();
+    let input_tree_artifact =
+        f.create_and_populate_tree_artifact("inputTreeArtifact", &["child0", "child1", "child2"]);
+    let output_tree_artifact = f.create_tree_artifact("outputTreeArtifact");
+
+    let spawn_action_template: ActionRef = Arc::new(
+        SpawnActionTemplateBuilder::new(input_tree_artifact, output_tree_artifact)
+            .set_executable_path(PathFragment::create("/bin/cp"))
+            .set_command_line_template(
+                blaze_actions::analysis::actions::custom_command_line::CustomCommandLine::builder()
+                    .build(),
+            )
+            .set_output_path_mapper(Arc::new(|_artifact: &Artifact| {
+                PathFragment::create("conflict_path")
+            }))
+            .build(null_action_owner()),
+    );
+
+    let message = expect_action_conflict(f.evaluate_action(spawn_action_template).unwrap_err());
+    assert!(
+        message.contains(
+            "file 'outputTreeArtifact/conflict_path' is generated by these conflicting actions"
+        ),
+        "{message}"
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/ActionTemplateExpansionFunctionTest.java:157 ActionTemplateExpansionFunctionTest.testThrowsOnArtifactPrefixConflict
+#[test]
+fn test_throws_on_artifact_prefix_conflict() {
+    let mut f = Fixture::new();
+    let input_tree_artifact =
+        f.create_and_populate_tree_artifact("inputTreeArtifact", &["child0", "child1", "child2"]);
+    let output_tree_artifact = f.create_tree_artifact("outputTreeArtifact");
+
+    // The anonymous OutputPathMapper with its counter `i`.
+    let i = std::sync::atomic::AtomicUsize::new(0);
+    let mapper = move |input_tree_file_artifact: &Artifact| {
+        let path = match i.load(std::sync::atomic::Ordering::SeqCst) {
+            0 => PathFragment::create("path_prefix"),
+            1 => PathFragment::create("path_prefix/conflict"),
+            _ => input_tree_file_artifact
+                .get_parent_relative_path()
+                .expect("a TreeFileArtifact"),
+        };
+        i.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        path
+    };
+    let spawn_action_template: ActionRef = Arc::new(
+        SpawnActionTemplateBuilder::new(input_tree_artifact, output_tree_artifact)
+            .set_executable_path(PathFragment::create("/bin/cp"))
+            .set_command_line_template(
+                blaze_actions::analysis::actions::custom_command_line::CustomCommandLine::builder()
+                    .build(),
+            )
+            .set_output_path_mapper(Arc::new(mapper))
+            .build(null_action_owner()),
+    );
+
+    let message = expect_action_conflict(f.evaluate_action(spawn_action_template).unwrap_err());
+    assert!(message.contains("is a prefix of the other"), "{message}");
+}
 
 #[test]
 fn cannot_declare_non_tree_output() {

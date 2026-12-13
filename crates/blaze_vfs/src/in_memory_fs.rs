@@ -39,7 +39,9 @@ use parking_lot::{Mutex, ReentrantMutex};
 
 use crate::digest_hash_function::DigestHashFunction;
 use crate::file_status::{FileStatus, StatMetadata};
-use crate::file_system::{FileSymlinkLoopException, FileSystem, NotASymlinkException};
+use crate::file_system::{
+    FileSymlinkLoopException, FileSystem, NotASymlinkException, SeekableByteChannel,
+};
 use crate::path::NOW_SENTINEL_TIME;
 use crate::path_fragment::PathFragment;
 
@@ -578,11 +580,13 @@ impl InMemoryFileInfo {
 }
 
 /// A channel on the contents of a file inode; Java's `Channels.newInputStream` and
-/// `Channels.newOutputStream` over it are its [`Read`] and [`Write`].
+/// `Channels.newOutputStream` over it are its [`Read`] and [`Write`], and
+/// `createReadWriteByteChannel` returns it as a [`SeekableByteChannel`].
 ///
-/// PORT: the stream is closed by dropping it, so `ensureOpen` (`ClosedChannelException`) has no
-/// case. A stream returned for reading is never written and the other way round, so
-/// `ensureReadable` and `ensureWritable` only guard against a misuse inside this module.
+/// PORT: the channel is closed by dropping it, so `isOpen`, `close` and `ensureOpen`
+/// (`ClosedChannelException`) have no case. A stream returned for reading is never written and
+/// the other way round, so `ensureReadable` and `ensureWritable` only guard against a misuse
+/// inside this module.
 // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileInfo.java:110 InMemoryFileInfo.InMemoryByteChannel
 struct InMemoryByteChannel {
     inode: Arc<InMemoryContentInfo>,
@@ -645,6 +649,45 @@ impl InMemoryByteChannel {
         }
         // IntMath.ceilingPowerOfTwo
         data.content.resize(new_size.next_power_of_two(), 0);
+    }
+}
+
+impl SeekableByteChannel for InMemoryByteChannel {
+    // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileInfo.java:220 InMemoryFileInfo.InMemoryByteChannel.position
+    fn position(&mut self) -> io::Result<i64> {
+        Ok(self.position as i64)
+    }
+
+    // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileInfo.java:226 InMemoryFileInfo.InMemoryByteChannel.position
+    fn set_position(&mut self, new_position: i64) -> io::Result<()> {
+        if new_position < 0 {
+            panic!("IllegalArgumentException: new position must be non-negative: {new_position}");
+        }
+        self.position = InMemoryByteChannel::check_size(new_position)?;
+        Ok(())
+    }
+
+    // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileInfo.java:234 InMemoryFileInfo.InMemoryByteChannel.size
+    fn size(&mut self) -> io::Result<i64> {
+        Ok(self.inode.as_file().data.lock().size as i64)
+    }
+
+    // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileInfo.java:241 InMemoryFileInfo.InMemoryByteChannel.truncate
+    fn truncate(&mut self, new_size: i64) -> io::Result<()> {
+        if new_size < 0 {
+            panic!("IllegalArgumentException: new size must be non-negative: {new_size}");
+        }
+        self.ensure_writable();
+        let truncated_size = InMemoryByteChannel::check_size(new_size)?;
+        let mut data = self.inode.as_file().data.lock();
+        if truncated_size < data.size {
+            data.size = truncated_size;
+            self.inode.mark_modification_time();
+        }
+        if self.position > truncated_size {
+            self.position = truncated_size;
+        }
+        Ok(())
     }
 }
 
@@ -1343,6 +1386,22 @@ impl FileSystem for InMemoryFileSystem {
         )))
     }
 
+    // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileSystem.java:624 InMemoryFileSystem.createReadWriteByteChannel
+    // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileInfo.java:99 InMemoryFileInfo.createReadWriteByteChannel
+    fn create_read_write_byte_channel(
+        &self,
+        path: &PathFragment,
+    ) -> io::Result<Box<dyn SeekableByteChannel>> {
+        let _monitor = self.monitor.lock();
+        let status = self.get_or_create_writable_inode(path)?;
+        // ((FileInfo) status)
+        status.as_file();
+        Ok(Box::new(InMemoryByteChannel::new(
+            status, /* readable= */ true, /* writable= */ true, /* append= */ false,
+            /* truncate= */ true,
+        )))
+    }
+
     // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileSystem.java:683 InMemoryFileSystem.getOutputStream
     // Java: com/google/devtools/build/lib/vfs/inmemoryfs/InMemoryFileInfo.java:89 InMemoryFileInfo.getOutputStream
     fn get_output_stream(
@@ -1457,8 +1516,8 @@ impl FileSystem for InMemoryFileSystem {
 
 // Not in the Rust `FileSystem` trait (no caller in Blaze reaches them):
 // PORT: skipped, no getFileSystemType in the Rust FileSystem trait: InMemoryFileSystem.getFileSystemType
-// PORT: skipped, no createReadWriteByteChannel in the Rust FileSystem trait: InMemoryFileSystem.createReadWriteByteChannel, FileInfo.createReadWriteByteChannel, InMemoryFileInfo.createReadWriteByteChannel
-// PORT: skipped, no SeekableByteChannel without createReadWriteByteChannel (a stream closes when dropped): InMemoryFileInfo.InMemoryByteChannel.position, InMemoryFileInfo.InMemoryByteChannel.size, InMemoryFileInfo.InMemoryByteChannel.truncate, InMemoryFileInfo.InMemoryByteChannel.isOpen, InMemoryFileInfo.InMemoryByteChannel.close, InMemoryFileInfo.InMemoryByteChannel.ensureOpen
+// PORT: skipped, a channel is closed by dropping it (see InMemoryByteChannel): InMemoryFileInfo.InMemoryByteChannel.isOpen, InMemoryFileInfo.InMemoryByteChannel.close, InMemoryFileInfo.InMemoryByteChannel.ensureOpen
+// PORT: skipped, FileInfo is not a separate type (an inode's file part is InMemoryFileInfo): FileInfo.createReadWriteByteChannel
 // PORT: skipped, no getxattr in the Rust FileSystem trait (xattrs are not ported): InMemoryFileSystem.getxattr, FileInfo.getxattr, InMemoryFileInfo.getxattr
 
 // Other classes of `lib/vfs` that a Bazel server does not use.

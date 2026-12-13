@@ -7,7 +7,7 @@ use std::io::{self, Read, Write};
 
 use crate::dirent::Dirent;
 use crate::file_status::FileStatus;
-use crate::file_system::{FileSystemRef, fs_addr};
+use crate::file_system::{FileSystemRef, SeekableByteChannel, fs_addr};
 use crate::path_fragment::PathFragment;
 use crate::symlinks::Symlinks;
 
@@ -456,6 +456,14 @@ impl Path {
     // Java: com/google/devtools/build/lib/vfs/Path.java:846 Path.getInputStream
     pub fn get_input_stream(&self) -> io::Result<Box<dyn Read + Send>> {
         self.file_system.get_input_stream(&self.path_fragment)
+    }
+
+    /// Opens a read-write [`SeekableByteChannel`] on the file. Truncates the file, so it cannot
+    /// be used to read a file that exists.
+    // Java: com/google/devtools/build/lib/vfs/Path.java:856 Path.createReadWriteByteChannel
+    pub fn create_read_write_byte_channel(&self) -> io::Result<Box<dyn SeekableByteChannel>> {
+        self.file_system
+            .create_read_write_byte_channel(&self.path_fragment)
     }
 
     /// Whether the file is writable.

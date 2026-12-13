@@ -1049,24 +1049,19 @@ fn new_google_credentials(options: &AuthAndTLSOptions) -> io::Result<Option<Arc<
     if let Some(google_credentials) = &options.google_credentials {
         // Credentials from file
         // try (InputStream authFile = new FileInputStream(options.googleCredentials))
-        if let Err(e) = std::fs::File::open(google_credentials) {
-            // FileNotFoundException: "<path> (<reason>)".
-            let reason = match e.raw_os_error() {
-                Some(code) => {
-                    let text = io::Error::from_raw_os_error(code).to_string();
-                    match text.rfind(" (os error ") {
-                        Some(i) => text[..i].to_string(),
-                        None => text,
-                    }
-                }
-                None => e.to_string(),
-            };
-            return Err(io_exception(format!(
-                "Could not open auth credentials file '{google_credentials}': \
-                 {google_credentials} ({reason})"
-            )));
-        }
-        let contents = std::fs::read(google_credentials)?;
+        let mut auth_file = match blaze_vfs::open_file_input_stream(google_credentials) {
+            Ok(file) => file,
+            // catch (FileNotFoundException e): every failure of the open step (missing, a
+            // directory, ENOTDIR, ...), "<path> (<reason>)".
+            Err(e) if blaze_vfs::java_exception_class::is_file_not_found_exception(&e) => {
+                return Err(io_exception(format!(
+                    "Could not open auth credentials file '{google_credentials}': {e}"
+                )));
+            }
+            Err(e) => return Err(e),
+        };
+        let mut contents = Vec::new();
+        io::Read::read_to_end(&mut auth_file, &mut contents)?;
         return new_google_credentials_from_file(Some(&contents), &options.google_auth_scopes)
             .map(Some);
     } else if options.use_google_default_credentials {
@@ -1176,5 +1171,25 @@ mod tests {
             "Failed to connect to 'dns://server': the path component () of the target (dns://server) must start with '/'"
         );
         assert!(new_netty_channel_builder("dns:/127.0.0.1:1", None, false).is_ok());
+    }
+
+    /// Not in the Java tests (root, 2026-12-13, FileNotFoundException sweep): `--google_credentials`
+    /// naming a directory fails at the open step, as Java's `new FileInputStream(dir)` throws
+    /// `FileNotFoundException("<path> (Is a directory)")` (GoogleAuthUtils.java:340-346).
+    #[test]
+    fn google_credentials_naming_a_directory_fails_at_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_str().unwrap().to_string();
+        let options = AuthAndTLSOptions {
+            google_credentials: Some(path.clone()),
+            ..AuthAndTLSOptions::default()
+        };
+        let error = new_google_credentials(&options)
+            .err()
+            .expect("a directory is refused");
+        assert_eq!(
+            error.to_string(),
+            format!("Could not open auth credentials file '{path}': {path} (Is a directory)")
+        );
     }
 }

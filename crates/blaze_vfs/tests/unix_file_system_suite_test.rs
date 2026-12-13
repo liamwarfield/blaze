@@ -123,23 +123,14 @@ mod file_system_test {
         test_input_and_output_stream,
         test_input_stream_permission_error,
         test_output_stream_permission_error,
-        #[ignore = "not ported: FileSystem.createReadWriteByteChannel (SeekableByteChannel)"]
-        test_create_read_write_byte_channel_write,
-        #[ignore = "not ported: FileSystem.createReadWriteByteChannel (SeekableByteChannel)"]
+        test_create_read_write_byte_channel_write([false, true]),
         test_create_read_write_byte_channel_write_after_seek,
-        #[ignore = "not ported: FileSystem.createReadWriteByteChannel (SeekableByteChannel)"]
-        test_create_read_write_byte_channel_seek,
-        #[ignore = "not ported: FileSystem.createReadWriteByteChannel (SeekableByteChannel)"]
-        test_create_read_write_byte_channel_seek_hole,
-        #[ignore = "not ported: FileSystem.createReadWriteByteChannel (SeekableByteChannel)"]
+        test_create_read_write_byte_channel_seek([0, 5, 12]),
+        test_create_read_write_byte_channel_seek_hole([false, true]),
         test_create_read_write_byte_channel_seek_negative,
-        #[ignore = "not ported: FileSystem.createReadWriteByteChannel (SeekableByteChannel)"]
-        test_create_read_write_byte_channel_truncate,
-        #[ignore = "not ported: FileSystem.createReadWriteByteChannel (SeekableByteChannel)"]
-        test_create_read_write_byte_channel_truncate_hole,
-        #[ignore = "not ported: FileSystem.createReadWriteByteChannel (SeekableByteChannel)"]
+        test_create_read_write_byte_channel_truncate([0, 5, 12, 100]),
+        test_create_read_write_byte_channel_truncate_hole([false, true]),
         test_create_read_write_byte_channel_truncate_and_seek_to_erase,
-        #[ignore = "not ported: FileSystem.createReadWriteByteChannel (SeekableByteChannel)"]
         test_create_read_write_byte_channel_truncate_negative,
         test_input_and_output_stream_append,
         test_input_and_output_stream_no_append,

@@ -1716,7 +1716,7 @@ impl RemoteExecutionService {
                     real_to_tmp_path.put(target_path, tmp_path);
                 }
                 // Java: `catch (FileNotFoundException e)`.
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                Err(e) if blaze_vfs::java_exception_class::is_file_not_found_exception(&e) => {
                     // The spawn this action was deduplicated against failed to create an output
                     // file. If the output is mandatory, we cannot reuse the previous execution.
                     if action.get_spawn().is_mandatory_output(output_artifact) {
@@ -1799,5 +1799,42 @@ impl RemoteExecutionService {
         } else {
             action_input.get_exec_path_string()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use blaze_exec::actions::BasicActionInput;
+    use blaze_vfs::FileSystemExt;
+
+    /// Not in the Java tests (root, 2026-12-13, FileNotFoundException sweep): the copy of a
+    /// previous execution's output (`FileSystemUtils.copyFile`, RemoteExecutionService.java:1645)
+    /// fails with Java's `FileNotFoundException` for a missing source (the deduplicated spawn did
+    /// not create it), and with a plain `IOException` for a source that is a directory
+    /// (`copyFile`'s "don't know how to copy").
+    #[test]
+    fn copy_previous_output_classes_errors_as_java() {
+        let dir = tempfile::tempdir().unwrap();
+        let fs = blaze_vfs::UnixFileSystem::create(blaze_vfs::DigestHashFunction::Sha256);
+        let root = fs.get_path(dir.path().to_str().unwrap());
+        let output = ActionInputRef::new(BasicActionInput::from_path("out/file"));
+        let tmp = root.get_relative_str("tmp");
+
+        let missing = copy_previous_output(&output, &root.get_relative_str("missing"), &tmp)
+            .expect_err("a missing source");
+        assert!(
+            blaze_vfs::java_exception_class::is_file_not_found_exception(&missing),
+            "{missing:?}"
+        );
+
+        let source_dir = root.get_relative_str("source_dir");
+        source_dir.create_directory_and_parents().unwrap();
+        let directory =
+            copy_previous_output(&output, &source_dir, &tmp).expect_err("a directory source");
+        assert!(
+            !blaze_vfs::java_exception_class::is_file_not_found_exception(&directory),
+            "{directory:?}"
+        );
     }
 }

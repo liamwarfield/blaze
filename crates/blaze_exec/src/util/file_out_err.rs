@@ -383,7 +383,12 @@ impl FileRecordingOutputStream {
                 state.cached_size = Some(content.len() as i64);
                 bytes = Some(content);
             }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => state.cached_size = Some(0),
+            // `catch (FileNotFoundException e)`: the open of the stream (a missing file, a
+            // directory); a failed read is an IOException.
+            // Java: com/google/devtools/build/lib/util/io/FileOutErr.java:442 FileOutErr.FileRecordingOutputStream.getRecordedOutput
+            Err(e) if blaze_vfs::java_exception_class::is_file_not_found_exception(&e) => {
+                state.cached_size = Some(0)
+            }
             Err(e) => Self::record_error(&mut state, &e),
         }
         if let Some(error) = &state.error {
@@ -410,7 +415,10 @@ impl FileRecordingOutputStream {
         if state.cached_size.is_none() {
             match file.get_file_size() {
                 Ok(size) => state.cached_size = Some(size),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => state.cached_size = Some(0),
+                // Java: com/google/devtools/build/lib/util/io/FileOutErr.java:468 FileOutErr.FileRecordingOutputStream.getRecordedOutputSize
+                Err(e) if blaze_vfs::java_exception_class::is_file_not_found_exception(&e) => {
+                    state.cached_size = Some(0)
+                }
                 Err(e) => {
                     Self::record_error(&mut state, &e);
                     return Err(e);
@@ -446,7 +454,10 @@ impl FileRecordingOutputStream {
                     }
                     out.flush_sink();
                 }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => state.cached_size = Some(0),
+                // Java: com/google/devtools/build/lib/util/io/FileOutErr.java:484 FileOutErr.FileRecordingOutputStream.dumpOut
+                Err(e) if blaze_vfs::java_exception_class::is_file_not_found_exception(&e) => {
+                    state.cached_size = Some(0)
+                }
                 Err(e) => Self::record_error(&mut state, &e),
             }
             state.error.clone()

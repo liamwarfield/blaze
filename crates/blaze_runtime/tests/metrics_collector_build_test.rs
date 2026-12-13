@@ -385,7 +385,6 @@ fn test_aspect_actions_created_not_over_counted_for_alias() {
 
 // Java: src/test/java/com/google/devtools/build/lib/metrics/MetricsCollectorTest.java:230 MetricsCollectorTest.buildGraphAndArtifactMetrics
 #[test]
-#[ignore = "one node short at the full null build after --nobuild (613, Java expects 614, the assertion at the end of 'Do a null full build'): Java's re-analysis of //a leaves a third ArtifactNestedSetKey (the action input set of the re-analysed genrule is a new set), Blaze reuses the existing key; the earlier steps (the 575 nodes reported 2026-12-03) now match Java (server-5 probe, 2026-12-12)"]
 fn build_graph_and_artifact_metrics() {
     let mut f = Fixture::new();
     f.t.write(

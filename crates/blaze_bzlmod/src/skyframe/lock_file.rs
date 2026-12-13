@@ -17,7 +17,7 @@ use super::keys::{
     BazelDepGraphKey, BazelLockFileKey, BazelModuleResolutionKey, SingleExtensionValue,
 };
 use super::precomputed::LOCKFILE_MODE;
-use super::{java_io_message, platform_path, throw};
+use super::{platform_path, throw};
 
 /// Reads the contents of the lockfiles into [`BazelLockFileValue`]s.
 // Java: com/google/devtools/build/lib/bazel/bzlmod/BazelLockFileFunction.java:69 BazelLockFileFunction.compute
@@ -59,22 +59,42 @@ pub fn compute(
             "parse lockfile"
         },
     );
-    // FileSystemUtils.readContent(path, UTF_8): the lockfile is Unicode text (malformed input is
-    // replaced); the Gson adapters convert its strings to internal strings.
-    let contents = match std::fs::read(&lockfile_path) {
-        Ok(bytes) => Ok(Some(blaze_util::string_encoding::java_new_string_utf8(
-            &bytes,
-        ))),
-        // FileNotFoundException: the lockfile does not exist.
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(std::io::Error::new(
-            e.kind(),
-            java_io_message(&lockfile_path, &e),
-        )),
-    };
+    let contents = read_lockfile_content(&lockfile_path);
     BazelLockFileFunction::compute(contents, for_hidden_lockfile, lockfile_mode)
         .map(Some)
         .map_err(|e| throw(e, Transience::Persistent))
+}
+
+/// `FileSystemUtils.readContent(lockfilePath, UTF_8)` with getLockfileValue's
+/// `catch (FileNotFoundException e)`: `None` when the open of the stream fails with a
+/// `FileNotFoundException` (every failure of the open, a directory included, except
+/// "(Permission denied)"); a read error stays an `IOException`. The lockfile is Unicode text
+/// (malformed input is replaced); the Gson adapters convert its strings to internal strings.
+// Java: com/google/devtools/build/lib/bazel/bzlmod/BazelLockFileFunction.java:123 BazelLockFileFunction.getLockfileValue
+// Java: com/google/devtools/build/lib/vfs/DiskBackedFileSystem.java:64 DiskBackedFileSystem.getInputStream
+fn read_lockfile_content(lockfile_path: &Path) -> std::io::Result<Option<String>> {
+    use std::io::Read;
+    let mut stream = match vfs_path(lockfile_path).get_input_stream() {
+        Ok(stream) => stream,
+        // Java: com/google/devtools/build/lib/bazel/bzlmod/BazelLockFileFunction.java:155 BazelLockFileFunction.getLockfileValue
+        Err(e) if blaze_vfs::java_exception_class::is_file_not_found_exception(&e) => {
+            return Ok(None);
+        }
+        Err(e) => return Err(e),
+    };
+    let mut bytes = Vec::new();
+    stream.read_to_end(&mut bytes)?;
+    Ok(Some(blaze_util::string_encoding::java_new_string_utf8(
+        &bytes,
+    )))
+}
+
+/// The Bazel `Path` of a platform path, on the local file system.
+fn vfs_path(path: &Path) -> blaze_vfs::Path {
+    use blaze_vfs::unix_file_system::UnixFileSystem;
+    use blaze_vfs::{DigestHashFunction, PathFragment};
+    let fs = UnixFileSystem::create(DigestHashFunction::Sha256);
+    blaze_vfs::Path::create(PathFragment::create(&super::path_string(path)), &fs)
 }
 
 /// The lockfile modes in which the lockfiles are written.
@@ -250,7 +270,26 @@ pub fn after_command(
 /// Updates the data stored in the lockfile (MODULE.bazel.lock) under `lockfile_root`.
 // Java: com/google/devtools/build/lib/bazel/bzlmod/BazelLockFileModule.java:336 BazelLockFileModule.updateLockfile
 fn update_lockfile(lockfile_root: &Path, updated_lockfile: &BazelLockFileValue) {
-    // PORT: Java logs "Error while updating MODULE.bazel.lock file: %s" at SEVERE; Blaze has no
-    // server log yet, so the error is dropped.
-    let _ = BazelLockFileModule::update_lockfile(lockfile_root, updated_lockfile);
+    use std::io::Write;
+    let lockfile_path = lockfile_root.join(platform_path(MODULE_LOCKFILE_NAME.get_path_string()));
+    // try (var outputStream = lockfilePath.asPath().getOutputStream(); ...) { toJson; '\n' }
+    // (`to_lockfile_contents` ends with the '\n').
+    let written = vfs_path(&lockfile_path)
+        .get_output_stream()
+        .and_then(|mut out| {
+            out.write_all(updated_lockfile.to_lockfile_contents().as_bytes())?;
+            out.flush()
+        });
+    if let Err(e) = written {
+        // logger.atSevere().withCause(e).log("Error while updating MODULE.bazel.lock file: %s",
+        //     e.getMessage())
+        blaze_util::server_logger::severe(
+            "com.google.devtools.build.lib.bazel.bzlmod.BazelLockFileModule",
+            "updateLockfile",
+            &format!("Error while updating MODULE.bazel.lock file: {e}"),
+            Some(&blaze_vfs::java_exception_class::vfs_exception_to_string(
+                &e,
+            )),
+        );
+    }
 }

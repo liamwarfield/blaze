@@ -815,8 +815,8 @@ pub fn execute(
 ///
 /// PORT: not applicable, 2026-12-04 (docs/not-ported.md): `--experimental_skyfocus_dump_post_gc_stats`
 /// reports the JVM heap before and after focusing (`System.gc()`, `getHeapSize`); Blaze accepts
-/// the flag, leaves the `Heap` line out and warns once. `System.gc()` and
-/// `PooledInterner.shrinkAll()` (memory only) have no port.
+/// the flag, leaves the `Heap` line out and warns once. `System.gc()` is
+/// `blaze_util::system_gc::system_gc`; `PooledInterner.shrinkAll()` (memory only) has no port.
 // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4687 SkyframeExecutor.runSkyfocus
 pub fn run_skyfocus(
     executor: &crate::skyframe_executor::SkyframeExecutor,
@@ -833,6 +833,10 @@ pub fn run_skyfocus(
     let evaluator = executor.get_evaluator();
     let before_node_count = evaluator.get_values().len() as i64;
     if skyfocus_state.options().dump_post_gc_stats {
+        // we have to gc once here to get an accurate reading on the exact work Skyfocus is
+        // doing.
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4703 SkyframeExecutor.runSkyfocus
+        blaze_util::system_gc::system_gc();
         // PORT: not applicable, 2026-12-04, see docs/not-ported.md ("What Blaze does at such a
         // site"): the before and after `Heap` readings (getHeapSize after System.gc()) are left
         // out; the node and action-cache metric lines stay.
@@ -881,6 +885,10 @@ pub fn run_skyfocus(
         !focus_result.rdeps.is_empty(),
         "FocusResults rdeps should not be empty"
     );
+    // Now that the graph has dropped nodes, run a GC to reclaim some memory.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4755 SkyframeExecutor.runSkyfocus
+    blaze_util::system_gc::system_gc();
+    // PooledInterner.shrinkAll(): memory only, no port.
     dump_skyfocus_keys(
         dump_keys_option,
         reporter,

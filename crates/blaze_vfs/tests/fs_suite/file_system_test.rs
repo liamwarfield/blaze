@@ -4,7 +4,8 @@ use std::io::{Read, Write};
 
 use blaze_util::string_encoding::unicode_to_internal;
 use blaze_vfs::{
-    Dirent, DirentType, FileSystemExt, NOW_SENTINEL_TIME, Path, PathFragment, Symlinks,
+    Dirent, DirentType, FileSystemExt, NOW_SENTINEL_TIME, Path, PathFragment, SeekableByteChannel,
+    Symlinks,
 };
 
 use super::{
@@ -1089,52 +1090,175 @@ pub fn test_output_stream_permission_error(t: &FsTest) {
     assert_file_access_exception(t.x_file.get_output_stream().map(|_| ()));
 }
 
-const READ_WRITE_BYTE_CHANNEL: &str =
-    "Path.createReadWriteByteChannel (FileSystem.createReadWriteByteChannel is not ported)";
-
 // Java: src/test/java/com/google/devtools/build/lib/vfs/FileSystemTest.java:1291 FileSystemTest.testCreateReadWriteByteChannelWrite
-pub fn test_create_read_write_byte_channel_write(_t: &FsTest) {
-    blaze_util::unported!(READ_WRITE_BYTE_CHANNEL);
+pub fn test_create_read_write_byte_channel_write(t: &FsTest, overwrite: bool) {
+    let text = "hello";
+    let file = if overwrite { &t.x_file } else { &t.x_nothing };
+    write_content(&t.x_file, b"goodbye").unwrap(); // longer than hello
+    {
+        let mut channel = file.create_read_write_byte_channel().unwrap();
+        write_to_channel_as_latin1(channel.as_mut(), text);
+        assert_eq!(channel.position().unwrap(), text.len() as i64);
+    }
+
+    assert_eq!(read_content_as_latin1(file).unwrap(), "hello");
 }
 
 // Java: src/test/java/com/google/devtools/build/lib/vfs/FileSystemTest.java:1305 FileSystemTest.testCreateReadWriteByteChannelWriteAfterSeek
-pub fn test_create_read_write_byte_channel_write_after_seek(_t: &FsTest) {
-    blaze_util::unported!(READ_WRITE_BYTE_CHANNEL);
+pub fn test_create_read_write_byte_channel_write_after_seek(t: &FsTest) {
+    {
+        let mut channel = t.x_nothing.create_read_write_byte_channel().unwrap();
+        write_to_channel_as_latin1(channel.as_mut(), "01234567890");
+        channel.set_position(5).unwrap();
+        write_to_channel_as_latin1(channel.as_mut(), "hello!");
+        assert_eq!(channel.position().unwrap(), 5 + "hello!".len() as i64);
+    }
+
+    assert_eq!(read_content_as_latin1(&t.x_nothing).unwrap(), "01234hello!");
 }
 
 // Java: src/test/java/com/google/devtools/build/lib/vfs/FileSystemTest.java:1317 FileSystemTest.testCreateReadWriteByteChannelSeek
-pub fn test_create_read_write_byte_channel_seek(_t: &FsTest) {
-    blaze_util::unported!(READ_WRITE_BYTE_CHANNEL);
+pub fn test_create_read_write_byte_channel_seek(t: &FsTest, seek_position: usize) {
+    let text = "hello there!";
+    let mut channel = t.x_nothing.create_read_write_byte_channel().unwrap();
+    write_to_channel_as_latin1(channel.as_mut(), text);
+    channel.set_position(seek_position as i64).unwrap();
+    assert_eq!(channel.position().unwrap(), seek_position as i64);
+    let read = read_all_as_string(channel.as_mut(), text.len() - seek_position);
+    assert_eq!(channel.position().unwrap(), text.len() as i64);
+    assert_eq!(read, &text[seek_position..]);
 }
 
 // Java: src/test/java/com/google/devtools/build/lib/vfs/FileSystemTest.java:1331 FileSystemTest.testCreateReadWriteByteChannelSeekHole
-pub fn test_create_read_write_byte_channel_seek_hole(_t: &FsTest) {
-    blaze_util::unported!(READ_WRITE_BYTE_CHANNEL);
+pub fn test_create_read_write_byte_channel_seek_hole(t: &FsTest, write: bool) {
+    let text1 = "goodbye";
+    let text2 = "and thanks for all the fish";
+    {
+        let mut channel = t.x_nothing.create_read_write_byte_channel().unwrap();
+        write_to_channel_as_latin1(channel.as_mut(), text1);
+        channel.set_position(text1.len() as i64 + 1).unwrap();
+        assert_eq!(channel.position().unwrap(), text1.len() as i64 + 1);
+        assert_eq!(channel.size().unwrap(), text1.len() as i64);
+        // read(ByteBuffer.allocate(1)) == -1: the end of the channel.
+        assert_eq!(channel.read(&mut [0u8; 1]).unwrap(), 0);
+        if write {
+            write_to_channel_as_latin1(channel.as_mut(), text2);
+            assert_eq!(
+                channel.position().unwrap(),
+                (text1.len() + 1 + text2.len()) as i64
+            );
+        }
+    }
+
+    assert_eq!(
+        read_content_as_latin1(&t.x_nothing).unwrap(),
+        if write {
+            format!("{text1}\0{text2}")
+        } else {
+            text1.to_owned()
+        }
+    );
 }
 
 // Java: src/test/java/com/google/devtools/build/lib/vfs/FileSystemTest.java:1352 FileSystemTest.testCreateReadWriteByteChannelSeekNegative
-pub fn test_create_read_write_byte_channel_seek_negative(_t: &FsTest) {
-    blaze_util::unported!(READ_WRITE_BYTE_CHANNEL);
+pub fn test_create_read_write_byte_channel_seek_negative(t: &FsTest) {
+    let mut channel = t.x_nothing.create_read_write_byte_channel().unwrap();
+    assert_illegal_argument(|| channel.set_position(-1));
 }
 
 // Java: src/test/java/com/google/devtools/build/lib/vfs/FileSystemTest.java:1359 FileSystemTest.testCreateReadWriteByteChannelTruncate
-pub fn test_create_read_write_byte_channel_truncate(_t: &FsTest) {
-    blaze_util::unported!(READ_WRITE_BYTE_CHANNEL);
+pub fn test_create_read_write_byte_channel_truncate(t: &FsTest, truncate_size: usize) {
+    let text = "hello there!";
+    let expected_size = truncate_size.min(text.len());
+    {
+        let mut channel = t.x_nothing.create_read_write_byte_channel().unwrap();
+        write_to_channel_as_latin1(channel.as_mut(), text);
+        channel.truncate(truncate_size as i64).unwrap();
+        assert_eq!(channel.position().unwrap(), expected_size as i64);
+        assert_eq!(channel.size().unwrap(), expected_size as i64);
+        assert_eq!(channel.read(&mut [0u8; 1]).unwrap(), 0);
+    }
+
+    assert_eq!(
+        read_content_as_latin1(&t.x_nothing).unwrap(),
+        &text[..expected_size]
+    );
 }
 
 // Java: src/test/java/com/google/devtools/build/lib/vfs/FileSystemTest.java:1376 FileSystemTest.testCreateReadWriteByteChannelTruncateHole
-pub fn test_create_read_write_byte_channel_truncate_hole(_t: &FsTest) {
-    blaze_util::unported!(READ_WRITE_BYTE_CHANNEL);
+pub fn test_create_read_write_byte_channel_truncate_hole(t: &FsTest, shrink: bool) {
+    let text = "hello";
+    {
+        let mut channel = t.x_nothing.create_read_write_byte_channel().unwrap();
+        write_to_channel_as_latin1(channel.as_mut(), text);
+        channel.set_position(text.len() as i64 + 5).unwrap();
+        assert_eq!(channel.position().unwrap(), text.len() as i64 + 5);
+        assert_eq!(channel.size().unwrap(), text.len() as i64);
+        let truncate_size = if shrink {
+            text.len() - 1
+        } else {
+            text.len() + 1
+        };
+        channel.truncate(truncate_size as i64).unwrap();
+        assert_eq!(channel.position().unwrap(), truncate_size as i64);
+        assert_eq!(
+            channel.size().unwrap(),
+            if shrink { text.len() - 1 } else { text.len() } as i64
+        );
+    }
+
+    assert_eq!(
+        read_content_as_latin1(&t.x_nothing).unwrap(),
+        if shrink { "hell" } else { "hello" }
+    );
 }
 
 // Java: src/test/java/com/google/devtools/build/lib/vfs/FileSystemTest.java:1395 FileSystemTest.testCreateReadWriteByteChannelTruncateAndSeekToErase
-pub fn test_create_read_write_byte_channel_truncate_and_seek_to_erase(_t: &FsTest) {
-    blaze_util::unported!(READ_WRITE_BYTE_CHANNEL);
+pub fn test_create_read_write_byte_channel_truncate_and_seek_to_erase(t: &FsTest) {
+    {
+        let mut channel = t.x_nothing.create_read_write_byte_channel().unwrap();
+        write_to_channel_as_latin1(channel.as_mut(), "hello");
+        channel.truncate("hello".len() as i64 - 1).unwrap();
+        channel.set_position("hello".len() as i64).unwrap();
+        write_to_channel_as_latin1(channel.as_mut(), "world");
+    }
+
+    assert_eq!(read_content_as_latin1(&t.x_nothing).unwrap(), "hell\0world");
 }
 
 // Java: src/test/java/com/google/devtools/build/lib/vfs/FileSystemTest.java:1407 FileSystemTest.testCreateReadWriteByteChannelTruncateNegative
-pub fn test_create_read_write_byte_channel_truncate_negative(_t: &FsTest) {
-    blaze_util::unported!(READ_WRITE_BYTE_CHANNEL);
+pub fn test_create_read_write_byte_channel_truncate_negative(t: &FsTest) {
+    let mut channel = t.x_nothing.create_read_write_byte_channel().unwrap();
+    assert_illegal_argument(|| channel.truncate(-1));
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/vfs/FileSystemTest.java:1413 FileSystemTest.writeToChannelAsLatin1
+fn write_to_channel_as_latin1(channel: &mut dyn SeekableByteChannel, text: &str) {
+    let bytes: Vec<u8> = text.chars().map(|c| c as u32 as u8).collect();
+    let mut buffer = &bytes[..];
+    let mut to_write = bytes.len();
+    while to_write > 0 {
+        let written = channel.write(buffer).unwrap();
+        to_write -= written;
+        buffer = &buffer[written..];
+    }
+    assert_eq!(to_write, 0);
+    assert!(buffer.is_empty());
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/vfs/FileSystemTest.java:1425 FileSystemTest.readAllAsString
+fn read_all_as_string(channel: &mut dyn SeekableByteChannel, expected_size: usize) -> String {
+    // +1 to make sure we can observe EOF -- Channel::read will always return 0 for a full buffer.
+    let mut buffer = vec![0u8; expected_size + 1];
+    let mut total_read = 0;
+    loop {
+        let read = channel.read(&mut buffer[total_read..]).unwrap();
+        if read == 0 {
+            assert_eq!(total_read, expected_size);
+            return buffer[..expected_size].iter().map(|&b| b as char).collect();
+        }
+        total_read += read;
+    }
 }
 
 // Java: src/test/java/com/google/devtools/build/lib/vfs/FileSystemTest.java:1443 FileSystemTest.testInputAndOutputStreamAppend

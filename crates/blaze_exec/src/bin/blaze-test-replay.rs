@@ -533,6 +533,7 @@ fn build_action(t: &Value, roots: &Roots, fs: &FileSystemRef) -> Arc<TestRunnerA
         Some(input_manifest),
         None,
         false,
+        blaze_shell::util::os::OS::Linux,
     );
 
     let mut fixed_env = IndexMap::new();

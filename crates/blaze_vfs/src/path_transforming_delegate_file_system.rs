@@ -110,7 +110,7 @@ impl<T: PathTransformer> PathTransformingDelegateFileSystem<T> {
     }
 }
 
-// PORT: skipped, blaze_vfs's FileSystem trait has no such method (the one-argument exists: callers pass follow_symlinks; the file system type, extended attributes, read-write byte channels, asynchronous package prefetching, java.io.File and java.nio.file.Path): PathTransformingDelegateFileSystem.exists, PathTransformingDelegateFileSystem.getFileSystemType, PathTransformingDelegateFileSystem.getxattr, PathTransformingDelegateFileSystem.createReadWriteByteChannel, PathTransformingDelegateFileSystem.prefetchPackageAsync, PathTransformingDelegateFileSystem.getIoFile, PathTransformingDelegateFileSystem.getNioPath
+// PORT: skipped, blaze_vfs's FileSystem trait has no such method (the one-argument exists: callers pass follow_symlinks; the file system type, extended attributes, asynchronous package prefetching, java.io.File and java.nio.file.Path): PathTransformingDelegateFileSystem.exists, PathTransformingDelegateFileSystem.getFileSystemType, PathTransformingDelegateFileSystem.getxattr, PathTransformingDelegateFileSystem.prefetchPackageAsync, PathTransformingDelegateFileSystem.getIoFile, PathTransformingDelegateFileSystem.getNioPath
 impl<T: PathTransformer> FileSystem for PathTransformingDelegateFileSystem<T> {
     fn get_digest_function(&self) -> DigestHashFunction {
         self.digest_function
@@ -359,6 +359,15 @@ impl<T: PathTransformer> FileSystem for PathTransformingDelegateFileSystem<T> {
     fn get_input_stream(&self, path: &PathFragment) -> io::Result<Box<dyn Read + Send>> {
         self.delegate()
             .get_input_stream(&self.to_delegate_path(path))
+    }
+
+    // Java: com/google/devtools/build/lib/vfs/PathTransformingDelegateFileSystem.java:206 PathTransformingDelegateFileSystem.createReadWriteByteChannel
+    fn create_read_write_byte_channel(
+        &self,
+        path: &PathFragment,
+    ) -> io::Result<Box<dyn crate::file_system::SeekableByteChannel>> {
+        self.delegate()
+            .create_read_write_byte_channel(&self.to_delegate_path(path))
     }
 
     // Java: com/google/devtools/build/lib/vfs/PathTransformingDelegateFileSystem.java:211 PathTransformingDelegateFileSystem.getOutputStream

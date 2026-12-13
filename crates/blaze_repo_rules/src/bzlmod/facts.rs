@@ -297,7 +297,10 @@ impl<'v> StarlarkValue<'v> for FactsValue {
             // "null", `[facts["b"]]` is `[null]`, a local assigned it is unbound ("local variable
             // 'x' is referenced before assignment" where it is read), and `facts["b"] == None`
             // crashes the server (NullPointerException). starlark-rust has no such value; it
-            // would take an interpreter patch.
+            // would take an interpreter patch. Root's ruling (2026-12-12): no patch, the site stays
+            // unported and is on the end-of-port text list. Java's source of the null (the Gson
+            // adapter drops null members, so this index miss is the only one) and the probe that
+            // re-records the three observations: ~/.cache/blaze/work/debugger-fix/facts-null/.
             None => blaze_util::unported!(
                 "Facts.getIndex",
                 "key {} is not in the facts (Java yields a raw null value)",

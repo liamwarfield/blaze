@@ -244,6 +244,7 @@ pub(crate) fn incremental_command(
         discard_analysis_cache: options
             .get_options::<blaze_optdefs::command::analysis_options::AnalysisOptions>()
             .is_some_and(|o| o.discard_analysis_cache),
+        keep_state_after_build: common_options.keep_state_after_build,
     }
 }
 

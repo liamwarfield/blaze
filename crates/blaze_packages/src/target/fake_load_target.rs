@@ -23,10 +23,8 @@ pub struct FakeLoadTarget {
     package_metadata: Arc<PackageMetadata>,
     /// Java `pkg.getDeclarations()`.
     package_declarations: Arc<PackageDeclarations>,
-    /// Java `pkg`: the packageoid owning the BUILD file. PORT: `None` only for a target made
-    /// with [`FakeLoadTarget::from_parts`], which goes once blaze_query makes its targets with
-    /// [`FakeLoadTarget::new`].
-    pkg: Option<crate::package::Packageoid>,
+    /// Java `pkg`: the packageoid owning the BUILD file.
+    pkg: crate::package::Packageoid,
 }
 
 impl FakeLoadTarget {
@@ -54,29 +52,13 @@ impl FakeLoadTarget {
             label,
             package_metadata: packageoid_of_build_file.get_metadata().clone(),
             package_declarations: packageoid_of_build_file.get_declarations().clone(),
-            pkg: Some(packageoid_of_build_file),
+            pkg: packageoid_of_build_file,
         }
     }
 
     // Java: com/google/devtools/build/lib/query2/compat/FakeLoadTarget.java:59 FakeLoadTarget.getPackageoid
-    pub fn get_packageoid(&self) -> Option<&crate::package::Packageoid> {
-        self.pkg.as_ref()
-    }
-
-    /// Like [`FakeLoadTarget::new`], from the BUILD-file package's metadata and declarations
-    /// (what Java reads from the packageoid).
-    // Java: com/google/devtools/build/lib/query2/compat/FakeLoadTarget.java:38 FakeLoadTarget.<init>
-    pub fn from_parts(
-        label: Label,
-        package_metadata: Arc<PackageMetadata>,
-        package_declarations: Arc<PackageDeclarations>,
-    ) -> Self {
-        FakeLoadTarget {
-            label,
-            package_metadata,
-            package_declarations,
-            pkg: None,
-        }
+    pub fn get_packageoid(&self) -> &crate::package::Packageoid {
+        &self.pkg
     }
 
     pub fn get_label(&self) -> &Label {

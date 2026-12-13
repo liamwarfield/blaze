@@ -1140,7 +1140,10 @@ pub fn create_xml_generating_spawn(
         action
             .get_test_xml_generator_script()
             .get_exec_path()
-            .get_callable_path_string_for_os(&blaze_vfs::os_path_policy::HOST_POLICY),
+            .get_callable_path_string_for_os(blaze_vfs::os_path_policy::of(
+                action.get_execution_settings().get_execution_os()
+                    == blaze_shell::util::os::OS::Windows,
+            )),
         action.get_test_log().get_exec_path_string().to_string(),
         action.get_test_xml().get_exec_path_string(),
         (result.get_wall_time_in_ms() / 1000).to_string(),

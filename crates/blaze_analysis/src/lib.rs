@@ -38,6 +38,11 @@ pub mod provider_map;
 pub mod required_fragments_util;
 pub mod skyframe_env;
 
+// Shared test helpers (ActionsTestUtil parts that need SpawnActionTemplate); exec-6, root's
+// grant of 2026-12-13.
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
+
 // Aspects wave, W3 (DESIGN.md "Ownership (aspects wave)").
 pub mod aspect_aware_attribute_mapper;
 pub mod aspect_collection;

@@ -27,7 +27,10 @@ use blaze_packages::build::glob_cache::CachingPackageLocator as GlobCachingPacka
 use blaze_packages::exceptions::{
     DetailedExitCode, FailureCode, NoSuchPackageException, NoSuchThingException,
 };
-use blaze_packages::package::Package;
+use blaze_packages::package::{
+    NoSuchPackagePieceException, Package, PackagePieceIdentifier,
+    PackagePieceIdentifierForBuildFile, Packageoid,
+};
 use blaze_packages::target::{InputFile, Target};
 use blaze_skyframe::{EvaluationContext, EvaluationResult, Evaluator, Interrupted, SkyKey};
 use blaze_vfs::Path;
@@ -35,6 +38,8 @@ use blaze_vfs::Path;
 use crate::bzl_load::BzlLoadFailedException;
 use crate::package_function::{PackageKey, PackageValue, SkyframePackageLocator};
 use crate::package_lookup::PackageLookupKey;
+use crate::package_pieces::PackagePieceForBuildFileKey;
+use crate::precomputed::{LAZY_MACRO_EXPANSION_PACKAGES, LazyMacroExpansionPackages};
 use crate::repos::RepositoryMappingKey;
 
 /// Java `SkyframeExecutor.DEFAULT_THREAD_COUNT` outside tests.
@@ -78,6 +83,33 @@ impl From<Interrupted> for NoSuchPackageOrInterrupted {
     }
 }
 
+/// What `PackageProvider.getBuildFile(eventHandler, packageName)` throws (Java `throws
+/// NoSuchPackageException, NoSuchPackagePieceException, InterruptedException`).
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum GetBuildFileError {
+    #[error("{0}")]
+    NoSuchPackage(#[from] NoSuchPackageException),
+    #[error("{0}")]
+    NoSuchPackagePiece(#[from] NoSuchPackagePieceException),
+    #[error("interrupted")]
+    Interrupted,
+}
+
+impl From<Interrupted> for GetBuildFileError {
+    fn from(_: Interrupted) -> Self {
+        GetBuildFileError::Interrupted
+    }
+}
+
+impl From<NoSuchPackageOrInterrupted> for GetBuildFileError {
+    fn from(e: NoSuchPackageOrInterrupted) -> Self {
+        match e {
+            NoSuchPackageOrInterrupted::NoSuchPackage(e) => e.into(),
+            NoSuchPackageOrInterrupted::Interrupted => GetBuildFileError::Interrupted,
+        }
+    }
+}
+
 impl From<NoSuchPackageOrInterrupted> for NoSuchThingOrInterrupted {
     fn from(e: NoSuchPackageOrInterrupted) -> Self {
         match e {
@@ -101,7 +133,8 @@ pub trait TargetProvider: Send + Sync {
 
     /// Returns the BUILD file target of the package which contains the given target.
     // Java: com/google/devtools/build/lib/pkgcache/TargetProvider.java:44 TargetProvider.getBuildFile
-    // PORT: skipped, the (event handler, package) overload has no Rust caller: query and the dump command reach BUILD files through targets: PackageProvider.getBuildFile, SkyframePackageManager.getBuildFile
+    // PORT: the (event handler, package) overload is `SkyframePackageManager::get_build_file_of_package`
+    // (Java declares it on PackageProvider, whose Rust trait is blaze_query's).
     fn get_build_file(&self, target: &Target) -> Result<Arc<InputFile>, Interrupted>;
 
     /// Returns all targets in the package which contains the given target.
@@ -156,7 +189,6 @@ impl From<Interrupted> for RepositoryMappingResolutionOrInterrupted {
 // PORT: skipped, the statistic is counted by the build view (skyframe_build_view.rs `packages_successfully_loaded`): SkyframePackageManager.getAndClearStatistics
 // PORT: skipped, `dump --packages` is in commands/dump.rs (SequencedSkyframeExecutor.dumpPackages): SkyframePackageManager.dump
 // PORT: skipped, the query and aquery/cquery commands take the package path from the locator (`SkyframePackageLocator`): SkyframePackageManager.getPackagePath
-// PORT: skipped, the one caller is SkyfocusExecutor (`--experimental_enable_skyfocus`); query asks the recursive package providers: SkyframePackageManager.isPackage
 pub struct SkyframePackageManager {
     evaluator: Arc<Evaluator>,
     locator: SkyframePackageLocator,
@@ -223,6 +255,18 @@ impl SkyframePackageManager {
         event_handler: Arc<dyn ExtendedEventHandler>,
     ) -> Result<EvaluationResult, Interrupted> {
         let _lock = self.value_lookup_lock.lock();
+        self.evaluate_with_lock_held(keys, keep_going, num_threads, event_handler)
+    }
+
+    /// [`Self::evaluate`] for a caller that holds `value_lookup_lock` (Java's `synchronized
+    /// (valueLookupLock)` is reentrant; the Rust mutex is not).
+    fn evaluate_with_lock_held(
+        &self,
+        keys: &[SkyKey],
+        keep_going: bool,
+        num_threads: usize,
+        event_handler: Arc<dyn ExtendedEventHandler>,
+    ) -> Result<EvaluationResult, Interrupted> {
         let ctx = EvaluationContext {
             keep_going,
             parallelism: num_threads,
@@ -250,25 +294,7 @@ impl SkyframePackageManager {
             event_handler.clone(),
         )?;
         if let Some(error) = result.get_error(&SkyKey::new(key.clone())) {
-            // Java checkCycles.
-            // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2929 SkyframeExecutor.SkyframePackageLoader.checkCycles
-            if !error.get_cycle_info().is_empty() {
-                self.report_cycles(
-                    error.get_cycle_info(),
-                    &SkyKey::new(key.clone()),
-                    &event_handler,
-                );
-                // This can only happen if a package is freshly loaded outside of the target
-                // parsing or loading phase
-                return Err(
-                    NoSuchPackageException::build_file_contains_errors_with_message(
-                        pkg_name.clone(),
-                        format!("Cycle encountered while loading package {}", pkg_name),
-                        None,
-                    )
-                    .into(),
-                );
-            }
+            self.check_cycles(&event_handler, &SkyKey::new(key.clone()), pkg_name, error)?;
             let e = error
                 .get_exception()
                 .unwrap_or_else(|| panic!("{} {:?}", pkg_name, error));
@@ -288,27 +314,130 @@ impl SkyframePackageManager {
         Ok(value.get_package().clone())
     }
 
-    /// The package of an already loaded package, else loads it.
-    fn get_loaded_package(
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2929 SkyframeExecutor.SkyframePackageLoader.checkCycles
+    fn check_cycles(
         &self,
+        event_handler: &Arc<dyn ExtendedEventHandler>,
+        top_level_key: &SkyKey,
         pkg_name: &PackageIdentifier,
-    ) -> Result<Arc<Package>, Interrupted> {
-        if let Some(v) = self
-            .evaluator
-            .get_existing_value(&SkyKey::new(PackageKey::key(pkg_name.clone())))
-        {
-            let v = v
-                .downcast::<PackageValue>()
-                .unwrap_or_else(|_| panic!("PACKAGE value of {}", pkg_name));
-            return Ok(v.get_package().clone());
+        error: &blaze_skyframe::ErrorInfo,
+    ) -> Result<(), NoSuchPackageException> {
+        if !error.get_cycle_info().is_empty() {
+            self.report_cycles(error.get_cycle_info(), top_level_key, event_handler);
+            // This can only happen if a package is freshly loaded outside of the target parsing
+            // or loading phase
+            return Err(
+                NoSuchPackageException::build_file_contains_errors_with_message(
+                    pkg_name.clone(),
+                    format!("Cycle encountered while loading package {}", pkg_name),
+                    None,
+                ),
+            );
         }
-        match self.get_package(Arc::new(blaze_events::StoredEventHandler::new()), pkg_name) {
-            Ok(p) => Ok(p),
-            Err(NoSuchPackageOrInterrupted::Interrupted) => Err(Interrupted),
-            Err(NoSuchPackageOrInterrupted::NoSuchPackage(e)) => {
-                panic!("package of a loaded target is not loadable: {}", e)
+        Ok(())
+    }
+
+    /// Returns the BUILD file target of the package: from its BUILD file piece when the
+    /// package's macros are expanded lazily, else from the monolithic package (loaded in
+    /// keep-going mode).
+    // Java: com/google/devtools/build/lib/skyframe/SkyframePackageManager.java:68 SkyframePackageManager.getBuildFile
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2878 SkyframeExecutor.SkyframePackageLoader.getBuildFile
+    pub fn get_build_file_of_package(
+        &self,
+        event_handler: Arc<dyn ExtendedEventHandler>,
+        pkg_name: &PackageIdentifier,
+    ) -> Result<Arc<InputFile>, GetBuildFileError> {
+        let package_piece_identifier = PackagePieceIdentifierForBuildFile::new(pkg_name.clone());
+        let piece_key = PackagePieceForBuildFileKey(package_piece_identifier.clone());
+        let mut result_for_build_file = None;
+        {
+            let _lock = self.value_lookup_lock.lock();
+            if self
+                .get_lazy_macro_expansion_packages(&event_handler)?
+                .contains(pkg_name)
+            {
+                result_for_build_file = Some(self.evaluate_with_lock_held(
+                    &[SkyKey::new(piece_key.clone())],
+                    /* keep_going= */ true,
+                    DEFAULT_THREAD_COUNT,
+                    event_handler.clone(),
+                )?);
             }
         }
+        let Some(result_for_build_file) = result_for_build_file else {
+            // Need monolithic package.
+            return Ok(self
+                .get_package(event_handler, pkg_name)?
+                .get_build_file()
+                .clone());
+        };
+        if let Some(error) = result_for_build_file.get_error(&SkyKey::new(piece_key.clone())) {
+            self.check_cycles(
+                &event_handler,
+                &SkyKey::new(piece_key.clone()),
+                pkg_name,
+                error,
+            )?;
+            let e = error
+                .get_exception()
+                .unwrap_or_else(|| panic!("{} {:?}", pkg_name, error));
+            // Given a PackagePieceIdentifier.ForBuildFile, PackageFunction should be catching,
+            // swallowing, and rethrowing all transitive errors as either NoSuchPackageExceptions
+            // or NoSuchPackagePieceExceptions, or constructing packages with errors, since we're
+            // in keep_going mode.
+            if let Some(e) = e.downcast_ref::<NoSuchPackageException>() {
+                return Err(e.clone().into());
+            }
+            if let Some(e) = e.downcast_ref::<NoSuchPackagePieceException>() {
+                return Err(e.clone().into());
+            }
+            panic!(
+                "IllegalStateException: Unexpected Exception type from \
+                 PackagePieceValue.ForBuildFile for '{:?}'' with error: {:?}",
+                package_piece_identifier, error
+            );
+        }
+        let value = result_for_build_file
+            .get(&piece_key)
+            .expect("PACKAGE value of a BUILD file piece without error");
+        Ok(value
+            .for_build_file
+            .get_build_file()
+            .expect("a BUILD file piece has a BUILD file")
+            .clone())
+    }
+
+    /// `--experimental_lazy_macro_expansion_packages`, read through the evaluator. The caller
+    /// holds `value_lookup_lock`.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2917 SkyframeExecutor.SkyframePackageLoader.getLazyMacroExpansionPackages
+    fn get_lazy_macro_expansion_packages(
+        &self,
+        event_handler: &Arc<dyn ExtendedEventHandler>,
+    ) -> Result<Arc<LazyMacroExpansionPackages>, Interrupted> {
+        let key = LAZY_MACRO_EXPANSION_PACKAGES.get_key();
+        let lazy_macro_expansion_packages_result = self.evaluate_with_lock_held(
+            &[SkyKey::new(key)],
+            /* keep_going= */ true,
+            DEFAULT_THREAD_COUNT,
+            event_handler.clone(),
+        )?;
+        let value = lazy_macro_expansion_packages_result
+            .get(&key)
+            .expect("LAZY_MACRO_EXPANSION_PACKAGES is injected");
+        Ok(LAZY_MACRO_EXPANSION_PACKAGES.downcast(&value))
+    }
+
+    /// Returns true if the specified package exists (its BUILD file is found and the package is
+    /// not deleted).
+    // Java: com/google/devtools/build/lib/skyframe/SkyframePackageManager.java:90 SkyframePackageManager.isPackage
+    // PORT: Java's InconsistentFilesystemException is never thrown on this path
+    // (getBuildFileForPackage declares no exception).
+    pub fn is_package(
+        &self,
+        _event_handler: &Arc<dyn ExtendedEventHandler>,
+        package_name: &PackageIdentifier,
+    ) -> bool {
+        self.get_build_file_for_package(package_name).is_some()
     }
 
     /// Java `SkyframeExecutor.getMainRepoMapping(keepGoing, loadingPhaseThreads, eventHandler)`.
@@ -418,9 +547,52 @@ impl TargetProvider for SkyframePackageManager {
 
     // Java: com/google/devtools/build/lib/pkgcache/PackageProvider.java:108 PackageProvider.getBuildFile
     fn get_build_file(&self, target: &Target) -> Result<Arc<InputFile>, Interrupted> {
-        // Monolithic package.
-        let pkg = self.get_loaded_package(target.get_label().get_package_identifier())?;
-        Ok(pkg.get_build_file().clone())
+        match target.get_packageoid() {
+            // Monolithic package.
+            Packageoid::Package(pkg) => Ok(pkg.get_build_file().clone()),
+            // Lazy macro expansion, target is top-level.
+            Packageoid::PackagePiece(piece)
+                if matches!(
+                    piece.get_identifier(),
+                    PackagePieceIdentifier::ForBuildFile(_)
+                ) =>
+            {
+                Ok(piece
+                    .get_build_file()
+                    .expect("a BUILD file piece has a BUILD file")
+                    .clone())
+            }
+            // Lazy macro expansion, target is in a PackagePiece.ForMacro, we need to retrieve
+            // the BUILD file from the (already loaded) PackagePiece.ForBuildFile.
+            Packageoid::PackagePiece(_) => {
+                let local_event_handler = Arc::new(blaze_events::StoredEventHandler::new());
+                let build_file = match self.get_build_file_of_package(
+                    local_event_handler.clone(),
+                    &target.get_package_metadata().package_identifier,
+                ) {
+                    Ok(build_file) => build_file,
+                    Err(GetBuildFileError::Interrupted) => return Err(Interrupted),
+                    // If a PackagePiece.ForMacro exists, its corresponding
+                    // PackagePiece.ForBuildFile must also exist (and already be loaded).
+                    Err(e) => panic!(
+                        "IllegalStateException: Bug in package loading machinery: failed to \
+                         load package piece for BUILD file of already-loaded target {}: {}",
+                        target, e
+                    ),
+                };
+                // If PackagePiece.ForMacro was loaded, its corresponding
+                // PackagePiece.ForBuildFile could not be in error.
+                assert!(
+                    !local_event_handler.has_errors(),
+                    "IllegalStateException: Bug in package loading machinery: unexpected error \
+                     while retrieving package piece for BUILD file of already-loaded target {}: \
+                     {:?}",
+                    target,
+                    local_event_handler.get_events()
+                );
+                Ok(build_file)
+            }
+        }
     }
 
     // Java: com/google/devtools/build/lib/pkgcache/PackageProvider.java:147 PackageProvider.getSiblingTargetsInPackage

@@ -1,13 +1,23 @@
-//! The classes of `lib/concurrent` and `lib/supplier` that Blaze replaces with Rust primitives.
+//! The classes of `lib/concurrent` and `lib/supplier`.
 //!
-//! The Skyframe engine is the blocking evaluator of `blaze_skyframe` (decision D5): each evaluation
-//! runs on scoped worker threads (`std::thread::scope`) with a parallelism from the options, and
-//! a function blocks on its dependencies instead of restarting. The Java executors, visitors and
-//! futures that serve the restart model are not ported as classes (docs/decisions.md, 2026-11-19,
-//! ruling 2). Where a visitor's behaviour is observable (error propagation, interruption), it is
-//! ported at the use (for example `DiskCacheGarbageCollector::run` checks for an interrupt before
-//! each directory and each deletion, as `awaitQuiescence(true)` stops the work). The lines below
-//! name, per Java method, what plays its role.
+//! The executor classes (`AbstractQueueVisitor`, `ForkJoinQuiescingExecutor`, `NamedForkJoinPool`,
+//! `MultiExecutorQueueVisitor`, `QuiescingExecutor`, `MultiThreadPoolsQuiescingExecutor`,
+//! `ErrorClassifier`) are ported as classes in the modules below, for the pools of the restart
+//! model (docs/skyframe-restart.md, stage 0a; docs/decisions.md, 2026-12-12 22:37, which
+//! supersedes ruling 2 of 2026-11-19 for these classes only). A skip line of such a class is
+//! removed when the class is ported.
+//!
+//! The other classes keep ruling 2 of 2026-11-19 (docs/decisions.md): the Skyframe engine is the
+//! blocking evaluator of `blaze_skyframe` (decision D5), on scoped worker threads
+//! (`std::thread::scope`) with a parallelism from the options, and the Java executors, visitors
+//! and futures that serve only the restart model are not ported as classes. Where a visitor's
+//! behaviour is observable (error propagation, interruption), it is ported at the use (for
+//! example `DiskCacheGarbageCollector::run` checks for an interrupt before each directory and
+//! each deletion, as `awaitQuiescence(true)` stops the work). The lines below name, per Java
+//! method, what plays its role.
+
+pub mod error_classifier;
+pub mod throwable;
 
 // PORT: skipped, replaced by the evaluator scoped workers and per-use visits: AbstractQueueVisitor.createExecutorService
 // PORT: skipped, replaced by the evaluator scoped workers and per-use visits: AbstractQueueVisitor.createWithExecutorService
@@ -68,8 +78,6 @@
 // PORT: skipped, replaced by the evaluator work queue (blaze_skyframe): ConcurrentFifo.getQueueOffset
 // PORT: skipped, replaced by the evaluator work queue (blaze_skyframe): ConcurrentFifo.decrementSkips
 // PORT: skipped, replaced by the evaluator work queue (blaze_skyframe): ConcurrentFifo.incrementSkips
-// PORT: skipped, replaced by the evaluator error handling (blaze_skyframe): ErrorClassifier.classifyException
-// PORT: skipped, replaced by the evaluator error handling (blaze_skyframe): ErrorClassifier.classify
 // PORT: skipped, unused at the pin (no other class refers to it): ErrorHandler.handle
 // PORT: skipped, unused at the pin (no other class refers to it): EvictableSupplier.get
 // PORT: skipped, unused at the pin (no other class refers to it): EvictableSupplier.computeValue

@@ -240,9 +240,26 @@ pub fn options_class<T: OptionsClass>() -> FragmentOptionsClass {
 // Java: com/google/devtools/build/lib/analysis/config/FragmentClassSet.java:99 FragmentClassSet.hashCode
 // PORT: Java compares the cached hash code, then the sorted sets: the derived comparison of the
 // sorted list is the same.
-// PORT: skipped, no caller at the pin (the debug form is the derived Debug): FragmentClassSet.trim, FragmentClassSet.toString
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct FragmentClassSet(Vec<FragmentClass>);
+
+/// `Collections2.transform(fragments, ClassName::getSimpleNameWithOuter).toString()`: the
+/// binary class names after the package, in a Java list (`[A, B$C]`).
+// Java: com/google/devtools/build/lib/analysis/config/FragmentClassSet.java:104 FragmentClassSet.toString
+impl fmt::Debug for FragmentClassSet {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names: Vec<&str> = self
+            .0
+            .iter()
+            // Java: com/google/devtools/build/lib/util/ClassName.java:26 ClassName.getSimpleNameWithOuter
+            .map(|c| {
+                let name = c.get_name();
+                &name[name.rfind('.').map_or(0, |i| i + 1)..]
+            })
+            .collect();
+        write!(f, "[{}]", names.join(", "))
+    }
+}
 
 impl FragmentClassSet {
     // Java: com/google/devtools/build/lib/analysis/config/FragmentClassSet.java:50 FragmentClassSet.of
@@ -255,6 +272,16 @@ impl FragmentClassSet {
         }
         v.sort_by(|a, b| crate::build_options::java_compare(a.get_name(), b.get_name()));
         FragmentClassSet(v)
+    }
+
+    /// Returns a set of fragment classes identical to this one but without the given fragment
+    /// class.
+    // Java: com/google/devtools/build/lib/analysis/config/FragmentClassSet.java:75 FragmentClassSet.trim
+    pub fn trim(&self, fragment: FragmentClass) -> FragmentClassSet {
+        if !self.contains(fragment) {
+            return self.clone();
+        }
+        FragmentClassSet::of(self.0.iter().copied().filter(|f| *f != fragment))
     }
 
     // Java: com/google/devtools/build/lib/analysis/config/FragmentClassSet.java:83 FragmentClassSet.iterator

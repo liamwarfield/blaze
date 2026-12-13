@@ -321,6 +321,7 @@ pub fn new_wasm_module<'v>(
         // The checks of the module's own exports read the module as given.
         let original_module = match wasmi::Module::new(&engine, module_content) {
             Ok(m) => m,
+            Err(e) if e.to_string().starts_with(SIMD_DISABLED) => simd_unported(&e),
             Err(e) => return Err(eval_error(e)),
         };
         (memory_section, original_module)
@@ -339,6 +340,23 @@ pub fn new_wasm_module<'v>(
             memory_section,
         }),
     }))
+}
+
+/// The start of wasmparser's message for a v128 type or a SIMD instruction when the `simd`
+/// feature is off.
+const SIMD_DISABLED: &str = "SIMD support is not enabled";
+
+/// A module with a v128 type or a SIMD instruction. Chicory loads it and runs it: a v128 local
+/// takes two slots of `apply`'s long array (shifting the later parameters) and a v128 result
+/// two of the results, and executing a SIMD instruction fails with "Machine doesn't recognize
+/// Instruction AnnotatedInstruction{...}" (Chicory's interpreter has no SIMD; oracle,
+/// ~/.cache/blaze/work/server-5/wasm-oracle.txt, cases a, b, c, c2, i, i2, i3).
+// PORT: wasmi is built without its `simd` feature, which rejects such a module.
+fn simd_unported(e: &wasmi::Error) -> ! {
+    blaze_util::unported!(
+        "InterpreterMachine (v128 locals and SIMD instructions)",
+        "a WebAssembly module with v128 values ({e})"
+    )
 }
 
 /// The magic and version checks of Chicory's parser, with its messages: a `MalformedException`
@@ -670,6 +688,13 @@ fn export(
     }
 }
 
+/// Chicory's handle of a null reference.
+// Java (Chicory): com/dylibso/chicory/wasm/types/Value.java Value.REF_NULL_VALUE (-1, javap)
+const REF_NULL_VALUE: i64 = -1;
+
+/// The data of an externref made from a Chicory reference handle.
+struct ChicoryRefHandle(i64);
+
 /// `ExportFunction.apply(args)`: Chicory does not check the function's signature. The frame's
 /// locals are `Arrays.copyOf(args, ...)` (missing arguments are zero, extra ones are dropped)
 /// and the results are the values the function returns, `null` when it returns none.
@@ -687,6 +712,8 @@ fn apply(
         .iter()
         .enumerate()
         .map(|(i, t)| {
+            // Every parameter type other than v128 takes one slot (`ValType.sizeOf`), and v128
+            // does not get here (see `simd_unported`), so parameter i is slot i.
             let arg = args.get(i).copied().unwrap_or(0);
             match t {
                 // An i32 local holds the low 32 bits of the long.
@@ -697,13 +724,31 @@ fn apply(
                 // `Double.longBitsToDouble(l)` (chicory wasm 1.5.2, javap).
                 wasmi::ValType::F32 => wasmi::Val::F32(wasmi::F32::from_bits(arg as i32 as u32)),
                 wasmi::ValType::F64 => wasmi::Val::F64(wasmi::F64::from_bits(arg as u64)),
-                // PORT: a v128 local takes two slots of the long array (`ValType.sizeOf`), which
-                // shifts the later parameters; reference locals hold Chicory's int handles
-                // (a function index, or REF_NULL_VALUE), which wasmi's Func/ExternRef do not map.
-                other => blaze_util::unported!(
+                // A reference local holds Chicory's handle as the long: REF_NULL_VALUE (-1) is
+                // null (`ref.is_null`), any other value a reference that `ref.is_null` does not
+                // take for null and that a reference result gives back as it is (oracle,
+                // ~/.cache/blaze/work/server-5/wasm-oracle.txt, cases d2, e, j, j2).
+                // PORT: wasmi's externref carries the handle as its data.
+                wasmi::ValType::ExternRef if arg == REF_NULL_VALUE => {
+                    wasmi::Val::ExternRef(wasmi::Ref::Null)
+                }
+                wasmi::ValType::ExternRef => wasmi::Val::ExternRef(wasmi::Ref::Val(
+                    wasmi::ExternRef::new(&mut *store, ChicoryRefHandle(arg)),
+                )),
+                wasmi::ValType::FuncRef if arg == REF_NULL_VALUE => {
+                    wasmi::Val::FuncRef(wasmi::Ref::Null)
+                }
+                // A funcref handle is a function index to Chicory (`ref.func 1` gives 1), checked
+                // only when the reference is called; the arguments of `apply` are pointers and
+                // lengths, so the handle names no function of the module in general (oracle
+                // case j2 gives a handle 1024 back as it is).
+                // PORT: wasmi makes a funcref only from a function of the store.
+                wasmi::ValType::FuncRef => blaze_util::unported!(
                     "InterpreterMachine.call",
-                    "a parameter of type {other:?} given as a long"
+                    "a funcref parameter with Chicory's handle {arg} (a function index wasmi \
+                     cannot hold)"
                 ),
+                wasmi::ValType::V128 => unreachable!("a v128 parameter: the module was not loaded"),
             }
         })
         .collect();
@@ -727,11 +772,25 @@ fn apply(
                 // `Value.doubleToLong` is `Double.doubleToRawLongBits(d)`.
                 wasmi::Val::F32(v) => v.to_bits() as i32 as i64,
                 wasmi::Val::F64(v) => v.to_bits() as i64,
-                other => blaze_util::unported!(
+                // A null reference is REF_NULL_VALUE; an externref is the handle it was made
+                // from (oracle cases f, f2, j).
+                wasmi::Val::ExternRef(wasmi::Ref::Null) | wasmi::Val::FuncRef(wasmi::Ref::Null) => {
+                    REF_NULL_VALUE
+                }
+                wasmi::Val::ExternRef(wasmi::Ref::Val(r)) => {
+                    r.data(&*store)
+                        .downcast_ref::<ChicoryRefHandle>()
+                        .expect("an externref of this store holds a Chicory handle")
+                        .0
+                }
+                // Chicory gives the function index (oracle case g: `ref.func 1` gives 1).
+                // PORT: wasmi's Func has no index and no equality to find it by.
+                wasmi::Val::FuncRef(wasmi::Ref::Val(_)) => blaze_util::unported!(
                     "InterpreterMachine.call",
-                    "a result of type {:?} as a long",
-                    other.ty()
+                    "a funcref result as Chicory's handle (the function index, which wasmi does \
+                     not give)"
                 ),
+                wasmi::Val::V128(_) => unreachable!("a v128 result: the module was not loaded"),
             })
             .collect(),
     ))
@@ -1117,5 +1176,134 @@ mod tests {
             memory_section(&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]),
             None
         );
+    }
+
+    /// A module exporting `memory`, `alloc` (`(i32, i32) -> i32`, returning 1024) and `run` of
+    /// the given type and body (the probe modules of
+    /// ~/.cache/blaze/work/server-5/mkwasm.py).
+    fn probe_module(params: &[u8], results: &[u8], body: &[u8], declare_run: bool) -> Vec<u8> {
+        fn sec(id: u8, body: Vec<u8>, out: &mut Vec<u8>) {
+            out.push(id);
+            write_leb_u64(out, body.len() as u64);
+            out.extend(body);
+        }
+        fn func_type(params: &[u8], results: &[u8]) -> Vec<u8> {
+            let mut t = vec![0x60, params.len() as u8];
+            t.extend(params);
+            t.push(results.len() as u8);
+            t.extend(results);
+            t
+        }
+        let mut out = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+        let mut types = vec![2];
+        types.extend(func_type(&[0x7f, 0x7f], &[0x7f]));
+        types.extend(func_type(params, results));
+        sec(1, types, &mut out);
+        sec(3, vec![2, 0, 1], &mut out);
+        sec(5, vec![1, 0x00, 1], &mut out);
+        let mut exports = vec![3];
+        for (name, kind, index) in [("memory", 2u8, 0u8), ("alloc", 0, 0), ("run", 0, 1)] {
+            exports.push(name.len() as u8);
+            exports.extend(name.as_bytes());
+            exports.extend([kind, index]);
+        }
+        sec(7, exports, &mut out);
+        if declare_run {
+            // A declarative element segment, so that `ref.func 1` validates.
+            sec(9, vec![1, 3, 0x00, 1, 1], &mut out);
+        }
+        let alloc_body = [0x00, 0x41, 0x80, 0x08, 0x0b];
+        let mut run_body = vec![0x00];
+        run_body.extend(body);
+        run_body.push(0x0b);
+        let mut code = vec![2, alloc_body.len() as u8];
+        code.extend(alloc_body);
+        code.push(run_body.len() as u8);
+        code.extend(run_body);
+        sec(10, code, &mut out);
+        out
+    }
+
+    /// `apply` of the module's `run` with `run`'s arguments of `StarlarkWasmModule.run` for an
+    /// input of two bytes at 1024 and the params struct at 1024.
+    fn apply_run(wasm: &[u8]) -> Option<Vec<i64>> {
+        let mut config = wasmi::Config::default();
+        config.consume_fuel(true);
+        let engine = wasmi::Engine::new(&config);
+        let module = wasmi::Module::new(&engine, wasm).unwrap();
+        let mut store = wasmi::Store::new(&engine, ());
+        store.set_fuel(FUEL_SLICE).unwrap();
+        let instance = wasmi::Linker::<StoreData>::new(&engine)
+            .instantiate_and_start(&mut store, &module)
+            .unwrap();
+        let Ok(run) = export(&instance, &store, "run") else {
+            panic!("the module has no export `run`")
+        };
+        let deadline = Instant::now() + Duration::from_secs(60);
+        match apply(&mut store, &run, &[1024, 2, 1024, 1028], deadline) {
+            Ok(r) => r,
+            Err(_) => panic!("the call failed"),
+        }
+    }
+
+    const I32: u8 = 0x7f;
+    const FUNCREF: u8 = 0x70;
+    const EXTERNREF: u8 = 0x6f;
+
+    // Reference parameters and results as Chicory's handles; the expectations are the oracle's
+    // return codes (~/.cache/blaze/work/server-5/wasm-oracle.txt, probe-wasm.sh). No Java test.
+    #[test]
+    fn reference_handles_as_chicory_gives_them() {
+        // e: (externref) -> i32, ref.is_null of the handle 1024: 0.
+        assert_eq!(
+            apply_run(&probe_module(&[EXTERNREF], &[I32], &[0x20, 0, 0xd1], false)),
+            Some(vec![0])
+        );
+        // j: (externref) -> externref, the handle back: 1024.
+        assert_eq!(
+            apply_run(&probe_module(&[EXTERNREF], &[EXTERNREF], &[0x20, 0], false)),
+            Some(vec![1024])
+        );
+        // f, f2: a null reference result is REF_NULL_VALUE (return code 4294967295).
+        assert_eq!(
+            apply_run(&probe_module(&[], &[EXTERNREF], &[0xd0, 0x6f], false)),
+            Some(vec![-1])
+        );
+        assert_eq!(
+            apply_run(&probe_module(&[], &[FUNCREF], &[0xd0, 0x70], false)),
+            Some(vec![-1])
+        );
+        // One slot per reference (oracle d: `(funcref, i32) -> i32` returning its i32 gives the
+        // second argument, 2), here with an externref.
+        assert_eq!(
+            apply_run(&probe_module(&[EXTERNREF, I32], &[I32], &[0x20, 1], false)),
+            Some(vec![2])
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "a funcref parameter with Chicory's handle 1024")]
+    fn funcref_parameter_with_a_handle_is_not_ported() {
+        // d2: Chicory takes the handle 1024 (oracle: ref.is_null gives 0).
+        apply_run(&probe_module(&[FUNCREF], &[I32], &[0x20, 0, 0xd1], false));
+    }
+
+    #[test]
+    #[should_panic(expected = "a funcref result as Chicory's handle")]
+    fn funcref_result_is_not_ported() {
+        // g: Chicory gives the function index (oracle: 1).
+        apply_run(&probe_module(&[], &[FUNCREF], &[0xd2, 1], true));
+    }
+
+    /// A module with a v128 parameter fails to load with the message `simd_unported` looks for
+    /// (Chicory runs it: oracle case b gives 7).
+    #[test]
+    fn v128_module_is_recognized_as_simd() {
+        let engine = wasmi::Engine::default();
+        let wasm = probe_module(&[0x7b], &[I32], &[0x41, 7], false);
+        let err = wasmi::Module::new(&engine, &wasm[..])
+            .err()
+            .expect("rejected");
+        assert!(err.to_string().starts_with(SIMD_DISABLED), "{err}");
     }
 }

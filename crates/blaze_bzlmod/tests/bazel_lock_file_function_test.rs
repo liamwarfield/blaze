@@ -44,6 +44,26 @@ fn missing_lockfile_is_empty() {
     }
 }
 
+/// A lockfile path that is a directory: the open of the stream fails with a
+/// FileNotFoundException ("(Is a directory)"), which getLockfileValue catches, so the lockfile is
+/// empty. The oracle (~/.cache/blaze/work/sweep-2/probe-lockdir: empty MODULE.bazel and BUILD,
+/// MODULE.bazel.lock a directory, `mod graph`) exits 0 and prints "<root> (@_)".
+// Java: com/google/devtools/build/lib/bazel/bzlmod/BazelLockFileFunction.java:155 BazelLockFileFunction.getLockfileValue
+#[test]
+fn lockfile_that_is_a_directory_is_empty() {
+    let h = Harness::new();
+    std::fs::create_dir(h.root_directory.join("MODULE.bazel.lock")).unwrap();
+    std::fs::create_dir(h.output_base.join("MODULE.bazel.lock")).unwrap();
+    for key in [BazelLockFileKey::KEY, BazelLockFileKey::HIDDEN_KEY] {
+        let result = evaluate_lockfile(&h, key);
+        assert_no_error(&result);
+        assert_eq!(
+            *result.get(&key).unwrap(),
+            BazelLockFileValue::empty_lockfile()
+        );
+    }
+}
+
 #[test]
 fn lockfile_mode_off_ignores_the_file() {
     let mut h = Harness::new();
@@ -266,4 +286,21 @@ fn after_command_without_values_writes_nothing() {
     );
     assert!(!h.root_directory.join("MODULE.bazel.lock").exists());
     assert!(!h.output_base.join("MODULE.bazel.lock").exists());
+}
+
+/// updateLockfile catches the IOException of a lockfile path that is a directory and only logs
+/// it at SEVERE (BazelLockFileModule.java:352): the command goes on and the directory stays.
+// Java: com/google/devtools/build/lib/bazel/bzlmod/BazelLockFileModule.java:336 BazelLockFileModule.updateLockfile
+#[test]
+fn after_command_with_a_lockfile_directory_goes_on() {
+    let h = Harness::new();
+    std::fs::create_dir(h.root_directory.join("MODULE.bazel.lock")).unwrap();
+    let evaluator = evaluator_with_values(Some(BazelLockFileValue::empty_lockfile()));
+    after_command(
+        &evaluator,
+        &h.root_directory,
+        &h.output_base,
+        LockfileMode::Update,
+    );
+    assert!(h.root_directory.join("MODULE.bazel.lock").is_dir());
 }

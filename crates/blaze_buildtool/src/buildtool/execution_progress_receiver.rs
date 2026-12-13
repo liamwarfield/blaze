@@ -40,8 +40,6 @@ fn format_grouped(n: usize) -> String {
 /// accurate set of successfully run actions and built artifacts, even if the build is
 /// interrupted.
 ///
-/// PORT: `changePruned`'s `ActionChangePrunedEvent` needs change pruning of action nodes, which
-/// a command-per-process build never does.
 // Java: com/google/devtools/build/lib/buildtool/ExecutionProgressReceiver.java:54 ExecutionProgressReceiver
 pub struct ExecutionProgressReceiver {
     enqueued_actions: Mutex<HashSet<ActionLookupData>>,
@@ -133,6 +131,19 @@ impl ExecutionProgressReceiver {
 }
 
 impl EvaluationProgressReceiver for ExecutionProgressReceiver {
+    // Java: com/google/devtools/build/lib/buildtool/ExecutionProgressReceiver.java:152 ExecutionProgressReceiver.changePruned
+    fn change_pruned(&self, sky_key: &SkyKey) {
+        if sky_key.function_name() == ActionExecutionKey::FUNCTION
+            && let Some(key) = sky_key.downcast::<ActionExecutionKey>()
+        {
+            self.event_bus
+                .post(Arc::new(blaze_sky_exec::events::ActionChangePrunedEvent {
+                    action_lookup_data: key.0.clone(),
+                    finish_time_nanos: blaze_events::blaze_clock::nano_time(),
+                }));
+        }
+    }
+
     // Java: com/google/devtools/build/lib/buildtool/ExecutionProgressReceiver.java:83 ExecutionProgressReceiver.enqueueing
     fn enqueueing(&self, sky_key: &SkyKey) {
         if sky_key.function_name() == ActionExecutionKey::FUNCTION
@@ -417,5 +428,64 @@ mod tests {
         let receiver = ExecutionProgressReceiver::new(0, Arc::new(NoBus));
         assert_eq!(receiver.get_progress_string(), "[0 / 0]");
         assert!(!receiver.has_actions_in_flight());
+    }
+
+    /// Blaze-only test: `changePruned` posts an `ActionChangePrunedEvent` for an action node
+    /// and nothing for another key (ExecutionProgressReceiver.java:152-157).
+    #[test]
+    fn change_pruned_posts_the_event_for_action_nodes_only() {
+        #[derive(Default)]
+        struct RecordingBus(parking_lot::Mutex<Vec<Arc<dyn Postable>>>);
+        impl EventBus for RecordingBus {
+            fn post(&self, event: Arc<dyn Postable>) {
+                self.0.lock().push(event);
+            }
+        }
+        #[derive(Debug, PartialEq, Eq, Hash)]
+        struct Owner;
+        impl std::fmt::Display for Owner {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("Owner")
+            }
+        }
+        impl blaze_actions::actions::action_lookup::ActionLookupKey for Owner {
+            fn get_label(&self) -> Option<blaze_cmdline::Label> {
+                None
+            }
+            fn get_configuration_checksum(&self) -> Option<String> {
+                None
+            }
+            fn function_name(&self) -> &'static str {
+                "OWNER"
+            }
+            fn key_equals(
+                &self,
+                other: &dyn blaze_actions::actions::action_lookup::ActionLookupKey,
+            ) -> bool {
+                other.as_any().is::<Owner>()
+            }
+            fn key_hash(&self) -> u64 {
+                1
+            }
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+        }
+        let bus = Arc::new(RecordingBus::default());
+        let receiver = ExecutionProgressReceiver::new(0, bus.clone());
+        let data = ActionLookupData::create(blaze_actions::ActionLookupKeyRef::new(Owner), 3);
+        receiver.change_pruned(&SkyKey::new(ActionExecutionKey(data.clone())));
+        receiver.change_pruned(&SkyKey::new(
+            blaze_sky_exec::keys::ArtifactNestedSetKey::create(
+                blaze_collect::NestedSetBuilder::empty_set(blaze_collect::Order::STABLE_ORDER),
+            ),
+        ));
+        let posted = bus.0.lock();
+        assert_eq!(posted.len(), 1);
+        let event = blaze_sky_exec::events::downcast_event::<
+            blaze_sky_exec::events::ActionChangePrunedEvent,
+        >(&posted[0])
+        .expect("an ActionChangePrunedEvent");
+        assert_eq!(event.action_lookup_data, data);
     }
 }

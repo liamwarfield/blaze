@@ -21,7 +21,6 @@ use blaze_protos::failure_details::{self, FailureDetail, failure_detail};
 use blaze_shell::ThreadInterrupt;
 use blaze_shell::termination_status::TerminationStatus;
 use blaze_util::Fingerprint;
-use blaze_vfs::os_path_policy::HOST_POLICY;
 use blaze_vfs::{Path, PathFragment};
 use indexmap::IndexMap;
 use parking_lot::Mutex;
@@ -231,8 +230,10 @@ impl TestStrategy {
         test_action: &TestRunnerAction,
     ) -> Result<Vec<String>, CommandLineError> {
         let mut args: Vec<String> = Vec::new();
-        // PORT: the execution OS is always Linux.
-        let execution_os = &HOST_POLICY;
+        let execution_os = blaze_vfs::os_path_policy::of(
+            test_action.get_execution_settings().get_execution_os()
+                == blaze_shell::util::os::OS::Windows,
+        );
 
         let test_setup = test_action.get_test_setup_script();
         args.push(
@@ -527,7 +528,9 @@ fn recreate_directory(directory: &Path) -> io::Result<()> {
 // Java: com/google/devtools/build/lib/analysis/test/TestStrategy.java:232 TestStrategy.addRunUnderArgs
 fn add_run_under_args(test_action: &TestRunnerAction, args: &mut Vec<String>) {
     let exec_settings = test_action.get_execution_settings();
-    let execution_os = &HOST_POLICY;
+    let execution_os = blaze_vfs::os_path_policy::of(
+        exec_settings.get_execution_os() == blaze_shell::util::os::OS::Windows,
+    );
     let run_under = exec_settings.get_run_under().unwrap();
     match run_under {
         RunUnder::LabelRunUnder { .. } => {

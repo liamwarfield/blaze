@@ -84,156 +84,12 @@ fn sequence_elements<'v>(v: Value<'v>, heap: Heap<'v>) -> Option<Vec<Value<'v>>>
     None
 }
 
-/// Java `String.format(Locale.US, "%.17g", v)` for a finite `v`.
-// PORT: java.util.Formatter is not ported. Its `%g` of a double (JDK 25, the oracle's embedded
-// runtime: jdk.internal.math.FormattedFPDecimal) starts from the decimal that
-// `Double.toString` renders, which has at most 17 digits, so precision 17 never rounds. The
-// result is in decimal format when 10^-4 <= |v| < 10^17, with `17 - (exponent + 1)` digits
-// after the point (none, and then no point, for exponent 16), and otherwise in computerized
-// scientific notation with 16 digits after the point and an exponent of at least two digits.
-// Zero is "0" followed by 16 zeros after the point. The sign of -0.0 is printed.
-fn java_format_17g(v: f64) -> String {
-    const PRECISION: usize = 17;
-    let mut s = String::new();
-    // Java: `Double.compare(value, 0.0) == -1`, true for -0.0 too.
-    if v.is_sign_negative() {
-        s.push('-');
-    }
-    let abs = v.abs();
-    if abs == 0.0 {
-        s.push_str("0.");
-        s.push_str(&"0".repeat(PRECISION - 1));
-        return s;
-    }
-    let (digits, exponent) = java_double_to_decimal(abs);
-    let n = digits.len();
-    if (-4..PRECISION as i32).contains(&exponent) {
-        let fraction_length = (PRECISION as i32 - (exponent + 1)) as usize;
-        let mut fraction = String::new();
-        if exponent >= 0 {
-            let integer_length = (exponent + 1) as usize;
-            if n <= integer_length {
-                s.push_str(&digits);
-                s.push_str(&"0".repeat(integer_length - n));
-            } else {
-                s.push_str(&digits[..integer_length]);
-                fraction.push_str(&digits[integer_length..]);
-            }
-        } else {
-            s.push('0');
-            fraction.push_str(&"0".repeat((-exponent - 1) as usize));
-            fraction.push_str(&digits);
-        }
-        if fraction_length > 0 {
-            while fraction.len() < fraction_length {
-                fraction.push('0');
-            }
-            s.push('.');
-            s.push_str(&fraction);
-        }
-    } else {
-        s.push_str(&digits[..1]);
-        let mut fraction = digits[1..].to_owned();
-        while fraction.len() < PRECISION - 1 {
-            fraction.push('0');
-        }
-        s.push('.');
-        s.push_str(&fraction);
-        s.push('e');
-        s.push(if exponent < 0 { '-' } else { '+' });
-        s.push_str(&format!("{:02}", exponent.unsigned_abs()));
-    }
-    s
-}
-
-/// The digits `d1 d2 ... dn` and the exponent `e` of the decimal `d1.d2...dn x 10^e` that Java's
-/// `Double.toString` renders for a finite `abs > 0`.
-// PORT: Java (java/lang/Double.java `toString`, JDK 19 and later) picks, among the decimals
-// that round to the double, those of the shortest length, but of length 2 when the shortest
-// length is 1, and of these the one closest to the double. Rust's `{:e}` gives the closest
-// decimal of the shortest length. When that has one digit, the closest decimal of two digits is
-// the double correctly rounded to two digits (`{:.1e}`): it is at least as close to the double
-// as the one-digit decimal, so it rounds to the double as well. The two differ only for
-// subnormals of very few bits (Double.MIN_VALUE is 4.9E-324 in Java, 5e-324 in Rust).
-fn java_double_to_decimal(abs: f64) -> (String, i32) {
-    let mut e_form = format!("{abs:e}");
-    if !e_form.contains('.') {
-        e_form = format!("{abs:.1e}");
-    }
-    // `{:e}` of a finite double always has a mantissa, an `e` and a decimal exponent.
-    let (mantissa, exponent) = e_form
-        .split_once('e')
-        .expect("the LowerExp format of a finite double has an exponent");
-    let exponent: i32 = exponent
-        .parse()
-        .expect("the LowerExp exponent of a finite double is a decimal integer");
-    let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
-    (digits, exponent)
-}
-
-/// Java `StarlarkFloat.toString`: `format(v, 'g')`.
-// PORT: starlark-rust's float repr differs from Java's (patch 0008 is queued), so the 'g'
-// conversion is ported here.
+/// Java `StarlarkFloat.toString`: `format(v, 'g')`, which the interpreter's float renders
+/// (patch 0008: Java's `%.17g` of the decimal `Double.toString` renders, then its clean-up).
 // Java: net/starlark/java/eval/StarlarkFloat.java:51 StarlarkFloat.toString
 // Java: net/starlark/java/eval/StarlarkFloat.java:120 StarlarkFloat.format
 fn starlark_float_to_string(v: f64) -> String {
-    if !v.is_finite() {
-        if v == f64::INFINITY {
-            return "+inf".to_owned();
-        } else if v == f64::NEG_INFINITY {
-            return "-inf".to_owned();
-        } else {
-            return "nan".to_owned();
-        }
-    }
-
-    let mut s = java_format_17g(v); // use DBL_DECIMAL_DIG places
-
-    // %g is the default format used by str.
-    // It always includes a '.' or an 'e', to make clear that
-    // the value is a float, not an int.
-    //
-    // For now, we just clean up the output of Java's %.17g implementation,
-    // which is unambiguous, but may yield unnecessarily long digit strings
-    // such as 1000000000000.0.
-    match s.find('e') {
-        None => match s.find('.') {
-            None => {
-                // Ensure result always has a decimal point if no exponent.
-                // "123" -> "123.0"
-                s.push_str(".0");
-            }
-            Some(dot) => {
-                // Remove trailing zeros after decimal point.
-                // "1.110" => "1.11"
-                // "1.000" => "1.0"
-                let bytes = s.as_bytes();
-                let mut i = s.len() - 1;
-                while i > dot + 1 && bytes[i] == b'0' {
-                    i -= 1;
-                }
-                s.truncate(i + 1);
-            }
-        },
-        Some(e) => {
-            // Remove trailing zeros from mantissa.
-            // "1.23000e+45" => "1.23e+45"
-            // "1.00000e+45" => "1e+45"
-            let bytes = s.as_bytes();
-            let mut i = e - 1;
-            while bytes[i] == b'0' {
-                i -= 1;
-            }
-            if bytes[i] == b'.' {
-                i -= 1;
-            }
-            if i < e - 1 {
-                s = format!("{}{}", &s[..i + 1], &s[e..]);
-            }
-        }
-    }
-
-    s
+    StarlarkFloat(v).to_string()
 }
 
 // Java: com/google/devtools/build/lib/packages/Proto.java:117 Proto.TextEncoder
@@ -455,8 +311,8 @@ pub fn register_proto(builder: &mut GlobalsBuilder) {
 
 #[cfg(test)]
 mod tests {
-    use super::java_format_17g;
     use super::starlark_float_to_string;
+    use starlark::values::float::format_17g as java_format_17g;
 
     // Expected values: the Java code of StarlarkFloat.format (StarlarkFloat.java:120-204) run on
     // OpenJDK 25 (the major version of the oracle's embedded runtime); the values marked

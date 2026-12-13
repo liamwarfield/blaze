@@ -120,7 +120,7 @@ pub fn bazel_modules() -> Vec<Arc<dyn BlazeModule>> {
         // need to be last in the modules order, so when the GCs happen at the end of the build,
         // we mitigate the risk that objects are still held onto by the other modules.
         Arc::new(PostGCMemoryUseRecorderPostGCMemoryUseRecorderModule),
-        Arc::new(PostGCMemoryUseRecorderGcAfterBuildModule),
+        Arc::new(PostGCMemoryUseRecorderGcAfterBuildModule::default()),
         Arc::new(MetricsModule::default()),
     ]
 }
@@ -2122,8 +2122,33 @@ impl BlazeModule for BazelBuildEventServiceModule {
     }
 }
 
+/// The part of `PostGCMemoryUseRecorder.get()` (the process's one recorder) that decides whether
+/// a peak post-GC heap is present: the collection count at the last `reset()`.
+///
+/// PORT: Blaze's only collections are `blaze_util::system_gc`'s, so "a peak is present" is "the
+/// collection count changed since the reset" (root's ruling 2026-12-12, docs/decisions.md). The
+/// peak's value is the D15 figure of `PeakMemInfoItem`.
+// Java: com/google/devtools/build/lib/metrics/PostGCMemoryUseRecorder.java:66 PostGCMemoryUseRecorder
+static POST_GC_RECORDER_RESET_COUNT: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+/// `PostGCMemoryUseRecorder.get().reset()`.
+// Java: com/google/devtools/build/lib/metrics/PostGCMemoryUseRecorder.java:135 PostGCMemoryUseRecorder.reset
+fn post_gc_recorder_reset() {
+    POST_GC_RECORDER_RESET_COUNT.store(
+        blaze_util::system_gc::collection_count(),
+        std::sync::atomic::Ordering::SeqCst,
+    );
+}
+
+/// `PostGCMemoryUseRecorder.get().getPeakPostGcHeap().isPresent()`.
+// Java: com/google/devtools/build/lib/metrics/PostGCMemoryUseRecorder.java:116 PostGCMemoryUseRecorder.getPeakPostGcHeap
+fn post_gc_recorder_peak_present() -> bool {
+    blaze_util::system_gc::collection_count()
+        != POST_GC_RECORDER_RESET_COUNT.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 /// Module to support "blaze info peak-heap-size".
-/// PORT: skipped, memory instrumentation (beforeCommand resets the recorder's peak heap).
 // Java: com/google/devtools/build/lib/metrics/PostGCMemoryUseRecorder.java:231 PostGCMemoryUseRecorder.PostGCMemoryUseRecorderModule
 pub struct PostGCMemoryUseRecorderPostGCMemoryUseRecorderModule;
 
@@ -2143,12 +2168,32 @@ impl BlazeModule for PostGCMemoryUseRecorderPostGCMemoryUseRecorderModule {
         builder.add_info_items([item]);
         Ok(())
     }
+
+    // Java: com/google/devtools/build/lib/metrics/PostGCMemoryUseRecorder.java:238 PostGCMemoryUseRecorder.PostGCMemoryUseRecorderModule.beforeCommand
+    fn before_command(&self, env: &mut CommandEnvironment) -> Result<(), AbruptExitException> {
+        if env.get_command_name() != "info" {
+            post_gc_recorder_reset();
+        }
+        Ok(())
+    }
 }
 
 /// Module to run a full GC after a build is complete on a Blaze server.
-/// PORT: skipped, memory instrumentation (beforeCommand, afterCommand force a GC).
 // Java: com/google/devtools/build/lib/metrics/PostGCMemoryUseRecorder.java:265 PostGCMemoryUseRecorder.GcAfterBuildModule
-pub struct PostGCMemoryUseRecorderGcAfterBuildModule;
+#[derive(Default)]
+pub struct PostGCMemoryUseRecorderGcAfterBuildModule {
+    // Java: com/google/devtools/build/lib/metrics/PostGCMemoryUseRecorder.java:267 PostGCMemoryUseRecorder.GcAfterBuildModule.forceGc
+    force_gc: std::sync::atomic::AtomicBool,
+}
+
+impl PostGCMemoryUseRecorderGcAfterBuildModule {
+    /// afterCommand's condition: `forceGc && !PostGCMemoryUseRecorder.get().getPeakPostGcHeap()
+    /// .isPresent()`.
+    // Java: com/google/devtools/build/lib/metrics/PostGCMemoryUseRecorder.java:300 PostGCMemoryUseRecorder.GcAfterBuildModule.afterCommand
+    fn collects_after_command(&self) -> bool {
+        self.force_gc.load(std::sync::atomic::Ordering::SeqCst) && !post_gc_recorder_peak_present()
+    }
+}
 
 impl BlazeModule for PostGCMemoryUseRecorderGcAfterBuildModule {
     fn name(&self) -> &'static str {
@@ -2158,6 +2203,32 @@ impl BlazeModule for PostGCMemoryUseRecorderGcAfterBuildModule {
     // Java: com/google/devtools/build/lib/metrics/PostGCMemoryUseRecorder.java:283 PostGCMemoryUseRecorder.GcAfterBuildModule.getCommonCommandOptions
     fn get_common_command_options(&self) -> Vec<OptionsClassRef> {
         vec![PostGCMemoryUseRecorderGcAfterBuildModuleOptions::class()]
+    }
+
+    // Java: com/google/devtools/build/lib/metrics/PostGCMemoryUseRecorder.java:288 PostGCMemoryUseRecorder.GcAfterBuildModule.beforeCommand
+    fn before_command(&self, env: &mut CommandEnvironment) -> Result<(), AbruptExitException> {
+        let command_name = env.get_command_name();
+        let force_gc = match env
+            .get_options()
+            .get_options::<PostGCMemoryUseRecorderGcAfterBuildModuleOptions>()
+        {
+            Some(options) if command_name == "test" || command_name == "build" => {
+                options.experimental_force_gc_after_build
+            }
+            _ => false,
+        };
+        self.force_gc
+            .store(force_gc, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+
+    // Java: com/google/devtools/build/lib/metrics/PostGCMemoryUseRecorder.java:299 PostGCMemoryUseRecorder.GcAfterBuildModule.afterCommand
+    fn after_command(&self) -> Result<(), AbruptExitException> {
+        if self.collects_after_command() {
+            // Java: com/google/devtools/build/lib/metrics/PostGCMemoryUseRecorder.java:301 PostGCMemoryUseRecorder.GcAfterBuildModule.afterCommand
+            crate::process_memory::system_gc();
+        }
+        Ok(())
     }
 }
 
@@ -2197,6 +2268,36 @@ impl BlazeModule for MetricsModule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// --experimental_force_gc_after_build: a build in which no collection point ran since the
+    /// recorder's reset collects once in afterCommand; once a collection point ran, it does not
+    /// (PostGCMemoryUseRecorder.java:300-301). No Java test.
+    #[test]
+    fn force_gc_after_build_collects_only_without_a_collection_since_the_reset() {
+        let module = PostGCMemoryUseRecorderGcAfterBuildModule::default();
+        module
+            .force_gc
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        post_gc_recorder_reset();
+        assert!(module.collects_after_command());
+        let before = blaze_util::system_gc::collection_count();
+        module.after_command().unwrap();
+        assert!(blaze_util::system_gc::collection_count() > before);
+        // The collection of afterCommand is a collection since the reset.
+        assert!(!module.collects_after_command());
+        // So is any other collection point of the command.
+        post_gc_recorder_reset();
+        crate::process_memory::system_gc();
+        assert!(!module.collects_after_command());
+    }
+
+    /// Without the flag (or for a command other than build and test) afterCommand never collects.
+    #[test]
+    fn without_force_gc_after_build_after_command_never_collects() {
+        let module = PostGCMemoryUseRecorderGcAfterBuildModule::default();
+        post_gc_recorder_reset();
+        assert!(!module.collects_after_command());
+    }
 
     /// Not a Java test: `CacheFileDigestsModule`'s hit rate (`%g`); the expected strings are the
     /// oracle JDK's `String.format("%g", d)`.

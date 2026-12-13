@@ -343,7 +343,8 @@ impl CleanCommand {
         if expunge {
             return Ok(BlazeCommandResult::shutdown_on_success());
         }
-        // PORT: System.gc() has no equivalent.
+        // Java: com/google/devtools/build/lib/runtime/commands/CleanCommand.java:308 CleanCommand.actuallyClean
+        crate::process_memory::system_gc();
         Ok(BlazeCommandResult::success())
     }
 }

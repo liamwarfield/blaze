@@ -24,7 +24,10 @@ pub struct ErrorInfo {
 /// PORT: Java compares the exceptions' classes and messages ("most exceptions don't implement
 /// equality"). A Rust error object has no class to read; its `Debug` text, which for a derived
 /// `Debug` starts with the type's name and lists its fields, stands for the class, and its
-/// `Display` text is the message.
+/// `Display` text is the message. The `Debug` text holds more than the class (the fields), so
+/// this comparison is stricter than Java's: it can find unequal two errors Java finds equal
+/// (a version moves and parents re-evaluate to the same results), never the reverse (no change
+/// Java sees is pruned).
 // Java: com/google/devtools/build/skyframe/ErrorInfo.java:131 ErrorInfo.equals
 impl PartialEq for ErrorInfo {
     fn eq(&self, other: &ErrorInfo) -> bool {

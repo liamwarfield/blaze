@@ -8,6 +8,7 @@ use blaze_analysis::configured_target::ConfiguredTarget;
 use blaze_analysis::test::test_provider::TestProvider;
 use blaze_analysis::test::test_runner_action::TestRunnerAction;
 use blaze_optdefs::common::test_timeout::TestTimeout;
+use blaze_shell::util::os::OS;
 
 use blaze_analysis::aspect_value::AspectValue;
 use blaze_starlark::depset::Depset;
@@ -1066,12 +1067,118 @@ fn test_non_executable_coverage_report_generator() {}
 #[ignore = "not ported: TestActionBuilderTest.testRunUnderConfiguredForTestExecPlatform"]
 fn test_run_under_configured_for_test_exec_platform() {}
 
+/// The `some_test.bzl` of the execution OS cases: a `run_shell` executable and a `test` exec
+/// group on macOS; `with_execution_info` adds `testing.ExecutionInfo(exec_group =
+/// "alternative_test")` and that exec group on Linux.
+fn write_execution_os_test_bzl(t: &mut BuildViewTestCase, with_execution_info: bool) {
+    let mut lines: Vec<String> = [
+        "def _some_test_impl(ctx):",
+        "    script = ctx.actions.declare_file(ctx.attr.name + \".sh\")",
+        "    ctx.actions.run_shell(",
+        "        outputs = [script],",
+        "        inputs = [],",
+        "        command = \"echo 'shell script goes here' > $@\",",
+        "    )",
+        "    return [",
+        "        DefaultInfo(executable = script),",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    if with_execution_info {
+        lines.push("        testing.ExecutionInfo(exec_group = \"alternative_test\"),".to_owned());
+    }
+    lines.extend(
+        [
+            "    ]",
+            "",
+            "some_test = rule(",
+            "    implementation = _some_test_impl,",
+            "    test = True,",
+            "    exec_groups = {",
+            "        \"test\": exec_group(",
+            "            exec_compatible_with = [",
+        ]
+        .map(str::to_owned),
+    );
+    lines.push(format!(
+        "                \"{CONSTRAINTS_PACKAGE_ROOT}os:macos\","
+    ));
+    lines.extend(["            ],", "        ),"].map(str::to_owned));
+    if with_execution_info {
+        lines.extend(
+            [
+                "        \"alternative_test\": exec_group(",
+                "            exec_compatible_with = [",
+            ]
+            .map(str::to_owned),
+        );
+        lines.push(format!(
+            "                \"{CONSTRAINTS_PACKAGE_ROOT}os:linux\","
+        ));
+        lines.extend(["            ],", "        ),"].map(str::to_owned));
+    }
+    lines.extend(["    },", ")"].map(str::to_owned));
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    t.scratch.file("some_test.bzl", &lines);
+}
+
+/// The `BUILD` of the execution OS cases: platforms `linux`, `windows` and `macos`, and
+/// `some_test` compatible with Windows execution.
+fn write_execution_os_build(t: &mut BuildViewTestCase) {
+    let mut lines = vec!["load(':some_test.bzl', 'some_test')".to_owned()];
+    for os in ["linux", "windows", "macos"] {
+        lines.extend([
+            "platform(".to_owned(),
+            format!("    name = \"{os}\","),
+            "    constraint_values = [".to_owned(),
+            format!("        \"{CONSTRAINTS_PACKAGE_ROOT}os:{os}\","),
+            "    ],".to_owned(),
+            ")".to_owned(),
+        ]);
+    }
+    lines.extend([
+        "some_test(".to_owned(),
+        "    name = \"some_test\",".to_owned(),
+        format!("    exec_compatible_with = [\"{CONSTRAINTS_PACKAGE_ROOT}os:windows\"],"),
+        ")".to_owned(),
+    ]);
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    t.scratch.file("BUILD", &lines);
+}
+
+/// `getExecutionSettings().getExecutionOs()` of the first test action of `//:some_test`.
+fn some_test_execution_os(t: &mut BuildViewTestCase) -> OS {
+    let test_status = get_test_status_artifacts(t, "//:some_test");
+    let action = test_runner_action(t, &test_status[0]);
+    as_test_runner_action(&action)
+        .get_execution_settings()
+        .get_execution_os()
+}
+
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:1152 TestActionBuilderTest.testCommandLineBuiltForTestExecutionOS
 #[test]
-#[ignore = "not ported: TestActionBuilderTest.testCommandLineBuiltForTestExecutionOS"]
-fn test_command_line_built_for_test_execution_os() {}
+fn test_command_line_built_for_test_execution_os() {
+    let mut t = set_up();
+    write_execution_os_test_bzl(&mut t, false);
+    write_execution_os_build(&mut t);
+    t.use_configuration(&[
+        "--platforms=//:windows",
+        "--host_platform=//:windows",
+        "--extra_execution_platforms=//:windows,//:linux,//:macos",
+    ]);
+    assert_eq!(some_test_execution_os(&mut t), OS::Darwin);
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:1219 TestActionBuilderTest.testCommandLineBuiltForTestExecutionOS_withExecutionInfo
 #[test]
-#[ignore = "not ported: TestActionBuilderTest.testCommandLineBuiltForTestExecutionOS_withExecutionInfo"]
-fn test_command_line_built_for_test_execution_os_with_execution_info() {}
+fn test_command_line_built_for_test_execution_os_with_execution_info() {
+    let mut t = set_up();
+    write_execution_os_test_bzl(&mut t, true);
+    write_execution_os_build(&mut t);
+    t.use_configuration(&[
+        "--platforms=//:windows",
+        "--host_platform=//:windows",
+        "--extra_execution_platforms=//:windows,//:linux,//:macos",
+    ]);
+    assert_eq!(some_test_execution_os(&mut t), OS::Linux);
+}

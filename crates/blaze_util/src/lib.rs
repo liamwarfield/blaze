@@ -23,6 +23,7 @@ pub mod system_gc;
 pub mod test_type;
 pub mod testutil;
 pub mod thread_dump_analyzer;
+pub mod thread_interrupt;
 pub mod thread_dumper;
 pub mod uncaught_exception;
 

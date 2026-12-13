@@ -7,6 +7,8 @@
 use std::io;
 
 use crate::file_system::{FileSymlinkLoopException, NotASymlinkException};
+use crate::stream_open::StreamOpenFileNotFoundException;
+use crate::unix_file_system::NioFileSystemException;
 
 /// `java.io.IOException`.
 pub const IO_EXCEPTION: &str = "java.io.IOException";
@@ -33,10 +35,12 @@ pub const ERR_PERMISSION_DENIED: &str = " (Permission denied)";
 /// `strerror(EINVAL)` as the native layer appends it.
 pub const ERR_INVALID_ARGUMENT: &str = " (Invalid argument)";
 
-/// The Java class of the exception Bazel's native file system layer throws for `e`, an error of
-/// a `blaze_vfs` operation other than opening a stream.
+/// The Java class of the exception Bazel's file system layer throws for `e`, an error of a
+/// `blaze_vfs` operation.
 ///
-/// The native layer picks the class from `errno`: `ENOENT` is `FileNotFoundException`, `EACCES`
+/// The open of a `java.io` stream throws `FileNotFoundException` for every failure (a
+/// [`StreamOpenFileNotFoundException`]), except where Bazel re-classes it. Otherwise the native
+/// layer picks the class from `errno`: `ENOENT` is `FileNotFoundException`, `EACCES`
 /// `FileAccessException`, `EINVAL` `InvalidArgumentIOException`, `ELOOP`
 /// `FileSymlinkLoopException`, `ETIMEDOUT` `SocketTimeoutException`, and the rest `IOException`.
 ///
@@ -47,6 +51,12 @@ pub const ERR_INVALID_ARGUMENT: &str = " (Invalid argument)";
 /// `java.io.IOException` here.
 // Java: (native) src/main/native/unix_jni.cc:81 PostException
 pub fn vfs_exception_class_name(e: &io::Error) -> &'static str {
+    if StreamOpenFileNotFoundException::is(e) {
+        return FILE_NOT_FOUND_EXCEPTION;
+    }
+    if let Some(class_name) = NioFileSystemException::class_name(e) {
+        return class_name;
+    }
     if FileSymlinkLoopException::is(e) {
         return FILE_SYMLINK_LOOP_EXCEPTION;
     }
@@ -65,6 +75,14 @@ pub fn vfs_exception_class_name(e: &io::Error) -> &'static str {
         io::ErrorKind::TimedOut => "java.net.SocketTimeoutException",
         _ => IO_EXCEPTION,
     }
+}
+
+/// Whether Java's `catch (FileNotFoundException e)` catches the exception Bazel throws for `e`,
+/// an error of a `blaze_vfs` operation or of [`crate::open_file_input_stream`] /
+/// [`crate::open_file_output_stream`]: the open of a stream that failed (and that Bazel did not
+/// re-class), or `ENOENT`.
+pub fn is_file_not_found_exception(e: &io::Error) -> bool {
+    vfs_exception_class_name(e) == FILE_NOT_FOUND_EXCEPTION
 }
 
 /// `Throwable.toString()` of the exception the native layer throws for `e`: its class, then

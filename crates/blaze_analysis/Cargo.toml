@@ -5,6 +5,10 @@ version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Shared test helpers (`testing` module) for other crates' tests.
+testing = []
+
 [dependencies]
 md-5.workspace = true
 blaze_util = { path = "../blaze_util" }

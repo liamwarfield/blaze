@@ -358,6 +358,13 @@ impl FileSystem for FaultInjectingFileSystem {
         self.delegate.get_output_stream(path, append, internal)
     }
 
+    fn create_read_write_byte_channel(
+        &self,
+        path: &PathFragment,
+    ) -> io::Result<Box<dyn crate::file_system::SeekableByteChannel>> {
+        self.delegate.create_read_write_byte_channel(path)
+    }
+
     fn rename_to(&self, source_path: &PathFragment, target_path: &PathFragment) -> io::Result<()> {
         self.delegate.rename_to(source_path, target_path)
     }

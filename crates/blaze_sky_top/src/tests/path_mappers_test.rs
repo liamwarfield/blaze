@@ -195,7 +195,6 @@ fn assert_contains_exactly(actual: &[String], expected: &[String]) {
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/actions/PathMappersTest.java:49 PathMappersTest.javaLibraryWithJavacopts
 #[test]
-#[ignore = "finding: the header compile action does not path-map paths inside javacopts: Java adds javacOpts as one list (JavaHeaderCompileAction.java:511 addObject) that CustomCommandLine evaluates with previousFlag --javacopts (CustomCommandLine.java:1313), so StrippingPathMapper.getMapFn strips them (StrippingPathMapper.java:206); Blaze adds them as separate strings (blaze_rules java_header_compile_action.rs:842 add_all), so -XepOpt:foo:bar= keeps bazel-out/k8-fastbuild/bin where Java has bazel-out/cfg/bin"]
 fn java_library_with_javacopts() {
     let mut t = set_up();
     t.scratch.file(

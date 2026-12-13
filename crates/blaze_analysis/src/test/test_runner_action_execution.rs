@@ -28,7 +28,6 @@ use blaze_exec::analysis::test::test_runner_action::{
 use blaze_exec::analysis::test::test_target_execution_settings::TestTargetExecutionSettings as ExecTestTargetExecutionSettings;
 use blaze_exec::analysis::test::test_target_properties::TestTargetProperties as ExecTestTargetProperties;
 use blaze_exec::exec::action_execution_context::ActionExecutionContext;
-use blaze_shell::util::os::OS;
 
 use crate::rule::action_environments::to_actions_env;
 use crate::rule::config_util;
@@ -115,11 +114,6 @@ fn create_execution_action(action: &TestRunnerAction) -> Arc<ExecTestRunnerActio
     );
 
     let settings = action.get_execution_settings();
-    if settings.get_execution_os() != OS::Linux {
-        // The execution half assumes a Linux execution platform
-        // (`TestTargetExecutionSettings.getExecutionOs`).
-        blaze_util::unported!("TestTargetExecutionSettings.getExecutionOs (non-Linux)");
-    }
     let execution_settings = ExecTestTargetExecutionSettings::new(
         settings.get_args(),
         settings.get_test_filter().map(str::to_owned),
@@ -133,6 +127,7 @@ fn create_execution_action(action: &TestRunnerAction) -> Arc<ExecTestRunnerActio
         settings.get_input_manifest().cloned(),
         settings.get_instrumented_file_manifest().cloned(),
         settings.get_test_runner_fail_fast(),
+        settings.get_execution_os(),
     );
 
     // Java keeps the `FilesToRunProvider`; the execution half reads its executable only.

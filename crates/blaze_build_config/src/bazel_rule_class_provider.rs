@@ -9,6 +9,7 @@ use crate::build_configuration_value::GlobalStateProvider;
 use crate::build_options::BuildOptions;
 use crate::fragment::FragmentRegistry;
 use crate::fragment_options_class::{CORE_OPTIONS, FragmentOptionsClass};
+use blaze_optdefs::fragment::fragment_options::java_string_compare;
 
 /// `ConfiguredRuleClassProvider` as `BuildConfigurationValue.GlobalStateProvider`.
 #[derive(Debug)]
@@ -45,12 +46,28 @@ impl BazelRuleClassProvider {
             // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:302 ConfiguredRuleClassProvider.Builder.addUniversalConfigurationFragment
             // BAZEL_SETUP: builder.addConfigurationOptions(CoreOptions.class)
             fragment_registry: FragmentRegistry::create(all, universal, options),
-            // No rule set of Bazel calls addReservedActionMnemonic.
-            // PORT: skipped, no rule set of Bazel calls it (the list stays empty): ConfiguredRuleClassProvider.Builder.addReservedActionMnemonic
+            // No rule set of Bazel calls addReservedActionMnemonic, so Bazel's set is empty;
+            // `add_reserved_action_mnemonic` adds to it.
+            // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:170 ConfiguredRuleClassProvider.Builder.reservedActionMnemonics
             reserved_action_mnemonics: Vec::new(),
             // BAZEL_SETUP: builder.setRunfilesPrefix("_main")
             runfiles_prefix: "_main".to_string(),
         }
+    }
+
+    /// `Builder.addReservedActionMnemonic`: the builder keeps a `TreeSet<String>` and `build()`
+    /// copies it (`ImmutableSet.copyOf`, :581), so the mnemonics stay without duplicates in
+    /// `String.compareTo` order.
+    // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:353 ConfiguredRuleClassProvider.Builder.addReservedActionMnemonic
+    pub fn add_reserved_action_mnemonic(&mut self, mnemonic: impl Into<String>) -> &mut Self {
+        let mnemonic = mnemonic.into();
+        if let Err(at) = self
+            .reserved_action_mnemonics
+            .binary_search_by(|m| java_string_compare(m, &mnemonic))
+        {
+            self.reserved_action_mnemonics.insert(at, mnemonic);
+        }
+        self
     }
 
     /// `getFragmentRegistry().getOptionsClasses()`.
@@ -79,5 +96,29 @@ impl GlobalStateProvider for BazelRuleClassProvider {
 
     fn get_runfiles_prefix(&self) -> &str {
         &self.runfiles_prefix
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Bazel's own setup adds no reserved mnemonic; the builder's TreeSet drops duplicates and
+    // orders by String.compareTo (UTF-16 code units: U+1F600 is the surrogate pair D83D DE00,
+    // so Java puts it before U+FF5E; Rust's code point order would put it after).
+    #[test]
+    fn reserved_action_mnemonics_are_a_sorted_set() {
+        let mut provider = BazelRuleClassProvider::create();
+        assert!(provider.get_reserved_action_mnemonics().is_empty());
+        provider
+            .add_reserved_action_mnemonic("Javac")
+            .add_reserved_action_mnemonic("CppCompile")
+            .add_reserved_action_mnemonic("Javac")
+            .add_reserved_action_mnemonic("\u{1F600}")
+            .add_reserved_action_mnemonic("\u{FF5E}");
+        assert_eq!(
+            provider.get_reserved_action_mnemonics(),
+            ["CppCompile", "Javac", "\u{1F600}", "\u{FF5E}"]
+        );
     }
 }

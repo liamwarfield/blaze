@@ -2,7 +2,7 @@
 //!
 //! Error messages follow the native layer (`unix_jni.cc` `POST_EXCEPTION_FROM_ERRNO` and
 //! `PostException`): `[unix_jni.cc:<line>] <path> (<strerror>)`; a `java.io` stream's open error
-//! has no prefix.
+//! has no prefix and is a [`crate::stream_open::StreamOpenFileNotFoundException`].
 //!
 //! Paths, directory entry names and symlink targets are Bazel's internal strings (one char per
 //! byte): each system call gets the path's bytes ([`os`], Java
@@ -12,8 +12,9 @@
 //! Not ported: the Profiler (except the `VFS_MD5` and `VFS_XATTR` tasks of `getDigest` and
 //! `getxattr`), `Blocker`.
 
+use std::fmt;
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::sync::Arc;
@@ -25,10 +26,14 @@ use crate::dirent::{Dirent, DirentType};
 use crate::file_status::FileStatus;
 use crate::file_system::{
     ERR_FILE_EXISTS, FileSymlinkLoopException, FileSystem, FileSystemRef, NotASymlinkException,
-    is_not_found,
+    SeekableByteChannel, is_not_found,
 };
+use crate::java_exception_class::ERR_PERMISSION_DENIED;
 use crate::path::NOW_SENTINEL_TIME;
 use crate::path_fragment::PathFragment;
+use crate::stream_open::{
+    StreamOpenFileNotFoundException, open_file_input_stream, open_file_output_stream,
+};
 
 /// The platform string of an internal path string: one byte per char.
 ///
@@ -39,7 +44,7 @@ use crate::path_fragment::PathFragment;
 // bug report).
 // PORT: skipped, NativePosixFiles.mkfifo: only the Java tests call it.
 // PORT: skipped, NativePosixFiles.NativePosixFiles: the private constructor of a static utility class.
-fn os(path: &str) -> std::borrow::Cow<'_, std::ffi::OsStr> {
+pub(crate) fn os(path: &str) -> std::borrow::Cow<'_, std::ffi::OsStr> {
     use std::borrow::Cow;
     use std::ffi::{OsStr, OsString};
     use std::os::unix::ffi::OsStringExt;
@@ -109,31 +114,179 @@ pub(crate) fn native_error(line: u32, message: &str, e: io::Error) -> io::Error 
     posix_error(&format!("[unix_jni.cc:{line}] {message}"), e)
 }
 
-/// The check `new FileInputStream(file)` makes after open(2): a directory opens for reading, but
-/// the JDK closes it and fails with EISDIR (`FileNotFoundException: <path> (Is a directory)`).
-// Java (JDK): java.base/unix/native/libjava/io_util_md.c handleOpen
-fn reject_directory(file: fs::File) -> io::Result<fs::File> {
-    if file.metadata()?.is_dir() {
-        return Err(io::Error::from_raw_os_error(libc::EISDIR));
-    }
-    Ok(file)
-}
-
 /// Formats an OS error the way Bazel's JNI layer does: `<message> (<strerror>)`. Without a
 /// `[unix_jni.cc:<line>] ` prefix it is also the text of `java.io`'s `FileNotFoundException`
 /// (`FileInputStream`, `FileOutputStream`: `<path> (<strerror>)`).
 // Java: (native) src/main/native/unix_jni.cc PostException
 pub(crate) fn posix_error(message: &str, e: io::Error) -> io::Error {
-    let text = e.to_string();
-    let strerror = match text.rfind(" (os error ") {
-        Some(i) if e.raw_os_error().is_some() => text[..i].to_owned(),
-        _ => text,
-    };
+    let strerror = strerror(&e);
     // The native layer throws `FileSymlinkLoopException` for ELOOP.
     if e.raw_os_error() == Some(crate::file_system::ELOOP) {
         return FileSymlinkLoopException::with_message(format!("{} ({})", message, strerror));
     }
     io::Error::new(e.kind(), format!("{} ({})", message, strerror))
+}
+
+/// The `strerror` text of an OS error (`std` appends ` (os error <n>)`, which is dropped); the
+/// message of any other error.
+pub(crate) fn strerror(e: &io::Error) -> String {
+    let text = e.to_string();
+    match text.rfind(" (os error ") {
+        Some(i) if e.raw_os_error().is_some() => text[..i].to_owned(),
+        _ => text,
+    }
+}
+
+/// `DiskBackedFileSystem`'s fix-up of a stream's open error: "FileInputStream throws
+/// FileNotFoundException if opening fails for any reason, including permissions"; a message
+/// ending in `(Permission denied)` becomes a `FileAccessException` (here a plain error of kind
+/// `PermissionDenied`, without the `FileNotFoundException` marker), and the rest is rethrown.
+// Java: com/google/devtools/build/lib/vfs/DiskBackedFileSystem.java:75 DiskBackedFileSystem.getInputStream
+// Java: com/google/devtools/build/lib/vfs/DiskBackedFileSystem.java:104 DiskBackedFileSystem.getOutputStream
+fn fix_up_stream_open_error(e: io::Error) -> io::Error {
+    match StreamOpenFileNotFoundException::get(&e) {
+        Some(fnfe) if fnfe.message().ends_with(ERR_PERMISSION_DENIED) => {
+            io::Error::new(io::ErrorKind::PermissionDenied, fnfe.message().to_owned())
+        }
+        _ => e,
+    }
+}
+
+/// An exception of `java.nio.file` for a failed system call on a file (the class and
+/// `getMessage()` of what `UnixException.translateToIOException(file, null)` throws), carried as
+/// the inner error of an [`io::Error`] that keeps the errno's kind.
+// Java (JDK): java.base/sun/nio/fs/UnixException.java:83 UnixException.translateToIOException
+#[derive(Debug, Clone)]
+pub struct NioFileSystemException {
+    class_name: &'static str,
+    message: String,
+}
+
+impl NioFileSystemException {
+    /// The exception for `e`, a failed system call on `file`:
+    /// `AccessDeniedException` (EACCES), `NoSuchFileException` (ENOENT),
+    /// `FileAlreadyExistsException` (EEXIST), with the file as the message; otherwise
+    /// `FileSystemException` with `<file>: <strerror>` (ELOOP adds " or unable to access
+    /// attributes of symbolic link").
+    // Java (JDK): java.base/sun/nio/fs/UnixException.java:83 UnixException.translateToIOException
+    // Java (JDK): java.base/java/nio/file/FileSystemException.java:118 FileSystemException.getMessage
+    fn from_errno(file: &str, e: &io::Error) -> io::Error {
+        let (class_name, message) = match e.raw_os_error() {
+            Some(libc::EACCES) => ("java.nio.file.AccessDeniedException", file.to_owned()),
+            Some(libc::ENOENT) => ("java.nio.file.NoSuchFileException", file.to_owned()),
+            Some(libc::EEXIST) => ("java.nio.file.FileAlreadyExistsException", file.to_owned()),
+            Some(libc::ELOOP) => (
+                "java.nio.file.FileSystemException",
+                format!(
+                    "{file}: {} or unable to access attributes of symbolic link",
+                    strerror(e)
+                ),
+            ),
+            _ => (
+                "java.nio.file.FileSystemException",
+                format!("{file}: {}", strerror(e)),
+            ),
+        };
+        io::Error::new(
+            e.kind(),
+            NioFileSystemException {
+                class_name,
+                message,
+            },
+        )
+    }
+
+    /// The Java class of `e` if it is a `java.nio.file` exception.
+    pub fn class_name(e: &io::Error) -> Option<&'static str> {
+        e.get_ref()
+            .and_then(|r| r.downcast_ref::<NioFileSystemException>())
+            .map(|n| n.class_name)
+    }
+}
+
+impl fmt::Display for NioFileSystemException {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for NioFileSystemException {}
+
+/// The channel `Files.newByteChannel` opens on a file of the default file system
+/// (`sun.nio.ch.FileChannelImpl`). Closed when dropped.
+///
+/// PORT: the errors of its reads, writes, seeks and size queries are `IOException`s with the
+/// `strerror` text as the message (`FileDispatcherImpl`'s native calls).
+// Java (JDK): java.base/sun/nio/ch/FileChannelImpl.java FileChannelImpl
+struct FileChannel {
+    file: fs::File,
+}
+
+/// `IOException(strerror)` of a failed system call of a channel.
+// Java (JDK): java.base/unix/native/libnio/ch/FileDispatcherImpl.c (JNU_ThrowIOExceptionWithLastError)
+fn channel_error(e: io::Error) -> io::Error {
+    io::Error::new(e.kind(), strerror(&e))
+}
+
+impl Read for FileChannel {
+    // Java (JDK): java.base/sun/nio/ch/FileChannelImpl.java FileChannelImpl.read(ByteBuffer)
+    fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
+        self.file.read(dst).map_err(channel_error)
+    }
+}
+
+impl Write for FileChannel {
+    // Java (JDK): java.base/sun/nio/ch/FileChannelImpl.java FileChannelImpl.write(ByteBuffer)
+    fn write(&mut self, src: &[u8]) -> io::Result<usize> {
+        self.file.write(src).map_err(channel_error)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl SeekableByteChannel for FileChannel {
+    // Java (JDK): java.base/sun/nio/ch/FileChannelImpl.java FileChannelImpl.position()
+    fn position(&mut self) -> io::Result<i64> {
+        Ok(self.file.stream_position().map_err(channel_error)? as i64)
+    }
+
+    // Java (JDK): java.base/sun/nio/ch/FileChannelImpl.java:460 FileChannelImpl.position(long)
+    fn set_position(&mut self, new_position: i64) -> io::Result<()> {
+        if new_position < 0 {
+            panic!("IllegalArgumentException");
+        }
+        self.file
+            .seek(SeekFrom::Start(new_position as u64))
+            .map_err(channel_error)?;
+        Ok(())
+    }
+
+    // Java (JDK): java.base/sun/nio/ch/FileChannelImpl.java FileChannelImpl.size
+    fn size(&mut self) -> io::Result<i64> {
+        Ok(self.file.metadata().map_err(channel_error)?.len() as i64)
+    }
+
+    // Java (JDK): java.base/sun/nio/ch/FileChannelImpl.java:551 FileChannelImpl.truncate
+    fn truncate(&mut self, new_size: i64) -> io::Result<()> {
+        if new_size < 0 {
+            panic!("IllegalArgumentException: Negative size");
+        }
+        // get current size
+        let size = self.size()?;
+        // get current position
+        let mut p = self.position()?;
+        // truncate file if given size is less than the current size
+        if new_size < size {
+            self.file.set_len(new_size as u64).map_err(channel_error)?;
+        }
+        // if position is beyond new size then adjust it
+        if p > new_size {
+            p = new_size;
+        }
+        self.set_position(p)
+    }
 }
 
 /// `NativePosixFiles.getxattr` / `lgetxattr` (`getxattr_common` with a 4096-byte buffer):
@@ -598,9 +751,8 @@ impl FileSystem for UnixFileSystem {
         let profile_open = profiler.is_active() && profiler.is_profiling(ProfilerTask::VFS_OPEN);
         let profile_read = profiler.is_active() && profiler.is_profiling(ProfilerTask::VFS_READ);
         let start_time = Profiler::nano_time_maybe();
-        let f = fs::File::open(os(name))
-            .and_then(reject_directory)
-            .map_err(|e| posix_error(name, e));
+        // new PatchedFileInputStream(getIoFile(path)): the open of `new FileInputStream(file)`.
+        let f = open_file_input_stream(name).map_err(fix_up_stream_open_error);
         // finally: profiler.logSimpleTask(startTime, ProfilerTask.VFS_OPEN, path.getPathString())
         if profile_open {
             profiler.log_simple_task(start_time, ProfilerTask::VFS_OPEN, name);
@@ -627,20 +779,15 @@ impl FileSystem for UnixFileSystem {
         internal: bool,
     ) -> io::Result<Box<dyn Write + Send>> {
         let name = path.get_path_string();
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create(true).mode(0o666);
-        if append {
-            options.append(true);
-        } else {
-            options.truncate(true);
-        }
         let profiler = Profiler::instance();
         let profile_open =
             !internal && profiler.is_active() && profiler.is_profiling(ProfilerTask::VFS_OPEN);
         let profile_write =
             !internal && profiler.is_active() && profiler.is_profiling(ProfilerTask::VFS_WRITE);
         let start_time = Profiler::nano_time_maybe();
-        let f = options.open(os(name)).map_err(|e| posix_error(name, e));
+        // new PatchedFileOutputStream(getIoFile(path), append): the open of
+        // `new FileOutputStream(file, append)`.
+        let f = open_file_output_stream(name, append).map_err(fix_up_stream_open_error);
         // finally: profiler.logSimpleTask(startTime, ProfilerTask.VFS_OPEN, path.getPathString())
         if profile_open {
             profiler.log_simple_task(start_time, ProfilerTask::VFS_OPEN, name);
@@ -654,6 +801,38 @@ impl FileSystem for UnixFileSystem {
         } else {
             Box::new(f)
         })
+    }
+
+    // Java: com/google/devtools/build/lib/vfs/DiskBackedFileSystem.java:119 DiskBackedFileSystem.createReadWriteByteChannel
+    fn create_read_write_byte_channel(
+        &self,
+        path: &PathFragment,
+    ) -> io::Result<Box<dyn SeekableByteChannel>> {
+        let name = path.get_path_string();
+        // getNioPath(path): Path.of(StringEncoding.internalToPlatform(path.getPathString())).
+        // Java (JDK): java.base/sun/nio/fs/UnixPath.java UnixPath.normalizeAndCheck
+        if name.contains('\0') {
+            panic!("java.nio.file.InvalidPathException: Nul character not allowed: {name}");
+        }
+        let profiler = Profiler::instance();
+        let profile_open = profiler.is_active() && profiler.is_profiling(ProfilerTask::VFS_OPEN);
+        let start_time = Profiler::nano_time_maybe();
+        // Files.newByteChannel(nioPath, READ_WRITE_BYTE_CHANNEL_OPEN_OPTIONS): open(2) with
+        // O_RDWR | O_CREAT | O_TRUNC and mode 0666.
+        // Java: com/google/devtools/build/lib/vfs/DiskBackedFileSystem.java:44 DiskBackedFileSystem.READ_WRITE_BYTE_CHANNEL_OPEN_OPTIONS
+        let f = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o666)
+            .open(os(name))
+            .map_err(|e| NioFileSystemException::from_errno(name, &e));
+        // finally: profiler.logSimpleTask(startTime, ProfilerTask.VFS_OPEN, path.toString())
+        if profile_open {
+            profiler.log_simple_task(start_time, ProfilerTask::VFS_OPEN, name);
+        }
+        Ok(Box::new(FileChannel { file: f? }))
     }
 
     // Java: com/google/devtools/build/lib/unix/UnixFileSystem.java:328 UnixFileSystem.renameTo
@@ -769,7 +948,6 @@ impl UnixFileSystem {
 // PORT: skipped, a JDK 25 work-around (FileChannel close-on-interrupt of FileInputStream and FileOutputStream); a Rust file has no channel that an interrupt closes: DiskBackedFileSystem.PatchedFileInputStream.getChannel, DiskBackedFileSystem.PatchedFileOutputStream.getChannel
 // PORT: skipped, the plain streams are std's File (the patch above is all they add): DiskBackedFileSystem.PatchedFileInputStream.<init>, DiskBackedFileSystem.PatchedFileOutputStream.<init>
 // PORT: skipped, the trait opens files by their path string, so there is no java.io.File or java.nio.file.Path to give: DiskBackedFileSystem.getIoFile, DiskBackedFileSystem.getNioPath
-// PORT: skipped, no caller at the pin opens a read-write byte channel (Path.createReadWriteByteChannel has no caller outside the file systems that forward it): DiskBackedFileSystem.createReadWriteByteChannel
 // PORT: skipped, an abstract class's constructor (UnixFileSystem::create takes the digest function): DiskBackedFileSystem.<init>
 
 /// A file input stream that adds profile traces (`VFS_READ`, with the path) around reads.

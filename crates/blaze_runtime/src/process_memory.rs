@@ -71,6 +71,14 @@ pub fn release_free_memory() {
     }
 }
 
+/// `System.gc()`: drops the weakly held entries no one else holds
+/// (`blaze_util::system_gc::system_gc`), then returns freed memory to the system (D15).
+// Java: java/lang/System.gc
+pub fn system_gc() {
+    blaze_util::system_gc::system_gc();
+    release_free_memory();
+}
+
 /// Resident memory of this process (`VmRSS` of `/proc/self/status`).
 fn resident_bytes() -> i64 {
     proc_self_status_kb("VmRSS:")
@@ -136,6 +144,24 @@ mod tests {
         let total = total_memory();
         assert!(peak_resident_bytes().unwrap() >= total);
     }
+
+    static SWEEPS_RUN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    fn count_sweep() -> bool {
+        SWEEPS_RUN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        false
+    }
+
+    /// The memory profiler's `bean.gc()` (MemoryProfiler.java:125/:145) is `System.gc()`: it runs
+    /// the sweeps of the weakly held entries.
+    #[test]
+    fn bean_gc_runs_the_system_gc_sweeps() {
+        use blaze_util::profiler::memory_profiler::MemoryMXBean;
+        blaze_util::system_gc::register(count_sweep);
+        let before = SWEEPS_RUN.load(std::sync::atomic::Ordering::SeqCst);
+        ProcessMemoryBean.gc();
+        assert!(SWEEPS_RUN.load(std::sync::atomic::Ordering::SeqCst) > before);
+    }
 }
 
 /// `ManagementFactory.getMemoryMXBean()` for the memory profiler (`--memory_profile`), with the
@@ -150,8 +176,9 @@ mod tests {
 pub struct ProcessMemoryBean;
 
 impl blaze_util::profiler::memory_profiler::MemoryMXBean for ProcessMemoryBean {
+    // Java: java/lang/management/MemoryMXBean.java gc: "effectively equivalent to System.gc()"
     fn gc(&self) {
-        release_free_memory();
+        system_gc();
     }
 
     fn get_heap_memory_usage(&self) -> blaze_util::profiler::memory_profiler::MemoryUsage {

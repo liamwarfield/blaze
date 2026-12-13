@@ -256,11 +256,16 @@ mod tests {
         assert!(config.get_test_resources(TestSize::SMALL).is_empty());
     }
 
-    // TrimTestConfigurationTest exercises the trimming transition and needs full analysis.
-    #[test]
-    #[ignore = "needs analysis (TrimTestConfigurationTest)"]
-    fn trim_test_configuration_tests() {}
+    // Java: TrimTestConfigurationTest runs in blaze_runtime/tests/trim_test_configuration_test.rs
 }
+
+/// The predicate Bazel's rule class provider registers
+/// (`builder.setShouldInvalidateCacheForOptionDiff(TestConfiguration.SHOULD_INVALIDATE_FOR_OPTION_DIFF)`):
+/// [`should_invalidate_for_option_diff`].
+// Java: com/google/devtools/build/lib/analysis/test/TestConfiguration.java:57 TestConfiguration.SHOULD_INVALIDATE_FOR_OPTION_DIFF
+pub static SHOULD_INVALIDATE_FOR_OPTION_DIFF: std::sync::LazyLock<
+    crate::options_diff_predicate::OptionsDiffPredicate,
+> = std::sync::LazyLock::new(|| Arc::new(should_invalidate_for_option_diff));
 
 /// Java's `TestOptions.ALWAYS_INVALIDATE_WHEN_CHANGED`: changes in --trim_test_configuration
 /// itself or related flags always prompt invalidation.
@@ -276,7 +281,10 @@ const ALWAYS_INVALIDATE_WHEN_CHANGED: [&str; 2] = [
 // Java: com/google/devtools/build/lib/analysis/test/TestConfiguration.java:57 TestConfiguration.SHOULD_INVALIDATE_FOR_OPTION_DIFF
 // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:425 ConfiguredRuleClassProvider.Builder.setShouldInvalidateCacheForOptionDiff
 // Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:804 ConfiguredRuleClassProvider.shouldInvalidateCacheForOptionDiff
-// PORT: skipped, a test-only override; no ported test calls it: ConfiguredRuleClassProvider.Builder.overrideShouldInvalidateCacheForOptionDiffForTesting
+// PORT: (ii), waits on blaze_packages (the rule class provider's predicate field, setter,
+// test override and accessor, ConfiguredRuleClassProvider.java:159/:425/:439/:804) and
+// blaze_sky_top (incremental.rs asks the provider instead of calling this function):
+// ConfiguredRuleClassProvider.Builder.overrideShouldInvalidateCacheForOptionDiffForTesting
 pub fn should_invalidate_for_option_diff(
     options: &BuildOptions,
     affected_options_class: crate::fragment_options_class::FragmentOptionsClass,

@@ -12,6 +12,7 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
+use blaze_bep::events::pkgcache_events::{TargetParsingCompleteEvent, ThinTarget};
 use blaze_cmdline::repository_name::MAIN;
 use blaze_cmdline::resolved_targets::ResolvedTargets;
 use blaze_cmdline::{
@@ -1009,7 +1010,9 @@ fn target_pattern_phase_function(
     }
     let mut targets = targets.expect("not missing");
 
+    let mut filtered_targets: Vec<Target> = targets.filtered_targets.values().cloned().collect();
     let mut tests_to_run: Option<IndexMap<Label, Target>> = None;
+    let mut test_filtered_targets: Vec<Target> = Vec::new();
 
     if let Some(test_targets) = test_targets {
         // Parse the targets to get the tests.
@@ -1025,8 +1028,25 @@ fn target_pattern_phase_function(
             // side effect that any test_suite target requested to be built is replaced by the set
             // of *_test targets it represents; for example, this affects the status and the
             // summary reports.
-            // PORT: the filtered targets only feed TargetParsingCompleteEvent, which the command
-            // builds for the build event stream (blaze_runtime commands/bep.rs).
+            // PORT: java-hash-order (Java collects allFilteredTargets in a HashSet<Target>);
+            // insertion order here.
+            let mut all_filtered_targets: IndexMap<Label, Target> = targets.targets.clone();
+            for (label, target) in &targets.filtered_targets {
+                all_filtered_targets
+                    .entry(label.clone())
+                    .or_insert_with(|| target.clone());
+            }
+            for label in test_targets.targets.keys() {
+                all_filtered_targets.shift_remove(label);
+            }
+            for (label, target) in &test_targets.filtered_targets {
+                all_filtered_targets
+                    .entry(label.clone())
+                    .or_insert_with(|| target.clone());
+            }
+            test_filtered_targets = all_filtered_targets.into_values().collect();
+            filtered_targets = Vec::new();
+
             let has_error = targets.has_error;
             targets = MergedTargets {
                 targets: test_targets.targets.clone(),
@@ -1053,6 +1073,7 @@ fn target_pattern_phase_function(
             }
             targets.has_error |= test_targets.has_error;
             tests_to_run = Some(tests);
+            filtered_targets = targets.filtered_targets.values().cloned().collect();
         }
         if let Some(tests_to_run) = &tests_to_run {
             // Note that testsToRun can still be null here, if buildTestsOnly && !shouldRunTests.
@@ -1079,6 +1100,8 @@ fn target_pattern_phase_function(
     maybe_report_deprecation(env, &targets.targets);
 
     let mut expanded_labels_builder = ResolvedTargets::<Label>::builder();
+    // ImmutableMap<Label, ImmutableSet<Label>>, in insertion order.
+    let mut test_suite_expansions: Vec<(Label, Vec<Label>)> = Vec::new();
     for target in targets.targets.values() {
         let label = target.get_label().clone();
         if target_utils::is_test_suite_rule(target) && options.expand_test_suites {
@@ -1092,7 +1115,10 @@ fn target_pattern_phase_function(
                 .downcast::<TestsForTargetPatternValue>()
                 .unwrap_or_else(|_| panic!("TEST_SUITE_EXPANSION value"));
             expanded_labels_builder.merge(value.get_labels());
-            // PORT: testSuiteExpansions only feed TargetParsingCompleteEvent (see above).
+            test_suite_expansions.push((
+                label.clone(),
+                value.get_labels().get_targets().iter().cloned().collect(),
+            ));
         } else {
             expanded_labels_builder.add(label);
         }
@@ -1106,9 +1132,8 @@ fn target_pattern_phase_function(
     };
     let tests_to_run_labels: Option<IndexSet<Label>> =
         tests_to_run.map(|t| t.keys().cloned().collect());
-    // PORT: TargetParsingCompleteEvent is built by the command for the build event stream
-    // (blaze_runtime commands/bep.rs); the removed (test suite) labels only feed
-    // LoadingPhaseCompleteEvent's filtered set, which no ported subscriber reads.
+    // PORT: the removed (test suite) labels only feed LoadingPhaseCompleteEvent's filtered set,
+    // which no ported subscriber reads.
     let result = TargetPatternPhaseValue {
         target_labels: target_labels.get_targets().clone(),
         tests_to_run_labels,
@@ -1120,6 +1145,18 @@ fn target_pattern_phase_function(
         has_error: targets.has_error,
         has_post_expansion_error: expanded_targets.has_error,
     };
+    // Java: com/google/devtools/build/lib/skyframe/TargetPatternPhaseFunction.java:237 TargetPatternPhaseFunction.compute
+    env.listener()
+        .post(Arc::new(TargetParsingCompleteEvent::new(
+            targets.targets.values().map(thin_target).collect(),
+            filtered_targets.iter().map(thin_target).collect(),
+            test_filtered_targets.iter().map(thin_target).collect(),
+            options.target_patterns.clone(),
+            expanded_targets.targets.values().map(thin_target).collect(),
+            failed_patterns,
+            map_original_patterns_to_labels(&expanded_patterns, &targets.targets),
+            test_suite_expansions,
+        )));
     // Java: com/google/devtools/build/lib/skyframe/TargetPatternPhaseFunction.java:246 TargetPatternPhaseFunction.compute
     env.listener().post(Arc::new(
         blaze_buildtool::buildtool::buildevent::LoadingPhaseCompleteEvent::new(
@@ -1164,6 +1201,43 @@ fn maybe_report_deprecation(env: &mut Environment<'_>, targets: &IndexMap<Label,
             ));
         }
     }
+}
+
+/// The `ThinTarget` of a target (`TargetParsingCompleteEvent.asThinTargets`).
+// Java: com/google/devtools/build/lib/pkgcache/TargetParsingCompleteEvent.java:45 ThinTarget.<init>
+fn thin_target(target: &Target) -> ThinTarget {
+    ThinTarget::new(
+        target.get_label().clone(),
+        target.get_target_kind(),
+        target.is_rule().then(|| target.get_rule_class()),
+    )
+}
+
+/// The labels each positive pattern expanded to, kept when the target is in `included_targets`:
+/// an `ImmutableSetMultimap` (keys in first-insertion order, each key's labels together).
+// Java: com/google/devtools/build/lib/skyframe/TargetPatternPhaseFunction.java:501 TargetPatternPhaseFunction.mapOriginalPatternsToLabels
+fn map_original_patterns_to_labels(
+    expanded_patterns: &[ExpandedPattern],
+    included_targets: &IndexMap<Label, Target>,
+) -> Vec<(String, Label)> {
+    let mut by_pattern: IndexMap<String, IndexSet<Label>> = IndexMap::new();
+    for expansion in expanded_patterns {
+        if expansion.pattern.is_negative() {
+            continue;
+        }
+        let labels = by_pattern
+            .entry(expansion.pattern.get_pattern().to_owned())
+            .or_default();
+        for label in expansion.resolved_targets.targets.keys() {
+            if included_targets.contains_key(label) {
+                labels.insert(label.clone());
+            }
+        }
+    }
+    by_pattern
+        .into_iter()
+        .flat_map(|(pattern, labels)| labels.into_iter().map(move |l| (pattern.clone(), l)))
+        .collect()
 }
 
 /// `ResolvedTargets<Target>` with filtered targets.

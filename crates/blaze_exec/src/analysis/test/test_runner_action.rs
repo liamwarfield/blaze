@@ -828,7 +828,10 @@ impl TestRunnerAction {
             self.get_execution_settings()
                 .get_executable()
                 .get_runfiles_path()
-                .get_callable_path_string_for_os(&blaze_vfs::os_path_policy::HOST_POLICY),
+                .get_callable_path_string_for_os(blaze_vfs::os_path_policy::of(
+                    self.get_execution_settings().get_execution_os()
+                        == blaze_shell::util::os::OS::Windows,
+                )),
         );
 
         // When we run test multiple times, set different TEST_RANDOM_SEED values for each run.

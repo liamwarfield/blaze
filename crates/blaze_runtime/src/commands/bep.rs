@@ -50,9 +50,7 @@ use blaze_bep::events::buildtool_events::{
     build_complete_event, testing_complete_event,
 };
 use blaze_bep::events::completion_context::{CompletionContext, ImportantInputMap};
-use blaze_bep::events::pkgcache_events::{
-    PatternExpandingErrorEvent, TargetParsingCompleteEvent, ThinTarget,
-};
+use blaze_bep::events::pkgcache_events::PatternExpandingErrorEvent;
 use blaze_bep::events::target_complete_event::{
     ArtifactsInOutputGroup, Cause, CompletedTargetData, TargetCompleteEvent,
 };
@@ -125,18 +123,14 @@ use blaze_sky_top::analysis_failure_event::{AnalysisFailureEvent, AnalysisRootCa
 use blaze_sky_top::build_tool::{BuildEventHooks, BuildRequest};
 use blaze_sky_top::build_view::{
     AnalysisResult, TopLevelConfigurationEvent, TopLevelTargetConfiguredEvent,
-    construct_label_to_target_map,
 };
 use blaze_sky_top::execution_seam::configured_target_views;
 use blaze_sky_top::pattern_expanding_error::PatternExpandingError;
 use blaze_sky_top::skyframe_executor::SkyframeExecutor;
 use blaze_sky_top::skyframe_executor::{AspectConfiguredEvent, ToplevelAspectsIdentifiedEvent};
-use blaze_sky_top::target_pattern_phase::{
-    TargetPatternPhaseValue, TestsForTargetPatternKey, TestsForTargetPatternValue,
-};
-use blaze_skyframe::SkyKey;
+use blaze_sky_top::target_pattern_phase::TargetPatternPhaseValue;
 use blaze_vfs::Path;
-use indexmap::{IndexMap, IndexSet};
+use indexmap::IndexMap;
 use parking_lot::Mutex;
 
 use crate::command_environment::{CommandEnvironment, CommandEventBus};
@@ -207,8 +201,6 @@ struct Shared {
     publish_all_actions: bool,
     /// `CommandEnvironment.buildInfoPosted` (set by its `gotBuildInfo` subscription).
     build_info_posted: AtomicBool,
-    /// `failedPatterns` of `TargetPatternPhaseFunction.compute`, in the order they failed.
-    failed_target_patterns: Mutex<Vec<String>>,
 }
 
 /// The subscriber of the command's event bus: the `@Subscribe` methods of the
@@ -371,15 +363,6 @@ impl EventBus for BepSubscriber {
             return;
         }
         if let Some(e) = downcast_event::<PatternExpandingError>(&event) {
-            // TargetPatternPhaseFunction.getTargetsToBuild: each pattern that failed to parse or
-            // expand is added to failedPatterns where its PatternExpandingError.failed is posted.
-            // Java: com/google/devtools/build/lib/skyframe/TargetPatternPhaseFunction.java:303 TargetPatternPhaseFunction.getTargetsToBuild
-            if !e.is_skipped() {
-                shared
-                    .failed_target_patterns
-                    .lock()
-                    .extend(e.get_pattern().iter().cloned());
-            }
             shared
                 .streamer
                 .build_event(Arc::new(PatternExpandingErrorEvent::new(
@@ -1131,16 +1114,6 @@ fn configured_target_info(target: &Target) -> ConfiguredTargetInfo {
     }
 }
 
-/// `TargetParsingCompleteEvent.asThinTarget`.
-// Java: com/google/devtools/build/lib/pkgcache/TargetParsingCompleteEvent.java:45 ThinTarget.<init>
-fn thin_target(target: &Target) -> ThinTarget {
-    ThinTarget::new(
-        target.get_label().clone(),
-        target.get_target_kind(),
-        target.is_rule().then(|| target.get_rule_class()),
-    )
-}
-
 /// `BuildConfigurationValue.toBuildEvent()`.
 fn configuration_event(configuration: &BuildConfigurationValue) -> Arc<dyn BuildEvent> {
     Arc::new(blaze_analysis::rule::config_util::to_build_event(
@@ -1755,7 +1728,6 @@ impl BepCommandSupport {
             expand_filesets: bep_options.expand_filesets,
             publish_all_actions: bes_stream_options.publish_all_actions,
             build_info_posted: AtomicBool::new(false),
-            failed_target_patterns: Mutex::new(Vec::new()),
         });
         // cmdEnv.getEventBus().register(streamer)
         env.get_event_bus().register(Arc::new(BepSubscriber {
@@ -2099,70 +2071,6 @@ impl BepCommandSupport {
             targets: targets.to_vec(),
         };
         self.post(Arc::new(BuildStartingEvent::create(data)));
-    }
-
-    /// `TargetPatternPhaseFunction.compute`: the `TargetParsingCompleteEvent`.
-    // Java: com/google/devtools/build/lib/skyframe/TargetPatternPhaseFunction.java:76 TargetPatternPhaseFunction.compute
-    fn post_target_parsing_complete(
-        &self,
-        request: &BuildRequest,
-        skyframe_executor: &SkyframeExecutor,
-        loading_result: &TargetPatternPhaseValue,
-    ) {
-        // ImmutableList.copyOf(failedPatterns): the value does not keep them; they are the
-        // patterns of the PatternExpandingError.failed events posted while it was computed.
-        let failed_target_patterns = self.shared.failed_target_patterns.lock().clone();
-        let target_of = |label: &Label| -> Target {
-            let pkg = skyframe_executor
-                .get_existing_package(label.get_package_identifier())
-                .unwrap_or_else(|| panic!("NullPointerException: {}", label));
-            pkg.get_targets()
-                .get(label.get_name())
-                .cloned()
-                .unwrap_or_else(|| panic!("NullPointerException: {}", label))
-        };
-        // targets.getTargets(): the targets before test suite expansion.
-        let mut targets: Vec<ThinTarget> = Vec::new();
-        let mut test_suite_expansions: Vec<(Label, Vec<Label>)> = Vec::new();
-        for label in loading_result.get_non_expanded_labels() {
-            let target = target_of(label);
-            if target_utils::is_test_suite_rule(&target)
-                && request.loading_options.expand_test_suites
-            {
-                let key = SkyKey::new(TestsForTargetPatternKey::key(IndexSet::from([
-                    label.clone()
-                ])));
-                let value = skyframe_executor
-                    .get_evaluator()
-                    .get_existing_value(&key)
-                    .unwrap_or_else(|| panic!("NullPointerException: {:?}", key))
-                    .downcast::<TestsForTargetPatternValue>()
-                    .unwrap_or_else(|_| panic!("TEST_SUITE_EXPANSION value"));
-                test_suite_expansions.push((
-                    label.clone(),
-                    value.get_labels().get_targets().iter().cloned().collect(),
-                ));
-            }
-            targets.push(thin_target(&target));
-        }
-        // expandedTargets: TestsForTargetPatternFunction.labelsToTargets(targetLabels).
-        let expanded_targets: Vec<ThinTarget> =
-            construct_label_to_target_map(skyframe_executor, loading_result)
-                .values()
-                .map(thin_target)
-                .collect();
-        // PORT: the filtered targets and the pattern-to-labels map are not part of the value;
-        // they feed only the event's Java consumers (none of them reach the stream).
-        self.post(Arc::new(TargetParsingCompleteEvent::new(
-            targets,
-            Vec::new(),
-            Vec::new(),
-            request.targets.clone(),
-            expanded_targets,
-            failed_target_patterns,
-            Vec::new(),
-            test_suite_expansions,
-        )));
     }
 }
 
@@ -2657,15 +2565,13 @@ impl BuildEventHooks for BepCommandSupport {
         self.post(Arc::new(BuildStartingEvent::create(data)));
     }
 
-    // Java: com/google/devtools/build/lib/skyframe/TargetPatternPhaseFunction.java:76 TargetPatternPhaseFunction.compute
     // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:311 BuildTool.buildTargets
     fn target_patterns_evaluated(
         &self,
-        request: &BuildRequest,
-        skyframe_executor: &SkyframeExecutor,
-        target_pattern_phase_value: &TargetPatternPhaseValue,
+        _request: &BuildRequest,
+        _skyframe_executor: &SkyframeExecutor,
+        _target_pattern_phase_value: &TargetPatternPhaseValue,
     ) {
-        self.post_target_parsing_complete(request, skyframe_executor, target_pattern_phase_value);
         self.post(Arc::new(ExecRootEvent::new(self.exec_root.clone())));
     }
 
