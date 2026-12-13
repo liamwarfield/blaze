@@ -3132,3 +3132,24 @@ Each entry: date, decision, why, who decided.
   (`testRuleOutputs`, `testSymbolicMacro_macroFunctionApi`, `RuleClassTest.testCreateRule`
   on a port of the test's own fixture); no portable body is left in its
   `starlark_defs/tests_ignored.rs`. Root.
+- 2026-12-12, 21:00. Reports since 20:54, none re-checked by a reviewer yet. **Patch owner:
+  Java's two environment interners are ported** (`ActionEnvironment` as handles onto a weak,
+  order-insensitive interner with no cap; `SpawnActionBuilder::set_environment` through the
+  port of `envInterner`; the capped `intern_fixed_action_environment` is gone). Evidence from
+  the oracle: swapping the creation order of two actions whose `env` differs only in order
+  changes the action keys on both paths (`use_default_shell_env` False and True); Blaze
+  differed on the True path before and agrees now (`~/.cache/blaze/work/debugger-fix/env-probe/`).
+  New test file 6 passed. **Analysis thread: N-1's fix is in the tree**: the two memo clears
+  are out of the after-analysis drop (it keeps the syscall cache and the allocator trim); the
+  memos go with the command's arena. A new test with three cquery cases, expectation from the
+  oracle (True three times); the unfixed code fails two of them. Its run after the fix waited
+  on the engine's edit in progress. **Config thread:** `--experimental_starlark_type_checking`
+  is wired in `bzl_compile.rs` as Java's line; `StarlarkTypesTest` ported (6 pass, 2 ignored:
+  one waits on `TypeResolver.setType`'s precondition, which the sweep thread found missing in
+  its port and is adding; one on the interpreter's runtime type check; one case left for the
+  remote thread); `blaze_sky_loading` has 1 site (`debug_print.rs:323`, text). The sweep
+  thread also found that a second resolve of one compiled file dropped type checking; root
+  allowed it the one line this needs in the config thread's file. H-TESTSAVE: 15 rows run.
+  **Sweep thread:** two exit probes (an action that ignores SIGTERM; one that starts a child
+  in its own session), client interrupted: both sides exit 8 and leave no process.
+  `StoredEventHandler::forwarding_to` for BuildViewTestCase.java:826-835. Root.
