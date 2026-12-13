@@ -2753,3 +2753,37 @@ Each entry: date, decision, why, who decided.
   pass through ported seams; the package progress receiver becomes a field of the executor
   as in Java instead of a process-wide static (one scoped step over four crates). Sweep's
   work directory from 12 GB to 1.2 GB. Root.
+- 2026-12-12, 18:10. **Correction of root's ruling on the package progress receiver** (entry
+  above): "a field of the executor" was wrong for Blaze, where an executor lives for one
+  command and a command makes more than one; a receiver per executor would lose the
+  packages loaded while parsing Starlark options from "N packages loaded". The
+  configuration thread said so before editing. Ruled instead and done: the receiver stays
+  the process's (the lifetime of Java's one executor per workspace), handed to every
+  evaluator through the loading config, which defaults to it; test setups pass their own;
+  no line outside `blaze_sky_loading`. Root.
+- 2026-12-12, 18:10. Reports. Analysis thread: **F-1 fixed in the tree** (a hook in
+  `blaze_starlark`'s struct code, no downcast; `==`, `+`, hash, repr, dir, type, the errors
+  of `+`, `to_json`, `proto.encode_text` and of returning the struct, both directions;
+  `return ctx.files` had panicked and now gives the oracle's message); the `Structure`
+  check accepts Java's implementers that exist in Blaze (`ctx.outputs`, targets,
+  `ctx.fragments`, toolchain aspect providers); 16 tests passed, 5 ignored behind three
+  older faults it found: `json.encode(File)` fails where Java encodes `{path, root,
+  short_path}` (`Json.Encodable` not ported); `json.encode` and `proto.encode_text` drop
+  the error a field read raises; `json.encode` tests the structure before the iterable
+  (Java the reverse, `Json.java:200, :220`). Assigned: JSON to the sweep thread, proto and
+  three missing markers of bzlmod types to the server thread. Sweep thread: the depset
+  memo pins its owner heap (`DepsetMemo<E>`: the conversion map plus the frozen heaps that
+  keep its nodes alive until it is cleared; one reference per distinct heap); the
+  `NestedSet`-to-depset memo already keeps its source set per entry, no change; F-4's test
+  fails on the old cache (line 2 against 8) and passes on the fix;
+  `DepsetTest.testElementTypeOf` ported. Execution thread: both rulings on its item 1
+  carried out (`blaze_vfs/src/java_exception_class.rs`). Server thread: 20 more
+  `StarlarkRuleClassFunctionsTest` bodies pass; ignored tests in its crates since the audit
+  (ruled rows apart): packages 156 to 95, bzlmod 34 to 1, bzlmod_model 10 to 1, repo_fetch
+  12 to 3, runtime 96 to 71 (with 30 new placeholders), repo_rules 53, client 9 to 7.
+  Configuration thread writes the 23 tests that load `@rules_cc` on `BuildViewTestCase`
+  (scope: one new file under `blaze_sky_top/src/tests`, a `test.save` hook in its testing
+  directory); it digs for where Java's error entry of
+  `veryBrokenPackagePostsDoneToProgressReceiver` comes from (Blaze returns a value in
+  error), with an oracle probe. Disk: `scripts/clean-target --older-than 600` at 18:08,
+  107 to 117 GB. Root.
