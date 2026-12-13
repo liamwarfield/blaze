@@ -530,6 +530,15 @@ by its owner's estimate; plan in `docs/skyframe-restart.md`, reviewed before cod
   the project has always run the oracle so; root has ruled that probes go on as before. Say
   if you want probes moved to a local copy of the registry instead (it would change the
   registry URL wherever one is printed, on both sides).
+- A swap refused in a thread (2026-12-13 12:14): the sweep thread's session permission check
+  refused its step `BLAZE_NO_NETWORK=1 scripts/try-swap-test -p blaze_protos -p blaze_optdefs
+  -p blaze_shell <3 staged files> -- -p blaze_protos` twice (the first try had a `timeout`
+  wrapper, the second was plain). Root did not run it in the thread's place and the thread
+  did not reshape it. Staged and waiting in `~/.cache/blaze/work/sweep-2/stage/row5/`:
+  `build.rs` (the one `unported!` the proto generator writes becomes `unreachable!`),
+  `build_language_options.rs` (an ignore text citing the not-ported row of `3a59d2f2`),
+  `java_process.rs` (JDK 25.0.1 line markers). The thread reads and stages only until you
+  allow `scripts/try-swap-test` in that thread (or say that root may run the step).
 - A tool refused in a thread (2026-12-13): the remote thread's session permission check
   refused that thread's own diagnostic script `scripts/remote/diag-test-run`. Root dropped
   the run and did not run it in the thread's place. It is reopened only if you approve it
