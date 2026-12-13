@@ -479,7 +479,11 @@ by its owner's estimate; plan in `docs/skyframe-restart.md`, reviewed before cod
   exception and its tests GPLv2; Bazel is Apache 2.0. While the repository is private this
   changes nothing; if it is ever published, those files probably carry OpenJDK's licence.
   They are in modules of their own. Say if you want a list with headers, or another route
-  for any of them.
+  for any of them. Added 2026-12-13: `blaze_protos::jdk` (the scanner and hex conversion of
+  `Double.parseDouble`, ported from `jdk/internal/math/FloatingDecimal.java` of JDK 25.0.1,
+  whose `src.zip` was already on disk from Bazel's own test toolchain; nothing was fetched
+  and no JDK file is in the repository), for the error texts and values of JSON number
+  parsing.
 
 Answered on 2026-12-03 (docs/decisions.md): old runs may be deleted (done, 135 GB free); the
 JVM-bound suite functions leave the denominator (next harness batch, audited); console text
