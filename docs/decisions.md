@@ -3887,3 +3887,36 @@ Each entry: date, decision, why, who decided.
   the suite has ended. S4: a stale module comment at `action_environment.rs:3`; the
   `keys.rs` doc comment still open. Report
   `docs/reviews/2026-12-13-performance-rest-recheck4.md`. Root.
+
+- **2026-12-13 01:26, decision: depset identity becomes a token given when the object is made.** The
+  analysis thread's comparison, asked for after the fourth STOP: Java's own form (the depset
+  holds a `NestedSet` from construction) cannot be had whole, because a `blaze_collect`
+  node cannot hold unfrozen heap values (the lazy form is the original representation of
+  2026-11-17, not the performance commits'); it would work only for files and strings and
+  leave two representations. Accepted instead: every depset node gets a never-reused token
+  when `depset()` makes it; every `NestedSet` object carries an identity (a set made by
+  converting depset X is always a new object stamped with X's token; a native set gets a
+  token once on first need; wrapping a native set gives a depset with the set's token);
+  equality and hash are the token. Address identities, the side table and the hash-time
+  path go; the per-depset cache of converted sets stays as a pure cache. Routes covered,
+  against Java: `depset()` reuse (NestedSetBuilder.java:192-198), `Depset.getSet`,
+  `Depset.of`, the native builder, the constructor over a shared array with another order
+  (NestedSet.java:253-256). Conditions given: one source of identity; the token survives
+  freeze and the collector's copy, with tests; cases A, B, C of re-check 4 and N-8's case as
+  tests keyed to the oracle; the route list in the module doc as the contract. Cost 16
+  bytes a node, measured by root on workerd's analysis at the next checkpoint, no Tier 2
+  run. Depset N-7 (empty `OutputGroupInfo`) is repaired separately (in flight; its test
+  failed before). Other rulings of this stretch: a builtin's callable type is ported from a
+  table taken by reflection from the oracle's server jar (about 490 entries; unannotated
+  classes keyed by class name); `--preemptible` in the one-process mode is ported (a marker
+  beside the lock, the waiting client signals the holder once; the oracle probe shows
+  client 1 ends with exit 8), not made loud at the flag; `BlockWaitingModule` is ported
+  with `RemoteModule.afterCommand` split into Java's two halves (scoped grant for that one
+  function in `blaze_remote`); `project.rs` and `skyfocus.rs` of `blaze_sky_top` go to the
+  config thread with Skyfocus's active directories; exec-6 ports the real-file-system mock
+  crosstool. The remote thread's table of Java test classes (analysis, skyframe, buildtool,
+  runtime): 403 classes, 4,036 tests; 174 classes have a Rust file (2,306 tests with a Rust
+  test, 319 ignored); 229 have none (1,436 tests, of which 90 classes and 400 tests are
+  serialization and stay skipped); `ConstraintsTest` (70) is in since. Guard on 57f, one
+  process: 145,498 matching, 58 allowed, of 145,505; 39 rows, 7 gained, 0 regressed against
+  `referee4`. Root.
