@@ -3008,3 +3008,22 @@ Each entry: date, decision, why, who decided.
   back by themselves. The watcher's last line before the reboot: the whole tree CLEAN
   (`check --workspace --all-targets`) at 20:30:14, on `31bd5d6a` plus the working tree.
   Root.
+- 2026-12-12, 20:36. **Re-check of the performance commits: STOP at `27a89211`**
+  (`docs/reviews/2026-12-12-performance-commits-recheck.md`). F-1 to F-9 all repaired.
+  One new blocking finding, N-1 (S1), in code the first report had passed: the clear of
+  the native-set memo after analysis (`skyframe_build_view.rs:263`,
+  `high_water_mark_limiter.rs:159-163`) makes a depset converted during analysis unequal
+  to the same `NestedSet` converted afterwards, where Java's `Depset.equals`
+  (`Depset.java:559`) says equal; shown with `cquery --output=starlark` (oracle `True`,
+  `blaze-27a8921` and `blaze-aad6e19` `False`, the binary of 12-03 `True`). Root's F-3
+  ruling had allowed that clear ("only after analysis"); it was wrong on that point.
+  **Ruled:** neither identity-carrying memo (native sets, `Args` depsets) is cleared
+  before the command ends. Assigned to the analysis thread with the reviewer's three
+  cquery cases as an oracle-backed test; the next checkpoint waits for it, and the same
+  reviewer role re-checks there. The additions were read as sound (the depset memo's
+  pinned heaps; the one-process exit, BEP file, profile and execution log written whole,
+  a persistent worker not probed; `notify_command_complete`). Engine owner after the
+  second reboot: `check -p blaze_skyframe --all-targets` clean, lib suite 554 passed, 0
+  failed, 118 ignored with the four frozen files as they are. Pushing has failed since
+  the second reboot (`gh` cannot read its token); commits from `f04fd7f8` on are local
+  until the user signs in again. Root.
