@@ -601,6 +601,17 @@ by its owner's estimate; plan in `docs/skyframe-restart.md`, reviewed before cod
   the other JDK-following files are reading theirs for the same; but the copied comments are
   in the pushed history of the private repository (`e9959782` and after). Whether that
   history needs anything done to it is yours to say; root rewrites no history on its own.
+  **Wider, 13:10:** a read-only pass with the new `scripts/jdk-comment-overlap` over 66
+  JDK-citing files of the sweep thread's crates and four others judged 290 more comment lines
+  to be JDK wording (`~/.cache/blaze/work/sweep-2/reports/jdk-comment-overlap.tsv`, positions
+  only): 222 in `blaze_util` (the regex engine, 111 of them in its matcher and parser, and
+  about 100 in its tests, which follow the JDK's `RegExTest`, a GPL-2.0-only file), 25 in
+  `blaze_protos` (`jdk.rs`), 22 in `blaze_optdefs` (the cgroup reader and its tests, which
+  follow HotSpot and JDK test files, GPL-2.0-only), and a few each in six other crates; 32
+  more were found and reworded in the downloader, 2 in `blaze_bzlmod_model`. These have been
+  in pushed history since November. A new implementer (`jdk-comments-1`) rewrites them,
+  comments only. The tool compares comments, not code; whether code was followed more
+  closely than "behaviour and line" anywhere has not been measured.
 - Licences (raised 2026-12-04; root is not a lawyer and has decided nothing): to behave as
   Bazel does on a JVM, parts of the tree are ports of OpenJDK sources, not of Bazel's:
   `java.util.regex` (the matcher, `blaze_util::java_regex`), `java.util.HashMap`'s iteration

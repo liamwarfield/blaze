@@ -4754,3 +4754,16 @@ Each entry: date, decision, why, who decided.
   a node only Blaze's graph has, is an S2 row with the query thread; a `.scl` file's
   non-ASCII characters (Java reports each, Blaze the first) is an S1 row with the patch
   owner, as is patch 0103 (the parser folds `"a" + "b"`, Parser.java:1045; staged). Root.
+- 2026-12-13, 13:10. **JDK comment wording: 290 more lines, outside the reviewer's finding.**
+  The sweep thread ran `scripts/jdk-comment-overlap --n 5` read-only over 66 JDK-citing files
+  (its crates and four files root named), each against the JDK files it cites
+  (`~/.cache/blaze/work/sweep-2/reports/jdk-comment-overlap.tsv`; positions only): 324
+  flagged lines = 290 JDK wording, 8 borderline, 26 noise. By crate: blaze_util 222 (regex
+  engine and its tests), blaze_protos 25, blaze_optdefs 22, blaze_events 6, blaze_actions 5,
+  blaze_shell 4, blaze_exec 2, blaze_options 2, blaze_vfs 2. The sweep thread's session
+  cannot swap (its refused step still waits for the user), so root started a new Opus
+  implementer, `jdk-comments-1` (brief `root-runs/briefs/jdk-comments-1.md`): comments only,
+  one step per crate, no code or expectation changed. Not in its files, sent to their
+  owners: `fork_join_pool.rs` (engine thread), `java_formatter.rs` (patch owner),
+  `xml_stream_reader.rs` (execution thread). The sweep thread's three staged files are not
+  touched by this and still wait. The licence note in STATUS is widened accordingly. Root.
