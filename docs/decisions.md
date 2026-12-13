@@ -3618,3 +3618,25 @@ Each entry: date, decision, why, who decided.
   value itself stays as ruling D15 has it. The server thread's sites 1, 2, 5, 7 are in the
   tree (idle_tasks.rs:64, commands/clean.rs:347, commands/info/items.rs:633,
   process_memory.rs:181); focused: 47 passed, 0 failed, 7 ignored. Root.
+
+- **2026-12-12 23:59, engine-diff re-check: PASS at `b8fa4226`.** Report
+  `docs/reviews/2026-12-12-engine-diff-57c.md`. NEW-1, N-5, O-2 repaired; OPEN-1 repaired
+  for the five states the code names; NEW-2 closed as a documented deviation (Java compares
+  class and message, ErrorInfo.java:145-156; Rust can only be unequal where Java is equal).
+  Open, not blocking: R-1 (S2): the order "first claim published, dep rewound, dep claimed
+  again and not yet committed" (`claim_generation` lives in the in-flight state that
+  `gc_inflight` frees; fix: keep it in `NodeState`, plus a third OPEN-1 test); reachable
+  by rewinding only. Three S4. To the engine owner. The engine's files are no longer frozen
+  for these repairs. **Environment-order STOP, progress**: all of Java's sites but one have
+  a call in the tree (idle_tasks.rs:64, commands/clean.rs:347, commands/info/items.rs:633,
+  process_memory.rs:181, skyfocus.rs:839/:890, incremental.rs:1079 with the :454 flag); site
+  6 waits on the counter (ruling above). **try-swap**: a copy into a target directory that
+  did not exist failed under `set -e` after an earlier target was already swapped in, and
+  the script exited without restoring (blaze_util did not compile from 23:54:21 to 23:54:46;
+  the engine owner put it back by hand). Now: any exit before the check's end restores the
+  targets, and a missing target directory is created. Tested: a failing copy restores (rc 1,
+  target unchanged, no backup left); a new directory with a clean check (rc 0). **Grant**:
+  the engine owner moves `crates/blaze_shell/src/thread_interrupt.rs` to
+  `crates/blaze_util/src/thread_interrupt.rs` unchanged (the file's own PORT line asks for
+  it; AbstractQueueVisitor needs it below blaze_shell), with one module line in blaze_util's
+  lib.rs and the re-export `pub use blaze_util::thread_interrupt;` in blaze_shell. Root.

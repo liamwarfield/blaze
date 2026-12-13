@@ -55,29 +55,34 @@ for pair in "${pairs[@]}"; do
     exit 3
   fi
 done
+restore() {
+  for pb in "${backups[@]}"; do t="${pb%%=*}"; b="${pb#*=}"; [[ -s "$b" ]] && mv -- "$b" "$t"; done
+  for t in "${created[@]}"; do rm -f -- "$t"; done
+}
+# From the first copy on, any exit that is not the clean end puts the targets back: a copy that
+# fails half-way (a target directory that did not exist left `concurrent.rs` swapped in without
+# its new modules on 2026-12-12) or a signal while the check runs.
+swapped_ok=0
+trap 'if [[ $swapped_ok -eq 0 ]]; then restore; echo "try-swap: stopped before the check ended; targets restored" >&2; fi' EXIT
+trap 'exit 130' TERM INT HUP
 for pair in "${pairs[@]}"; do
   staged="${pair%%=*}"; target="${pair#*=}"
   if [[ -e "$target" ]]; then
     b="$(mktemp "${target}.swap.XXXXXX")"; cp -p -- "$target" "$b"; backups+=("$target=$b")
   else
+    mkdir -p -- "$(dirname -- "$target")"
     created+=("$target")
   fi
   cp -- "$staged" "$target"
 done
-restore() {
-  for pb in "${backups[@]}"; do t="${pb%%=*}"; b="${pb#*=}"; [[ -s "$b" ]] && mv -- "$b" "$t"; done
-  for t in "${created[@]}"; do rm -f -- "$t"; done
-}
-# Killed while the check runs: put the targets back before exiting.
-trap 'restore; echo "try-swap: interrupted; targets restored" >&2; exit 130' TERM INT HUP
 out="$("$root/scripts/cargo-capped" check "${crates[@]}" --all-targets 2>&1 || true)"
-trap - TERM INT HUP
 if grep -qE '^(error|warning)' <<<"$out" || ! grep -q 'Finished' <<<"$out"; then
-  restore
+  restore; swapped_ok=1
   grep -E '^(error|warning)|-->' <<<"$out" | head -60
   echo "try-swap: check failed; targets restored (staged copies kept)" >&2
   exit 1
 fi
+swapped_ok=1
 for pb in "${backups[@]}"; do rm -- "${pb#*=}"; done
 for pair in "${pairs[@]}"; do rm -- "${pair%%=*}"; done
 grep -E 'Finished' <<<"$out" || true
