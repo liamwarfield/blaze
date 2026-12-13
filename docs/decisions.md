@@ -2608,3 +2608,33 @@ Each entry: date, decision, why, who decided.
   (`done_read_package` as a guard created at Java's `committed = true`, firing when
   `loadPackage` leaves, `PackageFunction.java:1253-1259`); cases `cdefault` and `cdefaultk`
   equal to the oracle's logs line for line; package tests 74 passed (focused). Root.
+- 2026-12-12, 17:21. Reports and rulings since the two reviews. (1) The binary of `aad6e198`
+  from a clean checkout is `~/.cache/blaze/work/root-runs/blaze-aad6e19` (debug, sha256
+  19cd87031e3d1e0a…, 17:14); the guard on it (brotli, re2, workerd, both modes) runs; the
+  suite follows. Root's first start of the guard failed at once because its script had not
+  been created (root's replacement check counted lines, not matches, and root did not read
+  that it printed nothing); created with a right check and started again. (2) Execution
+  thread: F-2 fixed (the prefix check takes each output's generating action from the
+  registration maps, sequential and parallel path; the reviewer's scenario as two tests,
+  both failing on the old scan), F-7 corrected; the file is
+  `blaze_sky_top/src/artifact_conflict_finder.rs`. The full `output_artifact_conflict_test`
+  (120 cases) was not yet run since the merge: asked for now. (3) Patch owner: the S1 of
+  12-04 fixed in `values/unpack.rs` (a range is a sequence; an interface no matcher decides
+  gives no answer instead of a type error); both calls equal to the oracle; conformance
+  patches 97 passed; the commits changed nothing under `third_party`. Its finding that the
+  `Structure` matcher in `blaze_analysis` `info.rs:75` accepts `StarlarkInfo` only is with
+  the analysis thread. (4) Configuration thread: `ConfigurationTestCase` on one executor
+  (one more test passes; a changed scratch file still rebuilds the executor, said in a PORT
+  line); `clear_platform_mapping_cache` and the key field added to the executor (scope
+  granted). (5) Server thread: y01 to y40 and x08 equal to the oracle on today's tree;
+  `ToolchainInfo`/`OutputGroupInfo` positional errors equal; the 37 missing metrics nodes
+  are gone, one node differs after re-analysis (613, Java 614: a third
+  `ArtifactNestedSetKey` Java makes anew), to the analysis thread. **Ruling**:
+  `notifyCommandComplete` is ported as one method on the executor, called from one guard
+  bound where each command creates its executor (in place of three partial places), with
+  the modules' `afterCommand` hooks after it as in `BlazeRuntime.afterCommand`; the two
+  statements not ported today (`drainChangedFiles`, `globFunction.complete()`) are ported
+  or shown dead with evidence, not left skipped; server thread's scoped step. (6) A break:
+  `blaze_sky_top`'s test target did not compile from 17:03 because the remote thread's
+  fenced test named a private item of `blaze_analysis`; the remote thread was given the
+  one-line fix. Root.
