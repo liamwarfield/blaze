@@ -3741,3 +3741,13 @@ Each entry: date, decision, why, who decided.
   `7a016071`: the rest role (third re-check) and the engine-diff role (R-1); medium effort.
   No suite and no guard on 57d: both wait for the checkpoint with the depset repair, so that
   Cargo is held once. Root.
+
+- **2026-12-13 00:32, engine-diff re-check at 57d: PASS, bound to `7a016071`.** R-1 is repaired (the claim
+  count is `NodeState::claims`, written only in `Node::new` and `claim`; it survives the
+  paths that free the in-flight state), the three S4 are done, no new S1, S2 or S3 in the
+  changed lines; by reading, no Cargo. Open and not blocking: the residual of F-5 (S2, as
+  before), two S4 remarks (the N-5 return for `st.interrupted_dep` is
+  `awaiting_deps(Interrupted)` where `resolve` returns `undone(Interrupted)`;
+  `claimed_not_started` is not cleared by `publish_locked` after a cycle detector's commit,
+  not traced). Both go to the engine owner. Report
+  `docs/reviews/2026-12-13-engine-diff-57d.md`. Root.
