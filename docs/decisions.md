@@ -4767,3 +4767,67 @@ Each entry: date, decision, why, who decided.
   owners: `fork_join_pool.rs` (engine thread), `java_formatter.rs` (patch owner),
   `xml_stream_reader.rs` (execution thread). The sweep thread's three staged files are not
   touched by this and still wait. The licence note in STATUS is widened accordingly. Root.
+
+- 2026-12-13, 13:50. **Record of the stretch since 13:08; nothing here is committed code (HEAD
+  `bec443cc`, docs only since 57j).** Times are the owners' unless marked.
+  - **Routing fix (fix5) landed in the tree and is probed.** Narrowed from the first staged
+    form (all routing) to execution-phase keys asked for from outside the execution pool,
+    because the full form would let a parked execution thread's replacement worker take the
+    oldest task. All four new tests failed before the step at the predicted thread
+    assertions; after it `blaze_skyframe` lib 578 passed, 0 failed, 119 ignored. Action order
+    at `--jobs=1`, 10 runs per side (`scripts/skyframe/action-order-probe`): the oracle runs
+    g1, g2, g3, g4 and fails at g2; Blaze with fix5 runs g4, g3, g2, g1 and fails at g4, 10 of
+    10 (57j's binary raced). So the race is gone and **N2's order part stays an open S1**
+    until ACTION_EXECUTION is restartable. **Not judged:** timing (machine load rose from 11
+    to 59 during the measurement, the medians are not comparable; the engine thread reruns
+    it at low load and tells root first) and the 50 repeat rounds (running).
+  - **Plan revision 6** (`~/.cache/blaze/work/i3/review/skyframe-restart-r6.md`, sha256
+    `e31b8812…`): answers N-11 and N-13 and adds stage 5a, early restartable execution
+    (ACTION_EXECUTION, ARTIFACT, ARTIFACT_NESTED_SET). Reviewer (Fable, high) started at
+    13:45 (root's clock), brief `root-runs/briefs/plan-review-r6.md`. Released before the
+    verdict: only the interruptible invalidation visitors.
+  - **Kept-graph harness, round 2 (dry):** `blaze_sky_top` 2114 passed, 3 failed, 72 ignored;
+    fresh baseline 2134/0/65. Four causes: F1 a product flag (SkyframeExecutor.java:1360),
+    F2 a harness key carrying the first command's Target, F3 the query helper, F4 one
+    FragmentFactory per evaluator (SkyframeExecutor.java:1188, :1129, :882; the config
+    thread's `register_configuration_functions_with` landed 13:31:56). Order ruled: harness
+    method, the query thread's two staged files, round 3, then step 1.
+  - **Fragment identity (S2):** ruled binary names (`Outer$Inner`), with
+    `UNIVERSAL_FRAGMENTS` (`rule_context.rs:94`) in the same step; one swap, carried by the
+    analysis thread, the config thread's test edits staged and handed over with a sha256.
+  - **Crash comparison (server thread):** a crash inside a command matches on three sides; a
+    crash in an option converter, in-process, prints no "Server terminated abruptly" and
+    writes no exit-code file. Root gave GO on the staged fix (catch around executeCommand
+    into the uncaught-exception path, GrpcServerImpl.java:685); the three-sided rerun is
+    owed. Open with the server thread: why the configuration hash in the crash text differs
+    (possible S1 if unexplained).
+  - **Interpreter patch 0103** (literal folding): after-side probe byte-identical to the
+    oracle on three queries. Its binary was built beside an unjudged swapped-in step; ruled:
+    probe binaries are built under the tree lock's gate from now on; the result stands.
+  - **Row 6** (execution graph, change-pruned actions) landed 13:28:56 and is judged by the
+    oracle (sweep thread, 13:43): after changing `//:a`'s input, both sides log `//:b` as
+    skipped with no runner, both logs equal. No control without the flag. **`unported!(`
+    lines in the tree: 43** (`sweep-2/reports/unported-all.tsv`); 103 `unimplemented!(`, all
+    `blaze_skyframe` test stubs.
+  - **Analysis rows step** landed 13:43:57: 41 markers in `output_group_info.rs`, a moved
+    stub's ignore text, `starlark_rule_context.rs:1502` to `unreachable!`
+    (StarlarkTransition.java:265-268), a reason comment at `java_info.rs:364`.
+  - **Config row 2's regression test** (OutputGroupInfo iterated by sorted group name;
+    expected values from the oracle) landed 13:43:24 in the lib tests; ruled: move it to
+    `tests/build_options_test.rs`, because the lib test target would otherwise link two
+    copies of the crate.
+  - **Sweep tables** (read-only): 45 stale `PORT: skipped` lines of 1,321 (9 in the sweep
+    thread's crates, staged; 36 sent to owners as text-only changes); 20 dead-at-the-pin
+    tests all present (7 cite 06:44 where the ruling is timed 06:42; 4 cite no ruling; 3
+    more of the kind); 60 jvm tests not applicable today (row committed in `bec443cc`).
+  - **Dump printers:** 32 value types have no `dump --skyframe` printer: 17 portable, 14 by
+    identity hash (under `PORT: java-identity-hash`), 1 (`CqueryTransitionResolverValue`)
+    awaiting the query thread's proposal. Assigned to the owners.
+  - **Refused forms, not worked around:** repo-tests-1's unattended background chain (sleep
+    loop and five swaps) was refused by its session; it goes on with single foreground
+    steps. The query thread's step chain did not stop on a failure by itself; one step at a
+    time now.
+  - **Disk:** 69 GB free at 13:47; `scripts/clean-target-quiet` freed `target/` from 123 GB
+    to 49 GB (13:47:18 to 13:47:36), 128 GB free after. The rest is under
+    `~/.cache/blaze/work` (201 GB), most of it listed for the user under "Waiting on the
+    user". Root.

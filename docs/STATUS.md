@@ -58,6 +58,14 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 
 ## To resume after a pause
 
+**2026-12-13 13:50.** **The routing fix is in the tree and probed: the race at one
+execution thread is gone, the order is still not Bazel's** (oracle g1..g4 failing at g2;
+Blaze g4..g1 failing at g4, 10 of 10), so N2 stays open until plan stage 5a. Plan revision 6
+is with its reviewer since 13:45. `unported!(` lines: 43. Row 6 is judged by the oracle.
+Timing and the 50 repeat rounds of the routing fix are not judged yet. **Checkpoint 57k
+waits on** the execution thread's N1 repair and jdk-comments-1's rewrites. Disk 128 GB free
+after a clean at 13:47. Details: `docs/decisions.md`, entry of 13:50.
+
 **2026-12-13 13:05.** **Three STOPs stand: the engine re-check and the skew re-check on
 57j, and the restart plan's revision 5** (N-11: the mixed mode's order at one thread; N-13:
 the inventory check). The skew findings are repaired in the tree; the engine's N1 is with
