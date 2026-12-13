@@ -3834,3 +3834,23 @@ Each entry: date, decision, why, who decided.
   own form (Depset.fromDirectAndTransitive builds the NestedSet at construction; identity is
   the object) and root decides between them on that comparison. All three findings go to the
   analysis thread, ahead of its harness work. Root.
+
+- **2026-12-13 01:07, checkpoint 57f is `5307bac8` with `2a0b980d`; the guard and the suite run on it.**
+  The workspace check from a clean snapshot was clean at the first attempt, reuse-check ok,
+  pushed; binary `~/.cache/blaze/work/root-runs/blaze-2a0b980` (sha256 61221ddc…); 84
+  `unported!(`, 124 `unimplemented!(`. It carries the environment repair (rest N-5) with
+  series D and E; the same reviewer role re-checks it as a new task bound to `2a0b980d`
+  (medium effort, no probes while the guard or the suite runs). **Root's decision on the
+  suite:** it is no longer held for the depset repair. Three checkpoints have landed since
+  the last suite (57b), the depset repair may become a change of form, and the kept
+  executor in the analysis harness will move tests: a measurement before those makes later
+  regressions attributable. The depset STOP stays open; a suite result does not close it and
+  no label is recorded as accepted from this run. Stale build output was cleaned again
+  before the run (93 GB free before, 136 GB after). Also ruled in this stretch: the
+  option-diff predicate goes on the existing `ConfiguredRuleClassProvider` of
+  `blaze_analysis` (not a second builder in `blaze_build_config`), the combined builder of
+  `blaze_sky_top`'s test code moves to production for `BlazeModule.initializeRuleClasses`,
+  Bazel's registration is the `CoreRules` call (CoreRules.java:33), order: rule-set objects,
+  the analysis thread's two parts, the server thread's hook, `incremental.rs:2266`;
+  `NetUtil` is ported once in `blaze_util` (it is in two crates with two caches today);
+  `UnixDigestHashAttributeNameTest.testFoo` lives in `blaze_exec`'s tests. Root.

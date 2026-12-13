@@ -58,6 +58,34 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 
 ## To resume after a pause
 
+**2026-12-13 01:10.** **Checkpoint 57f is `5307bac8` with `2a0b980d`** (binary
+`root-runs/blaze-2a0b980`, sha256 61221ddc…; workspace check clean from a clean snapshot at the
+first attempt, reuse-check ok, pushed; 84 `unported!(` and 124 `unimplemented!(` at the commit).
+It adds to 57e: the environment repair (the configuration value makes and holds its action
+environment; series D and E with the oracle's keys), `mkfifo` and `UnixFileSystemTest`, the
+native transition hooks (`ConfigurationTransition::Native`, the factory payload, the trimming
+override), `fromConstantForTesting`, the warm build's `starlark_semantics` read, the shared
+`process_execution_errors` in `build.rs`, `Facts::at` as an evaluation error, the silent
+file-system defaults closed in `blaze_exec` and `blaze_remote`, the every-evaluator scan
+repaired.
+- **Running on 57f since 01:07** (driver `root-runs/suites-driver-1213a.sh`, log
+  `suites-driver-1213a.log`): the guard (labels `guard-2a0b980`, `guardd-2a0b980`; workerd
+  with the oracle's four steps), then the suite in server mode (label
+  `blaze-2a0b980-daemon`), then in one process (`blaze-2a0b980`). Cargo waits while the
+  suite unit runs. The last suite before it is 57b's, the last guard 57c's.
+- **Reviews**: depset re-check 4 at 57e (`f4e0f01b`): **STOP**, N-6 (a converted depset can
+  take another depset's set object; oracle probe), with N-7 (empty `OutputGroupInfo`) and
+  N-8; the analysis thread first compares a fifth patch with Java's own form (the set built
+  when the depset is made) and root decides. Rest re-check 4 at 57f (the environment
+  repair): running. Engine-diff at 57d: PASS.
+- **Agreed and waiting**: the syscall-cache swap in the analysis harness (staged); the kept
+  executor with `invalidateFilesUnderPathForTesting` (12 `AnalysisCachingTest` tests); the
+  option-diff predicate in four steps (rso first; 26 tests); the engine's edge-free read for
+  `lookupInput`; `NetUtil` once in `blaze_util`; `PackageOverheadEstimator`; the 0098
+  amendment for a function's type.
+- **Next**: the suite and guard results; the depset decision and repair; then the two
+  cross-crate swaps (exit codes, then rule-set objects), one after the other.
+
 **2026-12-13 00:50.** **Checkpoint 57e is `6d8ddbc6` with `f4e0f01b`** (binary
 `root-runs/blaze-f4e0f01`, sha256 e0a36fc3…; workspace check clean from a clean snapshot at the
 first attempt, reuse-check ok, pushed; 86 `unported!(` and 124 `unimplemented!(` at the commit,
