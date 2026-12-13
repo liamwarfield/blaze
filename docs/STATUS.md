@@ -58,6 +58,16 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 
 ## To resume after a pause
 
+**2026-12-13 13:05.** **Three STOPs stand: the engine re-check and the skew re-check on
+57j, and the restart plan's revision 5** (N-11: the mixed mode's order at one thread; N-13:
+the inventory check). The skew findings are repaired in the tree; the engine's N1 is with
+the execution thread; N2 is confirmed by probe (at `--jobs=1` Blaze reports another action's
+failure than Bazel) and the routing fix that lands now does not close it: Bazel's order
+comes from restarts, so it closes with a restartable ACTION_EXECUTION, which the engine
+owner proposes as an early stage in plan revision 6. **Next: checkpoint 57k** (N1, the
+routing fix, the comment rows), guard, suite in both modes, three re-checks. Details:
+`docs/decisions.md`, entry of 13:05.
+
 **2026-12-13 12:59.** **Checkpoint 57j (`f16ce89e`): guard equal to 57i in both modes
 (145,498 of 145,505; 145,504 of 145,507); the engine re-check and the JDK-skew re-check 2
 both STOP; no suite ran on it.** Blocking, all routed: N1 (the action meter's permit held

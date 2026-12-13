@@ -4710,3 +4710,47 @@ Each entry: date, decision, why, who decided.
   `java_semantics.rs:20/:24` constants (`_source_jars`, `_direct_source_jars`,
   JavaSemantics.java:39/:42) are fixed by the query thread with its two tests.
   Disk: cleaned again 12:50 to about 12:57 (84 to 125 GB free). Root.
+- 2026-12-13, 13:05. **N2 confirmed by probe, and the routing fix alone does not close it;
+  the restart plan's revision 5 STOPs.**
+  The engine thread's probe (`scripts/skyframe/action-order-probe`, oracle against
+  `blaze-f16ce89`, a genrule over four genrules, `--jobs=1`, ten clean runs a side;
+  `~/.cache/blaze/work/i3/measure/action-order-f16ce89.txt`): the oracle runs g1, g2, g3, g4
+  in 10 of 10; Blaze runs g4, g1, g3, g2 (8) or g1, g4, g2, g3 (2). With g2 and g4 failing
+  the oracle reports g2's failure, Blaze g4's, in 10 of 10: another ERROR on the console.
+  Profile lanes: the oracle has every action event on the execution lanes; Blaze has part of
+  them on the regular evaluator's lanes. Cause of the oracle's order, by the owner's reading
+  of the oracle's skyfunction profile: each action's first compute returns null on a shared
+  input, and that input's signal re-enqueues the parents in registration order
+  (AbstractParallelEvaluator.java:763, :196), so the restart reverses the order twice. The
+  staged routing fix (fix5: hand-off to the key's own pool) removes the race and the lane
+  difference but, by the reading, gives g4, g3, g2, g1. **Rulings:** fix5 lands now; N2's
+  order part stays an open S1 with the probe as its judge, and root does not call it closed
+  (the engine reviewer re-checks); no imitation of the restart order in the blocking engine
+  (a redesign); the real fix is a restartable ACTION_EXECUTION, and the owner proposes an
+  early execution stage right after 0b in the plan's next revision.
+  **Restart plan, revision 5: STOP** (`docs/reviews/2026-12-13-restart-plan-r5.md`,
+  `f534349b`; N-1 to N-10 answered). N-11 (P1): state 1's mechanism (enqueue, park,
+  replacement worker) runs a blocking requester's restartable children first to last at one
+  thread, Java last to first. N-13 (P2): `scripts/restart-inventory check` fails on the
+  revision (three items without a stage). N-12 and N-14 to N-20 owed in the text. Revision
+  6 answers them with fix5 as landed and the early execution stage; one re-check. Released
+  before that PASS, after fix5 and a passing inventory check: only the invalidation visitors
+  (`InvalidatingNodeVisitor`), which the reviewer says its STOP does not reach.
+  In the tree since 12:59: the server thread's identity-hash step (12:53:35) and the URI
+  comment and decode step for N4 and N5 (12:59:14; 32/0/0, 6/0/0, 62/0/0); the remote
+  thread's rewording of 32 comments in the three downloader files (12:57:13; 62/0/0, 54/0/0,
+  9/0/0); the configuration thread's `whole_dict_readers_test` fix (12:51:50) and its port
+  of RequiredConfigFragmentsTest (20/0/0, was 13/0/6); the execution thread's critical-path
+  forwarding (12:42:28) and its end-to-end test with a failing negative control (12:47:36);
+  the patch owner's amendment to patch 0085 (12:48:48). New tool:
+  `scripts/jdk-comment-overlap` (server thread; flags comment lines sharing a run of words
+  with the JDK's comments, reads only); it found JDK wording in further files, all assigned.
+  Rulings: the surrogate site of `java_uri.rs` is reachable (the server thread's JDK probe
+  overruled root's `unreachable!` row; valid input through ProxyHelper.java:299) and is
+  ported against the oracle's bytes; the 14 value types whose Java text is `Object.toString`
+  get their `dump --skyframe` printer through the identity-hash stand-in (ruling of
+  2026-12-03), the 17 with reproducible text are ported by their crates' owners
+  (`~/.cache/blaze/work/sweep-2/reports/dump-printers.tsv`); `CQUERY_TRANSITION_RESOLVER`,
+  a node only Blaze's graph has, is an S2 row with the query thread; a `.scl` file's
+  non-ASCII characters (Java reports each, Blaze the first) is an S1 row with the patch
+  owner, as is patch 0103 (the parser folds `"a" + "b"`, Parser.java:1045; staged). Root.
