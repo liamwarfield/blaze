@@ -3786,3 +3786,29 @@ Each entry: date, decision, why, who decided.
   two `// Java:` lines in `process_memory.rs` name JDK files outside the pin. Report
   `docs/reviews/2026-12-13-performance-rest-recheck3.md`; the reviewer's probe outputs are
   in `~/.cache/blaze/work/review-performance-rest-57d/`. Root.
+
+- **2026-12-13 00:49, checkpoint 57e is `6d8ddbc6` with `f4e0f01b`.** The workspace check from a clean
+  snapshot was clean at the first attempt, `-p blaze` built, reuse-check ok, pushed. Binary
+  `~/.cache/blaze/work/root-runs/blaze-f4e0f01` (sha256 e0a36fc3…). At the commit: 86
+  `unported!(`, 124 `unimplemented!(`. Cut without waiting for the environment repair
+  (rest N-5) so that the depset role's fourth re-check, started as a new task at high effort
+  and bound to `f4e0f01b`, runs beside that repair. Before the snapshot root cleaned stale
+  build output with both Cargo slots held (92 GB free before, 135 GB after). Rulings and
+  routings of this stretch: the environment repair's form is accepted (the configuration
+  value makes and holds the action-layer environment, `blaze_build_config` → `blaze_actions`
+  as Java's `analysis.config` → `actions`; the config thread applies the part in its crate,
+  the cache and its sweep go); the read Java's `lookupInput` does without an edge
+  (ActionExecutionFunction.java:1128-1142) is the engine owner's to port, exec-6's side waits
+  on it; exec-6's fix for the warm build's missing `starlark_semantics` read
+  (ActionExecutionFunction.java:609) is in, a negative control is owed; new file-system
+  trait methods with Java's base-class defaults leave five product types with a silent
+  default their Java class overrides, each routed to its owner; the analysis harness's
+  syscall cache (S2, masked) and a kept executor with `invalidateFilesUnderPathForTesting`
+  are accepted as two swaps after the native-transition work, the second with every moved
+  test judged against its Java test and no debug counter in the tree. Root.
+
+- **2026-12-13 00:49, ruling: two tests of `UnixFileSystemTest` are not applicable (row in
+  `docs/not-ported.md`).** `testInputStreamIsFileInputStream` and
+  `testOutputStreamIsFileOutputStream` (UnixFileSystemTest.java:169/:176) assert the JVM
+  class of the stream object; the callers that depend on the class are ported by path. The
+  tests stay `#[ignore]` with that reason (sweep thread). The user may reverse this. Root.

@@ -58,6 +58,31 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 
 ## To resume after a pause
 
+**2026-12-13 00:50.** **Checkpoint 57e is `6d8ddbc6` with `f4e0f01b`** (binary
+`root-runs/blaze-f4e0f01`, sha256 e0a36fc3…; workspace check clean from a clean snapshot at the
+first attempt, reuse-check ok, pushed; 86 `unported!(` and 124 `unimplemented!(` at the commit,
+84 and 124 at 57d: the two more are the read-write channel default and stage 0a's pool
+factories). It holds the depset identity repair (N-4, N-5 of the depset review), the
+`FileNotFoundException` sites in `blaze_exec` and `blaze_shell`, read-write byte channels,
+`getIoFile`/`getNioPath`, `getxattr`, `SkyframePackageManager` getBuildFile/isPackage,
+`AnalysisCachingTest` (15 run, 38 ignored), the `SyntheticAttributeHashCalculator` tests,
+`AbstractQueueVisitor` (stage 0a step 2), patches 0098 and 0099.
+- **Reviews at 57d (`7a016071`)**: engine-diff PASS (R-1 repaired); rest re-check 3 PASS with
+  a new S1 open and older than 57d (the configuration's action environment is interned late;
+  oracle key `d55e1983…`, Blaze `986d95ad…`): the repair is designed (the configuration value
+  holds the action-layer instance), the config side is with the config thread and the rest
+  with the patch owner. Reports `docs/reviews/2026-12-13-*.md`.
+- **Re-check bound to `f4e0f01b`, running**: the depset role (fourth re-check).
+- **No suite and no guard on 57d or 57e.** Both run on the checkpoint that carries the
+  environment repair too, with the workerd build and `scripts/workerd/aquery-compare`.
+- **Known failing**: `blaze_starlark` `every_evaluator_test` (a source scan) since 57c, on a
+  test file in `blaze_packages`; with the query thread.
+- **Routed, silent defaults until done**: `RemoteActionFileSystem`, `RemoteInMemoryFileSystem`
+  (exec-6), `RemoteExternalOverlayFileSystem` getxattr and `RemoteExternalFileSystem` (remote),
+  `BundledFileSystem` (config) inherit trait defaults for methods their Java classes override.
+- **Next**: the environment repair and its checkpoint, the re-checks, the suite and guard;
+  then the two cross-crate swaps (exit codes, rule-set objects), one after the other.
+
 **2026-12-13 00:30.** **Checkpoint 57d is `7a016071`** (binary `root-runs/blaze-7a01607`,
 sha256 e1f99c45…; workspace check clean from a clean snapshot at the first attempt, reuse-check
 ok, pushed; 84 `unported!(` and 124 `unimplemented!(` at the commit, 98 and 124 at 57c). It
