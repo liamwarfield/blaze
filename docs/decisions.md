@@ -2734,3 +2734,22 @@ Each entry: date, decision, why, who decided.
   tree-artifact factory 4, guards 3, output-metadata contexts 2 (patch owner);
   `ActionTemplateExpansionValue.key` factory 1 (execution thread); remote setup and runner
   2 (remote thread). The user may reverse (A) and (C). Root.
+- 2026-12-12, 18:05. Reports and rulings. Execution thread: `output_artifact_conflict_test`
+  whole, on the working tree with the F-2 fix: 120 passed, 0 failed, 0 ignored (2,424 s);
+  `test_result_aggregator_test` 12 passed. Rulings on its two answers: the tie order of the
+  in-flight actions line in `java.log` on a crash stays Blaze's (Java's is in part thread
+  timing inside a hash bin and in part an identity hash; evidence at the site; listed for
+  the last pass on text); the exception class in the symlink forest warning is ported by
+  moving `vfs_exception_class_name` into `blaze_vfs` (one scoped step); the class in the
+  `finalizeAction` warning waits for the last pass on text. Sweep thread: F-4 fixed (each
+  location cache entry holds its code map), F-8 fixed (a send to an ended writer drops the
+  event), F-9 comment corrected; the fast exit loses no work (every `Drop` at the skip
+  listed; Java's `--batch` does not free the graph either). **Two things it found beyond
+  the review**: the depset memo of the performance commits is keyed by node addresses and
+  is safe only while the caller keeps every visited heap alive: root rules the real fix
+  (entries pin the heap), for both memos; and, older than the commits, the one-process
+  path does not SIGKILL child processes at exit as Java's does (`BlazeRuntime.java:939`):
+  assigned to it. Configuration thread: six more `PackageLoadingTestCase` tests run and
+  pass through ported seams; the package progress receiver becomes a field of the executor
+  as in Java instead of a process-wide static (one scoped step over four crates). Sweep's
+  work directory from 12 GB to 1.2 GB. Root.
