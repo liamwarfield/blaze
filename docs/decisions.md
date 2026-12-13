@@ -3067,3 +3067,22 @@ Each entry: date, decision, why, who decided.
   Configuration thread: `set_configuration_state` was Blaze's own helper without a Java
   method and is deleted; the 13 placeholders in `tests_mappers.rs` become "runs in" lines;
   the `addBzlToplevel` step with 8 `NativeExistingRules` tests is staged. Root.
+- 2026-12-12, 20:42. **Re-check of the engine: STOP at `27a89211`**
+  (`docs/reviews/2026-12-12-performance-engine-recheck.md`, by reading only). S1-1
+  repaired on every path (the completion state is owned by an `Arc`; no second place of
+  the same shape; nothing changes against Java in result order, which error wins, or when
+  the requester proceeds); the owner's test fails on the old code for the stated reason;
+  S4-1 to S4-6 and S4-8 repaired, S4-7 and S4-9 answered. Blocking, both in the owner's
+  fix of O-1 (a node rewound and claimed again between commit and publish): N-1 (S1) the
+  check of owner and doneness and the publish are two critical sections
+  (`in_memory_graph.rs:454-467`), so a rewind between them still publishes the stale
+  value; N-2 (S1) `eval_dep` can now answer "pending" to a normal request and two readers
+  mishandle it (a function sees no value while `values_missing()` is false, where Java
+  sets `valuesMissing`; the dirty check reads it as a cycle); one path is a regression
+  against `aad6e198`. Both need action rewinding plus the race, so the corpus does not
+  reach them. **The engine's freeze is lifted for these repairs only** (with the owner's
+  small owed items in the same files); then a new freeze, and the next checkpoint. That
+  checkpoint now waits for three repairs: N-1 of the first re-check (analysis thread),
+  R-1 (patch owner), and the engine's N-1 and N-2 (engine owner). All three reviews of
+  today returned STOP on `27a89211`; every earlier finding they re-checked is repaired.
+  Root.
