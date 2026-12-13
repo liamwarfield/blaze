@@ -142,9 +142,9 @@ fn test_compare_to() {
 }
 
 #[test]
-#[ignore = "no serialization infrastructure (SerializationTester, RootCodec) yet"]
+#[ignore = "not applicable (root, 2026-12-04, serialization): no serialization infrastructure (SerializationTester, RootCodec) yet"]
 fn test_serialization_simple() {}
 
 #[test]
-#[ignore = "no serialization infrastructure (ObjectCodecs, RootCodec) yet"]
+#[ignore = "not applicable (root, 2026-12-04, serialization): no serialization infrastructure (ObjectCodecs, RootCodec) yet"]
 fn test_serialization_likely_popular_root_is_canonicalized() {}

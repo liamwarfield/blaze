@@ -491,7 +491,9 @@ fn dynamic_execution_module_register_spawn_strategies(
         verbose_failures: env.execution_options.verbose_failures,
         reporter: env.reporter.clone(),
     };
+    // DynamicExecutionModule.beforeCommand: a cached thread pool (or a thread per task).
     crate::dynamic::dynamic_execution_module::register_spawn_strategies(
+        crate::dynamic::branch::DynamicExecutorService::ThreadPerTask,
         registry_builder,
         options,
         Some(&env.local_execution_options),

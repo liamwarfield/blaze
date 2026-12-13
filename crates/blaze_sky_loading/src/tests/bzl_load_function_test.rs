@@ -1462,8 +1462,136 @@ fn test_error_stating_bzl_file_in_file_state_function_is_persistent() {
 //   keyForBzlmod(//pkg:foo.bzl) on the same SkyframeExecutor (y == 1), overwrites foo.bzl,
 //   invalidates it and evaluates again (y == 2).
 #[test]
-#[ignore = "needs a file system that blocks one stat (Java CustomInMemoryFs.pathToBlockOnStat), an interruptible evaluation, and invalidation with re-evaluation on the same evaluator (invalidateFilesUnderPathForTesting); the harness has the real file system and a fresh evaluator per lookup, and BzlLoadFunction's bzlCompileCache (the subject of the test) only matters across evaluations"]
-fn bzl_compile_cache_hit_from_node_with_other_key_kind_registers_file_dep() {}
+fn bzl_compile_cache_hit_from_node_with_other_key_kind_registers_file_dep() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// Java `CustomInMemoryFs.pathToBlockOnStat` with its two latches (`blockedStatReached`,
+    /// `blockedStatMayProceed`); the blocked stat throws an IOException when the evaluation is
+    /// interrupted (Java: the latch's InterruptedException).
+    #[derive(Default)]
+    struct BlockingStat {
+        path_to_block_on_stat: std::sync::Mutex<Option<String>>,
+        blocked_stat_reached: AtomicBool,
+        blocked_stat_may_proceed: AtomicBool,
+        interrupt_flag: std::sync::Mutex<Option<Arc<AtomicBool>>>,
+    }
+    let blocking = Arc::new(BlockingStat::default());
+    let hook = blocking.clone();
+    let scratch = crate::test_util::Scratch::with_file_system(move |unix| {
+        blaze_vfs::testing::FaultInjectingFileSystem::new(
+            unix,
+            blaze_vfs::testing::Hooks {
+                stat: Some(Box::new(move |path, _follow| {
+                    if hook.path_to_block_on_stat.lock().unwrap().as_deref() != Some(path) {
+                        return None;
+                    }
+                    hook.blocked_stat_reached.store(true, Ordering::SeqCst);
+                    loop {
+                        if hook.blocked_stat_may_proceed.load(Ordering::SeqCst) {
+                            return None;
+                        }
+                        let interrupted = hook
+                            .interrupt_flag
+                            .lock()
+                            .unwrap()
+                            .as_ref()
+                            .is_some_and(|f| f.load(Ordering::SeqCst));
+                        if interrupted {
+                            return Some(Err(std::io::Error::other("interrupted")));
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                })),
+                ..Default::default()
+            },
+        )
+    });
+    let mut s = TestSetup::with_scratch(FakeRepos::default(), scratch);
+    s.semantics.experimental_builtins_bzl_path = String::new();
+    file(&s, "pkg/BUILD", "");
+    file(&s, "pkg/foo.bzl", "load(\":bar.bzl\", \"x\")\n\ny = x\n");
+    let bar_bzl = s.scratch.file(&s.ws("pkg/bar.bzl"), "x = 1");
+    let evaluator = s.evaluator();
+    *blocking.interrupt_flag.lock().unwrap() = Some(evaluator.interrupt_flag());
+
+    // Evaluate the KeyForBuild node on another thread and interrupt the evaluation while it is
+    // blocked statting bar.bzl. At that point foo.bzl has already been compiled and cached in the
+    // bzlCompileCache (a .bzl is compiled before its load() deps are requested), and the interrupt
+    // strands the entry there since it is only released when the owning BzlLoadValue node
+    // completes.
+    let key_for_build = SkyKey::new(key("//pkg:foo.bzl"));
+    *blocking.path_to_block_on_stat.lock().unwrap() = Some(bar_bzl.get_path_string().to_owned());
+    let evaluation_interrupted = std::thread::scope(|scope| {
+        let eval_thread = scope.spawn(|| {
+            let ctx = blaze_skyframe::EvaluationContext {
+                keep_going: false,
+                event_handler: Arc::new(StoredEventHandler::new()),
+                ..blaze_skyframe::EvaluationContext::default()
+            };
+            evaluator
+                .evaluate(std::slice::from_ref(&key_for_build), &ctx)
+                .is_err()
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !blocking.blocked_stat_reached.load(Ordering::SeqCst) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the blocked stat was not reached"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        evaluator.interrupt();
+        eval_thread.join().unwrap()
+    });
+    assert!(evaluation_interrupted);
+    evaluator.clear_interrupt();
+    *blocking.path_to_block_on_stat.lock().unwrap() = None;
+    blocking
+        .blocked_stat_may_proceed
+        .store(true, Ordering::SeqCst);
+
+    // The interrupted evaluation may have committed an error for bar.bzl's FileStateValue (the
+    // blocked stat throws IOException when the evaluation shuts down). Invalidate it so
+    // that the next evaluation stats the file afresh.
+    let root = blaze_vfs::Root::from_path(s.workspace().clone());
+    crate::tests::package_loading_test_case::invalidate_files_under_path_for_testing(
+        &evaluator,
+        &["pkg/bar.bzl"],
+        &root,
+    );
+
+    // The KeyForBzlmod node gets a bzlCompileCache hit for the entry compiled on behalf of the
+    // KeyForBuild node above.
+    let key_for_bzlmod =
+        BzlLoadKey::key_for_bzlmod(Label::parse_canonical_unchecked("//pkg:foo.bzl"));
+    let y_of = |evaluator: &blaze_skyframe::Evaluator| {
+        let result = evaluate(
+            evaluator,
+            vec![SkyKey::new(key_for_bzlmod.clone())],
+            false,
+            Arc::new(StoredEventHandler::new()),
+        );
+        assert!(!result.has_error(), "{result:?}");
+        result
+            .get(&key_for_bzlmod)
+            .unwrap()
+            .get_module()
+            .get_option("y")
+            .unwrap()
+            .expect("the global 'y'")
+            .unpack_i32()
+    };
+    assert_eq!(y_of(&evaluator), Some(1));
+
+    // Change foo.bzl. The KeyForBzlmod node must pick up the new file contents.
+    s.scratch.file(&s.ws("pkg/foo.bzl"), "y = 2");
+    crate::tests::package_loading_test_case::invalidate_files_under_path_for_testing(
+        &evaluator,
+        &["pkg/foo.bzl"],
+        &root,
+    );
+    assert_eq!(y_of(&evaluator), Some(2));
+}
 
 // Not a Java test: the transitive digest is Java's Fingerprint of the file's digest followed by
 // the transitive digests of its loads, in load order (no builtins digest with injection off).

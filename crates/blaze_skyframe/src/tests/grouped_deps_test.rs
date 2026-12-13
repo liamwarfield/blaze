@@ -218,9 +218,23 @@ fn remove_element_not_present_throws() {
 
 // Java: ErrorTransienceValueTest.testHashCodeNotSupported
 #[test]
-#[ignore = "ErrorTransienceValue.hashCode throws in Java; Rust values have no hashCode to call"]
 fn test_hash_code_not_supported() {
-    unimplemented!("not ported: ErrorTransienceValueTest.testHashCodeNotSupported")
+    // PORT: Java's hashCode throws so that the value fails fast in a hash-based collection, since
+    // it is never equal to itself. Here the type does not implement `Hash`, so it cannot be put in
+    // one: the check is at compile time, asserted below (an inherent associated const applies
+    // only when the bound holds; otherwise the trait's default is found).
+    trait NotHash {
+        const IS_HASH: bool = false;
+    }
+    struct Probe<T>(std::marker::PhantomData<T>);
+    impl<T> NotHash for Probe<T> {}
+    #[allow(dead_code)]
+    impl<T: std::hash::Hash> Probe<T> {
+        const IS_HASH: bool = true;
+    }
+    assert!(!Probe::<ErrorTransienceValue>::IS_HASH);
+    // The probe tells a hashable type apart.
+    assert!(Probe::<String>::IS_HASH);
 }
 
 // Java: ErrorTransienceValueTest.testToStringWorks
@@ -236,8 +250,13 @@ fn test_to_string_works() {
 
 // Java: ErrorTransienceValueTest.testIsntEqualToSelf
 #[test]
-#[ignore = "ErrorTransienceValue.equals is never called here: values have no equality (no \
-            change pruning)"]
 fn test_isnt_equal_to_self() {
-    unimplemented!("not ported: ErrorTransienceValueTest.testIsntEqualToSelf")
+    // PORT: a value's `equals` is its key's `values_equal` (decision D10); ErrorTransienceKey
+    // keeps the trait's default, which is never equal, the value itself included.
+    assert!(
+        !<crate::evaluator::ErrorTransienceKey as Key>::values_equal(
+            &ErrorTransienceValue,
+            &ErrorTransienceValue
+        )
+    );
 }

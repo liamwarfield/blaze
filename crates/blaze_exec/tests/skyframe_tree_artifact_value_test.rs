@@ -64,6 +64,17 @@ impl Artifact for FakeArtifact {
     fn get_root_exec_path(&self) -> PathFragment {
         PathFragment::create("")
     }
+    // Java: the test artifact's `ArtifactRoot`, under the test's exec root.
+    fn get_root(&self) -> blaze_actions::ArtifactRoot {
+        blaze_exec::actions::action_input::artifact_root_under(
+            &test_exec_root(),
+            &self.get_root_exec_path(),
+        )
+    }
+    // Java: `ActionsTestUtil.NULL_ARTIFACT_OWNER`, which has no label.
+    fn get_owner(&self) -> Option<blaze_cmdline::Label> {
+        None
+    }
 }
 
 /// `createTreeArtifactWithGeneratingAction(root, execPath)`.
@@ -344,31 +355,31 @@ fn get_total_child_bytes_sums_regular_file_children() {
 }
 
 #[test]
-#[ignore = "TreeArtifactValue.MultiBuilder has no caller at Bazel 9.3.2 and is not ported"]
+#[ignore = "not applicable (root's ruling, 2026-12-04 06:44): TreeArtifactValue.MultiBuilder has no caller at Bazel 9.3.2"]
 fn multi_builder_empty_injects_nothing() {}
 
 #[test]
-#[ignore = "TreeArtifactValue.MultiBuilder has no caller at Bazel 9.3.2 and is not ported"]
+#[ignore = "not applicable (root's ruling, 2026-12-04 06:44): TreeArtifactValue.MultiBuilder has no caller at Bazel 9.3.2"]
 fn multi_builder_injects_empty_tree_artifact() {}
 
 #[test]
-#[ignore = "TreeArtifactValue.MultiBuilder has no caller at Bazel 9.3.2 and is not ported"]
+#[ignore = "not applicable (root's ruling, 2026-12-04 06:44): TreeArtifactValue.MultiBuilder has no caller at Bazel 9.3.2"]
 fn multi_builder_injects_single_tree_artifact() {}
 
 #[test]
-#[ignore = "TreeArtifactValue.MultiBuilder has no caller at Bazel 9.3.2 and is not ported"]
+#[ignore = "not applicable (root's ruling, 2026-12-04 06:44): TreeArtifactValue.MultiBuilder has no caller at Bazel 9.3.2"]
 fn multi_builder_injects_multiple_tree_artifacts() {}
 
 #[test]
-#[ignore = "TreeArtifactValue.MultiBuilder and archived tree artifacts are not ported"]
+#[ignore = "not applicable (root's ruling, 2026-12-04 06:44): TreeArtifactValue.MultiBuilder has no caller at Bazel 9.3.2; archived tree artifacts are not ported"]
 fn multi_builder_injects_tree_artifact_with_archived_representation() {}
 
 #[test]
-#[ignore = "TreeArtifactValue.MultiBuilder and archived tree artifacts are not ported"]
+#[ignore = "not applicable (root's ruling, 2026-12-04 06:44): TreeArtifactValue.MultiBuilder has no caller at Bazel 9.3.2; archived tree artifacts are not ported"]
 fn multi_builder_injects_empty_tree_artifact_with_archived_representation() {}
 
 #[test]
-#[ignore = "TreeArtifactValue.MultiBuilder and archived tree artifacts are not ported"]
+#[ignore = "not applicable (root's ruling, 2026-12-04 06:44): TreeArtifactValue.MultiBuilder has no caller at Bazel 9.3.2; archived tree artifacts are not ported"]
 fn multi_builder_injects_tree_artifacts_with_and_without_archived_representation() {}
 
 /// The remote half of `RemoteActionFileSystem.readdir` for a tree artifact whose files were not
@@ -395,5 +406,228 @@ fn remote_output_tree_lists_the_files_under_a_directory() {
     assert!(
         tree.get_files_under(&PathFragment::create("/execroot/bin/none"))
             .is_empty()
+    );
+}
+
+/// The test's exec root (`/execroot` on a file system of its own), under which its artifacts'
+/// roots stand, as Java's test artifacts' roots stand under the test's exec root.
+fn test_exec_root() -> blaze_vfs::Path {
+    static FS: std::sync::LazyLock<blaze_vfs::FileSystemRef> = std::sync::LazyLock::new(|| {
+        blaze_vfs::UnixFileSystem::create(blaze_vfs::DigestHashFunction::Sha256)
+    });
+    blaze_vfs::Path::create(blaze_vfs::PathFragment::create("/execroot"), &FS)
+}
+
+/// `metadataWithIdNoDigest(id)`: a value with no digest whose mtime is `id` (Java's Mockito spy;
+/// a directory's value has exactly that shape).
+fn metadata_with_id_no_digest(id: i64) -> FileArtifactValue {
+    FileArtifactValue::create_for_directory_with_mtime(id)
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/TreeArtifactValueTest.java:158 TreeArtifactValueTest.createsCorrectEmptyValueWithArchivedRepresentation
+#[test]
+fn creates_correct_empty_value_with_archived_representation() {
+    let parent = create_tree_artifact("bin/tree");
+    let archived_tree_artifact = create_archived_tree_artifact(&parent);
+    let archived_artifact_metadata = metadata_with_id(1);
+
+    let tree = TreeArtifactValue::new_builder(&parent)
+        .set_archived_representation(
+            archived_tree_artifact.clone(),
+            archived_artifact_metadata.clone(),
+        )
+        .build();
+
+    assert!(tree.get_children().is_empty());
+    assert!(tree.child_values.is_empty());
+    assert!(tree.get_digest().is_some());
+    assert_eq!(
+        tree.metadata.as_ref().unwrap().get_digest(),
+        tree.get_digest()
+    );
+    assert_eq!(
+        tree.archived_representation,
+        Some((archived_tree_artifact, archived_artifact_metadata))
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/TreeArtifactValueTest.java:178 TreeArtifactValueTest.cannotCreateBuilderForNonTreeArtifact
+#[test]
+#[ignore = "not applicable (decisions.md 2026-12-04 01:36, fileset sites): the only SpecialArtifact \
+            that is not a tree artifact is a FILESET one, and nothing at the pin makes one"]
+fn cannot_create_builder_for_non_tree_artifact() {}
+
+/// The panic message of `f`, which must panic.
+fn panic_message(f: impl FnOnce()) -> String {
+    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_err();
+    payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+        .unwrap_or_default()
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/TreeArtifactValueTest.java:191 TreeArtifactValueTest.cannotMixParentsWithinSingleBuilder
+#[test]
+fn cannot_mix_parents_within_single_builder() {
+    let parent = create_tree_artifact("bin/tree");
+    let child_of_another_parent =
+        create_tree_output(&create_tree_artifact("bin/other_tree"), "child");
+    let message = panic_message(move || {
+        TreeArtifactValue::new_builder(&parent)
+            .put_child(child_of_another_parent, metadata_with_id(1));
+    });
+    assert!(message.starts_with("IllegalArgumentException"), "{message}");
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/TreeArtifactValueTest.java:204 TreeArtifactValueTest.cannotAddArchivedRepresentationWithWrongParent
+#[test]
+fn cannot_add_archived_representation_with_wrong_parent() {
+    let parent = create_tree_artifact("bin/tree");
+    let archived_different_tree_artifact =
+        create_archived_tree_artifact(&create_tree_artifact("bin/other_tree"));
+    let message = panic_message(move || {
+        TreeArtifactValue::new_builder(&parent)
+            .set_archived_representation(archived_different_tree_artifact, metadata_with_id(1));
+    });
+    assert!(message.starts_with("IllegalArgumentException"), "{message}");
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/TreeArtifactValueTest.java:239 TreeArtifactValueTest.nullDigests_equal
+#[test]
+fn null_digests_equal() {
+    let parent = create_tree_artifact("bin/tree");
+    let child = create_tree_output(&parent, "child");
+    let metadata_no_digest = metadata_with_id_no_digest(1);
+
+    let tree1 = TreeArtifactValue::new_builder(&parent)
+        .put_child(child.clone(), metadata_no_digest.clone())
+        .build();
+    let tree2 = TreeArtifactValue::new_builder(&parent)
+        .put_child(child, metadata_no_digest.clone())
+        .build();
+
+    assert!(metadata_no_digest.get_digest().is_none());
+    assert!(tree1.get_digest().is_some());
+    assert!(tree2.get_digest().is_some());
+    assert_eq!(tree1, tree2);
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/TreeArtifactValueTest.java:256 TreeArtifactValueTest.nullDigestsForArchivedRepresentation_equal
+#[test]
+fn null_digests_for_archived_representation_equal() {
+    let parent = create_tree_artifact("bin/tree");
+    let archived_tree_artifact = create_archived_tree_artifact(&parent);
+    let metadata_no_digest = metadata_with_id_no_digest(1);
+
+    let tree1 = TreeArtifactValue::new_builder(&parent)
+        .set_archived_representation(archived_tree_artifact.clone(), metadata_no_digest.clone())
+        .build();
+    let tree2 = TreeArtifactValue::new_builder(&parent)
+        .set_archived_representation(archived_tree_artifact, metadata_no_digest.clone())
+        .build();
+
+    assert!(metadata_no_digest.get_digest().is_none());
+    assert!(tree1.get_digest().is_some());
+    assert!(tree2.get_digest().is_some());
+    assert_eq!(tree1, tree2);
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/TreeArtifactValueTest.java:277 TreeArtifactValueTest.nullDigests_notEqual
+#[test]
+fn null_digests_not_equal() {
+    let parent = create_tree_artifact("bin/tree");
+    let child = create_tree_output(&parent, "child");
+    let metadata_no_digest1 = metadata_with_id_no_digest(1);
+    let metadata_no_digest2 = metadata_with_id_no_digest(2);
+
+    let tree1 = TreeArtifactValue::new_builder(&parent)
+        .put_child(child.clone(), metadata_no_digest1.clone())
+        .build();
+    let tree2 = TreeArtifactValue::new_builder(&parent)
+        .put_child(child, metadata_no_digest2.clone())
+        .build();
+
+    assert!(metadata_no_digest1.get_digest().is_none());
+    assert!(metadata_no_digest2.get_digest().is_none());
+    assert!(tree1.get_digest().is_some());
+    assert!(tree2.get_digest().is_some());
+    assert_ne!(tree1.get_digest(), tree2.get_digest());
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/TreeArtifactValueTest.java:296 TreeArtifactValueTest.nullDigestsForArchivedRepresentation_notEqual
+#[test]
+fn null_digests_for_archived_representation_not_equal() {
+    let parent = create_tree_artifact("bin/tree");
+    let archived_tree_artifact = create_archived_tree_artifact(&parent);
+    let metadata_no_digest1 = metadata_with_id_no_digest(1);
+    let metadata_no_digest2 = metadata_with_id_no_digest(2);
+
+    let tree1 = TreeArtifactValue::new_builder(&parent)
+        .set_archived_representation(archived_tree_artifact.clone(), metadata_no_digest1.clone())
+        .build();
+    let tree2 = TreeArtifactValue::new_builder(&parent)
+        .set_archived_representation(archived_tree_artifact, metadata_no_digest2.clone())
+        .build();
+
+    assert!(metadata_no_digest1.get_digest().is_none());
+    assert!(metadata_no_digest2.get_digest().is_none());
+    assert!(tree1.get_digest().is_some());
+    assert!(tree2.get_digest().is_some());
+    assert_ne!(tree1.get_digest(), tree2.get_digest());
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/TreeArtifactValueTest.java:319 TreeArtifactValueTest.findChildEntryByExecPath_returnsCorrectEntry
+#[test]
+fn find_child_entry_by_exec_path_returns_correct_entry() {
+    let tree = create_tree_artifact("bin/tree");
+    let file1 = create_tree_output(&tree, "file1");
+    let file1_metadata = metadata_with_id_no_digest(1);
+    let tree_artifact_value = TreeArtifactValue::new_builder(&tree)
+        .put_child(file1.clone(), file1_metadata.clone())
+        .put_child(
+            create_tree_output(&tree, "file2"),
+            metadata_with_id_no_digest(2),
+        )
+        .build();
+
+    assert_eq!(
+        tree_artifact_value.find_child_entry_by_exec_path(&PathFragment::create("bin/tree/file1")),
+        Some(&(file1, file1_metadata))
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/TreeArtifactValueTest.java:334 TreeArtifactValueTest.findChildEntryByExecPath_nonExistentChild_returnsNull
+#[test]
+fn find_child_entry_by_exec_path_non_existent_child_returns_null() {
+    // @TestParameter({"bin/nonexistent", "a_before_nonexistent", "z_after_nonexistent"})
+    for nonexistent_path in [
+        "bin/nonexistent",
+        "a_before_nonexistent",
+        "z_after_nonexistent",
+    ] {
+        let tree = create_tree_artifact("bin/tree");
+        let tree_artifact_value = TreeArtifactValue::new_builder(&tree)
+            .put_child(
+                create_tree_output(&tree, "file"),
+                metadata_with_id_no_digest(1),
+            )
+            .build();
+        assert_eq!(
+            tree_artifact_value
+                .find_child_entry_by_exec_path(&PathFragment::create(nonexistent_path)),
+            None,
+            "{nonexistent_path}"
+        );
+    }
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/TreeArtifactValueTest.java:348 TreeArtifactValueTest.findChildEntryByExecPath_emptyTreeArtifactValue_returnsNull
+#[test]
+fn find_child_entry_by_exec_path_empty_tree_artifact_value_returns_null() {
+    let tree_artifact_value = TreeArtifactValue::build(Vec::new(), None, None);
+    assert_eq!(
+        tree_artifact_value.find_child_entry_by_exec_path(&PathFragment::create("file")),
+        None
     );
 }

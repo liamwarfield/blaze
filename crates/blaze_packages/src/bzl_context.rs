@@ -199,27 +199,20 @@ impl BazelModuleContext {
         })
     }
 
-    /// Java `visitLoadGraphRecursively`: every module reachable through loads, each once,
-    /// depth-first in load order; `visitor` returns false to skip a module's loads.
+    /// Java `visitLoadGraphRecursively`: depth-first in load order, each loaded module passed to
+    /// `visitor`, which returns whether to recurse into that module's loads. A module reached
+    /// twice is passed twice (a visitor that keeps a set returns false the second time).
     // Java: com/google/devtools/build/lib/cmdline/BazelModuleContext.java:88 BazelModuleContext.visitLoadGraphRecursively
     // Java: com/google/devtools/build/lib/cmdline/BazelModuleContext.java:83 BazelModuleContext.LoadGraphVisitor.visit
     pub fn visit_load_graph_recursively(
         loads: &[Arc<BazelModuleContext>],
         visitor: &mut dyn FnMut(&Arc<BazelModuleContext>) -> bool,
     ) {
-        let mut seen = std::collections::HashSet::new();
-        fn go(
-            loads: &[Arc<BazelModuleContext>],
-            seen: &mut std::collections::HashSet<*const BazelModuleContext>,
-            visitor: &mut dyn FnMut(&Arc<BazelModuleContext>) -> bool,
-        ) {
-            for m in loads {
-                if seen.insert(Arc::as_ptr(m)) && visitor(m) {
-                    go(&m.loads, seen, visitor);
-                }
+        for m in loads {
+            if visitor(m) {
+                Self::visit_load_graph_recursively(&m.loads, visitor);
             }
         }
-        go(loads, &mut seen, visitor);
     }
 }
 

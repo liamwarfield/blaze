@@ -877,3 +877,53 @@ fn in_flight_dirty_node_is_deleted_with_its_dirty_parents() {
     tester.invalidate();
     assert_eq!(tester.eval_and_get(false, &top), "leaf2");
 }
+
+// Review S1-1 of docs/reviews/2026-12-12-performance-engine.md: the last batch helper counts
+// itself done, then locks and notifies the completion state. The requester may see the count at
+// zero, leave `eval_batch` and reuse its stack before the helper gets to the lock, so that state
+// must not live in the requester's frame. The test hook holds the helper between the count and
+// the lock while the requester returns and overwrites its stack; with the state on that stack the
+// helper locks garbage (parking_lot parks forever on a byte with the lock bit set) and the
+// evaluator's pool never joins.
+#[test]
+fn batch_helper_notifies_after_the_requester_left_the_batch() {
+    // Overwrites the stack below the caller and keeps it so until the helper has woken up.
+    #[inline(never)]
+    fn scribble_stack() {
+        let mut buf = [0xFFu8; 256 << 10];
+        std::hint::black_box(&mut buf);
+        std::thread::sleep(Duration::from_millis(1500));
+        std::hint::black_box(&mut buf);
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let tester = new_tester();
+        tester
+            .set_builder("slow", |_, _| {
+                std::thread::sleep(Duration::from_millis(300));
+                Ok(Some("slow".into()))
+            })
+            .set("fast", "fast")
+            .set_builder("top", |_, env| {
+                // "slow" is the first pending key: the requester computes it; "fast" goes to the
+                // helper, which finishes first and then sleeps in the hook.
+                let r = env.get_values_and_exceptions(&[k("slow"), k("fast")])?;
+                scribble_stack();
+                if env.values_missing() {
+                    return Ok(None);
+                }
+                assert_eq!(*r.get_typed(&T("slow")).unwrap(), "slow");
+                assert_eq!(*r.get_typed(&T("fast")).unwrap(), "fast");
+                Ok(Some("top".into()))
+            });
+        let ev = tester_evaluator(tester);
+        *ev.batch_completion_delay_for_testing.lock() = Some(Duration::from_millis(1000));
+        let r = eval(&ev, true, 2, &[k("top")]);
+        assert_eq!(*r.get(&T("top")).unwrap(), "top");
+        // Joins the pool, so the helper's notification has finished.
+        drop(ev);
+        tx.send(()).unwrap();
+    });
+    rx.recv_timeout(Duration::from_secs(20))
+        .expect("the batch helper never finished its notification");
+}

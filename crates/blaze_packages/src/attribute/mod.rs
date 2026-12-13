@@ -42,6 +42,7 @@ pub use computed_default::LateBoundDefaultEvaluator;
 pub use computed_default::LateBoundDefaultKind;
 pub use computed_default::MaterializingDefault;
 pub use computed_default::NativeComputedDefaultFn;
+pub use computed_default::PrecomputeDefaultsError;
 pub use computed_default::StarlarkComputedDefault;
 pub use computed_default::StarlarkComputedDefaultTemplate;
 pub use dependency_filter::AttributeInfoProvider;

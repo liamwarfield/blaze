@@ -1799,9 +1799,13 @@ impl BlazeModule for BazelStrategyModule {
 }
 
 /// A `ConnectivityStatusProvider` that always reports the network as available.
-/// PORT: getStatus (ConnectivityStatusProvider) always reports the network as available; its
-/// readers (the Build Event Service and remote modules) are not ported.
+///
+/// `getStatus(service)` is `OK` with no service info. Its one reader, the Build Event Service
+/// module (`waitForPreviousInvocation` and `beforeCommand`), acts on any other status only, so the
+/// answer is folded into it (`commands/bep.rs`: "always OK in Bazel").
 // Java: com/google/devtools/build/lib/network/NoOpConnectivityModule.java:23 NoOpConnectivityModule
+// Java: com/google/devtools/build/lib/network/NoOpConnectivityModule.java:26 NoOpConnectivityModule.getStatus
+// PORT: skipped, only the OK status is ever made (NoOpConnectivityModule.getStatus) and its readers test only for OK, so neither a status object nor its warning text is built: ConnectivityStatus.<init>, ConnectivityStatus.toString, ConnectivityStatus.Status.<init>
 pub struct NoOpConnectivityModule;
 
 impl BlazeModule for NoOpConnectivityModule {

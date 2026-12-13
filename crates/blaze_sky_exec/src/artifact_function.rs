@@ -192,7 +192,10 @@ pub fn construct_error_message(artifact: &Artifact, error: &str) -> String {
             }
         }
     }
-    // PORT: skipped, tracing (BugReport.sendBugReport writes the Java log).
+    // TODO(bazel-team): when is this hit?
+    blaze_util::bug_report::send_bug_report(&format!(
+        "Unexpected special owner? {artifact}, {owner_label}"
+    ));
     format!(
         "{} '{}', owner: '{}'",
         error,

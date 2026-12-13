@@ -35,10 +35,7 @@ use blaze_bep::buildeventstream::artifact_uploader::{
 };
 use blaze_bep::buildeventstream::build_event_id_util;
 use blaze_bep::buildeventstream::transport::BuildEventTransport;
-use blaze_bep::buildeventstream::{
-    BuildEvent, BuildToolLogs, LocalFile, LocalFileCompression, LocalFileType, LogFileEntry,
-    TransportCloseError,
-};
+use blaze_bep::buildeventstream::{BuildEvent, TransportCloseError};
 use blaze_bep::events::actions_events::{
     ActionExecutedEvent, ActionFailure, ErrorTiming, ExecutedActionInfo, ExecutedActionOwner,
 };
@@ -80,15 +77,15 @@ use blaze_bep::runtime::synchronized_output_stream::SynchronizedOutputStream;
 use blaze_bep::runtime::target_summary_publisher::{
     TargetSummaryKey, TargetSummaryPublisher, TargetSummarySink, TargetSummaryTarget,
 };
-use blaze_bep::runtime::test_summary_event::{TargetSummaryEvent, TestSummaryEvent};
+use blaze_bep::runtime::test_summary_event::TargetSummaryEvent;
 use blaze_build_config::build_configuration_value::BuildConfigurationValue;
-use blaze_buildtool::buildtool::build_result::{self as tool_build_result, BuildResult};
+use blaze_buildtool::buildtool::build_result::BuildResult;
 use blaze_buildtool::buildtool::execution_tool::ExecutionEventCollector;
 use blaze_buildtool::buildtool::output_directory_links_utils::SymlinkCreationResult;
 use blaze_buildtool::runtime::test_command_support::{
     NoTestsFound, TestingCompleteEvent as ToolTestingCompleteEvent,
 };
-use blaze_buildtool::runtime::test_summary::{TestSummary, get_test_params};
+use blaze_buildtool::runtime::test_summary::TestSummary;
 use blaze_buildtool::runtime::ui_state_tracker::TransportId;
 use blaze_cmdline::Label;
 use blaze_events::OutErr;
@@ -301,7 +298,7 @@ impl EventBus for BepSubscriber {
         if let Some(summary) = downcast_event::<TestSummary>(&event) {
             shared
                 .streamer
-                .build_event(Arc::new(convert_test_summary(summary)));
+                .build_event(Arc::new(summary.to_build_event()));
             // Java: com/google/devtools/build/lib/runtime/TargetSummaryPublisher.java:262 TargetSummaryPublisher.testSummaryEvent
             if let Some(publisher) = &shared.target_summary_publisher {
                 publisher.test_summary_event(
@@ -745,31 +742,6 @@ fn convert_aspect_complete(
     )
 }
 
-/// `TestSummary` as the build event it is in Java (`TestSummary implements
-/// BuildEventWithOrderConstraint`).
-// Java: com/google/devtools/build/lib/runtime/TestSummary.java:63 TestSummary
-fn convert_test_summary(summary: &TestSummary) -> TestSummaryEvent {
-    let test_params = get_test_params(summary.get_target());
-    TestSummaryEvent {
-        label: summary.get_label(),
-        configuration_checksum: summary
-            .get_target()
-            .get_configuration_checksum()
-            .unwrap_or_else(|| panic!("NullPointerException: configuration checksum")),
-        status: summary.get_status(),
-        num_cached: summary.get_num_cached(),
-        total_runs: summary.total_runs(),
-        num_attempts: summary.get_num_attempts(),
-        runs: test_params.runs,
-        shards: test_params.shards,
-        first_start_time_millis: summary.get_first_start_time_millis(),
-        last_stop_time_millis: summary.get_last_stop_time_millis(),
-        total_run_duration_millis: summary.get_total_run_duration_millis(),
-        passed_logs: summary.get_passed_logs().to_vec(),
-        failed_logs: summary.get_failed_logs().to_vec(),
-    }
-}
-
 /// `ActionExecutedEvent` as a build event. The streamer ignores successful actions unless
 /// `--build_event_publish_all_actions` or the action is an extra action (Java
 /// `BuildEventStreamer.shouldPublishActionExecutedEvent`);
@@ -1174,64 +1146,6 @@ fn configuration_event(configuration: &BuildConfigurationValue) -> Arc<dyn Build
     Arc::new(blaze_analysis::rule::config_util::to_build_event(
         configuration,
     ))
-}
-
-/// `BuildToolLogCollection`'s `LocalFileType` as the BEP's.
-fn bep_local_file_type(type_: tool_build_result::LocalFileType) -> LocalFileType {
-    use tool_build_result::LocalFileType as T;
-    match type_ {
-        T::OUTPUT_FILE => LocalFileType::OutputFile,
-        T::OUTPUT_DIRECTORY => LocalFileType::OutputDirectory,
-        T::OUTPUT_SYMLINK => LocalFileType::OutputSymlink,
-        T::SUCCESSFUL_TEST_OUTPUT => LocalFileType::SuccessfulTestOutput,
-        T::FAILED_TEST_OUTPUT => LocalFileType::FailedTestOutput,
-        T::COVERAGE_OUTPUT => LocalFileType::CoverageOutput,
-        T::QUERY_OUTPUT => LocalFileType::QueryOutput,
-        T::STDOUT => LocalFileType::Stdout,
-        T::STDERR => LocalFileType::Stderr,
-        T::LOG => LocalFileType::Log,
-        T::PERFORMANCE_LOG => LocalFileType::PerformanceLog,
-    }
-}
-
-/// `BuildToolLogCollection.toEvent()`.
-// Java: com/google/devtools/build/lib/buildtool/BuildResult.java:355 BuildToolLogCollection.toEvent
-fn build_tool_logs_event(collection: &tool_build_result::BuildToolLogCollection) -> BuildToolLogs {
-    BuildToolLogs::new(
-        collection.get_direct_values().to_vec(),
-        collection
-            .get_uris()
-            .iter()
-            .filter_map(|(name, uri)| {
-                uri.as_ref()
-                    .ok()
-                    .map(|uri| (name.clone(), Some(uri.clone())))
-            })
-            .collect(),
-        collection
-            .get_local_files()
-            .iter()
-            .map(|entry| LogFileEntry {
-                name: entry.name.clone(),
-                local_file: LocalFile::with_compression(
-                    entry.local_file.path.clone(),
-                    bep_local_file_type(entry.local_file.type_),
-                    match entry.local_file.compression {
-                        tool_build_result::LocalFileCompression::NONE => LocalFileCompression::None,
-                        tool_build_result::LocalFileCompression::GZIP => LocalFileCompression::Gzip,
-                    },
-                    None,
-                ),
-            })
-            .collect(),
-    )
-    .with_failed_uris(
-        collection
-            .get_uris()
-            .iter()
-            .filter_map(|(_, uri)| uri.as_ref().err().cloned())
-            .collect(),
-    )
 }
 
 /// `BuildEventServiceModule.createAbruptExitException`: the message is `message + " " +
@@ -2567,7 +2481,7 @@ impl BepCommandSupport {
         // when modules add their data to the collection.
         let collection = build_result.get_build_tool_log_collection().freeze();
         self.post(Arc::new(blaze_bep::bep_module::BuildEventPost(Arc::new(
-            build_tool_logs_event(collection),
+            collection.to_event(),
         ))));
     }
 
@@ -3938,7 +3852,7 @@ pub(crate) mod bes_module_tests {
     }
 
     #[test]
-    #[ignore = "@Ignore(\"b/246912214\") in Java"]
+    #[ignore = "not applicable (root, 2026-12-04, java-ignored): @Ignore(\"b/246912214\") in Java"]
     fn test_before_second_command_fully_async_slow_half_close_warning() {
         let events = run(Service::SlowHalfClose, ASYNC, NO_TIMEOUT, true);
         assert_contains(&events, EventKind::Warning, FAILED_TO_COMPLETE);
@@ -3950,7 +3864,7 @@ pub(crate) mod bes_module_tests {
     }
 
     #[test]
-    #[ignore = "@Ignore(\"b/246912214\") in Java"]
+    #[ignore = "not applicable (root, 2026-12-04, java-ignored): @Ignore(\"b/246912214\") in Java"]
     fn test_before_second_command_fully_async_bes_timeout_slow_half_close_warning() {
         let events = run(Service::SlowHalfClose, ASYNC, BES_TIMEOUT, true);
         assert_contains(&events, EventKind::Warning, NETWORK_TIMEOUT);
@@ -4154,15 +4068,15 @@ pub(crate) mod bes_module_tests {
     }
 
     #[test]
-    #[ignore = "OOM handling (GcThrashingDetector, BugReport.handleCrash) is JVM-only"]
+    #[ignore = "not applicable (root, 2026-12-04, jvm): OOM handling (GcThrashingDetector, BugReport.handleCrash) is JVM-only"]
     fn oom_first_reported_via_handle_crash() {}
 
     #[test]
-    #[ignore = "OOM handling (OutOfMemoryError thrown from Skyframe) is JVM-only"]
+    #[ignore = "not applicable (root, 2026-12-04, jvm): OOM handling (OutOfMemoryError thrown from Skyframe) is JVM-only"]
     fn oom_first_thrown_from_skyframe() {}
 
     #[test]
-    #[ignore = "OOM handling (OutOfMemoryError thrown from Skyframe) is JVM-only"]
+    #[ignore = "not applicable (root, 2026-12-04, jvm): OOM handling (OutOfMemoryError thrown from Skyframe) is JVM-only"]
     fn oom_bes_closes_after_special_case_timeout_thrown_from_skyframe() {}
 
     #[test]

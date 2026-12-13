@@ -1,7 +1,5 @@
-//! Port of `skyframe/FileArtifactValueTest.java` (the equality part and the unresolved symlink
-//! tests, on a temporary directory of the Unix file system instead of Java's in-memory one; the
-//! other tests need the file-system fixtures of `FileArtifactValue.createForTesting` and the
-//! manual clock, and are not ported here).
+//! Port of `skyframe/FileArtifactValueTest.java`, on a temporary directory of the Unix file
+//! system instead of Java's in-memory one (the manual clock: see `advance`).
 
 use blaze_exec::actions::FileArtifactValue;
 use blaze_exec::actions::file_artifact_value::FileStateType;
@@ -189,4 +187,346 @@ fn unresolved_symlink_digest_hashes_the_internal_target_bytes() {
         expected[0] ^= 0xff;
         assert_eq!(value.get_digest(), Some(&expected[..]));
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The tests on files, directories and their changes.
+//
+// PORT: Java's in-memory file system takes its timestamps from a manual clock, and the tests
+// advance it (`clock.advanceMillis(1)`) so that a change gets a new ctime. Here the files are on
+// the Unix file system, whose ctime has the kernel's coarse clock (a few milliseconds), so each
+// advance is a sleep longer than that.
+
+/// `clock.advanceMillis(1)`.
+fn advance() {
+    std::thread::sleep(std::time::Duration::from_millis(20));
+}
+
+/// `scratchFile(name, mtime, content)`: a file with the content (Latin-1) and mtime.
+fn scratch_file(root: &blaze_vfs::Path, name: &str, mtime: i64, content: &str) -> blaze_vfs::Path {
+    let path = root.get_relative_str(name);
+    path.get_parent_directory()
+        .unwrap()
+        .create_directory_and_parents()
+        .unwrap();
+    write_content(&path, content);
+    path.set_last_modified_time(mtime).unwrap();
+    path
+}
+
+/// `scratchDir(name, mtime)`.
+fn scratch_dir(root: &blaze_vfs::Path, name: &str, mtime: i64) -> blaze_vfs::Path {
+    let path = root.get_relative_str(name);
+    path.create_directory_and_parents().unwrap();
+    path.set_last_modified_time(mtime).unwrap();
+    path
+}
+
+/// `FileSystemUtils.writeContentAsLatin1(path, content)`.
+fn write_content(path: &blaze_vfs::Path, content: &str) {
+    use std::io::Write;
+    let mut out = path.get_output_stream().unwrap();
+    out.write_all(content.as_bytes()).unwrap();
+    out.flush().unwrap();
+}
+
+fn create(path: &blaze_vfs::Path) -> FileArtifactValue {
+    FileArtifactValue::create_for_testing(path).unwrap()
+}
+
+fn modified(value: &FileArtifactValue, path: &blaze_vfs::Path) -> bool {
+    value.was_modified_since_digest(path).unwrap()
+}
+
+// Java: com/google/devtools/build/lib/skyframe/FileArtifactValueTest.java:160 FileArtifactValueTest.testCtimeInEquality
+#[test]
+fn test_ctime_in_equality() {
+    let (_tmp, root) = scratch_root();
+    let path = scratch_file(&root, "dir/artifact1", 0, "content");
+    let before = create(&path);
+    advance();
+    path.chmod(0o777).unwrap();
+    let after = create(&path);
+    assert_ne!(before, after);
+}
+
+// Java: com/google/devtools/build/lib/skyframe/FileArtifactValueTest.java:170 FileArtifactValueTest.testNoMtimeIfNonemptyFile
+#[test]
+fn test_no_mtime_if_nonempty_file() {
+    let (_tmp, root) = scratch_root();
+    let path = scratch_file(&root, "root/non-empty", 1, "abc");
+    let value = create(&path);
+    assert_eq!(
+        value.get_digest(),
+        Some(path.get_digest().unwrap().as_slice())
+    );
+    assert_eq!(value.get_size(), 3);
+    // "mtime for non-empty file should not be stored."
+    let thrown =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| value.get_modified_time()))
+            .unwrap_err();
+    let message = thrown.downcast_ref::<String>().cloned().unwrap_or_default();
+    assert!(
+        message.starts_with("UnsupportedOperationException"),
+        "{message}"
+    );
+}
+
+// Java: com/google/devtools/build/lib/skyframe/FileArtifactValueTest.java:200 FileArtifactValueTest.testResolvedSymlinkToFile
+#[test]
+fn test_resolved_symlink_to_file() {
+    let (_tmp, root) = scratch_root();
+    let path = scratch_file(&root, "file", 1, "content");
+    let delegate = create(&path);
+    let value = FileArtifactValue::create_from_existing_with_resolved_path(
+        delegate.clone(),
+        PathFragment::create("/file"),
+    );
+    assert_eq!(value.get_type(), FileStateType::RegularFile);
+    assert_eq!(
+        value.get_resolved_path(),
+        Some(&PathFragment::create("/file"))
+    );
+    assert_eq!(value.get_digest(), delegate.get_digest());
+    assert_eq!(value.get_size(), delegate.get_size());
+}
+
+// Java: com/google/devtools/build/lib/skyframe/FileArtifactValueTest.java:213 FileArtifactValueTest.testResolvedSymlinkToDirectory
+#[test]
+fn test_resolved_symlink_to_directory() {
+    let (_tmp, root) = scratch_root();
+    let path = scratch_dir(&root, "dir", 1);
+    let delegate = create(&path);
+    let value = FileArtifactValue::create_from_existing_with_resolved_path(
+        delegate.clone(),
+        PathFragment::create("/file"),
+    );
+    assert_eq!(value.get_type(), FileStateType::Directory);
+    assert_eq!(
+        value.get_resolved_path(),
+        Some(&PathFragment::create("/file"))
+    );
+    assert_eq!(value.get_modified_time(), delegate.get_modified_time());
+}
+
+/// The first part of every up-to-date test: a file `content` at mtime 0, its value, and two
+/// checks after advancing the clock that it is not modified.
+fn uptodate_start(root: &blaze_vfs::Path) -> (blaze_vfs::Path, FileArtifactValue) {
+    let path = scratch_file(root, "dir/artifact1", 0, "content");
+    let value = create(&path);
+    advance();
+    assert!(!modified(&value, &path));
+    advance();
+    assert!(!modified(&value, &path));
+    advance();
+    (path, value)
+}
+
+// Java: com/google/devtools/build/lib/skyframe/FileArtifactValueTest.java:262 FileArtifactValueTest.testUptodateCheckChangeMetadata
+#[test]
+fn test_uptodate_check_change_metadata() {
+    let (_tmp, root) = scratch_root();
+    let (path, value) = uptodate_start(&root);
+    path.set_last_modified_time(123).unwrap();
+    assert!(modified(&value, &path));
+    advance();
+    assert!(modified(&value, &path));
+}
+
+// Java: com/google/devtools/build/lib/skyframe/FileArtifactValueTest.java:277 FileArtifactValueTest.testUptodateCheckChangeContent
+#[test]
+fn test_uptodate_check_change_content() {
+    let (_tmp, root) = scratch_root();
+    let (path, value) = uptodate_start(&root);
+    write_content(&path, "new content");
+    assert!(modified(&value, &path));
+    advance();
+    assert!(modified(&value, &path));
+}
+
+// Java: com/google/devtools/build/lib/skyframe/FileArtifactValueTest.java:292 FileArtifactValueTest.testUptodateCheckChangeContentAndResetMetadata
+#[test]
+fn test_uptodate_check_change_content_and_reset_metadata() {
+    let (_tmp, root) = scratch_root();
+    let (path, value) = uptodate_start(&root);
+    write_content(&path, "new content");
+    path.set_last_modified_time(0).unwrap();
+    assert!(modified(&value, &path));
+    advance();
+    assert!(modified(&value, &path));
+}
+
+// Java: com/google/devtools/build/lib/skyframe/FileArtifactValueTest.java:308 FileArtifactValueTest.testUptodateCheckChangeContentAndResetMetadataWithMatchingSize
+#[test]
+fn test_uptodate_check_change_content_and_reset_metadata_with_matching_size() {
+    let (_tmp, root) = scratch_root();
+    let (path, value) = uptodate_start(&root);
+    write_content(&path, "cOntent");
+    path.set_last_modified_time(0).unwrap();
+    assert!(modified(&value, &path));
+    advance();
+    assert!(modified(&value, &path));
+}
+
+// Java: com/google/devtools/build/lib/skyframe/FileArtifactValueTest.java:324 FileArtifactValueTest.testUptodateCheckChangeContentAndReset
+#[test]
+fn test_uptodate_check_change_content_and_reset() {
+    let (_tmp, root) = scratch_root();
+    let (path, value) = uptodate_start(&root);
+    write_content(&path, "new content");
+    write_content(&path, "content");
+    assert!(modified(&value, &path));
+    advance();
+    assert!(modified(&value, &path));
+}
+
+// Java: com/google/devtools/build/lib/skyframe/FileArtifactValueTest.java:340 FileArtifactValueTest.testUptodateCheckChangeContentAndResetIncludingMetadata
+#[test]
+fn test_uptodate_check_change_content_and_reset_including_metadata() {
+    let (_tmp, root) = scratch_root();
+    let (path, value) = uptodate_start(&root);
+    write_content(&path, "new content");
+    write_content(&path, "content");
+    path.set_last_modified_time(0).unwrap();
+    // This is not necessarily the intended behavior, but a consequence of the need to avoid
+    // false positives due to hard link creation/deletion.
+    assert!(!modified(&value, &path));
+    advance();
+    assert!(!modified(&value, &path));
+}
+
+// Java: com/google/devtools/build/lib/skyframe/FileArtifactValueTest.java:360 FileArtifactValueTest.testUptodateCheckReplaceWithMove
+#[test]
+fn test_uptodate_check_replace_with_move() {
+    let (_tmp, root) = scratch_root();
+    let new_path = scratch_file(&root, "dir/artifact2", 0, "new content");
+    let (path, value) = uptodate_start(&root);
+    new_path.rename_to(&path).unwrap();
+    assert!(modified(&value, &path));
+    advance();
+    assert!(modified(&value, &path));
+}
+
+// Java: com/google/devtools/build/lib/skyframe/FileArtifactValueTest.java:384 FileArtifactValueTest.testUptodateCheckCreateHardlink
+#[test]
+fn test_uptodate_check_create_hardlink() {
+    let (_tmp, root) = scratch_root();
+    let (path, value) = uptodate_start(&root);
+    path.create_hard_link(&root.get_relative_str("dir/artifact1_link"))
+        .unwrap();
+    assert!(!modified(&value, &path));
+    advance();
+    assert!(!modified(&value, &path));
+}
+
+// Java: com/google/devtools/build/lib/skyframe/FileArtifactValueTest.java:407 FileArtifactValueTest.testUptodateCheckDeleteFile
+#[test]
+fn test_uptodate_check_delete_file() {
+    let (_tmp, root) = scratch_root();
+    let path = scratch_file(&root, "dir/artifact1", 0, "content");
+    let value = create(&path);
+    assert!(!modified(&value, &path));
+    path.delete().unwrap();
+    assert!(modified(&value, &path));
+}
+
+// Java: com/google/devtools/build/lib/skyframe/FileArtifactValueTest.java:416 FileArtifactValueTest.testUptodateCheckDirectory
+#[test]
+fn test_uptodate_check_directory() {
+    // For now, we don't attempt to detect changes to directories.
+    let (_tmp, root) = scratch_root();
+    let path = scratch_dir(&root, "dir", 0);
+    let value = create(&path);
+    assert!(!modified(&value, &path));
+    path.delete().unwrap();
+    advance();
+    assert!(!modified(&value, &path));
+}
+
+// Java: com/google/devtools/build/lib/skyframe/FileArtifactValueTest.java:427 FileArtifactValueTest.testUptodateChangeFileToDirectory
+#[test]
+fn test_uptodate_change_file_to_directory() {
+    // For now, we don't attempt to detect changes to directories.
+    let (_tmp, root) = scratch_root();
+    let path = scratch_file(&root, "dir/file", 0, "");
+    let value = create(&path);
+    assert!(!modified(&value, &path));
+    // If we only check ctime, then we need to change the clock here, or we get a ctime match on
+    // the stat.
+    path.delete().unwrap();
+    path.create_directory_and_parents().unwrap();
+    advance();
+    assert!(modified(&value, &path));
+}
+
+/// `value1.addTo(fingerprint1)`, `value2.addTo(fingerprint2)`, the two digests.
+fn fingerprints(value1: &FileArtifactValue, value2: &FileArtifactValue) -> (Vec<u8>, Vec<u8>) {
+    let mut fingerprint1 = blaze_util::Fingerprint::new();
+    let mut fingerprint2 = blaze_util::Fingerprint::new();
+    value1.add_to(&mut fingerprint1);
+    value2.add_to(&mut fingerprint2);
+    (
+        fingerprint1.digest_and_reset(),
+        fingerprint2.digest_and_reset(),
+    )
+}
+
+// Java: com/google/devtools/build/lib/skyframe/FileArtifactValueTest.java:458 FileArtifactValueTest.addToFingerprint_equalByDigest
+#[test]
+fn add_to_fingerprint_equal_by_digest() {
+    let (_tmp, root) = scratch_root();
+    let value1 = create(&scratch_file(&root, "dir/file1", 1, "content"));
+    let value2 = create(&scratch_file(&root, "dir/file2", 2, "content"));
+    let (f1, f2) = fingerprints(&value1, &value2);
+    assert!(value1.get_digest().is_some());
+    assert!(value2.get_digest().is_some());
+    assert_eq!(f1, f2);
+}
+
+// Java: com/google/devtools/build/lib/skyframe/FileArtifactValueTest.java:475 FileArtifactValueTest.addToFingerprint_notEqualByDigest
+#[test]
+fn add_to_fingerprint_not_equal_by_digest() {
+    let (_tmp, root) = scratch_root();
+    let value1 = create(&scratch_file(&root, "dir/file1", 1, "content1"));
+    let value2 = create(&scratch_file(&root, "dir/file2", 1, "content2"));
+    let (f1, f2) = fingerprints(&value1, &value2);
+    assert!(value1.get_digest().is_some());
+    assert!(value2.get_digest().is_some());
+    assert_ne!(f1, f2);
+}
+
+// Java: com/google/devtools/build/lib/skyframe/FileArtifactValueTest.java:492 FileArtifactValueTest.addToFingerprint_equalByMtime
+#[test]
+fn add_to_fingerprint_equal_by_mtime() {
+    let (_tmp, root) = scratch_root();
+    let value1 = create(&scratch_dir(&root, "dir1", 1));
+    let value2 = create(&scratch_dir(&root, "dir2", 1));
+    let (f1, f2) = fingerprints(&value1, &value2);
+    assert!(value1.get_digest().is_none());
+    assert!(value2.get_digest().is_none());
+    assert_eq!(f1, f2);
+}
+
+// Java: com/google/devtools/build/lib/skyframe/FileArtifactValueTest.java:509 FileArtifactValueTest.addToFingerprint_notEqualByMtime
+#[test]
+fn add_to_fingerprint_not_equal_by_mtime() {
+    let (_tmp, root) = scratch_root();
+    let value1 = create(&scratch_dir(&root, "dir1", 1));
+    let value2 = create(&scratch_dir(&root, "dir2", 2));
+    let (f1, f2) = fingerprints(&value1, &value2);
+    assert!(value1.get_digest().is_none());
+    assert!(value2.get_digest().is_none());
+    assert_ne!(f1, f2);
+}
+
+// Java: com/google/devtools/build/lib/skyframe/FileArtifactValueTest.java:526 FileArtifactValueTest.addToFingerprint_fileWithDigestNotEqualToFileWithOnlyMtime
+#[test]
+fn add_to_fingerprint_file_with_digest_not_equal_to_file_with_only_mtime() {
+    let (_tmp, root) = scratch_root();
+    let value1 = create(&scratch_dir(&root, "dir", 1));
+    let value2 = create(&scratch_file(&root, "dir/file", 1, "contents"));
+    let (f1, f2) = fingerprints(&value1, &value2);
+    assert!(value1.get_digest().is_none());
+    assert!(value2.get_digest().is_some());
+    assert_ne!(f1, f2);
 }

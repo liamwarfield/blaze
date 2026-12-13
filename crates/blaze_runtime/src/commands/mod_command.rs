@@ -107,7 +107,7 @@ fn mod_exec_internal(
         Ok(e) => e,
         Err(result) => return result,
     };
-    let _after_command = AfterCommand(&skyframe_executor);
+    let _after_command = AfterCommand::new(env, &skyframe_executor);
 
     // ImmutableSet.Builder<SkyKey>: duplicates collapse, first occurrence wins.
     let mut keys: Vec<SkyKey> = Vec::new();
@@ -644,7 +644,8 @@ fn stored_attr_value(type_: Type, value: &AttributeValue) -> AttrValue {
     }
     fn list(v: &AttributeValue) -> &[AttributeValue] {
         match v {
-            AttributeValue::List(items) => items,
+            // A Tuple is a Collection too.
+            AttributeValue::List(items) | AttributeValue::Tuple(items) => items,
             other => panic!("ClassCastException: {other:?} is not a Collection"),
         }
     }

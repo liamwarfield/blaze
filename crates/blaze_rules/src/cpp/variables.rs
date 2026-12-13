@@ -87,11 +87,11 @@ pub fn to_variable_object<'v>(v: Value<'v>, heap: Heap<'v>) -> starlark::Result<
         })));
     }
     // Java: `default -> (VariableValue) o`.
-    Ok(VariableObject::Value(Box::new(VariableValue::Custom(
-        Arc::new(UnwrappableValue {
+    Ok(VariableObject::Value(Box::new(VariableValue::Custom(Arc::new(
+        UnwrappableValue {
             java_type: v.get_type().to_owned(),
-        }),
-    ))))
+        },
+    )))))
 }
 
 fn iterable<'v>(
@@ -121,8 +121,9 @@ pub fn cast_vars<'v>(
 }
 
 fn intern_struct_str(s: &str) -> Arc<str> {
-    static INTERNED: std::sync::LazyLock<parking_lot::RwLock<std::collections::HashSet<Arc<str>>>> =
-        std::sync::LazyLock::new(|| parking_lot::RwLock::new(std::collections::HashSet::new()));
+    static INTERNED: std::sync::LazyLock<
+        parking_lot::RwLock<std::collections::HashSet<Arc<str>>>,
+    > = std::sync::LazyLock::new(|| parking_lot::RwLock::new(std::collections::HashSet::new()));
     const MAX_INTERNED: usize = 1024;
     if let Some(existing) = INTERNED.read().get(s) {
         return Arc::clone(existing);

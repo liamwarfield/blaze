@@ -29,9 +29,41 @@ fn compile_value(
     (result.get(&key).unwrap(), events)
 }
 
+// Java: BzlCompileFunctionTest.testIOExceptionOccursDuringReading
 #[test]
-#[ignore = "needs PACKAGE and a mock file system that throws on stat"]
-fn test_io_exception_occurs_during_reading() {}
+fn test_io_exception_occurs_during_reading() {
+    // Java MockFileSystem.throwIOExceptionFor: statIfFound of that path throws "bork".
+    let throw_io_exception_for: Arc<parking_lot::Mutex<Option<String>>> = Arc::default();
+    let hook = throw_io_exception_for.clone();
+    let scratch = crate::test_util::Scratch::with_file_system(move |unix| {
+        blaze_vfs::testing::FaultInjectingFileSystem::new(
+            unix,
+            blaze_vfs::testing::Hooks {
+                stat: Some(Box::new(move |path, _follow| {
+                    (hook.lock().as_deref() == Some(path))
+                        .then(|| Err(std::io::Error::other("bork")))
+                })),
+                ..Default::default()
+            },
+        )
+    });
+    let t = crate::tests::package_loading_test_case::PackageLoadingTestCase::with_scratch(scratch);
+    t.scratch_file("tools/test_build_rules/BUILD", &[]);
+    t.scratch_file(
+        "foo/BUILD",
+        &[
+            "genrule(",
+            "    name = \"foo\",",
+            "    outs = [\"out.txt\"],",
+            "    cmd = \"echo hello >@\",",
+            ")",
+        ],
+    );
+    *throw_io_exception_for.lock() = Some(t.workspace_path("foo/BUILD"));
+
+    let e = t.get_package_exception("foo");
+    assert!(e.get_message().contains("bork"), "{}", e.get_message());
+}
 
 #[test]
 fn test_load_from_file_in_remote_repo() {

@@ -26,7 +26,7 @@
 //! | fileArtifactMaterializedAsSymlinkToFileArtifact (400)                | existing  | pass |
 //! | treeArtifactMaterializedAsSymlinkToNonArtifact (452)                 | existing  | pass |
 //! | treeArtifactMaterializedAsSymlinkToAnotherTreeArtifact (483)         | existing  | pass |
-//! | getMetadataFromFilesetMapping (534)                                  | skipped   | Google-internal: no fileset artifact exists at the pin (root's ruling, 2026-12-04) |
+//! | getMetadataFromFilesetMapping (534)                                  | here      | ignored: Google-internal, filesets (root's ruling, 2026-12-04) |
 //! | omitRegularArtifact (554)                                            | here      | pass |
 //! | omitTreeArtifact (574)                                               | here      | pass |
 //! | outputArtifactNotPreviouslyInjectedInExecutionMode (595)             | here      | pass |
@@ -34,8 +34,8 @@
 //! | outputTreeArtifactNotPreviouslyInjectedInExecutionMode (638)         | existing  | pass |
 //! | enteringExecutionModeClearsCachedOutputs (671)                       | here      | pass |
 //! | cannotEnterExecutionModeTwice (707)                                  | here      | pass |
-//! | fileArtifactValueFromArtifactCompatibleWithGetMetadata_changed (714) | here      | ignored: `FileArtifactValue.couldBeModifiedSince` is not ported |
-//! | fileArtifactValueFromArtifactCompatibleWithGetMetadata_notChanged (735) | here   | ignored: `FileArtifactValue.couldBeModifiedSince` is not ported |
+//! | fileArtifactValueFromArtifactCompatibleWithGetMetadata_changed (714) | here      | pass |
+//! | fileArtifactValueFromArtifactCompatibleWithGetMetadata_notChanged (735) | here   | pass |
 //! | fileArtifactValueForSymlink_readFromCache (755)                      | tests/action_output_metadata_store_digest_cache_test.rs | pass (own binary: the digest cache is a process static) |
 //!
 //! PORT: Java's `Scratch` file system is an `InMemoryFileSystem` that records `chmod` calls
@@ -764,7 +764,10 @@ fn inject_remote_tree_artifact_metadata() {
     }
 }
 
-// PORT: skipped, Google-internal: only the unreleased fileset rule creates filesets (RuleClass.java:1517 has no caller at the pin): ActionOutputMetadataStoreTest.getMetadataFromFilesetMapping
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/ActionOutputMetadataStoreTest.java:534 ActionOutputMetadataStoreTest.getMetadataFromFilesetMapping
+#[test]
+#[ignore = "Google-internal: filesets; only the unreleased fileset rule creates filesets (RuleClass.java:1517 has no caller at the pin)"]
+fn get_metadata_from_fileset_mapping() {}
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/ActionOutputMetadataStoreTest.java:554 ActionOutputMetadataStoreTest.omitRegularArtifact
 #[test]

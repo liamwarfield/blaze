@@ -976,7 +976,7 @@ fn test_concurrency() {
 
 // Re-enable this "test" for ad-hoc benchmarking of many concurrent build events.
 #[test]
-#[ignore = "@Ignore in Java: ad-hoc benchmark"]
+#[ignore = "not applicable (root, 2026-12-04, java-ignored): @Ignore in Java: ad-hoc benchmark"]
 fn concurrency_benchmark() {
     let f = Fixture::new();
     let mut time = 0u128;

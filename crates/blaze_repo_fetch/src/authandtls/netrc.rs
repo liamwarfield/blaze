@@ -21,6 +21,7 @@ pub struct NetrcCredential {
 
 impl NetrcCredential {
     /// `Credential.builder(machine)` with empty login, password and account.
+    // Java: com/google/devtools/build/lib/authandtls/Netrc.java:83 Netrc.Credential.builder
     pub fn builder(machine: &str) -> NetrcCredential {
         NetrcCredential {
             machine: machine.to_string(),
@@ -67,6 +68,13 @@ pub struct Netrc {
 }
 
 impl Netrc {
+    /// `Netrc.fromStream(inputStream)`.
+    // Java: com/google/devtools/build/lib/authandtls/Netrc.java:32 Netrc.fromStream
+    pub fn from_stream(input_stream: impl std::io::Read) -> Result<Netrc, IoException> {
+        super::netrc_parser::parse_and_close(input_stream)
+    }
+
+    // Java: com/google/devtools/build/lib/authandtls/Netrc.java:41 Netrc.create
     pub fn create(
         default_credential: Option<NetrcCredential>,
         credentials: HashMap<String, NetrcCredential>,
@@ -99,6 +107,9 @@ impl NetrcCredentials {
     }
 }
 
+// PORT: skipped, no caller at the pin reads the authentication type (neither the gRPC call credentials nor the HTTP cache's credential headers ask it): NetrcCredentials.getAuthenticationType
+// PORT: skipped, folded into its one caller, AbstractHttpHandler.addCredentialHeaders (blaze_remote's http_cache_client.rs), where every Credentials of Bazel answers true: NetrcCredentials.hasRequestMetadata
+// PORT: skipped, no caller at the pin: NetrcCredentials.hasRequestMetadataOnly
 impl Credentials for NetrcCredentials {
     // Java: com/google/devtools/build/lib/authandtls/NetrcCredentials.java:56 NetrcCredentials.getRequestMetadata
     fn get_request_metadata(&self, uri: &JavaUri) -> Result<Headers, IoException> {

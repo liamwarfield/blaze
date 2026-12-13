@@ -740,8 +740,6 @@ impl CountDownLatch {
 }
 
 #[test]
-#[ignore = "needs a connection pool: the port's ReferenceCountedChannel multiplexes one HTTP/2 \
-            connection (no maxConcurrency, no channel creations to count)"]
 fn execute_remotely_holds_channel_lease_until_execute_stream_completes() {
     let t = Fixture::set_up();
     let blocking_execution_service = BlockingExecutionService::new();
@@ -751,19 +749,24 @@ fn execute_remotely_holds_channel_lease_until_execute_stream_completes() {
         .add_execution(blocking_execution_service.clone());
     server.start();
     let channel_creations = Arc::new(AtomicI32::new(0));
-    // NEEDS(channel): a factory with maxConcurrency() == 1 that counts its channel creations;
-    // the capabilities fetcher stands in for the factory's `create()`.
-    let fetcher: CapabilitiesFetcher = {
-        let channel_creations = channel_creations.clone();
-        let inner = capabilities_fetcher();
-        Arc::new(move |channel: ReferenceCountedChannel| {
-            channel_creations.fetch_add(1, Ordering::SeqCst);
-            inner(channel)
-        })
-    };
+    // A connection factory whose `create()` counts the channels it makes and whose
+    // `maxConcurrency()` is 1 (`new ReferenceCountedChannel(factory)`: no limit of connections).
     let interceptors: Vec<Arc<dyn ClientInterceptor>> =
         vec![Arc::new(new_exec_headers_interceptor(&t.remote_options))];
-    let channel = server.channel(interceptors, Some(fetcher));
+    let addr = server.addr();
+    let factory: Arc<dyn Fn() -> tonic::transport::Channel + Send + Sync> = {
+        let channel_creations = channel_creations.clone();
+        Arc::new(move || {
+            channel_creations.fetch_add(1, Ordering::SeqCst);
+            let _guard = blaze_remote::runtime::runtime().enter();
+            tonic::transport::Endpoint::from_shared(format!("http://{addr}"))
+                .expect("valid test endpoint")
+                .connect_lazy()
+        })
+    };
+    let channel = server
+        .channel(interceptors, Some(capabilities_fetcher()))
+        .with_connection_pool(factory, /* max_concurrency_per_connection= */ 1, 0);
     let executor = create_execution_service(&t.remote_options, channel);
 
     let (first_tx, first_rx) = std::sync::mpsc::channel();

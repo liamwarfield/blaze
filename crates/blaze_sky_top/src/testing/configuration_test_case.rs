@@ -6,20 +6,19 @@
 //!
 //! Differences from Java (each also marked `PORT:` where it applies):
 //!
-//! - **Baseline.** Java's `createConfiguration` calls `setBaselineConfiguration(targetOptions)`
-//!   on its one executor; Blaze's baseline is fixed when the executor is built (one command per
-//!   process), so `create` builds a new executor whose top-level options are the target options.
-//!   `createExec` uses the executor of the last `create`, or, before any, one built from the
-//!   default options of the test (the product flags). Java's initial baseline is the bare
-//!   default options; the baseline only names output directories, which the exec tests do not
-//!   look at.
+//! - **One executor.** As in Java, the test case keeps one executor: `create` sets its baseline
+//!   to the target options and creates the configuration on it, and `createExec` uses it too.
+//!   Java's `handleDiffsForTesting` invalidates the files changed since the last command; the
+//!   harness has no diff awareness, so a changed scratch file rebuilds the executor
+//!   (`BuildViewTestCase.invalidatePackages`). The executor is built from the default options
+//!   of the test (the product flags); Java's initial baseline is the bare default options, which
+//!   `setBaselineConfiguration` replaces before the first configuration.
 //! - `ConfigurationTestCase.TestOptions` (`--multi_cpu`) is not in the parser: no ported test
 //!   uses it.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use blaze_build_config::bazel_rule_class_provider::BazelRuleClassProvider;
 use blaze_build_config::build_configuration_value::BuildConfigurationValue;
 use blaze_build_config::build_options::BuildOptions;
 use blaze_build_config::fragment::{FragmentFactory, InvalidConfigurationException};
@@ -57,7 +56,7 @@ impl ConfigurationTestCase {
     pub fn new() -> ConfigurationTestCase {
         ConfigurationTestCase {
             base: BuildViewTestCase::create(TestCaseKind::Configuration),
-            fragment_factory: FragmentFactory,
+            fragment_factory: FragmentFactory::default(),
         }
     }
 
@@ -91,22 +90,38 @@ impl ConfigurationTestCase {
             .unwrap_or_else(|e| panic!("InvalidConfigurationException: {}", e.get_message()))
     }
 
-    /// `createConfiguration(starlarkOptions, args...)`.
-    ///
-    /// PORT: `handleDiffsForTesting` + `setBaselineConfiguration` + `createConfiguration` on one
-    /// executor become a new executor whose baseline is the target options (module
-    /// documentation).
+    /// `createConfiguration(starlarkOptions, args...)`: on the test case's one executor.
     // Java: com/google/devtools/build/lib/analysis/util/ConfigurationTestCase.java:183 ConfigurationTestCase.createConfiguration
     pub fn try_create_configuration(
         &mut self,
         starlark_options: BTreeMap<String, Value>,
         args: &[&str],
     ) -> Result<Arc<BuildConfigurationValue>, InvalidConfigurationException> {
-        self.base.set_configuration_state(args, starlark_options);
-        self.base.try_ensure_executor()?;
-        let result = self.base.get_target_configuration();
+        let parser = self.base.parse_options_with(args, starlark_options);
+        let target_options = Arc::new(blaze_build_config::top_level::create_build_options(
+            &self.base.configuration_provider(),
+            &parser,
+        ));
+
+        // skyframeExecutor.handleDiffsForTesting(reporter): a changed scratch file rebuilds the
+        // executor (module documentation).
+        if self.base.scratch.take_modified() {
+            self.base.invalidate_packages();
+        }
+        let reporter = self.base.event_handler();
+        let executor = self.base.skyframe_executor();
+        match executor.set_baseline_configuration(&target_options, reporter.clone()) {
+            Ok(()) => {}
+            Err(crate::skyframe_executor::AdjustForExecError::InvalidConfiguration(e)) => {
+                return Err(e);
+            }
+            Err(crate::skyframe_executor::AdjustForExecError::Interrupted) => {
+                panic!("InterruptedException")
+            }
+        }
+        let result = executor.create_configuration(reporter, target_options, false);
         self.base.check_fail_fast();
-        Ok(result)
+        result
     }
 
     /// `parseBuildOptions(starlarkOptions, args...)`: the build options of the given command
@@ -121,7 +136,7 @@ impl ConfigurationTestCase {
             .base
             .parse_options_with(args, starlark_options_map(starlark_options));
         blaze_build_config::top_level::create_build_options(
-            &BazelRuleClassProvider::create(),
+            &self.base.configuration_provider(),
             &parser,
         )
     }
@@ -152,16 +167,14 @@ impl ConfigurationTestCase {
             mnemonic,
             sibling_repository_layout,
             &directories,
-            &BazelRuleClassProvider::create(),
+            &*self.base.configuration_provider(),
             &self.fragment_factory,
         )
         .unwrap_or_else(|e| panic!("InvalidConfigurationException: {}", e.get_message()))
     }
 
     /// `createExec(starlarkOptions, args...)`: an exec configuration derived from a target
-    /// configuration with the given non-default options.
-    ///
-    /// PORT: runs in the executor of the last `create` (module documentation).
+    /// configuration with the given non-default options, on the test case's one executor.
     // Java: com/google/devtools/build/lib/analysis/util/ConfigurationTestCase.java:265 ConfigurationTestCase.createExec
     pub fn create_exec_with_starlark(
         &mut self,
@@ -194,7 +207,7 @@ impl ConfigurationTestCase {
         result
     }
 
-    /// `skyframeExecutor`: the executor of the last `create`, or one with the default options.
+    /// `skyframeExecutor`: the test case's one executor.
     pub fn skyframe_executor(&mut self) -> &SkyframeExecutor {
         self.base.skyframe_executor()
     }

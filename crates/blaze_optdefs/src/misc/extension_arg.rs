@@ -227,15 +227,9 @@ mod tests {
         assert!(conv("@_abc%ghi//def").is_err());
     }
 
-    #[test]
-    #[ignore = "needs ExtensionArg.resolveToExtensionId and the bzlmod dep graph (AugmentedModule)"]
-    fn resolve_good() {}
+    // Java: ExtensionArgTest.resolve_good runs in crates/blaze_bzlmod/tests/extension_arg_test.rs
 
-    #[test]
-    #[ignore = "needs ExtensionArg.resolveToExtensionId and the bzlmod dep graph (AugmentedModule)"]
-    fn resolve_bad_label() {}
+    // Java: ExtensionArgTest.resolve_badLabel runs in crates/blaze_bzlmod/tests/extension_arg_test.rs
 
-    #[test]
-    #[ignore = "needs ExtensionArg.resolveToExtensionId and the bzlmod dep graph (AugmentedModule)"]
-    fn resolve_none_ortoo_many_modules() {}
+    // Java: ExtensionArgTest.resolve_noneOrtooManyModules runs in crates/blaze_bzlmod/tests/extension_arg_test.rs
 }

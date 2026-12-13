@@ -7,8 +7,14 @@ use std::io;
 use blaze_cmdline::label_constants::{EXTERNAL_PACKAGE_IDENTIFIER, EXTERNAL_PATH_PREFIX};
 use blaze_cmdline::{PackageIdentifier, RepositoryName};
 use blaze_util::java_hash_map::{JavaHashTable, JavaStringKey};
+use blaze_util::server_logger;
 use blaze_vfs::{Path, PathFragment, Root};
 use indexmap::{IndexMap, IndexSet};
+
+/// The class of the forest's `GoogleLogger` (`logger`), as the server log names it.
+const CLASS: &str = "com.google.devtools.build.lib.buildtool.SymlinkForest";
+/// The method the multi-package-path records come from.
+const MULTI_PACKAGE_PATH: &str = "plantSymlinkForestMultiPackagePath";
 
 /// `IgnoredSubdirectories.matchingEntry` of the ignored subdirectories passed to
 /// [`SymlinkForest::eagerly_plant_symlink_forest_single_package_path`] and
@@ -222,7 +228,16 @@ impl SymlinkForest {
                     .create_directory_and_parents()?;
             }
             if dir_roots_map.get(dir).unwrap().len() > 1 {
-                // PORT: skipped, logging (`logger.atFiner().log("mkdir %s", ...)`).
+                server_logger::finer(
+                    CLASS,
+                    MULTI_PACKAGE_PATH,
+                    &format!(
+                        "mkdir {}",
+                        execroot
+                            .get_relative(&dir.get_exec_path(sibling))
+                            .get_path_string()
+                    ),
+                );
                 execroot
                     .get_relative(&dir.get_exec_path(sibling))
                     .create_directory_and_parents()?;
@@ -250,7 +265,15 @@ impl SymlinkForest {
                 // This is the top-most dir that can be linked to a single root. Make it so.
                 let root = roots.get_index(0).unwrap(); // lone root in set
                 let link = execroot.get_relative(&dir.get_exec_path(sibling));
-                // PORT: skipped, logging (`logger.atFiner().log("ln -s %s %s", ...)`).
+                server_logger::finer(
+                    CLASS,
+                    MULTI_PACKAGE_PATH,
+                    &format!(
+                        "ln -s {} {}",
+                        root.get_relative(dir.get_source_root()).get_path_string(),
+                        link.get_path_string()
+                    ),
+                );
                 link.create_symbolic_link(&root.get_relative(dir.get_source_root()))?;
                 planted_symlinks.push(link);
             }
@@ -264,7 +287,17 @@ impl SymlinkForest {
                     let result: io::Result<()> = (|| {
                         let absdir = root.get_relative(dir.get_source_root());
                         if absdir.is_directory() {
-                            // PORT: skipped, logging (`logger.atFiner().log("ln -s %s/* %s/")`).
+                            server_logger::finer(
+                                CLASS,
+                                MULTI_PACKAGE_PATH,
+                                &format!(
+                                    "ln -s {}/* {}/",
+                                    absdir.get_path_string(),
+                                    execroot
+                                        .get_relative(dir.get_source_root())
+                                        .get_path_string()
+                                ),
+                            );
                             for target in absdir.get_directory_entries()? {
                                 let p = root.relativize(&target);
                                 if !dir_roots_map.contains_key(&create_in_repo(&pkg_id, p.clone()))
@@ -274,16 +307,32 @@ impl SymlinkForest {
                                 }
                             }
                         } else {
-                            // PORT: skipped, logging (`logger.atFine().log("Symlink planting
-                            // skipping dir '%s'", absdir)`).
+                            server_logger::fine(
+                                CLASS,
+                                MULTI_PACKAGE_PATH,
+                                &format!(
+                                    "Symlink planting skipping dir '{}'",
+                                    absdir.get_path_string()
+                                ),
+                            );
                         }
                         Ok(())
                     })();
-                    if let Err(_e) = result {
+                    if let Err(e) = result {
                         // TODO(arostovtsev): Why are we swallowing the IOException here instead
                         // of letting it be thrown?
-                        // PORT: skipped, logging (`logger.atWarning().withCause(e).log("I/O
-                        // error while planting symlinks to contents of '%s'", ...)`).
+                        // The cause is `Throwable.toString()` of the native layer's exception.
+                        server_logger::warning(
+                            CLASS,
+                            MULTI_PACKAGE_PATH,
+                            &format!(
+                                "I/O error while planting symlinks to contents of '{}'",
+                                root.get_relative(dir.get_source_root()).get_path_string()
+                            ),
+                            Some(&blaze_vfs::java_exception_class::vfs_exception_to_string(
+                                &e,
+                            )),
+                        );
                     }
                     // Otherwise its just an otherwise empty common parent dir.
                 }
@@ -413,7 +462,14 @@ impl SymlinkForest {
             )?;
         }
 
-        // PORT: skipped, logging (`logger.atInfo().log("Planted symlink forest in %s")`).
+        server_logger::info(
+            CLASS,
+            "plantSymlinkForest",
+            &format!(
+                "Planted symlink forest in {}",
+                self.execroot.get_path_string()
+            ),
+        );
         Ok(planted_symlinks)
     }
 

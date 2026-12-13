@@ -8,8 +8,9 @@ use std::sync::Arc;
 
 use blaze_analysis::analysis_services::AnalysisServices;
 use blaze_analysis::config::starlark_transition::{
-    StarlarkBuildSettingsDetailsKey, StarlarkBuildSettingsDetailsValue, StarlarkTransitionCache,
-    TransitionException, command_line_flag_aliases, does_starlark_transition,
+    ComputeTransitionError, StarlarkBuildSettingsDetailsKey, StarlarkBuildSettingsDetailsValue,
+    StarlarkTransitionCache, TransitionException, command_line_flag_aliases,
+    does_starlark_transition,
 };
 use blaze_analysis::config::transitions::ConfigurationTransition;
 use blaze_analysis::toolchains::{ToolchainException, ToolchainExceptionKind};
@@ -161,11 +162,15 @@ impl<'a> TransitionApplier<'a> {
     // `acceptTransitionError` of `step` has no counterpart.
     fn step(self: Rc<Self>, tasks: &mut Tasks<'_, 'a>) -> Result<Next<'a>, Interrupted> {
         if !does_starlark_transition(&self.transition) {
-            let options = self.transition.apply_arc(
+            // The exec transition's finalizer evaluates the Starlark exec transition: its
+            // InterruptedException leaves the step as in Java.
+            let Ok(options) = self.transition.apply_arc(
                 self.from_configuration.get_options(),
                 self.event_handler,
                 &self.services.starlark_semantics,
-            );
+            ) else {
+                return Err(Interrupted);
+            };
             return Ok(Some(self.build_configuration_key_map_producer(options)));
         }
 
@@ -218,10 +223,13 @@ impl<'a> TransitionApplier<'a> {
             &self.services.starlark_semantics,
         ) {
             Ok(options) => options,
-            Err(e) => {
+            Err(ComputeTransitionError::Exception(e)) => {
                 self.sink.accept_transition_error(e);
                 return Ok(self.run_after());
             }
+            // Java: the InterruptedException of computeIfAbsent leaves the step.
+            // Java: com/google/devtools/build/lib/analysis/producers/TransitionApplier.java:125 TransitionApplier.applyStarlarkTransition
+            Err(ComputeTransitionError::Interrupted) => return Err(Interrupted),
         };
         Ok(Some(self.build_configuration_key_map_producer(
             transitioned_options,

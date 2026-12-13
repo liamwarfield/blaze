@@ -151,5 +151,5 @@ fn empty_groups_not_allowed() {
 // Java: EnvironmentGroupTest.reduceForSerialization_hasConsistentValues
 //   assertThat(group).hasSamePropertiesAs(group.reduceForSerialization());
 #[test]
-#[ignore = "needs EnvironmentGroup.reduceForSerialization (EnvironmentGroup.java:329, the EnvironmentGroupData TargetData; not ported) and the TargetData properties TargetDataSubject.hasSamePropertiesAs compares"]
+#[ignore = "not applicable (root, 2026-12-04, serialization): needs EnvironmentGroup.reduceForSerialization (EnvironmentGroup.java:329, the EnvironmentGroupData TargetData; not ported) and the TargetData properties TargetDataSubject.hasSamePropertiesAs compares"]
 fn reduce_for_serialization_has_consistent_values() {}

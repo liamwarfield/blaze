@@ -399,7 +399,7 @@ fn java_no_effect(e: &ExprCompiled, bc: &BcWriter) -> bool { // BLAZE PATCH 0082
         // A local not known to be assigned fails when read ("local variable 'y' is referenced
         // before assignment"; review re-check 54, O89-2).
         ExprCompiled::Local(l) => bc.try_definitely_assigned(*l).is_some(), // BLAZE PATCH 0089
-        ExprCompiled::Steps(_, e) => java_no_effect(&e.node, bc), // BLAZE PATCH 0082
+        ExprCompiled::Steps(_, _, e) => java_no_effect(&e.node, bc), // BLAZE PATCH 0082
         _ => false, // BLAZE PATCH 0082
     } // BLAZE PATCH 0082
 } // BLAZE PATCH 0082

@@ -1,14 +1,16 @@
 //! Port of `skyframe/PackageProgressReceiver.java`: counts the packages whose loading completed,
 //! for the UI's `(N packages loaded, ...)`.
 //!
-//! PORT: Java's receiver is a field of the server's `SkyframeExecutor`, handed to
-//! `PackageFunction` and the UI. Blaze's executor lives for one command, and a command can
-//! create more than one, so the receiver is a process-wide value ([`PACKAGE_PROGRESS`]). Java
-//! resets it in `SkyframeExecutor.preparePackageLoading`, which `CommandEnvironment
-//! .syncPackageLoading` runs once per command, before `BlazeOptionHandler.parseStarlarkOptions`
-//! (`BlazeCommandDispatcher.java:651` and `:768`); Blaze's runtime calls [`PackageProgressReceiver::reset`]
-//! at the same point of every command that syncs package loading (blaze_runtime
-//! `commands::query::prepare_package_loading`).
+//! PORT: Java's receiver is owned by the one `SkyframeExecutor` of the workspace (it lives as long
+//! as the server), handed to `PackageFunction` and the UI, and reset once per command in
+//! `SkyframeExecutor.preparePackageLoading`, before `BlazeOptionHandler.parseStarlarkOptions`
+//! (`BlazeCommandDispatcher.java:651` and `:768`). Blaze's executor lives for one command and a
+//! command makes more than one evaluator, so Blaze's receiver is owned by the process
+//! ([`PACKAGE_PROGRESS`]) and handed to every evaluator of the command through
+//! `LoadingFunctionsConfig.package_progress` (a clone of it by default); Blaze's runtime calls
+//! [`PackageProgressReceiver::reset`] at the same point of every command that syncs package loading
+//! (blaze_runtime `commands::query::prepare_package_loading`). A test harness hands its own
+//! receiver to its evaluators, as Java's test executors own theirs.
 //!
 //! PORT: Java loads every package of a command once, in the server's single graph, so its count
 //! of completed loads is a count of distinct packages. Blaze loads the build settings of the
@@ -17,6 +19,7 @@
 //! package identifier once until the next [`PackageProgressReceiver::reset`].
 
 use std::collections::HashSet;
+use std::sync::{Arc, LazyLock};
 
 use blaze_cmdline::PackageIdentifier;
 use indexmap::IndexSet;
@@ -36,8 +39,10 @@ struct State {
     completed_set: Option<HashSet<PackageIdentifier>>,
 }
 
-/// The process's receiver.
-pub static PACKAGE_PROGRESS: PackageProgressReceiver = PackageProgressReceiver::new();
+/// The process's receiver (see the module comment): read as `&'static` by the UI side, cloned
+/// into each evaluator's `LoadingFunctionsConfig`.
+pub static PACKAGE_PROGRESS: LazyLock<Arc<PackageProgressReceiver>> =
+    LazyLock::new(|| Arc::new(PackageProgressReceiver::new()));
 
 impl PackageProgressReceiver {
     pub const fn new() -> PackageProgressReceiver {

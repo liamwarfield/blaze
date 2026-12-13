@@ -6,9 +6,9 @@ use std::cell::{Cell, RefCell};
 
 use blaze_bzlmod_model::{
     BazelModuleResolutionFunction, BazelModuleResolutionValue, Checksum, DiscoverAndSelectResult,
-    ExternalDepsCode, ExternalDepsException, ModuleFileLoader, ModuleKey, NonRootModuleFileValue,
-    RepoSpec, RootModuleFileValue, YankedVersionsLookup, YankedVersionsUtil, YankedVersionsValue,
-    resolution::BZLMOD_ALLOWED_YANKED_VERSIONS_ENV,
+    Discovery, DiscoveryResult, ExternalDepsCode, ExternalDepsException, ModuleFileLoader,
+    ModuleKey, NonRootModuleFileValue, RepoSpec, RootModuleFileValue, YankedVersionsLookup,
+    YankedVersionsUtil, YankedVersionsValue, resolution::BZLMOD_ALLOWED_YANKED_VERSIONS_ENV,
 };
 use blaze_events::StoredEventHandler;
 use blaze_skyframe::{ComputeError, Environment, Interrupted, SkyKey, Transience};
@@ -226,6 +226,40 @@ pub fn compute(
         registry_file_hashes,
         selected_yanked_versions: discover_and_select_result.selected_yanked_versions,
     }))
+}
+
+/// `Discovery.run(env, root)`: discovery with Skyframe lookups. `Ok(Ok(None))` when a
+/// MODULE_FILE value is missing (Java returns null on `env.valuesMissing()`); a dependency's
+/// `ExternalDepsException` is thrown even when other values of the round are missing, as in
+/// [`discover_and_select`]. (Java's `DiscoveryTest` evaluates it through a test SkyFunction.)
+// Java: com/google/devtools/build/lib/bazel/bzlmod/Discovery.java:54 Discovery.run
+pub fn run_discovery(
+    env: &mut Environment<'_>,
+    root: &RootModuleFileValue,
+) -> Result<Result<Option<DiscoveryResult>, ExternalDepsException>, Interrupted> {
+    let (result, failure) = {
+        let lookups = SkyframeLookups {
+            env: RefCell::new(&mut *env),
+            failure: Cell::new(None),
+        };
+        let result = Discovery::run(&lookups, root);
+        (result, lookups.failure.get())
+    };
+    if failure == Some(LookupFailure::Interrupted) {
+        return Err(Interrupted);
+    }
+    Ok(match result {
+        Err(e)
+            if failure == Some(LookupFailure::ValuesMissing)
+                && e.get_code() == ExternalDepsCode::ExternalDepsUnknown
+                && e.get_message() == VALUES_MISSING =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(e),
+        Ok(_) if failure == Some(LookupFailure::ValuesMissing) => Ok(None),
+        Ok(r) => Ok(Some(r)),
+    })
 }
 
 /// Runs discovery, selection and the checks of `discoverAndSelect` (in the model) with Skyframe

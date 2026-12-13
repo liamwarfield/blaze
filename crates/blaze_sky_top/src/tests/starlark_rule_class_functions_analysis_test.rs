@@ -13,9 +13,7 @@ use blaze_events::{EventKind, EventKindSet};
 use blaze_packages::rule_class::ProviderKey;
 use blaze_packages::rule_class::rule_class::RuleClassType;
 
-use crate::testing::{
-    BuildViewTestCase, assert_contains_exactly, assert_contains_exactly_in_order,
-};
+use crate::testing::{BuildViewTestCase, assert_contains_exactly};
 
 /// `new StarlarkProvider.Key(keyForBuild(Label.parseCanonical(bzl)), name)`.
 fn provider_key(bzl: &str, name: &str) -> ProviderKey {

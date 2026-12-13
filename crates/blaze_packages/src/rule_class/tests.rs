@@ -588,13 +588,126 @@ fn test_package_metadata_alternate_name() {
     let _ = APPLICABLE_METADATA_ATTR;
 }
 
-#[test]
-#[ignore = "not ported yet: needs only the RuleClass builder (RuleClassTest.createRuleClassA / createRuleClassB); no package or rule instance is involved"]
-fn test_rule_class_basics() {}
+// Java: src/test/java/com/google/devtools/build/lib/packages/RuleClassTest.java:100 RuleClassTest.createRuleClassA
+fn create_rule_class_a() -> RuleClass {
+    crate::rule_class::rule_class::new_rule_class_for_test(
+        "ruleA",
+        false,
+        false,
+        false,
+        false,
+        false,
+        crate::attribute::ImplicitOutputsFunction::None,
+        DUMMY_CONFIGURED_TARGET_FACTORY,
+        true,
+        vec![
+            attr("my-string-attr", Type::String).mandatory().build(),
+            attr("my-label-attr", Type::Label)
+                .mandatory()
+                .legacy_allow_any_file_type()
+                .value(Some(AttrValue::Label(label("//default:label"))))
+                .build(),
+            attr("my-labellist-attr", Type::LabelList)
+                .mandatory()
+                .legacy_allow_any_file_type()
+                .build(),
+            attr("my-integer-attr", Type::Integer)
+                .value(Some(AttrValue::Int(42)))
+                .build(),
+            attr("my-string-attr2", Type::String)
+                .mandatory()
+                .value(None)
+                .build(),
+            attr("my-stringlist-attr", Type::StringList).build(),
+            attr("my-sorted-stringlist-attr", Type::StringList)
+                .order_independent()
+                .build(),
+        ],
+    )
+}
 
+// Java: src/test/java/com/google/devtools/build/lib/packages/RuleClassTest.java:128 RuleClassTest.createRuleClassB
+fn create_rule_class_b(rule_class_a: &RuleClass) -> RuleClass {
+    // emulates attribute inheritance
+    let mut attributes: Vec<crate::attribute::Attribute> = rule_class_a
+        .get_attribute_provider()
+        .get_attributes()
+        .to_vec();
+    attributes.push(
+        attr("another-string-attr", Type::String)
+            .mandatory()
+            .build(),
+    );
+    crate::rule_class::rule_class::new_rule_class_for_test(
+        "ruleB",
+        false,
+        false,
+        false,
+        false,
+        false,
+        crate::attribute::ImplicitOutputsFunction::None,
+        DUMMY_CONFIGURED_TARGET_FACTORY,
+        true,
+        attributes,
+    )
+}
+
+const RULE_CLASS_A_ATTRIBUTES: [&str; 8] = [
+    "name",
+    "my-string-attr",
+    "my-label-attr",
+    "my-labellist-attr",
+    "my-integer-attr",
+    "my-string-attr2",
+    "my-stringlist-attr",
+    "my-sorted-stringlist-attr",
+];
+
+// Java: src/test/java/com/google/devtools/build/lib/packages/RuleClassTest.java:164 RuleClassTest.testRuleClassBasics
 #[test]
-#[ignore = "not ported yet: needs only the RuleClass builder (RuleClassTest.createRuleClassA / createRuleClassB); no package or rule instance is involved"]
-fn test_rule_class_inheritance() {}
+fn test_rule_class_basics() {
+    let rule_class_a = create_rule_class_a();
+
+    assert_eq!(rule_class_a.get_name(), "ruleA");
+    let p = rule_class_a.get_attribute_provider();
+    assert_eq!(p.get_attribute_count(), 8);
+    for (i, name) in RULE_CLASS_A_ATTRIBUTES.iter().enumerate() {
+        assert_eq!(p.get_attribute_index(name), Some(i), "{name}");
+        assert_eq!(p.get_attribute_by_name(name), p.get_attribute(i), "{name}");
+    }
+
+    // default based on type
+    let default = |i: usize| p.get_attribute(i).get_default_value(None);
+    assert_eq!(default(0), Some(AttrValue::String(String::new())));
+    assert_eq!(default(1), Some(AttrValue::String(String::new())));
+    assert_eq!(default(2), Some(AttrValue::Label(label("//default:label"))));
+    assert_eq!(default(3), Some(AttrValue::LabelList(Vec::new())));
+    assert_eq!(default(4), Some(AttrValue::Int(42)));
+    // default explicitly specified
+    assert_eq!(default(5), None);
+    assert_eq!(default(6), Some(AttrValue::StringList(Vec::new())));
+    assert_eq!(default(7), Some(AttrValue::StringList(Vec::new())));
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/packages/RuleClassTest.java:219 RuleClassTest.testRuleClassInheritance
+#[test]
+fn test_rule_class_inheritance() {
+    let rule_class_a = create_rule_class_a();
+    let rule_class_b = create_rule_class_b(&rule_class_a);
+
+    assert_eq!(rule_class_b.get_name(), "ruleB");
+    let p = rule_class_b.get_attribute_provider();
+    assert_eq!(p.get_attribute_count(), 9);
+    let names: Vec<&str> = RULE_CLASS_A_ATTRIBUTES
+        .iter()
+        .copied()
+        .chain(["another-string-attr"])
+        .collect();
+    for (i, name) in names.iter().enumerate() {
+        assert_eq!(p.get_attribute_index(name), Some(i), "{name}");
+        assert_eq!(p.get_attribute_by_name(name), p.get_attribute(i), "{name}");
+    }
+}
 
 #[test]
 #[ignore = "not ported yet: instantiates a RuleClass built in the test with RuleClass.createRule on a Package.Builder (RuleClassTest.createRule over packageFactory.newPackageBuilder); no BUILD file is loaded, so blaze_sky_loading's PACKAGE harness does not apply, and this module has no Package.Builder fixture (tests/package_builder_test.rs builds one with Package::new_package_builder)"]

@@ -198,13 +198,21 @@ impl TestSetup {
             output_base: scratch.dir("output_base"),
             install_base: scratch.dir("install_base"),
         };
-        let config = LoadingFunctionsConfig::for_bazel(
+        let mut config = LoadingFunctionsConfig::for_bazel(
             directories,
             Arc::new(repos),
             Arc::new(LoadingFunctionsConfig::default_native_registry()),
             minimal_starlark_environment(),
-            None,
+            // PORT: Java's PackageLoadingTestCase uses its TestRuleClassProvider; Bazel's until
+            // the test rule class provider (H-TESTRULES) exists.
+            Arc::new(
+                blaze_packages::native_rules::rule_class_provider::RuleClassProvider::create_bazel(
+                ),
+            ),
         );
+        // Java: each test executor owns its PackageProgressReceiver.
+        config.package_progress =
+            Arc::new(crate::package_progress_receiver::PackageProgressReceiver::new());
         TestSetup {
             scratch,
             config,
@@ -216,13 +224,21 @@ impl TestSetup {
     /// Like [`TestSetup::new`] with Bazel's rule class provider and Starlark environment (for
     /// PACKAGE), and builtins injection disabled (`--experimental_builtins_bzl_path=`).
     pub fn with_bazel_rules(repos: FakeRepos) -> TestSetup {
-        let scratch = Scratch::new();
+        TestSetup::with_bazel_rules_on(repos, Scratch::new())
+    }
+
+    /// Like [`TestSetup::with_bazel_rules`] on the given scratch directory (and its file
+    /// system).
+    pub fn with_bazel_rules_on(repos: FakeRepos, scratch: Scratch) -> TestSetup {
         let directories = LoadingDirectories {
             workspace: scratch.dir("workspace"),
             output_base: scratch.dir("output_base"),
             install_base: scratch.dir("install_base"),
         };
-        let config = LoadingFunctionsConfig::for_bazel_default(directories, Arc::new(repos));
+        let mut config = LoadingFunctionsConfig::for_bazel_default(directories, Arc::new(repos));
+        // Java: each test executor owns its PackageProgressReceiver.
+        config.package_progress =
+            Arc::new(crate::package_progress_receiver::PackageProgressReceiver::new());
         let mut semantics = StarlarkSemantics::from_flags(&BTreeMap::new()).unwrap();
         semantics.experimental_builtins_bzl_path = String::new();
         TestSetup {

@@ -906,15 +906,15 @@ fn test_local_actions_counted() {
 
 // Java: src/test/java/com/google/devtools/build/lib/profiler/ProfilerTest.java:1212 ProfilerTest.testVirtualThread
 #[test]
-#[ignore = "needs virtual threads (Rust has none; Profiler.borrowLane is always null)"]
+#[ignore = "not applicable (root, 2026-12-04, jvm): needs virtual threads (Rust has none; Profiler.borrowLane is always null)"]
 fn test_virtual_thread() {}
 
 // Java: src/test/java/com/google/devtools/build/lib/profiler/ProfilerTest.java:1286 ProfilerTest.testVirtualThreadTaskStartedAfterStop
 #[test]
-#[ignore = "needs virtual threads (Rust has none; Profiler.borrowLane is always null)"]
+#[ignore = "not applicable (root, 2026-12-04, jvm): needs virtual threads (Rust has none; Profiler.borrowLane is always null)"]
 fn test_virtual_thread_task_started_after_stop() {}
 
 // Java: src/test/java/com/google/devtools/build/lib/profiler/ProfilerTest.java:1313 ProfilerTest.testVirtualThreadTaskEndedAfterStop
 #[test]
-#[ignore = "needs virtual threads (Rust has none; Profiler.borrowLane is always null)"]
+#[ignore = "not applicable (root, 2026-12-04, jvm): needs virtual threads (Rust has none; Profiler.borrowLane is always null)"]
 fn test_virtual_thread_task_ended_after_stop() {}

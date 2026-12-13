@@ -232,11 +232,12 @@ fn to_artifact_mapping(tree: &dyn RunfilesTree) -> BTreeMap<PathFragment, Option
         .map(|(path, input)| {
             let artifact = input.map(|input| match as_blaze_artifact(&input) {
                 Some(artifact) => artifact.clone(),
-                None => blaze_util::unported!(
-                    "RunfilesTreeUpdater.updateRunfilesTree",
-                    "runfiles entry {} is not a blaze_actions Artifact",
-                    path
-                ),
+                // Invariant: Java's mapping is typed `SortedMap<PathFragment, Artifact>`
+                // (com/google/devtools/build/lib/actions/RunfilesTree.java:33 RunfilesTree.getMapping),
+                // and every Artifact of a build is a `blaze_actions` one.
+                None => {
+                    panic!("ClassCastException: runfiles entry {path} ({input}) is not an Artifact")
+                }
             });
             (path, artifact)
         })

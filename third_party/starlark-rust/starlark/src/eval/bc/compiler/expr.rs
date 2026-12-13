@@ -186,7 +186,7 @@ impl ExprCompiled {
             }
             ExprCompiled::Call(c) => c.mark_definitely_assigned_after(bc),
             ExprCompiled::Def(d) => d.mark_definitely_assigned_after(bc),
-            ExprCompiled::Steps(_, e) => e.mark_definitely_assigned_after(bc), // BLAZE PATCH 0074
+            ExprCompiled::Steps(_, _, e) => e.mark_definitely_assigned_after(bc), // BLAZE PATCH 0074
         }
     }
 }
@@ -459,8 +459,8 @@ impl IrSpanned<ExprCompiled> {
             }
             ExprCompiled::Call(call) => call.write_bc(target, bc),
             ExprCompiled::Def(def) => def.write_bc(span, target, bc),
-            ExprCompiled::Steps(n, e) => { // BLAZE PATCH 0074
-                bc.write_instr::<crate::eval::bc::instr_impl::InstrSteps>(span, *n); // BLAZE PATCH 0074
+            ExprCompiled::Steps(n, h, e) => { // BLAZE PATCH 0074
+                bc.write_instr::<crate::eval::bc::instr_impl::InstrSteps>(span, (*n, *h)); // BLAZE PATCH 0074
                 e.write_bc(target, bc); // BLAZE PATCH 0074
             } // BLAZE PATCH 0074
         }

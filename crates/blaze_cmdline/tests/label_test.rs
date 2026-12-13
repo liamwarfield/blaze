@@ -526,7 +526,7 @@ fn starlark_str_ambiguous_and_canonical_label_literal() {
 }
 
 #[test]
-#[ignore = "needs serialization infrastructure (SerializationTester)"]
+#[ignore = "not applicable (root, 2026-12-04, serialization): needs serialization infrastructure (SerializationTester)"]
 fn test_codec() {}
 
 #[test]

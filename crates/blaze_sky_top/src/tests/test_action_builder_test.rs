@@ -1008,7 +1008,7 @@ fn test_target_test_exec_group() {
 
 // Java: src/test/java/com/google/devtools/build/lib/analysis/test/TestActionBuilderTest.java:972 TestActionBuilderTest.testTargetTestExecGroupInheritance
 #[test]
-#[ignore = "Java @Ignore: https://github.com/bazelbuild/bazel/issues/17466"]
+#[ignore = "not applicable (root, 2026-12-04, java-ignored): Java @Ignore: https://github.com/bazelbuild/bazel/issues/17466"]
 fn test_target_test_exec_group_inheritance() {
     let mut t = set_up();
     t.use_configuration(&[

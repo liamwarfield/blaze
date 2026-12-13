@@ -228,11 +228,7 @@ mod tests {
         assert_eq!(metadata.get_digest(), Some(expected.as_slice()));
     }
 
-    #[test]
-    #[ignore = "needs a FileSystem whose getDigest is overridden (digest without reading the file)"]
-    fn test_unreadable_file_when_file_system_supports_digest() {
-        unimplemented!(
-            "not ported: SingleBuildFileCacheTest.testUnreadableFileWhenFileSystemSupportsDigest"
-        )
-    }
+    // Java: SingleBuildFileCacheTest.testUnreadableFileWhenFileSystemSupportsDigest runs in
+    // tests/single_build_file_cache_test.rs (it needs a file system whose getDigest is
+    // overridden, tests/hook_fs).
 }

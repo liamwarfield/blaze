@@ -2,8 +2,9 @@
 //! `FragmentFactory` and `InvalidConfigurationException`.
 
 use std::any::Any;
+use std::collections::HashMap;
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use blaze_events::EventHandler;
 use blaze_options::OptionsClass;
@@ -345,11 +346,28 @@ impl FragmentRegistry {
 
 // Java: com/google/devtools/build/lib/analysis/config/FragmentFactory.java:28 FragmentFactory
 /// Creates fragments from `BuildOptions`.
-///
-/// PORT: Java caches fragments by (trimmed options, class) with weak values; Blaze builds each
-/// configuration once per command, so the cache is skipped (incremental).
 #[derive(Default)]
-pub struct FragmentFactory;
+pub struct FragmentFactory {
+    // Java: com/google/devtools/build/lib/analysis/config/FragmentFactory.java:67 FragmentFactory.fragmentCache
+    /// Caffeine `weakValues()`: an entry answers while some holder (a configuration) keeps its
+    /// fragment.
+    ///
+    /// PORT: Java drops a collected entry when the garbage collector runs, Blaze when the last
+    /// `Arc` is dropped (a dead entry is replaced on the next miss and pruned as the map grows).
+    /// The difference is seen by no observer but memory: the identity of a fragment made again
+    /// after every holder is gone is left to the collector in Java. A strong map would differ:
+    /// it would keep returning a fragment no configuration holds. `makeFragment` runs under the
+    /// lock, as Caffeine computes a key once (`LoadingCache.get`); a failed load is not kept.
+    fragment_cache: parking_lot::Mutex<HashMap<FragmentKey, Weak<dyn Fragment>>>,
+}
+
+// Java: com/google/devtools/build/lib/analysis/config/FragmentFactory.java:92 FragmentFactory.FragmentKey
+/// A fragment key. `build_options` should be already-trimmed to maximize cache efficacy.
+#[derive(PartialEq, Eq, Hash)]
+struct FragmentKey {
+    build_options: BuildOptions,
+    fragment_class: FragmentClass,
+}
 
 impl FragmentFactory {
     // Java: com/google/devtools/build/lib/analysis/config/FragmentFactory.java:37 FragmentFactory.createFragment
@@ -362,7 +380,29 @@ impl FragmentFactory {
         fragment_class: FragmentClass,
     ) -> Result<Option<Arc<dyn Fragment>>, InvalidConfigurationException> {
         let trimmed_options = Self::trim_to_required_options(build_options, fragment_class);
-        Self::make_fragment(&trimmed_options, fragment_class)
+        let fragment_key = FragmentKey {
+            build_options: trimmed_options,
+            fragment_class,
+        };
+        let mut fragment_cache = self.fragment_cache.lock();
+        if let Some(fragment) = fragment_cache.get(&fragment_key).and_then(Weak::upgrade) {
+            return Ok(Some(fragment));
+        }
+        match Self::make_fragment(&fragment_key.build_options, fragment_class)? {
+            Some(fragment) => {
+                // Caffeine's maintenance of collected entries.
+                if fragment_cache.len() >= 64 && fragment_cache.len().is_power_of_two() {
+                    fragment_cache.retain(|_, fragment| fragment.strong_count() > 0);
+                }
+                fragment_cache.insert(fragment_key, Arc::downgrade(&fragment));
+                Ok(Some(fragment))
+            }
+            // NULL_MARKER: "this entry will stay in cache forever unless we delete it ourselves".
+            None => {
+                fragment_cache.remove(&fragment_key);
+                Ok(None)
+            }
+        }
     }
 
     // Java: com/google/devtools/build/lib/analysis/config/FragmentFactory.java:70 FragmentFactory.trimToRequiredOptions

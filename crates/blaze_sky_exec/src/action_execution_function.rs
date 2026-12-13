@@ -343,8 +343,15 @@ pub fn package_root_exception_for_build_file_not_found(
     } else {
         include_scanning::Code::UndifferentiatedPackageLoadFailure
     };
-    // PORT: skipped, bug reports (BugReport.sendBugReport when the code is
-    // PACKAGE_LOADING_UNKNOWN).
+    if package_loading_code == 0 {
+        // PACKAGE_LOADING_UNKNOWN. `sendBugReport(new IllegalStateException(message, e))`: the
+        // report is the exception's `toString()`, which does not show the cause.
+        blaze_util::bug_report::send_bug_report(&format!(
+            "Exception for {} had no PackageLoading.Code: {}",
+            exec_path.get_path_string(),
+            blaze_protos::text_format::message_to_string(&failure_detail)
+        ));
+    }
     PackageRootException::new(
         exec_path,
         IncludeScanning {
@@ -1862,6 +1869,9 @@ mod timestamp_builder_tests {
         }
     }
 
+    /// The analysis side of these unit tests (not from a JUnit class): `get_action_lookup_value`
+    /// stands for the one analyzed target that owns the actions; only `ACTION_EXECUTION` keys
+    /// are evaluated, so every other method is `unreachable!`.
     struct Seam(Arc<Target>);
 
     impl AnalysisSeam for Seam {

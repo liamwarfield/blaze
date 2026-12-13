@@ -415,7 +415,7 @@ impl BlazeRuntime {
     /// `ProcessHandle.current().children().forEach(ProcessHandle::destroyForcibly)`, then
     /// `System.exit(exitCode)`, which runs the shutdown hooks.
     // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:937 BlazeRuntime.exit
-    fn exit(exit_code: i32) -> ! {
+    pub fn exit(exit_code: i32) -> ! {
         // b/177077523: Best effort to kill all child processes. If there is any child process
         // running, System.exit will block forever.
         for child in child_processes() {

@@ -748,10 +748,10 @@ mod spawn_action_test {
                 .push((os.get_canonical_name().to_string(), inputs_size));
             if self.fail {
                 return Err(
-                    blaze_actions::analysis::actions::spawn_action::ResourceSetBuildError {
-                        message: "Could not build resources for Fake. Illegal resource keys: (gpu)"
+                    blaze_actions::analysis::actions::spawn_action::ResourceSetBuildError::user(
+                        "Could not build resources for Fake. Illegal resource keys: (gpu)"
                             .to_string(),
-                    },
+                    ),
                 );
             }
             Ok(

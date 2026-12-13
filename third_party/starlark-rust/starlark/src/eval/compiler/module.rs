@@ -168,7 +168,7 @@ impl<'v> Compiler<'v, '_, '_, '_> {
             stmt.extend(crate::eval::compiler::stmt::StmtsCompiled::one( // BLAZE PATCH 0074
                 crate::eval::compiler::span::IrSpanned { // BLAZE PATCH 0074
                     span, // BLAZE PATCH 0074
-                    node: crate::eval::compiler::stmt::StmtCompiled::Steps(1), // BLAZE PATCH 0074
+                    node: crate::eval::compiler::stmt::StmtCompiled::Steps(1, None), // BLAZE PATCH 0074
                 }, // BLAZE PATCH 0074
             )); // BLAZE PATCH 0074
         } // BLAZE PATCH 0074

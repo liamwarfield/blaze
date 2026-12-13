@@ -248,6 +248,11 @@ impl ActionLookupValue for BasicActionLookupValue {
     }
 }
 
+/// The analysis side of `ActionTemplateExpansionFunctionTest`: `get_action_lookup_value` is the
+/// value the test injects for `CTKEY` (`differencer.inject(CTKEY, ...)`,
+/// src/test/java/com/google/devtools/build/lib/skyframe/ActionTemplateExpansionFunctionTest.java:385);
+/// the test's SkyFunction map (:91-96) has only `ARTIFACT` (`DummyArtifactFunction`) and
+/// `ACTION_TEMPLATE_EXPANSION`. Each `unreachable!` below stands for Java's evaluator failing on a key that has no function in that map; no test here reaches one.
 struct InjectedSeam(Arc<BasicActionLookupValue>);
 
 impl AnalysisSeam for InjectedSeam {

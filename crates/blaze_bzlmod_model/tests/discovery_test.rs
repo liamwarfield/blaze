@@ -337,13 +337,9 @@ fn test_simple_diamond() {
     );
 }
 
-#[test]
-#[ignore = "needs ModuleFileFunction (Starlark): dev_dependency handling happens while evaluating MODULE.bazel"]
-fn test_dev_dependency() {}
+// Java: DiscoveryTest.testDevDependency runs in blaze_bzlmod/tests/discovery_test.rs
 
-#[test]
-#[ignore = "needs ModuleFileFunction (Starlark): --ignore_dev_dependency is applied while evaluating MODULE.bazel"]
-fn test_ignore_dev_dependency() {}
+// Java: DiscoveryTest.testIgnoreDevDependency runs in blaze_bzlmod/tests/discovery_test.rs
 
 #[test]
 fn test_nodep_unfulfilled() {
@@ -904,11 +900,11 @@ fn test_registry_override() {
 }
 
 #[test]
-#[ignore = "@Ignore in Java (b/389163906); also needs ModuleFileFunction (Starlark) and a local_path_override fetch"]
+#[ignore = "not applicable (root, 2026-12-04, java-ignored): @Ignore in Java (b/389163906); also needs ModuleFileFunction (Starlark) and a local_path_override fetch"]
 fn test_local_path_override() {}
 
 #[test]
-#[ignore = "@Ignore in Java (b/389163906); also needs ModuleFileFunction (Starlark) for builtin modules"]
+#[ignore = "not applicable (root, 2026-12-04, java-ignored): @Ignore in Java (b/389163906); also needs ModuleFileFunction (Starlark) for builtin modules"]
 fn test_builtin_modules_for_root() {}
 
 /// Not a Java test: the dependency chain added by `maybeReportDependencyChain` when a module is

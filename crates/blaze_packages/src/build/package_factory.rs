@@ -8,7 +8,6 @@
 
 use std::sync::Arc;
 
-use blaze_cmdline::Label;
 use blaze_cmdline::PackageIdentifier;
 use blaze_cmdline::RepositoryMapping;
 use blaze_events::EventHandler;
@@ -368,8 +367,8 @@ impl PackageFactory {
 
     /// Executes a compiled BUILD file into the package builder held as the payload of `ctx`
     /// (Java `executeBuildFile`). Evaluation errors are recorded on the builder (an error event
-    /// and "contains errors"), as in Java. `transitive_loads` and `transitive_bzl_digest` are
-    /// what Java's `setLoads(loadedModules)` derives from the loaded modules.
+    /// and "contains errors"), as in Java. `direct_loads` are the contexts of the loaded modules
+    /// (Java `loadedModules.values()`, given to `pkgBuilder.setLoads`).
     // Java: com/google/devtools/build/lib/packages/PackageFactory.java:472 PackageFactory.executeBuildFile
     pub fn execute_build_file(
         &self,
@@ -377,8 +376,7 @@ impl PackageFactory {
         build_file_program: CompiledFile,
         globals: &Globals,
         loaded_modules: &LoadMap,
-        transitive_loads: Vec<Label>,
-        transitive_bzl_digest: Vec<u8>,
+        direct_loads: Vec<Arc<crate::bzl_context::BazelModuleContext>>,
         opts: &EvalOptions,
     ) -> Result<(), BuildFileInterrupted> {
         let globber = with_builder(ctx, |b| b.get_globber().cloned());
@@ -420,8 +418,7 @@ impl PackageFactory {
                 build_file_program,
                 globals,
                 loaded_modules,
-                transitive_loads,
-                transitive_bzl_digest,
+                direct_loads,
                 opts,
             ),
         };
@@ -448,13 +445,11 @@ impl PackageFactory {
         build_file_program: CompiledFile,
         globals: &Globals,
         loaded_modules: &LoadMap,
-        transitive_loads: Vec<Label>,
-        transitive_bzl_digest: Vec<u8>,
+        direct_loads: Vec<Arc<crate::bzl_context::BazelModuleContext>>,
         opts: &EvalOptions,
     ) -> Result<(), BuildFileInterrupted> {
-        with_builder(ctx, |b| {
-            b.set_loads(transitive_loads, transitive_bzl_digest)
-        });
+        // pkgBuilder.setLoads(loadedModules.values())
+        with_builder(ctx, |b| b.set_loads_from_modules(direct_loads));
         // PORT: the module, thread, loader and print handler are set up by
         // `blaze_starlark::eval::exec_module` from `ctx` (its events must replay into the
         // builder's local event handler; agent D supplies them). The rule definition

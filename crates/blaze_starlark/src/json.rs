@@ -29,8 +29,13 @@ use starlark::values::starlark_value;
 use crate::printer::quote;
 use crate::structs::StructureMarker;
 
-/// Nesting limit standing in for Java's StackOverflowError ("nesting depth limit exceeded").
-pub const MAX_DEPTH: usize = 1000;
+/// The stack `json.encode` and `json.decode` may use below their entry: Java's whole thread
+/// stack. Java recurses without a depth limit and turns the thread's StackOverflowError into
+/// "nesting depth limit exceeded"; the oracle's limit is its thread's stack (it encodes and
+/// decodes 1000, 1100 and 1125 levels and fails at 1101, 1150, 1200 and above: JIT-compiled
+/// frames are smaller, so there is no fixed depth; sweep-2 crash-probe.sh). See
+/// [`blaze_util::java_stack`].
+const JSON_STACK_BUDGET_BYTES: usize = blaze_util::java_stack::JAVA_THREAD_STACK_BYTES;
 
 fn err(msg: String) -> starlark::Error {
     starlark::Error::new_other(anyhow::anyhow!("{msg}"))
@@ -44,10 +49,11 @@ const HEX: &[u8; 16] = b"0123456789abcdef";
 struct Encoder<'v> {
     out: String,
     heap: Heap<'v>,
-    depth: usize,
+    /// The stack at `encode`'s entry (see [`JSON_STACK_BUDGET_BYTES`]).
+    stack: blaze_util::java_stack::JavaStack,
 }
 
-/// Raised internally when [`MAX_DEPTH`] is exceeded; never wrapped with context.
+/// Java's StackOverflowError in the encoder or decoder; never wrapped with context.
 struct TooDeep;
 
 enum EncErr {
@@ -64,13 +70,11 @@ impl From<TooDeep> for EncErr {
 impl<'v> Encoder<'v> {
     // Java: Json.java:142 Encoder.encode
     fn encode(&mut self, x: Value<'v>) -> Result<(), EncErr> {
-        if self.depth >= MAX_DEPTH {
+        // catch (StackOverflowError unused) in Json.encode
+        if self.stack.overflows() {
             return Err(TooDeep.into());
         }
-        self.depth += 1;
-        let r = self.encode_inner(x);
-        self.depth -= 1;
-        r
+        self.encode_inner(x)
     }
 
     fn encode_inner(&mut self, x: Value<'v>) -> Result<(), EncErr> {
@@ -275,7 +279,7 @@ pub fn json_encode<'v>(x: Value<'v>, heap: Heap<'v>) -> starlark::Result<String>
     let mut enc = Encoder {
         out: String::new(),
         heap,
-        depth: 0,
+        stack: blaze_util::java_stack::JavaStack::enter(JSON_STACK_BUDGET_BYTES),
     };
     match enc.encode(x) {
         Ok(()) => Ok(enc.out),
@@ -291,7 +295,8 @@ struct Decoder<'v> {
     s: Vec<char>,
     i: usize,
     heap: Heap<'v>,
-    depth: usize,
+    /// The stack at `decode`'s entry (see [`JSON_STACK_BUDGET_BYTES`]).
+    stack: blaze_util::java_stack::JavaStack,
     /// Java `Decoder.utf8ByteStrings`.
     utf8_byte_strings: bool,
 }
@@ -326,13 +331,11 @@ impl<'v> Decoder<'v> {
 
     // Java: Json.java:398 Decoder.parse
     fn parse(&mut self) -> Result<Value<'v>, DecErr> {
-        if self.depth >= MAX_DEPTH {
+        // catch (StackOverflowError unused) in Decoder.decode
+        if self.stack.overflows() {
             return Err(DecErr::TooDeep);
         }
-        self.depth += 1;
-        let r = self.parse_inner();
-        self.depth -= 1;
-        r
+        self.parse_inner()
     }
 
     fn starts_with(&self, lit: &str) -> bool {
@@ -609,7 +612,7 @@ pub fn json_decode<'v>(
         s: x.chars().collect(),
         i: 0,
         heap,
-        depth: 0,
+        stack: blaze_util::java_stack::JavaStack::enter(JSON_STACK_BUDGET_BYTES),
         utf8_byte_strings,
     }
     .decode()

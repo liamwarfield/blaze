@@ -326,7 +326,7 @@ impl MacroClass {
                 /* fail_on_unknown_attributes= */ true,
                 /* is_starlark= */ true,
             )
-            .map_err(|e| EvalException::new(e.0))?;
+            .map_err(|e| EvalException::new(e.to_string()))?;
         Ok(macro_instance)
     }
 

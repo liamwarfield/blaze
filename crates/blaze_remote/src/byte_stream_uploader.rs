@@ -16,7 +16,7 @@ use crate::authandtls::call_credentials_provider::CallCredentialsProvider;
 use crate::chunker::Chunker;
 use crate::common::RemoteActionExecutionContext;
 use crate::common::errors;
-use crate::grpc::{CallOptions, ReferenceCountedChannel, methods};
+use crate::grpc::{CallOptions, ClientCallCancellation, ReferenceCountedChannel, methods};
 use crate::reapi::bytestream::{
     QueryWriteStatusRequest, QueryWriteStatusResponse, WriteRequest, WriteResponse,
 };
@@ -490,7 +490,13 @@ impl<'w, 'a, 'c> Writer<'w, 'a, 'c> {
         call_options: CallOptions,
     ) -> io::Result<i64> {
         let (request_observer, requests) = mpsc::channel::<WriteRequest>(WRITE_QUEUE_CAPACITY);
-        let mut call = WriteCall::start(channel.clone(), requests, call_options);
+        let cancellation = ClientCallCancellation::new();
+        let mut call = WriteCall::start(
+            channel.clone(),
+            requests,
+            call_options.with_cancellation(cancellation.clone()),
+            cancellation.clone(),
+        );
 
         // while (requestObserver.isReady())
         loop {
@@ -513,8 +519,26 @@ impl<'w, 'a, 'c> Writer<'w, 'a, 'c> {
                 // gRPC catches what the on-ready handler throws and cancels the call with this
                 // status (review 2026-11-19 R10).
                 // Java: io/grpc/internal/ClientCallImpl.java ClientStreamListenerImpl.onReady
-                if !self.seek_chunker()? {
-                    return Err(self.on_error(tonic::Status::cancelled("Failed to call onReady.")));
+                match self.seek_chunker() {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        cancellation.cancel(
+                            Some("Failed to call onReady."),
+                            Some(java_cause("java.lang.NullPointerException")),
+                        );
+                        let result = (&mut call).await;
+                        return self.on_close(result);
+                    }
+                    Err(e) => {
+                        // uploadResult.setException(e) (it wins over the onError that follows);
+                        // requestObserver.cancel("failed to seek chunk", e)
+                        cancellation.cancel(
+                            Some("failed to seek chunk"),
+                            Some(java_cause(&errors::java_to_string(&e))),
+                        );
+                        let _ = (&mut call).await;
+                        return Err(e);
+                    }
                 }
                 // Resource name only needs to be set on the first write for each file.
                 request.resource_name = self.resource_name.to_string();
@@ -523,20 +547,24 @@ impl<'w, 'a, 'c> Writer<'w, 'a, 'c> {
             // asked to resume at the end of the blob; gRPC catches what an on-ready handler
             // throws and cancels the call with this status, which `onError` then reports.
             if !self.chunker.has_next() {
-                return Err(self.on_error(tonic::Status::cancelled("Failed to call onReady.")));
+                cancellation.cancel(
+                    Some("Failed to call onReady."),
+                    Some(java_cause("java.util.NoSuchElementException")),
+                );
+                let result = (&mut call).await;
+                return self.on_close(result);
             }
             let chunk = match self.chunker.next() {
                 Ok(chunk) => chunk,
                 Err(e) => {
                     // requestObserver.cancel("Failed to read next chunk.", e), which comes back
                     // as `onError(CANCELLED)`.
-                    // PORT: the channel cannot cancel a call with a description and a cause
-                    // (`ClientCall.cancel(message, cause)`): the call is dropped, so the
-                    // channel-level listeners (the gRPC log) see the "Cancelled by client" of a
-                    // dropped call instead of this status.
-                    let mut status = tonic::Status::cancelled("Failed to read next chunk.");
-                    status.set_source(Arc::new(e));
-                    return Err(self.on_error(status));
+                    cancellation.cancel(
+                        Some("Failed to read next chunk."),
+                        Some(java_cause(&errors::java_to_string(&e))),
+                    );
+                    let result = (&mut call).await;
+                    return self.on_close(result);
                 }
             };
             let is_last_chunk = !self.chunker.has_next();
@@ -641,15 +669,24 @@ impl<'w, 'a, 'c> Writer<'w, 'a, 'c> {
     }
 }
 
+/// A `Throwable` given by its `toString()`, the cause of a cancel.
+fn java_cause(to_string: &str) -> Arc<dyn std::error::Error + Send + Sync> {
+    Arc::new(blaze_bep::buildeventstream::JavaThrowable::new(
+        to_string.to_string(),
+    ))
+}
+
 /// One `ByteStream.Write` call, running on the remote executor.
 ///
 /// PORT: a gRPC call makes progress on the channel's event loop whatever the thread that feeds
 /// it does (Java reads the chunks on a gRPC executor thread). The call is therefore its own
 /// task, so that a response or an error arrives while [`Writer::write`] reads from the
-/// [`Chunker`]; nothing in it borrows. Dropping this handle aborts the task, which cancels the
-/// call (`ClientCall.cancel`).
+/// [`Chunker`]; nothing in it borrows. Dropping this handle (the upload's future was cancelled)
+/// cancels the call with "cancelled by user" (`uploadResult.isCancelled()` in `beforeStart`);
+/// the task then closes it.
 struct WriteCall {
     handle: tokio::task::JoinHandle<Result<WriteResponse, tonic::Status>>,
+    cancellation: ClientCallCancellation,
 }
 
 impl WriteCall {
@@ -659,8 +696,10 @@ impl WriteCall {
         channel: ReferenceCountedChannel,
         requests: mpsc::Receiver<WriteRequest>,
         call_options: CallOptions,
+        cancellation: ClientCallCancellation,
     ) -> WriteCall {
         WriteCall {
+            cancellation,
             handle: crate::runtime::runtime().spawn(async move {
                 channel
                     .client_streaming::<WriteRequest, WriteResponse, _>(
@@ -694,6 +733,8 @@ impl Future for WriteCall {
 
 impl Drop for WriteCall {
     fn drop(&mut self) {
-        self.handle.abort();
+        // requestObserver.cancel("cancelled by user", null); a call that has closed ignores it.
+        // Java: com/google/devtools/build/lib/remote/ByteStreamUploader.java:375 ByteStreamUploader.Writer.beforeStart
+        self.cancellation.cancel(Some("cancelled by user"), None);
     }
 }

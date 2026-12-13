@@ -318,6 +318,9 @@ impl<'v> StarlarkValue<'v> for FragmentCollection {
     }
 
     fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
+        // Java: `FragmentCollectionApi extends Structure` (FragmentCollectionApi.java:37),
+        // implemented by `FragmentCollection` and `StarlarkSubrule.SubruleFragmentCollection`.
+        demand.provide_value(blaze_starlark::structs::StructureMarker { native_info: false });
         if !self.is_for_subrule {
             demand.provide_value(blaze_starlark::structs::DeeplyImmutable);
         }

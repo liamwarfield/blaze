@@ -1443,3 +1443,46 @@ fn java_split_lines(output: &str) -> usize {
     }
     parts.len()
 }
+
+/// Blaze-only test (skip-audit row 136): the mnemonic histogram and log message of
+/// `logAndGetInflightActions`. The expected values are Guava's at the pin: `HashMultiset`, its
+/// entries' `toString` and `Comparators.greatest(20, ...)` run on the oracle's server jar and
+/// JDK (`~/.cache/blaze/work/exec-6/o1/java/Mset.java`).
+#[test]
+fn inflight_mnemonics_follow_guava() {
+    use blaze_buildtool::runtime::ui_state_tracker::inflight_mnemonics;
+    let run = |names: &[&str]| inflight_mnemonics(names.iter().map(|n| n.to_string())).2;
+    // Equal counts keep the multiset's (HashMap) order, not the order of adding.
+    assert_eq!(
+        run(&["Genrule", "CppLink", "TestRunner"]),
+        "Total number of actions in flight: 3. Most frequent mnemonics: \
+         [CppLink, TestRunner, Genrule]"
+    );
+    assert_eq!(
+        run(&[
+            "Genrule",
+            "CppCompile",
+            "Genrule",
+            "CppLink",
+            "Javac",
+            "CppCompile",
+            "Genrule"
+        ]),
+        "Total number of actions in flight: 7. Most frequent mnemonics: \
+         [Genrule x 3, CppCompile x 2, Javac, CppLink]"
+    );
+    // 45 distinct mnemonics `M<i>`, each `i % 3 + 1` times: the table resizes and only 20 stay.
+    let names: Vec<String> = (0..45)
+        .flat_map(|i| std::iter::repeat_n(format!("M{i}"), i % 3 + 1))
+        .collect();
+    let (total, entries, message) = inflight_mnemonics(names.into_iter());
+    assert_eq!(total, 90);
+    assert_eq!(entries.len(), 20);
+    assert_eq!(
+        message,
+        "Total number of actions in flight: 90. Most frequent mnemonics: \
+         [M2 x 3, M5 x 3, M20 x 3, M8 x 3, M41 x 3, M44 x 3, M23 x 3, M26 x 3, M29 x 3, \
+         M11 x 3, M32 x 3, M35 x 3, M14 x 3, M17 x 3, M38 x 3, M1 x 2, M4 x 2, M40 x 2, M7 x 2, \
+         M22 x 2]"
+    );
+}

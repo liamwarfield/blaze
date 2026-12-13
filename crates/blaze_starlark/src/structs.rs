@@ -62,6 +62,51 @@ pub struct StructureMarker {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ProvidesStaticType)]
 pub struct DeeplyImmutable;
 
+/// A value that Java holds as a plain `StructImpl` but that Blaze stores in another layout (the
+/// lazy `ctx.files` of blaze_analysis, whose lists are built on first read as Java's
+/// `StarlarkList.lazyImmutable` are). Such a value provides [`LazyStructRef`] so that `==` and
+/// `+` of a [`StarlarkInfo`] treat it as the struct it stands for (Java `StructImpl.equals`,
+/// `StarlarkInfoNoSchema.binaryOp`).
+///
+/// PORT: no Java counterpart (performance, d52c52e1); Java's value is a `StarlarkInfo`.
+pub trait LazyStruct<'v> {
+    /// The struct as a [`StarlarkInfo`] value, its fields built, allocated on `heap`.
+    fn materialize(&self, heap: Heap<'v>) -> Value<'v>;
+
+    /// Java `StructImpl.equals(other, this)` for a struct with `provider` and `fields` (sorted by
+    /// name): the same provider, the same field names, and equal values.
+    fn equals_struct(
+        &self,
+        provider: Value<'v>,
+        fields: &[(&str, Value<'v>)],
+    ) -> starlark::Result<bool>;
+}
+
+/// What a [`LazyStruct`] value provides (`StarlarkValue::provide`).
+#[derive(Clone, Copy, ProvidesStaticType)]
+pub struct LazyStructRef<'v>(pub &'v dyn LazyStruct<'v>);
+
+/// The [`LazyStruct`] behind `v`, if it is one.
+pub fn lazy_struct<'v>(v: Value<'v>) -> Option<&'v dyn LazyStruct<'v>> {
+    v.request_value::<LazyStructRef<'v>>().map(|r| r.0)
+}
+
+/// `v` as a [`StarlarkInfo`], materialising a [`LazyStruct`] on `heap` (Java's value is a
+/// `StarlarkInfo` in both cases).
+pub fn starlark_info_or_materialized<'v>(
+    v: Value<'v>,
+    heap: Heap<'v>,
+) -> Option<&'v StarlarkInfo<'v>> {
+    if let Some(info) = StarlarkInfo::from_value(v) {
+        return Some(info);
+    }
+    let materialized = lazy_struct(v)?.materialize(heap);
+    Some(
+        StarlarkInfo::from_value(materialized)
+            .expect("a materialized lazy struct is a StarlarkInfo"),
+    )
+}
+
 /// Provider information of `v`, if it describes itself.
 pub fn provider_info(v: Value) -> Option<ProviderInfo> {
     v.request_value::<ProviderInfo>()
@@ -543,6 +588,16 @@ where
     // Java: com/google/devtools/build/lib/packages/StarlarkInfoWithSchema.java:214 StarlarkInfoWithSchema.equals
     fn equals(&self, other: Value<'v>) -> starlark::Result<bool> {
         let Some(other) = StarlarkInfo::from_value(other) else {
+            // A struct Blaze stores lazily (Java: a `StructImpl` like this one).
+            if let Some(lazy) = lazy_struct(other) {
+                let fields: Vec<(&str, Value<'v>)> = self
+                    .keys
+                    .iter()
+                    .map(|k| &**k)
+                    .zip(self.values.iter().map(|v| v.to_value()))
+                    .collect();
+                return lazy.equals_struct(self.provider.to_value(), &fields);
+            }
             return Ok(false);
         };
         if std::ptr::eq(
@@ -592,7 +647,7 @@ where
     // Java: com/google/devtools/build/lib/packages/StarlarkInfoNoSchema.java:221 StarlarkInfoNoSchema.binaryOp
     // Java: com/google/devtools/build/lib/packages/StarlarkInfoWithSchema.java:165 StarlarkInfoWithSchema.binaryOp
     fn add(&self, rhs: Value<'v>, heap: Heap<'v>) -> Option<starlark::Result<Value<'v>>> {
-        let other = StarlarkInfo::from_value(rhs)?;
+        let other = starlark_info_or_materialized(rhs, heap)?;
         Some(plus(self, other, heap))
     }
 

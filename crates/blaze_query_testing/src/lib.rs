@@ -318,6 +318,24 @@ impl QueryHelper {
         self.t.use_configuration(args);
     }
 
+    /// `useRuleClassProvider(ruleClassProvider)`: the loading and analysis phases use the given
+    /// rule classes. For the post-analysis kinds, `PostAnalysisQueryHelper.AnalysisHelper` also
+    /// runs `update()` (an analysis of no targets).
+    // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/SkyframeQueryHelper.java:374 SkyframeQueryHelper.useRuleClassProvider
+    // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryHelper.java:161 PostAnalysisQueryHelper.useRuleClassProvider
+    // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryHelper.java:379 PostAnalysisQueryHelper.AnalysisHelper.useRuleClassProvider
+    pub fn use_rule_class_provider(
+        &mut self,
+        rule_class_provider: blaze_sky_top::skyframe_executor::RuleClassProviders,
+    ) {
+        self.t.use_rule_class_provider(rule_class_provider);
+        if self.kind.is_post_analysis() {
+            if let Err(e) = self.t.update(&[]) {
+                panic!("PostAnalysisQueryHelper.AnalysisHelper.update failed: {e:?}");
+            }
+        }
+    }
+
     // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/AbstractQueryHelper.java:85 AbstractQueryHelper.setOrderedResults
     pub fn set_ordered_results(&mut self, ordered_results: bool) {
         self.ordered_results = ordered_results;

@@ -373,7 +373,14 @@ pub fn resolve(compiled: &CompiledFile, globals: &Globals) -> Result<(), EvalErr
     }
 }
 
+/// The error of a panic that left an evaluation: a panic that stands for a Java unchecked
+/// throwable, already wrapped as Java's `UncheckedEvalException` or `UncheckedEvalError` (see
+/// [`guard_unchecked`]), continues to unwind (Java does not catch it: the server crashes);
+/// any other panic becomes an [`EvalErrorKind::Panic`] error.
 fn panic_error(p: Box<dyn std::any::Any + Send>) -> EvalError {
+    if payload_text(p.as_ref()).is_some_and(|m| is_unchecked_eval_throwable(&m)) {
+        std::panic::resume_unwind(p);
+    }
     let what = p
         .downcast_ref::<&str>()
         .map(|s| s.to_string())
@@ -385,6 +392,165 @@ fn panic_error(p: Box<dyn std::any::Any + Send>) -> EvalError {
         callstack: Vec::new(),
         include_stack: true,
     }
+}
+
+/// `Starlark.UncheckedEvalError` (wraps an `Error`).
+// Java: net/starlark/java/eval/Starlark.java:936 Starlark.UncheckedEvalError
+const UNCHECKED_EVAL_ERROR: &str = "net.starlark.java.eval.Starlark$UncheckedEvalError";
+/// `Starlark.UncheckedEvalException` (wraps a `RuntimeException`).
+// Java: net/starlark/java/eval/Starlark.java:922 Starlark.UncheckedEvalException
+const UNCHECKED_EVAL_EXCEPTION: &str = "net.starlark.java.eval.Starlark$UncheckedEvalException";
+
+/// The text of a panic payload (`panic!` with a message), if it has one.
+fn payload_text(p: &(dyn std::any::Any + Send)) -> Option<String> {
+    p.downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| p.downcast_ref::<String>().cloned())
+}
+
+/// Whether a panic message is `Throwable.toString()` of Java's `UncheckedEvalException` or
+/// `UncheckedEvalError`.
+fn is_unchecked_eval_throwable(message: &str) -> bool {
+    [UNCHECKED_EVAL_ERROR, UNCHECKED_EVAL_EXCEPTION]
+        .iter()
+        .any(|class| message.starts_with(&format!("{class}: ")))
+}
+
+/// The simple class name of the Java unchecked throwable a panic message stands for, and whether
+/// it is an `Error` (else a `RuntimeException`). Blaze's ports panic with `Throwable.toString()`
+/// of the exception Java throws: its class, fully qualified (`java.lang.StackOverflowError`,
+/// `net.starlark.java.eval.Starlark$InvalidStarlarkValueException: ...`) or simple
+/// (`IllegalStateException: ...`), then ": " and its message, if any. Any other panic (an
+/// `unported!` site, a Rust bug) stands for no Java throwable.
+fn java_unchecked_throwable(message: &str) -> Option<(String, bool)> {
+    let first_line = message.lines().next().unwrap_or("");
+    let class = match first_line.split_once(": ") {
+        Some((class, _)) => class,
+        None if !first_line.contains(char::is_whitespace) => first_line,
+        None => return None,
+    };
+    let (package, name) = class.rsplit_once('.').unwrap_or(("", class));
+    let package_ok = package.is_empty()
+        || package.split('.').all(|p| {
+            p.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+                && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        });
+    // Class.getSimpleName of a nested class: the name after the last `$`.
+    let simple = name.rsplit('$').next().unwrap_or(name);
+    let simple_ok = simple
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_uppercase())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$');
+    if !package_ok || !simple_ok {
+        return None;
+    }
+    if simple.ends_with("Error") {
+        Some((simple.to_owned(), true))
+    } else if simple.ends_with("Exception") {
+        Some((simple.to_owned(), false))
+    } else {
+        None
+    }
+}
+
+/// `thread.fillInStackTrace(throwable)`: Java's call stack as stack trace elements, innermost
+/// first, each `<starlark>.<function>(<file>:<line>)` at the frame's location: the `(` of the
+/// frame's current call, else (before its first call) the callable's own location
+/// (`<builtin>:0` for a builtin, the file's start for the top level). `toplevel_file` is the
+/// file an evaluation executes (its `<toplevel>` frame); a function called from Rust has no
+/// such frame.
+// Java: net/starlark/java/eval/StarlarkThread.java:613 StarlarkThread.fillInStackTrace
+fn starlark_stack_trace(eval: &Evaluator, toplevel_file: Option<&str>) -> Vec<String> {
+    let line_of = |span: &starlark::codemap::FileSpan| span.resolve_span().begin.line + 1;
+    let entries = eval.java_call_stack();
+    let mut trace = Vec::new();
+    for (i, entry) in entries.iter().enumerate() {
+        let (name, file, line) = if i == 0 {
+            // The bottom entry: the file's top level, or the call from Rust (no Java frame).
+            let Some(toplevel_file) = toplevel_file else {
+                continue;
+            };
+            match &entry.location {
+                Some(span) => (
+                    "<toplevel>".to_owned(),
+                    span.filename().to_owned(),
+                    line_of(span),
+                ),
+                None => ("<toplevel>".to_owned(), toplevel_file.to_owned(), 1),
+            }
+        } else {
+            let (file, line) = match &entry.location {
+                Some(span) => (span.filename().to_owned(), line_of(span)),
+                None => match starlark::eval::DefModule::callable_location(entry.function) {
+                    Some(span) => (span.filename().to_owned(), line_of(&span)),
+                    // Location.BUILTIN
+                    None => ("<builtin>".to_owned(), 0),
+                },
+            };
+            (entry.function.callable_name(), file, line)
+        };
+        // StackTraceElement.toString: "<declaringClass>.<methodName>(<fileName>:<lineNumber>)".
+        trace.push(format!("<starlark>.{name}({file}:{line})"));
+    }
+    trace.reverse();
+    trace
+}
+
+/// Java's `Starlark.fastcall` (and `positionalOnlyCall`, `callViaArgumentProcessor`, through
+/// which `execFileProgram` and `Starlark.call` run): an unchecked throwable thrown during the
+/// call is wrapped by `UncheckedEvalException` (a `RuntimeException`) or `UncheckedEvalError`
+/// (an `Error`), whose message is `<Class> thrown during Starlark evaluation` (and the thread's
+/// context description) and whose stack trace is the Starlark call stack; one already wrapped is
+/// rethrown as it is.
+///
+/// PORT: Java wraps at the innermost call boundary; Blaze wraps where the evaluation is
+/// entered, with the call stack the panic left (starlark-rust does not pop a frame a panic
+/// unwinds through), which is the stack at that innermost call. The wrapper's text is the
+/// payload: `Throwable.toString()`, the stack trace lines, then `Caused by: ` and the original
+/// panic's message, as `Throwable.printStackTrace` prints the cause (the crash report prints the
+/// original panic's own trace in its place).
+// Java: net/starlark/java/eval/Starlark.java:801 Starlark.fastcall
+// Java: net/starlark/java/eval/Starlark.java:944 Starlark.createUncheckedEvalMessage
+fn guard_unchecked<'v, 'a, 'e, R>(
+    eval: &mut Evaluator<'v, 'a, 'e>,
+    ctx: &ThreadContext,
+    toplevel_file: Option<&str>,
+    f: impl FnOnce(&mut Evaluator<'v, 'a, 'e>) -> R,
+) -> R {
+    let p = match std::panic::catch_unwind(AssertUnwindSafe(|| f(eval))) {
+        Ok(r) => return r,
+        Err(p) => p,
+    };
+    let Some(message) = payload_text(p.as_ref()) else {
+        std::panic::resume_unwind(p);
+    };
+    if is_unchecked_eval_throwable(&message) {
+        // already wrapped
+        std::panic::resume_unwind(p);
+    }
+    let Some((simple_name, is_error)) = java_unchecked_throwable(&message) else {
+        std::panic::resume_unwind(p);
+    };
+    let class = if is_error {
+        UNCHECKED_EVAL_ERROR
+    } else {
+        UNCHECKED_EVAL_EXCEPTION
+    };
+    let mut msg = format!("{simple_name} thrown during Starlark evaluation");
+    if let Some(context) = ctx.context_description().filter(|c| !c.is_empty()) {
+        msg = format!("{msg} ({context})");
+    }
+    let mut text = format!("{class}: {msg}");
+    for element in starlark_stack_trace(eval, toplevel_file) {
+        text.push_str("\n\tat ");
+        text.push_str(&element);
+    }
+    text.push_str("\nCaused by: ");
+    text.push_str(&message);
+    std::panic::resume_unwind(Box::new(text))
 }
 
 /// What an evaluator runs: a file (Java's thread with a `<toplevel>` frame) or functions called
@@ -490,7 +656,7 @@ pub fn with_evaluator<R>(
             if let Some(l) = loads {
                 eval.set_loader(l);
             }
-            let result = f(&module, &mut eval);
+            let result = guard_unchecked(&mut eval, ctx, None, |eval| f(&module, eval));
             record_computation_steps(&eval, opts);
             result
         })
@@ -533,7 +699,9 @@ pub fn exec_module(
             {
                 let mut eval = new_evaluator(&module, ctx, EvaluationKind::File, Some(opts));
                 eval.set_loader(loads);
-                let result = eval.eval_module(ast, globals);
+                let result = guard_unchecked(&mut eval, ctx, Some(&debug_file_name), |eval| {
+                    eval.eval_module(ast, globals)
+                });
                 record_computation_steps(&eval, opts);
                 result.map_err(|e| EvalError::from_starlark(&e))?;
             }
@@ -561,11 +729,14 @@ pub fn exec_module_discard(
         exec_module(compiled, globals, loads, ctx, opts).map(|_| ())
     } else {
         let ast = compiled.ast;
+        let debug_file_name = ast.file_span(Default::default()).filename().to_owned();
         let run = AssertUnwindSafe(|| {
             Module::with_temp_heap(|module| {
                 let mut eval = new_evaluator(&module, ctx, EvaluationKind::File, Some(opts));
                 eval.set_loader(loads);
-                let result = eval.eval_module(ast, globals);
+                let result = guard_unchecked(&mut eval, ctx, Some(&debug_file_name), |eval| {
+                    eval.eval_module(ast, globals)
+                });
                 record_computation_steps(&eval, opts);
                 result.map_err(|e| EvalError::from_starlark(&e))?;
                 Ok(())
@@ -605,7 +776,9 @@ pub fn exec_module_with_extra_value(
             {
                 let mut eval = new_evaluator(&module, ctx, EvaluationKind::File, Some(opts));
                 eval.set_loader(loads);
-                let result = eval.eval_module(ast, globals);
+                let result = guard_unchecked(&mut eval, ctx, Some(&debug_file_name), |eval| {
+                    eval.eval_module(ast, globals)
+                });
                 record_computation_steps(&eval, opts);
                 result.map_err(|e| EvalError::from_starlark(&e))?;
             }
@@ -670,9 +843,10 @@ pub fn call_frozen_and_freeze(
                 let (pos, named) = args(&module);
                 let named: Vec<(&str, Value)> =
                     named.iter().map(|(k, v)| (k.as_str(), *v)).collect();
-                let res = eval
-                    .eval_function(f, &pos, &named)
-                    .map_err(|e| EvalError::from_starlark(&e))?;
+                let res = guard_unchecked(&mut eval, ctx, None, |eval| {
+                    eval.eval_function(f, &pos, &named)
+                })
+                .map_err(|e| EvalError::from_starlark(&e))?;
                 module.set("result", res);
             }
             let frozen = freeze(module)?;

@@ -84,7 +84,7 @@ fn get_repo_mapping_as_main_module() {
 }
 
 #[test]
-#[ignore = "Windows only (WindowsPathOperations.isShortPath)"]
+#[ignore = "not applicable (root, 2026-12-04, windows): Windows only (WindowsPathOperations.isShortPath)"]
 fn get_canonical_repo_name_is_not_a_windows_short_path() {}
 
 // InterimModuleTest.withDepsTransformed

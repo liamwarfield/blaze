@@ -385,25 +385,34 @@ pub trait ActionExecutionContext: ActionContextRegistry {
     /// `getOutputMetadataStore().getTreeArtifactValue(treeArtifact)` for a tree artifact output
     /// of this action (`StandaloneTestStrategy`'s split coverage post-processing reads the
     /// children of the coverage directory).
+    ///
+    /// The default is a context constructed with `outputMetadataStore = null`, as Java's tests
+    /// construct theirs (e.g. `ActionsTestUtil.createContext`, ActionsTestUtil.java:201): the
+    /// call dereferences null. Every context with a store overrides it.
+    // Java: com/google/devtools/build/lib/actions/ActionExecutionContext.java:358 ActionExecutionContext.getOutputMetadataStore
     // Java: com/google/devtools/build/lib/actions/cache/OutputMetadataStore.java:72 OutputMetadataStore.getTreeArtifactValue
     fn get_tree_artifact_value(
         &self,
         _tree_artifact: &ActionInputRef,
     ) -> io::Result<crate::actions::TreeArtifactValue> {
-        blaze_util::unported!(
-            "ActionExecutionContext.getOutputMetadataStore",
-            "this execution context has no output metadata store"
+        panic!(
+            "NullPointerException: getOutputMetadataStore() is null in this execution context \
+             (getTreeArtifactValue)"
         )
     }
 
     /// `getOutputMetadataStore().resetOutputs(outputs)`: forgets the metadata recorded for
     /// `outputs` (an action that re-runs its spawn, e.g. `JavaCompileAction`'s reduced-classpath
     /// fallback).
+    ///
+    /// The default is a context constructed with `outputMetadataStore = null` (see
+    /// [`get_tree_artifact_value`](Self::get_tree_artifact_value)).
+    // Java: com/google/devtools/build/lib/actions/ActionExecutionContext.java:358 ActionExecutionContext.getOutputMetadataStore
     // Java: com/google/devtools/build/lib/actions/cache/OutputMetadataStore.java:92 OutputMetadataStore.resetOutputs
     fn reset_outputs(&self, _outputs: &[crate::actions::ActionInputRef]) {
-        blaze_util::unported!(
-            "ActionExecutionContext.getOutputMetadataStore",
-            "this execution context has no output metadata store"
+        panic!(
+            "NullPointerException: getOutputMetadataStore() is null in this execution context \
+             (resetOutputs)"
         )
     }
 }
@@ -736,12 +745,16 @@ impl From<io::Error> for SpawnCacheError {
 // Java: com/google/devtools/build/lib/exec/SpawnCache.java:114 SpawnCache.CacheHandle
 pub trait CacheHandle: Send {
     /// `hasResult()`.
+    // Java: com/google/devtools/build/lib/exec/SpawnCache.java:116 SpawnCache.CacheHandle.hasResult
     fn has_result(&self) -> bool;
     /// `getResult()`.
+    // Java: com/google/devtools/build/lib/exec/SpawnCache.java:123 SpawnCache.CacheHandle.getResult
     fn get_result(&self) -> SpawnResult;
     /// `willStore()`.
+    // Java: com/google/devtools/build/lib/exec/SpawnCache.java:129 SpawnCache.CacheHandle.willStore
     fn will_store(&self) -> bool;
     /// `store(SpawnResult)`.
+    // Java: com/google/devtools/build/lib/exec/SpawnCache.java:142 SpawnCache.CacheHandle.store
     fn store(&self, result: &SpawnResult) -> Result<(), SpawnCacheError>;
     /// `close()` (`SilentCloseable`).
     fn close(&self) {}
@@ -760,6 +773,7 @@ pub trait SpawnCache: Send + Sync {
     ) -> Result<Box<dyn CacheHandle + 'a>, SpawnCacheError>;
 
     /// `usefulInDynamicExecution()`.
+    // Java: com/google/devtools/build/lib/exec/SpawnCache.java:177 SpawnCache.usefulInDynamicExecution
     fn useful_in_dynamic_execution(&self) -> bool {
         true
     }
@@ -815,6 +829,7 @@ pub struct NoSpawnCache {
 }
 
 impl SpawnCache for NoSpawnCache {
+    // Java: com/google/devtools/build/lib/exec/SpawnCache.java:93 SpawnCache.NoSpawnCache.lookup
     fn lookup<'a>(
         &self,
         _spawn: &'a dyn Spawn,

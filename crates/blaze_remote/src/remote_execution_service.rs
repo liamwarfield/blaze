@@ -2016,6 +2016,9 @@ impl RemoteExecutionService {
         action: &RemoteAction<'_>,
         force: bool,
     ) -> Result<(), SpawnCacheError> {
+        if let Some(answer) = &self.hooks.upload_inputs_if_not_present_answer {
+            return answer();
+        }
         blaze_util::check_state!(!self.shutdown.load(AtomicOrdering::SeqCst), "shutdown");
         blaze_util::check_state!(
             self.may_be_executed_remotely(action.get_spawn()),

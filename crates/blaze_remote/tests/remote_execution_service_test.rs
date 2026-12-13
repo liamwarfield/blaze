@@ -654,6 +654,15 @@ impl RunfilesTree for TestRunfilesTree {
     fn is_mapping_cached(&self) -> bool {
         false
     }
+    // Java: src/test/java/com/google/devtools/build/lib/remote/RemoteExecutionServiceTest.java:3353 RemoteExecutionServiceTest.createRunfilesTree
+    fn get_symlinks_mode(
+        &self,
+    ) -> blaze_actions::analysis::actions::symlink_tree_action::RunfileSymlinksMode {
+        blaze_actions::analysis::actions::symlink_tree_action::RunfileSymlinksMode::SKIP
+    }
+    fn is_build_runfile_links(&self) -> bool {
+        false
+    }
     fn get_artifacts_at_canonical_locations_for_logging(&self) -> NestedSet<ActionInputRef> {
         NestedSetBuilder::wrap(Order::STABLE_ORDER, self.artifacts.clone())
     }

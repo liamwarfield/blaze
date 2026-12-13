@@ -491,13 +491,16 @@ impl StarlarkOptionValue {
                     .collect(),
             );
         }
-        // Unreachable in a build: the Starlark options parser stores `StarlarkOptionValue`s; only
-        // the tests of the options framework set plain values, of the types above.
-        blaze_util::unported!(
-            "BuildOptions.labelizeStarlarkOptions",
-            "Starlark option value {:?} (unreachable: the Starlark options parser stores StarlarkOptionValue)",
+        // PORT: invariant (root's ruling, 2026-12-04): the callers (labelize_starlark_options,
+        // ParsedFlagsValue) only pass the Starlark options parser's results, which are
+        // `StarlarkOptionValue`s or the plain values above; Java stores the converter's object
+        // and has no such conversion.
+        blaze_util::check_state!(
+            false,
+            "Starlark option value {:?} that the Starlark options parser does not make",
             value
-        )
+        );
+        unreachable!()
     }
 }
 

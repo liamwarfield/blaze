@@ -1160,16 +1160,22 @@ impl BlazeCommandDispatcher {
             .set_output_filter(blaze_events::output_filter::output_everything());
 
         let mut module_exit_code: Option<DetailedExitCode> = None;
-        // workspace.getSkyframeExecutor().notifyCommandComplete(env.getReporter()): the
-        // evaluation statistics of the graph kept for the next command are reset (the build
-        // command took its own already, where its executor ends).
-        // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:750 BlazeRuntime.afterCommand
+        // workspace.getSkyframeExecutor().notifyCommandComplete(env.getReporter()) for the graph
+        // kept for the next command: its evaluation statistics are reset. A command that created
+        // an executor posted the event already (its `AfterCommand` guard, which ran
+        // `SkyframeExecutor::notify_command_complete`); the event is posted once per command.
+        // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:760 BlazeRuntime.afterCommand
         let graph_stats = env
             .get_blaze_workspace()
             .get_incremental_state()
             .notify_command_complete();
+        let posted_by_executor = env
+            .graph_stats_posted()
+            .swap(true, std::sync::atomic::Ordering::SeqCst);
         // The event's subscriber is the command's MetricsCollector (MetricsModule.beforeCommand).
-        if let (Some(graph_stats), Some(metrics)) = (graph_stats, env.get_metrics()) {
+        if !posted_by_executor
+            && let (Some(graph_stats), Some(metrics)) = (graph_stats, env.get_metrics())
+        {
             metrics.skyframe_graph_stats(&graph_stats);
             if let Some(kept) = env
                 .get_blaze_workspace()

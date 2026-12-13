@@ -344,5 +344,5 @@ fn test_public_and_private_visibility() {
 
 // Java: RuleTest.testReduceForSerialization
 #[test]
-#[ignore = "Target.reduceForSerialization (ReducedTargetData) is not ported in blaze_packages"]
+#[ignore = "not applicable (root, 2026-12-04, serialization): Target.reduceForSerialization (ReducedTargetData) is not ported in blaze_packages"]
 fn test_reduce_for_serialization() {}

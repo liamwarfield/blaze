@@ -12,6 +12,7 @@ pub mod java_duration;
 pub mod java_hash_map;
 pub mod java_idioms;
 pub mod java_regex;
+pub mod java_stack;
 pub mod process_utils;
 pub mod profiler;
 pub mod rate_limit;
@@ -44,7 +45,7 @@ pub fn fast_hash_one<T: std::hash::Hash + ?Sized>(value: &T) -> u64 {
 
 static ALLOCATOR_TRIM_HOOK: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
 
-/// Registers an allocator-specific purge function (e.g. `arena.4096.purge` for jemalloc) to run
+/// Registers an allocator-specific purge function (e.g. `mi_collect(true)` for mimalloc) to run
 /// from [`trim_allocator`].
 pub fn register_allocator_trim_hook(hook: fn()) {
     let _ = ALLOCATOR_TRIM_HOOK.set(hook);

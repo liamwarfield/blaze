@@ -13,7 +13,7 @@
 //! Output metadata comes from an [`OutputMetadataStore`], input metadata from an
 //! [`InputMetadataProvider`]. Constructors that live in other packages (`TreeFileArtifact
 //! .createTreeOutput`, `ArchivedTreeArtifact.createForTree`, `TreeArtifactValue.Builder`) are
-//! reached through [`TreeArtifactFactory`]; the default one fails with `unported!`.
+//! reached through [`TreeArtifactFactory`]; the default one builds `blaze_actions` artifacts.
 
 use std::any::Any;
 use std::collections::HashMap;
@@ -27,7 +27,7 @@ use blaze_events::{Event, EventHandler, EventKind};
 /// `InterruptedException` as the checker throws it (re-exported for callers that do not depend on
 /// `blaze_shell`).
 pub use blaze_shell::InterruptedException;
-use blaze_util::{check_argument, check_state, unported};
+use blaze_util::{check_argument, check_state};
 use blaze_vfs::{PathFragment, Root};
 use indexmap::{IndexMap, IndexSet};
 
@@ -260,8 +260,9 @@ pub trait ArtifactResolver: Send + Sync {
     ) -> Result<Option<HashMap<PathFragment, ActionInputRef>>, PackageRootExceptionOrInterrupted>;
 }
 
-/// Constructors of tree-artifact values the checker needs that live in other packages (seam:
-/// `blaze_actions` implements them).
+/// Constructors of tree-artifact values the checker needs that live in other packages (Java calls
+/// them directly). The default is
+/// [`ArtifactTreeArtifactFactory`](crate::actions::action_adapters::ArtifactTreeArtifactFactory).
 pub trait TreeArtifactFactory: Send + Sync {
     /// `TreeFileArtifact.createTreeOutput(parent, parentRelativePath)`.
     // Java: com/google/devtools/build/lib/actions/Artifact.java TreeFileArtifact.createTreeOutput
@@ -293,38 +294,6 @@ pub trait TreeArtifactFactory: Send + Sync {
         parent: &ActionInputRef,
         proxy_metadata_factory: &dyn ProxyMetadataFactory,
     ) -> Result<TreeArtifactValue, IoOrInterruptedException>;
-}
-
-/// The default [`TreeArtifactFactory`]: only `TreeArtifactValue.Builder.build` is ported.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct UnportedTreeArtifactFactory;
-
-impl TreeArtifactFactory for UnportedTreeArtifactFactory {
-    fn create_tree_output(&self, _parent: &ActionInputRef, _path: &PathFragment) -> ActionInputRef {
-        unported!("TreeFileArtifact.createTreeOutput")
-    }
-
-    fn create_archived_tree_artifact(&self, _parent: &ActionInputRef) -> ActionInputRef {
-        unported!("ArchivedTreeArtifact.createForTree")
-    }
-
-    fn build_tree_artifact_value(
-        &self,
-        _parent: &ActionInputRef,
-        children: Vec<(ActionInputRef, FileArtifactValue)>,
-        archived_representation: Option<(ActionInputRef, FileArtifactValue)>,
-    ) -> TreeArtifactValue {
-        // Java: com/google/devtools/build/lib/skyframe/TreeArtifactValue.java:686 TreeArtifactValue.Builder.build
-        TreeArtifactValue::build(children, archived_representation, None)
-    }
-
-    fn construct_proxy_tree_metadata(
-        &self,
-        _parent: &ActionInputRef,
-        _proxy_metadata_factory: &dyn ProxyMetadataFactory,
-    ) -> Result<TreeArtifactValue, IoOrInterruptedException> {
-        unported!("ActionCacheChecker.constructProxyTreeMetadata")
-    }
 }
 
 /// `Entry<String, ActionCache.Entry>` of [`ActionCacheUtils::get_cache_entry_with_key`].
@@ -540,7 +509,9 @@ impl ActionCacheChecker {
             proxy_metadata_factory,
             cache_config,
             total_cache_check_semaphore_wait_millis: AtomicI64::new(0),
-            tree_artifact_factory: Arc::new(UnportedTreeArtifactFactory),
+            tree_artifact_factory: Arc::new(
+                crate::actions::action_adapters::ArtifactTreeArtifactFactory,
+            ),
             action_cache,
         }
     }

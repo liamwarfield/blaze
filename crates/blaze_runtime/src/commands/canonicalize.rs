@@ -115,7 +115,7 @@ impl BlazeCommand for CanonicalizeCommand {
             Ok(e) => e,
             Err(result) => return result,
         };
-        let _after_command = AfterCommand(&skyframe_executor);
+        let _after_command = AfterCommand::new(env, &skyframe_executor);
         // getMainRepoMapping(eventHandler) is getMainRepoMapping(false, DEFAULT_THREAD_COUNT,
         // eventHandler).
         let main_repo_mapping = match skyframe_executor.get_main_repo_mapping(

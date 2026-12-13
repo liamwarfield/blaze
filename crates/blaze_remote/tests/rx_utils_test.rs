@@ -142,7 +142,7 @@ fn to_transfer_result_on_io_exception_is_error() {
 }
 
 #[test]
-#[ignore = "no counterpart: every transfer error is an io::Error (an `Exception` that is not an IOException would be a panic)"]
+#[ignore = "not applicable (root, 2026-12-04, jvm): no counterpart: every transfer error is an io::Error (an `Exception` that is not an IOException would be a panic)"]
 fn to_transfer_result_on_other_error_propagate_error() {}
 
 #[test]
@@ -239,7 +239,7 @@ fn merge_bulk_transfer_on_io_errors_wraps_io_errors_in_bulk_transfer_exceptions(
 }
 
 #[test]
-#[ignore = "no counterpart: every transfer error is an io::Error (an `Exception` that is not an IOException would be a panic)"]
+#[ignore = "not applicable (root, 2026-12-04, jvm): no counterpart: every transfer error is an io::Error (an `Exception` that is not an IOException would be a panic)"]
 fn merge_bulk_transfer_on_other_error_cancel_other_transfers() {}
 
 #[test]

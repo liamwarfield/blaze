@@ -145,7 +145,7 @@ pub fn create_evaluator_with(
         external_repos,
         Arc::new(LoadingFunctionsConfig::default_native_registry()),
         starlark_environment,
-        Some(rule_class_provider),
+        rule_class_provider,
     );
     loading_config.repo_contents_cache_path = repo_contents_cache_path;
 

@@ -192,7 +192,7 @@ fn connection_refused_retries() {
 }
 
 #[test]
-#[ignore = "Deactivated in Bazel due to https://github.com/bazelbuild/bazel/issues/9380 (@Ignore)"]
+#[ignore = "not applicable (root, 2026-12-04, java-ignored): Deactivated in Bazel due to https://github.com/bazelbuild/bazel/issues/9380 (@Ignore)"]
 fn socket_timeout_retries() {}
 
 /// It is an important part of the HttpConnector contract to not throw a raw

@@ -143,18 +143,88 @@ pub fn register_precomputed_to_string<T: Any + Send + Sync>(to_string: fn(&T) ->
     );
 }
 
-/// `Instant.toString()` (`DateTimeFormatter.ISO_INSTANT`): `yyyy-MM-ddTHH:mm:ss`, then the
-/// nanoseconds as 0, 3, 6 or 9 digits, as needed, and `Z`.
-// Java (JDK): java/time/format/DateTimeFormatter.java DateTimeFormatter.ISO_INSTANT
+/// `Instant.toString()` (`DateTimeFormatter.ISO_INSTANT`): the date and time in UTC
+/// (`LocalDateTime.toString`, seconds always printed), the nanoseconds as 0, 3, 6 or 9 digits, as
+/// needed, and `Z`. A year beyond 9999 is printed with `+`; a year before 0 with `-`.
+// Java (JDK): java/time/Instant.java Instant.toString
+// Java (JDK): java/time/format/DateTimeFormatterBuilder.java InstantPrinterParser.format
 fn java_instant_to_string(t: &std::time::SystemTime) -> String {
-    let Ok(d) = t.duration_since(std::time::UNIX_EPOCH) else {
-        blaze_util::unported!("Instant.toString", "an instant before 1970");
+    // getEpochSecond / getNano: the seconds floor, the nanoseconds of the second (0 to 999,999,999).
+    let (in_secs, in_nano): (i64, u32) = match t.duration_since(std::time::UNIX_EPOCH) {
+        Ok(d) => (d.as_secs() as i64, d.subsec_nanos()),
+        Err(e) => {
+            let d = e.duration();
+            if d.subsec_nanos() == 0 {
+                (-(d.as_secs() as i64), 0)
+            } else {
+                (-(d.as_secs() as i64) - 1, 1_000_000_000 - d.subsec_nanos())
+            }
+        }
     };
-    let secs = d.as_secs() as i64;
-    let nanos = d.subsec_nanos();
-    let days = secs.div_euclid(86_400);
-    let sod = secs.rem_euclid(86_400);
-    // Days to the proleptic Gregorian date (Howard Hinnant's civil_from_days).
+    const SECONDS_PER_10000_YEARS: i64 = 146_097 * 25 * 86_400;
+    const SECONDS_0000_TO_1970: i64 = ((146_097 * 5) - (30 * 365 + 7)) * 86_400;
+    let mut buf = String::new();
+    if in_secs >= -SECONDS_0000_TO_1970 {
+        // current era
+        let zero_secs = in_secs - SECONDS_PER_10000_YEARS + SECONDS_0000_TO_1970;
+        let hi = zero_secs.div_euclid(SECONDS_PER_10000_YEARS) + 1;
+        let lo = zero_secs.rem_euclid(SECONDS_PER_10000_YEARS);
+        let (ldt, second, _) = local_date_time_to_string(lo - SECONDS_0000_TO_1970);
+        if hi > 0 {
+            buf.push('+');
+            buf.push_str(&hi.to_string());
+        }
+        buf.push_str(&ldt);
+        if second == 0 {
+            buf.push_str(":00");
+        }
+    } else {
+        // before current era
+        let zero_secs = in_secs + SECONDS_0000_TO_1970;
+        let hi = zero_secs / SECONDS_PER_10000_YEARS;
+        let lo = zero_secs % SECONDS_PER_10000_YEARS;
+        let (ldt, second, year) = local_date_time_to_string(lo - SECONDS_0000_TO_1970);
+        let pos = buf.len();
+        buf.push_str(&ldt);
+        if second == 0 {
+            buf.push_str(":00");
+        }
+        if hi < 0 {
+            if year == -10_000 {
+                buf.replace_range(pos..pos + 2, &(hi - 1).to_string());
+            } else if lo == 0 {
+                buf.insert_str(pos, &hi.to_string());
+            } else {
+                buf.insert_str(pos + 1, &hi.abs().to_string());
+            }
+        }
+    }
+    // fractionalDigits -2 (ISO_INSTANT): as many digits as needed, in groups of three.
+    if in_nano > 0 {
+        buf.push('.');
+        if in_nano % 1_000_000 == 0 {
+            buf.push_str(&format!("{:03}", in_nano / 1_000_000));
+        } else if in_nano % 1_000 == 0 {
+            buf.push_str(&format!("{:06}", in_nano / 1_000));
+        } else {
+            buf.push_str(&format!("{in_nano:09}"));
+        }
+    }
+    buf.push('Z');
+    buf
+}
+
+/// `LocalDateTime.ofEpochSecond(epochSecond, 0, ZoneOffset.UTC).toString()`, with the second and
+/// the year (which `InstantPrinterParser.format` reads). `LocalTime.toString` omits the seconds
+/// when they and the nanoseconds are zero.
+// Java (JDK): java/time/LocalDateTime.java LocalDateTime.ofEpochSecond
+// Java (JDK): java/time/LocalDate.java LocalDate.toString
+// Java (JDK): java/time/LocalTime.java LocalTime.toString
+fn local_date_time_to_string(epoch_second: i64) -> (String, i64, i64) {
+    let days = epoch_second.div_euclid(86_400);
+    let sod = epoch_second.rem_euclid(86_400);
+    // Days to the proleptic Gregorian date (Howard Hinnant's civil_from_days, as
+    // LocalDate.ofEpochDay).
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;
@@ -164,24 +234,29 @@ fn java_instant_to_string(t: &std::time::SystemTime) -> String {
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + if month <= 2 { 1 } else { 0 };
-    if year > 9999 {
-        blaze_util::unported!("Instant.toString", "a year after 9999 ({year})");
-    }
-    let fraction = if nanos == 0 {
-        String::new()
-    } else if nanos % 1_000_000 == 0 {
-        format!(".{:03}", nanos / 1_000_000)
-    } else if nanos % 1_000 == 0 {
-        format!(".{:06}", nanos / 1_000)
+    let mut buf = String::new();
+    if year.abs() < 1000 {
+        if year < 0 {
+            // buf.append(yearValue - 10000).deleteCharAt(1)
+            let s = (year - 10_000).to_string();
+            buf.push('-');
+            buf.push_str(&s[2..]);
+        } else {
+            // buf.append(yearValue + 10000).deleteCharAt(0)
+            buf.push_str(&(year + 10_000).to_string()[1..]);
+        }
     } else {
-        format!(".{nanos:09}")
-    };
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}{fraction}Z",
-        sod / 3600,
-        (sod / 60) % 60,
-        sod % 60
-    )
+        if year > 9999 {
+            buf.push('+');
+        }
+        buf.push_str(&year.to_string());
+    }
+    let (hour, minute, second) = (sod / 3600, (sod / 60) % 60, sod % 60);
+    buf.push_str(&format!("-{month:02}-{day:02}T{hour:02}:{minute:02}"));
+    if second > 0 {
+        buf.push_str(&format!(":{second:02}"));
+    }
+    (buf, second, year)
 }
 
 /// `SkyKey.getCanonicalName()`: `functionName() + ":" + argument()`.
@@ -490,6 +565,38 @@ mod tests {
         assert_eq!(
             java_instant_to_string(&t(0, 1)),
             "1970-01-01T00:00:00.000000001Z"
+        );
+        // Before 1970, before year 0, after 9999: `Instant.toString` of the JDK
+        // (`Instant.MAX`/`MIN` are its documented `+1000000000-12-31T23:59:59.999999999Z` and
+        // `-1000000000-01-01T00:00:00Z`).
+        let before = |s: u64, n: u32| std::time::UNIX_EPOCH - std::time::Duration::new(s, n);
+        assert_eq!(
+            java_instant_to_string(&before(1, 0)),
+            "1969-12-31T23:59:59Z"
+        );
+        assert_eq!(
+            java_instant_to_string(&before(0, 500_000_000)),
+            "1969-12-31T23:59:59.500Z"
+        );
+        assert_eq!(
+            java_instant_to_string(&before(62_167_219_200, 0)),
+            "0000-01-01T00:00:00Z"
+        );
+        assert_eq!(
+            java_instant_to_string(&before(62_198_755_200, 0)),
+            "-0001-01-01T00:00:00Z"
+        );
+        assert_eq!(
+            java_instant_to_string(&t(253_402_300_800, 0)),
+            "+10000-01-01T00:00:00Z"
+        );
+        assert_eq!(
+            java_instant_to_string(&t(31_556_889_864_403_199, 999_999_999)),
+            "+1000000000-12-31T23:59:59.999999999Z"
+        );
+        assert_eq!(
+            java_instant_to_string(&before(31_557_014_167_219_200, 0)),
+            "-1000000000-01-01T00:00:00Z"
         );
     }
 

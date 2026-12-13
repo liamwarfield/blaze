@@ -1,5 +1,18 @@
-//! `java.util.regex.Pattern` (JDK 25, the JDK embedded in Bazel 9.3.2) on top of the `regex`
-//! crate.
+//! `java.util.regex.Pattern` (JDK 25.0.2, the JDK embedded in Bazel 9.3.2).
+//!
+//! [`Pattern`] runs on [`engine`], a port of JDK 25.0.2's `Pattern` and `Matcher`: Java's parser
+//! builds Java's node graph and Java's `match` methods run it over the input as UTF-16 units,
+//! with `Character`'s tables, `Grapheme` and `Normalizer` generated from that JDK
+//! (`scripts/java-char-tables/run`). Its tests are the port of `RegExTest`; the tests
+//! `java_regex_compare` and `engine::compare_test` check it against the JDK on the cases of
+//! `scripts/java-regex-compare/run`. A compiled pattern is immutable and shared: a copy of a
+//! [`Pattern`] shares its program (as Java shares a `Pattern` by reference).
+//!
+//! The translation to the `regex` crate described below is what `Pattern` used before the port;
+//! it remains for [`translate`], [`compile`] and [`Pattern::regex`] (callers that need a
+//! `regex::Regex`) until those callers move to [`Pattern`], and is then retired.
+//!
+//! # The translation
 //!
 //! Bazel compiles user patterns (option values such as `--remote_download_regex`,
 //! `--output_filter`, `--instrumentation_filter`, `--modify_execution_info`, query `filter()`,
@@ -75,20 +88,21 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use regex::Regex;
 
 mod case_table;
-// The engine and its tables are used once `Pattern` switches over to it (regex plan).
-#[allow(dead_code)]
 mod char_name_table;
-#[allow(dead_code)]
 mod char_tables;
+// The engine ports the whole API of `Pattern` and `Matcher`; [`Pattern`] uses part of it, and the
+// port of `RegExTest` (the engine's tests) exercises the rest.
 #[allow(dead_code)]
 pub(crate) mod engine;
+// `UnicodeScript.name` is used by the engine's tests only.
 #[allow(dead_code)]
 mod java_char;
+// `NORMALIZATION_TESTS` is used by the engine's tests only.
 #[allow(dead_code)]
 mod normalization_table;
 
@@ -205,26 +219,17 @@ fn unported(pattern: &str, what: &str) -> ! {
     crate::unported!(format!("java.util.regex.Pattern: {what} in '{pattern}'"))
 }
 
-/// A compiled `java.util.regex.Pattern`: `Matcher.find()` and `Matcher.matches()` on a fresh
-/// matcher over the whole input.
+/// A compiled `java.util.regex.Pattern`, run by the port of `Pattern` and `Matcher`
+/// ([`engine`]): `Matcher.find()`, `matches()` and the replacement methods on a fresh matcher
+/// over the whole input. Inputs and results are Rust strings; offsets are byte offsets into the
+/// input (the engine works on UTF-16 units, as Java does).
 ///
 /// Equality: `Pattern` does not override `equals`; callers compare [`Pattern::pattern`].
 #[derive(Clone)]
 pub struct Pattern {
-    pattern: String,
-    flags: i32,
-    find: Engine,
-    /// `Err` holds the construct that is `unported!` under `matches()` (an atomic group or a
-    /// possessive quantifier that ends the pattern).
-    matches: Result<Engine, String>,
-    /// A construct whose `find()` span is `unported!` (see [`find_span_issue`]); `is_match` and
-    /// `matches` are exact.
-    find_span: Option<String>,
-    guards: Guards,
-    /// `capturingGroupCount` (group 0 counts).
-    group_count: i32,
-    /// The names of the named groups, by number.
-    group_names: Arc<HashMap<i32, String>>,
+    engine: Arc<engine::Pattern>,
+    /// The translation for [`Pattern::regex`], made on first use.
+    regex: Arc<OnceLock<Regex>>,
 }
 
 /// An exception `Matcher.replaceFirst` throws on a bad replacement string.
@@ -250,478 +255,234 @@ impl fmt::Display for ReplacementException {
     }
 }
 
+impl From<engine::matcher::MatcherError> for ReplacementException {
+    fn from(e: engine::matcher::MatcherError) -> Self {
+        use engine::matcher::MatcherError;
+        match e {
+            MatcherError::IllegalArgument(m) => ReplacementException::IllegalArgument(m),
+            MatcherError::IndexOutOfBounds(m) => ReplacementException::IndexOutOfBounds(m),
+            // The replacement methods match first; they never see a matcher without a match.
+            MatcherError::IllegalState(m) => panic!("java.lang.IllegalStateException: {m}"),
+        }
+    }
+}
+
+/// A Rust string as the UTF-16 text the engine matches, with the byte offset of each UTF-16
+/// index.
+struct Utf16Input<'a> {
+    input: &'a str,
+    units: Vec<u16>,
+    /// `byte_at[i]`: the byte offset of UTF-16 index `i` (`usize::MAX` inside a surrogate pair);
+    /// `byte_at[units.len()]` is `input.len()`.
+    byte_at: Vec<usize>,
+}
+
+impl<'a> Utf16Input<'a> {
+    fn new(input: &'a str) -> Utf16Input<'a> {
+        let mut units = Vec::with_capacity(input.len());
+        let mut byte_at = Vec::with_capacity(input.len() + 1);
+        let mut buf = [0u16; 2];
+        for (byte, c) in input.char_indices() {
+            let encoded = c.encode_utf16(&mut buf);
+            byte_at.push(byte);
+            if encoded.len() == 2 {
+                byte_at.push(usize::MAX);
+            }
+            units.extend_from_slice(encoded);
+        }
+        byte_at.push(input.len());
+        Utf16Input {
+            input,
+            units,
+            byte_at,
+        }
+    }
+
+    /// The byte offset of UTF-16 index `i` of a match. PORT: Java's match can start or end
+    /// between the two units of a supplementary char (a pattern with a lone surrogate); a Rust
+    /// string cannot be cut there.
+    fn byte(&self, pattern: &str, i: i32) -> usize {
+        let b = self.byte_at[i as usize];
+        if b == usize::MAX {
+            unported(
+                pattern,
+                &format!(
+                    "a match boundary inside a surrogate pair (UTF-16 index {i} of {:?})",
+                    self.input
+                ),
+            );
+        }
+        b
+    }
+
+    /// The spans of groups 0..=n of a successful match, as byte offsets.
+    fn spans(
+        &self,
+        pattern: &str,
+        m: &engine::matcher::Matcher<'_>,
+    ) -> Vec<Option<(usize, usize)>> {
+        (0..=m.group_count())
+            .map(|g| {
+                let (s, e) = m.group_span(g);
+                (s >= 0 && e >= 0).then(|| (self.byte(pattern, s), self.byte(pattern, e)))
+            })
+            .collect()
+    }
+}
+
+/// UTF-16 units of a result the engine built from the input and a replacement (both valid
+/// strings) as a Rust string. PORT: a lone surrogate (a group boundary inside a surrogate pair)
+/// cannot be in a Rust string; it fails loudly.
+fn utf16_result(pattern: &str, units: &[u16]) -> String {
+    String::from_utf16(units).unwrap_or_else(|_| {
+        unported(
+            pattern,
+            "a result with a lone surrogate (a group inside a surrogate pair)",
+        )
+    })
+}
+
 impl Pattern {
     // Java: java/util/regex/Pattern.java Pattern.compile(String, int)
-    /// `Pattern.compile(pattern, flags)`; the error is `PatternSyntaxException.getMessage()`
-    /// (or the `regex` crate's text, see the module docs).
+    /// `Pattern.compile(pattern, flags)`; the error is `PatternSyntaxException.getMessage()`.
     pub fn compile(pattern: &str, flags: i32) -> Result<Pattern, String> {
-        Pattern::compile_impl(pattern, flags).map_err(|e| match e {
-            Ok(e) => e.get_message(),
-            Err(crate_text) => crate_text,
-        })
+        Pattern::compile_with_syntax_exception(pattern, flags).map_err(|e| e.get_message())
     }
 
     /// `Pattern.compile(pattern, flags)` with the `PatternSyntaxException` itself (for callers
-    /// that print its description and index). PORT: a syntax error the `regex` crate finds
-    /// after translation (see the module docs) is an exception with the crate's text and index
-    /// -1.
+    /// that print its description and index).
+    // Java: java/util/regex/Pattern.java Pattern.compile(String, int)
     pub fn compile_with_syntax_exception(
         pattern: &str,
         flags: i32,
     ) -> Result<Pattern, PatternSyntaxException> {
-        Pattern::compile_impl(pattern, flags).map_err(|e| match e {
-            Ok(e) => e,
-            Err(crate_text) => PatternSyntaxException {
-                desc: crate_text,
-                pattern: pattern.to_string(),
-                index: -1,
-            },
-        })
-    }
-
-    /// The error is Java's exception, or the crate's text.
-    fn compile_impl(
-        pattern: &str,
-        flags: i32,
-    ) -> Result<Pattern, Result<PatternSyntaxException, String>> {
-        let translation = match Translation::new(pattern, flags) {
-            Ok(t) => t,
-            Err(Fail::Syntax(e)) => return Err(Ok(e)),
-            Err(Fail::Unported(what)) => unported(pattern, &what),
-        };
-        if translation.unported.is_none() && translation.has_wide_lookbehind() {
-            return Ok(Pattern::compile_per_input(pattern, flags, translation));
-        }
-        let find = match translation.source(Mode::Find) {
-            Ok((source, fancy)) => Engine::new(pattern, &source, fancy).map_err(Err)?,
-            Err(what) => unported(pattern, &what),
-        };
-        let matches = match translation.source(Mode::Matches) {
-            Ok((source, fancy)) => {
-                Ok(Engine::new(pattern, &format!(r"\A(?:{source})\z"), fancy).map_err(Err)?)
-            }
-            Err(what) => Err(what),
-        };
         Ok(Pattern {
-            pattern: pattern.to_string(),
-            flags,
-            find,
-            matches,
-            find_span: find_span_issue(&translation.root),
-            guards: translation.guards,
-            group_count: translation.group_count,
-            group_names: Arc::new(translation.group_names.clone()),
+            engine: Arc::new(engine::Pattern::compile(pattern, flags)?),
+            regex: Arc::new(OnceLock::new()),
         })
-    }
-
-    /// A pattern with a lookbehind of more than [`MAX_LOOKBEHIND_WIDTHS`] lengths (`(?<=a+)`:
-    /// `TreeInfo` gives a greedy `+` the maximum `MAX_REPS`): Java tries each start back to the
-    /// beginning of the input, so the translation is made for the input's length
-    /// ([`Engine::PerInput`]).
-    fn compile_per_input(pattern: &str, flags: i32, translation: Translation) -> Pattern {
-        let find_span = find_span_issue(&translation.root);
-        let guards = translation.guards;
-        let group_count = translation.group_count;
-        let group_names = Arc::new(translation.group_names.clone());
-        // The constructs that are `unported!` under `matches()` do not depend on the length.
-        let matches_issue = translation.emit_capped(Mode::Matches, 0).err();
-        let translation = Arc::new(translation);
-        let engine = |mode| {
-            Engine::PerInput(Arc::new(PerInput {
-                translation: translation.clone(),
-                mode,
-                engines: Mutex::new(HashMap::new()),
-            }))
-        };
-        Pattern {
-            pattern: pattern.to_string(),
-            flags,
-            find: engine(Mode::Find),
-            matches: match matches_issue {
-                None => Ok(engine(Mode::Matches)),
-                Some(what) => Err(what),
-            },
-            find_span,
-            guards,
-            group_count,
-            group_names,
-        }
     }
 
     /// `pattern()`.
     pub fn pattern(&self) -> &str {
-        &self.pattern
+        self.engine.pattern()
     }
 
     /// Same as [`Pattern::pattern`] (for code written against `regex::Regex`).
     pub fn as_str(&self) -> &str {
-        &self.pattern
+        self.engine.pattern()
     }
 
-    /// `flags()` as given to [`Pattern::compile`].
+    /// `flags()`: the flags given to [`Pattern::compile`] with the inline flags of the
+    /// pattern's top level applied (Java's `flags0`).
     pub fn flags(&self) -> i32 {
-        self.flags
+        self.engine.flags()
     }
 
-    /// The translated pattern for `find()`, without the checks of [`Pattern::find`] (its spans
-    /// can differ from Java's where [`Pattern::find`] is `unported!`).
+    /// The pattern translated to the `regex` crate's syntax ([`compile`]), for the callers that
+    /// still use `regex::Regex`; it fails loudly where the translation does.
     pub fn regex(&self) -> &Regex {
-        match &self.find {
-            Engine::Regex(regex) => regex,
-            Engine::Fancy(_) | Engine::PerInput(_) => {
-                unported(&self.pattern, "lookaround through regex::Regex")
-            }
-        }
+        self.regex.get_or_init(|| {
+            compile(self.pattern(), self.engine.compile_flags())
+                .unwrap_or_else(|e| unported(self.pattern(), &format!("regex(): {e}")))
+        })
     }
 
     /// `matcher(input).find()`: the `start()` and `end()` of the first match, as byte offsets
     /// into `input`.
     pub fn find(&self, input: &str) -> Option<(usize, usize)> {
-        self.guards.check(&self.pattern, input);
-        if let Some(what) = &self.find_span {
-            unported(
-                &self.pattern,
-                &format!("{what} under Matcher.find() with start()/end()"),
-            );
+        let text = Utf16Input::new(input);
+        let mut m = self.engine.matcher(text.units.clone());
+        if !m.find() {
+            return None;
         }
-        self.find.find(&self.pattern, input)
+        let (s, e) = m.group_span(0);
+        Some((text.byte(self.pattern(), s), text.byte(self.pattern(), e)))
     }
 
     /// `matcher(input).find()`.
     pub fn is_match(&self, input: &str) -> bool {
-        self.guards.check(&self.pattern, input);
-        self.find.is_match(&self.pattern, input)
+        self.engine.matcher_str(input).find()
     }
 
     /// `matcher().groupCount()`.
     // Java: java/util/regex/Matcher.java:738 Matcher.groupCount
     pub fn group_count(&self) -> usize {
-        (self.group_count - 1) as usize
+        self.engine.capturing_group_count - 1
     }
 
     /// `namedGroups().get(name)`.
     pub fn group_number(&self, name: &str) -> Option<usize> {
-        self.group_names
-            .iter()
-            .find(|(_, n)| n.as_str() == name)
-            .map(|(number, _)| *number as usize)
+        self.engine.named_groups().get(name).copied()
     }
 
     /// `matcher(input).find()` and, if it found a match, `start(g)` and `end(g)` of each group
     /// `g` from 0 to `groupCount()` as byte offsets (`None` for a group that did not match).
     pub fn find_groups(&self, input: &str) -> Option<Vec<Option<(usize, usize)>>> {
-        self.guards.check(&self.pattern, input);
-        if let Some(what) = &self.find_span {
-            unported(
-                &self.pattern,
-                &format!("{what} under Matcher.find() with start()/end()"),
-            );
-        }
-        self.find
-            .find_groups(&self.pattern, input, self.group_count, &self.group_names)
+        let text = Utf16Input::new(input);
+        let mut m = self.engine.matcher(text.units.clone());
+        m.find().then(|| text.spans(self.pattern(), &m))
     }
 
-    /// `matcher(input).replaceFirst(replacement)`: the input with its first match replaced by
-    /// the replacement string, whose `$n`, `${name}` and `\x` are expanded as
-    /// `appendExpandedReplacement` does.
+    /// `matcher(input).matches()` and, if it matched, the spans of each group as in
+    /// [`Pattern::find_groups`].
+    pub fn matches_groups(&self, input: &str) -> Option<Vec<Option<(usize, usize)>>> {
+        let text = Utf16Input::new(input);
+        let mut m = self.engine.matcher(text.units.clone());
+        m.matches().then(|| text.spans(self.pattern(), &m))
+    }
+
+    /// `matcher(input).replaceFirst(replacement)`.
     // Java: java/util/regex/Matcher.java:1437 Matcher.replaceFirst
     pub fn replace_first(
         &self,
         input: &str,
         replacement: &str,
     ) -> Result<String, ReplacementException> {
-        let Some(groups) = self.find_groups(input) else {
-            return Ok(input.to_string());
-        };
-        let (start, end) = groups[0].expect("group 0 of a match");
-        let mut out = String::from(&input[..start]);
-        self.append_expanded_replacement(&mut out, input, &groups, replacement)?;
-        out.push_str(&input[end..]);
-        Ok(out)
+        let replacement: Vec<u16> = replacement.encode_utf16().collect();
+        let units = self.engine.matcher_str(input).replace_first(&replacement)?;
+        Ok(utf16_result(self.pattern(), &units))
     }
 
-    // Java: java/util/regex/Matcher.java:1055 Matcher.appendExpandedReplacement
-    fn append_expanded_replacement(
+    /// `matcher(input).replaceAll(replacement)`.
+    // Java: java/util/regex/Matcher.java:1221 Matcher.replaceAll
+    pub fn replace_all(
         &self,
-        app: &mut String,
-        text: &str,
-        groups: &[Option<(usize, usize)>],
+        input: &str,
         replacement: &str,
-    ) -> Result<(), ReplacementException> {
-        use ReplacementException::{IllegalArgument, IndexOutOfBounds};
-        // Java indexes the replacement by UTF-16 char; the syntax chars are ASCII, and a char
-        // escaped by `\` or copied as is is copied whole either way.
-        let chars: Vec<char> = replacement.chars().collect();
-        let group_count = self.group_count();
-        let mut cursor = 0;
-        while cursor < chars.len() {
-            let mut next_char = chars[cursor];
-            if next_char == '\\' {
-                cursor += 1;
-                if cursor == chars.len() {
-                    return Err(IllegalArgument("character to be escaped is missing".into()));
-                }
-                app.push(chars[cursor]);
-                cursor += 1;
-            } else if next_char == '$' {
-                // Skip past $
-                cursor += 1;
-                // Throw IAE if this "$" is the last character in replacement
-                if cursor == chars.len() {
-                    return Err(IllegalArgument(
-                        "Illegal group reference: group index is missing".into(),
-                    ));
-                }
-                next_char = chars[cursor];
-                let ref_num: usize;
-                if next_char == '{' {
-                    cursor += 1;
-                    let begin = cursor;
-                    while cursor < chars.len() {
-                        next_char = chars[cursor];
-                        if next_char.is_ascii_alphanumeric() {
-                            cursor += 1;
-                        } else {
-                            break;
-                        }
-                    }
-                    if begin == cursor {
-                        return Err(IllegalArgument(
-                            "named capturing group has 0 length name".into(),
-                        ));
-                    }
-                    if next_char != '}' {
-                        return Err(IllegalArgument(
-                            "named capturing group is missing trailing '}'".into(),
-                        ));
-                    }
-                    let gname: String = chars[begin..cursor].iter().collect();
-                    if gname.as_bytes()[0].is_ascii_digit() {
-                        return Err(IllegalArgument(format!(
-                            "capturing group name {{{gname}}} starts with digit character"
-                        )));
-                    }
-                    let Some(number) = self.group_number(&gname) else {
-                        return Err(IllegalArgument(format!("No group with name {{{gname}}}")));
-                    };
-                    ref_num = number;
-                    cursor += 1;
-                } else {
-                    // The first number is always a group
-                    let Some(d) = next_char.to_digit(10) else {
-                        return Err(IllegalArgument("Illegal group reference".into()));
-                    };
-                    let mut r = d as usize;
-                    cursor += 1;
-                    // Capture the largest legal group string
-                    while cursor < chars.len() {
-                        let Some(next_digit) = chars[cursor].to_digit(10) else {
-                            break;
-                        };
-                        let new_ref_num = r * 10 + next_digit as usize;
-                        if group_count < new_ref_num {
-                            break;
-                        }
-                        r = new_ref_num;
-                        cursor += 1;
-                    }
-                    ref_num = r;
-                }
-                // Append group: start(refNum) checks the group number.
-                // Java: java/util/regex/Matcher.java:1843 Matcher.checkGroup
-                if ref_num > group_count {
-                    return Err(IndexOutOfBounds(format!("No group {ref_num}")));
-                }
-                if let Some((start, end)) = groups[ref_num] {
-                    app.push_str(&text[start..end]);
-                }
-            } else {
-                app.push(next_char);
-                cursor += 1;
-            }
-        }
-        Ok(())
+    ) -> Result<String, ReplacementException> {
+        let replacement: Vec<u16> = replacement.encode_utf16().collect();
+        let units = self.engine.matcher_str(input).replace_all(&replacement)?;
+        Ok(utf16_result(self.pattern(), &units))
+    }
+
+    /// `split(input, limit)`.
+    // Java: java/util/regex/Pattern.java:1305 Pattern.split
+    pub fn split(&self, input: &str, limit: i32) -> Vec<String> {
+        let units: Vec<u16> = input.encode_utf16().collect();
+        self.engine
+            .split(&units, limit)
+            .iter()
+            .map(|part| utf16_result(self.pattern(), part))
+            .collect()
     }
 
     /// `matcher(input).matches()`.
     pub fn matches(&self, input: &str) -> bool {
-        self.guards.check(&self.pattern, input);
-        match &self.matches {
-            Ok(engine) => engine.is_match(&self.pattern, input),
-            Err(what) => unported(&self.pattern, &format!("{what} under Matcher.matches()")),
-        }
-    }
-}
-
-/// `\b` over `ASCII_WORD` in fancy-regex's syntax: a word char on exactly one side.
-const ASCII_WORD_BOUNDARY: &str =
-    r"(?:(?<=[0-9A-Za-z_])(?![0-9A-Za-z_])|(?<![0-9A-Za-z_])(?=[0-9A-Za-z_]))";
-/// `\B` over `ASCII_WORD`: a word char on both sides or on neither.
-const ASCII_NOT_WORD_BOUNDARY: &str =
-    r"(?:(?<=[0-9A-Za-z_])(?=[0-9A-Za-z_])|(?<![0-9A-Za-z_])(?![0-9A-Za-z_]))";
-
-/// The engine a translated pattern runs on.
-#[derive(Clone)]
-enum Engine {
-    Regex(Regex),
-    /// A pattern with lookaround: `fancy-regex` runs it by backtracking (Java's order) and
-    /// hands the parts without lookaround to the `regex` crate.
-    Fancy(fancy_regex::Regex),
-    /// A `Fancy` pattern translated for each input length (see [`Pattern::compile_per_input`]).
-    PerInput(Arc<PerInput>),
-}
-
-/// The translations of a pattern for the input lengths seen so far.
-struct PerInput {
-    translation: Arc<Translation>,
-    mode: Mode,
-    /// By input length in chars.
-    engines: Mutex<HashMap<i32, fancy_regex::Regex>>,
-}
-
-impl PerInput {
-    fn engine(&self, pattern: &str, input: &str) -> fancy_regex::Regex {
-        let cap = i32::try_from(input.chars().count()).unwrap_or(i32::MAX);
-        if let Some(regex) = self.engines.lock().unwrap().get(&cap) {
-            return regex.clone();
-        }
-        let source = self
-            .translation
-            .emit_capped(self.mode, cap)
-            .unwrap_or_else(|what| unported(pattern, &what));
-        let source = match self.mode {
-            Mode::Find => source,
-            Mode::Matches => format!(r"\A(?:{source})\z"),
-        };
-        let regex = match Engine::new(pattern, &source, true) {
-            Ok(Engine::Fancy(regex)) => regex,
-            Ok(_) => unreachable!("a lookaround pattern compiles with fancy-regex"),
-            Err(e) => unported(pattern, &format!("lookaround: {e}")),
-        };
-        self.engines.lock().unwrap().insert(cap, regex.clone());
-        regex
-    }
-}
-
-impl Engine {
-    fn new(pattern: &str, source: &str, lookaround: bool) -> Result<Engine, String> {
-        if !lookaround {
-            return Regex::new(source)
-                .map(Engine::Regex)
-                .map_err(|e| e.to_string());
-        }
-        // fancy-regex has no `(?-u:..)` group: Java's `\b` and `\B` (`Bound` with ASCII_WORD,
-        // `[a-zA-Z0-9_]`) are written with lookarounds there. Literal chars are written as
-        // `\x{..}`, so the leaves' text occurs nowhere else.
-        // Java: java/util/regex/Pattern.java Pattern.Bound.check
-        let source = source
-            .replace(r"(?-u:\b)", ASCII_WORD_BOUNDARY)
-            .replace(r"(?-u:\B)", ASCII_NOT_WORD_BOUNDARY);
-        let source = source.as_str();
-        // Java has no backtracking limit.
-        match fancy_regex::RegexBuilder::new(source)
-            .backtrack_limit(usize::MAX)
-            .build()
-        {
-            Ok(regex) => Ok(Engine::Fancy(regex)),
-            // fancy-regex steps back over a lookbehind by a fixed width; Java also accepts a
-            // lookbehind of bounded, variable width.
-            Err(fancy_regex::Error::CompileError(e))
-                if matches!(e, fancy_regex::CompileError::LookBehindNotConst) =>
-            {
-                unported(pattern, "lookbehind of variable width")
-            }
-            Err(e) => unported(
-                pattern,
-                &format!("lookaround: fancy-regex rejects {source:?}: {e}"),
-            ),
-        }
-    }
-
-    fn is_match(&self, pattern: &str, input: &str) -> bool {
-        match self {
-            Engine::Regex(regex) => regex.is_match(input),
-            Engine::Fancy(regex) => regex
-                .is_match(input)
-                .unwrap_or_else(|e| unported(pattern, &format!("lookaround: {e}"))),
-            Engine::PerInput(per_input) => per_input
-                .engine(pattern, input)
-                .is_match(input)
-                .unwrap_or_else(|e| unported(pattern, &format!("lookaround: {e}"))),
-        }
-    }
-
-    /// The groups of the first match: by number on the regex crate (the translation adds no
-    /// group), by name on fancy-regex (see `EmitCtx::group_name`).
-    fn find_groups(
-        &self,
-        pattern: &str,
-        input: &str,
-        group_count: i32,
-        group_names: &HashMap<i32, String>,
-    ) -> Option<Vec<Option<(usize, usize)>>> {
-        let fancy_groups = |regex: &fancy_regex::Regex| {
-            let caps = regex
-                .captures(input)
-                .unwrap_or_else(|e| unported(pattern, &format!("lookaround: {e}")))?;
-            Some(
-                (0..group_count)
-                    .map(|g| {
-                        let m = if g == 0 {
-                            caps.get(0)
-                        } else {
-                            let name = group_names
-                                .get(&g)
-                                .cloned()
-                                .unwrap_or_else(|| format!("blaze_group_{g}"));
-                            caps.name(&name)
-                        };
-                        m.map(|m| (m.start(), m.end()))
-                    })
-                    .collect(),
-            )
-        };
-        match self {
-            Engine::Regex(regex) => {
-                let caps = regex.captures(input)?;
-                Some(
-                    (0..group_count as usize)
-                        .map(|g| caps.get(g).map(|m| (m.start(), m.end())))
-                        .collect(),
-                )
-            }
-            Engine::Fancy(regex) => fancy_groups(regex),
-            Engine::PerInput(per_input) => fancy_groups(&per_input.engine(pattern, input)),
-        }
-    }
-
-    fn find(&self, pattern: &str, input: &str) -> Option<(usize, usize)> {
-        match self {
-            Engine::Regex(regex) => regex.find(input).map(|m| (m.start(), m.end())),
-            Engine::Fancy(regex) => regex
-                .find(input)
-                .unwrap_or_else(|e| unported(pattern, &format!("lookaround: {e}")))
-                .map(|m| (m.start(), m.end())),
-            Engine::PerInput(per_input) => per_input
-                .engine(pattern, input)
-                .find(input)
-                .unwrap_or_else(|e| unported(pattern, &format!("lookaround: {e}")))
-                .map(|m| (m.start(), m.end())),
-        }
+        self.engine.matcher_str(input).matches()
     }
 }
 
 impl fmt::Debug for Pattern {
     /// `Pattern.toString()` (the pattern).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.pattern)
+        f.write_str(self.pattern())
     }
 }
 
 impl fmt::Display for Pattern {
     /// `Pattern.toString()` (the pattern).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.pattern)
+        f.write_str(self.pattern())
     }
 }
 
@@ -745,13 +506,19 @@ struct Guards {
     lookbehind: bool,
 }
 
+// The translation's checks and modes that only the translated `Pattern` used; the translation
+// stays for `translate`, `compile` and `Pattern::regex` until their callers move to `Pattern`
+// (regex plan, step 4: then it is retired as a whole).
+#[allow(dead_code)]
 /// Java's line terminators other than `\n` (`Pattern.Dollar`, `Caret`).
 fn is_other_line_terminator(c: char) -> bool {
     matches!(c, '\r' | '\u{85}' | '\u{2028}' | '\u{2029}')
 }
 
+#[allow(dead_code)]
 static NON_SPACING_MARK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Mn}").unwrap());
 
+#[allow(dead_code)]
 impl Guards {
     fn check(&self, pattern: &str, input: &str) {
         let last = input.chars().last();
@@ -796,6 +563,7 @@ impl Guards {
 
 /// What the translated pattern is used for.
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
 enum Mode {
     /// `Matcher.find()`: the end of the pattern is the end of the match.
     Find,
@@ -861,6 +629,7 @@ struct Translation {
     root: Node,
     /// The first construct the parser found that is `unported!` in every mode.
     unported: Option<String>,
+    #[allow(dead_code)]
     guards: Guards,
     /// The pattern has a lookahead or lookbehind, a backreference or `\G`: it is compiled with
     /// `fancy-regex` (a backtracking engine, like Java's) instead of the `regex` crate.
@@ -903,6 +672,7 @@ impl Translation {
     /// The source for `mode` and whether it is a fancy-regex one: the `regex` crate's unless the
     /// pattern needs the backtracking engine, or has an atomic group or a possessive quantifier
     /// that the crate cannot write for this mode (followed by more of the pattern).
+    #[allow(dead_code)]
     fn source(&self, mode: Mode) -> Result<(String, bool), String> {
         if self.lookaround {
             return self.emit_for(mode, i32::MAX, true).map(|s| (s, true));
@@ -943,6 +713,7 @@ impl Translation {
 
     /// Whether a lookbehind of variable length has more than [`MAX_LOOKBEHIND_WIDTHS`] lengths:
     /// the pattern is then compiled for each input length ([`Engine::PerInput`]).
+    #[allow(dead_code)]
     fn has_wide_lookbehind(&self) -> bool {
         fn wide(node: &Node) -> bool {
             match node {
@@ -3308,5 +3079,26 @@ impl Parser {
             return Ok(());
         }
         Err(self.error("Illegal character name escape sequence"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Pattern;
+
+    /// A copy of a compiled pattern shares the compiled program (as Java shares an immutable
+    /// `Pattern` by reference): copying options that hold patterns (`--per_file_copt`'s
+    /// `RegexFilter`s in every configuration) must not copy programs (the workerd OOM of
+    /// checkpoint 51, where a copy rebuilt a fancy-regex program and its cache pool).
+    #[test]
+    fn a_pattern_copy_shares_the_compiled_program() {
+        let p = Pattern::compile("(?<=a)b+|c(?=d)", 0).unwrap();
+        let q = p.clone();
+        assert!(std::sync::Arc::ptr_eq(&p.engine, &q.engine));
+        assert!(std::sync::Arc::ptr_eq(&p.regex, &q.regex));
+        // Matching keeps no state in the shared part: both copies match independently.
+        assert_eq!(p.find("xabb"), Some((2, 4)));
+        assert_eq!(q.find("cd"), Some((0, 1)));
+        assert_eq!(p.find("xabb"), Some((2, 4)));
     }
 }

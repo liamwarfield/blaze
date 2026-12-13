@@ -312,7 +312,8 @@ pub fn attribute_values_to_gson_json(attr_values: &AttributeValues) -> String {
             AttributeValue::Label(l) => {
                 w.value_str(&internal_to_unicode(&l.get_unambiguous_canonical_form()));
             }
-            AttributeValue::List(items) => {
+            // A Tuple is a java.util.List too (Gson's collection adapter).
+            AttributeValue::List(items) | AttributeValue::Tuple(items) => {
                 w.begin_array();
                 for i in items {
                     value(w, i);

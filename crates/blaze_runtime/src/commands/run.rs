@@ -1998,7 +1998,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "WindowsFormatter: PORT skipped, Windows only"]
+    #[ignore = "not applicable (root, 2026-12-04, windows): WindowsFormatter: PORT skipped, Windows only"]
     fn windows_formatter_format_argv_run_under_requires_sh_executable() {}
 
     #[test]
@@ -2015,7 +2015,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "WindowsFormatter: PORT skipped, Windows only"]
+    #[ignore = "not applicable (root, 2026-12-04, windows): WindowsFormatter: PORT skipped, Windows only"]
     fn windows_formatter_format_argv_returns_escaped_command_line() {}
 
     #[test]
@@ -2036,7 +2036,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "WindowsFormatter: PORT skipped, Windows only"]
+    #[ignore = "not applicable (root, 2026-12-04, windows): WindowsFormatter: PORT skipped, Windows only"]
     fn windows_formatter_format_argv_run_under_prefix_prepended_to_escaped_command_line() {}
 
     #[test]
@@ -2087,13 +2087,13 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "WindowsFormatter: PORT skipped, Windows only"]
+    #[ignore = "not applicable (root, 2026-12-04, windows): WindowsFormatter: PORT skipped, Windows only"]
     fn windows_formatter_format_script_path_command_line_run_under_prefix_prepended_to_escaped_command()
      {
     }
 
     #[test]
-    #[ignore = "WindowsFormatter: PORT skipped, Windows only"]
+    #[ignore = "not applicable (root, 2026-12-04, windows): WindowsFormatter: PORT skipped, Windows only"]
     fn windows_formatter_format_script_path_command_line_returns_concatenated_escaped_command() {}
 
     // Not a Java test: RunCommand.makeErrorMessageForNotHavingASingleTarget (sorted, truncated

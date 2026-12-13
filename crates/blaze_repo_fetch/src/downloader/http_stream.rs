@@ -29,6 +29,7 @@ pub struct HttpStream {
 
 impl HttpStream {
     /// Returns final redirected URI.
+    // Java: com/google/devtools/build/lib/bazel/repository/downloader/HttpStream.java:176 HttpStream.getUrl
     pub fn get_url(&self) -> &JavaUri {
         &self.url
     }
@@ -53,6 +54,7 @@ pub struct HttpStreamFactory {
 }
 
 /// Checks if the given type (e.g. `tar.gz`) is GZIP.
+// Java: com/google/devtools/build/lib/bazel/repository/downloader/HttpStream.java:153 HttpStream.Factory.typeIsGZIP
 fn type_is_gzip(type_: Option<&str>) -> bool {
     match type_ {
         Some(t) => {
@@ -69,6 +71,8 @@ fn type_is_gzip(type_: Option<&str>) -> bool {
 }
 
 impl HttpStreamFactory {
+    /// The overload without a type is this one with `type_: None` (`Optional.empty()`).
+    // Java: com/google/devtools/build/lib/bazel/repository/downloader/HttpStream.java:61 HttpStream.Factory.create
     // Java: com/google/devtools/build/lib/bazel/repository/downloader/HttpStream.java:73 HttpStream.Factory.create
     pub fn create(
         &self,

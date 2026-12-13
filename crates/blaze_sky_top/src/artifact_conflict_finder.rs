@@ -45,7 +45,7 @@ impl<'a> MapBasedActionGraph<'a> {
         }
     }
 
-    // Java: com/google/devtools/build/lib/actions/MapBasedActionGraph.java:40 MapBasedActionGraph.getGeneratingAction
+    // Java: com/google/devtools/build/lib/actions/MapBasedActionGraph.java:41 MapBasedActionGraph.getGeneratingAction
     pub fn get_generating_action(&self, artifact: &Artifact) -> Option<&ActionRef> {
         self.generating_action_map
             .get(&OwnerlessArtifactWrapper(artifact.clone()))
@@ -175,10 +175,12 @@ impl ActionConflictsAndStats {
 /// `action_lookup_values` is `Sharder<ActionLookupValue>`: the actions of each
 /// `ActionLookupValue` of the build.
 ///
-/// PORT: Java registers the shards on a thread pool, so which of two conflicting actions is the
-/// "previous" and which the "attempted" one (and with it the label in the keep_going warning)
-/// depends on thread timing. The port registers the values one after the other, in the order of
-/// the traversal that collected them.
+/// PORT: Java registers the shards on a thread pool (`ArtifactConflictFinder.java:103`,
+/// `NUM_JOBS` threads), so which of two conflicting actions is the "previous" and which the
+/// "attempted" one (and with it the label in the keep_going warning) depends on thread timing.
+/// The port registers the values one after the other in the order they are given when the build
+/// has at most 4096 outputs, and in parallel over the values (rayon, 128 sharded maps) above
+/// that; either is one of the orders Java's pool can produce.
 // Java: com/google/devtools/build/lib/skyframe/ArtifactConflictFinder.java:61 ArtifactConflictFinder.findAndStoreArtifactConflicts
 pub fn find_and_store_artifact_conflicts(
     action_lookup_values: &[Vec<ActionRef>],
@@ -196,7 +198,15 @@ pub fn find_and_store_artifact_conflicts(
         .map(|a| a.get_outputs().len())
         .sum();
 
-    let (output_artifact_count, artifacts): (i32, Vec<Artifact>) = if total_outputs <= 4096 {
+    // `generating_action_maps`: `MapBasedActionGraph.generatingActionMap`, as one map or as the
+    // shards of the parallel registration (shard `fast_hash_one(wrapper) & (len - 1)`); it is kept
+    // for `getGeneratingAction` in the prefix check below.
+    type GeneratingActionMap = blaze_util::FastHashMap<OwnerlessArtifactWrapper, (u32, u32)>;
+    let (output_artifact_count, artifacts, generating_action_maps): (
+        i32,
+        Vec<Artifact>,
+        Vec<GeneratingActionMap>,
+    ) = if total_outputs <= 4096 {
         let mut generating_action_map: blaze_util::FastHashMap<
             OwnerlessArtifactWrapper,
             (u32, u32),
@@ -250,9 +260,8 @@ pub fn find_and_store_artifact_conflicts(
 
         let output_artifact_count = generating_action_map.len() as i32;
         let artifacts = if temporary_bad_action_map.is_empty() {
-            generating_action_map.into_keys().map(|w| w.0).collect()
+            generating_action_map.keys().map(|w| w.0.clone()).collect()
         } else {
-            drop(generating_action_map);
             let mut out = Vec::with_capacity(output_artifact_count.max(0) as usize);
             for value in action_lookup_values {
                 for action in value {
@@ -263,7 +272,11 @@ pub fn find_and_store_artifact_conflicts(
             }
             out
         };
-        (output_artifact_count, artifacts)
+        (
+            output_artifact_count,
+            artifacts,
+            vec![generating_action_map],
+        )
     } else {
         use parking_lot::Mutex;
         use rayon::prelude::*;
@@ -341,14 +354,14 @@ pub fn find_and_store_artifact_conflicts(
         }
         temporary_bad_action_map = bad_actions.into_inner();
         let output_artifact_count: i32 = shards.iter().map(|s| s.lock().len() as i32).sum();
+        let shards: Vec<GeneratingActionMap> = shards.into_iter().map(Mutex::into_inner).collect();
         let artifacts = if temporary_bad_action_map.is_empty() {
             let mut out = Vec::with_capacity(output_artifact_count.max(0) as usize);
-            for shard in shards {
-                out.extend(shard.into_inner().into_keys().map(|w| w.0));
+            for shard in &shards {
+                out.extend(shard.keys().map(|w| w.0.clone()));
             }
             out
         } else {
-            drop(shards);
             let mut out = Vec::with_capacity(output_artifact_count.max(0) as usize);
             for value in action_lookup_values {
                 for action in value {
@@ -359,24 +372,21 @@ pub fn find_and_store_artifact_conflicts(
             }
             out
         };
-        (output_artifact_count, artifacts)
+        (output_artifact_count, artifacts, shards)
     };
 
+    // `actionGraph.getGeneratingAction(artifact)`: the action that registered the output, which
+    // is not always the first action that lists it (an action stops registering at its first
+    // conflicting output, `MapBasedActionGraph.registerAction`).
+    // Java: com/google/devtools/build/lib/actions/MapBasedActionGraph.java:41 MapBasedActionGraph.getGeneratingAction
     let actions_with_artifact_prefix_conflict =
         find_artifact_prefix_conflicts_with_lookup(artifacts, |artifact| {
-            let target = OwnerlessArtifactWrapper(artifact.clone());
-            for value in action_lookup_values {
-                for action in value {
-                    if action
-                        .get_outputs()
-                        .iter()
-                        .any(|out| OwnerlessArtifactWrapper(out.clone()) == target)
-                    {
-                        return Some(action.clone());
-                    }
-                }
-            }
-            None
+            let wrapper = OwnerlessArtifactWrapper(artifact.clone());
+            let shard =
+                (blaze_util::fast_hash_one(&wrapper) as usize) & (generating_action_maps.len() - 1);
+            generating_action_maps[shard]
+                .get(&wrapper)
+                .map(|&(alv, act)| action_lookup_values[alv as usize][act as usize].clone())
         });
     for (action, exception) in actions_with_artifact_prefix_conflict.entries() {
         temporary_bad_action_map.put(action, exception.clone());
@@ -685,6 +695,69 @@ mod tests {
             Err(RegisterActionError::ActionConflict(e)) => panic!("ActionConflictException: {e}"),
             Err(RegisterActionError::Interrupted) => panic!("InterruptedException"),
         }
+    }
+
+    /// Blaze-only test (review of the performance commits, F-2,
+    /// docs/reviews/2026-12-12-performance-commits.md): the generating action of a
+    /// prefix-conflicting artifact is the one that registered it
+    /// (`MapBasedActionGraph.getGeneratingAction`), not the first action that lists it. Z owns
+    /// `o1`; A (outputs `o1`, `o2`) conflicts with Z on `o1` and, stopping there
+    /// (`MapBasedActionGraph.registerAction`), never registers `o2`; B registers `o2`; C declares
+    /// `o2/x`. Java reports the prefix conflict for B and C and keeps A's output conflict. Z and
+    /// A share one value so that Z registers first on every path; with `fillers` the build has
+    /// more than 4096 outputs and takes the parallel registration.
+    fn check_prefix_conflict_names_registered_generating_action(fillers: usize) {
+        let action_key_context = ActionKeyContext::new();
+        let exec_root = file_system_root();
+        let root = exec_root.get_child("root");
+        let artifact = |p: &str| create_artifact(&exec_root, "root", &root.get_relative_str(p));
+        let z = TestAction::new(empty_set(), vec![artifact("o1")]);
+        let a = TestAction::new(empty_set(), vec![artifact("o1"), artifact("o2")]);
+        let b = TestAction::new(empty_set(), vec![artifact("o2")]);
+        let c = TestAction::new(empty_set(), vec![artifact("o2/x")]);
+        let mut values = vec![vec![z.clone(), a.clone()], vec![b.clone()], vec![c.clone()]];
+        values.extend((0..fillers).map(|i| {
+            vec![TestAction::new(
+                empty_set(),
+                vec![artifact(&format!("f/{i}"))],
+            )]
+        }));
+
+        let result =
+            super::find_and_store_artifact_conflicts(&values, 0, &action_key_context).unwrap();
+        let conflicts = result.conflicts();
+
+        let a_conflict = conflicts.get(&a).expect("A's output conflict");
+        assert_eq!(a_conflict.get_artifact().get_exec_path_string(), "root/o1");
+        assert!(std::sync::Arc::ptr_eq(
+            a_conflict.get_attempted_action(),
+            &a
+        ));
+        for action in [&b, &c] {
+            let prefix = conflicts
+                .get(action)
+                .expect("B and C in the prefix conflict");
+            assert!(
+                prefix.get_message().contains("is a prefix of the other"),
+                "{}",
+                prefix.get_message()
+            );
+            // createPrefix(o2, o2/x, generating action of o2, generating action of o2/x).
+            assert_eq!(prefix.get_artifact().get_exec_path_string(), "root/o2");
+            assert!(std::sync::Arc::ptr_eq(prefix.get_attempted_action(), &b));
+        }
+        assert!(!conflicts.contains_key(&z));
+        assert_eq!(conflicts.len(), 3);
+    }
+
+    #[test]
+    fn prefix_conflict_names_registered_generating_action() {
+        check_prefix_conflict_names_registered_generating_action(0);
+    }
+
+    #[test]
+    fn prefix_conflict_names_registered_generating_action_parallel() {
+        check_prefix_conflict_names_registered_generating_action(5000);
     }
 
     // Java: src/test/java/com/google/devtools/build/lib/actions/MapBasedActionGraphTest.java:47 MapBasedActionGraphTest.testSmoke

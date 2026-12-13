@@ -39,9 +39,53 @@ pub const fn output_group_info_provider() -> BuiltinProvider {
     BuiltinProvider::new(BuiltinProviderData {
         id: OUTPUT_GROUP_INFO,
         constructor: BuiltinConstructor::Native(output_group_info::output_group_info_constructor),
-        self_call: None,
+        self_call: Some(
+            blaze_packages::starlark_defs::builtin_providers::OUTPUT_GROUP_INFO_SELF_CALL,
+        ),
     })
 }
+
+/// `RunEnvironmentInfoApi.RunEnvironmentInfoApiProvider.constructor`'s `@StarlarkMethod`.
+// Java: com/google/devtools/build/lib/starlarkbuildapi/RunEnvironmentInfoApi.java:76 RunEnvironmentInfoApi.RunEnvironmentInfoApiProvider.constructor
+pub const RUN_ENVIRONMENT_INFO_SELF_CALL:
+    blaze_packages::starlark_defs::builtin_providers::SelfCallDeclaration =
+    blaze_packages::starlark_defs::builtin_providers::SelfCallDeclaration {
+        name: "RunEnvironmentInfo",
+        receiver: Some("Provider"),
+        extra_keywords: None,
+        params: &[
+            blaze_packages::starlark_defs::builtin_providers::SelfCallParam {
+                name: "environment",
+                positional: true,
+                named: true,
+                default: Some("{}"),
+            },
+            blaze_packages::starlark_defs::builtin_providers::SelfCallParam {
+                name: "inherited_environment",
+                positional: true,
+                named: true,
+                default: Some("[]"),
+            },
+        ],
+    };
+
+/// `MaterializedDepsInfoApi.Provider.materializedDepsInfo`'s `@StarlarkMethod`.
+// Java: com/google/devtools/build/lib/starlarkbuildapi/MaterializedDepsInfoApi.java:49 MaterializedDepsInfoApi.Provider.materializedDepsInfo
+pub const MATERIALIZED_DEPS_INFO_SELF_CALL:
+    blaze_packages::starlark_defs::builtin_providers::SelfCallDeclaration =
+    blaze_packages::starlark_defs::builtin_providers::SelfCallDeclaration {
+        name: "MaterializedDepsInfo",
+        receiver: Some("Provider"),
+        extra_keywords: None,
+        params: &[
+            blaze_packages::starlark_defs::builtin_providers::SelfCallParam {
+                name: "deps",
+                positional: true,
+                named: true,
+                default: None,
+            },
+        ],
+    };
 
 /// Java `RunEnvironmentInfo.PROVIDER` with its constructor.
 // Java: com/google/devtools/build/lib/analysis/RunEnvironmentInfo.java:39 RunEnvironmentInfo.PROVIDER
@@ -51,7 +95,7 @@ pub const fn run_environment_info_provider() -> BuiltinProvider {
         constructor: BuiltinConstructor::Native(
             run_environment_info::run_environment_info_constructor,
         ),
-        self_call: None,
+        self_call: Some(RUN_ENVIRONMENT_INFO_SELF_CALL),
     })
 }
 
@@ -63,7 +107,7 @@ pub const fn materialized_deps_info_provider() -> BuiltinProvider {
         constructor: BuiltinConstructor::Native(
             materialized_deps_info::materialized_deps_info_constructor,
         ),
-        self_call: None,
+        self_call: Some(MATERIALIZED_DEPS_INFO_SELF_CALL),
     })
 }
 

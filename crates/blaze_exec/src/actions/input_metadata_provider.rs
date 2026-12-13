@@ -210,6 +210,25 @@ impl TreeArtifactValue {
         }
     }
 
+    /// `newBuilder(parent)`: a builder for the tree artifact `parent`.
+    // Java: com/google/devtools/build/lib/skyframe/TreeArtifactValue.java:108 TreeArtifactValue.newBuilder
+    pub fn new_builder(parent: &ActionInputRef) -> TreeArtifactValueBuilder {
+        TreeArtifactValueBuilder::new(parent)
+    }
+
+    /// `findChildEntryByExecPath(execPath)`: the child with that exec path and its metadata
+    /// (`floorEntry` in the children sorted by exec path, if its exec path is the one asked).
+    // Java: com/google/devtools/build/lib/skyframe/TreeArtifactValue.java:375 TreeArtifactValue.findChildEntryByExecPath
+    pub fn find_child_entry_by_exec_path(
+        &self,
+        exec_path: &PathFragment,
+    ) -> Option<&(ActionInputRef, FileArtifactValue)> {
+        self.child_values
+            .binary_search_by(|(child, _)| child.get_exec_path().cmp(exec_path))
+            .ok()
+            .map(|i| &self.child_values[i])
+    }
+
     /// Recursively visits all descendants under a directory.
     ///
     /// `visitor` is invoked for each directory, file, and symlink under the given `parent_dir`,
@@ -352,23 +371,14 @@ pub trait RunfilesTree: Send + Sync + fmt::Debug {
     /// `getMapping()`: runfiles-relative path to artifact (`None`: an empty file).
     fn get_mapping(&self) -> Vec<(PathFragment, Option<ActionInputRef>)>;
     /// `getSymlinksMode()`: the `RunfileSymlinksMode` of this runfiles tree.
-    ///
-    /// PORT: a default so that test and replay trees need not implement it; the trees of a build
-    /// (`RunfilesTreeAdapter`) do.
     // Java: com/google/devtools/build/lib/actions/RunfilesTree.java:44 RunfilesTree.getSymlinksMode
     fn get_symlinks_mode(
         &self,
-    ) -> blaze_actions::analysis::actions::symlink_tree_action::RunfileSymlinksMode {
-        blaze_util::unported!("RunfilesTree.getSymlinksMode");
-    }
+    ) -> blaze_actions::analysis::actions::symlink_tree_action::RunfileSymlinksMode;
     /// `isBuildRunfileLinks()`: whether the runfile symlinks should be materialized during the
     /// build.
-    ///
-    /// PORT: a default, as for `get_symlinks_mode`.
     // Java: com/google/devtools/build/lib/actions/RunfilesTree.java:47 RunfilesTree.isBuildRunfileLinks
-    fn is_build_runfile_links(&self) -> bool {
-        blaze_util::unported!("RunfilesTree.isBuildRunfileLinks");
-    }
+    fn is_build_runfile_links(&self) -> bool;
     /// `getWorkspaceName()`.
     fn get_workspace_name(&self) -> String;
     /// `isMappingCached()`.
@@ -558,6 +568,121 @@ pub struct FilesetOutputTree {
     pub symlinks: Vec<FilesetOutputSymlink>,
 }
 
+/// `TreeArtifactValue.Builder`: the children of one tree artifact, its archived representation
+/// and resolved path, checked as they are added; [`TreeArtifactValueBuilder::build`] is
+/// [`TreeArtifactValue::build`].
+// Java: com/google/devtools/build/lib/skyframe/TreeArtifactValue.java:618 TreeArtifactValue.Builder
+pub struct TreeArtifactValueBuilder {
+    parent: ActionInputRef,
+    child_values: Vec<(ActionInputRef, FileArtifactValue)>,
+    archived_representation: Option<(ActionInputRef, FileArtifactValue)>,
+    resolved_path: Option<PathFragment>,
+}
+
+impl TreeArtifactValueBuilder {
+    // Java: com/google/devtools/build/lib/skyframe/TreeArtifactValue.java:625 TreeArtifactValue.Builder.<init>
+    fn new(parent: &ActionInputRef) -> TreeArtifactValueBuilder {
+        let is_tree = parent.0.as_artifact().is_some_and(|a| a.is_tree_artifact());
+        if !is_tree {
+            panic!(
+                "IllegalArgumentException: {} is not a tree artifact",
+                java_string(parent)
+            );
+        }
+        TreeArtifactValueBuilder {
+            parent: parent.clone(),
+            child_values: Vec::new(),
+            archived_representation: None,
+            resolved_path: None,
+        }
+    }
+
+    /// `putChild(child, metadata)`: the child's parent must be the builder's.
+    // Java: com/google/devtools/build/lib/skyframe/TreeArtifactValue.java:641 TreeArtifactValue.Builder.putChild
+    pub fn put_child(&mut self, child: ActionInputRef, metadata: FileArtifactValue) -> &mut Self {
+        let child_parent = child.0.as_artifact().and_then(|a| a.get_parent());
+        if child_parent.as_ref() != Some(&self.parent) {
+            panic!(
+                "IllegalArgumentException: While building TreeArtifactValue for {}, got {} with \
+                 parent {}",
+                java_string(&self.parent),
+                java_string(&child),
+                child_parent.as_ref().map_or("null".to_owned(), java_string)
+            );
+        }
+        self.child_values.push((child, metadata));
+        self
+    }
+
+    /// `setArchivedRepresentation(archivedTreeArtifact, metadata)`.
+    // Java: com/google/devtools/build/lib/skyframe/TreeArtifactValue.java:654 TreeArtifactValue.Builder.setArchivedRepresentation
+    pub fn set_archived_representation(
+        &mut self,
+        archived_tree_artifact: ActionInputRef,
+        metadata: FileArtifactValue,
+    ) -> &mut Self {
+        if self.archived_representation.is_some() {
+            panic!(
+                "IllegalStateException: Tried to add 2 archived representations for: {}",
+                java_string(&self.parent)
+            );
+        }
+        let archived_parent = archived_tree_artifact
+            .0
+            .as_artifact()
+            .and_then(|a| a.get_parent());
+        if archived_parent.as_ref() != Some(&self.parent) {
+            // ArchivedRepresentation is a record: its toString lists its components.
+            panic!(
+                "IllegalArgumentException: Cannot add archived representation: \
+                 ArchivedRepresentation[archivedTreeFileArtifact={}, archivedFileValue={}] for a \
+                 mismatching tree artifact: {}",
+                java_string(&archived_tree_artifact),
+                crate::actions::cache::metadata_digest_utils::file_artifact_value_to_string(
+                    &metadata
+                ),
+                java_string(&self.parent)
+            );
+        }
+        self.archived_representation = Some((archived_tree_artifact, metadata));
+        self
+    }
+
+    /// `setResolvedPath(resolvedPath)`.
+    // Java: com/google/devtools/build/lib/skyframe/TreeArtifactValue.java:676 TreeArtifactValue.Builder.setResolvedPath
+    pub fn set_resolved_path(&mut self, resolved_path: PathFragment) -> &mut Self {
+        if !resolved_path.is_absolute() {
+            panic!("IllegalArgumentException: {resolved_path}");
+        }
+        if self.resolved_path.is_some() {
+            panic!(
+                "IllegalStateException: Tried to set resolved path multiple times for: {}",
+                java_string(&self.parent)
+            );
+        }
+        self.resolved_path = Some(resolved_path);
+        self
+    }
+
+    /// `build()`.
+    // Java: com/google/devtools/build/lib/skyframe/TreeArtifactValue.java:686 TreeArtifactValue.Builder.build
+    pub fn build(&mut self) -> TreeArtifactValue {
+        TreeArtifactValue::build(
+            self.child_values.clone(),
+            self.archived_representation.clone(),
+            self.resolved_path.clone(),
+        )
+    }
+}
+
+/// `Artifact.toString()` of an input that is an artifact (else its exec path).
+fn java_string(input: &ActionInputRef) -> String {
+    match input.0.as_artifact() {
+        Some(a) => a.to_java_string(),
+        None => input.to_string(),
+    }
+}
+
 // Java: com/google/devtools/build/lib/skyframe/TreeArtifactValue.java:399 TreeArtifactValue.equals
 impl PartialEq for TreeArtifactValue {
     fn eq(&self, other: &TreeArtifactValue) -> bool {
@@ -678,6 +803,17 @@ mod tree_artifact_value_test {
         }
         fn get_root_exec_path(&self) -> PathFragment {
             PathFragment::create("bin")
+        }
+        // Java: the test artifact's `ArtifactRoot`, under the test's exec root.
+        fn get_root(&self) -> blaze_actions::ArtifactRoot {
+            crate::actions::action_input::artifact_root_under(
+                &super::tree_artifact_value_test_exec_root(),
+                &self.get_root_exec_path(),
+            )
+        }
+        // Java: `ActionsTestUtil.NULL_ARTIFACT_OWNER`, which has no label.
+        fn get_owner(&self) -> Option<blaze_cmdline::Label> {
+            None
         }
     }
 
@@ -999,4 +1135,14 @@ mod visit_tree_test {
             ])
         );
     }
+}
+
+#[cfg(test)]
+/// The test's exec root (`/execroot` on a file system of its own), under which its artifacts'
+/// roots stand, as Java's test artifacts' roots stand under the test's exec root.
+fn tree_artifact_value_test_exec_root() -> blaze_vfs::Path {
+    static FS: std::sync::LazyLock<blaze_vfs::FileSystemRef> = std::sync::LazyLock::new(|| {
+        blaze_vfs::UnixFileSystem::create(blaze_vfs::DigestHashFunction::Sha256)
+    });
+    blaze_vfs::Path::create(blaze_vfs::PathFragment::create("/execroot"), &FS)
 }

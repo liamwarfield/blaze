@@ -662,6 +662,7 @@ impl FrozenMutableArgs {
             &|f: &FrozenValue| owner.map(|_| *f),
             main_repo_mapping,
             true,
+            Some(owner.owner()),
         )
     }
 
@@ -684,6 +685,7 @@ impl FrozenMutableArgs {
             &|f: &FrozenValue| owner.map(|_| *f),
             main_repo_mapping,
             true,
+            Some(owner.owner()),
         );
         let built = BuiltArgs {
             command_line,
@@ -703,9 +705,7 @@ impl FrozenMutableArgs {
 /// shared transitive sub-DAGs (`O(N^2)` -> `O(N)`) and without creating `FrozenHeap` reference
 /// cycles. Cleared post-analysis and at command end via [`blaze_util::build_arena::ArenaSlot`].
 #[derive(Default)]
-struct ArgDepsetMemo(
-    parking_lot::Mutex<blaze_util::FastHashMap<usize, blaze_collect::NestedSet<ArgValue>>>,
-);
+struct ArgDepsetMemo(parking_lot::Mutex<blaze_starlark::depset::DepsetMemo<ArgValue>>);
 
 impl blaze_util::build_arena::ArenaSlot for ArgDepsetMemo {
     const RELEASE_ORDER: blaze_util::build_arena::ReleaseOrder =
@@ -732,6 +732,9 @@ fn build_command_line<'v, V>(
     map_each: &dyn Fn(&V) -> OwnedFrozenValue,
     main_repo_mapping: Option<RepositoryMapping>,
     cache_primitive_depsets: bool,
+    // The heap that keeps every frozen value of `state` alive (the frozen Args' owner), which
+    // the cross-call depset memo pins; `None` converts non-primitive depsets without it.
+    memo_owner: Option<&starlark::values::FrozenHeapRef>,
 ) -> CommandLineRef {
     let mut builder = starlark_custom_command_line::Builder::new(state.starlark_semantics.clone());
     for item in &state.items {
@@ -773,13 +776,17 @@ fn build_command_line<'v, V>(
                                     Ok(to_arg_value(v))
                                 },
                             )
-                        } else if cache_primitive_depsets && raw_val.unpack_frozen().is_some() {
+                        } else if cache_primitive_depsets
+                            && raw_val.unpack_frozen().is_some()
+                            && let Some(memo_owner) = memo_owner
+                        {
                             // Non-primitive frozen depsets cannot cache inside `FrozenDepset.sets`
                             // (which would form a `FrozenHeap` cycle via `ArgValue::Starlark`),
                             // so memoize in a per-command arena table cleared post-analysis.
                             let slot = blaze_util::build_arena::slot::<ArgDepsetMemo>();
                             let mut memo = slot.0.lock();
                             d.to_nested_set_with_memo(
+                                memo_owner,
                                 &mut memo,
                                 &mut |v: Value<'v>| -> starlark::Result<ArgValue> {
                                     Ok(to_arg_value(v))
@@ -846,6 +853,8 @@ fn args_debug_print<'v>(v: Value<'v>, eval: &mut starlark::eval::Evaluator<'v, '
             &|f: &FrozenValue| owner.map(|_| *f),
             None,
             true,
+            // The owner made here is a new empty heap, not the Args' heap: no memo.
+            None,
         )
     } else if let Some(a) = v.downcast_ref::<RegisteredArgs>() {
         a.build()
@@ -1022,6 +1031,7 @@ impl<'v> MutableArgs<'v> {
             &|_: &Value<'v>| unreachable!("map_each functions were applied above"),
             main_repo_mapping,
             false,
+            None,
         )
     }
 
@@ -1234,6 +1244,7 @@ pub fn try_build_pure_args<'v>(
         &|_| unreachable!("pre-validated no map_each"),
         main_repo_mapping,
         true,
+        None,
     );
     Some(BuiltArgs {
         command_line,

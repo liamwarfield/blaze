@@ -560,28 +560,20 @@ mod tests {
     // testConfigurationCPU, configuredRuleInputsFromAspects, aliasOutput and outputOnAliasDep
     // are ported in crates/blaze_query_testing/tests/proto_output_formatter_callback_test.rs.
 
-    #[test]
-    #[ignore = "native MockRule (MockRule.define) through useRuleClassProvider; Blaze rule class providers have no native test rules"]
-    fn test_select_in_attribute() {}
+    // Java: ProtoOutputFormatterCallbackTest.testSelectInAttribute runs in crates/blaze_query_testing/tests/proto_output_formatter_callback_test.rs
+
+    // Java: ProtoOutputFormatterCallbackTest.testConfigurations runs in crates/blaze_query_testing/tests/proto_output_formatter_callback_test.rs
+
+    // Java: ProtoOutputFormatterCallbackTest.testAlias runs in crates/blaze_query_testing/tests/proto_output_formatter_callback_test.rs
+
+    // Java: ProtoOutputFormatterCallbackTest.testAlias_withSelect runs in crates/blaze_query_testing/tests/proto_output_formatter_callback_test.rs
 
     #[test]
-    #[ignore = "native MockRule (MockRule.define) through useRuleClassProvider; Blaze rule class providers have no native test rules"]
-    fn test_configurations() {}
-
-    #[test]
-    #[ignore = "native MockRule (MockRule.define) through useRuleClassProvider; Blaze rule class providers have no native test rules (getSimpleRule)"]
-    fn test_alias() {}
-
-    #[test]
-    #[ignore = "native MockRule (MockRule.define) through useRuleClassProvider; Blaze rule class providers have no native test rules (getSimpleRule; config_setting values {'foo'} also needs DummyTestFragment)"]
-    fn test_alias_with_select() {}
-
-    #[test]
-    #[ignore = "native MockRule (MockRule.define) through useRuleClassProvider; Blaze rule class providers have no native test rules"]
+    #[ignore = "needs Truth ignoringRepeatedFieldOrder (a deep message compare that ignores the order of repeated fields) for the textproto/jsonproto/streamed outputs; the native mock rule is available (blaze_sky_top testing/test_rule_class_provider.rs)"]
     fn test_all_output_formats_equivalent_to_proto_output() {}
 
     #[test]
-    #[ignore = "native MockRule (MockRule.define) through useRuleClassProvider; Blaze rule class providers have no native test rules"]
+    #[ignore = "needs Truth ignoringRepeatedFieldOrder (a deep message compare that ignores the order of repeated fields) for the textproto/jsonproto/streamed outputs; the native mock rule is available (blaze_sky_top testing/test_rule_class_provider.rs)"]
     fn test_all_output_formats_equivalent_to_proto_output_no_include_configurations() {}
 
     #[test]

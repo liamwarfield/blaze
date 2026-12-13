@@ -371,16 +371,36 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "needs CppFileTypes.OBJECT_FILE / PIC_OBJECT_FILE (not used by the compile natives)"]
-    fn test_two_dot_extensions() {}
+    fn test_two_dot_extensions() {
+        assert!(OBJECT_FILE.matches("test.o"));
+        assert!(PIC_OBJECT_FILE.matches("test.pic.o"));
+        assert!(!OBJECT_FILE.matches("test.pic.o"));
+    }
 
     #[test]
-    #[ignore = "needs CppFileTypes.RUST_RLIB (not used by the compile natives)"]
-    fn test_rlib() {}
+    fn test_rlib() {
+        assert!(!RUST_RLIB.matches("foo.a"));
+        assert!(RUST_RLIB.matches("foo.rlib"));
+    }
 
     #[test]
-    #[ignore = "needs CppFileTypes.SHARED_LIBRARY / VERSIONED_SHARED_LIBRARY (ported in blaze_actions::rules::cpp::solib_symlink_action)"]
-    fn test_versioned_shared_libraries() {}
+    fn test_versioned_shared_libraries() {
+        assert!(SHARED_LIBRARY.matches("somelibrary.so"));
+        assert!(VERSIONED_SHARED_LIBRARY.matches("somelibrary.so.2"));
+        assert!(VERSIONED_SHARED_LIBRARY.matches("somelibrary.so.20"));
+        assert!(VERSIONED_SHARED_LIBRARY.matches("somelibrary.so.20.2"));
+        assert!(VERSIONED_SHARED_LIBRARY.matches("a/somelibrary.so.2"));
+        assert!(!VERSIONED_SHARED_LIBRARY.matches("somelibrary.so.e"));
+        assert!(VERSIONED_SHARED_LIBRARY.matches("somelibrary.so.2e"));
+        assert!(!VERSIONED_SHARED_LIBRARY.matches("somelibrary.so.e2"));
+        assert!(!VERSIONED_SHARED_LIBRARY.matches("somelibrary.so.20.e2"));
+        assert!(!VERSIONED_SHARED_LIBRARY.matches("somelibrary.a.2"));
+        assert!(!VERSIONED_SHARED_LIBRARY.matches("somelibrary.so.2$"));
+        assert!(VERSIONED_SHARED_LIBRARY.matches("somelibrary.so.1a_b2"));
+        assert!(!VERSIONED_SHARED_LIBRARY.matches("libA.so.gen.empty.def"));
+        assert!(!VERSIONED_SHARED_LIBRARY.matches("libA.so.if.exp"));
+        assert!(!VERSIONED_SHARED_LIBRARY.matches("libA.so.if.lib"));
+    }
 
     #[test]
     fn test_case_sensitive_assembly_files() {

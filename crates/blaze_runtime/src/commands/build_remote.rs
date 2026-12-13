@@ -290,6 +290,7 @@ fn set_up_module(
         auth_and_tls_options,
         execution_options: Arc::new(execution_options),
         rewind_lost_inputs: build_request_options.as_ref().map(|o| o.rewind_lost_inputs),
+        jobs: build_request_options.as_ref().map(|o| o.jobs),
         experimental_sibling_repository_layout: build_language_options
             .experimental_sibling_repository_layout,
         reporter,

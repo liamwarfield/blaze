@@ -283,7 +283,6 @@ fn test_genquery_scope() {
 }
 
 #[test]
-#[ignore = "needs the native mock rules of TestAspects (BASE_RULE, ASPECT_REQUIRING_RULE, EXTRA_ATTRIBUTE_ASPECT_REQUIRING_PROVIDER_RULE, HONEST_RULE, SIMPLE_RULE) through SkyframeQueryHelper.useRuleClassProvider; Blaze rule class providers have no native test rules"]
 fn test_have_deps_on_aspects_attributes() {
     common::abstract_query_tests::test_have_deps_on_aspects_attributes(
         &mut AbstractQueryTest::new(Suite::Graphless),
@@ -343,7 +342,6 @@ fn test_nested_let_expressions() {
 }
 
 #[test]
-#[ignore = "needs the native mock rules of TestAspects (BASE_RULE, ASPECT_REQUIRING_RULE, EXTRA_ATTRIBUTE_ASPECT_REQUIRING_PROVIDER_RULE, HONEST_RULE, SIMPLE_RULE) through SkyframeQueryHelper.useRuleClassProvider; Blaze rule class providers have no native test rules"]
 fn test_no_deps_on_aspect_attribute_when_aspect_missing() {
     common::abstract_query_tests::test_no_deps_on_aspect_attribute_when_aspect_missing(
         &mut AbstractQueryTest::new(Suite::Graphless),
@@ -351,7 +349,6 @@ fn test_no_deps_on_aspect_attribute_when_aspect_missing() {
 }
 
 #[test]
-#[ignore = "needs the native mock rules of TestAspects (BASE_RULE, ASPECT_REQUIRING_RULE, EXTRA_ATTRIBUTE_ASPECT_REQUIRING_PROVIDER_RULE, HONEST_RULE, SIMPLE_RULE) through SkyframeQueryHelper.useRuleClassProvider; Blaze rule class providers have no native test rules"]
 fn test_no_deps_on_aspect_attribute_with_no_impicit_deps() {
     common::abstract_query_tests::test_no_deps_on_aspect_attribute_with_no_impicit_deps(
         &mut AbstractQueryTest::new(Suite::Graphless),

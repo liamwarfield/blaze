@@ -1032,3 +1032,342 @@ component(name = "zzz")
         component_selector_deps
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// Tests on native mock rules (`helper.useRuleClassProvider(setRuleClassProviders(...))`).
+// ---------------------------------------------------------------------------------------------
+
+use blaze_packages::native_rules::exec_transition_factory;
+use blaze_packages::types::{AttrValue, FileTypeSet, Type};
+use blaze_protos::failure_details::configurable_query;
+use blaze_sky_top::testing::test_rule_class_provider::{MockRule, attribute};
+
+use super::post_analysis_query_tests::assert_configurable_query_code;
+
+/// `attr(name, type).allowedFileTypes(FileTypeSet.ANY_FILE)`.
+fn any_file(name: &str, type_: Type) -> blaze_packages::attribute::AttributeBuilder {
+    attribute(name, type_, |a| {
+        a.allowed_file_types(FileTypeSet::AnyFile);
+    })
+}
+
+/// The labels and configuration checksums of a result (Java compares `CqueryNode`s, which are
+/// equal when their label and configuration are).
+fn nodes(t: &mut AbstractQueryTest, query: &str) -> Vec<(String, Option<String>)> {
+    let result = t.eval_result(query);
+    let mut nodes: Vec<(String, Option<String>)> = (0..result.labels.len())
+        .map(|i| {
+            (
+                result.labels[i].clone(),
+                t.get_configuration(&result, i)
+                    .map(|c| c.checksum().to_owned()),
+            )
+        })
+        .collect();
+    nodes.sort();
+    nodes
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/query2/cquery/ConfiguredTargetQuerySemanticsTest.java:198 ConfiguredTargetQuerySemanticsTest.testGetPrerequisitesFromAliasReturnsActualPrerequisites
+pub fn test_get_prerequisites_from_alias_returns_actual_prerequisites(t: &mut AbstractQueryTest) {
+    let rule_with_dep =
+        MockRule::new(|| MockRule::define("rule_with_dep", vec![any_file("dep", Type::Label)]));
+    let builder = t.set_rule_class_providers(vec![rule_with_dep]);
+    t.helper.use_rule_class_provider(builder.build());
+    t.write_file(
+        "test/BUILD",
+        &[r#"alias(
+    name = "alias",
+    actual = ":actual",
+)
+
+rule_with_dep(
+    name = "actual",
+    dep = ":dep",
+)
+
+rule_with_dep(name = "dep")
+"#],
+    );
+
+    let dep = t.eval_result("labels('dep', '//test:alias')");
+    assert_eq!(dep.labels, vec!["//test:dep".to_owned()]);
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/query2/cquery/ConfiguredTargetQuerySemanticsTest.java:226 ConfiguredTargetQuerySemanticsTest.testAlias_filtering
+pub fn test_alias_filtering(t: &mut AbstractQueryTest) {
+    let rule_with_exec_dep = MockRule::new(|| {
+        MockRule::define(
+            "rule_with_exec_dep",
+            vec![
+                attribute("exec_dep", Type::Label, |a| {
+                    a.allowed_file_types(FileTypeSet::AnyFile)
+                        .cfg(exec_transition_factory());
+                }),
+                attribute("$impl_dep", Type::Label, |a| {
+                    a.allowed_file_types(FileTypeSet::AnyFile)
+                        .value(Some(AttrValue::Label(
+                            blaze_cmdline::Label::parse_canonical_unchecked("//test:other"),
+                        )));
+                }),
+            ],
+        )
+    });
+    let simple_rule = MockRule::new(|| MockRule::define("simple_rule", vec![]));
+    let builder = t.set_rule_class_providers(vec![rule_with_exec_dep, simple_rule]);
+    t.helper.use_rule_class_provider(builder.build());
+    t.write_file(
+        "test/BUILD",
+        &[r#"alias(
+    name = "other_my_rule",
+    actual = ":my_rule",
+)
+
+rule_with_exec_dep(
+    name = "my_rule",
+    exec_dep = ":exec_dep",
+)
+
+alias(
+    name = "other_exec_dep",
+    actual = ":exec_dep",
+)
+
+simple_rule(name = "exec_dep")
+
+alias(
+    name = "other_impl_dep",
+    actual = "impl_dep",
+)
+
+simple_rule(name = "impl_dep")
+"#],
+    );
+
+    let other = t.eval_result("//test:other_my_rule");
+    let my_rule = t.eval_result("//test:my_rule");
+    // Note: ConfiguredTarget#getLabel returns the label of the "actual" value not the label of
+    // the alias, so we need to check the underlying label.
+    assert_eq!(other.labels.len(), 1);
+    assert_eq!(my_rule.labels.len(), 1);
+    assert_eq!(other.labels, my_rule.labels);
+
+    // Regression test for b/73496081 in which alias-ed configured targets were skipping filtering.
+    t.helper
+        .set_query_settings(&[Setting::OnlyTargetDeps, Setting::NoImplicitDeps]);
+    let correction = t.get_dependency_correction_with_gen();
+    assert_eq!(
+        t.eval_to_list_of_strings(&format!(
+            "deps(//test:other_my_rule)-//test:other_my_rule{correction}"
+        )),
+        t.eval_to_list_of_strings("//test:my_rule")
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/query2/cquery/ConfiguredTargetQuerySemanticsTest.java:305 ConfiguredTargetQuerySemanticsTest.createConfigRulesAndBuild
+fn create_config_rules_and_build(t: &mut AbstractQueryTest) {
+    let rule_with_transitions = MockRule::new(|| {
+        MockRule::define(
+            "my_rule",
+            vec![
+                any_file("target", Type::Label),
+                attribute("exec", Type::Label, |a| {
+                    a.allowed_file_types(FileTypeSet::AnyFile)
+                        .cfg(exec_transition_factory());
+                }),
+                any_file("deps", Type::LabelList),
+            ],
+        )
+    });
+    let simple_rule =
+        MockRule::new(|| MockRule::define("simple_rule", vec![any_file("dep", Type::Label)]));
+    let builder = t.set_rule_class_providers(vec![rule_with_transitions, simple_rule]);
+    t.helper.use_rule_class_provider(builder.build());
+
+    t.write_file(
+        "test/BUILD",
+        &[r#"my_rule(
+    name = "my_rule",
+    exec = ":exec_dep",
+    target = ":target_dep",
+    deps = [":dep"],
+)
+
+simple_rule(
+    name = "target_dep",
+    dep = ":dep",
+)
+
+simple_rule(
+    name = "exec_dep",
+    dep = ":dep",
+)
+
+simple_rule(name = "dep")
+"#],
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/query2/cquery/ConfiguredTargetQuerySemanticsTest.java:389 ConfiguredTargetQuerySemanticsTest.testConfig_target
+pub fn test_config_target(t: &mut AbstractQueryTest) {
+    create_config_rules_and_build(t);
+
+    assert_eq!(
+        nodes(t, "config(//test:target_dep, target)"),
+        nodes(t, "//test:target_dep")
+    );
+
+    t.helper.set_whole_test_universe_scope("test:my_rule");
+
+    assert_eq!(
+        nodes(t, "config(//test:target_dep, target)"),
+        nodes(t, "//test:target_dep")
+    );
+    let exec_result = t.eval_throws("config(//test:exec_dep, target)", true);
+    assert_eq!(
+        exec_result.message,
+        "No target (in) //test:exec_dep could be found in the 'target' configuration"
+    );
+    assert_configurable_query_code(
+        &exec_result.failure_detail,
+        configurable_query::Code::TargetMissing,
+    );
+
+    let result = t.eval_result("config(//test:dep, target)");
+    assert_eq!(result.labels.len(), 1, "{:?}", result.labels);
+    let configuration = t.get_configuration(&result, 0);
+
+    let configuration = configuration.expect("a configuration");
+    assert!(!configuration.is_exec_configuration());
+    assert!(!configuration.is_tool_configuration());
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/query2/cquery/ConfiguredTargetQuerySemanticsTest.java:478 ConfiguredTargetQuerySemanticsTest.testConfig_configHashPrefix
+pub fn test_config_config_hash_prefix(t: &mut AbstractQueryTest) {
+    create_config_rules_and_build(t);
+    t.write_file("mytest/BUILD", &["simple_rule(name = 'mytarget')"]);
+
+    let result = nodes(t, "//mytest:mytarget");
+    assert_eq!(result.len(), 1);
+    let config_hash = result[0].1.clone().expect("a configuration");
+    let hash_prefix = &config_hash[..config_hash.len() / 2];
+
+    let result_from_prefix = nodes(t, &format!("config(//mytest:mytarget,{hash_prefix})"));
+    assert_eq!(result_from_prefix, result);
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/query2/cquery/ConfiguredTargetQuerySemanticsTest.java:491 ConfiguredTargetQuerySemanticsTest.testConfig_configHashUnknownPrefix
+pub fn test_config_config_hash_unknown_prefix(t: &mut AbstractQueryTest) {
+    create_config_rules_and_build(t);
+    t.write_file("mytest/BUILD", &["simple_rule(name = 'mytarget')"]);
+
+    let result = nodes(t, "//mytest:mytarget");
+    assert_eq!(result.len(), 1);
+    let config_hash = result[0].1.clone().expect("a configuration");
+    let right_prefix = &config_hash[..config_hash.len() / 2];
+    // (char) (lastChar + 1): the checksum is hex, so the next character is ASCII.
+    let last_char = right_prefix.as_bytes()[right_prefix.len() - 1];
+    let wrong_prefix = format!(
+        "{}{}",
+        &right_prefix[..right_prefix.len() - 1],
+        (last_char + 1) as char
+    );
+
+    let e = t.eval_query_exception(&format!("config(//mytest:mytarget,{wrong_prefix})"));
+    assert_configurable_query_code(
+        &e.failure_detail,
+        configurable_query::Code::IncorrectConfigArgumentError,
+    );
+    assert!(
+        e.message
+            .contains("config()'s second argument must identify a unique configuration"),
+        "{}",
+        e.message
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/query2/cquery/ConfiguredTargetQuerySemanticsTest.java:535 ConfiguredTargetQuerySemanticsTest.testExecTransitionNotFilteredByNoToolDeps
+pub fn test_exec_transition_not_filtered_by_no_tool_deps(t: &mut AbstractQueryTest) {
+    create_config_rules_and_build(t);
+    t.helper
+        .set_query_settings(&[Setting::OnlyTargetDeps, Setting::NoImplicitDeps]);
+    let correction = t.get_dependency_correction();
+    let mut actual = t.eval_to_list_of_strings(&format!("deps(//test:my_rule){correction}"));
+    actual.sort();
+    let mut expected = vec![
+        "//test:my_rule".to_owned(),
+        "//test:target_dep".to_owned(),
+        "//test:dep".to_owned(),
+    ];
+    expected.sort();
+    // containsExactly: the same elements, duplicates counted.
+    assert_eq!(actual, expected);
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/query2/cquery/ConfiguredTargetQuerySemanticsTest.java:1148 ConfiguredTargetQuerySemanticsTest.testAttrRespectsConfiguration
+pub fn test_attr_respects_configuration(t: &mut AbstractQueryTest) {
+    let rule_with_list = MockRule::new(|| {
+        MockRule::define(
+            "rule_with_list",
+            vec![blaze_packages::attribute::attr(
+                "string_values",
+                Type::StringList,
+            )],
+        )
+    });
+    let builder = t.set_rule_class_providers(vec![rule_with_list]);
+    t.helper.use_rule_class_provider(builder.build());
+
+    t.write_file(
+        "test/BUILD",
+        &[r#"load(":flag.bzl", "bool_flag")
+bool_flag(
+    name = "enable",
+    build_setting_default = False,
+)
+"#],
+    );
+    t.write_file(
+        "configurable/BUILD",
+        &[r#"config_setting(
+    name = "enabled",
+    define_values = {"test_enable": "true"})
+rule_with_list(
+    name = 'target',
+    string_values = select({
+        ':enabled': ['foo', 'bar'],
+        '//conditions:default': ['quux'],
+    }),
+)
+"#],
+    );
+
+    // Using default configuration, 'quux' is the only value in the attribute.
+    assert_eq!(
+        t.eval_to_string("attr(string_values, 'foo', '//configurable:target')"),
+        ""
+    );
+    assert_eq!(
+        t.eval_to_string("attr(string_values, 'bar', '//configurable:target')"),
+        ""
+    );
+    assert_eq!(
+        t.eval_to_string("attr(string_values, 'quux', '//configurable:target')"),
+        "//configurable:target"
+    );
+
+    // When the flag is enabled, 'foo' and 'bar' are present, but not 'quux'
+    t.helper.use_configuration(&["--define=test_enable=true"]);
+    assert_eq!(
+        t.eval_to_string("attr(string_values, 'foo', '//configurable:target')"),
+        "//configurable:target"
+    );
+    assert_eq!(
+        t.eval_to_string("attr(string_values, 'bar', '//configurable:target')"),
+        "//configurable:target"
+    );
+    assert_eq!(
+        t.eval_to_string("attr(string_values, 'quux', '//configurable:target')"),
+        ""
+    );
+}

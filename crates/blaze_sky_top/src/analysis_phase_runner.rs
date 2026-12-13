@@ -406,12 +406,18 @@ pub(crate) fn get_explicit_target_patterns(
         }
     };
     // PORT: the pattern loop is `execution_seam::get_explicit_target_patterns` (the same loop of
-    // AnalysisAndExecutionPhaseRunner); a pattern that fails to parse a second time fails there.
-    Ok(crate::execution_seam::get_explicit_target_patterns(
+    // AnalysisAndExecutionPhaseRunner); a pattern that fails to parse a second time is its
+    // ViewCreationFailedException.
+    // Java: com/google/devtools/build/lib/buildtool/AnalysisPhaseRunner.java:570 AnalysisPhaseRunner.getExplicitTargetPatterns
+    crate::execution_seam::get_explicit_target_patterns(
         relative_working_directory,
         &main_repo_mapping,
         requested_target_patterns,
-    ))
+    )
+    .map_err(|e| BuildToolError::ViewCreationFailed {
+        message: e.get_message().to_owned(),
+        failure_detail: e.get_failure_detail().clone(),
+    })
 }
 
 // Java: com/google/devtools/build/lib/buildtool/AnalysisPhaseRunner.java:494 AnalysisPhaseRunner.reportTargetsWithTests

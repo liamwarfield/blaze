@@ -181,6 +181,20 @@ impl fmt::Debug for Owners {
     }
 }
 
+/// The class of the strategy's `GoogleLogger`, as the server log names it.
+const CLASS: &str = "com.google.devtools.build.lib.skyframe.rewinding.ActionRewindStrategy";
+
+/// `lostArtifacts.byDigest().get(digest).toString()`: the `ImmutableSetMultimap`'s set for the
+/// digest (`[]` when there is none), each input as `ActionInput.toString()`.
+fn lost_artifacts_get_to_string(lost: &LostArtifacts, digest: &str) -> String {
+    let inputs: Vec<String> = lost
+        .by_digest
+        .get(digest)
+        .map(|inputs| inputs.iter().map(action_input_to_string).collect())
+        .unwrap_or_default();
+    format!("[{}]", inputs.join(", "))
+}
+
 /// `ActionInput.toString()`: `Artifact.toString()` for an artifact.
 fn action_input_to_string(input: &ActionInputRef) -> String {
     match as_blaze_artifact(input) {
@@ -371,8 +385,20 @@ impl ActionRewindStrategy {
                 self.bug_reporter
                     .send_bug_report(&generic_action_rewind_exception_to_string(&e));
                 return Err(e);
+            } else if losses > 1 {
+                blaze_util::server_logger::warning(
+                    CLASS,
+                    "checkIfTopLevelOutputLostTooManyTimes",
+                    &format!(
+                        "Lost output again (losses={}, output={}, digest={}, failedKey={:?})",
+                        losses,
+                        lost_artifacts_get_to_string(lost_outputs_by_digest, digest),
+                        digest,
+                        failed_key
+                    ),
+                    None,
+                );
             }
-            // PORT: skipped, logging ("Lost output again").
         }
         Ok(())
     }
@@ -816,8 +842,23 @@ impl ActionRewindStrategy {
                 self.bug_reporter
                     .send_bug_report(&generic_action_rewind_exception_to_string(&e));
                 return Err(e);
+            } else if losses > 1 {
+                // Java: String.format("...failedAction: %.10000s", failedAction).
+                let failed_action_string: String =
+                    failed_action.to_string_java().chars().take(10000).collect();
+                blaze_util::server_logger::info(
+                    CLASS,
+                    "checkIfActionLostInputTooManyTimes",
+                    &format!(
+                        "lost input again (#{}) for the same action. lostInput: {}, \
+                         lostInput digest: {}, failedAction: {}",
+                        losses,
+                        lost_artifacts_get_to_string(lost_inputs_by_digest, digest),
+                        digest,
+                        failed_action_string
+                    ),
+                );
             }
-            // PORT: skipped, logging ("lost input again (#%s) for the same action").
         }
         Ok(())
     }

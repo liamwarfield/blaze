@@ -1,11 +1,23 @@
-//! Port of `com/google/devtools/build/lib/skyframe/HighWaterMarkLimiter.java`, adapted to Linux
-//! process RSS and cgroup v2 memory limits (Blaze has no JVM GC notifications).
+//! Blaze's stand-in for `com/google/devtools/build/lib/skyframe/HighWaterMarkLimiter.java`
+//! (registered by `MemoryPressureModule.beforeCommand`, MemoryPressureModule.java:44-55).
 //!
-//! Periodically samples `/proc/self/statm` during analysis; when RSS exceeds the configured
-//! percentage of the effective memory budget (the tightest numeric cgroup v2 `memory.max` along
-//! the process's cgroup hierarchy, bounded by `/proc/meminfo` `MemTotal`), drops temporary
-//! caches (`SyscallCache`, `native_set_memo`, `arg_depset_memo`) and returns freed allocator
-//! pages to the OS via [`blaze_util::trim_allocator`].
+//! PORT: no Java counterpart in the trigger (Java: MemoryPressureEvent after a GC; here: RSS
+//! against MemTotal / cgroup memory.max), performance, c44eaf05. Blaze has no garbage collector
+//! to report tenured-space use after a collection, so a thread samples `/proc/self/statm` once a
+//! second during analysis (at most one drop per five seconds) and takes the resident set as a
+//! percentage of the tightest numeric cgroup v2 `memory.max` along the process's cgroup path,
+//! bounded by `/proc/meminfo` `MemTotal`. Each sample is handled as Java handles a minor-GC
+//! event ([`DropDecider`]): `--skyframe_high_water_mark_threshold` is the percentage (Java drops
+//! when `actual >= threshold`, so a threshold above 100 never drops and 100 drops only when the
+//! resident set reaches the whole budget), and `--skyframe_high_water_mark_minor_gc_drops_per_invocation`
+//! is the number of drops per invocation. There are no full-GC events, so
+//! `--skyframe_high_water_mark_full_gc_drops_per_invocation` has no effect here.
+//!
+//! `populateStats` (HighWaterMarkLimiter.java:102): Java's `MemoryPressureModule.afterCommand`
+//! (and `onCrash`) builds a `MemoryPressureStats` with `minor_gc_drops` and `full_gc_drops` and
+//! posts it on the command's event bus (MemoryPressureModule.java:76-87); nothing subscribes to
+//! it at the pin (no BEP field, no log line), so nothing is reported, with or without a GC event
+//! (a run without one posts zero drops). Blaze reports nothing either.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,43 +27,37 @@ use blaze_optdefs::command::memory_pressure_options::MemoryPressureOptions;
 use blaze_vfs::syscall_cache::SyscallCache;
 use parking_lot::{Condvar, Mutex};
 
-/// RAII guard that runs a lightweight [`HighWaterMarkLimiter`] polling thread for the duration
-/// of a Skyframe analysis evaluation and stops it immediately on drop.
-// Java: com/google/devtools/build/lib/skyframe/HighWaterMarkLimiter.java:43 HighWaterMarkLimiter
+/// RAII guard that runs the memory-pressure sampling thread for the duration of a Skyframe
+/// analysis evaluation and stops it immediately on drop.
+// PORT: no Java counterpart (performance, c44eaf05); see the module comment.
 pub struct HighWaterMarkGuard {
     stop: Arc<(Mutex<bool>, Condvar)>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl HighWaterMarkGuard {
-    /// Starts monitoring memory pressure for `syscall_cache` under `options`.
-    /// Returns a no-op guard when `threshold >= 100` or `drops_per_invocation == 0` or the
-    /// memory budget cannot be determined.
-    // Java: com/google/devtools/build/lib/skyframe/HighWaterMarkLimiter.java:52 HighWaterMarkLimiter.<init>
+    /// Starts sampling memory pressure under the command's `options`. Returns a no-op guard when
+    /// no drop can happen (`--skyframe_high_water_mark_minor_gc_drops_per_invocation=0`, or a
+    /// threshold above 100) or the memory budget cannot be determined.
+    // PORT: no Java counterpart in the trigger (Java: MemoryPressureEvent after a GC; here: RSS
+    // against MemTotal / cgroup memory.max), performance, c44eaf05.
     pub fn start(
         syscall_cache: Arc<dyn SyscallCache>,
         options: &MemoryPressureOptions,
     ) -> HighWaterMarkGuard {
-        let threshold = options.skyframe_high_water_mark_memory_threshold;
-        let max_drops = options.skyframe_high_water_mark_minor_gc_drops_per_invocation;
-        let Some(budget_bytes) = effective_memory_budget_bytes() else {
-            return HighWaterMarkGuard::noop();
-        };
-        if threshold <= 0 || threshold >= 100 || max_drops <= 0 || budget_bytes == 0 {
+        let decider = DropDecider::new(options);
+        if !decider.can_drop() {
             return HighWaterMarkGuard::noop();
         }
+        let Some(budget_bytes) = effective_memory_budget_bytes().filter(|b| *b > 0) else {
+            return HighWaterMarkGuard::noop();
+        };
         let stop = Arc::new((Mutex::new(false), Condvar::new()));
         let stop_bg = Arc::clone(&stop);
         let handle = std::thread::Builder::new()
             .name("high-water-mark-limiter".to_owned())
             .spawn(move || {
-                monitor_loop(
-                    stop_bg,
-                    syscall_cache,
-                    budget_bytes,
-                    threshold as u64,
-                    max_drops,
-                );
+                monitor_loop(stop_bg, syscall_cache, budget_bytes, decider);
             })
             .ok();
         HighWaterMarkGuard {
@@ -79,9 +85,59 @@ impl Drop for HighWaterMarkGuard {
     }
 }
 
-/// Drops unnecessary temporary caches and asks the allocator to purge freed pages back to the OS.
-// Java: com/google/devtools/build/lib/skyframe/HighWaterMarkLimiter.java:97 HighWaterMarkLimiter.handle
-// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4408 SkyframeExecutor.dropUnnecessaryTemporarySkyframeState
+/// The decision of Java `HighWaterMarkLimiter.handle` for a minor-GC event, one per sample.
+// Java: com/google/devtools/build/lib/skyframe/HighWaterMarkLimiter.java:62 HighWaterMarkLimiter.handle
+// (the `else` branch, :85-94; the full-GC branch has no counterpart, see the module comment)
+#[derive(Debug, Clone)]
+pub struct DropDecider {
+    threshold: i32,
+    minor_gc_drops_remaining: i32,
+}
+
+impl DropDecider {
+    // Java: com/google/devtools/build/lib/skyframe/HighWaterMarkLimiter.java:52 HighWaterMarkLimiter.<init>
+    // (`minorGcDropsRemaining`; `fullGcDropsRemaining` has no use here)
+    pub fn new(options: &MemoryPressureOptions) -> DropDecider {
+        DropDecider {
+            threshold: options.skyframe_high_water_mark_memory_threshold,
+            minor_gc_drops_remaining: options
+                .skyframe_high_water_mark_minor_gc_drops_per_invocation,
+        }
+    }
+
+    /// Whether any sample can still lead to a drop (`actual` is at most 100).
+    // PORT: no Java counterpart (performance, c44eaf05): lets the guard skip its thread.
+    fn can_drop(&self) -> bool {
+        self.minor_gc_drops_remaining > 0 && self.threshold <= 100
+    }
+
+    /// For a sample of `actual` percent: `Some(minorGcDropsRemaining)` after counting a drop
+    /// that is to happen now, `None` when nothing is dropped.
+    pub fn handle(&mut self, actual: i32) -> Option<i32> {
+        if actual < self.threshold {
+            return None;
+        }
+        if self.minor_gc_drops_remaining == 0 {
+            return None;
+        }
+        self.minor_gc_drops_remaining -= 1;
+        Some(self.minor_gc_drops_remaining)
+    }
+}
+
+/// The drop of the sampling thread, in the middle of analysis: Java's
+/// `skyframeExecutor.dropUnnecessaryTemporarySkyframeState(); syscallCache.clear();` of
+/// `HighWaterMarkLimiter.handle` (HighWaterMarkLimiter.java:96-97). The first has nothing to drop
+/// in Blaze (SkyKeyComputeState is not ported: blaze_skyframe evaluator.rs, the PORT note on
+/// `UnnecessaryTemporaryStateDropper`).
+///
+/// It does not clear state that carries identity: the memo of native sets
+/// (`blaze_analysis::rule::depsets`, one `NestedSet` gives one depset node, Depset.java:180) and
+/// the memo of Args depsets (`blaze_actions` args.rs, one depset gives one `NestedSet`) are
+/// cleared only by [`drop_temporary_state_after_analysis`]; clearing them while analysis runs
+/// would give a second node for a set already converted (`dep_a.files == dep_b.files` false
+/// where Java says true; NestedSet.java:233-246 dedups by children-array identity).
+// PORT: no Java counterpart (performance, c44eaf05): Java's two lines plus the allocator trim.
 pub fn drop_unnecessary_temporary_state(syscall_cache: &dyn SyscallCache) {
     static DROPPING: AtomicBool = AtomicBool::new(false);
     if DROPPING
@@ -91,18 +147,26 @@ pub fn drop_unnecessary_temporary_state(syscall_cache: &dyn SyscallCache) {
         return;
     }
     syscall_cache.clear();
-    blaze_analysis::rule::depsets::clear_native_set_memo();
-    blaze_actions::analysis::starlark::args::clear_arg_depset_memo();
     blaze_util::trim_allocator();
     DROPPING.store(false, Ordering::Release);
+}
+
+/// The drop once analysis has finished (before conflict checking allocates its action graph):
+/// the drop of [`drop_unnecessary_temporary_state`] and the two per-command conversion memos,
+/// whose identities no later conversion of this command's analysis can need.
+// PORT: no Java counterpart (performance, c44eaf05): Java keeps the `NestedSet` inside its
+// `Depset` and has neither memo.
+pub fn drop_temporary_state_after_analysis(syscall_cache: &dyn SyscallCache) {
+    blaze_analysis::rule::depsets::clear_native_set_memo();
+    blaze_actions::analysis::starlark::args::clear_arg_depset_memo();
+    drop_unnecessary_temporary_state(syscall_cache);
 }
 
 fn monitor_loop(
     stop: Arc<(Mutex<bool>, Condvar)>,
     syscall_cache: Arc<dyn SyscallCache>,
     budget_bytes: u64,
-    threshold_pct: u64,
-    mut drops_remaining: i32,
+    mut decider: DropDecider,
 ) {
     const POLL_INTERVAL: Duration = Duration::from_secs(1);
     const MIN_DROP_INTERVAL: Duration = Duration::from_secs(5);
@@ -120,28 +184,34 @@ fn monitor_loop(
                 return;
             }
         }
-        if drops_remaining <= 0 {
+        if !decider.can_drop() {
             return;
         }
         let Some(rss_bytes) = current_rss_bytes() else {
             return;
         };
-        let actual_pct = (rss_bytes.saturating_mul(100)) / budget_bytes;
-        if actual_pct < threshold_pct {
-            continue;
-        }
         if let Some(prev) = last_drop
             && prev.elapsed() < MIN_DROP_INTERVAL
         {
             continue;
         }
-        drops_remaining -= 1;
+        let actual =
+            i32::try_from(rss_bytes.saturating_mul(100) / budget_bytes).unwrap_or(i32::MAX);
+        let threshold = decider.threshold;
+        let Some(drops_remaining) = decider.handle(actual) else {
+            continue;
+        };
         last_drop = Some(Instant::now());
+        // PORT: no Java counterpart in the trigger (Java: MemoryPressureEvent after a GC; here:
+        // RSS against MemTotal / cgroup memory.max), performance, c44eaf05. The facility's own
+        // line: Java's says "in response to minor GC and memory pressure" (:89-93).
         blaze_util::server_logger::info(
             "com.google.devtools.build.lib.skyframe.HighWaterMarkLimiter",
             "handle",
             &format!(
-                "Dropping unnecessary temporary state in response to memory pressure. actual={actual_pct} threshold={threshold_pct} dropsRemaining={drops_remaining}"
+                "Dropping unnecessary temporary state in response to memory pressure (resident \
+                 set against the memory budget). actual={actual} threshold={threshold} \
+                 dropsRemaining={drops_remaining}"
             ),
         );
         drop_unnecessary_temporary_state(syscall_cache.as_ref());
@@ -214,6 +284,12 @@ fn read_cgroup_v2_memory_max() -> Option<u64> {
 mod tests {
     use super::*;
 
+    fn options(args: &[&str]) -> MemoryPressureOptions {
+        blaze_options::Options::<MemoryPressureOptions>::parse(args)
+            .expect("valid options")
+            .into_options()
+    }
+
     #[test]
     fn reads_current_rss_and_budget_on_linux() {
         assert!(current_rss_bytes().is_some_and(|b| b > 0));
@@ -224,8 +300,83 @@ mod tests {
     fn high_water_mark_guard_starts_and_stops_cleanly() {
         let cache: Arc<dyn SyscallCache> =
             Arc::new(blaze_vfs::syscall_cache::DefaultSyscallCache::new());
-        let opts = MemoryPressureOptions::default();
-        let guard = HighWaterMarkGuard::start(cache, &opts);
+        let guard = HighWaterMarkGuard::start(cache, &MemoryPressureOptions::default());
         drop(guard);
+    }
+
+    /// `--skyframe_high_water_mark_threshold=100`: no sample below the whole budget drops.
+    #[test]
+    fn threshold_100_never_drops() {
+        let mut decider = DropDecider::new(&options(&["--skyframe_high_water_mark_threshold=100"]));
+        for actual in 0..100 {
+            assert_eq!(decider.handle(actual), None, "actual={actual}");
+        }
+        let mut above = DropDecider::new(&options(&["--skyframe_high_water_mark_threshold=101"]));
+        assert!(!above.can_drop());
+        assert_eq!(above.handle(100), None);
+    }
+
+    /// A low threshold drops on every sample at or above it, at most the budget of
+    /// `--skyframe_high_water_mark_minor_gc_drops_per_invocation`; the full-GC budget does not
+    /// count.
+    #[test]
+    fn low_threshold_drops_at_most_the_budget() {
+        let mut decider = DropDecider::new(&options(&[
+            "--skyframe_high_water_mark_threshold=10",
+            "--skyframe_high_water_mark_minor_gc_drops_per_invocation=3",
+            "--skyframe_high_water_mark_full_gc_drops_per_invocation=7",
+        ]));
+        assert_eq!(decider.handle(9), None);
+        let drops: Vec<Option<i32>> = (0..10).map(|_| decider.handle(50)).collect();
+        assert_eq!(
+            drops,
+            vec![
+                Some(2),
+                Some(1),
+                Some(0),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None
+            ]
+        );
+        assert!(!decider.can_drop());
+
+        let mut none = DropDecider::new(&options(&[
+            "--skyframe_high_water_mark_threshold=0",
+            "--skyframe_high_water_mark_minor_gc_drops_per_invocation=0",
+        ]));
+        assert!(!none.can_drop());
+        assert_eq!(none.handle(100), None);
+    }
+
+    /// A drop in the middle of analysis keeps the native-set memo: one `NestedSet` reached twice
+    /// (`dep_a.files`, `dep_b.files` of one dependency) still converts to one depset node. The
+    /// drop after analysis clears it.
+    #[test]
+    fn mid_analysis_drop_keeps_one_depset_per_nested_set() {
+        use blaze_analysis::rule::depsets::nested_set_to_depset;
+        let mut builder = blaze_collect::NestedSetBuilder::<String>::stable_order();
+        builder.add("a".to_owned()).add("b".to_owned());
+        let set = builder.build();
+        let convert =
+            |s: &String, h: &starlark::values::FrozenHeap| h.alloc_str(s).to_frozen_value();
+        let cache: Arc<dyn SyscallCache> =
+            Arc::new(blaze_vfs::syscall_cache::DefaultSyscallCache::new());
+
+        let dep_a_files = nested_set_to_depset(&set, "string", &convert);
+        drop_unnecessary_temporary_state(cache.as_ref());
+        let dep_b_files = nested_set_to_depset(&set, "string", &convert);
+        assert!(
+            dep_a_files.value().ptr_eq(dep_b_files.value()),
+            "a mid-analysis drop gave a second depset node for one NestedSet"
+        );
+
+        drop_temporary_state_after_analysis(cache.as_ref());
+        let after = nested_set_to_depset(&set, "string", &convert);
+        assert!(!dep_a_files.value().ptr_eq(after.value()));
     }
 }

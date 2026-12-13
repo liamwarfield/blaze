@@ -765,7 +765,7 @@ mod tests {
 
     // Java: src/test/java/com/google/devtools/build/skyframe/CyclesReporterTest.java:39 CyclesReporterTest.nullEventHandler
     #[test]
-    #[ignore = "Rust has no null event handler: the parameter is a reference"]
+    #[ignore = "not applicable (root, 2026-12-04, jvm): Rust has no null event handler: the parameter is a reference"]
     fn null_event_handler_test() {}
 
     // Java: src/test/java/com/google/devtools/build/skyframe/CyclesReporterTest.java:50 CyclesReporterTest.notReportedAssertion

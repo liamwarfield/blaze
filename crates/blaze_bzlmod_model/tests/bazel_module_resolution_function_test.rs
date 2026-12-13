@@ -196,9 +196,7 @@ fn with_compat(module: InterimModule, compat: &[&str]) -> InterimModule {
         .build()
 }
 
-#[test]
-#[ignore = "needs ModuleFileFunction (Starlark): bazel_compatibility values are validated by module()"]
-fn test_bazel_invalid_compatibility() {}
+// Java: BazelModuleResolutionFunctionTest.testBazelInvalidCompatibility runs in blaze_bzlmod/tests/bazel_module_resolution_function_test.rs
 
 #[test]
 fn test_simple_bazel_compatibility_failure() {
@@ -578,9 +576,7 @@ fn override_on_nonexistent_module() {
     );
 }
 
-#[test]
-#[ignore = "needs ModuleFileFunction (Starlark): print() events come from MODULE.bazel evaluation"]
-fn test_print_behavior() {}
+// Java: BazelModuleResolutionFunctionTest.testPrintBehavior runs in blaze_bzlmod/tests/bazel_module_resolution_function_test.rs
 
 /// The root module of the nodep tests: no `module()` call.
 fn anonymous_root() -> InterimModuleBuilder {
@@ -703,45 +699,7 @@ fn nodep_fulfilled_dev_dep() {
     );
 }
 
-#[test]
-#[ignore = "needs ModuleFileFunction (Starlark): a non-root module's dev_dependency nodep is dropped while evaluating its MODULE.bazel"]
-fn nodep_would_be_fulfilled_if_non_dev_dep() {
-    // Hand-built: ModuleFileFunction drops c's dev dependency, so c has no nodep on d.
-    let root_module = anonymous_root()
-        .add_dep("b", create_module_key("b", "1.0"))
-        .add_dep("c", create_module_key("c", "1.0"))
-        .build();
-    let setup = Setup::new()
-        .add_module(
-            InterimModuleBuilder::create("b", "1.0")
-                .add_dep("d", create_module_key("d", "1.0"))
-                .build(),
-        )
-        .add_module(InterimModuleBuilder::create("c", "1.0").build())
-        .add_module(InterimModuleBuilder::create("d", "1.0").build())
-        .add_module(InterimModuleBuilder::create("d", "1.1").build());
-    let events = EventCollector::new();
-    let result = resolve(
-        &setup,
-        &RootModuleFileValue::new(root_module, IndexMap::new()),
-        &[],
-        BazelCompatibilityMode::Error,
-        "",
-        &events,
-    )
-    .unwrap();
-    let dep_graph = &result.selection_result.resolved_dep_graph;
-    assert!(!dep_graph.contains_key(&create_module_key("d", "1.1")));
-    assert_eq!(
-        dep_graph[&create_module_key("b", "1.0")].deps["d"].version,
-        Version::parse("1.0").unwrap()
-    );
-    assert!(
-        !dep_graph[&create_module_key("c", "1.0")]
-            .deps
-            .contains_key("d")
-    );
-}
+// Java: BazelModuleResolutionFunctionTest.nodep_wouldBeFulfilledIfNonDevDep runs in blaze_bzlmod/tests/bazel_module_resolution_function_test.rs
 
 /// From `src/test/py/bazel/bzlmod/bazel_module_test.py` `testCheckDirectDependencies` (the
 /// resolution part): the `--check_direct_dependencies` warnings and errors.

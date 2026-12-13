@@ -337,6 +337,9 @@ impl ConfiguredTargetView for ReplayTarget {
     }
 }
 
+/// The analysis side of the replay tool (a Blaze tool, no Java counterpart): the recorded
+/// targets answer the target lookups; the replay has no aspects and no merged analysis and
+/// execution, so those methods are `unreachable!`.
 struct ReplaySeam {
     targets: HashMap<ActionLookupKeyRef, Arc<ReplayTarget>>,
 }

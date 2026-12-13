@@ -616,7 +616,24 @@ fn reject_positional_processor<'v>(
 ) -> starlark::values::function::JavaArgumentProcessor<'v> {
     starlark::values::function::JavaArgumentProcessor::RejectPositional(Box::new(
         move |eval: &Evaluator<'v, '_, '_>| {
+            // The caller's frame at its current position (Blaze's call stack gives a frame's
+            // position only once it calls a builtin; the arguments are being added).
             let mut callstack = crate::starlark_defs::util::call_stack(eval);
+            // Java's position of the innermost frame: its last call's `(` (patch 0085).
+            let current = eval
+                .java_call_stack()
+                .last()
+                .and_then(|frame| frame.location.as_ref())
+                .map(Location::bazel_position);
+            match callstack.last_mut() {
+                Some(last) if last.location.is_none() => last.location = current,
+                Some(_) => {}
+                None => callstack.push(blaze_starlark::error::StackEntry {
+                    name: "<toplevel>".to_owned(),
+                    location: current,
+                    source_line: None,
+                }),
+            }
             if let Some(location) = &location {
                 callstack.push(blaze_starlark::error::StackEntry {
                     name: name.clone(),
@@ -1464,15 +1481,15 @@ def initBC(*args, **kwargs):
     }
 
     #[test]
-    #[ignore = "needs a native-constructed depset of a typed element class (Depset.of(String.class, ...))"]
+    #[ignore = "not applicable (root, 2026-12-04, jvm): needs a native-constructed depset of a typed element class (Depset.of(String.class, ...))"]
     fn schemaful_provider_with_depset_is_immutable() {}
 
     #[test]
-    #[ignore = "needs a native-constructed depset of a typed element class (Depset.of(String.class, ...))"]
+    #[ignore = "not applicable (root, 2026-12-04, jvm): needs a native-constructed depset of a typed element class (Depset.of(String.class, ...))"]
     fn schemaful_provider_with_depset_becomes_immutable() {}
 
     #[test]
-    #[ignore = "needs StarlarkInfo.unsafeOptimizeMemoryLayout (memory optimisation, not ported)"]
+    #[ignore = "not applicable (root, 2026-12-04, jvm): needs StarlarkInfo.unsafeOptimizeMemoryLayout (memory optimisation, not ported)"]
     fn schemaful_provider_optimised_immutable() {}
 
     #[test]

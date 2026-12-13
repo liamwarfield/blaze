@@ -302,11 +302,11 @@ fn test_nested_iterable() {
 }
 
 #[test]
-#[ignore = "no Java array reaches Blaze's debugger: no Starlark value is one (DebuggerSerialization.getArrayChildren has no counterpart)"]
+#[ignore = "not applicable (root, 2026-12-04, serialization): no Java array reaches Blaze's debugger: no Starlark value is one (DebuggerSerialization.getArrayChildren has no counterpart)"]
 fn test_simple_array() {}
 
 #[test]
-#[ignore = "no Java array reaches Blaze's debugger: no Starlark value is one (DebuggerSerialization.getArrayChildren has no counterpart)"]
+#[ignore = "not applicable (root, 2026-12-04, serialization): no Java array reaches Blaze's debugger: no Starlark value is one (DebuggerSerialization.getArrayChildren has no counterpart)"]
 fn test_nested_array() {}
 
 #[test]

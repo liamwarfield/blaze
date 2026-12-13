@@ -644,12 +644,11 @@ fn process_errors_impl(
         );
 
         let execution_exception = nullable_cause.and_then(ExecutionExceptionCause::of);
-        let is_execution_exception = execution_exception.is_some();
         if keep_going {
             let cause_message = nullable_cause.map(|cause| cause.to_string());
             aggregating_result_builder.aggregate_single_result(individual_error_processing_result);
             log_or_print_warnings_keep_going(
-                is_execution_exception,
+                execution_exception.as_ref(),
                 label.as_ref(),
                 event_handler.as_ref(),
                 cause_message.as_deref(),
@@ -958,14 +957,42 @@ fn process_individual_error(
             // with an execution exit code is not; they are not carried.
             analysis_root_causes = Vec::new();
         }
-        // Unexpected causes.
-        // PORT: skipped, BugReport.logUnexpected("Unexpected cause encountered while
-        // evaluating") (bug reports).
+        // Unexpected causes: `BugReport.logUnexpected(exception, "Unexpected cause encountered
+        // while evaluating: %s", errorKey)`, the exception's `toString()` (its Java class, then
+        // its message) as the record's cause.
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:630 SkyframeErrorProcessor.processErrors
         AnalysisException::BzlLoadFailed(_)
         | AnalysisException::AspectCreation(_)
         | AnalysisException::TopLevelAspectsDetailsBuildFailed(_)
-        | AnalysisException::InvalidExecGroup(_)
-        | AnalysisException::Other => {
+        | AnalysisException::InvalidExecGroup(_) => {
+            let exception_text = match exception_class {
+                AnalysisException::BzlLoadFailed(e) => format!(
+                    "com.google.devtools.build.lib.skyframe.BzlLoadFailedException: {}",
+                    e.get_message()
+                ),
+                AnalysisException::AspectCreation(e) => format!(
+                    "com.google.devtools.build.lib.skyframe.AspectCreationException: {}",
+                    e.get_message()
+                ),
+                AnalysisException::TopLevelAspectsDetailsBuildFailed(e) => format!(
+                    "com.google.devtools.build.lib.skyframe.TopLevelAspectsDetailsBuildFailedException: {}",
+                    e.get_message()
+                ),
+                AnalysisException::InvalidExecGroup(message) => format!(
+                    "com.google.devtools.build.lib.analysis.ExecGroupCollection$InvalidExecGroupException: {message}"
+                ),
+                _ => unreachable!("matched above"),
+            };
+            blaze_util::bug_report::log_unexpected_with_cause(
+                &exception_text,
+                &format!("Unexpected cause encountered while evaluating: {error_key:?}"),
+            );
+            analysis_root_causes = Vec::new();
+        }
+        // PORT: skipped, the same bug report for an exception class `classify` does not
+        // recognise: its Java class is not carried by the error value (ruling 2026-12-04: the
+        // class travels with the error; not yet for these).
+        AnalysisException::Other => {
             analysis_root_causes = Vec::new();
         }
     }
@@ -993,14 +1020,32 @@ fn get_execution_detailed_exit_code_from_cause(cause: &SkyError) -> blaze_util::
 
 // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:665 SkyframeErrorProcessor.logOrPrintWarningsKeepGoing
 fn log_or_print_warnings_keep_going(
-    is_execution_exception: bool,
+    execution_exception: Option<&ExecutionExceptionCause<'_>>,
     top_level_label: Option<&Label>,
     event_handler: &dyn ExtendedEventHandler,
     cause_message: Option<&str>,
 ) {
     // For execution exceptions, we don't print any extra warning.
-    if is_execution_exception {
-        // PORT: skipped, logging.
+    if let Some(execution_exception) = execution_exception {
+        // isExecutionCauseWorthLogging(cause): not an ActionExecutionException,
+        // InputFileErrorException or TopLevelOutputException.
+        // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:687 SkyframeErrorProcessor.isExecutionCauseWorthLogging
+        if let ExecutionExceptionCause::ArtifactNestedSetEval(e) = execution_exception {
+            // Java: com/google/devtools/build/lib/skyframe/SkyframeErrorProcessor.java:673 SkyframeErrorProcessor.logOrPrintWarningsKeepGoing
+            blaze_util::server_logger::warning(
+                "com.google.devtools.build.lib.skyframe.SkyframeErrorProcessor",
+                "logOrPrintWarningsKeepGoing",
+                &format!(
+                    "Non-action-execution/input-error exception while building target {}",
+                    top_level_label
+                        .map(|l| l.to_string())
+                        .unwrap_or_else(|| "null".to_owned())
+                ),
+                Some(&format!(
+                    "com.google.devtools.build.lib.skyframe.ArtifactNestedSetFunction$ArtifactNestedSetEvalException: {e}"
+                )),
+            );
+        }
         return;
     }
     let mut message = format!(

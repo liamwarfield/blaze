@@ -1188,8 +1188,8 @@ impl TargetDefinitionContext {
         if self.declarations.is_mutable() {
             if !self.declarations.loads_set() {
                 blaze_util::check_state!(contains_errors, "Loads not set for error-free package");
-                let digest = blaze_util::Fingerprint::new().digest_and_reset();
-                self.set_loads(Vec::new(), digest);
+                // setLoads(ImmutableList.of())
+                self.set_loads_from_modules(Vec::new());
             }
             let make_env: IndexMap<String, String> = self
                 .make_env

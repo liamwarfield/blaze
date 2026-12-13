@@ -21,7 +21,6 @@ use starlark::values::dict::DictRef;
 
 use crate::bzl_load::{BzlLoadFailedException, BzlLoadKey, BzlLoadValue};
 use crate::precomputed::{AUTOLOAD_SYMBOLS, STARLARK_SEMANTICS};
-use crate::repos::ExternalRepos;
 use crate::sky_functions;
 use blaze_packages::builtins::autoload_symbols::AutoloadException;
 use blaze_util::Fingerprint;
@@ -267,11 +266,19 @@ impl Key for StarlarkBuiltinsKey {
 pub struct BuiltinsFailedException {
     message: String,
     transience: Transience,
+    /// The message of the root of the cause chain when it is an `IOException` (see
+    /// `BzlLoadFailedException::get_root_io_cause`).
+    root_io_cause: Option<String>,
 }
 
 impl BuiltinsFailedException {
     pub fn get_message(&self) -> &str {
         &self.message
+    }
+
+    /// `Throwables.getRootCause(this) instanceof IOException`: the root cause's message.
+    pub fn get_root_io_cause(&self) -> Option<&str> {
+        self.root_io_cause.as_deref()
     }
 
     // Java: com/google/devtools/build/lib/skyframe/StarlarkBuiltinsFunction.java:320 StarlarkBuiltinsFunction.BuiltinsFailedException.getTransience
@@ -284,6 +291,7 @@ impl BuiltinsFailedException {
         BuiltinsFailedException {
             message: format!("Failed to load builtins sources: {}", cause.get_message()),
             transience: cause.get_transience(),
+            root_io_cause: cause.get_root_io_cause().map(str::to_owned),
         }
     }
 
@@ -305,6 +313,7 @@ impl BuiltinsFailedException {
                 additional_message
             ),
             transience: cause.get_transience(),
+            root_io_cause: cause.get_root_io_cause().map(str::to_owned),
         }
     }
 
@@ -313,6 +322,8 @@ impl BuiltinsFailedException {
         BuiltinsFailedException {
             message: format!("Failed to apply declared builtins: {}", cause),
             transience: Transience::Persistent,
+            // An EvalException or InjectionException is not an IOException.
+            root_io_cause: None,
         }
     }
 }
@@ -388,20 +399,13 @@ fn get_dict(module: &FrozenModule, dict_name: &str) -> Result<StarlarkEnv, Strin
 // Java: com/google/devtools/build/lib/skyframe/StarlarkBuiltinsFunction.java:82 StarlarkBuiltinsFunction
 pub struct StarlarkBuiltinsFunction {
     bazel_starlark_environment: Arc<BazelStarlarkEnvironment>,
-    /// PORT: the Bzlmod values autoloads read (`BazelDepGraphValue`, the root module file)
-    /// are requested through the loading seam.
-    external_repos: Arc<dyn ExternalRepos>,
 }
 
 impl StarlarkBuiltinsFunction {
     // Java: com/google/devtools/build/lib/skyframe/StarlarkBuiltinsFunction.java:103 StarlarkBuiltinsFunction.<init>
-    pub fn new(
-        bazel_starlark_environment: Arc<BazelStarlarkEnvironment>,
-        external_repos: Arc<dyn ExternalRepos>,
-    ) -> Self {
+    pub fn new(bazel_starlark_environment: Arc<BazelStarlarkEnvironment>) -> Self {
         StarlarkBuiltinsFunction {
             bazel_starlark_environment,
-            external_repos,
         }
     }
 
@@ -442,9 +446,15 @@ impl StarlarkBuiltinsFunction {
         if autoload_symbols.is_enabled() {
             // We can't do autoloads where the rules are implemented (disabling them when running
             // in main repository named rules_python)
-            let Some(root_module_name) = self.external_repos.get_root_module_name(env)? else {
+            // Java: com/google/devtools/build/lib/skyframe/StarlarkBuiltinsFunction.java:195 StarlarkBuiltinsFunction.computeInternal
+            // `((ModuleFileValue) env.getValue(ModuleFileValue.KEY_FOR_ROOT_MODULE)).module()
+            // .getName()`.
+            let Some(root_module_file) =
+                env.get_value(blaze_bzlmod::skyframe::keys::ModuleFileKey::key_for_root_module())?
+            else {
                 return Ok(Ok(None));
             };
+            let root_module_name = root_module_file.as_root().module.name.clone();
             if autoload_symbols.autoloads_disabled_for_repo(&root_module_name) {
                 is_with_autoloads = false;
             }
@@ -465,7 +475,10 @@ impl StarlarkBuiltinsFunction {
         // If requested also loads "autoloads": rules and providers from external repositories.
         let auto_bzl_load_keys: IndexMap<String, BzlLoadKey> = if is_with_autoloads {
             // Java: AutoloadSymbols.getLoadKeys(env)
-            let Some(bazel_dep_graph_value) = self.external_repos.get_bazel_dep_graph_value(env)?
+            // Java: com/google/devtools/build/lib/packages/AutoloadSymbols.java:428 AutoloadSymbols.getLoadKeys
+            // `(BazelDepGraphValue) env.getValue(BazelDepGraphValue.KEY)`.
+            let Some(bazel_dep_graph_value) =
+                env.get_value(blaze_bzlmod::skyframe::keys::BazelDepGraphKey)?
             else {
                 return Ok(Ok(None));
             };
@@ -594,6 +607,8 @@ impl StarlarkBuiltinsFunction {
             Err(ApplyError::Autoload(ex)) => Ok(Err(BuiltinsFailedException {
                 message: format!("Failed to apply symbols loaded externally: {}", ex.0),
                 transience: Transience::Persistent,
+                // An AutoloadException is not an IOException.
+                root_io_cause: None,
             })),
         }
     }

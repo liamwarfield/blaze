@@ -170,6 +170,10 @@ struct WaitGraph {
     /// Keys each thread is computing, outermost first.
     stacks: HashMap<ThreadId, Vec<SkyKey>>,
     /// Reverse index of `stacks`: each key currently on a thread's stack -> `(owner, index)`.
+    ///
+    /// PORT: no Java counterpart (performance, d52c52e1). Cycle detection finds the thread that
+    /// computes a key here instead of scanning every stack; it is kept with `stacks` (pushed and
+    /// popped with it, cleared in `unregister_thread`).
     key_owners: HashMap<SkyKey, (ThreadId, usize)>,
     /// Waits of each thread, innermost last. `(frames, keys)`: the wait was made while the
     /// thread's stack had `frames` entries, so it blocks the keys at stack index `< frames`
@@ -384,6 +388,16 @@ pub struct Evaluator {
     /// Test hook: `Some(n)` lets `n` more evaluator threads start, then every spawn fails.
     #[cfg(test)]
     pub(crate) spawns_before_failure_for_testing: Mutex<Option<usize>>,
+    /// Test hook (review S1-1 of 2026-12-12): the last batch helper of a chunk sleeps this long
+    /// between counting itself done and notifying the requester.
+    #[cfg(test)]
+    pub(crate) batch_completion_delay_for_testing: Mutex<Option<Duration>>,
+    /// Test hooks (review O-1 of 2026-12-12): called by the thread that computed a claimed key,
+    /// between its commit and its publication, and after its publication.
+    #[cfg(test)]
+    pub(crate) before_publish_for_testing: Mutex<Option<PublishHookForTesting>>,
+    #[cfg(test)]
+    pub(crate) after_publish_for_testing: Mutex<Option<PublishHookForTesting>>,
     /// Test hook: error bubbling picks the alphabetically first reverse dep, as Java tests get
     /// with `DeterministicHelper.DeterministicProcessableGraph`.
     #[cfg(test)]
@@ -534,6 +548,12 @@ impl EvaluatorBuilder {
             #[cfg(test)]
             spawns_before_failure_for_testing: Mutex::new(None),
             #[cfg(test)]
+            batch_completion_delay_for_testing: Mutex::new(None),
+            #[cfg(test)]
+            before_publish_for_testing: Mutex::new(None),
+            #[cfg(test)]
+            after_publish_for_testing: Mutex::new(None),
+            #[cfg(test)]
             deterministic_for_testing: AtomicBool::new(false),
         };
         // PORT: Java's differencer would inject these at the start of the first evaluation, at
@@ -614,6 +634,12 @@ impl EvaluatorBuilder {
             emitted_event_state,
             #[cfg(test)]
             spawns_before_failure_for_testing: Mutex::new(None),
+            #[cfg(test)]
+            batch_completion_delay_for_testing: Mutex::new(None),
+            #[cfg(test)]
+            before_publish_for_testing: Mutex::new(None),
+            #[cfg(test)]
+            after_publish_for_testing: Mutex::new(None),
             #[cfg(test)]
             deterministic_for_testing: AtomicBool::new(false),
         };
@@ -1334,12 +1360,25 @@ impl Evaluator {
         self.live_threads.fetch_sub(n, Ordering::SeqCst);
     }
 
+    /// The thread the wait graph's index names as computing `key`.
+    #[cfg(test)]
+    pub(crate) fn key_owner_for_testing(&self, key: &SkyKey) -> Option<ThreadId> {
+        self.waits
+            .lock()
+            .key_owners
+            .get(key)
+            .map(|&(owner, _)| owner)
+    }
+
     fn unregister_thread(&self) {
         let mut w = self.waits.lock();
         let id = std::thread::current().id();
         if let Some(stack) = w.stacks.remove(&id) {
             for k in stack {
-                w.key_owners.remove(&k);
+                // Only this thread's own entry (review O-1 of 2026-12-12).
+                if w.key_owners.get(&k).is_some_and(|&(owner, _)| owner == id) {
+                    w.key_owners.remove(&k);
+                }
             }
         }
         w.waiting.remove(&id);
@@ -1454,6 +1493,10 @@ pub(crate) struct Requester<'a> {
 
 type PoolJob = Box<dyn FnOnce() + Send + 'static>;
 
+/// A test hook around the publication of a claimed key (`Evaluator::before_publish_for_testing`).
+#[cfg(test)]
+pub(crate) type PublishHookForTesting = Arc<dyn Fn(&Evaluator, &SkyKey) + Send + Sync>;
+
 enum WorkerSlotState {
     Idle,
     Job(PoolJob),
@@ -1467,6 +1510,14 @@ struct WorkerSlot {
 
 /// Cached worker thread pool scoped to one [`Run`] for [`Run::eval_batch`], eliminating
 /// repeated `pthread_create` / `pthread_join` / glibc stack-cache lock contention.
+///
+/// PORT: no Java counterpart (performance, d52c52e1). Java's evaluator runs on one executor;
+/// the blocking engine's batch helpers were scoped threads, one per helper and batch. A pooled
+/// thread runs one helper job at a time and waits idle between jobs until the `Run` ends. The
+/// thread cap counts a helper only while its batch runs (`reserve_threads` /
+/// `release_threads`), so idle pooled threads are outside `max_threads`, and `peak_threads` is
+/// the peak of reservations, not of OS threads (review S4-7 of 2026-12-12). What is computed
+/// does not depend on it.
 struct BatchPool {
     idle: Arc<Mutex<Vec<Arc<WorkerSlot>>>>,
     all_slots: Mutex<Vec<Arc<WorkerSlot>>>,
@@ -1572,8 +1623,21 @@ impl Drop for BatchPool {
             *s = WorkerSlotState::Shutdown;
             slot.cv.notify_one();
         }
+        // A helper job catches its own panics and hands them to its batch (`eval_batch`); a
+        // panic that still ends a pooled thread is raised here, as the scoped helpers' join did
+        // (unless this thread is already unwinding).
+        let mut first_panic = None;
         for h in self.handles.lock().drain(..) {
-            let _ = h.join();
+            if let Err(p) = h.join()
+                && first_panic.is_none()
+            {
+                first_panic = Some(p);
+            }
+        }
+        if let Some(p) = first_panic
+            && !std::thread::panicking()
+        {
+            resume_unwind(p);
         }
     }
 }
@@ -2475,8 +2539,17 @@ impl<'e> Run<'e> {
                 );
                 drop(state);
                 notify_after();
+                let entry = self.wait_for(key, &node, requester.map(|r| r.key));
+                if entry.kind == DoneKind::Pending {
+                    // Rewound after its commit, and nothing evaluates it: a requester runs again
+                    // and requests it anew; a root is requested anew now.
+                    match requester {
+                        Some(r) => r.node.lock().set_restart_requested(true),
+                        None => return self.eval_dep(key, None),
+                    }
+                }
                 Requested {
-                    entry: self.wait_for(key, &node, requester.map(|r| r.key)),
+                    entry,
                     was_done: false,
                 }
             }
@@ -2570,16 +2643,29 @@ impl<'e> Run<'e> {
             Some(gate) if key.is_stallable() => self.stall_until_go_ahead(gate, compute),
             _ => compute(true),
         };
+        #[cfg(test)]
+        if let Some(hook) = self.ev.before_publish_for_testing.lock().clone() {
+            hook(self.ev, key);
+        }
         drop(job);
         {
             let mut w = self.ev.waits.lock();
             if let Some(s) = w.stacks.get_mut(&me)
                 && let Some(popped) = s.pop()
+                // A node rewound after this thread committed it may be another thread's claim by
+                // now, with its own index entry (review O-1 of 2026-12-12).
+                && w.key_owners.get(&popped).is_some_and(|&(owner, _)| owner == me)
             {
                 w.key_owners.remove(&popped);
             }
         }
-        node.publish_outcome(outcome.clone());
+        // `outcome` is still what this thread returns to its requester: Java signalled the
+        // parents of the commit with it before any rewind.
+        node.publish_outcome_of_claim(me, outcome.clone());
+        #[cfg(test)]
+        if let Some(hook) = self.ev.after_publish_for_testing.lock().clone() {
+            hook(self.ev, key);
+        }
         self.completions.fetch_add(1, Ordering::SeqCst);
         outcome
     }
@@ -2753,16 +2839,25 @@ impl<'e> Run<'e> {
         if let Ok(Some(value)) = &r
             && let Some(reset) = value.downcast_ref::<Reset>()
         {
+            // PORT: the deps the function requested since it last blocked (`pending`) were never
+            // registered; like Java's newly requested deps of a run that returns a Reset, they
+            // are dropped. The deps it deferred and did not complete (`lookup_deferring`) were
+            // registered at the request, and have not all signalled: their registrations are
+            // taken back first, as Java never registers them (review D-3). A claim nobody started
+            // stays unstarted, so the re-run's request of the dep (or another node's) evaluates
+            // it: the evaluation goes on, and an ending outcome would end the dep in it.
+            if env.has_deferred() {
+                let (mut st, _values_missing, _listener) = env.into_parts();
+                self.remove_undone_newly_requested_deps(key, node, &mut st, true, true);
+            } else {
+                drop(env);
+            }
             if node.lock().entry.has_unsignaled_deps() {
                 // PORT: Java's case is a partial reevaluation (not ported). Here a dep the
                 // function waited for ended undone (the evaluation stops): the node stays in
                 // flight, as Java's does when the visitor accepts no new evaluation.
                 return Some(Arc::new(DoneEntry::undone(DoneKind::Aborted)));
             }
-            // PORT: the deps the function requested since it last blocked (`pending`) were never
-            // registered; like Java's newly requested deps of a run that returns a Reset, they
-            // are dropped.
-            drop(env);
             self.dirty_rewind_graph_and_reset_entry(key, node, reset);
             // PORT: stateCache.invalidate (SkyKeyComputeState) and cancelExternalDeps
             // (dependOnFuture) are not ported.
@@ -2781,8 +2876,25 @@ impl<'e> Run<'e> {
                 node,
                 old_deps: &st.old_deps,
             };
+            // Deps the function deferred and did not complete were registered at the request,
+            // as Java registers a run's not-done deps when it returns; Java runs the node again
+            // only when every dep it registered with has signalled it. They are evaluated (or
+            // waited for) first, or the next run's `batch_prefetch` finds one not done and
+            // resets the node while it has not signalled (review F-4 of 2026-12-04). The
+            // function has returned: no fetch informee runs.
+            // Java: com/google/devtools/build/skyframe/IncrementalInMemoryNodeEntry.java:267 IncrementalInMemoryNodeEntry.signalDep
+            let deferred = std::mem::take(&mut st.deferred);
+            if !deferred.is_empty() {
+                let _ = self.eval_registered_deps(&deferred, &requester);
+            }
             self.register_pending_deps(&requester, &mut st.pending, &mut st.pending_group_sizes);
-            node.lock().set_restart_requested(false);
+            let mut state = node.lock();
+            state.set_restart_requested(false);
+            if !deferred.is_empty() && state.entry.has_unsignaled_deps() {
+                // A deferred dep ended undone (the evaluation stops): it never signals, and the
+                // node stays in flight, as in the `Reset` case above.
+                return Some(Arc::new(DoneEntry::undone(DoneKind::Aborted)));
+            }
             return None;
         }
 
@@ -3564,7 +3676,12 @@ impl<'e> Run<'e> {
                     return None;
                 }
                 drop(state);
-                undone_kind(self.wait_for(key, node, Some(requester)))
+                let outcome = self.wait_for(key, node, Some(requester));
+                if outcome.kind == DoneKind::Pending {
+                    // Rewound after its commit while this thread waited: as above.
+                    return None;
+                }
+                undone_kind(outcome)
             }
             DependencyState::Done => unreachable!("an undone dep"),
         }
@@ -3586,26 +3703,47 @@ impl<'e> Run<'e> {
     }
 
     /// Removes from the node the deps the function requested that were not done when it read
-    /// them (Java: `SkyFunctionEnvironment.removeUndoneNewlyRequestedDeps`).
+    /// them (Java: `SkyFunctionEnvironment.removeUndoneNewlyRequestedDeps`). The set is what the
+    /// function saw at the request (its `requested` entries), never the deps' doneness now: Java
+    /// removes every dep that was `NULL_MARKER` when read, and does not look at it again.
     ///
     /// PORT: Java never registered such a dep (it removes it before registering); a request here
-    /// registered it before it waited (see [`Environment`]'s requests), so the registration is
-    /// taken back: the dep leaves the node's temporary direct deps, and the node leaves the dep's
-    /// reverse deps (for a dep of the last build, `commitAndGetParents` does that, as in Java).
-    /// A dep that is done by now (the evaluation is aborting) signalled the node and stays.
+    /// registered it (see [`Environment`]'s requests, `lookup_deferring`), so the registration is
+    /// taken back as if it had never been made: the dep leaves the node's temporary direct deps,
+    /// the node leaves the dep's reverse deps (for a dep of the last build, `commitAndGetParents`
+    /// does that, as in Java), and a signal the dep gave the node no longer counts. Per dep:
+    /// - a claim nobody started (a deferred dep) is released without evaluation: it never
+    ///   signals;
+    /// - a dep another thread evaluates and has not committed: the reverse dep is taken back under
+    ///   the dep's lock, so its commit, which reads its reverse deps under that lock, does not
+    ///   signal the node (a dep of the last build keeps its reverse dep and is waited for, below);
+    /// - a dep that is done (committed, now or before the registration): its outcome is waited
+    ///   for, which is published after its signals, and its one signal is taken back.
     ///
     /// Returns the deps taken back (for [`Run::never_evaluated`], if the node commits).
-    // Java: com/google/devtools/build/skyframe/SkyFunctionEnvironment.java:853 SkyFunctionEnvironment.removeUndoneNewlyRequestedDeps
     ///
     /// With `only_deferred`, only the deps the function deferred and did not complete
     /// (`Environment::lookup_deferring`): Java never registered them, as its function returned
-    /// null with a child error before they were enqueued (AbstractParallelEvaluator.java:625-684).
+    /// null with a child error before they were enqueued (AbstractParallelEvaluator.java:625-684),
+    /// or returned a `Reset` (AbstractParallelEvaluator.java:569-579).
+    ///
+    /// With `keep_unstarted_claims`, a claim nobody started is not released: only the node's
+    /// registration is taken back (its reverse dep, or for a dep of the last build the `CHECK`
+    /// it added), and the claim stays for the next request of the dep, which evaluates it
+    /// (`take_unstarted_claim`): the node's next run, after a `Reset` or a rewound dep, or
+    /// another node's request. A node that ends instead releases its deferred claims in
+    /// `evaluate_node_once` (`release_deferred_claims`), once it knows that it does not run
+    /// again (review F-2 of 2026-12-04). After a `Reset` a claim nothing requests stays in
+    /// flight, like the released claims of an ending evaluation, and the next evaluation deletes
+    /// it.
+    // Java: com/google/devtools/build/skyframe/SkyFunctionEnvironment.java:853 SkyFunctionEnvironment.removeUndoneNewlyRequestedDeps
     fn remove_undone_newly_requested_deps(
         &self,
         sky_key: &SkyKey,
         node: &Arc<Node>,
         st: &mut EnvState,
         only_deferred: bool,
+        keep_unstarted_claims: bool,
     ) -> HashSet<SkyKey> {
         let undone: Vec<SkyKey> = {
             let requested = st.requested.lock();
@@ -3623,20 +3761,80 @@ impl<'e> Run<'e> {
             return HashSet::new();
         }
         let mut removed: HashSet<SkyKey> = HashSet::new();
+        let mut signals_to_take_back = 0usize;
         for dep in &undone {
+            removed.insert(dep.clone());
             let Some(dep_node) = self.ev.graph.get_if_present(dep) else {
                 continue;
             };
+            let old = st.old_deps.contains(dep);
             let mut dep_state = dep_node.lock();
-            if dep_state.entry.is_done() {
+            if keep_unstarted_claims && dep_state.claimed_not_started() {
+                // Left for the next request of the dep; it never signalled the node. A dep of the
+                // last build loses the `CHECK` this registration added, or the next request's
+                // `CHECK` would be a second one (review F-3 of 2026-12-04).
+                if old {
+                    dep_state.entry.take_back_check(sky_key);
+                } else {
+                    dep_state.entry.remove_reverse_dep(sky_key.clone());
+                }
                 continue;
             }
-            if !st.old_deps.contains(dep) {
+            if self.take_unstarted_claim(&mut dep_state) {
+                // A deferred dep nobody started: released, never evaluated, never signals.
+                if !old {
+                    dep_state.entry.remove_reverse_dep(sky_key.clone());
+                }
+                drop(dep_state);
+                let kind = if self.ev.interrupted.load(Ordering::SeqCst) {
+                    DoneKind::Interrupted
+                } else {
+                    DoneKind::Aborted
+                };
+                dep_node.publish_outcome(Arc::new(DoneEntry::undone(kind)));
+                self.completions.fetch_add(1, Ordering::SeqCst);
+                continue;
+            }
+            let committed_or_ended = dep_state.entry.is_done() || dep_state.has_outcome();
+            if !committed_or_ended && !old {
+                // Not committed: its commit will not see this node.
+                dep_state.entry.remove_reverse_dep(sky_key.clone());
+                continue;
+            }
+            if !committed_or_ended && dep_state.owner().is_none() {
+                // Nothing evaluates it (rewound after it finished): nothing will signal.
+                continue;
+            }
+            // Committed, or ended, or a dep of the last build that another thread evaluates (its
+            // reverse dep is the last build's and stays): wait until its signals are sent. The
+            // owner publishes the outcome after them; a dep done before this evaluation has no
+            // owner and no outcome, and signalled the node when it registered.
+            let in_flight = !dep_state.has_outcome() && dep_state.owner().is_some();
+            drop(dep_state);
+            if in_flight {
+                let _ = self.wait_for(dep, &dep_node, Some(sky_key));
+            }
+            let mut dep_state = dep_node.lock();
+            if dep_state.entry.is_done() {
+                // It signalled the node once (at its commit, or at the registration).
+                signals_to_take_back += 1;
+            }
+            // A done entry without edges keeps no reverse deps: its `setValue` dropped them with
+            // its building state, and its `removeReverseDep` requires that state (review F-1 of
+            // 2026-12-04).
+            // Java: com/google/devtools/build/skyframe/NonIncrementalInMemoryNodeEntry.java:62 NonIncrementalInMemoryNodeEntry.setValue
+            // Java: com/google/devtools/build/skyframe/NonIncrementalInMemoryNodeEntry.java:175 NonIncrementalInMemoryNodeEntry.removeReverseDep
+            if !old && (dep_state.entry.keeps_edges() || !dep_state.entry.is_done()) {
                 dep_state.entry.remove_reverse_dep(sky_key.clone());
             }
-            removed.insert(dep.clone());
         }
-        node.lock().entry.remove_unfinished_deps(&removed);
+        {
+            let mut state = node.lock();
+            state.entry.remove_unfinished_deps(&removed);
+            for _ in 0..signals_to_take_back {
+                state.entry.forget_signal_of_taken_back_dep();
+            }
+        }
         st.deps.remove(&removed);
         removed
     }
@@ -3740,8 +3938,11 @@ impl<'e> Run<'e> {
                 return Arc::new(DoneEntry::undone(DoneKind::Aborted));
             }
             // PORT: `nodeEntry.hasUnsignaledDeps()` is only true with partial reevaluation.
+            // Unstarted claims stay: `maybe_handle_registering_newly_discovered_deps_for_done_entry`
+            // may still find a rewound dep and make the node run again, and the run takes them;
+            // otherwise `evaluate_node_once` releases them after this (review F-2 of 2026-12-04).
             let taken_back = if !keep_going && values_missing {
-                self.remove_undone_newly_requested_deps(key, node, &mut st, false)
+                self.remove_undone_newly_requested_deps(key, node, &mut st, false, true)
             } else {
                 HashSet::new()
             };
@@ -3882,7 +4083,10 @@ impl<'e> Run<'e> {
             // before they were enqueued, and they are never registered (`newDeps` are added
             // only on the path below this one). Take their registrations back.
             if !st.deferred.is_empty() {
-                let taken_back = self.remove_undone_newly_requested_deps(key, node, &mut st, true);
+                // Unstarted claims stay until `evaluate_node_once` releases them, after the node
+                // knows whether it runs again (review F-2 of 2026-12-04).
+                let taken_back =
+                    self.remove_undone_newly_requested_deps(key, node, &mut st, true, true);
                 self.undone_deps_of_committed.lock().extend(taken_back);
             }
             // We encountered a child error in noKeepGoing mode, so we want to fail fast. But we
@@ -4336,7 +4540,10 @@ impl<'e> Run<'e> {
     }
 
     /// Blocks until `node` has an outcome in this evaluation, detecting cycles first. Releases
-    /// the permit while blocked. Returns an "in cycle" entry when waiting would close a cycle.
+    /// the permit while blocked. Returns an "in cycle" entry when waiting would close a cycle,
+    /// and a [`DoneKind::Pending`] entry when the node was rewound after its commit and nothing
+    /// evaluates it now (`Node::wait_for_outcome_noting`): the caller requests it anew, or its
+    /// requester runs again (`restart_requested`).
     fn wait_for(
         &self,
         key: &SkyKey,
@@ -4379,7 +4586,9 @@ impl<'e> Run<'e> {
         self.permits.release();
         let seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let token = self.park(Parked::Node(node.clone(), key.clone(), seen.clone()));
-        let result = node.wait_for_outcome_noting(&seen);
+        let result = node
+            .wait_for_outcome_noting(&seen)
+            .unwrap_or_else(|| Arc::new(DoneEntry::undone(DoneKind::Pending)));
         #[cfg(test)]
         if let Some(delay) = wake_delay_for_testing(key) {
             std::thread::sleep(delay);
@@ -4608,8 +4817,13 @@ impl<'e> Run<'e> {
         }
         if state.owner().is_some() {
             drop(state);
+            let entry = self.wait_for(&d.key, &d.node, Some(requester.key));
+            if entry.kind == DoneKind::Pending {
+                // Rewound after its commit while this thread waited: as below.
+                requester.node.lock().set_restart_requested(true);
+            }
             return Requested {
-                entry: self.wait_for(&d.key, &d.node, Some(requester.key)),
+                entry,
                 was_done: false,
             };
         }
@@ -4695,6 +4909,9 @@ impl<'e> Run<'e> {
             // If we only received a fraction of the helpers we wanted (near the thread cap) and
             // many items remain, process a small chunk and loop so we scale up to full parallelism
             // once other threads finish.
+            // PORT: no Java counterpart (performance, d52c52e1): Java enqueues every key; the
+            // chunk of `(helper_count + 1) * 2` keys is the blocking engine's own pacing. Each key
+            // is still evaluated (or waited for) once, by one of the batch's threads.
             let chunk_len = if helper_count < want && remaining.len() > (helper_count + 1) * 2 {
                 (helper_count + 1) * 2
             } else {
@@ -4745,16 +4962,25 @@ impl<'e> Run<'e> {
                 }
             };
             let helpers_running = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-            let pool_pending = AtomicUsize::new(0);
-            let done_mu = Mutex::new(());
-            let done_cv = Condvar::new();
+            // PORT: no Java counterpart (performance, d52c52e1; review S1-1 of 2026-12-12).
+            // The helpers' completion count with its lock and condition. It is shared through an
+            // Arc, not borrowed from this frame: the last helper still locks and notifies after
+            // its decrement, when this thread may already have seen zero and returned.
+            struct BatchCompletion {
+                pending: AtomicUsize,
+                mu: Mutex<()>,
+                cv: Condvar,
+            }
+            let completion = Arc::new(BatchCompletion {
+                pending: AtomicUsize::new(0),
+                mu: Mutex::new(()),
+                cv: Condvar::new(),
+            });
             let batch_panic: Mutex<Option<Box<dyn Any + Send>>> = Mutex::new(None);
             struct BatchJoinGuard<'a, 'e> {
                 run: &'a Run<'e>,
                 helpers_running: Arc<AtomicUsize>,
-                pool_pending: &'a AtomicUsize,
-                done_mu: &'a Mutex<()>,
-                done_cv: &'a Condvar,
+                completion: Arc<BatchCompletion>,
                 waited: Cell<bool>,
             }
             impl BatchJoinGuard<'_, '_> {
@@ -4765,9 +4991,9 @@ impl<'e> Run<'e> {
                     // Give back the permit while the helpers finish (including on unwind).
                     self.run.permits.release();
                     let token = self.run.park(Parked::Join(self.helpers_running.clone()));
-                    let mut g = self.done_mu.lock();
-                    while self.pool_pending.load(Ordering::SeqCst) > 0 {
-                        self.done_cv.wait(&mut g);
+                    let mut g = self.completion.mu.lock();
+                    while self.completion.pending.load(Ordering::SeqCst) > 0 {
+                        self.completion.cv.wait(&mut g);
                     }
                     drop(g);
                     self.run.permits.acquire();
@@ -4782,52 +5008,65 @@ impl<'e> Run<'e> {
             let join_guard = BatchJoinGuard {
                 run: self,
                 helpers_running: helpers_running.clone(),
-                pool_pending: &pool_pending,
-                done_mu: &done_mu,
-                done_cv: &done_cv,
+                completion: completion.clone(),
                 waited: Cell::new(false),
             };
             for _ in 0..helper_count {
                 let queue = &queue;
                 let drain = &drain;
-                let pool_pending_ref = &pool_pending;
-                let done_mu_ref = &done_mu;
-                let done_cv_ref = &done_cv;
+                let job_completion = completion.clone();
                 let batch_panic_ref = &batch_panic;
                 self.thread_started();
                 helpers_running.fetch_add(1, Ordering::SeqCst);
-                pool_pending.fetch_add(1, Ordering::SeqCst);
+                completion.pending.fetch_add(1, Ordering::SeqCst);
                 let join = helpers_running.clone();
+                #[cfg(test)]
+                let completion_delay = *self.ev.batch_completion_delay_for_testing.lock();
                 let job: Box<dyn FnOnce() + Send + '_> = Box::new(move || {
-                    struct NotifyDone<'a> {
-                        pool_pending: &'a AtomicUsize,
-                        done_mu: &'a Mutex<()>,
-                        done_cv: &'a Condvar,
+                    // Counts the helper done and wakes the requester, last of all (also on unwind).
+                    // It owns its share of the completion state: once `pending` is decremented
+                    // the requester may return, so nothing borrowed may be touched after that.
+                    struct NotifyDone {
+                        completion: Arc<BatchCompletion>,
+                        #[cfg(test)]
+                        delay: Option<Duration>,
                     }
-                    impl Drop for NotifyDone<'_> {
+                    impl Drop for NotifyDone {
                         fn drop(&mut self) {
-                            if self.pool_pending.fetch_sub(1, Ordering::SeqCst) == 1 {
-                                let _g = self.done_mu.lock();
-                                self.done_cv.notify_all();
+                            if self.completion.pending.fetch_sub(1, Ordering::SeqCst) == 1 {
+                                #[cfg(test)]
+                                if let Some(delay) = self.delay {
+                                    std::thread::sleep(delay);
+                                }
+                                let _g = self.completion.mu.lock();
+                                self.completion.cv.notify_all();
                             }
                         }
                     }
-                    // `_notify` declared first so `_exit` drops before signaling `done_cv`.
+                    // `_notify` declared first so `_exit` drops before signaling the requester.
                     let _notify = NotifyDone {
-                        pool_pending: pool_pending_ref,
-                        done_mu: done_mu_ref,
-                        done_cv: done_cv_ref,
+                        completion: job_completion,
+                        #[cfg(test)]
+                        delay: completion_delay,
                     };
-                    let _exit = ThreadExit {
-                        run: self,
-                        join: Some(join),
-                    };
-                    self.permits.acquire();
+                    // Everything but the notification runs inside `catch_unwind`, so that a panic
+                    // anywhere in the helper reaches the requester through `batch_panic` (review
+                    // S4-6 of 2026-12-12; the scoped helpers' join re-raised every panic).
                     let res = catch_unwind(AssertUnwindSafe(|| {
-                        drain(queue);
+                        let _exit = ThreadExit {
+                            run: self,
+                            join: Some(join),
+                        };
+                        self.permits.acquire();
+                        let drained = catch_unwind(AssertUnwindSafe(|| {
+                            drain(queue);
+                        }));
+                        self.ev.unregister_thread();
+                        self.permits.release();
+                        if let Err(p) = drained {
+                            resume_unwind(p);
+                        }
                     }));
-                    self.ev.unregister_thread();
-                    self.permits.release();
                     if let Err(p) = res {
                         let mut slot = batch_panic_ref.lock();
                         if slot.is_none() {
@@ -4835,13 +5074,20 @@ impl<'e> Run<'e> {
                         }
                     }
                 });
-                // SAFETY: `join_guard` blocks (including during unwind) until `pool_pending`
-                // reaches 0, guaranteeing every dispatched job finishes and drops before any
-                // reference captured by `job` becomes invalid.
+                // SAFETY: the job borrows `queue`, `drain` (with `rest_indices`, `rest_results`
+                // and `eval_one`), `batch_panic` and `self`, all of which outlive `join_guard`.
+                // Every use of a borrow happens before the job's `NotifyDone` decrements
+                // `completion.pending` (it is declared first, so it drops last, after
+                // `ThreadExit`, also on unwind), and `join_guard` (`wait`, or its `Drop` on
+                // unwind) does not return before it has seen `pending` at zero. After the
+                // decrement the job touches only the Arc-owned `BatchCompletion`; the closure's
+                // captures are plain references, whose drop reads nothing. A job that is never
+                // run is dropped by `dispatch` before it returns the error, before the counter
+                // is taken back below.
                 let static_job: PoolJob =
                     unsafe { std::mem::transmute::<Box<dyn FnOnce() + Send + '_>, PoolJob>(job) };
                 if self.batch_pool.dispatch(self.ev, static_job).is_err() {
-                    pool_pending.fetch_sub(1, Ordering::SeqCst);
+                    completion.pending.fetch_sub(1, Ordering::SeqCst);
                     self.thread_exited(Some(&helpers_running));
                     break;
                 }
@@ -5011,6 +5257,17 @@ impl<'e> Run<'e> {
             };
             // PORT: nodes Java never evaluated registered nothing (`Run::never_evaluated`).
             all_reverse_deps.retain(|parent| !never_evaluated.contains(parent));
+            // PORT: a node that took its registration of the error node back
+            // (`Run::remove_undone_newly_requested_deps`, after the error node captured its
+            // reverse deps at its commit) never registered it in Java: it is no parent (review
+            // F-5 of 2026-12-04).
+            all_reverse_deps.retain(|parent| {
+                self.ev.node(parent).is_none_or(|parent_node| {
+                    let mut state = parent_node.lock();
+                    state.entry.is_done()
+                        || state.entry.get_temporary_direct_deps().contains(&error_key)
+                })
+            });
             // PORT: Java registers a node as a reverse dep when its function has returned null
             // (`enqueueChild`); a request registers it here, before its function has ended. Only
             // the requesters whose function did return null count: one that then threw (not the
@@ -5308,7 +5565,8 @@ impl<'e> Run<'e> {
                     self,
                 );
             } else {
-                blaze_util::unported!("ShortCircuitingCycleDetector.checkForCycles");
+                crate::short_circuiting_cycle_detector::ShortCircuitingCycleDetector
+                    .check_for_cycles(&cycle_roots, &mut result, self);
             }
         }
         check_state!(
@@ -5395,11 +5653,15 @@ fn prepare_crash_message(sky_key: &SkyKey, reverse_deps: &[SkyKey]) -> String {
 }
 
 /// Java: `new RuntimeException(msg, re)`, whose stack trace prints `msg`, then "Caused by: " and
-/// the original exception.
+/// the original exception. Java's `catch (RuntimeException re)` (AbstractParallelEvaluator.java:548)
+/// lets an `Error` pass (`StackOverflowError`, `Starlark$UncheckedEvalError`): it reaches the
+/// crash handler as it is, without the "Unrecoverable error" line.
 ///
-/// PORT: a panic payload that is a message becomes that text. Any other payload (a typed value
-/// some caller downcasts) cannot carry a message and is rethrown as it is.
-fn wrap_crash(msg: String, payload: Box<dyn Any + Send>) -> Box<dyn Any + Send> {
+/// PORT: a panic payload that is a message becomes that text. A message whose first line names a
+/// Java class (the text before the first ':' without spaces, or the whole line) whose simple name
+/// (after the last '.' or '$') ends in "Error" is such an `Error` and passes unchanged. Any other
+/// payload (a typed value some caller downcasts) cannot carry a message and is rethrown as it is.
+pub(crate) fn wrap_crash(msg: String, payload: Box<dyn Any + Send>) -> Box<dyn Any + Send> {
     let cause: &str = if let Some(s) = payload.downcast_ref::<&'static str>() {
         s
     } else if let Some(s) = payload.downcast_ref::<String>() {
@@ -5407,7 +5669,21 @@ fn wrap_crash(msg: String, payload: Box<dyn Any + Send>) -> Box<dyn Any + Send> 
     } else {
         return payload;
     };
+    if is_java_error(cause) {
+        return payload;
+    }
     Box::new(format!("{msg}\nCaused by: {cause}"))
+}
+
+/// Whether a crash message's first line is a Java `Error` (see [`wrap_crash`]).
+fn is_java_error(message: &str) -> bool {
+    let first_line = message.lines().next().unwrap_or("");
+    let class = first_line.split(':').next().unwrap_or("");
+    if class.is_empty() || class.contains(char::is_whitespace) {
+        return false;
+    }
+    let simple = class.rsplit(['.', '$']).next().unwrap_or(class);
+    simple.ends_with("Error")
 }
 
 #[allow(unused_imports)]

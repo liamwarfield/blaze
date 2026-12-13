@@ -112,7 +112,7 @@ pub(crate) enum StmtCompiled {
     DebugMark, // BLAZE PATCH 0070
     /// BLAZE PATCH 0074: Java's computation steps of a statement (`Eval.exec` counts one per
     /// statement it executes); compiled only with `Evaluator::enable_computation_steps`.
-    Steps(u32), // BLAZE PATCH 0074
+    Steps(u32, Option<crate::eval::runtime::frozen_file_span::FrozenFileSpan>), // BLAZE PATCH 0074
 }
 
 #[derive(Debug, Default, StarlarkPagable)]
@@ -727,10 +727,26 @@ impl Compiler<'_, '_, '_, '_> {
                 &stmt.node, // BLAZE PATCH 0074
                 StmtP::AssignModify(lhs, ..) if matches!(lhs.node, AssignTargetP::Identifier(_)) // BLAZE PATCH 0074
             ); // BLAZE PATCH 0074
+            // The statement's step stands where an enclosing handler puts it (the `for` whose
+            // body this is); the name's step is inside `execAssignment`, at its operator.
             let mut counted = StmtsCompiled::one(IrSpanned { // BLAZE PATCH 0074
                 span, // BLAZE PATCH 0074
-                node: StmtCompiled::Steps(1 + u32::from(lhs_name)), // BLAZE PATCH 0074
+                node: StmtCompiled::Steps(1, self.java_handler), // BLAZE PATCH 0074
             }); // BLAZE PATCH 0074
+            if lhs_name { // BLAZE PATCH 0074
+                let operator = match &stmt.node { // BLAZE PATCH 0074
+                    StmtP::AssignModify(lhs, op, rhs) => self.java_token( // BLAZE PATCH 0074
+                        lhs.span.end(), // BLAZE PATCH 0074
+                        rhs.span.begin(), // BLAZE PATCH 0074
+                        format!("{op}").trim(), // BLAZE PATCH 0074
+                    ), // BLAZE PATCH 0074
+                    _ => None, // BLAZE PATCH 0074
+                }; // BLAZE PATCH 0074
+                counted.extend(StmtsCompiled::one(IrSpanned { // BLAZE PATCH 0074
+                    span, // BLAZE PATCH 0074
+                    node: StmtCompiled::Steps(1, operator.or(self.java_handler)), // BLAZE PATCH 0074
+                })); // BLAZE PATCH 0074
+            } // BLAZE PATCH 0074
             counted.extend(res); // BLAZE PATCH 0074
             counted // BLAZE PATCH 0074
         } else { // BLAZE PATCH 0074
@@ -905,7 +921,9 @@ impl Compiler<'_, '_, '_, '_> {
                 let eq = self.java_token(after_lhs, rhs.span.begin(), "="); // BLAZE PATCH 0061
                 let rhs = self.with_java_handler(eq, |this| this.expr(rhs))?; // BLAZE PATCH 0061
                 let ty = self.expr_for_type(ty.as_ref());
-                let lhs = self.assign_target(lhs)?;
+                // BLAZE PATCH 0074: `assign` evaluates the target's parts inside
+                // `execAssignment`'s `try` too.
+                let lhs = self.with_java_handler(eq, |this| this.assign_target(lhs))?; // BLAZE PATCH 0074
                 // Java Eval.execAssignment: an error assigning to `x[i]` or unpacking is located
                 // at the `=` (the statement span; `x.f` keeps the `.`, Eval.assign).
                 let lhs = lhs.located_at(span); // BLAZE PATCH 0028
@@ -925,8 +943,16 @@ impl Compiler<'_, '_, '_, '_> {
                         format!("{op}").trim(), // BLAZE PATCH 0061
                     ), // BLAZE PATCH 0061
                 }; // BLAZE PATCH 0061
+                // BLAZE PATCH 0074: the target's parts are evaluated inside `execAssignment`'s
+                // `try` (its operator), outside the inner `try` of `x.f op= y`.
+                let operator = self.java_token( // BLAZE PATCH 0074
+                    lhs.span.end(), // BLAZE PATCH 0074
+                    rhs.span.begin(), // BLAZE PATCH 0074
+                    format!("{op}").trim(), // BLAZE PATCH 0074
+                ); // BLAZE PATCH 0074
                 let rhs = self.with_java_handler(handler, |this| this.expr(rhs))?; // BLAZE PATCH 0061
-                self.assign_modify(span.span.span(), lhs, rhs, *op)
+                let span_ = span.span.span(); // BLAZE PATCH 0074
+                self.with_java_handler(operator, |this| this.assign_modify(span_, lhs, rhs, *op)) // BLAZE PATCH 0074
             }
             StmtP::Load(..) => unreachable!(),
             StmtP::Pass => Ok(StmtsCompiled::empty()),

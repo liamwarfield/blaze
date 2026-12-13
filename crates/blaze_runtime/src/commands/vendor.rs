@@ -127,7 +127,7 @@ impl BlazeCommand for VendorCommand {
                     Ok(e) => e,
                     Err(result) => return result,
                 };
-            let _after_command = AfterCommand(&skyframe_executor);
+            let _after_command = AfterCommand::new(env, &skyframe_executor);
             // PORT: the dispatcher's computation of the main repository mapping on this
             // executor (see crate::commands::fetch).
             if let Err(RepositoryMappingResolutionOrInterrupted::Interrupted) = skyframe_executor

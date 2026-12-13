@@ -75,33 +75,15 @@ mod tests {
         assert_eq!(build_platform_proto(&IndexMap::new()), None);
     }
 
-    // Java: com/google/devtools/build/lib/analysis/platform/PlatformUtilsTest.java testParsePlatformLegacyOptions
-    #[test]
-    #[ignore = "getPlatformProto is ported in blaze_exec (needs Spawn)"]
-    fn test_parse_platform_legacy_options() {}
+    // Java: PlatformUtilsTest.testParsePlatformLegacyOptions runs in blaze_remote/tests/platform_utils_test.rs
 
-    // Java: com/google/devtools/build/lib/analysis/platform/PlatformUtilsTest.java testParsePlatformSortsProperties
-    #[test]
-    #[ignore = "getPlatformProto is ported in blaze_exec (needs Spawn)"]
-    fn test_parse_platform_sorts_properties() {}
+    // Java: PlatformUtilsTest.testParsePlatformSortsProperties runs in blaze_remote/tests/platform_utils_test.rs
 
-    // Java: com/google/devtools/build/lib/analysis/platform/PlatformUtilsTest.java testParsePlatformHandlesNull
-    #[test]
-    #[ignore = "getPlatformProto is ported in blaze_exec (needs Spawn)"]
-    fn test_parse_platform_handles_null() {}
+    // Java: PlatformUtilsTest.testParsePlatformHandlesNull runs in blaze_remote/tests/platform_utils_test.rs
 
-    // Java: com/google/devtools/build/lib/analysis/platform/PlatformUtilsTest.java testParsePlatformSortsProperties_execProperties
-    #[test]
-    #[ignore = "getPlatformProto is ported in blaze_exec (needs Spawn)"]
-    fn test_parse_platform_sorts_properties_exec_properties() {}
+    // Java: PlatformUtilsTest.testParsePlatformSortsProperties_execProperties runs in blaze_remote/tests/platform_utils_test.rs
 
-    // Java: com/google/devtools/build/lib/analysis/platform/PlatformUtilsTest.java getPlatformProto_mergeTargetExecPropertiesWithPlatform
-    #[test]
-    #[ignore = "getPlatformProto is ported in blaze_exec (needs Spawn)"]
-    fn get_platform_proto_merge_target_exec_properties_with_platform() {}
+    // Java: PlatformUtilsTest.getPlatformProto_mergeTargetExecPropertiesWithPlatform runs in blaze_remote/tests/platform_utils_test.rs
 
-    // Java: com/google/devtools/build/lib/analysis/platform/PlatformUtilsTest.java getPlatformProto_targetExecPropertiesConflictWithPlatform_override
-    #[test]
-    #[ignore = "getPlatformProto is ported in blaze_exec (needs Spawn)"]
-    fn get_platform_proto_target_exec_properties_conflict_with_platform_override() {}
+    // Java: PlatformUtilsTest.getPlatformProto_targetExecPropertiesConflictWithPlatform_override runs in blaze_remote/tests/platform_utils_test.rs
 }

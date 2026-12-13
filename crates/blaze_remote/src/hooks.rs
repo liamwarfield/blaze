@@ -95,6 +95,17 @@ pub struct RemoteHooks {
     #[allow(clippy::type_complexity)]
     pub before_wait_for_and_reuse_outputs:
         Option<Arc<dyn Fn(&dyn blaze_exec::actions::Spawn) + Send + Sync>>,
+    /// Test seam: the answer of `Mockito.doThrow(...).when(remoteExecutionService)
+    /// .uploadInputsIfNotPresent(any(), anyBoolean())` (`RemoteSpawnRunnerTest`), called instead
+    /// of the real method. `None`: the real method.
+    #[allow(clippy::type_complexity)]
+    pub upload_inputs_if_not_present_answer: Option<
+        Arc<
+            dyn Fn() -> Result<(), blaze_exec::exec::action_execution_context::SpawnCacheError>
+                + Send
+                + Sync,
+        >,
+    >,
 }
 
 /// A factory interface for creating a managed channel.

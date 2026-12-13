@@ -369,6 +369,10 @@ pub struct BzlLoadFailedException {
     message: String,
     detailed_exit_code: DetailedExitCode,
     transience: Transience,
+    /// The message of `Throwables.getRootCause(this)` when that root cause is an `IOException`
+    /// (PackageFunction.loadBzlModules attaches it to the package's exception). PORT: the Java
+    /// cause chain is kept only as far as callers read it.
+    root_io_cause: Option<String>,
 }
 
 impl BzlLoadFailedException {
@@ -379,6 +383,7 @@ impl BzlLoadFailedException {
             detailed_exit_code: Self::create_detailed_exit_code(&message, code),
             message,
             transience: Transience::Persistent,
+            root_io_cause: None,
         }
     }
 
@@ -392,7 +397,20 @@ impl BzlLoadFailedException {
             message: message.into(),
             detailed_exit_code,
             transience,
+            root_io_cause: None,
         }
+    }
+
+    /// Java's `cause` argument of the constructors, when the root of its chain is an
+    /// `IOException` (its message).
+    fn with_root_io_cause(mut self, root_io_cause: Option<String>) -> Self {
+        self.root_io_cause = root_io_cause;
+        self
+    }
+
+    /// `Throwables.getRootCause(this) instanceof IOException`: the root cause's message.
+    pub fn get_root_io_cause(&self) -> Option<&str> {
+        self.root_io_cause.as_deref()
     }
 
     pub fn get_message(&self) -> &str {
@@ -472,6 +490,7 @@ fn error_finding_containing_package(
     file: &PathFragment,
     cause_message: &str,
     cause_detailed_exit_code: Option<DetailedExitCode>,
+    cause_root_io_cause: Option<String>,
 ) -> BzlLoadFailedException {
     let error_message = format!(
         "Encountered error while reading extension file '{}': {}",
@@ -488,6 +507,7 @@ fn error_finding_containing_package(
         detailed_exit_code,
         Transience::Persistent,
     )
+    .with_root_io_cause(cause_root_io_cause)
 }
 
 // Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:569 BzlLoadFunction.errorReadingBzl
@@ -511,7 +531,9 @@ fn error_reading_bzl(file: &PathFragment, cause: &FailedIOException) -> BzlLoadF
             } else {
                 Transience::Persistent
             },
-        );
+        )
+        // The DetailedIOException is the cause (and the root: it has none of its own).
+        .with_root_io_cause(Some(detailed_exception.get_message().to_owned()));
     }
 
     BzlLoadFailedException::with_detailed_exit_code(
@@ -522,6 +544,8 @@ fn error_reading_bzl(file: &PathFragment, cause: &FailedIOException) -> BzlLoadF
         ),
         cause.get_transience(),
     )
+    // FailedIOException's cause, the IOException, is the root.
+    .with_root_io_cause(Some(cause.get_cause().get_message().to_owned()))
 }
 
 // PORT: skipped, the SkyFunctionException wrapper is `SkyFunctionException::new(e, e.transience)` at the throw sites: BzlLoadFunction.BzlLoadFunctionException.<init>
@@ -578,6 +602,7 @@ fn builtins_failed(file: &Label, cause: &BuiltinsFailedException) -> BzlLoadFail
         ),
         cause.get_transience(),
     )
+    .with_root_io_cause(cause.get_root_io_cause().map(str::to_owned))
 }
 
 /// Returns an exception for load visibility violations. `file_description` is a string like
@@ -1058,20 +1083,24 @@ impl BzlLoadFunction {
                 .downcast_ref::<NoSuchPackageException>()
                 .filter(|e| e.kind() == NoSuchPackageKind::BuildFileNotFound)
             {
+                // A BuildFileNotFoundException has no cause: it is its own root.
                 Some(error_finding_containing_package(
                     &label.to_path_fragment(),
                     &e.get_message(),
                     Some(e.get_detailed_exit_code()),
+                    None,
                 ))
             } else {
                 // PORT: InconsistentFilesystemException is not a DetailedException.
                 e.downcast_ref::<IOException>()
                     .filter(|e| e.is_inconsistent_filesystem())
                     .map(|e| {
+                        // The InconsistentFilesystemException (an IOException) is the root.
                         error_finding_containing_package(
                             &label.to_path_fragment(),
                             e.get_message(),
                             None,
+                            Some(e.get_message().to_owned()),
                         )
                     })
             }
@@ -1679,8 +1708,11 @@ impl BzlLoadFunction {
             &EvalOptions::default(),
             module_context,
         );
-        // Wrap the skyframe event handler to listen for starlark errors.
-        let mut saw_starlark_error = false;
+        // Wrap the skyframe event handler to listen for starlark errors: any ERROR event the
+        // evaluation posted (a `print` is a DEBUG event; `StarlarkExportable.export` reports its
+        // errors as ERROR events and returns) sets the flag.
+        // Java: com/google/devtools/build/lib/skyframe/BzlLoadFunction.java:1375 BzlLoadFunction.executeBzlFile
+        let mut saw_starlark_error = events.saw_error();
         starlark_util::replay_starlark_events_on(skyframe_event_handler, events.take());
         let module = match result {
             Ok(m) => Some(m),

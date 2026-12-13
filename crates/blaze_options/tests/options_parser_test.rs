@@ -2302,12 +2302,12 @@ fn get_options_completion_should_filter_undocumented_options() {
 
 // Java: OptionsParserTest.visitOptionsShouldFailWithoutPredicate
 #[test]
-#[ignore = "null predicate: not representable in Rust (visit_options takes a non-null closure)"]
+#[ignore = "not applicable (root, 2026-12-04, jvm): null predicate: not representable in Rust (visit_options takes a non-null closure)"]
 fn visit_options_should_fail_without_predicate() {}
 
 // Java: OptionsParserTest.visitOptionsShouldFailWithoutVisitor
 #[test]
-#[ignore = "null visitor: not representable in Rust (visit_options takes a non-null closure)"]
+#[ignore = "not applicable (root, 2026-12-04, jvm): null visitor: not representable in Rust (visit_options takes a non-null closure)"]
 fn visit_options_should_fail_without_visitor() {}
 
 fn visit_options_to_collect_their_names(

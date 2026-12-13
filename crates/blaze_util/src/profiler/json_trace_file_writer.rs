@@ -110,6 +110,10 @@ struct BoundedTraceQueue {
     not_empty: Condvar,
     not_full: Condvar,
     cap: usize,
+    /// Set (under `buf`'s lock) when the writer thread ends, by any path: a send then drops its
+    /// event instead of waiting for room no reader will make (review 2026-12-12 F-8; before
+    /// 43a077f9 a send to the dropped receiver of the channel failed and was ignored).
+    closed: std::sync::atomic::AtomicBool,
 }
 
 impl BoundedTraceQueue {
@@ -119,16 +123,34 @@ impl BoundedTraceQueue {
             not_empty: Condvar::new(),
             not_full: Condvar::new(),
             cap,
+            closed: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
+    /// Queues `item`, waiting while the queue is full; drops it once the writer has ended.
     fn send(&self, item: QueuedTraceData) {
+        use std::sync::atomic::Ordering;
         let mut q = self.buf.lock();
-        while q.len() >= self.cap {
+        loop {
+            if self.closed.load(Ordering::Relaxed) {
+                return;
+            }
+            if q.len() < self.cap {
+                break;
+            }
             self.not_full.wait(&mut q);
         }
         q.push_back(item);
         self.not_empty.notify_one();
+    }
+
+    /// The writer thread has ended: wakes every waiting sender, and later sends are dropped.
+    fn close(&self) {
+        let mut q = self.buf.lock();
+        self.closed
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        q.clear();
+        self.not_full.notify_all();
     }
 
     fn recv(&self) -> QueuedTraceData {
@@ -384,6 +406,14 @@ fn run(
     out_stream: ProfileOutputStream,
     config: WriterConfig,
 ) -> Option<io::Error> {
+    /// Closes the queue when the writer thread ends, a panic included.
+    struct CloseOnExit(Arc<BoundedTraceQueue>);
+    impl Drop for CloseOnExit {
+        fn drop(&mut self) {
+            self.0.close();
+        }
+    }
+    let _close = CloseOnExit(Arc::clone(&queue));
     let mut received_poison_pill = false;
     let result = (|| -> io::Result<()> {
         // The buffer size of 262144 is chosen at random.
@@ -486,5 +516,27 @@ mod tests {
     fn instant_to_string_matches_java() {
         assert_eq!(instant_to_string(1795126627689), "2026-11-19T22:17:07.689Z");
         assert_eq!(instant_to_string(0), "1970-01-01T00:00:00Z");
+    }
+}
+
+#[cfg(test)]
+mod bounded_trace_queue_tests {
+    use std::sync::Arc;
+
+    use super::{BoundedTraceQueue, QueuedTraceData};
+
+    /// Review 2026-12-12 F-8: once the writer has ended (a panic included), a send to a full
+    /// queue returns instead of waiting for ever.
+    #[test]
+    fn a_send_after_the_writer_ended_does_not_block() {
+        let queue = Arc::new(BoundedTraceQueue::new(1));
+        queue.send(QueuedTraceData::PoisonPill);
+        let waiting = {
+            let queue = Arc::clone(&queue);
+            std::thread::spawn(move || queue.send(QueuedTraceData::PoisonPill))
+        };
+        queue.close();
+        waiting.join().unwrap();
+        queue.send(QueuedTraceData::PoisonPill);
     }
 }

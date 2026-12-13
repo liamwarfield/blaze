@@ -323,6 +323,18 @@ impl DirtyBuildingState {
     /// the first check (`checkState(isEvaluating(), "%s %s", entry, childForDebugging)`) itself
     /// before calling, and passes its number of temporary direct deps (a pure read).
     // Java: com/google/devtools/build/skyframe/DirtyBuildingState.java:178 DirtyBuildingState.signalDep
+    /// Takes back the signal of a dep the node no longer has: a dep that was not done when the
+    /// function requested it with `Environment::lookup_deferring`, that signalled the node after
+    /// it registered with it, and that the function's end takes back (Java's
+    /// `removeUndoneNewlyRequestedDeps`: such a dep was never registered, so it never signalled).
+    ///
+    /// PORT: Blaze-only. Java registers a run's deps only after the function returns, so it has
+    /// no signal to take back.
+    pub(crate) fn forget_signal_of_taken_back_dep(&mut self) {
+        check_state!(self.signaled_deps > 0, "no signal to take back: {:?}", self);
+        self.signaled_deps -= 1;
+    }
+
     pub(crate) fn signal_dep(
         &mut self,
         num_temporary_direct_deps: i32,

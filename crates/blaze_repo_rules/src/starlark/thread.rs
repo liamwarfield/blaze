@@ -164,7 +164,12 @@ pub fn call_implementation<R>(
                 module_context.package_context(),
             );
         let mut contexts = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         BazelModuleContext::visit_load_graph_recursively(&module_context.loads, &mut |m| {
+            // Each module once (the visit passes a module once per path to it).
+            if !seen.insert(Arc::as_ptr(m)) {
+                return false;
+            }
             contexts.push((m.filename.clone(), m.package_context()));
             true
         });

@@ -1831,23 +1831,23 @@ mod tests {
 
     // Java: src/test/java/com/google/devtools/build/lib/util/SimpleLogHandlerTest.java SimpleLogHandlerTest.getLoggerFilePath_onSimpleLogHandler_withFile_returnsPath
     #[test]
-    #[ignore = "JVM-only: the LogHandlerQuerier service (Blaze queries its one handler directly)"]
+    #[ignore = "not applicable (root, 2026-12-04, jvm): JVM-only: the LogHandlerQuerier service (Blaze queries its one handler directly)"]
     fn get_logger_file_path_on_simple_log_handler_with_file_returns_path() {}
 
     #[test]
-    #[ignore = "JVM-only: the LogHandlerQuerier service (Blaze queries its one handler directly)"]
+    #[ignore = "not applicable (root, 2026-12-04, jvm): JVM-only: the LogHandlerQuerier service (Blaze queries its one handler directly)"]
     fn get_logger_file_path_on_simple_log_handler_without_file_returns_empty() {}
 
     #[test]
-    #[ignore = "JVM-only: the LogHandlerQuerier service (Blaze queries its one handler directly)"]
+    #[ignore = "not applicable (root, 2026-12-04, jvm): JVM-only: the LogHandlerQuerier service (Blaze queries its one handler directly)"]
     fn get_logger_file_path_on_unsupported_log_handler_fails() {}
 
     #[test]
-    #[ignore = "JVM-only: the LogHandlerQuerier service (Blaze queries its one handler directly)"]
+    #[ignore = "not applicable (root, 2026-12-04, jvm): JVM-only: the LogHandlerQuerier service (Blaze queries its one handler directly)"]
     fn get_logger_file_path_on_missing_log_handler_fails() {}
 
     #[test]
-    #[ignore = "JVM-only: Thread.interrupted() around the handler's I/O"]
+    #[ignore = "not applicable (root, 2026-12-04, jvm): JVM-only: Thread.interrupted() around the handler's I/O"]
     fn publish_handles_interrupt() {}
 
     /// Review 2026-12-02 S4: with the file unopenable, Java's `publish` throws from the rotation

@@ -47,6 +47,10 @@ pub fn info_provider_key(v: Value) -> Option<ProviderKey> {
         }
         return builtin_provider_key(provider);
     }
+    // The lazy `ctx.files` (Java: a `StarlarkInfo` of `StructProvider.STRUCT`).
+    if blaze_starlark::structs::lazy_struct(v).is_some() {
+        return Some(blaze_packages::starlark_defs::builtin_providers::STRUCT.key());
+    }
     None
 }
 
@@ -54,6 +58,7 @@ pub fn info_provider_key(v: Value) -> Option<ProviderKey> {
 pub fn is_info(v: Value) -> bool {
     info_provider_key(v).is_some()
         || StarlarkInfo::from_value(v).is_some()
+        || blaze_starlark::structs::lazy_struct(v).is_some()
         || v.request_value::<InfoProviderKey>().is_some()
 }
 
@@ -72,7 +77,18 @@ pub fn java_interface_matcher(name: &str, v: Value) -> Option<bool> {
             StarlarkInfo::from_value(v).is_none() && v.request_value::<InfoProviderKey>().is_some(),
         ),
         "Provider" => Some(provider_view(v).is_some() || builtin_provider_key(v).is_some()),
-        "structure" => Some(StarlarkInfo::from_value(v).is_some()),
+        // Java's implementers at the pin: `StructImpl` (`StarlarkInfo`, `OutputGroupInfo`,
+        // `ToolchainInfo`), `StarlarkRuleContext.Outputs`, `ConfiguredTarget` (and
+        // `AliasConfiguredTarget`), `FragmentCollectionApi`,
+        // `AspectBaseTargetResolvedToolchainContext.ToolchainAspectsProviders`, `RepoDefinition`,
+        // and bzlmod's `ModuleExtensionProxy`, `StarlarkBazelModule.Tags` and `TypeCheckedTag`.
+        // Blaze's values for them provide `StructureMarker { native_info: false }`.
+        "structure" => Some(
+            StarlarkInfo::from_value(v).is_some()
+                || blaze_starlark::structs::lazy_struct(v).is_some()
+                || v.request_value::<blaze_starlark::structs::StructureMarker>()
+                    .is_some_and(|m| !m.native_info),
+        ),
         _ => None,
     }
 }

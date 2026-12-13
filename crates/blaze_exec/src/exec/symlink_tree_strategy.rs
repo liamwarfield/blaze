@@ -38,7 +38,21 @@ pub trait OutputService: Send + Sync {
 }
 
 /// Bazel's default output service (no remote output service module).
+///
+/// Its other methods are the "no output service" case of the places that ask a module's output
+/// service: `startBuild` in blaze_buildtool's `execution_tool.rs`
+/// (`start_local_or_remote_output_service_build`), `finalizeAction` (no action finalizer) and
+/// `getOutputChecker` (`TRUST_LOCAL_ONLY`) in [`crate::exec::executor_setup`]'s
+/// `RemoteModuleContributions`, `getBatchStatter` (no batch statter) in blaze_sky_top's
+/// `skyframe_executor.rs`, `finalizeBuild` and `clean` (nothing to do) in blaze_runtime's
+/// `build.rs` and `clean.rs`.
 // Java: com/google/devtools/build/lib/vfs/LocalOutputService.java:35 LocalOutputService
+// Java: com/google/devtools/build/lib/vfs/LocalOutputService.java:92 LocalOutputService.finalizeAction
+// Java: com/google/devtools/build/lib/vfs/LocalOutputService.java:96 LocalOutputService.getBatchStatter
+// Java: com/google/devtools/build/lib/vfs/LocalOutputService.java:112 LocalOutputService.clean
+// Java: com/google/devtools/build/lib/vfs/LocalOutputService.java:115 LocalOutputService.getOutputChecker
+// PORT: skipped, it only names the file system for BuildStartingEvent.outputFileSystem, which has no reader (blaze_bep buildtool_events.rs): LocalOutputService.getFileSystemName
+// PORT: skipped, its one caller is SpawnIncludeScanner, which is not reached (blaze_rules includescanning/mod.rs): LocalOutputService.isLocalOnly
 #[derive(Debug, Default)]
 pub struct LocalOutputService;
 

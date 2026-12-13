@@ -72,7 +72,7 @@ fn test_root_node_returns_root_string_windows() {
 }
 
 #[test]
-#[ignore = "getRelative normalizes its string argument with the host policy (Windows in Java's run)"]
+#[ignore = "not applicable (root, 2026-12-04, windows): getRelative normalizes its string argument with the host policy (Windows in Java's run)"]
 fn test_get_relative_windows() {
     assert_eq!(
         create("C:/a").get_relative_str("C:/b").get_path_string(),
@@ -81,13 +81,13 @@ fn test_get_relative_windows() {
 }
 
 #[test]
-#[ignore = "getRelative normalizes its string argument with the host policy (Windows in Java's run)"]
+#[ignore = "not applicable (root, 2026-12-04, windows): getRelative normalizes its string argument with the host policy (Windows in Java's run)"]
 fn test_get_relative_mixed() {
     assert_eq!(create("a").get_relative_str("E:/b"), create("E:/b"));
 }
 
 #[test]
-#[ignore = "relativeTo(String) creates its argument with the host policy (Windows in Java's run)"]
+#[ignore = "not applicable (root, 2026-12-04, windows): relativeTo(String) creates its argument with the host policy (Windows in Java's run)"]
 fn test_relative_to() {
     assert!(
         create("C:/")
@@ -114,7 +114,7 @@ fn test_get_child_works() {
 }
 
 #[test]
-#[ignore = "getChild checks the base name with the host policy's separators (Windows in Java's run)"]
+#[ignore = "not applicable (root, 2026-12-04, windows): getChild checks the base name with the host policy's separators (Windows in Java's run)"]
 fn test_get_child_rejects_invalid_base_names() {
     assert!(std::panic::catch_unwind(|| create("").get_child("multi\\segment")).is_err());
 }

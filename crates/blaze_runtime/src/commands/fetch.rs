@@ -107,7 +107,7 @@ impl BlazeCommand for FetchCommand {
                 Ok(e) => e,
                 Err(result) => return result,
             };
-        let _after_command = AfterCommand(&skyframe_executor);
+        let _after_command = AfterCommand::new(env, &skyframe_executor);
         // PORT: the dispatcher's computation of the main repository mapping on this executor; it
         // succeeded in the dispatcher already, which reported its events (crate::dispatcher,
         // MainRepoMappingEventHandler).

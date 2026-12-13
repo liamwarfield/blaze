@@ -39,7 +39,6 @@ use blaze_starlark::error::EvalErrorKind;
 use blaze_starlark::eval::{CompiledFile, EvalOptions};
 use blaze_starlark::loader::{LoadMap, LoadRequest};
 use blaze_starlark::{FileKind, Location, Phase, StarlarkSemantics, SyntaxError, ThreadContext};
-use blaze_util::Fingerprint;
 use blaze_util::profiler::{Profiler, ProfilerTask};
 use blaze_vfs::{Path, PathFragment, Root, RootedPath};
 use indexmap::{IndexMap, IndexSet};
@@ -614,6 +613,9 @@ pub struct PackageFunctionConfig {
     /// gets): `None` when there is none.
     // Java: com/google/devtools/build/lib/skyframe/PackageFunction.java:1608 PackageFunction.Builder.setCpuBoundSemaphore
     pub cpu_bound_semaphore: Option<Arc<blaze_util::semaphore::Semaphore>>,
+    /// Java `packageProgress` (SkyframeExecutor.packageProgress, given to the PackageFunction).
+    // Java: com/google/devtools/build/lib/skyframe/PackageFunction.java:1569 PackageFunction.Builder.setPackageProgress
+    pub package_progress: Arc<crate::package_progress_receiver::PackageProgressReceiver>,
 }
 
 /// Ways that PACKAGE can perform globbing (Java `PackageFunction.GlobbingStrategy`).
@@ -1316,12 +1318,22 @@ impl PackageFunction {
             return Ok(None);
         };
 
-        let repository_mapping = repository_mapping_value
-            .repository_mapping()
-            .cloned()
-            .unwrap_or_else(|| {
-                blaze_util::unported!("PackageFunction.loadPackage without a repository mapping")
-            });
+        // PORT: invariant (root's ruling, 2026-12-04): Java's mapping is null only for
+        // `RepositoryMappingValue.NOT_FOUND_VALUE`. A repository without a mapping has no
+        // directory, so PACKAGE_LOOKUP fails before loadPackage, except a canonical
+        // `--override_repository` (RepoDefinitionFunction step 0), for which
+        // RepositoryMappingFunction.compute (RepositoryMappingFunction.java:56) throws first
+        // ("the repository %s does not exist, but has been specified as overridden with
+        // --override_repository. ...").
+        let Some(repository_mapping) = repository_mapping_value.repository_mapping().cloned()
+        else {
+            blaze_util::check_state!(
+                false,
+                "no repository mapping in loadPackage for {}",
+                package_id
+            );
+            unreachable!()
+        };
         let main_repository_mapping = main_repository_mapping_value
             .repository_mapping()
             .cloned()
@@ -1352,7 +1364,7 @@ impl PackageFunction {
         // vv ---- begin PackageCompileFunction ---- vv
 
         // Java: com/google/devtools/build/lib/skyframe/PackageFunction.java:1080 PackageFunction.loadPackage
-        crate::package_progress_receiver::PACKAGE_PROGRESS.start_read_package(package_id);
+        self.config.package_progress.start_read_package(package_id);
         // Java: com/google/devtools/build/lib/skyframe/PackageFunction.java:1084 PackageFunction.loadPackage
         let _c =
             Profiler::instance().profile(ProfilerTask::CREATE_PACKAGE, &package_id.to_string());
@@ -1427,9 +1439,9 @@ impl PackageFunction {
 
         // From this point on, no matter whether the function returns successfully or throws an
         // exception, there will be no more Skyframe restarts.
-        // PORT: Java notes `packageProgress.doneReadPackage(packageId)` in the finally block once
-        // committed; counted here (the count is the same, no restart follows).
-        crate::package_progress_receiver::PACKAGE_PROGRESS.done_read_package(package_id);
+        // committed = true: the finally block notes `packageProgress.doneReadPackage(packageId)`
+        // when the BUILD file's execution is over, however this function leaves.
+        let _done_read_package = DoneReadPackageOnExit(&self.config.package_progress, package_id);
 
         // long startTimeNanos = BlazeClock.nanoTime()
         // Java: com/google/devtools/build/lib/skyframe/PackageFunction.java:1169 PackageFunction.loadPackage
@@ -1635,14 +1647,6 @@ impl PackageFunction {
         repository_mapping: &RepositoryMapping,
         main_repository_mapping: &RepositoryMapping,
     ) -> Result<TargetDefinitionContext, ComputeError> {
-        // Java Package.AbstractBuilder.setLoads(loadedModules.values()).
-        let transitive_loads = compute_transitive_loads(direct_loads);
-        let mut fp = Fingerprint::new();
-        for module in direct_loads {
-            fp.add_bytes(&module.bzl_transitive_digest);
-        }
-        let transitive_bzl_digest = fp.digest_and_reset();
-
         let build_file_label = pkg_builder.get_metadata().build_file_label.clone();
         // Java: thread.setPrintHandler(Event.makeDebugPrintHandler(pkgBuilder.getLocalEventHandler())).
         let events = Arc::new(DebugPrintHandler::new(
@@ -1665,8 +1669,8 @@ impl PackageFunction {
             prog,
             predeclared,
             load_map,
-            transitive_loads,
-            transitive_bzl_digest,
+            // Java Package.AbstractBuilder.setLoads(loadedModules.values()).
+            direct_loads.to_vec(),
             &EvalOptions::default(),
         );
         let pkg_builder = thread_context
@@ -1836,29 +1840,19 @@ fn get_build_file_value(
     Ok(Some(build_file_value))
 }
 
-/// Java `BazelModuleContext.visitLoadGraphRecursively`: the visitor decides whether to recurse.
-// Java: com/google/devtools/build/lib/cmdline/BazelModuleContext.java:88 BazelModuleContext.visitLoadGraphRecursively
-fn visit_load_graph(
-    loads: &[Arc<BazelModuleContext>],
-    visitor: &mut dyn FnMut(&Arc<BazelModuleContext>) -> bool,
-) {
-    for module in loads {
-        if visitor(module) {
-            visit_load_graph(&module.loads, visitor);
-        }
-    }
-}
+/// The `finally` of Java's loadPackage once `committed`: notes the package as read when the
+/// BUILD file's execution is over (on success, on an error and on an interrupt alike).
+// Java: com/google/devtools/build/lib/skyframe/PackageFunction.java:1001 PackageFunction.loadPackage
+struct DoneReadPackageOnExit<'a>(
+    &'a crate::package_progress_receiver::PackageProgressReceiver,
+    &'a PackageIdentifier,
+);
 
-// Java: com/google/devtools/build/lib/packages/Package.java:736 Package.AbstractBuilder.computeTransitiveLoads
-// Java: com/google/devtools/build/lib/packages/Package.java:266 Package.computeTransitiveLoads
-// Java: com/google/devtools/build/lib/packages/Package.java:1629 Package.Declarations.getOrComputeTransitivelyLoadedStarlarkFilesInternal
-// Java: com/google/devtools/build/lib/packages/Package.java:1734 Package.Declarations.Builder.setDirectLoads
-// (Rust always precomputes the transitive loads; Java's default stores the direct loads and computes
-// the same list on demand)
-fn compute_transitive_loads(direct_loads: &[Arc<BazelModuleContext>]) -> Vec<Label> {
-    let mut loads: IndexSet<Label> = IndexSet::new();
-    visit_load_graph(direct_loads, &mut |m| loads.insert(m.label.clone()));
-    loads.into_iter().collect()
+impl Drop for DoneReadPackageOnExit<'_> {
+    fn drop(&mut self) {
+        // if (packageProgress != null) packageProgress.doneReadPackage(packageId);
+        self.0.done_read_package(self.1);
+    }
 }
 
 /// Java `BzlLoadFailedException` → the `NoSuchPackageException` PackageFunction throws for it.
@@ -1867,15 +1861,17 @@ fn bzl_load_failed(
     package_id: &PackageIdentifier,
     e: &BzlLoadFailedException,
 ) -> NoSuchPackageException {
-    // PORT: Java attaches the root cause when it is an IOException; the ported exception keeps
-    // no cause chain.
-    let exception_builder = PackageFunctionExceptionBuilder::new(
+    let mut exception_builder = PackageFunctionExceptionBuilder::new(
         ExceptionType::BuildFileContainsErrors,
         package_id,
         e.get_transience(),
         e.get_message(),
         PackageLoadingCode::ImportStarlarkFileError,
     );
+    // `setException(rootCause instanceof IOException ? (IOException) rootCause : null)`.
+    if let Some(root_io_cause) = e.get_root_io_cause() {
+        exception_builder = exception_builder.set_exception(root_io_cause);
+    }
     let filesystem_code = filesystem_code_of(e.get_detailed_exit_code());
     if should_take_precedence_over_package_loading_code(filesystem_code) {
         exception_builder.set_filesystem_code(filesystem_code)

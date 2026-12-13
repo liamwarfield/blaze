@@ -241,9 +241,12 @@ impl KeyInputMetadataProvider for KeyMetadataAdapter<'_> {
                 .iter()
                 .map(|c| match as_blaze_artifact(c) {
                     Some(a) => a.clone(),
-                    None => blaze_util::unported!(
-                        "TreeArtifactValue.getChildren",
-                        "tree child {} is not a blaze_actions Artifact",
+                    // Invariant: Java's children are typed `ImmutableSortedSet<TreeFileArtifact>`
+                    // (com/google/devtools/build/lib/skyframe/TreeArtifactValue.java:339
+                    // TreeArtifactValue.getChildren), and every Artifact of a build is a
+                    // `blaze_actions` one.
+                    None => panic!(
+                        "ClassCastException: tree child {} is not a TreeFileArtifact",
                         c.0.get_exec_path()
                     ),
                 })

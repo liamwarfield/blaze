@@ -15,6 +15,12 @@ const LOGIN: &str = "login";
 const PASSWORD: &str = "password";
 const ACCOUNT: &str = "account";
 
+// The token kinds and their factories are the variants:
+// Java: com/google/devtools/build/lib/authandtls/NetrcParser.java:52 NetrcParser.ItemToken.create
+// Java: com/google/devtools/build/lib/authandtls/NetrcParser.java:57 NetrcParser.ItemToken.<init>
+// Java: com/google/devtools/build/lib/authandtls/NetrcParser.java:64 NetrcParser.NewlineToken.create
+// Java: com/google/devtools/build/lib/authandtls/NetrcParser.java:69 NetrcParser.CommentToken.create
+// PORT: skipped, the private constructor of a static class: NetrcParser.<init>
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Token {
     Item(String),
@@ -23,6 +29,7 @@ enum Token {
 }
 
 // Java: com/google/devtools/build/lib/authandtls/NetrcParser.java:73 NetrcParser.TokenStream
+// PORT: skipped, the content is read whole by parse_and_close, so there is no reader to close: NetrcParser.TokenStream.close
 struct TokenStream {
     lines: VecDeque<String>,
     tokens: VecDeque<Token>,
@@ -39,6 +46,7 @@ impl TokenStream {
         s
     }
 
+    // Java: com/google/devtools/build/lib/authandtls/NetrcParser.java:89 NetrcParser.TokenStream.processLine
     fn process_line(&mut self) {
         let Some(line) = self.lines.pop_front() else {
             return;
@@ -57,10 +65,12 @@ impl TokenStream {
         self.tokens.push_back(Token::Newline);
     }
 
+    // Java: com/google/devtools/build/lib/authandtls/NetrcParser.java:108 NetrcParser.TokenStream.hasNext
     fn has_next(&self) -> bool {
         !self.tokens.is_empty()
     }
 
+    // Java: com/google/devtools/build/lib/authandtls/NetrcParser.java:112 NetrcParser.TokenStream.next
     fn next(&mut self) -> Option<Token> {
         let token = self.tokens.pop_front();
         if self.tokens.is_empty() {
@@ -69,6 +79,7 @@ impl TokenStream {
         token
     }
 
+    // Java: com/google/devtools/build/lib/authandtls/NetrcParser.java:120 NetrcParser.TokenStream.peek
     fn peek(&self) -> Option<&Token> {
         self.tokens.front()
     }

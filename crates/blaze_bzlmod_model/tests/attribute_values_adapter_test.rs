@@ -69,10 +69,25 @@ fn test_attribute_values_adapter() {
     assert_eq!(attribute_values, built);
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/bazel/bzlmod/AttributeValuesAdapterTest.java:95 AttributeValuesAdapterTest.testTuple
 #[test]
-#[ignore = "needs Starlark values: Tuple is normalized to a list by the Starlark bridge, \
-            AttributeValue has no tuple kind"]
-fn test_tuple() {}
+fn test_tuple() {
+    let built =
+        AttributeValues::create([("Tuple", AttributeValue::Tuple(vec![s("bzl"), s("mod")]))]);
+    let mut writer = JsonWriter::new(false);
+    AttributeValuesAdapter::write(&mut writer, &built);
+    let json_string = writer.into_string();
+    let attribute_values =
+        AttributeValuesAdapter::read(&parse_lenient(&json_string).unwrap().unwrap()).unwrap();
+    // containsExactly("Tuple", StarlarkList.of(Mutability.IMMUTABLE, "bzl", "mod")).
+    assert_eq!(attribute_values.attributes().len(), 1);
+    assert_eq!(
+        attribute_values.get("Tuple"),
+        Some(&AttributeValue::List(vec![s("bzl"), s("mod")]))
+    );
+    // Tuple.equals: a list of the same items is not the tuple.
+    assert_ne!(attribute_values.get("Tuple"), built.get("Tuple"));
+}
 
 /// Not in the Java test class. Internal strings (`é`, `🐷`, the byte FF, a label-like string)
 /// are written as Unicode JSON (`internalToUnicode`) and read back as internal strings

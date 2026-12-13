@@ -606,12 +606,11 @@ fn create_attribute<'v>(
             pending.push(callback);
         } else if let Some(late_bound) = late_bound_default_of(default_value) {
             builder.value_late_bound(late_bound);
-        } else if default_value.get_type() == "NativeComputedDefault" {
+        } else if let Some(native) = default_value.downcast_ref::<NativeComputedDefaultValue>() {
             // TODO(b/200065655#comment3): This hack exists until default_copts and
             //  default_hdrs_check in package() is replaced by proper package defaults.
-            let callable = PendingValue::new(default_value, eval);
-            builder.value_native_computed_default(callable.handle);
-            pending.push(callable);
+            // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkAttrModule.java:370 StarlarkAttrModule.createAttribute
+            builder.value_native_computed_default(native.0.clone());
         } else {
             let label_converter = label_converter_for_bzl(eval)?;
             builder
@@ -973,6 +972,38 @@ fn is_java_starlark_int(v: Value) -> bool {
 fn is_java_label(v: Value) -> bool {
     v.downcast_ref::<LabelValue>().is_some()
 }
+
+/// A native computed default as a Starlark value (Java `NativeComputedDefaultApi`, implemented
+/// by `ComputedDefault` subclasses such as `CcStarlarkInternal.StlComputedDefault`): native code
+/// (a `_builtins` module) returns it, and `attr.label(default = ...)` takes it as the
+/// attribute's default.
+// Java: com/google/devtools/build/lib/starlarkbuildapi/NativeComputedDefaultApi.java:24 NativeComputedDefaultApi
+#[derive(Debug, ProvidesStaticType, NoSerialize, Allocative)]
+pub struct NativeComputedDefaultValue(
+    #[allocative(skip)] pub Arc<crate::attribute::ComputedDefault>,
+);
+
+starlark_simple_value!(NativeComputedDefaultValue);
+
+impl fmt::Display for NativeComputedDefaultValue {
+    // Java: StarlarkValue.repr default: "<unknown object " + getClass().getName() + ">".
+    // Java: net/starlark/java/eval/StarlarkValue.java:50 StarlarkValue.repr
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Only native computed defaults (made by `ComputedDefault::new_native`, which names
+        // their class) are handed out.
+        let class = self
+            .0
+            .java_class_name()
+            .expect("a native computed default names its Java class");
+        write!(f, "<unknown object {class}>")
+    }
+}
+
+// Java: `@StarlarkBuiltin(name = "NativeComputedDefault")` on the interface (Starlark.type
+// finds it through the implementing class's interfaces).
+// Java: com/google/devtools/build/lib/starlarkbuildapi/NativeComputedDefaultApi.java:23 NativeComputedDefaultApi
+#[starlark_value(type = "NativeComputedDefault")]
+impl<'v> StarlarkValue<'v> for NativeComputedDefaultValue {}
 
 /// Java `x instanceof NativeComputedDefaultApi` (undocumented; never named in error messages).
 fn is_native_computed_default(v: Value) -> bool {

@@ -171,9 +171,11 @@ fn throw_if_contains_dynamic(
 /// `registerSpawnStrategies(registryBuilder, options, numCpus, jobs)` (the `@VisibleForTesting`
 /// overload the command's registration calls): registers the `DynamicSpawnStrategy` as
 /// `dynamic` and `dynamic_worker`, and the local and remote strategy lists.
-/// `local_options` and `ignore_failure_check` are the module's state from `beforeCommand`.
+/// `executor_service`, `local_options` and `ignore_failure_check` are the module's state from
+/// `beforeCommand`.
 // Java: com/google/devtools/build/lib/dynamic/DynamicExecutionModule.java:159 DynamicExecutionModule.registerSpawnStrategies
 pub fn register_spawn_strategies(
+    executor_service: super::branch::DynamicExecutorService,
     registry_builder: &mut crate::exec::spawn_strategy_registry::SpawnStrategyRegistryBuilder,
     options: &Arc<DynamicExecutionOptions>,
     local_options: Option<&LocalExecutionOptions>,
@@ -185,6 +187,7 @@ pub fn register_spawn_strategies(
         return Ok(());
     }
     let strategy = super::dynamic_spawn_strategy::DynamicSpawnStrategy::new(
+        executor_service,
         options.clone(),
         Arc::new(get_execution_policy),
         Arc::new(NoPostProcessingSpawn),

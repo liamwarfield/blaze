@@ -57,7 +57,9 @@ fn setup_with_oracle_repos() -> TestSetup {
         Arc::new(repos),
         Arc::new(NativeRegistry::new()),
         crate::test_util::minimal_starlark_environment(),
-        None,
+        Arc::new(
+            blaze_packages::native_rules::rule_class_provider::RuleClassProvider::create_bazel(),
+        ),
     );
     setup
 }
@@ -116,6 +118,21 @@ fn not_found_repos() {
         *value,
         RepositoryDirectoryValue::Failure {
             error_msg: "Repository '@@gone+' is not defined".to_owned()
+        }
+    );
+}
+
+/// REPOSITORY_DIRECTORY of the main repository is Java's `Failure` (RepoDefinitionFunction finds
+/// no definition for the root module), not the recorded workspace directory.
+#[test]
+fn main_repository_directory_is_not_defined() {
+    let setup = setup_with_oracle_repos();
+    let evaluator = setup.evaluator();
+    let value = value_of(&evaluator, RepositoryDirectoryKey::key(MAIN.clone()));
+    assert_eq!(
+        *value,
+        RepositoryDirectoryValue::Failure {
+            error_msg: "Repository '@@' is not defined".to_owned()
         }
     );
 }
@@ -188,7 +205,9 @@ fn brotli_recording_loads() {
         Arc::new(repos),
         Arc::new(NativeRegistry::new()),
         crate::test_util::minimal_starlark_environment(),
-        None,
+        Arc::new(
+            blaze_packages::native_rules::rule_class_provider::RuleClassProvider::create_bazel(),
+        ),
     );
     let evaluator = setup.evaluator();
     let main = value_of(&evaluator, RepositoryMappingKey::key(MAIN.clone()));

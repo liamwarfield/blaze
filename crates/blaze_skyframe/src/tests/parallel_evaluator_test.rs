@@ -1190,6 +1190,89 @@ impl fmt::Display for SomeOtherErrorException {
 }
 impl std::error::Error for SomeOtherErrorException {}
 
+// Java: src/test/java/com/google/devtools/build/skyframe/ParallelEvaluatorTest.java:2406 ParallelEvaluatorTest.declareDependenciesAndCheckIfValuesMissing
+///
+/// PORT: the parent runs once (Java: twice, its first run ends with the child not done and the
+/// restart sees it in error); the run here is Java's second.
+#[test]
+fn declare_dependencies_and_check_if_values_missing() {
+    let tester = new_tester();
+    let num_computes = Arc::new(AtomicUsize::new(0));
+    let reported = Arc::new(Mutex::new(Vec::<String>::new()));
+    tester
+        .set_builder("error", |_, _| {
+            Err(SkyFunctionException::persistent(SomeErrorException("child error".into())).into())
+        })
+        .set_builder("parent", {
+            let num_computes = num_computes.clone();
+            let reported = reported.clone();
+            move |_, env| {
+                let values_missing =
+                    crate::graph_traversing_helper::declare_dependencies_and_check_if_values_missing_with_reporter(
+                        env,
+                        &[k("error")],
+                        |e| e.downcast_ref::<SomeOtherErrorException>().is_some(),
+                        &|m| reported.lock().push(m.to_owned()),
+                    )?;
+                num_computes.fetch_add(1, Ordering::SeqCst);
+                assert!(values_missing);
+                Ok(None)
+            }
+        });
+    let ev = tester_evaluator(tester);
+    let r = eval(&ev, true, 2, &[k("parent")]);
+    assert_eq!(
+        *reported.lock(),
+        vec![format!(
+            "Value for: '{:?}' was missing, this should never happen",
+            k("error")
+        )]
+    );
+    assert!(r.has_error());
+    assert_eq!(
+        exception_message(singleton_error(&r, &k("parent"))),
+        "child error"
+    );
+    assert_eq!(num_computes.load(Ordering::SeqCst), 1);
+}
+
+// Java: src/test/java/com/google/devtools/build/skyframe/ParallelEvaluatorTest.java:2447 ParallelEvaluatorTest.declareDependenciesAndCheckIfNotValuesMissing
+///
+/// PORT: as above, the parent runs once: its only run is Java's second, where the expected
+/// exception counts as present (`valuesMissing` false).
+#[test]
+fn declare_dependencies_and_check_if_not_values_missing() {
+    let tester = new_tester();
+    let num_computes = Arc::new(AtomicUsize::new(0));
+    tester
+        .set("other", "other")
+        .set_builder("error", |_, _| {
+            Err(SkyFunctionException::persistent(SomeErrorException("child error".into())).into())
+        })
+        .set_builder("parent", {
+            let num_computes = num_computes.clone();
+            move |_, env| {
+                num_computes.fetch_add(1, Ordering::SeqCst);
+                let values_missing =
+                    crate::graph_traversing_helper::declare_dependencies_and_check_if_values_missing(
+                        env,
+                        &[k("other"), k("error")],
+                        |e| e.downcast_ref::<SomeErrorException>().is_some(),
+                    )?;
+                assert!(!values_missing);
+                Ok(None)
+            }
+        });
+    let ev = tester_evaluator(tester);
+    let r = eval(&ev, true, 2, &[k("parent")]);
+    assert!(r.has_error());
+    assert_eq!(
+        exception_message(singleton_error(&r, &k("parent"))),
+        "child error"
+    );
+    assert_eq!(num_computes.load(Ordering::SeqCst), 1);
+}
+
 // Java: ParallelEvaluatorTest.unexpectedErrorDep
 #[test]
 fn unexpected_error_dep() {

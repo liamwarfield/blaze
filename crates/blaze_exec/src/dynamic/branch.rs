@@ -238,6 +238,67 @@ pub(crate) enum GetError {
     Interrupted,
 }
 
+/// The `ExecutorService` a `DynamicSpawnStrategy` runs its branches on (its constructor's
+/// `executorService`). Each branch has a thread of its own, which waits until the branch is
+/// submitted (`execute`); the executor decides when a submitted branch may run.
+// Java: com/google/devtools/build/lib/dynamic/DynamicSpawnStrategy.java:125 DynamicSpawnStrategy.<init> (executorService)
+pub enum DynamicExecutorService {
+    /// `DynamicExecutionModule.beforeCommand`'s `Executors.newCachedThreadPool` (or
+    /// `newThreadPerTaskExecutor` with virtual threads): a submitted branch runs at once on a
+    /// thread of its own.
+    // Java: com/google/devtools/build/lib/dynamic/DynamicExecutionModule.java:80 DynamicExecutionModule.beforeCommand
+    ThreadPerTask,
+    /// `Executors.newSingleThreadExecutor()`: the submitted branches run one at a time, in the
+    /// order of submission; a branch cancelled before its turn does nothing when it comes.
+    SingleThread(SingleThreadQueue),
+}
+
+/// The queue of `Executors.newSingleThreadExecutor()`: tickets in submission order.
+#[derive(Default)]
+pub struct SingleThreadQueue {
+    /// (the next ticket to hand out, the ticket whose task runs or may run now).
+    state: Mutex<(u64, u64)>,
+    turn: Condvar,
+}
+
+impl DynamicExecutorService {
+    /// `Executors.newSingleThreadExecutor()`.
+    pub fn new_single_thread() -> DynamicExecutorService {
+        DynamicExecutorService::SingleThread(SingleThreadQueue::default())
+    }
+
+    /// `submit`: the task's place in the queue (none for a thread per task).
+    fn submit(&self) -> Option<u64> {
+        match self {
+            DynamicExecutorService::ThreadPerTask => None,
+            DynamicExecutorService::SingleThread(q) => {
+                let mut state = q.state.lock();
+                let ticket = state.0;
+                state.0 += 1;
+                Some(ticket)
+            }
+        }
+    }
+
+    /// Blocks until the task with `ticket` is the one the single thread runs.
+    fn await_turn(&self, ticket: Option<u64>) {
+        if let (DynamicExecutorService::SingleThread(q), Some(ticket)) = (self, ticket) {
+            let mut state = q.state.lock();
+            while state.1 != ticket {
+                q.turn.wait(&mut state);
+            }
+        }
+    }
+
+    /// The task with `ticket` is over: the single thread takes the next one.
+    fn finish_turn(&self, ticket: Option<u64>) {
+        if let (DynamicExecutorService::SingleThread(q), Some(_)) = (self, ticket) {
+            q.state.lock().1 += 1;
+            q.turn.notify_all();
+        }
+    }
+}
+
 /// What a local branch's thread waits for before it runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StartState {
@@ -271,6 +332,8 @@ pub struct Branch {
     dynamic_interrupted: AtomicBool,
     start: Mutex<StartState>,
     start_changed: Condvar,
+    /// The branch's place in its executor's queue, set when it is submitted.
+    ticket: Mutex<Option<u64>>,
 }
 
 impl Branch {
@@ -287,6 +350,7 @@ impl Branch {
             dynamic_interrupted: AtomicBool::new(false),
             start: Mutex::new(StartState::Waiting),
             start_changed: Condvar::new(),
+            ticket: Mutex::new(None),
         })
     }
 
@@ -356,9 +420,11 @@ impl Branch {
 
     /// Executes this branch using the provided executor: lets its thread run `call()`.
     // Java: com/google/devtools/build/lib/dynamic/Branch.java:146 Branch.execute
-    pub(crate) fn execute(&self) {
+    pub(crate) fn execute(&self, executor: &DynamicExecutorService) {
         let mut start = self.start.lock();
         if *start == StartState::Waiting {
+            // future.setFuture(executor.submit(this))
+            *self.ticket.lock() = executor.submit();
             *start = StartState::Started;
         }
         drop(start);
@@ -432,13 +498,33 @@ impl Branch {
     /// for it): waits to be started, then `call()`, then completes the future.
     pub(crate) fn run(
         self: &Arc<Self>,
+        executor: &DynamicExecutorService,
         context: &dyn ActionExecutionContext,
         call_impl: &dyn Fn(
             &Arc<Branch>,
             &dyn ActionExecutionContext,
         ) -> Result<Vec<SpawnResult>, ExecException>,
     ) {
-        if !self.wait_for_start() || !self.future.start_running() {
+        if !self.wait_for_start() {
+            return;
+        }
+        let ticket = *self.ticket.lock();
+        executor.await_turn(ticket);
+        self.run_submitted(context, call_impl);
+        executor.finish_turn(ticket);
+    }
+
+    /// The executor's thread runs the submitted branch (`FutureTask.run`: nothing if it was
+    /// cancelled).
+    fn run_submitted(
+        self: &Arc<Self>,
+        context: &dyn ActionExecutionContext,
+        call_impl: &dyn Fn(
+            &Arc<Branch>,
+            &dyn ActionExecutionContext,
+        ) -> Result<Vec<SpawnResult>, ExecException>,
+    ) {
+        if !self.future.start_running() {
             return;
         }
         let outcome = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

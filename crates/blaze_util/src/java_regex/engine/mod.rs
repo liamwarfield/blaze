@@ -37,7 +37,10 @@ pub(crate) const ALL_FLAGS: i32 = CASE_INSENSITIVE
 #[derive(Debug)]
 pub(crate) struct Pattern {
     pattern: String,
+    /// The field `flags` (what serialization keeps).
     flags: i32,
+    /// `flags0`, which `flags()` returns.
+    flags0: i32,
     pub(crate) nodes: nodes::Nodes,
     pub(crate) root: nodes::NodeId,
     pub(crate) match_root: nodes::NodeId,
@@ -64,6 +67,7 @@ impl Pattern {
         Ok(Pattern {
             pattern: String::from_utf16_lossy(regex),
             flags: c.flags,
+            flags0: c.flags0,
             nodes: c.nodes,
             root: c.root,
             match_root: c.match_root,
@@ -79,9 +83,23 @@ impl Pattern {
         &self.pattern
     }
 
-    /// `flags()`.
-    pub(crate) fn flags(&self) -> i32 {
+    /// The field `flags`: the flags given to `compile` (with `UNICODE_CASE` added for
+    /// `UNICODE_CHARACTER_CLASS`).
+    pub(crate) fn compile_flags(&self) -> i32 {
         self.flags
+    }
+
+    /// `flags()`: `flags0`, with the top level's inline flags applied.
+    // Java (JDK): java/util/regex/Pattern.java Pattern.flags
+    pub(crate) fn flags(&self) -> i32 {
+        self.flags0
+    }
+
+    /// The pattern as serialization recreates it: `readObject` compiles the pattern string
+    /// with the field `flags`.
+    // Java (JDK): java/util/regex/Pattern.java Pattern.readObject
+    pub(crate) fn serialized(&self) -> Pattern {
+        Pattern::compile(&self.pattern, self.flags).expect("a pattern that compiled before")
     }
 
     /// `namedGroups()`.
@@ -238,5 +256,27 @@ impl Pattern {
     }
 }
 
+#[cfg(test)]
+mod compare_test;
+#[cfg(test)]
+mod regex_test;
+#[cfg(test)]
+mod regex_test_10;
+#[cfg(test)]
+mod regex_test_2;
+#[cfg(test)]
+mod regex_test_3;
+#[cfg(test)]
+mod regex_test_4;
+#[cfg(test)]
+mod regex_test_5;
+#[cfg(test)]
+mod regex_test_6;
+#[cfg(test)]
+mod regex_test_7;
+#[cfg(test)]
+mod regex_test_8;
+#[cfg(test)]
+mod regex_test_9;
 #[cfg(test)]
 mod tests;

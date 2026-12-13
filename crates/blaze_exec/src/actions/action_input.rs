@@ -85,34 +85,88 @@ pub trait Artifact: ActionInput {
     fn get_root_relative_path(&self) -> PathFragment;
     /// `getRoot().getExecPath()`.
     fn get_root_exec_path(&self) -> PathFragment;
-    /// `getRunfilesPath()`: the path relative to the runfiles tree root ("short path").
+    /// `getRoot()`: the root the artifact lies under (for a test double, the root Java's test
+    /// artifact has: `ArtifactRoot.asSourceRoot` or `asDerivedRoot` under its exec root).
+    // Java: com/google/devtools/build/lib/actions/Artifact.java:455 Artifact.getRoot
+    fn get_root(&self) -> blaze_actions::ArtifactRoot;
+    /// `getOwner()`: the label of the artifact's owner (`getOwnerLabel()`); `None` where Java
+    /// returns null (a source artifact without an owner, an owner without a label; the test
+    /// artifacts' `NULL_ARTIFACT_OWNER`).
+    // Java: com/google/devtools/build/lib/actions/Artifact.java:437 Artifact.getOwner
+    fn get_owner(&self) -> Option<blaze_cmdline::Label>;
+    /// `getRunfilesPath()`: the path relative to the runfiles tree root ("short path"). Java's
+    /// method is `final`, computed from the root and the paths.
     // Java: com/google/devtools/build/lib/actions/Artifact.java:636 Artifact.getRunfilesPath
     fn get_runfiles_path(&self) -> PathFragment {
-        blaze_util::unported!(
-            "Artifact.getRunfilesPath (an execution-layer Artifact that is not a blaze_actions artifact)"
-        )
+        use blaze_cmdline::label_constants::{EXTERNAL_PATH_PREFIX, EXTERNAL_RUNFILES_PATH_PREFIX};
+        let root = self.get_root();
+        let mut relative_path = self.get_root_relative_path();
+        // Runfile paths for external artifacts should be prefixed with "../<repo name>".
+        if root.is_legacy() {
+            // Root-relative paths of external artifacts under legacy roots are already prefixed
+            // with "external/<repo name>". Just replace "external" with "..".
+            if relative_path.starts_with(&EXTERNAL_PATH_PREFIX) {
+                relative_path = relative_path.relative_to(&EXTERNAL_PATH_PREFIX);
+                relative_path = EXTERNAL_RUNFILES_PATH_PREFIX.get_relative(&relative_path);
+            }
+        } else if root.is_external() {
+            // Both external source artifacts and external derived artifacts have their repo name
+            // as the second segment of their exec path.
+            let repo_name = self.get_exec_path().get_segment(1);
+            relative_path = EXTERNAL_RUNFILES_PATH_PREFIX
+                .get_relative_str(repo_name)
+                .get_relative(&relative_path);
+        }
+        relative_path
     }
     /// `getRoot().isExternal()`.
     // Java: com/google/devtools/build/lib/actions/ArtifactRoot.java:238 ArtifactRoot.isExternal
     fn is_root_external(&self) -> bool {
-        blaze_util::unported!(
-            "ArtifactRoot.isExternal (an execution-layer Artifact that is not a blaze_actions artifact)"
-        )
+        self.get_root().is_external()
     }
-    /// `getOwner()`: the label of the artifact's owner (`getOwnerLabel()`); `None` where Java
-    /// returns null (a source artifact without an owner, an owner without a label).
-    // Java: com/google/devtools/build/lib/actions/Artifact.java:437 Artifact.getOwner
-    fn get_owner(&self) -> Option<blaze_cmdline::Label> {
-        blaze_util::unported!(
-            "Artifact.getOwner (an execution-layer Artifact that is not a blaze_actions artifact)"
-        )
-    }
-    /// `getPath()`: the root's path joined with the root-relative path
-    /// (`root.getRoot().getRelative(getRootRelativePath())`).
+    /// `getPath()`: the root's path joined with the root-relative path (Java's `final` method).
     // Java: com/google/devtools/build/lib/actions/Artifact.java:362 Artifact.getPath
     fn get_path(&self) -> blaze_vfs::Path {
-        blaze_util::unported!(
-            "Artifact.getPath (an execution-layer Artifact that is not a blaze_actions artifact)"
+        self.get_root()
+            .get_root()
+            .get_relative(&self.get_root_relative_path())
+    }
+    /// `toString()`: `"File:" + toDetailString()` (Java's `final` methods).
+    // Java: com/google/devtools/build/lib/actions/Artifact.java:706 Artifact.toString
+    // Java: com/google/devtools/build/lib/actions/Artifact.java:722 Artifact.toDetailString
+    fn to_java_string(&self) -> String {
+        let root = self.get_root();
+        let root_relative = self.get_root_relative_path();
+        if self.is_source_artifact() {
+            // Source Artifact: relPath == execPath, & real path is not under execRoot
+            format!("File:[{}]{}", root, root_relative.get_path_string())
+        } else {
+            // Derived Artifact: path and root are under execRoot
+            format!(
+                "File:[[<execution_root>]{}]{}",
+                root.get_exec_path(),
+                root_relative.get_path_string()
+            )
+        }
+    }
+}
+
+/// The root of a test or replay artifact under `exec_root`, as Java's test artifacts have one:
+/// `ArtifactRoot.asSourceRoot(Root.fromPath(execRoot))` for an empty root exec path, else
+/// `ArtifactRoot.asDerivedRoot(execRoot, RootType.OUTPUT, rootExecPath)`.
+// Java: com/google/devtools/build/lib/actions/ArtifactRoot.java:102 ArtifactRoot.asSourceRoot
+// Java: com/google/devtools/build/lib/actions/ArtifactRoot.java:152 ArtifactRoot.asDerivedRoot
+pub fn artifact_root_under(
+    exec_root: &blaze_vfs::Path,
+    root_exec_path: &PathFragment,
+) -> blaze_actions::ArtifactRoot {
+    if root_exec_path.is_empty() {
+        blaze_actions::ArtifactRoot::as_source_root(blaze_vfs::Root::from_path(exec_root.clone()))
+    } else {
+        blaze_actions::ArtifactRoot::as_derived_root_fragment(
+            exec_root,
+            blaze_actions::RootType::OUTPUT,
+            root_exec_path.clone(),
         )
     }
 }

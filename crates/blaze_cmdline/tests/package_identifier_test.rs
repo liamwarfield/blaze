@@ -151,5 +151,5 @@ fn test_display_form_in_external_repository() {
 }
 
 #[test]
-#[ignore = "needs serialization infrastructure (SerializationTester)"]
+#[ignore = "not applicable (root, 2026-12-04, serialization): needs serialization infrastructure (SerializationTester)"]
 fn test_serialization() {}

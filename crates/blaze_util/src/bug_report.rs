@@ -77,6 +77,35 @@ pub fn log_unexpected(message: &str) {
 static LOG_UNEXPECTED_RATE_LIMIT: crate::rate_limit::RateLimitPeriod =
     crate::rate_limit::RateLimitPeriod::new(50, crate::rate_limit::TimeUnit::MILLISECONDS);
 
+/// `BugReport.logUnexpected(Exception e, message)` of an exception whose `toString()` is
+/// `exception`: a bug report in tests (`new IllegalStateException(message, e)`, whose
+/// `toString()` does not show the cause), otherwise a warning with the exception as its cause,
+/// logged `atMostEvery(50, MILLISECONDS)`. Flogger keeps a rate limit per log statement, and this
+/// overload is a statement of its own: it does not share [`log_unexpected`]'s.
+// Java: com/google/devtools/build/lib/bugreport/BugReport.java:178 BugReport.logUnexpected
+pub fn log_unexpected_with_cause(exception: &str, message: &str) {
+    if should_not_send_bug_report_because_in_test() {
+        send_bug_report(message);
+    } else if let Some(skipped) =
+        LOG_UNEXPECTED_WITH_CAUSE_RATE_LIMIT.check(std::time::Instant::now())
+    {
+        server_logger::warning(
+            CLASS,
+            "logUnexpected",
+            &format!(
+                "Unexpected state: {message}{}",
+                LOG_UNEXPECTED_WITH_CAUSE_RATE_LIMIT.log_context(skipped)
+            ),
+            Some(exception),
+        );
+    }
+}
+
+/// `logger.atWarning().atMostEvery(50, MILLISECONDS).withCause(e)` of
+/// `logUnexpected(Exception, ...)`.
+static LOG_UNEXPECTED_WITH_CAUSE_RATE_LIMIT: crate::rate_limit::RateLimitPeriod =
+    crate::rate_limit::RateLimitPeriod::new(50, crate::rate_limit::TimeUnit::MILLISECONDS);
+
 // Java: com/google/devtools/build/lib/bugreport/BugReport.java:223 BugReport.sendBugReportInternal
 fn send_bug_report_internal(exception: &str) {
     if should_not_send_bug_report_because_in_test() {
@@ -145,4 +174,69 @@ pub fn default_instance() -> std::sync::Arc<dyn BugReporter> {
     INSTANCE
         .get_or_init(|| std::sync::Arc::new(DefaultBugReporter))
         .clone()
+}
+
+#[cfg(test)]
+mod log_unexpected_with_cause_tests {
+    use std::sync::Mutex;
+
+    use super::*;
+
+    type Record = (server_logger::Level, String, String, String, Option<String>);
+
+    static RECORDS: Mutex<Vec<Record>> = Mutex::new(Vec::new());
+
+    fn capture(
+        level: server_logger::Level,
+        class: &str,
+        method: &str,
+        message: &str,
+        cause: Option<&str>,
+    ) {
+        RECORDS.lock().unwrap().push((
+            level,
+            class.to_owned(),
+            method.to_owned(),
+            message.to_owned(),
+            cause.map(str::to_owned),
+        ));
+    }
+
+    /// Outside a test binary (`TEST_TMPDIR` unset, as under `cargo test`): one WARNING record with
+    /// the cause, then nothing within the 50 ms; the next record counts the skipped one.
+    #[test]
+    fn logs_a_warning_with_its_cause_at_most_every_50_milliseconds() {
+        if should_not_send_bug_report_because_in_test() {
+            // Under Bazel's test runner the report is a crash (a panic), as in Java.
+            return;
+        }
+        server_logger::set_sink(capture);
+        log_unexpected_with_cause("java.io.IOException: disk", "Unexpected cause: //a:b");
+        log_unexpected_with_cause("java.io.IOException: disk", "Unexpected cause: //a:c");
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        log_unexpected_with_cause("java.io.IOException: disk", "Unexpected cause: //a:d");
+        let records: Vec<Record> = RECORDS
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.3.starts_with("Unexpected state: Unexpected cause"))
+            .cloned()
+            .collect();
+        assert_eq!(records.len(), 2, "{records:?}");
+        assert_eq!(
+            records[0],
+            (
+                server_logger::Level::Warning,
+                CLASS.to_owned(),
+                "logUnexpected".to_owned(),
+                "Unexpected state: Unexpected cause: //a:b [CONTEXT ratelimit_period=\"50 MILLISECONDS\" ]"
+                    .to_owned(),
+                Some("java.io.IOException: disk".to_owned()),
+            )
+        );
+        assert_eq!(
+            records[1].3,
+            "Unexpected state: Unexpected cause: //a:d [CONTEXT ratelimit_period=\"50 MILLISECONDS [skipped: 1]\" ]"
+        );
+    }
 }

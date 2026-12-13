@@ -98,6 +98,12 @@ pub fn resolve(
         "JavaSemantics.JAVA_PLUGINS" => Some(AttrValue::LabelList(
             input.fragment::<JavaConfiguration>().get_plugins().to_vec(),
         )),
+        // The late-bound default of the tests' `late_bound_dep` mock rule
+        // (blaze_sky_top testing/test_aspects.rs).
+        // Java: src/test/java/com/google/devtools/build/lib/analysis/util/TestAspects.java:1133 TestAspects.PLUGINS_LABEL_LIST
+        "TestAspects.PLUGINS_LABEL_LIST" => Some(AttrValue::LabelList(
+            input.fragment::<JavaConfiguration>().get_plugins().to_vec(),
+        )),
         // Java: com/google/devtools/build/lib/analysis/BaseRuleClasses.java:128 BaseRuleClasses.COVERAGE_SUPPORT_CONFIGURATION_RESOLVER
         "BaseRuleClasses.coverageSupportAttribute" => Some(AttrValue::Label(
             input

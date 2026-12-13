@@ -487,12 +487,14 @@ pub struct ProjectEvaluationResult {
 pub enum ProjectEvaluationError {
     LoadingFailed(LoadingFailedException),
     InvalidConfiguration(InvalidConfigurationException),
+    /// An option the command cannot honour (docs/not-ported.md: an option error, exit code 2).
+    Exit(blaze_query_engine::DetailedExitCode),
 }
 
 /// Evaluates project files and sets up `ProjectEvaluationResult`.
 ///
 /// PORT: `SKYFOCUS` is not a feature here (Skyfocus is not ported; its flags fail where they are
-/// read), and remote analysis caching fails loudly, so the active directories matcher is never
+/// read), and remote analysis caching is an option error, so the active directories matcher is never
 /// computed.
 // Java: com/google/devtools/build/lib/buildtool/AnalysisPhaseRunner.java:226 AnalysisPhaseRunner.evaluateProjectFile
 pub fn evaluate_project_file(
@@ -505,18 +507,32 @@ pub fn evaluate_project_file(
     reporter: Arc<dyn ExtendedEventHandler>,
 ) -> Result<ProjectEvaluationResult, ProjectEvaluationError> {
     // The remote analysis caching features (ANALYSIS_CACHING_UPLOAD, ANALYSIS_CACHING_DOWNLOAD).
-    // PORT: Java reads the mode only for a command whose build phase executes; another command
-    // that sets the mode fails here too.
+    // PORT: not applicable, 2026-11-19 (remote analysis caching is out of scope; docs/not-ported.md):
+    // any mode but `off` would change what the command does (cached analysis uploaded or
+    // fetched) and cannot be honoured, so it is an option error naming the flag (exit code 2).
+    // Java reads the mode only for a command whose build phase executes; another command that
+    // sets the mode fails here too.
     if let Some(remote_analysis_caching_options) = remote_analysis_caching_options
         && !matches!(
             remote_analysis_caching_options.mode,
             RemoteAnalysisCacheMode::OFF
         )
     {
-        blaze_util::unported!(
-            "AnalysisPhaseRunner.evaluateProjectFile",
-            "--experimental_remote_analysis_cache_mode (remote analysis caching)"
-        );
+        return Err(ProjectEvaluationError::Exit(
+            blaze_query_engine::DetailedExitCode::of(blaze_protos::failure_details::FailureDetail {
+                message: "--experimental_remote_analysis_cache_mode cannot be honoured in \
+                          Blaze: remote analysis caching is not ported"
+                    .to_owned(),
+                category: Some(
+                    blaze_protos::failure_details::failure_detail::Category::Command(
+                        blaze_protos::failure_details::Command {
+                            code: blaze_protos::failure_details::command::Code::OptionsParseFailure
+                                as i32,
+                        },
+                    ),
+                ),
+            }),
+        ));
     }
 
     let mut scl_config_feature = false;

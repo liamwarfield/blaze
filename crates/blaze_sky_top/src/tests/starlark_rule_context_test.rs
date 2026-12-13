@@ -3242,7 +3242,7 @@ fn test_create_starlark_action_arguments_with_resource_set_dict() {
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleContextTest.java:1002 StarlarkRuleContextTest.testCreateStarlarkActionArgumentsWithResourceSet_dictInterned
 #[test]
-#[ignore = "Blaze's SpawnAction keeps a plain ResourceSet, not Java's interned compact ResourceSetOrBuilder (identity of the representation)"]
+#[ignore = "not applicable (root, 2026-12-04, jvm): Blaze's SpawnAction keeps a plain ResourceSet, not Java's interned compact ResourceSetOrBuilder (identity of the representation)"]
 fn test_create_starlark_action_arguments_with_resource_set_dict_interned() {
     let mut t = set_up();
     let ((), actions) = t.with_rule_context_eval_registering_actions("//foo:foo", |ev| {
@@ -5928,4 +5928,336 @@ fn test_string_set_flag_repeatable_same_as_default() {
         Some(&["v2", "v2", "v1", "v3", "v4", "v1"]),
         &["v1", "v2", "v3", "v4"],
     );
+}
+
+// -------------------------------------------------------------------------------------------
+// `ctx.files` as the struct Java holds (review F-1, 2026-12-12).
+//
+// PORT: no Java test. Blaze keeps `ctx.files` lazily (performance, d52c52e1); Java's value is a
+// `StarlarkInfoWithMessage` of `StructProvider.STRUCT` whose values are
+// `StarlarkList.lazyImmutable` lists (StarlarkAttributesCollection.java:403-406, :460). The
+// expected texts come from the oracle (bazel 9.3.2), recorded in
+// ~/.cache/blaze/work/ea-8/probe-f1/out.txt.
+
+fn ctx_files_case(case: &str) -> BuildViewTestCase {
+    let mut t = BuildViewTestCase::new();
+    t.remove_fail_fast_handler();
+    t.scratch.file("test/a.txt", &[""]);
+    t.scratch.file("test/b.txt", &[""]);
+    t.scratch.file(
+        "test/defs.bzl",
+        &[
+            "def _check(cond, what):",
+            "    if not cond:",
+            "        fail('mismatch: ' + what)",
+            "def _impl(ctx):",
+            "    f = ctx.files",
+            "    s = struct(**{k: getattr(f, k) for k in dir(f)})",
+            "    c = ctx.attr.case",
+            "    if c == 'eq':",
+            "        _check(s == f, 's == f')",
+            "        _check(f == s, 'f == s')",
+            "        _check(f == f, 'f == f')",
+            "        _check(f != struct(srcs = ctx.files.srcs), 'f != struct(srcs)')",
+            "        _check(struct(srcs = ctx.files.srcs) != f, 'struct(srcs) != f')",
+            "        _check(type(f) == 'struct', 'type')",
+            "        _check(dir(f) == dir(s) and 'srcs' in dir(f), 'dir')",
+            "        _check(repr(f) == repr(s), 'repr')",
+            "        _check(str(f) == str(s), 'str')",
+            "        _check('srcs = [<source file test/a.txt>, <source file test/b.txt>]' in repr(f), 'repr srcs')",
+            "        _check({f: 1}[s] == 1 and {s: 2}[f] == 2, 'hash')",
+            "        _check((f + struct(x = 1)) == (struct(x = 1) + f), 'plus')",
+            "        _check(dir(struct(x = 1) + f) == sorted(dir(f) + ['x']), 'plus dir')",
+            "    elif c == 'json':",
+        "        _check(json.encode(f) == json.encode(s), 'json == json')",
+        "        _check(json.encode(ctx.files.srcs) == '[{\"path\":\"test/a.txt\",\"root\":\"\",\"short_path\":\"test/a.txt\"},{\"path\":\"test/b.txt\",\"root\":\"\",\"short_path\":\"test/b.txt\"}]', 'json')",
+            "    elif c == 'plus_l':",
+            "        f + struct(srcs = [])",
+            "    elif c == 'plus_r':",
+            "        struct(srcs = []) + f",
+            "    elif c == 'plus_other':",
+            "        _P(x = 1) + f",
+            "    elif c == 'to_json':",
+            "        f.to_json()",
+            "    elif c == 'proto':",
+            "        proto.encode_text(f)",
+            "    elif c == 'ret':",
+            "        return f",
+            "    return []",
+            "_P = provider(fields = ['x'])",
+            "probe = rule(implementation = _impl,",
+            "    attrs = {'srcs': attr.label_list(allow_files = True), 'case': attr.string()})",
+        ],
+    );
+    t.scratch.file(
+        "test/BUILD",
+        &[
+            "load(':defs.bzl', 'probe')",
+            &format!("probe(name = 'p', srcs = ['a.txt', 'b.txt'], case = '{case}')"),
+        ],
+    );
+    t.get_configured_target("//test:p");
+    t
+}
+
+// Java: com/google/devtools/build/lib/packages/StructImpl.java:97 StructImpl.equals
+#[test]
+fn ctx_files_equals_hash_repr_dir_type_json_as_struct() {
+    let t = ctx_files_case("eq");
+    t.assert_no_events();
+}
+
+// Java: com/google/devtools/build/lib/packages/StarlarkInfoNoSchema.java:223 StarlarkInfoNoSchema.binaryOp
+// Java: net/starlark/java/lib/json/Json.java:220 Json.Encoder.encode (a Structure)
+#[test]
+#[ignore = "blaze_starlark json.rs has no Json.Encodable: Java encodes a File as {path, root, short_path} (Artifact.java:126, Json.java:143); reported to root 2026-12-12"]
+fn ctx_files_json_encode() {
+    ctx_files_case("json").assert_no_events();
+}
+
+// Java: com/google/devtools/build/lib/packages/StarlarkInfoNoSchema.java:223 StarlarkInfoNoSchema.binaryOp
+#[test]
+fn ctx_files_plus_struct_duplicate_field() {
+    let t = ctx_files_case("plus_l");
+    t.assert_contains_event("Error: cannot add struct instances with common field 'srcs'");
+}
+
+// Java: com/google/devtools/build/lib/packages/StarlarkInfoNoSchema.java:223 StarlarkInfoNoSchema.binaryOp
+#[test]
+fn struct_plus_ctx_files_duplicate_field() {
+    let t = ctx_files_case("plus_r");
+    t.assert_contains_event("Error: cannot add struct instances with common field 'srcs'");
+}
+
+// Java: com/google/devtools/build/lib/packages/StarlarkInfoNoSchema.java:223 StarlarkInfoNoSchema.binaryOp
+#[test]
+fn provider_instance_plus_ctx_files() {
+    let t = ctx_files_case("plus_other");
+    t.assert_contains_event(
+        "Error: Cannot use '+' operator on instances of different providers (_P and struct)",
+    );
+}
+
+// Java: com/google/devtools/build/lib/packages/StarlarkInfoWithMessage.java:51 StarlarkInfoWithMessage.getErrorMessageForUnknownField
+#[test]
+fn ctx_files_has_no_to_json() {
+    let t = ctx_files_case("to_json");
+    t.assert_contains_event(
+        "Error: No attribute 'to_json' in files. Make sure there is a label or label_list type \
+         attribute with this name\nAvailable attributes: ",
+    );
+}
+
+// Java: com/google/devtools/build/lib/packages/Proto.java:194 Proto.TextEncoder.fieldElement
+#[test]
+fn ctx_files_proto_encode_text() {
+    let t = ctx_files_case("proto");
+    t.assert_contains_event(
+        "Error in encode_text: in struct field .srcs: at list index 0: got File, want string, \
+         int, float, bool, or struct",
+    );
+}
+
+// Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleConfiguredTargetUtil.java:331 StarlarkRuleConfiguredTargetUtil.infoError
+#[test]
+fn returning_ctx_files_is_returning_a_struct() {
+    let t = ctx_files_case("ret");
+    t.assert_contains_event(
+        "<builtin>: Returning a struct from a rule implementation function is deprecated.",
+    );
+}
+
+// -------------------------------------------------------------------------------------------
+// Java's `Structure` implementers at a builtin that declares a `Structure` parameter
+// (`proto.encode_text`, Proto.java:107) and at `json.encode` (Json.java:221).
+//
+// PORT: no Java test. The expected texts come from the oracle (bazel 9.3.2), recorded in
+// ~/.cache/blaze/work/ea-8/probe-f1/out-structure.txt; a success case checks the encoding in
+// Starlark (`fail` on a mismatch).
+
+fn structure_case(case: &str) -> BuildViewTestCase {
+    let mut t = BuildViewTestCase::new();
+    t.remove_fail_fast_handler();
+    t.scratch.file(
+        "test/defs.bzl",
+        &[
+            "def _dep_impl(ctx):",
+            "    return [OutputGroupInfo(g = depset())]",
+            "dep = rule(implementation = _dep_impl)",
+            "def _enc(x, c):",
+            "    return proto.encode_text(x) if c.startswith('p') else json.encode(x)",
+            "def _check(got, want):",
+            "    if got != want:",
+            "        fail('got %r, want %r' % (got, want))",
+            "def _sub_impl(ctx, c):",
+            "    return _enc(ctx.fragments, c)",
+            "_sub = subrule(implementation = _sub_impl)",
+            "def _impl(ctx):",
+            "    c = ctx.attr.case",
+            "    k = c[1:]",
+            "    if k == 'outputs':",
+            "        ctx.actions.write(ctx.outputs.out, '')",
+            "        got = _enc(ctx.outputs, c)",
+            "        _check(got, '{\"out\":' + json.encode(ctx.outputs.out) + '}')",
+            "    elif k == 'outputsempty':",
+            "        _check(_enc(ctx.outputs, c), '' if c == 'poutputsempty' else '{}')",
+            "    elif k == 'fragments':",
+            "        _enc(ctx.fragments, c)",
+            "    elif k == 'target':",
+            "        _enc(ctx.attr.dep, c)",
+            "    elif k == 'alias':",
+            "        _enc(ctx.attr.al, c)",
+            "    elif k == 'ogi':",
+            "        got = _enc(ctx.attr.dep[OutputGroupInfo], c)",
+            "        _check(got, '[\"_hidden_top_level_INTERNAL_\",\"g\"]')",
+            "    elif k == 'ogiempty':",
+            "        _check(_enc(OutputGroupInfo(), c), '' if c == 'pogiempty' else '[]')",
+            "    elif k == 'toolchaininfo':",
+            "        got = _enc(platform_common.ToolchainInfo(x = 1), c)",
+            "        _check(got, 'x: 1\\n' if c == 'ptoolchaininfo' else '{\"x\":1}')",
+            "    elif k == 'subfrag':",
+            "        _check(_sub(c), '' if c == 'psubfrag' else '{}')",
+            "    return []",
+            "_ATTRS = {'case': attr.string(), 'dep': attr.label(), 'al': attr.label()}",
+            "probe = rule(implementation = _impl, attrs = _ATTRS, subrules = [_sub])",
+            "probe_out = rule(implementation = _impl, attrs = _ATTRS,",
+            "    outputs = {'out': '%{name}.out'})",
+        ],
+    );
+    let kind = if case.ends_with("outputs") {
+        "probe_out"
+    } else {
+        "probe"
+    };
+    t.scratch.file(
+        "test/BUILD",
+        &[
+            "load(':defs.bzl', 'dep', 'probe', 'probe_out')",
+            "dep(name = 'd')",
+            "alias(name = 'a', actual = ':d')",
+            &format!("{kind}(name = '{case}', case = '{case}', dep = ':d', al = ':a')"),
+        ],
+    );
+    t.get_configured_target(&format!("//test:{case}"));
+    t
+}
+
+// Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleContext.java:353 StarlarkRuleContext.Outputs
+#[test]
+fn structure_ctx_outputs_proto_encode_text() {
+    let t = structure_case("poutputs");
+    t.assert_contains_event(
+        "Error in encode_text: in Outputs field .out: got File, want string, int, float, bool, \
+         or struct",
+    );
+}
+
+// Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleContext.java:353 StarlarkRuleContext.Outputs
+#[test]
+#[ignore = "blaze_starlark json.rs has no Json.Encodable: Java encodes a File as {path, root, short_path} (Artifact.java:126, Json.java:143); reported to root 2026-12-12"]
+fn structure_ctx_outputs_json_encode() {
+    structure_case("joutputs").assert_no_events();
+}
+
+// Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleContext.java:353 StarlarkRuleContext.Outputs
+#[test]
+fn structure_empty_ctx_outputs_encode() {
+    structure_case("poutputsempty").assert_no_events();
+    structure_case("joutputsempty").assert_no_events();
+}
+
+// Java: com/google/devtools/build/lib/analysis/FragmentCollection.java:25 FragmentCollection
+#[test]
+#[ignore = "proto.rs and json.rs read fields with the infallible get_attr, which loses getValue's EvalException (Java Starlark.getattr, Json.java:229, Proto.java); reported to root 2026-12-12"]
+fn structure_ctx_fragments_proto_encode_text() {
+    let t = structure_case("pfragments");
+    t.assert_contains_event(
+        "Error in encode_text: in fragments field .android: pfragments has to declare 'android' \
+         as a required fragment in order to access it. Please update the 'fragments' argument of \
+         the rule definition (for example: fragments = [\"android\"])",
+    );
+}
+
+// Java: com/google/devtools/build/lib/analysis/FragmentCollection.java:25 FragmentCollection
+#[test]
+#[ignore = "proto.rs and json.rs read fields with the infallible get_attr, which loses getValue's EvalException (Java Starlark.getattr, Json.java:229, Proto.java); reported to root 2026-12-12"]
+fn structure_ctx_fragments_json_encode() {
+    let t = structure_case("jfragments");
+    t.assert_contains_event(
+        "Error in encode: in fragments field .android: jfragments has to declare 'android' as a \
+         required fragment in order to access it. Please update the 'fragments' argument of the \
+         rule definition (for example: fragments = [\"android\"])",
+    );
+}
+
+// Java: com/google/devtools/build/lib/analysis/starlark/StarlarkSubrule.java:562 StarlarkSubrule.SubruleFragmentCollection
+#[test]
+fn structure_subrule_fragments_encode() {
+    structure_case("psubfrag").assert_no_events();
+    structure_case("jsubfrag").assert_no_events();
+}
+
+// Java: com/google/devtools/build/lib/analysis/ConfiguredTarget.java:39 ConfiguredTarget
+#[test]
+fn structure_target_proto_encode_text() {
+    let t = structure_case("ptarget");
+    t.assert_contains_event(
+        "Error in encode_text: in Target field .data_runfiles: got runfiles, want string, int, \
+         float, bool, or struct",
+    );
+}
+
+// Java: com/google/devtools/build/lib/analysis/ConfiguredTarget.java:39 ConfiguredTarget
+#[test]
+fn structure_target_json_encode() {
+    let t = structure_case("jtarget");
+    t.assert_contains_event(
+        "Error in encode: in Target field .data_runfiles: cannot encode runfiles as JSON",
+    );
+}
+
+// Java: com/google/devtools/build/lib/rules/AliasConfiguredTarget.java:72 AliasConfiguredTarget
+#[test]
+fn structure_alias_target_proto_encode_text() {
+    let t = structure_case("palias");
+    t.assert_contains_event(
+        "Error in encode_text: in Target field .data_runfiles: got runfiles, want string, int, \
+         float, bool, or struct",
+    );
+}
+
+// Java: com/google/devtools/build/lib/rules/AliasConfiguredTarget.java:72 AliasConfiguredTarget
+#[test]
+fn structure_alias_target_json_encode() {
+    let t = structure_case("jalias");
+    t.assert_contains_event(
+        "Error in encode: in Target field .data_runfiles: cannot encode runfiles as JSON",
+    );
+}
+
+// Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:75 OutputGroupInfo
+#[test]
+#[ignore = "OutputGroupInfo has no StructureMarker until json.rs tests StarlarkIterable before Structure (Java Json.java:200, :220); reported to root 2026-12-12"]
+fn structure_output_group_info_proto_encode_text() {
+    let t = structure_case("pogi");
+    t.assert_contains_event(
+        "Error in encode_text: in OutputGroupInfo field ._hidden_top_level_INTERNAL_: got depset, \
+         want string, int, float, bool, or struct",
+    );
+    structure_case("pogiempty").assert_no_events();
+}
+
+// Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:75 OutputGroupInfo
+// (a `StarlarkIterable`, which `Json.encode` checks before `Structure`)
+#[test]
+fn structure_output_group_info_json_encode() {
+    structure_case("jogi").assert_no_events();
+    structure_case("jogiempty").assert_no_events();
+}
+
+// Java: com/google/devtools/build/lib/analysis/platform/ToolchainInfo.java:41 ToolchainInfo
+#[test]
+fn structure_toolchain_info_encode() {
+    structure_case("ptoolchaininfo").assert_no_events();
+    structure_case("jtoolchaininfo").assert_no_events();
 }

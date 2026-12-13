@@ -618,6 +618,12 @@ fn starlark_info_creation_location(info: Value) -> Option<String> {
     {
         return Some(location.to_string());
     }
+    // The lazy `ctx.files`: Java's is a `StarlarkInfoWithMessage.createWithCustomMessage`, whose
+    // location is `Location.BUILTIN`.
+    // Java: com/google/devtools/build/lib/packages/StarlarkInfoWithMessage.java:86 StarlarkInfoWithMessage.createWithCustomMessage
+    if blaze_starlark::structs::lazy_struct(info).is_some() {
+        return Some("<builtin>".to_owned());
+    }
     // PORT: an instance Blaze creates without a location (native code; Java mostly passes
     // Location.BUILTIN there) or a native info.
     blaze_util::unported!("StarlarkInfo.getCreationLocation")

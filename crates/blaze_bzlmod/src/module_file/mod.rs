@@ -170,7 +170,7 @@ pub fn exec_module_file(
     print_is_noop: bool,
     starlark_semantics: &Arc<StarlarkSemantics>,
     event_handler: &dyn ExtendedEventHandler,
-) -> Result<ModuleThreadContext, ExternalDepsException> {
+) -> Result<ModuleThreadContext, ExecModuleFileError> {
     let context = ModuleThreadContext::new(
         builtin_modules.clone(),
         module_key.clone(),
@@ -189,14 +189,22 @@ pub fn exec_module_file(
     let semantics = starlark_semantics.clone();
     let (context, result) = run_on_evaluation_thread(move || {
         let thread = ThreadContext::new(Phase::ModuleFile, semantics, events).with_payload(context);
+        // A cancelled evaluation is Java's InterruptedException, which execModuleFile does not
+        // catch.
         let mut result = compiled_root_module_file
             .run_on_thread(&thread)
-            .map_err(|e| EvalException::from_eval_error(&e));
+            .map_err(|e| {
+                if e.kind == blaze_starlark::error::EvalErrorKind::Cancelled {
+                    None
+                } else {
+                    Some(EvalException::from_eval_error(&e))
+                }
+            });
         if result.is_ok() {
             let mut context = thread
                 .payload::<ModuleThreadContext>()
                 .expect("ModuleThreadContext payload");
-            result = inject_repos(injected_repositories, &mut context);
+            result = inject_repos(injected_repositories, &mut context).map_err(Some);
         }
         let context = thread
             .take_payload::<ModuleThreadContext>()
@@ -213,19 +221,30 @@ pub fn exec_module_file(
             }
             Ok(context)
         }
-        Err(e) => {
+        Err(None) => Err(ExecModuleFileError::Interrupted),
+        Err(Some(e)) => {
             // The catch clause runs after the try-with-resources scope is closed.
             drop(profile_scope);
             event_handler.handle(&Event::error_at(
                 e.innermost_location.clone(),
                 e.message_with_stack.clone(),
             ));
-            Err(ExternalDepsException::with_message(
-                ExternalDepsCode::BadModule,
-                format!("error executing MODULE.bazel file for {module_key}"),
+            Err(ExecModuleFileError::ExternalDeps(
+                ExternalDepsException::with_message(
+                    ExternalDepsCode::BadModule,
+                    format!("error executing MODULE.bazel file for {module_key}"),
+                ),
             ))
         }
     }
+}
+
+/// What `ModuleFileFunction.execModuleFile` throws.
+#[derive(Debug)]
+pub enum ExecModuleFileError {
+    /// `InterruptedException` (the evaluation was cancelled).
+    Interrupted,
+    ExternalDeps(ExternalDepsException),
 }
 
 /// Adds a local_repository for each repository injected via --injected_repositories.

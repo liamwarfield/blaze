@@ -41,7 +41,8 @@ pub fn apply_and_validate(
     is_exec_transition: bool,
     semantics: &Arc<StarlarkSemantics>,
     handler: &dyn EventHandler,
-) -> Option<IndexMap<String, BuildOptions>> {
+) -> Result<Option<IndexMap<String, BuildOptions>>, crate::starlark_transition::TransitionInterrupted>
+{
     apply_and_validate_with_attrs(
         from_options,
         starlark_transition,
@@ -64,7 +65,11 @@ pub fn apply_and_validate_with_attrs(
     attr: &dyn TransitionAttrObject,
     semantics: &Arc<StarlarkSemantics>,
     handler: &dyn EventHandler,
-) -> Option<IndexMap<String, BuildOptions>> {
+) -> Result<Option<IndexMap<String, BuildOptions>>, crate::starlark_transition::TransitionInterrupted>
+{
+    // Java's applyAndValidate throws InterruptedException (the implementation's evaluation was
+    // cancelled): it passes without an event.
+    let interrupted = std::cell::Cell::new(false);
     let result = (|| -> Result<Option<IndexMap<String, BuildOptions>>, ValidationException> {
         let option_info_map = OptionInfo::build_map_from(from_options);
         let flags_aliases: IndexMap<String, Label> = if is_exec_transition {
@@ -113,14 +118,19 @@ pub fn apply_and_validate_with_attrs(
             None => from_options,
         };
 
-        let Some(transitions) = starlark_transition.evaluate_with_attrs(
+        let transitions = match starlark_transition.evaluate_with_attrs(
             &settings,
             &option_info_map,
             attr,
             semantics,
             handler,
-        ) else {
-            return Ok(None); // errors reported to handler
+        ) {
+            Ok(Some(transitions)) => transitions,
+            Ok(None) => return Ok(None), // errors reported to handler
+            Err(crate::starlark_transition::TransitionInterrupted) => {
+                interrupted.set(true);
+                return Ok(None);
+            }
         };
         if transitions.is_empty() {
             // The transition produced a no-op.
@@ -147,15 +157,18 @@ pub fn apply_and_validate_with_attrs(
         }
         Ok(Some(split_build_options))
     })();
+    if interrupted.get() {
+        return Err(crate::starlark_transition::TransitionInterrupted);
+    }
     match result {
-        Ok(r) => r,
+        Ok(r) => Ok(r),
         Err(ex) => {
             let prefix = match starlark_transition.get_location() {
                 Some(l) => format!("{}: ", l),
                 None => String::new(),
             };
             handler.handle(&Event::error(format!("{}{}", prefix, ex.0)));
-            None
+            Ok(None)
         }
     }
 }
@@ -585,25 +598,24 @@ pub fn starlark_option_to_java(v: &StarlarkOptionValue) -> JavaObject {
         StarlarkOptionValue::BigInt(i) => JavaObject::BigInt(i.clone()),
         StarlarkOptionValue::Str(s) => JavaObject::Str(s.clone()),
         StarlarkOptionValue::Label(l) => JavaObject::Label(l.clone()),
-        StarlarkOptionValue::FeatureFlag(v) => blaze_util::unported!(
-            "FunctionTransitionUtil.findStarlarkOptionValue",
-            "feature flag value {} as a transition input: unreachable, a config_feature_flag is no \
-             build setting (its rule class has no BuildSetting), and a transition that reads or \
-             writes it fails first with \"attempting to transition on '...' which is not a build \
-             setting\" (StarlarkBuildSettingsDetailsFunction.verifyBuildSettingsAndGetAliases)",
-            v
-        ),
+        // PORT: invariant (root's ruling, 2026-12-04): Java rejects a transition on a
+        // config_feature_flag before it reads the value ("attempting to transition on '%s' which
+        // is not a build setting", StarlarkBuildSettingsDetailsFunction.java:224 and :252).
+        StarlarkOptionValue::FeatureFlag(v) => {
+            blaze_util::check_state!(false, "feature flag value {} as a transition input", v);
+            unreachable!()
+        }
         // The object a previous transition of a composition stored (`and_then`).
         StarlarkOptionValue::StarlarkObject {
             java, type_name, ..
         } => match &java.0 {
             Some(object) => (**object).clone(),
-            None => blaze_util::unported!(
-                "FunctionTransitionUtil.findStarlarkOptionValue",
-                "a {} without its object: unreachable, every StarlarkObject of a configuration is \
-                 made by applyTransition, which keeps the object",
-                type_name
-            ),
+            // PORT: invariant (root's ruling, 2026-12-04), Blaze's own: every StarlarkObject of a
+            // configuration is made by applyTransition, which keeps the Java object.
+            None => {
+                blaze_util::check_state!(false, "a {} without its Java object", type_name);
+                unreachable!()
+            }
         },
         StarlarkOptionValue::List(l) => {
             let items = l.iter().map(starlark_option_to_java).collect();
@@ -973,13 +985,16 @@ fn map_option_value(
                 .collect(),
         ));
     }
-    blaze_util::unported!(
-        "FunctionTransitionUtil.applyTransition",
-        "a dict for a Map-typed option of another field type: unreachable, the Map-typed fields \
-         of Bazel's fragment options are JavaOptions.bytecodeOptimizers (Map<String, Label>) and \
-         TestConfiguration.TestOptions.testTimeout (Map<TestTimeout, Duration>), both handled \
-         above"
-    )
+    // PORT: invariant (root's ruling, 2026-12-04): at the pin the Map-typed fields of the fragment
+    // options are JavaOptions.bytecodeOptimizers (Map<String, Label>) and
+    // TestConfiguration.TestOptions.testTimeout (Map<TestTimeout, Duration>), both handled above
+    // (survey of every `extends FragmentOptions` class: no other Map, Set or ImmutableMap field).
+    blaze_util::check_state!(
+        false,
+        "a dict for the Map-typed option field {}",
+        field.rust_type_name
+    );
+    unreachable!()
 }
 
 /// `Objects.equals(oldValue, convertedValue)` for two option values. `Map.equals` ignores the
@@ -1105,22 +1120,24 @@ pub fn function_split_transition_split(
     is_exec_transition_provider: bool,
     semantics: &Arc<StarlarkSemantics>,
     event_handler: &dyn EventHandler,
-) -> IndexMap<String, BuildOptions> {
-    match apply_and_validate(
-        build_options,
-        starlark_transition,
-        allow_immutable_flag_changes,
-        is_exec_transition_provider,
-        semantics,
-        event_handler,
-    ) {
-        Some(res) => res,
-        None => {
-            let mut m = IndexMap::new();
-            m.insert("error".to_string(), build_options.clone());
-            m
-        }
-    }
+) -> Result<IndexMap<String, BuildOptions>, crate::starlark_transition::TransitionInterrupted> {
+    Ok(
+        match apply_and_validate(
+            build_options,
+            starlark_transition,
+            allow_immutable_flag_changes,
+            is_exec_transition_provider,
+            semantics,
+            event_handler,
+        )? {
+            Some(res) => res,
+            None => {
+                let mut m = IndexMap::new();
+                m.insert("error".to_string(), build_options.clone());
+                m
+            }
+        },
+    )
 }
 
 // Java: com/google/devtools/build/lib/analysis/config/ExecutionTransitionFactory.java:154 ExecTransitionFinalizer.FRAGMENTS
@@ -1139,10 +1156,10 @@ pub fn exec_transition_patch(
     options: &BuildOptionsView,
     semantics: &Arc<StarlarkSemantics>,
     event_handler: &dyn EventHandler,
-) -> BuildOptions {
+) -> Result<BuildOptions, crate::starlark_transition::TransitionInterrupted> {
     let Some(execution_platform) = execution_platform else {
         // No execution platform is known, so don't change anything.
-        return options.underlying().clone();
+        return Ok(options.underlying().clone());
     };
 
     // SplitTransition.apply: the split must produce exactly one entry here.
@@ -1153,7 +1170,7 @@ pub fn exec_transition_patch(
         /* is_exec_transition_provider= */ true,
         semantics,
         event_handler,
-    );
+    )?;
     if split.len() != 1 {
         panic!(
             "IllegalArgumentException: expected one element but was: <{}>",
@@ -1233,7 +1250,7 @@ pub fn exec_transition_patch(
             // PORT: Java's assignments after this switch go to the `coreOptions` object of the
             // pre-clone options, which is discarded; the returned clone keeps the values set
             // above. Returning here reproduces that.
-            return result.clone();
+            return Ok(result.clone());
         }
         CoreOptionsExecConfigurationDistinguisherScheme::OFF => {
             // else if OFF just mark that we are now in an exec transition
@@ -1248,7 +1265,7 @@ pub fn exec_transition_patch(
     core_options.disabled_select_options = underlying_core.disabled_select_options.clone();
     core_options.incompatible_target_cpu_from_platform =
         underlying_core.incompatible_target_cpu_from_platform;
-    result
+    Ok(result)
 }
 
 // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1544 SkyframeExecutor.adjustForExec
@@ -1259,7 +1276,7 @@ pub fn adjust_for_exec(
     new_platform: Option<&Label>,
     semantics: &Arc<StarlarkSemantics>,
     event_handler: &dyn EventHandler,
-) -> BuildOptions {
+) -> Result<BuildOptions, crate::starlark_transition::TransitionInterrupted> {
     // A null executionPlatform actually skips transition application so need some value here
     // when not overriding the platform. It is safe to supply some fake value here (as long as it
     // is constant) since the baseline should never be used to actually construct an action or do

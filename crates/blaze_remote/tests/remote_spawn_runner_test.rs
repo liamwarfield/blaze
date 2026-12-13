@@ -664,6 +664,17 @@ struct RemoteSpawnRunnerTest {
     /// The `RemotePathChecker` given to the `RemoteExecutionCache` of `new_service`
     /// (`setRemotePathChecker`), when set.
     remote_path_checker: Mutex<Option<Arc<dyn RemotePathChecker>>>,
+    /// `doThrow(...).when(service).uploadInputsIfNotPresent(any(), anyBoolean())`.
+    #[allow(clippy::type_complexity)]
+    upload_inputs_if_not_present_answer: Mutex<
+        Option<
+            Arc<
+                dyn Fn() -> Result<(), blaze_exec::exec::action_execution_context::SpawnCacheError>
+                    + Send
+                    + Sync,
+            >,
+        >,
+    >,
 }
 
 impl RemoteSpawnRunnerTest {
@@ -725,6 +736,7 @@ impl RemoteSpawnRunnerTest {
             local_runner: Arc::new(FakeLocalRunner::new()),
             injector: Arc::new(RecordingInjector::default()),
             remote_path_checker: Mutex::new(None),
+            upload_inputs_if_not_present_answer: Mutex::new(None),
         }
     }
 
@@ -783,6 +795,10 @@ impl RemoteSpawnRunnerTest {
         )
         .with_hooks(RemoteHooks {
             remote_output_injector: Some(self.injector.clone() as Arc<dyn RemoteOutputInjector>),
+            upload_inputs_if_not_present_answer: self
+                .upload_inputs_if_not_present_answer
+                .lock()
+                .clone(),
             ..RemoteHooks::new()
         })
     }
@@ -1644,11 +1660,54 @@ fn lost_input_during_upload_fails_without_retries_or_execution() {
     assert!(t.executor.requests().is_empty());
 }
 
+// Java: com/google/devtools/build/lib/remote/RemoteSpawnRunnerTest.java:1054 RemoteSpawnRunnerTest.unresolvableCacheNotFoundExceptionDuringUploadIsRetried
 #[test]
-#[ignore = "needs a stub of RemoteExecutionService.uploadInputsIfNotPresent throwing BulkTransferException(CacheNotFoundException(digest, \"in memory file\")): the real upload cannot fail that way here"]
 fn unresolvable_cache_not_found_exception_during_upload_is_retried() {
     // A CacheNotFoundException for a blob that is not an input of the action cannot be
     // recovered from by action rewinding and is thus subject to the regular retry logic.
+
+    // arrange
+    let mut t = RemoteSpawnRunnerTest::set_up();
+    t.remote_options.remote_max_retry_attempts = 1;
+    t.remote_options.remote_local_fallback = false;
+
+    t.cache.when_download_action_result(|| Ok(None));
+
+    let upload_calls = Arc::new(AtomicI32::new(0));
+    {
+        let upload_calls = upload_calls.clone();
+        *t.upload_inputs_if_not_present_answer.lock() = Some(Arc::new(move || {
+            upload_calls.fetch_add(1, Ordering::SeqCst);
+            let mut bulk_transfer_exception =
+                blaze_remote::common::bulk_transfer_exception::BulkTransferException::new();
+            bulk_transfer_exception.add(
+                blaze_remote::common::cache_not_found_exception::CacheNotFoundException::with_filename(
+                    Digest::default(),
+                    "in memory file",
+                )
+                .into(),
+            );
+            Err(
+                blaze_exec::exec::action_execution_context::SpawnCacheError::Io(
+                    bulk_transfer_exception.into(),
+                ),
+            )
+        }));
+    }
+    let runner = t.new_spawn_runner();
+
+    let spawn = new_simple_spawn(&[]);
+    let policy = t.get_spawn_context(&spawn);
+
+    // act
+    let res = runner.exec(&*spawn, &policy).unwrap();
+
+    // assert
+    assert_eq!(res.status(), Status::RemoteCacheFailed);
+    // verify(service, times(2)).uploadInputsIfNotPresent(any(), anyBoolean());
+    assert_eq!(upload_calls.load(Ordering::SeqCst), 2);
+    // verify(executor, never()).executeRemotely(...)
+    assert!(t.executor.requests().is_empty());
 }
 
 #[test]

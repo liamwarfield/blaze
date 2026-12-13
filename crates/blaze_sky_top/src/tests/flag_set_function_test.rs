@@ -929,7 +929,6 @@ fn basic_flagset_functionality_with_top_level_project_schema() {
 
 // Java: FlagSetFunctionTest.clearUserDocumentationOfValidConfigs
 #[test]
-#[ignore = "fails at the pin: the expected text lacks the blank lines FlagSetFunction.supportedConfigsDesc writes after the first line and before \"This policy is defined\" (the oracle prints them: scripts/config/compare case fs-scl-missing)"]
 fn clear_user_documentation_of_valid_configs() {
     let mut t = set_up();
     create_string_flag(&t, "//test:myflag", "default");
@@ -954,10 +953,13 @@ fn clear_user_documentation_of_valid_configs() {
     let key = key(TEST_TARGET, "", options, &[], &[], true);
     assert_message_contains(
         &assert_throws(&mut t, &key),
+        // The Java text block (FlagSetFunctionTest.java:1450-1458), its blank lines included.
         "This project's builds must set --scl_config because no default config is defined.\n\
+\n\
 This project supports:\n  \
 --scl_config=debug   -> [--//test:myflag=debug_value]\n  \
 --scl_config=release -> [--//test:myflag=release_value]\n\
+\n\
 This policy is defined in test/PROJECT.scl.\n",
     );
 }

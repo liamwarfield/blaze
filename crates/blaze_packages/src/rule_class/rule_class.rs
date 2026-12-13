@@ -597,7 +597,7 @@ impl RuleClass {
         attribute_values: &BuildLangTypedAttributeValuesMap<'v>,
         callstack: &CallStackNode,
         implicit_outputs_function: &ImplicitOutputsFunction,
-    ) -> Result<Rule, CannotPrecomputeDefaultsException> {
+    ) -> Result<Rule, crate::attribute::PrecomputeDefaultsError> {
         let mut rule = target_definition_context.create_rule_at(
             rule_label,
             self,
@@ -978,6 +978,48 @@ impl RuleClass {
     }
 }
 
+/// Java `RuleClassTest.newRuleClass`: a normal rule class made with the `RuleClass` constructor
+/// directly, without `RuleClass.Builder.build()` and its checks (so no `tags` attribute is
+/// required). `name` is prepended unless `attributes` starts with it. The arguments Java's
+/// tests pass as `null` or empty and that this type holds otherwise are their builder defaults:
+/// `transitionFactory` (null in Java; `NoTransition` here), `advertisedProviders`
+/// (`AdvertisedProviderSet.EMPTY`), `configuredTargetFunction` (null) and
+/// `allowedConfigurationFragments` (empty).
+// Java: src/test/java/com/google/devtools/build/lib/packages/RuleClassTest.java:1334 RuleClassTest.newRuleClass
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn new_rule_class_for_test(
+    name: &str,
+    starlark_executable: bool,
+    documented: bool,
+    binary_output: bool,
+    outputs_default_executable: bool,
+    is_analysis_test: bool,
+    implicit_outputs_function: ImplicitOutputsFunction,
+    configured_target_factory: &str,
+    supports_constraint_checking: bool,
+    attributes: Vec<Attribute>,
+) -> RuleClass {
+    // The builder only holds the constructor's arguments here: its build() is not called.
+    let mut b = RuleClassBuilder::new(name, RuleClassType::Normal, false, &[]);
+    b.starlark = starlark_executable;
+    b.starlark_testable = false;
+    b.documented = documented;
+    b.outputs_to_bindir = binary_output;
+    b.is_executable_starlark = outputs_default_executable;
+    b.is_analysis_test = is_analysis_test;
+    b.implicit_outputs_function = implicit_outputs_function;
+    b.configured_target_factory = Some(configured_target_factory.to_owned());
+    b.supports_constraint_checking = supports_constraint_checking;
+    // attributes.length > 0 && attributes[0].equals(RuleClass.NAME_ATTRIBUTE) ? attributes
+    // : [NAME_ATTRIBUTE] + attributes (the builder starts with NAME_ATTRIBUTE).
+    let skip_name = attributes.first() == Some(&*NAME_ATTRIBUTE);
+    for attribute in attributes.into_iter().skip(usize::from(skip_name)) {
+        b.add_attribute(attribute);
+    }
+    RuleClass::new_internal(&mut b, name, name)
+}
+
 // Java: com/google/devtools/build/lib/packages/RuleClass.java:2404 RuleClass.isPackageMetadataRule
 fn is_package_metadata_rule_label(rule_definition_environment_label: Option<&Label>) -> bool {
     // If it was not defined in Starlark, it can not be a new style package metadata rule.
@@ -1016,6 +1058,20 @@ pub enum RuleClassCreateRuleError {
     LabelSyntax(#[from] LabelSyntaxException),
     #[error("{0}")]
     CannotPrecomputeDefaults(#[from] CannotPrecomputeDefaultsException),
+    /// `InterruptedException` (a cancelled computed default), which passes through.
+    #[error("Evaluation cancelled")]
+    Interrupted,
+}
+
+impl From<crate::attribute::PrecomputeDefaultsError> for RuleClassCreateRuleError {
+    fn from(e: crate::attribute::PrecomputeDefaultsError) -> Self {
+        match e {
+            crate::attribute::PrecomputeDefaultsError::Interrupted => {
+                RuleClassCreateRuleError::Interrupted
+            }
+            crate::attribute::PrecomputeDefaultsError::CannotPrecompute(e) => e.into(),
+        }
+    }
 }
 
 /// Builder for [`RuleClass`] (Java `RuleClass.Builder`).

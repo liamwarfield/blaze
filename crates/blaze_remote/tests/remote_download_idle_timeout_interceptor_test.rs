@@ -2,14 +2,10 @@
 //! Port of
 //! `src/test/java/com/google/devtools/build/lib/remote/RemoteDownloadIdleTimeoutInterceptorTest.java`.
 //!
-//! PORT: Java's `RemoteDownloadIdleTimeoutInterceptor` is a channel interceptor driven by a
-//! `ScheduledExecutorService` and a `nanoTime` supplier, and the Java tests call it directly
-//! with a fake `ClientCall` and a mock scheduler. In Rust the interceptor is
-//! `ReferenceCountedChannel::with_download_idle_timeout`, applied by the channel's
-//! `server_streaming` call and by `ResponseStream::message`; it has no scheduler or clock to
-//! inject. The tests whose behaviour is observable through a real call run against a fake
-//! ByteStream server on localhost (`util::grpc_server`) with real time; the tests of the
-//! scheduler bookkeeping are ignored.
+//! The tests of the call's bookkeeping drive the interceptor's `IdleTimeoutCall` directly, with
+//! a recording scheduler and a controlled clock, as the Java tests do. The tests whose
+//! behaviour is observable through a real call run against a fake ByteStream server on
+//! localhost (`util::grpc_server`) with real time.
 //!
 //! Java's `FakeClientCall.cancelled` (the interceptor cancelled the call) is observed here as
 //! the server seeing its call go away (`hanging_response_stream`'s `cancelled` flag); Java's
@@ -18,7 +14,7 @@
 mod util;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::Duration;
 
 use blaze_remote::grpc::channel::java_duration_to_string;
@@ -27,6 +23,12 @@ use blaze_remote::grpc::{
 };
 use blaze_remote::reapi::bytestream::{ReadRequest, ReadResponse, WriteRequest, WriteResponse};
 use blaze_remote::reapi::{Digest, GetTreeRequest, GetTreeResponse};
+use blaze_remote::remote_download_idle_timeout_interceptor::{
+    CancelDelegate, RemoteDownloadIdleTimeoutInterceptor,
+};
+use blaze_remote::util::scheduled_executor::{
+    ScheduledExecutorService, ScheduledFuture, ScheduledTask,
+};
 use futures::StreamExt;
 use futures::future::BoxFuture;
 use parking_lot::Mutex;
@@ -215,29 +217,189 @@ fn byte_stream_read_cancels_when_idle_timeout_fires() {
     assert_eq!(closed[0].1, tonic::Code::DeadlineExceeded);
 }
 
-#[test]
-#[ignore = "scheduler internals: Rust's idle timeout has no ScheduledExecutorService, ScheduledFuture or nanoTime supplier to inject, so the task count, the cancelled successor and the scheduled delays (3s, 2s) cannot be observed; the observable part (activity defers the timeout) is byte_stream_read_activity_defers_timeout"]
-fn byte_stream_read_defers_timeout_without_queueing_tasks_for_each_message() {
-    // Activity should only move the monotonic deadline. Replacing the scheduled task for every
-    // message would retain canceled tasks in the shared scheduler and grow its queue.
-    //
-    // Java body (not expressible): one task scheduled at start with delay 3s; a request at t=1
-    // and a response at t=2 leave it the only task; when it runs at t=3 it schedules exactly one
-    // successor with delay 2s; onClose(OK) cancels the successor and not the first task;
-    // the response reaches the listener and the call is not cancelled.
-    unreachable!("ignored: needs an injectable scheduler and clock");
+/// `ScheduledTasks` of the Java test: a scheduler that records each task, its delay and its
+/// future (whose `cancel(false)` calls are recorded) and runs nothing by itself.
+#[derive(Clone, Default)]
+struct ScheduledTasks {
+    inner: Arc<Mutex<ScheduledTasksInner>>,
+}
+
+#[derive(Default)]
+struct ScheduledTasksInner {
+    tasks: Vec<Option<ScheduledTask>>,
+    delays_nanos: Vec<i64>,
+    futures: Vec<Arc<RecordingFuture>>,
+}
+
+#[derive(Default)]
+struct RecordingFuture {
+    cancel_calls: Mutex<Vec<bool>>,
+}
+
+impl ScheduledFuture for RecordingFuture {
+    fn cancel(&self, may_interrupt_if_running: bool) -> bool {
+        self.cancel_calls.lock().push(may_interrupt_if_running);
+        true
+    }
+}
+
+impl ScheduledExecutorService for ScheduledTasks {
+    fn schedule(
+        &self,
+        command: ScheduledTask,
+        delay_nanos: i64,
+    ) -> Result<Arc<dyn ScheduledFuture>, String> {
+        let future = Arc::new(RecordingFuture::default());
+        let mut inner = self.inner.lock();
+        inner.tasks.push(Some(command));
+        inner.delays_nanos.push(delay_nanos);
+        inner.futures.push(future.clone());
+        Ok(future)
+    }
+}
+
+impl ScheduledTasks {
+    fn task_count(&self) -> usize {
+        self.inner.lock().tasks.len()
+    }
+
+    /// `scheduledTasks.tasks.get(i).run()`.
+    fn run_task(&self, i: usize) {
+        let task = self.inner.lock().tasks[i].take().expect("a task runs once");
+        task();
+    }
+
+    fn future(&self, i: usize) -> Arc<RecordingFuture> {
+        self.inner.lock().futures[i].clone()
+    }
+
+    fn delays_nanos(&self) -> Vec<i64> {
+        self.inner.lock().delays_nanos.clone()
+    }
+}
+
+/// `FakeClientCall`: records whether the interceptor cancelled the call.
+#[derive(Clone, Default)]
+struct FakeDelegate {
+    cancelled: Arc<AtomicBool>,
+}
+
+impl FakeDelegate {
+    fn cancel_delegate(&self) -> CancelDelegate {
+        let cancelled = self.cancelled.clone();
+        Box::new(move |_message: &str, _cause: tonic::Status| {
+            cancelled.store(true, Ordering::SeqCst);
+        })
+    }
+}
+
+fn seconds_nanos(seconds: i64) -> i64 {
+    Duration::from_secs(seconds as u64).as_nanos() as i64
 }
 
 #[test]
-#[ignore = "scheduler internals: needs a ScheduledExecutorService whose schedule() throws; Rust's idle timeout is tokio::time::timeout and has no scheduler to inject"]
+fn byte_stream_read_defers_timeout_without_queueing_tasks_for_each_message() {
+    // Activity should only move the monotonic deadline. Replacing the scheduled task for every
+    // message would retain canceled tasks in the shared scheduler and grow its queue.
+    let delegate = FakeDelegate::default();
+    let scheduled_tasks = ScheduledTasks::default();
+    let nano_time = Arc::new(AtomicI64::new(0));
+    let clock = nano_time.clone();
+    let interceptor = RemoteDownloadIdleTimeoutInterceptor::with_nano_time(
+        Duration::from_secs(3),
+        Arc::new(scheduled_tasks.clone()),
+        Arc::new(move || clock.load(Ordering::SeqCst)),
+    );
+    let mut responses = Vec::new();
+
+    let call = interceptor
+        .intercept_call(&methods::READ, delegate.cancel_delegate())
+        .expect("ByteStream.Read is intercepted");
+    call.start(|| {}).unwrap();
+    let first_timeout = scheduled_tasks.future(0);
+
+    // The request at t=1 and response at t=2 move the deadline to t=5, but the original task for
+    // t=3 remains the only task in the scheduler.
+    nano_time.store(seconds_nanos(1), Ordering::SeqCst);
+    call.send_message(|| {}).unwrap();
+
+    nano_time.store(seconds_nanos(2), Ordering::SeqCst);
+    let response = ReadResponse::default();
+    call.on_message(|| responses.push(response.clone()))
+        .unwrap();
+
+    assert_eq!(scheduled_tasks.task_count(), 1);
+    // When the original task runs at t=3, it observes two seconds of remaining idle time and
+    // schedules exactly one successor. Closing the call cancels that successor.
+    nano_time.store(seconds_nanos(3), Ordering::SeqCst);
+    scheduled_tasks.run_task(0);
+    let deferred_timeout = scheduled_tasks.future(1);
+    let _ = call.on_close(tonic::Status::ok(""));
+
+    // verify(firstTimeout, never()).cancel(false); verify(deferredTimeout).cancel(false);
+    assert!(first_timeout.cancel_calls.lock().is_empty());
+    assert_eq!(*deferred_timeout.cancel_calls.lock(), vec![false]);
+    assert_eq!(scheduled_tasks.task_count(), 2);
+    assert_eq!(
+        scheduled_tasks.delays_nanos(),
+        vec![seconds_nanos(3), seconds_nanos(2)]
+    );
+    assert_eq!(responses, vec![response]);
+    assert!(!delegate.cancelled.load(Ordering::SeqCst));
+}
+
+/// A scheduler whose `schedule` throws `RuntimeException("reset failed")`.
+struct FailingScheduler;
+
+impl ScheduledExecutorService for FailingScheduler {
+    fn schedule(
+        &self,
+        _command: ScheduledTask,
+        _delay_nanos: i64,
+    ) -> Result<Arc<dyn ScheduledFuture>, String> {
+        Err("reset failed".to_string())
+    }
+}
+
+#[test]
 fn byte_stream_read_forwards_callbacks_when_reset_timeout_fails() {
     // Timeout bookkeeping is secondary to the gRPC call. Make every attempt to schedule the
     // timeout fail, then verify the request and response still cross the interceptor boundary.
-    //
-    // Java body (not expressible): start(), sendMessage(request) and onMessage(response) each
-    // throw the scheduler's RuntimeException("reset failed"), yet the delegate received
-    // [request] and the listener received [response].
-    unreachable!("ignored: needs a failing scheduler");
+    let delegate = FakeDelegate::default();
+    let interceptor = RemoteDownloadIdleTimeoutInterceptor::new(
+        Duration::from_secs(3),
+        Arc::new(FailingScheduler),
+    );
+    let mut sent_messages = Vec::new();
+    let mut responses = Vec::new();
+
+    let call = interceptor
+        .intercept_call(&methods::READ, delegate.cancel_delegate())
+        .expect("ByteStream.Read is intercepted");
+    // start() installs the wrapped listener before the initial timeout reset fails.
+    let mut started = false;
+    assert_eq!(
+        call.start(|| started = true),
+        Err("reset failed".to_string())
+    );
+    assert!(started);
+
+    let request = ReadRequest::default();
+    // sendMessage() resets before forwarding, so the finally block is what preserves the request.
+    assert_eq!(
+        call.send_message(|| sent_messages.push(request.clone())),
+        Err("reset failed".to_string())
+    );
+
+    let response = ReadResponse::default();
+    // onMessage() follows the same rule: surface the reset failure without swallowing the data.
+    assert_eq!(
+        call.on_message(|| responses.push(response.clone())),
+        Err("reset failed".to_string())
+    );
+
+    assert_eq!(sent_messages, vec![request]);
+    assert_eq!(responses, vec![response]);
 }
 
 // not a Java test

@@ -122,14 +122,10 @@ pub(super) fn error_info(
     )
 }
 
-/// `assertThat(actual).isEqualTo(expected)` for `ErrorInfo`.
-/// PORT: `ErrorInfo.equals` (exception class and message, cycles, flags) has no Rust port; its
-/// `toString` covers the same fields.
+/// `assertThat(actual).isEqualTo(expected)` for `ErrorInfo` (`ErrorInfo.equals`: the cycles, the
+/// exception, the flags).
 pub(super) fn assert_error_info_eq(actual: Option<&ErrorInfo>, expected: &ErrorInfo) {
-    assert_eq!(
-        format!("{:?}", actual.expect("has an error")),
-        format!("{expected:?}")
-    );
+    assert_eq!(actual.expect("has an error"), expected);
 }
 
 /// `assertThrows(...)`: runs `f`, which must panic, and returns the panic message.

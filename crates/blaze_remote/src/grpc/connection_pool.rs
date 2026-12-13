@@ -148,6 +148,7 @@ type CreationFuture<C> = Shared<BoxFuture<'static, Result<C, Arc<io::Error>>>>;
 pub struct SharedConnectionFactory<C: Connection> {
     token_bucket: Arc<TokenBucket<i32>>,
     factory: Arc<dyn ConnectionFactory<C>>,
+    fatal_error_predicate: FatalErrorPredicate,
     /// Java: `connectionAsyncSubject`: the creation of the underlying connection.
     connection: Arc<Mutex<Option<CreationFuture<C>>>>,
     /// Java: `connectionCreationDisposable`: cancels a creation in flight.
@@ -155,11 +156,23 @@ pub struct SharedConnectionFactory<C: Connection> {
 }
 
 impl<C: Connection> SharedConnectionFactory<C> {
-    // Java: com/google/devtools/build/lib/remote/grpc/SharedConnectionFactory.java:53 SharedConnectionFactory.<init>
+    // Java: com/google/devtools/build/lib/remote/grpc/SharedConnectionFactory.java:60 SharedConnectionFactory.<init>
     pub fn new(factory: Arc<dyn ConnectionFactory<C>>, max_concurrency: i32) -> Self {
+        Self::with_fatal_error_predicate(factory, max_concurrency, Arc::new(is_fatal_error))
+    }
+
+    /// `fatal_error_predicate`: whether the cause of a call's close (`status.getCause()`)
+    /// means the connection is broken; the next caller then gets a new one.
+    // Java: com/google/devtools/build/lib/remote/grpc/SharedConnectionFactory.java:65 SharedConnectionFactory.<init>
+    pub fn with_fatal_error_predicate(
+        factory: Arc<dyn ConnectionFactory<C>>,
+        max_concurrency: i32,
+        fatal_error_predicate: FatalErrorPredicate,
+    ) -> Self {
         SharedConnectionFactory {
             token_bucket: Arc::new(TokenBucket::new((0..max_concurrency).collect())),
             factory,
+            fatal_error_predicate,
             connection: Arc::new(Mutex::new(None)),
             creation_abort: Arc::new(Mutex::new(None)),
         }
@@ -225,6 +238,7 @@ impl<C: Connection> SharedConnectionFactory<C> {
         SharedConnectionFactory {
             token_bucket: self.token_bucket.clone(),
             factory: self.factory.clone(),
+            fatal_error_predicate: self.fatal_error_predicate.clone(),
             connection: self.connection.clone(),
             creation_abort: self.creation_abort.clone(),
         }
@@ -241,13 +255,23 @@ impl<C: Connection> SharedConnectionFactory<C> {
         // Java: com/google/devtools/build/lib/remote/grpc/SharedConnectionFactory.java:116 SharedConnectionFactory.acquireConnection
         let creation = self.create_underlying_connection_if_not();
         match creation.await {
-            Ok(connection) => Ok(SharedConnection {
-                connection,
-                token: Arc::new(Mutex::new(guard.token.take().map(|token| TokenGuard {
-                    bucket: self.token_bucket.clone(),
-                    token: Some(token),
-                }))),
-            }),
+            Ok(connection) => {
+                // onFatalError: `connectionAsyncSubject = null`, so that the next caller creates
+                // a new connection.
+                let shared_creation = self.connection.clone();
+                let on_fatal_error: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                    shared_creation.lock().take();
+                });
+                Ok(SharedConnection {
+                    connection,
+                    token: Arc::new(Mutex::new(guard.token.take().map(|token| TokenGuard {
+                        bucket: self.token_bucket.clone(),
+                        token: Some(token),
+                    }))),
+                    fatal_error_predicate: self.fatal_error_predicate.clone(),
+                    on_fatal_error,
+                })
+            }
             Err(e) => Err(crate::common::errors::shared(&e)),
         }
     }
@@ -273,20 +297,53 @@ impl Drop for TokenGuard {
     }
 }
 
-/// A [`Connection`] which wraps an underlying connection and is shared between consumers.
-/// Closing it (or dropping its last handle) gives its token back.
+/// Whether the cause of a call's close means that its connection is broken.
+pub type FatalErrorPredicate =
+    Arc<dyn Fn(Option<&(dyn std::error::Error + 'static)>) -> bool + Send + Sync>;
+
+/// `isFatalError(t)`: a low-level transport error indicates that the connection is
+/// fundamentally broken and should not be reused for retries.
 ///
-/// PORT: Java's `fatalErrorPredicate` (a Netty `Errors.NativeIoException` of the epoll
-/// transport drops the shared connection) is not ported: a tonic channel reconnects by itself
-/// after a transport failure.
+/// PORT: Java's test is `t instanceof Errors.NativeIoException`, the error of a failed system
+/// call of Netty's native (epoll) transport. Here it is an `io::Error` with an OS error code
+/// anywhere in the cause's chain (hyper's and h2's errors wrap the socket's).
+// Java: com/google/devtools/build/lib/remote/grpc/SharedConnectionFactory.java:219 SharedConnectionFactory.isFatalError
+pub fn is_fatal_error(t: Option<&(dyn std::error::Error + 'static)>) -> bool {
+    let mut cause = t;
+    while let Some(error) = cause {
+        if let Some(io) = error.downcast_ref::<io::Error>()
+            && io.raw_os_error().is_some()
+        {
+            return true;
+        }
+        cause = error.source();
+    }
+    false
+}
+
+/// A [`Connection`] which wraps an underlying connection and is shared between consumers.
+/// Closing it (or dropping its last handle) gives its token back. A call on it that closes with
+/// a fatal error (the factory's predicate) makes the factory create a new connection for the
+/// next caller.
 // Java: com/google/devtools/build/lib/remote/grpc/SharedConnectionFactory.java:147 SharedConnectionFactory.SharedConnection
 #[derive(Clone)]
 pub struct SharedConnection<C> {
     connection: C,
     token: Arc<Mutex<Option<TokenGuard>>>,
+    fatal_error_predicate: FatalErrorPredicate,
+    on_fatal_error: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl<C> SharedConnection<C> {
+    /// The listener `call(...)` puts on each call of the connection: its `onClose(status, ..)`,
+    /// which the channel reports with the call's status before the call's own listeners.
+    // Java: com/google/devtools/build/lib/remote/grpc/SharedConnectionFactory.java:184 SharedConnectionFactory.SharedConnection.call
+    pub fn on_call_close(&self, status: &tonic::Status) {
+        if (self.fatal_error_predicate)(std::error::Error::source(status)) {
+            (self.on_fatal_error)();
+        }
+    }
+
     // Java: com/google/devtools/build/lib/remote/grpc/SharedConnectionFactory.java:188 SharedConnectionFactory.SharedConnection.close
     pub fn close(&self) {
         self.token.lock().take();
@@ -297,8 +354,6 @@ impl<C> SharedConnection<C> {
         &self.connection
     }
 }
-
-// PORT: skipped, the fatal-error reset of a shared connection (see SharedConnection): SharedConnectionFactory.isFatalError SharedConnectionFactory.SharedConnection.call
 
 /// A connection pool which creates connections on demand: a new connection once every existing
 /// one has `max_concurrency_per_connection` users, up to `max_connections` (0: no limit).

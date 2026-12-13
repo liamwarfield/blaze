@@ -1500,7 +1500,6 @@ fn test_write_call_offset_and_finish_write_compounding() {
 }
 
 #[test]
-#[ignore = "needs a channel API to cancel a client-streaming call with a cause (Java: StreamObserver.onError on the request stream closes the call with CANCELLED and that cause); a call dropped by the client closes with the message \"Cancelled by client\""]
 fn test_write_call_fail() {
     let t = LoggingInterceptorTest::set_up();
     let request = WriteRequest {
@@ -1528,18 +1527,28 @@ fn test_write_call_fail() {
             }
             Poll::<Option<WriteRequest>>::Pending
         }));
+    let cancellation = blaze_remote::grpc::ClientCallCancellation::new();
     block_on(async {
         let call = logged_channel.client_streaming::<WriteRequest, WriteResponse, _>(
             methods::WRITE,
             requester,
-            CallOptions::new(),
+            CallOptions::new().with_cancellation(cancellation.clone()),
         );
         tokio::pin!(call);
         tokio::select! {
             _ = &mut call => panic!("the call must not end by itself"),
             _ = cancel => {}
         }
-        // requester.onError(error.asRuntimeException()): the call is dropped here.
+        // requester.onError(error.asRuntimeException()): ClientCalls' request observer cancels
+        // the call with `call.cancel("Cancelled by client with StreamObserver.onError()", t)`.
+        cancellation.cancel(
+            Some("Cancelled by client with StreamObserver.onError()"),
+            Some(Arc::new(
+                blaze_remote::common::errors::StatusRuntimeException::new(error.clone()),
+            )),
+        );
+        let status = call.await.unwrap_err();
+        assert_eq!(status.code(), tonic::Code::Cancelled);
     });
 
     // Status expectedCancel = Status.CANCELLED.withCause(error.asRuntimeException());

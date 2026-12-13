@@ -15,7 +15,6 @@ use blaze_build_config::fragment_options_class::{
 use blaze_build_config::function_transition_util::{
     exec_transition_patch, exec_transition_required_fragments,
 };
-use blaze_build_config::starlark_transition::load_starlark_exec_transition;
 use blaze_build_config::transitions::{EMPTY_OPTIONS, restrict, test_trimming_trim};
 use blaze_cmdline::Label;
 use blaze_events::{Event, EventHandler};
@@ -72,10 +71,27 @@ fn top_level(extra_args: &[&str]) -> BuildOptions {
 
 /// `test_trimming_trim(exec_transition_patch(@@platforms//host:host, trimmed))` with the Starlark
 /// exec transition loaded from the top-level options.
+/// `getSkyframeExecutor().getStarlarkExecTransition(options, reporter)`, in a fresh
+/// `BuildViewTestCase` (its SkyframeExecutor loads the exec transition's `.bzl` through BZL_LOAD,
+/// the product path). PORT: one harness per call, dropped inside the test: a harness kept in a
+/// thread local is dropped during thread-local destruction, when starlark-rust's per-thread chunk
+/// cache is already gone.
+fn starlark_exec_transition_of(
+    options: &BuildOptions,
+) -> Result<
+    Option<Arc<blaze_build_config::starlark_transition::StarlarkDefinedConfigTransition>>,
+    blaze_build_config::starlark_transition::ExecTransitionLoadError,
+> {
+    let mut t = blaze_sky_top::testing::build_view_test_case::BuildViewTestCase::new();
+    let handler = t.event_handler();
+    t.skyframe_executor()
+        .get_starlark_exec_transition(options, handler)
+}
+
 fn exec_of(top_level: &BuildOptions, trimmed: &BuildOptions) -> BuildOptions {
     let semantics = Arc::new(StarlarkSemantics::default());
-    let transition = load_starlark_exec_transition(Some(top_level), &semantics)
-        .unwrap_or_else(|e| panic!("{}", e))
+    let transition = starlark_exec_transition_of(top_level)
+        .unwrap_or_else(|e| panic!("{e:?}"))
         .expect("Starlark exec transition");
     let host = Label::parse_canonical_unchecked("@@platforms//host:host");
     let view = restrict(exec_transition_required_fragments(), trimmed);
@@ -85,7 +101,8 @@ fn exec_of(top_level: &BuildOptions, trimmed: &BuildOptions) -> BuildOptions {
         &view,
         &semantics,
         &NoopEventHandler,
-    );
+    )
+    .expect("not interrupted");
     test_trimming_trim(&exec)
 }
 

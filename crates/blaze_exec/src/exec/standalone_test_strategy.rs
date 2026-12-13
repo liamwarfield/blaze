@@ -403,6 +403,12 @@ impl ActionExecutionContext for DerivedActionExecutionContext<'_> {
     ) -> io::Result<crate::actions::TreeArtifactValue> {
         self.inner.get_tree_artifact_value(tree_artifact)
     }
+    // Java: com/google/devtools/build/lib/actions/ActionExecutionContext.java:597 ActionExecutionContext.withFileOutErr
+    // Java: com/google/devtools/build/lib/actions/ActionExecutionContext.java:570 ActionExecutionContext.withOutputsAsInputs
+    // (both derived contexts keep the same outputMetadataStore)
+    fn reset_outputs(&self, outputs: &[crate::actions::ActionInputRef]) {
+        self.inner.reset_outputs(outputs)
+    }
 }
 
 /// Runs TestRunnerAction actions.

@@ -1162,11 +1162,11 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs an OOM detector: a Rust allocation failure aborts, there is no OOM crash"]
+    #[ignore = "not applicable (root, 2026-12-04, jvm): needs an OOM detector: a Rust allocation failure aborts, there is no OOM crash"]
     fn maybe_set_oom_detector() {}
 
     #[test]
-    #[ignore = "logging only: logException reports to a remote logging service in released Google builds"]
+    #[ignore = "not applicable (root, 2026-12-04, google): logging only: logException reports to a remote logging service in released Google builds"]
     fn log_exception() {}
 
     #[test]
@@ -1216,30 +1216,30 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "a panic has no cause chain or stack trace elements (CrashFailureDetails PORT)"]
+    #[ignore = "not applicable (root, 2026-12-04, jvm): a panic has no cause chain or stack trace elements (CrashFailureDetails PORT)"]
     fn nested_throwables() {}
 
     #[test]
-    #[ignore = "a panic has no cause chain (CrashFailureDetails PORT)"]
+    #[ignore = "not applicable (root, 2026-12-04, jvm): a panic has no cause chain (CrashFailureDetails PORT)"]
     fn cause_limit() {}
 
     #[test]
-    #[ignore = "a panic has no cause chain (CrashFailureDetails PORT)"]
+    #[ignore = "not applicable (root, 2026-12-04, jvm): a panic has no cause chain (CrashFailureDetails PORT)"]
     fn cause_cycle() {}
 
     #[test]
-    #[ignore = "a panic has no stack trace elements (CrashFailureDetails PORT)"]
+    #[ignore = "not applicable (root, 2026-12-04, jvm): a panic has no stack trace elements (CrashFailureDetails PORT)"]
     fn deep_stack() {}
 
     #[test]
-    #[ignore = "needs OutOfMemoryError: a Rust allocation failure aborts"]
+    #[ignore = "not applicable (root, 2026-12-04, jvm): needs OutOfMemoryError: a Rust allocation failure aborts"]
     fn detailed_exit_construction_oom() {}
 
     #[test]
-    #[ignore = "needs OutOfMemoryError: a Rust allocation failure aborts"]
+    #[ignore = "not applicable (root, 2026-12-04, jvm): needs OutOfMemoryError: a Rust allocation failure aborts"]
     fn detailed_exit_construction_wrapped_oom() {}
 
     #[test]
-    #[ignore = "needs an OOM detector: a Rust allocation failure aborts"]
+    #[ignore = "not applicable (root, 2026-12-04, jvm): needs an OOM detector: a Rust allocation failure aborts"]
     fn detail_exit_construction_crash_with_oom_detector_returns_oom_crash() {}
 }

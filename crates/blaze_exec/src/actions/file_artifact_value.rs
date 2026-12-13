@@ -291,6 +291,19 @@ impl FileArtifactValue {
         }
     }
 
+    /// `getModifiedTime()` (see `metadata_digest_utils::get_modified_time`, the port of each
+    /// subclass's method).
+    // Java: com/google/devtools/build/lib/actions/FileArtifactValue.java:113 FileArtifactValue.getModifiedTime
+    pub fn get_modified_time(&self) -> i64 {
+        crate::actions::cache::metadata_digest_utils::get_modified_time(self)
+    }
+
+    /// `addTo(fp)` (see `metadata_digest_utils::add_to`).
+    // Java: com/google/devtools/build/lib/actions/FileArtifactValue.java:255 FileArtifactValue.addTo
+    pub fn add_to(&self, fp: &mut blaze_util::Fingerprint) {
+        crate::actions::cache::metadata_digest_utils::add_to(self, fp)
+    }
+
     /// `getSize()`.
     pub fn get_size(&self) -> i64 {
         match self {

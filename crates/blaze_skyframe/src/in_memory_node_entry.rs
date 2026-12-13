@@ -39,6 +39,24 @@ macro_rules! dispatch {
 }
 
 impl InMemoryNodeEntry {
+    /// See `DirtyBuildingState::forget_signal_of_taken_back_dep` (Blaze-only).
+    pub(crate) fn forget_signal_of_taken_back_dep(&mut self) {
+        dispatch!(self, e => e.forget_signal_of_taken_back_dep())
+    }
+
+    /// See [`IncrementalInMemoryNodeEntry::take_back_check`] (Blaze-only). An entry without
+    /// edges has no dirty reverse deps, so no `CHECK` to take back.
+    pub(crate) fn take_back_check(&mut self, reverse_dep: &SkyKey) {
+        match self {
+            InMemoryNodeEntry::Incremental(e) => e.take_back_check(reverse_dep),
+            InMemoryNodeEntry::NonIncremental(_) => blaze_util::check_state!(
+                false,
+                "No CHECK to take back on an entry without edges: {:?}",
+                reverse_dep
+            ),
+        }
+    }
+
     /// The entry the in-memory graph creates for `key`: an `IncrementalInMemoryNodeEntry` when
     /// the graph keeps edges, a `NonIncrementalInMemoryNodeEntry` otherwise.
     // Java: com/google/devtools/build/skyframe/InMemoryGraphImpl.java:195 InMemoryGraphImpl.newNodeEntry

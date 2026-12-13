@@ -283,7 +283,11 @@ fn get_action_lookup_value_actions(
             };
             Ok(Some(value.actions.clone()))
         }
-        // Invariant: the six classes above are every `ActionLookupKey` at the pin.
+        // PORT: an invariant (ruling 2026-12-04): the ActionLookupKey classes at the pin are
+        // ConfiguredTargetKey (ConfiguredTargetKey.java:60), AspectKey and TopLevelAspectsKey
+        // (AspectKeyCreator.java:70 AspectBaseKey), BuildInfoKey (WorkspaceStatusValue.java:55),
+        // ActionTemplateExpansionKey (ActionTemplateExpansionValue.java:64) and CoverageReportKey
+        // (CoverageReportValue.java:37), all matched above.
         other => panic!(
             "ClassCastException: the value of {lookup_key} ({other}) is not an ActionLookupValue"
         ),

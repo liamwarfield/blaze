@@ -62,6 +62,11 @@ impl VisitSpanMut for u32 {
     fn visit_spans(&mut self, _visitor: &mut impl FnMut(&mut FrameSpan)) {}
 }
 
+// BLAZE PATCH 0074: a handler's location (not a frame span: inlining does not move it).
+impl VisitSpanMut for crate::eval::runtime::frozen_file_span::FrozenFileSpan { // BLAZE PATCH 0074
+    fn visit_spans(&mut self, _visitor: &mut impl FnMut(&mut FrameSpan)) {} // BLAZE PATCH 0074
+} // BLAZE PATCH 0074
+
 impl VisitSpanMut for ModuleSlotId {
     fn visit_spans(&mut self, _visitor: &mut impl FnMut(&mut FrameSpan)) {}
 }

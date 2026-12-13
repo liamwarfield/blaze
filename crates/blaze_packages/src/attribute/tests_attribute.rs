@@ -504,3 +504,26 @@ fn test_builder_get_value_source() {
         AttributeValueSource::Direct
     );
 }
+
+/// `Attribute.Builder.value(NativeComputedDefaultApi)`: the native computed default is the
+/// default, with the value source `NATIVE_COMPUTED_DEFAULT` (Attribute.java:642), whose
+/// attribute names are private with `$` (AttributeValueSource.java).
+#[test]
+fn builder_value_native_computed_default() {
+    let default = Arc::new(ComputedDefault::new_native(
+        Vec::new(),
+        "com.google.devtools.build.lib.rules.cpp.CcStarlarkInternal$StlComputedDefault",
+        Arc::new(|_: &dyn crate::attribute::AttributeMap| None),
+    ));
+    let mut builder = attr("$stl", Type::Label);
+    builder.value_native_computed_default(default.clone());
+    assert_eq!(
+        builder.get_value_source(),
+        AttributeValueSource::NativeComputedDefault
+    );
+    let attribute = builder.build();
+    match attribute.get_default_value_unchecked() {
+        Some(AttrValue::ComputedDefault(d)) => assert!(Arc::ptr_eq(d, &default)),
+        other => panic!("{other:?}"),
+    }
+}

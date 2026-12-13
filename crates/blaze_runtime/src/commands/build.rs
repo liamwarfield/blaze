@@ -661,7 +661,7 @@ fn run_build_with_bep(
         Ok(e) => e,
         Err(result) => return result,
     };
-    let _after_command = AfterCommand(&skyframe_executor);
+    let _after_command = AfterCommand::new(env, &skyframe_executor);
     // PORT: Java's dispatcher computed the main repository mapping on the server's executor
     // (BlazeCommandDispatcher.execExclusively) and reported any error; this command's executor
     // computes it again. `test` also asks for it in TestCommand.doTest, whose error handling
@@ -941,35 +941,7 @@ fn run_build_with_bep(
     )
     .with_execution_phase(&execution_phase);
     // BuildTool.dumpSkyframeStateAfterBuild (--experimental_aquery_dump_after_build_format).
-    let aquery_dump_after_build =
-        blaze_cquery::buildtool::aquery_processor::DumpSkyframeStateAfterBuild {
-            reporter: reporter.clone(),
-            output_base: env.get_output_base().clone(),
-            streaming_log_file_uploads: options_or_default::<
-                blaze_optdefs::misc::build_event_protocol_options::BuildEventProtocolOptions,
-            >(options)
-            .streaming_log_file_uploads,
-            // runtime.getBuildEventArtifactUploaderFactoryMap()
-            //     .select(besOptions.buildEventUploadStrategy).create(env)
-            //     .startUpload(LocalFileType.PERFORMANCE_LOG, /* inputSupplier= */ null)
-            // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:790 BuildTool.dumpSkyframeStateAfterBuild
-            start_streaming_upload: {
-                let factory = build_remote::command_build_event_artifact_uploader_factory(
-                    remote,
-                    options_or_default::<
-                        blaze_optdefs::misc::build_event_protocol_options::BuildEventProtocolOptions,
-                    >(options)
-                    .build_event_upload_strategy
-                    .as_deref(),
-                );
-                Box::new(move || {
-                    factory.create().start_upload(
-                        blaze_bep::buildeventstream::build_event::LocalFileType::PerformanceLog,
-                        None,
-                    )
-                })
-            },
-        };
+    let aquery_dump_after_build = aquery_dump_after_build(env, options, remote, reporter.clone());
     let build_tool = build_tool.with_aquery_dump_after_build(&aquery_dump_after_build);
     // BuildTool.processRequest(request, validator, ...): RunCommand's TargetValidator.
     let build_tool = match &run {
@@ -1274,19 +1246,8 @@ fn run_build_with_bep(
             remote,
         })
     });
-    // BlazeRuntime.afterCommand: SkyframeExecutor.notifyCommandComplete posts the evaluator's
-    // SkyframeGraphStatsEvent (resetting its statistics) for every command, before the
-    // buildtool.CommandPrecompleteEvent whose MetricsCollector subscriber builds the
-    // BuildMetricsEvent.
-    // PORT: taken here, where the command's executor ends (the build's last evaluation is done);
-    // the precomplete follows in `run_build`.
-    // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:759 BlazeRuntime.afterCommand
-    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1196 SkyframeExecutor.notifyCommandComplete
-    let graph_stats = skyframe_executor.get_evaluator().post_logging_stats();
-    if let Some(metrics) = metrics {
-        metrics.skyframe_graph_stats(&graph_stats);
-        metrics.record_skyframe_stats(skyframe_executor.get_evaluator());
-    }
+    // BlazeRuntime.afterCommand's SkyframeExecutor.notifyCommandComplete: the `_after_command`
+    // guard, when this function returns (before `run_build`'s CommandPrecompleteEvent).
     // SandboxModule.afterCommand.
     if let Some(execution) = skyframe_executor.get_execution() {
         execution.after_command();
@@ -2663,7 +2624,11 @@ impl ExecutionPhase for RuntimeExecutionPhase {
             &self.relative_working_directory,
             &main_repo_mapping,
             &request.targets,
-        );
+        )
+        .map_err(|e| BuildToolError::ViewCreationFailed {
+            message: e.get_message().to_owned(),
+            failure_detail: e.get_failure_detail().clone(),
+        })?;
         let output_groups =
             top_level_output_groups(&self.build_request_options, request.should_run_tests());
         // RemoteModule.afterAnalysis: the outputs of the top-level targets are downloaded under
@@ -4402,4 +4367,46 @@ fn execution_tool_error(message: &str) -> BuildToolError {
         blaze_query_engine::DetailedExitCode::get_exit_code_for(&failure_detail),
         failure_detail,
     ))
+}
+
+/// `BuildTool.dumpSkyframeStateAfterBuild`'s collaborators (`--experimental_aquery_dump_after_build_format`):
+/// the reporter, the output base, `besOptions.streamingLogFileUploads` and the upload that
+/// `runtime.getBuildEventArtifactUploaderFactoryMap().select(strategy).create(env)` starts. Used
+/// by build, cquery and aquery (Java runs it in `buildTargetsWithoutMergedAnalysisExecution`
+/// for all three, outside `needsExecutionPhase`).
+// Java: com/google/devtools/build/lib/buildtool/BuildTool.java:568 BuildTool.buildTargetsWithoutMergedAnalysisExecution
+pub(crate) fn aquery_dump_after_build(
+    env: &CommandEnvironment,
+    options: &OptionsParsingResult,
+    remote: Option<&Arc<build_remote::RemoteSupport>>,
+    reporter: Arc<dyn ExtendedEventHandler>,
+) -> blaze_cquery::buildtool::aquery_processor::DumpSkyframeStateAfterBuild {
+    blaze_cquery::buildtool::aquery_processor::DumpSkyframeStateAfterBuild {
+        reporter: reporter.clone(),
+        output_base: env.get_output_base().clone(),
+        streaming_log_file_uploads: options_or_default::<
+            blaze_optdefs::misc::build_event_protocol_options::BuildEventProtocolOptions,
+        >(options)
+        .streaming_log_file_uploads,
+        // runtime.getBuildEventArtifactUploaderFactoryMap()
+        //     .select(besOptions.buildEventUploadStrategy).create(env)
+        //     .startUpload(LocalFileType.PERFORMANCE_LOG, /* inputSupplier= */ null)
+        // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:790 BuildTool.dumpSkyframeStateAfterBuild
+        start_streaming_upload: {
+            let factory = build_remote::command_build_event_artifact_uploader_factory(
+                remote,
+                options_or_default::<
+                    blaze_optdefs::misc::build_event_protocol_options::BuildEventProtocolOptions,
+                >(options)
+                .build_event_upload_strategy
+                .as_deref(),
+            );
+            Box::new(move || {
+                factory.create().start_upload(
+                    blaze_bep::buildeventstream::build_event::LocalFileType::PerformanceLog,
+                    None,
+                )
+            })
+        },
+    }
 }

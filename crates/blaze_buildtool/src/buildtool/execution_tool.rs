@@ -1262,8 +1262,13 @@ impl PreparedExecution {
 fn create_action_log_directory(config: &ExecutionToolConfig) -> Result<Path, AbruptExitException> {
     use blaze_protos::failure_details::execution::Code;
     let directory = config.action_temps_directory.clone();
+    // Java: com/google/devtools/build/lib/buildtool/ExecutionTool.java:671 ExecutionTool.createActionLogDirectory
     if directory.exists()
-        && let Err(e) = directory.delete_tree()
+        && let Err(e) = {
+            let _c =
+                blaze_util::profiler::Profiler::instance().profile_info("directory.deleteTree");
+            directory.delete_tree()
+        }
     {
         log_delete_tree_failure(&directory, "action output directory", &e);
         return Err(execution_exit_exception(

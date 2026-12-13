@@ -73,6 +73,11 @@ pub struct PostAnalysisCommandEnvironment<'a> {
     /// command crate (blaze_runtime) owns the applier.
     // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:257 BuildTool.buildTargets
     pub configure_request: &'a dyn Fn(&mut blaze_sky_top::build_tool::BuildRequest),
+    /// `dumpSkyframeStateAfterBuild` (`--experimental_aquery_dump_after_build_format`): Java's
+    /// `BuildTool` runs it for cquery and aquery too, outside `needsExecutionPhase`. The command
+    /// crate builds it (its upload comes from the runtime's uploader factories).
+    // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:568 BuildTool.buildTargetsWithoutMergedAnalysisExecution
+    pub aquery_dump_after_build: &'a dyn blaze_sky_top::build_tool::AqueryDumpAfterBuild,
 }
 
 /// Java's `BuildTool.buildTargetsWithoutMergedAnalysisExecution` constructs the
@@ -125,6 +130,7 @@ pub(crate) fn process_request(
         Some(hooks) => build_tool.with_build_event_hooks(hooks),
         None => build_tool,
     };
+    let build_tool = build_tool.with_aquery_dump_after_build(env.aquery_dump_after_build);
     let detailed_exit_code = build_tool.process_request(request);
     (env.stop_request)(&detailed_exit_code);
     detailed_exit_code

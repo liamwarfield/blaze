@@ -261,6 +261,26 @@ fn intern_package_args(args: PackageArgs) -> Arc<PackageArgs> {
     arc
 }
 
+/// Mutually exclusive load graph representation on [`PackageDeclarations`].
+#[derive(Debug, Clone)]
+enum PackageLoads {
+    Unset,
+    /// Interned direct loads paired with their precomputed unique transitive `.bzl` file count
+    /// so `count_transitively_loaded_starlark_files()` is `O(1)`.
+    Direct(Arc<[Arc<crate::bzl_context::BazelModuleContext>]>, usize),
+    Transitive(Arc<[Label]>),
+}
+
+fn count_transitive_direct_loads(
+    direct_loads: &[Arc<crate::bzl_context::BazelModuleContext>],
+) -> usize {
+    let mut seen: blaze_util::FastHashSet<Label> = blaze_util::FastHashSet::default();
+    crate::bzl_context::BazelModuleContext::visit_load_graph_recursively(direct_loads, &mut |m| {
+        seen.insert(m.label().clone())
+    });
+    seen.len()
+}
+
 fn intern_transitive_loads(loads: Vec<Label>) -> Arc<[Label]> {
     if loads.is_empty() {
         static EMPTY: std::sync::LazyLock<Arc<[Label]>> =
@@ -341,14 +361,85 @@ fn intern_module_heaps_umbrella(
     Some(umbrella_ref)
 }
 
+fn intern_direct_loads(
+    loads: Vec<Arc<crate::bzl_context::BazelModuleContext>>,
+) -> (Arc<[Arc<crate::bzl_context::BazelModuleContext>]>, usize) {
+    if loads.is_empty() {
+        static EMPTY: std::sync::LazyLock<Arc<[Arc<crate::bzl_context::BazelModuleContext>]>> =
+            std::sync::LazyLock::new(|| Arc::from(Vec::new()));
+        return (Arc::clone(&EMPTY), 0);
+    }
+    thread_local! {
+        static TL_LOADS: std::cell::RefCell<
+            [Option<(Arc<[Arc<crate::bzl_context::BazelModuleContext>]>, usize)>; 8],
+        > = const { std::cell::RefCell::new([const { None }; 8]) };
+    }
+    if let Some(hit) = TL_LOADS.with(|cell| {
+        let ring = cell.borrow();
+        for (existing, count) in ring.iter().flatten() {
+            if existing.len() == loads.len()
+                && existing
+                    .iter()
+                    .zip(loads.iter())
+                    .all(|(a, b)| Arc::ptr_eq(a, b))
+            {
+                return Some((Arc::clone(existing), *count));
+            }
+        }
+        None
+    }) {
+        return hit;
+    }
+    static INTERNED: std::sync::LazyLock<
+        RwLock<Vec<(Arc<[Arc<crate::bzl_context::BazelModuleContext>]>, usize)>>,
+    > = std::sync::LazyLock::new(|| RwLock::new(Vec::new()));
+    const MAX_INTERNED: usize = 512;
+    let entry = {
+        let guard = INTERNED.read();
+        guard
+            .iter()
+            .find(|(existing, _)| {
+                existing.len() == loads.len()
+                    && existing
+                        .iter()
+                        .zip(loads.iter())
+                        .all(|(a, b)| Arc::ptr_eq(a, b))
+            })
+            .map(|(e, c)| (Arc::clone(e), *c))
+    }
+    .unwrap_or_else(|| {
+        let count = count_transitive_direct_loads(&loads);
+        let arc: Arc<[Arc<crate::bzl_context::BazelModuleContext>]> = Arc::from(loads);
+        let mut guard = INTERNED.write();
+        if let Some((existing, existing_count)) = guard.iter().find(|(existing, _)| {
+            existing.len() == arc.len()
+                && existing
+                    .iter()
+                    .zip(arc.iter())
+                    .all(|(a, b)| Arc::ptr_eq(a, b))
+        }) {
+            return (Arc::clone(existing), *existing_count);
+        }
+        if guard.len() < MAX_INTERNED {
+            guard.push((Arc::clone(&arc), count));
+        }
+        (arc, count)
+    });
+    TL_LOADS.with(|cell| {
+        let mut ring = cell.borrow_mut();
+        ring.rotate_right(1);
+        ring[0] = Some((Arc::clone(&entry.0), entry.1));
+    });
+    entry
+}
+
 #[derive(Debug, Clone)]
 struct DeclarationsInner {
     package_args: Arc<PackageArgs>,
     make_env: Option<Box<IndexMap<String, String>>>,
-    // PORT: Java keeps either the direct loads (Starlark Modules) or the transitive loads; the
-    // loading code computes the transitive load labels and sets them here
-    // (`setTransitiveLoads`).
-    transitive_loads: Option<Arc<[Label]>>,
+    // These two variants are mutually exclusive. Which one is set depends on
+    // PackageSettings#precomputeTransitiveLoads. See Package.Builder#setLoads.
+    loads: PackageLoads,
     /// PORT: Java `Packageoid.failureDetail`, reachable from targets (see `contains_errors`).
     failure_detail: Option<Box<DetailedExitCode>>,
     /// PORT: Blaze-only (decision D7, amended 2026-11-26). The frozen heaps of the `.bzl` modules
@@ -359,6 +450,18 @@ struct DeclarationsInner {
     /// ([`PackageDeclarations::get_module_heaps`]). Each module's heap references the heaps of its
     /// own loads, so the direct loads suffice. Java's collector keeps them through the objects.
     module_heaps: Option<starlark::values::FrozenHeapRef>,
+}
+
+impl DeclarationsInner {
+    // Java: com/google/devtools/build/lib/packages/Package.java:1630 Package.Declarations.getOrComputeTransitivelyLoadedStarlarkFilesInternal
+    fn get_or_compute_transitively_loaded_starlark_files_internal(&self) -> Option<Vec<Label>> {
+        match &self.loads {
+            PackageLoads::Transitive(transitive_loads) => Some(transitive_loads.to_vec()),
+            PackageLoads::Direct(direct_loads, _) => Some(compute_transitive_loads(direct_loads)),
+            // Declarations not fully initialized.
+            PackageLoads::Unset => None,
+        }
+    }
 }
 
 impl PartialEq for DeclarationsInner {
@@ -372,9 +475,25 @@ impl PartialEq for DeclarationsInner {
                 (Some(a), None) => a.is_empty(),
                 (None, Some(b)) => b.is_empty(),
             }
-            && self.transitive_loads == other.transitive_loads
+            // Serializers use getOrComputeTransitivelyLoadedStarlarkFiles() and don't distinguish
+            // between directLoads and transitiveLoads.
+            && self.get_or_compute_transitively_loaded_starlark_files_internal()
+                == other.get_or_compute_transitively_loaded_starlark_files_internal()
     }
 }
+
+/// The labels of every module reachable through `direct_loads`, each once, in visit order.
+// Java: com/google/devtools/build/lib/packages/Package.java:747 Package.AbstractBuilder.computeTransitiveLoads
+pub fn compute_transitive_loads(
+    direct_loads: &[Arc<crate::bzl_context::BazelModuleContext>],
+) -> Vec<Label> {
+    let mut loads: indexmap::IndexSet<Label> = indexmap::IndexSet::new();
+    crate::bzl_context::BazelModuleContext::visit_load_graph_recursively(direct_loads, &mut |m| {
+        loads.insert(m.label().clone())
+    });
+    loads.into_iter().collect()
+}
+
 /// Package-level declarations made during BUILD evaluation: `package()` args, make variables
 /// and loads (Java `Package.Declarations`; mutable through its `Builder` subclass until built).
 /// Shared by the package and its targets.
@@ -398,7 +517,7 @@ impl PackageDeclarations {
             inner: RwLock::new(DeclarationsInner {
                 package_args: default_package_args_arc(),
                 make_env: None,
-                transitive_loads: None,
+                loads: PackageLoads::Unset,
                 failure_detail: None,
                 module_heaps: None,
             }),
@@ -464,24 +583,23 @@ impl PackageDeclarations {
             .unwrap_or_default()
     }
 
-    // Java: com/google/devtools/build/lib/packages/Package.java:1616 Package.Declarations.getOrComputeTransitivelyLoadedStarlarkFiles
+    // Java: com/google/devtools/build/lib/packages/Package.java:1625 Package.Declarations.getOrComputeTransitivelyLoadedStarlarkFiles
     pub fn get_or_compute_transitively_loaded_starlark_files(&self) -> Vec<Label> {
         self.inner
             .read()
-            .transitive_loads
-            .as_ref()
+            .get_or_compute_transitively_loaded_starlark_files_internal()
             .expect("NullPointerException: Declarations not fully initialized")
-            .to_vec()
     }
 
-    // Java: com/google/devtools/build/lib/packages/Package.java:1633 Package.Declarations.countTransitivelyLoadedStarlarkFiles
+    // Java: com/google/devtools/build/lib/packages/Package.java:1650 Package.Declarations.countTransitivelyLoadedStarlarkFiles
     pub fn count_transitively_loaded_starlark_files(&self) -> usize {
-        self.inner
-            .read()
-            .transitive_loads
-            .as_ref()
-            .expect("NullPointerException: Declarations not fully initialized")
-            .len()
+        match &self.inner.read().loads {
+            PackageLoads::Transitive(transitive_loads) => transitive_loads.len(),
+            PackageLoads::Direct(_, count) => *count,
+            PackageLoads::Unset => {
+                panic!("NullPointerException: Declarations not fully initialized")
+            }
+        }
     }
 
     /// Java `this instanceof Declarations.Builder`.
@@ -537,15 +655,54 @@ impl PackageDeclarations {
         self
     }
 
-    // Java: com/google/devtools/build/lib/packages/Package.java:1741 Package.Declarations.Builder.setTransitiveLoads
+    // Java: com/google/devtools/build/lib/packages/Package.java:1734 Package.Declarations.Builder.setDirectLoads
+    pub fn set_direct_loads(
+        &self,
+        direct_loads: Vec<Arc<crate::bzl_context::BazelModuleContext>>,
+    ) -> &Self {
+        self.check_mutable();
+        let (interned, count) = intern_direct_loads(direct_loads);
+        self.inner.write().loads = PackageLoads::Direct(interned, count);
+        self
+    }
+
+    /// Sets the transitive loads, after [`PackageDeclarations::check_loads_not_set`] (Java's
+    /// callers always check first).
+    // Java: com/google/devtools/build/lib/packages/Package.java:1740 Package.Declarations.Builder.setTransitiveLoads
     pub fn set_transitive_loads(&self, transitive_loads: Vec<Label>) -> &Self {
         self.check_mutable();
-        let mut inner = self.inner.write();
-        // Java: com/google/devtools/build/lib/packages/Package.java:1747 Package.Declarations.Builder.checkLoadsNotSet
-        if let Some(t) = &inner.transitive_loads {
-            panic!("IllegalStateException: Transitive loads already set: {t:?}");
+        self.check_loads_not_set();
+        self.inner.write().loads =
+            PackageLoads::Transitive(intern_transitive_loads(transitive_loads));
+        self
+    }
+
+    // Java: com/google/devtools/build/lib/packages/Package.java:1746 Package.Declarations.Builder.checkLoadsNotSet
+    pub fn check_loads_not_set(&self) -> &Self {
+        let inner = self.inner.read();
+        match &inner.loads {
+            PackageLoads::Direct(d, _) => {
+                // ImmutableList<Module>.toString: each Module's toString, `<module %s>` of its client
+                // data. PORT: the client data (the BazelModuleContext AutoValue's toString) is shown
+                // by its label only (an invariant failure's text).
+                let modules: Vec<String> = d
+                    .iter()
+                    .map(|m| format!("<module {}>", m.label()))
+                    .collect();
+                panic!(
+                    "IllegalStateException: Direct loads already set: [{}]",
+                    modules.join(", ")
+                );
+            }
+            PackageLoads::Transitive(t) => {
+                let labels: Vec<String> = t.iter().map(|l| l.to_string()).collect();
+                panic!(
+                    "IllegalStateException: Transitive loads already set: [{}]",
+                    labels.join(", ")
+                );
+            }
+            PackageLoads::Unset => {}
         }
-        inner.transitive_loads = Some(intern_transitive_loads(transitive_loads));
         drop(inner);
         self
     }
@@ -557,25 +714,49 @@ impl PackageDeclarations {
     }
 
     /// Visits the labels of the .bzl files transitively loaded by the package (Java
-    /// `visitLoadGraph`). The loads are always precomputed here, so each file is passed to
-    /// `visitor` once regardless of its return value.
-    // PORT: Java's LoadGraphVisitor returns whether to recurse; it is ignored for precomputed
-    // transitive loads, the only form stored here.
+    /// `visitLoadGraph`). With precomputed transitive loads each file is passed to `visitor`
+    /// once regardless of its return value; otherwise the load graph of the direct loads is
+    /// walked, recursing into a file's loads when `visitor` returns true.
     // Java: com/google/devtools/build/lib/packages/Package.java:1665 Package.Declarations.visitLoadGraph
     pub fn visit_load_graph<E>(
         &self,
         visitor: &mut dyn FnMut(&Label) -> Result<bool, E>,
     ) -> Result<(), E> {
-        let transitive_loads = self
-            .inner
-            .read()
-            .transitive_loads
-            .clone()
-            .expect("NullPointerException: Declarations not fully initialized");
-        for load in transitive_loads.iter() {
-            visitor(load)?;
+        let loads = self.inner.read().loads.clone();
+        match loads {
+            PackageLoads::Transitive(transitive_loads) => {
+                for load in transitive_loads.iter() {
+                    visitor(load)?;
+                }
+                Ok(())
+            }
+            PackageLoads::Direct(direct_loads, _) => {
+                // The visitor's exception ends the visit (Java throws through the recursion).
+                let mut error = None;
+                crate::bzl_context::BazelModuleContext::visit_load_graph_recursively(
+                    &direct_loads,
+                    &mut |m| {
+                        if error.is_some() {
+                            return false;
+                        }
+                        match visitor(m.label()) {
+                            Ok(recurse) => recurse,
+                            Err(e) => {
+                                error = Some(e);
+                                false
+                            }
+                        }
+                    },
+                );
+                match error {
+                    Some(e) => Err(e),
+                    None => Ok(()),
+                }
+            }
+            PackageLoads::Unset => {
+                panic!("NullPointerException: Declarations not fully initialized")
+            }
         }
-        Ok(())
     }
 
     /// Java `Packageoid.containsErrors()` (see the field).
@@ -596,9 +777,9 @@ impl PackageDeclarations {
         self.inner.write().failure_detail = failure_detail.map(Box::new);
     }
 
-    /// True if the transitive loads have been set (Java `transitiveLoads != null`).
+    /// True if the loads have been set (Java `directLoads != null || transitiveLoads != null`).
     pub(crate) fn loads_set(&self) -> bool {
-        self.inner.read().transitive_loads.is_some()
+        !matches!(self.inner.read().loads, PackageLoads::Unset)
     }
 }
 
@@ -1398,18 +1579,27 @@ impl TargetDefinitionContext {
         ))
     }
 
-    /// Records the transitive .bzl loads and their digest.
-    // PORT: Java's `setLoads(Iterable<Module>)` walks the modules' BazelModuleContexts; the
-    // loading code passes the transitive load labels (in Java's `visitLoadGraphRecursively`
-    // order) and the digest Java computes (a Fingerprint over the direct loads'
-    // `bzlTransitiveDigest`s) instead. Transitive loads are always "precomputed".
-    // Java: com/google/devtools/build/lib/packages/Package.java:720 Package.AbstractBuilder.setLoads
+    /// Records the loaded modules: their contexts as the direct loads, or (with
+    /// `PackageSettings.precomputeTransitiveLoads`) the labels of everything they load
+    /// transitively; and the transitive digest, a fingerprint over the direct loads' own
+    /// transitive digests.
+    // Java: com/google/devtools/build/lib/packages/Package.java:714 Package.AbstractBuilder.setLoads
     // Java: com/google/devtools/build/lib/packages/Package.java:1166 Package.Builder.setLoads
-    pub fn set_loads(&mut self, transitive_loads: Vec<Label>, transitive_bzl_digest: Vec<u8>) {
-        self.declarations
-            .check_mutable()
-            .set_transitive_loads(transitive_loads);
-        self.transitive_bzl_digest = transitive_bzl_digest;
+    pub fn set_loads_from_modules(
+        &mut self,
+        direct_loads: Vec<Arc<crate::bzl_context::BazelModuleContext>>,
+    ) {
+        let declarations_builder = self.declarations.check_mutable().check_loads_not_set();
+        let mut fp = blaze_util::Fingerprint::new();
+        for module in &direct_loads {
+            fp.add_bytes(&module.bzl_transitive_digest);
+        }
+        if self.precompute_transitive_loads {
+            declarations_builder.set_transitive_loads(compute_transitive_loads(&direct_loads));
+        } else {
+            declarations_builder.set_direct_loads(direct_loads);
+        }
+        self.transitive_bzl_digest = fp.digest_and_reset();
     }
 
     // Java: com/google/devtools/build/lib/packages/Package.java:736 Package.AbstractBuilder.getTransitiveBzlDigest

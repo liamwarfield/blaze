@@ -213,7 +213,8 @@ impl ModuleFileHarness {
             /* print_is_noop= */ false,
             &Arc::new(self.semantics.clone()),
             &self.events,
-        )?;
+        )
+        .map_err(exec_error)?;
         let module = match context.build_module(None) {
             Ok(module) => module,
             Err(e) => {
@@ -251,7 +252,8 @@ impl ModuleFileHarness {
             /* print_is_noop= */ true,
             &Arc::new(self.semantics.clone()),
             &self.events,
-        )?;
+        )
+        .map_err(exec_error)?;
         match context.build_module(None) {
             Ok(module) => Ok(module),
             Err(e) => {
@@ -279,5 +281,17 @@ impl ModuleFileHarness {
                 .collect::<Vec<_>>()
                 .join("\n")
         );
+    }
+}
+
+/// `exec_module_file`'s errors as the tests expect them: an interrupt cannot happen here.
+fn exec_error(
+    e: blaze_bzlmod::module_file::ExecModuleFileError,
+) -> blaze_bzlmod_model::ExternalDepsException {
+    match e {
+        blaze_bzlmod::module_file::ExecModuleFileError::ExternalDeps(e) => e,
+        blaze_bzlmod::module_file::ExecModuleFileError::Interrupted => {
+            panic!("module file evaluation interrupted")
+        }
     }
 }

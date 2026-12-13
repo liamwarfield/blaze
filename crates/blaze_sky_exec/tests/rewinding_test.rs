@@ -2813,7 +2813,7 @@ fn inputs_from_same_generating_action_split_among_nested_set_children() {
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:293 RewindingTest.generatedHeaderRewound_lostInInputDiscovery
 #[test]
-#[ignore = "skipped on Bazel in Java (skipIfBazel: BuildIntegrationTestCase supports no include scanning or header modules on Bazel)"]
+#[ignore = "not applicable (root, 2026-12-04, java-ignored): skipped on Bazel in Java (skipIfBazel: BuildIntegrationTestCase supports no include scanning or header modules on Bazel)"]
 fn generated_header_rewound_lost_in_input_discovery() {}
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:299 RewindingTest.generatedHeaderRewound_lostInActionExecution
@@ -2823,7 +2823,7 @@ fn generated_header_rewound_lost_in_action_execution() {}
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:305 RewindingTest.generatedTransitiveHeaderRewound_lostInInputDiscovery
 #[test]
-#[ignore = "skipped on Bazel in Java (skipIfBazel: BuildIntegrationTestCase supports no include scanning or header modules on Bazel)"]
+#[ignore = "not applicable (root, 2026-12-04, java-ignored): skipped on Bazel in Java (skipIfBazel: BuildIntegrationTestCase supports no include scanning or header modules on Bazel)"]
 fn generated_transitive_header_rewound_lost_in_input_discovery() {}
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:311 RewindingTest.generatedTransitiveHeaderRewound_lostInActionExecution
@@ -2967,7 +2967,7 @@ fn flaky_action_fails_after_rewind_race_with_indirect_consumer_undone_during_inp
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:328 RewindingTest.discoveredCppModuleLost
 #[test]
-#[ignore = "skipped on Bazel in Java (skipIfBazel: BuildIntegrationTestCase supports no include scanning or header modules on Bazel)"]
+#[ignore = "not applicable (root, 2026-12-04, java-ignored): skipped on Bazel in Java (skipIfBazel: BuildIntegrationTestCase supports no include scanning or header modules on Bazel)"]
 fn discovered_cpp_module_lost() {}
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:334 RewindingTest.multipleLostInputsWithSameDigest_rewoundTogether
@@ -3176,6 +3176,10 @@ fn assert_outputs_reported(
         fn accept(&mut self, artifact: &Artifact, _metadata: &FileArtifactValue) {
             self.0.push(artifact.get_exec_path_string().to_owned());
         }
+        // Java adds `link.target().getExecPath()`. Google-internal: filesets; only the
+        // unreleased fileset rule creates filesets (RuleClass.java:1517 has no caller at the
+        // pin), so no build of this test reaches it.
+        // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTestsHelper.java:3605 RewindingTestsHelper.assertOutputsReported
         fn accept_fileset_mapping(&mut self, fileset: &Artifact) {
             panic!("no fileset in Bazel: {fileset}");
         }

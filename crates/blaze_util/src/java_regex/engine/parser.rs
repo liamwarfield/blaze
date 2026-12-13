@@ -29,7 +29,12 @@ pub(crate) struct Compiled {
     pub(crate) local_count: usize,
     pub(crate) local_tcn_count: usize,
     pub(crate) named_groups: HashMap<String, usize>,
+    /// The field `flags`: the flags given (with `UNICODE_CASE` added for
+    /// `UNICODE_CHARACTER_CLASS`).
     pub(crate) flags: i32,
+    /// `flags0` after compiling, which `flags()` returns: `flags` with the inline flags of the
+    /// top level applied.
+    pub(crate) flags0: i32,
 }
 
 /// The compiler state (`Pattern`'s transient fields).
@@ -100,6 +105,7 @@ pub(crate) fn compile(pattern: &[u16], f: i32) -> R<Compiled> {
         local_tcn_count: parser.local_tcn_count,
         named_groups: parser.named_groups,
         flags,
+        flags0: parser.flags0,
     })
 }
 

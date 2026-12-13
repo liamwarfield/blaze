@@ -26,27 +26,9 @@ mod parallel_evaluator_test {
         unimplemented!("not ported: ParallelEvaluatorTest.dependsOnKeyAndFuture")
     }
 
-    // Java: src/test/java/com/google/devtools/build/skyframe/ParallelEvaluatorTest.java:2406 ParallelEvaluatorTest.declareDependenciesAndCheckIfValuesMissing
-    #[test]
-    #[ignore = "GraphTraversingHelper is not ported"]
-    fn declare_dependencies_and_check_if_values_missing() {
-        unimplemented!(
-            "not ported: ParallelEvaluatorTest.declareDependenciesAndCheckIfValuesMissing"
-        )
-    }
-
-    // Java: src/test/java/com/google/devtools/build/skyframe/ParallelEvaluatorTest.java:2447 ParallelEvaluatorTest.declareDependenciesAndCheckIfNotValuesMissing
-    #[test]
-    #[ignore = "GraphTraversingHelper is not ported"]
-    fn declare_dependencies_and_check_if_not_values_missing() {
-        unimplemented!(
-            "not ported: ParallelEvaluatorTest.declareDependenciesAndCheckIfNotValuesMissing"
-        )
-    }
-
     // Java: src/test/java/com/google/devtools/build/skyframe/ParallelEvaluatorTest.java:2488 ParallelEvaluatorTest.validateExceptionTypeInDifferentPosition
     #[test]
-    #[ignore = "SkyFunctionException.validateExceptionType checks the Java exception classes given to \
+    #[ignore = "not applicable (root, 2026-12-04, jvm): SkyFunctionException.validateExceptionType checks the Java exception classes given to \
                 getValueOrThrow (a supertype of RuntimeException is an IllegalStateException); \
                 get_value_or_throw takes one concrete Rust error type, there is no class to check"]
     fn validate_exception_type_in_different_position() {
@@ -55,7 +37,7 @@ mod parallel_evaluator_test {
 
     // Java: src/test/java/com/google/devtools/build/skyframe/ParallelEvaluatorTest.java:2527 ParallelEvaluatorTest.validateExceptionTypeWithDifferentException
     #[test]
-    #[ignore = "SkyFunctionException.validateExceptionType checks the Java exception classes given to \
+    #[ignore = "not applicable (root, 2026-12-04, jvm): SkyFunctionException.validateExceptionType checks the Java exception classes given to \
                 getValueOrThrow (Exception, NullPointerException, InterruptedException); \
                 get_value_or_throw takes one concrete Rust error type, there is no class to check"]
     fn validate_exception_type_with_different_exception() {
@@ -171,98 +153,12 @@ mod parallel_evaluator_test {
 mod memoizing_evaluator_test {
     // Java: src/test/java/com/google/devtools/build/skyframe/MemoizingEvaluatorTest.java:186 MemoizingEvaluatorTest.injectGraphTransformer_transformedGraphUsedForInMemoryGraph
     #[test]
-    #[ignore = "the graph is the concrete InMemoryGraphImpl; injectGraphTransformerForTesting is \
+    #[ignore = "not applicable (root, 2026-12-04, jvm): the graph is the concrete InMemoryGraphImpl; injectGraphTransformerForTesting is \
                 ported as a listener hook on it (graph_listener.rs), so getInMemoryGraph cannot \
                 return a substituted (mock) graph"]
     fn inject_graph_transformer_transformed_graph_used_for_in_memory_graph() {
         unimplemented!(
             "not ported: MemoizingEvaluatorTest.injectGraphTransformer_transformedGraphUsedForInMemoryGraph"
-        )
-    }
-
-    // Java: src/test/java/com/google/devtools/build/skyframe/MemoizingEvaluatorTest.java:2491 MemoizingEvaluatorTest.resetSelfOnly_singleDep_incrementalBuild
-    #[test]
-    #[ignore = "not ported yet: the engine ports Reset and rewinding (see rewinding_evaluator_test.rs); this case needs incremental builds, aborted evaluations or concurrent parents in that harness"]
-    fn reset_self_only_single_dep_incremental_build() {
-        unimplemented!(
-            "not ported: MemoizingEvaluatorTest.resetSelfOnly_singleDep_incrementalBuild"
-        )
-    }
-
-    // Java: src/test/java/com/google/devtools/build/skyframe/MemoizingEvaluatorTest.java:2547 MemoizingEvaluatorTest.resetSelfOnly_extraDepMissingAfterReset_initialBuild
-    #[test]
-    #[ignore = "not ported yet: the engine ports Reset and rewinding (see rewinding_evaluator_test.rs); this case needs incremental builds, aborted evaluations or concurrent parents in that harness"]
-    fn reset_self_only_extra_dep_missing_after_reset_initial_build() {
-        unimplemented!(
-            "not ported: MemoizingEvaluatorTest.resetSelfOnly_extraDepMissingAfterReset_initialBuild"
-        )
-    }
-
-    // Java: src/test/java/com/google/devtools/build/skyframe/MemoizingEvaluatorTest.java:2604 MemoizingEvaluatorTest.resetSelfOnly_extraDepMissingAfterReset_incrementalBuild
-    #[test]
-    #[ignore = "not ported yet: the engine ports Reset and rewinding (see rewinding_evaluator_test.rs); this case needs incremental builds, aborted evaluations or concurrent parents in that harness"]
-    fn reset_self_only_extra_dep_missing_after_reset_incremental_build() {
-        unimplemented!(
-            "not ported: MemoizingEvaluatorTest.resetSelfOnly_extraDepMissingAfterReset_incrementalBuild"
-        )
-    }
-
-    // Java: src/test/java/com/google/devtools/build/skyframe/MemoizingEvaluatorTest.java:2724 MemoizingEvaluatorTest.resetSelfOnly_evaluationAborted
-    #[test]
-    #[ignore = "not ported yet: the engine ports Reset and rewinding (see rewinding_evaluator_test.rs); this case needs incremental builds, aborted evaluations or concurrent parents in that harness"]
-    fn reset_self_only_evaluation_aborted() {
-        unimplemented!("not ported: MemoizingEvaluatorTest.resetSelfOnly_evaluationAborted")
-    }
-
-    // Java: src/test/java/com/google/devtools/build/skyframe/MemoizingEvaluatorTest.java:2816 MemoizingEvaluatorTest.twoParentsRewindSameDep_markedDirtyOnce
-    #[test]
-    #[ignore = "not ported yet: the engine ports Reset and rewinding (see rewinding_evaluator_test.rs); this case needs incremental builds, aborted evaluations or concurrent parents in that harness"]
-    fn two_parents_rewind_same_dep_marked_dirty_once() {
-        unimplemented!("not ported: MemoizingEvaluatorTest.twoParentsRewindSameDep_markedDirtyOnce")
-    }
-
-    // Java: src/test/java/com/google/devtools/build/skyframe/MemoizingEvaluatorTest.java:2879 MemoizingEvaluatorTest.twoParentsRewindSameDep_markedDirtyTwice
-    #[test]
-    #[ignore = "not ported yet: the engine ports Reset and rewinding (see rewinding_evaluator_test.rs); this case needs incremental builds, aborted evaluations or concurrent parents in that harness"]
-    fn two_parents_rewind_same_dep_marked_dirty_twice() {
-        unimplemented!(
-            "not ported: MemoizingEvaluatorTest.twoParentsRewindSameDep_markedDirtyTwice"
-        )
-    }
-
-    // Java: src/test/java/com/google/devtools/build/skyframe/MemoizingEvaluatorTest.java:2956 MemoizingEvaluatorTest.twoParentsRewindSameDep_depEvaluatesToErrorAfterRewind
-    #[test]
-    #[ignore = "not ported yet: the engine ports Reset and rewinding (see rewinding_evaluator_test.rs); this case needs incremental builds, aborted evaluations or concurrent parents in that harness"]
-    fn two_parents_rewind_same_dep_dep_evaluates_to_error_after_rewind() {
-        unimplemented!(
-            "not ported: MemoizingEvaluatorTest.twoParentsRewindSameDep_depEvaluatesToErrorAfterRewind"
-        )
-    }
-
-    // Java: src/test/java/com/google/devtools/build/skyframe/MemoizingEvaluatorTest.java:3041 MemoizingEvaluatorTest.depWithDoneParentEvaluatesToErrorAfterRewind_reverseTransitiveClosureDeleted
-    #[test]
-    #[ignore = "not ported yet: the engine ports Reset and rewinding (see rewinding_evaluator_test.rs); this case needs incremental builds, aborted evaluations or concurrent parents in that harness"]
-    fn dep_with_done_parent_evaluates_to_error_after_rewind_reverse_transitive_closure_deleted() {
-        unimplemented!(
-            "not ported: MemoizingEvaluatorTest.depWithDoneParentEvaluatesToErrorAfterRewind_reverseTransitiveClosureDeleted"
-        )
-    }
-
-    // Java: src/test/java/com/google/devtools/build/skyframe/MemoizingEvaluatorTest.java:3194 MemoizingEvaluatorTest.evaluationAbortedWithRewoundNodeOnInvalidationPath_dirty
-    #[test]
-    #[ignore = "not ported yet: the engine ports Reset and rewinding (see rewinding_evaluator_test.rs); this case needs incremental builds, aborted evaluations or concurrent parents in that harness"]
-    fn evaluation_aborted_with_rewound_node_on_invalidation_path_dirty() {
-        unimplemented!(
-            "not ported: MemoizingEvaluatorTest.evaluationAbortedWithRewoundNodeOnInvalidationPath_dirty"
-        )
-    }
-
-    // Java: src/test/java/com/google/devtools/build/skyframe/MemoizingEvaluatorTest.java:3262 MemoizingEvaluatorTest.evaluationAbortedWithRewoundNodeOnInvalidationPath_inflight
-    #[test]
-    #[ignore = "not ported yet: the engine ports Reset and rewinding (see rewinding_evaluator_test.rs); this case needs incremental builds, aborted evaluations or concurrent parents in that harness"]
-    fn evaluation_aborted_with_rewound_node_on_invalidation_path_inflight() {
-        unimplemented!(
-            "not ported: MemoizingEvaluatorTest.evaluationAbortedWithRewoundNodeOnInvalidationPath_inflight"
         )
     }
 

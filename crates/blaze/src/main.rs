@@ -128,7 +128,10 @@ fn main() {
     blaze_events::io::set_broken_pipe_listener(blaze_client::signal_handler::note_broken_pipe);
     blaze_runtime::runtime::set_single_shot_fast_exit(true);
     let code = blaze_client::main(argv, &BazelServer, &embedded::archive());
-    std::process::exit(code);
+    // Java's batch mode ends in `exit(batchMain(...))`: SIGKILL of every child process, then
+    // `System.exit`, which runs the shutdown hooks.
+    // Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:922 BlazeRuntime.main
+    BlazeRuntime::exit(code);
 }
 
 #[cfg(test)]

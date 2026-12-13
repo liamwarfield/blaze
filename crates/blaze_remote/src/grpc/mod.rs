@@ -36,6 +36,6 @@ pub mod channel;
 pub mod connection_pool;
 
 pub use channel::{
-    AttachHeadersInterceptor, CallCredentials, CallListener, CallOptions, ClientInterceptor,
-    Method, ReferenceCountedChannel, ResponseStream, methods,
+    AttachHeadersInterceptor, CallCredentials, CallListener, CallOptions, ClientCallCancellation,
+    ClientInterceptor, Method, ReferenceCountedChannel, ResponseStream, methods,
 };

@@ -202,11 +202,7 @@ impl StarlarkComputedDefault {
     // Java: com/google/devtools/build/lib/packages/Attribute.java:1550 Attribute.StarlarkComputedDefault.getDefault
     fn get_default(&self, dependencies: &[String], rule: &dyn AttributeMap) -> Option<AttrValue> {
         let key = create_dependency_assignment_tuple(dependencies, rule);
-        match self
-            .lookup_table
-            .iter()
-            .find(|(k, _)| k.as_ref() == key.as_slice())
-        {
+        match self.lookup_table.iter().find(|(k, _)| k.as_ref() == key.as_slice()) {
             Some((_, v)) => v.clone(),
             None => panic!(
                 "IllegalStateException: Error in rule '{}': precomputed value missing for \
@@ -228,6 +224,25 @@ impl StarlarkComputedDefault {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
 pub struct CannotPrecomputeDefaultsException(pub String);
+
+/// What `StarlarkComputedDefaultTemplate.computePossibleValues` throws: its
+/// `CannotPrecomputeDefaultsException`, or the `InterruptedException` of a cancelled callback,
+/// which passes through to the evaluation that creates the rule.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PrecomputeDefaultsError {
+    #[error("Evaluation cancelled")]
+    Interrupted,
+    #[error("{0}")]
+    CannotPrecompute(#[from] CannotPrecomputeDefaultsException),
+}
+
+/// The callback's failure: its `EvalException` message, or a cancelled evaluation (Java's
+/// `InterruptedException`).
+#[derive(Debug)]
+enum CallbackError {
+    Interrupted,
+    Eval(String),
+}
 
 /// A Starlark-defined computed default before precomputation: the attribute type, the
 /// callback and its parameter names (Java `Attribute.StarlarkComputedDefaultTemplate`).
@@ -285,8 +300,9 @@ impl StarlarkComputedDefaultTemplate {
         attr: &Attribute,
         rule: &dyn RuleOrMacroInstance,
         event_handler: &dyn EventHandler,
-    ) -> Result<ComputedDefault, CannotPrecomputeDefaultsException> {
+    ) -> Result<ComputedDefault, PrecomputeDefaultsError> {
         let mut caught_eval_exception_if_any: Option<String> = None;
+        let mut interrupted = false;
         let mut dependency_types: Vec<Type> = Vec::new();
         let result: Result<Vec<_>, String> = (|| {
             for dependency in self.dependencies.iter() {
@@ -322,8 +338,10 @@ impl StarlarkComputedDefaultTemplate {
                 },
                 // Java: com/google/devtools/build/lib/packages/Attribute.java:1180 Attribute.ComputationStrategy.compute
                 &mut |map| match self.compute_value(event_handler, map) {
-                    Ok(v) => Ok::<_, std::convert::Infallible>(v),
-                    Err(ex) => {
+                    Ok(v) => Ok(v),
+                    // InterruptedException: not caught, it ends the computation.
+                    Err(CallbackError::Interrupted) => Err(CallbackError::Interrupted),
+                    Err(CallbackError::Eval(ex)) => {
                         if caught_eval_exception_if_any.is_none() {
                             caught_eval_exception_if_any = Some(ex);
                         }
@@ -334,13 +352,19 @@ impl StarlarkComputedDefaultTemplate {
             let table = match table {
                 Ok(t) => t,
                 Err(ComputeError::Limit(m)) => return Err(m),
-                Err(ComputeError::Compute(e)) => match e {},
+                Err(ComputeError::Compute(_)) => {
+                    interrupted = true;
+                    return Err(String::new());
+                }
             };
             if let Some(e) = caught_eval_exception_if_any.take() {
                 return Err(e);
             }
             Ok(table)
         })();
+        if interrupted {
+            return Err(PrecomputeDefaultsError::Interrupted);
+        }
         match result {
             Ok(value_map) => Ok(ComputedDefault::new_starlark(
                 self.dependencies.clone(),
@@ -358,7 +382,7 @@ impl StarlarkComputedDefaultTemplate {
                 );
                 let error = msg + &message;
                 rule.report_error(&error, event_handler);
-                Err(CannotPrecomputeDefaultsException(error))
+                Err(CannotPrecomputeDefaultsException(error).into())
             }
         }
     }
@@ -368,7 +392,7 @@ impl StarlarkComputedDefaultTemplate {
         &self,
         event_handler: &dyn EventHandler,
         rule: &dyn AttributeMap,
-    ) -> Result<Option<AttrValue>, String> {
+    ) -> Result<Option<AttrValue>, CallbackError> {
         // Java: HashMap<String, Object> attrValues of the non-computed attributes.
         let mut attr_values: Vec<(String, AttrValue)> = Vec::new();
         for attr_name in rule.get_attribute_names() {
@@ -390,7 +414,7 @@ impl StarlarkComputedDefaultTemplate {
         &self,
         event_handler: &dyn EventHandler,
         attr_values: Vec<(String, AttrValue)>,
-    ) -> Result<Option<AttrValue>, String> {
+    ) -> Result<Option<AttrValue>, CallbackError> {
         let semantics = &self.semantics;
         // Java: com/google/devtools/build/lib/packages/StarlarkCallbackHelper.java:64 StarlarkCallbackHelper.call
         // Java: StarlarkCallbackHelper.buildArgumentList: one positional argument per parameter,
@@ -404,11 +428,11 @@ impl StarlarkComputedDefaultTemplate {
                 // Java: StarlarkInfoWithMessage.getErrorMessageForUnknownField, thrown as an
                 // IllegalArgumentException and wrapped in an EvalException by
                 // StarlarkCallbackHelper.call.
-                return Err(format!(
+                return Err(CallbackError::Eval(format!(
                     "No such regular (non computed) attribute '{}'.\nAvailable attributes: {}",
                     name,
                     sorted_names.join(", ")
-                ));
+                )));
             }
         }
         let events = Arc::new(CollectingEvents::default());
@@ -446,8 +470,11 @@ impl StarlarkComputedDefaultTemplate {
             event_handler.handle(&event);
         }
         match result {
-            Ok(r) => r,
-            Err(e) => Err(e.message),
+            Ok(r) => r.map_err(CallbackError::Eval),
+            Err(e) if e.kind == blaze_starlark::error::EvalErrorKind::Cancelled => {
+                Err(CallbackError::Interrupted)
+            }
+            Err(e) => Err(CallbackError::Eval(e.message)),
         }
     }
 }
@@ -1067,15 +1094,35 @@ fn cast_callback_result(type_: Type, result: Value<'_>) -> Result<Option<AttrVal
             };
             if ok { Ok(Some(out)) } else { Err(mismatch()) }
         }
-        // `type.cast(result)` of a type whose values are no Starlark value a function returns
-        // (only label types take a function default: StarlarkAttrModule.createAttribute): the
-        // cast throws.
-        // PORT: the exception's message is the JVM's ("class X cannot be cast to class Y").
-        _ => panic!(
-            "ClassCastException: a {} cannot be cast to the type {}",
-            result.get_type(),
-            type_
-        ),
+        // `type.cast(result)` of `LICENSE` or `TRISTATE`: `(License) value` / `(TriState)
+        // value`, and no Starlark value is a License or a TriState, so the cast throws
+        // ClassCastException, which invokeCallback catches.
+        // Java: com/google/devtools/build/lib/packages/BuildType.java:499 BuildType.LicenseType.cast
+        // Java: com/google/devtools/build/lib/packages/BuildType.java:882 BuildType.TriStateType.cast
+        // Java: com/google/devtools/build/lib/packages/Attribute.java:1495 Attribute.StarlarkComputedDefaultTemplate.invokeCallback
+        _ => Err(mismatch()),
+    }
+}
+
+#[cfg(test)]
+mod cast_callback_result_tests {
+    use super::*;
+
+    /// `invokeCallback`'s `catch (ClassCastException ex)`: a callback result that is no value of
+    /// the attribute's type is `expected '<type>', but got '<Starlark type>'`, also for the types
+    /// whose Java values are never Starlark values (Attribute.java:1495).
+    #[test]
+    fn cast_mismatch_is_an_error_for_every_type() {
+        starlark::values::Heap::temp(|heap| {
+            let s = heap.alloc("x");
+            for type_ in [Type::License, Type::Tristate, Type::Integer, Type::Label] {
+                assert_eq!(
+                    cast_callback_result(type_, s),
+                    Err(format!("expected '{type_}', but got 'string'")),
+                    "{type_:?}"
+                );
+            }
+        });
     }
 }
 

@@ -266,26 +266,6 @@ pub trait ExternalRepos: Send + Sync + 'static {
         repository_name: &RepositoryName,
         env: &mut Environment<'_>,
     ) -> Result<Option<RepositoryDirectoryValue>, ComputeError>;
-
-    /// Java `(BazelDepGraphValue) env.getValue(BazelDepGraphValue.KEY)`, for loading code that
-    /// reads the dependency graph itself (`AutoloadSymbols.getLoadKeys`).
-    fn get_bazel_dep_graph_value(
-        &self,
-        _env: &mut Environment<'_>,
-    ) -> Result<Option<Arc<blaze_bzlmod_model::BazelDepGraphValue>>, ComputeError> {
-        blaze_util::unported!("ExternalRepos.get_bazel_dep_graph_value (BazelDepGraphValue.KEY)")
-    }
-
-    /// Java `((ModuleFileValue) env.getValue(ModuleFileValue.KEY_FOR_ROOT_MODULE)).module()
-    /// .getName()` (StarlarkBuiltinsFunction with autoloads).
-    fn get_root_module_name(
-        &self,
-        _env: &mut Environment<'_>,
-    ) -> Result<Option<String>, ComputeError> {
-        blaze_util::unported!(
-            "ExternalRepos.get_root_module_name (ModuleFileValue.KEY_FOR_ROOT_MODULE)"
-        )
-    }
 }
 
 /// Java `StarlarkBuiltinsValue.isBuiltinsRepo`.
@@ -593,7 +573,16 @@ impl ExternalRepos for OracleRepos {
             }));
         }
         if repository_name.is_main() {
-            blaze_util::unported!("RepositoryFetchFunction.compute for the main repository");
+            // Java: com/google/devtools/build/lib/bazel/repository/RepoDefinitionFunction.java:68 RepoDefinitionFunction.compute
+            // The main repository is not overridden (a canonical override needs a non-empty name,
+            // a non-registry override names another module), the root module has no RepoSpec
+            // (`checkRepoFromBazelModules`, :241), and no extension's unique name is a prefix of
+            // "" (:144), so the definition is `NOT_FOUND`, and RepositoryFetchFunction.java:167
+            // returns this Failure. The recording's entry for "" (its directory is the workspace)
+            // is not used.
+            return Ok(Some(RepositoryDirectoryValue::Failure {
+                error_msg: format!("Repository '{}' is not defined", repository_name),
+            }));
         }
         let repo_root = self
             .directories

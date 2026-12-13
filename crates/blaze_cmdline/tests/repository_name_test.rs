@@ -118,5 +118,5 @@ fn test_get_display_form_with_null_mapping() {
 }
 
 #[test]
-#[ignore = "needs serialization infrastructure (SerializationTester)"]
+#[ignore = "not applicable (root, 2026-12-04, serialization): needs serialization infrastructure (SerializationTester)"]
 fn test_serialization() {}

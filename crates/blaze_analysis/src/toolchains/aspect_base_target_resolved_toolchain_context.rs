@@ -315,5 +315,8 @@ impl<'v> StarlarkValue<'v> for ToolchainAspectsProviders {
 
     fn provide(&'v self, demand: &mut Demand<'_, 'v>) {
         demand.provide_value(DeeplyImmutable);
+        // Java: `ToolchainAspectsProviders implements StarlarkIndexable, Structure`
+        // (AspectBaseTargetResolvedToolchainContext.java:131).
+        demand.provide_value(blaze_starlark::structs::StructureMarker { native_info: false });
     }
 }

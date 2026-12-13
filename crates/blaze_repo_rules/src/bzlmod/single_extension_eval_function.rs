@@ -214,7 +214,11 @@ impl SingleExtensionEvalFunction {
                     .and_then(|m| m.get(&eval_factors));
             }
             if let Some(locked_extension) = locked_extension {
-                // PORT: profiling ("check lockfile for <id>") is not ported.
+                // Java: com/google/devtools/build/lib/bazel/bzlmod/SingleExtensionEvalFunction.java:193 SingleExtensionEvalFunction.compute
+                let _check = blaze_util::profiler::Profiler::instance()
+                    .profile_with(blaze_util::profiler::ProfilerTask::BZLMOD, || {
+                        format!("check lockfile for {extension_id}")
+                    });
                 match self.try_getting_value_from_lock_file(
                     env,
                     extension_id,

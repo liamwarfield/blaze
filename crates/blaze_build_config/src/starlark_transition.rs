@@ -14,23 +14,19 @@ use std::fmt;
 use std::sync::Arc;
 
 use allocative::Allocative;
-use blaze_cmdline::label_constants::{
-    COMMAND_LINE_OPTION_PACKAGE_IDENTIFIER, COMMAND_LINE_OPTION_PREFIX,
-};
+use blaze_cmdline::label_constants::COMMAND_LINE_OPTION_PREFIX;
 use blaze_cmdline::{Label, LabelPackageContext, RepositoryMapping};
 use blaze_events::{Event, EventHandler};
 use blaze_options::Value as OptionValue;
 use blaze_options::definition::OptionDefinitionRef;
 use blaze_starlark::label::LabelValue;
-use blaze_starlark::thread::{Phase, StarlarkEvents, ThreadContext};
-use blaze_starlark::{EvalError, FileKind, Location, StarlarkSemantics};
+use blaze_starlark::thread::{Phase, ThreadContext};
+use blaze_starlark::{Location, StarlarkSemantics};
 use indexmap::IndexMap;
 use starlark::any::ProvidesStaticType;
 use starlark::coerce::Coerce;
-use starlark::environment::{FrozenModule, GlobalsBuilder};
-use starlark::eval::Evaluator;
+use starlark::environment::FrozenModule;
 use starlark::starlark_complex_value;
-use starlark::starlark_module;
 use starlark::starlark_simple_value;
 use starlark::values::dict::{AllocDict, DictRef};
 use starlark::values::list::{AllocList, ListRef};
@@ -322,15 +318,14 @@ impl JavaObject {
             JavaObject::List(l) | JavaObject::StarlarkList(l) | JavaObject::Tuple(l) => Some(
                 OptionValue::list(l.iter().filter_map(|e| e.to_option_value()).collect()),
             ),
-            // PORT: a Map object reaches a native option only through `isInstance` on a Map-typed
-            // field (`JavaOptions.bytecodeOptimizers`, `TestOptions.testTimeout`), which
-            // `function_transition_util::map_option_value` converts to the field's type; no
-            // fragment option of Bazel 9.3.2 has a Set type. Nothing else calls this for them.
+            // PORT: invariant (root's ruling, 2026-12-04): a Map object reaches a native option
+            // only through `isInstance` on a Map-typed field (`JavaOptions.bytecodeOptimizers`,
+            // `TestOptions.testTimeout`), which `function_transition_util::map_option_value`
+            // converts to the field's type first; no fragment option of Bazel 9.3.2 has a Set
+            // type (survey of every class extending FragmentOptions).
             JavaObject::Map(_) | JavaObject::Set(_) => {
-                blaze_util::unported!(
-                    "FunctionTransitionUtil.applyTransition",
-                    "Map or Set option value"
-                )
+                blaze_util::check_state!(false, "a Map or Set object as a native option value");
+                unreachable!()
             }
             JavaObject::StarlarkValue(v) | JavaObject::Other(v) => Some(v.clone()),
             // `to_option_value_if_typed` keeps it from `isInstance`, the only way here.
@@ -657,19 +652,31 @@ fn from_java_with<'v>(
             ..
         } => match module {
             Some(module) => Some(blaze_starlark::eval::frozen_into(module, object)),
-            None => blaze_util::unported!(
-                "Starlark.fromJava",
-                "a {} outside a transition call: unreachable, such an object is a build setting's \
-                 value only between the transitions of one composition",
-                x.starlark_type()
-            ),
+            // PORT: invariant (root's ruling, 2026-12-04), Blaze's own: such an object is a build
+            // setting's value only between the transitions of one composition (applyTransition
+            // keeps the Java object and passes the module).
+            None => {
+                blaze_util::check_state!(
+                    false,
+                    "a {} outside a transition call",
+                    x.starlark_type()
+                );
+                unreachable!()
+            }
         },
-        JavaObject::StarlarkObject { type_name, .. } => blaze_util::unported!(
-            "Starlark.fromJava",
-            "a {} that a previous transition of a composition set as a build setting's value \
-             (Blaze keeps such an object as its repr only)",
-            type_name
-        ),
+        // PORT: invariant (oracle probe 2026-12-04, ws-oracle/at): the only object kept without
+        // its object is an analysis-test transition's `config_settings` value (`to_java_object`
+        // without an owner), and StarlarkTransition.validate rejects a non-string value for a
+        // string setting before any later transition reads it: "expected value of type 'string'
+        // for //at:flag, but got struct(x = 1) (struct)", the same in Blaze.
+        JavaObject::StarlarkObject { type_name, .. } => {
+            blaze_util::check_state!(
+                false,
+                "a {} build setting value without its Java object",
+                type_name
+            );
+            unreachable!()
+        }
     }
 }
 
@@ -894,332 +901,6 @@ fn canonicalize_setting(
     Label::parse_with_package_context(setting, package_context)
 }
 
-// Java: com/google/devtools/build/lib/analysis/config/StarlarkDefinedConfigTransition.java:153 StarlarkDefinedConfigTransition.getCanonicalizedSettings
-/// Canonicalize the given list of settings. Return a map of their canonicalized version to the
-/// form they were given in.
-fn get_canonicalized_settings(
-    package_context: &LabelPackageContext,
-    settings: &[String],
-    disallowed_options: &[String],
-    inputs_or_outputs: &str,
-) -> Result<Vec<(Label, String)>, String> {
-    let mut canonicalized_to_given: Vec<(Label, String)> = Vec::new();
-    for setting in settings {
-        let canonicalized_setting =
-            canonicalize_setting(setting, package_context).map_err(|_| {
-                format!(
-                    "Malformed label in transition {} parameter: '{}'",
-                    inputs_or_outputs, setting
-                )
-            })?;
-        if canonicalized_setting.get_package_identifier()
-            == &*COMMAND_LINE_OPTION_PACKAGE_IDENTIFIER
-        {
-            let option_name = canonicalized_setting.get_name();
-            if disallowed_options.iter().any(|o| o == option_name) {
-                return Err(format!(
-                    "Option '{}' is not allowed in transitions {}.",
-                    option_name, inputs_or_outputs
-                ));
-            }
-        }
-        if let Some((_, previous_setting)) = canonicalized_to_given
-            .iter()
-            .find(|(l, _)| *l == canonicalized_setting)
-        {
-            return Err(format!(
-                "Transition declares duplicate build setting '{}' in {} (specified as '{}' and '{}')",
-                canonicalized_setting, inputs_or_outputs, setting, previous_setting
-            ));
-        }
-        canonicalized_to_given.push((canonicalized_setting, setting.clone()));
-    }
-    // ImmutableSortedMap.copyOf: natural Label order.
-    canonicalized_to_given.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(canonicalized_to_given)
-}
-
-// Java: com/google/devtools/build/lib/rules/config/ConfigGlobalLibrary.java:143 ConfigGlobalLibrary.validateBuildSettingKeys
-fn validate_build_setting_keys(
-    option_keys: &[String],
-    inputs: bool,
-    allow_incompatible_and_experimental_options: bool,
-    package_context: &LabelPackageContext,
-) -> Result<(), String> {
-    let mut processed_options: Vec<&String> = Vec::new();
-    let singular_error_descriptor = if inputs { "input" } else { "output" };
-    for option_key in option_keys {
-        if !option_key.starts_with(COMMAND_LINE_OPTION_PREFIX) {
-            match Label::parse_with_package_context(option_key, package_context) {
-                Ok(label) => {
-                    if !label.get_repository().is_visible() {
-                        // Java: com/google/devtools/build/lib/rules/config/ConfigGlobalLibrary.java:143 ConfigGlobalLibrary.validateBuildSettingKeys
-                        return Err(format!(
-                            "invalid transition {} '{}': no repo visible as @{} from {}",
-                            singular_error_descriptor,
-                            label,
-                            label.get_repository().get_name(),
-                            label.get_repository().get_context_repo_display_string()
-                        ));
-                    }
-                }
-                Err(e) => {
-                    return Err(format!(
-                        "invalid transition {} '{}'. If this is intended as a native option, it must begin with //command_line_option: {}",
-                        singular_error_descriptor,
-                        option_key,
-                        e.get_message()
-                    ));
-                }
-            }
-        } else {
-            let option_name = &option_key[COMMAND_LINE_OPTION_PREFIX.len()..];
-            if !allow_incompatible_and_experimental_options && !valid_option_name(option_name) {
-                return Err(format!(
-                    "Invalid transition {} '{}'. Cannot transition on --experimental_* or --incompatible_* options",
-                    singular_error_descriptor, option_key
-                ));
-            }
-        }
-        if processed_options.contains(&option_key) {
-            return Err(format!(
-                "duplicate transition {} '{}'",
-                singular_error_descriptor, option_key
-            ));
-        }
-        processed_options.push(option_key);
-    }
-    Ok(())
-}
-
-// Java: com/google/devtools/build/lib/rules/config/ConfigGlobalLibrary.java:193 ConfigGlobalLibrary.validOptionName
-/// Flags that user-defined transitions aren't allowed to set.
-fn valid_option_name(option_name: &str) -> bool {
-    if option_name.starts_with("experimental_") {
-        // Don't allow experimental flags.
-        return false;
-    }
-    if option_name == "incompatible_enable_cc_toolchain_resolution"
-        || option_name == "incompatible_enable_apple_toolchain_resolution"
-    {
-        // This is specifically allowed.
-        return true;
-    } else if option_name.starts_with("incompatible_") {
-        // Don't allow other incompatible flags.
-        return false;
-    }
-    true
-}
-
-fn string_list(v: Value, what: &str) -> anyhow::Result<Vec<String>> {
-    // Java: Sequence.cast(inputs, String.class, "inputs")
-    let items: Vec<Value> = if let Some(l) = ListRef::from_value(v) {
-        l.iter().collect()
-    } else if let Some(t) = TupleRef::from_value(v) {
-        t.content().to_vec()
-    } else {
-        anyhow::bail!("for {}, got {}, want sequence", what, v.get_type());
-    };
-    items
-        .into_iter()
-        .enumerate()
-        .map(|(i, x)| {
-            x.unpack_str().map(str::to_owned).ok_or_else(|| {
-                anyhow::anyhow!(
-                    "at index {} of {}, got element of type {}, want string",
-                    i,
-                    what,
-                    x.get_type()
-                )
-            })
-        })
-        .collect()
-}
-
-/// The data `exec_transition()`/`transition()` need from the calling .bzl file
-/// (`BazelModuleContext`) and the semantics; set as the thread payload.
-pub struct TransitionDefinitionContext {
-    pub module_label: Label,
-    pub repo_mapping: RepositoryMapping,
-    /// `--incompatible_disable_transitions_on`.
-    pub disallowed_options: Vec<String>,
-}
-
-// Java: com/google/devtools/build/lib/rules/config/ConfigGlobalLibrary.java:83 ConfigGlobalLibrary.execTransition
-fn new_transition<'v>(
-    kind: TransitionKind,
-    implementation: Value<'v>,
-    inputs: Value<'v>,
-    outputs: Value<'v>,
-    eval: &mut Evaluator<'v, '_, '_>,
-) -> anyhow::Result<Value<'v>> {
-    let location = blaze_starlark::env::caller_location(eval);
-    let cx = ThreadContext::get(eval)?;
-    let (module_label, repo_mapping, disallowed_options) = {
-        let payload = cx
-            .payload::<TransitionDefinitionContext>()
-            .ok_or_else(|| anyhow::anyhow!("transitions can only be defined in .bzl files"))?;
-        (
-            payload.module_label.clone(),
-            payload.repo_mapping.clone(),
-            payload.disallowed_options.clone(),
-        )
-    };
-    if kind == TransitionKind::Exec {
-        // Java: BuiltinRestriction.failIfCalledOutsideBuiltins(thread)
-        if module_label.get_repository() != &*blaze_cmdline::repository_name::BUILTINS {
-            anyhow::bail!("{} is a private API", "exec_transition");
-        }
-    }
-    let package_context =
-        LabelPackageContext::of(module_label.get_package_identifier(), repo_mapping.clone());
-    let inputs_list = string_list(inputs, "inputs")?;
-    let outputs_list = string_list(outputs, "outputs")?;
-    let allow_incompatible = kind == TransitionKind::Exec;
-    validate_build_setting_keys(&inputs_list, true, allow_incompatible, &package_context)
-        .map_err(|e| anyhow::anyhow!(e))?;
-    validate_build_setting_keys(&outputs_list, false, allow_incompatible, &package_context)
-        .map_err(|e| anyhow::anyhow!(e))?;
-    // Java: StarlarkDefinedConfigTransition.<init> (outputs first, then inputs).
-    let outputs_canonicalized_to_given = get_canonicalized_settings(
-        &package_context,
-        &outputs_list,
-        &disallowed_options,
-        "OUTPUTS",
-    )
-    .map_err(|e| anyhow::anyhow!(e))?;
-    let inputs_canonicalized_to_given = get_canonicalized_settings(
-        &package_context,
-        &inputs_list,
-        &disallowed_options,
-        "INPUTS",
-    )
-    .map_err(|e| anyhow::anyhow!(e))?;
-    Ok(eval.heap().alloc(TransitionObjectGen {
-        implementation,
-        data: Arc::new(TransitionData {
-            kind,
-            inputs_canonicalized_to_given,
-            outputs_canonicalized_to_given,
-            parent_label: module_label,
-            location,
-            package_context,
-            repo_mapping,
-            changed_settings: Vec::new(),
-        }),
-    }))
-}
-
-/// `_builtins.toplevel.exec_transition` (Java `ConfigGlobalLibrary.execTransition`).
-#[starlark_module]
-fn builtins_toplevel(builder: &mut GlobalsBuilder) {
-    fn exec_transition<'v>(
-        #[starlark(require = named)] implementation: Value<'v>,
-        #[starlark(require = named)] inputs: Value<'v>,
-        #[starlark(require = named)] outputs: Value<'v>,
-        eval: &mut Evaluator<'v, '_, '_>,
-    ) -> anyhow::Result<Value<'v>> {
-        new_transition(TransitionKind::Exec, implementation, inputs, outputs, eval)
-    }
-}
-
-/// `_builtins.internal.py_builtins` (Java `PyBuiltins`): only what the exec transition needs.
-#[starlark_module]
-fn py_builtins(builder: &mut GlobalsBuilder) {
-    // Java: com/google/devtools/build/lib/rules/python/PyBuiltins.java:116 PyBuiltins.getCurrentOsName
-    /// Get the name of the OS Bazel itself is running on.
-    fn get_current_os_name() -> anyhow::Result<String> {
-        // PORT: Linux only (OS.LINUX.getCanonicalName()).
-        Ok("linux".to_owned())
-    }
-}
-
-/// A builtin symbol that is not ported; any use of it fails loudly.
-#[derive(Debug, Clone, ProvidesStaticType, NoSerialize, Allocative)]
-struct UnportedBuiltin(&'static str);
-
-starlark_simple_value!(UnportedBuiltin);
-
-impl fmt::Display for UnportedBuiltin {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "<unported {}>", self.0)
-    }
-}
-
-#[starlark_value(type = "unported")]
-impl<'v> StarlarkValue<'v> for UnportedBuiltin {
-    fn invoke(
-        &self,
-        _me: Value<'v>,
-        _args: &starlark::eval::Arguments<'v, '_>,
-        _eval: &mut Evaluator<'v, '_, '_>,
-    ) -> starlark::Result<Value<'v>> {
-        blaze_util::unported!(self.0)
-    }
-}
-
-fn builtins_globals(semantics: &StarlarkSemantics) -> starlark::environment::Globals {
-    let mut b = blaze_starlark::env::universe_builder(semantics);
-    blaze_starlark::structs::register_struct(&mut b);
-    blaze_starlark::label::register_label(&mut b);
-    b.namespace("_builtins", |nb| {
-        nb.namespace("toplevel", |tb| {
-            builtins_toplevel(tb);
-            tb.set(
-                "PackageSpecificationInfo",
-                UnportedBuiltin("PackageSpecificationInfo"),
-            );
-        });
-        nb.namespace("internal", |ib| {
-            ib.namespace("py_builtins", py_builtins);
-        });
-    });
-    b.build()
-}
-
-/// Events from builtins evaluation go to a handler at the call site; there are none in practice.
-struct NoEvents;
-
-impl StarlarkEvents for NoEvents {
-    fn debug(&self, _location: Option<&Location>, _message: &str) {}
-    fn warn(&self, _location: Option<&Location>, _message: &str) {}
-}
-
-/// The bundled builtins .bzl files this module evaluates (copies of
-/// `src/main/starlark/builtins_bzl` at the pin).
-const BUILTIN_EXEC_PLATFORMS_BZL: &str =
-    include_str!("../builtins_bzl/common/builtin_exec_platforms.bzl");
-const PY_INTERNAL_BZL: &str = include_str!("../builtins_bzl/common/python/py_internal.bzl");
-
-fn exec_builtins_bzl(
-    label: &Label,
-    source: &str,
-    loads: &blaze_starlark::loader::LoadMap,
-    semantics: &Arc<StarlarkSemantics>,
-) -> Result<FrozenModule, EvalError> {
-    let file_name = label.get_canonical_form();
-    let compiled =
-        blaze_starlark::eval::compile(FileKind::BuiltinsBzl, &file_name, source.to_owned())?;
-    let globals = builtins_globals(semantics);
-    let mapping = blaze_cmdline::repository_mapping::EMPTY.clone();
-    blaze_starlark::eval::run_on_evaluation_thread(|| {
-        let ctx = ThreadContext::new(Phase::BzlLoad, semantics.clone(), Arc::new(NoEvents))
-            .with_file_label(label.clone())
-            .with_payload(TransitionDefinitionContext {
-                module_label: label.clone(),
-                repo_mapping: mapping,
-                disallowed_options: semantics.incompatible_disable_transitions_on.clone(),
-            });
-        blaze_starlark::eval::exec_module(
-            compiled,
-            &globals,
-            loads,
-            &ctx,
-            &blaze_starlark::eval::EvalOptions::default(),
-        )
-    })
-}
-
 // PORT: skipped, a static utility class (private constructor; module items here): StarlarkExecTransitionLoader.<init>
 // Java: com/google/devtools/build/lib/analysis/config/StarlarkExecTransitionLoader.java:38 StarlarkExecTransitionLoader.StarlarkExecTransitionLoadingException
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -1268,55 +949,6 @@ pub trait BzlFileLoader {
     ) -> Option<Arc<StarlarkDefinedConfigTransition>> {
         None
     }
-}
-
-/// The loader of [`load_starlark_exec_transition`]: the bundled `@_builtins` files only.
-struct BundledBuiltinsLoader<'a> {
-    semantics: &'a Arc<StarlarkSemantics>,
-    user_ref: &'a str,
-}
-
-impl BzlFileLoader for BundledBuiltinsLoader<'_> {
-    fn get_value(
-        &self,
-        bzl_file: &Label,
-        for_builtins: bool,
-    ) -> Result<Option<FrozenModule>, String> {
-        if !for_builtins {
-            // PORT: BzlLoadValue.keyForBuild needs BZL_LOAD (blaze_sky_loading); callers that can
-            // request it use `load_starlark_exec_transition_with_loader`.
-            blaze_util::unported!(
-                "StarlarkExecTransitionLoader.loadStarlarkExecTransition",
-                "--experimental_exec_config outside @_builtins: {}",
-                self.user_ref
-            );
-        }
-        load_builtins_bzl(bzl_file, self.semantics).map(Some)
-    }
-}
-
-// Java: com/google/devtools/build/lib/analysis/config/StarlarkExecTransitionLoader.java:78 StarlarkExecTransitionLoader.loadStarlarkExecTransition
-/// Loads the Starlark transition that implements execution transition logic according to
-/// `CoreOptions.starlarkExecConfig`. Returns `None` if the build implements the exec transition
-/// with native logic (empty options).
-///
-/// Loads with the bundled `@_builtins` files only; see
-/// [`load_starlark_exec_transition_with_loader`].
-pub fn load_starlark_exec_transition(
-    options: Option<&crate::build_options::BuildOptions>,
-    semantics: &Arc<StarlarkSemantics>,
-) -> Result<Option<Arc<StarlarkDefinedConfigTransition>>, StarlarkExecTransitionLoadingException> {
-    let user_ref = options
-        .filter(|o| **o != *crate::transitions::EMPTY_OPTIONS)
-        .and_then(|o| o.get::<blaze_optdefs::fragment::core_options::CoreOptions>())
-        .map(|c| c.starlark_exec_config.clone())
-        .unwrap_or_default();
-    let loader = BundledBuiltinsLoader {
-        semantics,
-        user_ref: &user_ref,
-    };
-    Ok(load_starlark_exec_transition_with_loader(options, &loader)?
-        .expect("the bundled loader never needs Skyframe deps"))
 }
 
 // Java: com/google/devtools/build/lib/analysis/config/StarlarkExecTransitionLoader.java:78 StarlarkExecTransitionLoader.loadStarlarkExecTransition
@@ -1378,6 +1010,12 @@ pub fn load_starlark_exec_transition_with_loader(
 }
 
 /// How [`load_starlark_exec_transition_with_interruptible_loader`] fails:
+/// Java's `InterruptedException` out of a Starlark transition's implementation (a cancelled
+/// evaluation): it passes through `evaluate`, `FunctionTransitionUtil.applyAndValidate` and the
+/// transition's `apply` without an event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TransitionInterrupted;
+
 /// `StarlarkExecTransitionLoadingException` or `InterruptedException`.
 #[derive(Debug)]
 pub enum ExecTransitionLoadError {
@@ -1397,41 +1035,6 @@ pub fn load_starlark_exec_transition_with_interruptible_loader(
         Err(_) if bzl_file_loader.interrupted() => Err(ExecTransitionLoadError::Interrupted),
         Err(e) => Err(ExecTransitionLoadError::Loading(e)),
     }
-}
-
-/// Loads one of the bundled `@_builtins` files (and its loads).
-pub fn load_builtins_bzl(
-    label: &Label,
-    semantics: &Arc<StarlarkSemantics>,
-) -> Result<FrozenModule, String> {
-    let exec_platforms = Label::parse_canonical("@_builtins//:common/builtin_exec_platforms.bzl")
-        .expect("valid label");
-    if *label != exec_platforms {
-        // PORT: only the default exec transition file is bundled here.
-        blaze_util::unported!(
-            "BzlLoadFunction.computeInternal",
-            "@_builtins file {}",
-            label
-        );
-    }
-    let py_internal_label =
-        Label::parse_canonical("@_builtins//:common/python/py_internal.bzl").expect("valid label");
-    let py_internal = exec_builtins_bzl(
-        &py_internal_label,
-        PY_INTERNAL_BZL,
-        &blaze_starlark::loader::LoadMap::new(),
-        semantics,
-    )
-    .map_err(|e| e.to_string())?;
-    let mut loads = blaze_starlark::loader::LoadMap::new();
-    loads.insert("@_builtins//:common/python/py_internal.bzl", py_internal);
-    exec_builtins_bzl(
-        &exec_platforms,
-        BUILTIN_EXEC_PLATFORMS_BZL,
-        &loads,
-        semantics,
-    )
-    .map_err(|e| e.to_string())
 }
 
 // PORT: skipped, the record is the (label, symbol) pair returned below (both non-null by type): StarlarkExecTransitionLoader.TransitionReference.<init>
@@ -1711,7 +1314,7 @@ impl StarlarkDefinedConfigTransition {
         option_info_map: &IndexMap<String, OptionInfo>,
         semantics: &Arc<StarlarkSemantics>,
         handler: &dyn EventHandler,
-    ) -> Option<IndexMap<String, IndexMap<Label, JavaObject>>> {
+    ) -> Result<Option<IndexMap<String, IndexMap<Label, JavaObject>>>, TransitionInterrupted> {
         self.evaluate_with_attrs(
             previous_settings,
             option_info_map,
@@ -1723,6 +1326,10 @@ impl StarlarkDefinedConfigTransition {
 
     /// [`Self::evaluate`] with the `attr` object passed to the implementation.
     // W4-analysis: rule and attribute transitions read the target's attributes.
+    ///
+    /// `Err(TransitionInterrupted)`: the implementation's evaluation was cancelled (Java's
+    /// `InterruptedException`, which `evaluate` does not catch), with no event.
+    // Java: com/google/devtools/build/lib/analysis/config/StarlarkDefinedConfigTransition.java:265 StarlarkDefinedConfigTransition.evaluate
     pub fn evaluate_with_attrs(
         &self,
         previous_settings: &IndexMap<String, JavaObject>,
@@ -1730,6 +1337,32 @@ impl StarlarkDefinedConfigTransition {
         attr_object: &dyn TransitionAttrObject,
         semantics: &Arc<StarlarkSemantics>,
         handler: &dyn EventHandler,
+    ) -> Result<Option<IndexMap<String, IndexMap<Label, JavaObject>>>, TransitionInterrupted> {
+        let interrupted = std::cell::Cell::new(false);
+        let result = self.evaluate_with_attrs_reporting(
+            previous_settings,
+            option_info_map,
+            attr_object,
+            semantics,
+            handler,
+            &interrupted,
+        );
+        if interrupted.get() {
+            return Err(TransitionInterrupted);
+        }
+        Ok(result)
+    }
+
+    /// The body of [`Self::evaluate_with_attrs`]: `None` when errors were reported to `handler`,
+    /// or when the evaluation was cancelled (then `interrupted` is set and nothing reported).
+    fn evaluate_with_attrs_reporting(
+        &self,
+        previous_settings: &IndexMap<String, JavaObject>,
+        option_info_map: &IndexMap<String, OptionInfo>,
+        attr_object: &dyn TransitionAttrObject,
+        semantics: &Arc<StarlarkSemantics>,
+        handler: &dyn EventHandler,
+        interrupted: &std::cell::Cell<bool>,
     ) -> Option<IndexMap<String, IndexMap<Label, JavaObject>>> {
         if self.data.kind == TransitionKind::AnalysisTest {
             // Java: com/google/devtools/build/lib/analysis/config/StarlarkDefinedConfigTransition.java:344 AnalysisTestTransition.evaluate
@@ -1828,6 +1461,12 @@ impl StarlarkDefinedConfigTransition {
         }
         let result = match result {
             Ok(r) => r,
+            // Java catches only `EvalException`: the InterruptedException of a cancelled
+            // evaluation leaves `evaluate` without an event.
+            Err(e) if e.kind == blaze_starlark::error::EvalErrorKind::Cancelled => {
+                interrupted.set(true);
+                return None;
+            }
             Err(e) => {
                 // Java: handler.handle(Event.error(null, ex.getMessageWithStack())). The
                 // implementation is called from native code, so the stack starts at its frame

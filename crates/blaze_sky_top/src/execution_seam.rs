@@ -48,7 +48,6 @@ use blaze_sky_exec::analysis_seam::{
 };
 use blaze_sky_exec::keys::{BuildDriverKey, TestType};
 use blaze_skyframe::{ComputeError, Environment};
-use blaze_util::unported;
 use blaze_vfs::PathFragment;
 use indexmap::{IndexMap, IndexSet};
 
@@ -899,7 +898,11 @@ impl AnalysisSeam for SkyframeAnalysisSeam {
                     Arc::new(CoverageReportActionLookupValue(value)) as Arc<dyn ActionLookupValue>
                 ))
             }
-            // Invariant: the six classes above are every `ActionLookupKey` at the pin.
+            // PORT: an invariant (ruling 2026-12-04): the ActionLookupKey classes at the pin are
+            // ConfiguredTargetKey (ConfiguredTargetKey.java:60), AspectKey and TopLevelAspectsKey
+            // (AspectKeyCreator.java:70 AspectBaseKey), BuildInfoKey (WorkspaceStatusValue.java:55),
+            // ActionTemplateExpansionKey (ActionTemplateExpansionValue.java:64) and CoverageReportKey
+            // (CoverageReportValue.java:37), all matched above.
             other => panic!(
                 "ClassCastException: the value of {key} ({other}) is not an ActionLookupValue"
             ),
@@ -1448,7 +1451,7 @@ pub fn get_explicit_target_patterns(
     offset: &PathFragment,
     main_repo_mapping: &RepositoryMapping,
     requested_target_patterns: &[String],
-) -> IndexSet<Label> {
+) -> Result<IndexSet<Label>, crate::skyframe_error_processor::ViewCreationFailedException> {
     let mut explicit_target_patterns: IndexSet<Label> = IndexSet::new();
 
     let parser = TargetPatternParser::new(offset.clone(), MAIN.clone(), main_repo_mapping.clone());
@@ -1463,14 +1466,24 @@ pub fn get_explicit_target_patterns(
         // Parse the pattern. This should always work because this is at least the second time
         // we're doing it. The previous time is in runAnalysisAndExecutionPhase(). Still, if
         // parsing does fail we propagate the exception up.
+        // Java: com/google/devtools/build/lib/buildtool/AnalysisAndExecutionPhaseRunner.java:277 AnalysisAndExecutionPhaseRunner.getExplicitTargetPatterns
         let parsed_pattern = match parser.parse(requested_target_pattern) {
             Ok(p) => p,
-            Err(e) => unported!(
-                "ViewCreationFailedException",
-                "Failed to parse target pattern even though it was previously parsed \
-                 successfully: {}",
-                e.get_message()
-            ),
+            Err(e) => {
+                return Err(
+                    crate::skyframe_error_processor::ViewCreationFailedException::with_cause(
+                        "Failed to parse target pattern even though it was previously parsed \
+                         successfully",
+                        e.get_detailed_exit_code()
+                            .get_failure_detail()
+                            .cloned()
+                            .expect(
+                                "a TargetParsingException's DetailedExitCode has a FailureDetail",
+                            ),
+                        Some(e.get_message()),
+                    ),
+                );
+            }
         };
 
         if parsed_pattern.get_type() == TargetPatternType::SingleTarget {
@@ -1478,7 +1491,7 @@ pub fn get_explicit_target_patterns(
         }
     }
 
-    explicit_target_patterns
+    Ok(explicit_target_patterns)
 }
 
 /// Encapsulates the context required to construct a test BuildDriverKey.
@@ -1734,7 +1747,11 @@ pub fn get_existing_action_lookup_value(
         .map(|value| {
             Arc::new(CoverageReportActionLookupValue(value)) as Arc<dyn ActionLookupValue>
         }),
-        // Invariant: the six classes above are every `ActionLookupKey` at the pin.
+        // PORT: an invariant (ruling 2026-12-04): the ActionLookupKey classes at the pin are
+        // ConfiguredTargetKey (ConfiguredTargetKey.java:60), AspectKey and TopLevelAspectsKey
+        // (AspectKeyCreator.java:70 AspectBaseKey), BuildInfoKey (WorkspaceStatusValue.java:55),
+        // ActionTemplateExpansionKey (ActionTemplateExpansionValue.java:64) and CoverageReportKey
+        // (CoverageReportValue.java:37), all matched above.
         other => {
             panic!("ClassCastException: the value of {key} ({other}) is not an ActionLookupValue")
         }

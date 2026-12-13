@@ -120,7 +120,9 @@ fn create_dynamic_spawn_strategy(
     options: DynamicExecutionOptions,
     ignore_failure_check: Option<Arc<dyn IgnoreFailureCheck>>,
 ) -> Arc<DynamicSpawnStrategy> {
+    // executorServiceForCleanup = Executors.newCachedThreadPool()
     DynamicSpawnStrategy::new(
+        blaze_exec::dynamic::branch::DynamicExecutorService::ThreadPerTask,
         Arc::new(options),
         Arc::new(move |_| execution_policy),
         post_processing,

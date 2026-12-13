@@ -707,18 +707,21 @@ fn cc_internal_methods(builder: &mut MethodsBuilder) {
             .to_owned())
     }
 
+    /// `new StlComputedDefault()`: a native computed default (no dependencies) that
+    /// `attr.label(default = ...)` takes. No .bzl at the pin calls it (builtins_bzl,
+    /// rules_cc 0.2.17).
     // Java: com/google/devtools/build/lib/rules/cpp/CcStarlarkInternal.java:343 CcStarlarkInternal.getStlComputedDefault
-    // PORT: skipped, the computed default only exists for getStlComputedDefault, which no .bzl at the pin calls (builtins_bzl, rules_cc 0.2.17): CcStarlarkInternal.StlComputedDefault.getDefault
-    fn stl_computed_default<'v>(this: Value<'v>) -> starlark::Result<NoneType> {
+    fn stl_computed_default<'v>(this: Value<'v>, heap: Heap<'v>) -> starlark::Result<Value<'v>> {
         let _ = this;
-        // Java returns `new StlComputedDefault()` (CcStarlarkInternal.java:330: `@//third_party/stl`
-        // unless the rule's tags contain `__CC_STL__`), a NativeComputedDefaultApi that only
-        // `attr.label(default = ...)` accepts (Attribute.Builder.value(NativeComputedDefaultApi),
-        // unported in blaze_packages). No .bzl at the pin calls it (builtins_bzl, rules_cc 0.2.17).
-        blaze_util::unported!(
-            "CcStarlarkInternal.getStlComputedDefault",
-            "a native computed default as a Starlark attribute default (no caller at the pin)"
-        )
+        Ok(heap.alloc(
+            blaze_packages::starlark_defs::attr_module::NativeComputedDefaultValue(Arc::new(
+                blaze_packages::attribute::ComputedDefault::new_native(
+                    Vec::new(),
+                    "com.google.devtools.build.lib.rules.cpp.CcStarlarkInternal$StlComputedDefault",
+                    Arc::new(stl_computed_default_get_default),
+                ),
+            )),
+        ))
     }
 
     // Java: com/google/devtools/build/lib/rules/cpp/CcStarlarkInternal.java:353 CcStarlarkInternal.getArtifactNameForCategory
@@ -1702,4 +1705,29 @@ fn cc_internal_methods(builder: &mut MethodsBuilder) {
 /// `_builtins.internal.cc_internal`.
 pub fn cc_internal() -> CcStarlarkInternal {
     CcStarlarkInternal
+}
+
+/// `StlComputedDefault.getDefault(rule)`: no default when the rule's tags contain `__CC_STL__`,
+/// otherwise `@//third_party/stl`.
+// Java: com/google/devtools/build/lib/rules/cpp/CcStarlarkInternal.java:332 CcStarlarkInternal.StlComputedDefault.getDefault
+fn stl_computed_default_get_default(
+    rule: &dyn blaze_packages::attribute::AttributeMap,
+) -> Option<blaze_packages::types::AttrValue> {
+    use blaze_packages::types::AttrValue;
+    let tags = rule.get_or_default(
+        "tags",
+        blaze_packages::types::Type::StringList,
+        Some(AttrValue::StringList(Vec::new())),
+    );
+    let has_cc_stl = match tags {
+        Some(AttrValue::StringList(tags)) => tags.iter().any(|t| t == "__CC_STL__"),
+        _ => false,
+    };
+    if has_cc_stl {
+        None
+    } else {
+        Some(AttrValue::Label(
+            blaze_cmdline::Label::parse_canonical_unchecked("@//third_party/stl"),
+        ))
+    }
 }

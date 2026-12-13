@@ -284,8 +284,67 @@ java_library(
 
 // Java: JavaCompileActionBuilderTest.testExtraArgsPropagated
 #[test]
-#[ignore = "BLAZE GAP: JavaStarlarkCommon.createCompilationAction with non-empty extra_args is unported! (java_starlark_common.rs)"]
-fn test_extra_args_propagated() {}
+fn test_extra_args_propagated() {
+    // TestConstants.JAVA_TOOLCHAIN_TYPE
+    // Java: com/google/devtools/build/lib/testutil/TestConstants.java:182 TestConstants.JAVA_TOOLCHAIN_TYPE
+    const JAVA_TOOLCHAIN_TYPE: &str = "@@bazel_tools//tools/jdk:toolchain_type";
+    let mut t = BuildViewTestCase::new();
+    t.scratch.file("bazel_internal/test_rules/BUILD", &[]);
+    // String.format(..., TestConstants.JAVA_TOOLCHAIN_TYPE): `%1$s` is the toolchain type and
+    // `%%` a percent sign.
+    let rule_bzl =
+        r#"load("@rules_java//java:defs.bzl", "JavaPluginInfo", rules_java_common = "java_common")
+internal_common = java_common.internal_DO_NOT_USE()
+def _my_rule_impl(ctx):
+    output = ctx.outputs.jar
+    args = ctx.actions.args()
+    args.add("--foo=bar")
+    internal_common.create_compilation_action(
+        ctx,
+        ctx.toolchains["%1$s"].java,
+        output,
+        ctx.actions.declare_file(ctx.label.name + ".manifest"),
+        JavaPluginInfo(runtime_deps = []),
+        depset(),
+        depset(),
+        depset(),
+        depset(),
+        depset(),
+        depset(),
+        "ERROR",
+        ctx.label,
+        extra_args = [args],
+    )
+    return [DefaultInfo(files = depset([output]))]
+
+my_rule = rule(
+    implementation = _my_rule_impl,
+    outputs = {
+        "jar": "%%{name}.jar",
+    },
+    fragments = ["java"],
+    toolchains = ["%1$s"],
+)
+"#
+        .replace("%1$s", JAVA_TOOLCHAIN_TYPE)
+        .replace("%%", "%");
+    t.scratch
+        .file("bazel_internal/test_rules/rule.bzl", &[rule_bzl.as_str()]);
+    t.scratch.file(
+        "java/com/google/test/BUILD",
+        &[r#"load("//bazel_internal/test_rules:rule.bzl", "my_rule")
+my_rule(name = "a")
+"#],
+    );
+
+    let command = with_java_compile_action(&mut t, "//java/com/google/test:a.jar", |action| {
+        get_javac_arguments(action)
+    });
+    assert!(
+        command.iter().any(|a| a == "--foo=bar"),
+        "{command:?} does not contain --foo=bar"
+    );
+}
 
 /// `new ActionExecutionContextBuilder().build()`: an execution context whose collaborators are
 /// all null (a call to one of them is a NullPointerException).

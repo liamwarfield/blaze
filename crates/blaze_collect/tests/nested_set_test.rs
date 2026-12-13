@@ -341,7 +341,7 @@ fn shallow_inequality() {
 }
 
 #[test]
-#[ignore = "needs deserialization futures (NestedSet.withFuture); serialization skipped"]
+#[ignore = "not applicable (root, 2026-12-04, serialization): needs deserialization futures (NestedSet.withFuture); serialization skipped"]
 fn shallow_inequality_with_futures() {}
 
 fn create_nested_set(
@@ -481,39 +481,39 @@ fn hoisting_keeps_set_small() {
 }
 
 #[test]
-#[ignore = "needs deserialization futures (NestedSet.withFuture); serialization skipped"]
+#[ignore = "not applicable (root, 2026-12-04, serialization): needs deserialization futures (NestedSet.withFuture); serialization skipped"]
 fn build_interruptibly_propagates_interrupt() {}
 
 #[test]
-#[ignore = "needs deserialization futures (NestedSet.withFuture); serialization skipped"]
+#[ignore = "not applicable (root, 2026-12-04, serialization): needs deserialization futures (NestedSet.withFuture); serialization skipped"]
 fn get_children_interruptibly_propagates_interrupt() {}
 
 #[test]
-#[ignore = "needs deserialization futures (NestedSet.withFuture); serialization skipped"]
+#[ignore = "not applicable (root, 2026-12-04, serialization): needs deserialization futures (NestedSet.withFuture); serialization skipped"]
 fn to_list_interruptibly_propagates_interrupt() {}
 
 #[test]
-#[ignore = "needs deserialization futures (NestedSet.withFuture); serialization skipped"]
+#[ignore = "not applicable (root, 2026-12-04, serialization): needs deserialization futures (NestedSet.withFuture); serialization skipped"]
 fn to_list_interruptibly_propagates_missing_fingerprint_value_exception() {}
 
 #[test]
-#[ignore = "needs deserialization futures (NestedSet.withFuture); serialization skipped"]
+#[ignore = "not applicable (root, 2026-12-04, serialization): needs deserialization futures (NestedSet.withFuture); serialization skipped"]
 fn to_list_with_timeout_propagates_interrupt() {}
 
 #[test]
-#[ignore = "needs deserialization futures (NestedSet.withFuture); serialization skipped"]
+#[ignore = "not applicable (root, 2026-12-04, serialization): needs deserialization futures (NestedSet.withFuture); serialization skipped"]
 fn to_list_with_timeout_propagates_missing_fingerprint_value_exception() {}
 
 #[test]
-#[ignore = "needs deserialization futures (NestedSet.withFuture); serialization skipped"]
+#[ignore = "not applicable (root, 2026-12-04, serialization): needs deserialization futures (NestedSet.withFuture); serialization skipped"]
 fn to_list_with_timeout_times_out() {}
 
 #[test]
-#[ignore = "needs deserialization futures (NestedSet.withFuture); serialization skipped"]
+#[ignore = "not applicable (root, 2026-12-04, serialization): needs deserialization futures (NestedSet.withFuture); serialization skipped"]
 fn to_list_with_timeout_waits() {}
 
 #[test]
-#[ignore = "needs deserialization futures (NestedSet.withFuture); serialization skipped"]
+#[ignore = "not applicable (root, 2026-12-04, serialization): needs deserialization futures (NestedSet.withFuture); serialization skipped"]
 fn is_from_storage_true() {}
 
 #[test]
@@ -529,15 +529,15 @@ fn is_ready_in_memory() {
 }
 
 #[test]
-#[ignore = "needs deserialization futures (NestedSet.withFuture); serialization skipped"]
+#[ignore = "not applicable (root, 2026-12-04, serialization): needs deserialization futures (NestedSet.withFuture); serialization skipped"]
 fn is_ready_from_storage() {}
 
 #[test]
-#[ignore = "needs deserialization futures (NestedSet.withFuture); serialization skipped"]
+#[ignore = "not applicable (root, 2026-12-04, serialization): needs deserialization futures (NestedSet.withFuture); serialization skipped"]
 fn is_ready_from_storage_cancelled() {}
 
 #[test]
-#[ignore = "needs deserialization futures (NestedSet.withFuture); serialization skipped"]
+#[ignore = "not applicable (root, 2026-12-04, serialization): needs deserialization futures (NestedSet.withFuture); serialization skipped"]
 fn is_ready_from_storage_failed() {}
 
 #[test]

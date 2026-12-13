@@ -26,7 +26,7 @@ fn as_map_basic() {
 
 // Java: OptionsMapConversionTest.asMap_Inheritance
 #[test]
-#[ignore = "needs options-class inheritance (options! has no `extends`; subclasses are \
+#[ignore = "not applicable (root, 2026-12-04, jvm): needs options-class inheritance (options! has no `extends`; subclasses are \
             transcribed flat)"]
 fn as_map_inheritance() {}
 

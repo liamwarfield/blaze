@@ -78,6 +78,8 @@ impl ImportantInputMap {
 #[derive(Clone, Debug, Default)]
 pub struct CompletionContext {
     important_input_map: ImportantInputMap,
+    /// Read only by the fileset branch of `visitArtifacts`, which is skipped (see there).
+    #[allow(dead_code)]
     expand_filesets: bool,
 }
 
@@ -124,13 +126,12 @@ impl CompletionContext {
             if artifact.is_runfiles_tree() {
                 continue;
             }
-            if artifact.is_fileset() {
-                if self.expand_filesets {
-                    // PORT: skipped, Google-internal: only the unreleased fileset rule creates
-                    // filesets (root's ruling, 2026-12-04; packages/OutputFile.java:123): each
-                    // FilesetOutputSymlink of the fileset goes to receiver.acceptFilesetMapping.
-                }
-            } else if artifact.is_tree_artifact() {
+            // PORT: skipped, Google-internal: only the unreleased fileset rule creates filesets
+            // (root's ruling, 2026-12-04; RuleClass.Builder.setOutputFileKind has no caller at
+            // the pin, packages/OutputFile.java:123): with expandFilesets, each
+            // FilesetOutputSymlink of a fileset goes to receiver.acceptFilesetMapping.
+            blaze_util::check_state!(!artifact.is_fileset());
+            if artifact.is_tree_artifact() {
                 let Some(children) = self.important_input_map.get_tree_children(artifact) else {
                     panic!("missing metadata for tree artifact: {artifact}");
                 };

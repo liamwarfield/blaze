@@ -24,6 +24,10 @@ pub enum AttributeValue {
     String(String),
     Label(Label),
     List(Vec<AttributeValue>),
+    /// A Starlark `Tuple` (Java keeps it as a tuple until the lockfile turns it into a list:
+    /// `AttributeValuesAdapter.serializeObject` writes any `Iterable` as an array and
+    /// `deserializeObject` reads an array as a `StarlarkList`).
+    Tuple(Vec<AttributeValue>),
     Dict(Vec<(AttributeValue, AttributeValue)>),
     /// Any other Starlark value, which Java's `AttributeValues.create(kwargs)` keeps as it is
     /// until a tag's type check rejects it (`TypeCheckedTag.create`): a float, a range, a
@@ -67,6 +71,8 @@ impl PartialEq for AttributeValue {
             (String(a), String(b)) => a == b,
             (Label(a), Label(b)) => a == b,
             (List(a), List(b)) => a == b,
+            // Tuple.equals: only another Tuple (a list of the same items is not equal).
+            (Tuple(a), Tuple(b)) => a == b,
             (Dict(a), Dict(b)) => dict_eq(a, b),
             (
                 Other {
@@ -95,6 +101,7 @@ impl Hash for AttributeValue {
             AttributeValue::String(s) => s.hash(state),
             AttributeValue::Label(l) => l.hash(state),
             AttributeValue::List(l) => l.hash(state),
+            AttributeValue::Tuple(t) => t.hash(state),
             AttributeValue::Dict(d) => dict_hash(d, state),
             AttributeValue::Other { repr, type_name } => {
                 repr.hash(state);
@@ -257,7 +264,9 @@ impl AttributeValuesAdapter {
                     acc
                 },
             )),
-            AttributeValue::List(items) => {
+            // "ListType supports any kind of Iterable, including Tuples and StarlarkLists. All of
+            // them are converted to an equivalent StarlarkList during deserialization."
+            AttributeValue::List(items) | AttributeValue::Tuple(items) => {
                 JsonValue::Array(items.iter().map(Self::serialize_object).collect())
             }
             // A StarlarkInt beyond 64 bits fails toInt like one beyond 32 bits.

@@ -288,8 +288,11 @@ pub(crate) enum ExprCompiled {
     Def(DefCompiled),
     /// BLAZE PATCH 0074: Java's computation steps (`StarlarkThread.steps`): add this many steps,
     /// then evaluate the expression (Java `Eval.eval` counts one step per expression node it
-    /// evaluates). Compiled only with `Evaluator::enable_computation_steps`.
-    Steps(u32, Box<IrSpanned<ExprCompiled>>), // BLAZE PATCH 0074
+    /// evaluates). Compiled only with `Evaluator::enable_computation_steps`. The location is
+    /// the enclosing handler's (Java's `setErrorLocation` of the statement or expression whose
+    /// `try` covers the evaluation: an assignment's operator, a `for`), where "too many steps"
+    /// stands when one is set.
+    Steps(u32, Option<crate::eval::runtime::frozen_file_span::FrozenFileSpan>, Box<IrSpanned<ExprCompiled>>), // BLAZE PATCH 0074
 }
 
 impl ExprCompiled {
@@ -563,7 +566,7 @@ impl IrSpanned<ExprCompiled> {
             }
             d @ ExprCompiled::Def(..) => (*d).clone(),
             ExprCompiled::Call(call) => call.optimize(ctx),
-            ExprCompiled::Steps(n, e) => ExprCompiled::Steps(*n, Box::new(e.optimize(ctx))), // BLAZE PATCH 0074
+            ExprCompiled::Steps(n, h, e) => ExprCompiled::Steps(*n, *h, Box::new(e.optimize(ctx))), // BLAZE PATCH 0074
         };
         IrSpanned { node: expr, span }
     }
@@ -1282,7 +1285,7 @@ impl<'v, 'a, 'e> Compiler<'v, 'a, 'e, '_> {
         }; // BLAZE PATCH 0074
         Ok(IrSpanned { // BLAZE PATCH 0074
             span: compiled.span, // BLAZE PATCH 0074
-            node: ExprCompiled::Steps(steps, Box::new(compiled)), // BLAZE PATCH 0074
+            node: ExprCompiled::Steps(steps, self.java_handler, Box::new(compiled)), // BLAZE PATCH 0074
         }) // BLAZE PATCH 0074
     } // BLAZE PATCH 0074
 
@@ -1386,7 +1389,7 @@ impl<'v, 'a, 'e> Compiler<'v, 'a, 'e, '_> {
                 // BLAZE PATCH 0074: the dot's step is counted with the call's, so that the call
                 // stays a method call.
                 let left = match left.node { // BLAZE PATCH 0074
-                    ExprCompiled::Steps(_, inner) if left_is_dot => *inner, // BLAZE PATCH 0074
+                    ExprCompiled::Steps(_, _, inner) if left_is_dot => *inner, // BLAZE PATCH 0074
                     node => IrSpanned { span: left.span, node }, // BLAZE PATCH 0074
                 }; // BLAZE PATCH 0074
                 let args = self.args(args)?;

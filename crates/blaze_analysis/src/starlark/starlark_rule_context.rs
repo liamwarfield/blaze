@@ -1123,6 +1123,11 @@ impl<'v> StarlarkValue<'v> for CtxOutputs<'v> {
     fn dir_attr(&self) -> Vec<String> {
         self.get_field_names()
     }
+
+    // Java: `Outputs implements Structure` (StarlarkRuleContext.java:353).
+    fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
+        demand.provide_value(blaze_starlark::structs::StructureMarker { native_info: false });
+    }
 }
 
 // Java's `Outputs` has no `@StarlarkBuiltin` (a TODO there): `Starlark.type` is the class's
@@ -1163,6 +1168,11 @@ impl<'v> StarlarkValue<'v> for ClosedCtxOutputs {
     // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleContext.java:408 Outputs.getErrorMessageForUnknownField
     fn get_attr_error_message(&self, attribute: &str) -> Option<String> {
         Some(outputs_error_message_for_unknown_field(attribute))
+    }
+
+    // Java: `Outputs implements Structure` (StarlarkRuleContext.java:353).
+    fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
+        demand.provide_value(blaze_starlark::structs::StructureMarker { native_info: false });
     }
 }
 

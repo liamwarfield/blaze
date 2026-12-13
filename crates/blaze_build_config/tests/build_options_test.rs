@@ -32,19 +32,19 @@ fn option_set_caching() {}
 fn options_equality() {}
 
 #[test]
-#[ignore = "needs serialization (SerializationTester, OptionsChecksumCache) and test-only FragmentOptions class"]
+#[ignore = "not applicable (root, 2026-12-04, serialization): needs serialization (SerializationTester, OptionsChecksumCache) and test-only FragmentOptions class"]
 fn serialization() {}
 
 #[test]
-#[ignore = "needs serialization (ObjectCodecs, OptionsChecksumCache) and test-only FragmentOptions class"]
+#[ignore = "not applicable (root, 2026-12-04, serialization): needs serialization (ObjectCodecs, OptionsChecksumCache) and test-only FragmentOptions class"]
 fn serialize_prime_fails_throws() {}
 
 #[test]
-#[ignore = "needs serialization (ObjectCodecs, MapBackedChecksumCache) and test-only FragmentOptions class"]
+#[ignore = "not applicable (root, 2026-12-04, serialization): needs serialization (ObjectCodecs, MapBackedChecksumCache) and test-only FragmentOptions class"]
 fn deserialize_unprimed_cache_throws() {}
 
 #[test]
-#[ignore = "needs serialization (ObjectCodecs, MapBackedChecksumCache) and test-only FragmentOptions class"]
+#[ignore = "not applicable (root, 2026-12-04, serialization): needs serialization (ObjectCodecs, MapBackedChecksumCache) and test-only FragmentOptions class"]
 fn deserialize_primed_cache_returns_primed_instance() {}
 
 #[test]

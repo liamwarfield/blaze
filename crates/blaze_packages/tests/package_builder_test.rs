@@ -55,7 +55,7 @@ fn loc(line: usize) -> Location {
 #[test]
 fn empty_package_has_build_file_target() {
     let mut builder = new_builder("pkg");
-    builder.set_loads(Vec::new(), Vec::new());
+    builder.set_loads_from_modules(Vec::new());
     let pkg = builder.build().unwrap();
     assert!(!pkg.contains_errors());
     assert_eq!(pkg.get_name(), "pkg");
@@ -83,7 +83,7 @@ fn create_input_file_is_idempotent() {
     let a = builder.create_input_file("a.txt", loc(1)).unwrap();
     let b = builder.create_input_file("a.txt", loc(2)).unwrap();
     assert!(Arc::ptr_eq(&a, &b));
-    builder.set_loads(Vec::new(), Vec::new());
+    builder.set_loads_from_modules(Vec::new());
     let pkg = builder.build().unwrap();
     let mut names: Vec<&str> = pkg.get_targets().keys().collect();
     names.sort();
@@ -96,7 +96,7 @@ fn create_input_file_is_idempotent() {
 fn targets_packageoid_is_their_package() {
     let mut builder = new_builder("pkg");
     builder.create_input_file("a.txt", loc(1)).unwrap();
-    builder.set_loads(Vec::new(), Vec::new());
+    builder.set_loads_from_modules(Vec::new());
     let pkg = builder.build().unwrap();
     for name in ["BUILD", "a.txt"] {
         let target = pkg.get_target(name).unwrap();
@@ -114,7 +114,7 @@ fn targets_packageoid_is_their_package() {
 fn missing_target_message() {
     let mut builder = new_builder("pkg");
     builder.create_input_file("foo.cc", loc(1)).unwrap();
-    builder.set_loads(Vec::new(), Vec::new());
+    builder.set_loads_from_modules(Vec::new());
     let pkg = builder.build().unwrap();
     // Java: Package.getTarget; the file does not exist on disk, so TargetSuggester suggests.
     let e = pkg.get_target("foo.c").unwrap_err();

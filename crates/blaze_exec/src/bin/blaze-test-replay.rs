@@ -8,6 +8,8 @@
 //! scripts/w7/replay-tests (see its help).
 
 use std::any::TypeId;
+mod replay_harness;
+
 use std::collections::HashMap;
 use std::fmt;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -159,20 +161,37 @@ impl RunfilesTree for ReplayRunfilesTree {
     fn get_workspace_name(&self) -> String {
         "_main".to_string()
     }
+    // The compact log does not record the tree's `RunfileSymlinksMode` or
+    // `buildRunfileLinks` (the recorded command's options).
+    fn get_symlinks_mode(
+        &self,
+    ) -> blaze_actions::analysis::actions::symlink_tree_action::RunfileSymlinksMode {
+        // Real implementation: com/google/devtools/build/lib/analysis/RunfilesSupport.java:215 RunfilesSupport.RunfilesTreeImpl.getSymlinksMode
+        replay_harness::replay_harness_limit("the runfiles tree's symlinks mode")
+    }
+    fn is_build_runfile_links(&self) -> bool {
+        // Real implementation: com/google/devtools/build/lib/analysis/RunfilesSupport.java:220 RunfilesSupport.RunfilesTreeImpl.isBuildRunfileLinks
+        replay_harness::replay_harness_limit("whether the runfiles tree builds runfile links")
+    }
     fn get_artifacts_at_canonical_locations_for_logging(&self) -> NestedSet<ActionInputRef> {
-        blaze_util::unported!("ReplayRunfilesTree (compact log)")
+        // Real implementation: com/google/devtools/build/lib/analysis/RunfilesSupport.java:178 RunfilesSupport.RunfilesTreeImpl.getArtifactsAtCanonicalLocationsForLogging
+        replay_harness::replay_harness_limit("the runfiles tree's artifacts at canonical locations")
     }
     fn get_symlinks_for_logging(&self) -> NestedSet<blaze_exec::actions::SymlinkEntry> {
-        blaze_util::unported!("ReplayRunfilesTree (compact log)")
+        // Real implementation: com/google/devtools/build/lib/analysis/RunfilesSupport.java:188 RunfilesSupport.RunfilesTreeImpl.getSymlinksForLogging
+        replay_harness::replay_harness_limit("the runfiles tree's symlinks")
     }
     fn get_root_symlinks_for_logging(&self) -> NestedSet<blaze_exec::actions::SymlinkEntry> {
-        blaze_util::unported!("ReplayRunfilesTree (compact log)")
+        // Real implementation: com/google/devtools/build/lib/analysis/RunfilesSupport.java:193 RunfilesSupport.RunfilesTreeImpl.getRootSymlinksForLogging
+        replay_harness::replay_harness_limit("the runfiles tree's root symlinks")
     }
     fn get_empty_filenames_for_logging(&self) -> Vec<PathFragment> {
-        blaze_util::unported!("ReplayRunfilesTree (compact log)")
+        // Real implementation: com/google/devtools/build/lib/analysis/RunfilesSupport.java:183 RunfilesSupport.RunfilesTreeImpl.getEmptyFilenamesForLogging
+        replay_harness::replay_harness_limit("the runfiles tree's empty files")
     }
     fn get_repo_mapping_manifest_for_logging(&self) -> Option<ActionInputRef> {
-        blaze_util::unported!("ReplayRunfilesTree (compact log)")
+        // Real implementation: com/google/devtools/build/lib/analysis/RunfilesSupport.java:199 RunfilesSupport.RunfilesTreeImpl.getRepoMappingManifestForLogging
+        replay_harness::replay_harness_limit("the runfiles tree's repo mapping manifest")
     }
 }
 
@@ -218,6 +237,18 @@ impl Artifact for RunfilesEntryArtifact {
     }
     fn get_root_exec_path(&self) -> PathFragment {
         self.exec_path.sub_fragment(0, 2)
+    }
+    // The replay's recordings hold no root: the root of the artifact's exec path under a nominal
+    // exec root (`/execroot`).
+    fn get_root(&self) -> blaze_actions::ArtifactRoot {
+        blaze_exec::actions::action_input::artifact_root_under(
+            &replay_exec_root(),
+            &self.get_root_exec_path(),
+        )
+    }
+    // The recordings hold no owner.
+    fn get_owner(&self) -> Option<blaze_cmdline::Label> {
+        None
     }
 }
 
@@ -455,7 +486,10 @@ fn build_action(t: &Value, roots: &Roots, fs: &FileSystemRef) -> Arc<TestRunnerA
     let tags: Vec<String> = t["tags"].as_array().unwrap().iter().map(s).collect();
     // TargetUtils.getExecutionInfo(rule): the tags that are execution requirements.
     if !tags.is_empty() {
-        blaze_util::unported!("TargetUtils.getExecutionInfo (tags) in the replay harness");
+        // Real implementation: com/google/devtools/build/lib/packages/TargetUtils.java:243 TargetUtils.getExecutionInfo
+        replay_harness::replay_harness_limit(
+            "the rule whose tags TargetUtils.getExecutionInfo reads (the test has tags)",
+        );
     }
     let rule_execution_info = IndexMap::new();
     let execution_info = TestTargetProperties::compute_execution_info(
@@ -794,4 +828,13 @@ fn main() -> ExitCode {
     )
     .unwrap();
     ExitCode::SUCCESS
+}
+
+/// The replay's nominal exec root (`/execroot` on a file system of its own), under which its artifacts'
+/// roots stand, the recordings hold none.
+fn replay_exec_root() -> blaze_vfs::Path {
+    static FS: std::sync::LazyLock<blaze_vfs::FileSystemRef> = std::sync::LazyLock::new(|| {
+        blaze_vfs::UnixFileSystem::create(blaze_vfs::DigestHashFunction::Sha256)
+    });
+    blaze_vfs::Path::create(blaze_vfs::PathFragment::create("/execroot"), &FS)
 }

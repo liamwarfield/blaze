@@ -44,7 +44,7 @@ pub trait ModifiedOutputsReceiver: Sync {
 /// 533): the `XattrProvider` is Java's syscall cache, whose `getFastDigest` is `XattrProvider`'s default, the path's own fast digest (`DefaultSyscallCache` and `SingleFileSystemSyscallCache` do not override it; see `blaze_vfs::syscall_cache`), which is what the file system gives here.
 // Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:210 FilesystemValueChecker.getDirtyActionValues
 pub fn get_dirty_action_values(
-    values_map: &HashMap<SkyKey, SkyValue>,
+    values_map: &HashMap<SkyKey, Option<SkyValue>>,
     modified_output_files: &ModifiedFileSet,
     output_checker: &dyn OutputChecker,
     modified_outputs_receiver: &dyn ModifiedOutputsReceiver,
@@ -73,7 +73,7 @@ pub fn get_dirty_action_values(
 /// Java. Here the shards are dealt in turn in the scan order of the map.
 // Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:213 FilesystemValueChecker.getDirtyActionValues
 pub fn get_dirty_action_values_with_output_service(
-    values_map: &HashMap<SkyKey, SkyValue>,
+    values_map: &HashMap<SkyKey, Option<SkyValue>>,
     batch_statter: Option<&dyn blaze_exec::exec::module_output_service::ModuleOutputService>,
     modified_output_files: &ModifiedFileSet,
     output_checker: &dyn OutputChecker,
@@ -98,12 +98,15 @@ pub fn get_dirty_action_values_with_output_service(
 
     // Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:229 FilesystemValueChecker.getDirtyActionValues
     // PORT: the keys are filtered here and sharded by the stat jobs below.
-    let action_keys: Vec<(&SkyKey, &SkyValue)> = {
+    // A key without a value (an action that failed, or was never completed) is in the map with
+    // `None`, Java's null; the stat jobs mark it dirty.
+    let action_keys: Vec<(&SkyKey, Option<&SkyValue>)> = {
         let _c = blaze_util::profiler::Profiler::instance()
             .profile_info("getDirtyActionValues/filterAndBatchActions");
         values_map
             .iter()
             .filter(|(k, _)| k.function_name() == ActionExecutionKey::FUNCTION)
+            .map(|(k, v)| (k, v.as_ref()))
             .collect()
     };
 
@@ -142,7 +145,7 @@ pub fn get_dirty_action_values_with_output_service(
         Some(batch_statter) => {
             // int numShards = Runtime.getRuntime().availableProcessors() * 4;
             let num_shards = std::thread::available_parallelism().map_or(1, |n| n.get()) * 4;
-            let mut shards: Vec<Vec<(&SkyKey, &SkyValue)>> = vec![Vec::new(); num_shards];
+            let mut shards: Vec<Vec<(&SkyKey, Option<&SkyValue>)>> = vec![Vec::new(); num_shards];
             for (i, entry) in action_keys.iter().enumerate() {
                 shards[i % num_shards].push(*entry);
             }
@@ -219,7 +222,7 @@ impl blaze_vfs::syscall_cache::XattrProvider for ServiceXattrProvider<'_> {
 // Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:443 FilesystemValueChecker.outputStatJob
 fn output_stat_job(
     dirty_keys: &Mutex<HashSet<SkyKey>>,
-    action_keys: &[(&SkyKey, &SkyValue)],
+    action_keys: &[(&SkyKey, Option<&SkyValue>)],
     num_threads: usize,
     context: &OutputStatContext<'_>,
 ) {
@@ -233,7 +236,7 @@ fn output_stat_job(
                     let Some((key, value)) = action_keys.get(i) else {
                         break;
                     };
-                    let dirty = match value.downcast_ref::<ActionExecutionValue>() {
+                    let dirty = match value.and_then(|v| v.downcast_ref::<ActionExecutionValue>()) {
                         None => true,
                         Some(value) => {
                             action_value_is_dirty_with_direct_system_calls(value, context)
@@ -257,7 +260,7 @@ fn output_stat_job(
 // Java: com/google/devtools/build/lib/skyframe/FilesystemValueChecker.java:313 FilesystemValueChecker.batchStatJob
 fn batch_stat_job(
     dirty_keys: &Mutex<HashSet<SkyKey>>,
-    shard: &[(&SkyKey, &SkyValue)],
+    shard: &[(&SkyKey, Option<&SkyValue>)],
     batch_statter: &dyn blaze_exec::exec::module_output_service::ModuleOutputService,
     context: &OutputStatContext<'_>,
 ) {
@@ -271,7 +274,8 @@ fn batch_stat_job(
     > = indexmap::IndexMap::new();
     let known = context.known_modified_output_files;
     for (key, value) in shard {
-        let Some(action_value) = value.downcast_ref::<ActionExecutionValue>() else {
+        let Some(action_value) = value.and_then(|v| v.downcast_ref::<ActionExecutionValue>())
+        else {
             dirty_keys.lock().unwrap().insert((*key).clone());
             continue;
         };
@@ -594,6 +598,14 @@ mod tests {
     use std::hash::{DefaultHasher, Hash, Hasher};
     use std::sync::Arc;
 
+    /// The map `evaluator.getValues()` gives for the injected values (every key has a value).
+    fn with_values(values: &HashMap<SkyKey, SkyValue>) -> HashMap<SkyKey, Option<SkyValue>> {
+        values
+            .iter()
+            .map(|(k, v)| (k.clone(), Some(v.clone())))
+            .collect()
+    }
+
     use blaze_actions::actions::action_lookup::ActionLookupKey;
     use blaze_actions::{ActionLookupData, ActionLookupKeyRef, ArtifactRoot, RootType};
     use blaze_cmdline::Label;
@@ -668,27 +680,42 @@ mod tests {
     }
 
     impl Fixture {
-        /// PORT: Java's `MockFileSystem` is an `InMemoryFileSystem`, whose files have a fast
-        /// digest (`InMemoryFileInfo.getFastDigest`), so the dirty check compares digests; on the
-        /// Unix file system of a temporary directory the fast digest is the file's digest (a
-        /// hook of `blaze_vfs::testing`). Without it the check falls back to the contents proxy,
-        /// whose millisecond mtime does not change when a test rewrites a file of the same size
-        /// within the same millisecond (`testDirtyActions`).
+        /// PORT: Java's `MockFileSystem` is an `InMemoryFileSystem`, whose files have no fast
+        /// digest (`InMemoryFileInfo.getFastDigest` returns null), so its dirty check of a local
+        /// file compares contents proxies; a rewrite of a file of the same size is seen because
+        /// `writeFile` advances the file system's `ManualClock` by one millisecond. On the Unix file
+        /// system of a temporary directory two writes within one millisecond keep the proxy, so
+        /// this fixture gives the files a fast digest (the file's digest, a hook of
+        /// `blaze_vfs::testing`) instead, which tells the same changes apart for last-known local
+        /// values. A remote last-known value differs: with a local digest an identical file is
+        /// unchanged, while Java (no digest) compares the proxies. The remote metadata tests
+        /// therefore use [`Fixture::without_fast_digest`], Java's file system.
         // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:218 MockFileSystem
         fn new() -> Fixture {
+            Fixture::create(true)
+        }
+
+        /// The fixture on a file system without fast digests (Java's `InMemoryFileSystem`).
+        fn without_fast_digest() -> Fixture {
+            Fixture::create(false)
+        }
+
+        fn create(fast_digest: bool) -> Fixture {
             let dir = tempfile::tempdir().unwrap();
             let unix = UnixFileSystem::create(DigestHashFunction::Sha256);
             let digests = unix.clone();
             let fs = blaze_vfs::testing::FaultInjectingFileSystem::new(
                 unix,
                 blaze_vfs::testing::Hooks {
-                    get_fast_digest: Some(Box::new(move |path| {
-                        Some(
-                            digests
-                                .get_digest(&blaze_vfs::PathFragment::create(path))
-                                .map(Some),
-                        )
-                    })),
+                    get_fast_digest: fast_digest.then(|| {
+                        Box::new(move |path: &str| {
+                            Some(
+                                digests
+                                    .get_digest(&blaze_vfs::PathFragment::create(path))
+                                    .map(Some),
+                            )
+                        }) as _
+                    }),
                     ..Default::default()
                 },
             ) as blaze_vfs::FileSystemRef;
@@ -753,7 +780,7 @@ mod tests {
         tsgm: Option<&TimestampGranularityMonitor>,
     ) -> Vec<SkyKey> {
         get_dirty_action_values(
-            values,
+            &with_values(values),
             modified,
             output_checker,
             &NoReceiver,
@@ -866,19 +893,99 @@ mod tests {
         check_dirty_actions();
     }
 
+    /// Blaze-only test (review F1.1, docs/reviews/2026-12-04-ports-55.md): an action key without
+    /// a value (Java's `getValues()` maps it to null, e.g. after the action failed) is dirty, by
+    /// `outputStatJob`'s `value == null` and by `batchStatJob`'s `actionValue == null`; the
+    /// latter still calls `batchStat` with its shard's (empty) list of files
+    /// (FilesystemValueChecker.java:325-363).
+    #[test]
+    fn action_key_without_a_value_is_dirty() {
+        use blaze_exec::exec::module_output_service::{
+            ModuleOutputService, OutputServiceFileStatus,
+        };
+        use std::sync::Mutex;
+
+        struct RecordingService(Mutex<Vec<Vec<PathFragment>>>);
+        impl ModuleOutputService for RecordingService {
+            fn get_file_system_name(&self, _output_base_file_system_name: &str) -> String {
+                unreachable!("only batch_stat is called by getDirtyActionValues")
+            }
+            fn start_build(
+                &self,
+                _build_id: &str,
+                _workspace_name: &str,
+                _finalize_actions: bool,
+            ) -> Result<
+                ModifiedFileSet,
+                blaze_exec::exec::spawn_strategy_registry::AbruptExitException,
+            > {
+                unreachable!("only batch_stat is called by getDirtyActionValues")
+            }
+            fn finalize_build(
+                &self,
+                _build_successful: bool,
+            ) -> Result<(), blaze_exec::exec::spawn_strategy_registry::AbruptExitException>
+            {
+                unreachable!("only batch_stat is called by getDirtyActionValues")
+            }
+            fn clean(&self) -> Result<(), blaze_exec::actions::ExecException> {
+                unreachable!("only batch_stat is called by getDirtyActionValues")
+            }
+            fn batch_stat(
+                &self,
+                exec_paths: &[PathFragment],
+            ) -> std::io::Result<Vec<Option<OutputServiceFileStatus>>> {
+                self.0.lock().unwrap().push(exec_paths.to_vec());
+                Ok(vec![None; exec_paths.len()])
+            }
+            fn get_fast_digest(&self, _path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+                Ok(None)
+            }
+        }
+
+        let t = Fixture::new();
+        let key = t.action_key(0);
+        let values: HashMap<SkyKey, Option<SkyValue>> = [(key.clone(), None)].into();
+        assert_eq!(
+            get_dirty_action_values(
+                &values,
+                &ModifiedFileSet::EVERYTHING_MODIFIED,
+                &TrustLocalOnly,
+                &NoReceiver,
+                None,
+                FSVC_THREADS_FOR_TEST,
+            ),
+            vec![key.clone()]
+        );
+        let service = RecordingService(Mutex::new(Vec::new()));
+        assert_eq!(
+            get_dirty_action_values_with_output_service(
+                &values,
+                Some(&service),
+                &ModifiedFileSet::EVERYTHING_MODIFIED,
+                &TrustLocalOnly,
+                &NoReceiver,
+                None,
+                FSVC_THREADS_FOR_TEST,
+            ),
+            vec![key]
+        );
+        assert_eq!(*service.0.lock().unwrap(), vec![Vec::<PathFragment>::new()]);
+    }
+
     // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:1294 FilesystemValueCheckerTest.testDirtyActionsBatchStat
     #[test]
-    #[ignore = "@Ignore(\"b/154337187\") in Java"]
+    #[ignore = "not applicable (root, 2026-12-04, java-ignored): @Ignore(\"b/154337187\") in Java"]
     fn test_dirty_actions_batch_stat() {}
 
     // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:1314 FilesystemValueCheckerTest.testDirtyActionsBatchStatWithDigest
     #[test]
-    #[ignore = "@Ignore(\"b/154337187\") in Java"]
+    #[ignore = "not applicable (root, 2026-12-04, java-ignored): @Ignore(\"b/154337187\") in Java"]
     fn test_dirty_actions_batch_stat_with_digest() {}
 
     // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:1333 FilesystemValueCheckerTest.testDirtyActionsBatchStatFallback
     #[test]
-    #[ignore = "@Ignore(\"b/154337187\") in Java"]
+    #[ignore = "not applicable (root, 2026-12-04, java-ignored): @Ignore(\"b/154337187\") in Java"]
     fn test_dirty_actions_batch_stat_fallback() {}
 
     // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:1525 FilesystemValueCheckerTest.testRemoteArtifactMaterializedAsToplevelOutputThenDeleted
@@ -940,6 +1047,349 @@ mod tests {
             )
             .is_empty()
         );
+    }
+
+    /// `createRemoteMetadata(contents, expirationTime)`: the file system's digest (SHA-256).
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:1383 FilesystemValueCheckerTest.createRemoteMetadata
+    fn remote_metadata(contents: &str, expiration_time_millis: Option<i64>) -> FileArtifactValue {
+        let data = contents.as_bytes();
+        FileArtifactValue::create_for_remote_file_with_materialization_data(
+            sha2_digest(data),
+            data.len() as i64,
+            -1,
+            expiration_time_millis,
+            /* in_memory_output= */ false,
+        )
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:1374 FilesystemValueCheckerTest.actionValueWithMetadata
+    fn value_with_metadata(output: &Artifact, value: &FileArtifactValue) -> SkyValue {
+        let mut artifact_data = IndexMap::new();
+        artifact_data.insert(output.clone(), value.clone());
+        Arc::new(ActionExecutionValue::create(
+            artifact_data,
+            IndexMap::new(),
+            None,
+        ))
+    }
+
+    /// `TreeArtifactValue.newBuilder(tree).putChild(...)...build()` as `actionValueWithTreeArtifact`.
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:1368 FilesystemValueCheckerTest.actionValueWithTreeArtifact
+    fn value_with_tree(
+        tree: &Artifact,
+        children: &[(&str, &FileArtifactValue)],
+        archived: Option<(&Artifact, FileArtifactValue)>,
+    ) -> SkyValue {
+        let children = children
+            .iter()
+            .map(|(name, value)| {
+                (
+                    blaze_exec::actions::action_adapters::artifact_input(
+                        &Artifact::create_tree_output_str(tree, name),
+                    ),
+                    (*value).clone(),
+                )
+            })
+            .collect();
+        let archived = archived.map(|(artifact, value)| {
+            (
+                blaze_exec::actions::action_adapters::artifact_input(artifact),
+                value,
+            )
+        });
+        let mut tree_artifact_data = IndexMap::new();
+        tree_artifact_data.insert(
+            tree.clone(),
+            Arc::new(TreeArtifactValue::build(children, archived, None)),
+        );
+        Arc::new(ActionExecutionValue::create(
+            IndexMap::new(),
+            tree_artifact_data,
+            None,
+        ))
+    }
+
+    /// `CHECK_TTL`: trusts metadata without an expiration time or one after now.
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:118 FilesystemValueCheckerTest.CHECK_TTL
+    struct CheckTtl;
+
+    impl OutputChecker for CheckTtl {
+        fn should_trust_metadata(
+            &self,
+            _file: &dyn blaze_exec::actions::ActionInput,
+            metadata: &FileArtifactValue,
+        ) -> bool {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as i64;
+            metadata
+                .get_expiration_time()
+                .is_none_or(|expiration| expiration > now)
+        }
+    }
+
+    fn everything(values: &HashMap<SkyKey, SkyValue>, checker: &dyn OutputChecker) -> Vec<SkyKey> {
+        let mut keys = dirty(values, &ModifiedFileSet::EVERYTHING_MODIFIED, checker, None);
+        keys.sort_by_key(|k| format!("{k:?}"));
+        keys
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:1392 FilesystemValueCheckerTest.testRemoteAndLocalArtifacts
+    #[test]
+    fn test_remote_and_local_artifacts() {
+        for set_contents_proxy in [false, true] {
+            let t = Fixture::without_fast_digest();
+            let (action_key1, action_key2) = (t.action_key(0), t.action_key(1));
+            let out1 = t.create_derived_artifact("foo");
+            let out2 = t.create_derived_artifact("bar");
+            let out1_metadata = remote_metadata("foo-content", None);
+            let values: HashMap<SkyKey, SkyValue> = [
+                (
+                    action_key1.clone(),
+                    value_with_metadata(&out1, &out1_metadata),
+                ),
+                (
+                    action_key2,
+                    value_with_metadata(&out2, &remote_metadata("bar-content", None)),
+                ),
+            ]
+            .into();
+            assert!(everything(&values, &TrustAll).is_empty());
+
+            if set_contents_proxy {
+                write(&out1.get_path(), "foo-content");
+                out1_metadata.set_contents_proxy(FileContentsProxy::create(
+                    &out1.get_path().stat().unwrap(),
+                ));
+            }
+
+            // Create the "out1" artifact on the filesystem and test that it invalidates the
+            // generating action's SkyKey.
+            write(&out1.get_path(), "new-foo-content");
+            assert_eq!(
+                everything(&values, &TrustAll),
+                vec![action_key1],
+                "{set_contents_proxy}"
+            );
+        }
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:1458 FilesystemValueCheckerTest.testRemoteAndLocalArtifacts_identicalContent
+    #[test]
+    fn test_remote_and_local_artifacts_identical_content() {
+        for set_contents_proxy in [false, true] {
+            let t = Fixture::without_fast_digest();
+            let (action_key1, action_key2) = (t.action_key(0), t.action_key(1));
+            let out1 = t.create_derived_artifact("foo");
+            let out2 = t.create_derived_artifact("bar");
+            let out1_metadata = remote_metadata("foo-content", None);
+            let values: HashMap<SkyKey, SkyValue> = [
+                (
+                    action_key1.clone(),
+                    value_with_metadata(&out1, &out1_metadata),
+                ),
+                (
+                    action_key2,
+                    value_with_metadata(&out2, &remote_metadata("bar-content", None)),
+                ),
+            ]
+            .into();
+            assert!(everything(&values, &TrustAll).is_empty());
+
+            // Create identical "out1" artifact on the filesystem and test that it doesn't
+            // invalidate the generating action's SkyKey if contents proxy is set.
+            write(&out1.get_path(), "foo-content");
+            if set_contents_proxy {
+                out1_metadata.set_contents_proxy(FileContentsProxy::create(
+                    &out1.get_path().stat().unwrap(),
+                ));
+            }
+            let dirty_action_keys = everything(&values, &TrustAll);
+            if set_contents_proxy {
+                assert!(dirty_action_keys.is_empty());
+            } else {
+                assert_eq!(dirty_action_keys, vec![action_key1]);
+            }
+        }
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:1582 FilesystemValueCheckerTest.testRemoteArtifactsExpired
+    #[test]
+    fn test_remote_artifacts_expired() {
+        // Test that if injected remote artifacts expired, they are considered as dirty.
+        let t = Fixture::without_fast_digest();
+        let (action_key1, action_key2) = (t.action_key(0), t.action_key(1));
+        let out1 = t.create_derived_artifact("foo");
+        let out2 = t.create_derived_artifact("bar");
+        let values: HashMap<SkyKey, SkyValue> = [
+            (
+                action_key1,
+                value_with_metadata(&out1, &remote_metadata("foo-content", None)),
+            ),
+            (
+                action_key2.clone(),
+                // Instant.ofEpochMilli(1)
+                value_with_metadata(&out2, &remote_metadata("bar-content", Some(1))),
+            ),
+        ]
+        .into();
+        assert_eq!(everything(&values, &CheckTtl), vec![action_key2]);
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:1625 FilesystemValueCheckerTest.testRemoteAndLocalTreeArtifacts
+    #[test]
+    fn test_remote_and_local_tree_artifacts() {
+        // Test that change to local tree files invalidates generating action.
+        let t = Fixture::without_fast_digest();
+        let action_key = t.action_key(0);
+        let tree = t.create_tree_artifact("dir");
+        tree.get_path().create_directory_and_parents().unwrap();
+        let values: HashMap<SkyKey, SkyValue> = [(
+            action_key.clone(),
+            value_with_tree(
+                &tree,
+                &[
+                    ("foo", &remote_metadata("foo-content", None)),
+                    ("bar", &remote_metadata("bar-content", None)),
+                ],
+                None,
+            ),
+        )]
+        .into();
+        assert!(everything(&values, &TrustAll).is_empty());
+        // Create dir/foo on the local disk and test that it invalidates the associated sky key.
+        let foo = Artifact::create_tree_output_str(&tree, "foo");
+        write(&foo.get_path(), "new-foo-content");
+        assert_eq!(everything(&values, &TrustLocalOnly), vec![action_key]);
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:1684 FilesystemValueCheckerTest.testRemoteAndLocalTreeArtifacts_partiallyDownloaded
+    #[test]
+    fn test_remote_and_local_tree_artifacts_partially_downloaded() {
+        for set_contents_proxy in [false, true] {
+            let t = Fixture::without_fast_digest();
+            let action_key = t.action_key(0);
+            let tree = t.create_tree_artifact("dir");
+            tree.get_path().create_directory_and_parents().unwrap();
+            let foo_metadata = remote_metadata("foo-content", None);
+            let values: HashMap<SkyKey, SkyValue> = [(
+                action_key.clone(),
+                value_with_tree(
+                    &tree,
+                    &[
+                        ("foo", &foo_metadata),
+                        ("bar", &remote_metadata("bar-content", None)),
+                    ],
+                    None,
+                ),
+            )]
+            .into();
+            assert!(everything(&values, &TrustAll).is_empty());
+            // Create identical dir/foo on the local disk and test that it doesn't invalidate the
+            // associated sky key.
+            let foo = Artifact::create_tree_output_str(&tree, "foo");
+            write(&foo.get_path(), "foo-content");
+            if set_contents_proxy {
+                foo_metadata
+                    .set_contents_proxy(FileContentsProxy::create(&foo.get_path().stat().unwrap()));
+            }
+            let dirty_action_keys = everything(&values, &TrustAll);
+            if set_contents_proxy {
+                assert!(dirty_action_keys.is_empty());
+            } else {
+                assert_eq!(dirty_action_keys, vec![action_key]);
+            }
+        }
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:1752 FilesystemValueCheckerTest.testRemoteAndLocalTreeArtifacts_identicalContent
+    #[test]
+    fn test_remote_and_local_tree_artifacts_identical_content() {
+        for set_contents_proxy in [false, true] {
+            let t = Fixture::without_fast_digest();
+            let action_key = t.action_key(0);
+            let tree = t.create_tree_artifact("dir");
+            tree.get_path().create_directory_and_parents().unwrap();
+            let foo_metadata = remote_metadata("foo-content", None);
+            let bar_metadata = remote_metadata("bar-content", None);
+            let values: HashMap<SkyKey, SkyValue> = [(
+                action_key.clone(),
+                value_with_tree(
+                    &tree,
+                    &[("foo", &foo_metadata), ("bar", &bar_metadata)],
+                    None,
+                ),
+            )]
+            .into();
+            assert!(everything(&values, &TrustAll).is_empty());
+            // Create identical dir/foo and dir/bar on the local disk and test that it doesn't
+            // invalidate the associated sky key.
+            let foo = Artifact::create_tree_output_str(&tree, "foo");
+            write(&foo.get_path(), "foo-content");
+            let bar = Artifact::create_tree_output_str(&tree, "bar");
+            write(&bar.get_path(), "bar-content");
+            if set_contents_proxy {
+                foo_metadata
+                    .set_contents_proxy(FileContentsProxy::create(&foo.get_path().stat().unwrap()));
+                bar_metadata
+                    .set_contents_proxy(FileContentsProxy::create(&bar.get_path().stat().unwrap()));
+            }
+            let dirty_action_keys = everything(&values, &TrustAll);
+            if set_contents_proxy {
+                assert!(dirty_action_keys.is_empty());
+            } else {
+                assert_eq!(dirty_action_keys, vec![action_key]);
+            }
+        }
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:1822 FilesystemValueCheckerTest.testRemoteTreeArtifactsExpired
+    #[test]
+    fn test_remote_tree_artifacts_expired() {
+        // Test that if injected remote tree artifacts are expired, they are considered as dirty.
+        let t = Fixture::without_fast_digest();
+        let action_key = t.action_key(0);
+        let tree = t.create_tree_artifact("dir");
+        tree.get_path().create_directory_and_parents().unwrap();
+        let values: HashMap<SkyKey, SkyValue> = [(
+            action_key.clone(),
+            value_with_tree(
+                &tree,
+                &[
+                    ("foo", &remote_metadata("foo-content", None)),
+                    ("bar", &remote_metadata("bar-content", Some(1))),
+                ],
+                None,
+            ),
+        )]
+        .into();
+        assert_eq!(everything(&values, &CheckTtl), vec![action_key]);
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:1864 FilesystemValueCheckerTest.testRemoteTreeArtifacts_archivedRepresentationExpired
+    #[test]
+    fn test_remote_tree_artifacts_archived_representation_expired() {
+        // Test that if archived representation of injected remote tree artifacts are expired,
+        // they are considered as dirty.
+        let t = Fixture::without_fast_digest();
+        let action_key = t.action_key(0);
+        let tree = t.create_tree_artifact("dir");
+        tree.get_path().create_directory_and_parents().unwrap();
+        let archived = archived_with_content(&tree, "");
+        let values: HashMap<SkyKey, SkyValue> = [(
+            action_key.clone(),
+            value_with_tree(
+                &tree,
+                &[
+                    ("foo", &remote_metadata("foo-content", None)),
+                    ("bar", &remote_metadata("bar-content", None)),
+                ],
+                Some((&archived, remote_metadata("archived", Some(1)))),
+            ),
+        )]
+        .into();
+        assert_eq!(everything(&values, &CheckTtl), vec![action_key]);
     }
 
     /// Records the artifacts reported as modified (Java's `modifiedOutputsCaptor`).
@@ -1078,6 +1528,191 @@ mod tests {
         ))
     }
 
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:178 FilesystemValueCheckerTest.actionValueWithTreeArtifacts
+    fn action_value_with_archived_tree_artifacts(
+        contents: &[&Artifact],
+        archived: &[(&Artifact, &Artifact)],
+    ) -> SkyValue {
+        // TreeArtifactValue.newMultiBuilder(): one value per parent tree.
+        type Children = Vec<(ActionInputRef, FileArtifactValue)>;
+        let mut trees: IndexMap<Artifact, (Children, Option<(ActionInputRef, FileArtifactValue)>)> =
+            IndexMap::new();
+        for output in contents {
+            let parent = output.get_parent().expect("a tree file artifact").clone();
+            trees.entry(parent).or_default().0.push((
+                blaze_exec::actions::action_adapters::artifact_input(output),
+                metadata_from_file_system(output),
+            ));
+        }
+        for (tree, archived_tree_artifact) in archived {
+            trees.entry((*tree).clone()).or_default().1 = Some((
+                blaze_exec::actions::action_adapters::artifact_input(archived_tree_artifact),
+                metadata_from_file_system(archived_tree_artifact),
+            ));
+        }
+        let tree_artifact_data = trees
+            .into_iter()
+            .map(|(tree, (children, archived))| {
+                (
+                    tree,
+                    Arc::new(TreeArtifactValue::build(children, archived, None)),
+                )
+            })
+            .collect();
+        Arc::new(ActionExecutionValue::create(
+            IndexMap::new(),
+            tree_artifact_data,
+            None,
+        ))
+    }
+
+    /// `ArchivedTreeArtifact.createForTree(tree)` with `contents` written.
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:504 FilesystemValueCheckerTest.createArchivedTreeArtifactWithContent
+    fn archived_with_content(tree: &Artifact, contents: &str) -> Artifact {
+        let archived = Artifact::create_archived_tree_artifact_for_tree(tree);
+        let path = archived.get_path();
+        path.get_parent_directory()
+            .unwrap()
+            .create_directory_and_parents()
+            .unwrap();
+        write(&path, contents);
+        archived
+    }
+
+    /// `getDirtyActionValues(ImmutableMap.of(ACTION_LOOKUP_DATA, value))` with everything
+    /// modified, the batch stat disabled (`BatchStatMode.DISABLED`).
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:476 FilesystemValueCheckerTest.getDirtyActionValues
+    fn dirty_of(values: &[(SkyKey, SkyValue)]) -> Vec<SkyKey> {
+        let values: HashMap<SkyKey, SkyValue> = values.iter().cloned().collect();
+        dirty_with(
+            &values,
+            &ModifiedFileSet::EVERYTHING_MODIFIED,
+            &Receiver::default(),
+        )
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:343 FilesystemValueCheckerTest.getDirtyActionValues_unchangedEmptyTreeArtifactWithArchivedFile_noDirtyKeys
+    #[test]
+    fn get_dirty_action_values_unchanged_empty_tree_artifact_with_archived_file_no_dirty_keys() {
+        let t = Fixture::new();
+        let tree = t.create_tree_artifact("dir");
+        tree.get_path().create_directory_and_parents().unwrap();
+        let archived = archived_with_content(&tree, "");
+        let value = action_value_with_archived_tree_artifacts(&[], &[(&tree, &archived)]);
+        assert!(dirty_of(&[(t.action_key(0), value)]).is_empty());
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:356 FilesystemValueCheckerTest.getDirtyActionValues_unchangedTreeArtifactWithArchivedFile_noDirtyKeys
+    #[test]
+    fn get_dirty_action_values_unchanged_tree_artifact_with_archived_file_no_dirty_keys() {
+        let t = Fixture::new();
+        let tree = t.create_tree_artifact("dir");
+        let file1 = tree_file(&tree, "file1", "content");
+        let file2 = tree_file(&tree, "file2", "content2");
+        let archived = archived_with_content(&tree, "");
+        let value =
+            action_value_with_archived_tree_artifacts(&[&file1, &file2], &[(&tree, &archived)]);
+        assert!(dirty_of(&[(t.action_key(0), value)]).is_empty());
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:370 FilesystemValueCheckerTest.getDirtyActionValues_editedArchivedFileForEmptyTreeArtifact_reportsChange
+    #[test]
+    fn get_dirty_action_values_edited_archived_file_for_empty_tree_artifact_reports_change() {
+        let t = Fixture::new();
+        let tree = t.create_tree_artifact("dir");
+        tree.get_path().create_directory_and_parents().unwrap();
+        let archived = archived_with_content(&tree, "old content");
+        let value = action_value_with_archived_tree_artifacts(&[], &[(&tree, &archived)]);
+        write(&archived.get_path(), "new content");
+        let key = t.action_key(0);
+        assert_eq!(dirty_of(&[(key.clone(), value)]), vec![key]);
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:384 FilesystemValueCheckerTest.getDirtyActionValues_editedArchivedFileForTreeArtifact_reportsChange
+    #[test]
+    fn get_dirty_action_values_edited_archived_file_for_tree_artifact_reports_change() {
+        let t = Fixture::new();
+        let tree = t.create_tree_artifact("dir");
+        let archived = archived_with_content(&tree, "old content");
+        let file1 = tree_file(&tree, "file1", "content");
+        let file2 = tree_file(&tree, "file2", "content2");
+        let value =
+            action_value_with_archived_tree_artifacts(&[&file1, &file2], &[(&tree, &archived)]);
+        write(&archived.get_path(), "new content");
+        let key = t.action_key(0);
+        assert_eq!(dirty_of(&[(key.clone(), value)]), vec![key]);
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:403 FilesystemValueCheckerTest.getDirtyActionValues_deletedArchivedFileForTreeArtifact_reportsChange
+    #[test]
+    fn get_dirty_action_values_deleted_archived_file_for_tree_artifact_reports_change() {
+        let t = Fixture::new();
+        let tree = t.create_tree_artifact("dir");
+        let archived = archived_with_content(&tree, "");
+        let file1 = tree_file(&tree, "file1", "content");
+        let file2 = tree_file(&tree, "file2", "content2");
+        let value =
+            action_value_with_archived_tree_artifacts(&[&file1, &file2], &[(&tree, &archived)]);
+        archived.get_path().delete().unwrap();
+        let key = t.action_key(0);
+        assert_eq!(dirty_of(&[(key.clone(), value)]), vec![key]);
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:421 FilesystemValueCheckerTest.getDirtyActionValues_deletedArchivedFileForEmptyTreeArtifact_reportsChange
+    #[test]
+    fn get_dirty_action_values_deleted_archived_file_for_empty_tree_artifact_reports_change() {
+        let t = Fixture::new();
+        let tree = t.create_tree_artifact("dir");
+        let archived = archived_with_content(&tree, "");
+        let value = action_value_with_archived_tree_artifacts(&[], &[(&tree, &archived)]);
+        archived.get_path().delete().unwrap();
+        let key = t.action_key(0);
+        assert_eq!(dirty_of(&[(key.clone(), value)]), vec![key]);
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:433 FilesystemValueCheckerTest.getDirtyActionValues_editedFileForTreeArtifactWithArchivedFile_reportsChange
+    #[test]
+    fn get_dirty_action_values_edited_file_for_tree_artifact_with_archived_file_reports_change() {
+        let t = Fixture::new();
+        let tree = t.create_tree_artifact("dir");
+        let child1 = tree_file(&tree, "file1", "old content");
+        let file2 = tree_file(&tree, "file2", "content2");
+        let archived = archived_with_content(&tree, "");
+        let value =
+            action_value_with_archived_tree_artifacts(&[&child1, &file2], &[(&tree, &archived)]);
+        write(&child1.get_path(), "new content");
+        let key = t.action_key(0);
+        assert_eq!(dirty_of(&[(key.clone(), value)]), vec![key]);
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:452 FilesystemValueCheckerTest.getDirtyActionValues_treeArtifactWithArchivedArtifact_reportsOnlyChangedKey
+    #[test]
+    fn get_dirty_action_values_tree_artifact_with_archived_artifact_reports_only_changed_key() {
+        let t = Fixture::new();
+        let unchanged_tree = t.create_tree_artifact("dir1");
+        let unchanged_child = tree_file(&unchanged_tree, "child", "");
+        let unchanged_archived = archived_with_content(&unchanged_tree, "");
+        let unchanged_value = action_value_with_archived_tree_artifacts(
+            &[&unchanged_child],
+            &[(&unchanged_tree, &unchanged_archived)],
+        );
+        let changed_tree = t.create_tree_artifact("dir2");
+        let changed_archived = archived_with_content(&changed_tree, "old content");
+        let changed_file = tree_file(&changed_tree, "file", "content");
+        let changed_value = action_value_with_archived_tree_artifacts(
+            &[&changed_file],
+            &[(&changed_tree, &changed_archived)],
+        );
+        write(&changed_archived.get_path(), "new content");
+        assert_eq!(
+            dirty_of(&[
+                (t.action_key(0), unchanged_value),
+                (t.action_key(1), changed_value)
+            ]),
+            vec![t.action_key(1)]
+        );
+    }
+
     // Java: src/test/java/com/google/devtools/build/lib/skyframe/FilesystemValueCheckerTest.java:1368 FilesystemValueCheckerTest.actionValueWithTreeArtifact
     fn action_value_with_empty_tree(tree: &Artifact) -> SkyValue {
         let mut tree_artifact_data = IndexMap::new();
@@ -1099,7 +1734,7 @@ mod tests {
         receiver: &Receiver,
     ) -> Vec<SkyKey> {
         get_dirty_action_values(
-            values,
+            &with_values(values),
             modified,
             &TrustLocalOnly,
             receiver,

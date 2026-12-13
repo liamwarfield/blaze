@@ -9,11 +9,14 @@ use std::collections::HashSet;
 /// `get_value` is a group of one, each `get_values_and_exceptions` batch one group. A key appears
 /// at most once.
 ///
-/// PORT: Java packs groups into one flat array with size markers; the grouping and order are what
-/// matter, so this is a `Vec` of groups.
+/// PORT: Java packs groups into one flat array with size markers between them. Here the keys are
+/// one flat `Vec` in request order with the end offset of each group beside it (`group_ends`,
+/// absent while every group is a singleton), and a node with no deps or one dep holds no `Vec`
+/// at all (`Empty`, `Single`). The groups and their order are Java's; only the encoding differs
+/// (performance, d52c52e1, baab60e9).
 // Java: com/google/devtools/build/skyframe/GroupedDeps.java:52 GroupedDeps
-// PORT: skipped, the packed flat array and its compressed forms (a Vec of groups here): GroupedDeps.newSmallArrayList, GroupedDeps.compressionCase, GroupedDeps.compressedToIterable, GroupedDeps.castAsCompressed, GroupedDeps.compress, GroupedDeps.decompress, GroupedDeps.markNextGroup
-// PORT: skipped, iterators over the packed array (slices and iterators of the groups here): GroupedDeps.CollectionView.iterator, GroupedDeps.CollectionView.size, GroupedDeps.UngroupedIterator.<init>, GroupedDeps.UngroupedIterator.hasNext, GroupedDeps.UngroupedIterator.next, GroupedDeps.UngroupedIterator.advanceIfSizeMarker, GroupedDeps.GroupedIterator.hasNext, GroupedDeps.GroupedIterator.next, GroupedDeps.iterator
+// PORT: skipped, Java's packed array with size markers and its compressed forms (group ends beside a flat Vec here; `compress` shrinks it in place instead of returning a compressed object): GroupedDeps.newSmallArrayList, GroupedDeps.compressionCase, GroupedDeps.compressedToIterable, GroupedDeps.castAsCompressed, GroupedDeps.decompress, GroupedDeps.markNextGroup
+// PORT: skipped, iterators over the packed array (slices and iterators over the flat Vec here): GroupedDeps.CollectionView.iterator, GroupedDeps.CollectionView.size, GroupedDeps.UngroupedIterator.<init>, GroupedDeps.UngroupedIterator.hasNext, GroupedDeps.UngroupedIterator.next, GroupedDeps.UngroupedIterator.advanceIfSizeMarker, GroupedDeps.GroupedIterator.hasNext, GroupedDeps.GroupedIterator.next, GroupedDeps.iterator
 // PORT: Java's WithHashSet (a lookup set beside the array) is this type: `contains` and `to_set`
 // search the groups.
 // Java: com/google/devtools/build/skyframe/GroupedDeps.java:534 GroupedDeps.WithHashSet.appendSingleton
@@ -124,8 +127,12 @@ impl GroupedDeps {
         m
     }
 
-    /// Shrinks backing buffers to exact length when the node becomes done (Java
-    /// `GroupedDeps.compress`).
+    /// Shrinks the storage to its exact size when the node becomes done.
+    ///
+    /// PORT: Java returns a compressed object (a lone key, or the array) that replaces the list;
+    /// here the list itself shrinks in place (no deps: `Empty`; one dep: `Single`), with the same
+    /// groups (performance, d52c52e1).
+    // Java: com/google/devtools/build/skyframe/GroupedDeps.java:348 GroupedDeps.compress
     pub fn compress(&mut self) {
         if let GroupedDepsInner::Multi(m) = &mut self.inner {
             match m.elements.len() {

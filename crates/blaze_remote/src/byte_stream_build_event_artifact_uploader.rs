@@ -50,9 +50,9 @@ static BUILD_LOG_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
 
 /// A [`BuildEventArtifactUploader`] backed by [`CombinedCache`].
 ///
-/// PORT: Java's uploader runs its uploads on the executor `RemoteModule` passes
-/// (`subscribeOn(scheduler)`); here they run as tasks of the crate's tokio runtime
-/// (`crate::runtime::runtime()`), and the returned future is completed from that task.
+/// Its uploads are subscribed to on `RemoteModule`'s executor (`subscribeOn(scheduler)`), where
+/// the files' metadata is read; the calls then complete on the crate's runtime, which completes
+/// the returned future.
 // Java: com/google/devtools/build/lib/remote/ByteStreamBuildEventArtifactUploader.java:66 ByteStreamBuildEventArtifactUploader
 pub struct ByteStreamBuildEventArtifactUploader {
     inner: Arc<Inner>,
@@ -446,8 +446,39 @@ impl Inner {
         Ok(a)
     }
 
+    /// The part of `doUpload(files)` that runs when the upload is subscribed to, on the
+    /// executor (`subscribeOn(scheduler)`): `Single.using`'s `combinedCache.retain()` and the
+    /// metadata of each file (`readPathMetadata`, which may read and hash the file).
     // Java: com/google/devtools/build/lib/remote/ByteStreamBuildEventArtifactUploader.java:390 ByteStreamBuildEventArtifactUploader.doUpload
-    async fn do_upload(&self, files: HashMap<Path, LocalFile>) -> io::Result<PathConverterImpl> {
+    fn start_upload(&self, files: &HashMap<Path, LocalFile>) -> Vec<PathMetadata> {
+        // Single.using(combinedCache::retain, ..., CombinedCache::release)
+        self.combined_cache.retain();
+        let mut paths = Vec::with_capacity(files.len());
+        for (path, file) in files {
+            let metadata = match self.read_path_metadata(path, file) {
+                Ok(metadata) => metadata,
+                Err(e) => {
+                    self.report_upload_error(&e, Some(path), None);
+                    PathMetadata::new(
+                        path.clone(),
+                        /* digest= */ None,
+                        /* directory= */ false,
+                        /* symlink= */ false,
+                        /* remote= */ false,
+                        /* is_build_tool_log= */ false,
+                        digest_function::Value::Sha256,
+                    )
+                }
+            };
+            paths.push(metadata);
+        }
+        paths
+    }
+
+    /// The rest of `doUpload(files)`: the remote cache's missing digests, the uploads and the
+    /// path converter; then `CombinedCache::release`.
+    // Java: com/google/devtools/build/lib/remote/ByteStreamBuildEventArtifactUploader.java:390 ByteStreamBuildEventArtifactUploader.doUpload
+    async fn finish_upload(&self, paths: Vec<PathMetadata>) -> io::Result<PathConverterImpl> {
         let metadata = tracing_metadata_utils::build_metadata(
             &self.build_request_id,
             &self.command_id,
@@ -456,30 +487,7 @@ impl Inner {
         );
         let context = RemoteActionExecutionContext::create(metadata)
             .with_write_cache_policy(CachePolicy::RemoteCacheOnly);
-
-        // Single.using(combinedCache::retain, ..., CombinedCache::release)
-        self.combined_cache.retain();
         let result = async {
-            let mut paths = Vec::with_capacity(files.len());
-            for (path, file) in &files {
-                // PORT: Java runs this on an executor.
-                let metadata = match self.read_path_metadata(path, file) {
-                    Ok(metadata) => metadata,
-                    Err(e) => {
-                        self.report_upload_error(&e, Some(path), None);
-                        PathMetadata::new(
-                            path.clone(),
-                            /* digest= */ None,
-                            /* directory= */ false,
-                            /* symlink= */ false,
-                            /* remote= */ false,
-                            /* is_build_tool_log= */ false,
-                            digest_function::Value::Sha256,
-                        )
-                    }
-                };
-                paths.push(metadata);
-            }
             let paths = self.query_combined_cache(&context, paths).await;
             let paths = self.upload_local_files(&context, paths).await;
             let remote_server_instance_name = self.get_remote_server_instance_name().await?;
@@ -517,18 +525,24 @@ impl BuildEventArtifactUploader for ByteStreamBuildEventArtifactUploader {
         }
         let (promise, future) = PathConverterFuture::create();
         let inner = self.inner.clone();
-        crate::runtime::runtime().spawn(async move {
-            match inner.do_upload(files).await {
-                Ok(converter) => promise.set(Box::new(converter)),
-                // The Java class of the failure travels to the BEP transport, which prints the
-                // exception's `toString()` (review 2026-11-19 N7).
-                Err(e) => promise.set_exception(io::Error::new(
-                    e.kind(),
-                    blaze_bep::buildeventstream::JavaThrowable::new(
-                        crate::common::errors::java_to_string(&e),
-                    ),
-                )),
-            }
+        // toListenableFuture(doUpload(files).subscribeOn(scheduler)): the subscription runs on
+        // the executor; the calls it starts complete on the runtime.
+        // PORT: the executor is RemoteModule's, the only one Java's factory is given at the pin.
+        crate::remote_module::executor_service().execute(move || {
+            let paths = inner.start_upload(&files);
+            crate::runtime::runtime().spawn(async move {
+                match inner.finish_upload(paths).await {
+                    Ok(converter) => promise.set(Box::new(converter)),
+                    // The Java class of the failure travels to the BEP transport, which prints
+                    // the exception's `toString()` (review 2026-11-19 N7).
+                    Err(e) => promise.set_exception(io::Error::new(
+                        e.kind(),
+                        blaze_bep::buildeventstream::JavaThrowable::new(
+                            crate::common::errors::java_to_string(&e),
+                        ),
+                    )),
+                }
+            });
         });
         future
     }

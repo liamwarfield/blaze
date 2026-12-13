@@ -33,6 +33,7 @@ pub mod generic;
 pub mod genquery;
 pub mod includescanning;
 pub mod java;
+mod ordered_map;
 pub mod platform;
 pub mod python;
 pub mod register;

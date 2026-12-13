@@ -272,8 +272,6 @@ fn test_rule_class_too_many_attributes() {
 //   assertThat(event.getMessage())
 //       .matches("Attribute r\\.x{150}'s name is too long \\(150 > 128\\)");
 #[test]
-#[ignore = "review S4: a rule export error aborts the assignment instead of being reported as \
-            an event at the rule() location (StarlarkRuleFunction.export)"]
 fn test_rule_class_too_long_attribute_name() {
     let ev = Ev::new();
     let attr_line = format!(

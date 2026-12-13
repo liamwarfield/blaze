@@ -219,9 +219,12 @@ pub fn java_class_identity_hash_code(class: BzlLoadKeyClass) -> i32 {
 pub fn native_aspect_class_identity_hash_code(name: &str) -> i32 {
     match name {
         "ValidateTarget" => 0xBAF,
-        other => blaze_util::unported!(
-            "NativeAspectClass.hashCode",
-            "native aspect class {other}, which Bazel 9.3.2 does not register"
+        // PORT: an invariant (ruling 2026-12-04): the one native aspect class at the pin is
+        // ValidateTarget (CoreRules.java:41 `addNativeAspectClass(new ValidateTarget())`;
+        // StarlarkNativeAspect, the other NativeAspectClass, has no subclass at the pin).
+        other => panic!(
+            "IllegalStateException: native aspect class {other}, which Bazel 9.3.2 does not \
+             register"
         ),
     }
 }

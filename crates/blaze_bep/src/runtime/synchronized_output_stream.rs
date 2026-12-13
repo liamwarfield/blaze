@@ -237,7 +237,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "@Ignore in Java: b/154242266 - BES doesn't handle binary stdout/err correctly"]
+    #[ignore = "not applicable (root, 2026-12-04, java-ignored): @Ignore in Java: b/154242266 - BES doesn't handle binary stdout/err correctly"]
     fn test_handles_arbitrary_binary_data_correctly() {
         let under_test = SynchronizedOutputStream::new(1, 1, false);
         let input = [0xffu8];

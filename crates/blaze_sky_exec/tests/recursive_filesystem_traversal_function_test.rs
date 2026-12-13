@@ -40,6 +40,11 @@ use blaze_vfs::{
 };
 use indexmap::IndexMap;
 
+/// The analysis side of `RecursiveFilesystemTraversalFunctionTest`: the test's SkyFunction map
+/// (src/test/java/com/google/devtools/build/lib/skyframe/RecursiveFilesystemTraversalFunctionTest.java:158-195)
+/// has no configured-target, aspect, action-lookup or `BUILD_DRIVER` function, and its `ARTIFACT`
+/// and `ACTION_EXECUTION` functions are the fakes `ArtifactFakeFunction` and
+/// `ActionFakeFunction`, which request none. Each `unreachable!` below stands for Java's evaluator failing on a key that has no function in that map; no test here reaches one.
 struct NoAnalysis;
 
 impl AnalysisSeam for NoAnalysis {
@@ -365,15 +370,15 @@ fn track_source_directories_default_is_true() {
 }
 
 #[test]
-#[ignore = "BasicFileTraversalRequest for a file root; Bazel only traverses directories"]
+#[ignore = "not applicable (root, 2026-12-04, dead at the pin): BasicFileTraversalRequest for a file root; Bazel only traverses directories"]
 fn test_traversal_of_source_file() {}
 
 #[test]
-#[ignore = "generated roots (BasicFileTraversalRequest with isRootGenerated) are not ported"]
+#[ignore = "not applicable (root, 2026-12-04, dead at the pin): generated roots (BasicFileTraversalRequest with isRootGenerated) are not ported"]
 fn test_traversal_of_generated_file() {}
 
 #[test]
-#[ignore = "generated roots (BasicFileTraversalRequest with isRootGenerated) are not ported"]
+#[ignore = "not applicable (root, 2026-12-04, dead at the pin): generated roots (BasicFileTraversalRequest with isRootGenerated) are not ported"]
 fn test_traversal_of_generated_file_with_strict_output() {}
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/RecursiveFilesystemTraversalFunctionTest.java:509 RecursiveFilesystemTraversalFunctionTest.testTraversalOfSymlinkToFile
@@ -522,11 +527,11 @@ fn test_traversal_of_source_directory() {
 }
 
 #[test]
-#[ignore = "tree artifact roots (generated) are not ported"]
+#[ignore = "not applicable (root, 2026-12-04, dead at the pin): tree artifact roots (generated) are not ported"]
 fn test_traversal_of_source_tree_artifact() {}
 
 #[test]
-#[ignore = "generated roots (BasicFileTraversalRequest with isRootGenerated) are not ported"]
+#[ignore = "not applicable (root, 2026-12-04, dead at the pin): generated roots (BasicFileTraversalRequest with isRootGenerated) are not ported"]
 fn test_traversal_of_generated_directory() {}
 
 #[test]
@@ -731,7 +736,7 @@ fn test_file_mtime_change_does_not_cause_rebuild_if_digest_is_unchanged() {
 }
 
 #[test]
-#[ignore = "generated roots (BasicFileTraversalRequest with isRootGenerated) are not ported"]
+#[ignore = "not applicable (root, 2026-12-04, dead at the pin): generated roots (BasicFileTraversalRequest with isRootGenerated) are not ported"]
 fn test_generated_directory_conflicts_with_package() {}
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/RecursiveFilesystemTraversalFunctionTest.java:917 RecursiveFilesystemTraversalFunctionTest.unboundedSymlinkExpansionError
@@ -790,11 +795,11 @@ fn symlink_chain_error() {
 }
 
 #[test]
-#[ignore = "generated roots (FileArtifactValue metadata of output files) are not ported"]
+#[ignore = "not applicable (root, 2026-12-04, dead at the pin): generated roots (FileArtifactValue metadata of output files) are not ported"]
 fn test_file_artifact_value_retains_data() {}
 
 #[test]
-#[ignore = "withDigest of a FileArtifactValue is only reached for generated roots (not ported)"]
+#[ignore = "not applicable (root, 2026-12-04, dead at the pin): withDigest of a FileArtifactValue is only reached for generated roots (not ported)"]
 fn test_with_digest_file_artifact_value() {}
 
 #[test]
@@ -838,7 +843,7 @@ fn test_regular_file_state_value_without_digest() {
 }
 
 #[test]
-#[ignore = "withDigest of a HasDigest.ByteStringDigest is only reached for generated roots (not ported)"]
+#[ignore = "not applicable (root, 2026-12-04, dead at the pin): withDigest of a HasDigest.ByteStringDigest is only reached for generated roots (not ported)"]
 fn test_with_digest_byte_string_digest() {}
 
 #[test]

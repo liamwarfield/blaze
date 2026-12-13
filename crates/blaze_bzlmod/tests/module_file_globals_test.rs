@@ -194,9 +194,7 @@ fn test_root_module_no_module_function_is_okay() {
     assert!(result.overrides.is_empty());
 }
 
-#[test]
-#[ignore = "needs MODULE_FILE SkyFunction harness (root override check is in ModuleFileFunction)"]
-fn test_root_module_bad_self_override() {}
+// Java: ModuleFileFunctionTest.testRootModule_badSelfOverride runs in blaze_bzlmod/tests/module_file_function_test.rs
 
 #[test]
 fn test_root_module_override_builtin_module() {
@@ -358,25 +356,15 @@ fn test_root_module_dev_include_ignored_with_ignore_dev_dependency() {
     );
 }
 
-#[test]
-#[ignore = "needs MODULE_FILE SkyFunction harness (include label validation is in ModuleFileFunction)"]
-fn test_root_module_include_bad_other_repo_label() {}
+// Java: ModuleFileFunctionTest.testRootModule_include_bad_otherRepoLabel runs in blaze_bzlmod/tests/module_file_function_test.rs
 
-#[test]
-#[ignore = "needs MODULE_FILE SkyFunction harness (include label validation is in ModuleFileFunction)"]
-fn test_root_module_include_bad_relative_label() {}
+// Java: ModuleFileFunctionTest.testRootModule_include_bad_relativeLabel runs in blaze_bzlmod/tests/module_file_function_test.rs
 
-#[test]
-#[ignore = "needs MODULE_FILE SkyFunction harness (include label validation is in ModuleFileFunction)"]
-fn test_root_module_include_bad_not_ending_in_module_bazel() {}
+// Java: ModuleFileFunctionTest.testRootModule_include_bad_notEndingInModuleBazel runs in blaze_bzlmod/tests/module_file_function_test.rs
 
-#[test]
-#[ignore = "needs MODULE_FILE SkyFunction harness (include label validation is in ModuleFileFunction)"]
-fn test_root_module_include_bad_starts_with_period() {}
+// Java: ModuleFileFunctionTest.testRootModule_include_bad_startsWithPeriod runs in blaze_bzlmod/tests/module_file_function_test.rs
 
-#[test]
-#[ignore = "needs MODULE_FILE SkyFunction harness (include label validation is in ModuleFileFunction)"]
-fn test_root_module_include_bad_bad_label_syntax() {}
+// Java: ModuleFileFunctionTest.testRootModule_include_bad_badLabelSyntax runs in blaze_bzlmod/tests/module_file_function_test.rs
 
 #[test]
 fn test_root_module_include_bad_self_cycle() {
@@ -510,17 +498,11 @@ fn test_root_module_include_bad_trying_to_leak_bindings() {
     h.assert_contains_event("name 'FOO_NAME' is not defined");
 }
 
-#[test]
-#[ignore = "needs MODULE_FILE SkyFunction harness (registry lookup in ModuleFileFunction)"]
-fn forgot_version() {}
+// Java: ModuleFileFunctionTest.forgotVersion runs in blaze_bzlmod/tests/module_file_function_test.rs
 
-#[test]
-#[ignore = "needs MODULE_FILE SkyFunction harness (registries)"]
-fn test_registries_cascade() {}
+// Java: ModuleFileFunctionTest.testRegistriesCascade runs in blaze_bzlmod/tests/module_file_function_test.rs
 
-#[test]
-#[ignore = "needs MODULE_FILE SkyFunction harness (non-root include check is in ModuleFileFunction)"]
-fn test_non_root_module_cannot_use_include() {}
+// Java: ModuleFileFunctionTest.testNonRootModuleCannotUseInclude runs in blaze_bzlmod/tests/module_file_function_test.rs
 
 #[test]
 fn test_registry_module_dev_include_is_ignored() {
@@ -539,16 +521,14 @@ fn test_registry_module_dev_include_is_ignored() {
 }
 
 #[test]
-#[ignore = "b/389163906 - figure out how to convert this class to BuildViewTestCase; the presence of the many builtin modules in the default AnalysisMock makes it very hard"]
+#[ignore = "not applicable (root, 2026-12-04, java-ignored): b/389163906 - figure out how to convert this class to BuildViewTestCase; the presence of the many builtin modules in the default AnalysisMock makes it very hard"]
 fn test_local_path_override() {}
 
 #[test]
-#[ignore = "b/389163906 - figure out how to convert this class to BuildViewTestCase; the presence of the many builtin modules in the default AnalysisMock makes it very hard"]
+#[ignore = "not applicable (root, 2026-12-04, java-ignored): b/389163906 - figure out how to convert this class to BuildViewTestCase; the presence of the many builtin modules in the default AnalysisMock makes it very hard"]
 fn test_command_line_module_overrides() {}
 
-#[test]
-#[ignore = "needs MODULE_FILE SkyFunction harness (registries)"]
-fn test_registry_override() {}
+// Java: ModuleFileFunctionTest.testRegistryOverride runs in blaze_bzlmod/tests/module_file_function_test.rs
 
 #[test]
 fn test_module_extensions_good() {
@@ -949,7 +929,7 @@ fn test_builtin_modules_for_root() {
 }
 
 #[test]
-#[ignore = "b/389163906 - figure out how to convert this class to BuildViewTestCase; the presence of the many builtin modules in the default AnalysisMock makes it very hard"]
+#[ignore = "not applicable (root, 2026-12-04, java-ignored): b/389163906 - figure out how to convert this class to BuildViewTestCase; the presence of the many builtin modules in the default AnalysisMock makes it very hard"]
 fn test_builtin_modules_for_builtin_modules() {}
 
 #[test]
@@ -1022,9 +1002,7 @@ fn restricted_syntax() {
     );
 }
 
-#[test]
-#[ignore = "needs MODULE_FILE SkyFunction harness (the isolated-usage import check is in ModuleFileFunction)"]
-fn isolated_usage_without_imports() {}
+// Java: ModuleFileFunctionTest.isolatedUsageWithoutImports runs in blaze_bzlmod/tests/module_file_function_test.rs
 
 #[test]
 fn isolated_usage_not_exported() {
@@ -1195,17 +1173,11 @@ fn test_invalid_use_extension_label() {
     );
 }
 
-#[test]
-#[ignore = "needs MODULE_FILE SkyFunction harness (registries and patching of module files)"]
-fn test_single_version_override_patches() {}
+// Java: ModuleFileFunctionTest.testSingleVersionOverridePatches runs in blaze_bzlmod/tests/module_file_function_test.rs
 
-#[test]
-#[ignore = "needs MODULE_FILE SkyFunction harness (registries and patching of module files)"]
-fn test_single_version_override_patches_default_patch_strip_for_git_patch() {}
+// Java: ModuleFileFunctionTest.testSingleVersionOverridePatches_defaultPatchStripForGitPatch runs in blaze_bzlmod/tests/module_file_function_test.rs
 
-#[test]
-#[ignore = "needs MODULE_FILE SkyFunction harness (registries and patching of module files)"]
-fn test_single_version_override_patches_fails_on_rename() {}
+// Java: ModuleFileFunctionTest.testSingleVersionOverridePatches_failsOnRename runs in blaze_bzlmod/tests/module_file_function_test.rs
 
 #[test]
 fn test_override_repo_overriding_repo_doesnt_exist() {

@@ -65,7 +65,7 @@ fn test_grpc_aware_error_message() {
 }
 
 #[test]
-#[ignore = "Rust errors carry no stack trace: grpc_aware_error_message appends nothing with verbose_failures (PORT note in utils.rs)"]
+#[ignore = "not applicable (root, 2026-12-04, jvm): Rust errors carry no stack trace: grpc_aware_error_message appends nothing with verbose_failures (PORT note in utils.rs)"]
 fn test_grpc_aware_error_message_verbose_failures() {
     let io_error = errors::io_exception("io error");
     let wrapped_grpc_error =

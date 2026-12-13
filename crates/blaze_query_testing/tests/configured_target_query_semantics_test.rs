@@ -477,8 +477,9 @@ fn test_wildcards_dont_load_unnecessary_packages() {
 
 // Java: testutil/PostAnalysisQueryTest.java aliasMinus
 #[test]
-#[ignore = "needs a native MockRule (MockRule.define) through useRuleClassProvider; Blaze rule class providers have no native test rules"]
-fn alias_minus() {}
+fn alias_minus() {
+    common::post_analysis_query_tests::alias_minus(&mut AbstractQueryTest::new(Suite::Cquery));
+}
 
 // Java: testutil/PostAnalysisQueryTest.java inconsistentSkyQueryIncremental
 #[test]
@@ -487,8 +488,11 @@ fn inconsistent_sky_query_incremental() {}
 
 // Java: testutil/PostAnalysisQueryTest.java testBuildfilesFunctionDoesNotWork
 #[test]
-#[ignore = "needs a native MockRule (MockRule.define) through useRuleClassProvider; Blaze rule class providers have no native test rules (writeSimpleTarget)"]
-fn test_buildfiles_function_does_not_work() {}
+fn test_buildfiles_function_does_not_work() {
+    common::post_analysis_query_tests::test_buildfiles_function_does_not_work(
+        &mut AbstractQueryTest::new(Suite::Cquery),
+    );
+}
 
 // Java: testutil/PostAnalysisQueryTest.java testMultipleTopLevelConfigurations
 #[test]
@@ -507,28 +511,43 @@ fn test_no_implicit_deps() {}
 
 // Java: testutil/PostAnalysisQueryTest.java testNoImplicitDeps_computedDefault
 #[test]
-#[ignore = "needs a native MockRule (MockRule.define) through useRuleClassProvider; Blaze rule class providers have no native test rules"]
-fn test_no_implicit_deps_computed_default() {}
+fn test_no_implicit_deps_computed_default() {
+    common::post_analysis_query_tests::test_no_implicit_deps_computed_default(
+        &mut AbstractQueryTest::new(Suite::Cquery),
+    );
+}
 
 // Java: testutil/PostAnalysisQueryTest.java testNoImplicitDeps_platformDeps
 #[test]
-#[ignore = "needs a native MockRule (MockRule.define) through useRuleClassProvider; Blaze rule class providers have no native test rules"]
-fn test_no_implicit_deps_platform_deps() {}
+fn test_no_implicit_deps_platform_deps() {
+    common::post_analysis_query_tests::test_no_implicit_deps_platform_deps(
+        &mut AbstractQueryTest::new(Suite::Cquery),
+    );
+}
 
 // Java: testutil/PostAnalysisQueryTest.java testNoImplicitDeps_toolchains
 #[test]
-#[ignore = "needs a native MockRule (MockRule.define) through useRuleClassProvider; Blaze rule class providers have no native test rules"]
-fn test_no_implicit_deps_toolchains() {}
+fn test_no_implicit_deps_toolchains() {
+    common::post_analysis_query_tests::test_no_implicit_deps_toolchains(
+        &mut AbstractQueryTest::new(Suite::Cquery),
+    );
+}
 
 // Java: testutil/PostAnalysisQueryTest.java testSiblingsFunctionDoesNotWork
 #[test]
-#[ignore = "needs a native MockRule (MockRule.define) through useRuleClassProvider; Blaze rule class providers have no native test rules (writeSimpleTarget)"]
-fn test_siblings_function_does_not_work() {}
+fn test_siblings_function_does_not_work() {
+    common::post_analysis_query_tests::test_siblings_function_does_not_work(
+        &mut AbstractQueryTest::new(Suite::Cquery),
+    );
+}
 
 // Java: testutil/PostAnalysisQueryTest.java testVisibleFunctionDoesNotWork
 #[test]
-#[ignore = "needs a native MockRule (MockRule.define) through useRuleClassProvider; Blaze rule class providers have no native test rules (writeSimpleTarget)"]
-fn test_visible_function_does_not_work() {}
+fn test_visible_function_does_not_work() {
+    common::post_analysis_query_tests::test_visible_function_does_not_work(
+        &mut AbstractQueryTest::new(Suite::Cquery),
+    );
+}
 
 #[test]
 fn test_aspect_deps_appear_in_cquery_deps() {
@@ -640,38 +659,55 @@ fn test_toolchain_propagating_aspect_deps_appear_in_cquery_deps() {
 
 // Java: cquery/ConfiguredTargetQuerySemanticsTest.java testAlias_filtering
 #[test]
-#[ignore = "needs a native MockRule (MockRule.define) through useRuleClassProvider; Blaze rule class providers have no native test rules"]
-fn test_alias_filtering() {}
+fn test_alias_filtering() {
+    common::configured_target_query_semantics_tests::test_alias_filtering(
+        &mut AbstractQueryTest::new(Suite::Cquery),
+    );
+}
 
 // Java: cquery/ConfiguredTargetQuerySemanticsTest.java testAttrRespectsConfiguration
 #[test]
-#[ignore = "needs a native MockRule (MockRule.define) through useRuleClassProvider; Blaze rule class providers have no native test rules"]
-fn test_attr_respects_configuration() {}
+fn test_attr_respects_configuration() {
+    common::configured_target_query_semantics_tests::test_attr_respects_configuration(
+        &mut AbstractQueryTest::new(Suite::Cquery),
+    );
+}
 
 // Java: cquery/ConfiguredTargetQuerySemanticsTest.java testConfig_configHashPrefix
 #[test]
-#[ignore = "needs a native MockRule (MockRule.define) through useRuleClassProvider; Blaze rule class providers have no native test rules"]
-fn test_config_config_hash_prefix() {}
+fn test_config_config_hash_prefix() {
+    common::configured_target_query_semantics_tests::test_config_config_hash_prefix(
+        &mut AbstractQueryTest::new(Suite::Cquery),
+    );
+}
 
 // Java: cquery/ConfiguredTargetQuerySemanticsTest.java testConfig_configHashUnknownPrefix
 #[test]
-#[ignore = "needs a native MockRule (MockRule.define) through useRuleClassProvider; Blaze rule class providers have no native test rules"]
-fn test_config_config_hash_unknown_prefix() {}
+fn test_config_config_hash_unknown_prefix() {
+    common::configured_target_query_semantics_tests::test_config_config_hash_unknown_prefix(
+        &mut AbstractQueryTest::new(Suite::Cquery),
+    );
+}
 
 // Java: cquery/ConfiguredTargetQuerySemanticsTest.java testConfig_target
 #[test]
-#[ignore = "needs a native MockRule (MockRule.define) through useRuleClassProvider; Blaze rule class providers have no native test rules"]
-fn test_config_target() {}
+fn test_config_target() {
+    common::configured_target_query_semantics_tests::test_config_target(
+        &mut AbstractQueryTest::new(Suite::Cquery),
+    );
+}
 
 // Java: cquery/ConfiguredTargetQuerySemanticsTest.java testExecTransitionNotFilteredByNoToolDeps
 #[test]
-#[ignore = "needs a native MockRule (MockRule.define) through useRuleClassProvider; Blaze rule class providers have no native test rules"]
-fn test_exec_transition_not_filtered_by_no_tool_deps() {}
+fn test_exec_transition_not_filtered_by_no_tool_deps() {
+    common::configured_target_query_semantics_tests::test_exec_transition_not_filtered_by_no_tool_deps(&mut AbstractQueryTest::new(Suite::Cquery));
+}
 
 // Java: cquery/ConfiguredTargetQuerySemanticsTest.java testGetPrerequisitesFromAliasReturnsActualPrerequisites
 #[test]
-#[ignore = "needs a native MockRule (MockRule.define) through useRuleClassProvider; Blaze rule class providers have no native test rules"]
-fn test_get_prerequisites_from_alias_returns_actual_prerequisites() {}
+fn test_get_prerequisites_from_alias_returns_actual_prerequisites() {
+    common::configured_target_query_semantics_tests::test_get_prerequisites_from_alias_returns_actual_prerequisites(&mut AbstractQueryTest::new(Suite::Cquery));
+}
 
 // Java: cquery/ConfiguredTargetQuerySemanticsTest.java testLabelFunction_getCorrectlyConfiguredDeps
 #[test]

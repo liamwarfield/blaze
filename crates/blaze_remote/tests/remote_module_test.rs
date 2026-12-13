@@ -176,6 +176,8 @@ impl TestEnv {
             execution_options: Arc::new(Options::<ExecutionOptions>::get_defaults()),
             // The test command's options do not include BuildRequestOptions.
             rewind_lost_inputs: None,
+            // The test command's options do not include BuildRequestOptions.
+            jobs: None,
             experimental_sibling_repository_layout: false,
             reporter: self.reporter.clone(),
             file_system: self.file_system.clone(),
@@ -913,8 +915,23 @@ fn remote_downloader_shared_endpoint_channel_is_closed_once_cache_is_released() 
 }
 
 #[test]
-#[ignore = "no executor service: the remote calls run on the shared runtime (crate::runtime), which --jobs does not size"]
-fn executor_service_without_build_request_options_preserves_pool_size() {}
+fn executor_service_without_build_request_options_preserves_pool_size() {
+    let env = TestEnv::new();
+    let executor = blaze_remote::remote_module::executor_service();
+    let jobs = executor.get_core_pool_size() + 1;
+    executor.set_maximum_pool_size(jobs);
+    executor.set_core_pool_size(jobs);
+    let mut remote_options = Options::<RemoteOptions>::get_defaults();
+    remote_options.disk_cache = Some(blaze_options::Foreign(
+        blaze_vfs::PathFragment::empty_fragment(),
+    ));
+
+    // The test command's options do not include BuildRequestOptions.
+    let _module = before_command(&env, remote_options).unwrap();
+
+    assert_eq!(executor.get_core_pool_size(), jobs);
+    assert_eq!(executor.get_maximum_pool_size(), jobs);
+}
 
 #[test]
 fn compute_action_execution_salt_remote_endpoint_or_instance_changes_does_not_change() {

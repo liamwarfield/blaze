@@ -47,8 +47,10 @@ pub(crate) enum DoneKind {
 /// evaluation, how it ended (the blocking engine's stand-in for "still in flight").
 ///
 /// PORT: Java has only the entry; a waiting thread here needs the outcome of the evaluation of
-/// the node it waited for, and a done node is read thousands of times per evaluation, so the
-/// done state is kept as an immutable snapshot that a reader clones with one `Arc` increment.
+/// the node it waited for. The outcome of a committed node is not stored: [`NodeState::snapshot`]
+/// rebuilds it from the entry at each read (one allocation), and only an outcome that is not a
+/// committed done node (`InFlightState::other_outcome`) is kept as an `Arc` (performance,
+/// 43a077f9).
 pub(crate) struct DoneEntry {
     pub(crate) kind: DoneKind,
     pub(crate) value: Option<SkyValue>,
@@ -149,8 +151,9 @@ pub(crate) struct Node {
 
 /// Boxed in-flight / non-committed evaluation state of a [`NodeState`].
 ///
-/// Committed done nodes (>99.9% of nodes at peak) have `inflight = None` and pay 8 bytes instead
-/// of 48 bytes for `owner`, `other_outcome`, `cycle_rdeps`, flags, and `undone_dep`.
+/// PORT: no Java counterpart (performance, 43a077f9). Committed done nodes (>99.9% of nodes at
+/// peak) have `inflight = None` and pay 8 bytes instead of 48 bytes for `owner`,
+/// `other_outcome`, `cycle_rdeps`, flags, and `undone_dep`.
 #[derive(Default)]
 pub(crate) struct InFlightState {
     /// PORT: blocking engine. The thread that evaluates the node in the current evaluation (Java:
@@ -162,14 +165,24 @@ pub(crate) struct InFlightState {
     /// PORT: blocking engine. Requesters whose request closed a dependency cycle through this
     /// node (they are below it and got "not done" back at once).
     pub(crate) cycle_rdeps: Vec<SkyKey>,
-    /// PORT: blocking engine. A dep this node registered was found undone when it registered it.
+    /// PORT: blocking engine. A dep this node registered was found undone when it registered it
+    /// (it had been done when the node's function read it, and was rewound since): Java's
+    /// `maybeHandleUndoneDepForDoneEntry` (`DEP_NOT_DONE`), after which the node is not
+    /// committed and its function runs again when the dep signals it. The thread that
+    /// registered the dep evaluated it; the node's own thread runs its function again
+    /// ([`crate::evaluator`]'s `evaluate_node`).
     pub(crate) restart_requested: bool,
     /// PORT: blocking engine. The node needs scheduling and is claimed (`owner`) by a thread
     /// that registered it as an undone dep of a done-checked node (`register_done_deps`) and has
-    /// not started evaluating it yet.
+    /// not started evaluating it yet: Java has enqueued it (`enqueueEvaluation`) and waits for
+    /// nothing. Whoever needs it first evaluates it, the claiming thread or another
+    /// ([`crate::evaluator`]'s `take_unstarted_claim`); nobody waits on such a claim.
     pub(crate) claimed_not_started: bool,
     /// PORT: blocking engine. How an undone dep found at the registration of this node's deps
-    /// (`register_done_deps`) ended when it did not end done (in a cycle, aborted, interrupted).
+    /// (`register_done_deps`) ended when it did not end done (in a cycle, aborted, interrupted):
+    /// such a dep never signals the node, so the node does not run again
+    /// (`restart_requested`) but ends the same way, as a node whose requested dep ended undone
+    /// (`DoneEntry::awaiting_deps`).
     pub(crate) undone_dep: Option<DoneKind>,
 }
 
@@ -314,8 +327,10 @@ impl NodeState {
             .unwrap_or_default()
     }
 
-    /// Re-reads the done snapshot after an operation that may have changed the entry's
-    /// doneness (`setValue`, `markClean`, `markDirty`).
+    /// Called after an operation that may have changed the entry's doneness (`setValue`,
+    /// `markClean`, `markDirty`): a node that is no longer done loses the outcome of an earlier
+    /// evaluation. A done node needs nothing: its outcome is rebuilt from the entry at each read
+    /// ([`NodeState::snapshot`]).
     pub(crate) fn refresh_snapshot(&mut self) {
         if !self.entry.is_done() {
             // A dirtied node's outcome from an earlier evaluation is gone.
@@ -417,19 +432,61 @@ impl Node {
         self.done.notify_all();
     }
 
+    /// The outcome of `me`'s claim of the node ([`crate::evaluator`]'s `compute_claimed`): as
+    /// [`Node::publish_outcome`], unless the node changed hands since `me` committed it.
+    ///
+    /// - Another thread owns it: it was rewound (`markDirty(REWIND)` by another node's `Reset`)
+    ///   and claimed again; the outcome is that claim's, and its owner publishes it. Nothing
+    ///   changes here.
+    /// - `me` still owns it, but the outcome is a commit and the entry is no longer done: it was
+    ///   rewound and nobody has claimed it yet. `me`'s value is no longer in the graph, so it is
+    ///   not published; the node is released without an outcome, and its waiters wake to find
+    ///   nothing evaluating it (`wait_for_outcome_noting` returns `None`): they request it anew.
+    ///
+    /// PORT: blocking engine (review O-1 of 2026-12-12). Java has no publication: `setValue`
+    /// returns the parents under the entry's lock, they are signalled with a version only, and a
+    /// parent reads the entry again when it runs, where `markDirty` (same lock) has left it not
+    /// done; a rewound entry's next reverse dep gets `NEEDS_SCHEDULING` and nothing of the old
+    /// evaluation can reach it.
+    // Java: com/google/devtools/build/skyframe/IncrementalInMemoryNodeEntry.java:139 IncrementalInMemoryNodeEntry.setValue
+    // Java: com/google/devtools/build/skyframe/IncrementalInMemoryNodeEntry.java:287 IncrementalInMemoryNodeEntry.markDirty
+    // Java: com/google/devtools/build/skyframe/ParallelEvaluatorContext.java:120 ParallelEvaluatorContext.signalParentsAndEnqueueIfReady
+    pub(crate) fn publish_outcome_of_claim(&self, me: ThreadId, outcome: Arc<DoneEntry>) {
+        let mut state = self.state.lock();
+        if state.owner().is_some_and(|owner| owner != me) {
+            return;
+        }
+        if outcome.is_done() && !state.entry.is_done() {
+            state.set_owner(None);
+            drop(state);
+            self.done.notify_all();
+            return;
+        }
+        drop(state);
+        self.publish_outcome(outcome);
+    }
+
     /// Blocks until the node has an outcome in this evaluation, and sets `seen` under the node's
     /// lock when it has the outcome: a later reset of the outcome (a new claim, a dirtying) cannot hide from a reader
     /// of `seen` that this waiter was let through (the stall gate's accounting, which reads it
     /// under the same lock).
+    ///
+    /// `None`: the node has neither an outcome nor an owner, so nothing evaluates it: it was
+    /// rewound after its commit and nobody claimed it again ([`Node::publish_outcome_of_claim`]).
+    /// A waiter only waits on an owned node.
     pub(crate) fn wait_for_outcome_noting(
         &self,
         seen: &std::sync::atomic::AtomicBool,
-    ) -> Arc<DoneEntry> {
+    ) -> Option<Arc<DoneEntry>> {
         let mut state = self.state.lock();
         loop {
             if let Some(outcome) = state.outcome_entry() {
                 seen.store(true, std::sync::atomic::Ordering::SeqCst);
-                return outcome;
+                return Some(outcome);
+            }
+            if state.owner().is_none() {
+                seen.store(true, std::sync::atomic::Ordering::SeqCst);
+                return None;
             }
             self.done.wait(&mut state);
         }
@@ -439,14 +496,9 @@ impl Node {
 // PORT: skipped, the graph interfaces: the engine has one graph type, InMemoryGraphImpl, whose methods are the in-memory implementations (get_if_present, create_if_absent, get_batch_map, remove); the reasons and size limits of the interfaces only matter for graphs that are not in memory (`Reason` survives as graph_listener::Reason, the context of GET_BATCH events): QueryableGraph.get, QueryableGraph.getBatch, QueryableGraph.getLookupHint, QueryableGraph.getBatchAsync, QueryableGraph.getBatchMap, QueryableGraph.getBatchMapWithSizeLimit, QueryableGraph.getBatchMapAsync, QueryableGraph.prefetchDeps, QueryableGraph.getAllKeysForTesting, QueryableGraph.Reason.isWalkable
 // PORT: skipped, (as above; nothing throws it in memory): QueryableGraph.NodeEntryTooBigException.<init>, QueryableGraph.NodeEntryTooBigException.getSkyKey, ProcessableGraph.remove, ProcessableGraph.createIfAbsentBatch, ProcessableGraph.createIfAbsentBatchAsync, ProcessableGraph.cancelLookups, ProcessableGraph.analyzeDepsDoneness
 
+/// PORT: no Java counterpart (performance, d52c52e1): the number of shards of the node map.
 const SHARDS: usize = 128;
 
-/// An in-memory graph implementation. All operations are thread-safe with ConcurrentMap
-/// semantics.
-///
-/// PORT: Java's `ConcurrentHashMap` is a fixed set of locked shards; `EdgelessInMemoryGraphImpl`
-/// is the same type with `keep_edges == false` (it differs only in `newNodeEntry`). Key interning
-/// (`SkyKeyInterner`, `usePooledInterning`) is a memory optimization and is not ported.
 /// A weak reference to an evaluator's graph, for readers that sample it while other code
 /// evaluates (Java code that holds the `InMemoryGraph` itself, as the profiler's
 /// `SkyframeCountsCollector` does).
@@ -480,6 +532,15 @@ impl InMemoryGraphHandle {
     }
 }
 
+/// An in-memory graph implementation. All operations are thread-safe with ConcurrentMap
+/// semantics.
+///
+/// PORT: Java's `ConcurrentHashMap` is a fixed set of locked shards; `EdgelessInMemoryGraphImpl`
+/// is the same type with `keep_edges == false` (it differs only in `newNodeEntry`). Key interning
+/// (`SkyKeyInterner`, `usePooledInterning`) is a memory optimization and is not ported. There are
+/// [`SHARDS`] shards, each a `FastHashMap`; a key is hashed with the graph's `FastBuildHasher`
+/// (randomly seeded foldhash) to choose its shard and again by the shard's map. Every key is
+/// stored once: a lookup returns the graph's own copy (`*_canonical`), which edges then share.
 // Java: com/google/devtools/build/skyframe/InMemoryGraphImpl.java:55 InMemoryGraphImpl
 pub(crate) struct InMemoryGraphImpl {
     /// Shared with the [`InMemoryGraphHandle`]s of this graph (weakly).
@@ -650,12 +711,19 @@ impl InMemoryGraphImpl {
         out
     }
 
-    /// Visits every committed done node that has a value without cloning keys.
-    /// The callback must not re-enter the graph.
+    /// Visits every committed done node that has a value.
+    ///
+    /// PORT: no Java counterpart (performance, 43a077f9). Like [`Self::get_all_node_entries`] it
+    /// copies the node map (one shard at a time) before it locks nodes, so the caller may lock
+    /// nodes and use the graph (review S4-8 of 2026-12-12).
     pub(crate) fn for_each_done_value(&self, mut f: impl FnMut(&SkyKey, &SkyValue)) {
         for s in self.shards.iter() {
-            let guard = s.lock();
-            for (k, n) in guard.iter() {
+            let nodes: Vec<(SkyKey, Arc<Node>)> = s
+                .lock()
+                .iter()
+                .map(|(k, n)| (k.clone(), n.clone()))
+                .collect();
+            for (k, n) in &nodes {
                 let state = n.state.lock();
                 if state.entry.is_done()
                     && let Some(v) = state

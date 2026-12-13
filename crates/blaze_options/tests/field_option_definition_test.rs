@@ -42,7 +42,7 @@ fn option_converter_cannot_parse_default_value() {
 
 // Java: FieldOptionDefinitionTest.optionDefinitionRejectsNonOptions
 #[test]
-#[ignore = "needs Java reflection: options! accepts only #[option] fields, so a non-option field \
+#[ignore = "not applicable (root, 2026-12-04, jvm): needs Java reflection: options! accepts only #[option] fields, so a non-option field \
             is a compile error rather than a NotAnOptionException"]
 fn option_definition_rejects_non_options() {}
 

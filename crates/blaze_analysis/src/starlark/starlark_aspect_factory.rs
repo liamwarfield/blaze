@@ -59,6 +59,9 @@ struct Evaluated {
     aspect_starlark_object: Option<usize>,
     /// Java `requiredConfigFragments`, computed in the `finally` block before `close()`.
     required_config_fragments: Option<RequiredConfigFragmentsProvider>,
+    /// The implementation's evaluation was cancelled (Java's `InterruptedException`, which
+    /// `create` does not catch: it leaves without an event).
+    interrupted: bool,
 }
 
 impl StarlarkAspectFactory {
@@ -116,6 +119,7 @@ impl StarlarkAspectFactory {
 
             let aspect_starlark_object: Option<usize>;
             let required_config_fragments;
+            let mut interrupted = false;
             // Java: a Depset created by the implementation wraps one NestedSet for as long as it
             // lives, before and after its Mutability is frozen: the depset node keeps its set
             // and freezing moves it to the frozen copy (rule::depsets).
@@ -162,9 +166,15 @@ impl StarlarkAspectFactory {
                                 Ok(v) => Some(keep.push(v)),
                                 Err(e) => {
                                     let ex = EvalError::from_starlark(&e);
-                                    handle
-                                        .borrow()
-                                        .rule_error(&format!("\n{}", ex.message_with_stack()));
+                                    // Java catches only `EvalException`: an InterruptedException
+                                    // (here a cancelled evaluation) propagates, without an event.
+                                    if ex.kind == blaze_starlark::error::EvalErrorKind::Cancelled {
+                                        interrupted = true;
+                                    } else {
+                                        handle
+                                            .borrow()
+                                            .rule_error(&format!("\n{}", ex.message_with_stack()));
+                                    }
                                     None
                                 }
                             };
@@ -206,6 +216,7 @@ impl StarlarkAspectFactory {
                 },
                 frozen,
                 required_config_fragments,
+                interrupted,
             }
         })
     }
@@ -332,6 +343,12 @@ impl ConfiguredAspectFactory for StarlarkAspectFactory {
             finish_pending_actions(payload.pending_actions, &keep_alive, rule_context);
         }
 
+        // Java: the InterruptedException out of `Starlark.positionalOnlyCall` leaves `create`
+        // (after its `finally`, which closed the context above).
+        // Java: com/google/devtools/build/lib/skyframe/StarlarkAspectFactory.java:56 StarlarkAspectFactory.create
+        if evaluated.interrupted {
+            return Err(CreateConfiguredTargetError::Interrupted);
+        }
         let aspect_starlark_object = match (&evaluated.frozen, evaluated.aspect_starlark_object) {
             (Some(frozen), Some(index)) => {
                 let keep_alive = frozen.owned_extra_value().expect("keep-alive list");

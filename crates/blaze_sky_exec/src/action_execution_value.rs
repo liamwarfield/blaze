@@ -606,14 +606,22 @@ mod action_execution_value_test {
     #[test]
     #[ignore = "ActionExecutionValue.equals (the equals of Java's SingleOutputFile, \
                 MultiOutputFile, SingleTree, MultiTree, WithRichData and ModuleDiscovering \
-                subclasses), FilesetOutputTree rich data and discoveredModules are not ported"]
+                subclasses) and discoveredModules are not ported"]
     fn equality() {
         blaze_util::unported!("ActionExecutionValue.equals");
     }
 
+    /// The three `outputSymlinks` equality groups of `equality` (`createWithFilesetOutput` of
+    /// `FilesetOutputTree`s of `symlink1`, `symlink2` and both). They stay ignored when the rest
+    /// of `equality` is ported. (`serialization`'s fileset value is inside that ignored test.)
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/ActionExecutionValueTest.java:103 ActionExecutionValueTest.equality
+    #[test]
+    #[ignore = "Google-internal: filesets; only the unreleased fileset rule creates filesets (RuleClass.java:1517 has no caller at the pin)"]
+    fn equality_fileset_output_groups() {}
+
     // Java: src/test/java/com/google/devtools/build/lib/skyframe/ActionExecutionValueTest.java:135 ActionExecutionValueTest.serialization
     #[test]
-    #[ignore = "out of scope: Skyframe serialization for remote analysis caching (decisions 2026-11-19)"]
+    #[ignore = "not applicable (root, 2026-12-04, serialization): out of scope: Skyframe serialization for remote analysis caching (decisions 2026-11-19)"]
     fn serialization() {}
 
     /// Package I2: `ActionExecutionValueTest.equality`'s groups of output files, over

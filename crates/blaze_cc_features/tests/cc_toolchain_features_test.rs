@@ -148,7 +148,7 @@ fn get_flag_groups_expansion_error(
 }
 
 #[test]
-#[ignore = "needs skyframe serialization (SerializationTester)"]
+#[ignore = "not applicable (root, 2026-12-04, serialization): needs skyframe serialization (SerializationTester)"]
 fn test_feature_configuration_codec() {}
 
 #[test]

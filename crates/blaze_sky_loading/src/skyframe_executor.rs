@@ -122,12 +122,10 @@ pub struct LoadingFunctionsConfig {
     pub digest_function: DigestHashFunction,
     /// Java `ruleClassProvider.getBazelStarlarkEnvironment()`.
     pub bazel_starlark_environment: Arc<BazelStarlarkEnvironment>,
-    /// Java `ConfiguredRuleClassProvider` (native rule classes); `None` in tests that do not
-    /// load packages.
-    pub rule_class_provider: Option<Arc<RuleClassProvider>>,
-    /// Java `SkyframeExecutor.pkgFactory`; `None` when `rule_class_provider` is `None` (PACKAGE
-    /// then fails loudly).
-    pub package_factory: Option<Arc<PackageFactory>>,
+    /// Java `ConfiguredRuleClassProvider` (native rule classes).
+    pub rule_class_provider: Arc<RuleClassProvider>,
+    /// Java `SkyframeExecutor.pkgFactory`.
+    pub package_factory: Arc<PackageFactory>,
     /// Java `--show_loading_progress`.
     pub show_loading_progress: bool,
     /// Java `SkyframeExecutor.getGlobbingStrategy()`, the strategy PACKAGE is built with.
@@ -138,6 +136,9 @@ pub struct LoadingFunctionsConfig {
     /// (SkyframeExecutor.java:835, :841); `None` (Java's empty `AtomicReference`) by default.
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:760 SkyframeExecutor.skyFunctions (:835, :841)
     pub cpu_bound_semaphore: Option<Arc<blaze_util::semaphore::Semaphore>>,
+    /// Java `SkyframeExecutor.packageProgress`, handed to PACKAGE: the process's receiver by
+    /// default (see `package_progress_receiver`).
+    pub package_progress: Arc<crate::package_progress_receiver::PackageProgressReceiver>,
     /// Java `ruleClassProvider.getConfigurationFragmentMap().keySet()`.
     /// PORT: filled once the configuration fragments are ported (blaze_config).
     pub fragment_names: Vec<String>,
@@ -161,7 +162,7 @@ impl LoadingFunctionsConfig {
         external_repos: Arc<dyn ExternalRepos>,
         native_registry: Arc<NativeRegistry>,
         bazel_starlark_environment: Arc<BazelStarlarkEnvironment>,
-        rule_class_provider: Option<Arc<RuleClassProvider>>,
+        rule_class_provider: Arc<RuleClassProvider>,
     ) -> LoadingFunctionsConfig {
         let build_files_by_priority =
             bazel_skyframe_executor_constants::BUILD_FILES_BY_PRIORITY.to_vec();
@@ -190,19 +191,18 @@ impl LoadingFunctionsConfig {
             native_registry,
             digest_function,
             bazel_starlark_environment,
-            package_factory: rule_class_provider.as_ref().map(|rcp| {
-                // Java: BlazeRuntime's PackageFactory: Bazel modules install no package
-                // validator and the default package settings.
-                Arc::new(PackageFactory::new(
-                    rcp.clone(),
-                    PackageSettings::default(),
-                    Arc::new(NoopValidator),
-                ))
-            }),
+            // Java: BlazeRuntime's PackageFactory: Bazel modules install no package validator
+            // and the default package settings.
+            package_factory: Arc::new(PackageFactory::new(
+                rule_class_provider.clone(),
+                PackageSettings::default(),
+                Arc::new(NoopValidator),
+            )),
             rule_class_provider,
             show_loading_progress: false,
             globbing_strategy: GlobbingStrategy::default(),
             cpu_bound_semaphore: None,
+            package_progress: crate::package_progress_receiver::PACKAGE_PROGRESS.clone(),
             fragment_names: bazel_fragment_names(),
             external_files_knowledge: Arc::default(),
             tsgm: None,
@@ -256,7 +256,7 @@ impl LoadingFunctionsConfig {
             external_repos,
             Arc::new(Self::default_native_registry()),
             bazel_starlark_environment,
-            Some(rule_class_provider),
+            rule_class_provider,
         )
     }
 
@@ -360,19 +360,15 @@ pub fn register_loading_functions(
         fragment_names: config.fragment_names.clone(),
         hash_function: config.digest_function,
     }));
-    let starlark_builtins_function = StarlarkBuiltinsFunction::new(
-        config.bazel_starlark_environment.clone(),
-        config.external_repos.clone(),
-    );
-    let eval_macro_function = config.package_factory.clone().map(|package_factory| {
-        crate::package_pieces::EvalMacroFunction {
-            package_factory,
-            cpu_bound_semaphore: config.cpu_bound_semaphore.clone(),
-        }
-    });
-    let package_function = config.package_factory.clone().map(|package_factory| {
+    let starlark_builtins_function =
+        StarlarkBuiltinsFunction::new(config.bazel_starlark_environment.clone());
+    let eval_macro_function = crate::package_pieces::EvalMacroFunction {
+        package_factory: config.package_factory.clone(),
+        cpu_bound_semaphore: config.cpu_bound_semaphore.clone(),
+    };
+    let package_function = {
         PackageFunction::new(Arc::new(PackageFunctionConfig {
-            package_factory,
+            package_factory: config.package_factory.clone(),
             package_locator: Arc::new(SkyframePackageLocator {
                 pkg_locator: config.pkg_locator.clone(),
                 deleted_packages: config.deleted_packages.clone(),
@@ -383,8 +379,9 @@ pub fn register_loading_functions(
             should_use_repo_dot_bazel: true,
             globbing_strategy: config.globbing_strategy,
             cpu_bound_semaphore: config.cpu_bound_semaphore.clone(),
+            package_progress: config.package_progress.clone(),
         }))
-    });
+    };
     let recursive_pkg_function = RecursivePkgFunction::new(config.directories.clone());
     let collect_packages_under_directory_function =
         // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1000 SkyframeExecutor.newCollectPackagesUnderDirectoryFunction
@@ -475,16 +472,10 @@ pub fn register_loading_functions(
         })
         // Java: PACKAGE takes a PackageIdentifier or a PackagePieceIdentifier.ForBuildFile.
         .function(crate::sky_functions::PACKAGE, {
-            let package_function = package_function.map(Arc::new);
+            let f = Arc::new(package_function);
             move |key: &blaze_skyframe::SkyKey,
                   env: &mut blaze_skyframe::Environment<'_>|
                   -> blaze_skyframe::ComputeResult {
-                let Some(f) = &package_function else {
-                    blaze_util::unported!(
-                        "PackageFunction without a PackageFactory (no rule class provider \
-                         configured)"
-                    )
-                };
                 if let Some(k) = key.downcast::<PackageKey>() {
                     return Ok(f
                         .compute(k, env)?
@@ -507,12 +498,7 @@ pub fn register_loading_functions(
             crate::package_pieces::non_finalizer_package_pieces_function,
         )
         .typed_function::<crate::package_pieces::EvalMacroKey, _>(move |k, env| {
-            match &eval_macro_function {
-                Some(f) => f.compute(k, env),
-                None => blaze_util::unported!(
-                    "EvalMacroFunction without a PackageFactory (no rule class provider configured)"
-                ),
-            }
+            eval_macro_function.compute(k, env)
         })
 }
 

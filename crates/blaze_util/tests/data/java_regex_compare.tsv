@@ -1,0 +1,482 @@
+\\w+	0	\u00c3\u00a9	ok	none	false
+\\w+	0	\u00e9	ok	none	false
+\\w+	0	a\u00c3\u00a9b	ok	0,1	false
+\\w+	0	a_9Z	ok	0,4	0,4
+\\W	0	\u00c3\u00a9	ok	0,1	false
+\\W	0	\u00e9	ok	0,1	0,1
+\\d	0	\u00c2\u00b2	ok	none	false
+\\d	0	\u0663	ok	none	false
+\\D+	0	a\u0663	ok	0,2	0,2
+\\s	0	a b	ok	1,2	false
+\\s	0	a b	ok	1,2	false
+\\s	0	\u000b	ok	0,1	0,1
+\\S+	0	 \u00e9 	ok	1,2	false
+[\\w]+	0	a\u00c3\u00a9b	ok	0,1	false
+[^\\w]	0	\u00c3\u00a9	ok	0,1	false
+[\\w&&[^\\d]]	0	5	ok	none	false
+[\\w&&[^\\d]]+	0	a5b	ok	0,1	false
+\\bfoo\\b	0	\u00c3\u00a9foo\u00c3\u00a9	ok	2,5	false
+\\bfoo\\b	0	\u00e9foo\u00e9	ok	1,4	false
+\\bfoo\\b	0	a foo b	ok	2,5	false
+\\b\u00e9	0	 \u00e9	ok	none	false
+a\\b	0	a\u00e9	ok	0,1	false
+\\B	0	ab	ok	1,1	false
+a\\Bb	0	ab	ok	0,2	0,2
+\\B	0	a b	ok	none	false
+a\\b	0	a\u0301b	ok	none	false
+.*	0	\u00c3\u0085	ok	0,1	false
+a.b	0	a\u000db	ok	none	false
+a.b	0	a\u000ab	ok	none	false
+a..b	0	a\u00c2\u0085b	ok	none	false
+a.b	0	a\u0085b	ok	none	false
+a.b	0	a\u2028b	ok	none	false
+a.b	0	a\u2029b	ok	none	false
+(?s)a..b	0	a\u00c2\u0085b	ok	0,4	0,4
+a.b	32	a\u000ab	ok	0,3	0,3
+(?s:.)	0	\u000a	ok	0,1	0,1
+(?s)a(?-s:.)b	0	a\u000ab	ok	none	false
+.	0	\ud83d\ude00	ok	0,2	0,2
+^.$	0	\ud83d\ude00	ok	0,2	0,2
+(?i)\u00e9	0	\u00c3\u0089	ok	none	false
+(?i)\u00e9	0	\u00c9	ok	none	false
+\u00e9	2	\u00c9	ok	none	false
+(?i)foo	0	FOO	ok	0,3	0,3
+FOO	2	foo	ok	0,3	0,3
+(?i)[a-c]+	0	ABC	ok	0,3	0,3
+(?i)[A-C]+	0	abc	ok	0,3	0,3
+(?i)[^a-z]	0	Q	ok	none	false
+(?i)\\x41	0	a	ok	0,1	0,1
+(?i)\u00c3	0	\u00e3	ok	none	false
+(?i)\u00c3	0	\u00c3\u00a9	ok	0,1	false
+(?i)[\u00c0-\u00de]	0	\u00e9	ok	none	false
+(?i)[X-c]	0	x	ok	0,1	0,1
+(?i)[X-c]	0	C	ok	0,1	0,1
+(?i)[X-c]	0	^	ok	0,1	0,1
+(?i:x)y	0	XY	ok	none	false
+(?i:x)y	0	Xy	ok	0,2	0,2
+a(?i)b|c	0	C	ok	0,1	0,1
+(a(?i)b)c	0	aBC	ok	none	false
+(a(?i)b)c	0	aBc	ok	0,3;0,2	0,3;0,2
+(?i)a(?-i)b	0	Ab	ok	0,2	0,2
+(?i)a(?-i)b	0	AB	ok	none	false
+(?i)k	0	\u212a	ok	none	false
+(?i)\\p{Lower}	0	A	ok	0,1	0,1
+(?i)\\p{Lu}	0	a	ok	0,1	0,1
+\\p{Lu}	0	a	ok	none	false
+(?iu)\u00e9	0	\u00c9	ok	0,1	0,1
+\u00e9	66	\u00c9	ok	0,1	0,1
+(?iu)\u00df	0	\u1e9e	ok	none	false
+(?iu)\u00dfa	0	\u1e9ea	ok	0,2	0,2
+(?iu)k	0	\u212a	ok	0,1	0,1
+(?iu)[\u00e9]	0	\u00c9	ok	0,1	0,1
+(?iu)[\u00e0-\u00e4]	0	\u00c2	ok	0,1	0,1
+(?iu)[\u00ff]	0	\u0178	ok	0,1	0,1
+(?iu)[\u00b5]	0	\u039c	ok	0,1	0,1
+(?iu)\u01c5	0	\u01c6	ok	0,1	0,1
+(?iu)\u03c3	0	\u03c2	ok	0,1	0,1
+(?iu)\u03c2	0	\u03a3	ok	0,1	0,1
+(?iu)\u03a3	0	\u03c2	ok	0,1	0,1
+(?iu)[\u03c3]	0	\u03c2	ok	0,1	0,1
+(?iu)i	0	\u0130	ok	0,1	0,1
+(?iu)\u0131	0	I	ok	0,1	0,1
+(?iu)[a-z]+	0	\u212a\u0130	ok	0,2	0,2
+(?iu)[\u01c5-\u01c6]	0	\u01c4	ok	0,1	0,1
+(?ui)\u00e4\u00f6\u00fc\u00c4\u00d6\u00dc\u00df\ud83c\udf31	0	\u00c4\u00d6\u00dc\u00e4\u00f6\u00fc\u00df\ud83c\udf31	ok	0,9	0,9
+(?iu)\ud801\udc00	0	\ud801\udc28	ok	0,2	0,2
+(?U)(?i)\u00e9	0	\u00c9	ok	0,1	0,1
+(?iu)\u00e9	0	\u00c3\u0089	ok	none	false
+(?u)\u00e9	0	\u00c9	ok	none	false
+\u00e9	0	\u00c3\u00a9	ok	none	false
+\u00e9	0	\u00e9	ok	0,1	0,1
+\\<	0	<	ok	0,1	0,1
+\\>	0	>	ok	0,1	0,1
+\\<a\\>	0	<a>	ok	0,3	0,3
+\\-\\]\\}\\#	0	-]}#	ok	0,4	0,4
+\\y	0	y	error	Illegal/unsupported escape sequence near index 1\u000a\\y\u000a ^
+\\E	0	E	error	Illegal/unsupported escape sequence near index 1\u000a\\E\u000a ^
+\\g	0	g	error	Illegal/unsupported escape sequence near index 1\u000a\\g\u000a ^
+\\0101	0	A	ok	0,1	0,1
+\\0377	0	\u00ff	ok	0,1	0,1
+\\0400	0	 0	ok	0,2	0,2
+\\07	0	\u0007	ok	0,1	0,1
+\\08	0	x	error	Illegal octal escape sequence near index 2\u000a\\08\u000a  ^
+\\cA	0	\u0001	ok	0,1	0,1
+\\c?	0	\u007f	ok	0,1	0,1
+a\\c	0	a	error	Illegal control escape sequence near index 2\u000aa\\c\u000a  ^
+\\e	0	\u001b	ok	0,1	0,1
+\\a	0	\u0007	ok	0,1	0,1
+\\t\\n\\r\\f	0	\u0009\u000a\u000d\u000c	ok	0,4	0,4
+\\x41	0	A	ok	0,1	0,1
+\\xe9	0	\u00e9	ok	0,1	0,1
+\\x{e9}	0	\u00e9	ok	0,1	0,1
+\\x{1F600}	0	\ud83d\ude00	ok	0,2	0,2
+\\x{110000}	0	x	error	Hexadecimal codepoint is too big near index 8\u000a\\x{110000}\u000a        ^
+\\x{12	0	x	error	Unclosed hexadecimal escape sequence near index 5\u000a\\x{12
+\\xg	0	x	error	Illegal hexadecimal escape sequence near index 2\u000a\\xg\u000a  ^
+\\u00e9	0	\u00e9	ok	0,1	0,1
+\\uD83D\\uDE00	0	\ud83d\ude00	ok	0,2	0,2
+\\u00g9	0	x	error	Illegal Unicode escape sequence near index 4\u000a\\u00g9\u000a    ^
+a\\	0	a	error	Unescaped trailing backslash near index 2\u000aa\\
+\ud83d\ude00+	0	\ud83d\ude00\ud83d\ude00	ok	0,4	0,4
+\\Qa.b\\E	0	a.b	ok	0,3	0,3
+\\Qa.b\\E	0	axb	ok	none	false
+\\Qab	0	ab	ok	0,2	0,2
+\\Q(a\\E+	0	(aa	ok	0,3	0,3
+[\\Qa]\\E]	0	]	ok	0,1	0,1
+[\\Qa-c\\E]	0	b	ok	none	false
+[\\Qa-c\\E]	0	-	ok	0,1	0,1
+[x-\\Qz\\E]	0	y	ok	0,1	0,1
+\\Q\\\\E	0	\\	ok	0,1	0,1
+\\x\\Q41\\E	0	x41	error	Illegal hexadecimal escape sequence near index 2\u000a\\x\\Q41\\E\u000a  ^
+a|\\Qb|c	0	b|c	ok	0,3	0,3
+\\h	0	 	ok	0,1	0,1
+\\h	0	 	ok	0,1	0,1
+\\H	0	\u0009	ok	none	false
+\\v	0	\u00c2\u0085	ok	1,2	false
+\\v	0	\u000b	ok	0,1	0,1
+\\V	0	a	ok	0,1	0,1
+[\\v-\\r]	0	\u000c	ok	0,1	0,1
+\\R	0	\u000d\u000a	ok	0,2	0,2
+\\R\\n	0	\u000d\u000a	ok	0,2	0,2
+a\\R	0	a\u2028	ok	0,2	0,2
+[\\R]	0	a	error	Illegal/unsupported escape sequence near index 2\u000a[\\R]\u000a  ^
+[]a]	0	]	ok	0,1	0,1
+[^]a]	0	b	ok	0,1	0,1
+[]	0	a	error	Unclosed character class near index 1\u000a[]\u000a ^
+[^]	0	a	error	Unclosed character class near index 2\u000a[^]\u000a  ^
+[^a[b]]	0	b	ok	none	false
+[^a[b]]	0	c	ok	0,1	0,1
+[a[b]]	0	b	ok	0,1	0,1
+[a[b]&&[b]]	0	a	ok	none	false
+[^a&&b]	0	c	ok	0,1	0,1
+[a-c&&b]	0	b	ok	0,1	0,1
+[a-c&&b]	0	a	ok	none	false
+[a-z&&[^aeiou]]+	0	xyz	ok	0,3	0,3
+[a-z&&[^aeiou]]+	0	aei	ok	none	false
+[a&&]	0	a	ok	0,1	0,1
+[&&a]	0	a	ok	0,1	0,1
+[a&b]	0	&	ok	0,1	0,1
+[a&&b&&c]	0	b	ok	none	false
+[[:alpha:]]	0	:	ok	0,1	0,1
+[[:alpha:]]	0	x	ok	none	false
+[a-]	0	-	ok	0,1	0,1
+[-a]	0	-	ok	0,1	0,1
+[a-\\d]	0	-	error	Illegal character range near index 4\u000a[a-\\d]\u000a    ^
+[\\d-a]	0	-	ok	0,1	0,1
+[z-a]	0	b	error	Illegal character range near index 3\u000a[z-a]\u000a   ^
+[a--b]	0	-	error	Illegal character range near index 3\u000a[a--b]\u000a   ^
+[a~~b]	0	~	ok	0,1	0,1
+[a-b-c]	0	-	ok	0,1	0,1
+[a-[b]]	0	-	ok	0,1	0,1
+[a-[b]]	0	b	ok	0,1	0,1
+[\\b]	0	\u0008	error	Illegal/unsupported escape sequence near index 2\u000a[\\b]\u000a  ^
+[\\A]	0	A	error	Illegal/unsupported escape sequence near index 2\u000a[\\A]\u000a  ^
+[\\1]	0	1	error	Illegal/unsupported escape sequence near index 2\u000a[\\1]\u000a  ^
+[ab	0	a	error	Unclosed character class near index 2\u000a[ab\u000a  ^
+[\\p{L}&&[^a]]	0	b	ok	0,1	0,1
+[^\\p{L}]	0	1	ok	0,1	0,1
+[\\x41-\\x43]	0	B	ok	0,1	0,1
+[\\u00e0-\\u00ff]	0	\u00e9	ok	0,1	0,1
+[\u00e9]	0	\u00c3\u00a9	ok	none	false
+[^\u00e9]	0	\u00c3\u00a9	ok	0,1	false
+[a^]	0	^	ok	0,1	0,1
+[a&&^b]	0	a	ok	none	false
+\\p{Alpha}	0	\u00e9	ok	none	false
+\\p{Alpha}	0	e	ok	0,1	0,1
+\\p{Alnum}+	0	a1\u00e9	ok	0,2	false
+\\p{Punct}+	0	!/:@[`{~	ok	0,8	0,8
+\\p{Punct}	0	\u00e9	ok	none	false
+\\p{Graph}	0	 	ok	none	false
+\\p{Print}	0	\u007f	ok	none	false
+\\p{Cntrl}	0	\u007f	ok	0,1	0,1
+\\p{Blank}	0	\u0009	ok	0,1	0,1
+\\p{Space}	0	\u000b	ok	0,1	0,1
+\\p{XDigit}+	0	fF9g	ok	0,3	false
+\\p{ASCII}	0	\u00e9	ok	none	false
+\\p{Lower}	0	\u00e9	ok	none	false
+\\p{Upper}	0	A	ok	0,1	0,1
+\\p{L}	0	\u00e9	ok	0,1	0,1
+\\p{L}	0	\u00c3\u00a9	ok	0,1	false
+\\p{IsL}	0	\u00e9	ok	0,1	0,1
+\\pL	0	\u00e9	ok	0,1	0,1
+\\PL	0	\u00e9	ok	none	false
+\\p{Lu}	0	\u00c9	ok	0,1	0,1
+\\p{IsLu}	0	\u00c9	ok	0,1	0,1
+\\p{gc=Nd}	0	\u0663	ok	0,1	0,1
+\\p{general_category=Lu}	0	A	ok	0,1	0,1
+\\p{N}	0	\u00b2	ok	0,1	0,1
+\\p{Sc}	0	\u20ac	ok	0,1	0,1
+\\p{LC}	0	a	ok	0,1	0,1
+\\p{LD}	0	\u0663	ok	0,1	0,1
+\\p{L1}	0	\u00ff	ok	0,1	0,1
+\\p{L1}	0	\u0100	ok	none	false
+\\p{all}	0	\u000a	ok	0,1	0,1
+\\p{IsAlphabetic}	0	\u00e9	ok	0,1	0,1
+\\p{IsWhite_Space}	0	\u2028	ok	0,1	0,1
+\\p{IsLowercase}	0	\u00aa	ok	0,1	0,1
+\\p{IsUppercase}	0	A	ok	0,1	0,1
+\\p{Foo}	0	a	error	Unknown character property name {Foo} near index 6\u000a\\p{Foo}\u000a      ^
+\\p{}	0	a	error	Empty character family near index 3\u000a\\p{}\u000a   ^
+\\p{L	0	a	error	Unclosed character family near index 4\u000a\\p{L
+\\p{foo=bar}	0	a	error	Unknown Unicode property {name=<foo>, value=<bar>} near index 10\u000a\\p{foo=bar}\u000a          ^
+\\p{javaLowerCase}	0	\u00e9	ok	0,1	0,1
+\\p{InGreek}	0	\u03b1	ok	0,1	0,1
+\\p{IsLatin}	0	a	ok	0,1	0,1
+\\p{sc=Latin}	0	a	ok	0,1	0,1
+\\p{IsAlpha}	0	\u00e9	ok	0,1	0,1
+\\p{IsLetter}	0	\u00e9	ok	0,1	0,1
+\\p{IsEmoji}	0	\ud83c\udf31	ok	0,2	0,2
+\\p{IsEmoji}	0	1	ok	0,1	0,1
+\\p{IsEmoji}	0	a	ok	none	false
+\\p{IsEmoji_Presentation}	0	\ud83c\udf31	ok	0,2	0,2
+\\p{IsExtended_Pictographic}	0	\u00a9	ok	0,1	0,1
+\\p{IsIdeographic}	0	\u4e2d	ok	0,1	0,1
+\\p{IsPunctuation}	0	!	ok	0,1	0,1
+\\p{IsHex_Digit}	0	\uff21	ok	0,1	0,1
+\\p{IsAssigned}	0	\u0378	ok	none	false
+\\p{IsTitlecase}	0	\u01c5	ok	0,1	0,1
+(?i)\\p{IsLowercase}	0	A	ok	0,1	0,1
+\\p{IsJoin_Control}	0	\u200d	ok	0,1	0,1
+\\p{IsPrint}	0	\u0085	ok	none	false
+\\p{IsNoncharacterCodePoint}	0	\ufdd0	ok	0,1	0,1
+\\p{IsWord}	0	_	ok	0,1	0,1
+\\p{IsControl}	0	\u0007	ok	0,1	0,1
+\\p{L}{7}\\p{IsEmoji}	0	\u00e4\u00f6\u00fc\u00c4\u00d6\u00dc\u00df\ud83c\udf31	ok	0,9	0,9
+^a	0	a	ok	0,1	0,1
+^a	0	ba	ok	none	false
+a$	0	a	ok	0,1	0,1
+a$	0	ab	ok	none	false
+a$	0	a\u000a	ok	0,1	false
+a$	0	a\u000d\u000a	ok	0,1	false
+a$\\n	0	a\u000a	ok	0,2	0,2
+a$	0	a\u000ab	ok	none	false
+\\Aa\\z	0	a	ok	0,1	0,1
+a\\z	0	ab	ok	none	false
+a\\Z	0	a	ok	0,1	0,1
+a\\Z	0	a\u000a	ok	0,1	false
+(?m)^b	0	a\u000ab	ok	2,3	false
+(?m)a$	0	a\u000ab	ok	0,1	false
+^b	8	a\u000ab	ok	2,3	false
+(?m)^	0		ok	none	false
+(?m)^$	0		ok	none	false
+(?m)^	0	a\u000a	ok	0,0	false
+(?m)a$	0	a\u000d\u000a	ok	0,1	false
+(?m)^b	0	a\u000db	ok	2,3	false
+(?m)$	0		ok	0,0	0,0
+^*a	0	a	ok	0,1	0,1
+(a)(b)	0	ab	ok	0,2;0,1;1,2	0,2;0,1;1,2
+(?<n>a)b	0	ab	ok	0,2;0,1	0,2;0,1
+(?<a1>x)	0	x	ok	0,1;0,1	0,1;0,1
+(?<a_b>x)	0	x	error	named capturing group is missing trailing '>' near index 4\u000a(?<a_b>x)\u000a    ^
+(?<1a>x)	0	x	error	capturing group name does not start with a Latin letter near index 3\u000a(?<1a>x)\u000a   ^
+(?<n>a)(?<n>b)	0	ab	error	Named capturing group <n> is already defined near index 11\u000a(?<n>a)(?<n>b)\u000a           ^
+(?P<n>a)	0	a	error	Unknown inline modifier near index 2\u000a(?P<n>a)\u000a  ^
+(?:a|b)+	0	abba	ok	0,4	0,4
+()	0		ok	0,0;0,0	0,0;0,0
+(?:)	0		ok	0,0	0,0
+(a|)	0		ok	0,0;0,0	0,0;0,0
+(?)	0		ok	0,0	0,0
+(?-)a	0	a	ok	0,1	0,1
+(?$)	0		error	Unknown group type near index 2\u000a(?$)\u000a  ^
+(?@)	0		error	Unknown group type near index 2\u000a(?@)\u000a  ^
+(a	0	a	error	Unclosed group near index 2\u000a(a
+a)	0	a	error	Unmatched closing ')' near index 0\u000aa)\u000a^
+(?i	0	a	error	Unknown inline modifier near index 3\u000a(?i
+(?u)	0		ok	0,0	0,0
+(?c)	0		ok	0,0	0,0
+(?x)a b	0	ab	ok	0,2	0,2
+(?d)a.b	0	a\u000db	ok	0,3	0,3
+(?U)\\w	0	\u00e9	ok	0,1	0,1
+(?U)\\w+	0	\u00c3\u00a9	ok	0,1	false
+(?U)\\w+	0	a_\u0663\u0301	ok	0,4	0,4
+(?U)\\W	0	-	ok	0,1	0,1
+(?U)\\d	0	\u0663	ok	0,1	0,1
+(?U)\\D	0	\u0663	ok	none	false
+(?U)\\s	0	\u2028	ok	0,1	0,1
+(?U)\\s	0	\u00a0	ok	0,1	0,1
+(?U)\\S	0	\u0085	ok	none	false
+(?U)\\bfoo\\b	0	\u00e9foo	ok	none	false
+(?U)\\bfoo\\b	0	-foo-	ok	1,4	false
+(?U)\\Bfoo	0	\u00e9foo	ok	1,4	false
+(?U)\\p{Alpha}	0	\u00e9	ok	0,1	0,1
+(?U)\\p{alpha}	0	\u00e9	ok	0,1	0,1
+(?U)\\p{Punct}	0	\u00ab	ok	0,1	0,1
+(?U)\\p{Print}	0	\u00e9	ok	0,1	0,1
+(?U)\\p{Print}	0	\u0085	ok	none	false
+(?U)\\p{Graph}	0	 	ok	none	false
+(?U)\\p{Blank}	0	\u3000	ok	0,1	0,1
+(?U)\\p{XDigit}	0	\uff21	ok	0,1	0,1
+(?U)\\p{Lower}	0	\u00aa	ok	0,1	0,1
+(?U)(?i)\\p{Lower}	0	A	ok	0,1	0,1
+(?U)\\p{L}	0	\u00e9	ok	0,1	0,1
+(?U)[\\w&&[^\\d]]	0	\u0663	ok	none	false
+\\w	256	\u00e9	ok	0,1	0,1
+a{2}	0	aaa	ok	0,2	false
+a{2,}	0	aaaa	ok	0,4	0,4
+a{2,3}	0	aaaa	ok	0,3	false
+a{2,3}?	0	aaaa	ok	0,2	false
+a{,3}	0	a{,3}	error	Illegal repetition near index 2\u000aa{,3}\u000a  ^
+a{2	0	a{2	error	Unclosed counted closure near index 3\u000aa{2
+a{2,x}	0	a	error	Unclosed counted closure near index 4\u000aa{2,x}\u000a    ^
+a{3,2}	0	aaa	error	Illegal repetition range near index 5\u000aa{3,2}\u000a     ^
+a{99999999999}	0	a	error	Illegal repetition range near index 11\u000aa{99999999999}\u000a           ^
+x{}	0	x{}	error	Illegal repetition near index 2\u000ax{}\u000a  ^
+{	0	{	error	Illegal repetition near index 1\u000a{
+{3}x	0	x	ok	0,1	0,1
+a{2}{3}	0	aaaaaa	ok	0,2	false
+a]	0	a]	ok	0,2	0,2
+a}	0	a}	ok	0,2	0,2
+a**	0	a	error	Dangling meta character '*' near index 2\u000aa**\u000a  ^
+*a	0	a	error	Dangling meta character '*' near index 0\u000a*a\u000a^
+a|*	0	a	error	Dangling meta character '*' near index 2\u000aa|*\u000a  ^
+a??b	0	ab	ok	0,2	0,2
+a*?b	0	aab	ok	0,3	0,3
+a+?	0	aaa	ok	0,1	0,3
+abc*	0	abccc	ok	0,5	0,5
+abc{2}	0	abcc	ok	0,4	0,4
+(?:ab){2}	0	abab	ok	0,4	0,4
+(?i)*	0	a	error	Dangling meta character '*' near index 4\u000a(?i)*\u000a    ^
+a*+	0	aaa	ok	0,3	0,3
+ba++	0	baaa	ok	0,4	0,4
+x(?:a|b)?+	0	xb	ok	0,2	0,2
+a{1,2}+	0	aaa	ok	0,2	false
+(?>a*)	0	aaa	ok	0,3	0,3
+(?>a|ab)	0	ab	ok	0,1	false
+(?:(?>a)|(?>a/b))	0	xa/b	ok	1,2	false
+(?:(?>^c)|(?>_test$)|(?>a/b))	0	foo_test	ok	3,8	false
+(?:(?>^c)|(?>_test$)|(?>a/b))	0	abc	ok	none	false
+(?>a*)a	0	aaa	ok	none	false
+a*+a	0	aaa	ok	none	false
+(?>a)+	0	aa	ok	0,2	0,2
+(?:(?>a)b)	0	ab	ok	0,2	0,2
+(?>ab|a)c	0	abc	ok	0,3	0,3
+(?>a|ab)c	0	abc	ok	none	false
+(?>a|ab)c	0	ac abc	ok	0,2	false
+a++b	0	aab	ok	0,3	0,3
+x(?:a|b)?+b	0	xab	ok	0,3	0,3
+x(?:a|b)?+b	0	xb	ok	none	false
+a{1,2}+a	0	aaa	ok	0,3	0,3
+a{1,2}+a	0	aaaa	ok	0,3	false
+(?>a+|b)*c	0	aabac	ok	0,5	0,5
+(?:a|ab)++c	0	ababc	ok	none	false
+a*?+b	0	aab	error	Dangling meta character '+' near index 3\u000aa*?+b\u000a   ^
+\\bfoo(?=_)	0	a foo_ foox	ok	2,5	false
+\\Bfoo(?=_)	0	xfoo_ foo_	ok	1,4	false
+(?<=\\b)x	0	ax x	ok	3,4	false
+x\\b(?!y)	0	xy x x	ok	3,4	false
+(?i)\\bFOO(?=_)	0	a foo_	ok	2,5	false
+\\b(?<=a{1,2})	0	aa b	ok	2,2	false
+(?U)\\b\u00e9(?=x)	0	a \u00e9x	ok	2,3	false
+\\b\u00e9(?=x)	0	a \u00e9x	ok	none	false
+(?!Genrule).*	0	Genrule	ok	1,7	false
+(?!Genrule).*	0	CppCompile	ok	0,10	0,10
+(?!CppCompile).*	0	CppCompile	ok	1,10	false
+(?!CppCompile).*	0	Genrule	ok	0,7	0,7
+(?=a)	0	ba	ok	1,1	false
+(?=a)a	0	ba	ok	1,2	false
+foo(?=bar)	0	foobaz foobar	ok	7,10	false
+foo(?!bar)	0	foobar foobaz	ok	7,10	false
+(?=(a+))a*b	0	aab	ok	0,3;0,2	0,3;0,2
+(a(?=b))+	0	ababx	ok	0,1;0,1	false
+(?i)(?=FOO)foo	0	xfoo	ok	1,4	false
+x(?=\\s|$)	0	ax x	ok	1,2	false
+^(?!.*bar).*$	0	foobaz	ok	0,6	0,6
+^(?!.*bar).*$	0	foobar	ok	none	false
+(?:(?!ab).)*	0	xxabyy	ok	0,2	false
+(?=a)*b	0	b	ok	0,1	0,1
+(?=a	0	a	error	Unclosed group near index 4\u000a(?=a
+(?<=a)b	0	cab	ok	2,3	false
+(?<!a)b	0	ab cb	ok	4,5	false
+(?<=ab|cd)x	0	cdx	ok	2,3	false
+(?<=a{2})b	0	aab	ok	2,3	false
+(?<=\\d{3})x	0	12x 123x	ok	7,8	false
+(?<!^)x	0	xx	ok	1,2	false
+(?<=(?:ab){2})c	0	ababc	ok	4,5	false
+(?<=(ab)+)x	0	ababx	error	Look-behind group does not have an obvious maximum length near index 8\u000a(?<=(ab)+)x\u000a        ^
+(?<=(?:a|bc)+)x	0	abcx	error	Look-behind group does not have an obvious maximum length near index 12\u000a(?<=(?:a|bc)+)x\u000a            ^
+(?<=xa+?)y	0	xay	error	Look-behind group does not have an obvious maximum length near index 7\u000a(?<=xa+?)y\u000a       ^
+(?<=a+)b	0	aab	ok	2,3	false
+(?<=a+)b	0	xaaaaab	ok	6,7	false
+(?<=a+)b	0	b ab	ok	3,4	false
+(?<=a*)b	0	b	ok	0,1	0,1
+(?<=a|bc)x	0	bcx	ok	2,3	false
+(?<=a{1,3})b	0	aaab	ok	3,4	false
+(?<=a{2,4})b	0	ab aab aaaaab	ok	5,6	false
+(?<=.*)x	0	abx	ok	2,3	false
+(?<=a+b*)x	0	aabx	ok	none	false
+(?<!a+)b	0	aab	ok	none	false
+(?<!a+)b	0	aab b	ok	4,5	false
+(?<!ab|c)x	0	abx cx dx	ok	8,9	false
+(?<=abc|abcd)x	0	x	ok	none	false
+(?<=abc|abcd)x	0	bcdx abcdx	ok	9,10	false
+(?<=\\d{1,3})x	0	1234x	ok	4,5	false
+(?<=(?<=x)a+)b	0	yaab xaab	ok	8,9	false
+(?<=(?<n>a)|bc)x	0	bcx	ok	2,3;-1,-1	false
+(?<=(a)|(bc))x	0	ax	ok	1,2;0,1;-1,-1	false
+a+(?<=b|aa)	0	aaa	ok	0,3	0,3
+(?<=^|/)javatests/	0	foo/javatests/bar	ok	4,14	false
+(?<=^|/)javatests/	0	javatests/x	ok	0,10	false
+(?<=^|/)javatests/	0	xjavatests/	ok	none	false
+(?<!\\\\),	0	a\\,b,c	ok	4,5	false
+(?<=\\n\\})(?=\\{\\n)	0	a\u000a}{\u000ab	ok	3,3	false
+(?<!\\\\),	0	\ud83d\ude00,x\\,y	ok	2,3	false
+(?<=^|/)javatests/	0	\ud83d\ude00/javatests/	ok	3,13	false
+(?<=\\n\\})(?=\\{\\n)	0	\ud83d\ude00\u000a}{\u000a	ok	4,4	false
+(?i)(?<=ab)c	0	\ud83d\ude00ABc	ok	4,5	false
+(?<=ab|\ud83d\ude00c)x	0	\ud83d\ude00abx	ok	4,5	false
+(?<=.)x\ud83d\ude00?	0	a\ud83d\ude00x	ok	3,4	false
+(?<=..)x\ud83d\ude00?	0	a\ud83d\ude00x	ok	3,4	false
+(?<=.)x	0	a\ud83d\ude00	ok	none	false
+(?<=.)x	0	\ud83d\ude00x	ok	2,3	false
+(?<=..)x	0	a\ud83d\ude00x	ok	none	false
+(?<=[a-c])x	0	\ud83d\ude00bx	ok	3,4	false
+(?<=a+)b	0	\ud83d\ude00ab	ok	3,4	false
+(a)\\1	0	aa	ok	0,2;0,1	0,2;0,1
+\\1	0	x	ok	none	false
+(?<n>a)\\k<n>	0	aa	ok	0,2;0,1	0,2;0,1
+(a|b)\\1	0	abba	ok	1,3;1,2	false
+(a)?b\\1	0	b	ok	none	false
+(a*)b\\1	0	aabaa	ok	0,5;0,2	0,5;0,2
+(a*)b\\1	0	aaba	ok	1,4;1,2	false
+(\\w+) \\1	0	hello hello world	ok	0,11;0,5	false
+\\1(a)	0	aa	ok	none	false
+(a)|\\1b	0	b	ok	none	false
+((a)|b)+\\2	0	aba	ok	0,3;1,2;0,1	0,3;1,2;0,1
+((a)|b)+\\2	0	abb	ok	none	false
+(?<x>ab)c\\k<x>	0	abcab	ok	0,5;0,2	0,5;0,2
+(a)(?=\\1)	0	aa	ok	0,1;0,1	false
+(?<=(a))\\1	0	aa	ok	1,2;0,1	false
+(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)\\10	0	abcdefghijj	ok	0,11;0,1;1,2;2,3;3,4;4,5;5,6;6,7;7,8;8,9;9,10	0,11;0,1;1,2;2,3;3,4;4,5;5,6;6,7;7,8;8,9;9,10
+(a)\\10	0	aa0	ok	0,3;0,1	0,3;0,1
+(a)(?>\\1+)a	0	aaaa	ok	none	false
+(?i)(a)\\1	0	aA	ok	0,2;0,1	0,2;0,1
+(?<=(a)|bc)\\1	0	aa	ok	1,2;0,1	false
+\\k<n>	0	a	error	named capturing group <n> does not exist near index 4\u000a\\k<n>\u000a    ^
+\\kn	0	a	error	\\k is not followed by '<' for named capturing group near index 2\u000a\\kn\u000a  ^
+a(?=b)	0	ab	ok	0,1	false
+a(?!b)	0	ac	ok	0,1	false
+(?<=a)b	0	ab	ok	1,2	false
+(?<!a)b	0	cb	ok	1,2	false
+\\G	0	a	ok	0,0	false
+\\Ga	0	aa	ok	0,1	false
+\\Gb	0	ab	ok	none	false
+a\\G	0	a	ok	none	false
+\\G(?:a)+	0	aaa	ok	0,3	0,3
+\\X	0	a	ok	0,1	0,1
+\\b{g}	0	a	ok	0,0	false
+\\N{LATIN SMALL LETTER A}	0	a	ok	0,1	0,1
+\\N{LATIN SMALL LETTER A	0	a	error	Unclosed character name escape sequence near index 22\u000a\\N{LATIN SMALL LETTER A\u000a                      ^
+\\Nx	0	a	error	Illegal character name escape sequence near index 2\u000a\\Nx\u000a  ^
+\\b{x}	0	a	error	Illegal repetition near index 3\u000a\\b{x}\u000a   ^
+\\uD83D	0	\ud83d\ude00	ok	none	false
+a.b	16	a.b	ok	0,3	0,3
+a.b	16	axb	ok	none	false
+A.b	18	a.B	ok	0,3	0,3
+\\Q	16	\\Q	ok	0,2	0,2
+bazel-out/.*\\.o	0	bazel-out/\u00c3\u0085n.o	ok	none	false
+.*\\.(cc|h)$	0	foo/bar.cc	ok	0,10;8,10	0,10;8,10
+^//foo	0	//foo/bar	ok	0,5	false
+Genrule	0	Genrule	ok	0,7	0,7
+(?:(?>-/javatests[/:])|(?>-/test/java[/:]))	0	//javatests/foo	ok	none	false
+.*	0		ok	0,0	0,0
+	0	abc	ok	0,0	false

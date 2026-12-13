@@ -63,7 +63,6 @@ fn check(document: &[u8], expected: Option<Vec<Node>>) {
     assert_eq!(actual, expected);
 }
 
-
 #[test]
 fn oracle_ascii_bad_in_first64() {
     check(
@@ -82,10 +81,7 @@ fn oracle_ascii_decl_bad() {
 
 #[test]
 fn oracle_ascii_decl_trunc() {
-    check(
-        b"<?xml version=\"1.0\" encoding=\"US-ASCII\"\xe9",
-        None,
-    );
+    check(b"<?xml version=\"1.0\" encoding=\"US-ASCII\"\xe9", None);
 }
 
 #[test]
@@ -5129,7 +5125,7 @@ fn oracle_asciib_1000_9000() {
 }
 
 #[test]
-#[ignore = "declared PORT (xml_stream_reader.rs eager_chunk_start): Xerces loads a shorter chunk when a token spans its buffer end, so its chunk boundary falls between the end tag and the bad byte; Java accepts, Blaze rejects"]
+#[ignore = "not applicable (root, 2026-12-12, jdk-internal): the JDK's XMLEntityScanner.load keeps a token across the buffer end, so its chunk boundary falls between the end tag and the bad byte; Java accepts, Blaze rejects (xml_stream_reader.rs eager_chunk_start)"]
 fn oracle_asciib_16400_16424() {
     check(
         &doc(&[Seg::Lit(b"<?xml version=\"1.0\" encoding=\"US-ASCII\"?><testsuite name=\"s\"><testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a<testcase name=\"a\"/>\x0a          </testsuite>                        \xe9")]),
@@ -10736,28 +10732,25 @@ fn oracle_attrval_1001() {
 
 #[test]
 fn oracle_bad_after_lt() {
-    check(
-        b"<testsuite name=\"s\"><\xff",
-        None,
-    );
+    check(b"<testsuite name=\"s\"><\xff", None);
 }
 
 #[test]
 fn oracle_bad_after_root_utf8() {
     check(
         b"<testsuite name=\"s\"/>\xff",
-        Some(vec![
-        (Some("s".to_string()), None, Type::TestSuite, Status::Passed),
-    ]),
+        Some(vec![(
+            Some("s".to_string()),
+            None,
+            Type::TestSuite,
+            Status::Passed,
+        )]),
     );
 }
 
 #[test]
 fn oracle_bad_in_attr() {
-    check(
-        b"<testsuite name=\"s\xff\"/>",
-        None,
-    );
+    check(b"<testsuite name=\"s\xff\"/>", None);
 }
 
 #[test]
@@ -10786,18 +10779,12 @@ fn oracle_decl_inside_bad() {
 
 #[test]
 fn oracle_decl_trunc_bad() {
-    check(
-        b"<?xml version=\"1.0\"\xff",
-        None,
-    );
+    check(b"<?xml version=\"1.0\"\xff", None);
 }
 
 #[test]
 fn oracle_decl_ver_bad() {
-    check(
-        b"<?xml version=\"1.\xff\"?><testsuite name=\"s\"/>",
-        None,
-    );
+    check(b"<?xml version=\"1.\xff\"?><testsuite name=\"s\"/>", None);
 }
 
 #[test]
@@ -10838,10 +10825,7 @@ fn oracle_dup_xmlns_attrs_200() {
 
 #[test]
 fn oracle_first_byte_bad() {
-    check(
-        b"\xff",
-        None,
-    );
+    check(b"\xff", None);
 }
 
 #[test]
@@ -10872,18 +10856,12 @@ fn oracle_prefixed_attrs_201() {
 
 #[test]
 fn oracle_prolog_bad_then_scanerr() {
-    check(
-        b"<testsuite name=\"s\"><a></b>\xff",
-        None,
-    );
+    check(b"<testsuite name=\"s\"><a></b>\xff", None);
 }
 
 #[test]
 fn oracle_prolog_comment_bad() {
-    check(
-        b"<!-- \xff --><testsuite name=\"s\"/>",
-        None,
-    );
+    check(b"<!-- \xff --><testsuite name=\"s\"/>", None);
 }
 
 #[test]
@@ -16884,8 +16862,5 @@ fn oracle_utf16b_60_61_n() {
 
 #[test]
 fn oracle_xmlpi_bad() {
-    check(
-        b"<?xml\xff",
-        None,
-    );
+    check(b"<?xml\xff", None);
 }

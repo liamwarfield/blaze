@@ -226,9 +226,11 @@ pub fn configure_targets(
 ) -> Result<SkyframeAnalysisResult, ConfigureTargetsError> {
     // PORT: skipped, incremental: enableAnalysis(true/false) guards the reuse of analysis nodes
     // between builds.
+    // PORT: no Java counterpart in the trigger (Java: MemoryPressureEvent after a GC; here: RSS
+    // against MemTotal / cgroup memory.max), performance, c44eaf05; see high_water_mark_limiter.
     let _hwm_guard = crate::high_water_mark_limiter::HighWaterMarkGuard::start(
         skyframe_executor.get_syscall_cache(),
-        &blaze_optdefs::command::memory_pressure_options::MemoryPressureOptions::default(),
+        &skyframe_executor.memory_pressure_options(),
     );
     let result = skyframe_executor.configure_targets(
         event_handler.clone(),
@@ -257,7 +259,8 @@ pub fn configure_targets(
 
     // Release temporary caches (syscall cache, depset conversion memos) and purge freed allocator
     // pages before conflict checking allocates its output-artifact map.
-    crate::high_water_mark_limiter::drop_unnecessary_temporary_state(
+    // PORT: no Java counterpart (performance, c44eaf05).
+    crate::high_water_mark_limiter::drop_temporary_state_after_analysis(
         skyframe_executor.get_syscall_cache().as_ref(),
     );
 
@@ -1369,19 +1372,7 @@ fn evaluate_build_driver_keys(
         stall_gate: Some(stall_gate),
         ..blaze_skyframe::EvaluationContext::default()
     };
-    let evaluated = skyframe_executor.get_evaluator().evaluate(&roots, &ctx);
-    if evaluated.is_err() {
-        // The InterruptedException `evaluate` throws leaves the command thread's interrupt status
-        // clear: `awaitTermination` consumes it (`Thread.interrupted()`) before it throws, so the
-        // finalizations of the interrupted build (the output service's FinalizeBuild) run
-        // uninterrupted. The evaluator's flag mirrors that status.
-        // PORT: belongs in `Evaluator::evaluate` (every `Err(Interrupted)` it returns); made here
-        // for the merged evaluation until the engine does it.
-        // Java: com/google/devtools/build/lib/concurrent/AbstractQueueVisitor.java:588 AbstractQueueVisitor.awaitTermination
-        blaze_shell::thread_interrupt::interrupted();
-        skyframe_executor.get_evaluator().clear_interrupt();
-    }
-    evaluated
+    skyframe_executor.get_evaluator().evaluate(&roots, &ctx)
 }
 
 /// Performs analysis & execution of the CTs and aspects with Skyframe.

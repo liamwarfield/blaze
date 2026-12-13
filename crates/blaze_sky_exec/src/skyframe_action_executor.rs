@@ -2260,6 +2260,11 @@ impl SkyframeActionExecutor {
         if let Some(finalized) = finalized {
             if let Err(e) = finalized {
                 use blaze_exec::exec::action_execution_context::SpawnCacheError;
+                // `Throwable.toString()` of the caught exception, the warning's cause below.
+                let cause = match &e {
+                    SpawnCacheError::Io(io) => io_exception_to_string(io),
+                    SpawnCacheError::Exec(exec) => exec_exception_to_string(exec),
+                };
                 let e: std::io::Error = match e {
                     // catch (LostInputsExecException e): the remote cache has lost an output of the
                     // action before it could be downloaded. Like a lost input, this is recovered
@@ -2298,7 +2303,12 @@ impl SkyframeActionExecutor {
                 if e.kind() == std::io::ErrorKind::Interrupted {
                     return Err(ExecutionFailure::Interrupted);
                 }
-                // PORT: skipped, logging (logger.atWarning "unable to finalize action").
+                blaze_util::server_logger::warning(
+                    "com.google.devtools.build.lib.skyframe.SkyframeActionExecutor$ActionRunner",
+                    "actuallyCompleteAction",
+                    &format!("unable to finalize action: '{}'", action.to_string_java()),
+                    Some(&cause),
+                );
                 let e = self.to_action_execution_exception(
                     "unable to finalize action",
                     Some(&e),
@@ -3280,6 +3290,45 @@ fn create_detailed_exit_code(message: &str, detailed_code: execution::Code) -> F
     execution_failure(message.to_string(), detailed_code)
 }
 
+/// The rate limit of `constructTreeArtifactValueFromFilesystem`'s "not created" record
+/// (`atMostEvery(5, MINUTES)`).
+static ARCHIVED_TREE_NOT_CREATED_RATE_LIMIT: blaze_util::rate_limit::RateLimitPeriod =
+    blaze_util::rate_limit::RateLimitPeriod::new(5, blaze_util::rate_limit::TimeUnit::MINUTES);
+
+/// `Throwable.toString()` of an `IOException`.
+///
+/// PORT: the `IOException` of `finalizeAction` comes from the output service:
+/// `BazelOutputService.finalizeAction` (gRPC failures wrapped in `new IOException(e)`),
+/// `RemoteOutputService.finalizeAction` and `AbstractActionInputPrefetcher.finalizeAction`
+/// (download failures such as `BulkTransferException`). Blaze's `SpawnCacheError::Io` keeps no
+/// class, so `java.io.IOException` is printed; only the cause of a `java.log` warning differs
+/// (root's ruling of 2026-12-12: text, for the end).
+fn io_exception_to_string(e: &std::io::Error) -> String {
+    format!("java.io.IOException: {e}")
+}
+
+/// `IOException.getMessage()`: blaze_vfs keeps Java's `<path> (<strerror>)` message.
+fn io_exception_message(e: &std::io::Error) -> String {
+    e.to_string()
+}
+
+/// `Throwable.toString()` of an `ExecException`: its class and its message.
+fn exec_exception_to_string(e: &ExecException) -> String {
+    let class = match e {
+        ExecException::User(_) => "com.google.devtools.build.lib.actions.UserExecException",
+        ExecException::Environmental(_) => {
+            "com.google.devtools.build.lib.actions.EnvironmentalExecException"
+        }
+        ExecException::Spawn(_) => "com.google.devtools.build.lib.exec.SpawnExecException",
+        ExecException::MissingDep => {
+            "com.google.devtools.build.lib.actions.MissingDepExecException"
+        }
+        // Java: InterruptedException is not an ExecException.
+        ExecException::Interrupted => "java.lang.InterruptedException",
+    };
+    format!("{class}: {}", e.get_message())
+}
+
 // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:1563 SkyframeActionExecutor.reportMissingOutputFile
 fn report_missing_output_file(
     action: &dyn Action,
@@ -3298,8 +3347,18 @@ fn report_missing_output_file(
         },
         output.pretty_print()
     );
-    // PORT: skipped, tracing (logger.atWarning: "Error creating ..." goes to the Java log).
-    let _ = exception;
+    blaze_util::server_logger::warning(
+        "com.google.devtools.build.lib.skyframe.SkyframeActionExecutor",
+        "reportMissingOutputFile",
+        &format!(
+            "Error creating {}{}{}: {}",
+            if is_symlink { "symlink " } else { "" },
+            prefix,
+            if genrule { " by genrule" } else { "" },
+            io_exception_message(exception)
+        ),
+        None,
+    );
     if is_symlink {
         let msg = format!("{prefix}is a dangling symbolic link");
         reporter.handle(&Event::error_at(
@@ -3643,8 +3702,19 @@ impl ActionOutputMetadataStore {
                 archived_representation =
                     Some((artifact_input(&archived_tree_artifact), archived_value));
             }
-            // PORT: skipped, the else branch's logger.atInfo() ("Archived tree artifact: %s not
-            // created"): Java log only.
+            if archived_stat_no_follow.is_none()
+                && let Some(skipped) = ARCHIVED_TREE_NOT_CREATED_RATE_LIMIT.check(Instant::now())
+            {
+                // `logger.atInfo().atMostEvery(5, MINUTES)`.
+                blaze_util::server_logger::info(
+                    "com.google.devtools.build.lib.skyframe.ActionOutputMetadataStore",
+                    "constructTreeArtifactValueFromFilesystem",
+                    &format!(
+                        "Archived tree artifact: {archived_tree_artifact} not created{}",
+                        ARCHIVED_TREE_NOT_CREATED_RATE_LIMIT.log_context(skipped)
+                    ),
+                );
+            }
         }
 
         // If the artifact was materialized in the filesystem as as symlink to another artifact,
@@ -4564,7 +4634,7 @@ enum ActionInputMapValue {
 //
 // PORT: skipped, Filesets: only the non-open-sourced fileset rule creates Fileset artifacts (RuleClass.setOutputFileKind), so no input is one: ActionInputMap.getFileset ActionInputMap.getFilesets ActionInputMap.putFileset ActionInputMap.isFileset
 // PORT: skipped, no caller at the pin outside the metadata providers' own delegation: ActionInputMap.getEnclosingTreeMetadata ActionInputMap.forEachTreeArtifact ActionInputMap.TrieArtifact.forEachTreeArtifact ActionInputMap.getMetadata
-// PORT: skipped, debugging and capacity management of the open-addressed table (a HashMap here): ActionInputMap.sizeForDebugging ActionInputMap.toString ActionInputMap.clear ActionInputMap.resize
+// PORT: skipped, debugging and capacity management of the open-addressed table (a HashMap here): ActionInputMap.toString ActionInputMap.resize
 pub struct ActionInputMetadata {
     /// `ActionInputMap`: `paths[index]` to `(keys[index], values[index])`; a lookup is
     /// `getIndex(execPath)`.
@@ -4629,6 +4699,20 @@ impl ActionInputMetadata {
     // Java: com/google/devtools/build/lib/actions/ActionInputMap.java:371 ActionInputMap.put
     pub fn put(&self, input: &Artifact, metadata: FileArtifactValue) {
         self.put_input(artifact_input(input), metadata);
+    }
+
+    /// `sizeForDebugging()`: the number of entries (files, tree artifacts and runfiles trees;
+    /// a tree's children are reached through its entry).
+    // Java: com/google/devtools/build/lib/actions/ActionInputMap.java:367 ActionInputMap.sizeForDebugging
+    pub fn size_for_debugging(&self) -> usize {
+        self.map.read().len()
+    }
+
+    /// `clear()`: removes every entry. Java also resets its tree-artifact trie and its list of
+    /// runfiles trees, which here are read from the same map.
+    // Java: com/google/devtools/build/lib/actions/ActionInputMap.java:450 ActionInputMap.clear
+    pub fn clear(&self) {
+        self.map.write().clear();
     }
 
     /// [`ActionInputMetadata::put`] for an input the execution layer holds.
@@ -6522,10 +6606,27 @@ mod action_input_map_tests {
         assert_contains_file(&map, &ghi, 7);
     }
 
+    // Java: src/test/java/com/google/devtools/build/lib/actions/ActionInputMapTest.java:78 ActionInputMapTest.clear_removesAllElements
     #[test]
-    #[ignore = "ActionInputMap.clear is not ported (Java calls it from tests only)"]
     fn clear_removes_all_elements() {
-        unimplemented!("not ported: ActionInputMapTest.clear_removesAllElements")
+        let map = new_map();
+        let input1 = from_path("/abc/def");
+        let input2 = from_path("/ghi/jkl");
+        let tree = tree_artifact("tree");
+        let tree_child = Artifact::create_tree_output_str(&tree, "child");
+        map.put_input(input1.clone(), test_metadata(1));
+        map.put_input(input2.clone(), test_metadata(2));
+        map.put_tree_artifact(&tree, tree_value(&[(&tree_child, test_metadata(3))]));
+        // Sanity check
+        assert_eq!(map.size_for_debugging(), 3);
+
+        map.clear();
+
+        assert_eq!(map.size_for_debugging(), 0);
+        assert_does_not_contain(&map, &input1);
+        assert_does_not_contain(&map, &input2);
+        assert_does_not_contain(&map, &artifact_input(&tree));
+        assert_does_not_contain(&map, &artifact_input(&tree_child));
     }
 
     #[test]
@@ -6850,10 +6951,54 @@ mod action_input_map_tests {
         );
     }
 
+    /// Run against the map that replaces Java's open-addressed table. Java's `new Random()` is
+    /// unseeded; a fixed seed here (splitmix64).
+    // Java: src/test/java/com/google/devtools/build/lib/actions/ActionInputMapTest.java:391 ActionInputMapTest.stress
     #[test]
-    #[ignore = "randomized stress test of the open-addressed table, which the port replaces by a HashMap"]
     fn stress() {
-        unimplemented!("not ported: ActionInputMapTest.stress")
+        let mut state: u64 = 0x5eed_1234_abcd_0001;
+        let mut next = move || {
+            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        };
+        // `TestMetadata.create(i)` for i up to 100000.
+        let metadata = |i: u32| {
+            FileArtifactValue::create_for_normal_file(Some(i.to_be_bytes().to_vec()), None, 1)
+        };
+        let mut data: Vec<(ActionInputRef, u32)> = Vec::new();
+        {
+            let mut deduper: std::collections::HashSet<PathFragment> =
+                std::collections::HashSet::new();
+            for i in 0..100_000u32 {
+                let bytes: Vec<u8> = (0..80).map(|_| (next() as u8) & 0x7f).collect();
+                let next_input = from_path(std::str::from_utf8(&bytes).unwrap());
+                if deduper.insert(next_input.get_exec_path().clone()) {
+                    data.push((next_input, i));
+                }
+            }
+        }
+        let map = new_map();
+        for _iteration in 0..20 {
+            map.clear();
+            // Collections.shuffle(data)
+            for i in (1..data.len()).rev() {
+                let j = (next() % (i as u64 + 1)) as usize;
+                data.swap(i, j);
+            }
+            for (input, i) in &data {
+                map.put_input(input.clone(), metadata(*i));
+            }
+            assert_eq!(map.size_for_debugging(), data.len());
+            for (input, i) in &data {
+                assert_eq!(
+                    map.action_input_map_get_input_metadata_checked(input),
+                    Some(metadata(*i))
+                );
+            }
+        }
     }
 }
 

@@ -135,6 +135,18 @@ impl Artifact for ReplayArtifact {
             PathFragment::empty_fragment()
         }
     }
+    // The replay's recordings hold no root: the root of the artifact's exec path under a nominal
+    // exec root (`/execroot`).
+    fn get_root(&self) -> blaze_actions::ArtifactRoot {
+        blaze_exec::actions::action_input::artifact_root_under(
+            &replay_exec_root(),
+            &self.get_root_exec_path(),
+        )
+    }
+    // The recordings hold no owner.
+    fn get_owner(&self) -> Option<blaze_cmdline::Label> {
+        None
+    }
 }
 
 /// Metadata of the scratch execroot's files, computed on first use (Java: the action's
@@ -425,6 +437,7 @@ fn main() -> ExitCode {
         auth_and_tls_options,
         execution_options: execution_options.clone(),
         rewind_lost_inputs: Some(false),
+        jobs: None,
         experimental_sibling_repository_layout: false,
         reporter: events.clone(),
         file_system: fs.clone(),
@@ -714,4 +727,13 @@ fn main() -> ExitCode {
     )
     .unwrap();
     ExitCode::SUCCESS
+}
+
+/// The replay's nominal exec root (`/execroot` on a file system of its own), under which its artifacts'
+/// roots stand, the recordings hold none.
+fn replay_exec_root() -> blaze_vfs::Path {
+    static FS: std::sync::LazyLock<blaze_vfs::FileSystemRef> = std::sync::LazyLock::new(|| {
+        blaze_vfs::UnixFileSystem::create(blaze_vfs::DigestHashFunction::Sha256)
+    });
+    blaze_vfs::Path::create(blaze_vfs::PathFragment::create("/execroot"), &FS)
 }

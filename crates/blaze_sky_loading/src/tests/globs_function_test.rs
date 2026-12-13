@@ -492,7 +492,7 @@ fn test_globs_both_two_glob_both_are_symlink_cycles() {
 
 // Java: GlobsValueTest.testSerialization
 #[test]
-#[ignore = "Blaze has no Skyframe serialization (Java SerializationTester, FsUtils.TEST_FILESYSTEM and the GlobsValue.Key codec are not ported)"]
+#[ignore = "not applicable (root, 2026-12-04, serialization): Blaze has no Skyframe serialization (Java SerializationTester, FsUtils.TEST_FILESYSTEM and the GlobsValue.Key codec are not ported)"]
 fn test_serialization() {
     unreachable!("ignored: no serialization port");
 }

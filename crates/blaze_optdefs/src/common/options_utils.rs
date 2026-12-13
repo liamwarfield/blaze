@@ -254,7 +254,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs StandardSystemProperty.USER_HOME (the JVM's user.home)"]
     fn multiple_paths() {
         let home = user_home();
         assert_eq!(
@@ -270,7 +269,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs StandardSystemProperty.USER_HOME (the JVM's user.home)"]
     fn single_path() {
         assert_eq!(convert_one("foo"), fragment("foo"));
         assert_eq!(convert_one("foo/bar/baz"), fragment("foo/bar/baz"));

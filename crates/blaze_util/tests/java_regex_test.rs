@@ -3,8 +3,9 @@
 //! Every row was produced by running `java.util.regex.Pattern` (JDK 25) with
 //! `tests/data/JavaRegexRows.java` (its header says how to regenerate); nothing here comes from
 //! the `regex` crate. A row is (pattern, flags, input, expectation, loud): the expectation is
-//! `Ok((find span in chars, matches()))` or `Err(PatternSyntaxException.getMessage())`; a loud
-//! row uses a construct Blaze does not port and must fail with "not ported yet".
+//! `Ok((find span in chars, matches()))` or `Err(PatternSyntaxException.getMessage())`. Every
+//! row must give Java's result; `loud` records that the row failed loudly ("not ported yet") on
+//! the translation to the `regex` crate that `Pattern` used before the port of the matcher.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -557,17 +558,15 @@ fn rows_follow_java_util_regex_pattern() {
     let mut failures = Vec::new();
     for &(pattern, flags, input, ref expected, loud) in ROWS {
         let got = run(pattern, flags, input);
-        let ok = match (&got, loud) {
-            (Err(panic), true) => panic.contains("not ported yet"),
-            (Ok(Ok((find, matches))), false) => match expected {
+        let ok = match &got {
+            Ok(Ok((find, matches))) => match expected {
                 Ok((expected_find, expected_matches)) => {
-                    find == expected_find
-                        && matches.is_none_or(|matches| matches == *expected_matches)
+                    find == expected_find && *matches == Some(*expected_matches)
                 }
                 Err(_) => false,
             },
-            (Ok(Err(message)), false) => Err(message.as_str()) == *expected,
-            _ => false,
+            Ok(Err(message)) => Err(message.as_str()) == *expected,
+            Err(_) => false,
         };
         if !ok {
             failures.push(format!(
@@ -640,9 +639,9 @@ fn syntax_error_message_has_javas_layout() {
 }
 
 /// Review loading-2 F5: `find()` spans of repetitions whose body can match the empty string,
-/// against JDK 25 (`tests/data/JavaRegexNullableRows.java`). Every row either agrees with Java
-/// (find span, `find()` succeeding, `matches()`) or fails loudly; a silent difference fails the
-/// test. `is_match` and `matches` are exact on every row that compiles.
+/// against JDK 25 (`tests/data/JavaRegexNullableRows.java`). Every row agrees with Java (find
+/// span, `find()` succeeding, `matches()`); the counts of loud rows are those of the
+/// translation that `Pattern` used before the port of the matcher, and must stay 0.
 #[test]
 fn nullable_repetitions_follow_java_or_are_loud() {
     #[rustfmt::skip]
@@ -659,9 +658,7 @@ fn nullable_repetitions_follow_java_or_are_loud() {
             }
             Err(e) => {
                 let text = panic_text(e);
-                if !text.contains("not ported yet") {
-                    failures.push(format!("{pattern:?}: panic {text}"));
-                }
+                failures.push(format!("{pattern:?}: panic {text}"));
                 loud_compile += 1;
                 continue;
             }
@@ -680,9 +677,7 @@ fn nullable_repetitions_follow_java_or_are_loud() {
             Ok(_) => {}
             Err(e) => {
                 let text = panic_text(e);
-                if !text.contains("not ported yet") {
-                    failures.push(format!("{pattern:?} on {input:?}: matches panic {text}"));
-                }
+                failures.push(format!("{pattern:?} on {input:?}: matches panic {text}"));
             }
         }
         match catch_unwind(AssertUnwindSafe(|| compiled.find(input))) {
@@ -698,9 +693,7 @@ fn nullable_repetitions_follow_java_or_are_loud() {
             }
             Err(e) => {
                 let text = panic_text(e);
-                if !text.contains("not ported yet") {
-                    failures.push(format!("{pattern:?} on {input:?}: find panic {text}"));
-                }
+                failures.push(format!("{pattern:?} on {input:?}: find panic {text}"));
                 loud_find += 1;
                 // The regex crate's span (a pattern on fancy-regex has none).
                 let crate_span = catch_unwind(AssertUnwindSafe(|| {

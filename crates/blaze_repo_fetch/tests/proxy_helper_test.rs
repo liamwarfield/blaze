@@ -382,15 +382,15 @@ fn test_proxy_info_system_properties_only_password_ignored() {
 }
 
 #[test]
-#[ignore = "needs JVM system property http.nonProxyHosts, which Blaze does not have"]
+#[ignore = "not applicable (root, 2026-12-04, jvm): needs JVM system property http.nonProxyHosts, which Blaze does not have"]
 fn test_non_proxy_hosts_exact_match() {}
 
 #[test]
-#[ignore = "needs JVM system property http.nonProxyHosts, which Blaze does not have"]
+#[ignore = "not applicable (root, 2026-12-04, jvm): needs JVM system property http.nonProxyHosts, which Blaze does not have"]
 fn test_non_proxy_hosts_wildcard_prefix() {}
 
 #[test]
-#[ignore = "needs JVM system property http.nonProxyHosts, which Blaze does not have"]
+#[ignore = "not applicable (root, 2026-12-04, jvm): needs JVM system property http.nonProxyHosts, which Blaze does not have"]
 fn test_non_proxy_hosts_wildcard_suffix() {}
 
 #[test]

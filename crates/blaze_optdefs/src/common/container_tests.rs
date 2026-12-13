@@ -685,14 +685,14 @@ const NOT_PORTED_KEY_VALUE: &str = "CgroupController::read_numerical_key_value i
 
 // Java: test_cgroupSubsystem_linux.cpp cgroupTest.read_numerical_key_value_failure_cases
 #[test]
-#[ignore = "CgroupController::read_numerical_key_value is not ported (no caller in Blaze)"]
+#[ignore = "not applicable (root, 2026-12-04, jdk-cgroup): CgroupController::read_numerical_key_value is not ported (no caller in Blaze)"]
 fn read_numerical_key_value_failure_cases() {
     panic!("{NOT_PORTED_KEY_VALUE}");
 }
 
 // Java: test_cgroupSubsystem_linux.cpp cgroupTest.read_numerical_key_value_success_cases
 #[test]
-#[ignore = "CgroupController::read_numerical_key_value is not ported (no caller in Blaze)"]
+#[ignore = "not applicable (root, 2026-12-04, jdk-cgroup): CgroupController::read_numerical_key_value is not ported (no caller in Blaze)"]
 fn read_numerical_key_value_success_cases() {
     panic!("{NOT_PORTED_KEY_VALUE}");
 }
@@ -735,7 +735,7 @@ fn read_number_file_not_exist() {
 
 // Java: test_cgroupSubsystem_linux.cpp cgroupTest.read_numerical_key_value_null
 #[test]
-#[ignore = "CgroupController::read_numerical_key_value is not ported (no caller in Blaze)"]
+#[ignore = "not applicable (root, 2026-12-04, jdk-cgroup): CgroupController::read_numerical_key_value is not ported (no caller in Blaze)"]
 fn read_numerical_key_value_null() {
     panic!("{NOT_PORTED_KEY_VALUE}");
 }
@@ -849,14 +849,14 @@ fn read_number_tuple_test() {
 
 // Java: test_cgroupSubsystem_linux.cpp cgroupTest.read_numerical_key_beyond_max_path
 #[test]
-#[ignore = "CgroupController::read_numerical_key_value is not ported (no caller in Blaze)"]
+#[ignore = "not applicable (root, 2026-12-04, jdk-cgroup): CgroupController::read_numerical_key_value is not ported (no caller in Blaze)"]
 fn read_numerical_key_beyond_max_path() {
     panic!("{NOT_PORTED_KEY_VALUE}");
 }
 
 // Java: test_cgroupSubsystem_linux.cpp cgroupTest.read_numerical_key_file_not_exist
 #[test]
-#[ignore = "CgroupController::read_numerical_key_value is not ported (no caller in Blaze)"]
+#[ignore = "not applicable (root, 2026-12-04, jdk-cgroup): CgroupController::read_numerical_key_value is not ported (no caller in Blaze)"]
 fn read_numerical_key_file_not_exist() {
     panic!("{NOT_PORTED_KEY_VALUE}");
 }

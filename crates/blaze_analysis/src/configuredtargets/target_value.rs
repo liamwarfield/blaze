@@ -498,6 +498,10 @@ impl<'v> StarlarkValue<'v> for StarlarkTarget {
 
     fn provide(&'v self, demand: &mut Demand<'_, 'v>) {
         demand.provide_value(DeeplyImmutable);
+        // Java: `ConfiguredTarget extends ... Structure` (ConfiguredTarget.java:39) and
+        // `AliasConfiguredTarget implements ConfiguredTarget, Structure`
+        // (AliasConfiguredTarget.java:72).
+        demand.provide_value(blaze_starlark::structs::StructureMarker { native_info: false });
         if matches!(self.target, ConfiguredTarget::Rule(_)) {
             demand.provide_value(blaze_starlark::printer::DebugPrintFn(
                 rule_target_debug_print,

@@ -206,6 +206,94 @@ fn get_values_or_null_holds_nodes_without_a_value() {
     assert!(!ev.get_values().contains_key(&SkyKey::new(Num(13))));
 }
 
+/// `ErrorInfoValue.equals`: the value (both absent, or equal by the key), the error and the
+/// events (shallowly) are compared; a node whose error is the same keeps its version.
+#[test]
+fn error_info_value_equals_compares_value_error_and_events() {
+    use crate::value_with_metadata::{ValueWithMetadata, no_events};
+    let key = SkyKey::new(Num(13));
+    let error =
+        |n| ErrorInfo::from_exception(&SkyFunctionException::persistent(BadNumber(n)), false);
+    let a = ValueWithMetadata::error(error(13), no_events());
+    assert!(a.equals(&key, &ValueWithMetadata::error(error(13), no_events())));
+    assert!(!a.equals(&key, &ValueWithMetadata::error(error(14), no_events())));
+    let with_value = ValueWithMetadata::normal(
+        Some(Arc::new(1u64) as SkyValue),
+        Some(error(13)),
+        no_events(),
+    );
+    assert!(!a.equals(&key, &with_value));
+    assert!(!with_value.equals(&key, &a));
+}
+
+/// `EvaluationContext.detectCycles` false: `ShortCircuitingCycleDetector` marks every incomplete
+/// node reachable from a bad root with the dummy cycle error (`CYCLE_ERROR_INFO`), without
+/// finding the cycle.
+#[test]
+fn short_circuiting_cycle_detector_marks_incomplete_nodes() {
+    use crate::node_entry::NodeEntry as _;
+    use crate::short_circuiting_cycle_detector::{CYCLE_ERROR_INFO, DUMMY_CYCLE_KEY};
+    for keep_going in [true, false] {
+        let ev = evaluator();
+        let ctx = EvaluationContext {
+            detect_cycles: false,
+            ..ctx(keep_going, 2)
+        };
+        let r = ev.evaluate(&[cyc(1)], &ctx).expect("not interrupted");
+        let error = r.get_error(&cyc(1)).expect("an error for the root");
+        assert_eq!(*error, *CYCLE_ERROR_INFO, "keep_going {keep_going}");
+        assert_eq!(
+            error.get_cycle_info()[0].get_cycle(),
+            &[DUMMY_CYCLE_KEY.clone()][..]
+        );
+        for n in [1, 2, 3] {
+            let node = ev.graph.get_if_present(&cyc(n)).expect("a node");
+            let state = node.lock();
+            assert!(
+                state.entry.is_done(),
+                "Cyc({n}) committed, keep_going {keep_going}"
+            );
+            assert_eq!(
+                state.entry.get_error_info(),
+                Some(&*CYCLE_ERROR_INFO),
+                "Cyc({n}), keep_going {keep_going}"
+            );
+        }
+    }
+}
+
+/// Java's crash handler of an evaluation catches `RuntimeException` and wraps it ("Unrecoverable
+/// error while evaluating node ..."); an `Error` passes as it is (the oracle's crash text of a
+/// `StackOverflowError` in `proto.encode_text`: `net.starlark.java.eval.Starlark$UncheckedEvalError:
+/// StackOverflowError thrown during Starlark evaluation`, no "Unrecoverable error" line).
+#[test]
+fn crash_wrapping_lets_java_errors_pass() {
+    let wrap = |payload: String| -> String {
+        let out = crate::evaluator::wrap_crash(
+            "Unrecoverable error while evaluating node 'k'".into(),
+            Box::new(payload),
+        );
+        out.downcast::<String>().map(|b| *b).expect("a message")
+    };
+    let error = "net.starlark.java.eval.Starlark$UncheckedEvalError: StackOverflowError thrown during \
+                 Starlark evaluation\n\tat <starlark>.encode_text(<builtin>:0)\nCaused by: \
+                 java.lang.StackOverflowError";
+    assert_eq!(wrap(error.to_owned()), error);
+    assert_eq!(
+        wrap("java.lang.StackOverflowError".to_owned()),
+        "java.lang.StackOverflowError"
+    );
+    assert_eq!(
+        wrap("IllegalStateException: bad".to_owned()),
+        "Unrecoverable error while evaluating node 'k'\nCaused by: IllegalStateException: bad"
+    );
+    // A plain panic message names no class: wrapped.
+    assert_eq!(
+        wrap("index out of bounds: the len is 3".to_owned()),
+        "Unrecoverable error while evaluating node 'k'\nCaused by: index out of bounds: the len is 3"
+    );
+}
+
 #[test]
 fn injected_values() {
     let ev = evaluator();

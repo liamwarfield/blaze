@@ -124,7 +124,9 @@ impl<T: JavaMessage> AsynchronousMessageOutputStream<T> {
     /// Returns an error if any of the writes or the close itself have failed.
     // Java: com/google/devtools/build/lib/util/io/AsynchronousMessageOutputStream.java:129 AsynchronousMessageOutputStream.close
     pub fn close(&self) -> io::Result<()> {
-        // closeAsync(): the poison pill.
+        // closeAsync(): the poison pill (the close future is the writer thread joined below; no
+        // other caller at the pin uses closeAsync).
+        // Java: com/google/devtools/build/lib/util/io/AsynchronousMessageOutputStream.java:146 AsynchronousMessageOutputStream.closeAsync
         self.sender.lock().take();
         let handle = self.writer_thread.lock().take();
         if let Some(handle) = handle

@@ -107,6 +107,13 @@ pub(crate) trait AbstractInMemoryNodeEntry: fmt::Debug {
             .map(AsDirtyBuildingState::dirty_building_state)
     }
 
+    /// See [`DirtyBuildingState::forget_signal_of_taken_back_dep`] (Blaze-only).
+    fn forget_signal_of_taken_back_dep(&mut self) {
+        self.dbs_mut()
+            .expect("evaluating")
+            .forget_signal_of_taken_back_dep();
+    }
+
     fn dbs_mut(&mut self) -> Option<&mut DirtyBuildingState> {
         self.base_mut()
             .dirty_building_state

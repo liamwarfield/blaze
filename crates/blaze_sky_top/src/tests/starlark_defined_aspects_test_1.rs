@@ -397,7 +397,11 @@ MyAspect = aspect(implementation=_impl)
 
     let foo_key = starlark_provider_key("//test:aspect.bzl", "foo");
 
-    let foo = configured_aspect.get_providers().get(&foo_key).unwrap().clone();
+    let foo = configured_aspect
+        .get_providers()
+        .get(&foo_key)
+        .unwrap()
+        .clone();
     assert_eq!(
         blaze_analysis::info::info_provider_key(foo.value()),
         Some(foo_key)
@@ -438,12 +442,20 @@ MyAspect = aspect(implementation=_impl)
     let foo_key = starlark_provider_key("//test:aspect.bzl", "foo");
     let bar_key = starlark_provider_key("//test:aspect.bzl", "bar");
 
-    let foo = configured_aspect.get_providers().get(&foo_key).unwrap().clone();
+    let foo = configured_aspect
+        .get_providers()
+        .get(&foo_key)
+        .unwrap()
+        .clone();
     assert_eq!(
         blaze_analysis::info::info_provider_key(foo.value()),
         Some(foo_key)
     );
-    let bar = configured_aspect.get_providers().get(&bar_key).unwrap().clone();
+    let bar = configured_aspect
+        .get_providers()
+        .get(&bar_key)
+        .unwrap()
+        .clone();
     assert_eq!(
         blaze_analysis::info::info_provider_key(bar.value()),
         Some(bar_key)
@@ -485,12 +497,20 @@ MyAspect = aspect(implementation=_impl)
     let foo_key = starlark_provider_key("//test:aspect.bzl", "foo");
     let bar_key = starlark_provider_key("//test:aspect.bzl", "bar");
 
-    let foo = configured_aspect.get_providers().get(&foo_key).unwrap().clone();
+    let foo = configured_aspect
+        .get_providers()
+        .get(&foo_key)
+        .unwrap()
+        .clone();
     assert_eq!(
         blaze_analysis::info::info_provider_key(foo.value()),
         Some(foo_key)
     );
-    let bar = configured_aspect.get_providers().get(&bar_key).unwrap().clone();
+    let bar = configured_aspect
+        .get_providers()
+        .get(&bar_key)
+        .unwrap()
+        .clone();
     assert_eq!(
         blaze_analysis::info::info_provider_key(bar.value()),
         Some(bar_key)

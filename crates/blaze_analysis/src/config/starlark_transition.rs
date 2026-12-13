@@ -28,6 +28,20 @@ use crate::config::transitions::{ConfigurationTransition, StarlarkTransition, re
 #[error("{0}")]
 pub struct TransitionException(pub String);
 
+/// What `StarlarkTransitionCache.computeIfAbsent` throws: a `TransitionException`, or the
+/// `InterruptedException` of a cancelled Starlark evaluation (no event).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ComputeTransitionError {
+    Exception(TransitionException),
+    Interrupted,
+}
+
+impl From<TransitionException> for ComputeTransitionError {
+    fn from(e: TransitionException) -> Self {
+        ComputeTransitionError::Exception(e)
+    }
+}
+
 /// Java `StarlarkDefinedConfigTransition.Settings` (which settings of a transition to read).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Settings {
@@ -640,8 +654,9 @@ fn unalias(options: BuildOptions, alias_to_actual: &IndexMap<Label, Label>) -> B
 #[derive(Default)]
 pub struct StarlarkTransitionCache {
     cache: RwLock<HashMap<CacheKey, CacheValue>>,
-    /// Checksum-keyed intern table for post-transition `BuildOptions` so transitions that produce
-    /// identical options share one `Arc<BuildOptions>` across cache entries.
+    /// Deduplicates output `BuildOptions` across transitions that produce identical option sets
+    /// (e.g., per-target rule transitions whose cache key includes target attributes, but whose
+    /// output `BuildOptions` equals an existing configuration).
     options_by_checksum: RwLock<HashMap<String, Vec<Arc<BuildOptions>>>>,
     /// Cache of the set of Starlark build settings referenced by a transition.
     starlark_build_settings_cache: RwLock<HashMap<String, IndexSet<Label>>>,
@@ -808,7 +823,7 @@ impl StarlarkTransitionCache {
         details: &StarlarkBuildSettingsDetailsValue,
         event_handler: &dyn ExtendedEventHandler,
         semantics: &Arc<StarlarkSemantics>,
-    ) -> Result<IndexMap<String, Arc<BuildOptions>>, TransitionException> {
+    ) -> Result<IndexMap<String, Arc<BuildOptions>>, ComputeTransitionError> {
         let cache_key = CacheKey {
             transition: transition.cache_key(),
             from_options: from_options.checksum().to_owned(),
@@ -830,11 +845,18 @@ impl StarlarkTransitionCache {
         let adjusted_options =
             self.add_default_starlark_options(from_options, &flags_aliases, transition, details);
         let handler_with_error_status = StoredEventHandler::new();
-        let result = transition.apply(
+        // Java: the InterruptedException of `transition.apply` leaves `computeIfAbsent` as it
+        // is; the stored events of the cancelled evaluation are not replayed.
+        let result = match transition.apply(
             &restrict(transition, &adjusted_options),
             &handler_with_error_status,
             semantics,
-        );
+        ) {
+            Ok(result) => result,
+            Err(blaze_build_config::starlark_transition::TransitionInterrupted) => {
+                return Err(ComputeTransitionError::Interrupted);
+            }
+        };
 
         // We use a temporary StoredEventHandler instead of the caller's event handler because
         // StarlarkTransition.validate assumes no errors occurred. We need a StoredEventHandler to
@@ -843,7 +865,8 @@ impl StarlarkTransitionCache {
         if handler_with_error_status.has_errors() {
             return Err(TransitionException(
                 "Errors encountered while applying Starlark transition".to_owned(),
-            ));
+            )
+            .into());
         }
         let result = validate(transition, details, &flags_aliases, result)?;
         let result: IndexMap<String, Arc<BuildOptions>> = result
@@ -875,7 +898,7 @@ impl StarlarkTransitionCache {
         details: &StarlarkBuildSettingsDetailsValue,
         event_handler: &dyn ExtendedEventHandler,
         semantics: &Arc<StarlarkSemantics>,
-    ) -> Result<IndexMap<String, BuildOptions>, TransitionException> {
+    ) -> Result<IndexMap<String, BuildOptions>, ComputeTransitionError> {
         Ok(self
             .compute_if_absent_arc(from_options, transition, details, event_handler, semantics)?
             .into_iter()

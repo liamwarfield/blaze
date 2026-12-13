@@ -998,14 +998,7 @@ pub fn create_analysis_failure_detail(
     None
 }
 
-#[cfg(test)]
-mod tests {
-    // Java: src/test/java/com/google/devtools/build/lib/analysis/BuildViewTest.java
-    // PORT: BuildViewTest drives a full BuildViewTestCase (analysis mock); not portable yet.
-    #[test]
-    #[ignore = "needs the BuildViewTestCase analysis harness (configured target functions)"]
-    fn test_rule_configured_target() {}
-}
+// Java: BuildViewTest.testRuleConfiguredTarget runs in blaze_sky_top/src/tests/build_view_test.rs
 
 /// The counters of `AnalysisPhaseCompleteEvent`.
 // Java: com/google/devtools/build/lib/analysis/AnalysisPhaseCompleteEvent.java:30 AnalysisPhaseCompleteEvent

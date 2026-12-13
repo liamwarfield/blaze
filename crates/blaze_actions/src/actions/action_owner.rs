@@ -85,8 +85,9 @@ pub struct AspectDescriptor {
 pub struct ActionOwner(Arc<ActionOwnerInner>);
 
 fn intern_target_kind(s: &str) -> Arc<str> {
-    static INTERNED: std::sync::LazyLock<parking_lot::RwLock<std::collections::HashSet<Arc<str>>>> =
-        std::sync::LazyLock::new(|| parking_lot::RwLock::new(std::collections::HashSet::new()));
+    static INTERNED: std::sync::LazyLock<
+        parking_lot::RwLock<std::collections::HashSet<Arc<str>>>,
+    > = std::sync::LazyLock::new(|| parking_lot::RwLock::new(std::collections::HashSet::new()));
     const MAX_INTERNED: usize = 512;
     if let Some(existing) = INTERNED.read().get(s) {
         return Arc::clone(existing);
@@ -108,8 +109,9 @@ fn intern_exec_properties(map: IndexMap<String, String>) -> Arc<IndexMap<String,
     if map.is_empty() {
         return Arc::clone(&EMPTY);
     }
-    static INTERNED: std::sync::LazyLock<parking_lot::RwLock<Vec<Arc<IndexMap<String, String>>>>> =
-        std::sync::LazyLock::new(|| parking_lot::RwLock::new(Vec::new()));
+    static INTERNED: std::sync::LazyLock<
+        parking_lot::RwLock<Vec<Arc<IndexMap<String, String>>>>,
+    > = std::sync::LazyLock::new(|| parking_lot::RwLock::new(Vec::new()));
     const MAX_INTERNED: usize = 128;
     {
         let guard = INTERNED.read();

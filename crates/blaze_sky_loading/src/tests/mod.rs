@@ -40,7 +40,10 @@ mod rule_test;
 mod select_test;
 mod starlark_defined_aspects_loading_test;
 mod starlark_rule_class_functions_test;
+mod synthetic_attribute_hash_calculator_test;
 mod target_pattern_function_test;
+mod target_utils_test;
+mod test_starlark_builtin;
 mod values_equal_test;
 
 use std::collections::hash_map::DefaultHasher;

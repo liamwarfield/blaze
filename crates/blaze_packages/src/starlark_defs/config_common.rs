@@ -59,7 +59,22 @@ pub const fn feature_flag_info() -> ConfigFeatureFlagProviderConstructor {
             constructor: BuiltinConstructor::Unported(
                 "ConfigFeatureFlagProvider.Constructor.selfcall",
             ),
-            self_call: None,
+            // `@StarlarkMethod(name = "FeatureFlagInfo", parameters = {@Param(name = "value",
+            // named = true)}, selfCall = true)`: `value`, positional or named, mandatory.
+            // Java: com/google/devtools/build/lib/rules/config/ConfigFeatureFlagProvider.java:88 ConfigFeatureFlagProvider.Constructor.selfcall
+            self_call: Some(
+                crate::starlark_defs::builtin_providers::SelfCallDeclaration {
+                    name: "FeatureFlagInfo",
+                    receiver: Some("FeatureFlagInfo"),
+                    extra_keywords: None,
+                    params: &[crate::starlark_defs::builtin_providers::SelfCallParam {
+                        name: "value",
+                        positional: true,
+                        named: true,
+                        default: None,
+                    }],
+                },
+            ),
         },
     }
 }

@@ -110,7 +110,9 @@ enum DerivedClass {
     // Java: com/google/devtools/build/lib/actions/Artifact.java:1056 Artifact.TreeFileArtifact
     TreeFile(Box<TreeFileData>),
     // Java: com/google/devtools/build/lib/actions/Artifact.java:933 Artifact.ArchivedTreeArtifact
-    ArchivedTree { tree_artifact: Artifact },
+    ArchivedTree {
+        tree_artifact: Artifact,
+    },
 }
 
 /// Java class identity, used by `equals` (distinct classes of Artifact are never equal).
@@ -430,9 +432,8 @@ impl Artifact {
 
     // Java: com/google/devtools/build/lib/actions/Artifact.java:266 DerivedArtifact.hasGeneratingActionKey
     pub fn has_generating_action_key(&self) -> bool {
-        self.derived().is_some_and(|d| {
-            (d.generating_action.load(AtomicOrdering::Acquire) & GEN_ACTION_SET_BIT) != 0
-        })
+        self.derived()
+            .is_some_and(|d| (d.generating_action.load(AtomicOrdering::Acquire) & GEN_ACTION_SET_BIT) != 0)
     }
 
     /// The generating action key. Panics if it has not been set.

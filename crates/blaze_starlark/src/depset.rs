@@ -45,6 +45,7 @@ use starlark::values::Freeze;
 use starlark::values::FreezeResult;
 use starlark::values::Freezer;
 use starlark::values::FrozenHeap;
+use starlark::values::FrozenHeapRef;
 use starlark::values::FrozenValue;
 use starlark::values::Heap;
 use starlark::values::NoSerialize;
@@ -777,6 +778,50 @@ fn array_to_list<'v>(
     Ok(list)
 }
 
+/// The memo of [`DepsetGen::to_nested_set_with_memo`]: the conversion of each depset node, keyed
+/// by the node's address, and the heaps that keep those nodes alive, pinned once each until
+/// [`DepsetMemo::clear`]. Memory: no cost per entry beyond the entry itself; one `FrozenHeapRef`
+/// (a pointer, plus its set slot) per distinct owner heap, and that heap is kept alive until the
+/// memo is cleared.
+///
+/// PORT: no Java counterpart (performance, 43a077f9).
+pub struct DepsetMemo<E> {
+    map: blaze_util::FastHashMap<usize, NestedSet<E>>,
+    pins: blaze_util::FastHashSet<FrozenHeapRef>,
+}
+
+impl<E> Default for DepsetMemo<E> {
+    fn default() -> Self {
+        DepsetMemo {
+            map: blaze_util::FastHashMap::default(),
+            pins: blaze_util::FastHashSet::default(),
+        }
+    }
+}
+
+impl<E> DepsetMemo<E> {
+    /// Drops every entry, then the pinned heaps.
+    pub fn clear(&mut self) {
+        self.map.clear();
+        self.pins.clear();
+    }
+
+    /// Whether the memo pins `heap`.
+    pub fn pins(&self, heap: &FrozenHeapRef) -> bool {
+        self.pins.contains(heap)
+    }
+
+    /// The number of memoized depset nodes.
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    /// Whether no depset node is memoized.
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+}
+
 impl<'v, V: ValueLike<'v>> DepsetGen<V> {
     /// Rebuilds this depset as a `blaze_collect::NestedSet<E>` with the same structure (so the
     /// same `to_list` order), converting each element with `f`. Shared sub-depsets are converted
@@ -790,16 +835,26 @@ impl<'v, V: ValueLike<'v>> DepsetGen<V> {
         self.to_nested_set_memo(f, &mut memo)
     }
 
-    /// Like [`DepsetGen::to_nested_set`], using a caller-supplied cross-call memo map keyed by
-    /// depset node pointer address. Safe across calls when all visited nodes are frozen and live
-    /// for the lifetime of the memo (e.g. a per-command arena memo cleared at end of analysis),
+    /// Like [`DepsetGen::to_nested_set`], with a memo kept across calls ([`DepsetMemo`]),
     /// preserving `NestedSet` DAG sharing without creating `FrozenHeap` reference cycles.
+    ///
+    /// `owner` must keep this depset alive (the heap of a frozen value that holds it, or that
+    /// references the heap holding it): every node the conversion visits is reachable from this
+    /// depset, so it lives as long as `owner`. The memo pins `owner` until it is cleared, so no
+    /// visited node can be freed, and its address reused by another depset node, while its entry
+    /// exists (review 2026-12-12 F-9).
+    ///
+    /// PORT: no Java counterpart (performance, 43a077f9).
     pub fn to_nested_set_with_memo<E: Clone + Eq + std::hash::Hash>(
         &self,
-        memo: &mut blaze_util::FastHashMap<usize, NestedSet<E>>,
+        owner: &FrozenHeapRef,
+        memo: &mut DepsetMemo<E>,
         f: &mut dyn FnMut(Value<'v>) -> starlark::Result<E>,
     ) -> starlark::Result<NestedSet<E>> {
-        self.to_nested_set_memo(f, memo)
+        if !memo.pins.contains(owner) {
+            memo.pins.insert(owner.clone());
+        }
+        self.to_nested_set_memo(f, &mut memo.map)
     }
 
     fn to_nested_set_memo<E: Clone + Eq + std::hash::Hash>(

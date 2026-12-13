@@ -619,7 +619,15 @@ fn compute_is_supported(
         &cmd_env.client_env,
     );
     // PORT: Java streams the output to null streams; it is captured and dropped here.
-    match cmd.execute() {
+    let result = {
+        // Java: com/google/devtools/build/lib/sandbox/LinuxSandboxedSpawnRunner.java:115 LinuxSandboxedSpawnRunner.computeIsSupported (profile)
+        let _c = blaze_util::profiler::Profiler::instance().profile(
+            blaze_util::profiler::ProfilerTask::INFO,
+            "LinuxSandboxedSpawnRunner.isSupported",
+        );
+        cmd.execute()
+    };
+    match result {
         Ok(_) => Ok(true),
         // The InterruptedException leaves isSupported.
         Err(e) if e.as_command_exception().is_none() => {

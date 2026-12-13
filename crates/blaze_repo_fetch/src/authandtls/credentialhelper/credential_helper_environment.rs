@@ -16,7 +16,14 @@ use indexmap::IndexMap;
 /// * `client_environment`: the environment from the Bazel client, passed as environment variables
 ///   to the subprocess.
 /// * `helper_execution_timeout`: the execution timeout for the helper subprocess.
+///
+/// The builder (`newBuilder()` and its setters) is the struct literal of the public fields.
 // Java: com/google/devtools/build/lib/authandtls/credentialhelper/CredentialHelperEnvironment.java:39 CredentialHelperEnvironment
+// Java: com/google/devtools/build/lib/authandtls/credentialhelper/CredentialHelperEnvironment.java:52 CredentialHelperEnvironment.newBuilder
+// Java: com/google/devtools/build/lib/authandtls/credentialhelper/CredentialHelperEnvironment.java:59 CredentialHelperEnvironment.Builder.setEventReporter
+// Java: com/google/devtools/build/lib/authandtls/credentialhelper/CredentialHelperEnvironment.java:64 CredentialHelperEnvironment.Builder.setWorkspacePath
+// Java: com/google/devtools/build/lib/authandtls/credentialhelper/CredentialHelperEnvironment.java:70 CredentialHelperEnvironment.Builder.setClientEnvironment
+// Java: com/google/devtools/build/lib/authandtls/credentialhelper/CredentialHelperEnvironment.java:73 CredentialHelperEnvironment.Builder.setHelperExecutionTimeout
 #[derive(Clone)]
 pub struct CredentialHelperEnvironment {
     pub event_reporter: Arc<dyn EventHandler>,

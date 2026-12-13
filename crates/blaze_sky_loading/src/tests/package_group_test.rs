@@ -573,7 +573,7 @@ fn test_duplicate_package() {
 //   package_group(name = "mango", packages = ["public"]);
 //   for each: assertThat(grp).hasSamePropertiesAs(grp.reduceForSerialization());
 #[test]
-#[ignore = "needs PackageGroup.reduceForSerialization (PackageGroup.java:175, the PackageGroupData TargetData; not ported) and the TargetData properties TargetDataSubject.hasSamePropertiesAs compares"]
+#[ignore = "not applicable (root, 2026-12-04, serialization): needs PackageGroup.reduceForSerialization (PackageGroup.java:175, the PackageGroupData TargetData; not ported) and the TargetData properties TargetDataSubject.hasSamePropertiesAs compares"]
 fn test_reduce_for_serialization() {}
 
 // Java: PackageGroupStaticInitializationTest.testNoDeadlockOnPackageGroupCreation

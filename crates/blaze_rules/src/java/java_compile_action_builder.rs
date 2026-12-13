@@ -127,7 +127,7 @@ pub(crate) fn intern_java_action_environment(
     {
         let guard = INTERNED.read();
         for (c, u, env) in guard.iter() {
-            if c == checksum && u == utf8_environment {
+            if c == checksum && crate::ordered_map::same_entries_in_order(u, utf8_environment) {
                 return Arc::clone(env);
             }
         }
@@ -138,7 +138,7 @@ pub(crate) fn intern_java_action_environment(
     .with_additional_fixed_variables(utf8_environment.clone());
     let mut guard = INTERNED.write();
     for (c, u, existing) in guard.iter() {
-        if c == checksum && u == utf8_environment {
+        if c == checksum && crate::ordered_map::same_entries_in_order(u, utf8_environment) {
             return Arc::clone(existing);
         }
     }

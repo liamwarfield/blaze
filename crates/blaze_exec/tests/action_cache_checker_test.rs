@@ -111,6 +111,24 @@ impl Artifact for FakeArtifact {
     fn get_root_exec_path(&self) -> PathFragment {
         PathFragment::create("")
     }
+    // Java: the test artifact's `ArtifactRoot`, under the test's exec root.
+    fn get_root(&self) -> blaze_actions::ArtifactRoot {
+        // The artifact's path less its exec path: the exec root (its root exec path is empty).
+        let mut exec_root = self.path.clone();
+        for _ in 0..self.exec_path.segment_count() {
+            exec_root = exec_root
+                .get_parent_directory()
+                .expect("a path under the exec root");
+        }
+        blaze_exec::actions::action_input::artifact_root_under(
+            &exec_root,
+            &self.get_root_exec_path(),
+        )
+    }
+    // Java: `ActionsTestUtil.NULL_ARTIFACT_OWNER`, which has no label.
+    fn get_owner(&self) -> Option<blaze_cmdline::Label> {
+        None
+    }
 }
 
 fn artifact_path(input: &ActionInputRef) -> Path {
@@ -1620,51 +1638,51 @@ fn save_output_metadata_tree_metadata_local_archived_artifact_not_saved() {
 }
 
 #[test]
-#[ignore = "needs TreeArtifactValue.Builder (TreeArtifactFactory) and visitTree ports"]
+#[ignore = "not yet ported: the test body (TreeArtifactFactory, TreeArtifactValue.Builder and visitTree it needs are ported)"]
 fn save_output_metadata_empty_tree_metadata_saved() {}
 
 #[test]
-#[ignore = "needs TreeArtifactValue.Builder (TreeArtifactFactory) and visitTree ports"]
+#[ignore = "not yet ported: the test body (TreeArtifactFactory, TreeArtifactValue.Builder and visitTree it needs are ported)"]
 fn save_output_metadata_tree_metadata_remote_file_metadata_loaded() {}
 
 #[test]
-#[ignore = "needs TreeArtifactValue.Builder (TreeArtifactFactory) and visitTree ports"]
+#[ignore = "not yet ported: the test body (TreeArtifactFactory, TreeArtifactValue.Builder and visitTree it needs are ported)"]
 fn save_output_metadata_tree_metadata_local_file_metadata_loaded() {}
 
 #[test]
-#[ignore = "needs TreeArtifactValue.Builder (TreeArtifactFactory) and visitTree ports"]
+#[ignore = "not yet ported: the test body (TreeArtifactFactory, TreeArtifactValue.Builder and visitTree it needs are ported)"]
 fn save_output_metadata_tree_metadata_local_archived_artifact_loaded() {}
 
 #[test]
-#[ignore = "needs TreeArtifactValue.Builder (TreeArtifactFactory) and visitTree ports"]
+#[ignore = "not yet ported: the test body (TreeArtifactFactory, TreeArtifactValue.Builder and visitTree it needs are ported)"]
 fn save_output_metadata_tree_file_expired_tree_metadata_not_loaded() {}
 
 #[test]
-#[ignore = "needs TreeArtifactValue.Builder (TreeArtifactFactory) and visitTree ports"]
+#[ignore = "not yet ported: the test body (TreeArtifactFactory, TreeArtifactValue.Builder and visitTree it needs are ported)"]
 fn save_output_metadata_archived_representation_expired_tree_metadata_not_loaded() {}
 
 #[test]
-#[ignore = "needs TreeArtifactValue.Builder (TreeArtifactFactory) and visitTree ports"]
+#[ignore = "not yet ported: the test body (TreeArtifactFactory, TreeArtifactValue.Builder and visitTree it needs are ported)"]
 fn save_output_metadata_toggle_archived_tree_artifacts_not_loaded() {}
 
 #[test]
-#[ignore = "needs TreeArtifactValue.Builder (TreeArtifactFactory) and visitTree ports"]
+#[ignore = "not yet ported: the test body (TreeArtifactFactory, TreeArtifactValue.Builder and visitTree it needs are ported)"]
 fn save_output_metadata_tree_metadata_with_same_local_file_metadata_cached() {}
 
 #[test]
-#[ignore = "needs TreeArtifactValue.Builder (TreeArtifactFactory) and visitTree ports"]
+#[ignore = "not yet ported: the test body (TreeArtifactFactory, TreeArtifactValue.Builder and visitTree it needs are ported)"]
 fn save_output_metadata_tree_metadata_with_same_local_archived_artifact_cached() {}
 
 #[test]
-#[ignore = "needs TreeArtifactValue.Builder (TreeArtifactFactory) and visitTree ports"]
+#[ignore = "not yet ported: the test body (TreeArtifactFactory, TreeArtifactValue.Builder and visitTree it needs are ported)"]
 fn save_output_metadata_trusted_remote_tree_metadata_from_output_store_cached() {}
 
 #[test]
-#[ignore = "needs TreeArtifactValue.Builder (TreeArtifactFactory) and visitTree ports"]
+#[ignore = "not yet ported: the test body (TreeArtifactFactory, TreeArtifactValue.Builder and visitTree it needs are ported)"]
 fn save_output_metadata_empty_tree_metadata_from_output_store_cached() {}
 
 #[test]
-#[ignore = "needs TreeArtifactValue.Builder (TreeArtifactFactory) and visitTree ports"]
+#[ignore = "not yet ported: the test body (TreeArtifactFactory, TreeArtifactValue.Builder and visitTree it needs are ported)"]
 fn save_output_metadata_untrusted_remote_tree_metadata_from_output_store_not_cached() {}
 
 /// Shared body of the proxy-metadata tests: run once, then re-run with the local metadata hidden

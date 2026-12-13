@@ -24,17 +24,41 @@ fn repo_file_in_the_main_repo() {}
 #[ignore = "needs Bzlmod (MODULE.bazel registry), PACKAGE and analysis"]
 fn repo_file_in_an_external_repo() {}
 
+// Java: RepoFileFunctionTest.cantCallRepoTwice
 #[test]
-#[ignore = "needs PACKAGE (assertTargetError)"]
-fn cant_call_repo_twice() {}
+fn cant_call_repo_twice() {
+    let t = crate::tests::package_loading_test_case::PackageLoadingTestCase::new();
+    t.scratch_file(
+        "REPO.bazel",
+        &[
+            "repo(default_deprecation='EVERYTHING IS DEPRECATED')",
+            "repo(features=['abc'])",
+        ],
+    );
+    t.scratch_file("abc/def/BUILD", &["filegroup(name='what')"]);
+    t.assert_target_error("abc/def", "what", "'repo' can only be called once");
+}
 
 #[test]
 #[ignore = "needs PACKAGE and analysis (feature merging)"]
 fn feature_merger() {}
 
+// Java: RepoFileFunctionTest.restrictedSyntax
 #[test]
-#[ignore = "needs PACKAGE (assertTargetError)"]
-fn restricted_syntax() {}
+fn restricted_syntax() {
+    let t = crate::tests::package_loading_test_case::PackageLoadingTestCase::new();
+    t.scratch_file(
+        "REPO.bazel",
+        &["if 3+5>7: repo(default_deprecation='EVERYTHING IS DEPRECATED')"],
+    );
+    t.scratch_file("abc/def/BUILD", &["filegroup(name='what')"]);
+    t.assert_target_error(
+        "abc/def",
+        "what",
+        "`if` statements are not allowed in REPO.bazel files. You may use an `if` expression for \
+         simple cases.",
+    );
+}
 
 fn repo_file_error(setup: &TestSetup, repo: RepositoryName) -> (String, Vec<String>) {
     let evaluator = setup.evaluator();

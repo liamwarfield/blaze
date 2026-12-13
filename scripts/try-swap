@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Usage: scripts/try-swap -p <crate> [-p <crate>...] <staged>=<target> [<staged>=<target>...]
+#   Swaps each staged copy in over its target (a new target file is created), runs
+#   `scripts/cargo-capped check -p <crate>... --all-targets`, and puts every target back as it
+#   was at once if the check reports an error or warning (new targets are removed again). On a
+#   clean check the staged copies are deleted (the targets now hold them). The tree differs from
+#   its last clean state only for the length of that one check. Exits 1 on failure.
+set -euo pipefail
+if [[ "${1:-}" == "help" || "${1:-}" == "--help" || $# -lt 3 ]]; then sed -n '2,7p' "$0"; exit 0; fi
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+crates=(); pairs=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -p) crates+=("-p" "$2"); shift 2 ;;
+    *=*) pairs+=("$1"); shift ;;
+    *) echo "try-swap: bad argument: $1" >&2; exit 2 ;;
+  esac
+done
+[[ ${#crates[@]} -gt 0 && ${#pairs[@]} -gt 0 ]] || { sed -n '2,7p' "$0"; exit 2; }
+# Wait until a Cargo slot is free and root's suite run is not active before changing the tree,
+# so that the tree differs from its checked state only while the check runs (not while it
+# queues). A small race with another Cargo run remains.
+wait_for_cargo_slot() {
+  local lockdir="$HOME/.cache/blaze/locks"
+  while :; do
+    if ! systemctl --user is-active --quiet root-suite-5f68157 2>/dev/null; then
+      for s in 1 2; do
+        if flock -n "$lockdir/cargo-slot-$s" true 2>/dev/null; then return 0; fi
+      done
+    fi
+    sleep 5
+  done
+}
+wait_for_cargo_slot
+backups=(); created=()
+for pair in "${pairs[@]}"; do
+  staged="${pair%%=*}"; target="${pair#*=}"
+  [[ -s "$staged" ]] || { echo "try-swap: staged file missing or empty: $staged" >&2; exit 2; }
+done
+for pair in "${pairs[@]}"; do
+  staged="${pair%%=*}"; target="${pair#*=}"
+  if [[ -e "$target" ]]; then
+    b="$(mktemp "${target}.swap.XXXXXX")"; cp -p -- "$target" "$b"; backups+=("$target=$b")
+  else
+    created+=("$target")
+  fi
+  cp -- "$staged" "$target"
+done
+restore() {
+  for pb in "${backups[@]}"; do t="${pb%%=*}"; b="${pb#*=}"; [[ -s "$b" ]] && mv -- "$b" "$t"; done
+  for t in "${created[@]}"; do rm -f -- "$t"; done
+}
+# Killed while the check runs: put the targets back before exiting.
+trap 'restore; echo "try-swap: interrupted; targets restored" >&2; exit 130' TERM INT HUP
+out="$("$root/scripts/cargo-capped" check "${crates[@]}" --all-targets 2>&1 || true)"
+trap - TERM INT HUP
+if grep -qE '^(error|warning)' <<<"$out" || ! grep -q 'Finished' <<<"$out"; then
+  restore
+  grep -E '^(error|warning)|-->' <<<"$out" | head -60
+  echo "try-swap: check failed; targets restored (staged copies kept)" >&2
+  exit 1
+fi
+for pb in "${backups[@]}"; do rm -- "${pb#*=}"; done
+for pair in "${pairs[@]}"; do rm -- "${pair%%=*}"; done
+grep -E 'Finished' <<<"$out" || true
+echo "try-swap: swapped in; check ${crates[*]} --all-targets clean"

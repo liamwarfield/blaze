@@ -43,6 +43,22 @@ pub struct FragmentOptionsClassInfo {
 pub type FragmentOptionsClass = &'static FragmentOptionsClassInfo;
 
 impl FragmentOptionsClassInfo {
+    /// The class of a `FragmentOptions` subclass declared outside this module (Java tests'
+    /// options classes such as `DummyTestFragment.DummyTestOptions`); `java_name` is its
+    /// `Class.getName()`. Equality is identity (a pointer compare, as Java's `Class`), so the
+    /// result must be held in a `static`, never a `const` (a `const` has a new address at each
+    /// use, and `FragmentFactory.trimToRequiredOptions`' `required.contains` would miss it).
+    pub const fn of<T: FragmentOptions + OptionsClass>(
+        java_name: &'static str,
+    ) -> FragmentOptionsClassInfo {
+        FragmentOptionsClassInfo {
+            java_name,
+            class: <T as OptionsClass>::class,
+            get_default: default_of::<T>,
+            get_normalized: normalized_of::<T>,
+        }
+    }
+
     /// `Class.getName()`.
     pub fn get_name(&self) -> &'static str {
         self.java_name

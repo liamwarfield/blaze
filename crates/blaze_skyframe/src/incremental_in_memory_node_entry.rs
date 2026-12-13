@@ -15,8 +15,11 @@ use indexmap::IndexSet;
 use std::collections::HashSet;
 use std::fmt;
 
-/// Compact inline-0/1 reverse dependency storage (mirrors Java's `ReverseDepsUtility`, which
-/// stores empty, a bare single `SkyKey`, or a list).
+/// Compact inline-0/1 reverse dependency storage.
+///
+/// PORT: no Java counterpart as a type (performance, 43a077f9). Java's `reverseDeps` field is an
+/// `Object` that `ReverseDepsUtility` reads as nothing, a bare `SkyKey` or a list; this enum is
+/// that encoding with the cases named. The keys and their order are Java's.
 pub(crate) enum ReverseDeps {
     Empty,
     Single(SkyKey),
@@ -71,11 +74,35 @@ pub(crate) struct IncrementalInMemoryNodeEntry {
     /// It is initialized lazily in getTemporaryDirectDeps() to save a little memory.
     direct_deps: Option<GroupedDeps>,
 
-    /// This stores the reverse dependencies of this node that have been declared so far: empty,
-    /// inline single `SkyKey`, or `Vec<SkyKey>` (mirrors Java's `ReverseDepsUtility`).
+    /// This list stores the reverse dependencies of this node that have been declared so far.
+    ///
+    /// When an entry is being re-evaluated, this object stores the reverse deps from the previous
+    /// evaluation. At the end of evaluation, the changed reverse dep operations from
+    /// `reverseDepsDataToConsolidate` are merged in here.
+    ///
+    /// PORT: Java stores a single key unwrapped (memory format); [`ReverseDeps`] names the cases
+    /// (empty, a single key, a list).
     pub(crate) reverse_deps: ReverseDeps,
 
-    /// This list stores `KeyToConsolidate` operations. Created lazily and boxed to save memory.
+    /// This list stores `KeyToConsolidate` operations. Created lazily to save memory.
+    ///
+    /// This list serves double duty. For a done node, when a reverse dep is removed, checked for
+    /// presence, or possibly added, we store the mutation in this object instead of immediately
+    /// doing the operation. That is because removals/checks in reverseDeps are O(N). Originally
+    /// reverseDeps was a HashSet, but because of memory consumption we switched to a list.
+    ///
+    /// Internally, `ReverseDepsUtility` consolidates this data periodically, and when the set of
+    /// reverse deps is requested. While this operation is not free, it can be done more
+    /// effectively than trying to remove/check each dirty reverse dependency individually (O(N)
+    /// each time).
+    ///
+    /// When the node entry is evaluating, this list serves to declare the reverse dep operations
+    /// that have taken place on it during this evaluation. When evaluation finishes, this list
+    /// will be merged into the existing reverse deps if any, but furthermore, this list will also
+    /// be used to calculate the set of reverse deps to signal when this entry finishes
+    /// evaluating. That is done by `ReverseDepsUtility.consolidateDataAndReturnNewElements`.
+    ///
+    /// PORT: boxed to save memory (performance, 43a077f9).
     pub(crate) reverse_deps_data_to_consolidate: Option<Box<Vec<KeyToConsolidate>>>,
 }
 
@@ -130,7 +157,7 @@ impl IncrementalInMemoryNodeEntry {
         true
     }
 
-    // Java: com/google/devtools/build/lib/skyframe/IncrementalInMemoryNodeEntry.java:92 IncrementalInMemoryNodeEntry.getDirectDeps
+    // Java: com/google/devtools/build/skyframe/IncrementalInMemoryNodeEntry.java:92 IncrementalInMemoryNodeEntry.getDirectDeps
     pub(crate) fn get_direct_deps(&self) -> Vec<SkyKey> {
         self.get_compressed_direct_deps_for_done_entry()
             .get_all_elements_as_iterable()
@@ -308,6 +335,46 @@ impl IncrementalInMemoryNodeEntry {
             .as_mut()
             .expect("set above")
             .push(key_to_consolidate);
+    }
+
+    /// Takes back the last `CHECK` operation of `reverse_dep` on this in-flight entry, which that
+    /// reverse dep's [`Self::check_if_done_for_dirty_reverse_dep`] appended: the reverse dep of
+    /// the last build is again as if this evaluation had not registered it.
+    ///
+    /// PORT: no Java counterpart (blocking engine, review F-3 of 2026-12-04). Java registers a
+    /// function's newly requested deps only once its run is over, and never those of a run that
+    /// returns a `Reset` (AbstractParallelEvaluator.java:569-579); a deferred request
+    /// (`Environment::lookup_deferring`) registers at once, and its registration is taken back.
+    /// The operations of an in-flight entry are not consolidated before its commit, so the
+    /// operation is still in the list.
+    pub(crate) fn take_back_check(&mut self, reverse_dep: &SkyKey) {
+        check_state!(
+            !self.is_done(),
+            "Take back a CHECK on a done entry: {:?} {:?}",
+            self,
+            reverse_dep
+        );
+        let op_to_store_bare = ReverseDepsUtility::get_op_to_store_bare(self);
+        let position = self
+            .reverse_deps_data_to_consolidate
+            .as_ref()
+            .and_then(|ops| {
+                ops.iter()
+                    .rposition(|op| op.key() == reverse_dep && op.op(op_to_store_bare) == Op::Check)
+            });
+        let Some(position) = position else {
+            check_state!(
+                false,
+                "No CHECK of {:?} to take back: {:?}",
+                reverse_dep,
+                self
+            );
+            return;
+        };
+        self.reverse_deps_data_to_consolidate
+            .as_mut()
+            .expect("found above")
+            .remove(position);
     }
 
     // Java: com/google/devtools/build/skyframe/IncrementalInMemoryNodeEntry.java:224 IncrementalInMemoryNodeEntry.checkIfDoneForDirtyReverseDep

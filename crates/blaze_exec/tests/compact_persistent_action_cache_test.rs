@@ -132,6 +132,24 @@ impl Artifact for FakeArtifact {
     fn get_root_exec_path(&self) -> PathFragment {
         PathFragment::create("")
     }
+    // Java: the test artifact's `ArtifactRoot`, under the test's exec root.
+    fn get_root(&self) -> blaze_actions::ArtifactRoot {
+        // The artifact's path less its exec path: the exec root (its root exec path is empty).
+        let mut exec_root = self.path.clone();
+        for _ in 0..self.exec_path.segment_count() {
+            exec_root = exec_root
+                .get_parent_directory()
+                .expect("a path under the exec root");
+        }
+        blaze_exec::actions::action_input::artifact_root_under(
+            &exec_root,
+            &self.get_root_exec_path(),
+        )
+    }
+    // Java: `ActionsTestUtil.NULL_ARTIFACT_OWNER`, which has no label.
+    fn get_owner(&self) -> Option<blaze_cmdline::Label> {
+        None
+    }
 }
 
 fn artifact_path(input: &ActionInputRef) -> Path {

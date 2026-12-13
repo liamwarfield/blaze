@@ -12,11 +12,8 @@ use crate::fragment::fragment_options::java_string_compare;
 
 type ConvResult = Result<Option<Value>, OptionsParsingException>;
 
-/// A compiled `java.util.regex.Pattern` (no flags): the Java pattern string plus a compiled
-/// matcher (`blaze_util::java_regex`, Java's dialect on the `regex` crate; its module docs list
-/// what is `unported!`). The atomic groups of [`RegexFilter::take_union_of_regexes`]
-/// (`(?:(?>a)|(?>b))`) end the pattern, so they are exact for `find()` (`isIncluded`); under
-/// `matches()` they are `unported!`.
+/// A compiled `java.util.regex.Pattern` (no flags), on the port of Java's matcher
+/// (`blaze_util::java_regex`). A copy shares the compiled program, as Java shares a `Pattern`.
 #[derive(Clone, Debug)]
 pub struct JavaPattern {
     compiled: java_regex::Pattern,
@@ -437,7 +434,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs the serialization framework (SerializationTester)"]
+    #[ignore = "not applicable (root, 2026-12-04, serialization): needs the serialization framework (SerializationTester)"]
     fn codec() {}
 
     #[test]

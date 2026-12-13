@@ -6,6 +6,7 @@ mod common;
 use blaze_collect::Order;
 use blaze_starlark::StarlarkSemantics;
 use blaze_starlark::depset::Depset;
+use blaze_starlark::depset::DepsetMemo;
 use blaze_starlark::loader::LoadMap;
 use common::eval_expr;
 use common::exec;
@@ -364,6 +365,22 @@ fn test_constructor_depth_limit() {
     );
 }
 
+// Java: DepsetTest.testElementTypeOf. PORT: Java's `ElementType.of(Class)` names a Java class;
+// Blaze's element type is the type name of an element value, so the legal cases are depsets of
+// such values. Not applicable: the classes no Starlark value has (`Float`, `Number`,
+// `CharSequence`, `Object`, the test's local class `V`, the abstract `Sequence`,
+// `StarlarkCallable` and `StarlarkIterable`), and `list` and `dict`, whose values a depset
+// rejects (mutable).
+#[test]
+fn test_element_type_of() {
+    // legal values
+    assert_eq!(elem_type("s = depset(['a'])", "s"), "string");
+    assert_eq!(elem_type("s = depset([1])", "s"), "int");
+    assert_eq!(elem_type("s = depset([True])", "s"), "bool");
+    // concrete classes that implement StarlarkValue
+    assert_eq!(elem_type("s = depset([(1, 2)])", "s"), "tuple");
+}
+
 #[test]
 fn test_set_comparison() {
     assert_eq!(
@@ -493,4 +510,30 @@ d = depset(transitive = [a])
     assert_eq!(sub(&b1), vec![a.node_id()]);
     assert_eq!(sub(&c), vec![a.node_id()]);
     assert_eq!(d.node_id(), a.node_id());
+}
+
+/// Review 2026-12-12 F-9: the cross-call memo pins the heap that owns a converted depset until
+/// it is cleared, so no visited node can be freed (and its address taken by another depset
+/// node, which would then get the first node's conversion) while its entry exists.
+#[test]
+fn depset_memo_pins_the_owner_heap() {
+    let m = exec("s = depset(['a', 'b'], transitive = [depset(['c'])])").unwrap();
+    let v = m.get("s").unwrap();
+    let mut memo: DepsetMemo<String> = DepsetMemo::default();
+    let set = Depset::from_value(v.value())
+        .unwrap()
+        .to_nested_set_with_memo(v.owner(), &mut memo, &mut |x| {
+            Ok(x.unpack_str().unwrap().to_owned())
+        })
+        .unwrap();
+    assert_eq!(*set.to_list(), ["c", "a", "b"]);
+    assert!(!memo.is_empty());
+    let owner = v.owner().clone();
+    // Every other holder of the heap goes away: the memo still pins it.
+    drop(v);
+    drop(m);
+    assert!(memo.pins(&owner));
+    memo.clear();
+    assert!(!memo.pins(&owner));
+    assert!(memo.is_empty());
 }

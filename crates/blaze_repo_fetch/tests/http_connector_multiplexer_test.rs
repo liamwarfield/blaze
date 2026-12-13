@@ -83,9 +83,41 @@ fn ftp_url_throws_iae() {
     );
 }
 
+// Java: src/test/java/com/google/devtools/build/lib/bazel/repository/downloader/HttpConnectorMultiplexerTest.java:102 HttpConnectorMultiplexerTest.threadIsInterrupted_throwsIeProntoAndDoesNothingElse
 #[test]
-#[ignore = "Blaze has no thread interruption"]
-fn thread_is_interrupted_throws_ie_pronto_and_does_nothing_else() {}
+fn thread_is_interrupted_throws_ie_pronto_and_does_nothing_else() {
+    let transport = Arc::new(FailingTransport {
+        calls: Mutex::new(0),
+    });
+    let m = multiplexer(transport.clone());
+    let was_interrupted = std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                blaze_shell::thread_interrupt::interrupt_current();
+                match m.connect(
+                    &JavaUri::create("http://lol.example").unwrap(),
+                    None,
+                    &Headers::new(),
+                    Arc::new(StaticCredentials::empty()),
+                    None,
+                ) {
+                    // catch (InterruptedIOException ignored) { return; }
+                    Err(e)
+                        if e.kind
+                            == blaze_repo_fetch::errors::IoExceptionKind::InterruptedIOException =>
+                    {
+                        true
+                    }
+                    _ => false,
+                }
+            })
+            .join()
+            .unwrap()
+    });
+    assert!(was_interrupted);
+    // verifyNoInteractions(connector)
+    assert_eq!(*transport.calls.lock(), 0);
+}
 
 #[test]
 #[ignore = "needs a mocked HttpStream.Factory that ignores the checksum; Blaze's factory is concrete"]

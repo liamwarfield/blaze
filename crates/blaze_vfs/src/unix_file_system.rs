@@ -584,8 +584,27 @@ impl FileSystem for UnixFileSystem {
     // Java: com/google/devtools/build/lib/vfs/DiskBackedFileSystem.java:64 DiskBackedFileSystem.getInputStream
     fn get_input_stream(&self, path: &PathFragment) -> io::Result<Box<dyn Read + Send>> {
         let name = path.get_path_string();
-        let f = fs::File::open(os(name)).map_err(|e| posix_error(name, e))?;
-        Ok(Box::new(io::BufReader::new(f)))
+        let profiler = Profiler::instance();
+        let profile_open = profiler.is_active() && profiler.is_profiling(ProfilerTask::VFS_OPEN);
+        let profile_read = profiler.is_active() && profiler.is_profiling(ProfilerTask::VFS_READ);
+        let start_time = Profiler::nano_time_maybe();
+        let f = fs::File::open(os(name)).map_err(|e| posix_error(name, e));
+        // finally: profiler.logSimpleTask(startTime, ProfilerTask.VFS_OPEN, path.getPathString())
+        if profile_open {
+            profiler.log_simple_task(start_time, ProfilerTask::VFS_OPEN, name);
+        }
+        let f = f?;
+        // PORT: the stream that is not profiled is buffered (callers read it in small pieces);
+        // the profiled one is not, so that each read is one VFS_READ task, as each read of Java's
+        // FileInputStream is.
+        Ok(if profile_read {
+            Box::new(ProfiledPatchedFileInputStream {
+                file: f,
+                name: name.to_string(),
+            })
+        } else {
+            Box::new(io::BufReader::new(f))
+        })
     }
 
     // Java: com/google/devtools/build/lib/vfs/DiskBackedFileSystem.java:90 DiskBackedFileSystem.getOutputStream
@@ -593,7 +612,7 @@ impl FileSystem for UnixFileSystem {
         &self,
         path: &PathFragment,
         append: bool,
-        _internal: bool,
+        internal: bool,
     ) -> io::Result<Box<dyn Write + Send>> {
         let name = path.get_path_string();
         let mut options = fs::OpenOptions::new();
@@ -603,8 +622,26 @@ impl FileSystem for UnixFileSystem {
         } else {
             options.truncate(true);
         }
-        let f = options.open(os(name)).map_err(|e| posix_error(name, e))?;
-        Ok(Box::new(f))
+        let profiler = Profiler::instance();
+        let profile_open =
+            !internal && profiler.is_active() && profiler.is_profiling(ProfilerTask::VFS_OPEN);
+        let profile_write =
+            !internal && profiler.is_active() && profiler.is_profiling(ProfilerTask::VFS_WRITE);
+        let start_time = Profiler::nano_time_maybe();
+        let f = options.open(os(name)).map_err(|e| posix_error(name, e));
+        // finally: profiler.logSimpleTask(startTime, ProfilerTask.VFS_OPEN, path.getPathString())
+        if profile_open {
+            profiler.log_simple_task(start_time, ProfilerTask::VFS_OPEN, name);
+        }
+        let f = f?;
+        Ok(if profile_write {
+            Box::new(ProfiledPatchedFileOutputStream {
+                file: f,
+                name: name.to_string(),
+            })
+        } else {
+            Box::new(f)
+        })
     }
 
     // Java: com/google/devtools/build/lib/unix/UnixFileSystem.java:328 UnixFileSystem.renameTo
@@ -714,5 +751,67 @@ impl UnixFileSystem {
                 if is_not_found(&e) { Ok(None) } else { Err(e) }
             }
         }
+    }
+}
+
+// PORT: skipped, a JDK 25 work-around (FileChannel close-on-interrupt of FileInputStream and FileOutputStream); a Rust file has no channel that an interrupt closes: DiskBackedFileSystem.PatchedFileInputStream.getChannel, DiskBackedFileSystem.PatchedFileOutputStream.getChannel
+// PORT: skipped, the plain streams are std's File (the patch above is all they add): DiskBackedFileSystem.PatchedFileInputStream.<init>, DiskBackedFileSystem.PatchedFileOutputStream.<init>
+// PORT: skipped, the trait opens files by their path string, so there is no java.io.File or java.nio.file.Path to give: DiskBackedFileSystem.getIoFile, DiskBackedFileSystem.getNioPath
+// PORT: skipped, no caller at the pin opens a read-write byte channel (Path.createReadWriteByteChannel has no caller outside the file systems that forward it): DiskBackedFileSystem.createReadWriteByteChannel
+// PORT: skipped, an abstract class's constructor (UnixFileSystem::create takes the digest function): DiskBackedFileSystem.<init>
+
+/// A file input stream that adds profile traces (`VFS_READ`, with the path) around reads.
+// Java: com/google/devtools/build/lib/vfs/DiskBackedFileSystem.java:206 DiskBackedFileSystem.ProfiledPatchedFileInputStream
+// Java: com/google/devtools/build/lib/vfs/DiskBackedFileSystem.java:209 DiskBackedFileSystem.ProfiledPatchedFileInputStream.<init>
+struct ProfiledPatchedFileInputStream {
+    file: fs::File,
+    name: String,
+}
+
+impl Read for ProfiledPatchedFileInputStream {
+    // `read()` and `read(byte[])` are `read(byte[], int, int)` here.
+    // Java: com/google/devtools/build/lib/vfs/DiskBackedFileSystem.java:214 DiskBackedFileSystem.ProfiledPatchedFileInputStream.read
+    // Java: com/google/devtools/build/lib/vfs/DiskBackedFileSystem.java:224 DiskBackedFileSystem.ProfiledPatchedFileInputStream.read
+    // Java: com/google/devtools/build/lib/vfs/DiskBackedFileSystem.java:229 DiskBackedFileSystem.ProfiledPatchedFileInputStream.read
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let start_time = Profiler::nano_time_maybe();
+        let result = self.file.read(buf);
+        // finally
+        Profiler::instance().log_simple_task(start_time, ProfilerTask::VFS_READ, &self.name);
+        result
+    }
+}
+
+/// A file output stream that adds profile traces (`VFS_WRITE`, with the path) around writes.
+// Java: com/google/devtools/build/lib/vfs/DiskBackedFileSystem.java:272 DiskBackedFileSystem.ProfiledPatchedFileOutputStream
+// Java: com/google/devtools/build/lib/vfs/DiskBackedFileSystem.java:275 DiskBackedFileSystem.ProfiledPatchedFileOutputStream.<init>
+struct ProfiledPatchedFileOutputStream {
+    file: fs::File,
+    name: String,
+}
+
+impl Write for ProfiledPatchedFileOutputStream {
+    // Java: com/google/devtools/build/lib/vfs/DiskBackedFileSystem.java:296 DiskBackedFileSystem.ProfiledPatchedFileOutputStream.write
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let start_time = Profiler::nano_time_maybe();
+        let result = self.file.write(buf);
+        // finally
+        Profiler::instance().log_simple_task(start_time, ProfilerTask::VFS_WRITE, &self.name);
+        result
+    }
+
+    /// Java's `write(byte[], int, int)` writes every byte in one call: one task.
+    // Java: com/google/devtools/build/lib/vfs/DiskBackedFileSystem.java:281 DiskBackedFileSystem.ProfiledPatchedFileOutputStream.write
+    // Java: com/google/devtools/build/lib/vfs/DiskBackedFileSystem.java:291 DiskBackedFileSystem.ProfiledPatchedFileOutputStream.write
+    fn write_all(&mut self, buf: &[u8]) -> io::Result<()> {
+        let start_time = Profiler::nano_time_maybe();
+        let result = self.file.write_all(buf);
+        // finally
+        Profiler::instance().log_simple_task(start_time, ProfilerTask::VFS_WRITE, &self.name);
+        result
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
     }
 }

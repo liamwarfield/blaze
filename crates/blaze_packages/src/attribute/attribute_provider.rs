@@ -13,7 +13,6 @@ use indexmap::IndexSet;
 use crate::attribute::AggregatingAttributeMapper;
 use crate::attribute::Attribute;
 use crate::attribute::AttributeMap;
-use crate::attribute::CannotPrecomputeDefaultsException;
 use crate::attribute::NonconfigurableAttributeMapper;
 use crate::attribute::RawAttributeMapper;
 use crate::attribute::string_util::did_you_mean;
@@ -134,7 +133,7 @@ impl AttributeProvider {
         attribute_values: &BuildLangTypedAttributeValuesMap<'v>,
         fail_on_unknown_attributes: bool,
         is_starlark: bool,
-    ) -> Result<(), CannotPrecomputeDefaultsException> {
+    ) -> Result<(), crate::attribute::computed_default::PrecomputeDefaultsError> {
         let defined_attr_indices = self.populate_defined_rule_attribute_values(
             rule_or_macro_instance,
             target_definition_context.get_label_converter(),
@@ -282,7 +281,7 @@ impl AttributeProvider {
         target_definition_context: &TargetDefinitionContext,
         defined_attr_indices: &[bool],
         is_starlark: bool,
-    ) -> Result<(), CannotPrecomputeDefaultsException> {
+    ) -> Result<(), crate::attribute::computed_default::PrecomputeDefaultsError> {
         // Set defaults; ensure that every mandatory attribute has a value. Use the default if
         // none is specified.
         let mut attrs_with_computed_defaults: Vec<&Attribute> = Vec::new();

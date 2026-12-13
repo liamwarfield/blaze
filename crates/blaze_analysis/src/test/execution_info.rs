@@ -290,13 +290,38 @@ pub fn analysis_test_result_info_constructor<'v>(
         .alloc(AnalysisTestResultInfo::new(success, message)))
 }
 
+/// `AnalysisTestResultInfoApi.AnalysisTestResultInfoProviderApi.testResultInfo`'s
+/// `@StarlarkMethod`: both parameters mandatory, positional and named.
+// Java: com/google/devtools/build/lib/starlarkbuildapi/test/AnalysisTestResultInfoApi.java:58 AnalysisTestResultInfoApi.AnalysisTestResultInfoProviderApi.testResultInfo
+pub const ANALYSIS_TEST_RESULT_INFO_SELF_CALL:
+    blaze_packages::starlark_defs::builtin_providers::SelfCallDeclaration =
+    blaze_packages::starlark_defs::builtin_providers::SelfCallDeclaration {
+        name: "AnalysisTestResultInfo",
+        receiver: Some("Provider"),
+        extra_keywords: None,
+        params: &[
+            blaze_packages::starlark_defs::builtin_providers::SelfCallParam {
+                name: "success",
+                positional: true,
+                named: true,
+                default: None,
+            },
+            blaze_packages::starlark_defs::builtin_providers::SelfCallParam {
+                name: "message",
+                positional: true,
+                named: true,
+                default: None,
+            },
+        ],
+    };
+
 /// Java `AnalysisTestResultInfo.STARLARK_CONSTRUCTOR` with its constructor.
 // Java: com/google/devtools/build/lib/analysis/test/AnalysisTestResultInfo.java:28 AnalysisTestResultInfo.STARLARK_CONSTRUCTOR
 pub const fn analysis_test_result_info_provider() -> BuiltinProvider {
     BuiltinProvider::new(BuiltinProviderData {
         id: ANALYSIS_TEST_RESULT_INFO,
         constructor: BuiltinConstructor::Native(analysis_test_result_info_constructor),
-        self_call: None,
+        self_call: Some(ANALYSIS_TEST_RESULT_INFO_SELF_CALL),
     })
 }
 

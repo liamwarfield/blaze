@@ -905,8 +905,6 @@ impl<'a> ModExecutor<'a> {
 
 /// `Starlark.repr` of an attribute value.
 // Java: net/starlark/java/eval/Printer.java Printer.repr
-// PORT: Java's StarlarkList and Tuple are both `AttributeValue::List` here (repr `[...]`); the
-// model crate does not keep tuples apart.
 fn starlark_repr(v: &blaze_bzlmod_model::AttributeValue) -> String {
     use blaze_bzlmod_model::AttributeValue;
     match v {
@@ -928,6 +926,9 @@ fn starlark_repr(v: &blaze_bzlmod_model::AttributeValue) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
+        AttributeValue::Tuple(items) => {
+            blaze_bzlmod_model::java_to_string::starlark_tuple_repr(items.iter().map(starlark_repr))
+        }
         AttributeValue::Dict(entries) => format!(
             "{{{}}}",
             entries

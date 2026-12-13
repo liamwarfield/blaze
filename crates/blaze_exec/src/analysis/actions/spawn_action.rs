@@ -226,6 +226,10 @@ impl ResourceSetOrBuilder for StarlarkResourceSet {
             // Java: catch (EvalException e) -> throw new UserExecException(FailureDetail
             // { message, StarlarkAction { code: STARLARK_ACTION_UNKNOWN } })
             .map_err(|e| {
+                // InterruptedException passes through.
+                if e.interrupted {
+                    return ExecException::Interrupted;
+                }
                 ExecException::User(UserExecException::new(failure_detail(
                     &e.message,
                     Category::StarlarkAction(failure_details::StarlarkAction {

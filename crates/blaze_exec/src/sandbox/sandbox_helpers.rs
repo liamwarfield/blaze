@@ -152,12 +152,22 @@ pub fn move_outputs(
         if source.rename_to(&target).is_err() {
             // Assume that the rename failed because it was cross-device.
             // TODO(tjgq): Distinguish a cross-device rename from other errors.
-            // PORT: skipped, tracing (Java log) (on the first copy: "Moving files out of the sandbox (e.g.
-            // from %s to %s) had to be done with a file copy, which is detrimental to
-            // performance; are the two trees in different file systems?").
-            let _first_copy = WARNED_ABOUT_MOVES_BEING_COPIES
+            if WARNED_ABOUT_MOVES_BEING_COPIES
                 .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-                .is_ok();
+                .is_ok()
+            {
+                // Java: com/google/devtools/build/lib/sandbox/SandboxHelpers.java:211 SandboxHelpers.moveOutputs (log)
+                blaze_util::server_logger::warning(
+                    "com.google.devtools.build.lib.sandbox.SandboxHelpers",
+                    "moveOutputs",
+                    &format!(
+                        "Moving files out of the sandbox (e.g. from {source} to {target}) had to be \
+                         done with a file copy, which is detrimental to performance; are the two \
+                         trees in different file systems?"
+                    ),
+                    None,
+                );
+            }
 
             // Make a copy.
             // Do as little work as possible, as any overhead adds up for large trees. In

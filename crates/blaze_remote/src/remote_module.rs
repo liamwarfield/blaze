@@ -86,10 +86,12 @@ pub struct RemoteModuleEnvironment {
     pub auth_and_tls_options: AuthAndTLSOptions,
     /// `env.getOptions().getOptions(ExecutionOptions.class)`.
     pub execution_options: Arc<ExecutionOptions>,
-    /// `BuildRequestOptions.jobs` (unused: the runtime is shared) and
     /// `BuildRequestOptions.rewindLostInputs`; `None` when the command has no
     /// `BuildRequestOptions`.
     pub rewind_lost_inputs: Option<bool>,
+    /// `BuildRequestOptions.jobs`, the size [`executor_service`] takes for the command; `None`
+    /// when the command has no `BuildRequestOptions` (the pool keeps its size).
+    pub jobs: Option<i32>,
     /// `BuildLanguageOptions.experimentalSiblingRepositoryLayout`.
     pub experimental_sibling_repository_layout: bool,
     /// `env.getReporter()`.
@@ -358,6 +360,56 @@ fn empty_to_null(s: &str) -> Option<String> {
     }
 }
 
+/// `RemoteModule.executorService`: the pool the remote module's work runs on (the eager
+/// creation of a channel's connection, the build event artifact uploads), threads
+/// `remote-executor-%d`, sized by `--jobs` in `beforeCommand`.
+///
+/// PORT: Java's module, and so its pool, lives as long as the server; the port's module is made
+/// per command, so the pool is the process's. Java also gives the pool to Netty as the
+/// channels' executor (the gRPC callbacks run on it); the port's gRPC calls are futures on the
+/// crate's runtime (`crate::runtime`), whose threads stand for Netty's event loops.
+// Java: com/google/devtools/build/lib/remote/RemoteModule.java:143 RemoteModule.executorService
+// Java: com/google/devtools/build/lib/remote/RemoteModule.java:192 RemoteModule.<init>
+// Java: com/google/devtools/build/lib/remote/RemoteModule.java:1438 RemoteModule.getExecutorService
+pub fn executor_service() -> &'static crate::util::thread_pool_executor::ThreadPoolExecutor {
+    static EXECUTOR_SERVICE: std::sync::OnceLock<
+        crate::util::thread_pool_executor::ThreadPoolExecutor,
+    > = std::sync::OnceLock::new();
+    EXECUTOR_SERVICE.get_or_init(|| {
+        // Options.getDefaults(BuildRequestOptions.class).jobs
+        let default_jobs = blaze_options::Options::<
+            blaze_optdefs::command::build_request_options::BuildRequestOptions,
+        >::get_defaults()
+        .jobs
+        .max(1) as usize;
+        let executor = crate::util::thread_pool_executor::ThreadPoolExecutor::new(
+            default_jobs,
+            default_jobs,
+            std::time::Duration::from_secs(60),
+            "remote-executor-%d",
+        );
+        executor.allow_core_thread_time_out(true);
+        executor
+    })
+}
+
+/// `beforeCommand`'s sizing of [`executor_service`]: commands that do not support `--jobs`
+/// retain the previously configured pool size.
+// Java: com/google/devtools/build/lib/remote/RemoteModule.java:591 RemoteModule.beforeCommand
+fn resize_executor_service(jobs: Option<i32>) {
+    if let Some(jobs) = jobs {
+        let jobs = jobs.max(1) as usize;
+        let executor_service = executor_service();
+        // Raise the maximum first when growing, and lower the core size first when shrinking, to
+        // pass checks in ThreadPoolExecutor.
+        if jobs > executor_service.get_maximum_pool_size() {
+            executor_service.set_maximum_pool_size(jobs);
+        }
+        executor_service.set_core_pool_size(jobs);
+        executor_service.set_maximum_pool_size(jobs);
+    }
+}
+
 impl RemoteModule {
     /// Returns whether remote execution should be available.
     // Java: com/google/devtools/build/lib/remote/RemoteModule.java:235 RemoteModule.shouldEnableRemoteExecution
@@ -616,6 +668,7 @@ impl RemoteModule {
             auth_and_tls_options,
             execution_options,
             rewind_lost_inputs,
+            jobs,
             experimental_sibling_repository_layout,
             reporter,
             file_system,
@@ -855,6 +908,7 @@ impl RemoteModule {
 
         let log_dir = output_base.get_relative_str(&format!("{product_name}-remote-logs"));
         clean_and_create_remote_logs_dir(&log_dir)?;
+        resize_executor_service(jobs);
 
         let command_line_path_factory = CommandLinePathFactory::create_for(
             file_system.clone(),
@@ -1582,10 +1636,15 @@ fn create_channel(
     // Eagerly start creating the channel and verifying the capabilities in the background.
     // Don't issue GetCapabilities calls if the requirement is NONE because the endpoint, e.g.
     // Remote Asset API, might not implement the API. See #20342.
+    // `executorService.submit(() -> channel.withChannelFuture(c -> null))`: the task starts the
+    // creation and returns.
+    // Java: com/google/devtools/build/lib/remote/RemoteModule.java:1013 RemoteModule.createChannel
     if requirement != ServerCapabilitiesRequirement::None {
         let eager = channel.clone();
-        crate::runtime::runtime().spawn(async move {
-            let _ = eager.fetch_server_capabilities().await;
+        executor_service().execute(move || {
+            crate::runtime::runtime().spawn(async move {
+                let _ = eager.fetch_server_capabilities().await;
+            });
         });
     }
     channel

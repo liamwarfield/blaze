@@ -406,43 +406,23 @@ mod tests {
         assert!(conv("@_abc").is_err());
     }
 
-    #[test]
-    #[ignore = "needs ModuleArg.resolveToModuleKeys and the bzlmod dep graph (AugmentedModule)"]
-    fn resolve_specific_version_good() {}
+    // Java: ModuleArgTest.resolve_specificVersion_good runs in crates/blaze_bzlmod/tests/module_arg_test.rs
 
-    #[test]
-    #[ignore = "needs ModuleArg.resolveToModuleKeys and the bzlmod dep graph (AugmentedModule)"]
-    fn resolve_specific_version_not_found() {}
+    // Java: ModuleArgTest.resolve_specificVersion_notFound runs in crates/blaze_bzlmod/tests/module_arg_test.rs
 
-    #[test]
-    #[ignore = "needs ModuleArg.resolveToModuleKeys and the bzlmod dep graph (AugmentedModule)"]
-    fn resolve_specific_version_unused() {}
+    // Java: ModuleArgTest.resolve_specificVersion_unused runs in crates/blaze_bzlmod/tests/module_arg_test.rs
 
-    #[test]
-    #[ignore = "needs ModuleArg.resolveToModuleKeys and the bzlmod dep graph (AugmentedModule)"]
-    fn resolve_all_versions_good() {}
+    // Java: ModuleArgTest.resolve_allVersions_good runs in crates/blaze_bzlmod/tests/module_arg_test.rs
 
-    #[test]
-    #[ignore = "needs ModuleArg.resolveToModuleKeys and the bzlmod dep graph (AugmentedModule)"]
-    fn resolve_all_versions_not_found() {}
+    // Java: ModuleArgTest.resolve_allVersions_notFound runs in crates/blaze_bzlmod/tests/module_arg_test.rs
 
-    #[test]
-    #[ignore = "needs ModuleArg.resolveToModuleKeys and the bzlmod dep graph (AugmentedModule)"]
-    fn resolve_apparent_repo_name_good() {}
+    // Java: ModuleArgTest.resolve_apparentRepoName_good runs in crates/blaze_bzlmod/tests/module_arg_test.rs
 
-    #[test]
-    #[ignore = "needs ModuleArg.resolveToModuleKeys and the bzlmod dep graph (AugmentedModule)"]
-    fn resolve_apparent_repo_name_not_found() {}
+    // Java: ModuleArgTest.resolve_apparentRepoName_notFound runs in crates/blaze_bzlmod/tests/module_arg_test.rs
 
-    #[test]
-    #[ignore = "needs ModuleArg.resolveToModuleKeys and the bzlmod dep graph (AugmentedModule)"]
-    fn resolve_canonical_repo_name_good() {}
+    // Java: ModuleArgTest.resolve_canonicalRepoName_good runs in crates/blaze_bzlmod/tests/module_arg_test.rs
 
-    #[test]
-    #[ignore = "needs ModuleArg.resolveToModuleKeys and the bzlmod dep graph (AugmentedModule)"]
-    fn resolve_canonical_repo_name_not_found() {}
+    // Java: ModuleArgTest.resolve_canonicalRepoName_notFound runs in crates/blaze_bzlmod/tests/module_arg_test.rs
 
-    #[test]
-    #[ignore = "needs ModuleArg.resolveToModuleKeys and the bzlmod dep graph (AugmentedModule)"]
-    fn resolve_canonical_repo_name_unused() {}
+    // Java: ModuleArgTest.resolve_canonicalRepoName_unused runs in crates/blaze_bzlmod/tests/module_arg_test.rs
 }

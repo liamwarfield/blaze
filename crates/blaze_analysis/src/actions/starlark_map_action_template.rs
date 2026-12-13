@@ -502,106 +502,119 @@ impl ActionTemplate for StarlarkMapActionTemplate {
             self.parts.semantics.clone(),
             events.clone(),
         );
-        let result: Result<ImplementationRuns, String> = Module::with_temp_heap(|module| {
-            let heap = module.heap();
-            let keep_alive = heap.alloc(AnalysisKeepAlive::new());
-            module.set_extra_value(keep_alive);
-            // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkTemplateContext.java:50 StarlarkTemplateContext.<init>
-            let template_ctx = heap.alloc(StarlarkTemplateContext {
-                semantics: self.parts.semantics.clone(),
-                artifact_owner: artifact_owner.clone(),
-                output_directories: self.parts.output_directories.values().cloned().collect(),
-                spawn_action_builder: SpawnActionBuilder::from_builder(
-                    &self.parts.spawn_action_builder,
-                ),
-                runs: Mutex::new(Vec::new()),
-            });
-            {
-                let mut eval = blaze_starlark::eval::new_evaluator(
-                    &module,
-                    &thread,
-                    blaze_starlark::eval::EvaluationKind::Calls,
-                    None,
-                );
+        let result: Result<ImplementationRuns, ImplementationFailure> =
+            Module::with_temp_heap(|module| {
+                let heap = module.heap();
+                let keep_alive = heap.alloc(AnalysisKeepAlive::new());
+                module.set_extra_value(keep_alive);
+                // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkTemplateContext.java:50 StarlarkTemplateContext.<init>
+                let template_ctx = heap.alloc(StarlarkTemplateContext {
+                    semantics: self.parts.semantics.clone(),
+                    artifact_owner: artifact_owner.clone(),
+                    output_directories: self.parts.output_directories.values().cloned().collect(),
+                    spawn_action_builder: SpawnActionBuilder::from_builder(
+                        &self.parts.spawn_action_builder,
+                    ),
+                    runs: Mutex::new(Vec::new()),
+                });
+                {
+                    let mut eval = blaze_starlark::eval::new_evaluator(
+                        &module,
+                        &thread,
+                        blaze_starlark::eval::EvaluationKind::Calls,
+                        None,
+                    );
 
-                let mut expanded_directories: Vec<(&str, ExpandedDirectory)> = Vec::new();
-                for (key, input_directory) in &self.parts.input_directories {
-                    let children = input_tree_artifacts_to_children
-                        .get(input_directory)
-                        .cloned()
-                        .unwrap_or_default();
-                    expanded_directories.push((
-                        key.as_str(),
-                        ExpandedDirectory::new(input_directory.clone(), children),
-                    ));
-                }
-                // Dict.immutableCopyOf(expandedDirectories): an immutable dict (a mutation fails
-                // with "trying to mutate a frozen dict value"), on the module's frozen heap.
-                let input_directories_value = module
-                    .frozen_heap()
-                    .alloc(AllocDict(expanded_directories))
-                    .to_value();
-                let implementation =
-                    blaze_starlark::eval::frozen_into(&module, &self.implementation);
-                let named: Vec<(&str, Value)> = vec![
-                    (INPUT_DIRECTORIES_KEY, input_directories_value),
-                    (
-                        OUTPUT_DIRECTORIES_KEY,
-                        blaze_starlark::eval::frozen_into(&module, &self.output_directories),
-                    ),
-                    (
-                        ADDITIONAL_INPUTS_KEY,
-                        blaze_starlark::eval::frozen_into(&module, &self.additional_inputs),
-                    ),
-                    (
-                        TOOLS_KEY,
-                        blaze_starlark::eval::frozen_into(&module, &self.tools),
-                    ),
-                    (
-                        ADDITIONAL_PARAMS_KEY,
-                        blaze_starlark::eval::frozen_into(&module, &self.additional_params),
-                    ),
-                ];
-                let return_value = eval
-                    .eval_function(implementation, &[template_ctx], &named)
-                    .map_err(|e| {
-                        blaze_starlark::EvalError::from_starlark(&e).message_with_stack()
-                    })?;
-                if !return_value.is_none() {
-                    // Starlark.errorf(...), caught below as an EvalException without a call
-                    // stack: getMessageWithStack() is the message.
-                    // Java: net/starlark/java/eval/EvalException.java:151 EvalException.getMessageWithStack
-                    let name = starlark::eval::DefModule::def_name(implementation)
-                        .expect("the implementation is a StarlarkFunction");
-                    let location = starlark::eval::DefModule::callable_location(implementation)
-                        .map(|span| blaze_starlark::Location::of_span_start(&span))
-                        .unwrap_or_else(blaze_starlark::Location::builtin);
-                    return Err(format!(
-                        "actions.map_directory() implementation {name} at {location} may not \
+                    let mut expanded_directories: Vec<(&str, ExpandedDirectory)> = Vec::new();
+                    for (key, input_directory) in &self.parts.input_directories {
+                        let children = input_tree_artifacts_to_children
+                            .get(input_directory)
+                            .cloned()
+                            .unwrap_or_default();
+                        expanded_directories.push((
+                            key.as_str(),
+                            ExpandedDirectory::new(input_directory.clone(), children),
+                        ));
+                    }
+                    // Dict.immutableCopyOf(expandedDirectories): an immutable dict (a mutation fails
+                    // with "trying to mutate a frozen dict value"), on the module's frozen heap.
+                    let input_directories_value = module
+                        .frozen_heap()
+                        .alloc(AllocDict(expanded_directories))
+                        .to_value();
+                    let implementation =
+                        blaze_starlark::eval::frozen_into(&module, &self.implementation);
+                    let named: Vec<(&str, Value)> = vec![
+                        (INPUT_DIRECTORIES_KEY, input_directories_value),
+                        (
+                            OUTPUT_DIRECTORIES_KEY,
+                            blaze_starlark::eval::frozen_into(&module, &self.output_directories),
+                        ),
+                        (
+                            ADDITIONAL_INPUTS_KEY,
+                            blaze_starlark::eval::frozen_into(&module, &self.additional_inputs),
+                        ),
+                        (
+                            TOOLS_KEY,
+                            blaze_starlark::eval::frozen_into(&module, &self.tools),
+                        ),
+                        (
+                            ADDITIONAL_PARAMS_KEY,
+                            blaze_starlark::eval::frozen_into(&module, &self.additional_params),
+                        ),
+                    ];
+                    let return_value = eval
+                        .eval_function(implementation, &[template_ctx], &named)
+                        .map_err(|e| {
+                            let e = blaze_starlark::EvalError::from_starlark(&e);
+                            // Java catches only `EvalException`: an InterruptedException (here a
+                            // cancelled evaluation) leaves the expansion as the interrupt.
+                            if e.kind == blaze_starlark::error::EvalErrorKind::Cancelled {
+                                ImplementationFailure::Cancelled
+                            } else {
+                                ImplementationFailure::Eval(e.message_with_stack())
+                            }
+                        })?;
+                    if !return_value.is_none() {
+                        // Starlark.errorf(...), caught below as an EvalException without a call
+                        // stack: getMessageWithStack() is the message.
+                        // Java: net/starlark/java/eval/EvalException.java:151 EvalException.getMessageWithStack
+                        let name = starlark::eval::DefModule::def_name(implementation)
+                            .expect("the implementation is a StarlarkFunction");
+                        let location = starlark::eval::DefModule::callable_location(implementation)
+                            .map(|span| blaze_starlark::Location::of_span_start(&span))
+                            .unwrap_or_else(blaze_starlark::Location::builtin);
+                        return Err(ImplementationFailure::Eval(format!(
+                            "actions.map_directory() implementation {name} at {location} may not \
                          return a non-None value (got {})",
-                        return_value.to_repr()
-                    ));
+                            return_value.to_repr()
+                        )));
+                    }
                 }
-            }
-            // context.getActions(); context.close() (the module is dropped below).
-            // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkTemplateContext.java:156 StarlarkTemplateContext.getActions
-            // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkTemplateContext.java:160 StarlarkTemplateContext.close
-            let runs = std::mem::take(
-                &mut *template_ctx
-                    .downcast_ref::<StarlarkTemplateContext>()
-                    .expect("template context")
-                    .runs
-                    .lock(),
-            );
-            let frozen = module.freeze().map_err(|e| {
-                format!("internal error: freezing the action template module: {e:?}")
-            })?;
-            Ok(ImplementationRuns { runs, frozen })
-        });
+                // context.getActions(); context.close() (the module is dropped below).
+                // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkTemplateContext.java:156 StarlarkTemplateContext.getActions
+                // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkTemplateContext.java:160 StarlarkTemplateContext.close
+                let runs = std::mem::take(
+                    &mut *template_ctx
+                        .downcast_ref::<StarlarkTemplateContext>()
+                        .expect("template context")
+                        .runs
+                        .lock(),
+                );
+                let frozen = module.freeze().map_err(|e| {
+                    ImplementationFailure::Eval(format!(
+                        "internal error: freezing the action template module: {e:?}"
+                    ))
+                })?;
+                Ok(ImplementationRuns { runs, frozen })
+            });
         replay_events(&events, event_handler);
         let ImplementationRuns { runs, frozen } = match result {
             Ok(r) => r,
-            Err(message_with_stack) => return Err(self.eval_failure(message_with_stack)),
+            Err(ImplementationFailure::Eval(message_with_stack)) => {
+                return Err(self.eval_failure(message_with_stack));
+            }
+            Err(ImplementationFailure::Cancelled) => return Err(ActionTemplateError::Interrupted),
         };
         let keep_alive = frozen
             .owned_extra_value()
@@ -1121,4 +1134,11 @@ fn template_ctx_methods(builder: &mut MethodsBuilder) {
         });
         Ok(NoneType)
     }
+}
+
+/// How running the implementation failed: an `EvalException` (its message with the stack) or a
+/// cancelled evaluation (Java's `InterruptedException`).
+enum ImplementationFailure {
+    Eval(String),
+    Cancelled,
 }

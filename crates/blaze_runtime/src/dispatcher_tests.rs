@@ -434,7 +434,7 @@ mod blaze_command_dispatcher_test {
     }
 
     #[test]
-    #[ignore = "needs OutOfMemoryError: a Rust allocation failure aborts, there is no OOM crash \
+    #[ignore = "not applicable (root, 2026-12-04, jvm): needs OutOfMemoryError: a Rust allocation failure aborts, there is no OOM crash \
                 (CrashFailureDetails PORT)"]
     fn test_exec_reports_hard_crash_status() {}
 
@@ -1666,7 +1666,7 @@ mod command_interruption_test {
     }
 
     #[test]
-    #[ignore = "exit(null): a null exception is not representable (AbruptExitException is taken \
+    #[ignore = "not applicable (root, 2026-12-04, jvm): exit(null): a null exception is not representable (AbruptExitException is taken \
                 by value)"]
     fn exit_forbids_null_exception() {}
 

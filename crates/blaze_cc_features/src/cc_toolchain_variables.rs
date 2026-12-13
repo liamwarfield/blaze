@@ -373,9 +373,9 @@ pub fn as_variable_value(o: &VariableObject) -> Option<VariableValue> {
         VariableObject::String(s) => Some(VariableValue::String(StringValue::new(s.clone()))),
         VariableObject::Label(s) => Some(VariableValue::String(StringValue::new(s.clone()))),
         VariableObject::Artifact(a) => Some(VariableValue::Artifact(ArtifactValue(a.clone()))),
-        VariableObject::PathFragment(p) => Some(VariableValue::PathFragment(PathFragmentValue(
-            (**p).clone(),
-        ))),
+        VariableObject::PathFragment(p) => {
+            Some(VariableValue::PathFragment(PathFragmentValue((**p).clone())))
+        }
         VariableObject::Iterable(v) => {
             Some(VariableValue::Sequence(Sequence { values: v.clone() }))
         }
@@ -920,6 +920,17 @@ impl PartialEq for CcToolchainVariables {
 }
 
 impl CcToolchainVariables {
+    /// `getClass().getSimpleName()`: the subclass this value is, `"MapVariables"` or
+    /// `"SingleVariables"` (the only two subclasses).
+    // Java: com/google/devtools/build/lib/rules/cpp/CcToolchainVariables.java:917 CcToolchainVariables.MapVariables
+    // Java: com/google/devtools/build/lib/rules/cpp/CcToolchainVariables.java:1014 CcToolchainVariables.SingleVariables
+    pub fn java_class_simple_name(&self) -> &'static str {
+        match self.kind {
+            VariablesKind::Map(_) => "MapVariables",
+            VariablesKind::Single(_) => "SingleVariables",
+        }
+    }
+
     fn from_kind(kind: VariablesKind) -> CcToolchainVariables {
         CcToolchainVariables {
             kind,

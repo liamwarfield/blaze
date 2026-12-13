@@ -14,15 +14,9 @@
 //! - `tests.rs` next to this file: the .bzl-only tests ported with the module-level harness
 //!   (`testFunctionAsAttrDefault` among them).
 
-// Java: StarlarkRuleClassFunctionsTest.builtInAttributesAreNotStarlarkDefined
-#[test]
-#[ignore = "inspects the RuleClass behind ev.lookup (getRuleClass); portable with the .bzl harness of starlark_defs/tests.rs (get_rule_class), not ported yet"]
-fn built_in_attributes_are_not_starlark_defined() {}
+// Java: StarlarkRuleClassFunctionsTest.builtInAttributesAreNotStarlarkDefined runs in blaze_packages/src/starlark_defs/tests.rs
 
-// Java: StarlarkRuleClassFunctionsTest.testImplicitArgsAttribute
-#[test]
-#[ignore = "inspects the RuleClass behind ev.lookup (getRuleClass); portable with the .bzl harness of starlark_defs/tests.rs (get_rule_class), not ported yet"]
-fn test_implicit_args_attribute() {}
+// Java: StarlarkRuleClassFunctionsTest.testImplicitArgsAttribute runs in blaze_packages/src/starlark_defs/tests.rs
 
 // Java: StarlarkRuleClassFunctionsTest.testSymbolicMacro_macroFunctionApi
 #[test]
@@ -34,162 +28,78 @@ fn test_symbolic_macro_macro_function_api() {}
 #[ignore = "needs Guava EqualsTester over attr descriptors (StarlarkAttrModule.Descriptor equality)"]
 fn test_attr_equality() {}
 
-// Java: StarlarkRuleClassFunctionsTest.testAttrWithList
-#[test]
-#[ignore = "inspects the built Attribute (buildAttribute); portable with the .bzl harness of starlark_defs/tests.rs (build_attribute), not ported yet"]
-fn test_attr_with_list() {}
+// Java: StarlarkRuleClassFunctionsTest.testAttrWithList runs in blaze_packages/src/starlark_defs/tests.rs
 
-// Java: StarlarkRuleClassFunctionsTest.testAttrSingleFileWithList
-#[test]
-#[ignore = "inspects the built Attribute (buildAttribute); portable with the .bzl harness of starlark_defs/tests.rs (build_attribute), not ported yet"]
-fn test_attr_single_file_with_list() {}
+// Java: StarlarkRuleClassFunctionsTest.testAttrSingleFileWithList runs in blaze_packages/src/starlark_defs/tests.rs
 
-// Java: StarlarkRuleClassFunctionsTest.testAttrWithProviders
-#[test]
-#[ignore = "inspects the built Attribute (buildAttribute); portable with the .bzl harness of starlark_defs/tests.rs (build_attribute), not ported yet"]
-fn test_attr_with_providers() {}
+// Java: StarlarkRuleClassFunctionsTest.testAttrWithProviders runs in blaze_packages/src/starlark_defs/tests.rs
 
-// Java: StarlarkRuleClassFunctionsTest.testAttrWithProvidersOneEmpty
-#[test]
-#[ignore = "inspects the built Attribute (buildAttribute); portable with the .bzl harness of starlark_defs/tests.rs (build_attribute), not ported yet"]
-fn test_attr_with_providers_one_empty() {}
+// Java: StarlarkRuleClassFunctionsTest.testAttrWithProvidersOneEmpty runs in blaze_packages/src/starlark_defs/tests.rs
 
-// Java: StarlarkRuleClassFunctionsTest.testAttrWithProvidersList
-#[test]
-#[ignore = "inspects the built Attribute (buildAttribute); portable with the .bzl harness of starlark_defs/tests.rs (build_attribute), not ported yet"]
-fn test_attr_with_providers_list() {}
+// Java: StarlarkRuleClassFunctionsTest.testAttrWithProvidersList runs in blaze_packages/src/starlark_defs/tests.rs
 
-// Java: StarlarkRuleClassFunctionsTest.testLabelListWithAspects
-#[test]
-#[ignore = "inspects the StarlarkDefinedAspect or the attribute aspects behind ev.lookup; portable with the .bzl harness of starlark_defs/tests.rs, not ported yet"]
-fn test_label_list_with_aspects() {}
+// Java: StarlarkRuleClassFunctionsTest.testLabelListWithAspects runs in blaze_packages/src/starlark_defs/tests.rs
 
-// Java: StarlarkRuleClassFunctionsTest.testLabelWithAspects
-#[test]
-#[ignore = "inspects the StarlarkDefinedAspect or the attribute aspects behind ev.lookup; portable with the .bzl harness of starlark_defs/tests.rs, not ported yet"]
-fn test_label_with_aspects() {}
+// Java: StarlarkRuleClassFunctionsTest.testLabelWithAspects runs in blaze_packages/src/starlark_defs/tests.rs
 
-// Java: StarlarkRuleClassFunctionsTest.testAttrWithAspectRequiringAspects_stackOfRequiredAspects
-#[test]
-#[ignore = "inspects the StarlarkDefinedAspect or the attribute aspects behind ev.lookup; portable with the .bzl harness of starlark_defs/tests.rs, not ported yet"]
-fn test_attr_with_aspect_requiring_aspects_stack_of_required_aspects() {}
+// Java: StarlarkRuleClassFunctionsTest.testAttrWithAspectRequiringAspects_stackOfRequiredAspects runs in blaze_packages/src/starlark_defs/tests.rs
 
-// Java: StarlarkRuleClassFunctionsTest.testAttrWithAspectRequiringAspects_aspectRequiredByMultipleAspects
-#[test]
-#[ignore = "inspects the StarlarkDefinedAspect or the attribute aspects behind ev.lookup; portable with the .bzl harness of starlark_defs/tests.rs, not ported yet"]
-fn test_attr_with_aspect_requiring_aspects_aspect_required_by_multiple_aspects() {}
+// Java: StarlarkRuleClassFunctionsTest.testAttrWithAspectRequiringAspects_aspectRequiredByMultipleAspects runs in blaze_packages/src/starlark_defs/tests.rs
 
-// Java: StarlarkRuleClassFunctionsTest.testAttrWithAspectRequiringAspects_aspectRequiredByMultipleAspects2
-#[test]
-#[ignore = "inspects the StarlarkDefinedAspect or the attribute aspects behind ev.lookup; portable with the .bzl harness of starlark_defs/tests.rs, not ported yet"]
-fn test_attr_with_aspect_requiring_aspects_aspect_required_by_multiple_aspects2() {}
+// Java: StarlarkRuleClassFunctionsTest.testAttrWithAspectRequiringAspects_aspectRequiredByMultipleAspects2 runs in blaze_packages/src/starlark_defs/tests.rs
 
-// Java: StarlarkRuleClassFunctionsTest.testAttrWithAspectRequiringAspects_requireExistingAspect_passed
-#[test]
-#[ignore = "inspects the StarlarkDefinedAspect or the attribute aspects behind ev.lookup; portable with the .bzl harness of starlark_defs/tests.rs, not ported yet"]
-fn test_attr_with_aspect_requiring_aspects_require_existing_aspect_passed() {}
+// Java: StarlarkRuleClassFunctionsTest.testAttrWithAspectRequiringAspects_requireExistingAspect_passed runs in blaze_packages/src/starlark_defs/tests.rs
 
-// Java: StarlarkRuleClassFunctionsTest.testAspectExtraDeps
-#[test]
-#[ignore = "inspects the StarlarkDefinedAspect or the attribute aspects behind ev.lookup; portable with the .bzl harness of starlark_defs/tests.rs, not ported yet"]
-fn test_aspect_extra_deps() {}
+// Java: StarlarkRuleClassFunctionsTest.testAspectExtraDeps runs in blaze_packages/src/starlark_defs/tests.rs
 
-// Java: StarlarkRuleClassFunctionsTest.testAspectParameter
-#[test]
-#[ignore = "inspects the StarlarkDefinedAspect or the attribute aspects behind ev.lookup; portable with the .bzl harness of starlark_defs/tests.rs, not ported yet"]
-fn test_aspect_parameter() {}
+// Java: StarlarkRuleClassFunctionsTest.testAspectParameter runs in blaze_packages/src/starlark_defs/tests.rs
 
-// Java: StarlarkRuleClassFunctionsTest.testAspectParameterWithDefaultValue
-#[test]
-#[ignore = "inspects the StarlarkDefinedAspect or the attribute aspects behind ev.lookup; portable with the .bzl harness of starlark_defs/tests.rs, not ported yet"]
-fn test_aspect_parameter_with_default_value() {}
+// Java: StarlarkRuleClassFunctionsTest.testAspectParameterWithDefaultValue runs in blaze_packages/src/starlark_defs/tests.rs
 
-// Java: StarlarkRuleClassFunctionsTest.testAspectParameterNotRequireValues
-#[test]
-#[ignore = "inspects the StarlarkDefinedAspect or the attribute aspects behind ev.lookup; portable with the .bzl harness of starlark_defs/tests.rs, not ported yet"]
-fn test_aspect_parameter_not_require_values() {}
+// Java: StarlarkRuleClassFunctionsTest.testAspectParameterNotRequireValues runs in blaze_packages/src/starlark_defs/tests.rs
 
-// Java: StarlarkRuleClassFunctionsTest.testAspectParameterAndExtraDeps
-#[test]
-#[ignore = "inspects the StarlarkDefinedAspect or the attribute aspects behind ev.lookup; portable with the .bzl harness of starlark_defs/tests.rs, not ported yet"]
-fn test_aspect_parameter_and_extra_deps() {}
+// Java: StarlarkRuleClassFunctionsTest.testAspectParameterAndExtraDeps runs in blaze_packages/src/starlark_defs/tests.rs
 
-// Java: StarlarkRuleClassFunctionsTest.testAspectAddToolchain
-#[test]
-#[ignore = "inspects the StarlarkDefinedAspect or the attribute aspects behind ev.lookup; portable with the .bzl harness of starlark_defs/tests.rs, not ported yet"]
-fn test_aspect_add_toolchain() {}
+// Java: StarlarkRuleClassFunctionsTest.testAspectAddToolchain runs in blaze_packages/src/starlark_defs/tests.rs
 
 // Java: StarlarkRuleClassFunctionsTest.testAttrAllowedRuleClassesSpecificRuleClasses
 #[test]
 #[ignore = "inspects the built Attribute (buildAttribute); portable with the .bzl harness of starlark_defs/tests.rs (build_attribute), not ported yet"]
 fn test_attr_allowed_rule_classes_specific_rule_classes() {}
 
-// Java: StarlarkRuleClassFunctionsTest.testAttrDefaultValue
-#[test]
-#[ignore = "inspects the built Attribute (buildAttribute); portable with the .bzl harness of starlark_defs/tests.rs (build_attribute), not ported yet"]
-fn test_attr_default_value() {}
+// Java: StarlarkRuleClassFunctionsTest.testAttrDefaultValue runs in blaze_packages/src/starlark_defs/tests.rs
 
-// Java: StarlarkRuleClassFunctionsTest.testLabelAttrDefaultValueAsString
-#[test]
-#[ignore = "inspects the built Attribute (buildAttribute); portable with the .bzl harness of starlark_defs/tests.rs (build_attribute), not ported yet"]
-fn test_label_attr_default_value_as_string() {}
+// Java: StarlarkRuleClassFunctionsTest.testLabelAttrDefaultValueAsString runs in blaze_packages/src/starlark_defs/tests.rs
 
-// Java: StarlarkRuleClassFunctionsTest.testAttrCfgTarget_string
-#[test]
-#[ignore = "inspects the built Attribute (buildAttribute); portable with the .bzl harness of starlark_defs/tests.rs (build_attribute), not ported yet"]
-fn test_attr_cfg_target_string() {}
+// Java: StarlarkRuleClassFunctionsTest.testAttrCfgTarget_string runs in blaze_packages/src/starlark_defs/tests.rs
 
-// Java: StarlarkRuleClassFunctionsTest.testAttrCfgTarget_object
-#[test]
-#[ignore = "inspects the built Attribute (buildAttribute); portable with the .bzl harness of starlark_defs/tests.rs (build_attribute), not ported yet"]
-fn test_attr_cfg_target_object() {}
+// Java: StarlarkRuleClassFunctionsTest.testAttrCfgTarget_object runs in blaze_packages/src/starlark_defs/tests.rs
 
-// Java: StarlarkRuleClassFunctionsTest.testAttrCfgNone
-#[test]
-#[ignore = "inspects the built Attribute (buildAttribute); portable with the .bzl harness of starlark_defs/tests.rs (build_attribute), not ported yet"]
-fn test_attr_cfg_none() {}
+// Java: StarlarkRuleClassFunctionsTest.testAttrCfgNone runs in blaze_packages/src/starlark_defs/tests.rs
 
 // Moved: test_rule_cfg_starlark is in crates/blaze_sky_top/src/tests/starlark_rule_class_functions_analysis_test.rs
 
-// Java: StarlarkRuleClassFunctionsTest.testAttrDoc
-#[test]
-#[ignore = "inspects the built Attribute (buildAttribute); portable with the .bzl harness of starlark_defs/tests.rs (build_attribute), not ported yet"]
-fn test_attr_doc() {}
+// Java: StarlarkRuleClassFunctionsTest.testAttrDoc runs in blaze_packages/src/starlark_defs/tests.rs
 
 // Java: StarlarkRuleClassFunctionsTest.testRuleImplementation
 #[test]
 #[ignore = "needs analysis (getConfiguredTarget and the providers or actions of the configured target)"]
 fn test_rule_implementation() {}
 
-// Java: StarlarkRuleClassFunctionsTest.testRuleDoc
-#[test]
-#[ignore = "inspects the RuleClass behind ev.lookup (getRuleClass); portable with the .bzl harness of starlark_defs/tests.rs (get_rule_class), not ported yet"]
-fn test_rule_doc() {}
+// Java: StarlarkRuleClassFunctionsTest.testRuleDoc runs in blaze_packages/src/starlark_defs/tests.rs
 
 // Java: StarlarkRuleClassFunctionsTest.testStarlarkLabelAndName
 #[test]
 #[ignore = "needs analysis (createRuleContext: the StarlarkRuleContext of a configured target)"]
 fn test_starlark_label_and_name() {}
 
-// Java: StarlarkRuleClassFunctionsTest.testRuleAddAttribute
-#[test]
-#[ignore = "inspects the RuleClass behind ev.lookup (getRuleClass); portable with the .bzl harness of starlark_defs/tests.rs (get_rule_class), not ported yet"]
-fn test_rule_add_attribute() {}
+// Java: StarlarkRuleClassFunctionsTest.testRuleAddAttribute runs in blaze_packages/src/starlark_defs/tests.rs
 
-// Java: StarlarkRuleClassFunctionsTest.testOutputToGenfiles
-#[test]
-#[ignore = "inspects the RuleClass behind ev.lookup (getRuleClass); portable with the .bzl harness of starlark_defs/tests.rs (get_rule_class), not ported yet"]
-fn test_output_to_genfiles() {}
+// Java: StarlarkRuleClassFunctionsTest.testOutputToGenfiles runs in blaze_packages/src/starlark_defs/tests.rs
 
-// Java: StarlarkRuleClassFunctionsTest.testRuleAddMultipleAttributes
-#[test]
-#[ignore = "inspects the RuleClass behind ev.lookup (getRuleClass); portable with the .bzl harness of starlark_defs/tests.rs (get_rule_class), not ported yet"]
-fn test_rule_add_multiple_attributes() {}
+// Java: StarlarkRuleClassFunctionsTest.testRuleAddMultipleAttributes runs in blaze_packages/src/starlark_defs/tests.rs
 
-// Java: StarlarkRuleClassFunctionsTest.testRuleAttributeFlag
-#[test]
-#[ignore = "inspects the RuleClass behind ev.lookup (getRuleClass); portable with the .bzl harness of starlark_defs/tests.rs (get_rule_class), not ported yet"]
-fn test_rule_attribute_flag() {}
+// Java: StarlarkRuleClassFunctionsTest.testRuleAttributeFlag runs in blaze_packages/src/starlark_defs/tests.rs
 
 // Java: StarlarkRuleClassFunctionsTest.testRuleOutputs
 #[test]
@@ -198,28 +108,22 @@ fn test_rule_outputs() {}
 
 // Java: StarlarkRuleClassFunctionsTest.testLabel
 #[test]
-#[ignore = "asserts Java Label.toString() or identity of ev.eval results, which Starlark str(Label) does not show"]
+#[ignore = "not applicable (root, 2026-12-04, jvm): asserts Java Label.toString() or identity of ev.eval results, which Starlark str(Label) does not show"]
 fn test_label() {}
 
 // Java: StarlarkRuleClassFunctionsTest.testLabelIdempotence
 #[test]
-#[ignore = "asserts Java Label.toString() or identity of ev.eval results, which Starlark str(Label) does not show"]
+#[ignore = "not applicable (root, 2026-12-04, jvm): asserts Java Label.toString() or identity of ev.eval results, which Starlark str(Label) does not show"]
 fn test_label_idempotence() {}
 
 // Java: StarlarkRuleClassFunctionsTest.testLabelSameInstance
 #[test]
-#[ignore = "asserts Java Label.toString() or identity of ev.eval results, which Starlark str(Label) does not show"]
+#[ignore = "not applicable (root, 2026-12-04, jvm): asserts Java Label.toString() or identity of ev.eval results, which Starlark str(Label) does not show"]
 fn test_label_same_instance() {}
 
-// Java: StarlarkRuleClassFunctionsTest.testRuleLabelDefaultValue
-#[test]
-#[ignore = "inspects the RuleClass behind ev.lookup (getRuleClass); portable with the .bzl harness of starlark_defs/tests.rs (get_rule_class), not ported yet"]
-fn test_rule_label_default_value() {}
+// Java: StarlarkRuleClassFunctionsTest.testRuleLabelDefaultValue runs in blaze_packages/src/starlark_defs/tests.rs
 
-// Java: StarlarkRuleClassFunctionsTest.testIntDefaultValue
-#[test]
-#[ignore = "inspects the RuleClass behind ev.lookup (getRuleClass); portable with the .bzl harness of starlark_defs/tests.rs (get_rule_class), not ported yet"]
-fn test_int_default_value() {}
+// Java: StarlarkRuleClassFunctionsTest.testIntDefaultValue runs in blaze_packages/src/starlark_defs/tests.rs
 
 // Java: StarlarkRuleClassFunctionsTest.testIntAttributeValueMustBeInt32
 #[test]
@@ -231,10 +135,7 @@ fn test_int_attribute_value_must_be_int32() {}
 #[ignore = "needs analysis (createRuleContext: the StarlarkRuleContext of a configured target)"]
 fn test_integer_concat_truncates() {}
 
-// Java: StarlarkRuleClassFunctionsTest.testRuleInheritsBaseRuleAttributes
-#[test]
-#[ignore = "inspects the RuleClass behind ev.lookup (getRuleClass); portable with the .bzl harness of starlark_defs/tests.rs (get_rule_class), not ported yet"]
-fn test_rule_inherits_base_rule_attributes() {}
+// Java: StarlarkRuleClassFunctionsTest.testRuleInheritsBaseRuleAttributes runs in blaze_packages/src/starlark_defs/tests.rs
 
 // Java: StarlarkRuleClassFunctionsTest.testJsonFileEncoding
 #[test]
@@ -243,113 +144,141 @@ fn test_json_file_encoding() {}
 
 // Java: StarlarkRuleClassFunctionsTest.testLabelGetRelative
 #[test]
-#[ignore = "asserts Java Label.toString() or identity of ev.eval results, which Starlark str(Label) does not show"]
+#[ignore = "not applicable (root, 2026-12-04, jvm): asserts Java Label.toString() or identity of ev.eval results, which Starlark str(Label) does not show"]
 fn test_label_get_relative() {}
 
-// Java: StarlarkRuleClassFunctionsTest.testStructCreation
-#[test]
-#[ignore = "inspects Java values behind ev.lookup (StarlarkProvider key and schema, StructImpl provider and field names, Depset); not ported yet"]
-fn test_struct_creation() {}
+// Java: StarlarkRuleClassFunctionsTest.testStructCreation runs in blaze_packages/src/starlark_defs/tests.rs
 
-// Java: StarlarkRuleClassFunctionsTest.testStructConcatenationFieldNames
-#[test]
-#[ignore = "inspects Java values behind ev.lookup (StarlarkProvider key and schema, StructImpl provider and field names, Depset); not ported yet"]
-fn test_struct_concatenation_field_names() {}
+// Java: StarlarkRuleClassFunctionsTest.testStructConcatenationFieldNames runs in blaze_packages/src/starlark_defs/tests.rs
 
-// Java: StarlarkRuleClassFunctionsTest.testDepsetGoodCompositeItem
-#[test]
-#[ignore = "inspects Java values behind ev.lookup (StarlarkProvider key and schema, StructImpl provider and field names, Depset); not ported yet"]
-fn test_depset_good_composite_item() {}
+// Java: StarlarkRuleClassFunctionsTest.testDepsetGoodCompositeItem runs in blaze_packages/src/starlark_defs/tests.rs
 
-// Java: StarlarkRuleClassFunctionsTest.testStructMutabilityShallow
-#[test]
-#[ignore = "tests Java Starlark.isImmutable on hand-built StructImpl values (no .bzl code)"]
-fn test_struct_mutability_shallow() {}
+// The Java helpers of the two tests below, on a heap: `StructProvider.STRUCT.create` is a
+// `StarlarkInfo` of the `struct` provider; a list or dict of a null `Mutability` is immutable
+// (`StarlarkList.immutableCopyOf`, `Dict.immutableCopyOf`), one of a live `Mutability` an
+// ordinary (mutable) value of the heap.
+mod struct_mutability {
+    use blaze_starlark::structs::{StarlarkInfo, StructProvider, is_immutable};
+    use starlark::values::dict::AllocDict;
+    use starlark::values::list::AllocList;
+    use starlark::values::tuple::AllocTuple;
+    use starlark::values::{Heap, Value};
 
-// Java: StarlarkRuleClassFunctionsTest.testStructMutabilityDeep
-#[test]
-#[ignore = "tests Java Starlark.isImmutable on hand-built StructImpl values (no .bzl code)"]
-fn test_struct_mutability_deep() {}
+    // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleClassFunctionsTest.java:2413 StarlarkRuleClassFunctionsTest.makeStruct
+    fn make_struct<'v>(heap: Heap<'v>, field: &str, value: Value<'v>) -> Value<'v> {
+        let provider = heap.alloc(StructProvider);
+        heap.alloc(StarlarkInfo::new(provider, vec![(field.to_owned(), value)]))
+    }
 
-// Java: StarlarkRuleClassFunctionsTest.declaredProviders
-#[test]
-#[ignore = "inspects Java values behind ev.lookup (StarlarkProvider key and schema, StructImpl provider and field names, Depset); not ported yet"]
-fn declared_providers() {}
+    // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleClassFunctionsTest.java:2441 StarlarkRuleClassFunctionsTest.makeList
+    fn make_list<'v>(heap: Heap<'v>, immutable: bool) -> Value<'v> {
+        let list = heap.alloc(AllocList([1, 2, 3]));
+        if immutable {
+            blaze_starlark::list::list_immutable_copy_of(heap, list).unwrap()
+        } else {
+            list
+        }
+    }
 
-// Java: StarlarkRuleClassFunctionsTest.declaredProviderDocumentation
-#[test]
-#[ignore = "inspects Java values behind ev.lookup (StarlarkProvider key and schema, StructImpl provider and field names, Depset); not ported yet"]
-fn declared_provider_documentation() {}
+    // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleClassFunctionsTest.java:2431 StarlarkRuleClassFunctionsTest.dictOf
+    fn dict_of<'v>(heap: Heap<'v>, immutable: bool, k: i32, v: i32) -> Value<'v> {
+        let dict = heap.alloc(AllocDict([(k, v)]));
+        if immutable {
+            blaze_starlark::dict::dict_immutable_copy_of(heap, dict).unwrap()
+        } else {
+            dict
+        }
+    }
 
-// Java: StarlarkRuleClassFunctionsTest.declaredProvidersWithInit
-#[test]
-#[ignore = "inspects Java values behind ev.lookup (StarlarkProvider key and schema, StructImpl provider and field names, Depset); not ported yet"]
-fn declared_providers_with_init() {}
+    // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleClassFunctionsTest.java:2417 StarlarkRuleClassFunctionsTest.makeBigStruct
+    fn make_big_struct<'v>(heap: Heap<'v>, immutable: bool) -> Value<'v> {
+        // struct(a=[struct(x={1:1}), ()], b=(), c={2:2})
+        let empty_tuple = || heap.alloc(AllocTuple(Vec::<Value>::new()));
+        let inner = make_struct(heap, "x", dict_of(heap, immutable, 1, 1));
+        let a = heap.alloc(AllocList([inner, empty_tuple()]));
+        let a = if immutable {
+            blaze_starlark::list::list_immutable_copy_of(heap, a).unwrap()
+        } else {
+            a
+        };
+        let provider = heap.alloc(StructProvider);
+        heap.alloc(StarlarkInfo::new(
+            provider,
+            vec![
+                ("a".to_owned(), a),
+                ("b".to_owned(), empty_tuple()),
+                ("c".to_owned(), dict_of(heap, immutable, 2, 2)),
+            ],
+        ))
+    }
 
-// Java: StarlarkRuleClassFunctionsTest.declaredProvidersWithFailingInit_rawConstructorSucceeds
-#[test]
-#[ignore = "inspects Java values behind ev.lookup (StarlarkProvider key and schema, StructImpl provider and field names, Depset); not ported yet"]
-fn declared_providers_with_failing_init_raw_constructor_succeeds() {}
+    // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleClassFunctionsTest.java:2437 StarlarkRuleClassFunctionsTest.testStructMutabilityShallow
+    #[test]
+    fn test_struct_mutability_shallow() {
+        starlark::environment::Module::with_temp_heap(|module| {
+            let heap = module.heap();
+            assert!(is_immutable(make_struct(heap, "a", heap.alloc(1))));
+        });
+    }
 
-// Java: StarlarkRuleClassFunctionsTest.declaredProvidersConcatSuccess
-#[test]
-#[ignore = "inspects Java values behind ev.lookup (StarlarkProvider key and schema, StructImpl provider and field names, Depset); not ported yet"]
-fn declared_providers_concat_success() {}
+    // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkRuleClassFunctionsTest.java:2446 StarlarkRuleClassFunctionsTest.testStructMutabilityDeep
+    #[test]
+    fn test_struct_mutability_deep() {
+        starlark::environment::Module::with_temp_heap(|module| {
+            let heap = module.heap();
+            assert!(is_immutable(
+                heap.alloc(AllocTuple([make_list(heap, true)]))
+            ));
+            assert!(is_immutable(make_struct(heap, "a", make_list(heap, true))));
+            assert!(is_immutable(make_big_struct(heap, true)));
 
-// Java: StarlarkRuleClassFunctionsTest.declaredProvidersWithInitConcatSuccess
-#[test]
-#[ignore = "inspects Java values behind ev.lookup (StarlarkProvider key and schema, StructImpl provider and field names, Depset); not ported yet"]
-fn declared_providers_with_init_concat_success() {}
+            assert!(!is_immutable(
+                heap.alloc(AllocTuple([make_list(heap, false)]))
+            ));
+            assert!(!is_immutable(make_struct(
+                heap,
+                "a",
+                make_list(heap, false)
+            )));
+            assert!(!is_immutable(make_big_struct(heap, false)));
+        });
+    }
+}
 
-// Java: StarlarkRuleClassFunctionsTest.structsAsDeclaredProvidersTest
-#[test]
-#[ignore = "inspects Java values behind ev.lookup (StarlarkProvider key and schema, StructImpl provider and field names, Depset); not ported yet"]
-fn structs_as_declared_providers_test() {}
+// Java: StarlarkRuleClassFunctionsTest.declaredProviders runs in blaze_packages/src/starlark_defs/provider.rs
 
-// Java: StarlarkRuleClassFunctionsTest.fancyExports
-#[test]
-#[ignore = "inspects the StarlarkDefinedAspect or the attribute aspects behind ev.lookup; portable with the .bzl harness of starlark_defs/tests.rs, not ported yet"]
-fn fancy_exports() {}
+// Java: StarlarkRuleClassFunctionsTest.declaredProviderDocumentation runs in blaze_packages/src/starlark_defs/provider.rs
 
-// Java: StarlarkRuleClassFunctionsTest.multipleTopLevels
-#[test]
-#[ignore = "inspects Java values behind ev.lookup (StarlarkProvider key and schema, StructImpl provider and field names, Depset); not ported yet"]
-fn multiple_top_levels() {}
+// Java: StarlarkRuleClassFunctionsTest.declaredProvidersWithInit runs in blaze_packages/src/starlark_defs/provider.rs
 
-// Java: StarlarkRuleClassFunctionsTest.providerWithFields
-#[test]
-#[ignore = "inspects Java values behind ev.lookup (StarlarkProvider key and schema, StructImpl provider and field names, Depset); not ported yet"]
-fn provider_with_fields() {}
+// Java: StarlarkRuleClassFunctionsTest.declaredProvidersWithFailingInit_rawConstructorSucceeds runs in blaze_packages/src/starlark_defs/provider.rs
 
-// Java: StarlarkRuleClassFunctionsTest.providerWithFieldsDict
-#[test]
-#[ignore = "inspects Java values behind ev.lookup (StarlarkProvider key and schema, StructImpl provider and field names, Depset); not ported yet"]
-fn provider_with_fields_dict() {}
+// Java: StarlarkRuleClassFunctionsTest.declaredProvidersConcatSuccess runs in blaze_packages/src/starlark_defs/provider.rs
 
-// Java: StarlarkRuleClassFunctionsTest.providerWithFieldsOptional
-#[test]
-#[ignore = "inspects Java values behind ev.lookup (StarlarkProvider key and schema, StructImpl provider and field names, Depset); not ported yet"]
-fn provider_with_fields_optional() {}
+// Java: StarlarkRuleClassFunctionsTest.declaredProvidersWithInitConcatSuccess runs in blaze_packages/src/starlark_defs/provider.rs
+
+// Java: StarlarkRuleClassFunctionsTest.structsAsDeclaredProvidersTest runs in blaze_packages/src/starlark_defs/provider.rs
+
+// Java: StarlarkRuleClassFunctionsTest.fancyExports runs in blaze_packages/src/starlark_defs/tests.rs
+
+// Java: StarlarkRuleClassFunctionsTest.multipleTopLevels runs in blaze_packages/src/starlark_defs/tests.rs
+
+// Java: StarlarkRuleClassFunctionsTest.providerWithFields runs in blaze_packages/src/starlark_defs/provider.rs
+
+// Java: StarlarkRuleClassFunctionsTest.providerWithFieldsDict runs in blaze_packages/src/starlark_defs/provider.rs
+
+// Java: StarlarkRuleClassFunctionsTest.providerWithFieldsOptional runs in blaze_packages/src/starlark_defs/provider.rs
 
 // Java: StarlarkRuleClassFunctionsTest.testMandatoryConfigParameterForExecutableLabels
 #[test]
 #[ignore = "needs analysis (createRuleContext: the StarlarkRuleContext of a configured target)"]
 fn test_mandatory_config_parameter_for_executable_labels() {}
 
-// Java: StarlarkRuleClassFunctionsTest.testRuleAddToolchain_duplicate
-#[test]
-#[ignore = "inspects the RuleClass behind ev.lookup (getRuleClass); portable with the .bzl harness of starlark_defs/tests.rs (get_rule_class), not ported yet"]
-fn test_rule_add_toolchain_duplicate() {}
+// Java: StarlarkRuleClassFunctionsTest.testRuleAddToolchain_duplicate runs in blaze_packages/src/starlark_defs/tests.rs
 
-// Java: StarlarkRuleClassFunctionsTest.testRuleAddExecGroup
-#[test]
-#[ignore = "inspects the RuleClass behind ev.lookup (getRuleClass); portable with the .bzl harness of starlark_defs/tests.rs (get_rule_class), not ported yet"]
-fn test_rule_add_exec_group() {}
+// Java: StarlarkRuleClassFunctionsTest.testRuleAddExecGroup runs in blaze_packages/src/starlark_defs/tests.rs
 
-// Java: StarlarkRuleClassFunctionsTest.testRuleOrderedRequirements
-#[test]
-#[ignore = "inspects the RuleClass behind ev.lookup (getRuleClass); portable with the .bzl harness of starlark_defs/tests.rs (get_rule_class), not ported yet"]
-fn test_rule_ordered_requirements() {}
+// Java: StarlarkRuleClassFunctionsTest.testRuleOrderedRequirements runs in blaze_packages/src/starlark_defs/tests.rs
 
 // Java: StarlarkRuleClassFunctionsTest.testRuleFunctionReturnsNone
 #[test]
@@ -445,20 +374,11 @@ fn extend_rule_attribute_additional_aspects() {}
 
 // Moved: test_aspect_with_invalid_toolchains_aspects_fails is in crates/blaze_sky_top/src/tests/starlark_rule_class_functions_analysis_test.rs
 
-// Java: StarlarkRuleClassFunctionsTest.testAspectWithValidToolchainsAspects_parsesCorrectly
-#[test]
-#[ignore = "inspects the StarlarkDefinedAspect or the attribute aspects behind ev.lookup; portable with the .bzl harness of starlark_defs/tests.rs, not ported yet"]
-fn test_aspect_with_valid_toolchains_aspects_parses_correctly() {}
+// Java: StarlarkRuleClassFunctionsTest.testAspectWithValidToolchainsAspects_parsesCorrectly runs in blaze_packages/src/starlark_defs/tests.rs
 
-// Java: StarlarkRuleClassFunctionsTest.testAspectWithWildcardToolchainsAspects_parsesCorrectly
-#[test]
-#[ignore = "inspects the StarlarkDefinedAspect or the attribute aspects behind ev.lookup; portable with the .bzl harness of starlark_defs/tests.rs, not ported yet"]
-fn test_aspect_with_wildcard_toolchains_aspects_parses_correctly() {}
+// Java: StarlarkRuleClassFunctionsTest.testAspectWithWildcardToolchainsAspects_parsesCorrectly runs in blaze_packages/src/starlark_defs/tests.rs
 
-// Java: StarlarkRuleClassFunctionsTest.toolchainsAspectsDefault_emptyList
-#[test]
-#[ignore = "inspects the StarlarkDefinedAspect or the attribute aspects behind ev.lookup; portable with the .bzl harness of starlark_defs/tests.rs, not ported yet"]
-fn toolchains_aspects_default_empty_list() {}
+// Java: StarlarkRuleClassFunctionsTest.toolchainsAspectsDefault_emptyList runs in blaze_packages/src/starlark_defs/tests.rs
 
 // Moved: extend_rule_override_private_attribute_fails is in crates/blaze_sky_top/src/tests/starlark_rule_class_functions_analysis_test.rs
 
@@ -551,5 +471,5 @@ fn test_label_with_strict_visibility() {}
 
 // Java: StarlarkRuleClassFunctionsTest.starlarkRuleFunctionCodec
 #[test]
-#[ignore = "needs the Skyframe serialization codecs (RoundTripping)"]
+#[ignore = "not applicable (root, 2026-12-04, serialization): needs the Skyframe serialization codecs (RoundTripping)"]
 fn starlark_rule_function_codec() {}

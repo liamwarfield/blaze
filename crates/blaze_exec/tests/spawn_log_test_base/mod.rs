@@ -349,6 +349,17 @@ impl Artifact for TestArtifact {
     fn get_root_exec_path(&self) -> PathFragment {
         self.root_exec_path.clone()
     }
+    // Java: the test artifact's `ArtifactRoot`, under the test's exec root.
+    fn get_root(&self) -> blaze_actions::ArtifactRoot {
+        blaze_exec::actions::action_input::artifact_root_under(
+            &test_exec_root(),
+            &self.get_root_exec_path(),
+        )
+    }
+    // Java: `ActionsTestUtil.NULL_ARTIFACT_OWNER`, which has no label.
+    fn get_owner(&self) -> Option<blaze_cmdline::Label> {
+        None
+    }
 }
 
 fn create_special(root: &TestRoot, path: &str, kind: ArtifactKind) -> ActionInputRef {
@@ -1766,4 +1777,13 @@ pub fn test_status(t: &dyn SpawnLogContextTest) {
             expected,
         );
     }
+}
+
+/// The test's exec root (`/execroot` on a file system of its own), under which its artifacts'
+/// roots stand, as Java's test artifacts' roots stand under the test's exec root.
+fn test_exec_root() -> blaze_vfs::Path {
+    static FS: std::sync::LazyLock<blaze_vfs::FileSystemRef> = std::sync::LazyLock::new(|| {
+        blaze_vfs::UnixFileSystem::create(blaze_vfs::DigestHashFunction::Sha256)
+    });
+    blaze_vfs::Path::create(blaze_vfs::PathFragment::create("/execroot"), &FS)
 }

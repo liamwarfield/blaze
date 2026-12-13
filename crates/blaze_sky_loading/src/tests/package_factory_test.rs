@@ -1645,18 +1645,111 @@ fn test_args_forbidden_in_build() {
     );
 }
 
+/// A test `PackageValidator` (Java: a mock's `doAnswer` or an anonymous subclass): for package
+/// `name`, reports a warning event and throws `InvalidPackageException(pkgId, message)`.
+struct FailingValidator {
+    name: &'static str,
+    message: &'static str,
+}
+
+impl blaze_packages::package::PackageValidator for FailingValidator {
+    fn validate(
+        &self,
+        pkg: &blaze_packages::package::Package,
+        event_handler: &dyn blaze_events::ExtendedEventHandler,
+    ) -> Result<(), blaze_packages::package::InvalidPackageException> {
+        if pkg.get_name() == self.name {
+            event_handler.handle(&blaze_events::Event::warn("warning event"));
+            return Err(
+                blaze_packages::exceptions::NoSuchPackageException::invalid_package(
+                    pkg.get_package_identifier().clone(),
+                    self.message,
+                ),
+            );
+        }
+        Ok(())
+    }
+}
+
 // Java: PackageFactoryTest.testPackageValidationFailureRegisteredAfterLoading
 #[test]
-#[ignore = "needs a PackageValidator seam: Java installs a validator that throws \
-            InvalidPackageException for package 'x'; LoadingFunctionsConfig has no test hook for \
-            the validator"]
-fn test_package_validation_failure_registered_after_loading() {}
+fn test_package_validation_failure_registered_after_loading() {
+    let mut t = PackageLoadingTestCase::new();
+    t.scratch_file("x/BUILD", &["# old"]);
+    let pkg = t.get_package("x");
+    assert!(!pkg.package.contains_errors());
+
+    // Install a validator.
+    t.set_package_validator(std::sync::Arc::new(FailingValidator {
+        name: "x",
+        message: "nope",
+    }));
+
+    t.scratch_file("x/BUILD", &["# new"]); // change file to cause reloading
+
+    let (result, events) = t.evaluate_package("x");
+    let ex = result
+        .get_error(&blaze_skyframe::SkyKey::new(
+            crate::package_function::PackageKey::key(
+                blaze_cmdline::PackageIdentifier::create_in_main_repo_str("x"),
+            ),
+        ))
+        .expect("an InvalidPackageException")
+        .exception_as::<blaze_packages::exceptions::NoSuchPackageException>()
+        .expect("a NoSuchPackageException")
+        .clone();
+    assert_eq!(
+        ex.kind(),
+        blaze_packages::exceptions::NoSuchPackageKind::InvalidPackage
+    );
+    assert!(
+        ex.get_message().contains("no such package 'x': nope"),
+        "{}",
+        ex.get_message()
+    );
+    crate::tests::package_loading_test_case::assert_contains_event(&events, "warning event");
+}
 
 // Java: PackageFactoryTest.testTransientErrorsInGlobbing
+// Java: PackageFactoryTest.testTransientErrorsInGlobbing
 #[test]
-#[ignore = "needs a file system whose readdir fails for one directory and then recovers (Java \
-            overrides InMemoryFileSystem.readdir); the harness runs on the real file system"]
-fn test_transient_errors_in_globbing() {}
+fn test_transient_errors_in_globbing() {
+    // Java PackageFactoryTest.createFileSystem: readdir of `throwOnReaddir` throws
+    // `new FileNotFoundException(path.getPathString())`.
+    let throw_on_readdir: Arc<parking_lot::Mutex<Option<String>>> = Arc::default();
+    let hook = throw_on_readdir.clone();
+    let scratch = crate::test_util::Scratch::with_file_system(move |delegate| {
+        blaze_vfs::testing::FaultInjectingFileSystem::new(
+            delegate,
+            blaze_vfs::testing::Hooks {
+                readdir: Some(Box::new(move |path, _follow| {
+                    (hook.lock().as_deref() == Some(path)).then(|| {
+                        Err(std::io::Error::new(
+                            std::io::ErrorKind::NotFound,
+                            path.to_owned(),
+                        ))
+                    })
+                })),
+                ..Default::default()
+            },
+        )
+    });
+    let t = PackageLoadingTestCase::with_scratch(scratch);
+    t.scratch_file("e/BUILD", &["filegroup(name = 'e', srcs = glob(['*']))"]);
+    *throw_on_readdir.lock() = Some(t.workspace_path("e"));
+    let _ = t.get_package_exception("e"); // symlink cycle
+
+    *throw_on_readdir.lock() = None;
+
+    let pkg = t.get_package("e"); // no error
+    assert!(!pkg.package.contains_errors());
+    pkg.assert_no_error_events();
+    let _ = pkg.rule("e");
+    assert_eq!(
+        pkg.label_list_attr("e", "srcs"),
+        vec!["//e:BUILD".to_owned()]
+    );
+}
 
 // ---- Symbolic macros (Java PackageFactoryTest, testSymbolicMacro_* and visibility unioning).
 //

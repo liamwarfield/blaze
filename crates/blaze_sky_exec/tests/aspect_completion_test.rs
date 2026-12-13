@@ -140,6 +140,13 @@ impl ConfiguredTargetView for BaseTarget {
     }
 }
 
+/// The analysis side of these tests. No JUnit class at the pin has a double for it (see the
+/// module comment: the Java coverage is `AspectTest` over the real analysis of
+/// `BuildViewTestCase`); the methods that answer are that analysis's answers for the aspects
+/// here, and the `unreachable!` ones are the parts of `BuildDriverFunction` that a build without
+/// merged analysis and execution, or without top-level targets, does not call, and
+/// `get_action_lookup_value` (the aspects' outputs here are source artifacts, which no action
+/// generates).
 struct Seam {
     aspects: Vec<Arc<Aspect>>,
 }

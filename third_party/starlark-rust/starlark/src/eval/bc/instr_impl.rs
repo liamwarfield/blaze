@@ -1893,15 +1893,27 @@ pub(crate) struct InstrStepsImpl; // BLAZE PATCH 0074
 pub(crate) type InstrSteps = InstrNoFlow<InstrStepsImpl>; // BLAZE PATCH 0074
 
 impl InstrNoFlowImpl for InstrStepsImpl { // BLAZE PATCH 0074
-    type Arg = u32; // BLAZE PATCH 0074
+    type Arg = (u32, Option<crate::eval::runtime::frozen_file_span::FrozenFileSpan>); // BLAZE PATCH 0074
 
     fn run_with_args<'v>( // BLAZE PATCH 0074
         eval: &mut Evaluator<'v, '_, '_>, // BLAZE PATCH 0074
         _frame: BcFramePtr<'v>, // BLAZE PATCH 0074
         _ip: BcPtrAddr, // BLAZE PATCH 0074
-        steps: &u32, // BLAZE PATCH 0074
+        (steps, handler): &(u32, Option<crate::eval::runtime::frozen_file_span::FrozenFileSpan>), // BLAZE PATCH 0074
     ) -> crate::Result<()> { // BLAZE PATCH 0074
-        eval.count_computation_steps(*steps) // BLAZE PATCH 0074
+        // "too many steps" stands at the enclosing handler's location when there is one
+        // (Java's `setErrorLocation` of the node whose `try` covers this step), else where the
+        // running frame stands (`fr.loc`: its last call's `(`, else its function's location).
+        eval.count_computation_steps(*steps).map_err(|mut e| { // BLAZE PATCH 0074
+            let at = match handler { // BLAZE PATCH 0074
+                Some(h) => Some(*h), // BLAZE PATCH 0074
+                None => crate::eval::runtime::java_call::running_frame_location(eval).map(|l| l.0), // BLAZE PATCH 0074
+            }; // BLAZE PATCH 0074
+            if let Some(at) = at { // BLAZE PATCH 0074
+                e.set_span(at.span(), &at.file()); // BLAZE PATCH 0074
+            } // BLAZE PATCH 0074
+            e // BLAZE PATCH 0074
+        }) // BLAZE PATCH 0074
     } // BLAZE PATCH 0074
 } // BLAZE PATCH 0074
 

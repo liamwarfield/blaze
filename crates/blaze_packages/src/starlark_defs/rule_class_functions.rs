@@ -1332,39 +1332,27 @@ where
             None => Vec::new(),
         };
         let subrules: Vec<Value<'v>> = self.subrules.iter().map(|s| s.to_value()).collect();
-        export_rule_function(
+        let errors = export_rule_function_errors(
             &self.state,
             &starlark_label,
             variable_name,
             &subrules,
             &parent_subrules,
-        )
-    }
-}
-
-/// The export body of `StarlarkRuleFunction.export`.
-// Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleClassFunctions.java:1911 StarlarkRuleFunction.export
-fn export_rule_function(
-    state: &RuleFunctionState,
-    starlark_label: &Label,
-    rule_class_name: &str,
-    subrules: &[Value],
-    parent_subrules: &[Value],
-) -> starlark::Result<()> {
-    // PORT: Java reports these errors as events at the rule() call and continues; Blaze fails
-    // the export (the assignment) with the first message.
-    match export_rule_function_errors(
-        state,
-        starlark_label,
-        rule_class_name,
-        subrules,
-        parent_subrules,
-    )
-    .into_iter()
-    .next()
-    {
-        Some(first) => Err(errorf(first)),
-        None => Ok(()),
+        );
+        // `errorf(handler, ...)`: each problem is an ERROR event at the rule() call; the
+        // assignment and the file's execution go on (BzlLoadFunction fails the load afterwards,
+        // having seen an error event).
+        // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkRuleClassFunctions.java:1983 StarlarkRuleFunction.errorf
+        if !errors.is_empty() {
+            let events = blaze_starlark::ThreadContext::get(eval)
+                .map_err(starlark::Error::new_other)?
+                .events
+                .clone();
+            for message in &errors {
+                events.error(Some(&self.state.definition_location), message);
+            }
+        }
+        Ok(())
     }
 }
 

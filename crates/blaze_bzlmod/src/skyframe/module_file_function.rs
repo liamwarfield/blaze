@@ -167,7 +167,14 @@ pub fn compute(
             &starlark_semantics,
             env.listener(),
         )
-        .map_err(|e| throw(e, Transience::Transient))?;
+        .map_err(|e| match e {
+            crate::module_file::ExecModuleFileError::Interrupted => {
+                ComputeError::from(blaze_skyframe::Interrupted)
+            }
+            crate::module_file::ExecModuleFileError::ExternalDeps(e) => {
+                throw(e, Transience::Transient)
+            }
+        })?;
     } else {
         let Some((context, _)) = exec_non_registry_module_file(
             config,
@@ -338,7 +345,12 @@ fn exec_non_registry_module_file(
         starlark_semantics,
         env.listener(),
     )
-    .map_err(|e| throw(e, Transience::Transient))?;
+    .map_err(|e| match e {
+        crate::module_file::ExecModuleFileError::Interrupted => {
+            ComputeError::from(blaze_skyframe::Interrupted)
+        }
+        crate::module_file::ExecModuleFileError::ExternalDeps(e) => throw(e, Transience::Transient),
+    })?;
     Ok(Some((context, include_label_to_compiled_module_file)))
 }
 
@@ -855,109 +867,9 @@ pub fn get_module_file_path(workspace_root: &Path) -> PathBuf {
 }
 
 /// The Java record `toString` of a `ModuleOverride` (used in error messages).
+// Java: com/google/devtools/build/lib/bazel/bzlmod/NonRegistryOverride.java:28 NonRegistryOverride
 fn module_override_to_java_string(override_: &ModuleOverride) -> String {
-    use blaze_bzlmod_model::repo_spec::{AttributeValue, AttributeValues};
-
-    // PORT: `Starlark.repr` of the attribute values, for the kinds AttributeValues holds. Control
-    // characters other than \n, \r, \t are printed as is.
-    fn repr(v: &AttributeValue, out: &mut String) {
-        match v {
-            AttributeValue::None => out.push_str("None"),
-            AttributeValue::Bool(b) => out.push_str(if *b { "True" } else { "False" }),
-            AttributeValue::Int(i) => out.push_str(&i.to_string()),
-            AttributeValue::String(s) => repr_string(s, out),
-            AttributeValue::Label(l) => {
-                out.push_str("Label(");
-                repr_string(&l.get_unambiguous_canonical_form(), out);
-                out.push(')');
-            }
-            AttributeValue::List(items) => {
-                out.push('[');
-                for (i, item) in items.iter().enumerate() {
-                    if i > 0 {
-                        out.push_str(", ");
-                    }
-                    repr(item, out);
-                }
-                out.push(']');
-            }
-            AttributeValue::Dict(entries) => {
-                out.push('{');
-                for (i, (k, v)) in entries.iter().enumerate() {
-                    if i > 0 {
-                        out.push_str(", ");
-                    }
-                    repr(k, out);
-                    out.push_str(": ");
-                    repr(v, out);
-                }
-                out.push('}');
-            }
-            AttributeValue::Other { repr, .. } => out.push_str(repr),
-        }
-    }
-    fn repr_string(s: &str, out: &mut String) {
-        out.push('"');
-        for c in s.chars() {
-            match c {
-                '"' => out.push_str("\\\""),
-                '\\' => out.push_str("\\\\"),
-                '\n' => out.push_str("\\n"),
-                '\r' => out.push_str("\\r"),
-                '\t' => out.push_str("\\t"),
-                c => out.push(c),
-            }
-        }
-        out.push('"');
-    }
-    fn attribute_values(values: &AttributeValues) -> String {
-        let mut out = String::from("AttributeValues{attributes={");
-        for (i, (k, v)) in values.attributes().iter().enumerate() {
-            if i > 0 {
-                out.push_str(", ");
-            }
-            repr_string(k, &mut out);
-            out.push_str(": ");
-            repr(v, &mut out);
-        }
-        out.push_str("}}");
-        out
-    }
-    fn list<T: std::fmt::Display>(items: &[T]) -> String {
-        let parts: Vec<String> = items.iter().map(|i| i.to_string()).collect();
-        format!("[{}]", parts.join(", "))
-    }
-    match override_ {
-        ModuleOverride::SingleVersion(o) => format!(
-            "SingleVersionOverride[version={}, registry={}, patches={}, patchCmds={}, \
-             patchStrip={}]",
-            o.version,
-            o.registry,
-            list(
-                &o.patches
-                    .iter()
-                    .map(|l| l.get_canonical_form())
-                    .collect::<Vec<_>>()
-            ),
-            list(&o.patch_cmds),
-            o.patch_strip
-        ),
-        ModuleOverride::MultipleVersion(o) => format!(
-            "MultipleVersionOverride[versions={}, registry={}]",
-            list(&o.versions),
-            o.registry
-        ),
-        ModuleOverride::NonRegistry(o) => {
-            let repo_spec = o.repo_spec();
-            format!(
-                "NonRegistryOverride[repoSpec=RepoSpec[repoRuleId={}, attributes={}]]",
-                repo_spec
-                    .repo_rule_id()
-                    .map_or("null".to_string(), |id| id.to_string()),
-                attribute_values(repo_spec.attributes())
-            )
-        }
-    }
+    blaze_bzlmod_model::java_to_string::module_override(override_)
 }
 
 // Java: com/google/devtools/build/lib/bazel/bzlmod/ModuleFileFunction.java:560 ModuleFileFunction.buildRootModuleFileValue

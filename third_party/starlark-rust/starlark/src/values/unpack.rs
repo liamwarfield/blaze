@@ -517,10 +517,17 @@ pub fn java_param_accepts<'v>(
     }
     let names = want.replace(", or ", ", ").replace(" or ", ", ");
     let ty = v.get_type();
-    Some(names.split(", ").any(|n| match n {
+    // BLAZE PATCH 0096: each allowed class gives yes, no, or unknown (a Java interface that no
+    // registered matcher decides); the value is accepted when one class says yes, and the
+    // answer is unknown when none does and one is unknown, so that a caller never reports a
+    // type error it cannot decide.
+    let mut unknown = false; // BLAZE PATCH 0096
+    let accepted = names.split(", ").any(|n| match n { // BLAZE PATCH 0096
         "NoneType" => v.is_none(),
         "string" => v.unpack_str().is_some(),
-        "sequence" => ty == "list" || ty == "tuple",
+        // BLAZE PATCH 0096: Java's `Sequence` is implemented by `StarlarkList`, `Tuple` and
+        // `RangeList` (net/starlark/java/eval/RangeList.java:54).
+        "sequence" => matches!(ty, "list" | "tuple" | "range"), // BLAZE PATCH 0096
         // BLAZE PATCH 0062 (round 3): Java's `StarlarkIterable` (a `Sequence`, `Dict` or
         // `StarlarkSet`; `Depset` is not one) and `java.lang.Iterable` (the same Starlark
         // values).
@@ -532,14 +539,31 @@ pub fn java_param_accepts<'v>(
         // BLAZE PATCH 0062 (round 2): a Java interface is not a Starlark type name: every class
         // implementing `CqueryNode` (the configured target classes) has the type `Target`.
         "CqueryNode" => ty == "Target", // BLAZE PATCH 0062 (round 2)
-        other => JAVA_INTERFACE_MATCHERS // BLAZE PATCH 0062 (round 3)
+        other => match JAVA_INTERFACE_MATCHERS // BLAZE PATCH 0062 (round 3)
             .read() // BLAZE PATCH 0062 (round 3)
             .unwrap() // BLAZE PATCH 0062 (round 3)
             .iter() // BLAZE PATCH 0062 (round 3)
             .find_map(|m| m(other, v)) // BLAZE PATCH 0062 (round 3)
-            .unwrap_or(ty == other), // BLAZE PATCH 0062 (round 3)
-    }))
+        { // BLAZE PATCH 0096
+            Some(ok) => ok, // BLAZE PATCH 0096
+            // BLAZE PATCH 0096: the embedder's interfaces (`JavaInterfaceMatcher`) are not
+            // Starlark type names; without a matcher that knows them the answer is unknown.
+            None if JAVA_EMBEDDER_INTERFACES.contains(&other) => { // BLAZE PATCH 0096
+                unknown = true; // BLAZE PATCH 0096
+                false // BLAZE PATCH 0096
+            } // BLAZE PATCH 0096
+            None => ty == other, // BLAZE PATCH 0096
+        }, // BLAZE PATCH 0096
+    }); // BLAZE PATCH 0096
+    if !accepted && unknown { // BLAZE PATCH 0096
+        return None; // BLAZE PATCH 0096
+    } // BLAZE PATCH 0096
+    Some(accepted) // BLAZE PATCH 0096
 }
+
+/// BLAZE PATCH 0096: the class names of the table that only an embedder's
+/// [`JavaInterfaceMatcher`] decides (Bazel's provider interfaces and `Structure`).
+const JAVA_EMBEDDER_INTERFACES: &[&str] = &["Info", "NativeInfo", "Provider", "structure"]; // BLAZE PATCH 0096
 
 /// BLAZE PATCH 0052: Java `ParamDescriptor.getTypeErrorMessage` for a parameter of a builtin:
 /// the Java class names of its allowed types, "a", "a or b", "a, b, or c".

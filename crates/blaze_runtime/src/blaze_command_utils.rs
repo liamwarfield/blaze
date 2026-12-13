@@ -177,7 +177,7 @@ mod tests {
 
     // Java: src/test/java/com/google/devtools/build/lib/util/ResourceFileLoaderTest.java ResourceFileLoaderTest.loader
     #[test]
-    #[ignore = "needs the test resource ResourceFileLoaderTest.message on the class path; Blaze \
+    #[ignore = "not applicable (root, 2026-12-04, jvm): needs the test resource ResourceFileLoaderTest.message on the class path; Blaze \
                 embeds only the server jar's resources"]
     fn loader() {
         let message = ResourceFileLoader::load_resource(

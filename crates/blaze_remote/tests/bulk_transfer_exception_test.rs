@@ -42,7 +42,7 @@ fn io_exception_without_message() -> io::Error {
 }
 
 #[test]
-#[ignore = "an io::Error has no null message: crate::common::errors has no `new IOException()` and BulkTransferException::get_message does not filter messages (Java: filter(Objects::nonNull))"]
+#[ignore = "not applicable (root, 2026-12-04, jvm): an io::Error has no null message: crate::common::errors has no `new IOException()` and BulkTransferException::get_message does not filter messages (Java: filter(Objects::nonNull))"]
 fn should_provide_generic_message_if_only_null_messages() {
     let mut bulk_transfer_exception = BulkTransferException::new();
     bulk_transfer_exception.add(io_exception_without_message());
@@ -53,7 +53,7 @@ fn should_provide_generic_message_if_only_null_messages() {
 }
 
 #[test]
-#[ignore = "an io::Error has no null message: crate::common::errors has no `new IOException()` and BulkTransferException::get_message does not filter messages (Java: filter(Objects::nonNull))"]
+#[ignore = "not applicable (root, 2026-12-04, jvm): an io::Error has no null message: crate::common::errors has no `new IOException()` and BulkTransferException::get_message does not filter messages (Java: filter(Objects::nonNull))"]
 fn should_ignore_null_messages_when_getting_message() {
     let mut bulk_transfer_exception = BulkTransferException::new();
     bulk_transfer_exception.add(errors::io_exception("Failure Type A"));

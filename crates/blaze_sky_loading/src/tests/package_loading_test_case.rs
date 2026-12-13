@@ -41,8 +41,110 @@ pub(crate) struct LoadedPackage {
 
 impl PackageLoadingTestCase {
     pub fn new() -> PackageLoadingTestCase {
-        PackageLoadingTestCase {
-            setup: TestSetup::with_bazel_rules(FakeRepos::default()),
+        PackageLoadingTestCase::with_scratch(crate::test_util::Scratch::new())
+    }
+
+    /// Java `createFileSystem()` overridden by the test: the workspace on `scratch` (see
+    /// `Scratch::with_file_system`).
+    pub fn with_scratch(scratch: crate::test_util::Scratch) -> PackageLoadingTestCase {
+        let t = PackageLoadingTestCase {
+            setup: TestSetup::with_bazel_rules_on(FakeRepos::default(), scratch),
+        };
+        t.initialize_mock_testing_rules();
+        t
+    }
+
+    /// Java `NativeExistingRulesTest.createRuleClassProvider`: the rule class provider with the
+    /// test-only .bzl toplevel `test` (`builder.addBzlToplevel("test", testStarlarkBuiltin)`).
+    /// Returns the values `test.save` keeps.
+    // Java: com/google/devtools/build/lib/packages/NativeExistingRulesTest.java:63 (test) NativeExistingRulesTest.createRuleClassProvider
+    pub fn with_test_starlark_builtin() -> (
+        PackageLoadingTestCase,
+        crate::tests::test_starlark_builtin::Saved,
+    ) {
+        let mut t = PackageLoadingTestCase::new();
+        let builtin = crate::tests::test_starlark_builtin::TestStarlarkBuiltin::default();
+        let saved = builtin.saved.clone();
+        let mut registrations =
+            blaze_packages::builtins::registered::RuleClassProviderRegistrations::bazel();
+        registrations.registered_bzl_toplevels.insert(
+            "test".to_owned(),
+            blaze_packages::builtins::env::EnvEntry::plain(
+                blaze_packages::builtins::env::freeze_value(move |m| m.heap().alloc(builtin)),
+            ),
+        );
+        t.setup.config.bazel_starlark_environment =
+            crate::environment::bazel_starlark_environment_with_registrations(
+                &t.setup.config.rule_class_provider,
+                &registrations,
+            );
+        (t, saved)
+    }
+
+    /// Java PackageLoadingTestCase's delegating `PackageValidator` with `this.validator` set (a
+    /// test's mock or own validator): the next evaluation validates every loaded package with
+    /// it.
+    // Java: com/google/devtools/build/lib/packages/util/PackageLoadingTestCase.java:121 (test) PackageLoadingTestCase.initializeSkyframeExecutor
+    pub fn set_package_validator(
+        &mut self,
+        validator: std::sync::Arc<dyn blaze_packages::package::PackageValidator>,
+    ) {
+        self.setup.config.package_factory =
+            std::sync::Arc::new(blaze_packages::build::package_factory::PackageFactory::new(
+                self.setup.config.rule_class_provider.clone(),
+                blaze_packages::package::PackageSettings::default(),
+                validator,
+            ));
+    }
+
+    /// The `//test_defs` rules every Java loading test has (`foo_library`, `foo_binary`,
+    /// `foo_test`).
+    // Java: com/google/devtools/build/lib/packages/util/PackageLoadingTestCase.java:140 (test) PackageLoadingTestCase.initializeMockTestingRules
+    fn initialize_mock_testing_rules(&self) {
+        self.scratch_file("test_defs/BUILD", &[]);
+        self.scratch_file(
+            "test_defs/foo_library.bzl",
+            &[
+                "def _impl(ctx):",
+                "  pass",
+                "foo_library = rule(",
+                "  implementation = _impl,",
+                "  attrs = {",
+                "    \"srcs\": attr.label_list(allow_files=True),",
+                "    \"deps\": attr.label_list(),",
+                "  },",
+                ")",
+            ],
+        );
+        for (file, kind) in [
+            (
+                "test_defs/foo_binary.bzl",
+                "foo_binary = rule(\n  implementation = _impl,\n  executable = True,",
+            ),
+            (
+                "test_defs/foo_test.bzl",
+                "foo_test = rule(\n  implementation = _impl,\n  test = True,",
+            ),
+        ] {
+            self.scratch_file(
+                file,
+                &[
+                    "def _impl(ctx):",
+                    "  symlink = ctx.actions.declare_file(ctx.label.name)",
+                    "  ctx.actions.symlink(output = symlink, target_file = ctx.files.srcs[0],",
+                    "    is_executable = True)",
+                    "  files = depset(ctx.files.srcs)",
+                    "  return [DefaultInfo(files = files, executable = symlink,",
+                    "     runfiles = ctx.runfiles(transitive_files = files, collect_default = True))]",
+                    kind,
+                    "  attrs = {",
+                    "    \"srcs\": attr.label_list(allow_files=True),",
+                    "    \"deps\": attr.label_list(),",
+                    "    \"data\": attr.label_list(allow_files=True),",
+                    "  },",
+                    ")",
+                ],
+            );
         }
     }
 
@@ -185,6 +287,28 @@ impl PackageLoadingTestCase {
         loaded
     }
 
+    /// Java `BuildViewTestCase.assertTargetError(label, expectedError)`: getting the target
+    /// `//pkg:name` fails in loading (PACKAGE throws, or the package has no such target), and
+    /// some event contains `expected_error`.
+    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:489 (test) BuildViewTestCase.assertTargetError
+    pub fn assert_target_error(&self, pkg: &str, name: &str, expected_error: &str) {
+        let (result, events) = self.evaluate_package(pkg);
+        if !result.has_error() {
+            let value = result.get(&Self::key(pkg)).expect("the package value");
+            assert!(
+                value.get_package().get_target(name).is_err(),
+                "Expected loading phase failure for target //{pkg}:{name}"
+            );
+        }
+        assert!(
+            events
+                .iter()
+                .any(|e| e.get_message().contains(expected_error)),
+            "no event contains {expected_error:?}; events: {:#?}",
+            event_strings(&events)
+        );
+    }
+
     /// The `NoSuchPackageException` PACKAGE throws for `pkg`.
     pub fn get_package_exception(&self, pkg: &str) -> NoSuchPackageException {
         let (result, _) = self.evaluate_package(pkg);
@@ -308,6 +432,54 @@ pub(crate) fn messages(events: &[Event]) -> Vec<String> {
         .iter()
         .map(|e| e.get_message().into_owned())
         .collect()
+}
+
+/// Java `skyframeExecutor.getDoneSkyValueForIntrospection(key)` on a kept `evaluator` (the
+/// harness stands for the test's executor): the value of a done node, or the message of Java's
+/// `FailureToRetrieveIntrospectedValueException`.
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2799 SkyframeExecutor.getDoneSkyValueForIntrospection
+pub(crate) fn get_done_sky_value_for_introspection(
+    evaluator: &blaze_skyframe::Evaluator,
+    key: &blaze_skyframe::SkyKey,
+) -> Result<blaze_skyframe::SkyValue, String> {
+    // entry == null || !entry.isDone(): the graph holds no done value for the key.
+    evaluator
+        .get_existing_value(key)
+        .ok_or_else(|| format!("Entry for {key:?} not found or null: null"))
+}
+
+/// Java `getSkyframeExecutor().invalidateFilesUnderPathForTesting(reporter,
+/// ModifiedFileSet.builder().modify(...).build(), pathEntry)` on a kept `evaluator`: the diff of
+/// the modified files and their inferred ancestors is invalidated and injected, and transient
+/// errors are invalidated.
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:4491 SkyframeExecutor.invalidateFilesUnderPathForTestingImpl
+pub(crate) fn invalidate_files_under_path_for_testing(
+    evaluator: &blaze_skyframe::Evaluator,
+    modified_source_files: &[&str],
+    path_entry: &blaze_vfs::Root,
+) {
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1640 SkyframeExecutor.getDiff
+    let dirty_file_state_sky_keys = modified_source_files.iter().map(|path_fragment| {
+        crate::file_state::FileStateKey::key(blaze_vfs::RootedPath::to_rooted_path(
+            path_entry.clone(),
+            &blaze_vfs::PathFragment::create(path_fragment),
+        ))
+    });
+    let diff =
+        crate::filesystem_value_checker_inferring_ancestors::get_diff_with_inferred_ancestors(
+            None,
+            evaluator,
+            dirty_file_state_sky_keys,
+            &blaze_vfs::syscall_cache::NoCache,
+            &crate::filesystem_value_checker::FileDirtinessChecker,
+        )
+        .unwrap_or_else(|e| panic!("AbruptExitException: {e:?}"));
+    evaluator.invalidate(diff.values_to_invalidate);
+    for (key, value) in diff.values_to_inject {
+        evaluator.inject_dyn(key, value);
+    }
+    // Blaze invalidates transient errors on every build.
+    evaluator.invalidate_transient_errors();
 }
 
 /// Java `assertContainsEvent(expected)` (`MoreAsserts.assertContainsEvent`) on the events of

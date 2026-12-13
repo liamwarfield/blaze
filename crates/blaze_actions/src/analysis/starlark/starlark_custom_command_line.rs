@@ -83,9 +83,7 @@ pub(crate) fn intern_arg_str(s: &str) -> Arc<str> {
     const SHARDS: usize = 32;
     const MAX_PER_SHARD: usize = 2048;
     static TABLE: std::sync::LazyLock<[parking_lot::RwLock<HashSet<Arc<str>>>; SHARDS]> =
-        std::sync::LazyLock::new(|| {
-            std::array::from_fn(|_| parking_lot::RwLock::new(HashSet::new()))
-        });
+        std::sync::LazyLock::new(|| std::array::from_fn(|_| parking_lot::RwLock::new(HashSet::new())));
     let mut h = std::collections::hash_map::DefaultHasher::new();
     s.hash(&mut h);
     let shard = &TABLE[(h.finish() as usize) & (SHARDS - 1)];

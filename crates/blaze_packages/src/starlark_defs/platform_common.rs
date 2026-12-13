@@ -96,7 +96,7 @@ pub const fn toolchain_info() -> BuiltinProvider {
     BuiltinProvider::new(BuiltinProviderData {
         id: TOOLCHAIN_INFO,
         constructor: BuiltinConstructor::Native(toolchain_info_constructor),
-        self_call: None,
+        self_call: Some(crate::starlark_defs::builtin_providers::TOOLCHAIN_INFO_SELF_CALL),
     })
 }
 
@@ -105,6 +105,9 @@ pub const fn platform_info() -> BuiltinProvider {
     BuiltinProvider::new(BuiltinProviderData {
         id: PLATFORM_INFO,
         constructor: BuiltinConstructor::NotCallable,
+        // Not callable from Starlark (an anonymous BuiltinProvider without selfCall): no
+        // declaration.
+        // Java: com/google/devtools/build/lib/analysis/platform/PlatformInfo.java:71 PlatformInfo.PROVIDER
         self_call: None,
     })
 }
@@ -114,6 +117,9 @@ pub const fn constraint_setting_info() -> BuiltinProvider {
     BuiltinProvider::new(BuiltinProviderData {
         id: CONSTRAINT_SETTING_INFO,
         constructor: BuiltinConstructor::NotCallable,
+        // Not callable from Starlark (an anonymous BuiltinProvider without selfCall): no
+        // declaration.
+        // Java: com/google/devtools/build/lib/analysis/platform/ConstraintSettingInfo.java:35 ConstraintSettingInfo.PROVIDER
         self_call: None,
     })
 }
@@ -123,6 +129,9 @@ pub const fn constraint_value_info() -> BuiltinProvider {
     BuiltinProvider::new(BuiltinProviderData {
         id: CONSTRAINT_VALUE_INFO,
         constructor: BuiltinConstructor::NotCallable,
+        // Not callable from Starlark (an anonymous BuiltinProvider without selfCall): no
+        // declaration.
+        // Java: com/google/devtools/build/lib/analysis/platform/ConstraintValueInfo.java:38 ConstraintValueInfo.PROVIDER
         self_call: None,
     })
 }
@@ -132,6 +141,9 @@ pub const fn toolchain_type_info() -> BuiltinProvider {
     BuiltinProvider::new(BuiltinProviderData {
         id: TOOLCHAIN_TYPE_INFO,
         constructor: BuiltinConstructor::NotCallable,
+        // Not callable from Starlark (an anonymous BuiltinProvider without selfCall): no
+        // declaration.
+        // Java: com/google/devtools/build/lib/analysis/platform/ToolchainTypeInfo.java:35 ToolchainTypeInfo.PROVIDER
         self_call: None,
     })
 }

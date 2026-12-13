@@ -1,6 +1,7 @@
 //! Port of `src/tools/starlark/java/com/google/devtools/starlark/common/DocstringUtils.java`:
 //! parsing of Starlark function docstrings (summary, `Args:`, `Returns:`, `Deprecated:`).
 
+use blaze_util::java_regex::Pattern;
 use std::sync::LazyLock;
 
 /// Parses a trimmed docstring.
@@ -93,19 +94,31 @@ impl std::fmt::Display for DocstringParseError {
     }
 }
 
-// Java: com/google/devtools/starlark/common/DocstringUtils.java:345 DocstringParser.paramLineMatcher
-static PARAM_LINE_MATCHER: LazyLock<regex::Regex> = LazyLock::new(|| {
-    // Matcher.matches(): the whole line.
-    blaze_util::java_regex::compile(
-        r"\A(?:\s*(?<name>[*\w]+)( \(\s*(?<attributes>.*)\s*\))?: (?<description>.*))\z",
+// Java: com/google/devtools/starlark/common/DocstringUtils.java:336 DocstringParser.paramLineMatcher
+static PARAM_LINE_MATCHER: LazyLock<Pattern> = LazyLock::new(|| {
+    Pattern::compile(
+        r"\s*(?<name>[*\w]+)( \(\s*(?<attributes>.*)\s*\))?: (?<description>.*)",
         0,
     )
     .expect("a valid pattern")
 });
 
-// Java: com/google/devtools/starlark/common/DocstringUtils.java:349 DocstringParser.attributesSeparator
-static ATTRIBUTES_SEPARATOR: LazyLock<regex::Regex> =
-    LazyLock::new(|| blaze_util::java_regex::compile(r"\s*,\s*", 0).expect("a valid pattern"));
+// Java: com/google/devtools/starlark/common/DocstringUtils.java:340 DocstringParser.attributesSeparator
+static ATTRIBUTES_SEPARATOR: LazyLock<Pattern> =
+    LazyLock::new(|| Pattern::compile(r"\s*,\s*", 0).expect("a valid pattern"));
+
+/// `matcher.group(name)` of a match's group spans.
+fn group<'a>(
+    pattern: &Pattern,
+    groups: &[Option<(usize, usize)>],
+    input: &'a str,
+    name: &str,
+) -> Option<&'a str> {
+    let number = pattern
+        .group_number(name)
+        .unwrap_or_else(|| panic!("IllegalArgumentException: No group with name <{name}>"));
+    groups[number].map(|(start, end)| &input[start..end])
+}
 
 // Java: com/google/devtools/starlark/common/DocstringUtils.java:176 DocstringUtils.DocstringParser
 struct DocstringParser {
@@ -316,7 +329,8 @@ impl DocstringParser {
             }
             let param_line_number = self.line_number;
             let trimmed_line = self.line[actual_indentation..].to_owned();
-            let Some(captures) = PARAM_LINE_MATCHER.captures(&trimmed_line) else {
+            // Matcher.matches(): the whole line.
+            let Some(groups) = PARAM_LINE_MATCHER.matches_groups(&trimmed_line) else {
                 self.error(
                     "invalid parameter documentation (expected format: \"parameter_name: \
                      documentation\"). For more details, please have a look at the documentation.",
@@ -324,20 +338,17 @@ impl DocstringParser {
                 self.next_line();
                 continue;
             };
-            let parameter_name = captures
-                .name("name")
+            let parameter_name = group(&PARAM_LINE_MATCHER, &groups, &trimmed_line, "name")
                 .expect("checkNotNull(matcher.group(\"name\"))")
-                .as_str()
                 .to_owned();
-            let attributes: Vec<String> = match captures.name("attributes") {
-                None => Vec::new(),
-                // Arrays.asList(attributesSeparator.split(attributesString)): Java's split drops
-                // trailing empty strings.
-                Some(a) => java_split(&ATTRIBUTES_SEPARATOR, a.as_str()),
-            };
-            let mut description = captures
-                .name("description")
-                .map(|d| d.as_str().to_owned())
+            let attributes: Vec<String> =
+                match group(&PARAM_LINE_MATCHER, &groups, &trimmed_line, "attributes") {
+                    None => Vec::new(),
+                    // Arrays.asList(attributesSeparator.split(attributesString))
+                    Some(a) => ATTRIBUTES_SEPARATOR.split(a, 0),
+                };
+            let mut description = group(&PARAM_LINE_MATCHER, &groups, &trimmed_line, "description")
+                .map(str::to_owned)
                 .unwrap_or_default();
             self.parse_continued_param_description(actual_indentation, &mut description);
             let parameter_description = java_trim(&description).to_owned();
@@ -434,25 +445,50 @@ fn java_to_lower_case_root(s: &str) -> String {
     s.to_lowercase()
 }
 
-/// `Pattern.split(input)`: trailing empty strings are removed; an input without a match is the
-/// one-element array of the input.
-fn java_split(pattern: &regex::Regex, input: &str) -> Vec<String> {
-    let mut result: Vec<String> = Vec::new();
-    let mut index = 0;
-    for m in pattern.find_iter(input) {
-        // A zero-length match at the beginning never produces an empty leading substring.
-        if index == 0 && m.start() == 0 && m.end() == 0 {
-            continue;
-        }
-        result.push(input[index..m.start()].to_owned());
-        index = m.end();
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `paramLineMatcher` with `Matcher.matches()` and `attributesSeparator.split`: the
+    /// attributes are split on commas with surrounding whitespace, Java's `split` dropping
+    /// trailing empty strings; a line without attributes has none.
+    // Java: com/google/devtools/starlark/common/DocstringUtils.java:370 DocstringParser.parseParameters
+    #[test]
+    fn param_line_attributes_are_split_as_java_does() {
+        let mut errors = Vec::new();
+        let info = parse_docstring(
+            "Summary.\n\nArgs:\n  a (deprecated ,  mandatory, ): first\n  *args: rest\n",
+            &mut errors,
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(info.parameters.len(), 2);
+        assert_eq!(info.parameters[0].parameter_name, "a");
+        assert_eq!(
+            info.parameters[0].attributes,
+            vec!["deprecated", "mandatory"]
+        );
+        assert_eq!(info.parameters[0].description, "first");
+        assert_eq!(info.parameters[1].parameter_name, "*args");
+        assert!(info.parameters[1].attributes.is_empty());
+        assert_eq!(info.parameters[1].description, "rest");
     }
-    if index == 0 && result.is_empty() {
-        return vec![input.to_owned()];
+
+    /// A parameter line that does not match the whole pattern is an error, and the section,
+    /// left without parameters, is a second one.
+    // Java: com/google/devtools/starlark/common/DocstringUtils.java:371 DocstringParser.parseParameters
+    // Java: com/google/devtools/starlark/common/DocstringUtils.java:393 DocstringParser.parseParameters
+    #[test]
+    fn param_line_must_match_whole_line() {
+        let mut errors = Vec::new();
+        parse_docstring("Summary.\n\nArgs:\n  a-b: x\n", &mut errors);
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert!(
+            errors[0]
+                .message
+                .starts_with("invalid parameter documentation")
+        );
+        assert_eq!(errors[0].line_number, 4);
+        assert_eq!(errors[1].message, "section is empty or badly formatted");
+        assert_eq!(errors[1].line_number, 3);
     }
-    result.push(input[index..].to_owned());
-    while result.last().is_some_and(String::is_empty) {
-        result.pop();
-    }
-    result
 }

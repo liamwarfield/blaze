@@ -121,7 +121,7 @@ mod tests {
             &all_known_fragment_options_classes(),
         );
         let (all, _) = bazel_fragments();
-        let factory = FragmentFactory;
+        let factory = FragmentFactory::default();
         for fragment_class in all {
             let fragment = factory
                 .create_fragment(&options, fragment_class)

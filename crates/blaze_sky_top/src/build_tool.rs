@@ -647,15 +647,15 @@ pub trait BuildEventHooks {
 /// Provides the bulk of the implementation of the 'blaze build' command.
 //
 // Remote analysis caching (Skycache) needs --experimental_remote_analysis_cache_mode other than
-// OFF, which stops with unported! in `project::evaluate_project_file` (with OFF Java uses
+// OFF, an option error in `project::evaluate_project_file` (with OFF Java uses
 // DisabledDependenciesProvider, whose mode serializes nothing and logs no statistics):
-// PORT: skipped, behind the unported! remote analysis cache mode: BuildTool.serializeValues BuildTool.tryWriteSkycacheMetadata BuildTool.logAnalysisCachingStats BuildTool.reportRemoteAnalysisServiceStats BuildTool.reportRemoteAnalysisCachingStats BuildTool.formatBytes BuildTool.getActiveDirectoriesMatcher
-// PORT: skipped, behind the unported! remote analysis cache mode: BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.forAnalysis BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.finalizeActiveDirectoriesMatcher BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.<init> BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.initAnalysisObjectCodecs
-// PORT: skipped, behind the unported! remote analysis cache mode: BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.mode BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.serializedFrontierProfile BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.hasActiveDirectoriesMatcher BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.withinActiveDirectories BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.getSkyValueVersion
-// PORT: skipped, behind the unported! remote analysis cache mode: BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.getObjectCodecs BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.getFingerprintValueService BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.getFileInvalidationWriter BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.getAnalysisCacheClient BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.getMetadataWriter
-// PORT: skipped, behind the unported! remote analysis cache mode: BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.getJsonLogWriter BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.recordRetrievalResult BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.recordSerializationException BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.setTopLevelConfigChecksum BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.setConfigMetadata
-// PORT: skipped, behind the unported! remote analysis cache mode: BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.queryMetadataAndMaybeBailout BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.getConfigurationOptionsAsStrings BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.lookupKeysToInvalidate BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.getAnalysisCacheInvalidator
-// PORT: skipped, behind the unported! remote analysis cache mode: BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.getSkycacheMetadataParams BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.bailedOut BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.areMetadataQueriesEnabled
+// PORT: skipped, behind the remote analysis cache mode (an option error: out of scope, ruling of 2026-11-19): BuildTool.serializeValues BuildTool.tryWriteSkycacheMetadata BuildTool.logAnalysisCachingStats BuildTool.reportRemoteAnalysisServiceStats BuildTool.reportRemoteAnalysisCachingStats BuildTool.formatBytes BuildTool.getActiveDirectoriesMatcher
+// PORT: skipped, behind the remote analysis cache mode (an option error: out of scope, ruling of 2026-11-19): BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.forAnalysis BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.finalizeActiveDirectoriesMatcher BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.<init> BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.initAnalysisObjectCodecs
+// PORT: skipped, behind the remote analysis cache mode (an option error: out of scope, ruling of 2026-11-19): BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.mode BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.serializedFrontierProfile BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.hasActiveDirectoriesMatcher BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.withinActiveDirectories BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.getSkyValueVersion
+// PORT: skipped, behind the remote analysis cache mode (an option error: out of scope, ruling of 2026-11-19): BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.getObjectCodecs BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.getFingerprintValueService BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.getFileInvalidationWriter BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.getAnalysisCacheClient BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.getMetadataWriter
+// PORT: skipped, behind the remote analysis cache mode (an option error: out of scope, ruling of 2026-11-19): BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.getJsonLogWriter BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.recordRetrievalResult BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.recordSerializationException BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.setTopLevelConfigChecksum BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.setConfigMetadata
+// PORT: skipped, behind the remote analysis cache mode (an option error: out of scope, ruling of 2026-11-19): BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.queryMetadataAndMaybeBailout BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.getConfigurationOptionsAsStrings BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.lookupKeysToInvalidate BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.getAnalysisCacheInvalidator
+// PORT: skipped, behind the remote analysis cache mode (an option error: out of scope, ruling of 2026-11-19): BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.getSkycacheMetadataParams BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.bailedOut BuildTool.RemoteAnalysisCachingDependenciesProviderImpl.areMetadataQueriesEnabled
 // PORT: skipped, the Skyframe memory dump stops with unported! in process_request (Java measures Java objects): BuildTool.dumpSkyframeMemory
 // Java: com/google/devtools/build/lib/buildtool/BuildTool.java:206 BuildTool
 pub struct BuildTool<'a> {
@@ -979,6 +979,7 @@ impl<'a> BuildTool<'a> {
             crate::project::ProjectEvaluationError::InvalidConfiguration(e) => {
                 BuildToolError::InvalidConfiguration(e)
             }
+            crate::project::ProjectEvaluationError::Exit(e) => BuildToolError::Exit(e),
         })?;
         let mut build_options = build_options;
         if !project_evaluation_result.build_options.is_empty() {
@@ -996,9 +997,11 @@ impl<'a> BuildTool<'a> {
                     &project_evaluation_result.build_options,
                     self.skyframe_executor,
                 )?),
-                None => blaze_util::unported!(
-                    "BuildTool.buildTargets",
-                    "project file options for the {} command",
+                // PORT: an invariant of the wiring: every command that runs BuildTool sets the
+                // applier (blaze_runtime commands/build.rs `run_build`, commands/cquery.rs and
+                // commands/aquery.rs `configure_request`).
+                None => panic!(
+                    "IllegalStateException: no project options applier for the {} command",
                     request.command_name
                 ),
             };
@@ -1064,7 +1067,14 @@ impl<'a> BuildTool<'a> {
                         &target_pattern_phase_value,
                         &analysis_result,
                     )?,
-                    None => blaze_util::unported!("ExecutionTool.executeBuild"),
+                    // PORT: an invariant of the wiring: blaze_runtime commands/build.rs
+                    // `run_build` sets the execution phase for every command that executes;
+                    // cquery and aquery force `--nobuild` (blaze_cquery cquery_command.rs,
+                    // aquery_command.rs; Java CqueryCommand.java:92, AqueryCommand.java:74).
+                    None => panic!(
+                        "IllegalStateException: no execution tool for the {} command",
+                        request.command_name
+                    ),
                 }
             } else if let Some(hooks) = self.build_event_hooks {
                 // env.getReporter().post(new NoExecutionEvent())
@@ -1137,10 +1147,12 @@ impl<'a> BuildTool<'a> {
         // ExecutionTool executionTool = new ExecutionTool(env, request);
         self.analysis_post_processor
             .before_merged_analysis(request, self.skyframe_executor)?;
+        // PORT: an invariant of the wiring: blaze_runtime commands/build.rs `run_build` sets the
+        // execution phase for every command that can merge analysis and execution; cquery and
+        // aquery force `--nobuild` (blaze_cquery cquery_command.rs, aquery_command.rs).
         let Some(execution_phase) = self.execution_phase else {
-            blaze_util::unported!(
-                "BuildTool.buildTargetsWithMergedAnalysisExecution",
-                "no execution tool for the {} command",
+            panic!(
+                "IllegalStateException: no execution tool for the {} command",
                 request.command_name
             );
         };

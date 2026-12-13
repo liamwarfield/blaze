@@ -1102,7 +1102,6 @@ simple_rule(name = 'dep_1')
 
 // Java: StarlarkAspectAttrAspectsFunctionTest.aspectOnMaterializingTarget_attrAspectsFuncUsed
 #[test]
-#[ignore = "BLAZE GAP: unported StarlarkAttrModule.StarlarkMaterializer (attr.label_list(materializer = ...), blaze_packages starlark_defs/attr_module.rs:444)"]
 fn aspect_on_materializing_target_attr_aspects_func_used() {
     let mut t = new_test();
     create_dormant_deps_test(
@@ -1186,7 +1185,6 @@ cmdline_aspect = aspect(
 
 // Java: StarlarkAspectAttrAspectsFunctionTest.aspectOnDependencyResolutionTargets_attrAspectsFuncUsed
 #[test]
-#[ignore = "BLAZE GAP: unported StarlarkAttrModule.StarlarkMaterializer (attr.label_list(materializer = ...), blaze_packages starlark_defs/attr_module.rs:444)"]
 fn aspect_on_dependency_resolution_targets_attr_aspects_func_used() {
     let mut t = new_test();
     create_dormant_deps_test(

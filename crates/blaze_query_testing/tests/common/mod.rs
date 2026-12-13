@@ -22,6 +22,11 @@ use blaze_query_testing::{
     EnvironmentKind, EvaluateError, POST_ANALYSIS_DEFAULT_UNIVERSE, QueryHelper, ResultAndTargets,
     collect_target_patterns_with_default_functions,
 };
+use blaze_sky_top::testing::dummy_test_fragment::DUMMY_TEST_FRAGMENT;
+use blaze_sky_top::testing::test_aspects;
+use blaze_sky_top::testing::test_rule_class_provider::{
+    ConfiguredRuleClassProviderBuilder, MockRule, TestRuleClassProvider,
+};
 
 /// The concrete Java test class.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -217,16 +222,33 @@ impl AbstractQueryTest {
         )
     }
 
-    /// `useExtendedSetOfRules()`: Java adds the native mock rules of `TestAspects` (`BASE_RULE`,
-    /// `ASPECT_REQUIRING_RULE`, `EXTRA_ATTRIBUTE_ASPECT_REQUIRING_PROVIDER_RULE`, `HONEST_RULE`,
-    /// `SIMPLE_RULE`) to the rule class provider.
+    /// `setRuleClassProviders(mockRules...)`: the standard rules, the mock rules and
+    /// `DummyTestFragment`.
+    // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/AbstractQueryTest.java:99 AbstractQueryTest.setRuleClassProviders
+    pub fn set_rule_class_providers(
+        &self,
+        mock_rules: Vec<MockRule>,
+    ) -> ConfiguredRuleClassProviderBuilder {
+        let mut builder = ConfiguredRuleClassProviderBuilder::new();
+        TestRuleClassProvider::add_standard_rules(&mut builder);
+        for rule in mock_rules {
+            builder.add_rule_definition(rule);
+        }
+        builder.add_configuration_fragment(&DUMMY_TEST_FRAGMENT);
+        builder
+    }
+
+    /// `useExtendedSetOfRules()`: the native mock rules of `TestAspects`.
     // Java: src/test/java/com/google/devtools/build/lib/query2/testutil/AbstractQueryTest.java:1799 AbstractQueryTest.useExtendedSetOfRules
     pub fn use_extended_set_of_rules(&mut self) {
-        panic!(
-            "unported: TestAspects native mock rules (BASE_RULE, ASPECT_REQUIRING_RULE, \
-             EXTRA_ATTRIBUTE_ASPECT_REQUIRING_PROVIDER_RULE, HONEST_RULE, SIMPLE_RULE) and \
-             SkyframeQueryHelper.useRuleClassProvider"
-        );
+        let builder = self.set_rule_class_providers(vec![
+            test_aspects::BASE_RULE.clone(),
+            test_aspects::ASPECT_REQUIRING_RULE.clone(),
+            test_aspects::EXTRA_ATTRIBUTE_ASPECT_REQUIRING_PROVIDER_RULE.clone(),
+            test_aspects::HONEST_RULE.clone(),
+            test_aspects::SIMPLE_RULE.clone(),
+        ]);
+        self.helper.use_rule_class_provider(builder.build());
     }
 
     /// `useReducedSetOfRules()`: an empty workspace with only the empty repositories the mock

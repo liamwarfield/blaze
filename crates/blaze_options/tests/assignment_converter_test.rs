@@ -39,7 +39,7 @@ mod mandatory_assignment_converter_test {
 
     // Java: AssignmentConverterTest.MandatoryAssignmentConverterTest.immutability
     #[test]
-    #[ignore = "needs Java Map.Entry.setValue; Rust tuples are owned values, nothing to port"]
+    #[ignore = "not applicable (root, 2026-12-04, jvm): needs Java Map.Entry.setValue; Rust tuples are owned values, nothing to port"]
     fn immutability() {}
 
     // Java: AssignmentConverterTest.MandatoryAssignmentConverterTest.emptyString

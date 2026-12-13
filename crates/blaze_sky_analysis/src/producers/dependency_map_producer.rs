@@ -397,6 +397,12 @@ impl<'p> DependencyMapProducer<'p> {
                 *self.computed_attribute_aspects.borrow_mut() = attribute_aspects;
                 *self.computed_toolchains_aspects.borrow_mut() = toolchains_aspects;
             }
+            // Java catches only `EvalException`: an InterruptedException (here a cancelled
+            // evaluation of a propagation predicate) leaves `step`, without an event.
+            // Java: com/google/devtools/build/lib/analysis/producers/DependencyMapProducer.java:344 DependencyMapProducer.step
+            Err(e) if e.kind == blaze_starlark::error::EvalErrorKind::Cancelled => {
+                return Err(Interrupted);
+            }
             Err(e) => {
                 let location = {
                     let parameters = self.parameters.borrow();
@@ -413,7 +419,7 @@ impl<'p> DependencyMapProducer<'p> {
                 return done();
             }
         }
-        self.attribute_resolution_step(tasks, /* for_materializers= */ true);
+        self.attribute_resolution_step(tasks, /* for_materializers= */ true)?;
         next(move |tasks| self.evaluate_materializers_if_needed(tasks))
     }
 
@@ -422,7 +428,7 @@ impl<'p> DependencyMapProducer<'p> {
         self: Rc<Self>,
         tasks: &mut Tasks<'_, 'p>,
     ) -> Result<Next<'p>, Interrupted> {
-        self.attribute_resolution_step(tasks, /* for_materializers= */ false);
+        self.attribute_resolution_step(tasks, /* for_materializers= */ false)?;
         next(move |tasks| self.build_and_emit_result(tasks))
     }
 
@@ -433,7 +439,7 @@ impl<'p> DependencyMapProducer<'p> {
         self: &Rc<Self>,
         tasks: &mut Tasks<'_, 'p>,
         for_materializers: bool,
-    ) {
+    ) -> Result<(), Interrupted> {
         let empty_attribute_aspects: AspectMultimap<String> = IndexMap::new();
         let empty_toolchains_aspects: AspectMultimap<Label> = IndexMap::new();
         let mut index = 0;
@@ -445,7 +451,7 @@ impl<'p> DependencyMapProducer<'p> {
             let materialization_results: Option<Vec<Label>> = if for_materializers {
                 None
             } else {
-                self.get_materialization_result_maybe(kind)
+                self.get_materialization_result_maybe(kind)?
             };
 
             // The list of aspects is evaluated here to be done once per attribute, rather than
@@ -533,16 +539,22 @@ impl<'p> DependencyMapProducer<'p> {
                 }
             }
         }
+        Ok(())
     }
 
     /// The labels a materializing attribute's materializer chooses, or `None` when `kind` is
     /// not a materializing attribute or the materializer failed (the error is accepted).
     // Java: com/google/devtools/build/lib/analysis/producers/DependencyMapProducer.java:172 DependencyMapProducer.getMaterializationResultMaybe
-    fn get_materialization_result_maybe(&self, kind: &DependencyKind) -> Option<Vec<Label>> {
-        let attribute = kind.get_attribute()?;
+    fn get_materialization_result_maybe(
+        &self,
+        kind: &DependencyKind,
+    ) -> Result<Option<Vec<Label>>, Interrupted> {
+        let Some(attribute) = kind.get_attribute() else {
+            return Ok(None);
+        };
 
         if !attribute.is_materializing() {
-            return None;
+            return Ok(None);
         }
 
         // By this point, we know the attribute is a materializingDefault. Compute the
@@ -570,6 +582,11 @@ impl<'p> DependencyMapProducer<'p> {
                 parameters.event_handler,
             ) {
                 Ok(labels) => Ok(labels),
+                // Java catches only `EvalException`: the InterruptedException of a cancelled
+                // materializer leaves `getMaterializationResultMaybe`, without an event.
+                Err(e) if e.kind == blaze_starlark::error::EvalErrorKind::Cancelled => {
+                    return Err(Interrupted);
+                }
                 Err(e) => {
                     parameters.event_handler.handle(&Event::error_at(
                         event_location(Some(&parameters.location())),
@@ -586,10 +603,10 @@ impl<'p> DependencyMapProducer<'p> {
         match result {
             // ...then return its return value as the value of the attribute.
             // (BuildType.LABEL.cast / LABEL_LIST.cast: `resolve` returns the labels.)
-            Ok(labels) => Some(labels),
+            Ok(labels) => Ok(Some(labels)),
             Err(message) => {
                 self.accept_dependency_error(DependencyError::Materializer(message));
-                None
+                Ok(None)
             }
         }
     }
@@ -1824,6 +1841,13 @@ impl<'p> PrerequisitesProducer<'p> {
                     DependencyEvaluationException::of_inconsistent_aspect_order(e),
                 );
                 return done();
+            }
+            // Java catches only `EvalException`: an InterruptedException leaves the step,
+            // without an event.
+            Err(ComputeAspectCollectionError::Eval(e))
+                if e.kind == blaze_starlark::error::EvalErrorKind::Cancelled =>
+            {
+                return Err(Interrupted);
             }
             Err(ComputeAspectCollectionError::Eval(e)) => {
                 let location = {

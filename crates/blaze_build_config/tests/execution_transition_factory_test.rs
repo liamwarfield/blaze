@@ -2,13 +2,14 @@
 //! `src/test/java/com/google/devtools/build/lib/analysis/config/ExecutionTransitionFactoryTest.java`.
 //!
 //! PORT: the Java class extends `BuildViewTestCase`; its `targetConfig` comes from the analysis
-//! mock. Blaze has no `BuildViewTestCase` yet, so the tests that only need `BuildOptions` and the
-//! exec transition stand in for it with:
+//! mock. The tests that only need `BuildOptions` and the exec transition stand in for it with:
 //! - `targetConfig.getOptions().getFragmentClasses()`: every registered fragment options class
 //!   ([`all_known_fragment_options_classes`]);
 //! - `targetConfig.getOptions()`: the default options of those classes (so
 //!   `--experimental_exec_config` is its default, `@_builtins`' `bazel_exec_transition`);
-//! - `getSkyframeExecutor().getStarlarkExecTransition(...)`: [`load_starlark_exec_transition`];
+//! - `getSkyframeExecutor().getStarlarkExecTransition(...)`: blaze_sky_top's
+//!   `SkyframeExecutor::get_starlark_exec_transition` in a `BuildViewTestCase` (the product
+//!   path, BZL_LOAD of the `@_builtins` file);
 //! - `ExecutionTransitionFactory.createFactory().create(...).patch(...)`:
 //!   [`exec_transition_patch`] on a view restricted to [`exec_transition_required_fragments`].
 
@@ -22,9 +23,7 @@ use blaze_build_config::function_transition_util::{
     exec_transition_patch, exec_transition_required_fragments,
 };
 use blaze_build_config::options_diff::OptionInfo;
-use blaze_build_config::starlark_transition::{
-    StarlarkDefinedConfigTransition, load_starlark_exec_transition,
-};
+use blaze_build_config::starlark_transition::StarlarkDefinedConfigTransition;
 use blaze_cmdline::Label;
 use blaze_events::StoredEventHandler;
 use blaze_optdefs::fragment::core_options::CoreOptions;
@@ -55,10 +54,27 @@ fn of(classes: &[FragmentOptionsClass], args: &[&str]) -> BuildOptions {
     BuildOptions::of_args(classes, args).unwrap_or_else(|e| panic!("{}", e.get_message()))
 }
 
+/// `getSkyframeExecutor().getStarlarkExecTransition(options, reporter)`, in a fresh
+/// `BuildViewTestCase` (its SkyframeExecutor loads the exec transition's `.bzl` through BZL_LOAD,
+/// the product path). PORT: one harness per call, dropped inside the test: a harness kept in a
+/// thread local is dropped during thread-local destruction, when starlark-rust's per-thread chunk
+/// cache is already gone.
+fn starlark_exec_transition_of(
+    options: &BuildOptions,
+) -> Result<
+    Option<Arc<blaze_build_config::starlark_transition::StarlarkDefinedConfigTransition>>,
+    blaze_build_config::starlark_transition::ExecTransitionLoadError,
+> {
+    let mut t = blaze_sky_top::testing::build_view_test_case::BuildViewTestCase::new();
+    let handler = t.event_handler();
+    t.skyframe_executor()
+        .get_starlark_exec_transition(options, handler)
+}
+
 /// `getSkyframeExecutor().getStarlarkExecTransition(targetConfig.getOptions(), reporter)`.
 fn get_starlark_exec_transition() -> Arc<StarlarkDefinedConfigTransition> {
-    load_starlark_exec_transition(Some(&target_options()), &semantics())
-        .unwrap_or_else(|e| panic!("{}", e))
+    starlark_exec_transition_of(&target_options())
+        .unwrap_or_else(|e| panic!("{e:?}"))
         .expect("Starlark exec transition")
 }
 
@@ -74,6 +90,7 @@ fn patch_exec_transition(exec_platform: Option<&Label>, options: &BuildOptions) 
         &semantics(),
         &StoredEventHandler::new(),
     )
+    .expect("not interrupted")
 }
 
 /// Java `String.hashCode()`.
@@ -243,12 +260,15 @@ fn starlark_exec_flag_bad_references() {
     for (cmd_line_ref, expected_error) in cases {
         let flag = format!("--experimental_exec_config={}", cmd_line_ref);
         let options = of(&target_fragment_classes(), &[flag.as_str()]);
-        let e = match load_starlark_exec_transition(Some(&options), &semantics()) {
+        let e = match starlark_exec_transition_of(&options) {
+            Err(blaze_build_config::starlark_transition::ExecTransitionLoadError::Loading(e)) => {
+                e.to_string()
+            }
             Ok(_) => panic!("expected an error for {}", cmd_line_ref),
-            Err(e) => e,
+            Err(e) => panic!("{cmd_line_ref}: {e:?}"),
         };
         assert!(
-            e.to_string().contains(expected_error),
+            e.contains(expected_error),
             "{}: {} does not contain {}",
             cmd_line_ref,
             e,

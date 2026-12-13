@@ -99,6 +99,11 @@ fn unexpected_inconsistency(
     );
 }
 
+/// The class of the receiver's `GoogleLogger` and the method of its records.
+const CLASS: &str =
+    "com.google.devtools.build.lib.skyframe.rewinding.RewindableGraphInconsistencyReceiver";
+const METHOD: &str = "noteInconsistencyAndMaybeThrow";
+
 impl GraphInconsistencyReceiver for RewindableGraphInconsistencyReceiver {
     // Java: com/google/devtools/build/lib/skyframe/rewinding/RewindableGraphInconsistencyReceiver.java:65 RewindableGraphInconsistencyReceiver.noteInconsistencyAndMaybeThrow
     fn note_inconsistency_and_maybe_throw(
@@ -118,8 +123,14 @@ impl GraphInconsistencyReceiver for RewindableGraphInconsistencyReceiver {
                     "Unexpected reset requested for: {:?}",
                     key
                 );
-                // PORT: skipped, logging ("Reset requested for: %s").
-                self.note_self_inconsistency(inconsistency);
+                let is_first = self.note_self_inconsistency(inconsistency);
+                if is_first {
+                    blaze_util::server_logger::info(
+                        CLASS,
+                        METHOD,
+                        &format!("Reset requested for: {key:?}"),
+                    );
+                }
                 self.rewinding_initiated.store(true, Ordering::SeqCst);
             }
             Inconsistency::ParentForceRebuildOfChild => {
@@ -140,9 +151,18 @@ impl GraphInconsistencyReceiver for RewindableGraphInconsistencyReceiver {
                         other_keys
                     })
                 );
-                self.note_self_inconsistency(inconsistency);
+                let is_first = self.note_self_inconsistency(inconsistency);
                 self.add_child_count(inconsistency, other_keys.len());
-                // PORT: skipped, logging ("Parent force rebuild of children").
+                if is_first {
+                    blaze_util::server_logger::info(
+                        CLASS,
+                        METHOD,
+                        &format!(
+                            "Parent force rebuild of children: parent = {key:?}, children = {}",
+                            list_children(other_keys)
+                        ),
+                    );
+                }
                 self.rewinding_initiated.store(true, Ordering::SeqCst);
             }
             Inconsistency::BuildingParentFoundUndoneChild => {
@@ -171,9 +191,19 @@ impl GraphInconsistencyReceiver for RewindableGraphInconsistencyReceiver {
                         }
                     )
                 );
-                self.note_self_inconsistency(inconsistency);
+                let is_first = self.note_self_inconsistency(inconsistency);
                 self.add_child_count(inconsistency, other_keys.len());
-                // PORT: skipped, logging ("Building parent found undone children").
+                if is_first {
+                    blaze_util::server_logger::info(
+                        CLASS,
+                        METHOD,
+                        &format!(
+                            "Building parent found undone children: parent = {key:?}, \
+                             children = {}",
+                            list_children(other_keys)
+                        ),
+                    );
+                }
             }
             // ALREADY_DECLARED_CHILD_MISSING: only expected because of Skymeld (not ported).
             _ => unexpected_inconsistency(key, other_keys, inconsistency),

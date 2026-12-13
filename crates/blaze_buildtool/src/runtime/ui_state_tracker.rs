@@ -864,21 +864,20 @@ impl UiStateTracker {
     /// `logAndGetInflightActions()`: the number of actions in flight and the (at most 20) most
     /// frequent mnemonics with their counts.
     ///
-    /// PORT: skipped, logging: the log line. The result is the `InflightActionInfo` proto's
-    /// fields.
+    /// The result is the `InflightActionInfo` proto's fields.
     // Java: com/google/devtools/build/lib/runtime/UiStateTracker.java:653 UiStateTracker.logAndGetInflightActions
     pub fn log_and_get_inflight_actions(&self) -> (i32, Vec<(String, i32)>) {
         let st = self.state.lock();
-        let mut histogram: IndexMap<String, i32> = IndexMap::new();
-        for action_state in st.active_actions.values() {
-            *histogram
-                .entry(action_state.action.get_mnemonic())
-                .or_insert(0) += 1;
-        }
-        let total: i32 = histogram.values().sum();
-        let mut entries: Vec<(String, i32)> = histogram.into_iter().collect();
-        entries.sort_by(|a, b| b.1.cmp(&a.1));
-        entries.truncate(20);
+        let (total, entries, message) = inflight_mnemonics(
+            st.active_actions
+                .values()
+                .map(|action_state| action_state.action.get_mnemonic()),
+        );
+        blaze_util::server_logger::info(
+            "com.google.devtools.build.lib.runtime.UiStateTracker",
+            "logAndGetInflightActions",
+            &message,
+        );
         (total, entries)
     }
 
@@ -2012,4 +2011,70 @@ fn pluralize(noun: &str, count: i32) -> String {
 /// Java `String.length()`.
 fn char_len(s: &str) -> i32 {
     s.chars().count() as i32
+}
+
+/// The mnemonic histogram of `logAndGetInflightActions`: the total, the (at most 20) most
+/// frequent mnemonics with their counts, and the log message.
+///
+/// Java counts in a `HashMultiset<String>`, which at the pin iterates as a `java.util.HashMap`
+/// of default capacity (checked on the oracle's server jar,
+/// `~/.cache/blaze/work/exec-6/o1/java/Mset.java`); `Comparators.greatest(20, comparingInt(count))`
+/// then orders by count, keeping equal counts in that order.
+///
+/// PORT: Java adds the mnemonics in the order of its `ConcurrentHashMap<Artifact, ActionState>`
+/// of the actions in flight (`UiStateTracker.java:394`, filled by `computeIfAbsent` at `:537`,
+/// read at `:653`); here they come in the order the actions started. The order of adding shows
+/// only between two mnemonics with equal counts in the same bin of the multiset's table, and
+/// Java's own order is not a fixed target: `actionStarted` is `@AllowConcurrentEvents`
+/// (`UiEventHandler.java:820`), so the order inside one bin of the `ConcurrentHashMap` is thread
+/// timing, and an aspect-owned output's `Artifact.hashCode` (`Artifact.java:238`, owner `:287`)
+/// holds an identity hash (ruling of 2026-12-03 on Starlark aspect keys). The line is written
+/// only on a crash (`UiEventHandler.java:882`). Root's ruling of 2026-12-12: the start order
+/// stays; the bin order for non-aspect owners would need the `ConcurrentHashMap` model and the
+/// `ConfiguredTargetKey` hash moved to a shared crate (listed under "text, for the end").
+// Java: com/google/devtools/build/lib/runtime/UiStateTracker.java:653 UiStateTracker.logAndGetInflightActions
+pub fn inflight_mnemonics(
+    mnemonics: impl Iterator<Item = String>,
+) -> (i32, Vec<(String, i32)>, String) {
+    use blaze_util::java_hash_map::{JavaHashTable, JavaStringKey};
+    // `HashMultiset.add`: the table maps a mnemonic to its index in `counts`.
+    let mut histogram: JavaHashTable<JavaStringKey, usize> = JavaHashTable::new();
+    let mut counts: Vec<i32> = Vec::new();
+    let mut total: i32 = 0;
+    for mnemonic in mnemonics {
+        let key = JavaStringKey(mnemonic);
+        let index = match histogram.get(&key) {
+            Some(&index) => index,
+            None => {
+                histogram.put(key, counts.len());
+                counts.push(0);
+                counts.len() - 1
+            }
+        };
+        counts[index] += 1;
+        total += 1;
+    }
+    let mut entries: Vec<(String, i32)> = histogram
+        .iter()
+        .map(|(mnemonic, &index)| (mnemonic.0.clone(), counts[index]))
+        .collect();
+    // `Comparators.greatest(20, ...)`: a stable sort by descending count.
+    entries.sort_by(|a, b| b.1.cmp(&a.1));
+    entries.truncate(20);
+    // `List<Multiset.Entry<String>>.toString()`: `Multisets.AbstractEntry.toString` is the
+    // element, then ` x <count>` when the count is not 1.
+    let top20 = entries
+        .iter()
+        .map(|(mnemonic, count)| {
+            if *count == 1 {
+                mnemonic.clone()
+            } else {
+                format!("{mnemonic} x {count}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let message =
+        format!("Total number of actions in flight: {total}. Most frequent mnemonics: [{top20}]");
+    (total, entries, message)
 }

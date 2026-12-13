@@ -75,6 +75,209 @@ fn valid_package_without_errors(setup: &TestSetup, pkg: &str) -> Arc<Package> {
     pkg
 }
 
+/// A test `PackageValidator` (Java: a mock's `doAnswer` or an anonymous subclass): for package
+/// `name`, reports a warning event and throws `InvalidPackageException(pkgId, message)`.
+struct FailingValidator {
+    name: &'static str,
+    message: &'static str,
+}
+
+impl blaze_packages::package::PackageValidator for FailingValidator {
+    fn validate(
+        &self,
+        pkg: &blaze_packages::package::Package,
+        event_handler: &dyn blaze_events::ExtendedEventHandler,
+    ) -> Result<(), blaze_packages::package::InvalidPackageException> {
+        if pkg.get_name() == self.name {
+            event_handler.handle(&blaze_events::Event::warn("warning event"));
+            return Err(NoSuchPackageException::invalid_package(
+                pkg.get_package_identifier().clone(),
+                self.message,
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Java `validPackageoidWithoutErrors(pkg)` on a kept `evaluator` (the test's one executor).
+fn valid_package_without_errors_on(
+    evaluator: &blaze_skyframe::Evaluator,
+    pkg: &str,
+) -> Arc<Package> {
+    let result = evaluate(
+        evaluator,
+        vec![SkyKey::new(key(pkg))],
+        false,
+        Arc::new(StoredEventHandler::new()),
+    );
+    assert!(!result.has_error(), "{result:?}");
+    let package = result.get(&key(pkg)).unwrap().get_package().clone();
+    assert!(!package.contains_errors());
+    package
+}
+
+fn multiple_glob_change_test(build_file: &str) {
+    let s = setup();
+    file(&s, "foo/BUILD", build_file);
+    let evaluator = s.evaluator();
+    let pkg = valid_package_without_errors_on(&evaluator, "foo");
+    file(&s, "foo/irrelevant", "");
+    crate::tests::package_loading_test_case::invalidate_files_under_path_for_testing(
+        &evaluator,
+        &["foo/irrelevant"],
+        &Root::from_path(s.workspace().clone()),
+    );
+    assert!(Arc::ptr_eq(
+        &valid_package_without_errors_on(&evaluator, "foo"),
+        &pkg
+    ));
+}
+
+// Java: PackageFunctionTest.testOneNewElementInMultipleGlob
+#[test]
+fn test_one_new_element_in_multiple_glob() {
+    multiple_glob_change_test(
+        "filegroup(\n    name = \"foo\",\n    srcs = glob(\n        [\"*.sh\"],\n        allow_empty = True,\n    ),\n)\n\nfilegroup(\n    name = \"bar\",\n    srcs = glob(\n        [\n            \"*.sh\",\n            \"*.txt\",\n        ],\n        allow_empty = True,\n    ),\n)\n",
+    );
+}
+
+// Java: PackageFunctionTest.testNoNewElementInMultipleGlob
+#[test]
+fn test_no_new_element_in_multiple_glob() {
+    multiple_glob_change_test(
+        "filegroup(\n    name = \"foo\",\n    srcs = glob(\n        [\n            \"*.sh\",\n            \"*.txt\",\n        ],\n        allow_empty = True,\n    ),\n)\n\nfilegroup(\n    name = \"bar\",\n    srcs = glob(\n        [\n            \"*.sh\",\n            \"*.txt\",\n        ],\n        allow_empty = True,\n    ),\n)\n",
+    );
+}
+
+/// A test `PackageValidator` counting the validations of package `name` (Java: the mock's
+/// `doAnswer` incrementing `validationCount`).
+struct CountingValidator {
+    name: &'static str,
+    validation_count: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl blaze_packages::package::PackageValidator for CountingValidator {
+    fn validate(
+        &self,
+        pkg: &blaze_packages::package::Package,
+        _event_handler: &dyn blaze_events::ExtendedEventHandler,
+    ) -> Result<(), blaze_packages::package::InvalidPackageException> {
+        if pkg.get_name() == self.name {
+            self.validation_count
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        Ok(())
+    }
+}
+
+// Java: PackageFunctionTest.testSkyframeExecutorClearedPackagesResultsInReload
+#[test]
+fn test_skyframe_executor_cleared_packages_results_in_reload() {
+    let mut s = setup();
+    file(&s, "pkg/BUILD", "filegroup(name='foo', srcs=['foo.sh'])");
+    file(&s, "pkg/foo.sh", "");
+
+    // Use number of times the package was validated as a proxy for number of times it was loaded.
+    let validation_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    s.config.package_factory =
+        Arc::new(blaze_packages::build::package_factory::PackageFactory::new(
+            s.config.rule_class_provider.clone(),
+            blaze_packages::package::PackageSettings::default(),
+            Arc::new(CountingValidator {
+                name: "pkg",
+                validation_count: validation_count.clone(),
+            }),
+        ));
+    let evaluator = s.evaluator();
+    let eval = || {
+        evaluate(
+            &evaluator,
+            vec![SkyKey::new(key("pkg"))],
+            false,
+            Arc::new(StoredEventHandler::new()),
+        )
+    };
+
+    let result1 = eval();
+    assert!(!result1.has_error(), "{result1:?}");
+
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1679 SkyframeExecutor.clearLoadedPackages
+    evaluator.delete(|k, _| k.function_name() == crate::sky_functions::PACKAGE);
+
+    let result2 = eval();
+    assert!(!result2.has_error(), "{result2:?}");
+
+    assert_eq!(
+        validation_count.load(std::sync::atomic::Ordering::SeqCst),
+        2
+    );
+}
+
+// Java: PackageFunctionTest.veryBrokenPackagePostsDoneToProgressReceiver
+#[test]
+fn very_broken_package_posts_done_to_progress_receiver() {
+    let s = setup();
+    // Note: syntax error (recovered), non-existent .bzl file.
+    file(&s, "pkg/BUILD", "load('//does_not:exist.bzl', 'broken'");
+
+    let (result, events) = eval(&s, "pkg");
+    // assertThatEvaluationResult(result).hasErrorEntryForKeyThat(key): only returns a subject for
+    // `result.getError(key)` and checks nothing (EvaluationResultSubject.java:53-57); nothing is
+    // chained on it here, so no assertion.
+    let _ = result.get_error(&SkyKey::new(key("pkg")));
+    assert!(
+        messages(&events)
+            .iter()
+            .any(|m| m.contains("syntax error at 'newline': expected ,")),
+        "{:?}",
+        messages(&events)
+    );
+    // getSkyframeExecutor().getPackageProgressReceiver().progressState()
+    assert_eq!(
+        s.config.package_progress.progress_state(),
+        ("1 packages loaded".to_owned(), String::new())
+    );
+}
+
+// Java: PackageFunctionTest.testInvalidPackage
+#[test]
+fn test_invalid_package() {
+    let mut s = setup();
+    file(&s, "pkg/BUILD", "filegroup(name='foo', srcs=['foo.sh'])");
+    file(&s, "pkg/foo.sh", "");
+    // Java mocks PackageValidator.validate (the test case's delegating validator).
+    s.config.package_factory =
+        Arc::new(blaze_packages::build::package_factory::PackageFactory::new(
+            s.config.rule_class_provider.clone(),
+            blaze_packages::package::PackageSettings::default(),
+            Arc::new(FailingValidator {
+                name: "pkg",
+                message: "no good",
+            }),
+        ));
+
+    let (result, events) = eval(&s, "pkg");
+    let ex = result
+        .get_error(&SkyKey::new(key("pkg")))
+        .expect("an error")
+        .exception_as::<NoSuchPackageException>()
+        .expect("a NoSuchPackageException")
+        .clone();
+    assert_eq!(ex.kind(), NoSuchPackageKind::InvalidPackage);
+    assert!(
+        ex.get_message().contains("no such package 'pkg': no good"),
+        "{}",
+        ex.get_message()
+    );
+    assert!(
+        messages(&events)
+            .iter()
+            .any(|m| m.contains("warning event")),
+        "{:?}",
+        messages(&events)
+    );
+}
+
 // Java: PackageFunctionTest.evaluatePackageoidToException
 fn evaluate_package_to_exception(setup: &TestSetup, pkg: &str) -> NoSuchPackageException {
     let (result, _) = eval(setup, pkg);
@@ -902,7 +1105,6 @@ fn test_glob_disallow_empty_starlark_option_was_empty_and_becomes_non_empty() {
 
 // Java: PackageFunctionTest.testPackageRecordsLoadedModules
 #[test]
-#[ignore = "Package.Declarations stores the precomputed transitive loads only (PORT note at Declarations::visit_load_graph); Java's default stores the direct loads and a custom visitor sees a twice-loaded module twice"]
 fn test_package_records_loaded_modules() {
     let t = PackageLoadingTestCase::new();
     t.scratch_file("p/BUILD", &["load('a.bzl', 'a'); load(':b.bzl', 'b')"]);
@@ -1794,6 +1996,335 @@ fn non_skyframe_strategy_requests_no_globs_node() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// The tests on Java's CustomInMemoryFs.
+// ---------------------------------------------------------------------------------------------
+
+/// Java `PackageFunctionTest.CustomInMemoryFs`: the stubs a test sets, by absolute path, read by
+/// the hooks of a [`blaze_vfs::testing::FaultInjectingFileSystem`] over the real file system.
+#[derive(Default)]
+struct CustomFs {
+    /// `stubbedStats`: `Ok(None)` is a stubbed null status, `Err` a stubbed `IOException`.
+    stubbed_stats: parking_lot::Mutex<
+        std::collections::HashMap<String, Result<Option<blaze_vfs::FileStatus>, String>>,
+    >,
+    /// `makeUnreadableAfterReaddir`.
+    make_unreadable_after_readdir: parking_lot::Mutex<std::collections::HashSet<String>>,
+    /// `pathsToErrorOnGetInputStream`.
+    paths_to_error_on_get_input_stream:
+        parking_lot::Mutex<std::collections::HashMap<String, String>>,
+}
+
+impl CustomFs {
+    // Java: PackageFunctionTest.CustomInMemoryFs.stubStat
+    fn stub_stat(&self, path: &str, stubbed_result: Option<blaze_vfs::FileStatus>) {
+        self.stubbed_stats
+            .lock()
+            .insert(path.to_owned(), Ok(stubbed_result));
+    }
+
+    // Java: PackageFunctionTest.CustomInMemoryFs.stubStatError
+    fn stub_stat_error(&self, path: &str, message: &str) {
+        self.stubbed_stats
+            .lock()
+            .insert(path.to_owned(), Err(message.to_owned()));
+    }
+
+    // Java: PackageFunctionTest.CustomInMemoryFs.scheduleMakeUnreadableAfterReaddir
+    fn schedule_make_unreadable_after_readdir(&self, path: &str) {
+        self.make_unreadable_after_readdir
+            .lock()
+            .insert(path.to_owned());
+    }
+
+    // Java: PackageFunctionTest.CustomInMemoryFs.throwExceptionOnGetInputStream
+    fn throw_exception_on_get_input_stream(&self, path: &str, message: &str) {
+        self.paths_to_error_on_get_input_stream
+            .lock()
+            .insert(path.to_owned(), message.to_owned());
+    }
+}
+
+/// [`setup`] on a [`CustomFs`] (Java `createFileSystem()` returns `new CustomInMemoryFs(...)`).
+fn setup_with_custom_fs() -> (TestSetup, Arc<CustomFs>) {
+    let fs = Arc::new(CustomFs::default());
+    let (stat_fs, readdir_fs, input_fs) = (fs.clone(), fs.clone(), fs.clone());
+    let scratch = crate::test_util::Scratch::with_file_system(move |delegate| {
+        let readdir_delegate = delegate.clone();
+        blaze_vfs::testing::FaultInjectingFileSystem::new(
+            delegate,
+            blaze_vfs::testing::Hooks {
+                // Java: PackageFunctionTest.CustomInMemoryFs.statIfFound
+                stat: Some(Box::new(move |path, _follow| {
+                    stat_fs
+                        .stubbed_stats
+                        .lock()
+                        .get(path)
+                        .map(|stubbed| match stubbed {
+                            Ok(Some(status)) => Ok(status.clone()),
+                            Ok(None) => Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
+                            Err(message) => Err(std::io::Error::other(message.clone())),
+                        })
+                })),
+                // Java: PackageFunctionTest.CustomInMemoryFs.readdir
+                readdir: Some(Box::new(move |path, follow| {
+                    if !readdir_fs
+                        .make_unreadable_after_readdir
+                        .lock()
+                        .contains(path)
+                    {
+                        return None;
+                    }
+                    let fragment = PathFragment::create(path);
+                    let result = readdir_delegate.readdir(&fragment, follow);
+                    readdir_delegate
+                        .set_readable(&fragment, false)
+                        .expect("setReadable");
+                    Some(result)
+                })),
+                // Java: PackageFunctionTest.CustomInMemoryFs.getInputStream
+                get_input_stream: Some(Box::new(move |path| {
+                    input_fs
+                        .paths_to_error_on_get_input_stream
+                        .lock()
+                        .get(path)
+                        .map(|message| Err(std::io::Error::other(message.clone())))
+                })),
+                ..Default::default()
+            },
+        )
+    });
+    (
+        TestSetup::with_bazel_rules_on(FakeRepos::default(), scratch),
+        fs,
+    )
+}
+
+/// The absolute path of `rel` in the workspace (Java `scratch.file(...)`'s `Path`).
+fn ws_path(setup: &TestSetup, rel: &str) -> String {
+    format!("{}/{}", setup.workspace().get_path_string(), rel)
+}
+
+// Java: PackageFunctionTest.testIOErrorLookingForSubpackageForLabelIsHandled
+#[test]
+fn test_io_error_looking_for_subpackage_for_label_is_handled() {
+    let (s, fs) = setup_with_custom_fs();
+    file(
+        &s,
+        "foo/BUILD",
+        "filegroup(name = 'foo', srcs = ['bar/baz.sh'])",
+    );
+    file(&s, "foo/bar/BUILD", "");
+    fs.stub_stat_error(&ws_path(&s, "foo/bar/BUILD"), "nope");
+
+    let (result, events) = eval(&s, "foo");
+    assert!(
+        result.get_error(&SkyKey::new(key("foo"))).is_some(),
+        "{result:?}"
+    );
+    assert!(
+        messages(&events).iter().any(|m| m.contains("nope")),
+        "{:#?}",
+        messages(&events)
+    );
+}
+
+// Java: PackageFunctionTest.testPackageLoadingErrorOnIOExceptionReadingBuildFile
+#[test]
+fn test_package_loading_error_on_io_exception_reading_build_file() {
+    let (s, fs) = setup_with_custom_fs();
+    file(&s, "foo/BUILD", "");
+    fs.throw_exception_on_get_input_stream(&ws_path(&s, "foo/BUILD"), "nope");
+
+    let ex = evaluate_package_to_exception(&s, "foo");
+    assert!(ex.get_message().contains("nope"), "{}", ex.get_message());
+    // hasCauseThat().isInstanceOf(IOException.class): the ported exception keeps the cause's
+    // message.
+    assert!(
+        ex.get_cause().is_some_and(|c| c.contains("nope")),
+        "{:?}",
+        ex.get_cause()
+    );
+    assert_package_loading_code(&ex, PackageLoadingCode::BuildFileMissing);
+    // ExitCode.BUILD_FAILURE follows from the code (blaze_packages' DetailedExitCode keeps the
+    // code only).
+}
+
+// Java: PackageFunctionTest.testPackageLoadingErrorOnIOExceptionReadingBzlFile
+#[test]
+fn test_package_loading_error_on_io_exception_reading_bzl_file() {
+    let (s, fs) = setup_with_custom_fs();
+    file(&s, "foo/BUILD", "load('//foo:bzl.bzl', 'x')");
+    file(&s, "foo/bzl.bzl", "");
+    fs.throw_exception_on_get_input_stream(&ws_path(&s, "foo/bzl.bzl"), "nope");
+
+    let ex = evaluate_package_to_exception(&s, "foo");
+    assert!(ex.get_message().contains("nope"), "{}", ex.get_message());
+    assert!(
+        ex.get_cause().is_some_and(|c| c.contains("nope")),
+        "{:?}",
+        ex.get_cause()
+    );
+    assert_package_loading_code(&ex, PackageLoadingCode::ImportStarlarkFileError);
+    // ExitCode.BUILD_FAILURE follows from the code (blaze_packages' DetailedExitCode keeps the
+    // code only).
+}
+
+/// Java `evaluatePackageoidToException(pkg, keepGoing)` on an evaluator the test prepared (its
+/// injections are applied at the start of the evaluation).
+fn evaluate_package_to_exception_on(
+    evaluator: &blaze_skyframe::Evaluator,
+    pkg: &str,
+    keep_going: bool,
+) -> NoSuchPackageException {
+    let result = evaluate(
+        evaluator,
+        vec![SkyKey::new(key(pkg))],
+        keep_going,
+        Arc::new(StoredEventHandler::new()),
+    );
+    result
+        .get_error(&SkyKey::new(key(pkg)))
+        .expect("an error")
+        .exception_as::<NoSuchPackageException>()
+        .expect("a NoSuchPackageException")
+        .clone()
+}
+
+// Java: PackageFunctionTest.testPropagatesFilesystemInconsistencies
+#[test]
+fn test_propagates_filesystem_inconsistencies() {
+    let (s, fs) = setup_with_custom_fs();
+    let pkg_root = Root::from_path(s.workspace().clone());
+    file(&s, "foo/BUILD", "");
+    let evaluator = s.evaluator();
+
+    // Our custom filesystem says that fooDir is neither a file nor directory nor symlink
+    let inconsistent_file_status = blaze_vfs::FileStatus::new(0, 0, 0, 0, 0);
+    fs.stub_stat(&ws_path(&s, "foo/BUILD"), Some(inconsistent_file_status));
+    let pkg_rooted_path = RootedPath::to_rooted_path(pkg_root, &PathFragment::create("foo"));
+    let foo_dir_value =
+        crate::actions::file_state_value::FileStateValue::create_with_syscall_cache(
+            &pkg_rooted_path,
+            &blaze_vfs::syscall_cache::NoCache,
+            None,
+        )
+        .expect("the state of foo");
+    evaluator.inject(
+        crate::file_state::FileStateKey::key(pkg_rooted_path),
+        foo_dir_value,
+    );
+
+    let ex = evaluate_package_to_exception_on(&evaluator, "foo", false);
+    let msg = ex.get_message();
+    assert!(msg.contains("Inconsistent filesystem operations"), "{msg}");
+    assert!(
+        msg.contains(&format!(
+            "according to stat, existing path {} is neither a file nor directory nor symlink.",
+            ws_path(&s, "foo/BUILD")
+        )),
+        "{msg}"
+    );
+    // ExitCode.LOCAL_ENVIRONMENTAL_ERROR follows from the code.
+    assert_package_loading_code(
+        &ex,
+        PackageLoadingCode::PersistentInconsistentFilesystemError,
+    );
+}
+
+// Java: PackageFunctionTest.testPropagatesFilesystemInconsistencies_globbing
+#[test]
+fn test_propagates_filesystem_inconsistencies_globbing() {
+    let (s, fs) = setup_with_custom_fs();
+    let pkg_root = Root::from_path(s.workspace().clone());
+    file(
+        &s,
+        "foo/BUILD",
+        "filegroup(\n    name = \"foo\",\n    srcs = glob([\"bar/**/baz.sh\"]),\n)\n\n\
+         x = 1 // 0\n", // causes 'foo' to be marked in error
+    );
+    file(&s, "foo/bar/baz/baz.sh", "");
+    let evaluator = s.evaluator();
+
+    // Our custom filesystem says "foo/bar/baz" does not exist but it also says that "foo/bar"
+    // has a child directory "baz".
+    fs.stub_stat(&ws_path(&s, "foo/bar/baz"), None);
+    let bar_dir_rooted_path =
+        RootedPath::to_rooted_path(pkg_root, &PathFragment::create("foo/bar"));
+    evaluator.inject(
+        crate::directory_listing::DirectoryListingStateKey::key(bar_dir_rooted_path),
+        crate::directory_listing::DirectoryListingStateValue::create(vec![blaze_vfs::Dirent::new(
+            "baz",
+            blaze_vfs::dirent::DirentType::Directory,
+        )]),
+    );
+
+    let ex = evaluate_package_to_exception_on(&evaluator, "foo", false);
+    let msg = ex.get_message();
+    assert!(msg.contains("Inconsistent filesystem operations"), "{msg}");
+    assert!(
+        msg.contains(&format!(
+            "{} is no longer an existing directory",
+            ws_path(&s, "foo/bar/baz")
+        )),
+        "{msg}"
+    );
+    // ExitCode.LOCAL_ENVIRONMENTAL_ERROR follows from the code.
+    assert_package_loading_code(
+        &ex,
+        PackageLoadingCode::PersistentInconsistentFilesystemError,
+    );
+}
+
+// Java: PackageFunctionTest.testDiscrepancyBetweenGlobbingErrors
+#[test]
+fn test_discrepancy_between_globbing_errors() {
+    let (s, fs) = setup_with_custom_fs();
+    file(
+        &s,
+        "foo/BUILD",
+        "filegroup(name = 'foo', srcs = glob(['bar/*.sh']))",
+    );
+    file(&s, "foo/bar/baz.sh", "");
+    let bar_dir = ws_path(&s, "foo/bar");
+    fs.schedule_make_unreadable_after_readdir(&bar_dir);
+    let evaluator = s.evaluator();
+
+    let ex = evaluate_package_to_exception_on(
+        &evaluator, "foo",
+        // Use --keep_going, not --nokeep_going, semantics so as to exercise the situation we
+        // want to exercise.
+        //
+        // In --nokeep_going semantics, the GlobValue node's error would halt normal evaluation
+        // and trigger error bubbling. Then, during error bubbling we would freshly compute the
+        // PackageValue node again, meaning we would do non-Skyframe globbing except this time
+        // non-Skyframe globbing would encounter the io error, meaning there actually wouldn't
+        // be a discrepancy.
+        /* keep_going= */
+        true,
+    );
+    // The test leaves the directory unreadable; make it readable again for the scratch cleanup.
+    let _ = std::fs::set_permissions(
+        &bar_dir,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    );
+    let msg = ex.get_message();
+    assert!(msg.contains("Inconsistent filesystem operations"), "{msg}");
+    // The real file system's message carries the JNI prefix of Java's UnixFileSystem (the Java
+    // test's InMemoryFileSystem has none).
+    assert!(
+        msg.contains(&format!(
+            "Encountered error '[unix_jni.cc:562] {bar_dir} (Permission denied)'"
+        )),
+        "{msg}"
+    );
+    // ExitCode.LOCAL_ENVIRONMENTAL_ERROR follows from the code.
+    assert_package_loading_code(
+        &ex,
+        PackageLoadingCode::TransientInconsistentFilesystemError,
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
 // Not ported yet.
 // ---------------------------------------------------------------------------------------------
 
@@ -1808,16 +2339,5 @@ macro_rules! ignored {
 }
 
 ignored! {
-    test_invalid_package: "needs a PackageValidator seam: Java mocks PackageValidator.validate to throw InvalidPackageException; LoadingFunctionsConfig has no test hook for the validator",
     test_package_overhead_passed_to_validation_logic: "PackageOverheadEstimator is not ported (Java mocks it and captures the overhead passed to PackageValidator)",
-    test_skyframe_executor_cleared_packages_results_in_reload: "needs a PackageValidator seam (Java counts PackageValidator.validate calls as a proxy for loads) and SkyframeExecutor.clearLoadedPackages on a kept evaluator; the harness evaluates from scratch each time",
-    test_propagates_filesystem_inconsistencies: "needs a file system that reports inconsistent stats (Java CustomInMemoryFs.stubStat); the harness runs on the real file system",
-    test_propagates_filesystem_inconsistencies_globbing: "needs a file system whose stat of a directory disagrees with its parent's listing (Java CustomInMemoryFs.stubStat(bazDir, null)); the harness runs on the real file system",
-    test_discrepancy_between_globbing_errors: "needs a file system that turns a directory unreadable after readdir (Java CustomInMemoryFs.scheduleMakeUnreadableAfterReaddir); the harness runs on the real file system",
-    test_one_new_element_in_multiple_glob: "asserts the package is the same instance after an irrelevant file change (Skyframe change pruning on a kept evaluator); the harness evaluates from scratch each time",
-    test_no_new_element_in_multiple_glob: "asserts the package is the same instance after an irrelevant file change (Skyframe change pruning on a kept evaluator); the harness evaluates from scratch each time",
-    test_io_error_looking_for_subpackage_for_label_is_handled: "needs a file system whose stat fails with an IOException (Java CustomInMemoryFs.stubStatError); the harness runs on the real file system",
-    test_package_loading_error_on_io_exception_reading_build_file: "needs a file system whose read fails with an IOException (Java CustomInMemoryFs.throwExceptionOnGetInputStream); the harness runs on the real file system",
-    test_package_loading_error_on_io_exception_reading_bzl_file: "needs a file system whose read fails with an IOException (Java CustomInMemoryFs.throwExceptionOnGetInputStream); the harness runs on the real file system",
-    very_broken_package_posts_done_to_progress_receiver: "asserts on SkyframeExecutor.getPackageProgressReceiver().progressState(), which the harness does not expose",
 }

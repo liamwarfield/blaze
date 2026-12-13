@@ -20,6 +20,7 @@ use blaze_exec::actions::spawn_strategy::{
     SandboxedSpawnStrategy, SpawnStrategy, StopConcurrentSpawns,
 };
 use blaze_exec::actions::{ExecException, Spawn, SpawnResult, UserExecException};
+use blaze_exec::dynamic::branch::DynamicExecutorService;
 use blaze_exec::dynamic::dynamic_execution_module::{
     ModuleIgnoreFailureCheck, register_spawn_strategies,
 };
@@ -249,12 +250,29 @@ impl Fixture {
             .unwrap_or_default()
     }
 
-    // Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:301 DynamicSpawnStrategyTest.createSpawnStrategyWithExecutor
+    // Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:251 DynamicSpawnStrategyTest.createSpawnStrategy
     fn create_spawn_strategy(
         &self,
         local: &Arc<MockSpawnStrategy>,
         remote: &Arc<MockSpawnStrategy>,
         sandboxed: Option<&Arc<MockSpawnStrategy>>,
+    ) -> StrategyAndContext {
+        // Executors.newCachedThreadPool()
+        self.create_spawn_strategy_with_executor(
+            local,
+            remote,
+            sandboxed,
+            DynamicExecutorService::ThreadPerTask,
+        )
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:301 DynamicSpawnStrategyTest.createSpawnStrategyWithExecutor
+    fn create_spawn_strategy_with_executor(
+        &self,
+        local: &Arc<MockSpawnStrategy>,
+        remote: &Arc<MockSpawnStrategy>,
+        sandboxed: Option<&Arc<MockSpawnStrategy>>,
+        executor_service: DynamicExecutorService,
     ) -> StrategyAndContext {
         let mut dynamic_local_strategies = vec![(String::new(), vec!["mock-local".to_string()])];
         let mut dynamic_remote_strategies = vec![(String::new(), vec!["mock-remote".to_string()])];
@@ -283,6 +301,7 @@ impl Fixture {
         // new DynamicExecutionModule(executorService) without beforeCommand: no local options,
         // no ignored signals.
         register_spawn_strategies(
+            executor_service,
             &mut builder,
             &Arc::new(options),
             None,
@@ -647,9 +666,24 @@ fn stop_concurrent_spawns_wait_for_completion() {
 
 // Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:748 DynamicSpawnStrategyTest.noDeadlockWithSingleThreadedExecutor
 #[test]
-#[ignore = "declared PORT (dynamic_spawn_strategy.rs): no executor service; each branch has its \
-            own thread, so a single-threaded executor (local first, then remote) cannot be set"]
-fn no_deadlock_with_single_threaded_executor() {}
+fn no_deadlock_with_single_threaded_executor() {
+    let f = set_up();
+    let local = f.strategy("MockLocalSpawnStrategy", nothing(), nothing());
+    let remote = f.strategy("MockRemoteSpawnStrategy", nothing(), nothing());
+    let sc = f.create_spawn_strategy_with_executor(
+        &local,
+        &remote,
+        None,
+        DynamicExecutorService::new_single_thread(),
+    );
+    let spawn = new_dynamic_spawn();
+    sc.exec(&*spawn).unwrap();
+    assert!(local.executed(&*spawn));
+    assert!(local.succeeded());
+    // The local branch runs first and wins; the remote one is cancelled before it starts, or
+    // (Java's comment on invokeAny) starts and loses: isAnyOf(spawn, null).
+    assert!(remote.executed(&*spawn) || remote.executed_nothing());
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/dynamic/DynamicSpawnStrategyTest.java:776 DynamicSpawnStrategyTest.interruptDuringExecutionDoesActuallyInterruptTheExecution
 #[test]

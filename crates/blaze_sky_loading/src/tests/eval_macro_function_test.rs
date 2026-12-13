@@ -204,8 +204,82 @@ fn valid_nested_macro() {
 
 // Java: EvalMacroFunctionTest.innerAndSiblingMacros_notExpandedUnlessRequested
 #[test]
-#[ignore = "needs SkyframeExecutor.getDoneSkyValueForIntrospection (looking up done nodes of a kept graph); the harness evaluates from scratch and does not expose the graph"]
-fn inner_and_sibling_macros_not_expanded_unless_requested() {}
+fn inner_and_sibling_macros_not_expanded_unless_requested() {
+    let t = PackageLoadingTestCase::new();
+    t.scratch_file(
+        "pkg/inner_macro.bzl",
+        &[
+            "def _impl(name, visibility):",
+            "    fail(\"This will fail if the inner macro is expanded\")",
+            "inner_macro = macro(implementation = _impl)",
+        ],
+    );
+    t.scratch_file(
+        "pkg/sibling_macro.bzl",
+        &[
+            "def _impl(name, visibility):",
+            "    fail(\"This will fail if the sibling macro is expanded\")",
+            "sibling_macro = macro(implementation = _impl)",
+        ],
+    );
+    t.scratch_file(
+        "pkg/outer_macro.bzl",
+        &[
+            "load(\":inner_macro.bzl\", \"inner_macro\")",
+            "",
+            "def _impl(name, visibility):",
+            "    inner_macro(name = name + \"_inner\", visibility = visibility)",
+            "outer_macro = macro(implementation = _impl)",
+        ],
+    );
+    t.scratch_file(
+        "pkg/BUILD",
+        &[
+            "load(\":sibling_macro.bzl\", \"sibling_macro\")",
+            "load(\":outer_macro.bzl\", \"outer_macro\")",
+            "sibling_macro(name = \"bar\")",
+            "outer_macro(name = \"foo\")",
+        ],
+    );
+    // getPackagePieceWithoutErrors("pkg", "foo") on the test's one executor.
+    let evaluator = t.setup.evaluator();
+    let foo_key = SkyKey::new(EvalMacroKey(get_macro_key("pkg", &["foo"])));
+    let result = evaluate(
+        &evaluator,
+        vec![foo_key.clone()],
+        false,
+        Arc::new(StoredEventHandler::new()),
+    );
+    assert!(!result.has_error(), "{result:?}");
+
+    let sibling_piece_exception =
+        crate::tests::package_loading_test_case::get_done_sky_value_for_introspection(
+            &evaluator,
+            &SkyKey::new(EvalMacroKey(get_macro_key("pkg", &["bar"]))),
+        )
+        .expect_err("FailureToRetrieveIntrospectedValueException");
+    assert!(
+        sibling_piece_exception.contains(
+            "<PackagePieceIdentifier.ForMacro name=//pkg:bar \
+             declared_in=<PackagePieceIdentifier.ForBuildFile pkg=//pkg>> not found"
+        ),
+        "{sibling_piece_exception}"
+    );
+    let inner_piece_exception =
+        crate::tests::package_loading_test_case::get_done_sky_value_for_introspection(
+            &evaluator,
+            &SkyKey::new(EvalMacroKey(get_macro_key("pkg", &["foo", "foo_inner"]))),
+        )
+        .expect_err("FailureToRetrieveIntrospectedValueException");
+    assert!(
+        inner_piece_exception.contains(
+            "<PackagePieceIdentifier.ForMacro name=//pkg:foo_inner \
+             declared_in=<PackagePieceIdentifier.ForMacro name=//pkg:foo \
+             declared_in=<PackagePieceIdentifier.ForBuildFile pkg=//pkg>>> not found"
+        ),
+        "{inner_piece_exception}"
+    );
+}
 
 // Java: EvalMacroFunctionTest.buildFileChange_prunedAtMacroInstance
 #[test]

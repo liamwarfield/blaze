@@ -41,12 +41,17 @@ impl StaticCredentials {
     }
 }
 
+// PORT: skipped, no caller at the pin reads the authentication type (neither the gRPC call credentials nor the HTTP cache's credential headers ask it): StaticCredentials.getAuthenticationType
+// PORT: skipped, folded into its one caller, AbstractHttpHandler.addCredentialHeaders (blaze_remote's http_cache_client.rs), where every Credentials of Bazel answers true: StaticCredentials.hasRequestMetadata
+// PORT: skipped, no caller at the pin: StaticCredentials.hasRequestMetadataOnly
 impl Credentials for StaticCredentials {
     // Java: com/google/devtools/build/lib/authandtls/StaticCredentials.java:42 StaticCredentials.getRequestMetadata
     fn get_request_metadata(&self, uri: &JavaUri) -> Result<Headers, IoException> {
         Ok(self.credentials.get(uri).cloned().unwrap_or_default())
     }
 }
+
+// PORT: skipped, the private constructor of a utility class: BasicHttpAuthenticationEncoder.<init>
 
 /// Encodes a user name and password for Basic HTTP authentication (RFC 7617).
 // Java: com/google/devtools/build/lib/authandtls/BasicHttpAuthenticationEncoder.java:37 BasicHttpAuthenticationEncoder.encode

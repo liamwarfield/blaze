@@ -387,6 +387,23 @@ pub(crate) fn frame_location( // BLAZE PATCH 0083
     last: Option<&'static FrameSpan>, // BLAZE PATCH 0083
     statement: Option<FrozenFileSpan>, // BLAZE PATCH 0091
 ) -> Option<FrameLocation> { // BLAZE PATCH 0083
+    frame_location_nth(eval, last, statement, 1) // BLAZE PATCH 0074
+} // BLAZE PATCH 0074
+
+/// BLAZE PATCH 0074: where the running frame stands (Java `fr.loc`; the top entry of `eval`'s
+/// call stack), for an error no handler locates ("too many steps", Eval.java:295, :547).
+pub(crate) fn running_frame_location(eval: &crate::eval::Evaluator) -> Option<FrameLocation> { // BLAZE PATCH 0074
+    frame_location_nth(eval, eval.java_frame_call, eval.java_statement_loc, 0) // BLAZE PATCH 0074
+} // BLAZE PATCH 0074
+
+/// BLAZE PATCH 0074: [`frame_location`] of the frame of the `nth` entry from the top of the call
+/// stack.
+fn frame_location_nth( // BLAZE PATCH 0074
+    eval: &crate::eval::Evaluator, // BLAZE PATCH 0074
+    last: Option<&'static FrameSpan>, // BLAZE PATCH 0074
+    statement: Option<FrozenFileSpan>, // BLAZE PATCH 0074
+    nth: usize, // BLAZE PATCH 0074
+) -> Option<FrameLocation> { // BLAZE PATCH 0074
     if let Some(last) = last { // BLAZE PATCH 0083
         // The call's `(` (where Bazel prints it): not a call expression of its own, so that the
         // error is not taken for that call's own.
@@ -396,8 +413,8 @@ pub(crate) fn frame_location( // BLAZE PATCH 0083
     if let Some(statement) = statement { // BLAZE PATCH 0091
         return Some(FrameLocation(statement)); // BLAZE PATCH 0091
     } // BLAZE PATCH 0091
-    // The caller is the entry below the callee just pushed.
-    let (caller, _) = eval.call_stack.top_nth_frame_opt(1)?; // BLAZE PATCH 0083
+    // The caller is the entry below the callee just pushed (`nth` 1), or the running frame (0).
+    let (caller, _) = eval.call_stack.top_nth_frame_opt(nth)?; // BLAZE PATCH 0074
     if let Some(info) = crate::eval::compiler::def::DefModule::def_info_of_function(caller) { // BLAZE PATCH 0083
         return Some(FrameLocation(info.declaration_span)); // BLAZE PATCH 0083
     } // BLAZE PATCH 0083

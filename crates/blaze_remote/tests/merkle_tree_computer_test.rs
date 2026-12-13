@@ -166,6 +166,17 @@ impl RunfilesTree for TestRunfilesTree {
     fn get_workspace_name(&self) -> String {
         WORKSPACE_NAME.to_string()
     }
+    // AnalysisTestUtil.createRunfilesTree: FakeRunfilesTree(..., RunfileSymlinksMode.SKIP,
+    // buildRunfileLinks = false).
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestUtil.java:384 AnalysisTestUtil.createRunfilesTree
+    fn get_symlinks_mode(
+        &self,
+    ) -> blaze_actions::analysis::actions::symlink_tree_action::RunfileSymlinksMode {
+        blaze_actions::analysis::actions::symlink_tree_action::RunfileSymlinksMode::SKIP
+    }
+    fn is_build_runfile_links(&self) -> bool {
+        false
+    }
     fn get_artifacts_at_canonical_locations_for_logging(&self) -> NestedSet<ActionInputRef> {
         let mut builder = NestedSetBuilder::stable_order();
         for artifact in &self.artifacts {
@@ -737,9 +748,14 @@ impl InputMetadataProvider for BlockingMetadataProvider {
             let _ = self.tree_file_metadata_accessed.try_send(());
             let (released, condvar) = &*self.tree_file_metadata_continue;
             let mut released = released.lock().unwrap();
-            while !*released {
+            loop {
+                // `await()` throws InterruptedException when the thread is interrupted, even if
+                // the latch was released meanwhile.
                 if blaze_shell::thread_interrupt::interrupted() {
                     return Err(errors::interrupted());
+                }
+                if *released {
+                    break;
                 }
                 released = condvar
                     .wait_timeout(released, std::time::Duration::from_millis(10))

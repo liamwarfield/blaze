@@ -365,6 +365,13 @@ fn create_aspects_keys(
                 ),
             ));
         }
+        // Java catches only `EvalException`: an InterruptedException (a cancelled evaluation)
+        // leaves the function, without an event.
+        Err(ComputeAspectCollectionError::Eval(e))
+            if e.kind == blaze_starlark::error::EvalErrorKind::Cancelled =>
+        {
+            return Err(blaze_skyframe::Interrupted.into());
+        }
         Err(ComputeAspectCollectionError::Eval(e)) => {
             env.listener().handle(&Event::error(e.message_with_stack()));
             return Err(throw(

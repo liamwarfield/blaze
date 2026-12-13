@@ -19,7 +19,6 @@ use blaze_events::ExtendedEventHandler;
 use blaze_optdefs::command::cquery_options::CqueryOptions;
 use blaze_query::query::aspectresolvers::aspect_resolver;
 use blaze_query::query::output::output_formatter::OutputStream;
-use blaze_query_engine::QueryException;
 use blaze_sky_top::skyframe_executor::SkyframeExecutor;
 
 use crate::post_analysis_query_environment::NamedThreadSafeOutputFormatterCallback;
@@ -43,7 +42,10 @@ pub fn get_default_output_formatters<'a>(
     skyframe_executor: &'a SkyframeExecutor,
     top_level_artifact_context_output_groups: Vec<String>,
     workspace: &blaze_vfs::Path,
-) -> Result<Vec<Box<dyn NamedThreadSafeOutputFormatterCallback<CqueryNode> + 'a>>, QueryException> {
+) -> Result<
+    Vec<Box<dyn NamedThreadSafeOutputFormatterCallback<CqueryNode> + 'a>>,
+    blaze_query::common::abstract_blaze_query_environment::EvaluateQueryError,
+> {
     // cqueryOptions.aspectDeps.createResolver(packageManager, eventHandler)
     let aspect_resolver = aspect_resolver::create_resolver(
         cquery_options.aspect_deps,

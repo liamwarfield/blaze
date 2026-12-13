@@ -2728,16 +2728,55 @@ fn patch_0062_round_3_java_interface_names() {
         assert_eq!(download(tuple), Some(true));
         assert_eq!(download(dict), Some(true));
         assert_eq!(download(int), Some(false));
-        // `proto.encode_text(x: structure or NativeInfo)`: by name until a matcher knows it.
+        // `proto.encode_text(x: structure or NativeInfo)`: unknown until a matcher knows the
+        // embedder's interfaces (patch 0096). Another test may have registered the matcher.
         let encode = |v| java_param_accepts("encode_text", Some("proto"), "x", v);
-        assert_eq!(encode(tuple), Some(false));
+        assert!(matches!(encode(tuple), None | Some(true)));
         fn matcher(name: &str, v: Value) -> Option<bool> {
             (name == "structure").then(|| v.get_type() == "tuple")
         }
         register_java_interface_matcher(matcher);
         register_java_interface_matcher(matcher);
         assert_eq!(encode(tuple), Some(true));
-        assert_eq!(encode(int), Some(false));
+        // Not a `structure`; no matcher decides `NativeInfo` here: no answer (patch 0096).
+        assert_eq!(encode(int), None);
+    });
+}
+
+/// Patch 0096 (re-check, 2026-12-12): the type table no longer rejects what Java accepts when a
+/// builtin's own error is replaced by Java's first argument error. On the oracle
+/// (`~/.cache/blaze/work/debugger-fix/s1-1212/run.sh`), `glob(range(3))` fails with "expected
+/// value of type 'string' for element 0 of 'glob' argument, but got 0 (int)" (a range is a
+/// `Sequence`, RangeList.java:54), and `proto.encode_text(struct(a = [None]))` with "in struct
+/// field .a: at list index 0: got NoneType, ..." (a struct is a `Structure`): neither is a
+/// parameter type error. An embedder interface that no matcher decides gives no answer, so no
+/// type error is made up for it.
+#[test]
+fn patch_0096_type_table_accepts_what_java_accepts() {
+    use starlark::values::java_param_accepts;
+    let globals = dialect::bazel_universe();
+    let ast = AstModule::parse(
+        "t.bzl",
+        "(range(3), [\"a\"], 1)".to_owned(),
+        &dialect::bzl_dialect(),
+    )
+    .unwrap();
+    Module::with_temp_heap(|module| {
+        let mut e = Evaluator::new(&module);
+        let values = e.eval_module(ast, &globals).unwrap();
+        let (range, list, int) = (
+            values.at(module.heap().alloc(0), module.heap()).unwrap(),
+            values.at(module.heap().alloc(1), module.heap()).unwrap(),
+            values.at(module.heap().alloc(2), module.heap()).unwrap(),
+        );
+        assert_eq!(range.get_type(), "range");
+        let glob = |v| java_param_accepts("glob", Some("native"), "include", v);
+        assert_eq!(glob(range), Some(true));
+        assert_eq!(glob(list), Some(true));
+        assert_eq!(glob(int), Some(false));
+        // `cc_common.compile(cc_toolchain: Info)`: no matcher for `Info` in this process.
+        let compile = |v| java_param_accepts("compile", Some("cc_common"), "cc_toolchain", v);
+        assert_eq!(compile(int), None);
     });
 }
 
@@ -3699,6 +3738,89 @@ fn patch_0074_step_limit_and_no_counting() {
         .unwrap()
         .join()
         .unwrap();
+}
+
+/// Patch 0074: where "too many steps" stands. Java's step error has no location of its own: the
+/// innermost handler whose `try` covers the step sets it (an assignment's operator, a `for`'s
+/// start), else the frame's location (its last call's `(`, else the `def`'s name). Expected:
+/// the oracle, `cquery --output=starlark` with these `format` functions (Java's limit 500,000,
+/// StarlarkOutputFormatterCallback.java:228), `~/.cache/blaze/work/debugger-fix/steps74/
+/// run.sh` (v01 is the query thread's `cqstar` case).
+#[test]
+fn patch_0074_step_limit_locations() {
+    let cases: &[(&'static str, &[&str])] = &[
+        (
+            "def format(target):\n    n = 0\n    for i in range(100000):\n        for j in range(100000):\n            n += 1\n    return str(n)\n",
+            &["line 5, column 15, in format"],
+        ),
+        (
+            "def format(target):\n    n = 0\n    for i in range(1000000):\n        n = n + 1\n    return str(n)\n",
+            &["line 4, column 11, in format"],
+        ),
+        (
+            "def format(target):\n    l = [0]\n    for i in range(1000000):\n        l[0] += 1\n    return str(l)\n",
+            &["line 3, column 5, in format"],
+        ),
+        (
+            "def format(target):\n    d = {\"k\": 0}\n    for i in range(1000000):\n        d[\"k\"] = d[\"k\"] + 1\n    return str(d)\n",
+            &["line 4, column 16, in format"],
+        ),
+        (
+            "def format(target):\n    n = 0\n    for i in range(1000000):\n        n += len([i])\n    return str(n)\n",
+            &["line 4, column 11, in format"],
+        ),
+        (
+            "def format(target):\n    x = None\n    for i in range(1000000):\n        x = [j for j in range(10) if j]\n    return str(x)\n",
+            &["line 4, column 11, in format"],
+        ),
+        (
+            "def format(target):\n    def f(v):\n        return v + 1\n    n = 0\n    for i in range(1000000):\n        n += f(i)\n    return str(n)\n",
+            &["line 6, column 15, in format", "line 2, column 9, in f"],
+        ),
+        (
+            "def format(target):\n    n = 0\n    for i in range(1000000):\n        if i % 2:\n            n += 1\n        else:\n            n -= 1\n    return str(n)\n",
+            &["line 3, column 5, in format"],
+        ),
+        (
+            "def format(target):\n    a, b = 1, 2\n    for i in range(1000000):\n        a, b = b, a\n    return str(a)\n",
+            &["line 4, column 14, in format"],
+        ),
+        (
+            "def format(target):\n    n = 0\n    for i in range(1000000):\n        n = n + 1 if i else n - 1\n    return str(n)\n",
+            &["line 4, column 11, in format"],
+        ),
+    ];
+    for (i, (src, frames)) in cases.iter().enumerate() {
+        let src: &'static str = src;
+        let got = std::thread::Builder::new()
+            .stack_size(1 << 30)
+            .spawn(move || {
+                let globals = dialect::bazel_universe();
+                let ast =
+                    AstModule::parse("v.cquery", src.to_owned(), &dialect::bzl_dialect()).unwrap();
+                Module::with_temp_heap(|module| {
+                    let mut e = Evaluator::new(&module);
+                    e.enable_computation_steps();
+                    e.eval_module(ast, &globals).unwrap();
+                    let format = module.get("format").unwrap();
+                    // The format call's own thread: its steps from 0, limit 500,000.
+                    e.set_max_execution_steps(e.executed_steps() + 500_000);
+                    let err = e
+                        .eval_function(format, &[starlark::values::Value::new_none()], &[])
+                        .unwrap_err();
+                    blaze_starlark::error::EvalError::from_starlark(&err).to_string()
+                })
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        let want: Vec<String> = frames
+            .iter()
+            .map(|f| format!("File \"v.cquery\", {f}"))
+            .chain(["Error: Starlark computation cancelled: too many steps".to_owned()])
+            .collect();
+        assert_eq!(traceback_frames(&got), want, "v{:02}\n{got}", i + 1);
+    }
 }
 
 /// Patches 0070 to 0074 under a server-like sequence: a frozen module compiled once under each
@@ -5210,6 +5332,11 @@ mod processors {
 
     #[starlark_value(type = "Provider")]
     impl<'v> StarlarkValue<'v> for SelfCallProvider {
+        // Java's `StarlarkCallable.getName()`, the name of the call's frame.
+        fn name_for_call_stack(&self, _me: Value<'v>) -> String {
+            "TemplateVariableInfo".to_owned()
+        }
+
         fn invoke(
             &self,
             _me: Value<'v>,
@@ -5330,8 +5457,65 @@ mod processors {
         }
     }
 
+    /// A provider like `DefaultInfo`: named-only parameters (`files`), its own arity text.
+    #[derive(Debug, ProvidesStaticType, NoSerialize, Allocative)]
+    pub struct NamedOnlyProvider;
+
+    impl std::fmt::Display for NamedOnlyProvider {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "<provider>")
+        }
+    }
+
+    starlark_simple_value!(NamedOnlyProvider);
+
+    #[starlark_value(type = "Provider")]
+    impl<'v> StarlarkValue<'v> for NamedOnlyProvider {
+        // Java's `StarlarkCallable.getName()`, the name of the call's frame.
+        fn name_for_call_stack(&self, _me: Value<'v>) -> String {
+            "DefaultInfo".to_owned()
+        }
+
+        fn invoke(
+            &self,
+            _me: Value<'v>,
+            args: &Arguments<'v, '_>,
+            eval: &mut Evaluator<'v, '_, '_>,
+        ) -> starlark::Result<Value<'v>> {
+            let pos = args.positions(eval.heap())?.count();
+            if pos > 0 {
+                return Err(anyhow::anyhow!(
+                    "DefaultInfo() accepts no more than 0 positional arguments but got {pos}"
+                )
+                .into());
+            }
+            Ok(Value::new_none())
+        }
+
+        fn java_argument_processor(&self, _me: Value<'v>) -> Option<JavaArgumentProcessor<'v>> {
+            Some(JavaArgumentProcessor::Builtin {
+                name: "DefaultInfo".to_owned(),
+                receiver: Some("Provider".to_owned()),
+                docs: DocFunction {
+                    docs: None,
+                    params: DocParams {
+                        named_only: vec![DocParam {
+                            name: "files".to_owned(),
+                            docs: None,
+                            typ: Ty::any(),
+                            default_value: Some("None".to_owned()),
+                        }],
+                        ..DocParams::default()
+                    },
+                    ret: DocReturn::default(),
+                },
+            })
+        }
+    }
+
     #[starlark_module]
     pub fn globals(builder: &mut GlobalsBuilder) {
+        const DefaultInfo: NamedOnlyProvider = NamedOnlyProvider;
         const TemplateVariableInfo: SelfCallProvider = SelfCallProvider;
         const RawP: RawProvider = RawProvider;
         fn with_init<'v>(init: Value<'v>, heap: Heap<'v>) -> anyhow::Result<Value<'v>> {
@@ -5552,4 +5736,62 @@ fn patch_0096_materializer_argument_types() {
         traceback("def m(ctx):\n    return []\na = attr.label(materializer = m)\n"),
         "ok"
     );
+}
+
+/// Patch 0096 (review re-check 56, R1-1d): a declared provider's surplus positional argument is
+/// Java's call-time error (`BuiltinFunction.java:419`, at the call's `(`), and an argument error
+/// of a positional parameter supplied by `*args` stands at that argument. Expected: the oracle,
+/// `~/.cache/blaze/work/debugger-fix/r56/oracle.txt` (cases c1, c3, c5; y02 and y12 of the
+/// re-check).
+#[test]
+fn patch_0096_declared_provider_positionals() {
+    let traceback = |src: &'static str| {
+        std::thread::Builder::new()
+            .stack_size(1 << 30)
+            .spawn(move || {
+                let (mut builder, _, _) = dialect::bazel_universe_builder();
+                processors::globals(&mut builder);
+                let globals = builder.build();
+                let src = format!("def pr(x):\n    return x\n{src}");
+                let ast = AstModule::parse("t.bzl", src, &dialect::bzl_dialect()).unwrap();
+                Module::with_temp_heap(|module| {
+                    let mut e = Evaluator::new(&module);
+                    let err = e.eval_module(ast, &globals).unwrap_err();
+                    blaze_starlark::error::EvalError::from_starlark(&err).to_string()
+                })
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    };
+    for (src, at, error) in [
+        // c1 (y02): no positional parameter.
+        (
+            "DefaultInfo(pr(1))\n",
+            "line 3, column 12",
+            "Error in DefaultInfo: DefaultInfo() got unexpected positional argument",
+        ),
+        // c5: one positional parameter, two given through `*`.
+        (
+            "TemplateVariableInfo(*pr([{}, 2]))\n",
+            "line 3, column 21",
+            "Error in TemplateVariableInfo: TemplateVariableInfo() accepts no more than 1 positional argument but got 2",
+        ),
+        // c3 (y12): the type of `vars`, its value from `*args`: at that argument's call.
+        (
+            "TemplateVariableInfo(*pr([1, 2]), **pr({\"q\": 1}))\n",
+            "line 3, column 25",
+            "Error in TemplateVariableInfo: in call to TemplateVariableInfo(), parameter 'vars' got value of type 'int', want 'dict'",
+        ),
+    ] {
+        let t = traceback(src);
+        assert_eq!(
+            traceback_frames(&t),
+            [
+                format!("File \"t.bzl\", {at}, in <toplevel>"),
+                error.to_owned()
+            ],
+            "{src}\n{t}"
+        );
+    }
 }

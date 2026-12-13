@@ -1442,19 +1442,19 @@ fn pass_repeated_orphaned_cache_miss_error_with_stack_trace() {
 // their other assertions; these hold the dropped ones (review 2026-11-19 R18).
 
 #[test]
-#[ignore = "Java stack traces (verboseFailures appends Throwables.getStackTraceAsString) have no counterpart: asserts the message contains \"com.google.devtools.build.lib.remote\""]
+#[ignore = "not applicable (root, 2026-12-04, jvm): Java stack traces (verboseFailures appends Throwables.getStackTraceAsString) have no counterpart: asserts the message contains \"com.google.devtools.build.lib.remote\""]
 fn pass_unavailable_error_with_stack_trace_stack_trace() {}
 
 #[test]
-#[ignore = "Java stack traces (verboseFailures appends Throwables.getStackTraceAsString) have no counterpart: asserts the message contains \"com.google.devtools.build.lib.remote\""]
+#[ignore = "not applicable (root, 2026-12-04, jvm): Java stack traces (verboseFailures appends Throwables.getStackTraceAsString) have no counterpart: asserts the message contains \"com.google.devtools.build.lib.remote\""]
 fn pass_internal_error_with_stack_trace_stack_trace() {}
 
 #[test]
-#[ignore = "Java stack traces (verboseFailures appends Throwables.getStackTraceAsString) have no counterpart: asserts the message contains \"RemoteSpawnRunnerWithGrpcRemoteExecutorTest.passCacheMissErrorWithStackTrace\""]
+#[ignore = "not applicable (root, 2026-12-04, jvm): Java stack traces (verboseFailures appends Throwables.getStackTraceAsString) have no counterpart: asserts the message contains \"RemoteSpawnRunnerWithGrpcRemoteExecutorTest.passCacheMissErrorWithStackTrace\""]
 fn pass_cache_miss_error_with_stack_trace_stack_trace() {}
 
 #[test]
-#[ignore = "Java stack traces (verboseFailures appends Throwables.getStackTraceAsString) have no counterpart: asserts the message contains \"passRepeatedOrphanedCacheMissErrorWithStackTrace\""]
+#[ignore = "not applicable (root, 2026-12-04, jvm): Java stack traces (verboseFailures appends Throwables.getStackTraceAsString) have no counterpart: asserts the message contains \"passRepeatedOrphanedCacheMissErrorWithStackTrace\""]
 fn pass_repeated_orphaned_cache_miss_error_with_stack_trace_stack_trace() {}
 
 #[test]

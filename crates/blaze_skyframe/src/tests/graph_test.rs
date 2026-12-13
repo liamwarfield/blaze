@@ -517,14 +517,14 @@ fn test_done_to_dirty_get_batch_map() {
 
 // Java: src/test/java/com/google/devtools/build/skyframe/GraphTest.java:390 GraphTest.testDoneToDirty
 #[test]
-#[ignore = "Java skips it on the edgeless graph: assumeTrue(shouldTestIncrementality())"]
+#[ignore = "not applicable (root, 2026-12-04, java-ignored): Java skips it on the edgeless graph: assumeTrue(shouldTestIncrementality())"]
 fn test_done_to_dirty_get_batch_edgeless() {
     test_done_to_dirty_impl(EDGELESS, BatchMethod::GetBatch)
 }
 
 // Java: src/test/java/com/google/devtools/build/skyframe/GraphTest.java:390 GraphTest.testDoneToDirty
 #[test]
-#[ignore = "Java skips it on the edgeless graph: assumeTrue(shouldTestIncrementality())"]
+#[ignore = "not applicable (root, 2026-12-04, java-ignored): Java skips it on the edgeless graph: assumeTrue(shouldTestIncrementality())"]
 fn test_done_to_dirty_get_batch_map_edgeless() {
     test_done_to_dirty_impl(EDGELESS, BatchMethod::GetBatchMap)
 }

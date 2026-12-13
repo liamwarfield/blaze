@@ -8,6 +8,16 @@
 // Ok(find span in code points or None, matches()) or Err(PatternSyntaxException.getMessage()).
 // `loud` marks a row whose construct Blaze does not port: Blaze must panic with
 // "not ported yet" there (the Java result is kept for the record).
+//
+// With the argument `tsv` (scripts/java-regex-compare/run) it prints the same cases as
+// tests/data/java_regex_compare.tsv instead: one line per case, tab-separated, every string
+// with a backslash doubled and each char outside printable ASCII as a backslash, `u` and four
+// lower-case hex digits (UTF-16 units):
+//   pattern  flags  input  error  <PatternSyntaxException.getMessage()>
+//   pattern  flags  input  ok  <find>  <matches>
+// where <find> is `none` or the spans of groups 0..groupCount() of the first find()
+// (`start,end` in UTF-16 units, `-1,-1` for a group that did not match, joined by `;`), and
+// <matches> is `false` or the spans of the groups after matches().
 import java.nio.charset.StandardCharsets;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -32,7 +42,47 @@ public class JavaRegexRows {
     return b.append("\"").toString();
   }
 
+  static boolean tsv;
+
+  static String ts(String s) {
+    StringBuilder b = new StringBuilder();
+    for (char c : s.toCharArray()) {
+      if (c == '\\') b.append("\\\\");
+      else if (c >= 0x20 && c < 0x7f) b.append(c);
+      else b.append(String.format("\\u%04x", (int) c));
+    }
+    return b.toString();
+  }
+
+  static String spans(Matcher m) {
+    StringBuilder b = new StringBuilder();
+    for (int g = 0; g <= m.groupCount(); g++) {
+      if (g > 0) b.append(';');
+      b.append(m.start(g)).append(',').append(m.end(g));
+    }
+    return b.toString();
+  }
+
+  static void tsvRow(String p, int f, String in) {
+    String result;
+    try {
+      Pattern pat = Pattern.compile(p, f);
+      Matcher m = pat.matcher(in);
+      String find = m.find() ? spans(m) : "none";
+      Matcher mm = pat.matcher(in);
+      String matches = mm.matches() ? spans(mm) : "false";
+      result = "ok\t" + find + "\t" + matches;
+    } catch (PatternSyntaxException e) {
+      result = "error\t" + ts(e.getMessage());
+    }
+    System.out.println(ts(p) + "\t" + f + "\t" + ts(in) + "\t" + result);
+  }
+
   static void row(String p, int f, String in, boolean loud) {
+    if (tsv) {
+      tsvRow(p, f, in);
+      return;
+    }
     String expect;
     try {
       Pattern pat = Pattern.compile(p, f);
@@ -69,6 +119,7 @@ public class JavaRegexRows {
   }
 
   public static void main(String[] a) {
+    tsv = a.length > 0 && a[0].equals("tsv");
     final int I = Pattern.CASE_INSENSITIVE, S = Pattern.DOTALL, M = Pattern.MULTILINE;
     final int L = Pattern.LITERAL, U = Pattern.UNICODE_CASE;
     // Predefined classes: ASCII in Java.

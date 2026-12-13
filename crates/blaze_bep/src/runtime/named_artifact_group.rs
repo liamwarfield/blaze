@@ -205,11 +205,12 @@ impl NamedArtifactGroup {
                 self.0
                     .push(ExpandedArtifact::normal(artifact.clone(), metadata.clone()));
             }
-            fn accept_fileset_mapping(&mut self, _fileset: &Artifact) {
+            fn accept_fileset_mapping(&mut self, fileset: &Artifact) {
                 // PORT: skipped, Google-internal: only the unreleased fileset rule creates
-                // filesets (root's ruling, 2026-12-04; no fileset artifact exists in Bazel at the
-                // pin, packages/OutputFile.java:123): res.add(new FilesetExpandedArtifact(fileset,
-                // link)).
+                // filesets (root's ruling, 2026-12-04; RuleClass.Builder.setOutputFileKind has
+                // no caller at the pin, packages/OutputFile.java:123): res.add(new
+                // FilesetExpandedArtifact(fileset, link)).
+                blaze_util::check_state!(!fileset.is_fileset());
             }
         }
 

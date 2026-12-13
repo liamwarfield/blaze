@@ -135,6 +135,8 @@ pub struct SelfCallDeclaration {
     /// The receiver the parameter table files the method under (`Provider` for the providers of
     /// `BuiltinProvider`).
     pub receiver: Option<&'static str>,
+    /// `@StarlarkMethod.extraKeywords`: the name of the `**kwargs` parameter, if any.
+    pub extra_keywords: Option<&'static str>,
     /// The `@Param`s, in Java's order.
     pub params: &'static [SelfCallParam],
 }
@@ -159,6 +161,12 @@ impl SelfCallDeclaration {
                 (false, _) => params.named_only.push(param),
             }
         }
+        params.kwargs = self.extra_keywords.map(|name| DocParam {
+            name: name.to_owned(),
+            docs: None,
+            typ: starlark::typing::Ty::any(),
+            default_value: None,
+        });
         starlark::values::function::JavaArgumentProcessor::Builtin {
             name: self.name.to_owned(),
             receiver: self.receiver.map(str::to_owned),
@@ -178,6 +186,7 @@ impl SelfCallDeclaration {
 pub const DEFAULT_INFO_SELF_CALL: SelfCallDeclaration = SelfCallDeclaration {
     name: "DefaultInfo",
     receiver: Some("Provider"),
+    extra_keywords: None,
     params: &[
         SelfCallParam {
             name: "files",
@@ -218,6 +227,7 @@ pub const DEFAULT_INFO_SELF_CALL: SelfCallDeclaration = SelfCallDeclaration {
 pub const TEMPLATE_VARIABLE_INFO_SELF_CALL: SelfCallDeclaration = SelfCallDeclaration {
     name: "TemplateVariableInfo",
     receiver: Some("Provider"),
+    extra_keywords: None,
     params: &[SelfCallParam {
         name: "vars",
         positional: true,
@@ -226,12 +236,74 @@ pub const TEMPLATE_VARIABLE_INFO_SELF_CALL: SelfCallDeclaration = SelfCallDeclar
     }],
 };
 
+/// `RunEnvironmentInfoApi.RunEnvironmentInfoApiProvider.constructor` (`selfCall`):
+/// `environment` (default `{}`) and `inherited_environment` (default `[]`), positional or named.
+// Java: com/google/devtools/build/lib/starlarkbuildapi/RunEnvironmentInfoApi.java:76 RunEnvironmentInfoApi.RunEnvironmentInfoApiProvider.constructor
+pub const RUN_ENVIRONMENT_INFO_SELF_CALL: SelfCallDeclaration = SelfCallDeclaration {
+    name: "RunEnvironmentInfo",
+    receiver: Some("Provider"),
+    extra_keywords: None,
+    params: &[
+        SelfCallParam {
+            name: "environment",
+            positional: true,
+            named: true,
+            default: Some("{}"),
+        },
+        SelfCallParam {
+            name: "inherited_environment",
+            positional: true,
+            named: true,
+            default: Some("[]"),
+        },
+    ],
+};
+
+/// `MaterializedDepsInfoApi.Provider.materializedDepsInfo` (`selfCall`): `deps`, positional or
+/// named, mandatory.
+// Java: com/google/devtools/build/lib/starlarkbuildapi/MaterializedDepsInfoApi.java:49 MaterializedDepsInfoApi.Provider.materializedDepsInfo
+pub const MATERIALIZED_DEPS_INFO_SELF_CALL: SelfCallDeclaration = SelfCallDeclaration {
+    name: "MaterializedDepsInfo",
+    receiver: Some("Provider"),
+    extra_keywords: None,
+    params: &[SelfCallParam {
+        name: "deps",
+        positional: true,
+        named: true,
+        default: None,
+    }],
+};
+
+/// `AnalysisTestResultInfoApi.AnalysisTestResultInfoProviderApi.testResultInfo` (`selfCall`):
+/// `success` and `message`, positional or named, mandatory.
+// Java: com/google/devtools/build/lib/starlarkbuildapi/test/AnalysisTestResultInfoApi.java:58 AnalysisTestResultInfoApi.AnalysisTestResultInfoProviderApi.testResultInfo
+pub const ANALYSIS_TEST_RESULT_INFO_SELF_CALL: SelfCallDeclaration = SelfCallDeclaration {
+    name: "AnalysisTestResultInfo",
+    receiver: Some("Provider"),
+    extra_keywords: None,
+    params: &[
+        SelfCallParam {
+            name: "success",
+            positional: true,
+            named: true,
+            default: None,
+        },
+        SelfCallParam {
+            name: "message",
+            positional: true,
+            named: true,
+            default: None,
+        },
+    ],
+};
+
 /// `ExecutionInfoApi.ExecutionInfoApiProvider.constructor` (`selfCall`, name `ExecutionInfo`):
 /// `requirements` (default `{}`) and `exec_group` (default `'test'`), positional or named.
 // Java: com/google/devtools/build/lib/starlarkbuildapi/test/ExecutionInfoApi.java ExecutionInfoApi.ExecutionInfoApiProvider.constructor
 pub const EXECUTION_INFO_SELF_CALL: SelfCallDeclaration = SelfCallDeclaration {
     name: "ExecutionInfo",
     receiver: Some("Provider"),
+    extra_keywords: None,
     params: &[
         SelfCallParam {
             name: "requirements",
@@ -272,6 +344,8 @@ impl BuiltinProviderData {
         BuiltinProviderData {
             id: BuiltinProviderId { name, value_class },
             constructor,
+            // A provider made here declares no selfCall; one whose Java class has a selfCall
+            // method sets the field in its own literal.
             self_call: None,
         }
     }
@@ -515,6 +589,25 @@ pub const fn default_info() -> BuiltinProvider {
     })
 }
 
+/// `OutputGroupInfoApi.OutputGroupInfoApiProvider.constructor`'s `@StarlarkMethod`: only
+/// `**kwargs`, so a positional argument is "OutputGroupInfo() got unexpected positional argument".
+// Java: com/google/devtools/build/lib/starlarkbuildapi/OutputGroupInfoApi.java:41 OutputGroupInfoApi.OutputGroupInfoApiProvider.constructor
+pub const OUTPUT_GROUP_INFO_SELF_CALL: SelfCallDeclaration = SelfCallDeclaration {
+    name: "OutputGroupInfo",
+    receiver: Some("Provider"),
+    extra_keywords: Some("kwargs"),
+    params: &[],
+};
+
+/// `ToolchainInfoApi.Provider.toolchainInfo`'s `@StarlarkMethod`: only `**kwargs`.
+// Java: com/google/devtools/build/lib/starlarkbuildapi/platform/ToolchainInfoApi.java:43 ToolchainInfoApi.Provider.toolchainInfo
+pub const TOOLCHAIN_INFO_SELF_CALL: SelfCallDeclaration = SelfCallDeclaration {
+    name: "ToolchainInfo",
+    receiver: Some("Provider"),
+    extra_keywords: Some("kwargs"),
+    params: &[],
+};
+
 /// Java `OutputGroupInfo.STARLARK_CONSTRUCTOR`.
 // Java: com/google/devtools/build/lib/analysis/OutputGroupInfo.java:79 OutputGroupInfo.STARLARK_CONSTRUCTOR
 pub const fn output_group_info() -> BuiltinProvider {
@@ -523,7 +616,7 @@ pub const fn output_group_info() -> BuiltinProvider {
         constructor: BuiltinConstructor::Unported(
             "OutputGroupInfo.OutputGroupInfoProvider.constructor",
         ),
-        self_call: None,
+        self_call: Some(OUTPUT_GROUP_INFO_SELF_CALL),
     })
 }
 
@@ -535,7 +628,7 @@ pub const fn run_environment_info() -> BuiltinProvider {
         constructor: BuiltinConstructor::Unported(
             "RunEnvironmentInfo.RunEnvironmentInfoProvider.constructor",
         ),
-        self_call: None,
+        self_call: Some(RUN_ENVIRONMENT_INFO_SELF_CALL),
     })
 }
 
@@ -547,6 +640,7 @@ pub const fn actions_provider() -> ActionsProvider {
         provider: BuiltinProviderData {
             id: ACTIONS,
             constructor: BuiltinConstructor::NotCallable,
+            // Not callable from Starlark: no selfCall to declare.
             self_call: None,
         },
     }
@@ -558,7 +652,7 @@ pub const fn materialized_deps_info() -> BuiltinProvider {
     BuiltinProvider::new(BuiltinProviderData {
         id: MATERIALIZED_DEPS_INFO,
         constructor: BuiltinConstructor::Unported("MaterializedDepsInfo.Provider.constructor"),
-        self_call: None,
+        self_call: Some(MATERIALIZED_DEPS_INFO_SELF_CALL),
     })
 }
 
@@ -569,6 +663,7 @@ pub const fn package_specification_info() -> BuiltinProvider {
         id: PACKAGE_SPECIFICATION_INFO,
         // Java: an anonymous BuiltinProvider without selfCall.
         constructor: BuiltinConstructor::NotCallable,
+        // Not callable from Starlark: no selfCall to declare.
         self_call: None,
     })
 }
@@ -580,6 +675,7 @@ pub const fn instrumented_files_info() -> BuiltinProvider {
         id: INSTRUMENTED_FILES_INFO,
         // Java: InstrumentedFilesProvider has no selfCall method.
         constructor: BuiltinConstructor::NotCallable,
+        // Not callable from Starlark: no selfCall to declare.
         self_call: None,
     })
 }
@@ -589,9 +685,12 @@ pub const fn instrumented_files_info() -> BuiltinProvider {
 pub const fn analysis_failure_info() -> BuiltinProvider {
     BuiltinProvider::new(BuiltinProviderData {
         id: ANALYSIS_FAILURE_INFO,
-        constructor: BuiltinConstructor::Unported(
-            "AnalysisFailureInfo.AnalysisFailureInfoProvider.constructor",
-        ),
+        // Java: AnalysisFailureInfoProvider (a BuiltinProvider, AnalysisFailureInfo.java:80) has no
+        // selfCall method: calling it fails in the interpreter, as for any provider that is not
+        // callable.
+        // Java: com/google/devtools/build/lib/analysis/test/AnalysisFailureInfo.java:80 AnalysisFailureInfo.AnalysisFailureInfoProvider
+        constructor: BuiltinConstructor::NotCallable,
+        // Not callable from Starlark: no selfCall to declare.
         self_call: None,
     })
 }
@@ -604,7 +703,7 @@ pub const fn analysis_test_result_info() -> BuiltinProvider {
         constructor: BuiltinConstructor::Unported(
             "AnalysisTestResultInfo.TestResultInfoProvider.testResultInfo",
         ),
-        self_call: None,
+        self_call: Some(ANALYSIS_TEST_RESULT_INFO_SELF_CALL),
     })
 }
 

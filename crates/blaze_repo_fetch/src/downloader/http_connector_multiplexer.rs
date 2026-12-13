@@ -69,6 +69,12 @@ impl HttpConnectorMultiplexer {
             http_utils::is_url_supported_by_downloader(url),
             "IllegalArgumentException"
         );
+        // Java: com/google/devtools/build/lib/bazel/repository/downloader/HttpConnectorMultiplexer.java:104 HttpConnectorMultiplexer.connect
+        if blaze_shell::thread_interrupt::interrupted() {
+            return Err(IoException::without_message(
+                IoExceptionKind::InterruptedIOException,
+            ));
+        }
         let mut base_headers = headers.clone();
         // REQUEST_HEADERS should not be overridable by user provided headers
         put_all_keeping_last(&mut base_headers, &request_headers());

@@ -389,7 +389,7 @@ fn to_attribute_value(v: Value) -> AttributeValue {
     } else if let Some(list) = ListRef::from_value(v) {
         AttributeValue::List(list.iter().map(to_attribute_value).collect())
     } else if let Some(tuple) = TupleRef::from_value(v) {
-        AttributeValue::List(tuple.iter().map(to_attribute_value).collect())
+        AttributeValue::Tuple(tuple.iter().map(to_attribute_value).collect())
     } else if let Some(dict) = DictRef::from_value(v) {
         AttributeValue::Dict(
             dict.iter()
@@ -663,6 +663,11 @@ impl fmt::Display for ModuleExtensionProxy {
 
 #[starlark_value(type = "module_extension_proxy")]
 impl<'v> StarlarkValue<'v> for ModuleExtensionProxy {
+    // Java: com/google/devtools/build/lib/bazel/bzlmod/ModuleFileGlobals.java:549 ModuleExtensionProxy (implements Structure)
+    fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
+        demand.provide_value(blaze_starlark::structs::StructureMarker { native_info: false });
+    }
+
     // Java: com/google/devtools/build/lib/bazel/bzlmod/ModuleFileGlobals.java:604 ModuleExtensionProxy.getValue
     fn get_attr(&self, attribute: &str, heap: Heap<'v>) -> Option<Value<'v>> {
         Some(heap.alloc(TagCallable {

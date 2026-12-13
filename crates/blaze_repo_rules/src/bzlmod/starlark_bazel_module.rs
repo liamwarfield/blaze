@@ -85,6 +85,12 @@ pub(crate) fn alloc_frozen_attribute_value(
                 .map(|i| alloc_frozen_attribute_value(i, heap))
                 .collect::<Vec<FrozenValue>>(),
         ),
+        AttributeValue::Tuple(items) => heap.alloc(starlark::values::tuple::AllocTuple(
+            items
+                .iter()
+                .map(|i| alloc_frozen_attribute_value(i, heap))
+                .collect::<Vec<FrozenValue>>(),
+        )),
         AttributeValue::Dict(entries) => heap.alloc(AllocDict(
             entries
                 .iter()
@@ -340,10 +346,12 @@ impl fmt::Display for TypeCheckedTag {
 #[starlark_value(type = "bazel_module_tag")]
 impl<'v> StarlarkValue<'v> for TypeCheckedTag {
     // Java: com/google/devtools/build/lib/bazel/bzlmod/TypeCheckedTag.java:164 TypeCheckedTag.debugPrint
+    // Java: com/google/devtools/build/lib/bazel/bzlmod/TypeCheckedTag.java:39 TypeCheckedTag (implements Structure)
     fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
         demand.provide_value(blaze_starlark::printer::DebugPrintFn(
             type_checked_tag_debug_print,
         ));
+        demand.provide_value(blaze_starlark::structs::StructureMarker { native_info: false });
     }
 
     fn get_attr(&self, attribute: &str, _heap: Heap<'v>) -> Option<Value<'v>> {
@@ -409,6 +417,11 @@ impl fmt::Display for BazelModuleTags {
 
 #[starlark_value(type = "bazel_module_tags")]
 impl<'v> StarlarkValue<'v> for BazelModuleTags {
+    // Java: com/google/devtools/build/lib/bazel/bzlmod/StarlarkBazelModule.java:66 StarlarkBazelModule.Tags (implements Structure)
+    fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
+        demand.provide_value(blaze_starlark::structs::StructureMarker { native_info: false });
+    }
+
     // Java: com/google/devtools/build/lib/bazel/bzlmod/StarlarkBazelModule.java:80 StarlarkBazelModule.Tags.getValue
     fn get_attr(&self, attribute: &str, _heap: Heap<'v>) -> Option<Value<'v>> {
         self.type_checked_tags.get(attribute).map(|v| v.to_value())

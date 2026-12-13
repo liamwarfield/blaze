@@ -1294,17 +1294,22 @@ impl Postable for ConfigurationValueEvent {}
 /// PORT: not a `typed_function`: the value is shared between the node and the
 /// `ConfigurationValueEvent` the function posts, as in Java.
 // Java: com/google/devtools/build/lib/skyframe/config/BuildConfigurationFunction.java:57 BuildConfigurationFunction.compute
-fn build_configuration_function(key: &SkyKey, env: &mut Environment<'_>) -> ComputeResult {
+fn build_configuration_function(
+    key: &SkyKey,
+    env: &mut Environment<'_>,
+    fragment_factory: &FragmentFactory,
+) -> ComputeResult {
     let key = key
         .downcast::<BuildConfigurationKey>()
         .expect("key type matches function name");
-    Ok(compute_build_configuration(key, env)?.map(|v| v as SkyValue))
+    Ok(compute_build_configuration(key, env, fragment_factory)?.map(|v| v as SkyValue))
 }
 
 // Java: com/google/devtools/build/lib/skyframe/config/BuildConfigurationFunction.java:57 BuildConfigurationFunction.compute
 fn compute_build_configuration(
     key: &BuildConfigurationKey,
     env: &mut Environment<'_>,
+    fragment_factory: &FragmentFactory,
 ) -> Result<Option<Arc<BuildConfigurationValue>>, ComputeError> {
     // PrecomputedValue.STARLARK_SEMANTICS.get(env): the dependency on the PRECOMPUTED node (a
     // change of the semantics invalidates the configuration in the kept graph).
@@ -1329,7 +1334,7 @@ fn compute_build_configuration(
         // Arguments below this are server-global.
         &cx.directories,
         cx.rule_class_provider.as_ref(),
-        &FragmentFactory,
+        fragment_factory,
     ) {
         Ok(v) => {
             let configuration_value = Arc::new(v);
@@ -1436,10 +1441,13 @@ fn get_baseline_options(
 pub fn register_configuration_functions(builder: EvaluatorBuilder) -> EvaluatorBuilder {
     register_debug_prints();
     builder
-        .function(
-            <BuildConfigurationKey as Key>::FUNCTION,
-            build_configuration_function,
-        )
+        .function(<BuildConfigurationKey as Key>::FUNCTION, {
+            // Java: com/google/devtools/build/lib/skyframe/config/BuildConfigurationFunction.java:47 BuildConfigurationFunction.fragmentFactory
+            let fragment_factory = FragmentFactory::default();
+            move |key: &SkyKey, env: &mut Environment<'_>| {
+                build_configuration_function(key, env, &fragment_factory)
+            }
+        })
         .typed_function::<BuildConfigurationKeyValueKey, _>(compute_build_configuration_key)
         .typed_function::<BaselineOptionsKey, _>(compute_baseline_options)
         .typed_function::<PlatformMappingSkyKey, _>(compute_platform_mapping)

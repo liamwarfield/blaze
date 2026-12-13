@@ -557,7 +557,7 @@ r1(name = 't1')
 
 // Java: StarlarkDefinedAspectsTest.topLevelAspectsAndExtraActions
 #[test]
-#[ignore = "BLAZE GAP: unported!(\"RuleConfiguredTargetBuilder.createExtraActionProvider\") (blaze_analysis rule_configured_target_builder.rs)"]
+#[ignore = "BLAZE GAP: unported AnalysisResult.getArtifactsToBuild (blaze_sky_top build_view.rs create_result: BuildView.createResult's artifactsToBuild, with addExtraActionsIfRequested, the coverage artifacts and filterActionConflictsForTopLevelArtifacts)"]
 fn top_level_aspects_and_extra_actions() {
     let mut t = new_test();
     t.scratch.file(
@@ -596,7 +596,6 @@ java_library(name = 'xxx')
 
 // Java: StarlarkDefinedAspectsTest.topLevelAspectsAndExtraActionsWithConflict
 #[test]
-#[ignore = "BLAZE GAP: unported!(\"RuleConfiguredTargetBuilder.createExtraActionProvider\") (blaze_analysis rule_configured_target_builder.rs)"]
 fn top_level_aspects_and_extra_actions_with_conflict() {
     let mut t = new_test();
     t.scratch.file(

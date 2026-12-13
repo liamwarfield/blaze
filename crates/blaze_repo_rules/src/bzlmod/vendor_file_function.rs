@@ -257,6 +257,12 @@ impl VendorFileFunction {
         );
         starlark_util::replay_starlark_events_on(handler, events.take());
         if let Err(e) = result {
+            // A cancelled evaluation is Java's InterruptedException, which the catch does not
+            // take.
+            // Java: com/google/devtools/build/lib/bazel/bzlmod/VendorFileFunction.java:132 VendorFileFunction.getVendorFile
+            if e.kind == EvalErrorKind::Cancelled {
+                return Err(blaze_skyframe::Interrupted.into());
+            }
             // catch (SyntaxError.Exception | EvalException e)
             return Err(
                 SkyFunctionException::persistent(BadVendorFileException::new(format!(

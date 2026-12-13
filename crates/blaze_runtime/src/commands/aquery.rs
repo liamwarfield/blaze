@@ -45,11 +45,7 @@ impl BlazeCommand for AqueryCommand {
             Ok(e) => e,
             Err(result) => return result,
         };
-        let _after_command = AfterCommand(&skyframe_executor);
-        let _post_graph_stats = crate::commands::query::PostGraphStatsAfterCommand(
-            &skyframe_executor,
-            env.get_metrics().cloned(),
-        );
+        let _after_command = AfterCommand::new(env, &skyframe_executor);
         // new ExecutionTool(env, request) (see `construct_execution_tool`).
         // BuildSummaryStatsModule's state for this request: executorInit when the ExecutionTool
         // is constructed, buildComplete in stopRequest.
@@ -102,6 +98,10 @@ impl BlazeCommand for AqueryCommand {
                 config_flag_definitions.clone();
             request.project_options_applier = Some(project_options_applier.clone());
         };
+        // BuildTool.dumpSkyframeStateAfterBuild: no RemoteSupport here (commands/build.rs keeps
+        // it); every uploader at the pin starts EMPTY_UPLOAD, as without remote.
+        let aquery_dump_after_build =
+            crate::commands::build::aquery_dump_after_build(env, options, None, reporter(env));
         let command_env = PostAnalysisCommandEnvironment {
             skyframe_executor: &skyframe_executor,
             reporter: reporter(env),
@@ -122,6 +122,7 @@ impl BlazeCommand for AqueryCommand {
             execution_tool: &execution_tool,
             build_event_hooks: Some(&build_event_hooks),
             configure_request: &configure_request,
+            aquery_dump_after_build: &aquery_dump_after_build,
         };
         let detailed_exit_code = blaze_cquery::commands::aquery_command::exec(&command_env);
         BlazeCommandResult::detailed_exit_code(to_runtime_detailed_exit_code(detailed_exit_code))

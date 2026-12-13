@@ -538,6 +538,12 @@ impl ConfigurationTransition {
 
     // PORT: skipped, no caller at the pin (documentation the interface asks implementers for): PatchTransition.reasonForOverride, SplitTransition.reasonForOverride
     // PORT: skipped, no caller at the pin: SplitTransition.equals
+    /// Applies the transition to the options (Java `apply(BuildOptionsView, EventHandler)`).
+    /// Errors are reported to `event_handler`.
+    // Java: com/google/devtools/build/lib/analysis/config/transitions/ConfigurationTransition.java:71 ConfigurationTransition.apply
+    ///
+    /// `Err(TransitionInterrupted)`: a Starlark implementation's evaluation was cancelled (Java's
+    /// `InterruptedException`, which passes through `apply` without an event).
     /// Like [`Self::apply`], returning shared `Arc<BuildOptions>` so no-op transitions
     /// (`NoTransition`, `NoConfigTransition`, no-op `TestTrimming`, no-op
     /// `ConfigFeatureFlagTaggedTrimming`, and `Composing` of them) avoid cloning all fragment
@@ -547,7 +553,10 @@ impl ConfigurationTransition {
         build_options: &Arc<BuildOptions>,
         event_handler: &dyn EventHandler,
         semantics: &Arc<StarlarkSemantics>,
-    ) -> IndexMap<String, Arc<BuildOptions>> {
+    ) -> Result<
+        IndexMap<String, Arc<BuildOptions>>,
+        blaze_build_config::starlark_transition::TransitionInterrupted,
+    > {
         static EMPTY_OPTIONS_ARC: std::sync::LazyLock<Arc<BuildOptions>> =
             std::sync::LazyLock::new(|| {
                 let opts = EMPTY_OPTIONS.clone();
@@ -558,7 +567,7 @@ impl ConfigurationTransition {
             ConfigurationTransition::NoTransition => {
                 let mut m = IndexMap::with_capacity(1);
                 m.insert(PATCH_TRANSITION_KEY.to_owned(), Arc::clone(build_options));
-                return m;
+                return Ok(m);
             }
             ConfigurationTransition::NoConfigTransition => {
                 let mut m = IndexMap::with_capacity(1);
@@ -566,7 +575,7 @@ impl ConfigurationTransition {
                     PATCH_TRANSITION_KEY.to_owned(),
                     Arc::clone(&*EMPTY_OPTIONS_ARC),
                 );
-                return m;
+                return Ok(m);
             }
             ConfigurationTransition::TestTrimming { testonly } => {
                 let is_noop = match build_options.get::<TestConfigurationTestOptions>() {
@@ -581,7 +590,7 @@ impl ConfigurationTransition {
                 if is_noop {
                     let mut m = IndexMap::with_capacity(1);
                     m.insert(PATCH_TRANSITION_KEY.to_owned(), Arc::clone(build_options));
-                    return m;
+                    return Ok(m);
                 }
             }
             ConfigurationTransition::ConfigFeatureFlagTaggedTrimming { .. } => {
@@ -591,24 +600,24 @@ impl ConfigurationTransition {
                 if is_noop {
                     let mut m = IndexMap::with_capacity(1);
                     m.insert(PATCH_TRANSITION_KEY.to_owned(), Arc::clone(build_options));
-                    return m;
+                    return Ok(m);
                 }
             }
             ConfigurationTransition::ConfigFeatureFlagValues { .. } => {
                 if !build_options.contains(&CONFIG_FEATURE_FLAG_OPTIONS) {
                     let mut m = IndexMap::with_capacity(1);
                     m.insert(PATCH_TRANSITION_KEY.to_owned(), Arc::clone(build_options));
-                    return m;
+                    return Ok(m);
                 }
             }
             ConfigurationTransition::Composing(t1, t2) => {
                 // Java: com/google/devtools/build/lib/analysis/config/transitions/ComposingTransitionFactory.java:169 ComposingTransition.apply
-                let transition1_output = t1.apply_arc(build_options, event_handler, semantics);
+                let transition1_output = t1.apply_arc(build_options, event_handler, semantics)?;
                 if transition1_output.len() == 1 {
                     let (key1, value1) = transition1_output.into_iter().next().expect("len 1");
-                    let transition2_output = t2.apply_arc(&value1, event_handler, semantics);
+                    let transition2_output = t2.apply_arc(&value1, event_handler, semantics)?;
                     if key1 == PATCH_TRANSITION_KEY {
-                        return transition2_output;
+                        return Ok(transition2_output);
                     }
                     let mut to_options = IndexMap::with_capacity(transition2_output.len());
                     for (key2, value2) in transition2_output {
@@ -620,11 +629,11 @@ impl ConfigurationTransition {
                         }
                         to_options.insert(key, value2);
                     }
-                    return to_options;
+                    return Ok(to_options);
                 }
                 let mut to_options: IndexMap<String, Arc<BuildOptions>> = IndexMap::new();
                 for (key1, value1) in &transition1_output {
-                    let transition2_output = t2.apply_arc(value1, event_handler, semantics);
+                    let transition2_output = t2.apply_arc(value1, event_handler, semantics)?;
                     for (key2, value2) in transition2_output {
                         let key = compose_keys(key1, &key2);
                         if to_options.contains_key(&key) {
@@ -635,25 +644,26 @@ impl ConfigurationTransition {
                         to_options.insert(key, value2);
                     }
                 }
-                return to_options;
+                return Ok(to_options);
             }
             _ => {}
         }
-        self.apply(&restrict(self, build_options), event_handler, semantics)
+        Ok(self
+            .apply(&restrict(self, build_options), event_handler, semantics)?
             .into_iter()
             .map(|(k, v)| (k, Arc::new(v)))
-            .collect()
+            .collect())
     }
 
-    /// Applies the transition to the options (Java `apply(BuildOptionsView, EventHandler)`).
-    /// Errors are reported to `event_handler`.
-    // Java: com/google/devtools/build/lib/analysis/config/transitions/ConfigurationTransition.java:71 ConfigurationTransition.apply
     pub fn apply(
         &self,
         build_options: &BuildOptionsView,
         event_handler: &dyn EventHandler,
         semantics: &Arc<StarlarkSemantics>,
-    ) -> IndexMap<String, BuildOptions> {
+    ) -> Result<
+        IndexMap<String, BuildOptions>,
+        blaze_build_config::starlark_transition::TransitionInterrupted,
+    > {
         match self {
             ConfigurationTransition::Composing(t1, t2) => {
                 // Java: com/google/devtools/build/lib/analysis/config/transitions/ComposingTransitionFactory.java:169 ComposingTransition.apply
@@ -662,10 +672,10 @@ impl ConfigurationTransition {
                     &restrict(t1, build_options.underlying()),
                     event_handler,
                     semantics,
-                );
+                )?;
                 for (key1, value1) in &transition1_output {
                     let transition2_output =
-                        t2.apply(&restrict(t2, value1), event_handler, semantics);
+                        t2.apply(&restrict(t2, value1), event_handler, semantics)?;
                     for (key2, value2) in transition2_output {
                         let key = compose_keys(key1, &key2);
                         if to_options.contains_key(&key) {
@@ -676,7 +686,7 @@ impl ConfigurationTransition {
                         to_options.insert(key, value2);
                     }
                 }
-                to_options
+                Ok(to_options)
             }
             ConfigurationTransition::Starlark(t) => match t.kind {
                 StarlarkTransitionKind::FunctionSplit {
@@ -697,7 +707,7 @@ impl ConfigurationTransition {
                         &*t.attr_object,
                         semantics,
                         event_handler,
-                    );
+                    )?;
                     let res = match res {
                         Some(r) => r,
                         None => {
@@ -711,22 +721,46 @@ impl ConfigurationTransition {
                         !res.is_empty(),
                         "Split transition output may not be empty"
                     );
-                    res
+                    Ok(res)
                 }
-                StarlarkTransitionKind::FunctionPatch => {
-                    singleton(self.patch(build_options, event_handler, semantics))
-                }
+                StarlarkTransitionKind::FunctionPatch => Ok(singleton(self.patch(
+                    build_options,
+                    event_handler,
+                    semantics,
+                )?)),
             },
-            _ => singleton(self.patch(build_options, event_handler, semantics)),
+            _ => Ok(singleton(self.patch(
+                build_options,
+                event_handler,
+                semantics,
+            )?)),
         }
     }
 
-    /// Java `PatchTransition.patch` of the patch transitions.
+    /// Java `PatchTransition.patch` of the patch transitions; `Err` when a Starlark
+    /// implementation's evaluation was cancelled (Java's `InterruptedException`).
     fn patch(
         &self,
         options: &BuildOptionsView,
         event_handler: &dyn EventHandler,
         semantics: &Arc<StarlarkSemantics>,
+    ) -> Result<BuildOptions, blaze_build_config::starlark_transition::TransitionInterrupted> {
+        let interrupted = std::cell::Cell::new(false);
+        let result = self.patch_reporting(options, event_handler, semantics, &interrupted);
+        if interrupted.get() {
+            return Err(blaze_build_config::starlark_transition::TransitionInterrupted);
+        }
+        Ok(result)
+    }
+
+    /// The body of [`Self::patch`]: sets `interrupted` (and returns the input options) when a
+    /// Starlark implementation's evaluation was cancelled.
+    fn patch_reporting(
+        &self,
+        options: &BuildOptionsView,
+        event_handler: &dyn EventHandler,
+        semantics: &Arc<StarlarkSemantics>,
+        interrupted: &std::cell::Cell<bool>,
     ) -> BuildOptions {
         match self {
             // Java: com/google/devtools/build/lib/analysis/config/transitions/NoTransition.java:32 NoTransition.patch
@@ -737,13 +771,19 @@ impl ConfigurationTransition {
             ConfigurationTransition::ExecTransitionFinalizer {
                 execution_platform,
                 main_transition,
-            } => exec_transition_patch(
+            } => match exec_transition_patch(
                 execution_platform.as_ref(),
                 &main_transition.definition,
                 options,
                 semantics,
                 event_handler,
-            ),
+            ) {
+                Ok(o) => o,
+                Err(blaze_build_config::starlark_transition::TransitionInterrupted) => {
+                    interrupted.set(true);
+                    options.underlying().clone()
+                }
+            },
             // Java: com/google/devtools/build/lib/analysis/test/TestTrimmingTransitionFactory.java:75 TestTrimmingTransition.patch
             ConfigurationTransition::TestTrimming { testonly } => {
                 let Some(original_test_options) = options.get::<TestConfigurationTestOptions>()
@@ -838,8 +878,13 @@ impl ConfigurationTransition {
                     semantics,
                     event_handler,
                 );
-                let Some(result) = result else {
-                    return build_options.clone();
+                let result = match result {
+                    Ok(Some(result)) => result,
+                    Ok(None) => return build_options.clone(),
+                    Err(blaze_build_config::starlark_transition::TransitionInterrupted) => {
+                        interrupted.set(true);
+                        return build_options.clone();
+                    }
                 };
                 if result.len() != 1 {
                     event_handler.handle(&Event::error_at(
@@ -1605,7 +1650,9 @@ pub fn patch_toolchain_tagged_trimming(
     semantics: &Arc<StarlarkSemantics>,
 ) -> BuildOptions {
     let transition = toolchain_tagged_trimming_transition();
-    transition.patch(&restrict(&transition, options), event_handler, semantics)
+    transition
+        .patch(&restrict(&transition, options), event_handler, semantics)
+        .expect("the tagged trimming transition evaluates no Starlark")
 }
 
 /// Like [`patch_toolchain_tagged_trimming`], reusing `options` directly (preserving its cached

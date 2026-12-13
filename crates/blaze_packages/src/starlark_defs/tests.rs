@@ -44,6 +44,21 @@ fn exec_bzl_with(
     src: &str,
     semantics: StarlarkSemantics,
 ) -> Result<FrozenModule, EvalError> {
+    exec_bzl_with_events(
+        file_name,
+        src,
+        semantics,
+        Arc::new(CollectingEvents::default()),
+    )
+}
+
+/// [`exec_bzl_with`] reporting the thread's events to `events`.
+fn exec_bzl_with_events(
+    file_name: &str,
+    src: &str,
+    semantics: StarlarkSemantics,
+    events: Arc<CollectingEvents>,
+) -> Result<FrozenModule, EvalError> {
     let file_name = file_name.to_owned();
     let src = src.to_owned();
     eval::run_on_evaluation_thread(move || {
@@ -57,25 +72,24 @@ fn exec_bzl_with(
             loads: Vec::new(),
             bzl_transitive_digest: vec![1, 2, 3],
         });
-        let ctx = ThreadContext::new(
-            Phase::BzlLoad,
-            Arc::new(semantics.clone()),
-            Arc::new(CollectingEvents::default()),
-        )
-        .with_file_label(label.clone())
-        .with_main_repo_mapping(mapping.clone())
-        .with_file_package_context(
-            file_name.clone(),
-            blaze_cmdline::LabelPackageContext::of(label.get_package_identifier(), mapping.clone()),
-        )
-        .with_payload(BzlInitThreadContext {
-            bzl_file: label,
-            transitive_digest: vec![1, 2, 3],
-            bzl_visibility: None,
-            tools_repository: blaze_cmdline::repository_name::BAZEL_TOOLS.clone(),
-            fragment_names: vec!["cpp".to_owned(), "java".to_owned(), "apple".to_owned()],
-            main_repo_mapping: mapping,
-        });
+        let ctx = ThreadContext::new(Phase::BzlLoad, Arc::new(semantics.clone()), events)
+            .with_file_label(label.clone())
+            .with_main_repo_mapping(mapping.clone())
+            .with_file_package_context(
+                file_name.clone(),
+                blaze_cmdline::LabelPackageContext::of(
+                    label.get_package_identifier(),
+                    mapping.clone(),
+                ),
+            )
+            .with_payload(BzlInitThreadContext {
+                bzl_file: label,
+                transitive_digest: vec![1, 2, 3],
+                bzl_visibility: None,
+                tools_repository: blaze_cmdline::repository_name::BAZEL_TOOLS.clone(),
+                fragment_names: vec!["cpp".to_owned(), "java".to_owned(), "apple".to_owned()],
+                main_repo_mapping: mapping,
+            });
         let globals = registry().build(FileKind::Bzl, &semantics);
         eval::compile(FileKind::Bzl, &file_name, src).and_then(|c| {
             eval::exec_module_with_extra_value(
@@ -672,12 +686,33 @@ fn rule_implementation_handle_resolves_after_freeze() {
 
 #[test]
 fn test_rule_class_name_must_match_test_suffix() {
-    // Java: StarlarkRuleFunction.export reports "Invalid rule class name ..."
-    assert_error_contains(
+    // Java: StarlarkRuleFunction.export reports "Invalid rule class name ..." as an ERROR event
+    // at the rule() call (StarlarkRuleClassFunctions.java:1931) and the file's execution goes
+    // on (the statement after it runs).
+    let events = Arc::new(CollectingEvents::default());
+    let m = exec_bzl_with_events(
         "t28.bzl",
-        "Invalid rule class name 'foo', test rule class names must end with '_test' and other \
-         rule classes must not",
-        "def impl(ctx): return None\nfoo = rule(impl, test = True)\n",
+        "def impl(ctx): return None\nfoo = rule(impl, test = True)\nafter = 1\n",
+        StarlarkSemantics::default(),
+        events.clone(),
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    assert!(m.get("after").is_ok());
+    let errors: Vec<String> = events
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|e| e.kind == "ERROR")
+        .map(|e| e.message.clone())
+        .collect();
+    assert_eq!(
+        errors,
+        vec![
+            "Invalid rule class name 'foo', test rule class names must end with '_test' and \
+             other rule classes must not"
+                .to_owned()
+        ]
     );
 }
 
@@ -1558,4 +1593,960 @@ fn aspect_doc() {
             .get_documentation(),
         None
     );
+}
+
+/// Java `buildAttribute(name, lines...)` with lines before the attribute's: `prelude` (each line
+/// ending in a newline) then `<name> = <expr>`.
+fn build_attribute_after(file_name: &str, prelude: &str, name: &str, expr: &str) -> Attribute {
+    let m = exec_bzl(file_name, &format!("{prelude}{name} = {expr}\n"));
+    let v = m.get(name).unwrap();
+    as_descriptor(v.value().to_value()).unwrap().build(name)
+}
+
+fn allowed_file(attr: &Attribute, filename: &str) -> bool {
+    attr.get_allowed_file_types_predicate()
+        .expect("allowed file types")
+        .apply(filename)
+}
+
+// Java: StarlarkRuleClassFunctionsTest.testAttrWithList
+#[test]
+fn test_attr_with_list() {
+    let attr = build_attribute("tx1.bzl", "a1", "attr.label_list(allow_files = ['.xml'])");
+    assert!(attr.starlark_defined());
+    assert!(allowed_file(&attr, "a.xml"));
+    assert!(!allowed_file(&attr, "a.txt"));
+    assert!(!attr.is_single_artifact());
+}
+
+// Java: StarlarkRuleClassFunctionsTest.testAttrSingleFileWithList
+#[test]
+fn test_attr_single_file_with_list() {
+    let attr = build_attribute("tx2.bzl", "a1", "attr.label(allow_single_file = ['.xml'])");
+    assert!(attr.starlark_defined());
+    assert!(allowed_file(&attr, "a.xml"));
+    assert!(!allowed_file(&attr, "a.txt"));
+    assert!(attr.is_single_artifact());
+}
+
+// Java: StarlarkRuleClassFunctionsTest.testAttrWithProviders
+#[test]
+fn test_attr_with_providers() {
+    let attr = build_attribute_after(
+        "tx3.bzl",
+        "a = provider()\nb = provider()\n",
+        "a1",
+        "attr.label_list(allow_files = True, providers = [a, b])",
+    );
+    assert!(attr.starlark_defined());
+    let required = attr.get_required_providers();
+    assert!(required.is_satisfied_by(&advertised_set(&[
+        declared("tx3.bzl", "a"),
+        declared("tx3.bzl", "b")
+    ])));
+    assert!(!required.is_satisfied_by(&advertised_set(&[declared("tx3.bzl", "a")])));
+}
+
+// Java: StarlarkRuleClassFunctionsTest.testAttrWithProvidersOneEmpty
+#[test]
+fn test_attr_with_providers_one_empty() {
+    let attr = build_attribute_after(
+        "tx4.bzl",
+        "a = provider()\nb = provider()\n",
+        "a1",
+        "attr.label_list(allow_files = True, providers = [[a, b],[]])",
+    );
+    assert!(attr.starlark_defined());
+    assert!(attr.get_required_providers().accepts_any());
+}
+
+// Java: StarlarkRuleClassFunctionsTest.testAttrWithProvidersList
+#[test]
+fn test_attr_with_providers_list() {
+    let attr = build_attribute_after(
+        "tx5.bzl",
+        "a = provider()\nb = provider()\nc = provider()\n",
+        "a1",
+        "attr.label_list(allow_files = True, providers = [[a, b], [c]])",
+    );
+    assert!(attr.starlark_defined());
+    let required = attr.get_required_providers();
+    assert!(required.is_satisfied_by(&advertised_set(&[
+        declared("tx5.bzl", "a"),
+        declared("tx5.bzl", "b")
+    ])));
+    assert!(required.is_satisfied_by(&advertised_set(&[declared("tx5.bzl", "c")])));
+    assert!(!required.is_satisfied_by(&advertised_set(&[declared("tx5.bzl", "a")])));
+}
+
+// Java: StarlarkRuleClassFunctionsTest.testAttrDefaultValue
+#[test]
+fn test_attr_default_value() {
+    let attr = build_attribute("tx6.bzl", "a1", "attr.string(default = 'some value')");
+    assert_eq!(
+        attr.get_default_value_unchecked(),
+        Some(&AttrValue::String("some value".to_owned()))
+    );
+}
+
+// Java: StarlarkRuleClassFunctionsTest.testLabelAttrDefaultValueAsString
+#[test]
+fn test_label_attr_default_value_as_string() {
+    let l = |s: &str| Label::parse_canonical(s).unwrap();
+    let single_attr = build_attribute("tx7.bzl", "a1", "attr.label(default = '//foo:bar')");
+    assert_eq!(
+        single_attr.get_default_value_unchecked(),
+        Some(&AttrValue::Label(l("//foo:bar")))
+    );
+
+    let list_attr = build_attribute(
+        "tx8.bzl",
+        "a2",
+        "attr.label_list(default = ['//foo:bar', '//bar:foo'])",
+    );
+    assert_eq!(
+        list_attr.get_default_value_unchecked(),
+        Some(&AttrValue::LabelList(vec![l("//foo:bar"), l("//bar:foo")]))
+    );
+
+    let dict_attr = build_attribute(
+        "tx9.bzl",
+        "a3",
+        "attr.label_keyed_string_dict(default = {'//foo:bar': 'my value'})",
+    );
+    assert_eq!(
+        dict_attr.get_default_value_unchecked(),
+        Some(&AttrValue::LabelKeyedStringDict(
+            [(l("//foo:bar"), "my value".to_owned())]
+                .into_iter()
+                .collect()
+        ))
+    );
+
+    let label_list_dict_attr = build_attribute(
+        "tx10.bzl",
+        "a4",
+        "attr.label_list_dict(default = {'my': ['//foo:bar', '//bar:foo'], 'value': \
+         ['//bar:foo']})",
+    );
+    assert_eq!(
+        label_list_dict_attr.get_default_value_unchecked(),
+        Some(&AttrValue::LabelListDict(
+            [
+                ("my".to_owned(), vec![l("//foo:bar"), l("//bar:foo")]),
+                ("value".to_owned(), vec![l("//bar:foo")]),
+            ]
+            .into_iter()
+            .collect()
+        ))
+    );
+}
+
+// Java: StarlarkRuleClassFunctionsTest.testAttrCfgTarget_string
+#[test]
+fn test_attr_cfg_target_string() {
+    let attr = build_attribute(
+        "tx11.bzl",
+        "a1",
+        "attr.label(cfg = 'target', allow_files = True)",
+    );
+    assert!(attr.get_transition_factory().is_no_transition());
+}
+
+// Java: StarlarkRuleClassFunctionsTest.testAttrCfgTarget_object
+#[test]
+fn test_attr_cfg_target_object() {
+    let attr = build_attribute(
+        "tx12.bzl",
+        "a1",
+        "attr.label(cfg = config.target(), allow_files = True)",
+    );
+    assert!(attr.get_transition_factory().is_no_transition());
+}
+
+// Java: StarlarkRuleClassFunctionsTest.testAttrCfgNone
+#[test]
+fn test_attr_cfg_none() {
+    let attr = build_attribute(
+        "tx13.bzl",
+        "a1",
+        "attr.label(cfg = config.none(), allow_files = True)",
+    );
+    assert!(attr.get_transition_factory().is_no_config_transition());
+}
+
+// Java: StarlarkRuleClassFunctionsTest.testAttrDoc (each value of the test parameter attrType)
+#[test]
+fn test_attr_doc() {
+    for attr_type in [
+        "bool",
+        "int",
+        "int_list",
+        "label",
+        "label_keyed_string_dict",
+        "label_list",
+        "label_list_dict",
+        "output",
+        "output_list",
+        "string",
+        "string_dict",
+        "string_list",
+        "string_list_dict",
+    ] {
+        let documented = build_attribute(
+            "tx14.bzl",
+            "documented",
+            &format!("attr.{attr_type}(doc='foo')"),
+        );
+        assert_eq!(documented.get_doc(), Some("foo"), "{attr_type}");
+        let documented_needing_dedent = build_attribute(
+            "tx14.bzl",
+            "documented",
+            &format!("attr.{attr_type}(doc='''foo\n\n    More details.\n    ''')"),
+        );
+        assert_eq!(
+            documented_needing_dedent.get_doc(),
+            Some("foo\n\nMore details."),
+            "{attr_type}"
+        );
+        let undocumented =
+            build_attribute("tx14.bzl", "undocumented", &format!("attr.{attr_type}()"));
+        assert_eq!(undocumented.get_doc(), None, "{attr_type}");
+    }
+}
+
+// Java: StarlarkRuleClassFunctionsTest.testRuleDoc
+#[test]
+fn test_rule_doc() {
+    let m = exec_bzl(
+        "tr1.bzl",
+        "def impl(ctx):\n    return None\n\
+         documented_rule = rule(impl, doc = 'My doc string')\n\
+         long_documented_rule = rule(\n    impl,\n    doc = '''Long doc\n\n             With details\n''',\n)\n\
+         undocumented_rule = rule(impl)\n",
+    );
+    assert_eq!(
+        get_rule_class(&m, "documented_rule").get_starlark_documentation(),
+        Some("My doc string")
+    );
+    assert_eq!(
+        get_rule_class(&m, "long_documented_rule").get_starlark_documentation(),
+        Some("Long doc\n\nWith details")
+    );
+    assert_eq!(
+        get_rule_class(&m, "undocumented_rule").get_starlark_documentation(),
+        None
+    );
+}
+
+// Java: StarlarkRuleClassFunctionsTest.testRuleAddAttribute
+#[test]
+fn test_rule_add_attribute() {
+    let m = exec_bzl(
+        "tr2.bzl",
+        "def impl(ctx): return None\nr1 = rule(impl, attrs={'a1': attr.string()})\n",
+    );
+    let c = get_rule_class(&m, "r1");
+    assert!(c.get_attribute_provider().has_attr("a1", Type::String));
+}
+
+// Java: StarlarkRuleClassFunctionsTest.testOutputToGenfiles
+#[test]
+fn test_output_to_genfiles() {
+    let m = exec_bzl(
+        "tr3.bzl",
+        "def impl(ctx): pass\nr1 = rule(impl, output_to_genfiles=True)\n",
+    );
+    assert!(!get_rule_class(&m, "r1").outputs_to_bindir());
+}
+
+// Java: StarlarkRuleClassFunctionsTest.testRuleAddMultipleAttributes
+#[test]
+fn test_rule_add_multiple_attributes() {
+    let m = exec_bzl(
+        "tr4.bzl",
+        "def impl(ctx): return None\n\
+         r1 = rule(impl,\n     attrs = {\n            'a1': attr.label_list(allow_files=True),\n            'a2': attr.int()\n})\n",
+    );
+    let c = get_rule_class(&m, "r1");
+    assert!(c.get_attribute_provider().has_attr("a1", Type::LabelList));
+    assert!(c.get_attribute_provider().has_attr("a2", Type::Integer));
+}
+
+// Java: StarlarkRuleClassFunctionsTest.testRuleAttributeFlag
+#[test]
+fn test_rule_attribute_flag() {
+    let m = exec_bzl(
+        "tr5.bzl",
+        "def impl(ctx): return None\nr1 = rule(impl, attrs = {'a1': attr.string(mandatory=True)})\n",
+    );
+    let c = get_rule_class(&m, "r1");
+    assert!(
+        c.get_attribute_provider()
+            .get_attribute_by_name("a1")
+            .is_mandatory()
+    );
+}
+
+// Java: StarlarkRuleClassFunctionsTest.testRuleLabelDefaultValue
+#[test]
+fn test_rule_label_default_value() {
+    let m = exec_bzl(
+        "tr6.bzl",
+        "def impl(ctx): return None\n\
+         r1 = rule(impl, attrs = {'a1': attr.label(default = Label('//foo:foo'), allow_files=True)})\n",
+    );
+    let c = get_rule_class(&m, "r1");
+    let a = c.get_attribute_provider().get_attribute_by_name("a1");
+    match a.get_default_value_unchecked() {
+        Some(AttrValue::Label(l)) => assert_eq!(l.to_string(), "//foo:foo"),
+        other => panic!("not a Label: {other:?}"),
+    }
+}
+
+// Java: StarlarkRuleClassFunctionsTest.testIntDefaultValue
+#[test]
+fn test_int_default_value() {
+    let m = exec_bzl(
+        "tr7.bzl",
+        "def impl(ctx): return None\nr1 = rule(impl, attrs = {'a1': attr.int(default = 40+2)})\n",
+    );
+    let c = get_rule_class(&m, "r1");
+    let a = c.get_attribute_provider().get_attribute_by_name("a1");
+    assert_eq!(a.get_default_value_unchecked(), Some(&AttrValue::Int(42)));
+}
+
+// Java: StarlarkRuleClassFunctionsTest.testRuleInheritsBaseRuleAttributes
+#[test]
+fn test_rule_inherits_base_rule_attributes() {
+    let m = exec_bzl("tr8.bzl", "def impl(ctx): return None\nr1 = rule(impl)\n");
+    let c = get_rule_class(&m, "r1");
+    let p = c.get_attribute_provider();
+    assert!(p.has_attr("tags", Type::StringList));
+    assert!(p.has_attr("visibility", Type::NodepLabelList));
+    assert!(p.has_attr("deprecation", Type::String));
+    // required for extra actions
+    assert!(p.has_attr(":action_listener", Type::LabelList));
+}
+
+// Java: StarlarkRuleClassFunctionsTest.builtInAttributesAreNotStarlarkDefined
+#[test]
+fn built_in_attributes_are_not_starlark_defined() {
+    let m = exec_bzl(
+        "tr9.bzl",
+        "def impl(ctx):\n  return\nr = rule(impl, attrs = {'a': attr.string(), 'b': attr.label()})\n",
+    );
+    let c = get_rule_class(&m, "r");
+    let built_in_starlark_defined: Vec<&str> = c
+        .get_attribute_provider()
+        .get_attributes()
+        .iter()
+        .filter(|attr| !(attr.get_name() == "a" || attr.get_name() == "b"))
+        .filter(|attr| attr.starlark_defined())
+        .map(|attr| attr.get_name())
+        .collect();
+    assert!(
+        built_in_starlark_defined.is_empty(),
+        "{built_in_starlark_defined:?}"
+    );
+}
+
+// Java: StarlarkRuleClassFunctionsTest.testImplicitArgsAttribute
+#[test]
+fn test_implicit_args_attribute() {
+    let m = exec_bzl(
+        "tr10.bzl",
+        "def _impl(ctx):\n  pass\n\
+         exec_rule = rule(implementation = _impl, executable = True)\n\
+         non_exec_rule = rule(implementation = _impl)\n",
+    );
+    assert!(
+        get_rule_class(&m, "exec_rule")
+            .get_attribute_provider()
+            .has_attr("args", Type::StringList)
+    );
+    assert!(
+        !get_rule_class(&m, "non_exec_rule")
+            .get_attribute_provider()
+            .has_attr("args", Type::StringList)
+    );
+}
+
+fn toolchain_mandatory(c: &RuleClass, name: &str) -> bool {
+    let l = Label::parse_canonical(name).unwrap();
+    c.get_toolchain_types()
+        .iter()
+        .find(|t| t.toolchain_type == l)
+        .unwrap_or_else(|| panic!("no toolchain type {name}"))
+        .mandatory
+}
+
+fn labels(names: &[&str]) -> Vec<Label> {
+    names
+        .iter()
+        .map(|n| Label::parse_canonical(n).unwrap())
+        .collect()
+}
+
+// Java: StarlarkRuleClassFunctionsTest.testRuleAddToolchain_duplicate
+#[test]
+fn test_rule_add_toolchain_duplicate() {
+    let m = exec_bzl(
+        "tr11.bzl",
+        r#"
+def impl(ctx): return None
+r1 = rule(impl,
+    toolchains=[
+        '//test:my_toolchain_type1',
+        config_common.toolchain_type('//test:my_toolchain_type1'),
+        config_common.toolchain_type('//test:my_toolchain_type2', mandatory = False),
+        config_common.toolchain_type('//test:my_toolchain_type2', mandatory = True),
+        config_common.toolchain_type('//test:my_toolchain_type3', mandatory = False),
+        config_common.toolchain_type('//test:my_toolchain_type3', mandatory = False),
+    ],
+)
+"#,
+    );
+    let c = get_rule_class(&m, "r1");
+    assert!(toolchain_mandatory(&c, "//test:my_toolchain_type1"));
+    assert!(toolchain_mandatory(&c, "//test:my_toolchain_type2"));
+    assert!(!toolchain_mandatory(&c, "//test:my_toolchain_type3"));
+}
+
+// Java: StarlarkRuleClassFunctionsTest.testRuleAddExecGroup (registerDummyStarlarkFunction: the
+// global `impl`)
+#[test]
+fn test_rule_add_exec_group() {
+    let m = exec_bzl(
+        "tr12.bzl",
+        r#"
+def impl(): pass
+plum = rule(
+  implementation = impl,
+  exec_groups = {
+    'group': exec_group(
+      toolchains=[
+        '//test:my_toolchain_type1',
+        config_common.toolchain_type('//test:my_toolchain_type2'),
+        config_common.toolchain_type('//test:my_toolchain_type3', mandatory=False),
+        config_common.toolchain_type('//test:my_toolchain_type4', mandatory=True),
+      ],
+      exec_compatible_with=['//constraint:cv1', '//constraint:cv2'],
+    ),
+  },
+)
+"#,
+    );
+    let plum = get_rule_class(&m, "plum");
+    assert!(plum.get_toolchain_types().is_empty());
+    let group = plum.get_declared_exec_groups().get("group").unwrap();
+    let t = |name: &str| {
+        group
+            .toolchain_type(&Label::parse_canonical(name).unwrap())
+            .unwrap_or_else(|| panic!("no toolchain type {name}"))
+            .mandatory
+    };
+    assert!(t("//test:my_toolchain_type1"));
+    assert!(t("//test:my_toolchain_type2"));
+    assert!(!t("//test:my_toolchain_type3"));
+    assert!(t("//test:my_toolchain_type4"));
+    assert!(plum.get_execution_platform_constraints().is_empty());
+    for cv in labels(&["//constraint:cv1", "//constraint:cv2"]) {
+        assert!(group.exec_compatible_with.contains(&cv));
+    }
+}
+
+// Java: StarlarkRuleClassFunctionsTest.testRuleOrderedRequirements
+#[test]
+fn test_rule_ordered_requirements() {
+    let m = exec_bzl(
+        "tr13.bzl",
+        r#"
+def impl(): pass
+plum = rule(
+  implementation = impl,
+  exec_compatible_with = [
+    '//constraint:cv5',
+    '//constraint:cv4',
+    '//constraint:cv3',
+    '//constraint:cv2',
+    '//constraint:cv1',
+  ],
+  toolchains = [
+    '//test:my_toolchain_type5',
+    '//test:my_toolchain_type4',
+    '//test:my_toolchain_type3',
+    '//test:my_toolchain_type2',
+    '//test:my_toolchain_type1',
+  ],
+  exec_groups = {
+    'group5': exec_group(
+      toolchains = [
+        '//test:my_toolchain_type5',
+        '//test:my_toolchain_type4',
+        '//test:my_toolchain_type3',
+        '//test:my_toolchain_type2',
+        '//test:my_toolchain_type1',
+      ],
+    ),
+    'group4': exec_group(
+      exec_compatible_with = [
+        '//constraint:cv5',
+        '//constraint:cv4',
+        '//constraint:cv3',
+        '//constraint:cv2',
+        '//constraint:cv1',
+      ],
+    ),
+    'group3': exec_group(),
+    'group2': exec_group(),
+    'group1': exec_group(),
+  },
+)
+"#,
+    );
+    let plum = get_rule_class(&m, "plum");
+    let types = labels(&[
+        "//test:my_toolchain_type5",
+        "//test:my_toolchain_type4",
+        "//test:my_toolchain_type3",
+        "//test:my_toolchain_type2",
+        "//test:my_toolchain_type1",
+    ]);
+    let cvs = labels(&[
+        "//constraint:cv5",
+        "//constraint:cv4",
+        "//constraint:cv3",
+        "//constraint:cv2",
+        "//constraint:cv1",
+    ]);
+    assert_eq!(
+        plum.get_toolchain_types()
+            .iter()
+            .map(|t| t.toolchain_type.clone())
+            .collect::<Vec<_>>(),
+        types
+    );
+    assert_eq!(
+        plum.get_execution_platform_constraints()
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>(),
+        cvs
+    );
+    assert_eq!(
+        plum.get_declared_exec_groups()
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        vec!["group5", "group4", "group3", "group2", "group1"]
+    );
+    let groups = plum.get_declared_exec_groups();
+    assert_eq!(
+        groups["group5"]
+            .toolchain_types_map
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>(),
+        types
+    );
+    assert_eq!(
+        groups["group4"]
+            .exec_compatible_with
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>(),
+        cvs
+    );
+}
+
+// Java: StarlarkRuleClassFunctionsTest.testStructCreation
+#[test]
+fn test_struct_creation() {
+    let m = exec_bzl("tr14.bzl", "x = struct(a = 1, b = 2)\n");
+    let v = m.get("x").unwrap();
+    assert!(blaze_starlark::structs::StarlarkInfo::from_value(v.value().to_value()).is_some());
+}
+
+// Java: StarlarkRuleClassFunctionsTest.testStructConcatenationFieldNames
+#[test]
+fn test_struct_concatenation_field_names() {
+    let m = exec_bzl(
+        "tr15.bzl",
+        "x = struct(a = 1, b = 2)\ny = struct(c = 1, d = 2)\nz = x + y\n",
+    );
+    let v = m.get("z").unwrap();
+    let z = blaze_starlark::structs::StarlarkInfo::from_value(v.value().to_value()).unwrap();
+    let mut names: Vec<&str> = z.field_names().collect();
+    names.sort();
+    // containsExactly (any order).
+    assert_eq!(names, vec!["a", "b", "c", "d"]);
+}
+
+/// Java `attr.build("xxx").getAspectClasses()` of the exported descriptor `a` and the aspect
+/// class of the exported aspect `my_aspect`.
+fn attr_aspect_classes_and_aspect(
+    file_name: &str,
+    src: &str,
+) -> (Vec<crate::aspect::AspectClass>, crate::aspect::AspectClass) {
+    let m = exec_bzl(file_name, src);
+    let attr = as_descriptor(m.get("a").unwrap().value().to_value())
+        .unwrap()
+        .build("xxx");
+    let aspect_class = crate::aspect::AspectClass::Starlark(
+        frozen_aspect(&m, "my_aspect").data().get_aspect_class(),
+    );
+    (attr.get_aspect_classes(), aspect_class)
+}
+
+// Java: StarlarkRuleClassFunctionsTest.testLabelListWithAspects
+#[test]
+fn test_label_list_with_aspects() {
+    let (classes, aspect) = attr_aspect_classes_and_aspect(
+        "ta20.bzl",
+        "def _impl(target, ctx):\n   pass\nmy_aspect = aspect(implementation = _impl)\n\
+         a = attr.label_list(aspects = [my_aspect])\n",
+    );
+    assert!(classes == vec![aspect]);
+}
+
+// Java: StarlarkRuleClassFunctionsTest.testLabelWithAspects
+#[test]
+fn test_label_with_aspects() {
+    let (classes, aspect) = attr_aspect_classes_and_aspect(
+        "ta21.bzl",
+        "def _impl(target, ctx):\n   pass\nmy_aspect = aspect(implementation = _impl)\n\
+         a = attr.label(aspects = [my_aspect])\n",
+    );
+    assert!(classes == vec![aspect]);
+}
+
+// Java: StarlarkRuleClassFunctionsTest.testAspectExtraDeps
+#[test]
+fn test_aspect_extra_deps() {
+    let m = exec_bzl(
+        "ta22.bzl",
+        "def _impl(target, ctx):\n   pass\nmy_aspect = aspect(_impl,\n   attrs = { '_extra_deps' : \
+         attr.label(default = Label('//foo/bar:baz')) }\n)\n",
+    );
+    let aspect = frozen_aspect(&m, "my_aspect").data();
+    let [attribute] = aspect.get_attributes() else {
+        panic!("not one attribute: {:?}", aspect.get_attributes());
+    };
+    assert_eq!(attribute.get_name(), "$extra_deps");
+    assert_eq!(
+        attribute.get_default_value(None),
+        Some(AttrValue::Label(
+            Label::parse_canonical("//foo/bar:baz").unwrap()
+        ))
+    );
+}
+
+// Java: StarlarkRuleClassFunctionsTest.testAspectParameter
+#[test]
+fn test_aspect_parameter() {
+    let m = exec_bzl(
+        "ta23.bzl",
+        "def _impl(target, ctx):\n   pass\nmy_aspect = aspect(_impl,\n   attrs = { 'param' : \
+         attr.string(values=['a', 'b']) }\n)\n",
+    );
+    let aspect = frozen_aspect(&m, "my_aspect").data();
+    let [attribute] = aspect.get_attributes() else {
+        panic!("not one attribute");
+    };
+    assert_eq!(attribute.get_name(), "param");
+}
+
+// Java: StarlarkRuleClassFunctionsTest.testAspectParameterWithDefaultValue
+#[test]
+fn test_aspect_parameter_with_default_value() {
+    let m = exec_bzl(
+        "ta24.bzl",
+        "def _impl(target, ctx):\n   pass\nmy_aspect = aspect(_impl,\n   attrs = { 'param' : \
+         attr.string(default = 'a', values=['a', 'b']) }\n)\n",
+    );
+    let aspect = frozen_aspect(&m, "my_aspect").data();
+    let [attribute] = aspect.get_attributes() else {
+        panic!("not one attribute");
+    };
+    assert_eq!(attribute.get_name(), "param");
+    assert_eq!(
+        attribute.get_default_value_unchecked(),
+        Some(&AttrValue::String("a".to_owned()))
+    );
+}
+
+// Java: StarlarkRuleClassFunctionsTest.testAspectParameterNotRequireValues
+#[test]
+fn test_aspect_parameter_not_require_values() {
+    let m = exec_bzl(
+        "ta25.bzl",
+        "def _impl(target, ctx):\n   pass\nmy_aspect = aspect(_impl,\n   attrs = { 'param' : \
+         attr.string(default = 'val') }\n)\n",
+    );
+    let aspect = frozen_aspect(&m, "my_aspect").data();
+    let [attribute] = aspect.get_attributes() else {
+        panic!("not one attribute");
+    };
+    assert_eq!(attribute.get_name(), "param");
+    assert_eq!(
+        attribute.get_default_value_unchecked(),
+        Some(&AttrValue::String("val".to_owned()))
+    );
+}
+
+// Java: StarlarkRuleClassFunctionsTest.testAspectParameterAndExtraDeps
+#[test]
+fn test_aspect_parameter_and_extra_deps() {
+    let m = exec_bzl(
+        "ta26.bzl",
+        "def _impl(target, ctx):\n   pass\nmy_aspect = aspect(_impl,\n   attrs = { 'param' : \
+         attr.string(values=['a', 'b']),\n             '_extra' : attr.label(default = \
+         Label('//foo/bar:baz')) }\n)\n",
+    );
+    let aspect = frozen_aspect(&m, "my_aspect").data();
+    assert_eq!(aspect.get_attributes().len(), 2);
+    assert_eq!(
+        aspect
+            .get_param_attributes()
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        vec!["param"]
+    );
+}
+
+// Java: StarlarkRuleClassFunctionsTest.testAspectAddToolchain
+#[test]
+fn test_aspect_add_toolchain() {
+    let m = exec_bzl(
+        "ta27.bzl",
+        r#"
+def _impl(ctx): pass
+a1 = aspect(_impl,
+    toolchains=[
+        '//test:my_toolchain_type1',
+        config_common.toolchain_type('//test:my_toolchain_type2'),
+        config_common.toolchain_type('//test:my_toolchain_type3', mandatory=False),
+        config_common.toolchain_type('//test:my_toolchain_type4', mandatory=True),
+    ],
+)
+"#,
+    );
+    let a = frozen_aspect(&m, "a1").data();
+    let mandatory = |name: &str| {
+        let l = Label::parse_canonical(name).unwrap();
+        a.get_toolchain_types()
+            .iter()
+            .find(|t| t.toolchain_type == l)
+            .unwrap_or_else(|| panic!("no toolchain type {name}"))
+            .mandatory
+    };
+    assert!(mandatory("//test:my_toolchain_type1"));
+    assert!(mandatory("//test:my_toolchain_type2"));
+    assert!(!mandatory("//test:my_toolchain_type3"));
+    assert!(mandatory("//test:my_toolchain_type4"));
+}
+
+/// The aspect classes of `attr.build("xxx")` for the exported descriptor `a`, and the classes of
+/// the exported aspects `names`.
+fn attr_aspect_classes_and_aspects(
+    file_name: &str,
+    src: &str,
+    names: &[&str],
+) -> (
+    Vec<crate::aspect::AspectClass>,
+    Vec<crate::aspect::AspectClass>,
+) {
+    let m = exec_bzl(file_name, src);
+    let attr = as_descriptor(m.get("a").unwrap().value().to_value())
+        .unwrap()
+        .build("xxx");
+    let expected = names
+        .iter()
+        .map(|n| {
+            crate::aspect::AspectClass::Starlark(frozen_aspect(&m, n).data().get_aspect_class())
+        })
+        .collect();
+    (attr.get_aspect_classes(), expected)
+}
+
+/// Truth's `containsExactlyElementsIn` (any order, same multiset).
+fn assert_contains_exactly_elements_in(
+    actual: &[crate::aspect::AspectClass],
+    expected: &[crate::aspect::AspectClass],
+) {
+    assert_eq!(actual.len(), expected.len());
+    for e in expected {
+        assert!(actual.iter().any(|a| a == e));
+    }
+}
+
+// Java: StarlarkRuleClassFunctionsTest.testAttrWithAspectRequiringAspects_stackOfRequiredAspects
+#[test]
+fn test_attr_with_aspect_requiring_aspects_stack_of_required_aspects() {
+    let (actual, expected) = attr_aspect_classes_and_aspects(
+        "ta28.bzl",
+        "def _impl(target, ctx):\n   pass\naspect_c = aspect(implementation = _impl)\n\
+         aspect_b = aspect(implementation = _impl, requires = [aspect_c])\n\
+         aspect_a = aspect(implementation = _impl, requires = [aspect_b])\n\
+         a = attr.label_list(aspects = [aspect_a])\n",
+        &["aspect_a", "aspect_b", "aspect_c"],
+    );
+    assert_contains_exactly_elements_in(&actual, &expected);
+}
+
+// Java: StarlarkRuleClassFunctionsTest.testAttrWithAspectRequiringAspects_aspectRequiredByMultipleAspects
+#[test]
+fn test_attr_with_aspect_requiring_aspects_aspect_required_by_multiple_aspects() {
+    let (actual, expected) = attr_aspect_classes_and_aspects(
+        "ta29.bzl",
+        "def _impl(target, ctx):\n   pass\naspect_c = aspect(implementation = _impl)\n\
+         aspect_b = aspect(implementation = _impl, requires = [aspect_c])\n\
+         aspect_a = aspect(implementation = _impl, requires = [aspect_c])\n\
+         a = attr.label_list(aspects = [aspect_a, aspect_b])\n",
+        &["aspect_a", "aspect_b", "aspect_c"],
+    );
+    assert_contains_exactly_elements_in(&actual, &expected);
+}
+
+// Java: StarlarkRuleClassFunctionsTest.testAttrWithAspectRequiringAspects_aspectRequiredByMultipleAspects2
+#[test]
+fn test_attr_with_aspect_requiring_aspects_aspect_required_by_multiple_aspects2() {
+    let (actual, expected) = attr_aspect_classes_and_aspects(
+        "ta30.bzl",
+        "def _impl(target, ctx):\n   pass\naspect_d = aspect(implementation = _impl)\n\
+         aspect_c = aspect(implementation = _impl, requires = [aspect_d])\n\
+         aspect_b = aspect(implementation = _impl, requires = [aspect_d])\n\
+         aspect_a = aspect(implementation = _impl, requires = [aspect_b, aspect_c])\n\
+         a = attr.label_list(aspects = [aspect_a])\n",
+        &["aspect_a", "aspect_b", "aspect_c", "aspect_d"],
+    );
+    assert_contains_exactly_elements_in(&actual, &expected);
+}
+
+// Java: StarlarkRuleClassFunctionsTest.testAttrWithAspectRequiringAspects_requireExistingAspect_passed
+#[test]
+fn test_attr_with_aspect_requiring_aspects_require_existing_aspect_passed() {
+    let (actual, expected) = attr_aspect_classes_and_aspects(
+        "ta31.bzl",
+        "def _impl(target, ctx):\n   pass\naspect_b = aspect(implementation = _impl)\n\
+         aspect_a = aspect(implementation = _impl, requires = [aspect_b])\n\
+         a = attr.label_list(aspects = [aspect_b, aspect_a])\n",
+        &["aspect_a", "aspect_b"],
+    );
+    assert_contains_exactly_elements_in(&actual, &expected);
+}
+
+/// `((FixedListSupplier<Label>) aspect.getToolchainsAspects()).getList()` of `my_aspect`.
+fn toolchains_aspects_list(file_name: &str, src: &str) -> Vec<Label> {
+    let m = exec_bzl(file_name, src);
+    frozen_aspect(&m, "my_aspect")
+        .data()
+        .get_toolchains_aspects()
+        .as_fixed_list()
+        .expect("FixedListSupplier")
+        .iter()
+        .cloned()
+        .collect()
+}
+
+// Java: StarlarkRuleClassFunctionsTest.testAspectWithValidToolchainsAspects_parsesCorrectly
+#[test]
+fn test_aspect_with_valid_toolchains_aspects_parses_correctly() {
+    let list = toolchains_aspects_list(
+        "ta32.bzl",
+        "def _aspect_impl(target, ctx):\n    return []\nmy_aspect = aspect(\n    implementation = \
+         _aspect_impl,\n    toolchains_aspects = [\"//toolchains:type1\", \"//toolchains:type2\", \
+         \"//toolchains:type2\"]\n)\n\n",
+    );
+    assert_eq!(list.len(), 2);
+    assert_eq!(list, labels(&["//toolchains:type1", "//toolchains:type2"]));
+}
+
+// Java: StarlarkRuleClassFunctionsTest.testAspectWithWildcardToolchainsAspects_parsesCorrectly
+#[test]
+fn test_aspect_with_wildcard_toolchains_aspects_parses_correctly() {
+    let list = toolchains_aspects_list(
+        "ta33.bzl",
+        "def _aspect_impl(target, ctx):\n    return []\nmy_aspect = aspect(\n    implementation = \
+         _aspect_impl,\n    toolchains_aspects = [\"*\"]\n)\n",
+    );
+    assert_eq!(list.len(), 1);
+}
+
+// Java: StarlarkRuleClassFunctionsTest.toolchainsAspectsDefault_emptyList
+#[test]
+fn toolchains_aspects_default_empty_list() {
+    let list = toolchains_aspects_list(
+        "ta34.bzl",
+        "def _aspect_impl(target, ctx):\n    return []\nmy_aspect = aspect(\n    implementation = \
+         _aspect_impl,\n)\n",
+    );
+    assert!(list.is_empty());
+}
+
+fn starlark_provider_key(file_name: &str, name: &str) -> crate::rule_class::ProviderKey {
+    crate::rule_class::ProviderKey::Starlark {
+        extension_label: Label::parse_canonical(&format!("//pkg:{file_name}")).unwrap(),
+        exported_name: name.to_owned(),
+    }
+}
+
+// Java: StarlarkRuleClassFunctionsTest.fancyExports
+#[test]
+fn fancy_exports() {
+    let m = exec_bzl(
+        "tf1.bzl",
+        "def _impla(target, ctx): pass\np, (a, p1) = [\n   provider(),\n   [ aspect(_impla),\n     \
+         provider() ]\n]\n",
+    );
+    let p_value = m.get("p").unwrap();
+    let p = super::provider::StarlarkProvider::from_value(p_value.value().to_value()).unwrap();
+    let p1_value = m.get("p1").unwrap();
+    let p1 = super::provider::StarlarkProvider::from_value(p1_value.value().to_value()).unwrap();
+    assert_eq!(p.get_printable_name(), "p");
+    assert_eq!(p.get_key(), &starlark_provider_key("tf1.bzl", "p"));
+    assert_eq!(p1.get_printable_name(), "p1");
+    assert_eq!(p1.get_key(), &starlark_provider_key("tf1.bzl", "p1"));
+    assert!(
+        frozen_aspect(&m, "a").data().get_aspect_class()
+            == crate::aspect::StarlarkAspectClass::new(
+                Label::parse_canonical("//pkg:tf1.bzl").unwrap(),
+                "a"
+            )
+    );
+}
+
+// Java: StarlarkRuleClassFunctionsTest.multipleTopLevels
+#[test]
+fn multiple_top_levels() {
+    let m = exec_bzl("tf2.bzl", "p = provider()\np1 = p\n");
+    let p_value = m.get("p").unwrap();
+    let p1_value = m.get("p1").unwrap();
+    assert!(
+        p_value
+            .value()
+            .to_value()
+            .equals(p1_value.value().to_value())
+            .unwrap()
+    );
+    let p = super::provider::StarlarkProvider::from_value(p_value.value().to_value()).unwrap();
+    let p1 = super::provider::StarlarkProvider::from_value(p1_value.value().to_value()).unwrap();
+    assert_eq!(p.get_key(), &starlark_provider_key("tf2.bzl", "p"));
+    assert_eq!(p1.get_key(), &starlark_provider_key("tf2.bzl", "p"));
+}
+
+// Java: StarlarkRuleClassFunctionsTest.testDepsetGoodCompositeItem
+#[test]
+fn test_depset_good_composite_item() {
+    let m = exec_bzl(
+        "tf3.bzl",
+        "def func():\n  return depset([struct(a='a')])\ns = func()\n",
+    );
+    let s = m.get("s").unwrap();
+    let depset = blaze_starlark::depset::Depset::from_value(s.value().to_value()).unwrap();
+    let result = depset.to_list().unwrap();
+    assert_eq!(result.len(), 1);
+    assert!(blaze_starlark::structs::StarlarkInfo::from_value(result[0]).is_some());
 }

@@ -950,19 +950,19 @@ fn test_segments() {
 }
 
 #[test]
-#[ignore = "no serialization infrastructure (SerializationTester) yet"]
+#[ignore = "not applicable (root, 2026-12-04, serialization): no serialization infrastructure (SerializationTester) yet"]
 fn test_codec() {}
 
 #[test]
-#[ignore = "no serialization infrastructure (RoundTripping) yet"]
+#[ignore = "not applicable (root, 2026-12-04, serialization): no serialization infrastructure (RoundTripping) yet"]
 fn test_serialization_simple() {}
 
 #[test]
-#[ignore = "no serialization infrastructure (RoundTripping) yet"]
+#[ignore = "not applicable (root, 2026-12-04, serialization): no serialization infrastructure (RoundTripping) yet"]
 fn test_serialization_absolute() {}
 
 #[test]
-#[ignore = "no serialization infrastructure (RoundTripping) yet"]
+#[ignore = "not applicable (root, 2026-12-04, serialization): no serialization infrastructure (RoundTripping) yet"]
 fn test_serialization_nested() {}
 
 #[test]

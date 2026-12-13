@@ -164,8 +164,9 @@ impl AnalysisPostProcessor for CqueryProcessor {
                 drop(callbacks);
                 result
             }
-            // getDefaultOutputFormatters throws QueryException inside doPostAnalysisQuery.
-            Err(e) => Err(super::post_analysis_query_processor::PostAnalysisQueryError::Query(e)),
+            // getDefaultOutputFormatters throws QueryException (or the starlark formatter's
+            // InterruptedException) inside doPostAnalysisQuery.
+            Err(e) => Err(super::post_analysis_query_processor::PostAnalysisQueryError::from(e)),
         };
         *self.config_function_slot.write() = None;
         handle_post_analysis_query_result(result, request.keep_going, &self.reporter)

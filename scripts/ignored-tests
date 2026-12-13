@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""usage: scripts/ignored-tests (help | count | list) [--rev <commit>]
+
+Counts the ignored tests of the Rust crates (crates/**/*.rs): every `#[ignore]` attribute (and
+`#[cfg_attr(.., ignore ..)]`), with an attribute written inside a `macro_rules!` counted once per
+test the macro's invocation declares. A `#[ignore` that is not an attribute (a comment, a string)
+is not counted. The method is the ignored-tests audit's (2026-12-04, extract.py and the macro
+expansion of classify.py).
+
+  count   the total, the tests whose reason begins `not applicable (` apart, and the rest by crate
+  list    one TSV row per ignored test: file, line, crate, test name, reason
+  --rev   read the crates of that commit (git archive into ~/.cache/blaze/work/ignored-tests/<rev>)
+          instead of the working tree
+"""
+import collections
+import os
+import re
+import subprocess
+import sys
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+NOT_APPLICABLE = 'not applicable ('
+
+
+def tree_of(rev):
+    """The directory holding `crates/` of `rev` (the working tree if None)."""
+    if rev is None:
+        return REPO
+    sha = subprocess.check_output(['git', '-C', REPO, 'rev-parse', '--verify', rev + '^{commit}'],
+                                  text=True).strip()
+    out = os.path.expanduser('~/.cache/blaze/work/ignored-tests/' + sha[:12])
+    if not os.path.isdir(os.path.join(out, 'crates')):
+        os.makedirs(out, exist_ok=True)
+        archive = subprocess.Popen(['git', '-C', REPO, 'archive', sha, 'crates'],
+                                   stdout=subprocess.PIPE)
+        subprocess.check_call(['tar', '-x', '-C', out], stdin=archive.stdout)
+        if archive.wait() != 0:
+            sys.exit('git archive failed')
+    return out
+
+
+def attribute_rows(root):
+    """(file, line, crate, test name or None for an attribute inside a macro, reason)."""
+    out = []
+    for d, dirs, fs in os.walk(os.path.join(root, 'crates')):
+        dirs.sort()
+        for f in sorted(fs):
+            if not f.endswith('.rs'):
+                continue
+            p = os.path.join(d, f)
+            rel = os.path.relpath(p, root)
+            lines = open(p, encoding='utf-8', errors='replace').read().split('\n')
+            for i, l in enumerate(lines):
+                s = l.strip()
+                if not s.startswith('#[ignore') and not re.match(r'#\[cfg_attr\(.*ignore', s):
+                    continue
+                # The attribute's text up to its closing `]`.
+                j = i
+                txt = s
+                while not re.search(r'\]\s*$', txt) and j < i + 12 and j + 1 < len(lines):
+                    j += 1
+                    txt += ' ' + lines[j].strip()
+                m = re.search(r'ignore\s*=\s*(.*)\]\s*$', txt)
+                reason = 'none'
+                if m:
+                    reason = m.group(1).strip()
+                    parts = re.findall(r'"((?:[^"\\]|\\.)*)"', reason)
+                    if parts:
+                        reason = ''.join(re.sub(r'\\\s+', '', x) for x in parts)
+                name = None
+                for k in range(j + 1, min(j + 15, len(lines))):
+                    mm = re.search(r'\bfn\s+([A-Za-z0-9_]+)', lines[k])
+                    if mm:
+                        name = mm.group(1)
+                        break
+                out.append((rel, i + 1, rel.split('/')[1], name, reason))
+    return out
+
+
+def expand_macro(root, f, ln):
+    """The tests an attribute inside a `macro_rules!` declares: (line, name, reason) for each
+    entry of the macro's invocation in the same file."""
+    s = open(os.path.join(root, f), encoding='utf-8', errors='replace').read()
+    lines = s.split('\n')
+    k = ln - 1
+    while k >= 0 and not re.search(r'macro_rules!\s*(\w+)', lines[k]):
+        k -= 1
+    if k < 0:
+        return [(ln, '?', 'unknown')]
+    mname = re.search(r'macro_rules!\s*(\w+)', lines[k]).group(1)
+    fixed = None
+    m = re.search(r'ignore\s*=\s*"((?:[^"\\]|\\.)*)"', lines[ln - 1])
+    if m:
+        fixed = m.group(1)
+    m = re.search(r'(?m)^\s*' + mname + r'!\s*([\{\(])', s)
+    if not m:
+        return []
+    start = m.end()
+    close = '}' if m.group(1) == '{' else ')'
+    end = s.index('\n' + close, start) if ('\n' + close) in s[start:] else s.index(close, start)
+    body = s[start:end]
+    base = s[:start].count('\n') + 1
+    out = []
+    if fixed is not None:
+        for mm in re.finditer(r'(?m)^\s*(\w+)\s*,', body):
+            out.append((base + body[:mm.start(1)].count('\n'), mm.group(1), fixed))
+    else:
+        for mm in re.finditer(r'(\w+)\s*:\s*((?:"(?:[^"\\]|\\.)*"\s*,?\s*)+)[;,]?', body):
+            strs = re.findall(r'"((?:[^"\\]|\\.)*)"', mm.group(2))
+            out.append((base + body[:mm.start(1)].count('\n'), mm.group(1), strs[-1]))
+    return out
+
+
+def ignored_tests(root):
+    rows = []
+    for f, ln, crate, name, reason in attribute_rows(root):
+        if name is None:
+            for mln, mname, mreason in expand_macro(root, f, ln):
+                rows.append((f, mln, crate, mname, mreason))
+        else:
+            rows.append((f, ln, crate, name, reason))
+    return rows
+
+
+def main(argv):
+    args = argv[1:]
+    rev = None
+    if '--rev' in args:
+        i = args.index('--rev')
+        if i + 1 >= len(args):
+            sys.exit(__doc__)
+        rev = args[i + 1]
+        del args[i:i + 2]
+    if not args or args[0] in ('help', '--help', '-h') or args[0] not in ('count', 'list'):
+        print(__doc__)
+        return
+    rows = ignored_tests(tree_of(rev))
+    if args[0] == 'list':
+        for r in rows:
+            print('\t'.join(str(x) for x in r))
+        return
+    na = [r for r in rows if r[4].startswith(NOT_APPLICABLE)]
+    rest = [r for r in rows if not r[4].startswith(NOT_APPLICABLE)]
+    print('total\t%d' % len(rows))
+    print('not applicable\t%d' % len(na))
+    print('rest\t%d' % len(rest))
+    for crate, n in sorted(collections.Counter(r[2] for r in rest).items(),
+                           key=lambda x: (-x[1], x[0])):
+        print('%s\t%d' % (crate, n))
+
+
+if __name__ == '__main__':
+    main(sys.argv)

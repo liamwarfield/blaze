@@ -23,7 +23,9 @@ use blaze_packages::rule_class::declared_exec_group::is_valid_identifier;
 use blaze_packages::rule_class::rule_class::EXEC_GROUP_COMPATIBLE_WITH_ATTR;
 use blaze_packages::types::{AttrValue, LabelClass, Type};
 use blaze_starlark::label::LabelValue;
-use blaze_starlark::structs::{DeeplyImmutable, StarlarkInfo, StructProvider, StructureMarker};
+use blaze_starlark::structs::{
+    DeeplyImmutable, LazyStruct, LazyStructRef, StarlarkInfo, StructProvider, StructureMarker,
+};
 use indexmap::{IndexMap, IndexSet};
 use starlark::any::ProvidesStaticType;
 use starlark::environment::{Methods, MethodsBuilder, MethodsStatic};
@@ -160,36 +162,83 @@ fn files_struct_equals<'v>(
         return Ok(true);
     }
     if let Some(o) = StarlarkInfo::from_value(other) {
-        if o.provider().downcast_ref::<StructProvider>().is_none() {
-            return Ok(false);
-        }
         let other_fields: Vec<(&str, Value<'v>)> = o.fields().collect();
-        if fields.len() != other_fields.len() {
-            return Ok(false);
-        }
-        for ((ka, sa), (kb, vb)) in fields.iter().zip(other_fields.iter()) {
-            if ka.as_str() != *kb {
-                return Ok(false);
-            }
-            let Some(list) = ListRef::from_value(*vb) else {
-                return Ok(false);
-            };
-            let sa_list = sa.to_list();
-            if list.len() != sa_list.len() {
-                return Ok(false);
-            }
-            for (a, b) in sa_list.iter().zip(list.iter()) {
-                let Some(bf) = b.downcast_ref::<StarlarkFile>() else {
-                    return Ok(false);
-                };
-                if a != &bf.0 {
-                    return Ok(false);
-                }
-            }
-        }
-        return Ok(true);
+        return Ok(files_struct_equals_struct(
+            fields,
+            o.provider(),
+            &other_fields,
+        ));
     }
     Ok(false)
+}
+
+/// Java `StructImpl.equals` of `ctx.files` (a `STRUCT` whose values are lists of `File`s) and a
+/// struct with `provider` and `other_fields` (sorted by name): the same provider, the same
+/// field names, and for each field an equal list (`StarlarkList.equals`, `Artifact.equals`).
+// Java: com/google/devtools/build/lib/packages/StructImpl.java:97 StructImpl.equals
+fn files_struct_equals_struct<'v>(
+    fields: &[(String, NestedSet<Artifact>)],
+    provider: Value<'v>,
+    other_fields: &[(&str, Value<'v>)],
+) -> bool {
+    if provider.downcast_ref::<StructProvider>().is_none() {
+        return false;
+    }
+    if fields.len() != other_fields.len() {
+        return false;
+    }
+    for ((ka, sa), (kb, vb)) in fields.iter().zip(other_fields.iter()) {
+        if ka.as_str() != *kb {
+            return false;
+        }
+        let Some(list) = ListRef::from_value(*vb) else {
+            return false;
+        };
+        let sa_list = sa.to_list();
+        if list.len() != sa_list.len() {
+            return false;
+        }
+        for (a, b) in sa_list.iter().zip(list.iter()) {
+            let Some(bf) = b.downcast_ref::<StarlarkFile>() else {
+                return false;
+            };
+            if a != &bf.0 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+// PORT: no Java counterpart (performance, d52c52e1): lets a `StarlarkInfo` on the other side
+// of `==` and `+` treat the lazy `ctx.files` as the `StructImpl` Java holds.
+impl<'v> LazyStruct<'v> for LazyFilesStruct<'v> {
+    fn materialize(&self, heap: Heap<'v>) -> Value<'v> {
+        self.to_starlark_info(heap)
+    }
+
+    fn equals_struct(
+        &self,
+        provider: Value<'v>,
+        fields: &[(&str, Value<'v>)],
+    ) -> starlark::Result<bool> {
+        Ok(files_struct_equals_struct(&self.fields, provider, fields))
+    }
+}
+
+// PORT: no Java counterpart (performance, d52c52e1); see `LazyFilesStruct`.
+impl<'v> LazyStruct<'v> for ImmutableLazyFilesStruct {
+    fn materialize(&self, heap: Heap<'v>) -> Value<'v> {
+        self.to_starlark_info(heap)
+    }
+
+    fn equals_struct(
+        &self,
+        provider: Value<'v>,
+        fields: &[(&str, Value<'v>)],
+    ) -> starlark::Result<bool> {
+        Ok(files_struct_equals_struct(&self.fields, provider, fields))
+    }
 }
 
 fn fmt_files_struct(
@@ -366,6 +415,7 @@ impl<'v> StarlarkValue<'v> for LazyFilesStruct<'v> {
     fn provide(&'v self, demand: &mut Demand<'_, 'v>) {
         demand.provide_value(StructureMarker { native_info: false });
         demand.provide_value(DeeplyImmutable);
+        demand.provide_value(LazyStructRef(self));
     }
 }
 
@@ -468,6 +518,7 @@ impl<'v> StarlarkValue<'v> for ImmutableLazyFilesStruct {
     fn provide(&'v self, demand: &mut Demand<'_, 'v>) {
         demand.provide_value(StructureMarker { native_info: false });
         demand.provide_value(DeeplyImmutable);
+        demand.provide_value(LazyStructRef(self));
     }
 }
 

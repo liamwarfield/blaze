@@ -422,12 +422,12 @@ fn update_configuration_on_linux_or_darwin_no_shell_expansion() {
 
 // Java: src/test/cpp/bazel_startup_options_test.cc:198 BazelStartupOptionsTest.UpdateConfigurationOnWindowsWithHome
 #[test]
-#[ignore = "Windows only"]
+#[ignore = "not applicable (root, 2026-12-04, windows): Windows only"]
 fn update_configuration_on_windows_with_home() {}
 
 // Java: src/test/cpp/bazel_startup_options_test.cc:214 BazelStartupOptionsTest.UpdateConfigurationOnWindowsWithUserProfile
 #[test]
-#[ignore = "Windows only"]
+#[ignore = "not applicable (root, 2026-12-04, windows): Windows only"]
 fn update_configuration_on_windows_with_user_profile() {}
 
 // Java: src/test/cpp/bazel_startup_options_test.cc:234 BazelStartupOptionsTest.ValidStartupFlags

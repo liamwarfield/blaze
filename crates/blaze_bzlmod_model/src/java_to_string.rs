@@ -23,6 +23,18 @@ pub fn java_list(items: impl IntoIterator<Item = String>) -> String {
     format!("[{}]", items.into_iter().collect::<Vec<_>>().join(", "))
 }
 
+/// `Starlark.repr` of a tuple of already printed items: `(a, b)`, and `(a,)` for one item.
+// Java: net/starlark/java/eval/RegularTuple.java:108 RegularTuple.repr
+// Java: net/starlark/java/eval/SingletonTuple.java:90 SingletonTuple.repr
+pub fn starlark_tuple_repr(items: impl IntoIterator<Item = String>) -> String {
+    let items: Vec<String> = items.into_iter().collect();
+    if items.len() == 1 {
+        format!("({},)", items[0])
+    } else {
+        format!("({})", items.join(", "))
+    }
+}
+
 /// `{k=v, ..}` (`AbstractMap.toString`).
 pub fn java_map(entries: impl IntoIterator<Item = (String, String)>) -> String {
     let entries: Vec<String> = entries
@@ -79,6 +91,7 @@ fn repr_attribute_value(v: &AttributeValue) -> String {
         AttributeValue::String(s) => starlark_repr_string(s),
         AttributeValue::Label(l) => format!("Label({})", starlark_repr_string(&l.to_string())),
         AttributeValue::List(items) => java_list(items.iter().map(repr_attribute_value)),
+        AttributeValue::Tuple(items) => starlark_tuple_repr(items.iter().map(repr_attribute_value)),
         AttributeValue::Dict(entries) => {
             let entries: Vec<String> = entries
                 .iter()

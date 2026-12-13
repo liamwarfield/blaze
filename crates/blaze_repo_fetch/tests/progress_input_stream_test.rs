@@ -90,7 +90,7 @@ fn close_calls_delegate() {
 }
 
 #[test]
-#[ignore = "Blaze's InputStream has no available(); nothing to delegate"]
+#[ignore = "not applicable (root, 2026-12-04, jvm): Blaze's InputStream has no available(); nothing to delegate"]
 fn available_calls_delegate() {}
 
 #[test]

@@ -53,7 +53,8 @@ fn event_location(entry: &StackEntry) -> blaze_events::Location {
 fn non_visible_labels_in(native_attr_value: &AttributeValue) -> Option<&Label> {
     match native_attr_value {
         AttributeValue::Label(label) if !label.get_repository().is_visible() => Some(label),
-        AttributeValue::List(list) => {
+        // `case List<?> list`: a Tuple is a java.util.List too.
+        AttributeValue::List(list) | AttributeValue::Tuple(list) => {
             for item in list {
                 let non_visible_label = non_visible_labels_in(item);
                 if non_visible_label.is_some() {

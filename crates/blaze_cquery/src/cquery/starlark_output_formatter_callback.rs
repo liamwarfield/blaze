@@ -30,7 +30,7 @@ use blaze_query_engine::callback::{
     IoExceptionSlot, OutputFormatterError, output_formatter_callback_process,
 };
 use blaze_query_engine::{
-    Callback, OutputFormatterCallback, QueryError, QueryException,
+    Callback, InterruptedException, OutputFormatterCallback, QueryError, QueryException,
     ThreadSafeOutputFormatterCallback,
 };
 use blaze_sky_top::skyframe_executor::SkyframeExecutor;
@@ -473,7 +473,8 @@ impl<'a> StarlarkOutputFormatterCallback<'a> {
         _skyframe_executor: &'a SkyframeExecutor,
         starlark_semantics: &StarlarkSemantics,
         workspace: &blaze_vfs::Path,
-    ) -> Result<Self, QueryException> {
+    ) -> Result<Self, blaze_query::common::abstract_blaze_query_environment::EvaluateQueryError>
+    {
         let options = base.options;
         let event_handler = base.event_handler.clone();
         let starlark_semantics = Arc::new(starlark_semantics.clone());
@@ -481,11 +482,15 @@ impl<'a> StarlarkOutputFormatterCallback<'a> {
         let (file_name, source, exception_message_prefix): (String, String, &str);
         if !options.file.is_empty() {
             if !options.expr.is_empty() {
-                return Err(QueryException::new(
-                    None,
-                    "You must not specify both --starlark:expr and --starlark:file",
-                    query::Code::IllegalFlagCombination,
-                ));
+                return Err(
+                    blaze_query::common::abstract_blaze_query_environment::EvaluateQueryError::from(
+                        QueryException::new(
+                            None,
+                            "You must not specify both --starlark:expr and --starlark:file",
+                            query::Code::IllegalFlagCombination,
+                        ),
+                    ),
+                );
             }
             exception_message_prefix = "invalid --starlark:file: ";
             // ParserInput.readFile(options.file): `fromUTF8`, so the file's text is a Unicode
@@ -498,11 +503,11 @@ impl<'a> StarlarkOutputFormatterCallback<'a> {
                     source = blaze_util::string_encoding::java_new_string_utf8(&bytes);
                 }
                 Err(message) => {
-                    return Err(QueryException::new(
+                    return Err(blaze_query::common::abstract_blaze_query_environment::EvaluateQueryError::from(QueryException::new(
                         None,
                         format!("{exception_message_prefix}failed to read {message}"),
                         query::Code::QueryFileReadFailure,
-                    ));
+                    )));
                 }
             }
         } else {
@@ -520,14 +525,18 @@ impl<'a> StarlarkOutputFormatterCallback<'a> {
                 blaze_starlark::syntax::java::JavaOptions::DEFAULT,
             );
             if !errors.is_empty() {
-                return Err(QueryException::with_configurable_query_code(
-                    None,
-                    format!(
-                        "{exception_message_prefix}{}",
-                        blaze_starlark::error::syntax_errors_message(&errors)
+                return Err(
+                    blaze_query::common::abstract_blaze_query_environment::EvaluateQueryError::from(
+                        QueryException::with_configurable_query_code(
+                            None,
+                            format!(
+                                "{exception_message_prefix}{}",
+                                blaze_starlark::error::syntax_errors_message(&errors)
+                            ),
+                            configurable_query::Code::StarlarkSyntaxError,
+                        ),
                     ),
-                    configurable_query::Code::StarlarkSyntaxError,
-                ));
+                );
             }
 
             // Create a synthetic file that defines a function with single parameter "target",
@@ -567,9 +576,13 @@ impl<'a> StarlarkOutputFormatterCallback<'a> {
             &no_guard,
         )
         .and_then(|compiled| {
+            // The format function runs on threads limited to 500,000 steps (processOutput): its
+            // code counts computation steps whatever the command's semantics.
+            let mut counting_semantics = (*starlark_semantics).clone();
+            counting_semantics.count_computation_steps = true;
             let ctx = ThreadContext::new(
                 Phase::Other,
-                starlark_semantics.clone(),
+                Arc::new(counting_semantics),
                 Arc::new(StderrPrint),
             );
             blaze_starlark::eval::exec_module(
@@ -582,35 +595,61 @@ impl<'a> StarlarkOutputFormatterCallback<'a> {
         });
         let module = match exec {
             Ok(module) => module,
-            Err(e) => return Err(starlark_exception(exception_message_prefix, &e)),
+            // An InterruptedException out of Starlark.execFile propagates out of the constructor.
+            Err(e) if matches!(e.kind, blaze_starlark::error::EvalErrorKind::Cancelled) => {
+                return Err(blaze_query::common::abstract_blaze_query_environment::EvaluateQueryError::Interrupted(InterruptedException::new()));
+            }
+            Err(e) => {
+                return Err(
+                    blaze_query::common::abstract_blaze_query_environment::EvaluateQueryError::from(
+                        starlark_exception(exception_message_prefix, &e),
+                    ),
+                );
+            }
         };
 
         let format_fn = module.get_option("format").ok().flatten();
         let Some(format_fn) = format_fn else {
-            return Err(QueryException::with_configurable_query_code(
-                None,
-                format!("{exception_message_prefix}file does not define 'format'"),
-                configurable_query::Code::FormatFunctionError,
-            ));
+            return Err(
+                blaze_query::common::abstract_blaze_query_environment::EvaluateQueryError::from(
+                    QueryException::with_configurable_query_code(
+                        None,
+                        format!("{exception_message_prefix}file does not define 'format'"),
+                        configurable_query::Code::FormatFunctionError,
+                    ),
+                ),
+            );
         };
         // instanceof StarlarkFunction: a `def` (or lambda); builtins have another type.
         let type_ = format_fn.value().to_value().get_type();
         if type_ != "function" {
-            return Err(QueryException::with_configurable_query_code(
-                None,
-                format!("{exception_message_prefix}got {type_} for 'format', want function"),
-                configurable_query::Code::FormatFunctionError,
-            ));
+            return Err(
+                blaze_query::common::abstract_blaze_query_environment::EvaluateQueryError::from(
+                    QueryException::with_configurable_query_code(
+                        None,
+                        format!(
+                            "{exception_message_prefix}got {type_} for 'format', want function"
+                        ),
+                        configurable_query::Code::FormatFunctionError,
+                    ),
+                ),
+            );
         }
         let (parameter_names, _) = blaze_packages::starlark_defs::attr_module::function_parameters(
             format_fn.value().to_value(),
         );
         if parameter_names.len() != 1 {
-            return Err(QueryException::with_configurable_query_code(
-                None,
-                format!("{exception_message_prefix}'format' function must take exactly 1 argument"),
-                configurable_query::Code::FormatFunctionError,
-            ));
+            return Err(
+                blaze_query::common::abstract_blaze_query_environment::EvaluateQueryError::from(
+                    QueryException::with_configurable_query_code(
+                        None,
+                        format!(
+                            "{exception_message_prefix}'format' function must take exactly 1 argument"
+                        ),
+                        configurable_query::Code::FormatFunctionError,
+                    ),
+                ),
+            );
         }
 
         Ok(StarlarkOutputFormatterCallback {
@@ -723,9 +762,15 @@ impl OutputFormatterCallback<CqueryNode> for StarlarkOutputFormatterCallback<'_>
                 CqueryNode::ConfiguredTarget(ct) => Some(ct),
                 CqueryNode::AspectKey(_) => None,
             };
-            // PORT: Java calls the format function on a thread limited to 500,000 computation
-            // steps (thread.setMaxExecutionSteps(500_000L)); starlark-rust does not count Java's
-            // steps, so the limit is not enforced.
+            // StarlarkThread.createTransient(...); thread.setMaxExecutionSteps(500_000L): each
+            // target's call counts from zero (the function's code counts steps, see new).
+            // Java: com/google/devtools/build/lib/query2/cquery/StarlarkOutputFormatterCallback.java:228 StarlarkOutputFormatterCallback.processOutput
+            let eval_options = EvalOptions {
+                computation_steps: Some(Arc::new(blaze_starlark::eval::ComputationSteps::new(
+                    0, 500_000,
+                ))),
+                ..EvalOptions::default()
+            };
             let ctx = ThreadContext::new(
                 Phase::Other,
                 self.starlark_semantics.clone(),
@@ -743,7 +788,7 @@ impl OutputFormatterCallback<CqueryNode> for StarlarkOutputFormatterCallback<'_>
             let get_configuration =
                 |key: &BuildConfigurationKey| self.base.get_configuration(Some(key));
             let result = with_get_configuration(&get_configuration, || {
-                with_evaluator(&ctx, None, &EvalOptions::default(), |module, eval| {
+                with_evaluator(&ctx, None, &eval_options, |module, eval| {
                     let f = frozen_into(module, &self.format_fn);
                     let arg = match (ct, target) {
                         (Some(ct), _) => target_to_starlark(ct, module.heap(), &semantics),
@@ -761,6 +806,14 @@ impl OutputFormatterCallback<CqueryNode> for StarlarkOutputFormatterCallback<'_>
             });
             match result {
                 Ok(s) => self.base.add_result(s),
+                // An InterruptedException out of the call propagates out of processOutput (Java
+                // catches only EvalException); the thread-local of with_get_configuration has
+                // been restored when the closure returned.
+                Err(ex) if matches!(ex.kind, blaze_starlark::error::EvalErrorKind::Cancelled) => {
+                    return Err(OutputFormatterError::Interrupted(
+                        InterruptedException::new(),
+                    ));
+                }
                 Err(ex) => {
                     if !matches!(
                         ex.kind,

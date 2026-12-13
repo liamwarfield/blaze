@@ -13,14 +13,8 @@
 //!   `filegroup`s with the same sources and globs (the assertions are about file and directory
 //!   nodes, not the rule).
 //!
-//! Not ported yet (each needs the executor's own methods or a mock action graph that the
-//! fixture does not offer): testClearAnalysisCache, the four sync_* tests,
-//! testSetDeletedPackages, testDependencyOnPotentialSubpackages,
-//! testSkyframePackageManagerGetBuildFileForPackage, testPackageFunctionHandlesExceptionFromDependencies,
-//! testInterruptLoadedTarget, testNoActionConflictWithInvalidatedTarget,
-//! testGetPackageUsesListener, the shared-action tests, interruptDoesntSuppressErrorOutput,
-//! noEventStorageForNonIncrementalBuild, analysisEventsNotStoredInExecution, the catastrophe and
-//! keep-going exit code tests, inputDiscoveryMessageDoesntLinger, rewindingPrerequisites.
+//! The other Java tests are placeholders at the end of the file, each ignored with what it
+//! needs (the executor's own methods or a mock action graph that the fixture does not offer).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -250,3 +244,153 @@ fn test_clear_analysis_cache() {
         reference.strong_count()
     );
 }
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java:359 SequencedSkyframeExecutorTest.sync_onlyExternalFileChanged_reportsAffectedFile
+#[test]
+#[ignore = "needs SequencedSkyframeExecutor's diff seams on one executor: initializeSkyframeExecutor with a DiffAwareness.Factory list, injectable().inject, externalFilesHelper.getAndNoteFileType, handleDiffsForTesting and getDifferencerForTesting().getDiff (blaze_sky_top has none of them)"]
+fn sync_only_external_file_changed_reports_affected_file() {}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java:381 SequencedSkyframeExecutorTest.sync_nothingChangedWithExternalFile_reportsNoExternalKeysInDiff
+#[test]
+#[ignore = "needs SequencedSkyframeExecutor's diff seams on one executor: initializeSkyframeExecutor with a DiffAwareness.Factory list, injectable().inject, externalFilesHelper.getAndNoteFileType, handleDiffsForTesting and getDifferencerForTesting().getDiff (blaze_sky_top has none of them)"]
+fn sync_nothing_changed_with_external_file_reports_no_external_keys_in_diff() {}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java:403 SequencedSkyframeExecutorTest.sync_onlyExternalListingChanged_reportsAffectedListing
+#[test]
+#[ignore = "needs SequencedSkyframeExecutor's diff seams on one executor: initializeSkyframeExecutor with a DiffAwareness.Factory list, injectable().inject, externalFilesHelper.getAndNoteFileType, handleDiffsForTesting and getDifferencerForTesting().getDiff (blaze_sky_top has none of them)"]
+fn sync_only_external_listing_changed_reports_affected_listing() {}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java:433 SequencedSkyframeExecutorTest.sync_nothingChangedWithExternalListing_reportsNoExternalKeysInDiff
+#[test]
+#[ignore = "needs SequencedSkyframeExecutor's diff seams on one executor: initializeSkyframeExecutor with a DiffAwareness.Factory list, injectable().inject, externalFilesHelper.getAndNoteFileType, handleDiffsForTesting and getDifferencerForTesting().getDiff (blaze_sky_top has none of them)"]
+fn sync_nothing_changed_with_external_listing_reports_no_external_keys_in_diff() {}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java:492 SequencedSkyframeExecutorTest.testSetDeletedPackages
+#[test]
+#[ignore = "needs SkyframeExecutor.setDeletedPackages and the PackageManager's isPackage/getBuildFileForPackage on the test's executor (blaze_sky_top has no setDeletedPackages)"]
+fn test_set_deleted_packages() {}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java:577 SequencedSkyframeExecutorTest.testDependencyOnPotentialSubpackages
+#[test]
+#[ignore = "needs writing on the fixture: PackageManager.getPackage as a `query //x:all` command, invalidateFilesUnderPathForTesting as the next command's sync"]
+fn test_dependency_on_potential_subpackages() {}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java:629 SequencedSkyframeExecutorTest.testSkyframePackageManagerGetBuildFileForPackage
+#[test]
+#[ignore = "needs SkyframeExecutor.setDeletedPackages and the PackageManager's isPackage/getBuildFileForPackage on the test's executor (blaze_sky_top has no setDeletedPackages)"]
+fn test_skyframe_package_manager_get_build_file_for_package() {}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java:657 SequencedSkyframeExecutorTest.testPackageFunctionHandlesExceptionFromDependencies
+#[test]
+#[ignore = "needs writing on the fixture: PackageManager.getPackage of //bad (an unreadable bad/dir under a glob) as a `query //bad:all` command"]
+fn test_package_function_handles_exception_from_dependencies() {}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java:702 SequencedSkyframeExecutorTest.testInterruptLoadedTarget
+#[test]
+#[ignore = "needs LoadedPackageProvider.getLoadedTarget on the test's executor, called with the thread's interrupt flag set and then again without it"]
+fn test_interrupt_loaded_target() {}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java:729 SequencedSkyframeExecutorTest.testNoActionConflictWithInvalidatedTarget
+#[test]
+#[ignore = "needs getConfiguredTargetAndDataForTesting and handleAnalysisInvalidatingChange on one executor, and @rules_cc in the fixture"]
+fn test_no_action_conflict_with_invalidated_target() {}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java:775 SequencedSkyframeExecutorTest.testGetPackageUsesListener
+#[test]
+#[ignore = "needs writing on the fixture: PackageManager.getPackage with a custom Reporter as a `query //pkg:all` command whose events are collected"]
+fn test_get_package_uses_listener() {}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java:848 SequencedSkyframeExecutorTest.testSharedActionsNoOutputs
+#[test]
+#[ignore = "needs a mock action graph on the executor: an injected ActionLookupValue of DummyActions, setActionOutputRoot, setActionExecutionProgressReportingObjects, prepareBuildingForTestingOnly and buildArtifacts (blaze_sky_top has none of them)"]
+fn test_shared_actions_no_outputs() {}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java:912 SequencedSkyframeExecutorTest.testSharedActionsRacing
+#[test]
+#[ignore = "needs a mock action graph on the executor: an injected ActionLookupValue of DummyActions, setActionOutputRoot, setActionExecutionProgressReportingObjects, prepareBuildingForTestingOnly and buildArtifacts (blaze_sky_top has none of them, with TrackingAwaiter)"]
+fn test_shared_actions_racing() {}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java:1025 SequencedSkyframeExecutorTest.testThreeSharedActionsRacing
+#[test]
+#[ignore = "needs a mock action graph on the executor: an injected ActionLookupValue of DummyActions, setActionOutputRoot, setActionExecutionProgressReportingObjects, prepareBuildingForTestingOnly and buildArtifacts (blaze_sky_top has none of them, with TrackingAwaiter)"]
+fn test_three_shared_actions_racing() {}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java:1188 SequencedSkyframeExecutorTest.sharedActionsWithTree
+#[test]
+#[ignore = "needs a mock action graph on the executor: an injected ActionLookupValue of DummyActions, setActionOutputRoot, setActionExecutionProgressReportingObjects, prepareBuildingForTestingOnly and buildArtifacts (blaze_sky_top has none of them, with tree artifacts)"]
+fn shared_actions_with_tree() {}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java:1291 SequencedSkyframeExecutorTest.sharedActionTemplate
+#[test]
+#[ignore = "needs a mock action graph on the executor: an injected ActionLookupValue of DummyActions, setActionOutputRoot, setActionExecutionProgressReportingObjects, prepareBuildingForTestingOnly and buildArtifacts (blaze_sky_top has none of them, with an ActionTemplate)"]
+fn shared_action_template() {}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java:1497 SequencedSkyframeExecutorTest.incrementalSharedActions
+#[test]
+#[ignore = "needs a mock action graph on the executor: an injected ActionLookupValue of DummyActions, setActionOutputRoot, setActionExecutionProgressReportingObjects, prepareBuildingForTestingOnly and buildArtifacts (blaze_sky_top has none of them, with TrackingAwaiter)"]
+fn incremental_shared_actions() {}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java:1610 SequencedSkyframeExecutorTest.interruptDoesntSuppressErrorOutput
+#[test]
+#[ignore = "needs a mock action graph on the executor: an injected ActionLookupValue of DummyActions, setActionOutputRoot, setActionExecutionProgressReportingObjects, prepareBuildingForTestingOnly and buildArtifacts (blaze_sky_top has none of them, with TrackingAwaiter)"]
+fn interrupt_doesnt_suppress_error_output() {}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java:1706 SequencedSkyframeExecutorTest.noEventStorageForNonIncrementalBuild
+#[test]
+#[ignore = "needs extraSkyFunctions on the test's executor (a SkyFunction that emits a stored event) and setActive/decideKeepIncrementalState called directly"]
+fn no_event_storage_for_non_incremental_build() {}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java:1759 SequencedSkyframeExecutorTest.analysisEventsNotStoredInExecution
+#[test]
+#[ignore = "needs a mock action graph on the executor: an injected ActionLookupValue of DummyActions, setActionOutputRoot, setActionExecutionProgressReportingObjects, prepareBuildingForTestingOnly and buildArtifacts (blaze_sky_top has none of them, and setEventBus to collect the build's events)"]
+fn analysis_events_not_stored_in_execution() {}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java:2035 SequencedSkyframeExecutorTest.testCatastropheInNoKeepGoing
+#[test]
+#[ignore = "needs a mock action graph on the executor: an injected ActionLookupValue of DummyActions, setActionOutputRoot, setActionExecutionProgressReportingObjects, prepareBuildingForTestingOnly and buildArtifacts (blaze_sky_top has none of them, and setEventBus to collect the build's events)"]
+fn test_catastrophe_in_no_keep_going() {}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java:2041 SequencedSkyframeExecutorTest.testCatastrophicBuild
+#[test]
+#[ignore = "needs a mock action graph on the executor: an injected ActionLookupValue of DummyActions, setActionOutputRoot, setActionExecutionProgressReportingObjects, prepareBuildingForTestingOnly and buildArtifacts (blaze_sky_top has none of them, and setEventBus to collect the build's events)"]
+fn test_catastrophic_build() {}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java:2051 SequencedSkyframeExecutorTest.testTransitiveCatastropheHaltsBuild
+#[test]
+#[ignore = "needs a mock action graph on the executor: an injected ActionLookupValue of DummyActions, setActionOutputRoot, setActionExecutionProgressReportingObjects, prepareBuildingForTestingOnly and buildArtifacts (blaze_sky_top has none of them, and setEventBus to collect the build's events)"]
+fn test_transitive_catastrophe_halts_build() {}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java:2166 SequencedSkyframeExecutorTest.testCatastropheAndNonCatastropheInCompletion
+#[test]
+#[ignore = "needs a mock action graph on the executor: an injected ActionLookupValue of DummyActions, setActionOutputRoot, setActionExecutionProgressReportingObjects, prepareBuildingForTestingOnly and buildArtifacts (blaze_sky_top has none of them, and setEventBus to collect the build's events)"]
+fn test_catastrophe_and_non_catastrophe_in_completion() {}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java:2296 SequencedSkyframeExecutorTest.testCatastrophicBuildWithoutEdges
+#[test]
+#[ignore = "needs a mock action graph on the executor: an injected ActionLookupValue of DummyActions, setActionOutputRoot, setActionExecutionProgressReportingObjects, prepareBuildingForTestingOnly and buildArtifacts (blaze_sky_top has none of them, and setEventBus to collect the build's events, after setActive/decideKeepIncrementalState called directly)"]
+fn test_catastrophic_build_without_edges() {}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java:2311 SequencedSkyframeExecutorTest.testCatastropheReportingWithError
+#[test]
+#[ignore = "needs a mock action graph on the executor: an injected ActionLookupValue of DummyActions, setActionOutputRoot, setActionExecutionProgressReportingObjects, prepareBuildingForTestingOnly and buildArtifacts (blaze_sky_top has none of them, and setEventBus to collect the build's events)"]
+fn test_catastrophe_reporting_with_error() {}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java:2439 SequencedSkyframeExecutorTest.testKeepGoingExitCodeWithUserError
+#[test]
+#[ignore = "needs a mock action graph on the executor: an injected ActionLookupValue of DummyActions, setActionOutputRoot, setActionExecutionProgressReportingObjects, prepareBuildingForTestingOnly and buildArtifacts (blaze_sky_top has none of them, and setEventBus to collect the build's events)"]
+fn test_keep_going_exit_code_with_user_error() {}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java:2525 SequencedSkyframeExecutorTest.testKeepGoingExitCodeWithUserAndInfrastructureError
+#[test]
+#[ignore = "needs a mock action graph on the executor: an injected ActionLookupValue of DummyActions, setActionOutputRoot, setActionExecutionProgressReportingObjects, prepareBuildingForTestingOnly and buildArtifacts (blaze_sky_top has none of them, and setEventBus to collect the build's events)"]
+fn test_keep_going_exit_code_with_user_and_infrastructure_error() {}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java:2624 SequencedSkyframeExecutorTest.inputDiscoveryMessageDoesntLinger
+#[test]
+#[ignore = "needs a mock action graph on the executor: an injected ActionLookupValue of DummyActions, setActionOutputRoot, setActionExecutionProgressReportingObjects, prepareBuildingForTestingOnly and buildArtifacts (blaze_sky_top has none of them, and setEventBus to collect the build's events)"]
+fn input_discovery_message_doesnt_linger() {}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/SequencedSkyframeExecutorTest.java:2694 SequencedSkyframeExecutorTest.rewindingPrerequisites
+#[test]
+#[ignore = "needs setActive/decideKeepIncrementalState and sync called directly on the executor, for both values of the test parameter trackIncrementalState"]
+fn rewinding_prerequisites() {}

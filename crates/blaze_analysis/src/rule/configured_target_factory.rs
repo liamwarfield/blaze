@@ -940,14 +940,20 @@ impl ConfiguredTargetFactory {
         if advertised_providers.can_have_any_provider() {
             return;
         }
+        // PORT: an invariant (ruling 2026-12-04): no aspect at the pin advertises a builtin
+        // provider, so Java's loop over `getBuiltinProviders()` (`configuredAspect.getProvider(
+        // aClass) == null`) has nothing to check. The native aspect classes at the pin are
+        // ValidateTarget (CoreRules.java:41), whose definition advertises nothing
+        // (ValidateTarget.java:41-44: `AspectDefinition.builder(this).applyToFiles(true)`), and
+        // StarlarkNativeAspect, which has no subclass; `AspectDefinition.Builder` adds advertised
+        // providers only through `advertiseProvider(ImmutableList<StarlarkProviderIdentifier>)`
+        // (AspectDefinition.java:357, `addStarlark`), the call of Starlark aspects
+        // (StarlarkDefinedAspect.java:250).
+        // Java: com/google/devtools/build/lib/analysis/ConfiguredTargetFactory.java:819 ConfiguredTargetFactory.validateAdvertisedProviders
         if let Some(a_class) = advertised_providers.get_builtin_providers().iter().next() {
-            // Java: for each class, configuredAspect.getProvider(aClass) == null. Native
-            // providers are keyed by Rust type in TransitiveInfoProviderMap; a lookup by Java
-            // class name is not ported (Starlark aspects advertise no builtin providers).
-            blaze_util::unported!(
-                "ConfiguredTargetFactory.validateAdvertisedProviders",
-                "builtin advertised provider {}",
-                a_class
+            panic!(
+                "IllegalStateException: an aspect advertises the builtin provider {a_class}, \
+                 which no aspect at the pin does"
             );
         }
 

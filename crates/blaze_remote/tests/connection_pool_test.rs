@@ -258,9 +258,51 @@ mod shared_connection_factory_test {
         assert_eq!(factory.create_times(), 1);
     }
 
+    /// `FatalIOException` of the Java test.
+    #[derive(Debug)]
+    struct FatalIOException;
+
+    impl std::fmt::Display for FatalIOException {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("fatal")
+        }
+    }
+
+    impl std::error::Error for FatalIOException {}
+
     #[test]
-    #[ignore = "SharedConnectionFactory's fatalErrorPredicate (a Netty NativeIoException drops the connection) is not ported: a tonic channel reconnects by itself"]
-    fn create_below_max_concurrency_fatal_error_prevents_reuse() {}
+    fn create_below_max_concurrency_fatal_error_prevents_reuse() {
+        // brokenConnection first, then newConnection.
+        let factory = MockFactory::new(Box::new(|times| {
+            let connection = MockConnection::new(times);
+            async move { Ok(connection) }.boxed()
+        }));
+        let connection_factory: Arc<dyn ConnectionFactory<MockConnection>> = factory.clone();
+        let shared = SharedConnectionFactory::with_fatal_error_predicate(
+            connection_factory,
+            2,
+            Arc::new(|t| t.is_some_and(|e| e.is::<FatalIOException>())),
+        );
+
+        let mut observer1 = Observer::test(shared.create());
+        assert_eq!(shared.num_available_connections(), 1);
+        let first_connection = observer1.assert_connection(0);
+
+        // Submit a call on the first connection and have it fail:
+        // listener.onClose(Status.fromThrowable(new FatalIOException()), new Metadata()).
+        {
+            let mut status = tonic::Status::unknown("");
+            status.set_source(Arc::new(FatalIOException));
+            first_connection.on_call_close(&status);
+            // try-with-resources
+            first_connection.close();
+        }
+
+        // Validate that the connection is not reused.
+        let mut observer2 = Observer::test(shared.create());
+        let _second_connection = observer2.assert_connection(1);
+        assert_eq!(shared.num_available_connections(), 1);
+    }
 
     #[test]
     fn create_after_last_failed_success() {
@@ -302,8 +344,46 @@ mod shared_connection_factory_test {
     }
 
     #[test]
-    #[ignore = "Java interrupts the thread blocked in blockingGet(); a Rust waiter is a future and is dropped instead (create_dispose_when_waiting_for_connection_creation_do_not_cancel_creation)"]
-    fn create_interrupt_terminate() {}
+    fn create_interrupt_terminate() {
+        let finished = Arc::new(AtomicBool::new(false));
+        let canceled = Arc::new(AtomicBool::new(false));
+        // The creation never finishes (Java: a thread that sleeps Integer.MAX_VALUE).
+        let factory = {
+            let canceled = canceled.clone();
+            MockFactory::new(Box::new(move |_| MockFactory::pending(canceled.clone())))
+        };
+        let shared = Arc::new(shared_factory(&factory, 2));
+        Observer::test(shared.create()).assert_empty();
+
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let thread = {
+            let shared = shared.clone();
+            let finished = finished.clone();
+            std::thread::spawn(move || {
+                started_tx
+                    .send(blaze_shell::thread_interrupt::ThreadInterrupt::current())
+                    .unwrap();
+                // observer.await(): the thread blocks until the connection is created.
+                let result = blaze_remote::runtime::get_from_future(shared.create());
+                if result.is_ok() {
+                    finished.store(true, Ordering::SeqCst);
+                }
+                // catch (InterruptedException e) { interrupted.set(true); }
+                result
+                    .err()
+                    .is_some_and(|e| blaze_remote::common::errors::is_interrupted(&e))
+            })
+        };
+
+        // connectionCreationSemaphore.acquire(); t.interrupt();
+        let interrupt = started_rx.recv().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        interrupt.interrupt();
+        let interrupted = thread.join().unwrap();
+
+        assert!(!finished.load(Ordering::SeqCst));
+        assert!(interrupted);
+    }
 
     #[test]
     fn close_connection_connection_become_available() {

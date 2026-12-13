@@ -406,7 +406,7 @@ mod tests {
 
     // Java: src/test/java/com/google/devtools/build/lib/packages/CallStackTest.java:138 CallStackTest.serialization
     #[test]
-    #[ignore = "needs serialization codecs (not ported)"]
+    #[ignore = "not applicable (root, 2026-12-04, serialization): needs serialization codecs (not ported)"]
     fn serialization() {
         unimplemented!("CallStack.Node codec round trip")
     }

@@ -536,11 +536,18 @@ impl AttributeBuilder {
         self
     }
 
-    /// Java `value(NativeComputedDefaultApi)` (a `_builtins` native computed default).
+    /// Java `value(NativeComputedDefaultApi)`: a native computed default handed to Starlark by
+    /// native code (Java's `CcStarlarkInternal.StlComputedDefault` is a `ComputedDefault` that
+    /// implements `NativeComputedDefaultApi`); the object itself is the default.
     // Java: com/google/devtools/build/lib/packages/Attribute.java:642 Attribute.Builder.value
-    pub fn value_native_computed_default(&mut self, default_value: StarlarkCallable) -> &mut Self {
-        let _ = default_value;
-        blaze_util::unported!("Attribute.Builder.value(NativeComputedDefaultApi)")
+    pub fn value_native_computed_default(
+        &mut self,
+        default_value: Arc<ComputedDefault>,
+    ) -> &mut Self {
+        self.value = Some(AttrValue::ComputedDefault(default_value));
+        self.value_source = AttributeValueSource::NativeComputedDefault;
+        self.value_set = true;
+        self
     }
 
     /// Java `value(StarlarkComputedDefaultTemplate)`.

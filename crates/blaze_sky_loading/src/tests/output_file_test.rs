@@ -209,5 +209,5 @@ fn test_output_file_named_build() {
 
 // Java: OutputFileTest.testReduceForSerialization
 #[test]
-#[ignore = "Target.reduceForSerialization (ReducedTargetData) is not ported in blaze_packages"]
+#[ignore = "not applicable (root, 2026-12-04, serialization): Target.reduceForSerialization (ReducedTargetData) is not ported in blaze_packages"]
 fn test_reduce_for_serialization() {}

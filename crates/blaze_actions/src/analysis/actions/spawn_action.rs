@@ -103,12 +103,36 @@ impl ResourceSet {
 }
 
 /// The failure of a [`ResourceSetBuilder`]: Java's `UserExecException` with a `FailureDetail`
-/// whose message is `message` and whose code is `StarlarkAction.Code.STARLARK_ACTION_UNKNOWN`.
+/// whose message is `message` and whose code is `StarlarkAction.Code.STARLARK_ACTION_UNKNOWN`,
+/// or, with `interrupted`, the `InterruptedException` of a cancelled callback, which passes
+/// through (`buildResourceSet` declares it).
 // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkActionFactory.java:954 StarlarkActionResourceSetBuilder.buildResourceSet
+// Java: com/google/devtools/build/lib/analysis/starlark/StarlarkActionFactory.java:923 StarlarkActionResourceSetBuilder.buildResourceSet
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResourceSetBuildError {
-    /// `FailureDetail.message` (e.g. `Could not build resources for CppLink. ...`).
+    /// `FailureDetail.message` (e.g. `Could not build resources for CppLink. ...`); empty for an
+    /// interrupt.
     pub message: String,
+    /// `InterruptedException` instead of the `UserExecException`.
+    pub interrupted: bool,
+}
+
+impl ResourceSetBuildError {
+    /// The `UserExecException` with this failure detail message.
+    pub fn user(message: String) -> ResourceSetBuildError {
+        ResourceSetBuildError {
+            message,
+            interrupted: false,
+        }
+    }
+
+    /// `InterruptedException` (the callback's evaluation was cancelled).
+    pub fn interrupted() -> ResourceSetBuildError {
+        ResourceSetBuildError {
+            message: String::new(),
+            interrupted: true,
+        }
+    }
 }
 
 /// A `ResourceSetOrBuilder` that computes the resource set at execution time from the OS and

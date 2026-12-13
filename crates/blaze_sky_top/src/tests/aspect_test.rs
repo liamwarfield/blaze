@@ -738,7 +738,6 @@ action_listener(
 
 // Java: AspectTest.extraActionsFromDifferentAspectsDontConflict
 #[test]
-#[ignore = "BLAZE GAP: unported native rule factory ExtraActionFactory (extra_action rule; blaze_analysis rule/configured_target_factory.rs:523 RuleConfiguredTargetFactory.create)"]
 fn extra_actions_from_different_aspects_dont_conflict() {
     let mut t = new_test();
     t.use_configuration(&[

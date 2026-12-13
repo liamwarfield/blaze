@@ -530,6 +530,20 @@ impl BcInstrArg for FrameSpan {
 }
 
 /// Opcode as instruction argument.
+// BLAZE PATCH 0074: a handler's location (patch 0061) in a step instruction.
+impl BcInstrArg for crate::eval::runtime::frozen_file_span::FrozenFileSpan { // BLAZE PATCH 0074
+    fn fmt_append( // BLAZE PATCH 0074
+        param: &Self, // BLAZE PATCH 0074
+        _ip: BcAddr, // BLAZE PATCH 0074
+        _end_arg: Option<&BcInstrEndArg>, // BLAZE PATCH 0074
+        f: &mut dyn Write, // BLAZE PATCH 0074
+    ) -> fmt::Result { // BLAZE PATCH 0074
+        write!(f, " {param:?}") // BLAZE PATCH 0074
+    } // BLAZE PATCH 0074
+
+    fn visit_jump_addr(_param: &Self, _ip: BcAddr, _consumer: &mut dyn FnMut(BcAddr)) {} // BLAZE PATCH 0074
+} // BLAZE PATCH 0074
+
 impl BcInstrArg for BcOpcode {
     fn fmt_append(
         param: &Self,

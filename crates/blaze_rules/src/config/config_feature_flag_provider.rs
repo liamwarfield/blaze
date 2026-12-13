@@ -254,7 +254,25 @@ pub const fn starlark_constructor() -> ConfigFeatureFlagProviderConstructor {
         provider: BuiltinProviderData {
             id: FEATURE_FLAG_INFO,
             constructor: BuiltinConstructor::Native(feature_flag_info_constructor),
-            self_call: None,
+            // Java's selfCall method (`@StarlarkMethod(name = "FeatureFlagInfo", selfCall =
+            // true)`, `@Param(name = "value", named = true)`, positional too, no default); the
+            // parameter's type is the table's (`java_param_types.tsv`, receiver FeatureFlagInfo).
+            // Java: com/google/devtools/build/lib/rules/config/ConfigFeatureFlagProvider.java:96 ConfigFeatureFlagProvider.Constructor.selfcall
+            self_call: Some(
+                blaze_packages::starlark_defs::builtin_providers::SelfCallDeclaration {
+                    name: "FeatureFlagInfo",
+                    receiver: Some("FeatureFlagInfo"),
+                    extra_keywords: None,
+                    params: &[
+                        blaze_packages::starlark_defs::builtin_providers::SelfCallParam {
+                            name: "value",
+                            positional: true,
+                            named: true,
+                            default: None,
+                        },
+                    ],
+                },
+            ),
         },
     }
 }

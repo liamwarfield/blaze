@@ -3996,3 +3996,50 @@ fn extension_metadata_all_generate_fixup() {
         ]
     );
 }
+
+/// Not in the Java test class: a module's `tags` (Java `StarlarkBazelModule.Tags`) and one tag
+/// (`TypeCheckedTag`) are `Structure`s, so `proto.encode_text` (parameter `x`:
+/// `allowedTypes = {Structure, NativeInfo}`) and `json.encode` encode them. Expected values: the
+/// oracle (server-5 `probe-structtags.sh`, ws25, 2026-12-12).
+#[test]
+fn tags_and_tag_are_structures() {
+    let mut t = new_test();
+    t.scratch.overwrite_file(
+        "MODULE.bazel",
+        &[
+            "ext = use_extension('//:defs.bzl', 'ext')",
+            "ext.tag(s = 'x', n = 3)",
+            "ext.tag(s = 'y')",
+        ],
+    );
+    t.scratch.file(
+        "defs.bzl",
+        &[
+            "def _ext_impl(ctx):",
+            "  tags = ctx.modules[0].tags",
+            "  print('P-tags ' + proto.encode_text(tags))",
+            "  print('J-tags ' + json.encode(tags))",
+            "  print('P-tag ' + proto.encode_text(tags.tag[0]))",
+            "  print('J-tag ' + json.encode(tags.tag[0]))",
+            "ext = module_extension(implementation = _ext_impl, tag_classes = {'tag': \
+             tag_class(attrs = {'s': attr.string(), 'n': attr.int()})})",
+        ],
+    );
+    t.scratch.overwrite_file("BUILD", &[]);
+    t.invalidate_packages();
+    let extension_id = ModuleExtensionId::create(
+        Label::parse_canonical("//:defs.bzl").unwrap_or_else(|e| panic!("{e:?}")),
+        "ext",
+        None,
+    );
+    let result = t.evaluate(
+        &[SkyKey::new(SingleExtensionValue::key(extension_id))],
+        false,
+    );
+    assert!(!result.has_error(), "{result:?}");
+    // The DEBUG messages (substrings: the UI does not show whether a message ends in a newline).
+    t.assert_contains_event("P-tags tag {\n  n: 3\n  s: \"x\"\n}\ntag {\n  n: 0\n  s: \"y\"\n}");
+    t.assert_contains_event("J-tags {\"tag\":[{\"n\":3,\"s\":\"x\"},{\"n\":0,\"s\":\"y\"}]}");
+    t.assert_contains_event("P-tag n: 3\ns: \"x\"");
+    t.assert_contains_event("J-tag {\"n\":3,\"s\":\"x\"}");
+}

@@ -16,6 +16,8 @@ use blaze_vfs::{
 };
 use indexmap::{IndexMap, IndexSet};
 
+mod hook_fs;
+
 struct Fixture {
     _tmp: tempfile::TempDir,
     root: Path,
@@ -193,9 +195,94 @@ fn test_move_outputs() {
     );
 }
 
+/// `FileCopyWarningTracker`: the warnings about moves being copies, counted from the server log
+/// (`server_logger`'s sink, one per process).
+static FILE_COPY_WARNINGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn file_copy_warning_tracker(
+    _level: blaze_util::server_logger::Level,
+    _class: &str,
+    _method: &str,
+    message: &str,
+    _cause: Option<&str>,
+) {
+    if message.contains("different file systems") {
+        FILE_COPY_WARNINGS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/sandbox/AbstractContainerizingSandboxedSpawnTest.java:140 AbstractContainerizingSandboxedSpawnTest.testMoveOutputs_warnOnceIfCopyHappened
 #[test]
-#[ignore = "counts GoogleLogger warnings; logging is dropped in the port"]
-fn test_move_outputs_warn_once_if_copy_happened() {}
+fn test_move_outputs_warn_once_if_copy_happened() {
+    // MultipleDeviceFS: renameTo always fails (EXDEV).
+    let hook_fs = std::sync::Arc::new(hook_fs::HookFs::new());
+    hook_fs
+        .forbid_rename_to
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    sandbox_helpers::reset_warned_about_moves_being_copies_for_testing();
+    let file_system: FileSystemRef = hook_fs;
+    let tmp = tempfile::tempdir().unwrap();
+    let test_root = file_system.get_path(tmp.path().to_str().unwrap());
+    test_root.create_directory_and_parents().unwrap();
+
+    blaze_util::server_logger::set_sink(file_copy_warning_tracker);
+    let before = FILE_COPY_WARNINGS.load(std::sync::atomic::Ordering::SeqCst);
+
+    let exec_root = test_root.get_relative_str("execroot");
+    exec_root.create_directory().unwrap();
+
+    let output_file1 = exec_root.get_relative_str("very/output1.txt");
+    let output_file2 = exec_root.get_relative_str("much/output2.txt");
+
+    let outputs: Vec<PathFragment> = vec![
+        output_file1.relative_to(&exec_root),
+        output_file2.relative_to(&exec_root),
+    ];
+    for path in &outputs {
+        exec_root
+            .get_relative(path)
+            .get_parent_directory()
+            .unwrap()
+            .create_directory_and_parents()
+            .unwrap();
+    }
+
+    create_empty_file(&output_file1);
+    create_empty_file(&output_file2);
+
+    let outputs_dir = test_root.get_relative_str("outputs");
+    outputs_dir.create_directory().unwrap();
+    outputs_dir
+        .get_relative_str("very")
+        .create_directory()
+        .unwrap();
+    outputs_dir
+        .get_relative_str("much")
+        .create_directory()
+        .unwrap();
+    sandbox_helpers::move_outputs(
+        &SandboxOutputs::create_from_sets(outputs, Vec::new()),
+        &exec_root,
+        &outputs_dir,
+    )
+    .unwrap();
+
+    assert!(
+        outputs_dir
+            .get_relative_str("very/output1.txt")
+            .is_file_with(Symlinks::Nofollow)
+    );
+    assert!(
+        outputs_dir
+            .get_relative_str("much/output2.txt")
+            .is_file_with(Symlinks::Nofollow)
+    );
+
+    assert_eq!(
+        FILE_COPY_WARNINGS.load(std::sync::atomic::Ordering::SeqCst) - before,
+        1
+    );
+}
 
 /// `PathEntry`: a relative path and its type.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

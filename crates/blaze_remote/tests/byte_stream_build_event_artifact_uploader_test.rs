@@ -804,6 +804,11 @@ fn remote_file_should_not_be_uploaded_action_fs() {
     // execRoot = fs.getPath("/execroot"); outputRoot = ArtifactRoot.asDerivedRoot(execRoot,
     // RootType.OUTPUT, "out")
     let exec_root = f.path("/execroot");
+    // outputRoot.getRoot().asPath().createDirectoryAndParents() (setUp)
+    exec_root
+        .get_relative_str("out")
+        .create_directory_and_parents()
+        .unwrap();
     // createRemoteArtifact("file1.txt", "foo", outputs)
     let contents = "foo".as_bytes();
     let metadata = FileArtifactValue::create_for_remote_file(

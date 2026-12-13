@@ -132,7 +132,7 @@ fn intern_cpp_execution_info(map: IndexMap<String, String>) -> Arc<IndexMap<Stri
     {
         let guard = INTERNED.read();
         for existing in guard.iter() {
-            if **existing == map {
+            if crate::ordered_map::same_entries_in_order(existing, &map) {
                 return Arc::clone(existing);
             }
         }
@@ -140,7 +140,7 @@ fn intern_cpp_execution_info(map: IndexMap<String, String>) -> Arc<IndexMap<Stri
     let arc = Arc::new(map);
     let mut guard = INTERNED.write();
     for existing in guard.iter() {
-        if **existing == *arc {
+        if crate::ordered_map::same_entries_in_order(existing, &arc) {
             return Arc::clone(existing);
         }
     }
@@ -3767,6 +3767,25 @@ impl CppCompileActionBuilder {
 
 #[cfg(test)]
 mod tests {
+    /// Review 2026-12-12 F-5: maps equal as sets but in another order keep their own order
+    /// (Java keeps each action's `ImmutableMap`; its order reaches the action key).
+    #[test]
+    fn intern_cpp_execution_info_keeps_each_order() {
+        let a: indexmap::IndexMap<String, String> = [("x", ""), ("y", "")]
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        let b: indexmap::IndexMap<String, String> = a
+            .iter()
+            .rev()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let ia = super::intern_cpp_execution_info(a.clone());
+        let ib = super::intern_cpp_execution_info(b.clone());
+        assert!(ia.keys().eq(a.keys()));
+        assert!(ib.keys().eq(b.keys()));
+    }
+
     use super::*;
 
     #[test]

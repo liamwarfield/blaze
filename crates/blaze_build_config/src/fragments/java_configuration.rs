@@ -542,7 +542,8 @@ mod tests {
         )]);
         let options = BuildOptions::clone(&options);
         let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            crate::fragment::FragmentFactory.create_fragment(&options, &JAVA_CONFIGURATION)
+            crate::fragment::FragmentFactory::default()
+                .create_fragment(&options, &JAVA_CONFIGURATION)
         }))
         .unwrap_err();
         let message = payload.downcast_ref::<String>().expect("a message").clone();
@@ -582,7 +583,8 @@ mod tests {
         )]);
         let options = BuildOptions::clone(&options);
         let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            crate::fragment::FragmentFactory.create_fragment(&options, &JAVA_CONFIGURATION)
+            crate::fragment::FragmentFactory::default()
+                .create_fragment(&options, &JAVA_CONFIGURATION)
         }))
         .unwrap_err();
         let message = payload.downcast_ref::<String>().expect("a message").clone();

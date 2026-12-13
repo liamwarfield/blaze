@@ -23,33 +23,11 @@ use blaze_skyframe::ComputeError;
 use blaze_skyframe::SkyFunctionException;
 use blaze_skyframe::Transience;
 use blaze_starlark::EvalError;
-use blaze_vfs::FileSymlinkLoopException;
-use blaze_vfs::NotASymlinkException;
 
-/// `java.io.IOException`.
-const IO_EXCEPTION: &str = "java.io.IOException";
-/// `java.io.FileNotFoundException`.
-const FILE_NOT_FOUND_EXCEPTION: &str = "java.io.FileNotFoundException";
-/// `FileAccessException`.
-// Java: com/google/devtools/build/lib/vfs/FileAccessException.java:30 FileAccessException
-const FILE_ACCESS_EXCEPTION: &str = "com.google.devtools.build.lib.vfs.FileAccessException";
-/// `InvalidArgumentIOException`.
-// Java: com/google/devtools/build/lib/unix/InvalidArgumentIOException.java:23 InvalidArgumentIOException
-const INVALID_ARGUMENT_IO_EXCEPTION: &str =
-    "com.google.devtools.build.lib.unix.InvalidArgumentIOException";
-/// `FileSymlinkLoopException`.
-// Java: com/google/devtools/build/lib/vfs/FileSymlinkLoopException.java:20 FileSymlinkLoopException
-const FILE_SYMLINK_LOOP_EXCEPTION: &str =
-    "com.google.devtools.build.lib.vfs.FileSymlinkLoopException";
-/// `FileSystem.NotASymlinkException` (`Class.getName()` of a nested class).
-// Java: com/google/devtools/build/lib/vfs/FileSystem.java:76 FileSystem.NotASymlinkException
-const NOT_A_SYMLINK_EXCEPTION: &str =
-    "com.google.devtools.build.lib.vfs.FileSystem$NotASymlinkException";
-
-// Java: com/google/devtools/build/lib/vfs/FileSystem.java:63 FileSystem.ERR_PERMISSION_DENIED
-const ERR_PERMISSION_DENIED: &str = " (Permission denied)";
-/// `strerror(EINVAL)` as the native layer appends it.
-const ERR_INVALID_ARGUMENT: &str = " (Invalid argument)";
+pub use blaze_vfs::java_exception_class::vfs_exception_class_name;
+use blaze_vfs::java_exception_class::{
+    ERR_PERMISSION_DENIED, FILE_ACCESS_EXCEPTION, FILE_NOT_FOUND_EXCEPTION, IO_EXCEPTION,
+};
 
 /// The Java class of [`blaze_sky_loading`]'s [`IOException`].
 ///
@@ -68,40 +46,6 @@ fn io_exception_class_name(e: &IOException) -> &'static str {
             "com.google.devtools.build.lib.io.FileSymlinkInfiniteExpansionException"
         }
         IOExceptionKind::Detailed(_) => "com.google.devtools.build.lib.vfs.DetailedIOException",
-    }
-}
-
-/// The Java class of the exception Bazel's native file system layer throws for `e`, an error of
-/// a `blaze_vfs` operation other than opening a stream.
-///
-/// The native layer picks the class from `errno`: `ENOENT` is `FileNotFoundException`, `EACCES`
-/// `FileAccessException`, `EINVAL` `InvalidArgumentIOException`, `ELOOP`
-/// `FileSymlinkLoopException`, `ETIMEDOUT` `SocketTimeoutException`, and the rest `IOException`.
-///
-/// PORT: `blaze_vfs` keeps the `io::ErrorKind` and the `<path> (<strerror>)` message but not
-/// `errno`, so `EACCES` and `EINVAL` are recognised by the `strerror` suffix (as
-/// `DiskBackedFileSystem.getInputStream` itself does for "Permission denied"). `EFAULT`,
-/// `ENOSYS` and `ENOTSUP` are unchecked exceptions in Java (a crash); they print as
-/// `java.io.IOException` here.
-// Java: (native) src/main/native/unix_jni.cc:81 PostException
-pub fn vfs_exception_class_name(e: &io::Error) -> &'static str {
-    if FileSymlinkLoopException::is(e) {
-        return FILE_SYMLINK_LOOP_EXCEPTION;
-    }
-    if NotASymlinkException::is(e) {
-        return NOT_A_SYMLINK_EXCEPTION;
-    }
-    let message = e.to_string();
-    match e.kind() {
-        io::ErrorKind::NotFound => FILE_NOT_FOUND_EXCEPTION,
-        io::ErrorKind::PermissionDenied if message.ends_with(ERR_PERMISSION_DENIED) => {
-            FILE_ACCESS_EXCEPTION
-        }
-        io::ErrorKind::InvalidInput if message.ends_with(ERR_INVALID_ARGUMENT) => {
-            INVALID_ARGUMENT_IO_EXCEPTION
-        }
-        io::ErrorKind::TimedOut => "java.net.SocketTimeoutException",
-        _ => IO_EXCEPTION,
     }
 }
 
@@ -521,6 +465,7 @@ mod tests {
     use blaze_starlark::error::EvalErrorKind;
     use blaze_starlark::error::StackEntry;
     use blaze_vfs::PathFragment;
+    use blaze_vfs::{FileSymlinkLoopException, NotASymlinkException};
 
     use super::*;
 

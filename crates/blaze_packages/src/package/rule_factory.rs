@@ -67,6 +67,10 @@ pub enum CreateAndAddRuleError {
     InvalidRule(#[from] InvalidRuleException),
     #[error("{0}")]
     NameConflict(#[from] NameConflictException),
+    /// `InterruptedException` (a cancelled computed default), which passes through to the
+    /// evaluation; its text is the cancelled evaluation's.
+    #[error("Evaluation cancelled")]
+    Interrupted,
 }
 
 /// Creates a rule instance (the caller adds it to the package). `callstack` is the stack of
@@ -79,21 +83,23 @@ pub fn create_rule<'v>(
     attribute_values: &BuildLangTypedAttributeValuesMap<'v>,
     fail_on_unknown_attributes: bool,
     callstack: &[StackEntry],
-) -> Result<Rule, InvalidRuleException> {
+) -> Result<Rule, CreateAndAddRuleError> {
     let rule_class_name = rule_class.get_name();
     let name_object = attribute_values.get_attribute_value("name");
     let name = match name_object {
         None => {
             return Err(InvalidRuleException(format!(
                 "{rule_class_name} rule has no 'name' attribute"
-            )));
+            ))
+            .into());
         }
         Some(v) => match v.unpack_str() {
             Some(s) => s.to_owned(),
             None => {
                 return Err(InvalidRuleException(format!(
                     "{rule_class_name} 'name' attribute must be a string"
-                )));
+                ))
+                .into());
             }
         },
     };
@@ -106,7 +112,8 @@ pub fn create_rule<'v>(
                 "illegal rule name: {}: {}",
                 name,
                 e.get_message()
-            )));
+            ))
+            .into());
         }
     };
 
@@ -147,7 +154,11 @@ pub fn create_rule<'v>(
         callstack,
     ) {
         Ok(rule) => Ok(rule),
-        Err(e) => Err(InvalidRuleException(format!("{rule_class} {e}"))),
+        // Java: InterruptedException is not caught (RuleFactory.createRule throws it).
+        Err(crate::rule_class::RuleClassCreateRuleError::Interrupted) => {
+            Err(CreateAndAddRuleError::Interrupted)
+        }
+        Err(e) => Err(InvalidRuleException(format!("{rule_class} {e}")).into()),
     }
 }
 

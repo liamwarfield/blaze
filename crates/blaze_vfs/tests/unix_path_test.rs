@@ -62,7 +62,7 @@ fn test_basename() {
 }
 
 #[test]
-#[ignore = "Java String identity (isSameInstanceAs on the input string) has no Rust analogue; \
+#[ignore = "not applicable (root, 2026-12-04, jvm): Java String identity (isSameInstanceAs on the input string) has no Rust analogue; \
             PathFragment always stores its own Arc<str>"]
 fn test_normal_strings_do_not_allocate() {}
 

@@ -102,6 +102,8 @@ pub struct DynamicSpawnStrategy {
     thread_limiter: ShrinkableSemaphore,
     /// Set of jobs that are waiting for local execution.
     waiting_local_jobs: Mutex<VecDeque<Arc<Branch>>>,
+    /// The executor the branches run on.
+    executor_service: crate::dynamic::branch::DynamicExecutorService,
 }
 
 impl DynamicSpawnStrategy {
@@ -109,6 +111,7 @@ impl DynamicSpawnStrategy {
     /// `--jobs`).
     // Java: com/google/devtools/build/lib/dynamic/DynamicSpawnStrategy.java:128 DynamicSpawnStrategy.<init>
     pub fn new(
+        executor_service: crate::dynamic::branch::DynamicExecutorService,
         options: Arc<DynamicExecutionOptions>,
         get_execution_policy: GetExecutionPolicy,
         get_post_processing_spawn_for_local_execution: Arc<dyn PostProcessingSpawn>,
@@ -133,6 +136,7 @@ impl DynamicSpawnStrategy {
             ignore_failure_check,
             thread_limiter,
             waiting_local_jobs: Mutex::new(VecDeque::new()),
+            executor_service,
         })
     }
 
@@ -320,7 +324,7 @@ impl DynamicSpawnStrategy {
                 waiting_local_jobs.pop_back()
             }
             .expect("not empty");
-            job.execute();
+            job.execute(&self.executor_service);
         }
     }
 
@@ -724,7 +728,7 @@ impl SpawnStrategy for DynamicSpawnStrategy {
             let _ = std::thread::Builder::new()
                 .name("dynamic-execution-thread".to_string())
                 .spawn_scoped(scope, move || {
-                    lb.run(action_execution_context, &|b, c| {
+                    lb.run(&self.executor_service, action_execution_context, &|b, c| {
                         self.local_call_impl(
                             b,
                             c,
@@ -740,7 +744,7 @@ impl SpawnStrategy for DynamicSpawnStrategy {
             let _ = std::thread::Builder::new()
                 .name("dynamic-execution-thread".to_string())
                 .spawn_scoped(scope, move || {
-                    rb.run(action_execution_context, &|b, c| {
+                    rb.run(&self.executor_service, action_execution_context, &|b, c| {
                         self.remote_call_impl(
                             b,
                             c,
@@ -759,7 +763,7 @@ impl SpawnStrategy for DynamicSpawnStrategy {
                 waiting_local_jobs.push_back(local_branch.clone());
                 self.try_schedule_local_job(&mut waiting_local_jobs);
             }
-            remote_branch.execute();
+            remote_branch.execute(&self.executor_service);
 
             let results = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 wait_branches(

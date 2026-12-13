@@ -34,12 +34,29 @@
 
 use blaze_util::unported;
 
-/// A parse failure (`XMLStreamException`).
+/// A parse failure (`XMLStreamException`). The second field is set when the document uses a
+/// construct Java reads and this reader does not (see [`not_supported`]): what it is, as the
+/// warning names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct XmlStreamException(pub(super) String);
+pub(super) struct XmlStreamException(pub(super) String, pub(super) Option<String>);
 
 fn error<T>(message: impl Into<String>) -> Result<T, XmlStreamException> {
-    Err(XmlStreamException(message.into()))
+    Err(XmlStreamException(message.into(), None))
+}
+
+/// A construct the JDK's StAX reader reads and this reader does not (a DTD, XML 1.1, encodings
+/// other than UTF-8, UTF-16, ISO-8859-1 and US-ASCII).
+///
+/// PORT: not applicable (root, 2026-12-12, jdk-internal; `docs/not-ported.md`). Reading these
+/// needs the JDK's DTD scanner, XML 1.1 rules or a Java `Charset`. The per-test-case details are
+/// left out exactly as when Java's `parseTestResult` returns null, and
+/// `TestStrategy.parse_test_result` posts one warning naming `what`.
+fn not_supported<T>(what: impl Into<String>) -> Result<T, XmlStreamException> {
+    let what = what.into();
+    Err(XmlStreamException(
+        format!("{what} is not supported by Blaze's reader"),
+        Some(what),
+    ))
 }
 
 /// `jdk.xml.maxElementDepth` of the oracle's JDK (25.0.2).
@@ -84,16 +101,26 @@ const READER_BUFFER_SIZE: usize = 8192;
 /// the start of the chunk that holds `bad`, for a reader that converts whole chunks of
 /// `chunk` units after `first` (the end of the XML declaration, or the start).
 ///
-/// PORT: an approximation of Xerces' loads: after the declaration the scanner reads chunks of
-/// the buffer's size, but a load that keeps the start of a token spanning the end of the buffer
-/// (`XMLEntityScanner.load` with an offset) reads less, which moves the later boundaries; that is
-/// not modelled. A bad byte right after the root element is in the first chunk after the
-/// declaration (rejected, as in Java); one 200,000 characters later is never loaded (accepted, as
-/// in Java). Known difference (review exec-2 round 3, 59 of 60 boundary documents agree):
-/// `asciib_16400_16424` (end tag at byte 16,400, bad byte at 16,424), which Java accepts because
-/// its second boundary falls between the two, and this port rejects; the reverse is possible.
-/// Porting the exact refill points means porting the buffer handling of every
-/// `XMLEntityScanner` scan method.
+/// PORT: not ported (root's ruling, 2026-12-12: JDK-internal buffer arithmetic). Blaze puts
+/// the boundaries at `first + k * chunk`. The JDK's `XMLEntityScanner.load(offset, ...)`
+/// (com/sun/org/apache/xerces/internal/impl/XMLEntityScanner.java:1694, `length = ch.length -
+/// offset`) keeps the token in progress at the end of its buffer, and `arrangeCapacity`
+/// (:1565) keeps the unread rest, so the next read is shorter by that many characters and every
+/// later boundary moves earlier by it. Evidence (the oracle's JDK 25.0.2 and its own
+/// TestXmlOutputParser, every read logged: `~/.cache/blaze/work/debugger-fix/xerces-harness/
+/// run.sh`): on `asciib_16400_16424` (US-ASCII, root end tag ending at byte 16,400, bad byte at
+/// 16,424) the JDK reads bytes [41, 8233), then 8,190 bytes, so its second boundary is 16,423;
+/// Blaze's is 16,425. The difference shows only for an undecodable byte (US-ASCII or UTF-16)
+/// after the root end tag and only within the shift:
+/// - bad byte at or after the JDK's boundary and before Blaze's (as above): the JDK never reads
+///   it and keeps the test-case detail; Blaze rejects the file and drops it;
+/// - root end tag in the shift and the bad byte after Blaze's boundary: the JDK must read its
+///   next chunk to finish the end tag, meets the byte and drops the detail; Blaze keeps it.
+///
+/// The detail is `TestResultData.test_case`, read only with `--test_summary` in
+/// `TestStrategy.PARSE_TEST_RESULT_FORMATS` (TestStrategy.java:353).
+/// Elsewhere the boundaries are the JDK's: 59 of the 60 boundary documents of review exec-2
+/// round 3 agree.
 fn eager_chunk_start(bad: usize, first: usize, chunk: usize) -> usize {
     if bad < first {
         return bad;
@@ -577,10 +604,19 @@ impl XmlStreamReader {
                 self.seen_doctype = true;
                 Ok(())
             }
-            Some('[') | Some('S') | Some('P') => unported!(
-                "TestXmlOutputParser.parseXmlToTree",
-                "a test.xml with a document type definition (StAX reads its declarations)"
-            ),
+            // PORT: not applicable (root, 2026-12-12, jdk-internal). The JDK reads the internal
+            // subset's declarations (entities, attribute defaults).
+            Some('[') => not_supported("a DTD internal subset"),
+            // PORT: not applicable (root, 2026-12-12, jdk-internal). Under Bazel's factory
+            // settings (`XMLInputFactory.newInstance()`, TestXmlOutputParser.java:55) the JDK
+            // resolves the system identifier against the server's working directory (the
+            // workspace) or fetches the URL, and applies the DTD's entities and attribute
+            // defaults; only an unreadable DTD is skipped (JDK harness, 2026-12-12).
+            Some('S') | Some('P')
+                if self.starts_with("SYSTEM")? || self.starts_with("PUBLIC")? =>
+            {
+                not_supported("a DTD external subset")
+            }
             _ => error("The document type declaration must end with '>'."),
         }
     }
@@ -962,10 +998,9 @@ fn parse_xml_decl_with(
     let version = pseudo_attribute(&mut pos, "version")?;
     match version.as_str() {
         "1.0" => {}
-        "1.1" => unported!(
-            "TestXmlOutputParser.parseXmlToTree",
-            "an XML 1.1 test.xml (StAX applies the XML 1.1 character and name rules)"
-        ),
+        // PORT: not applicable (root, 2026-12-12, jdk-internal). StAX applies the XML 1.1
+        // character and name rules.
+        "1.1" => return not_supported("XML 1.1"),
         _ => {
             return error(format!(
                 "XML version \"{version}\" is not supported, only XML 1.0 is supported."
@@ -1039,12 +1074,16 @@ fn decode(input: &[u8]) -> Result<(Vec<char>, Option<DecodeError>), XmlStreamExc
         | [0x3C, 0x00, 0x00, 0x00, ..]
         | [0x00, 0x00, 0x3C, 0x00, ..]
         | [0x00, 0x3C, 0x00, 0x00, ..] => {
-            unported!("TestXmlOutputParser.parseXmlToTree", "a UCS-4 test.xml")
+            // PORT: not applicable (root, 2026-12-12, jdk-internal). Xerces' name for the
+            // autodetected encoding.
+            return not_supported("encoding ISO-10646-UCS-4");
         }
         [0x00, 0x3C, 0x00, 0x3F, ..] => (Encoding::Utf16Be, 0),
         [0x3C, 0x00, 0x3F, 0x00, ..] => (Encoding::Utf16Le, 0),
         [0x4C, 0x6F, 0xA7, 0x94, ..] => {
-            unported!("TestXmlOutputParser.parseXmlToTree", "an EBCDIC test.xml")
+            // PORT: not applicable (root, 2026-12-12, jdk-internal). Xerces' name for the
+            // autodetected encoding.
+            return not_supported("encoding CP037");
         }
         _ => (Encoding::Utf8, 0),
     };
@@ -1111,10 +1150,9 @@ fn decode(input: &[u8]) -> Result<(Vec<char>, Option<DecodeError>), XmlStreamExc
                 || upper == "ISO-10646-UCS-2"
                 || OTHER_SUPPORTED_NAMES.contains(&upper.as_str())
             {
-                unported!(
-                    "TestXmlOutputParser.parseXmlToTree",
-                    "a test.xml in encoding {name} (read through a Java Charset)"
-                )
+                // PORT: not applicable (root, 2026-12-12, jdk-internal). Read through a Java
+                // Charset.
+                return not_supported(format!("encoding {name}"));
             } else {
                 return error(format!("Invalid encoding name \"{name}\"."));
             }

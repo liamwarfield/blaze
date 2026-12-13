@@ -5,6 +5,7 @@
 //! an in-memory file system rooted at `/root`; Blaze runs on a scratch directory of the real file
 //! system (`pkgRoot` = the scratch workspace).
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use blaze_events::StoredEventHandler;
@@ -26,7 +27,13 @@ struct Fixture {
 impl Fixture {
     // Java: FileFunctionTest.createFsAndRoot
     fn new() -> Fixture {
-        let setup = TestSetup::new(FakeRepos::default());
+        Fixture::with_scratch(crate::test_util::Scratch::new())
+    }
+
+    /// Java `createFsAndRoot(fs)` with the test's own file system (see
+    /// `Scratch::with_file_system`).
+    fn with_scratch(scratch: crate::test_util::Scratch) -> Fixture {
+        let setup = TestSetup::with_scratch(FakeRepos::default(), scratch);
         let pkg_root = Root::from_path(setup.workspace().clone());
         let output_base_root = Root::from_path(setup.config.directories.get_output_base().clone());
         Fixture {
@@ -687,7 +694,8 @@ fn is_instance_of_different_real_path_with_stored_chain(v: &FileValue) -> bool {
 fn is_instance_of_different_real_path_without_stored_chain(v: &FileValue) -> bool {
     matches!(
         v,
-        FileValue::DifferentRealPathWithoutStoredChain(_) | FileValue::SymlinkWithoutStoredChain(_)
+        FileValue::DifferentRealPathWithoutStoredChain(_)
+            | FileValue::SymlinkWithoutStoredChain(_)
     )
 }
 
@@ -819,6 +827,705 @@ fn file_key_debug_matches_java_to_string() {
     assert_eq!(FileKey::FUNCTION.get_name(), "FILE");
 }
 
+/// Java `FileFunctionTest.CustomInMemoryFs` reduced to the stubs the tests below set: the fast
+/// digest and the stat of a path (by absolute path), through the hooks of a
+/// [`blaze_vfs::testing::FaultInjectingFileSystem`].
+#[derive(Default)]
+struct CustomFs {
+    // Java: FileFunctionTest.CustomInMemoryFs.stubFastDigestError
+    fast_digest_errors: parking_lot::Mutex<std::collections::HashMap<String, String>>,
+    // Java: FileFunctionTest.CustomInMemoryFs.stubStatError
+    stat_errors: parking_lot::Mutex<std::collections::HashMap<String, String>>,
+}
+
+fn fixture_with_custom_fs() -> (Fixture, Arc<CustomFs>) {
+    let fs = Arc::new(CustomFs::default());
+    let (digest_fs, stat_fs) = (fs.clone(), fs.clone());
+    let scratch = crate::test_util::Scratch::with_file_system(move |delegate| {
+        blaze_vfs::testing::FaultInjectingFileSystem::new(
+            delegate,
+            blaze_vfs::testing::Hooks {
+                get_fast_digest: Some(Box::new(move |path| {
+                    digest_fs
+                        .fast_digest_errors
+                        .lock()
+                        .get(path)
+                        .map(|message| Err(std::io::Error::other(message.clone())))
+                })),
+                stat: Some(Box::new(move |path, _follow| {
+                    stat_fs
+                        .stat_errors
+                        .lock()
+                        .get(path)
+                        .map(|message| Err(std::io::Error::other(message.clone())))
+                })),
+                ..Default::default()
+            },
+        )
+    });
+    (Fixture::with_scratch(scratch), fs)
+}
+
+// Java: FileFunctionTest.testFilesystemInconsistencies_getFastDigest
+#[test]
+fn test_filesystem_inconsistencies_get_fast_digest() {
+    let (f, fs) = fixture_with_custom_fs();
+    let a = f.file("a");
+    // Our custom filesystem says "a/b" exists but "a" does not exist.
+    fs.fast_digest_errors
+        .lock()
+        .insert(a.get_path_string().to_owned(), "nope".to_owned());
+    let evaluator = f.setup.evaluator();
+    let sky_key = f.sky_key("a");
+    let result = evaluate(
+        &evaluator,
+        vec![SkyKey::new(sky_key.clone())],
+        false,
+        Arc::new(StoredEventHandler::new()),
+    );
+    assert!(result.has_error());
+    let error_info = result.get_error(&SkyKey::new(sky_key)).unwrap();
+    let e = error_info.exception_as::<IOException>().unwrap();
+    assert!(
+        matches!(e.kind(), IOExceptionKind::InconsistentFilesystem),
+        "not an InconsistentFilesystemException: {e:?}"
+    );
+    assert!(
+        e.get_message().contains("encountered error 'nope'"),
+        "{}",
+        e.get_message()
+    );
+    assert!(
+        e.get_message()
+            .contains(&format!("{} is no longer a file", a.get_path_string())),
+        "{}",
+        e.get_message()
+    );
+}
+
+// Java: FileFunctionTest.testFileAccessException
+#[test]
+fn test_file_access_exception() {
+    let (f, fs) = fixture_with_custom_fs();
+    let foo = f.file("foo");
+    // Java `new FileAccessException("nope")`: the ported IOException is a value without Java's
+    // subclasses, so `isSameInstanceAs(fae)` is the exception FileFunction rethrows carrying
+    // the stat's message.
+    fs.stat_errors
+        .lock()
+        .insert(foo.get_path_string().to_owned(), "nope".to_owned());
+    let sky_key = f.sky_key("foo");
+    let evaluator = f.setup.evaluator();
+    let result = evaluate(
+        &evaluator,
+        vec![SkyKey::new(sky_key.clone())],
+        false,
+        Arc::new(StoredEventHandler::new()),
+    );
+    assert!(result.has_error());
+    let error_info = result.get_error(&SkyKey::new(sky_key)).unwrap();
+    // ErrorInfoSubject.isTransient: isTransitivelyTransient.
+    assert!(error_info.is_transitively_transient());
+    let e = error_info.exception_as::<IOException>().unwrap();
+    assert_eq!(e.get_message(), "nope");
+}
+
+// ---- The incremental helpers of FileFunctionTest (one evaluator kept across a change).
+
+impl Fixture {
+    // Java: FileFunctionTest.makeEvaluator
+    fn make_evaluator(&self) -> blaze_skyframe::Evaluator {
+        self.setup.evaluator()
+    }
+
+    // Java: FileFunctionTest.fileStateSkyKey
+    fn file_state_sky_key(&self, path_string: &str) -> FileStateKey {
+        FileStateKey::key(self.rooted_path(path_string))
+    }
+
+    // Java: FileFunctionTest.change
+    fn change(&self, changed_path_string: &str, is_supposed_to_be_file: bool) -> Change {
+        let changed_path = self.path(changed_path_string);
+        if changed_path.is_symbolic_link() {
+            let files_touched = files_touched_if_touched(&changed_path);
+            let old_target = changed_path.read_symbolic_link().unwrap();
+            ensure_symbolic_link(&changed_path, &old_target.get_child("__different_target__"));
+            // Java: FileFunctionTest.makeSymlinkCallback
+            Change {
+                files_touched,
+                undo: Box::new(move || ensure_symbolic_link(&changed_path, &old_target)),
+            }
+        } else if is_supposed_to_be_file {
+            self.change_file(changed_path_string)
+        } else {
+            self.change_directory(changed_path_string)
+        }
+    }
+
+    // Java: FileFunctionTest.changeFile
+    fn change_file(&self, file_string_to_change: &str) -> Change {
+        let file_to_change = self.path(file_string_to_change);
+        if file_to_change.exists() {
+            let old_contents = std::fs::read(file_to_change.get_path_string()).unwrap();
+            let mut new_contents = old_contents.clone();
+            new_contents.push(42);
+            std::fs::write(file_to_change.get_path_string(), &new_contents).unwrap();
+            // Java: FileFunctionTest.makeWriteFileContentCallback
+            Change {
+                files_touched: vec![file_to_change.get_path_string().to_owned()],
+                undo: Box::new(move || {
+                    std::fs::write(file_to_change.get_path_string(), &old_contents).unwrap()
+                }),
+            }
+        } else {
+            let files_touched = files_touched_if_touched(&file_to_change);
+            self.file_with(file_string_to_change, "new stuff");
+            // Java: FileFunctionTest.makeDeletePathCallback
+            Change {
+                files_touched,
+                undo: Box::new(move || {
+                    file_to_change.delete().unwrap();
+                }),
+            }
+        }
+    }
+
+    // Java: FileFunctionTest.changeDirectory
+    fn change_directory(&self, directory_string_to_change: &str) -> Change {
+        let directory_to_change = self.path(directory_string_to_change);
+        let files_touched = vec![directory_to_change.get_path_string().to_owned()];
+        if directory_to_change.exists() {
+            directory_to_change.delete().unwrap();
+            // Java: FileFunctionTest.makeCreateDirectoryCallback
+            Change {
+                files_touched,
+                undo: Box::new(move || {
+                    directory_to_change.create_directory().unwrap();
+                }),
+            }
+        } else {
+            directory_to_change.create_directory().unwrap();
+            Change {
+                files_touched,
+                undo: Box::new(move || {
+                    directory_to_change.delete().unwrap();
+                }),
+            }
+        }
+    }
+
+    // Java: FileFunctionTest.assertValueChangesIfContentsOfFileChanges
+    fn assert_value_changes_if_contents_of_file_changes(
+        &self,
+        changed_path_string: &str,
+        changes: bool,
+        path_string: &str,
+    ) {
+        self.get_files_seen_and_assert_value_changes_if_contents_of_file_changes(
+            changed_path_string,
+            changes,
+            path_string,
+        );
+    }
+
+    // Java: FileFunctionTest.getFilesSeenAndAssertValueChangesIfContentsOfFileChanges
+    fn get_files_seen_and_assert_value_changes_if_contents_of_file_changes(
+        &self,
+        changed_path_string: &str,
+        changes: bool,
+        path_string: &str,
+    ) -> HashSet<RootedPath> {
+        self.assert_changes_if_changes(changed_path_string, true, changes, path_string)
+    }
+
+    // Java: FileFunctionTest.assertValueChangesIfContentsOfDirectoryChanges
+    fn assert_value_changes_if_contents_of_directory_changes(
+        &self,
+        changed_path_string: &str,
+        changes: bool,
+        path_string: &str,
+    ) {
+        self.assert_changes_if_changes(changed_path_string, false, changes, path_string);
+    }
+
+    // Java: FileFunctionTest.assertChangesIfChanges
+    fn assert_changes_if_changes(
+        &self,
+        changed_path_string: &str,
+        is_file: bool,
+        changes: bool,
+        path_string: &str,
+    ) -> HashSet<RootedPath> {
+        let evaluator = self.make_evaluator();
+        let key = self.sky_key(path_string);
+        let eval = || {
+            let result = evaluate(
+                &evaluator,
+                vec![SkyKey::new(key.clone())],
+                false,
+                Arc::new(StoredEventHandler::new()),
+            );
+            assert!(
+                !result.has_error(),
+                "Evaluation error for {key:?}: {:?}",
+                result.get_error(&SkyKey::new(key.clone()))
+            );
+            (*result.get(&key).unwrap()).clone()
+        };
+        let old_value = eval();
+
+        let change = self.change(changed_path_string, is_file);
+        evaluator.invalidate(
+            change
+                .files_touched
+                .iter()
+                .map(|p| SkyKey::new(self.file_state_sky_key(p))),
+        );
+
+        let new_value = eval();
+        assert!(
+            changes != (new_value == old_value),
+            "Changing the contents of {} {} should{} change the value for file {}.",
+            if is_file { "file" } else { "directory" },
+            changed_path_string,
+            if changes { "" } else { " not" },
+            path_string
+        );
+
+        // Restore the original file.
+        (change.undo)();
+        files_seen(&evaluator)
+    }
+}
+
+/// The files a change touched and the callback that undoes it (Java's
+/// `Pair<ImmutableList<String>, Runnable>`).
+struct Change {
+    files_touched: Vec<String>,
+    undo: Box<dyn FnOnce()>,
+}
+
+// Java: FileFunctionTest.filesTouchedIfTouched
+fn files_touched_if_touched(path: &Path) -> Vec<String> {
+    let mut files_to_be_touched = Vec::new();
+    let mut path = path.clone();
+    loop {
+        files_to_be_touched.push(path.get_path_string().to_owned());
+        path = path.get_parent_directory().unwrap();
+        if path.exists() {
+            break;
+        }
+    }
+    files_to_be_touched
+}
+
+/// Java `FileSystemUtils.ensureSymbolicLink(link, target)`: `link` becomes a symbolic link to
+/// `target`, replacing what was there.
+fn ensure_symbolic_link(link: &Path, target: &PathFragment) {
+    let _ = link.delete();
+    link.create_symbolic_link_to_fragment(target).unwrap();
+}
+
+// Java: FileFunctionTest.filesSeen
+fn files_seen(graph: &blaze_skyframe::Evaluator) -> HashSet<RootedPath> {
+    graph
+        .get_values()
+        .keys()
+        .filter_map(|k| k.downcast::<FileStateKey>().map(|k| k.0.clone()))
+        .collect()
+}
+
+// Java: FileFunctionTest.testSimpleIndependentFiles
+#[test]
+fn test_simple_independent_files() {
+    let f = Fixture::new();
+    f.file("a");
+    f.file("b");
+
+    let mut seen_files = HashSet::new();
+    seen_files.extend(
+        f.get_files_seen_and_assert_value_changes_if_contents_of_file_changes("a", false, "b"),
+    );
+    seen_files.extend(
+        f.get_files_seen_and_assert_value_changes_if_contents_of_file_changes("b", false, "a"),
+    );
+    assert_eq!(
+        seen_files,
+        HashSet::from([f.rooted_path("a"), f.rooted_path("b"), f.rooted_path("")])
+    );
+}
+
+// Java: FileFunctionTest.testSimpleSymlink
+#[test]
+fn test_simple_symlink() {
+    let f = Fixture::new();
+    f.symlink("a", "b");
+    f.file("b");
+
+    f.assert_value_changes_if_contents_of_file_changes("a", false, "b");
+    f.assert_value_changes_if_contents_of_file_changes("b", true, "a");
+}
+
+// Java: FileFunctionTest.testTransitiveSymlink
+#[test]
+fn test_transitive_symlink() {
+    let f = Fixture::new();
+    f.symlink("a", "b");
+    f.symlink("b", "c");
+    f.file("c");
+
+    f.assert_value_changes_if_contents_of_file_changes("a", false, "b");
+    f.assert_value_changes_if_contents_of_file_changes("a", false, "c");
+    f.assert_value_changes_if_contents_of_file_changes("b", true, "a");
+    f.assert_value_changes_if_contents_of_file_changes("c", true, "b");
+    f.assert_value_changes_if_contents_of_file_changes("c", true, "a");
+}
+
+// Java: FileFunctionTest.testFileUnderBrokenDirectorySymlink
+#[test]
+fn test_file_under_broken_directory_symlink() {
+    let f = Fixture::new();
+    f.symlink("a", "b/c");
+    f.symlink("b", "d");
+    f.assert_value_changes_if_contents_of_directory_changes("b", true, "a/e");
+}
+
+// Java: FileFunctionTest.testFileUnderDirectorySymlink
+#[test]
+fn test_file_under_directory_symlink() {
+    let f = Fixture::new();
+    f.symlink("a", "b/c");
+    f.symlink("b", "d");
+    f.file("d/c/e");
+    f.assert_value_changes_if_contents_of_directory_changes("b", true, "a/e");
+}
+
+// Java: FileFunctionTest.testSymlinkInDirectory
+#[test]
+fn test_symlink_in_directory() {
+    let f = Fixture::new();
+    f.symlink("a/aa", "ab");
+    f.file("a/ab");
+
+    f.assert_value_changes_if_contents_of_file_changes("a/aa", false, "a/ab");
+    f.assert_value_changes_if_contents_of_file_changes("a/ab", true, "a/aa");
+}
+
+// Java: FileFunctionTest.testRelativeSymlink
+#[test]
+fn test_relative_symlink() {
+    let f = Fixture::new();
+    f.symlink("a/aa/aaa", "../ab/aba");
+    f.file("a/ab/aba");
+    f.assert_value_changes_if_contents_of_file_changes("a/ab/aba", true, "a/aa/aaa");
+}
+
+// Java: FileFunctionTest.testDoubleRelativeSymlink
+#[test]
+fn test_double_relative_symlink() {
+    let f = Fixture::new();
+    f.symlink("a/b/c/d", "../../e/f");
+    f.file("a/e/f");
+    f.assert_value_changes_if_contents_of_file_changes("a/e/f", true, "a/b/c/d");
+}
+
+// Java: FileFunctionTest.testAbsoluteSymlinkToExternal
+#[test]
+fn test_absolute_symlink_to_external() {
+    let f = Fixture::new();
+    let output_base = f.setup.config.directories.get_output_base().clone();
+    let external_path = output_base
+        .get_relative(&PathFragment::create("external"))
+        .get_relative(&PathFragment::create("a/b"))
+        .get_path_string()
+        .to_owned();
+    f.symlink("a", &external_path);
+    f.file("b");
+    f.file(&external_path);
+    let mut seen_files = HashSet::new();
+    seen_files.extend(
+        f.get_files_seen_and_assert_value_changes_if_contents_of_file_changes("b", false, "a"),
+    );
+    seen_files.extend(
+        f.get_files_seen_and_assert_value_changes_if_contents_of_file_changes(
+            &external_path,
+            true,
+            "a",
+        ),
+    );
+    let output_base = output_base.get_path_string().to_owned();
+    assert_eq!(
+        seen_files,
+        HashSet::from([
+            f.rooted_path("a"),
+            f.rooted_path(""),
+            f.rooted_path(&output_base),
+            f.rooted_path(&format!("{output_base}/external")),
+            f.rooted_path(&format!("{output_base}/external/a")),
+            f.rooted_path(&format!("{output_base}/external/a/b")),
+        ])
+    );
+}
+
+// Java: FileFunctionTest.testSymlinkAsAncestor
+#[test]
+fn test_symlink_as_ancestor() {
+    let f = Fixture::new();
+    f.file("a/b/c/d");
+    f.symlink("f", "a/b/c");
+    f.assert_value_changes_if_contents_of_file_changes("a/b/c/d", true, "f/d");
+}
+
+// Java: FileFunctionTest.testSymlinkAsAncestorNested
+#[test]
+fn test_symlink_as_ancestor_nested() {
+    let f = Fixture::new();
+    f.file("a/b/c/d");
+    f.symlink("f", "a/b");
+    f.assert_value_changes_if_contents_of_file_changes("a/b/c/d", true, "f/c/d");
+}
+
+// Java: FileFunctionTest.testTwoSymlinksInAncestors
+#[test]
+fn test_two_symlinks_in_ancestors() {
+    let f = Fixture::new();
+    f.file("a/aa/aaa/aaaa");
+    f.symlink("b/ba/baa", "../../a/aa");
+    f.symlink("c/ca", "../b/ba");
+
+    f.assert_value_changes_if_contents_of_file_changes("c/ca", true, "c/ca/baa/aaa/aaaa");
+    f.assert_value_changes_if_contents_of_file_changes("b/ba/baa", true, "c/ca/baa/aaa/aaaa");
+    f.assert_value_changes_if_contents_of_file_changes("a/aa/aaa/aaaa", true, "c/ca/baa/aaa/aaaa");
+}
+
+// Java: FileFunctionTest.testBrokenSymlink
+#[test]
+fn test_broken_symlink() {
+    let f = Fixture::new();
+    f.symlink("a", "b");
+    let mut seen_files = HashSet::new();
+    seen_files.extend(
+        f.get_files_seen_and_assert_value_changes_if_contents_of_file_changes("b", true, "a"),
+    );
+    seen_files.extend(
+        f.get_files_seen_and_assert_value_changes_if_contents_of_file_changes("a", false, "b"),
+    );
+    assert_eq!(
+        seen_files,
+        HashSet::from([f.rooted_path("a"), f.rooted_path("b"), f.rooted_path("")])
+    );
+}
+
+// Java: FileFunctionTest.testBrokenDirectorySymlink
+#[test]
+fn test_broken_directory_symlink() {
+    let f = Fixture::new();
+    f.symlink("a", "b");
+    f.file("c");
+
+    f.assert_value_changes_if_contents_of_directory_changes("a", true, "a/aa");
+    // This just creates the directory "b", which doesn't change the value for "a/aa", since "a/aa"
+    // still has real path "b/aa" and still doesn't exist.
+    f.assert_value_changes_if_contents_of_directory_changes("b", false, "a/aa");
+    f.assert_value_changes_if_contents_of_file_changes("c", false, "a/aa");
+}
+
+/// Java `valueForPathHelper(root, path, evaluator)` on a kept evaluator.
+fn value_for_path_helper(
+    root: &Root,
+    path: &Path,
+    evaluator: &blaze_skyframe::Evaluator,
+) -> FileValue {
+    let key = FileKey::key(RootedPath::to_rooted_path(
+        root.clone(),
+        &root.relativize(path),
+    ));
+    let result = evaluate(
+        evaluator,
+        vec![SkyKey::new(key.clone())],
+        false,
+        Arc::new(StoredEventHandler::new()),
+    );
+    assert!(!result.has_error(), "{result:?}");
+    (*result.get(&key).unwrap()).clone()
+}
+
+// Java: FileFunctionTest.testFileDeletion
+#[test]
+fn test_file_deletion() {
+    let f = Fixture::new();
+    let p = f.file("file");
+    let a = f.value_for_path(&p);
+    p.delete().unwrap();
+    let b = f.value_for_path(&p);
+    assert!(a != b);
+}
+
+// Java: FileFunctionTest.testFileTypeChange
+#[test]
+fn test_file_type_change() {
+    let f = Fixture::new();
+    let p = f.file("file");
+    let a = f.value_for_path(&p);
+    p.delete().unwrap();
+    let p = f.symlink("file", "foo");
+    let b = f.value_for_path(&p);
+    p.delete().unwrap();
+    f.pkg_root
+        .get_relative(&PathFragment::create("file"))
+        .create_directory_and_parents()
+        .unwrap();
+    let c = f.value_for_path(&p);
+    assert!(a != b);
+    assert!(b != c);
+    assert!(a != c);
+}
+
+// Java: FileFunctionTest.testSymlinkTargetChange
+#[test]
+fn test_symlink_target_change() {
+    let f = Fixture::new();
+    let p = f.symlink("symlink", "foo");
+    let a = f.value_for_path(&p);
+    p.delete().unwrap();
+    let p = f.symlink("symlink", "bar");
+    let b = f.value_for_path(&p);
+    assert_ne!(b, a);
+}
+
+// Java: FileFunctionTest.testFilesOutsideRootIsReEvaluated
+#[test]
+fn test_files_outside_root_is_re_evaluated() {
+    let f = Fixture::new();
+    // Java's `/outsideroot` (pkgRoot is `/root`): a file outside the package root and the output
+    // base, here beside the scratch workspace.
+    let file = f.setup.scratch.file("outsideroot", "");
+    let outside_root = file.get_path_string().to_owned();
+    let evaluator = f.make_evaluator();
+    let key = f.sky_key(&outside_root);
+    let eval = || {
+        let result = evaluate(
+            &evaluator,
+            vec![SkyKey::new(key.clone())],
+            false,
+            Arc::new(StoredEventHandler::new()),
+        );
+        assert!(
+            !result.has_error(),
+            "Evaluation error for {key:?}: {result:?}"
+        );
+        result.get(&key).unwrap()
+    };
+    let old_value = eval();
+    assert!(old_value.exists());
+
+    file.delete().unwrap();
+    evaluator.invalidate([SkyKey::new(f.file_state_sky_key(&outside_root))]);
+    let new_value = eval();
+    assert!(!Arc::ptr_eq(&new_value, &old_value));
+    assert!(!new_value.exists());
+}
+
+// Java: FileFunctionTest.testInjectionOverIOException
+#[test]
+fn test_injection_over_io_exception() {
+    let (f, fs) = fixture_with_custom_fs();
+    let foo = f.file("foo");
+    let foo_key = f.sky_key("foo");
+    fs.stat_errors
+        .lock()
+        .insert(foo.get_path_string().to_owned(), "bork".to_owned());
+    let evaluator = f.make_evaluator();
+    let eval = || {
+        evaluate(
+            &evaluator,
+            vec![SkyKey::new(foo_key.clone())],
+            /* keep_going= */ true,
+            Arc::new(StoredEventHandler::new()),
+        )
+    };
+    let result = eval();
+    let error_info = result
+        .get_error(&SkyKey::new(foo_key.clone()))
+        .expect("an error entry for foo");
+    // ErrorInfoSubject.isTransient: isTransitivelyTransient.
+    assert!(error_info.is_transitively_transient());
+    assert_eq!(
+        error_info
+            .exception_as::<IOException>()
+            .unwrap()
+            .get_message(),
+        "bork"
+    );
+    fs.stat_errors.lock().remove(foo.get_path_string());
+    evaluator.inject(
+        f.file_state_sky_key("foo"),
+        crate::actions::file_state_value::FileStateValue::create_with_syscall_cache(
+            &RootedPath::to_rooted_path(f.pkg_root.clone(), &f.pkg_root.relativize(&foo)),
+            &blaze_vfs::syscall_cache::NoCache,
+            None,
+        )
+        .unwrap(),
+    );
+    let result = eval();
+    assert!(!result.has_error(), "{result:?}");
+    assert!(result.get(&foo_key).unwrap().exists());
+}
+
+// Java: FileFunctionTest.testMultipleLevelsOfDirectorySymlinks_incremental
+#[test]
+fn test_multiple_levels_of_directory_symlinks_incremental() {
+    let f = Fixture::new();
+    let evaluator = f.make_evaluator();
+
+    f.symlink("a/b/c", "../c");
+    let acd = f.directory("a/c/d");
+    let abcd = f.path("a/b/c/d");
+
+    let abcd_file_value = value_for_path_helper(&f.pkg_root, &abcd, &evaluator);
+    assert!(abcd_file_value.is_directory());
+    assert!(!abcd_file_value.is_symlink());
+
+    acd.delete().unwrap();
+    f.symlink("a/c/d", "../d");
+    evaluator.invalidate([SkyKey::new(f.file_state_sky_key("a/c/d"))]);
+
+    let abcd_file_value = value_for_path_helper(&f.pkg_root, &abcd, &evaluator);
+
+    assert!(abcd_file_value.is_symlink());
+}
+
+// Java: FileFunctionTest.testAbsoluteSymlinksBackIntoSourcesOkWhenExternalDisallowed
+#[test]
+fn test_absolute_symlinks_back_into_sources_ok_when_external_disallowed() {
+    let mut f = Fixture::new();
+    let file = f.file("insideroot");
+    f.symlink("a", file.get_path_string());
+
+    // Java: makeEvaluator(ExternalFileAction.ASSUME_NON_EXISTENT_AND_IMMUTABLE_FOR_EXTERNAL_PATHS)
+    f.setup.config.external_file_action =
+        crate::file_state::ExternalFileAction::AssumeNonExistentAndImmutableForExternalPaths;
+    let evaluator = f.make_evaluator();
+    let key = f.sky_key("a");
+    let result = evaluate(
+        &evaluator,
+        vec![SkyKey::new(key.clone())],
+        false,
+        Arc::new(StoredEventHandler::new()),
+    );
+
+    assert!(!result.has_error(), "{result:?}");
+    let value = result.get(&key).unwrap();
+    assert!(value.exists());
+    assert_eq!(
+        value
+            .real_rooted_path(&key.0)
+            .get_root_relative_path()
+            .get_path_string(),
+        "insideroot"
+    );
+}
+
 macro_rules! ignored {
     ($($name:ident: $reason:literal,)*) => {
         $(
@@ -830,45 +1537,22 @@ macro_rules! ignored {
 }
 
 ignored! {
-    test_simple_independent_files: "needs incremental re-evaluation (differencer)",
-    test_simple_symlink: "needs incremental re-evaluation (differencer)",
-    test_transitive_symlink: "needs incremental re-evaluation (differencer)",
-    test_file_under_broken_directory_symlink: "needs incremental re-evaluation (differencer)",
-    test_file_under_directory_symlink: "needs incremental re-evaluation (differencer)",
-    test_symlink_in_directory: "needs incremental re-evaluation (differencer)",
-    test_relative_symlink: "needs incremental re-evaluation (differencer)",
-    test_double_relative_symlink: "needs incremental re-evaluation (differencer)",
-    test_external_relative_symlink: "needs incremental re-evaluation (differencer)",
-    test_absolute_symlink: "needs incremental re-evaluation (differencer)",
-    test_absolute_symlink_to_external: "needs incremental re-evaluation (differencer)",
-    test_symlink_as_ancestor: "needs incremental re-evaluation (differencer)",
-    test_symlink_as_ancestor_nested: "needs incremental re-evaluation (differencer)",
-    test_two_symlinks_in_ancestors: "needs incremental re-evaluation (differencer)",
-    test_broken_symlink: "needs incremental re-evaluation (differencer)",
-    test_broken_directory_symlink: "needs incremental re-evaluation (differencer)",
+    test_external_relative_symlink: "needs Java's in-memory file system rooted at /: the test writes /outside and /absolute and asserts the files seen up to the root /, which a scratch directory on the real file system cannot reproduce",
+    test_absolute_symlink: "needs Java's in-memory file system rooted at /: the test writes /outside and /absolute and asserts the files seen up to the root /, which a scratch directory on the real file system cannot reproduce",
     test_empty_file: "needs Java's in-memory file system (fast digests, manual clock)",
-    test_unreadable_file_with_no_fast_digest: "needs Java's in-memory file system (injected failures)",
+    test_unreadable_file_with_no_fast_digest: "needs Java's in-memory file system (manual clock): the value without a digest compares the contents proxy's ctime, which a real file system advances on every setLastModifiedTime, so the last isEqualTo cannot hold here",
     test_unreadable_file_with_fast_digest: "needs Java's in-memory file system (fast digests)",
     test_file_modification_digest: "needs incremental re-evaluation (differencer)",
     test_mod_time_vs_digest: "needs incremental re-evaluation (differencer)",
-    test_file_deletion: "needs incremental re-evaluation (differencer)",
-    test_file_type_change: "needs incremental re-evaluation (differencer)",
-    test_symlink_target_change: "needs incremental re-evaluation (differencer)",
     test_symlink_target_contents_change_c_time: "needs incremental re-evaluation (differencer)",
     test_symlink_target_contents_change_digest: "needs incremental re-evaluation (differencer)",
     test_symlink_across_package_roots: "needs incremental re-evaluation (differencer)",
-    test_files_outside_root_is_re_evaluated: "needs incremental re-evaluation (differencer)",
     test_files_outside_root_when_external_assumed_non_existent_and_immutable: "needs incremental re-evaluation (differencer)",
     test_absolute_symlinks_to_files_outside_root_when_external_assumed_non_existent_and_immutable: "needs incremental re-evaluation (differencer)",
     test_relative_symlinks_to_files_outside_root_when_external_assumed_non_existent_and_immutable: "needs incremental re-evaluation (differencer)",
-    test_absolute_symlinks_back_into_sources_ok_when_external_disallowed: "needs incremental re-evaluation (differencer)",
     test_size: "needs Java's in-memory file system (manual clock)",
     test_digest: "needs Java's in-memory file system (fast digests)",
     test_doesnt_stat_child_if_parent_doesnt_exist: "needs Java's in-memory file system (stat recording)",
-    test_filesystem_inconsistencies_get_fast_digest: "needs Java's in-memory file system (injected failures)",
-    test_filesystem_inconsistencies_get_fast_digest_and_is_readable_failure: "needs Java's in-memory file system (injected failures)",
-    test_serialization: "serialization is not ported",
-    test_injection_over_io_exception: "needs incremental re-evaluation (injection over an error)",
-    test_multiple_levels_of_directory_symlinks_incremental: "needs incremental re-evaluation (differencer)",
-    test_file_access_exception: "needs Java's in-memory file system (injected failures)",
+    test_filesystem_inconsistencies_get_fast_digest_and_is_readable_failure: "needs an is_readable hook in blaze_vfs::testing::FaultInjectingFileSystem (Java overrides InMemoryFileSystem.isReadable to throw 'isReadable failed'); is_readable is delegated today",
+    test_serialization: "not applicable (root, 2026-12-04, serialization): serialization is not ported",
 }

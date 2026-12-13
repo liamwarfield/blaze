@@ -584,10 +584,10 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs AutoCodec serialization (roundTripMemoized), not ported"]
+    #[ignore = "not applicable (root, 2026-12-04, serialization): needs AutoCodec serialization (roundTripMemoized), not ported"]
     fn round_tripping_empty_aspect_parameters_outputs_single_instance() {}
 
     #[test]
-    #[ignore = "needs AutoCodec serialization (roundTripMemoized), not ported"]
+    #[ignore = "not applicable (root, 2026-12-04, serialization): needs AutoCodec serialization (roundTripMemoized), not ported"]
     fn round_tripping_merges_equivalent_aspect_parameters() {}
 }

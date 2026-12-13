@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, LazyLock, Mutex};
 
-use starlark::codemap::{CodeMapId, FileSpan, Span};
+use starlark::codemap::{CodeMap, CodeMapId, FileSpan, Span};
 use starlark::syntax::AstModule;
 use starlark::syntax::Dialect;
 use starlark::syntax::ast::BinOp;
@@ -44,14 +44,18 @@ impl Location {
     /// and struct instances created at the same `.bzl` call site share one `Location`.
     pub fn bazel_position_arc(span: &FileSpan) -> Arc<Location> {
         const LOCATION_CACHE_MAX: usize = 16_384;
-        static CACHE: LazyLock<Mutex<HashMap<(CodeMapId, Span), Arc<Location>>>> =
+        // PORT: no Java counterpart (performance, c44eaf05); Java computes the location each time
+        // (StarlarkThread.getCallerLocation). The key is the code map's address: each entry holds
+        // a clone of its code map (an `Arc`), so while the entry exists no other code map (a
+        // `.bzl` file parsed again after an edit) can get that address.
+        #[allow(clippy::type_complexity)]
+        static CACHE: LazyLock<Mutex<HashMap<(CodeMapId, Span), (CodeMap, Arc<Location>)>>> =
             LazyLock::new(|| Mutex::new(HashMap::new()));
         let key = (span.file.id(), span.span);
         {
             let map = CACHE.lock().unwrap();
-            if let Some(loc) = map.get(&key)
-                && loc.file == span.filename()
-            {
+            if let Some((file, loc)) = map.get(&key) {
+                debug_assert!(file.id() == span.file.id());
                 return loc.clone();
             }
         }
@@ -60,7 +64,7 @@ impl Location {
         if map.len() >= LOCATION_CACHE_MAX {
             map.clear();
         }
-        map.insert(key, loc.clone());
+        map.insert(key, (span.file.clone(), loc.clone()));
         loc
     }
 
@@ -723,5 +727,32 @@ impl EvalError {
         buf.push_str(&prefix);
         buf.push_str(&self.message);
         buf
+    }
+}
+
+#[cfg(test)]
+mod location_cache_tests {
+    use starlark::codemap::{CodeMap, FileSpan, Pos, Span};
+
+    use super::Location;
+
+    /// Review 2026-12-12 F-4: a file parsed again (an edited `.bzl` in a server) gets its own
+    /// locations, whatever address its code map gets; the same byte span in two texts under one
+    /// file name has two different lines.
+    #[test]
+    fn a_file_parsed_again_gets_its_own_locations() {
+        let span = Span::new(Pos::new(7), Pos::new(12));
+        let first = {
+            let file = CodeMap::new("x.bzl".to_owned(), "abcdef\nfoo()".to_owned());
+            Location::bazel_position_arc(&FileSpan { file, span }).line
+        };
+        assert_eq!(first, 2);
+        // The first code map is dropped (the cache may still hold it); parse another text under
+        // the same name, many times, so that a freed address would be reused if it could.
+        for _ in 0..64 {
+            let file = CodeMap::new("x.bzl".to_owned(), "\n\n\n\n\n\n\nfoo()".to_owned());
+            let loc = Location::bazel_position_arc(&FileSpan { file, span });
+            assert_eq!(loc.line, 8, "{loc}");
+        }
     }
 }

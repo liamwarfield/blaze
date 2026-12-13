@@ -3,7 +3,9 @@
 pub mod async_task_cache;
 pub mod digest_util;
 pub mod rx_utils;
+pub mod scheduled_executor;
 pub mod temp_path_generator;
+pub mod thread_pool_executor;
 pub mod tracing_metadata_utils;
 pub mod utils;
 

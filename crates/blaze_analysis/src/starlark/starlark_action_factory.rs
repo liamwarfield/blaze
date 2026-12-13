@@ -858,15 +858,19 @@ impl blaze_actions::analysis::actions::spawn_action::ResourceSetBuilder
             Ok(resource_set) => Ok(resource_set),
             Err(e) => match e.kind {
                 blaze_starlark::error::EvalErrorKind::Panic => panic!("{}", e.message),
+                // Java: the InterruptedException passes through.
+                blaze_starlark::error::EvalErrorKind::Cancelled => Err(
+                    blaze_actions::analysis::actions::spawn_action::ResourceSetBuildError::interrupted(),
+                ),
                 // Java: catch (EvalException e) -> UserExecException("Could not build
                 // resources for %s. %s", mnemonic, e.getMessage()).
                 _ => Err(
-                    blaze_actions::analysis::actions::spawn_action::ResourceSetBuildError {
-                        message: format!(
+                    blaze_actions::analysis::actions::spawn_action::ResourceSetBuildError::user(
+                        format!(
                             "Could not build resources for {}. {}",
                             self.mnemonic, e.message
                         ),
-                    },
+                    ),
                 ),
             },
         }
@@ -3008,8 +3012,7 @@ pub(crate) fn finish_pending_actions(
                             let built = match part {
                                 PendingArgs::Built(b) => b,
                                 PendingArgs::Deferred(index) => {
-                                    let args =
-                                        FrozenAnalysisKeepAlive::get_owned(keep_alive, index);
+                                    let args = FrozenAnalysisKeepAlive::get_owned(keep_alive, index);
                                     build_args_consuming(&args, &mut || {
                                         rule_context
                                             .get_analysis_environment()
@@ -3186,8 +3189,9 @@ pub fn register_native_actions_with_args<'v>(
 ) -> starlark::Result<()> {
     let mut indices = Vec::with_capacity(args.len());
     for value in args {
-        // The caller has cast its argument to `Args` (Java: `Sequence.cast(..., Args.class,
-        // ...)` before `args.build`).
+        // PORT: an invariant (ruling 2026-12-04): the caller has cast its argument to `Args`
+        // (JavaStarlarkCommon.java:224 `Sequence.cast(extraArgs, Args.class, "extra_args")`
+        // before `args.build`).
         assert!(
             is_args(*value),
             "ClassCastException: {} is not an Args",

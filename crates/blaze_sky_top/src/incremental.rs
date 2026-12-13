@@ -894,9 +894,12 @@ impl SkyframeIncrementalState {
             }
             drop(inner);
             let evaluator = builder.build();
-            if first_in_command {
-                Self::inject_environment_into_new_graph(&evaluator, &inputs);
-            }
+            // Every new graph of the command, not only its first executor's: Java's command has
+            // one graph, into which `sync` injected the environment, and a command that does not
+            // track incremental state gives each executor a new graph here (the last one is what
+            // `dump` sees: 51 environment nodes on both sides, review of the globbing probe,
+            // 2026-12-04).
+            Self::inject_environment_into_new_graph(&evaluator, &inputs);
             return (evaluator, handle);
         };
 
@@ -1261,8 +1264,10 @@ impl SkyframeIncrementalState {
                 MODIFIED_FILES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }
         }
+        // Java: `getValues()`, which holds a node without a value (an action that failed) with
+        // a null value; the checker dirties its key.
         let dirty = blaze_sky_exec::output_checker::get_dirty_action_values_with_output_service(
-            &evaluator.get_values(),
+            &evaluator.get_values_or_null(),
             output_service,
             &modified_output_files,
             output_checker.unwrap_or(&blaze_exec::actions::action_cache_checker::TrustLocalOnly),

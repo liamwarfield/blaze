@@ -88,7 +88,8 @@ use parking_lot::Mutex;
 
 use crate::build_view::{self, AnalysisResult, BuildViewError, BuildViewUpdateOptions};
 use crate::skyframe_executor::{
-    DEFAULT_THREAD_COUNT, SkyframeExecutor, SkyframeExecutorInputs, get_configuration_from_graph,
+    DEFAULT_THREAD_COUNT, RuleClassProviders, SkyframeExecutor, SkyframeExecutorInputs,
+    get_configuration_from_graph,
 };
 use crate::testing::analysis_mock::{
     BazelAnalysisMock, PRODUCT_SPECIFIC_BUILD_LANG_OPTIONS, PRODUCT_SPECIFIC_FLAGS,
@@ -445,6 +446,8 @@ pub struct BuildViewTestCase {
     precomputed_args: Vec<String>,
     /// `AnalysisMock.getSkyFunctions`: test SkyFunctions registered in the executor.
     extra_sky_functions: Option<ExtraSkyFunctions>,
+    /// `ruleClassProvider` when a test replaced it (`useRuleClassProvider`); `None` is Bazel's.
+    rule_class_providers: Option<Arc<RuleClassProviders>>,
     /// The analysis services of the current executor, for `RULE_CONTEXT_FOR_TESTING`.
     rule_context_services: crate::testing::rule_context_for_testing::AnalysisServicesSlot,
     /// The nonce of the last fresh rule context (`with_rule_context_eval`).
@@ -534,6 +537,7 @@ impl BuildViewTestCase {
             repo_precomputed: Default::default(),
             precomputed_args: Vec::new(),
             extra_sky_functions: None,
+            rule_class_providers: None,
             rule_context_services: Default::default(),
             rule_context_nonce: 0,
             default_visibility: "public".to_string(),
@@ -1092,10 +1096,37 @@ impl BuildViewTestCase {
         }
     }
 
+    /// Changes the rule class provider to be used for the loading and the analysis phase: the
+    /// configuration is reset to the defaults and the next request builds a new executor with
+    /// the provider.
+    // Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:219 AnalysisTestCase.useRuleClassProvider
+    pub fn use_rule_class_provider(&mut self, rule_class_provider: RuleClassProviders) {
+        self.rule_class_providers = Some(Arc::new(rule_class_provider));
+        self.use_configuration(&[]);
+        self.invalidate_executor();
+    }
+
+    /// [`Self::use_rule_class_provider`] with a provider shared between tests (Java passes the
+    /// same `TestRuleClassProvider.getRuleClassProvider()` instance to every test).
+    // Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:219 AnalysisTestCase.useRuleClassProvider
+    pub fn use_shared_rule_class_provider(&mut self, rule_class_provider: Arc<RuleClassProviders>) {
+        self.rule_class_providers = Some(rule_class_provider);
+        self.use_configuration(&[]);
+        self.invalidate_executor();
+    }
+
+    /// The configuration part of the rule class provider (fragments and options).
+    pub(crate) fn configuration_provider(&self) -> Arc<BazelRuleClassProvider> {
+        match &self.rule_class_providers {
+            Some(p) => p.configuration.clone(),
+            None => Arc::new(BazelRuleClassProvider::create()),
+        }
+    }
+
     /// The option classes of the test's options parser: Java `AnalysisTestCase.useConfiguration`'s
     /// list, the fragment options, and `RepositoryOptions` (Java injects the repository
     /// precomputed values directly).
-    fn options_classes() -> Vec<OptionsClassRef> {
+    fn options_classes(&self) -> Vec<OptionsClassRef> {
         let mut classes: Vec<OptionsClassRef> = vec![
             ExecutionOptions::class(),
             PackageOptions::class(),
@@ -1107,7 +1138,7 @@ impl BuildViewTestCase {
             LoadingOptions::class(),
             RepositoryOptions::class(),
         ];
-        for class in BazelRuleClassProvider::create().get_options_classes() {
+        for class in self.configuration_provider().get_options_classes() {
             let class = class.options_class();
             if !classes.iter().any(|c| std::ptr::eq(*c, class)) {
                 classes.push(class);
@@ -1119,7 +1150,7 @@ impl BuildViewTestCase {
     /// Parses the options of the current state.
     pub(crate) fn parse_options(&self) -> OptionsParser {
         let mut parser = OptionsParser::builder()
-            .options_classes(&Self::options_classes())
+            .options_classes(&self.options_classes())
             .skip_starlark_option_prefixes()
             .build()
             .unwrap_or_else(|e| panic!("{}", e.get_message()));
@@ -1223,11 +1254,12 @@ impl BuildViewTestCase {
                 None => builder,
             }
         };
-        let executor = SkyframeExecutor::create_with_extra_sky_functions(
+        let executor = SkyframeExecutor::create_with_rule_class_providers(
             inputs,
             None,
             Some(self.analysis_mock.get_builtin_modules(&self.root_directory)),
             Some(&extra_sky_functions),
+            self.rule_class_providers.as_deref(),
         )
         .unwrap_or_else(|e| panic!("cannot create the SkyframeExecutor: {e}"));
         *self.rule_context_services.lock() = executor.get_analysis_services().cloned();
@@ -1299,7 +1331,7 @@ impl BuildViewTestCase {
         }
         let parsed_flags_value = result.get(&parsed_flags_key).expect("PARSED_FLAGS value");
         Ok(BuildOptions::of(
-            BazelRuleClassProvider::create().get_options_classes(),
+            self.configuration_provider().get_options_classes(),
             parsed_flags_value.parsing_result(),
         ))
     }
@@ -1326,7 +1358,7 @@ impl BuildViewTestCase {
         let options = Arc::new(self.parse_options());
         // Java: createBuildOptions (createBuildOptionsForTesting).
         let mut build_options = Arc::new(blaze_build_config::top_level::create_build_options(
-            &BazelRuleClassProvider::create(),
+            &self.configuration_provider(),
             &options,
         ));
         let mut executor = self.new_executor(&options, &build_options);
@@ -1439,7 +1471,7 @@ impl BuildViewTestCase {
         Self::check_no_starlark_flags(&options);
         self.configuration_args = saved;
         let build_options = Arc::new(blaze_build_config::top_level::create_build_options(
-            &BazelRuleClassProvider::create(),
+            &self.configuration_provider(),
             &options,
         ));
         let handler = self.event_handler();
@@ -2161,6 +2193,45 @@ impl BuildViewTestCase {
         self.analysis_result.as_ref().expect("analysis result")
     }
 
+    // Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:646 AnalysisTestCase.clearAnalysisResult
+    pub fn clear_analysis_result(&mut self) {
+        self.analysis_result = None;
+    }
+
+    /// `getActionGraph().getGeneratingAction(artifact)`: `skyframeExecutor.getActionGraph(reporter)`
+    /// evaluates the artifact's `ActionLookupKey` (no keep_going) and returns `null` when the
+    /// evaluation has an error.
+    ///
+    /// PORT: the action is then found among the value's actions by output
+    /// ([`Self::get_generating_action`]) rather than by `getActionIndex()`; both name the same
+    /// action of the same value.
+    // Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:638 AnalysisTestCase.getActionGraph
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2702 SkyframeExecutor.getGeneratingAction
+    pub fn get_action_graph_generating_action(
+        &mut self,
+        artifact: &Artifact,
+    ) -> Option<blaze_actions::ActionRef> {
+        if artifact.is_source_artifact() {
+            return None;
+        }
+        let generating_action_key = artifact.get_generating_action_key();
+        let lookup_key = generating_action_key.get_action_lookup_key();
+        // PORT: only configured targets own actions here, as in [`Self::get_generating_action`].
+        let key = SkyKey::new(
+            lookup_key
+                .0
+                .as_any()
+                .downcast_ref::<ConfiguredTargetKey>()
+                .unwrap_or_else(|| unported_owner(lookup_key))
+                .clone(),
+        );
+        let result = self.evaluate(&[key], /* keep_going= */ false);
+        if result.has_error() {
+            return None;
+        }
+        self.get_generating_action(artifact)
+    }
+
     // Java: com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:356 AnalysisTestCase.ensureUpdateWasCalled
     pub fn ensure_update_was_called(&self) {
         blaze_util::check_state!(
@@ -2372,15 +2443,13 @@ pub fn exec_options(
         ),
     };
 
-    // PORT: `skyframeExecutor.getStarlarkExecTransition` is the `@_builtins` exec transition of
-    // the default semantics, as in `SkyframeExecutor`'s exec baseline.
+    // skyframeExecutor.getStarlarkExecTransition(targetOptionsWithScopeInfo, handler): the .bzl
+    // named by --experimental_exec_config, loaded through BZL_LOAD on the executor's evaluator.
     let semantics = Arc::new(blaze_starlark::StarlarkSemantics::default());
-    let exec_transition = blaze_build_config::starlark_transition::load_starlark_exec_transition(
-        Some(&target_options_with_scope_info),
-        &semantics,
-    )
-    .unwrap_or_else(|e| panic!("{e}"))
-    .expect("the Starlark exec transition");
+    let exec_transition = skyframe_executor
+        .get_starlark_exec_transition(&target_options_with_scope_info, handler.clone())
+        .unwrap_or_else(|e| panic!("{e:?}"))
+        .expect("the Starlark exec transition");
     let host_platform = target_options
         .get::<blaze_optdefs::fragment::platform_options::PlatformOptions>()
         .map(|p| p.host_platform.0.clone());
@@ -2391,6 +2460,7 @@ pub fn exec_options(
         &semantics,
         handler.as_ref(),
     )
+    .unwrap_or_else(|_| panic!("InterruptedException"))
 }
 
 fn unported_owner(owner: &blaze_actions::ActionLookupKeyRef) -> &'static ConfiguredTargetKey {

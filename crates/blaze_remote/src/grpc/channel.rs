@@ -13,9 +13,10 @@
 //! produces: call-level headers first (request metadata, call credentials, deadline), then the
 //! channel-level [`ClientInterceptor`]s in order, then the wire.
 //!
-//! PORT: Java pools up to `--remote_max_connections` Netty connections
-//! (`DynamicConnectionPool`); here one HTTP/2 connection multiplexes all calls and reconnects
-//! by itself.
+//! The calls of a channel go through its `DynamicConnectionPool`
+//! ([`ReferenceCountedChannel::with_connection_pool`]): each connection is a tonic channel of its
+//! own (one HTTP/2 connection) holding at most `--remote_max_concurrency_per_connection` calls;
+//! a new one is made when every connection is full, up to `--remote_max_connections`.
 
 use std::any::Any;
 use std::future::Future;
@@ -222,7 +223,86 @@ pub struct CallOptions {
     /// downloader's `newDownloaderHeadersInterceptor`); they add their headers after the
     /// request metadata, before the channel's interceptors.
     pub stub_interceptors: Vec<Arc<dyn ClientInterceptor>>,
+    /// The handle that cancels a client-streaming call (`ClientCall.cancel(message, cause)`,
+    /// which `StreamObserver.onError` of the request side calls).
+    pub cancellation: Option<ClientCallCancellation>,
 }
+
+/// Cancels a client-streaming call with a description and a cause: the call closes with
+/// CANCELLED carrying them (its listeners, the gRPC log among them, see that status), the HTTP/2
+/// stream is reset, and the call returns that status.
+// Java: io/grpc/ClientCall.java ClientCall.cancel
+#[derive(Clone)]
+pub struct ClientCallCancellation(Arc<tokio::sync::watch::Sender<Option<tonic::Status>>>);
+
+impl Default for ClientCallCancellation {
+    fn default() -> Self {
+        ClientCallCancellation::new()
+    }
+}
+
+impl ClientCallCancellation {
+    pub fn new() -> ClientCallCancellation {
+        ClientCallCancellation(Arc::new(tokio::sync::watch::channel(None).0))
+    }
+
+    /// `call.cancel(message, cause)`: `Status.CANCELLED` with `message` as its description
+    /// ("Call cancelled without message" when there is none) and `cause`; a cancel with neither
+    /// gets the cause `CancellationException("Cancelled without a message or cause")`. Only the
+    /// first cancel counts.
+    // Java: io/grpc/internal/ClientCallImpl.java ClientCallImpl.cancel
+    pub fn cancel(
+        &self,
+        message: Option<&str>,
+        cause: Option<Arc<dyn std::error::Error + Send + Sync>>,
+    ) {
+        let cause = match (message, cause) {
+            (None, None) => Some(Arc::new(JavaCause(
+                "java.util.concurrent.CancellationException: Cancelled without a message or cause"
+                    .to_string(),
+            )) as Arc<dyn std::error::Error + Send + Sync>),
+            (_, cause) => cause,
+        };
+        let mut status =
+            tonic::Status::cancelled(message.unwrap_or("Call cancelled without message"));
+        if let Some(cause) = cause {
+            status.set_source(cause);
+        }
+        self.0.send_if_modified(|current| {
+            if current.is_some() {
+                return false;
+            }
+            *current = Some(status);
+            true
+        });
+    }
+
+    /// The status of the cancel, once there is one.
+    async fn cancelled(&self) -> tonic::Status {
+        let mut receiver = self.0.subscribe();
+        let status = receiver
+            .wait_for(|status| status.is_some())
+            .await
+            .map(|status| status.clone());
+        match status {
+            Ok(status) => status.expect("waited for a status"),
+            // The sender lives in `self`.
+            Err(_) => std::future::pending().await,
+        }
+    }
+}
+
+/// A `Throwable` given by its `toString()`.
+#[derive(Debug)]
+struct JavaCause(String);
+
+impl std::fmt::Display for JavaCause {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for JavaCause {}
 
 impl CallOptions {
     /// No decoration.
@@ -263,6 +343,12 @@ impl CallOptions {
         self.stub_interceptors.push(interceptor);
         self
     }
+
+    /// The handle that cancels the (client-streaming) call (see [`ClientCallCancellation`]).
+    pub fn with_cancellation(mut self, cancellation: ClientCallCancellation) -> CallOptions {
+        self.cancellation = Some(cancellation);
+        self
+    }
 }
 
 type CapabilitiesFuture = Pin<Box<dyn Future<Output = io::Result<ServerCapabilities>> + Send>>;
@@ -293,7 +379,9 @@ struct Inner {
     /// The `methodConfig[].timeout` entries of the channel's default service config.
     method_timeouts: Vec<MethodTimeout>,
     /// `RemoteDownloadIdleTimeoutInterceptor` (`--experimental_remote_grpc_download_idle_timeout`).
-    download_idle_timeout: Option<Duration>,
+    download_idle_timeout: Option<
+        crate::remote_download_idle_timeout_interceptor::RemoteDownloadIdleTimeoutInterceptor,
+    >,
     capabilities_fetcher: Option<CapabilitiesFetcher>,
     server_capabilities: tokio::sync::OnceCell<Result<ServerCapabilities, Arc<io::Error>>>,
     ref_cnt: AtomicI32,
@@ -466,15 +554,25 @@ impl ReferenceCountedChannel {
     }
 
     /// Cancels remote downloads (`ByteStream.Read`) after `timeout` without response data,
-    /// with DEADLINE_EXCEEDED. Must be called before the channel is shared.
-    ///
-    /// PORT: Java's `RemoteDownloadIdleTimeoutInterceptor` is a channel interceptor that wraps
-    /// the call and its listener; here the response stream of a Read call applies the timeout
-    /// between messages (and before the first one).
+    /// with DEADLINE_EXCEEDED, on the runtime's scheduler. Must be called before the channel is
+    /// shared.
     // Java: com/google/devtools/build/lib/remote/RemoteDownloadIdleTimeoutInterceptor.java:38 RemoteDownloadIdleTimeoutInterceptor
-    pub fn with_download_idle_timeout(mut self, timeout: Duration) -> ReferenceCountedChannel {
+    pub fn with_download_idle_timeout(self, timeout: Duration) -> ReferenceCountedChannel {
+        self.with_download_idle_timeout_interceptor(crate::remote_download_idle_timeout_interceptor::RemoteDownloadIdleTimeoutInterceptor::new(
+            timeout,
+            Arc::new(crate::util::scheduled_executor::RuntimeScheduledExecutorService),
+        ))
+    }
+
+    /// The channel's `RemoteDownloadIdleTimeoutInterceptor`: every server-streaming call goes
+    /// through its `interceptCall`, and a Read call's steps drive its `IdleTimeoutCall`. Must be
+    /// called before the channel is shared.
+    pub fn with_download_idle_timeout_interceptor(
+        mut self,
+        interceptor: crate::remote_download_idle_timeout_interceptor::RemoteDownloadIdleTimeoutInterceptor,
+    ) -> ReferenceCountedChannel {
         match Arc::get_mut(&mut self.inner) {
-            Some(inner) => inner.download_idle_timeout = Some(timeout),
+            Some(inner) => inner.download_idle_timeout = Some(interceptor),
             None => panic!("IllegalStateException: the channel is already shared"),
         }
         self
@@ -827,9 +925,10 @@ impl ReferenceCountedChannel {
             grpc.unary(request, PathAndQuery::from_static(method.path), codec)
                 .await
         };
-        let result = with_deadline(deadline, call)
-            .await
-            .map_err(|status| transport_status(status, &self.inner.authority, self.lifecycle()));
+        let result = with_deadline(deadline, call).await.map_err(|status| {
+            report_call_close(&_connection, &status);
+            transport_status(status, &self.inner.authority, self.lifecycle())
+        });
         match result {
             Ok(response) => {
                 let message = response.into_inner();
@@ -873,18 +972,37 @@ impl ReferenceCountedChannel {
             grpc.server_streaming(request, PathAndQuery::from_static(method.path), codec)
                 .await
         };
-        // Only ByteStream reads are wrapped (`interceptCall`).
-        // Java: com/google/devtools/build/lib/remote/RemoteDownloadIdleTimeoutInterceptor.java:55 RemoteDownloadIdleTimeoutInterceptor.interceptCall
-        let idle_timeout = if method == methods::READ {
-            self.inner.download_idle_timeout
-        } else {
-            None
+        // Only ByteStream reads are wrapped (`interceptCall`); the call starts, sends its
+        // request and half-closes (`ClientCalls.asyncServerStreamingCall`).
+        let idle_timeout = self
+            .inner
+            .download_idle_timeout
+            .as_ref()
+            .and_then(|interceptor| IdleTimeoutHandle::intercept(interceptor, &method));
+        if let Some(idle) = &idle_timeout {
+            // The runtime's scheduler does not throw.
+            let _ = idle.call.start(|| {});
+            let _ = idle.call.send_message(|| {});
+            let _ = idle.call.half_close(|| {});
+        }
+        let started = with_idle_timeout(idle_timeout.as_ref(), with_deadline_at(deadline_at, call));
+        // The interceptor is the innermost (added last): it sees the call's close first.
+        let started = match started.await.map_err(|status| {
+            report_call_close(&_connection, &status);
+            transport_status(status, &self.inner.authority, self.lifecycle())
+        }) {
+            Ok(response) => {
+                if let Some(idle) = &idle_timeout {
+                    let _ = idle.call.on_headers(|| {});
+                }
+                Ok(response)
+            }
+            Err(status) => Err(match &idle_timeout {
+                Some(idle) => idle.call.on_close(status),
+                None => status,
+            }),
         };
-        let started = with_idle_timeout(idle_timeout, &method, with_deadline_at(deadline_at, call));
-        match started
-            .await
-            .map_err(|status| transport_status(status, &self.inner.authority, self.lifecycle()))
-        {
+        match started {
             Ok(response) => Ok(ResponseStream {
                 authority: self.inner.authority.clone(),
                 lifecycle: self.inner.transport_lifecycle.clone(),
@@ -892,7 +1010,6 @@ impl ReferenceCountedChannel {
                 listeners,
                 deadline: deadline_at,
                 idle_timeout,
-                method,
                 _cancel: cancel,
                 _connection,
             }),
@@ -938,9 +1055,26 @@ impl ReferenceCountedChannel {
             grpc.client_streaming(request, PathAndQuery::from_static(method.path), codec)
                 .await
         };
-        let result = with_deadline(deadline, call)
-            .await
-            .map_err(|status| transport_status(status, &self.inner.authority, self.lifecycle()));
+        let result = match &options.cancellation {
+            None => with_deadline(deadline, call).await,
+            Some(cancellation) => {
+                tokio::select! {
+                    biased;
+                    // `call.cancel(message, cause)`: the call (and its HTTP/2 stream) is dropped
+                    // and closes with the cancel's status.
+                    status = cancellation.cancelled() => {
+                        let mut listeners = listeners.lock();
+                        listeners.on_close(&status);
+                        return Err(status);
+                    }
+                    result = with_deadline(deadline, call) => result,
+                }
+            }
+        }
+        .map_err(|status| {
+            report_call_close(&_connection, &status);
+            transport_status(status, &self.inner.authority, self.lifecycle())
+        });
         let mut listeners = listeners.lock();
         match result {
             Ok(response) => {
@@ -992,10 +1126,10 @@ impl ReferenceCountedChannel {
             grpc.streaming(request, PathAndQuery::from_static(method.path), codec)
                 .await
         };
-        match with_deadline_at(deadline_at, call)
-            .await
-            .map_err(|status| transport_status(status, &self.inner.authority, self.lifecycle()))
-        {
+        match with_deadline_at(deadline_at, call).await.map_err(|status| {
+            report_call_close(&_connection, &status);
+            transport_status(status, &self.inner.authority, self.lifecycle())
+        }) {
             Ok(response) => Ok(ResponseStream {
                 authority: self.inner.authority.clone(),
                 lifecycle: self.inner.transport_lifecycle.clone(),
@@ -1003,7 +1137,6 @@ impl ReferenceCountedChannel {
                 listeners,
                 deadline: deadline_at,
                 idle_timeout: None,
-                method,
                 _cancel: cancel,
                 _connection,
             }),
@@ -2063,21 +2196,56 @@ async fn with_deadline_at<T>(
 // Java: com/google/devtools/build/lib/remote/RemoteDownloadIdleTimeoutInterceptor.java:177 RemoteDownloadIdleTimeoutInterceptor.IdleTimeoutCall.closeTimeout
 // PORT: skipped, a forwarding call's plumbing: the timeout wraps each receive step of the call, so there is no call object to forward start, sendMessage, halfClose and cancel through: RemoteDownloadIdleTimeoutInterceptor.IdleTimeoutCall.<init>, RemoteDownloadIdleTimeoutInterceptor.IdleTimeoutCall.start, RemoteDownloadIdleTimeoutInterceptor.IdleTimeoutCall.sendMessage, RemoteDownloadIdleTimeoutInterceptor.IdleTimeoutCall.halfClose, RemoteDownloadIdleTimeoutInterceptor.IdleTimeoutCall.cancel
 async fn with_idle_timeout<T>(
-    idle_timeout: Option<Duration>,
-    method: &Method,
+    idle_timeout: Option<&IdleTimeoutHandle>,
     step: impl Future<Output = Result<T, tonic::Status>>,
 ) -> Result<T, tonic::Status> {
     match idle_timeout {
         None => step.await,
-        Some(timeout) => match tokio::time::timeout(timeout, step).await {
-            Ok(result) => result,
-            // Java: IdleTimeoutCall.timeoutMessage
-            Err(_) => Err(tonic::Status::deadline_exceeded(format!(
-                "Remote download idle timeout exceeded after {} for {}",
-                java_duration_to_string(timeout),
-                method.full_method_name()
-            ))),
-        },
+        Some(idle) => {
+            let mut cancelled = idle.cancelled.clone();
+            tokio::select! {
+                biased;
+                // The call was cancelled (`super.cancel(message, cause)`): it closes with
+                // CANCELLED, which the caller gives to `onClose`.
+                message = cancelled.wait_for(|m| m.is_some()) => {
+                    let message = message
+                        .map(|m| m.clone().unwrap_or_default())
+                        .unwrap_or_default();
+                    Err(tonic::Status::cancelled(message))
+                }
+                result = step => result,
+            }
+        }
+    }
+}
+
+/// A Read call's [`IdleTimeoutCall`] and the signal its cancel sets.
+struct IdleTimeoutHandle {
+    call: Arc<crate::remote_download_idle_timeout_interceptor::IdleTimeoutCall>,
+    cancelled: tokio::sync::watch::Receiver<Option<String>>,
+}
+
+impl IdleTimeoutHandle {
+    fn intercept(
+        interceptor: &crate::remote_download_idle_timeout_interceptor::RemoteDownloadIdleTimeoutInterceptor,
+        method: &Method,
+    ) -> Option<IdleTimeoutHandle> {
+        let (cancel, cancelled) = tokio::sync::watch::channel(None);
+        let call = interceptor.intercept_call(
+            method,
+            Box::new(move |message: &str, _cause: tonic::Status| {
+                cancel.send_replace(Some(message.to_string()));
+            }),
+        )?;
+        Some(IdleTimeoutHandle { call, cancelled })
+    }
+}
+
+impl Drop for IdleTimeoutHandle {
+    /// A call given up by its caller is cancelled (`cancel(message, cause)`); after its close
+    /// this only finds the timeout closed already.
+    fn drop(&mut self) {
+        self.call.cancel(|| {});
     }
 }
 
@@ -2189,8 +2357,7 @@ pub struct ResponseStream<Resp> {
     inner: tonic::Streaming<Resp>,
     listeners: Listeners,
     deadline: Option<tokio::time::Instant>,
-    idle_timeout: Option<Duration>,
-    method: Method,
+    idle_timeout: Option<IdleTimeoutHandle>,
     /// Cancels the call when the stream is dropped (see
     /// [`ReferenceCountedChannel::cancellable_request`]).
     _cancel: CancelOnDrop,
@@ -2220,7 +2387,7 @@ impl<Resp: Send + Sync + 'static> ResponseStream<Resp> {
         let start = tokio::time::Instant::now();
         let deadline = self.deadline;
         let inner = &mut self.inner;
-        let next = with_idle_timeout(self.idle_timeout, &self.method, async {
+        let next = with_idle_timeout(self.idle_timeout.as_ref(), async {
             match deadline {
                 None => inner.message().await,
                 Some(at) => match tokio::time::timeout_at(at, inner.message()).await {
@@ -2230,21 +2397,48 @@ impl<Resp: Send + Sync + 'static> ResponseStream<Resp> {
             }
         })
         .await
-        .map_err(|status| transport_status(status, &self.authority, self.lifecycle.as_deref()));
+        .map_err(|status| {
+            report_call_close(&self._connection, &status);
+            transport_status(status, &self.authority, self.lifecycle.as_deref())
+        });
+        // The idle timeout's listener is the innermost: it sees each step first.
         match next {
             Ok(Some(message)) => {
+                if let Some(idle) = &self.idle_timeout {
+                    // The runtime's scheduler does not throw.
+                    let _ = idle.call.on_message(|| {});
+                }
                 self.listeners.on_response(&message);
                 Ok(Some(message))
             }
             Ok(None) => {
-                self.listeners.on_close(&tonic::Status::ok(""));
+                let status = match &self.idle_timeout {
+                    Some(idle) => idle.call.on_close(tonic::Status::ok("")),
+                    None => tonic::Status::ok(""),
+                };
+                self.listeners.on_close(&status);
                 Ok(None)
             }
             Err(status) => {
+                let status = match &self.idle_timeout {
+                    Some(idle) => idle.call.on_close(status),
+                    None => status,
+                };
                 self.listeners.on_close(&status);
                 Err(status)
             }
         }
+    }
+}
+
+/// The close of a call that failed, as the listener of its pooled connection sees it
+/// (`SharedConnection.call`'s `onClose`): a fatal error makes the pool create a new connection.
+fn report_call_close(
+    connection: &Option<SharedConnection<ChannelConnection>>,
+    status: &tonic::Status,
+) {
+    if let Some(connection) = connection {
+        connection.on_call_close(status);
     }
 }
 

@@ -560,3 +560,286 @@ pub fn test_set(t: &mut AbstractQueryTest) {
         .set_whole_test_universe_scope("//a:*,//b:*,//c:*,//d:*");
     abstract_query_tests::test_set(t);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Tests on native mock rules (`helper.useRuleClassProvider(setRuleClassProviders(...))`).
+// ---------------------------------------------------------------------------------------------
+
+use std::sync::Arc;
+
+use blaze_cmdline::Label;
+use blaze_packages::attribute::AttributeMap;
+use blaze_packages::attribute::computed_default::ComputedDefault;
+use blaze_packages::rule_class::ToolchainTypeRequirement;
+use blaze_packages::types::{AttrValue, FileTypeSet, Type};
+use blaze_protos::failure_details::{configurable_query, failure_detail};
+use blaze_sky_top::testing::test_rule_class_provider::{MockRule, attribute};
+
+// Java: src/test/java/com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryTest.java:1336 PostAnalysisQueryTest.assertConfigurableQueryCode
+pub(crate) fn assert_configurable_query_code(
+    failure_detail: &FailureDetail,
+    code: configurable_query::Code,
+) {
+    let actual = match &failure_detail.category {
+        Some(failure_detail::Category::ConfigurableQuery(c)) => c.code,
+        // FailureDetail.getConfigurableQuery() of another category is the default instance.
+        _ => 0,
+    };
+    assert_eq!(actual, code as i32, "{failure_detail:?}");
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryTest.java:1340 PostAnalysisQueryTest.unique
+fn unique(list: Vec<String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    list.into_iter()
+        .filter(|s| seen.insert(s.clone()))
+        .collect()
+}
+
+fn assert_contains_at_least(actual: &[String], expected: &[String]) {
+    for e in expected {
+        assert!(actual.contains(e), "{actual:?} does not contain {e}");
+    }
+}
+
+/// `attr("dep", LABEL).allowedFileTypes(FileTypeSet.ANY_FILE)`.
+fn any_file_dep() -> blaze_packages::attribute::AttributeBuilder {
+    attribute("dep", Type::Label, |a| {
+        a.allowed_file_types(FileTypeSet::AnyFile);
+    })
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryTest.java:519 PostAnalysisQueryTest.testNoImplicitDeps_platformDeps
+pub fn test_no_implicit_deps_platform_deps(t: &mut AbstractQueryTest) {
+    let simple_rule = MockRule::new(|| MockRule::define("simple_rule", vec![]));
+    let builder = t.set_rule_class_providers(vec![simple_rule]);
+    t.helper.use_rule_class_provider(builder.build());
+
+    t.write_file(
+        "test/BUILD",
+        &[r#"simple_rule(name = "my_rule")
+
+platform(name = "host_platform")
+
+platform(name = "execution_platform")
+"#],
+    );
+
+    t.helper.use_configuration(&[
+        "--host_platform=//test:host_platform",
+        "--extra_execution_platforms=//test:execution_platform",
+    ]);
+
+    // Check for platform dependencies
+    let deps = t.eval_to_list_of_strings("deps(//test:my_rule)");
+    let expected =
+        unique(t.eval_to_list_of_strings("//test:execution_platform + //test:host_platform"));
+    assert_contains_at_least(&deps, &expected);
+    t.helper.set_query_settings(&[Setting::NoImplicitDeps]);
+    assert_eq!(
+        t.eval_to_list_of_strings("deps(//test:my_rule)"),
+        vec!["//test:my_rule".to_owned()]
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryTest.java:320 PostAnalysisQueryTest.testNoImplicitDeps_toolchains
+pub fn test_no_implicit_deps_toolchains(t: &mut AbstractQueryTest) {
+    let rule_with_implicit_deps = MockRule::new(|| {
+        MockRule::define_custom(
+            "implicit_toolchain_deps_rule",
+            Arc::new(|builder, _env| {
+                builder.add_toolchain_types([ToolchainTypeRequirement::create(
+                    Label::parse_canonical_unchecked("//test:toolchain_type"),
+                )]);
+            }),
+        )
+    });
+    let builder = t.set_rule_class_providers(vec![rule_with_implicit_deps]);
+    t.helper.use_rule_class_provider(builder.build());
+
+    t.write_file(
+        "test/toolchain.bzl",
+        &[r#"def _impl(ctx):
+    toolchain = platform_common.ToolchainInfo()
+    return [toolchain]
+
+test_toolchain = rule(
+    implementation = _impl,
+)
+"#],
+    );
+    t.write_file(
+        "test/BUILD",
+        &[r#"load(":toolchain.bzl", "test_toolchain")
+
+implicit_toolchain_deps_rule(
+    name = "my_rule",
+)
+
+toolchain_type(name = "toolchain_type")
+
+toolchain(
+    name = "toolchain",
+    toolchain = ":toolchain_impl",
+    toolchain_type = ":toolchain_type",
+)
+
+test_toolchain(name = "toolchain_impl")
+"#],
+    );
+    t.helper
+        .use_configuration(&["--extra_toolchains=//test:toolchain"]);
+
+    let implicits = "//test:toolchain_impl";
+    let explicits = "//test:my_rule";
+
+    // Check for implicit toolchain dependencies
+    let deps = t.eval_to_list_of_strings("deps(//test:my_rule)");
+    let expected =
+        unique(t.eval_to_list_of_strings(&format!("{explicits}+{implicits}+{PLATFORM_LABEL}")));
+    assert_contains_at_least(&deps, &expected);
+
+    t.helper.set_query_settings(&[Setting::NoImplicitDeps]);
+    let filtered_deps = t.eval_to_list_of_strings("deps(//test:my_rule)");
+    assert!(
+        filtered_deps.contains(&explicits.to_owned()),
+        "{filtered_deps:?}"
+    );
+    assert!(
+        !filtered_deps.contains(&implicits.to_owned()),
+        "{filtered_deps:?}"
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryTest.java:628 PostAnalysisQueryTest.testNoImplicitDeps_computedDefault
+pub fn test_no_implicit_deps_computed_default(t: &mut AbstractQueryTest) {
+    let computed_default_rule = MockRule::new(|| {
+        MockRule::define(
+            "computed_default_rule",
+            vec![
+                attribute("conspiracy", Type::String, |a| {
+                    a.value(Some(AttrValue::String(
+                        "space jam was a documentary".to_owned(),
+                    )));
+                }),
+                attribute("dep", Type::Label, |a| {
+                    a.allowed_file_types(FileTypeSet::AnyFile)
+                        .value_computed_default(Arc::new(ComputedDefault::new_native(
+                            vec!["conspiracy".to_owned()],
+                            "PostAnalysisQueryTest$1",
+                            Arc::new(|rule: &dyn AttributeMap| {
+                                let conspiracy = rule.get("conspiracy", Type::String);
+                                if conspiracy.as_ref().and_then(AttrValue::as_str)
+                                    == Some("space jam was a documentary")
+                                {
+                                    Some(AttrValue::Label(Label::parse_canonical_unchecked(
+                                        "//test:foo",
+                                    )))
+                                } else {
+                                    None
+                                }
+                            }),
+                        )));
+                }),
+            ],
+        )
+    });
+
+    let builder = t.set_rule_class_providers(vec![computed_default_rule]);
+    t.helper.use_rule_class_provider(builder.build());
+
+    t.write_file(
+        "test/BUILD",
+        &[r#"load("@rules_cc//cc:cc_library.bzl", "cc_library")
+cc_library(name = "foo")
+
+computed_default_rule(name = "my_rule")
+"#],
+    );
+
+    let target = "//test:my_rule";
+
+    let deps = t.eval_to_list_of_strings(&format!("deps({target})"));
+    assert!(deps.contains(&"//test:foo".to_owned()), "{deps:?}");
+    t.helper.set_query_settings(&[Setting::NoImplicitDeps]);
+    assert_eq!(t.eval(&format!("deps({target})")), t.eval(target));
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryTest.java:1032 PostAnalysisQueryTest.writeSimpleTarget
+fn write_simple_target(t: &mut AbstractQueryTest) {
+    let simple_rule = MockRule::new(|| MockRule::define("simple_rule", vec![any_file_dep()]));
+    let builder = t.set_rule_class_providers(vec![simple_rule]);
+    t.helper.use_rule_class_provider(builder.build());
+
+    t.write_file("test/BUILD", &["simple_rule(name = 'target')"]);
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryTest.java:1043 PostAnalysisQueryTest.aliasMinus
+pub fn alias_minus(t: &mut AbstractQueryTest) {
+    let simple_rule = MockRule::new(|| MockRule::define("simple_rule", vec![any_file_dep()]));
+    let builder = t.set_rule_class_providers(vec![simple_rule]);
+    t.helper.use_rule_class_provider(builder.build());
+
+    t.write_file(
+        "p/BUILD",
+        &[
+            "simple_rule(name = 'dep')",
+            "alias(name = 'alias', actual = 'dep')",
+            "simple_rule(name = 'user', dep = ':alias')",
+        ],
+    );
+    assert_eq!(
+        t.eval_to_string("deps(//p:alias) - deps(//p:dep)"),
+        "//p:alias"
+    );
+    // The following assertion fails if the expression `//p:alias` doesn't represent two
+    // configured targets -- one configured without TestOptions (trimmed) and the other
+    // configured with one (untrimmed). The untrimmed configured target is from the top-level
+    // expression, whereas the trimmed one is from `//p:user`'s dependency.
+    assert_eq!(
+        t.eval_to_string("deps(//p:user) - deps(//p:alias)"),
+        "//p:user"
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryTest.java:1064 PostAnalysisQueryTest.testVisibleFunctionDoesNotWork
+pub fn test_visible_function_does_not_work(t: &mut AbstractQueryTest) {
+    write_simple_target(t);
+    let result = t.eval_throws("visible(//test:target, //test:*)", true);
+    assert_eq!(
+        result.message,
+        "visible() is not supported on configured targets"
+    );
+    assert_configurable_query_code(
+        &result.failure_detail,
+        configurable_query::Code::VisibleFunctionNotSupported,
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryTest.java:1072 PostAnalysisQueryTest.testSiblingsFunctionDoesNotWork
+pub fn test_siblings_function_does_not_work(t: &mut AbstractQueryTest) {
+    write_simple_target(t);
+    let result = t.eval_throws("siblings(//test:target)", true);
+    assert_eq!(
+        result.message,
+        "siblings() not supported for post analysis queries"
+    );
+    assert_configurable_query_code(
+        &result.failure_detail,
+        configurable_query::Code::SiblingsFunctionNotSupported,
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/query2/testutil/PostAnalysisQueryTest.java:1080 PostAnalysisQueryTest.testBuildfilesFunctionDoesNotWork
+pub fn test_buildfiles_function_does_not_work(t: &mut AbstractQueryTest) {
+    write_simple_target(t);
+    let result = t.eval_throws("buildfiles(//test:target)", true);
+    assert_eq!(
+        result.message,
+        "buildfiles() doesn't make sense for the configured target graph"
+    );
+    assert_configurable_query_code(
+        &result.failure_detail,
+        configurable_query::Code::BuildfilesFunctionNotSupported,
+    );
+}

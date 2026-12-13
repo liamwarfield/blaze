@@ -166,6 +166,9 @@ pub struct ThreadContext {
     thread_locals: RefCell<HashMap<TypeId, Box<dyn Any>>>,
     /// Java: the `Label.RepoMappingRecorder` thread-local (see [`ThreadRepoMappingRecorder`]).
     repo_mapping_recorder: RefCell<Option<ThreadRepoMappingRecorder>>,
+    /// Java `StarlarkThread.uncheckedExceptionContext`: the context description appended to the
+    /// message of an `UncheckedEvalException` or `UncheckedEvalError` (`None`: no context).
+    unchecked_exception_context: RefCell<Option<String>>,
 }
 
 /// A callback recorder: receives the thread so it can write into the payload (Java
@@ -231,7 +234,30 @@ impl ThreadContext {
             payload: RefCell::new(None),
             thread_locals: RefCell::new(HashMap::new()),
             repo_mapping_recorder: RefCell::new(None),
+            unchecked_exception_context: RefCell::new(None),
         }
+    }
+
+    /// Java `StarlarkThread.create(mu, semantics, contextDescription, ...)`: a non-empty
+    /// description becomes the thread's unchecked-exception context.
+    // Java: net/starlark/java/eval/StarlarkThread.java:482 StarlarkThread.<init>
+    pub fn with_context_description(self, context_description: &str) -> Self {
+        if !context_description.is_empty() {
+            self.set_unchecked_exception_context(context_description.to_owned());
+        }
+        self
+    }
+
+    /// `setUncheckedExceptionContext(() -> context)`.
+    // Java: net/starlark/java/eval/StarlarkThread.java:400 StarlarkThread.setUncheckedExceptionContext
+    pub fn set_unchecked_exception_context(&self, context: String) {
+        *self.unchecked_exception_context.borrow_mut() = Some(context);
+    }
+
+    /// `getContextDescription()` (`None` when no context was set).
+    // Java: net/starlark/java/eval/StarlarkThread.java:404 StarlarkThread.getContextDescription
+    pub fn context_description(&self) -> Option<String> {
+        self.unchecked_exception_context.borrow().clone()
     }
 
     /// Stores a `Label.SimpleRepoMappingRecorder` in the thread (Java

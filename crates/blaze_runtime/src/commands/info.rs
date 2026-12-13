@@ -48,6 +48,10 @@ pub struct BuildConfigurationSupplier {
     /// Whether the runtime has the `BazelLockFileModule` (see
     /// `SkyframeExecutor::set_lockfile_module_installed`).
     lockfile_module_installed: bool,
+    /// The command's MetricsCollector and graph-stats flag, for the executor's
+    /// [`crate::commands::query::AfterCommand`] guard.
+    metrics: Option<Arc<crate::commands::bep::MetricsCommandSupport>>,
+    graph_stats_posted: Arc<std::sync::atomic::AtomicBool>,
     configuration:
         Option<Arc<blaze_build_config::build_configuration_value::BuildConfigurationValue>>,
 }
@@ -70,6 +74,8 @@ impl BuildConfigurationSupplier {
             reporter: env.get_reporter().clone(),
             incremental: crate::commands::query::incremental_command(env, env.get_options()),
             lockfile_module_installed: crate::commands::query::lockfile_module_installed(env),
+            metrics: env.get_metrics().cloned(),
+            graph_stats_posted: env.graph_stats_posted().clone(),
             configuration: None,
         }
     }
@@ -140,7 +146,11 @@ impl BuildConfigurationSupplier {
             }
         };
         executor.set_lockfile_module_installed(self.lockfile_module_installed);
-        let _after_command = crate::commands::query::AfterCommand(&executor);
+        let _after_command = crate::commands::query::AfterCommand::with_parts(
+            &executor,
+            self.metrics.clone(),
+            self.graph_stats_posted.clone(),
+        );
         // The main repository mapping (label-typed options and platform labels resolve with it).
         let _ = executor.get_main_repo_mapping(
             true,

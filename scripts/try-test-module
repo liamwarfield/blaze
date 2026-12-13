@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Usage: scripts/try-test-module <crate> <parent.rs> <module>
+#   Declares `#[cfg(test)] mod <module>;` at the end of <parent.rs>, runs
+#   `scripts/cargo-capped check -p <crate> --all-targets`, and removes the declaration again at
+#   once if the check fails (the module file stays, undeclared). The tree is broken only for the
+#   length of that one check. Prints the errors and warnings; exits 1 on failure.
+set -euo pipefail
+if [[ "${1:-}" == "help" || "${1:-}" == "--help" || $# -ne 3 ]]; then sed -n '2,6p' "$0"; exit 0; fi
+crate=$1; parent=$2; module=$3
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+decl="mod ${module};"
+if grep -qxF "$decl" "$parent"; then echo "already declared: $decl" >&2; exit 2; fi
+# Wait until a Cargo slot is free and root's suite run is not active before changing the tree,
+# so that the tree differs from its checked state only while the check runs (not while it
+# queues). A small race with another Cargo run remains.
+wait_for_cargo_slot() {
+  local lockdir="$HOME/.cache/blaze/locks"
+  while :; do
+    if ! systemctl --user is-active --quiet root-suite-5f68157 2>/dev/null; then
+      for s in 1 2; do
+        if flock -n "$lockdir/cargo-slot-$s" true 2>/dev/null; then return 0; fi
+      done
+    fi
+    sleep 5
+  done
+}
+wait_for_cargo_slot
+backup="$(mktemp "${parent}.try.XXXXXX")"
+cp -- "$parent" "$backup"
+printf '#[cfg(test)]\n%s\n' "$decl" >> "$parent"
+out="$("$root/scripts/cargo-capped" check -p "$crate" --all-targets 2>&1 || true)"
+if grep -qE '^(error|warning)' <<<"$out"; then
+  # Restore the parent (size checked), then report.
+  if [[ -s "$backup" ]]; then mv -- "$backup" "$parent"; fi
+  grep -E '^(error|warning)|-->' <<<"$out" | head -60
+  echo "try-test-module: $module NOT declared (check failed; declaration removed)" >&2
+  exit 1
+fi
+rm -- "$backup"
+grep -E 'Finished' <<<"$out" || true
+echo "try-test-module: $module declared; check -p $crate --all-targets clean"

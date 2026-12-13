@@ -74,31 +74,43 @@ pub(crate) fn create_skyframe_executor(
     create_skyframe_executor_with_options(env, env.get_options().clone(), top_level_build_options)
 }
 
-/// Runs the modules' `afterCommand` hooks that read the command's evaluator when dropped (Java
-/// `BazelLockFileModule.afterCommand`, called by `BlazeRuntime.afterCommand` on every exit path
-/// of a command). Bind it right after creating the command's executor.
-pub(crate) struct AfterCommand<'a>(pub &'a SkyframeExecutor);
-
-/// BlazeRuntime.afterCommand: SkyframeExecutor.notifyCommandComplete posts the evaluator's
-/// SkyframeGraphStatsEvent (resetting its statistics) for every command, before the
-/// CommandPrecompleteEvent whose MetricsCollector subscriber builds the BuildMetricsEvent.
+/// `BlazeRuntime.afterCommand` for the command's executor, run when dropped (so on every exit
+/// path of the command, unwinding included): first `SkyframeExecutor.notifyCommandComplete`,
+/// whose `SkyframeGraphStatsEvent` goes to the command's MetricsCollector (before the
+/// CommandPrecompleteEvent at which it builds the BuildMetricsEvent), then the modules'
+/// `afterCommand` hooks that read the command's evaluator (`BazelLockFileModule.afterCommand`).
+/// Bind it right after creating the command's executor.
 ///
-/// PORT: taken when the command's executor ends (as `build` does in `run_build`); declared after
-/// [`AfterCommand`], so it runs first. The dispatcher posts the kept graph's statistics again,
-/// which `post_logging_stats` has reset.
-// Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:759 BlazeRuntime.afterCommand
-// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1196 SkyframeExecutor.notifyCommandComplete
-pub(crate) struct PostGraphStatsAfterCommand<'a>(
-    pub &'a SkyframeExecutor,
-    pub Option<Arc<crate::commands::bep::MetricsCommandSupport>>,
-);
+/// PORT: Java's executor lives with the server and is notified from the dispatcher's
+/// `afterCommand`; a Blaze executor is per command and ends here. The event is posted once per
+/// command: the dispatcher skips the kept graph's post when this guard posted
+/// ([`CommandEnvironment::graph_stats_posted`]).
+// Java: com/google/devtools/build/lib/runtime/BlazeRuntime.java:760 BlazeRuntime.afterCommand
+pub(crate) struct AfterCommand<'a> {
+    executor: &'a SkyframeExecutor,
+    metrics: Option<Arc<crate::commands::bep::MetricsCommandSupport>>,
+    graph_stats_posted: Arc<std::sync::atomic::AtomicBool>,
+}
 
-impl Drop for PostGraphStatsAfterCommand<'_> {
-    fn drop(&mut self) {
-        let graph_stats = self.0.get_evaluator().post_logging_stats();
-        if let Some(metrics) = &self.1 {
-            metrics.skyframe_graph_stats(&graph_stats);
-            metrics.record_skyframe_stats(self.0.get_evaluator());
+impl<'a> AfterCommand<'a> {
+    pub(crate) fn new(env: &CommandEnvironment, executor: &'a SkyframeExecutor) -> Self {
+        Self::with_parts(
+            executor,
+            env.get_metrics().cloned(),
+            env.graph_stats_posted().clone(),
+        )
+    }
+
+    /// [`AfterCommand::new`] with the command's MetricsCollector and posted flag given.
+    pub(crate) fn with_parts(
+        executor: &'a SkyframeExecutor,
+        metrics: Option<Arc<crate::commands::bep::MetricsCommandSupport>>,
+        graph_stats_posted: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
+        AfterCommand {
+            executor,
+            metrics,
+            graph_stats_posted,
         }
     }
 }
@@ -113,7 +125,20 @@ pub(crate) fn lockfile_module_installed(env: &CommandEnvironment) -> bool {
 
 impl Drop for AfterCommand<'_> {
     fn drop(&mut self) {
-        self.0.after_command();
+        // workspace.getSkyframeExecutor().notifyCommandComplete(env.getReporter())
+        let graph_stats = self.executor.notify_command_complete();
+        // Once per command (a command with a second executor, `info`, posts its first).
+        if !self
+            .graph_stats_posted
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+            && let Some(metrics) = &self.metrics
+        {
+            metrics.skyframe_graph_stats(&graph_stats);
+            metrics.record_skyframe_stats(self.executor.get_evaluator());
+        }
+        // for (BlazeModule module : blazeModules) module.afterCommand(): the hooks that read the
+        // command's evaluator.
+        self.executor.after_command();
     }
 }
 
@@ -400,9 +425,7 @@ impl QueryCommand {
             Ok(e) => e,
             Err(result) => return result,
         };
-        let _after_command = AfterCommand(&skyframe_executor);
-        let _post_graph_stats =
-            PostGraphStatsAfterCommand(&skyframe_executor, env.get_metrics().cloned());
+        let _after_command = AfterCommand::new(env, &skyframe_executor);
         let reporter = reporter(env);
         let query_options: QueryOptions = options.get_options().expect("QueryOptions");
         let keep_going = options

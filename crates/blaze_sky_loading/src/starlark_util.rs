@@ -127,8 +127,9 @@ pub fn resolve_errors(
         .collect()
 }
 
-/// Replays the `print()` output and warnings a Starlark evaluation recorded, as Java's thread
-/// print handler (`Event.makeDebugPrintHandler`) would have reported them.
+/// Replays the `print()` output, warnings and errors a Starlark evaluation recorded, as Java's
+/// thread print handler (`Event.makeDebugPrintHandler`) and the handler passed to
+/// `StarlarkExportable.export` would have reported them.
 // Java: com/google/devtools/build/lib/events/Event.java:425 Event.makeDebugPrintHandler
 pub fn replay_starlark_events_on(
     handler: &dyn EventHandler,
@@ -139,6 +140,7 @@ pub fn replay_starlark_events_on(
         let event = match e.kind {
             "DEBUG" => Event::debug_at(location, e.message),
             "WARNING" => Event::warn_at(location, e.message),
+            "ERROR" => Event::error_at(location, e.message),
             other => panic!("unknown Starlark event kind {}", other),
         };
         handler.handle(&event);

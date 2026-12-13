@@ -1766,7 +1766,7 @@ mod tests {
     fn options_to_semantics() {}
 
     #[test]
-    #[ignore = "needs StarlarkSemantics serialization"]
+    #[ignore = "not applicable (root, 2026-12-04, serialization): needs StarlarkSemantics serialization"]
     fn serialization_round_trip() {}
 
     #[test]

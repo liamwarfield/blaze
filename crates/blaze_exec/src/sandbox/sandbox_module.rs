@@ -249,12 +249,19 @@ impl SandboxModule {
             .expect("set above")
             .as_tree_deleter();
         // PORT: CommandEnvironment.getWorkspaceName() is the exec root's base name.
-        SandboxStash::initialize(
-            env.exec_root.get_base_name(),
-            &sandbox_base,
-            &options,
-            &*tree_deleter,
-        );
+        {
+            // Java: com/google/devtools/build/lib/sandbox/SandboxModule.java:220 SandboxModule.setup (profile)
+            let _c = blaze_util::profiler::Profiler::instance().profile(
+                blaze_util::profiler::ProfilerTask::INFO,
+                "SandboxStash.initialize",
+            );
+            SandboxStash::initialize(
+                env.exec_root.get_base_name(),
+                &sandbox_base,
+                &options,
+                &*tree_deleter,
+            );
+        }
 
         // SpawnExecutionPolicy#getId returns unique base directories for each sandboxed action
         // during the life of a Bazel server instance so we don't need to worry about stale
@@ -300,11 +307,18 @@ impl SandboxModule {
         trash_base.create_directory()?;
 
         let windows_sandbox_path = PathFragment::create(&options.windows_sandbox_path);
-        let windows_sandbox_supported = SandboxModule::should_use_windows_sandbox(
-            options.use_windows_sandbox,
-            &windows_sandbox_path,
-            &cmd_env.client_env,
-        )?;
+        let windows_sandbox_supported = {
+            // Java: com/google/devtools/build/lib/sandbox/SandboxModule.java:267 SandboxModule.setup (profile)
+            let _c = blaze_util::profiler::Profiler::instance().profile(
+                blaze_util::profiler::ProfilerTask::INFO,
+                "shouldUseWindowsSandbox",
+            );
+            SandboxModule::should_use_windows_sandbox(
+                options.use_windows_sandbox,
+                &windows_sandbox_path,
+                &cmd_env.client_env,
+            )?
+        };
 
         let timeout_kill_delay: blaze_util::java_duration::JavaDuration = cmd_env
             .local_execution_options

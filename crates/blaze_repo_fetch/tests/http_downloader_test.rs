@@ -443,7 +443,7 @@ fn download_from2_urls_first_ok() {
 }
 
 #[test]
-#[ignore = "b/182150157 (ignored in the Java test too)"]
+#[ignore = "not applicable (root, 2026-12-04, java-ignored): b/182150157 (ignored in the Java test too)"]
 fn download_from2_urls_first_socket_timeout_on_body_read_second_ok() {
     let f = Fixture::new();
     let server1 = bind();
@@ -471,7 +471,7 @@ fn download_from2_urls_first_socket_timeout_on_body_read_second_ok() {
 }
 
 #[test]
-#[ignore = "b/182150157 (ignored in the Java test too)"]
+#[ignore = "not applicable (root, 2026-12-04, java-ignored): b/182150157 (ignored in the Java test too)"]
 fn download_from2_urls_both_socket_timeout_during_body_read() {
     let f = Fixture::new();
     let server1 = bind();

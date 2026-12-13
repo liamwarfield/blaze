@@ -52,6 +52,7 @@ pub struct DelegatingDownloader {
 }
 
 impl DelegatingDownloader {
+    // Java: com/google/devtools/build/lib/bazel/repository/downloader/DelegatingDownloader.java:35 DelegatingDownloader.<init>
     pub fn new(default_delegate: Arc<dyn Downloader>) -> Self {
         DelegatingDownloader {
             default_delegate,
@@ -60,12 +61,14 @@ impl DelegatingDownloader {
     }
 
     /// Sets the delegate; `None` restores the default delegate.
+    // Java: com/google/devtools/build/lib/bazel/repository/downloader/DelegatingDownloader.java:43 DelegatingDownloader.setDelegate
     pub fn set_delegate(&self, delegate: Option<Arc<dyn Downloader>>) {
         *self.delegate.write() = delegate;
     }
 }
 
 impl Downloader for DelegatingDownloader {
+    // Java: com/google/devtools/build/lib/bazel/repository/downloader/DelegatingDownloader.java:48 DelegatingDownloader.download
     fn download(
         &self,
         urls: &[JavaUri],

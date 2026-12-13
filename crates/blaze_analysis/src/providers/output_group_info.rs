@@ -505,6 +505,11 @@ impl<'v> StarlarkValue<'v> for OutputGroupInfo {
     fn provide(&'v self, demand: &mut Demand<'_, 'v>) {
         demand.provide_value(InfoProviderKey(OUTPUT_GROUP_INFO.key()));
         demand.provide_value(DeeplyImmutable);
+        // PORT: Java's `OutputGroupInfo extends StructImpl` (OutputGroupInfo.java:75) is a
+        // `Structure`, but it provides no `StructureMarker` yet: blaze_starlark's json.rs tests
+        // `Structure` before `StarlarkIterable` (Java Json.java:200, :220 the other way round),
+        // and the marker would turn `json.encode` of an output group info from its group names
+        // into an object. Added once json.rs follows Java's order (reported to root 2026-12-12).
     }
 }
 

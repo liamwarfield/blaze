@@ -118,6 +118,11 @@ impl ConfiguredTargetView for Target {
     }
 }
 
+/// The analysis side of these tests. No JUnit class at the pin has a double for it (see the
+/// module comment; Java's coverage runs over a full `SkyframeExecutor`): `get_action_lookup_value`
+/// and `get_configured_target` stand for the analyzed targets of the action graph here, and the
+/// `unreachable!` ones are the aspect lookups and the parts of `BuildDriverFunction` that a build
+/// without aspects and without merged analysis and execution does not call.
 struct Seam(IndexMap<ActionLookupKeyRef, Arc<Target>>);
 
 impl AnalysisSeam for Seam {

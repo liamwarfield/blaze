@@ -741,29 +741,17 @@ fn test_registry_override() {
     );
 }
 
-#[test]
-#[ignore = "not ported yet: asserts ModuleExtensionUsage values built by ModuleFileGlobals (agent A's use_extension tests)"]
-fn test_module_extensions_good() {}
+// Java: ModuleFileFunctionTest.testModuleExtensions_good runs in blaze_bzlmod/tests/module_file_globals_test.rs
 
-#[test]
-#[ignore = "not ported yet: asserts ModuleExtensionUsage values built by ModuleFileGlobals"]
-fn test_module_extensions_duplicate_proxy_as_root() {}
+// Java: ModuleFileFunctionTest.testModuleExtensions_duplicateProxy_asRoot runs in blaze_bzlmod/tests/module_file_globals_test.rs
 
-#[test]
-#[ignore = "not ported yet: asserts ModuleExtensionUsage values built by ModuleFileGlobals"]
-fn test_module_extensions_duplicate_proxy_as_dep() {}
+// Java: ModuleFileFunctionTest.testModuleExtensions_duplicateProxy_asDep runs in blaze_bzlmod/tests/module_file_globals_test.rs
 
-#[test]
-#[ignore = "not ported yet: asserts ModuleFileGlobals use_repo errors"]
-fn test_module_extensions_repo_name_collision_local_repo_name() {}
+// Java: ModuleFileFunctionTest.testModuleExtensions_repoNameCollision_localRepoName runs in blaze_bzlmod/tests/module_file_globals_test.rs
 
-#[test]
-#[ignore = "not ported yet: asserts ModuleFileGlobals use_repo errors"]
-fn test_module_extensions_repo_name_collision_exported_repo_name() {}
+// Java: ModuleFileFunctionTest.testModuleExtensions_repoNameCollision_exportedRepoName runs in blaze_bzlmod/tests/module_file_globals_test.rs
 
-#[test]
-#[ignore = "not ported yet: asserts ModuleExtensionUsage values of use_repo_rule"]
-fn test_module_extensions_innate() {}
+// Java: ModuleFileFunctionTest.testModuleExtensions_innate runs in blaze_bzlmod/tests/module_file_globals_test.rs
 
 #[test]
 fn test_module_file_execute_syntax_error() {
@@ -809,9 +797,7 @@ fn test_module_file_execute_compatibility_level_warning() {
     h.assert_contains_event("The attribute 'max_compatibility_level' in bazel_dep() is a no-op");
 }
 
-#[test]
-#[ignore = "ModuleFileGlobals.validateModuleName is agent A's (module_file) unit test"]
-fn validate_module_name() {}
+// Java: ModuleFileFunctionTest.validateModuleName runs in blaze_bzlmod/tests/module_file_globals_test.rs (as validate_module_name_test)
 
 fn assert_root_event(lines: &[&str], text: &str) {
     let h = with_registry();
@@ -1660,41 +1646,23 @@ fn builtin_package_lookup_fails_loudly_with_ignore_directories() {
     BuiltinPackageLookup::find_package(&h.root_directory, &main_package("a"));
 }
 
-#[test]
-#[ignore = "not ported yet: asserts override_repo/inject_repo usages built by ModuleFileGlobals"]
-fn test_override_repo_overriding_repo_doesnt_exist() {}
+// Java: ModuleFileFunctionTest.testOverrideRepo_overridingRepoDoesntExist runs in blaze_bzlmod/tests/module_file_globals_test.rs
 
-#[test]
-#[ignore = "not ported yet: asserts override_repo/inject_repo usages built by ModuleFileGlobals"]
-fn test_override_repo_duplicate_override() {}
+// Java: ModuleFileFunctionTest.testOverrideRepo_duplicateOverride runs in blaze_bzlmod/tests/module_file_globals_test.rs
 
-#[test]
-#[ignore = "not ported yet: asserts override_repo/inject_repo usages built by ModuleFileGlobals"]
-fn test_override_repo_chain_single_extension() {}
+// Java: ModuleFileFunctionTest.testOverrideRepo_chain_singleExtension runs in blaze_bzlmod/tests/module_file_globals_test.rs
 
-#[test]
-#[ignore = "not ported yet: asserts override_repo/inject_repo usages built by ModuleFileGlobals"]
-fn test_override_repo_chain_multiple_extensions() {}
+// Java: ModuleFileFunctionTest.testOverrideRepo_chain_multipleExtensions runs in blaze_bzlmod/tests/module_file_globals_test.rs
 
-#[test]
-#[ignore = "not ported yet: asserts override_repo/inject_repo usages built by ModuleFileGlobals"]
-fn test_override_repo_cycle_single_extension() {}
+// Java: ModuleFileFunctionTest.testOverrideRepo_cycle_singleExtension runs in blaze_bzlmod/tests/module_file_globals_test.rs
 
-#[test]
-#[ignore = "not ported yet: asserts override_repo/inject_repo usages built by ModuleFileGlobals"]
-fn test_override_repo_cycle_multiple_extensions() {}
+// Java: ModuleFileFunctionTest.testOverrideRepo_cycle_multipleExtensions runs in blaze_bzlmod/tests/module_file_globals_test.rs
 
-#[test]
-#[ignore = "not ported yet: asserts override_repo/inject_repo usages built by ModuleFileGlobals"]
-fn test_override_repo_extra_keyword_arguments_literal() {}
+// Java: ModuleFileFunctionTest.testOverrideRepo_extraKeywordArguments_literal runs in blaze_bzlmod/tests/module_file_globals_test.rs
 
-#[test]
-#[ignore = "not ported yet: asserts override_repo/inject_repo usages built by ModuleFileGlobals"]
-fn test_override_repo_extra_keyword_arguments_non_literal() {}
+// Java: ModuleFileFunctionTest.testOverrideRepo_extraKeywordArguments_nonLiteral runs in blaze_bzlmod/tests/module_file_globals_test.rs
 
-#[test]
-#[ignore = "not ported yet: asserts override_repo/inject_repo usages built by ModuleFileGlobals"]
-fn test_inject_repo_imported() {}
+// Java: ModuleFileFunctionTest.testInjectRepo_imported runs in blaze_bzlmod/tests/module_file_globals_test.rs
 
 /// Blaze-only: the ModuleFileFunction glue paths that need no MODULE.bazel evaluation.
 mod glue {

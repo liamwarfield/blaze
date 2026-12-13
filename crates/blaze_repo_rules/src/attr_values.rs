@@ -58,6 +58,10 @@ pub fn attribute_value_to_starlark<'v>(value: &AttributeValue, heap: Heap<'v>) -
         AttributeValue::List(items) => heap.alloc(AllocList(
             items.iter().map(|i| attribute_value_to_starlark(i, heap)),
         )),
+        // A tag's tuple (`AttributeValues.create(kwargs)` keeps it).
+        AttributeValue::Tuple(items) => heap.alloc(starlark::values::tuple::AllocTuple(
+            items.iter().map(|i| attribute_value_to_starlark(i, heap)),
+        )),
         AttributeValue::Dict(entries) => heap.alloc(AllocDict(entries.iter().map(|(k, v)| {
             (
                 attribute_value_to_starlark(k, heap),
@@ -142,6 +146,7 @@ fn starlark_to_attribute_value_in<'v>(
                 .collect::<Result<_, _>>()?,
         ));
     }
+    // `x instanceof Iterable`: a tuple is cloned as a list (`StarlarkList.immutableCopyOf`).
     if let Some(tuple) = TupleRef::from_value(x) {
         return Ok(AttributeValue::List(
             tuple

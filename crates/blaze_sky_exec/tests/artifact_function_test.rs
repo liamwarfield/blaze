@@ -16,6 +16,10 @@ use blaze_skyframe::{ComputeError, Environment, EvaluationContext, EvaluatorBuil
 use blaze_vfs::{DigestHashFunction, FileSystemExt, Path, PathFragment, Root, UnixFileSystem};
 use indexmap::IndexMap;
 
+/// The analysis side of `ArtifactFunctionTest`: the SkyFunction map of `ArtifactFunctionTestCase`
+/// (src/test/java/com/google/devtools/build/lib/skyframe/ArtifactFunctionTestCase.java:97-125)
+/// has no configured-target, aspect, action-lookup or `BUILD_DRIVER` function; its
+/// `SimpleActionExecutionFunction` takes the actions from the test's own set. Each `unreachable!` below stands for Java's evaluator failing on a key that has no function in that map; no test here reaches one.
 struct NoAnalysis;
 
 impl AnalysisSeam for NoAnalysis {

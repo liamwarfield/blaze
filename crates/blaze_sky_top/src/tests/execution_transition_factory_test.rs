@@ -34,7 +34,6 @@ fn panic_message(f: impl FnOnce()) -> Option<String> {
 /// panic carrying the exception's message (module documentation of `build_view_test_case.rs`).
 // Java: ExecutionTransitionFactoryTest.starlarkExecFlagBadReferences
 #[test]
-#[ignore = "BLAZE GAP: unported StarlarkExecTransitionLoader.loadStarlarkExecTransition for a .bzl outside @_builtins (blaze_build_config/src/starlark_transition.rs load_starlark_exec_transition)"]
 fn starlark_exec_flag_bad_references_loaded_bzl() {
     let cases = [
         (

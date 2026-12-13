@@ -47,12 +47,25 @@ pub fn bazel_starlark_globals_fns() -> StarlarkGlobalsFns {
 pub fn bazel_starlark_environment(
     rule_class_provider: &RuleClassProvider,
 ) -> Arc<BazelStarlarkEnvironment> {
+    bazel_starlark_environment_with_registrations(
+        rule_class_provider,
+        &RuleClassProviderRegistrations::bazel(),
+    )
+}
+
+/// [`bazel_starlark_environment`] with the given registrations (a rule class provider built
+/// with other `addBzlToplevel` / `addBuildFileToplevel` calls, as some Java tests' are).
+// Java: com/google/devtools/build/lib/analysis/ConfiguredRuleClassProvider.java:612 ConfiguredRuleClassProvider.<init>
+pub fn bazel_starlark_environment_with_registrations(
+    rule_class_provider: &RuleClassProvider,
+    registrations: &RuleClassProviderRegistrations,
+) -> Arc<BazelStarlarkEnvironment> {
     let rule_functions =
         env_from_registration(&|b| add_rule_functions(b, rule_class_provider.get_rule_functions()));
     Arc::new(BazelStarlarkEnvironment::new(
         StarlarkGlobals::new(&bazel_starlark_globals_fns()),
         BAZEL_VERSION,
         rule_functions,
-        &RuleClassProviderRegistrations::bazel(),
+        registrations,
     ))
 }

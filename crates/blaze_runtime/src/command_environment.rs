@@ -103,6 +103,12 @@ pub struct CommandEnvironment {
     /// (`crate::bazel_modules::MetricsModule`). PORT: Java's collector is reached through the
     /// event bus only; the posting sites that are not bus events in Blaze reach it here.
     metrics: Option<Arc<crate::commands::bep::MetricsCommandSupport>>,
+    /// Set once the command's `SkyframeExecutor.notifyCommandComplete` has posted the
+    /// `SkyframeGraphStatsEvent` (the command's [`crate::commands::query::AfterCommand`] guard),
+    /// so that the dispatcher does not post the kept graph's statistics again. PORT: Java has one
+    /// executor per server and posts the event once per command, in `BlazeRuntime.afterCommand`;
+    /// Blaze's executors are per command.
+    graph_stats_posted: Arc<std::sync::atomic::AtomicBool>,
     shutdown_reason: Option<String>,
     /// `SequencedSkyframeExecutor.trackIncrementalState`, set by
     /// [`CommandEnvironment::decide_keep_incremental_state`].
@@ -376,6 +382,7 @@ impl CommandEnvironment {
             ui_event_subscriber: None,
             bep: None,
             metrics: None,
+            graph_stats_posted: Arc::default(),
             shutdown_reason: None,
             // SequencedSkyframeExecutor.trackIncrementalState is true until
             // decideKeepIncrementalState.
@@ -871,6 +878,11 @@ impl CommandEnvironment {
     /// The command's `MetricsCollector` (`None` before `MetricsModule.beforeCommand`).
     pub(crate) fn get_metrics(&self) -> Option<&Arc<crate::commands::bep::MetricsCommandSupport>> {
         self.metrics.as_ref()
+    }
+
+    /// See the field: whether the command's executor posted the `SkyframeGraphStatsEvent`.
+    pub(crate) fn graph_stats_posted(&self) -> &Arc<std::sync::atomic::AtomicBool> {
+        &self.graph_stats_posted
     }
 
     /// Returns the module environment, which modules use to request an abrupt exit of this

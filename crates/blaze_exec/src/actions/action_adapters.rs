@@ -72,6 +72,14 @@ impl Artifact for BlazeArtifact {
     fn is_root_external(&self) -> bool {
         self.get_root().is_external()
     }
+    // Java: com/google/devtools/build/lib/actions/Artifact.java:455 Artifact.getRoot
+    fn get_root(&self) -> blaze_actions::ArtifactRoot {
+        BlazeArtifact::get_root(self).clone()
+    }
+    // Java: com/google/devtools/build/lib/actions/Artifact.java:706 Artifact.toString
+    fn to_java_string(&self) -> String {
+        self.to_string()
+    }
     // Java: com/google/devtools/build/lib/actions/Artifact.java:437 Artifact.getOwner
     fn get_owner(&self) -> Option<blaze_cmdline::Label> {
         BlazeArtifact::get_owner(self)
@@ -94,11 +102,8 @@ pub fn as_blaze_artifact(input: &ActionInputRef) -> Option<&BlazeArtifact> {
 
 /// The [`TreeArtifactFactory`](super::action_cache_checker::TreeArtifactFactory) of a build whose
 /// action inputs are `blaze_actions` artifacts: `TreeFileArtifact.createTreeOutput` and
-/// `TreeArtifactValue.Builder`.
-///
-/// PORT: proxy metadata (only a non-default `ProxyMetadataFactory` creates proxies;
-/// `LocalOutputService` and `RemoteOutputService` both give `NO_PROXIES`) is not ported and fails
-/// loudly.
+/// `TreeArtifactValue.Builder`. It is the [`ActionCacheChecker`](super::action_cache_checker::ActionCacheChecker)'s
+/// default: Java calls these constructors directly.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ArtifactTreeArtifactFactory;
 
@@ -136,15 +141,40 @@ impl super::action_cache_checker::TreeArtifactFactory for ArtifactTreeArtifactFa
         super::TreeArtifactValue::build(children, archived_representation, None)
     }
 
+    // Java: com/google/devtools/build/lib/actions/ActionCacheChecker.java:421 ActionCacheChecker.constructProxyTreeMetadata
     fn construct_proxy_tree_metadata(
         &self,
-        _parent: &ActionInputRef,
-        _proxy_metadata_factory: &dyn super::action_cache_checker::ProxyMetadataFactory,
+        parent: &ActionInputRef,
+        proxy_metadata_factory: &dyn super::action_cache_checker::ProxyMetadataFactory,
     ) -> Result<
         super::TreeArtifactValue,
         super::cache::output_metadata_store::IoOrInterruptedException,
     > {
-        blaze_util::unported!("ActionCacheChecker.constructProxyTreeMetadata")
+        let parent_path = as_blaze_artifact(parent)
+            .unwrap_or_else(|| panic!("ClassCastException: {parent} is not a SpecialArtifact"))
+            .get_path();
+        // Java: TreeArtifactValue.newBuilder(parent); putChild for each visited child.
+        // PORT: Java's visitTree runs the visitor on several threads and synchronizes on the
+        // builder; the port's visitTree is sequential (see `TreeArtifactValue::visit_tree`).
+        let mut children: Vec<(ActionInputRef, super::FileArtifactValue)> = Vec::new();
+        super::TreeArtifactValue::visit_tree(
+            &parent_path,
+            &mut |parent_relative_path, type_, _traversed_symlink| {
+                if type_ != blaze_vfs::DirentType::Directory {
+                    let child = self.create_tree_output(parent, parent_relative_path);
+                    let metadata = proxy_metadata_factory.create_proxy_metadata(&child)?;
+                    // Java: TreeArtifactValue.java:642 Builder.putChild; ImmutableSortedMap.Builder.put
+                    // rejects a null value.
+                    let metadata = metadata.unwrap_or_else(|| {
+                        panic!("NullPointerException: null value in entry: {child}=null")
+                    });
+                    children.push((child, metadata));
+                }
+                Ok(())
+            },
+        )?;
+        // Java: com/google/devtools/build/lib/skyframe/TreeArtifactValue.java:686 TreeArtifactValue.Builder.build
+        Ok(super::TreeArtifactValue::build(children, None, None))
     }
 }
 

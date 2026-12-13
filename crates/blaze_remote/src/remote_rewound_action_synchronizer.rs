@@ -1051,6 +1051,16 @@ mod tests {
         fn get_workspace_name(&self) -> String {
             "workspace".to_owned()
         }
+        // Java: `mock(RunfilesTree.class)` (RemoteRewoundActionSynchronizerTest.java:183): an
+        // unstubbed enum method answers null, a boolean one false; the tests call neither.
+        fn get_symlinks_mode(
+            &self,
+        ) -> blaze_actions::analysis::actions::symlink_tree_action::RunfileSymlinksMode {
+            panic!("mock(RunfilesTree.class).getSymlinksMode() is not stubbed (null)")
+        }
+        fn is_build_runfile_links(&self) -> bool {
+            false
+        }
         fn get_artifacts_at_canonical_locations_for_logging(&self) -> NestedSet<ActionInputRef> {
             NestedSetBuilder::wrap(Order::STABLE_ORDER, self.artifacts.clone())
         }

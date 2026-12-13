@@ -27,11 +27,11 @@ use starlark::values::typing::StarlarkCallable;
 
 use crate::starlark_defs::util::errorf;
 
-/// Nesting limit of struct values in `proto.encode_text`.
-// PORT: Java's TextEncoder recurses without a limit, so a cyclic value (a struct reachable from
-// a list it holds) ends in a StackOverflowError. A native stack overflow cannot be reported in
-// Rust, so nesting deeper than this fails loudly with `unported!` instead.
-const MAX_DEPTH: usize = blaze_starlark::json::MAX_DEPTH;
+/// The stack `proto.encode_text` may use below its entry: the whole of a Java evaluation
+/// thread's stack (HotSpot's default `ThreadStackSize`), so Blaze fails at a nesting of the same
+/// order as Java (see `blaze_util::java_stack`), before the text, which grows with the square of
+/// the nesting, uses up memory.
+const ENCODER_STACK_BUDGET_BYTES: usize = blaze_util::java_stack::JAVA_THREAD_STACK_BYTES;
 
 /// Java `Starlark.type(x)`. starlark-rust reports "function" for builtins and for `def`s;
 /// Bazel's builtins are `builtin_function_or_method`. A `def` or `lambda` reprs as
@@ -241,8 +241,8 @@ struct TextEncoder<'v> {
     out: String,
     indent: i32,
     heap: Heap<'v>,
-    /// Nesting of `message` calls (see [`MAX_DEPTH`]).
-    depth: usize,
+    /// The stack measure taken at the encoder's entry (see [`ENCODER_STACK_BUDGET_BYTES`]).
+    stack: blaze_util::java_stack::JavaStack,
 }
 
 /// Java `EvalException`, as far as the encoder uses it: `ex.getMessage()`.
@@ -252,17 +252,20 @@ impl<'v> TextEncoder<'v> {
     // Encodes Structure x as a protocol message.
     // Java: com/google/devtools/build/lib/packages/Proto.java:123 Proto.TextEncoder.message
     fn message(&mut self, x: Value<'v>) -> EvalResult {
-        if self.depth >= MAX_DEPTH {
-            // Java recurses without a limit and nothing catches the StackOverflowError: it
-            // crashes the server (BugReport.handleCrash). PORT: the depth where Java's stack runs
-            // out depends on the JVM's stack size; Blaze stops at MAX_DEPTH, before its own
-            // stack would.
+        // Java recurses without a limit; when the thread's stack runs out, the
+        // StackOverflowError is not caught: Starlark wraps it (`UncheckedEvalError:
+        // StackOverflowError thrown during Starlark evaluation`) and it crashes the server, exit
+        // 37. The oracle (default 1 MiB thread stack) encodes some depths from about 1150 to
+        // 1450 and not others (JIT-compiled frames are smaller): there is no fixed depth. Blaze
+        // throws where its own thread's stack runs out (HotSpot's guard zone left) or past a
+        // budget of Java's whole thread stack below the entry (blaze_util::java_stack); the
+        // panic is wrapped as Java's by blaze_starlark's guard_unchecked.
+        // (oracle, server-5 probe-proto-depth.sh: 1000, 1100, 1400 encode; 1200, 1300, 1500,
+        // 5000, 20000, 100000 crash.)
+        if self.stack.overflows() {
             panic!("java.lang.StackOverflowError");
         }
-        self.depth += 1;
-        let r = self.message_inner(x);
-        self.depth -= 1;
-        r
+        self.message_inner(x)
     }
 
     fn message_inner(&mut self, x: Value<'v>) -> EvalResult {
@@ -421,7 +424,7 @@ pub fn proto_encode_text<'v>(x: Value<'v>, heap: Heap<'v>) -> starlark::Result<S
         out: String::new(),
         indent: 0,
         heap,
-        depth: 0,
+        stack: blaze_util::java_stack::JavaStack::enter(ENCODER_STACK_BUDGET_BYTES),
     };
     enc.message(x).map_err(errorf)?;
     Ok(enc.out)

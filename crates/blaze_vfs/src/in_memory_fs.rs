@@ -44,5 +44,4 @@
 // PORT: skipped, unused at the pin (no other class refers to it): ReadonlyFileSystem.createSymbolicLink, ReadonlyFileSystem.createFSDependentHardLink, ReadonlyFileSystem.renameTo
 // PORT: skipped, unused at the pin (no other class refers to it): ReadonlyFileSystem.delete, ReadonlyFileSystem.setLastModifiedTime
 // PORT: skipped, unused at the pin (no other class refers to it): SearchPath.parse, SearchPath.which
-// PORT: skipped, used only by PathTransformingDelegateFileSystem, which nothing uses at the pin: DelegateFileSystem.toDelegatePath, DelegateFileSystem.fromDelegatePath
 // PORT: skipped, serialization for remote analysis caching (not ported, ruling 2026-11-19 (1)): FileAccessException.getEncodedClass, FileAccessException.serialize, FileAccessException.deserialize

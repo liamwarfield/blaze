@@ -541,11 +541,36 @@ pub(crate) fn java_processor_on_error<'v>( // BLAZE PATCH 0096
 ) -> crate::Error { // BLAZE PATCH 0096
     match f.java_argument_processor() { // BLAZE PATCH 0096
         Some(JavaArgumentProcessor::Builtin { name, receiver, docs }) => { // BLAZE PATCH 0096
+            let positional_params = docs.params.pos_only.len() + docs.params.pos_or_named.len(); // BLAZE PATCH 0096
+            let has_var_args = docs.params.args.is_some(); // BLAZE PATCH 0096
             let docs = DocItem::Member(DocMember::Function(docs)); // BLAZE PATCH 0096
-            match java_builtin_binding(&docs, args, &name, receiver.as_deref(), heap, true) { // BLAZE PATCH 0096
-                Some(found) => found.into_error(), // BLAZE PATCH 0096
-                None => e, // BLAZE PATCH 0096
+            if let Some(found) = java_builtin_binding(&docs, args, &name, receiver.as_deref(), heap, true) { // BLAZE PATCH 0096
+                return found.into_error(); // BLAZE PATCH 0096
             } // BLAZE PATCH 0096
+            // Java: BuiltinFunction.java:419 ArgumentProcessor.call: the positional arguments that
+            // found no parameter (counted as they were added), raised when the call is made, at
+            // its `(` (not an argument's error).
+            if has_var_args { // BLAZE PATCH 0096
+                return e; // BLAZE PATCH 0096
+            } // BLAZE PATCH 0096
+            let star = args.0.args.map_or(Some(0), |a| a.iterate(heap).ok().map(|i| i.count())); // BLAZE PATCH 0096
+            let Some(star) = star else { // BLAZE PATCH 0096
+                return e; // BLAZE PATCH 0096
+            }; // BLAZE PATCH 0096
+            let given = args.0.pos.len() + star; // BLAZE PATCH 0096
+            if given <= positional_params { // BLAZE PATCH 0096
+                return e; // BLAZE PATCH 0096
+            } // BLAZE PATCH 0096
+            let bound = positional_params; // BLAZE PATCH 0096
+            let text = if bound == 0 { // BLAZE PATCH 0096
+                format!("{name}() got unexpected positional argument") // BLAZE PATCH 0096
+            } else { // BLAZE PATCH 0096
+                format!( // BLAZE PATCH 0096
+                    "{name}() accepts no more than {bound} positional argument{} but got {given}", // BLAZE PATCH 0096
+                    if bound == 1 { "" } else { "s" } // BLAZE PATCH 0096
+                ) // BLAZE PATCH 0096
+            }; // BLAZE PATCH 0096
+            crate::Error::new_other(anyhow::anyhow!(text)) // BLAZE PATCH 0096
         } // BLAZE PATCH 0096
         _ => e, // BLAZE PATCH 0096
     } // BLAZE PATCH 0096
@@ -806,6 +831,9 @@ pub(crate) fn java_positional_index(function: Value, name: &str) -> Option<usize
         &m.docs // BLAZE PATCH 0082
     } else if let Some(m) = BoundMethod::from_value(function) { // BLAZE PATCH 0082
         &m.method.as_ref().docs // BLAZE PATCH 0082
+    } else if let Some(JavaArgumentProcessor::Builtin { docs, .. }) = function.java_argument_processor() { // BLAZE PATCH 0096
+        // A host callable's declared parameters (patch 0096).
+        return docs.params.pos_only.iter().chain(&docs.params.pos_or_named).position(|p| p.name == name); // BLAZE PATCH 0096
     } else { // BLAZE PATCH 0082
         return None; // BLAZE PATCH 0082
     }; // BLAZE PATCH 0082

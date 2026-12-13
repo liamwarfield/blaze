@@ -103,9 +103,13 @@ fn analysis_writer<'a, A: AbstractFileWriteAction>(
 ) -> Result<Box<dyn DeterministicWriter + 'a>, ExecException> {
     action.new_deterministic_writer(ctx).map_err(|e| match e {
         NewDeterministicWriterError::Interrupted => ExecException::Interrupted,
-        NewDeterministicWriterError::Exec(m) => blaze_util::unported!(
-            "AbstractFileWriteAction.newDeterministicWriter",
-            "unexpected ExecException from {}: {}",
+        // Invariant: the overrides of the six callers below declare no checked exception
+        // (FileWriteAction.java:271 and :341, BinaryFileWriteAction.java:71,
+        // LazyWritePathsFileAction.java:61, LazyWriteNestedSetOfTupleAction.java:52,
+        // RepoMappingManifestAction.java:186 `newDeterministicWriter(ActionExecutionContext ctx)`),
+        // so Java cannot throw an ExecException here.
+        NewDeterministicWriterError::Exec(m) => unreachable!(
+            "{}.newDeterministicWriter declares no ExecException, got: {}",
             action.get_mnemonic(),
             m
         ),

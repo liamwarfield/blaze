@@ -4201,7 +4201,7 @@ fn top_level_aspect_on_alias_target_required_provider_not_satisfied() {
 
 // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkDefinedAspectsTest.java:10294 StarlarkDefinedAspectsTest.starlarkDefinedAspectCodec
 #[test]
-#[ignore = "needs serialization (RoundTripping.roundTripWithSkyframe): serialization is skipped"]
+#[ignore = "not applicable (root, 2026-12-04, serialization): needs serialization (RoundTripping.roundTripWithSkyframe): serialization is skipped"]
 fn starlark_defined_aspect_codec() {
     let mut f = StarlarkDefinedAspectsTest::new();
     f.scratch.file(

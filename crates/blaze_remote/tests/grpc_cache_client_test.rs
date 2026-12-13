@@ -600,7 +600,7 @@ fn wait_until(condition: impl Fn() -> bool) -> bool {
 }
 
 #[test]
-#[ignore = "asserts on JVM heap usage (System.gc, Runtime.totalMemory/freeMemory) around a 64 MB upload of a VirtualActionInput, which has no counterpart; the streaming it guards is covered by ByteStreamUploader's and Chunker's tests"]
+#[ignore = "not applicable (root, 2026-12-04, jvm): asserts on JVM heap usage (System.gc, Runtime.totalMemory/freeMemory) around a 64 MB upload of a VirtualActionInput, which has no counterpart; the streaming it guards is covered by ByteStreamUploader's and Chunker's tests"]
 fn test_virtual_action_input_support() {
     panic!("not ported: needs a heap usage measurement");
 }

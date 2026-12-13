@@ -214,5 +214,5 @@ fn test_update_inputs_not_passed_to_shadowed_action() {
 }
 
 #[test]
-#[ignore = "needs action serialization (AutoCodec), not ported"]
+#[ignore = "not applicable (root, 2026-12-04, serialization): needs action serialization (AutoCodec), not ported"]
 fn test_serialization_round_trip_resets_inputs() {}

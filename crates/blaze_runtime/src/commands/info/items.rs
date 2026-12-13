@@ -1106,7 +1106,7 @@ impl InfoItem for BuildLanguageInfoItem {
         // ensureSyncPackageLoading; Blaze creates the command's executor here.
         let executor = crate::commands::query::create_skyframe_executor(env, None)
             .map_err(|r| AbruptExitException::new(r.get_detailed_exit_code().clone()))?;
-        let _after_command = crate::commands::query::AfterCommand(&executor);
+        let _after_command = crate::commands::query::AfterCommand::new(env, &executor);
         let builtins = Self::load_starlark_builtins(env, &executor)?;
         Ok(crate::info_item::print_bytes(
             super::build_language::get_build_language_definition(

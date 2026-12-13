@@ -223,7 +223,9 @@ type GlobError = IOException;
 
 // Java: com/google/devtools/build/lib/skyframe/GlobException.java:28 GlobException.<init>
 // PORT: the GlobException is `SkyFunctionException::transient/persistent` around the error.
-// PORT: skipped, the regex pattern cache is not ported (patterns are matched without a cache; see FragmentProducer): GlobFunction.complete
+// PORT: GlobFunction.complete (GlobFunction.java:58) only resets `regexPatternCache`; Blaze's glob
+// matching keeps no such cache (each wildcard is compiled per match, `unix_glob::matches` below),
+// so there is nothing to reset. Its caller is blaze_sky_top `SkyframeExecutor::notify_command_complete`.
 // PORT: skipped, Bazel always creates the variant with the recursion in one function (SkyframeExecutor.newGlobFunction passes true): GlobFunction.create
 /// Wraps the first error of a glob computation (Java `GlobException.handleExceptions`).
 // Java: com/google/devtools/build/lib/skyframe/GlobException.java:39 GlobException.handleExceptions

@@ -77,7 +77,7 @@ fn diff_different_fragments() {
 }
 
 #[test]
-#[ignore = "not applicable: needs nullable BuildOptions (Rust references cannot be null, so OptionsDiff.diff cannot throw NullPointerException)"]
+#[ignore = "not applicable (root, 2026-12-04, jvm): needs nullable BuildOptions (Rust references cannot be null, so OptionsDiff.diff cannot throw NullPointerException)"]
 fn biff_null_options_throw() {}
 
 #[test]

@@ -240,9 +240,23 @@ impl ValueWithMetadata {
                     && a.transitive_events
                         .shallow_equals(Some(&b.transitive_events))
             }
-            (ValueWithMetadata::ErrorInfoValue(_), ValueWithMetadata::ErrorInfoValue(_)) => {
-                // Objects.equals(errorInfo, that.errorInfo): ErrorInfo.equals has no port.
-                blaze_util::unported!("ErrorInfoValue.equals")
+            (ValueWithMetadata::ErrorInfoValue(a), ValueWithMetadata::ErrorInfoValue(b)) => {
+                // Shallow equals is a middle ground between using default equals, which might
+                // miss nested sets with the same elements, and deep equality checking, which
+                // would be expensive. All three choices are sound, since shallow equals and
+                // default equals are more conservative than deep equals. Using shallow equals
+                // means that we may unnecessarily consider some values unequal that are actually
+                // equal, but this is still a net win over deep equals.
+                // Objects.equals(this.value, that.value): both null, or equal by the key.
+                let values_equal = match (&a.value, &b.value) {
+                    (None, None) => true,
+                    (Some(va), Some(vb)) => key.argument().dyn_values_equal(va, vb),
+                    _ => false,
+                };
+                values_equal
+                    && *a.error_info == *b.error_info
+                    && a.transitive_events
+                        .shallow_equals(Some(&b.transitive_events))
             }
             _ => false,
         }

@@ -835,7 +835,7 @@ impl<E: Clone + Eq + Hash> NestedSet<E> {
             depth,
             Children::Array(ThinChildren::from_vec(pieces)),
         )
-        .split_if_exceeds_maximum_size(max_degree as i32)
+            .split_if_exceeds_maximum_size(max_degree as i32)
     }
 
     /// Returns the list of this node's successors that are themselves non-leaf nodes.

@@ -67,15 +67,13 @@ impl CommandLinePathFactory {
     /// Creates a [`Path`].
     // Java: com/google/devtools/build/lib/runtime/CommandLinePathFactory.java:80 CommandLinePathFactory.create
     pub fn create(&self, env: &IndexMap<String, String>, value: &str) -> Result<Path, IoException> {
-        let pattern = replacement_pattern();
-        blaze_util::check_argument!(pattern.matches(value));
-        let captures = pattern
-            .regex()
-            .captures(value)
-            .expect("a matching value has captures");
+        let groups = replacement_pattern().matches_groups(value);
+        blaze_util::check_argument!(groups.is_some());
+        let groups = groups.expect("checked: the value matches");
+        let group = |g: usize| groups[g].map(|(start, end)| &value[start..end]);
 
-        let root_name = captures.get(2).map(|m| m.as_str());
-        let path = PathFragment::create(captures.get(3).map_or("", |m| m.as_str()));
+        let root_name = group(2);
+        let path = PathFragment::create(group(3).unwrap_or(""));
         if path.contains_uplevel_references() {
             return Err(IoException::of(
                 IoExceptionKind::CommandLinePathFactoryException,

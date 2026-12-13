@@ -922,3 +922,86 @@ fn test_external_package() {
     assert!(!link_root.get_relative(&EXTERNAL_PATH_PREFIX).exists());
     assert!(planted_symlinks.is_empty());
 }
+
+/// Blaze-only test (review item O-1, docs/reviews/2026-12-04-ports-55.md): the eager planting
+/// groups the entries in Java's `HashMap` of the lower-case base names and returns the
+/// conflicting names in Java's `HashSet` order. Fourteen pairs of conflicting names, so the
+/// tables resize. The expected order is the pinned Bazel's JDK 25 (the oracle's install base)
+/// running the Java of SymlinkForest.java:397-416 on these entries
+/// (`~/.cache/blaze/work/exec-6/o1/java/Order.java`, run with both orders of the entries); on the same JDK the planting order matches
+/// the oracle's exec root (`ls -U execroot/_main`) for three workspaces.
+#[test]
+fn eagerly_plant_returns_the_conflicting_names_in_java_hash_set_order() {
+    let f = Fixture::new();
+    let source = f.get_path("/source");
+    source.create_directory_and_parents().unwrap();
+    let mut names = vec!["BUILD", "MODULE.bazel", "a.txt"];
+    let pairs: Vec<(String, String)> = (0..14)
+        .map(|i| (format!("Dir{i}"), format!("dir{i}")))
+        .collect();
+    for (upper, lower) in &pairs {
+        names.push(upper);
+        names.push(lower);
+    }
+    names.extend(["Foo", "FOO"]);
+    for name in &names {
+        create_empty_file(&source.get_relative_str(name));
+    }
+
+    let conflicting = SymlinkForest::eagerly_plant_symlink_forest_single_package_path(
+        &f.link_root,
+        &source,
+        "bazel-",
+        &|_| None,
+        false,
+    )
+    .unwrap();
+
+    // "dir5" and "foo" share a bin (7 of 32); `computeIfAbsent` puts a new key at the head of
+    // its bin, so the name the directory listing returns later comes first (the JDK gives "foo,
+    // dir5" when Dir5/dir5 are listed first, and "dir5, foo" when Foo/FOO are). The listing's
+    // order depends on the file system (tmpfs lists newest first).
+    let listing: Vec<String> = source
+        .get_directory_entries()
+        .unwrap()
+        .iter()
+        .map(|p| p.get_base_name().to_ascii_lowercase())
+        .collect();
+    let first_seen = |name: &str| listing.iter().position(|n| n == name).unwrap();
+    let (bin_7_first, bin_7_second) = if first_seen("dir5") < first_seen("foo") {
+        ("foo", "dir5")
+    } else {
+        ("dir5", "foo")
+    };
+    assert_eq!(
+        conflicting.into_iter().collect::<Vec<_>>(),
+        [
+            "dir9",
+            "dir8",
+            "dir7",
+            "dir6",
+            bin_7_first,
+            bin_7_second,
+            "dir4",
+            "dir3",
+            "dir2",
+            "dir1",
+            "dir0",
+            "dir12",
+            "dir13",
+            "dir10",
+            "dir11",
+        ]
+    );
+    for name in ["MODULE.bazel", "a.txt", "BUILD"] {
+        assert_links_to(
+            &f.link_root.get_relative_str(name),
+            &source.get_relative_str(name),
+        );
+    }
+    assert!(
+        !f.link_root
+            .get_relative_str("Foo")
+            .exists_with(Symlinks::Nofollow)
+    );
+}

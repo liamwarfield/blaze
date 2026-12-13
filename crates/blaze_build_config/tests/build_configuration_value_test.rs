@@ -301,8 +301,24 @@ fn test_get_build_option_details() {
 }
 
 #[test]
-#[ignore = "needs a caching FragmentFactory (the Rust FragmentFactory does not cache fragments, so J2ObjcConfiguration instances are never shared)"]
-fn test_config_fragments_are_shareable_across_configurations() {}
+fn test_config_fragments_are_shareable_across_configurations() {
+    use blaze_build_config::fragments::j2objc_configuration::J2ObjcConfiguration;
+    let mut t = ConfigurationTestCase::new();
+    // Note we can't use any fragments that load files (e.g. CROSSTOOL) because those get
+    // Skyframe-invalidated between create() calls.
+    let config1 = t.create(&["--javacopt=foo"]);
+    let config2 = t.create(&["--javacopt=bar"]);
+    let config3 = t.create(&["--j2objc_translation_flags=baz"]);
+    let j2objc = |config: &BuildConfigurationValue| {
+        config
+            .get_fragment::<J2ObjcConfiguration>()
+            .expect("J2ObjcConfiguration") as *const J2ObjcConfiguration
+    };
+    // Shared because all j2objc options are the same:
+    assert!(std::ptr::eq(j2objc(&config1), j2objc(&config2)));
+    // Distinct because the j2objc options differ:
+    assert!(!std::ptr::eq(j2objc(&config1), j2objc(&config3)));
+}
 
 #[test]
 fn test_command_line_variables() {
@@ -852,11 +868,11 @@ fn test_incompatible_merge_genfiles_directory() {
 }
 
 #[test]
-#[ignore = "needs serialization (SerializationTester and the BuildConfigurationValue codec): serialization is skipped"]
+#[ignore = "not applicable (root, 2026-12-04, serialization): needs serialization (SerializationTester and the BuildConfigurationValue codec): serialization is skipped"]
 fn test_codec() {}
 
 #[test]
-#[ignore = "needs serialization (SerializationTester and the BuildConfigurationKey codec): serialization is skipped"]
+#[ignore = "not applicable (root, 2026-12-04, serialization): needs serialization (SerializationTester and the BuildConfigurationKey codec): serialization is skipped"]
 fn test_key_codec() {}
 
 #[test]

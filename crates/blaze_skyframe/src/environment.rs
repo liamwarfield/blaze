@@ -93,8 +93,8 @@ pub type Informee<'a> = Box<dyn FnMut() -> Result<(), Interrupted> + Send + 'a>;
 // PORT: skipped, partial reevaluation is not ported (lib.rs): SkyFunctionEnvironment.getLookupHandleForPreviouslyRequestedDeps, SkyFunctionEnvironment.wasNewlyRequestedDepNullForPartialReevaluation
 // PORT: skipped, max transitive source versions are not ported (lib.rs); no Bazel function reads them: SkyFunction.getMaxTransitiveSourceVersionToInjectForNonHermeticFunction, SkyFunction.Environment.injectVersionForNonHermeticFunction, SkyFunction.Environment.getMaxTransitiveSourceVersionSoFar, SkyFunctionEnvironment.injectVersionForNonHermeticFunction, SkyFunctionEnvironment.maybeUpdateMaxTransitiveSourceVersion, SkyFunctionEnvironment.getMaxTransitiveSourceVersionSoFar
 // PORT: skipped, functions run on the evaluator's threads and block in get_value (no executor to hand out): SkyFunction.Environment.getParallelEvaluationExecutor, SkyFunctionEnvironment.getParallelEvaluationExecutor
-// PORT: skipped, the parallel evaluator's restart bookkeeping (deps of earlier runs, batch prefetch, null markers, done-building checks); the blocking evaluator requests each dep once during the only run (evaluator.rs): SkyFunctionEnvironment.checkActive, SkyFunctionEnvironment.setValue, SkyFunctionEnvironment.maybeGetValueFromErrorOrDeps, SkyFunctionEnvironment.getPreviouslyRequestedDepValue, SkyFunctionEnvironment.endDepGroup, SkyFunctionEnvironment.getValueOrNullMarker
-// PORT: skipped, (as above): SkyFunctionEnvironment.shouldKeepGoingWhenEvaluatingDep, SkyFunctionEnvironment.getDepErrorKey, SkyFunctionEnvironment.doneBuilding, SkyFunctionEnvironment.getNewlyRequestedDeps, SkyFunctionEnvironment.addTemporaryDirectDepsTo
+// PORT: skipped, the parallel evaluator's per-run bookkeeping of a function that is restarted (null markers, done-building checks, the end of a dep group, the newly requested values); here a run's requests register and read their deps directly (`lookup`, `lookup_deferring`), and a function runs again only after a rewound dep (`restart_requested`, with `batch_prefetch` of its earlier deps); Java's restarts are planned in docs/skyframe-restart.md: SkyFunctionEnvironment.checkActive, SkyFunctionEnvironment.setValue, SkyFunctionEnvironment.maybeGetValueFromErrorOrDeps, SkyFunctionEnvironment.getPreviouslyRequestedDepValue, SkyFunctionEnvironment.endDepGroup, SkyFunctionEnvironment.getValueOrNullMarker
+// PORT: skipped, (as above): SkyFunctionEnvironment.shouldKeepGoingWhenEvaluatingDep, SkyFunctionEnvironment.doneBuilding, SkyFunctionEnvironment.getNewlyRequestedDeps, SkyFunctionEnvironment.addTemporaryDirectDepsTo
 // PORT: skipped, (as above; transience and child errors are folded in evaluator.rs when the node completes): SkyFunctionEnvironment.isAnyDirectDepErrorTransitivelyTransient, SkyFunctionEnvironment.isAnyNewlyRequestedDepErrorTransitivelyTransient, SkyFunctionEnvironment.getChildErrorInfos, SkyFunctionEnvironment.ensurePreviouslyRequestedDepsFetched, SkyFunctionEnvironment.toString
 // PORT: skipped, (as above): SkyFunctionEnvironment.UndonePreviouslyRequestedDeps.getDepKeys, SkyFunctionEnvironment.SkipsBatchPrefetch.<init>, SkyFunctionEnvironment.SkipsBatchPrefetch.batchPrefetch, SkyFunctionEnvironment.SkipsBatchPrefetch.getPreviouslyRequestedDepValue, SkyFunctionEnvironment.SkipsBatchPrefetch.lookupRequestedDep, SkyFunctionEnvironment.SkipsBatchPrefetch.processDepEntry, SkyFunctionEnvironment.SkipsBatchPrefetch.ensurePreviouslyRequestedDepsFetched, SkyFunctionEnvironment.SkipsBatchPrefetch.wasNewlyRequestedDepNullForPartialReevaluation
 // PORT: skipped, used only by BzlLoadFunction's inlining, never enabled at the pin (bzl_load.rs): RecordingSkyFunctionEnvironment.<init>, RecordingSkyFunctionEnvironment.recordDep, RecordingSkyFunctionEnvironment.recordDeps, RecordingSkyFunctionEnvironment.noteException, RecordingSkyFunctionEnvironment.getDelegate, RecordingSkyFunctionEnvironment.getValue, RecordingSkyFunctionEnvironment.getValueOrThrow
@@ -107,7 +107,6 @@ pub type Informee<'a> = Box<dyn FnMut() -> Result<(), Interrupted> + Send + 'a>;
 // PORT: skipped, (as above): WorkerSkyKeyComputeState.WorkerCallable.call, WorkerSkyKeyComputeState.startOrContinueWork, WorkerSkyKeyComputeState.getOrStartWorker, WorkerSkyKeyComputeState.signalForFreshEnv, WorkerSkyKeyComputeState.close
 // PORT: skipped, the parallel evaluator's view of a function's deps for its graph; getTemporaryDirectDeps returns the GroupedDeps: DepsReport.<init>, DepsReport.hasInformation, DepsReport.size, DepsReport.isEmpty, DepsReport.iterator, DepsReport.throwUnsupported, DepsReport.contains, DepsReport.toArray, DepsReport.add, DepsReport.remove
 // PORT: skipped, (as above): DepsReport.containsAll, DepsReport.addAll, DepsReport.removeAll, DepsReport.retainAll, DepsReport.clear, DepsReport.toString, DepsReport.Builder.<init>, DepsReport.Builder.add, DepsReport.Builder.build, DepsReport.Builder.toString
-// PORT: skipped, queryDep is not ported (lib.rs): SkyframeLookupResult.QueryDepCallback.acceptValue, SkyframeLookupResult.QueryDepCallback.tryHandleException
 pub struct Environment<'a> {
     run: &'a Run<'a>,
     key: &'a SkyKey,
@@ -693,11 +692,13 @@ impl<'a> Environment<'a> {
             return Ok(());
         }
         self.check_external_interrupt()?;
-        let deferred = std::mem::take(&mut self.st.deferred);
-        let blocks = deferred.iter().any(|d| !d.node.is_done());
+        // The informee runs before the deferred deps leave the list: if it fails, they are still
+        // the function's, and the end-of-function rules release their claims (review D-2).
+        let blocks = self.st.deferred.iter().any(|d| !d.node.is_done());
         if blocks && let Some(pre_fetch) = &mut self.pre_fetch {
             pre_fetch()?;
         }
+        let deferred = std::mem::take(&mut self.st.deferred);
         let entries = {
             let requester = Requester {
                 key: self.key,

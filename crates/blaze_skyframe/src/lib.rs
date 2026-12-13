@@ -201,6 +201,7 @@ mod event_filter;
 mod function_hermeticity;
 pub mod graph_inconsistency_receiver;
 pub mod graph_listener;
+pub mod graph_traversing_helper;
 mod grouped_deps;
 mod in_memory_graph;
 mod in_memory_node_entry;
@@ -212,6 +213,7 @@ pub mod precomputed;
 mod progress;
 mod reset;
 mod reverse_deps_utility;
+mod short_circuiting_cycle_detector;
 mod simple_cycle_detector;
 pub mod skyfocus_support;
 pub mod stall_gate;
@@ -392,11 +394,16 @@ unsafe fn thin_key_as_dyn<K: Key>(ptr: std::ptr::NonNull<ThinKeyHeader>) -> *con
 }
 
 // PORT: skipped, only the parallel evaluator and its graph use them (canonical names for logging, shareability for remote caching, batch prefetch and partial reevaluation flags): SkyKey.getCanonicalName, SkyKey.valueIsShareable, SkyKey.skipsBatchPrefetch, SkyKey.supportsPartialReevaluation
-// PORT: skipped, keys are not interned (Arc keys compared by value): SkyKey.getSkyKeyInterner, SkyKey.newInterner, SkyKey.SkyKeyInterner.setGlobalPool, SkyKey.SkyKeyInterner.getPool, SkyKey.SkyKeyInterner.weakInternUnchecked
+// PORT: skipped, keys are not interned (thin refcounted keys compared by value; the graph keeps one canonical copy per key): SkyKey.getSkyKeyInterner, SkyKey.newInterner, SkyKey.SkyKeyInterner.setGlobalPool, SkyKey.SkyKeyInterner.getPool, SkyKey.SkyKeyInterner.weakInternUnchecked
 // PORT: skipped, each key type is a struct with derived equality and hashing (Key impls), not an argument wrapper: AbstractSkyKey.<init>, AbstractSkyKey.argument, AbstractSkyKey.hashCode, AbstractSkyKey.equals, AbstractSkyKey.WithCachedHashCode.<init>, AbstractSkyKey.WithCachedHashCode.hashCode
 // PORT: skipped, values are never cleared (no `isCleared` state) and debug printing uses Debug: SkyValue.isCleared, SkyValue.debugPrint
 /// A type-erased, cheaply clonable key (8-byte thin pointer to a single refcounted allocation).
 /// Java: `SkyKey`.
+///
+/// PORT: no Java counterpart for the representation (performance, d52c52e1, baab60e9): a Java
+/// key is an object reference; here the refcount, a vtable of the key type's equality, hashing
+/// and formatting, and the key share one allocation behind a thin pointer. Keys compare by value
+/// (`Key` impls), as Java's `equals`.
 pub struct SkyKey(std::ptr::NonNull<ThinKeyHeader>);
 
 // SAFETY: Every stored `K: Key` is `Send + Sync + 'static`, and the allocation is immutable.

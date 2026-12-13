@@ -119,6 +119,16 @@ pub struct SkyframeExecutorInputs {
     pub incremental: Option<crate::incremental::IncrementalCommand>,
 }
 
+/// Java `ConfiguredRuleClassProvider`, in Blaze's three parts: the loading provider (rule
+/// classes), the analysis provider (configured target factories, native aspects) and the
+/// configuration provider (fragments, options). The tests build one with
+/// `blaze_sky_top::testing::test_rule_class_provider` (Java `useRuleClassProvider`).
+pub struct RuleClassProviders {
+    pub loading: Arc<blaze_packages::native_rules::RuleClassProvider>,
+    pub analysis: Arc<blaze_analysis::configured_rule_class_provider::ConfiguredRuleClassProvider>,
+    pub configuration: Arc<BazelRuleClassProvider>,
+}
+
 /// Why the executor could not be created.
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum SkyframeExecutorCreationError {
@@ -188,6 +198,9 @@ struct ConfigurationState {
 /// The `SkyframeExecutor` of one command.
 // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:369 SkyframeExecutor
 pub struct SkyframeExecutor {
+    /// `platformMappingKey`: the command's `--platform_mappings` key, set when the executor syncs
+    /// the command's options.
+    platform_mapping_key: Option<blaze_optdefs::fragment::platform_mapping_key::PlatformMappingKey>,
     /// `syscallCache`: the workspace's (see `SkyframeExecutor::new`).
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:399 SkyframeExecutor.syscallCache
     syscall_cache: Arc<dyn blaze_vfs::syscall_cache::SyscallCache>,
@@ -261,11 +274,64 @@ impl SkyframeExecutor {
         self.incremental.as_ref().map(|handle| handle.state())
     }
 
+    /// `clearPlatformMappingCache()`: clears the mapping cache of the command's platform mapping
+    /// value, if the graph holds one.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2458 SkyframeExecutor.clearPlatformMappingCache
+    pub fn clear_platform_mapping_cache(&self) {
+        let Some(platform_mapping_key) = &self.platform_mapping_key else {
+            return;
+        };
+        let platform_mapping_value = self.evaluator.get_existing_value(&SkyKey::new(
+            blaze_build_config::skyframe::PlatformMappingSkyKey(platform_mapping_key.clone()),
+        ));
+        if let Some(platform_mapping_value) = platform_mapping_value {
+            platform_mapping_value
+                .downcast_ref::<blaze_build_config::skyframe::PlatformMappingValue>()
+                .expect("a PlatformMappingValue")
+                .clear_mapping_cache();
+        }
+    }
+
     /// `clearSyscallCache()`.
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2454 SkyframeExecutor.clearSyscallCache
     pub fn clear_syscall_cache(&self) {
         self.syscall_cache.clear();
     }
+
+    /// Notifies the executor that the command is complete (called once per command, by the
+    /// command's [`notify_command_complete`] guard in blaze_runtime, as Java's
+    /// `BlazeRuntime.afterCommand` does first). Returns the `SkyframeGraphStatsEvent` that
+    /// `noteEvaluationsAtSameVersionMayBeFinished` posts (the caller hands it to the command's
+    /// MetricsCollector, Java's subscriber).
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1196 SkyframeExecutor.notifyCommandComplete
+    pub fn notify_command_complete(
+        &self,
+    ) -> blaze_skyframe::evaluation_stats::SkyframeGraphStatsEvent {
+        // try {
+        self.drain_changed_files();
+        // memoizingEvaluator.noteEvaluationsAtSameVersionMayBeFinished(eventHandler): posts the
+        // evaluation statistics and resets them.
+        let graph_stats = self.evaluator.post_logging_stats();
+        // } finally {
+        // globFunction.complete(): resets GlobFunction.regexPatternCache (GlobFunction.java:58),
+        // the String-to-Pattern memo of UnixGlob.matches. PORT: no-op: Blaze's glob matching
+        // keeps no pattern cache (blaze_sky_loading globs.rs, GlobFunction.complete), so there is
+        // nothing to reset.
+        self.clear_syscall_cache();
+        // So that the supplier object can be GC-ed: mergedSkyframeAnalysisExecutionSupplier =
+        // null. PORT: no-op: Blaze keeps that decision on the command's BuildRequest
+        // (`set_merged_analysis_and_execution`), not on the executor; it ends with the command.
+        self.clear_platform_mapping_cache();
+        graph_stats
+    }
+
+    /// `drainChangedFiles()`: `incrementalBuildMonitor.alertListeners(eventBus)` posts a
+    /// `ChangedFilesMessage`, then the monitor is dropped.
+    /// PORT: no-op: the message has no subscriber at the pin (`grep -rn ChangedFilesMessage
+    /// src/main/java` finds only its record, actions/BUILD and the post at
+    /// SkyframeIncrementalBuildMonitor.java:69), so draining has no effect to port.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1064 SkyframeExecutor.drainChangedFiles
+    fn drain_changed_files(&self) {}
 
     /// `syscallCache.noteAnalysisPhaseEnded()` (after the analysis of `configureTargets`).
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2338 SkyframeExecutor.configureTargets
@@ -275,6 +341,20 @@ impl SkyframeExecutor {
 
     /// The executor's `SyscallCache` (`CommandEnvironment.getSyscallCache()`).
     // Java: com/google/devtools/build/lib/runtime/CommandEnvironment.java:1067 CommandEnvironment.getSyscallCache
+    /// The command's `MemoryPressureOptions` (the defaults when the command's parser does not
+    /// have the class).
+    // Java: com/google/devtools/build/lib/runtime/MemoryPressureModule.java:46 MemoryPressureModule.beforeCommand
+    // (`env.getOptions().getOptions(MemoryPressureOptions.class)`)
+    pub fn memory_pressure_options(
+        &self,
+    ) -> blaze_optdefs::command::memory_pressure_options::MemoryPressureOptions {
+        self.options
+            .get_options::<blaze_optdefs::command::memory_pressure_options::MemoryPressureOptions>()
+            .unwrap_or_else(
+                Options::<blaze_optdefs::command::memory_pressure_options::MemoryPressureOptions>::get_defaults,
+            )
+    }
+
     pub fn get_syscall_cache(&self) -> Arc<dyn blaze_vfs::syscall_cache::SyscallCache> {
         self.syscall_cache.clone()
     }
@@ -342,6 +422,26 @@ impl SkyframeExecutor {
         output_user_root: Option<&Path>,
         builtin_modules: Option<IndexMap<String, blaze_bzlmod_model::module::NonRegistryOverride>>,
         extra_sky_functions: Option<&dyn Fn(EvaluatorBuilder) -> EvaluatorBuilder>,
+    ) -> Result<SkyframeExecutor, SkyframeExecutorCreationError> {
+        Self::create_with_rule_class_providers(
+            inputs,
+            output_user_root,
+            builtin_modules,
+            extra_sky_functions,
+            None,
+        )
+    }
+
+    /// [`SkyframeExecutor::create_with_extra_sky_functions`] with the rule class provider
+    /// replaced (Java tests: `AnalysisTestCase.useRuleClassProvider`, whose provider the test
+    /// executor's `PackageFactory` and `BuildView` are built with). `None` keeps Bazel's.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:760 SkyframeExecutor.skyFunctions
+    pub fn create_with_rule_class_providers(
+        inputs: SkyframeExecutorInputs,
+        output_user_root: Option<&Path>,
+        builtin_modules: Option<IndexMap<String, blaze_bzlmod_model::module::NonRegistryOverride>>,
+        extra_sky_functions: Option<&dyn Fn(EvaluatorBuilder) -> EvaluatorBuilder>,
+        rule_class_providers: Option<&RuleClassProviders>,
     ) -> Result<SkyframeExecutor, SkyframeExecutorCreationError> {
         // Taken before anything that can load Starlark (see the field).
         let arena_lease = blaze_util::build_arena::lease();
@@ -463,8 +563,10 @@ impl SkyframeExecutor {
 
         // Java: ruleClassProvider (BazelRuleClassProvider) and its BazelStarlarkEnvironment
         // (with BazelRepositoryModule's repository_rule / module_extension / tag_class).
-        let rule_class_provider =
-            Arc::new(blaze_packages::native_rules::RuleClassProvider::create_bazel());
+        let rule_class_provider = match rule_class_providers {
+            Some(p) => p.loading.clone(),
+            None => Arc::new(blaze_packages::native_rules::RuleClassProvider::create_bazel()),
+        };
         let bazel_starlark_environment =
             blaze_rules::bazel_environment::bazel_starlark_environment_with(
                 &rule_class_provider,
@@ -475,7 +577,7 @@ impl SkyframeExecutor {
             external_repos,
             Arc::new(LoadingFunctionsConfig::default_native_registry()),
             bazel_starlark_environment.clone(),
-            Some(rule_class_provider.clone()),
+            rule_class_provider.clone(),
         );
         let repo_contents_cache_path = repository_functions.repo_contents_cache_path.clone();
         loading_config.repo_contents_cache_path = repo_contents_cache_path.clone();
@@ -530,9 +632,9 @@ impl SkyframeExecutor {
             .set_syscall_cache(loading_config.syscall_cache.clone());
         // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:707 SkyframeExecutor.<init>
         // `this.pkgFactory.setSyscallCache(this.syscallCache)`.
-        if let Some(package_factory) = &loading_config.package_factory {
-            package_factory.set_syscall_cache(loading_config.syscall_cache.clone());
-        }
+        loading_config
+            .package_factory
+            .set_syscall_cache(loading_config.syscall_cache.clone());
         let deleted_packages_for_sync = loading_config.deleted_packages.read().clone();
 
         let mut builder = register_bzlmod_functions(
@@ -559,6 +661,11 @@ impl SkyframeExecutor {
                 .unwrap_or_default(),
         );
         // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2994 SkyframeExecutor.sync
+        // var platformOptions = options.getOptions(PlatformOptions.class);
+        // platformMappingKey = platformOptions != null ? platformOptions.platformMappingKey : null;
+        let platform_mapping_key = options
+            .get_options::<blaze_optdefs::fragment::platform_options::PlatformOptions>()
+            .map(|platform_options| platform_options.platform_mapping_key.clone());
         // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3087 SkyframeExecutor.setActionEnv
         // (getActionEnvFromOptions(options.getOptions(CoreOptions.class))).
         builder = blaze_sky_loading::precomputed::ACTION_ENV.set(
@@ -604,9 +711,10 @@ impl SkyframeExecutor {
                         finder as Arc<dyn blaze_analysis::rule::action_conflict_exception::ConflictFinder>
                     })
                 }),
-                rule_class_provider: Arc::new(
-                    blaze_rules::register::create_bazel_rule_class_provider(),
-                ),
+                rule_class_provider: match rule_class_providers {
+                    Some(p) => p.analysis.clone(),
+                    None => Arc::new(blaze_rules::register::create_bazel_rule_class_provider()),
+                },
                 bazel_starlark_environment: bazel_starlark_environment.clone(),
                 // Java: new ArtifactFactory(directories.getExecRootBase(),
                 // directories.getRelativeOutputPath()).
@@ -649,7 +757,10 @@ impl SkyframeExecutor {
                 blaze_build_config::skyframe::PrecomputedOptions::new(None);
             let client = Arc::new(ConfigurationEnvironment {
                 directories: config_directories,
-                rule_class_provider: Arc::new(BazelRuleClassProvider::create()),
+                rule_class_provider: match rule_class_providers {
+                    Some(p) => p.configuration.clone(),
+                    None => Arc::new(BazelRuleClassProvider::create()),
+                },
                 starlark_semantics: Arc::new(starlark_semantics.clone()),
                 package_path_roots: pkg_locator
                     .get_path_entries()
@@ -952,6 +1063,7 @@ impl SkyframeExecutor {
             state.client.baseline_exec_configuration.set(baseline_exec);
         }
         Ok(SkyframeExecutor {
+            platform_mapping_key,
             syscall_cache: loading_config.syscall_cache.clone(),
             progress_receiver,
             cycles_reporter,
@@ -1162,6 +1274,28 @@ impl SkyframeExecutor {
     // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:3105 SkyframeExecutor.getCyclesReporter
     pub fn get_cycles_reporter(&self) -> &CyclesReporter {
         &self.cycles_reporter
+    }
+
+    /// Returns the Starlark transition that implements the exec transition, if one is defined
+    /// for this build. Else returns `None` (this build uses the Java-native exec transition).
+    /// Its .bzl file is loaded through BZL_LOAD on this executor's evaluator.
+    ///
+    /// Only for testing: production code handles this in Bazel's analysis phase skyfunctions.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2168 SkyframeExecutor.getStarlarkExecTransition
+    pub fn get_starlark_exec_transition(
+        &self,
+        options: &BuildOptions,
+        event_handler: Arc<dyn ExtendedEventHandler>,
+    ) -> Result<
+        Option<Arc<blaze_build_config::starlark_transition::StarlarkDefinedConfigTransition>>,
+        blaze_build_config::starlark_transition::ExecTransitionLoadError,
+    > {
+        get_starlark_exec_transition_with_evaluator(
+            &self.evaluator,
+            options,
+            event_handler,
+            &self.cycles_reporter,
+        )
     }
 
     /// Sets the `TopLevelArtifactContext` (its output groups) of the request about to be
@@ -2310,7 +2444,9 @@ fn toolchain_code_of_invalid_configuration(code: &'static str) -> &'static str {
         "MISSING_PROVIDER" => "Toolchain.MISSING_PROVIDER",
         // No ToolchainException has this code at the pin; listed so the map covers the enum.
         "TOOLCHAIN_UNKNOWN" => "Toolchain.TOOLCHAIN_UNKNOWN",
-        // Invariant: `code` is a `FailureDetails.Toolchain.Code` name (Java passes the enum).
+        // PORT: an invariant (ruling 2026-12-04): `code` is the name of a
+        // `FailureDetails.Toolchain.Code` (failure_details.proto `Toolchain.Code`, eight values, all
+        // matched above); Java passes the enum itself (ToolchainException.getDetailedCode).
         other => panic!("IllegalArgumentException: not a FailureDetails.Toolchain.Code: {other}"),
     }
 }
@@ -2594,16 +2730,19 @@ pub enum AdjustForExecError {
     Interrupted,
 }
 
-/// `SkyframeExecutor.adjustForExec` with the exec transition's .bzl loaded through the evaluator
-/// (`getStarlarkExecTransition`'s BzlFileLoader).
+/// `getStarlarkExecTransition`: the Starlark exec transition of `build_options`, its .bzl loaded
+/// through BZL_LOAD on `evaluator` (Java's BzlFileLoader), `None` when the options name none
+/// (`Optional.empty()`, `orElse(null)`).
 // Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:2168 SkyframeExecutor.getStarlarkExecTransition
-fn adjust_for_exec_with_evaluator(
+fn get_starlark_exec_transition_with_evaluator(
     evaluator: &Arc<blaze_skyframe::Evaluator>,
     build_options: &BuildOptions,
-    semantics: &Arc<StarlarkSemantics>,
     event_handler: Arc<dyn ExtendedEventHandler>,
     cycles_reporter: &CyclesReporter,
-) -> Result<BuildOptions, AdjustForExecError> {
+) -> Result<
+    Option<Arc<blaze_build_config::starlark_transition::StarlarkDefinedConfigTransition>>,
+    blaze_build_config::starlark_transition::ExecTransitionLoadError,
+> {
     struct EvaluatorLoader<'a> {
         evaluator: &'a Arc<blaze_skyframe::Evaluator>,
         event_handler: Arc<dyn ExtendedEventHandler>,
@@ -2681,35 +2820,56 @@ fn adjust_for_exec_with_evaluator(
         cycles_reporter,
         interrupted: std::cell::Cell::new(false),
     };
-    use blaze_build_config::starlark_transition::ExecTransitionLoadError;
-    let exec_transition =
-        match blaze_build_config::starlark_transition::load_starlark_exec_transition_with_interruptible_loader(
+    // The evaluator never leaves the .bzl value missing (a missing value is an error there).
+    Ok(
+        blaze_build_config::starlark_transition::load_starlark_exec_transition_with_interruptible_loader(
             Some(build_options),
             &loader,
-        ) {
-            Ok(t) => t.expect("evaluated, not missing"),
-            Err(ExecTransitionLoadError::Loading(e)) => {
-                return Err(AdjustForExecError::InvalidConfiguration(
-                    InvalidConfigurationException::new(e.0),
-                ));
-            }
-            Err(ExecTransitionLoadError::Interrupted) => {
-                return Err(AdjustForExecError::Interrupted);
-            }
-        };
+        )?
+        .expect("evaluated, not missing"),
+    )
+}
+
+/// `SkyframeExecutor.adjustForExec` with the exec transition's .bzl loaded through the evaluator
+/// (`getStarlarkExecTransition`'s BzlFileLoader).
+// Java: com/google/devtools/build/lib/skyframe/SkyframeExecutor.java:1544 SkyframeExecutor.adjustForExec
+fn adjust_for_exec_with_evaluator(
+    evaluator: &Arc<blaze_skyframe::Evaluator>,
+    build_options: &BuildOptions,
+    semantics: &Arc<StarlarkSemantics>,
+    event_handler: Arc<dyn ExtendedEventHandler>,
+    cycles_reporter: &CyclesReporter,
+) -> Result<BuildOptions, AdjustForExecError> {
+    use blaze_build_config::starlark_transition::ExecTransitionLoadError;
+    let exec_transition = match get_starlark_exec_transition_with_evaluator(
+        evaluator,
+        build_options,
+        event_handler.clone(),
+        cycles_reporter,
+    ) {
+        Ok(t) => t,
+        Err(ExecTransitionLoadError::Loading(e)) => {
+            return Err(AdjustForExecError::InvalidConfiguration(
+                InvalidConfigurationException::new(e.0),
+            ));
+        }
+        Err(ExecTransitionLoadError::Interrupted) => {
+            return Err(AdjustForExecError::Interrupted);
+        }
+    };
     let host_platform = build_options
         .get::<blaze_optdefs::fragment::platform_options::PlatformOptions>()
         .map(|p| p.host_platform.0.clone());
     match exec_transition {
-        Some(t) => Ok(
-            blaze_build_config::function_transition_util::adjust_for_exec(
-                build_options,
-                &t,
-                host_platform.as_ref(),
-                semantics,
-                event_handler.as_ref(),
-            ),
-        ),
+        // Java's adjustForExec throws the InterruptedException of the transition's evaluation.
+        Some(t) => blaze_build_config::function_transition_util::adjust_for_exec(
+            build_options,
+            &t,
+            host_platform.as_ref(),
+            semantics,
+            event_handler.as_ref(),
+        )
+        .map_err(|_| AdjustForExecError::Interrupted),
         // `adjustForExec` builds its data without attributes, so the `license_kinds` special case
         // does not apply; `TransitionCreationException` is a RuntimeException.
         // Java: com/google/devtools/build/lib/analysis/config/ExecutionTransitionFactory.java:92 ExecutionTransitionFactory.create
