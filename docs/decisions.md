@@ -3118,3 +3118,17 @@ Each entry: date, decision, why, who decided.
   (`CcToolchainVariables.java:958/963`), visible in the key order of "Cannot overwrite
   existing variables: [...]" and in the builder map. Ruled as it recommends: insertion
   order with a sorted index for lookup, after the environment interners. Root.
+- 2026-12-12, 20:54. Sweep thread: **R-2 repaired in the tree**: the syscall cache is Java's
+  again (one map, no bound, emptied only by `clear()`, `DefaultSyscallCache.java:263`);
+  kept from the new layout only that a finished entry holds its value inline. Found and
+  fixed in the same step: a load still running across a `clear()` could overwrite a
+  newer entry with a value from before the clear (Java's load finishes into the replaced
+  cache). Test: after 70,000 distinct stats and 40,000 listings the first path still
+  gives its first answers without a new file-system call; `syscall_cache_test` 9 passed.
+  Its cost in memory is not measured; workerd's peak after the next checkpoint will
+  show it. R-5: 23 PORT lines in its crates. The `DepsetMemo` owner check (S4) stays a
+  comment: the interpreter has no way to ask whether an address belongs to a heap, and
+  root did not ask for one. Server thread: three more bodies in `blaze_packages`
+  (`testRuleOutputs`, `testSymbolicMacro_macroFunctionApi`, `RuleClassTest.testCreateRule`
+  on a port of the test's own fixture); no portable body is left in its
+  `starlark_defs/tests_ignored.rs`. Root.
