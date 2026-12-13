@@ -3172,3 +3172,16 @@ Each entry: date, decision, why, who decided.
   `remove_undone_newly_requested_deps` misses the signal of a dep rewound after it
   signalled. **The engine is frozen again** (24 files) for checkpoint 57b. Root ran
   `scripts/clean-target` (95 GB free before, 127 GB after). Root.
+- 2026-12-12, 21:11. **Analysis thread: N-1 (depset equality) is repaired in the tree**, not yet
+  re-checked. `depset_identity_after_analysis_test`: 3 of 3 (expectation from the oracle:
+  True, True, True; with the clear put back: False, False, True). Memory on re2, one cold
+  cquery of 35 targets, three alternating runs a side, unit peak: 390.9 MB mean with the
+  clear, 387.9 MB without; the difference is inside the spread, so the clear bought nothing
+  there. With this the three blocking repairs are in (this, R-1, the engine's N-1/N-2), and
+  **root takes checkpoint 57b now**; no commit on `main` until it ends. Also since 21:08, by
+  the owners' word: the config thread's H-TESTSAVE (15 rows) and H-TESTFRAGMENTS (13 rows)
+  run, `typeResolverDoesRunWithTypeCheckingFlag` passes with Java's assertion unchanged,
+  `blaze_build_config` has 12 ignored outside the not-applicable rows (33 at the audit);
+  the sweep thread's second-resolve fix; **H-INMEMFS approved**: Java's
+  `InMemoryFileSystem` (product code, 1,507 Java lines) is ported into `blaze_vfs` with a
+  manual clock and its own tests; the shared file-system suites are a later item. Root.
