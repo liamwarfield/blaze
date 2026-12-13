@@ -3160,3 +3160,15 @@ Each entry: date, decision, why, who decided.
   names are the port. `intern_var_key_schema` is the port of `MapVariables.keyInterner`
   (:918); it is strong with a cap where Java's is weak, which cannot be seen because equality
   falls back from identity to content. Root.
+- 2026-12-12, 21:08. **Engine owner: the re-check's N-1 to N-4 are repaired in the tree**, not
+  yet re-checked. N-1: `publish_outcome_of_claim` decides and publishes under one hold of the
+  node's lock. N-2: a new outcome `DoneKind::Rewound` (committed, then rewound before it was
+  read): a function sees a missing value with `values_missing` set and runs again; a dirty
+  check takes the commit as its signal; `Pending` means only "deferred". N-3: a waiter on a
+  node with no owner counts as runnable. Four new tests, each failing on `27a89211` for the
+  reviewer's reason; the O-1 test had an unpinned race in the test itself and is pinned.
+  By its word: lib 558 passed, 0 failed, 118 ignored; the same under ASan with no report.
+  Found by it and left for the engine-diff review (S2, reachable only with rewinding):
+  `remove_undone_newly_requested_deps` misses the signal of a dep rewound after it
+  signalled. **The engine is frozen again** (24 files) for checkpoint 57b. Root ran
+  `scripts/clean-target` (95 GB free before, 127 GB after). Root.
