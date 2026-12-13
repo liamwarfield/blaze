@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""Replaces ignored placeholder tests by one `// Java: ... runs in ...` pointer line each.
+
+usage: scripts/remote/point-placeholders <source .rs> <output .rs> <dest> <JavaClass> <rust_name=javaName>...
+       scripts/remote/point-placeholders help
+
+A placeholder is `#[test]`, an `#[ignore = "..."]` line and `fn <rust_name>() {}` (any indent,
+the braces possibly split by rustfmt). Each becomes, at the same indent,
+`// Java: <JavaClass>.<javaName> runs in <dest>`. Blank lines between consecutive pointer lines
+put in by this run are dropped; no other line is touched. The source file is not changed; the
+result is written to <output> (through a temporary file). Fails without writing if a placeholder
+is missing or found more than once.
+"""
+import os
+import re
+import sys
+
+MARK = "\x00point-placeholders\x00"
+
+def main(argv):
+    if len(argv) < 2 or argv[1] in ("help", "-h", "--help"):
+        print(__doc__.strip())
+        return 0
+    if len(argv) < 6:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    src, out, dest, java_class = argv[1:5]
+    pairs = []
+    for arg in argv[5:]:
+        if "=" not in arg:
+            print(f"point-placeholders: bad pair {arg!r} (want rust_name=javaName)", file=sys.stderr)
+            return 2
+        pairs.append(arg.split("=", 1))
+    text = open(src).read()
+    for rust_name, java_name in pairs:
+        pat = re.compile(
+            r"^([ \t]*)#\[test\]\n[ \t]*#\[ignore = \"(?:[^\"\\]|\\[\s\S])*\"\]\n[ \t]*fn "
+            + re.escape(rust_name)
+            + r"\(\)\s*\{\s*\}\n",
+            re.M,
+        )
+        found = pat.findall(text)
+        if len(found) != 1:
+            print(f"point-placeholders: {rust_name}: found {len(found)} placeholders", file=sys.stderr)
+            return 1
+        text = pat.sub(
+            lambda m: f"{m.group(1)}{MARK}// Java: {java_class}.{java_name} runs in {dest}\n",
+            text,
+        )
+    # Only the lines put in here are joined; pointer lines already in the file stay as they are.
+    pointer = MARK + r"// Java: [^\n]* runs in [^\n]*\n"
+    while True:
+        new = re.sub(r"(" + pointer + r")\n([ \t]*" + pointer + r")", r"\1\2", text)
+        if new == text:
+            break
+        text = new
+    text = text.replace(MARK, "")
+    tmp = out + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(text)
+    if os.path.getsize(tmp) == 0:
+        print("point-placeholders: empty output", file=sys.stderr)
+        os.remove(tmp)
+        return 1
+    os.replace(tmp, out)
+    print(f"point-placeholders: {len(pairs)} replaced, written to {out}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

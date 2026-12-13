@@ -9,7 +9,8 @@ file this script puts in counts as an error: root, 2026-12-12). The tree differs
 compiling state only during those checks.
 
 SPEC is a file of lines (blank lines and lines starting with # are ignored):
-  check <crate>                  a crate to check (at least one)
+  check <crate>                  a crate to check with --tests (at least one check line)
+  check-all <crate>              a crate to check with --all-targets
   replace <staged> <target>      the target file is replaced by the staged copy (the target must
                                  exist)
   new <staged> <target>          the staged file is copied to a new target (the target must not
@@ -21,7 +22,15 @@ Before the changes, the crates are checked once on the current tree (warming the
 the window with the changes in place is short). On success the staged files are deleted and
 `moved in` is printed; on failure the errors are printed, every target is restored (new files
 deleted, replaced files and mod.rs files put back) and the script exits 1.
+
+After the warm-up, every file the script writes is locked as scripts/try-swap locks it
+(~/.cache/blaze/locks/swap-targets/<sha1 of the real path>, `sort -u` order, blocking) until the
+script exits, so two swaps of one shared file (a mod.rs, a Cargo.toml) run one after the other.
+A `replace` whose staged copy is older than its target is refused ("stale staged copy", exit 3,
+nothing changed): the edit must be re-applied onto the tree's current file.
 """
+import fcntl
+import hashlib
 import os
 import re
 import shutil
@@ -36,14 +45,38 @@ def usage(code):
     sys.exit(code)
 
 
+def lock_targets(targets):
+    """One swap at a time per target file (root, 2026-12-12; the lock files of scripts/try-swap):
+    each target's lock is ~/.cache/blaze/locks/swap-targets/<sha1 of its real path>, taken
+    blocking in the order of `sort -u` over the target paths (as try-swap takes them, so the two
+    tools cannot deadlock), and held until this script exits."""
+    lockdir = os.path.expanduser("~/.cache/blaze/locks/swap-targets")
+    os.makedirs(lockdir, exist_ok=True)
+    root = os.path.realpath(REPO) + os.sep
+    names = [t[len(root):] if t.startswith(root) else t for t in targets]
+    order = subprocess.run(
+        ["sort", "-u"], input="".join(n + "\n" for n in names), capture_output=True, text=True,
+        check=True,
+    ).stdout.split("\n")
+    held = []
+    for name in order:
+        if not name:
+            continue
+        real = os.path.realpath(os.path.join(REPO, name))
+        f = open(os.path.join(lockdir, hashlib.sha1(real.encode()).hexdigest()), "w")
+        fcntl.flock(f, fcntl.LOCK_EX)
+        held.append(f)
+    return held
+
+
 def check(crates, own_files=()):
     """Returns the error lines (with context) of the checks, or an empty list. A warning whose
     location is one of `own_files` (the files this script puts in) counts as an error."""
     own = {os.path.relpath(os.path.abspath(f), REPO) for f in own_files}
     errors = []
-    for crate in crates:
+    for crate, targets in crates:
         r = subprocess.run(
-            [os.path.join(REPO, "scripts/cargo-capped"), "check", "-p", crate, "--tests"],
+            [os.path.join(REPO, "scripts/cargo-capped"), "check", "-p", crate, targets],
             cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         lines = r.stdout.splitlines()
         found = [i for i, l in enumerate(lines) if l.startswith("error")]
@@ -75,7 +108,9 @@ def main():
         parts = line.split()
         kind = parts[0]
         if kind == "check" and len(parts) == 2:
-            crates.append(parts[1])
+            crates.append((parts[1], "--tests"))
+        elif kind == "check-all" and len(parts) == 2:
+            crates.append((parts[1], "--all-targets"))
         elif kind == "replace" and len(parts) == 3:
             if not os.path.isfile(parts[2]):
                 sys.exit(f"replace: {parts[2]} does not exist")
@@ -89,12 +124,28 @@ def main():
         else:
             sys.exit(f"bad SPEC line: {line}")
     if not crates:
-        sys.exit("no `check <crate>` line")
+        sys.exit("no `check <crate>` or `check-all <crate>` line")
     for staged, _ in replaces + news:
         if not os.path.isfile(staged) or os.path.getsize(staged) == 0:
             sys.exit(f"staged file missing or empty: {staged}")
 
-    # New mod.rs contents, computed before anything is changed.
+    check(crates)  # warm-up on the current tree; its result does not matter
+
+    held_locks = lock_targets(  # noqa: F841 (held until exit)
+        [t for _, t in replaces + news] + [path for path, _ in mods]
+    )
+
+    # A staged copy older than its target was made from an older tree: copying it would undo
+    # another thread's later edit (root, 2026-12-12; scripts/try-swap's "stale staged copy").
+    stale = [(st, t) for st, t in replaces if os.path.getmtime(st) < os.path.getmtime(t)]
+    if stale:
+        for st, t in stale:
+            print(f"swap-set-if-compiles: stale staged copy (older than its target): {st} -> {t}")
+        print("swap-set-if-compiles: nothing changed; re-apply the edit onto the tree's file")
+        sys.exit(3)
+
+    # New mod.rs contents, computed after the warm-up (which can wait long for a Cargo slot) so
+    # that a line another thread put in meanwhile is kept.
     mod_texts = {}
     for path, name in mods:
         text = mod_texts.get(path) or open(path).read()
@@ -112,8 +163,6 @@ def main():
                 break
         lines.insert(pos, f"mod {name};")
         mod_texts[path] = "\n".join(lines)
-
-    check(crates)  # warm-up on the current tree; its result does not matter
 
     backups = {}
     for _, target in replaces:

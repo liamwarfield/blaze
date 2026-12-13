@@ -101,6 +101,7 @@ by adding.
 | 0094 | applied | a builtin's parameter that a semantics flag disables (Java `@Param(enableOnlyWithFlag, disableWithFlag)`) in Java's argument processing: skipped for positional arguments, an error for a named one; the flag read through the embedder's `register_java_semantics_flag` |
 | 0095 | applied | Java `StarlarkThread.checkInterrupt`: the thread's interrupt status checked at every call, `for` and comprehension iteration, function body and file top level (one atomic load); a set status ends the evaluation as an interrupt (`Evaluation cancelled`) and is cleared; the status read through the embedder's `register_java_thread_interrupt` |
 | 0096 | applied | Java's argument processing of a call where the builtin itself decides otherwise: a host callable names its Java `ArgumentProcessor` (`StarlarkValue::java_argument_processor`: a `selfCall` builtin's parameters, a delegate such as a provider's `init`, or `RawArgumentProcessor`'s refusal of positionals), used by 0089's check and on its call's failure; a documented builtin's own error is replaced by Java's first argument error from its annotations; an explicit `None` that Java's annotation does not allow is rejected before the call |
+| 0097 | applied | `FrozenHeapRef::downgrade` and `WeakFrozenHeapRef` (`upgrade`, `is_alive`): a weak reference to a frozen heap, for an embedder memo that must not keep its values alive (Java's identity that lives as long as the set) |
 
 Conformance (Bazel ScriptTest, `starlark_conformance run`; strict = Java ScriptTest semantics,
 resilient = aborted chunks re-run statement by statement):
@@ -273,6 +274,17 @@ the native stack; Blaze runs evaluation on threads with large stacks
 - Not done: the texts of `float("x")` ("invalid float literal: x") and of a string beyond the
   double range ("floating-point number too large"), left to 0010.
 - Test: `patch_0008_floats`.
+- Amendment (2026-12-12, S1 found by the server thread's probe on blaze-084c8c4): `str`, `repr` and
+  `%g` of 5e-324 printed "5e-324" (Java "4.9e-324"), of 1e-323 "1e-323" (Java "9.9e-324").
+  Java's digits are those of `Double.toString` (JDK 19 and later), which takes the closest
+  two-digit decimal when the shortest has one digit; Rust's shortest digits differ only for
+  subnormals of very few bits. `double_to_decimal` gives Double.toString's decimal, `java_17g`
+  is Formatter's `%.17g`, and `java_g` is StarlarkFloat.format's clean-up as written. Both are
+  exported for embedders as `starlark::values::float::{double_to_decimal, format_17g}` (Blaze's
+  proto text and lockfile facts print doubles the same way). Test:
+  `patch_0008_java_double_to_string` (the probe's 13 values in `str`, `repr` and `%g`, and
+  `%e` `%E` `%f` of three subnormals, from the oracle; `format_17g` against JDK 25's
+  `String.format`).
 
 ## 0009 — builtin type and repr names
 
@@ -1961,3 +1973,23 @@ of Bazel's Starlark environments, so no BUILD or `.bzl` file can call it.
   `patch_0096_type_table_accepts_what_java_accepts`; blaze_sky_loading
   `glob_of_a_range_fails_on_its_elements`, `proto_encode_text_invalid_elements`,
   `test_text_message_invalid_structure`.
+
+## 0097 — a weak reference to a frozen heap
+
+- Gap (review recheck2 N-1b, docs/reviews/2026-12-12-performance-commits-recheck2.md; root's
+  ruling 2026-12-12: an identity lives as long as the set, kept with the node or keyed weakly by
+  it): blaze_analysis's memo of the depsets it makes from native sets must hold each depset
+  without keeping it (and the heap it lives on, and the sets it wraps) alive. starlark-rust has
+  only the strong `FrozenHeapRef`.
+- Fix: `values/layout/heap/heap_type.rs`: `FrozenHeapRef::downgrade` gives a
+  `WeakFrozenHeapRef` (a `Weak` of the heap's `Arc`; `None` for the static heap, which is
+  always alive); `upgrade` gives the heap back while a `FrozenHeapRef` holds it (`Weak::upgrade`
+  is atomic, so it cannot race the last drop); `is_alive` reads the strong count without taking
+  a reference. Re-exported from `starlark::values`. Nothing in starlark-rust takes `get_mut`,
+  `try_unwrap` or the strong count of the heap's `Arc`, so a weak reference changes no existing
+  path; no existing type changes size, and `FrozenHeapRef`'s `Hash`/`Eq` stay by pointer.
+  Proposed by the analysis thread (`~/.cache/blaze/work/ea-8/staged/el-e-starlark.patch`),
+  reviewed and applied by the patch owner.
+- Embedder: an `upgrade`d reference that is dropped last frees the heap where it is dropped; a
+  memo must not hold its own lock across that drop if the heap's values can reach the memo.
+- Test: `patch_0097_weak_frozen_heap_ref`.
