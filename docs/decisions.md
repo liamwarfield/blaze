@@ -3317,3 +3317,22 @@ Each entry: date, decision, why, who decided.
   table with getFlag's Java-keyed map. The query thread's port of SpawnIncludeScanner is
   written and waits on two changes outside its crates (an empty primary output in
   blaze_exec; ExecutionSetup carrying the include-scanning options). Root.
+- 2026-12-12, 21:49. **Review of the restart plan, revision 2: STOP at `60ff9325`**
+  (`docs/reviews/2026-12-12-restart-plan-r2.md`). Blocking **P1-1**: in restartable mode the
+  plan registers a dep with the graph while the function still runs (as the deferring lookup
+  does); Java registers only after `compute` returns (AbstractParallelEvaluator.java:696,
+  :754-780). With request-time registration a dep that commits between two requests gives
+  the node its last signal and the node is enqueued again while its first run is still in
+  `compute`: two runs of one node, which the compute state's ownership excludes, and the
+  take-back machinery Java does not have stays. Fix: a restartable request reads the graph
+  and records the key; registration, signals and enqueueing happen once after `compute`.
+  Owed before the plan's stage 0: P2-1 (the partial-reevaluation mailbox is written by the
+  signalling thread while the function runs, so it cannot sit in a state owned by the running
+  function), P2-2 (Java has four executor shapes, fork-join pools with a fixed task order;
+  `AbstractQueueVisitor` is not ported), P2-3 (`scripts/restart-inventory` misses
+  `ActionTemplateExpansionKey` and does not list lookup sites), P2-5 (keep_going is a
+  predicate per key with a Java test, not a constant). Before later stages: P2-4, P2-6. The
+  reviewer's estimate is 80 to 110 thread-days against the plan's 44 to 61 plus 11.
+  Ruling: no code of the restart model starts before a revision passes, the type-only stage
+  1 included. Revision 3 goes to the engine owner after its reading for the environment
+  finding. Root.
