@@ -3397,3 +3397,11 @@ Each entry: date, decision, why, who decided.
   ExtraActionArtifactsProvider, then three to be described first (glob thread state,
   ResourceSet, `%g`), then WorkspaceBuilder as far as it needs nothing from the engine. The
   three remote ones stay loud behind their options until RemoteModule is wired. Root.
+- 2026-12-12, 22:16. **Correction to the entry of 22:10: the counts there are against the
+  first baseline file** (`oracle-9.3.2.json`: 2,854 of 2,858 and 208 of 210), which is not
+  the one scores cite since 2026-12-02. Against the baseline
+  `corpus/upstream-tests/oracle-9.3.2-v2.json` the server-mode run on checkpoint 57b
+  (`blaze-084c8c4-daemon`) retains **2,867 of 2,871 counted functions and 210 of 212 counted
+  targets** (20 functions and 1 target not applicable). The 4 lost are ruling D16's (the
+  test log shows the two cache builds failing in both TLS targets, as at checkpoints 51 to
+  56). The same numbers as checkpoint 56 in this mode. Root.
