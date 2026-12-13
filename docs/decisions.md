@@ -2918,3 +2918,14 @@ Each entry: date, decision, why, who decided.
   single leaf `OperatingSystemMXBean.getCpuLoad`; with the flag set, one WARNING per
   command and scheduling as without it; no `unported!` left and no value made up. The
   same turn as on the Xerces scanner. Root.
+- 2026-12-12, 18:45. **Old runs of the remote thread deleted by root** (the user's leave of
+  2026-12-03): the 1,574 directories of its list `~/.cache/blaze/work/remote-9/deletable.txt`,
+  checked first (all directly under `work/remote`, none a link, none modified within a
+  day, no process inside, none of the inputs its scripts do not recreate), by a script of
+  one literal path a line (`root-runs/delete-remote-runs-1212.sh`). Kept: the 172 oracle
+  run directories with `execlog.json` that the replay reads, `ry-src`,
+  `tb-tools/blaze-remote-grpc-log`, `tg-tools/blaze-remote-fake-caps`, `lead-notes`.
+  `work/remote` 49 GB to 10 GB; `/home` 95 GB free to 110 GB (less than the
+  directories' size: shared extents). Remote thread: batches 6 and 7 of its fenced file
+  (29 tests) are written and wait staged for Cargo; the two `expand_location` findings
+  are taken by the analysis thread. Root.
