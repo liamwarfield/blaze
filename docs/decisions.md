@@ -4902,3 +4902,39 @@ Each entry: date, decision, why, who decided.
   helper thread adopts its caller's Java thread id and name; the panic-message part was
   withdrawn, no evaluation reaches it). ActionOwner: the trait form with Java's five methods
   (the owner holds the configuration value itself), after the lane step. Root.
+
+- 2026-12-13, 14:24. **Plan revision 7: STOP** (`docs/reviews/2026-12-13-restart-plan-r7.md`,
+  committed `a7b21f6f`; bound to the plan's sha256 `0d7635d2…c207`). N-21 is answered (the
+  requester parks at once and runs nothing; another worker continues its deque from the
+  newest end; the false cycle is gone). One blocking finding, **N-25 (P1)**, on the return
+  only: between the commit that ends a parked frame's wait and that frame's `end_block`, the
+  committing worker takes its next task, so at one thread the frame resumes one task late,
+  by timing (Java: `c, B, s2, s1`; revision 7: that or `c, s2, B, s1`). Owed: N-26 (the
+  residual the owner named is visible to a user at one thread; closed or shown out of reach
+  before stage 2's gate), N-27 (a park at the thread cap). **Released on checkpoint 57k's
+  commit**, with the engine owner's grant in `fork_join_pool.rs` extended to stage 0b for
+  exactly these parts: the flag, the parked-deque stack, the take order, the hand-on and
+  their pool tests; state 1's enqueue and park; state 8's rule; the roots; the matrix
+  written first. Not before revision 8 passes: the return taken as done, any mixed-mode
+  expected order changed to what the code gives, the cut of 0b's mixed-mode part. Root's
+  recommendation to the owner for revision 8: enqueue the resume where Java enqueues the
+  parent, which the reviewer says would also close N-26.
+  Also since 14:11: N1's repair landed 13:57:48 (the action's permit is given back before a
+  shared wait and taken again after; negative control 1: 0 of 3 on the unfixed tree, all at
+  the hang timeout; controls 2 and 3 and the whole-crate after-run still running; 57k is
+  cut on that report). jdk-comments-1 ended: seven crates, 288 flagged comment lines
+  rewritten, code identical with comments stripped; the sweep thread's rerun of the overlap
+  tool over the same 66 files: 27 flagged (324 at 13:08), of them 24 noise, 1 borderline
+  (`blaze_events` `ui.rs:49`), 2 JDK wording (`xml_stream_reader.rs:157`, `:170`, with the
+  execution thread). exec-tests-1 ended: one whole-crate `blaze_exec` run on HEAD `79789196`
+  plus the tree, 1,401 passed, 0 failed, 22 ignored, 73 targets. Not-ported rows written
+  today after root's own greps: the Java stack trace elements in a crash's failure detail
+  (`0edd1d81`); JDK networking paths selected only by a JVM system property (`0f520b3c`;
+  the remote thread corrected its table: Digest with MD2, SHA-3 or SHAKE is reachable from
+  a proxy's challenge alone and stays unported, REAL). New S1, open, with the server
+  thread: a crash with a cause chain has four causes and a joined top message in Java's
+  failure detail and one cause of class `panic` in Blaze's. Possible S1, with the config
+  thread: the configuration hash differs when a transition stores an ill-typed value in
+  `--bytecode_optimizers`. The repeat rounds of the rewinding tests restarted at 14:10:45
+  with their scratch on disk (rounds 6 to 50). Disk: a clean at 14:23 gave 124 GB free.
+  Root.

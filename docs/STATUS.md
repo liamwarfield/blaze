@@ -58,6 +58,13 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 
 ## To resume after a pause
 
+**2026-12-13 14:24.** **Plan revision 7: STOP on N-25** (a parked frame resumes one
+task late at one thread); N-21 is answered and most of stage 0b's mixed-mode groundwork is
+released on checkpoint 57k's commit. N1's repair is in the tree (13:57:48); 57k is cut on
+the execution thread's report of its last two controls. The JDK comment rewrites are done
+(27 flagged lines of 324 left, 2 of them JDK wording). Details: `docs/decisions.md`, entry
+of 14:24.
+
 **2026-12-13 14:11.** **/tmp ran out of inodes at 14:05 (leaked harness scratch); root
 cleaned it with `scripts/reap-tmp-scratch` by 14:10.** Test runs between about 13:55 and
 14:08 that failed with "No space left on device" do not count and are being rerun. The leak
