@@ -3436,3 +3436,4 @@ Each entry: date, decision, why, who decided.
   file; (3) QuiescingExecutorsImpl in blaze_runtime is the server thread's, the wiring in
   blaze_sky_top (`skyframe_build_view.rs`, `skyframe_executor.rs`) the analysis thread's.
   Root.
+- 2026-12-12, 22:10. **Clock correction**: the two entries above labelled 22:16 and 22:25 were written at about 22:09 and 22:10 (`date`); root had not read the clock for them. Their content stands. Root.
