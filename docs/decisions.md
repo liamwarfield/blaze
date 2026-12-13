@@ -3086,3 +3086,12 @@ Each entry: date, decision, why, who decided.
   R-1 (patch owner), and the engine's N-1 and N-2 (engine owner). All three reviews of
   today returned STOP on `27a89211`; every earlier finding they re-checked is repaired.
   Root.
+- 2026-12-12, 20:43. Remote thread: `StarlarkRuleImplementationFunctionsTest` is whole in
+  `blaze_sky_top`, no placeholder left: 150 passed, 0 failed, 4 ignored (run by name on
+  the tree that was clean at 20:30 plus its batches 6 and 7; 129 placeholders at the
+  resume). The four ignored: `testNoStackTraceOnInterrupt` (interrupts, patch owner), the
+  two `expand_location` tests (analysis thread's two granted repairs), and the
+  `DirectoryExpander` type test (patch owner's repair is in; to be un-ignored). The
+  watcher's BROKEN line of 20:38 was this file caught in the middle of a checked swap
+  that failed and was put back. Next for it: the 113 tests that need `BuildViewTestCase`,
+  a file per Java class. Root.
