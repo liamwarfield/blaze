@@ -3997,3 +3997,76 @@ Each entry: date, decision, why, who decided.
   server's peak memory after workerd's analysis against 57f (`scripts/incremental/analysis-rss`,
   new), then the guard, then the suite in server mode only (the one-process suite waits for
   the engine-wiring checkpoint, to spare the threads forty minutes without Cargo). Root.
+
+- **2026-12-13 04:45, the guard, the suite, the memory figure and both reviews on checkpoint 57g (`a2f0ed0b`, binary `root-runs/blaze-a2f0ed0`); rulings since 03:41.**
+  Guard (`guard-a2f0ed0`, `guardd-a2f0ed0`, against `corpus/scores/blaze-ef66f55e904e.referee4.json`):
+  one process 145,498 matching, 58 allowed, of 145,505; server mode 145,504, 56 allowed, of
+  145,507; both 39 rows, 7 gained, 0 regressed (PASS; the same numbers as 57f). Suite in server
+  mode only (`blaze-a2f0ed0-daemon`, baseline `corpus/upstream-tests/oracle-9.3.2-v2.json`,
+  denominator 2,871 functions and 212 targets, 20 functions and 1 target not applicable):
+  2,867 functions and 210 targets retained, C2, C3 and NA ok, 46 min 17 s; lost are the four
+  TLS and mTLS cache functions as on 57b and 57f; one new function passes
+  (`ui_test#test_version_nobuild_announce_rc`). No "Re-entrant evaluation for request" in the
+  suite's logs. The one-process suite was not run on 57g (it waits for the engine-wiring
+  checkpoint). Memory of the depset token (`scripts/incremental/analysis-rss`, workerd
+  `build --nobuild`, server VmHWM, median of 3): 57f 1,326.5 MiB, 57g 1,340.4 MiB (about 1 %),
+  accepted. Reviews (Fable, read-only, no probe because the guard ran): rest re-check 5 PASS
+  and depset re-check 5 PASS, both bound to `a2f0ed0b`
+  (`docs/reviews/2026-12-13-performance-{rest,commits}-recheck5.md`); N-6, N-7, N-8 repaired,
+  N-2 closed. The depset reviewer found two older faults by reading, not blocking, routed to
+  the analysis thread ahead of its queue: N-9 (a children array holding one nested array twice
+  converts with it once, because the conversion goes through the builder's dedup;
+  NestedSet.java:227-237) and N-10 (a depset over an array of an incompatible order panics on
+  conversion where Java builds it); each wants an oracle line with its repair and a new review.
+  Landed in the tree after 57g's copy (owners' focused runs, not root's): patch 0101
+  (`NativeFunction.java_receiver`) with `blaze_packages` `build/mod.rs:61`; the type pass
+  wired into .bzl execution (the dynamic type-checking test un-ignored; shown to depend on the
+  wiring by reading only); `native.package` from the registered BUILD toplevels
+  (`dir(native)` 58 of 58 names against the oracle, 57 before); Skyfocus S2 and its three
+  project-file tests; exec-6's ignore batch, `OutputGroupSet` and the `BinTools` field of
+  `ExecutionToolConfig`; the server thread's crash result, `ResourceSet` and host-name
+  replacements and its toolchain/facts step (`FactsValue` as `dict[str, Any]`); the host name
+  with an unpaired surrogate held as `?` (sweep; every Java reader writes 3F); the config
+  thread's io-message swaps, the watcher's JDK exception classes and FileTreeWalker order, the
+  typed builder add as `unported!`; the debugger transport's io messages (patch owner).
+  Rulings (root; the user may reverse): the exit-code change makes
+  `ActionExecutionException`'s failure detail non-optional at 56 sites, a spawn failure
+  without one panics as Java's checkNotNull (SpawnExecException.java:69-70), and the interrupt
+  Blaze carries in that exception takes `InterruptedFailureDetails`' detail with a PORT line
+  (no reader looks at it). Engine wiring stage 0a: the executors are threaded as a parameter
+  as Java does (AnalysisPhaseRunner → BuildView → SkyframeBuildView → SkyframeExecutor), not
+  by a setter; the engine owner writes the lines under scoped grants (`BuildTool`'s field
+  and builder, the field on `PostAnalysisCommandEnvironment`, its fills in the runtime's
+  cquery and aquery commands, a testing stand-in with Java's forTesting sizes 6, 6, 6, 4);
+  `SkyframeExecutor.sync`'s executors and the exclusive-test parallelism get PORT lines and
+  follow after 0a. The twelve `unported!` sites of the module crates: eight are test and
+  dev-binary stand-ins behind the testing cfg (ruling B; they become panics naming the
+  stand-in and the product seam), two in `repo_spec.rs` are `unreachable!` with a test that
+  walks MODULE.bazel's environment, one is the server thread's (ShowRepoBackend), none is a
+  port. Root's ruling on the 0.53 s wait of a second client in the one-process mode was wrong
+  and is withdrawn: two processes meet only at the output-base file lock, which Bazel's client
+  polls in `--batch` mode too (blaze_util_posix.cc:740-756); the comparison is against the
+  oracle with `--batch`, and the daemon mode is checked for Java's wait and notify
+  separately. The sweep's silent-default scan (639 candidates in nine crates,
+  `~/.cache/blaze/work/sweep-2/scan/findings.md`): defaults standing for abstract Java
+  methods become required (`createReadWriteByteChannel`, the uploader's retain and release
+  with Netty's count); dropped WARNING and SEVERE log lines are written; unchecked Java
+  exceptions that Blaze swallowed crash as in Java; a JSON object where a string is wanted is
+  `unported!` until Gson's texts are read from the oracle; the number text in JSON error
+  messages (`100.0` for Java's `1e2`) is deferred to the console-text pass, since the repair
+  is a workspace-wide serde_json feature. `TreeArtifactValue` and `RunfilesArtifactValue`
+  equality was already ported at checkpoint 57 (a stale PORT line said otherwise), and root's
+  earlier note "unequal is safe" was imprecise: Java compares ctime and inode
+  (FileArtifactValue.java:600-602), so it prunes a consumer only when the producer is
+  re-evaluated to an equal value; the oracle-keyed case is a `touch` of an input. Remote file
+  values' equality is ported as written, Java's asymmetry included (:756, :903). The protobuf
+  test-proto job is approved: protobuf 33.4's test protos copied byte for byte from the
+  repository cache into `crates/blaze_protos/proto-test/` as test inputs only (no fetch,
+  LICENSE and NOTICE untouched; listed for the user under licences), the editions feature
+  resolution ported from protobuf-java, nothing of it in the binary. Rule slips, results
+  kept: the patch owner's JDK socket probe and the query thread's oracle probes ran while the
+  guard unit was active. Root's own slip: the times it wrote on messages to the threads
+  between 03:55 and 04:40 were not read from `date` and ran up to 20 minutes ahead; the times
+  in this file are from `date`. Next: the exit-code swap and the threads' queued swaps, then
+  checkpoint 57h before the engine owner's first real swap, with the guard; the suite in both
+  modes on the engine-wiring checkpoint. Root.

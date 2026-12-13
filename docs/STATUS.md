@@ -58,6 +58,30 @@ port). Numbers cite their evidence; history is in `git log` and `docs/decisions.
 
 ## To resume after a pause
 
+**2026-12-13 04:45.** **57g (`a2f0ed0b`) is measured and reviewed** (details: `docs/decisions.md`,
+entry of 04:45). Guard: one process 145,498 matching, 58 allowed, of 145,505; server mode
+145,504, 56 allowed, of 145,507; 39 rows, 7 gained, 0 regressed against `referee4` in both.
+Suite, server mode only (`blaze-a2f0ed0-daemon`): 2,867 of 2,871 functions, 210 of 212
+targets, C2/C3/NA ok (the four lost are the TLS and mTLS cache functions, as on 57b and 57f).
+The one-process suite was not run on 57g. Memory after workerd's analysis: 1,326.5 MiB on 57f,
+1,340.4 MiB on 57g. Rest re-check 5 and depset re-check 5: PASS at `a2f0ed0b`.
+- **Open findings from the depset review** (S1 by reading, older code, not blocking): N-9 and
+  N-10, with the analysis thread; a repair gets a new review task.
+- **Order now**: the patch owner's exit-code swap (56 sites, six crates), then the threads'
+  queued swaps (sweep: network metrics, log lines, uploader count, JSON sites, rc-file logs,
+  shell escaping, type-checker sites, the required `FileSystem` method; config:
+  `cpp_compile_action.rs` message; exec-6: equality and io messages; server: `bw`, then the
+  rule-set objects at root's word). Then **checkpoint 57h, before the engine owner's first
+  real swap**, with the guard. The engine owner may hold in-tree sessions (marker
+  `~/.cache/blaze/work/i3/stage0a/IN-TREE`) but swaps step 1 only at root's word after 57h's
+  copy; from then until its step 4 and measurements, no checkpoint; then guard, suite in both
+  modes, a new engine review.
+- **Probes waiting for a quiet machine** (none while a guard or suite unit is active): the
+  config thread's Skyfocus probes, exec-6's `tr.sh` (the `touch` step), the server thread's
+  preemption probe against the oracle with `--batch`, the sweep's JDK and Gson probes and
+  `--client_debug`, the analysis thread's N-9 and N-10 lines.
+- Tree counts at 04:10: 85 `unported!(`, 112 `unimplemented!(` (103 in `blaze_skyframe`).
+
 **2026-12-13 03:55.** **Checkpoint 57g is `bc77fdbf` with `a2f0ed0b`** (binary
 `root-runs/blaze-a2f0ed0`, sha256 43f61b96…; check clean at the first attempt, reuse-check ok,
 pushed; 86 `unported!(`, 113 `unimplemented!(`). It carries the depset identity repair in form
@@ -411,6 +435,10 @@ by its owner's estimate; plan in `docs/skyframe-restart.md`, reviewed before cod
   directory).
 - Usage: the weekly allowance ran out in about four hours on 2026-12-02 with nine implementers
   and three reviewers; say if fewer should run.
+- Licences, added 2026-12-13: root approved copying protobuf 33.4's own test protos
+  (`unittest.proto` and seven others, from the repository cache, headers intact) into
+  `crates/blaze_protos/proto-test/` as test inputs for 81 ignored text-format tests; not yet
+  done. Say if they should stay out of the repository.
 - Licences (raised 2026-12-04; root is not a lawyer and has decided nothing): to behave as
   Bazel does on a JVM, parts of the tree are ports of OpenJDK sources, not of Bazel's:
   `java.util.regex` (the matcher, `blaze_util::java_regex`), `java.util.HashMap`'s iteration
