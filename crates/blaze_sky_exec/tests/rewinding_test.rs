@@ -8,10 +8,8 @@
 //! `--experimental_merged_skyframe_analysis_execution` (`@TestParameter`s of the class); here each
 //! test function runs its case for the eight combinations in turn, each on a new fixture.
 //!
-//! The cases use Bazel's remote worker (built from the pinned source, the files
-//! `scripts/remote/worker` runs), as Java's `WorkerInstance` rule: one worker per test function,
-//! on a free port, as a systemd user unit that the test stops and that ends by itself after
-//! `WORKER_RUNTIME_MAX_SEC`.
+//! The cases use Bazel's remote worker through the harness's `WorkerInstance`
+//! (`blaze_buildtool_testing::worker_instance`, Java's `IntegrationTestUtils.WorkerInstance`).
 //!
 //! Covered elsewhere as well: `generatedHeaderRewound_lostInInputDiscovery` and
 //! `ineffectiveRewindingResultsInLostInputTooManyTimes` in the `ActionExecutionFunction` fixture
@@ -19,9 +17,7 @@
 //! (`rewinding_evaluator_test.rs`), and the end-to-end tests with a lost remote blob in
 //! `crates/blaze/tests/rewind_lost_inputs_test.rs`.
 
-use std::net::TcpListener;
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::Arc;
 
 use blaze_actions::Artifact;
@@ -31,6 +27,7 @@ use blaze_buildtool_testing::lost_important_output_handler_module::LostImportant
 use blaze_buildtool_testing::spawn_controller::{
     ControllableActionStrategyModule, ExecResult, SpawnController,
 };
+use blaze_buildtool_testing::worker_instance::{WorkerInstance, create_worker};
 use blaze_events::EventKind;
 use blaze_exec::actions::file_artifact_value::FileArtifactValue;
 use blaze_exec::actions::{ActionInputRef, LostArtifacts, LostInputsExecException, Spawn};
@@ -43,128 +40,39 @@ use parking_lot::Mutex;
 // -------------------------------------------------------------------------------------------
 // The remote worker (Java: `@ClassRule WorkerInstance worker = IntegrationTestUtils.createWorker()`).
 
-/// The oracle's embedded JDK and Bazel's remote worker built from the pinned source (the same
-/// files `scripts/remote/worker` runs).
-fn worker_command() -> (PathBuf, PathBuf) {
-    let home = PathBuf::from(std::env::var_os("HOME").expect("HOME"));
-    (
-        home.join(
-            ".cache/blaze/oracle-out/ur/install/58cf1ecbff441bac762b0050d6da21e9/embedded_tools/jdk/bin/java",
-        ),
-        home.join(".cache/blaze/work/upstream-src/bazel-bin/src/tools/remote/worker_deploy.jar"),
-    )
-}
-
-/// A running remote worker: the transient systemd user unit `blaze-remote-worker-<name>`,
-/// stopped (and its directory deleted) when dropped, also when the test fails or panics. The unit
-/// runs in the agents' slice and ends by itself after `RuntimeMaxSec`, so one that outlives a
-/// killed test process (no drop) does not stay.
+/// The class's worker: Java's `@ClassRule @Rule` field, started once for the class and `reset()`
+/// after each test.
 ///
-/// The test functions of this binary run in parallel threads but their fixtures are serialized;
-/// the worker takes [`ONE_WORKER`] first, so only one worker (a JVM of up to 8 GiB) is alive at a
-/// time. The lock is a field, so it is released after `drop` has stopped the unit.
+/// PORT: Rust tests have no class rules: each test function starts its own worker, and resets it
+/// after each parameter combination (each of which is one test in Java). The test functions of
+/// this binary run in parallel threads but their fixtures are serialized; the worker takes
+/// [`ONE_WORKER`] first, so only one worker (a JVM) is alive at a time. The lock is the last
+/// field, so it is released after the instance's drop has stopped the worker.
 struct Worker {
-    unit: String,
-    dir: PathBuf,
-    port: u16,
+    instance: WorkerInstance,
     _one_worker: parking_lot::MutexGuard<'static, ()>,
 }
 
 static ONE_WORKER: Mutex<()> = Mutex::new(());
 
-/// The longest a worker may run (one test function runs its case for eight combinations).
-const WORKER_RUNTIME_MAX_SEC: u32 = 900;
-
 impl Worker {
+    // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:64 RewindingTest.worker
     fn start() -> Worker {
         let one_worker = ONE_WORKER.lock();
-        let port = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        // The process id keeps the units and directories of concurrent test processes (a suite
-        // run beside a focused run) apart, so that a check or cleanup of one run never touches
-        // another run's worker.
-        let name = format!("rewinding-test-{}-{port}", std::process::id());
-        let unit = format!("blaze-remote-worker-{name}");
-        let home = PathBuf::from(std::env::var_os("HOME").expect("HOME"));
-        let dir = home
-            .join(".cache/blaze/work/config-cluster/workers")
-            .join(format!("worker-{name}"));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("work")).unwrap();
-        std::fs::create_dir_all(dir.join("cas")).unwrap();
-        // ExecutionServer resolves its (macOS-only) xcode-locator through runfiles; a directory
-        // is enough.
-        std::fs::create_dir_all(dir.join(
-            "runfiles/io_bazel/src/tools/remote/src/main/java/com/google/devtools/build/remote/worker",
-        ))
-        .unwrap();
-        // The guard exists before the unit does, so a failed start is cleaned up too.
-        let worker = Worker {
-            unit,
-            dir,
-            port,
+        // IntegrationTestUtils.createWorker()
+        let mut instance = create_worker(&[]);
+        instance
+            .start()
+            .unwrap_or_else(|e| panic!("worker start: {e}"));
+        Worker {
+            instance,
             _one_worker: one_worker,
-        };
-        let (java, jar) = worker_command();
-        let d = |p: &str| worker.dir.join(p).display().to_string();
-        let status = Command::new("systemd-run")
-            .args([
-                "--user",
-                "--collect",
-                "--quiet",
-                &format!("--unit={}", worker.unit),
-                "--slice=app-t3code-agents-jobs.slice",
-                "-p",
-                "MemoryMax=8G",
-                "-p",
-                "MemorySwapMax=0",
-                "-p",
-                &format!("RuntimeMaxSec={WORKER_RUNTIME_MAX_SEC}"),
-                &format!("--setenv=HOME={}", home.display()),
-                "--setenv=PATH=/usr/bin:/bin",
-                &format!("--setenv=RUNFILES_DIR={}", d("runfiles")),
-                "-p",
-                &format!("StandardOutput=file:{}", d("stdout")),
-                "-p",
-                &format!("StandardError=file:{}", d("stderr")),
-            ])
-            .arg(&java)
-            .arg("-jar")
-            .arg(&jar)
-            .args([
-                format!("--work_path={}", d("work")),
-                format!("--cas_path={}", d("cas")),
-                format!("--pid_file={}", d("pid")),
-                format!("--listen_port={port}"),
-            ])
-            .status()
-            .unwrap();
-        assert!(status.success(), "systemd-run of {}", worker.unit);
-        for _ in 0..100 {
-            if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
-                return worker;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(200));
         }
-        panic!("worker {} did not start; see {}", worker.unit, d("stderr"));
     }
-}
 
-impl Drop for Worker {
-    fn drop(&mut self) {
-        let _ = Command::new("systemctl")
-            .args(["--user", "stop", &self.unit])
-            .status();
-        // The worker leaves read-only files in its CAS and work directories.
-        let _ = Command::new("chmod")
-            .arg("-R")
-            .arg("u+w")
-            .arg(&self.dir)
-            .status();
-        let _ = std::fs::remove_dir_all(&self.dir);
+    // Java: src/test/java/com/google/devtools/build/lib/remote/util/IntegrationTestUtils.java:261 WorkerInstance.getPort
+    fn port(&self) -> u16 {
+        self.instance.get_port()
     }
 }
 
@@ -191,6 +99,13 @@ fn for_each_parameter_combination(worker: &Worker, case: impl Fn(&mut RewindingT
                 let mut test =
                     RewindingTest::new(worker, track_incremental_state, keep_going, skymeld);
                 case(&mut test);
+                // The fixture's cleanup runs inside the test, before the rule's `reset()`.
+                drop(test);
+                // Java: src/test/java/com/google/devtools/build/lib/remote/util/IntegrationTestUtils.java:139 WorkerInstance.apply
+                worker
+                    .instance
+                    .reset()
+                    .unwrap_or_else(|e| panic!("worker reset: {e}"));
             }
         }
     }
@@ -222,7 +137,7 @@ impl RewindingTest {
         test_case.add_options(&[
             "--enable_runfiles",
             "--spawn_strategy=remote",
-            &format!("--remote_executor=grpc://localhost:{}", worker.port),
+            &format!("--remote_executor=grpc://localhost:{}", worker.port()),
             "--remote_download_regex=.*\\.inlined$",
             "--noexperimental_merged_skyframe_analysis_execution",
             "--rewind_lost_inputs",
@@ -551,21 +466,8 @@ fn assert_action_key(sky_key: &SkyKey, label: &str, index: i32) {
 
 /// `setUpTreeArtifactPackage(testCase)`: a Starlark rule `make_cc` that makes a tree artifact
 /// and a `cc_library` over it (one compile per file of the tree, then the links).
-///
-/// PORT: Java's mock module setup makes `@rules_cc` visible; here the workspace's `MODULE.bazel`
-/// adds the real module (from the shared repository cache) next to the fixture's `platforms`.
-/// Java's mock C++ toolchain (`BazelMockCcSupport`) is replaced by the real autoconfigured one,
-/// which looks for the compiler on the repository environment's `PATH`; the fixture's command
-/// has no client environment (Java's tests have none either), so the setup passes one.
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTestsHelper.java:1448 RewindingTestsHelper.setUpTreeArtifactPackage
 fn set_up_tree_artifact_package(test_case: &mut BuildIntegrationTestCase) {
-    test_case.write(
-        "MODULE.bazel",
-        &[
-            "bazel_dep(name = \"platforms\", version = \"1.0.0\")",
-            "bazel_dep(name = \"rules_cc\", version = \"0.2.17\")",
-        ],
-    );
     test_case.write(
         "tree/tree.bzl",
         &[
@@ -609,8 +511,6 @@ fn set_up_tree_artifact_package(test_case: &mut BuildIntegrationTestCase) {
     test_case.write("tree/source_2.cc", &["#define FOO"]);
     // Don't want to have to track inclusion extraction for tree file artifacts.
     test_case.add_options(&["--features=-cc_include_scanning"]);
-    // PORT: the real toolchain's autoconfiguration (see above).
-    test_case.add_options(&["--repo_env=PATH=/usr/bin:/bin"]);
 }
 
 /// `SpawnInputUtils.getTreeArtifactWithName(spawn, name)`.
@@ -1286,6 +1186,100 @@ fn assert_output_for_rule2_not_created(test_case: &BuildIntegrationTestCase) {
         let output = configuration.path().join("bin/test/output.inlined");
         assert!(!output.exists(), "{} exists", output.display());
     }
+}
+
+/// Filters out spawn descriptions that only appear in Bazel or Blaze and aren't relevant to the
+/// test.
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTestsHelper.java:196 RewindingTestsHelper.filterExecutedSpawnDescriptions
+fn filter_executed_spawn_descriptions<'a>(expected_descriptions: &[&'a str]) -> Vec<&'a str> {
+    // AnalysisMock.get().isThisBazel(): true.
+    expected_descriptions
+        .iter()
+        // Bazel doesn't support spawn-based include scanning without additional
+        // toolchain tools.
+        .filter(|s| !s.starts_with("Extracting include lines "))
+        .copied()
+        .collect()
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTestsHelper.java:2631 RewindingTestsHelper.writeGeneratedHeaderDirectDepPackage
+fn write_generated_header_direct_dep_package(test_case: &BuildIntegrationTestCase) {
+    test_case.write(
+        "genheader/BUILD",
+        &[
+            "load(\"@rules_cc//cc:cc_binary.bzl\", \"cc_binary\")",
+            "genrule(",
+            "    name = \"gen_header\",",
+            "    srcs = [],",
+            "    outs = [\"gen.h\"],",
+            "    cmd = \"touch $@\",",
+            ")",
+            "",
+            "cc_binary(",
+            "    name = \"consumes_header\",",
+            "    srcs = [",
+            "        \"consumes.cc\",",
+            "        \"gen.h\",",
+            "    ],",
+            ")",
+        ],
+    );
+    test_case.write(
+        "genheader/consumes.cc",
+        &[
+            "#include \"genheader/gen.h\"",
+            "int main() {",
+            "  return 0;",
+            "}",
+        ],
+    );
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTestsHelper.java:2670 RewindingTestsHelper.getGeneratedHeaderRewoundLostInput
+fn get_generated_header_rewound_lost_input(spawn: &dyn Spawn) -> ActionInputRef {
+    get_input_with_name(spawn, "genheader/gen.h")
+}
+
+// Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTestsHelper.java:2761 RewindingTestsHelper.writeGeneratedHeaderIndirectDepPackage
+fn write_generated_header_indirect_dep_package(test_case: &BuildIntegrationTestCase) {
+    test_case.write(
+        "genheader/BUILD",
+        &[
+            "load(\"@rules_cc//cc:cc_binary.bzl\", \"cc_binary\")",
+            "load(\"@rules_cc//cc:cc_library.bzl\", \"cc_library\")",
+            "genrule(",
+            "    name = \"gen_header\",",
+            "    srcs = [],",
+            "    outs = [\"gen.h\"],",
+            "    cmd = 'echo \"int f(int x);\" > $@',",
+            ")",
+            "",
+            "cc_library(",
+            "    name = \"intermediate\",",
+            "    srcs = [\"intermediate.cc\"],",
+            "    hdrs = [\"gen.h\"],",
+            ")",
+            "",
+            "cc_binary(",
+            "    name = \"consumes_header\",",
+            "    srcs = [\"consumes.cc\"],",
+            "    deps = [\"intermediate\"],",
+            ")",
+        ],
+    );
+    test_case.write(
+        "genheader/intermediate.cc",
+        &["int f(int x) { return x + 1; }"],
+    );
+    test_case.write(
+        "genheader/consumes.cc",
+        &[
+            "#include \"genheader/gen.h\"",
+            "int main() {",
+            "  return f(1);",
+            "}",
+        ],
+    );
 }
 
 // -------------------------------------------------------------------------------------------
@@ -2818,8 +2812,65 @@ fn generated_header_rewound_lost_in_input_discovery() {}
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:299 RewindingTest.generatedHeaderRewound_lostInActionExecution
 #[test]
-#[ignore = "its expected spawns come from Java's mock C++ tools (Compiling tools/cpp/malloc.cc, tools/cpp/linkextra.cc); the fixture builds with the real @bazel_tools C++ toolchain; waits on the real-file-system crosstool of the mock C++ setup (BazelMockCcSupport.java:78 link_extra_lib/malloc, unported at blaze_sky_top testing/mock_cc_support.rs:897; MockCcSupport.java:218 writeToolchainsForRealFilesystemTools, unported at :662) and on the fixture running that setup instead of the real @rules_cc toolchain; not yet assigned (root assigns)"]
-fn generated_header_rewound_lost_in_action_execution() {}
+fn generated_header_rewound_lost_in_action_execution() {
+    // skipIfNotLinux(): Blaze runs on Linux only.
+    let worker = Worker::start();
+    for_each_parameter_combination(&worker, |t| {
+        // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTestsHelper.java:2713 RewindingTestsHelper.runGeneratedHeaderRewound_lostInActionExecution_spawnFailed
+        // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTestsHelper.java:2723 RewindingTestsHelper.runGeneratedHeaderRewound_lostInActionExecution
+        // This test checks that rewinding works when the lost input is a generated header, and
+        // the loss is found during action execution (after input discovery)
+        //
+        // This test also confirms that rewinding is compatible with critical-path tracking when
+        // a non-shared action (like this test's compiling action) fails and is run a second time.
+        write_generated_header_direct_dep_package(&t.test_case);
+
+        t.helper
+            .add_spawn_shim("Compiling genheader/consumes.cc", |spawn, context| {
+                let header = get_generated_header_rewound_lost_input(spawn);
+                create_lost_inputs_exec_exception(context, &[header])
+            });
+
+        let rewound_keys = t.helper.collect_ordered_rewound_keys(&t.test_case);
+        let result = t.test_case.build_target(&["//genheader:consumes_header"]);
+        assert!(
+            result.is_success(),
+            "build failed: {:?}",
+            result.get_failure_detail()
+        );
+        t.helper.spawn_controller.verify_all_shims_consumed();
+        assert_contains_exactly(
+            &t.helper.get_executed_spawn_descriptions(),
+            &filter_executed_spawn_descriptions(&[
+                "Executing genrule //genheader:gen_header",
+                "Extracting include lines from genheader/consumes.cc",
+                "Extracting include lines from tools/cpp/malloc.cc",
+                "Compiling tools/cpp/malloc.cc",
+                "Extracting include lines from tools/cpp/linkextra.cc",
+                "Compiling tools/cpp/linkextra.cc",
+                "Extracting include lines from blaze-out/k8-fastbuild/bin/genheader/gen.h",
+                "Compiling genheader/consumes.cc",
+                "Executing genrule //genheader:gen_header",
+                "Compiling genheader/consumes.cc",
+                "Linking genheader/consumes_header",
+            ]),
+        );
+
+        t.helper.recorder.assert_events(
+            /* run_once= */ &["Linking genheader/consumes_header"],
+            /* completed_rewound= */ &["Executing genrule //genheader:gen_header"],
+            /* failed_rewound= */ &["Compiling genheader/consumes.cc"],
+            /* action_rewinding_post_lost_input_counts= */ &[1],
+        );
+
+        let rewound_keys = rewound_keys.lock();
+        assert_only_actions_rewound(&rewound_keys);
+        assert_contains_exactly(
+            &rewound_artifact_owner_labels(&rewound_keys),
+            &["//genheader:gen_header"],
+        );
+    });
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:305 RewindingTest.generatedTransitiveHeaderRewound_lostInInputDiscovery
 #[test]
@@ -2828,8 +2879,74 @@ fn generated_transitive_header_rewound_lost_in_input_discovery() {}
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:311 RewindingTest.generatedTransitiveHeaderRewound_lostInActionExecution
 #[test]
-#[ignore = "its expected spawns come from Java's mock C++ tools (Compiling tools/cpp/malloc.cc, tools/cpp/linkextra.cc); the fixture builds with the real @bazel_tools C++ toolchain; waits on the real-file-system crosstool of the mock C++ setup (BazelMockCcSupport.java:78 link_extra_lib/malloc, unported at blaze_sky_top testing/mock_cc_support.rs:897; MockCcSupport.java:218 writeToolchainsForRealFilesystemTools, unported at :662) and on the fixture running that setup instead of the real @rules_cc toolchain; not yet assigned (root assigns)"]
-fn generated_transitive_header_rewound_lost_in_action_execution() {}
+fn generated_transitive_header_rewound_lost_in_action_execution() {
+    // skipIfNotLinux(): Blaze runs on Linux only.
+    let worker = Worker::start();
+    for_each_parameter_combination(&worker, |t| {
+        // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTestsHelper.java:2859 RewindingTestsHelper.runGeneratedTransitiveHeaderRewound_lostInActionExecution_spawnFailed
+        // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTestsHelper.java:2870 RewindingTestsHelper.runGeneratedTransitiveHeaderRewound_lostInActionExecution
+        // Like runGeneratedHeaderRewound_lostInActionExecution, this test checks that rewinding
+        // works when the lost input is a generated header, except in this test, the header is
+        // indirectly depended on.
+        //
+        // Note that only the target-graph dependency is indirect (i.e. the dependency between
+        // ":consumes_header" and ":gen.h"). The Skyframe node corresponding to the compiling
+        // action of ":consumes_header" directly depends on the "gen.h" artifact, though that
+        // dependency is discovered during execution.
+        write_generated_header_indirect_dep_package(&t.test_case);
+
+        t.helper
+            .add_spawn_shim("Compiling genheader/consumes.cc", |spawn, context| {
+                let header = get_generated_header_rewound_lost_input(spawn);
+                create_lost_inputs_exec_exception(context, &[header])
+            });
+
+        let rewound_keys = t.helper.collect_ordered_rewound_keys(&t.test_case);
+        let result = t.test_case.build_target(&["//genheader:consumes_header"]);
+        assert!(
+            result.is_success(),
+            "build failed: {:?}",
+            result.get_failure_detail()
+        );
+        t.helper.spawn_controller.verify_all_shims_consumed();
+        assert_contains_exactly(
+            &t.helper.get_executed_spawn_descriptions(),
+            &filter_executed_spawn_descriptions(&[
+                "Executing genrule //genheader:gen_header",
+                "Extracting include lines from genheader/intermediate.cc",
+                "Extracting include lines from tools/cpp/malloc.cc",
+                "Compiling tools/cpp/malloc.cc",
+                "Extracting include lines from tools/cpp/linkextra.cc",
+                "Compiling tools/cpp/linkextra.cc",
+                "Extracting include lines from genheader/consumes.cc",
+                "Compiling genheader/intermediate.cc",
+                "Extracting include lines from blaze-out/k8-fastbuild/bin/genheader/gen.h",
+                "Compiling genheader/consumes.cc",
+                "Executing genrule //genheader:gen_header",
+                "Compiling genheader/consumes.cc",
+                "Linking genheader/consumes_header",
+            ]),
+        );
+
+        t.helper.recorder.assert_events(
+            /* run_once= */
+            &[
+                "Linking genheader/consumes_header",
+                "Compiling genheader/intermediate.cc",
+            ],
+            /* completed_rewound= */ &["Executing genrule //genheader:gen_header"],
+            /* failed_rewound= */ &["Compiling genheader/consumes.cc"],
+            /* action_rewinding_post_lost_input_counts= */ &[1],
+        );
+
+        let rewound_keys = rewound_keys.lock();
+        assert_only_actions_rewound(&rewound_keys);
+        assert_contains_exactly(
+            &rewound_artifact_owner_labels(&rewound_keys),
+            &["//genheader:gen_header"],
+        );
+    });
+}
 
 // Java: src/test/java/com/google/devtools/build/lib/skyframe/rewinding/RewindingTest.java:317 RewindingTest.doneToDirtyDepForNodeInError
 #[test]

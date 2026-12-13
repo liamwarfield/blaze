@@ -76,7 +76,8 @@ fn sync(t: &mut BuildIntegrationTestCase, labels: &[&str]) {
         .collect::<Vec<_>>()
         .join(" + ");
     // `dispatch` with the fixture's options that `query` accepts (package, loading, repository
-    // and UI options): the others are build options, which `query` rejects.
+    // and UI options, the override of `@bazel_tools` among them): the others are build options,
+    // which `query` rejects.
     let mut args: Vec<String> = vec!["query".to_owned()];
     args.extend(
         t.get_options()
@@ -86,6 +87,7 @@ fn sync(t: &mut BuildIntegrationTestCase, labels: &[&str]) {
                     "--default_visibility=",
                     "--incompatible_autoload_externally=",
                     "--repository_cache=",
+                    "--override_repository=",
                     "--color=",
                     "--curses=",
                 ]

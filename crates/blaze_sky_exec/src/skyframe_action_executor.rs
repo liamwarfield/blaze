@@ -68,6 +68,8 @@ use blaze_vfs::{DirentType, Path, PathFragment, Root, Symlinks};
 use indexmap::{IndexMap, IndexSet};
 use parking_lot::{Mutex, RwLock};
 
+use crate::action_concurrency_meter::ActionConcurrencyMeter;
+
 use crate::action_execution_value::ActionExecutionValue;
 use crate::artifact_function::execution_failure;
 use crate::events::{
@@ -265,6 +267,13 @@ struct PreparedForExecution {
     output_checker: Option<Arc<dyn OutputChecker>>,
     /// See [`ActionCacheSetup::finalize_actions`].
     finalize_actions: bool,
+    /// Meter used to limit the number of concurrent actions.
+    ///
+    /// With internal changes in JDK19, ForkJoinPool can spawn more threads than requested
+    /// parallelism which means we couldn't rely on it if we want the number of concurrent actions
+    /// to be exactly equal to `--jobs`.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:272 SkyframeActionExecutor.actionConcurrencyMeter
+    action_concurrency_meter: ActionConcurrencyMeter,
 }
 
 impl PreparedForExecution {
@@ -651,9 +660,7 @@ impl Postable for CachedActionEvent {}
 // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:144 SkyframeActionExecutor
 //
 // PORT: skipped, remote analysis caching (retrieval of remote ActionExecutionValues): any --experimental_remote_analysis_cache_mode but off is an option error before execution (blaze_sky_top project.rs evaluate_project_file; docs/not-ported.md, 2026-12-04), so the flag never reaches here: SkyframeActionExecutor.shouldSkipRetrieval SkyframeActionExecutor.ExistingActionLookupValuePeeker.getExistingActionLookupValue
-// PORT: skipped, the evaluator of the build driver keys runs at most --jobs functions at once (blaze_buildtool evaluate_build_driver_keys, parallelism config.jobs), which bounds the actions in execution as the meter does without --experimental_async_execution (an option error in the dispatcher, docs/not-ported.md 2026-12-12, so the flag never reaches here): SkyframeActionExecutor.acquireActionExecutionSemaphore SkyframeActionExecutor.releaseActionExecutionSemaphore
-// PORT: skipped, it only drops references for the garbage collector and stops the meter above: SkyframeActionExecutor.executionOver
-// PORT: skipped, the evaluator runs at most --jobs action executions at once (Java's meter allows more only with --experimental_async_execution, an option error in the dispatcher (docs/not-ported.md 2026-12-12), so the flag never reaches here): ActionConcurrencyMeter.<init>, ActionConcurrencyMeter.stop, ActionConcurrencyMeter.acquireUninterruptibly, ActionConcurrencyMeter.release, ActionConcurrencyMeter.handleNotification
+// PORT: skipped, it only drops references for the garbage collector and stops the meter (ActionConcurrencyMeter.stop, which without garbage-collection listeners only makes a later acquire fail; one executor per command, and nothing acquires after its build): SkyframeActionExecutor.executionOver
 // PORT: skipped, the only ImportantOutputHandler of Bazel (RemoteImportantOutputHandler) does nothing for a large stdout/stderr (LostImportantOutputHandlerModule is a test module): SkyframeActionExecutor.informImportantOutputHandlerIfNecessary
 // PORT: skipped, no reader at the pin outside the executor: SkyframeActionExecutor.getOutputService SkyframeActionExecutor.getActionInputPrefetcher
 // PORT: skipped, the target completion reads --experimental_publish_target_summary from the BEP options itself (blaze_runtime commands/bep.rs): SkyframeActionExecutor.publishTargetSummaries
@@ -685,6 +692,9 @@ pub struct SkyframeActionExecutor {
     show_subcommands: ShowSubcommands,
     /// See [`SkyframeActionExecutor::with_lost_inputs_policy`].
     lost_inputs_policy: Option<LostInputsPolicy>,
+    /// `buildRequestOptions.jobs` (`--jobs`), read by `prepareForExecution`; see
+    /// [`SkyframeActionExecutor::with_jobs`].
+    jobs: Option<i32>,
     /// Java: `rewoundActions`: the actions rewound during the current build after they
     /// completed (`prepareDepForRewinding`).
     rewound_actions: Mutex<HashSet<OwnerlessArtifactWrapper>>,
@@ -764,7 +774,12 @@ impl SkyframeActionExecutor {
     // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:331 SkyframeActionExecutor.prepareForExecution
     pub fn new(mut config: SkyframeActionExecutorConfig) -> SkyframeActionExecutor {
         let contexts = std::mem::take(&mut config.contexts);
-        let executor = Self::new_unprepared(config);
+        // `--jobs` at its default, "auto" (BuildRequestOptions.jobs, JobsConverter: HOST_CPUS).
+        // Java: com/google/devtools/build/lib/buildtool/BuildRequestOptions.java:51 BuildRequestOptions.jobs
+        let jobs = blaze_optdefs::command::build_request_options::JobsConverter::inner()
+            .convert_int("auto")
+            .expect("--jobs=auto converts");
+        let executor = Self::new_unprepared(config).with_jobs(jobs);
         executor.prepare_for_execution(contexts, ActionCacheSetup::disabled());
         executor
     }
@@ -792,6 +807,7 @@ impl SkyframeActionExecutor {
             output_filter: None,
             show_subcommands: ShowSubcommands::FALSE,
             lost_inputs_policy: None,
+            jobs: None,
             rewound_actions: Mutex::new(HashSet::new()),
             actions_with_lost_outputs: Mutex::new(HashSet::new()),
             action_rewind_strategy:
@@ -888,6 +904,7 @@ impl SkyframeActionExecutor {
             containing_package_root_lookup: None,
             output_checker: None,
             finalize_actions: false,
+            action_concurrency_meter: self.new_action_concurrency_meter(),
         };
         prepared.set_action_cache(setup);
         if self.prepared.set(prepared).is_err() {
@@ -914,6 +931,45 @@ impl SkyframeActionExecutor {
     ) -> SkyframeActionExecutor {
         self.output_filter = Some(output_filter);
         self
+    }
+
+    /// Sets `--jobs` (`buildRequestOptions.jobs`), which `prepareForExecution` reads for the
+    /// action concurrency meter; before [`SkyframeActionExecutor::prepare_for_execution`].
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:372 SkyframeActionExecutor.prepareForExecution
+    pub fn with_jobs(mut self, jobs: i32) -> SkyframeActionExecutor {
+        self.jobs = Some(jobs);
+        self
+    }
+
+    /// The meter `prepareForExecution` makes: `jobs` permits without async execution.
+    ///
+    /// PORT: `--experimental_async_execution` (`maxActiveAction =
+    /// min(MAX_JOBS, asyncExecutionMaxConcurrentActions)`) is an option error in the dispatcher
+    /// (docs/not-ported.md 2026-12-12), so `useAsyncExecution` is false here.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:372 SkyframeActionExecutor.prepareForExecution
+    fn new_action_concurrency_meter(&self) -> ActionConcurrencyMeter {
+        let min_active_action = self
+            .jobs
+            .expect("a bug in the caller: the executor is prepared without --jobs (with_jobs)");
+        let max_active_action = min_active_action;
+        ActionConcurrencyMeter::new(
+            min_active_action,
+            std::cmp::max(min_active_action, max_active_action),
+        )
+    }
+
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:692 SkyframeActionExecutor.acquireActionExecutionSemaphore
+    pub(crate) fn acquire_action_execution_semaphore(&self) {
+        // Acquire uninterruptibly because ActionExecutionFunction is not expected to check for
+        // interrupts. See test SequencedSkyframeExecutorTest#testThreeSharedActionsRacing.
+        self.prepared()
+            .action_concurrency_meter
+            .acquire_uninterruptibly();
+    }
+
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:698 SkyframeActionExecutor.releaseActionExecutionSemaphore
+    pub(crate) fn release_action_execution_semaphore(&self) {
+        self.prepared().action_concurrency_meter.release();
     }
 
     /// Sets `rewindingEnabled` / `invocationRetriesEnabled` and the `LostInputsEvent` handler

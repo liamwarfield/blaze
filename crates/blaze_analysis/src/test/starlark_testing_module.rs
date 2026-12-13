@@ -43,6 +43,17 @@ impl fmt::Display for StarlarkTestingModule {
 // Java: com/google/devtools/build/lib/starlarkbuildapi/test/TestingModuleApi.java:36 TestingModuleApi
 #[starlark_value(type = "testing")]
 impl<'v> StarlarkValue<'v> for StarlarkTestingModule {
+    // Java: com/google/devtools/build/lib/rules/test/StarlarkTestingModule.java:41 StarlarkTestingModule (Object.toString: no override).
+    // Oracle: ~/.cache/blaze/work/debugger-fix/probe-pa/p1a.txt (x_testing_module).
+    fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
+        demand.provide_value(blaze_starlark::java_object::JavaToString(
+            blaze_util::java_class::object_to_string(
+                "com.google.devtools.build.lib.rules.test.StarlarkTestingModule",
+                blaze_util::java_class::identity_hash_code(self),
+            ),
+        ));
+    }
+
     fn get_methods() -> Option<&'static Methods> {
         static RES: MethodsStatic = MethodsStatic::new("testing", testing_methods);
         Some(RES.methods())

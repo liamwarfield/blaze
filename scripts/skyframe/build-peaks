@@ -8,14 +8,19 @@ The output user root must not exist (a clean build); it is left in place for the
 remove. The command runs with --nohome_rc --nosystem_rc --max_idle_secs=60, the shared
 repository cache, --jobs=<jobs>, then `shutdown`. Every 0.1 s it samples the process tree of
 the command: the blaze process with the most threads (the in-process command, or a daemon
-server), and the number of running actions, counted as the direct children of that process
+server; for bazel, the server is the JVM under <output_user_root>/install/, found among all
+processes since the client daemonizes it), and the number of running actions, counted as the direct children of that process
 (process-wrapper, linux-sandbox or the spawned tool itself).
 
 Prints one JSON line: wall_s, exit, peak_actions, peak_threads, peak_rss_kib (VmHWM of the
 blaze process, read at its last sample), samples, children_at_peak (process names; zombies are
 not counted).
+With BUILD_PEAKS_DUMP_ABOVE=<n> and BUILD_PEAKS_DUMP_FILE=<path> in the environment, the first
+time more than <n> actions run, `eu-stack -p` of the blaze process is written to <path>.
 Run it under `systemd-run --user --collect -P -p MemoryMax=12G -p MemorySwapMax=0
--p PrivateNetwork=yes` (AGENTS.md; no fetch from outside the machine).
+-p PrivateNetwork=yes -p InaccessiblePaths=-/run/systemd/resolve
+-p InaccessiblePaths=-/run/avahi-daemon -p InaccessiblePaths=-/run/nscd` (AGENTS.md; no fetch
+from outside the machine, no DNS query through the resolver's sockets; as scripts/cargo-capped).
 """
 import json
 import os
@@ -79,18 +84,24 @@ def main():
     cmd = startup + ["build", "--repository_cache=" + REPO_CACHE, "--color=no", "--curses=no",
                      "--jobs=" + jobs] + targets
     exe = os.path.realpath(binary)
+    install = os.path.realpath(root) + "/install/"
+    candidates = lambda client, kids, names: sorted(set(descendants(client, kids) + list(names)))
     start = time.monotonic()
     proc = subprocess.Popen(cmd, cwd=ws, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     peak_actions = peak_threads = peak_rss = samples = 0
     peak_names = []
+    dump_above = int(os.environ.get("BUILD_PEAKS_DUMP_ABOVE", "0"))
+    dump_file = os.environ.get("BUILD_PEAKS_DUMP_FILE")
+    dumped = False
     while proc.poll() is None:
         kids, names = children()
         best = None
-        for p in descendants(proc.pid, kids) + [proc.pid]:
+        for p in candidates(proc.pid, kids, names):
             try:
-                if os.path.realpath("/proc/%d/exe" % p) != exe:
-                    continue
+                pexe = os.path.realpath("/proc/%d/exe" % p)
             except OSError:
+                continue
+            if pexe != exe and not (pexe.startswith(install) and pexe.endswith("/bin/java")):
                 continue
             st = status(p)
             if st is None:
@@ -103,6 +114,12 @@ def main():
             peak_threads = max(peak_threads, threads)
             peak_rss = max(peak_rss, int(st.get("VmHWM", "0 kB").split()[0]))
             running = kids.get(pid, [])
+            if dump_file and dump_above and not dumped and len(running) > dump_above:
+                dumped = True
+                with open(dump_file, "w") as f:
+                    f.write("running actions: %d %s\n" % (len(running), running))
+                    f.flush()
+                    subprocess.run(["eu-stack", "-p", str(pid)], stdout=f, stderr=f)
             if len(running) > peak_actions:
                 peak_actions = len(running)
                 peak_names = sorted(names.get(k, "?") for k in running)

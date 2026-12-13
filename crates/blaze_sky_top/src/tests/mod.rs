@@ -1,7 +1,9 @@
 //! Ports of Java analysis JUnit tests that run on the analysis test harness
 //! (`crate::testing`, Java `BuildViewTestCase` / `AnalysisTestCase`).
 
+mod abstract_configured_target_get_test;
 mod alias_test;
+mod allowed_values_java_to_string_oracle_test;
 mod analysis_caching_test;
 mod apple_fragment_test;
 mod aspect_auto_exec_groups_test;

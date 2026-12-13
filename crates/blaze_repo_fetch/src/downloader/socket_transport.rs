@@ -682,7 +682,8 @@ fn check_request_header(name: &str, value: &str) -> Result<(), IoException> {
 ///
 /// `proxy_authorization` is the JDK's own answer to the proxy (after a 407, or cached):
 /// `MessageHeader.set` puts it in place of the value of the caller's last `Proxy-Authorization`
-/// (recorded: `tests/data/proxy/http-enc-raw-407`).
+/// (recorded: `tests/data/proxy/http-enc-raw-407`); when the caller set none, `set` appends a
+/// `Proxy-authorization` where [`JdkProxyAuthorization`] says.
 // Java: sun/net/www/protocol/http/HttpURLConnection.java HttpURLConnection.writeRequests (JDK 25.0.2)
 fn request_head(
     url: &JavaUri,
@@ -690,7 +691,7 @@ fn request_head(
     default_port: u16,
     headers: &[(String, String)],
     through_proxy_without_tunnel: bool,
-    proxy_authorization: Option<&str>,
+    proxy_authorization: Option<(&str, JdkProxyAuthorization)>,
 ) -> Result<String, IoException> {
     let has = |name: &str| headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(name));
     if has("host") {
@@ -703,20 +704,25 @@ fn request_head(
         "GET {} HTTP/1.1\r\n",
         request_target(url, through_proxy_without_tunnel)
     );
-    let replaced = proxy_authorization.map(|value| {
-        match headers
-            .iter()
-            .rposition(|(k, _)| k.eq_ignore_ascii_case("Proxy-Authorization"))
+    // `requests.set("Proxy-authorization", value)`: the caller's headers are in `requests`
+    // (`setRequestProperty`), so the last of them with that name gets the value; without one the
+    // key is added at the end of what `requests` holds at that moment.
+    // Java: sun/net/www/MessageHeader.java:457 MessageHeader.set (JDK 25.0.1)
+    let caller_index = headers
+        .iter()
+        .rposition(|(k, _)| k.eq_ignore_ascii_case("Proxy-Authorization"));
+    let (replaced, appended) = match (proxy_authorization, caller_index) {
+        (Some((value, _)), Some(i)) => (Some((i, value)), None),
+        (Some((value, position)), None) => (None, Some((value, position))),
+        (None, _) => (None, None),
+    };
+    let append = |request: &mut String, at: JdkProxyAuthorization| {
+        if let Some((value, position)) = appended
+            && position == at
         {
-            Some(i) => (i, value),
-            // PORT: not recorded: where the JDK puts its header when the caller set none (only
-            // possible when another proxy's credentials answered this proxy).
-            None => blaze_util::unported!(
-                "MessageHeader.set",
-                "Proxy-authorization without a caller's Proxy-Authorization"
-            ),
+            request.push_str(&format!("{PROXY_AUTHORIZATION}: {value}\r\n"));
         }
-    });
+    };
     for (i, (name, value)) in headers.iter().enumerate() {
         check_request_header(name, value)?;
         let value = match replaced {
@@ -725,6 +731,7 @@ fn request_head(
         };
         request.push_str(&format!("{name}: {value}\r\n"));
     }
+    append(&mut request, JdkProxyAuthorization::AfterCallerHeaders);
     request.push_str(&format!(
         "Host: {}\r\n",
         host_header(host, url.get_port(), default_port)
@@ -740,8 +747,28 @@ fn request_head(
     } else if !has("connection") {
         request.push_str("Connection: keep-alive\r\n");
     }
+    append(&mut request, JdkProxyAuthorization::Last);
     request.push_str("\r\n");
     Ok(request)
+}
+
+/// Where the JDK's own `Proxy-authorization` stands in a request through the proxy when the
+/// caller set no `Proxy-Authorization` (`MessageHeader.set` appends a key it does not find, and
+/// later `set`s change only its value). Recorded with the oracle, an https download through
+/// `HTTPS_PROXY=http://user:pass@...` falling back to an http mirror through
+/// `HTTP_PROXY=http://...` on the same proxy (`tests/data/proxy/mirror-*`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum JdkProxyAuthorization {
+    /// Set by `setPreemptiveProxyAuthentication` (an answer cached for the proxy) at the start
+    /// of the connection object's first `writeRequests`, before the request line, `Host`,
+    /// `Accept` and `Proxy-Connection` are added: right after the caller's headers.
+    // Java: sun/net/www/protocol/http/HttpURLConnection.java:597 HttpURLConnection.writeRequests (JDK 25.0.1)
+    AfterCallerHeaders,
+    /// Set after a 407 (`AuthenticationInfo.setHeaders` through `setAuthenticationProperty`)
+    /// into the request head the first `writeRequests` completed: last.
+    // Java: sun/net/www/protocol/http/HttpURLConnection.java:2212 HttpURLConnection.getHttpProxyAuthentication (JDK 25.0.1)
+    // Java: sun/net/www/protocol/http/HttpURLConnection.java:3006 HttpURLConnection.setAuthenticationProperty (JDK 25.0.1)
+    Last,
 }
 
 /// How the body of a response is framed.
@@ -855,6 +882,8 @@ fn open_connection(
     // answer is computed for.
     let request_uri = request_target(url, true);
     let mut proxy_authentication: Option<AuthenticationInfo> = None;
+    // Where the JDK's own header went in this connection object's request head, once it has one.
+    let mut jdk_header_position: Option<JdkProxyAuthorization> = None;
     let mut requests = 0;
     loop {
         requests += 1;
@@ -864,13 +893,22 @@ fn open_connection(
                 state.preemptive_proxy_authentication(proxy_host, proxy.port, &request_uri, "GET")
             }
         };
+        if authorization.is_some() && jdk_header_position.is_none() {
+            jdk_header_position = Some(if requests == 1 {
+                JdkProxyAuthorization::AfterCallerHeaders
+            } else {
+                JdkProxyAuthorization::Last
+            });
+        }
         let request = request_head(
             url,
             host,
             default_port,
             headers,
             true,
-            authorization.as_ref().map(AuthenticationInfo::header_value),
+            authorization
+                .as_ref()
+                .map(|a| (a.header_value(), jdk_header_position.unwrap())),
         )?;
         let tcp = connect_tcp(proxy_host, proxy_port, connect_timeout_ms, read_timeout_ms)?;
         let (reader, head) = send_request(host, false, tcp, &request, None)?;

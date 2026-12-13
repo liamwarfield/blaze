@@ -115,13 +115,23 @@ impl<'v> StarlarkValue<'v> for JavaStarlarkCommon {
         // the Java class is analysis-time: a stub that fails loudly when called (a struct field:
         // when read). Other names are not members (`getattr` yields its default, `hasattr` is
         // False).
-        // The struct fields are default methods of JavaCommonApi that throw
-        // UnsupportedOperationException (they exist solely for documentation).
-        // Java: com/google/devtools/build/lib/starlarkbuildapi/java/JavaCommonApi.java:603 JavaCommonApi.getJavaToolchainProvider
-        // Java: com/google/devtools/build/lib/starlarkbuildapi/java/JavaCommonApi.java:614 JavaCommonApi.getJavaRuntimeProvider
-        // Java: com/google/devtools/build/lib/starlarkbuildapi/java/JavaCommonApi.java:623 JavaCommonApi.getBootClassPathInfo
         if JAVA_COMMON_STRUCT_FIELDS.contains(&attribute) {
-            panic!("UnsupportedOperationException: java_common.{attribute}");
+            // JavaStarlarkCommon does not override these three struct fields; their defaults
+            // throw, and Starlark lets the unchecked exception through, so the server crashes.
+            // Only @_builtins code holds this object (JavaRules.java:64
+            // addStarlarkBuiltinsInternal; user code gets the java_common.bzl struct), so a
+            // builtins tree given with --experimental_builtins_bzl_path reaches it. Oracle,
+            // ~/.cache/blaze/work/debugger-fix/probe-pa/p6.txt: "FATAL: bazel crashed due to an
+            // internal error. Printing stack trace:", caused by java.lang.UnsupportedOperationException,
+            // exit code 37 (blaze_runtime bugreport.rs maps this panic to the same). The exception has
+            // no message (JavaCommonApi's `throw new UnsupportedOperationException()`), so the
+            // panic text is the class alone: the trace's cause line reads
+            // "java.lang.UnsupportedOperationException" as Java's does.
+            // Java: com/google/devtools/build/lib/starlarkbuildapi/java/JavaCommonApi.java:603 JavaCommonApi.getJavaToolchainProvider
+            // Java: com/google/devtools/build/lib/starlarkbuildapi/java/JavaCommonApi.java:614 JavaCommonApi.getJavaRuntimeProvider
+            // Java: com/google/devtools/build/lib/starlarkbuildapi/java/JavaCommonApi.java:623 JavaCommonApi.getBootClassPathInfo
+            // Java: net/starlark/java/eval/MethodDescriptor.java:288 MethodDescriptor.call
+            panic!("UnsupportedOperationException");
         }
         if JAVA_COMMON_METHODS.contains(&attribute) {
             Some(heap.alloc(StubMethod::new(
@@ -240,5 +250,21 @@ fn java_common_methods(builder: &mut MethodsBuilder) {
         Ok(ThreadContext::get(eval)?
             .semantics
             .incompatible_disable_non_executable_java_binary)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Reading one of the three struct fields crashes, as Java's server does (the default
+    // getter throws UnsupportedOperationException and MethodDescriptor.call lets it through).
+    // PORT: no Java counterpart (Java has no test of the crash).
+    #[test]
+    #[should_panic(expected = "UnsupportedOperationException")]
+    fn reading_java_toolchain_info_crashes_as_in_java() {
+        Heap::temp(|heap| {
+            let _ = JavaStarlarkCommon.get_attr("JavaToolchainInfo", heap);
+        });
     }
 }

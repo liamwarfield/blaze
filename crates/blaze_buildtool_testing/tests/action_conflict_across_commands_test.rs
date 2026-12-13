@@ -86,7 +86,8 @@ fn conflict_introduced_by_an_edit_is_found_after_a_query() {
     assert!(build(&mut t), "first build");
     psub(&t, "x");
     // The fixture's options are build options that `query` does not take; the query gets the
-    // shared repository cache and the terminal options only (as `cyc.sh` 9).
+    // shared repository cache, the terminal options (as `cyc.sh` 9) and the override of
+    // `@bazel_tools` (BuildIntegrationTestCase.java:679, in every command's options in Java).
     let repository_cache = format!(
         "--repository_cache={}/.cache/blaze/repo-cache",
         std::env::var("HOME").expect("HOME")
@@ -95,6 +96,7 @@ fn conflict_introduced_by_an_edit_is_found_after_a_query() {
         .dispatch(&[
             "query",
             &repository_cache,
+            "--override_repository=bazel_tools=embedded_tools",
             "--color=no",
             "--curses=no",
             "//p/sub:b",

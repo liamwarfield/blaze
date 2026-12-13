@@ -462,12 +462,12 @@ fn debug_suffix(action_key_context: &ActionKeyContext, a: &ActionRef, b: &Action
         let a_primary_output = a.get_primary_output();
         let b_primary_output = b.get_primary_output();
         if !a_primary_output.equals_without_owner(&b_primary_output) {
-            // PORT: Java prints `System.identityHashCode` of the two artifacts: an arbitrary
-            // number per object that differs from run to run. A hash of the artifact stands in.
+            // System.identityHashCode of the two artifact objects (PORT: java-identity-hash, the
+            // address-derived stand-in of Artifact::identity_hash_code).
             sb.push_str(&format!(
                 "Primary outputs are different: {}, {}\n",
-                identity_hash_code(&a_primary_output),
-                identity_hash_code(&b_primary_output)
+                a_primary_output.identity_hash_code(),
+                b_primary_output.identity_hash_code()
             ));
         }
         let a_artifact_owner = a_primary_output.get_artifact_owner();
@@ -488,14 +488,6 @@ fn debug_suffix(action_key_context: &ActionKeyContext, a: &ActionRef, b: &Action
     }
 
     sb
-}
-
-/// Stand-in for `System.identityHashCode(artifact)` (see its use).
-fn identity_hash_code(artifact: &Artifact) -> i32 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    artifact.hash(&mut hasher);
-    (hasher.finish() as u32 >> 1) as i32
 }
 
 // Java: com/google/devtools/build/lib/actions/ActionConflictException.java:321 ActionConflictException.aspectDescriptor

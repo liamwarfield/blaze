@@ -370,9 +370,14 @@ where
     }
 
     // Java: com/google/devtools/build/lib/analysis/DefaultInfo.java:44 DefaultInfo.getProvider
+    // Java: com/google/devtools/build/lib/packages/NativeInfo.java:140 NativeInfo.toString
+    // (`Starlark.repr(this)`). Oracle: ~/.cache/blaze/work/debugger-fix/probe-pa/p1a.txt (x_default_info).
     fn provide(&'v self, demand: &mut Demand<'_, 'v>) {
         demand.provide_value(InfoProviderKey(DEFAULT_INFO.key()));
         demand.provide_value(DeeplyImmutable);
+        let mut repr = String::new();
+        self.collect_repr(&mut repr);
+        demand.provide_value(blaze_starlark::java_object::JavaToString(repr));
     }
 }
 

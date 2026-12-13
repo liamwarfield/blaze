@@ -1,10 +1,25 @@
 //! Port of `src/test/java/com/google/devtools/build/lib/starlark/StarlarkAspectAttrAspectsFunctionTest.java`
 //! (an `AnalysisTestCase`): Starlark aspects' `attr_aspects` as a function.
 
+use std::any::Any;
+use std::sync::Arc;
+
 use blaze_analysis::aspect_key_creator::AspectKey;
 use blaze_analysis::aspect_value::AspectValue;
+use blaze_build_config::build_options::BuildOptions;
+use blaze_build_config::fragment::{
+    Fragment, FragmentClass, FragmentClassInfo, InvalidConfigurationException,
+};
+use blaze_build_config::fragment_options_class::FragmentOptionsClassInfo;
+use blaze_cmdline::Label;
+use blaze_optdefs::fragment::FragmentOptions;
+use blaze_options::options;
 use blaze_packages::aspect::AspectClass;
+use blaze_packages::attribute::attribute::attr;
+use blaze_packages::attribute::computed_default::LateBoundDefault;
 use blaze_packages::rule_class::ProviderKey;
+use blaze_packages::types::{AttrValue, Type};
+use blaze_sky_analysis::late_bound_defaults::register_resolver_for_testing;
 use blaze_starlark::structs::StarlarkInfo;
 use indexmap::IndexMap;
 use starlark::values::list::ListRef;
@@ -15,7 +30,7 @@ use crate::testing::dummy_test_fragment::{
     DUMMY_TEST_FRAGMENT, DummyTestOptions, dummy_test_options,
 };
 use crate::testing::test_rule_class_provider::{
-    ConfiguredRuleClassProviderBuilder, TestRuleClassProvider,
+    ConfiguredRuleClassProviderBuilder, MockRule, TestRuleClassProvider,
 };
 use crate::testing::{AnalysisTestCase, BuildViewTestCase, assert_contains_exactly};
 
@@ -556,6 +571,82 @@ simple_rule(name = 'my_prefix02')
     );
 }
 
+/// `StarlarkAspectAttrAspectsFunctionTest.TestOptions.class`.
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkAspectAttrAspectsFunctionTest.java:401 StarlarkAspectAttrAspectsFunctionTest.TestOptions
+static TEST_OPTIONS: FragmentOptionsClassInfo = FragmentOptionsClassInfo::of::<TestOptions>(
+    "com.google.devtools.build.lib.starlark.StarlarkAspectAttrAspectsFunctionTest$TestOptions",
+);
+
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkAspectAttrAspectsFunctionTest.java:401 StarlarkAspectAttrAspectsFunctionTest.TestOptions
+options! {
+    /// A custom `FragmentOptions` for the latebound attribute test.
+    pub struct TestOptions {}
+}
+
+impl FragmentOptions for TestOptions {}
+
+/// `StarlarkAspectAttrAspectsFunctionTest.TestFragment.class`.
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkAspectAttrAspectsFunctionTest.java:404 StarlarkAspectAttrAspectsFunctionTest.TestFragment
+static TEST_FRAGMENT: FragmentClassInfo = FragmentClassInfo {
+    java_name: "com.google.devtools.build.lib.starlark.StarlarkAspectAttrAspectsFunctionTest$TestFragment",
+    starlark_name: None,
+    // @RequiresOptions(options = {TestOptions.class})
+    required_options: || vec![&TEST_OPTIONS],
+    requires_starlark_options: false,
+    constructor: create_test_fragment,
+};
+
+fn create_test_fragment(
+    options: &BuildOptions,
+) -> Result<Arc<dyn Fragment>, InvalidConfigurationException> {
+    let fragment: Arc<dyn Fragment> = Arc::new(TestFragment::new(options));
+    Ok(fragment)
+}
+
+/// The `Fragment` that contains the options.
+// Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkAspectAttrAspectsFunctionTest.java:405 StarlarkAspectAttrAspectsFunctionTest.TestFragment
+#[derive(Debug)]
+struct TestFragment {
+    build_options: BuildOptions,
+}
+
+impl TestFragment {
+    // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkAspectAttrAspectsFunctionTest.java:408 StarlarkAspectAttrAspectsFunctionTest.TestFragment.<init>
+    fn new(build_options: &BuildOptions) -> TestFragment {
+        TestFragment {
+            build_options: build_options.clone(),
+        }
+    }
+
+    /// Getter required to satisfy AutoCodec.
+    // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkAspectAttrAspectsFunctionTest.java:413 StarlarkAspectAttrAspectsFunctionTest.TestFragment.getBuildOptions
+    #[allow(dead_code)]
+    fn get_build_options(&self) -> &BuildOptions {
+        &self.build_options
+    }
+
+    // Java: src/test/java/com/google/devtools/build/lib/starlark/StarlarkAspectAttrAspectsFunctionTest.java:417 StarlarkAspectAttrAspectsFunctionTest.TestFragment.getDep
+    fn get_dep(&self) -> Label {
+        Label::parse_canonical_unchecked("//pkg1:latebound_dep")
+    }
+}
+
+impl Fragment for TestFragment {
+    fn fragment_class(&self) -> FragmentClass {
+        &TEST_FRAGMENT
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// The resolver name of the test's `LabelLateBoundDefault`: the port names late-bound
+/// resolvers, and the test registers its lambda under this name (named after the Java test, so
+/// no other test in the binary takes it).
+const LATE_BOUND_DEP_RESOLVER: &str =
+    "StarlarkAspectAttrAspectsFunctionTest.lateBoundAttributes_availableToAttrAspectsFunc";
+
 // Java: StarlarkAspectAttrAspectsFunctionTest.lateBoundAttributes_availableToAttrAspectsFunc
 //
 // Java defines a native `rule_with_latebound_attr` (`MockRule`) with a `LabelLateBoundDefault`
@@ -563,10 +654,39 @@ simple_rule(name = 'my_prefix02')
 // `TestRuleClassProvider.addStandardRules` through `useRuleClassProvider`. The scratch files and
 // assertions are those of the Java test.
 #[test]
-#[ignore = "blocked: needs MockRule (native rule_with_latebound_attr) with a late-bound default resolved through a test-only Fragment (TestFragment); the late-bound resolver by name has no entry for it (blaze_sky_analysis late_bound_defaults.rs:102); owner the analysis thread"]
 fn late_bound_attributes_available_to_attr_aspects_func() {
+    // (rule, attributes, testConfig) -> testConfig.getDep()
+    register_resolver_for_testing(
+        LATE_BOUND_DEP_RESOLVER,
+        Arc::new(|_rule, _attributes, input| {
+            Some(AttrValue::Label(input.fragment::<TestFragment>().get_dep()))
+        }),
+    );
+    let late_bound_dep_rule = MockRule::new(|| {
+        MockRule::define_custom(
+            "rule_with_latebound_attr",
+            Arc::new(|builder, _env| {
+                builder
+                    .add(
+                        attr(":latebound_attr", Type::Label).value_late_bound(Arc::new(
+                            // LabelLateBoundDefault.fromTargetConfiguration(TestFragment.class, null,
+                            // (rule, attributes, testConfig) -> testConfig.getDep())
+                            LateBoundDefault::label_from_target_configuration("TestFragment", None)
+                                .with_resolver_name(LATE_BOUND_DEP_RESOLVER),
+                        )),
+                    )
+                    .requires_configuration_fragments(&["TestFragment"]);
+            }),
+        )
+    });
+
+    let mut builder = ConfiguredRuleClassProviderBuilder::new();
+    TestRuleClassProvider::add_standard_rules(&mut builder);
+    builder.add_rule_definition(late_bound_dep_rule);
+    builder.add_configuration_fragment(&TEST_FRAGMENT);
     let mut t = new_test();
-    // Java: useRuleClassProvider(builder.build()) with rule_with_latebound_attr and TestFragment.
+    t.use_rule_class_provider(builder.build());
+
     t.scratch.file("test/BUILD", &[]);
     t.scratch.file(
         "test/defs.bzl",

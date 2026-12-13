@@ -1762,7 +1762,7 @@ mod tests {
     // Ported from src/test/java/com/google/devtools/build/lib/packages/semantics/ConsistencyTest.java.
 
     #[test]
-    #[ignore = "needs StarlarkSemantics and randomized option/semantics builders (Starlark layer)"]
+    #[ignore = "toStarlarkSemantics is blaze_build_config/src/top_level.rs (BuildLanguageOptions to blaze_starlark::StarlarkSemantics), above this crate; the test and its random option/semantics builders (ConsistencyTest.java:124 and :170) belong with it (config thread's crate)"]
     fn options_to_semantics() {}
 
     #[test]
@@ -1786,7 +1786,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs StarlarkSemantics (Starlark layer)"]
+    #[ignore = "blaze_starlark::StarlarkSemantics is a typed struct of the declared keys: it has no toBuilder().setBool for an undeclared key such as the test's \"-test\" (ConsistencyTest.java:112); declared keys are set by set_flag"]
     fn can_get_builder_from_instance() {}
 
     #[test]

@@ -10,6 +10,11 @@ use blaze_exec::exec::action_execution_context::ActionExecutionContext;
 use blaze_util::profiler::{Profiler, ProfilerTask};
 use blaze_vfs::PathFragment;
 
+use blaze_exec::actions::{ExecException, UserExecException};
+use blaze_protos::failure_details::{self, FailureDetail, failure_detail::Category};
+use blaze_util::rate_limit::{RateLimitPeriod, TimeUnit};
+
+use super::spawn_include_scanner::SpawnIncludeScanner;
 use crate::cpp::include_scanner::IncludeScanningError;
 
 /// File types supported by the grep-includes binary.
@@ -1021,23 +1026,27 @@ impl IncludeParser {
 
     /// Extracts all inclusions from a given source file.
     ///
-    /// PORT: the remote path (`remoteIncludeScanner != null && grepIncludes != null`, the
-    /// `SpawnIncludeScanner` that runs grep-includes as a spawn) is `unported!`. It needs a
-    /// toolchain whose `CcToolchainInfo` has a `_grep_includes` file; rules_cc's `cc_toolchain`
-    /// has none, so with Bazel's own C++ rules `grepIncludes` is always null.
+    /// PORT: not applicable, 2026-12-13 (docs/not-ported.md, `SpawnIncludeScanner`): where Java
+    /// parses the file with grep-includes run as a spawn (`remoteIncludeScanner.extractInclusions`:
+    /// with a `grep_includes` tool when `shouldParseRemotely` says so, or as the fallback when
+    /// reading the file fails), Blaze fails the action. Bazel never sets the tool: rules_cc's
+    /// `cc_toolchain.bzl:78-80` reads `_grep_includes` only `if not semantics.is_bazel`, and the
+    /// builtins' `semantics.bzl:67` gives the attribute no default.
     // Java: com/google/devtools/build/lib/includescanning/IncludeParser.java:861 IncludeParser.extractInclusions
     pub fn extract_inclusions_from_file(
         &self,
         file: &Artifact,
         action_execution_context: &dyn ActionExecutionContext,
         grep_includes: Option<&Artifact>,
+        remote_include_scanner: Option<&SpawnIncludeScanner>,
         is_output_file: bool,
     ) -> Result<Vec<Inclusion>, IncludeScanningError> {
-        if grep_includes.is_some() {
-            blaze_util::unported!(
-                "SpawnIncludeScanner.shouldParseRemotely",
-                "a C++ toolchain with a grep-includes tool (rules_cc's cc_toolchain has none)"
-            );
+        // `remoteIncludeScanner != null && grepIncludes != null`.
+        let remote_include_scanner = remote_include_scanner.filter(|_| grep_includes.is_some());
+        if let Some(remote_include_scanner) = remote_include_scanner
+            && remote_include_scanner.should_parse_remotely(file)?
+        {
+            return Err(remote_include_extraction_not_applicable());
         }
         if is_output_file && !file_system_supports_input_discovery(action_execution_context) {
             // Ensure that the file's metadata is available, which possibly requires a Skyframe
@@ -1050,9 +1059,33 @@ impl IncludeParser {
             let _c =
                 Profiler::instance().profile(ProfilerTask::SCANNER, file.get_exec_path_string());
             let path = get_input_path(action_execution_context, file);
-            let mut content = Vec::new();
-            path.get_input_stream()?.read_to_end(&mut content)?;
-            self.extract_inclusions(&content)
+            let read = || -> std::io::Result<Vec<u8>> {
+                let mut content = Vec::new();
+                path.get_input_stream()?.read_to_end(&mut content)?;
+                Ok(content)
+            };
+            match read() {
+                Ok(content) => self.extract_inclusions(&content),
+                Err(e) if remote_include_scanner.is_some() => {
+                    if let Some(skipped) =
+                        FALLBACK_ON_REMOTE_PARSING_RATE_LIMIT.check(std::time::Instant::now())
+                    {
+                        blaze_util::server_logger::warning(
+                            "com.google.devtools.build.lib.includescanning.IncludeParser",
+                            "extractInclusions",
+                            &format!(
+                                "Falling back on remote parsing of {} (cause {}){}",
+                                path,
+                                blaze_util::io::io_exception_message(&e),
+                                FALLBACK_ON_REMOTE_PARSING_RATE_LIMIT.log_context(skipped)
+                            ),
+                            None,
+                        );
+                    }
+                    return Err(remote_include_extraction_not_applicable());
+                }
+                Err(e) => return Err(e.into()),
+            }
         };
         if let Some(hints) = &self.hints {
             inclusions.extend(hints.get_hinted_inclusions(file));
@@ -1120,6 +1153,31 @@ impl IncludeParser {
 // Java: com/google/devtools/build/lib/vfs/OutputService.java:104 ActionFileSystemType.supportsInputDiscovery
 fn file_system_supports_input_discovery(ctx: &dyn ActionExecutionContext) -> bool {
     ctx.get_remote_action_file_system().is_none()
+}
+
+/// `logger.atWarning().atMostEvery(1, TimeUnit.SECONDS)` of `extractInclusions`' fallback.
+// Java: com/google/devtools/build/lib/includescanning/IncludeParser.java:896 IncludeParser.extractInclusions
+static FALLBACK_ON_REMOTE_PARSING_RATE_LIMIT: RateLimitPeriod =
+    RateLimitPeriod::new(1, TimeUnit::SECONDS);
+
+/// The failure of the C++ compile action where Java extracts a file's inclusions with
+/// grep-includes run as a spawn.
+///
+/// PORT: not applicable, 2026-12-13 (docs/not-ported.md, `SpawnIncludeScanner`): Blaze's own
+/// error, naming `grep_includes`. Java has no failure here; the FailureDetail
+/// `Spawn.Code.NO_USABLE_STRATEGY_FOUND` (exit code 1, a build failure) is Blaze's choice at
+/// this ruled site (root, 2026-12-13), because the spawn Java would run has no strategy in
+/// Blaze.
+fn remote_include_extraction_not_applicable() -> IncludeScanningError {
+    IncludeScanningError::Exec(ExecException::User(UserExecException::new(FailureDetail {
+        message: "grep_includes cannot be honoured in Blaze: remote include extraction \
+                  (SpawnIncludeScanner) is not available"
+            .to_owned(),
+        category: Some(Category::Spawn(failure_details::Spawn {
+            code: failure_details::spawn::Code::NoUsableStrategyFound as i32,
+            ..Default::default()
+        })),
+    })))
 }
 
 #[cfg(test)]

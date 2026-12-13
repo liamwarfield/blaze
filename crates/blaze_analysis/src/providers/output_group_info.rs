@@ -528,6 +528,11 @@ impl<'v> StarlarkValue<'v> for OutputGroupInfo {
         // Java: `OutputGroupInfo extends StructImpl` (OutputGroupInfo.java:75), a `Structure`
         // (not a `NativeInfo`); json.rs tests `StarlarkIterable` first, as Json.java:200 does.
         demand.provide_value(blaze_starlark::structs::StructureMarker { native_info: false });
+        // Java: com/google/devtools/build/lib/packages/StructImpl.java:165 StructImpl.toString
+        // (`Starlark.repr(this)`). Oracle: ~/.cache/blaze/work/debugger-fix/probe-pa/p1a.txt (x_output_group_info).
+        let mut repr = String::new();
+        self.collect_repr(&mut repr);
+        demand.provide_value(blaze_starlark::java_object::JavaToString(repr));
     }
 }
 

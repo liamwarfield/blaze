@@ -548,9 +548,13 @@ impl ActionExecutionFunction {
             discovered_inputs: None,
         };
 
-        // PORT: the action execution semaphore (acquireActionExecutionSemaphore) only bounds
-        // concurrency; the evaluator's parallelism does.
+        // Java: com/google/devtools/build/lib/skyframe/ActionExecutionFunction.java:340 ActionExecutionFunction.computeInternal
+        self.skyframe_action_executor
+            .acquire_action_execution_semaphore();
         let action_start_time = Instant::now();
+        // The `finally` of Java's `try` (ActionExecutionFunction.java:366-368): released on every
+        // way out of the block, after `handleLostInputs` as in Java.
+        let release = ReleaseActionExecutionSemaphore(&self.skyframe_action_executor);
         let result = match self.check_cache_and_execute_if_needed(
             action,
             &mut state,
@@ -597,6 +601,7 @@ impl ActionExecutionFunction {
                     .map(ActionExecutionFunctionValue::Reset));
             }
         };
+        drop(release);
 
         if env.values_missing() {
             // This usually happens only for input-discovering actions.
@@ -1792,6 +1797,17 @@ impl<'a> ActionExecutionFunctionExceptionHandler<'a> {
         self.skyframe_action_executor
             .print_error(ex.get_message(), self.action, None);
         ex
+    }
+}
+
+/// `skyframeActionExecutor.releaseActionExecutionSemaphore()` in the `finally` of
+/// `computeInternal`'s execution `try`.
+// Java: com/google/devtools/build/lib/skyframe/ActionExecutionFunction.java:367 ActionExecutionFunction.computeInternal
+struct ReleaseActionExecutionSemaphore<'a>(&'a SkyframeActionExecutor);
+
+impl Drop for ReleaseActionExecutionSemaphore<'_> {
+    fn drop(&mut self) {
+        self.0.release_action_execution_semaphore();
     }
 }
 

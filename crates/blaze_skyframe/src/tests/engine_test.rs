@@ -59,9 +59,14 @@ fn keep_going_catastrophic_rethrow_reports_the_bubbling_root() {
 }
 
 // Review S1-1, scenario B. Java: bubbleErrorUp re-runs "mid" (throws a non-catastrophic
-// exception: error = fromException(mid's exception)), then "top", which requests [mid, other]:
+// exception: error = fromException(mid's exception)), then "top", which requests [other, mid]:
 // "mid" is in bubbleErrorInfo, "other" never started (NULL_MARKER), so "top" returns null and
 // gets fromChildErrors(top, {mid's thrown error}). maybeEnsureCatastrophe takes that exception.
+// "mid" is requested last: at one thread the worker pops its own queue last-in-first-out
+// (NamedForkJoinPool.java:35-39 `asyncMode= false`; JDK 25.0.1 src.zip:
+// ForkJoinPool.java:2920-2925), so "mid" runs, and fails, before "other" starts (requested
+// first, "other" would run first and spin until an interrupt that never comes, in Java as
+// here; review F2 of 2026-12-13).
 #[test]
 fn keep_going_catastrophe_wrapped_below_a_batch_reports_the_root() {
     for p in [1, 4] {
@@ -82,7 +87,7 @@ fn keep_going_catastrophe_wrapped_below_a_batch_reports_the_root() {
                 }
             })
             .set_builder("top", |_, env| {
-                let r = env.get_values_and_exceptions(&[k("mid"), k("other")])?;
+                let r = env.get_values_and_exceptions(&[k("other"), k("mid")])?;
                 let _ = r.get(&k("mid"));
                 let _ = r.get(&k("other"));
                 assert!(env.values_missing());

@@ -18,11 +18,14 @@
 //! cells) before downcasting. Calling the cell forwards to the value, so `call_frozen` on an
 //! unresolved handle also works.
 
+use std::cell::Cell;
+use std::cell::RefCell;
 use std::fmt;
 use std::sync::OnceLock;
 
 use allocative::Allocative;
 use starlark::any::ProvidesStaticType;
+use starlark::environment::Module;
 use starlark::eval::Arguments;
 use starlark::eval::Evaluator;
 use starlark::starlark_simple_value;
@@ -190,4 +193,209 @@ pub fn freeze_all(pending: Vec<PendingValue>, freezer: &Freezer) -> FreezeResult
         p.freeze(freezer)?;
     }
     Ok(())
+}
+
+// -------------------------------------------------------------------------------------------
+// The values of the running thread behind cells not filled yet
+
+/// One scope of [`with_live_values`]: the running thread's module and the cells not filled yet
+/// with their values, whose lifetime is erased while they are on the stack of scopes.
+// PORT: no Java counterpart (Java's model objects hold the live values).
+struct LiveScope {
+    /// Unique among this thread's scopes: the guard that ends a scope checks that it is the
+    /// innermost one.
+    generation: u64,
+    module: *const Module<'static>,
+    entries: Vec<(FrozenValue, Value<'static>)>,
+}
+
+thread_local! {
+    /// The scopes of [`with_live_values`] now open on this thread, innermost last.
+    static LIVE_SCOPES: RefCell<Vec<LiveScope>> = const { RefCell::new(Vec::new()) };
+    static NEXT_LIVE_GENERATION: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Ends its scope when [`with_live_values`]'s function returns or unwinds.
+struct LiveScopeGuard {
+    generation: u64,
+}
+
+impl Drop for LiveScopeGuard {
+    fn drop(&mut self) {
+        let popped = LIVE_SCOPES.with(|s| s.borrow_mut().pop().map(|scope| scope.generation));
+        if popped != Some(self.generation) && !std::thread::panicking() {
+            panic!(
+                "internal error: the scope of live values {} ended while {popped:?} was the \
+                 innermost",
+                self.generation
+            );
+        }
+    }
+}
+
+/// Runs `f` with the values behind the cells of `values` that are not filled yet reachable
+/// through [`with_live_value`]. `module` is the running thread's module, whose heap holds the
+/// values. Java's model objects hold the live function, which a callback calls while the thread
+/// that made it still runs: a computed default of a rule class that `testing.analysis_test` made
+/// in a BUILD thread is called when the rule is created
+/// (`StarlarkComputedDefaultTemplate.invokeCallback`), before the cell holding it is filled.
+///
+/// The scopes form a stack: the innermost scope holding a cell answers. A scope ends when `f`
+/// returns or unwinds, and a value is read only while its scope is open.
+// PORT: no Java counterpart (Java's model objects hold the live values; Blaze's hold cells filled
+// when the module is frozen, decision D7).
+pub fn with_live_values<'v, R>(
+    module: &Module<'v>,
+    values: impl IntoIterator<Item = (StarlarkCallable, Value<'v>)>,
+    f: impl FnOnce() -> R,
+) -> R {
+    let entries: Vec<(FrozenValue, Value<'static>)> = values
+        .into_iter()
+        .filter_map(|(handle, value)| {
+            let cell = handle.raw_value();
+            cell.downcast_ref::<StarlarkValueCell>()
+                .is_some_and(|c| c.get().is_none())
+                // SAFETY: the erased value is read back only by `with_live_value` while this
+                // scope is open (the guard below closes it on return and unwind), and is handed
+                // out only to a function generic over the lifetime (see `with_live_value`).
+                .then(|| {
+                    (cell, unsafe {
+                        std::mem::transmute::<Value<'v>, Value<'static>>(value)
+                    })
+                })
+        })
+        .collect();
+    if entries.is_empty() {
+        return f();
+    }
+    let generation = NEXT_LIVE_GENERATION.with(|g| {
+        let n = g.get();
+        g.set(n + 1);
+        n
+    });
+    LIVE_SCOPES.with(|s| {
+        s.borrow_mut().push(LiveScope {
+            generation,
+            module: module as *const Module<'v> as *const Module<'static>,
+            entries,
+        })
+    });
+    let _guard = LiveScopeGuard { generation };
+    f()
+}
+
+/// Calls `f` with the running thread's module and the value behind `handle`, a cell not filled
+/// yet, from the innermost open scope of [`with_live_values`] that holds it. `None` if no open
+/// scope holds it.
+// PORT: no Java counterpart (Java's model objects hold the live values).
+pub fn with_live_value<R>(
+    handle: StarlarkCallable,
+    f: impl for<'v> FnOnce(&Module<'v>, Value<'v>) -> R,
+) -> Option<R> {
+    let cell = handle.raw_value().to_value();
+    let (module, value) = LIVE_SCOPES.with(|s| {
+        s.borrow().iter().rev().find_map(|scope| {
+            scope
+                .entries
+                .iter()
+                .find(|(c, _)| c.to_value().ptr_eq(cell))
+                .map(|(_, v)| (scope.module, *v))
+        })
+    })?;
+    // SAFETY: the scope that holds `value` is open (scopes are removed by their guard when
+    // `with_live_values`'s function returns or unwinds, and this frame runs inside it), so
+    // `module`, borrowed by that frame, is alive. The values are on that module's heap, which no
+    // collection moves while a native call runs (blaze_starlark::eval::call_live cites the
+    // vendored interpreter's lines). `f` is generic over the lifetime, so neither the module nor
+    // a value escapes it (`R` cannot name the lifetime).
+    let module: &Module<'static> = unsafe { &*module };
+    Some(f(module, value))
+}
+
+/// Not Java tests: the scopes of live values (root's conditions of 2026-12-13 on the
+/// computed-default S1): the innermost scope holding a cell answers, a scope ends on return and
+/// on unwind, a cell outside every scope is not found, and a handle that is not a cell not
+/// filled yet opens no scope.
+#[cfg(test)]
+mod live_value_tests {
+    use std::panic::AssertUnwindSafe;
+
+    use starlark::values::FrozenHeap;
+
+    use super::*;
+
+    fn cell(heap: &FrozenHeap) -> StarlarkCallable {
+        StarlarkCallable::new(heap.alloc(StarlarkValueCell {
+            inner: OnceLock::new(),
+        }))
+    }
+
+    fn read(handle: StarlarkCallable) -> Option<String> {
+        with_live_value(handle, |_, v| v.unpack_str().expect("a string").to_owned())
+    }
+
+    fn open_scopes() -> usize {
+        LIVE_SCOPES.with(|s| s.borrow().len())
+    }
+
+    #[test]
+    fn the_innermost_scope_holding_a_cell_answers_and_scopes_end_on_return() {
+        let frozen = FrozenHeap::new();
+        let (a, b) = (cell(&frozen), cell(&frozen));
+        Module::with_temp_heap(|module| {
+            let outer_a = module.heap().alloc("outer a");
+            let inner_a = module.heap().alloc("inner a");
+            let inner_b = module.heap().alloc("inner b");
+            assert_eq!(read(a), None);
+            with_live_values(&module, [(a, outer_a)], || {
+                assert_eq!(read(a).as_deref(), Some("outer a"));
+                assert_eq!(read(b), None);
+                with_live_values(&module, [(a, inner_a), (b, inner_b)], || {
+                    assert_eq!(open_scopes(), 2);
+                    assert_eq!(read(a).as_deref(), Some("inner a"));
+                    assert_eq!(read(b).as_deref(), Some("inner b"));
+                });
+                assert_eq!(read(a).as_deref(), Some("outer a"));
+                assert_eq!(read(b), None);
+            });
+            assert_eq!(read(a), None);
+            assert_eq!(open_scopes(), 0);
+        });
+    }
+
+    #[test]
+    fn a_scope_ends_when_its_function_unwinds() {
+        let frozen = FrozenHeap::new();
+        let a = cell(&frozen);
+        Module::with_temp_heap(|module| {
+            let v = module.heap().alloc("a");
+            let unwound = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                with_live_values(&module, [(a, v)], || {
+                    assert_eq!(read(a).as_deref(), Some("a"));
+                    panic!("unwind through the scope")
+                })
+            }));
+            assert!(unwound.is_err());
+            assert_eq!(read(a), None);
+            assert_eq!(open_scopes(), 0);
+        });
+    }
+
+    #[test]
+    fn a_handle_that_is_not_an_unfilled_cell_opens_no_scope() {
+        let frozen = FrozenHeap::new();
+        let plain = StarlarkCallable::new(frozen.alloc("frozen"));
+        let filled = cell(&frozen);
+        if let Some(c) = filled.raw_value().downcast_ref::<StarlarkValueCell>() {
+            c.fill(frozen.alloc("filled"));
+        }
+        Module::with_temp_heap(|module| {
+            let v = module.heap().alloc("x");
+            with_live_values(&module, [(plain, v), (filled, v)], || {
+                assert_eq!(open_scopes(), 0);
+                assert_eq!(read(plain), None);
+                assert_eq!(read(filled), None);
+            });
+        });
+    }
 }

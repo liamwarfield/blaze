@@ -230,6 +230,10 @@ fn enclosing_fn(lines: &[&str], index: usize) -> (usize, String) {
 
 /// Whether the block a reader line opens (the lines after it, up to the first line at the
 /// reader's indentation or less) calls `dict_record_all_keys_accessed`.
+///
+/// The rule is textual: a block that mentions the call on one branch only passes too, so each
+/// reader it accepts is to be judged by hand (today one, type_checker.rs `type_of`, judged right
+/// against Dict.java:147-155 by the review of 2026-12-13).
 fn records_in_block(lines: &[&str], index: usize) -> bool {
     if !lines[index].trim_end().ends_with('{') {
         return false;

@@ -67,18 +67,34 @@ pub(crate) fn java_to_string(v: &AttrValue) -> String {
         AttrValue::TriState(t) => format!("{t:?}").to_uppercase(),
         AttrValue::StarlarkObject(o) => match &o.java_to_string {
             Some(s) => s.clone(),
-            None => blaze_util::unported!(
-                "Object.toString",
-                "an element of `values` of type '{}' (no toString of its own: class name and \
-                 identity hash)",
-                match &o.data {
-                    crate::types::StarlarkData::Other { type_name, .. } => type_name.as_str(),
-                    _ => "?",
-                }
-            ),
+            // Java calls toString when the error is reported (AllowedValueSet.getErrorReason):
+            // the value's own type gives it (blaze_starlark::java_object).
+            None => match kept_value_java_to_string(&o.data) {
+                Some(s) => s,
+                None => blaze_util::unported!(
+                    "Object.toString",
+                    "an element of `values` of type '{}' (no toString of its own: class name \
+                     and identity hash)",
+                    match &o.data {
+                        crate::types::StarlarkData::Other { type_name, .. } => type_name.as_str(),
+                        _ => "?",
+                    }
+                ),
+            },
         },
         other => format!("{other:?}"),
     }
+}
+
+/// Java's `toString()` of an element of `values` kept as a value (`StarlarkData::Other`), if its
+/// type provides one; `None` before the module that made the attribute is frozen.
+// PORT: no Java counterpart (Java calls the object's toString).
+fn kept_value_java_to_string(data: &crate::types::StarlarkData) -> Option<String> {
+    let crate::types::StarlarkData::Other { value, .. } = data else {
+        return None;
+    };
+    let frozen = crate::starlark_defs::value_cell::resolve(*value)?;
+    blaze_starlark::java_object::java_to_string(frozen.to_value())
 }
 
 /// Java `Attribute.ANY_RULE`.
@@ -1535,17 +1551,25 @@ fn starlark_data_to_value<'v>(data: &crate::types::StarlarkData, heap: Heap<'v>)
                 })
                 .collect(),
         ),
-        // Its repr is the repr without a Label constructor unless it holds a Label.
-        StarlarkData::Other { repr, type_name } if !repr.contains("Label(") => {
-            heap.alloc(ReprOnlyValue {
+        // Java: the object itself (a StarlarkValue, which Starlark.fromJava passes through).
+        StarlarkData::Other {
+            repr,
+            type_name,
+            value,
+        } => match crate::starlark_defs::value_cell::resolve(*value) {
+            Some(frozen) => frozen.to_value(),
+            // The module that made the attribute is not frozen yet: the repr, which is the repr
+            // without a Label constructor when the value holds no Label.
+            None if !repr.contains("Label(") => heap.alloc(ReprOnlyValue {
                 repr: repr.clone(),
                 type_name: type_name.clone(),
-            })
-        }
-        StarlarkData::Other { type_name, .. } => blaze_util::unported!(
-            "LabelRenderer.reprWithoutLabelConstructor",
-            "a {type_name} holding a Label as an element of `values`"
-        ),
+            }),
+            None => unreachable!(
+                "a {type_name} holding a Label as an element of `values`, printed before the \
+                 module that made the attribute is frozen (AttributeInfoExtractor reads frozen \
+                 modules)"
+            ),
+        },
     }
 }
 

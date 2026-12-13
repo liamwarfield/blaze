@@ -3,9 +3,7 @@
 //! source directories as inputs of actions.
 //!
 //! PORT: Java asserts the class of the exception `buildTarget` throws; here the command's exit
-//! code. Java overwrites MODULE.bazel with the `ext` module only; here the fixture's
-//! `bazel_dep(name = "platforms")` line is kept, since the fixture's `--platforms=@platforms//host`
-//! needs it (see `BuildIntegrationTestCase::new`).
+//! code.
 
 use blaze_buildtool_testing::BuildIntegrationTestCase;
 
@@ -72,8 +70,6 @@ fn set_up_crossing_external_repo_package_boundary(t: &BuildIntegrationTestCase) 
     t.write(
         "MODULE.bazel",
         &[
-            // PORT: kept from the fixture (see the file comment).
-            "bazel_dep(name = \"platforms\", version = \"1.0.0\")",
             "bazel_dep(name = \"ext\")",
             "local_path_override(",
             "    module_name = \"ext\",",
@@ -463,8 +459,6 @@ fn crossing_repo_package_collision_does_not_fail() {
     t.write(
         "MODULE.bazel",
         &[
-            // PORT: kept from the fixture (see the file comment).
-            "bazel_dep(name = \"platforms\", version = \"1.0.0\")",
             "bazel_dep(name = \"ext\")",
             "local_path_override(",
             "    module_name = \"ext\",",

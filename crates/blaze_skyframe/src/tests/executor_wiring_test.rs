@@ -54,9 +54,9 @@ fn within<T: Send + 'static>(seconds: u64, f: impl FnOnce() -> T + Send + 'stati
 }
 
 /// I1: with one pool slot and a thread cap of one, the batch's tasks cannot start while the
-/// requester runs; the requester evaluates every key of the batch itself instead of waiting for
-/// a task that has not started, and the tasks, which start once it is done, find their keys
-/// taken and evaluate nothing.
+/// requester runs; the requester evaluates every key of the batch itself (last to first)
+/// instead of waiting for a task that has not started, and the tasks, which start once it is
+/// done, find their keys taken and evaluate nothing.
 #[test]
 fn a_requester_never_waits_for_a_task_that_has_not_started() {
     let runs: Arc<Mutex<Vec<(u32, std::thread::ThreadId)>>> = Arc::default();
@@ -105,8 +105,11 @@ fn a_requester_never_waits_for_a_task_that_has_not_started() {
     });
     assert_eq!(values.as_deref(), Some("leaf0,leaf1,leaf2,leaf3,leaf4"));
     let mut computed: Vec<u32> = runs.iter().map(|(k, _)| *k).collect();
-    // The first key first, then the keys no task started, last to first.
-    assert_eq!(computed, [0, 4, 3, 2, 1]);
+    // Last to first: the requesting worker pops its own queue last-in-first-out
+    // (NamedForkJoinPool.java:35-39 `asyncMode= false`; JDK 25.0.1 src.zip:
+    // ForkJoinPool.java:2920-2925), as the oracle analyzes //top:leaf5 before //top:leaf1 at
+    // --loading_phase_threads=1 (scripts/skyframe/fork-order-probe, fork-order-analysis).
+    assert_eq!(computed, [4, 3, 2, 1, 0]);
     computed.sort();
     assert_eq!(computed, [0, 1, 2, 3, 4], "each key evaluated once");
     let top_thread = top_thread.expect("Top ran");

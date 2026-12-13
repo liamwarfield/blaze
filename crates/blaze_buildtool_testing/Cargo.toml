@@ -12,7 +12,8 @@ blaze_events = { path = "../blaze_events" }
 blaze_protos = { path = "../blaze_protos" }
 blaze_server = { path = "../blaze_server" }
 blaze_skyframe = { path = "../blaze_skyframe" }
-blaze_sky_top = { path = "../blaze_sky_top" }
+# The mock client and mock tools of Java's AnalysisMock (`testing` module).
+blaze_sky_top = { path = "../blaze_sky_top", features = ["testing"] }
 blaze_actions = { path = "../blaze_actions" }
 blaze_analysis = { path = "../blaze_analysis" }
 blaze_build_config = { path = "../blaze_build_config" }
@@ -29,5 +30,8 @@ blaze_vfs = { path = "../blaze_vfs" }
 
 [dev-dependencies]
 blaze_buildtool = { path = "../blaze_buildtool" }
+# DiskCacheIntegrationTest (tests/disk_cache_integration_test.rs): the upload events, the disk
+# cache's stores and DigestUtil.
+blaze_remote = { path = "../blaze_remote" }
 blaze_cmdline = { path = "../blaze_cmdline" }
 serde_json.workspace = true

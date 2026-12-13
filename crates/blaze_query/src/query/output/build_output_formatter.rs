@@ -70,17 +70,18 @@ enum ReprValue {
     Raw(String),
 }
 
-/// `Object.hashCode()` of a Java object that does not override it (its identity hash), for
-/// `Object.toString()` (`<class>@<hex>`).
-///
-/// PORT: java-hash-order, a stand-in (root's ruling on identity hashes, 2026-12-04): the JVM
-/// draws identity hashes per run, so any consistent positive 31-bit value is one a Bazel run
-/// could print; here it is derived from the object's address.
+/// `Object.toString()` (`<class>@<hex>`) of a Java object that does not override `hashCode`:
+/// its identity hash, `System.identityHashCode`, the shared stand-in of
+/// [`blaze_util::java_class::identity_hash_code_of_address`] (the JVM draws identity hashes per
+/// run).
 // Java (JDK): java/lang/Object.java Object.toString
 pub(crate) fn java_object_to_string<T>(class_name: &str, object: &std::sync::Arc<T>) -> String {
     let address = std::sync::Arc::as_ptr(object) as *const () as usize;
-    let identity_hash = ((address >> 3) as u32 & 0x7fff_ffff).max(1);
-    format!("{class_name}@{identity_hash:x}")
+    // PORT: java-identity-hash: the shared function decides the value.
+    blaze_util::java_class::object_to_string(
+        class_name,
+        blaze_util::java_class::identity_hash_code_of_address(address),
+    )
 }
 
 impl ReprValue {

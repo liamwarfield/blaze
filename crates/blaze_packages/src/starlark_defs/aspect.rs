@@ -804,8 +804,20 @@ where
     // Java: com/google/devtools/build/lib/packages/StarlarkDefinedAspect.java:156 StarlarkDefinedAspect.isImmutable
     // Java: `implementation.isImmutable()`, and a StarlarkFunction is always immutable
     // (StarlarkFunction.java:273), so an aspect is too (a struct holding one is hashable).
+    // Java: com/google/devtools/build/lib/packages/StarlarkDefinedAspect.java:459 StarlarkDefinedAspect.hashCode
+    // (Object.toString: no override). Its hashCode, Objects.hash(implementation, ...), takes in
+    // the implementation function's identity hash, so it changes between JVM runs; an
+    // address-derived value stands in (decisions 2026-12-03 17:32, (2)). The identity is the
+    // aspect's shared data (one object live and frozen).
+    // Oracle: ~/.cache/blaze/work/debugger-fix/probe-pa/p1a.txt (x_aspect).
     fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
         demand.provide_value(blaze_starlark::structs::DeeplyImmutable);
+        demand.provide_value(blaze_starlark::java_object::JavaToString(
+            blaze_util::java_class::object_to_string(
+                "com.google.devtools.build.lib.packages.StarlarkDefinedAspect",
+                blaze_util::java_class::identity_hash_code(&*self.data),
+            ),
+        ));
     }
 
     // Java: com/google/devtools/build/lib/packages/StarlarkDefinedAspect.java:184 StarlarkDefinedAspect.export

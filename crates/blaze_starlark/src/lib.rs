@@ -24,6 +24,7 @@ pub mod error;
 pub mod eval;
 pub mod file_kind;
 pub mod heap_stamp;
+pub mod java_object;
 pub mod json;
 pub mod label;
 pub mod list;

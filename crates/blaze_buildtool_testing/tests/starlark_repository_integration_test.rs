@@ -45,8 +45,6 @@ fn set_up_repo2(t: &BuildIntegrationTestCase) {
     t.write(
         "MODULE.bazel",
         &[
-            // PORT: the fixture's line, needed by its --platforms=@platforms//host.
-            "bazel_dep(name = \"platforms\", version = \"1.0.0\")",
             "repo = use_repo_rule('//:def.bzl', 'repo')",
             &format!("repo(name='foo', path='{}')", repo2.display()),
         ],
@@ -112,14 +110,9 @@ fn outside_dir(t: &BuildIntegrationTestCase, name: &str, files: &[(&str, &str)])
     dir.display().to_string()
 }
 
-/// `scratch.overwriteFile("MODULE.bazel", lines)`, after the fixture's `platforms` line.
+/// `scratch.overwriteFile("MODULE.bazel", lines)`.
 fn write_module(t: &BuildIntegrationTestCase, lines: &[&str]) {
-    let mut all = vec![
-        // PORT: the fixture's line, needed by its --platforms=@platforms//host.
-        "bazel_dep(name = \"platforms\", version = \"1.0.0\")",
-    ];
-    all.extend_from_slice(lines);
-    t.write("MODULE.bazel", &all);
+    t.write("MODULE.bazel", lines);
 }
 
 /// `getConfiguredTargetAndData(label)`: the target is analyzed (`--nobuild`).
@@ -136,8 +129,8 @@ fn analyze(t: &mut BuildIntegrationTestCase, label: &str) {
 /// `getAssociatedRule().getAttr("srcs", LABEL_LIST)`: `query 'labels(srcs, <label>)'`.
 fn srcs_of(t: &mut BuildIntegrationTestCase, label: &str) -> Vec<String> {
     // The fixture's options that `query` also takes (its build options are not query options):
-    // the shared repository cache (the `platforms` module resolves offline from it) and the
-    // build language option.
+    // the shared repository cache, the override of `@bazel_tools` and the build language
+    // option.
     let expression = format!("labels(srcs, {label})");
     let mut args: Vec<String> = vec!["query".to_owned()];
     args.extend(
@@ -145,6 +138,7 @@ fn srcs_of(t: &mut BuildIntegrationTestCase, label: &str) -> Vec<String> {
             .iter()
             .filter(|o| {
                 o.starts_with("--repository_cache=")
+                    || o.starts_with("--override_repository=")
                     || o.starts_with("--incompatible_autoload_externally=")
                     || *o == "--color=no"
                     || *o == "--curses=no"

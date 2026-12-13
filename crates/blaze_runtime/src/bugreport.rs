@@ -303,13 +303,52 @@ pub struct CrashContext {
     return_if_crash_in_progress: bool,
 }
 
+/// The server's `System.out` and `System.err` while the in-process server runs a command:
+/// `jvm.out`, as the client sets them up for a server process (daemonize.cc:62 SetupStdio).
+/// `None`: this process's own streams.
+// PORT: in-process server only (one process is client and server; set by the client through
+// `blaze_client::server::InProcessServer::set_crash_report`).
+static IN_PROCESS_SERVER_STDIO: Mutex<Option<OutErr>> = Mutex::new(None);
+
+/// What the in-process client does when a crash halts the server: it reports the end of the
+/// server's stream (blaze.cc:2155-2158) and returns the exit code of the process.
+// PORT: in-process server only (see IN_PROCESS_SERVER_STDIO).
+static IN_PROCESS_ABRUPT_EXIT: Mutex<Option<Arc<dyn Fn() -> i32 + Send + Sync>>> = Mutex::new(None);
+
+/// Sets (or, with `None`, clears) the in-process server's `System.out` and `System.err`: the
+/// client's `jvm.out`.
+// PORT: in-process server only (see IN_PROCESS_SERVER_STDIO).
+pub fn set_in_process_server_stdio(stdio: Option<std::fs::File>) {
+    *IN_PROCESS_SERVER_STDIO.lock() = stdio.map(|file| {
+        let stream: Arc<dyn blaze_events::io::OutputStream> =
+            Arc::new(blaze_events::io::WriteOutputStream::new(file));
+        OutErr::create(stream.clone(), stream)
+    });
+}
+
+/// Sets (or, with `None`, clears) what the in-process client does when a crash halts the server.
+// PORT: in-process server only (see IN_PROCESS_ABRUPT_EXIT).
+pub fn set_in_process_abrupt_exit(abrupt_exit: Option<Arc<dyn Fn() -> i32 + Send + Sync>>) {
+    *IN_PROCESS_ABRUPT_EXIT.lock() = abrupt_exit;
+}
+
+/// The server's `System.out` and `System.err` as they were when it started: the in-process
+/// server's `jvm.out` while it runs a command, this process's own streams otherwise.
+// Java: com/google/devtools/build/lib/util/io/OutErr.java:32 OutErr.SYSTEM_OUT_ERR
+fn server_system_out_err() -> OutErr {
+    IN_PROCESS_SERVER_STDIO
+        .lock()
+        .clone()
+        .unwrap_or_else(|| OutErr::system_out_err().clone())
+}
+
 /// The default event handler: `System.err.println(event.getKind() + ": " + event.getMessage())`.
 // Java: com/google/devtools/build/lib/bugreport/CrashContext.java:65 CrashContext.eventHandler
 struct SystemErrEventHandler;
 
 impl EventHandler for SystemErrEventHandler {
     fn handle(&self, event: &Event) {
-        OutErr::system_out_err().print_err_ln(&format!(
+        server_system_out_err().print_err_ln(&format!(
             "{}: {}",
             event.get_kind(),
             event.get_message()
@@ -547,7 +586,7 @@ impl BugReport {
                 Some(&payload_message(t.as_ref())),
             );
             let product_name = Self::get_product_name();
-            let err = OutErr::system_out_err();
+            let err = server_system_out_err();
             err.print_err_ln(&format!(
                 "ERROR: A crash occurred while {product_name} was trying to handle a crash! \
                  Please file a bug against {product_name} and include the information below."
@@ -565,11 +604,22 @@ impl BugReport {
     /// `Runtime.getRuntime().halt(numericExitCode)`.
     // Java: com/google/devtools/build/lib/bugreport/BugReport.java:349 BugReport.halt
     fn halt(numeric_exit_code: i32) -> ! {
+        let server = server_system_out_err();
+        let _ = server.get_error_stream().flush();
+        let _ = server.get_output_stream().flush();
         let _ = OutErr::system_out_err().get_error_stream().flush();
         let _ = OutErr::system_out_err().get_output_stream().flush();
+        // PORT (in-process server): this process is also the client, whose stream from the
+        // server ends here; the client reports it and gives the exit code
+        // (set_in_process_abrupt_exit). A server process exits with `numeric_exit_code`.
+        let abrupt_exit = IN_PROCESS_ABRUPT_EXIT.lock().clone();
+        let exit_code = match abrupt_exit {
+            Some(abrupt_exit) => abrupt_exit(),
+            None => numeric_exit_code,
+        };
         // SAFETY: _exit ends the process without running destructors or exit handlers, as
         // Runtime.halt does.
-        unsafe { libc::_exit(numeric_exit_code) }
+        unsafe { libc::_exit(exit_code) }
     }
 
     /// Writes exit status files and calls [`BlazeRuntimeInterface::clean_up_for_crash`].
@@ -848,6 +898,85 @@ mod tests {
                 .lock()
                 .push(exit_code.get_exit_code().get_numeric_exit_code());
         }
+    }
+
+    /// A runtime before any command: no command environment, so no reporter for the crash
+    /// context (Java `fillInCrashContext` with `env == null`, BlazeRuntime.java:1622).
+    struct NoCommandRuntime;
+
+    impl BlazeRuntimeInterface for NoCommandRuntime {
+        fn get_product_name(&self) -> String {
+            "bazel".to_owned()
+        }
+        fn fill_in_crash_context(&self, _ctx: &mut CrashContext) {}
+        fn clean_up_for_crash(&self, _exit_code: &DetailedExitCode) {}
+    }
+
+    /// Not a Java test (root's crash row, 2026-12-13): while the in-process server runs a command
+    /// its `System.err` is the client's `jvm.out`, so the report of a crash with no command's
+    /// reporter (CrashContext's default handler, CrashContext.java:65) goes there, as in the
+    /// oracle, whose first line this is (~/.cache/blaze/work/sweep-2/crashcmp2/oracle/
+    /// cold.jvm.out, line 2; line 1 is the JVM's own warning).
+    #[test]
+    fn crash_without_a_command_reporter_goes_to_the_in_process_server_stdio() {
+        let _serial = SERIAL.lock();
+        install_panic_hook();
+        let saved_runtime = RUNTIME.lock().take();
+        BugReport::set_runtime(Arc::new(NoCommandRuntime));
+        let dir = tempfile::tempdir().unwrap();
+        let jvm_out = dir.path().join("jvm.out");
+        set_in_process_server_stdio(Some(std::fs::File::create(&jvm_out).unwrap()));
+        let crash = Crash::from_message("IllegalStateException: before the command".to_owned());
+        BugReport::handle_crash(&crash, CrashContext::keep_alive());
+        set_in_process_server_stdio(None);
+        *RUNTIME.lock() = saved_runtime;
+        let text = std::fs::read_to_string(&jvm_out).unwrap();
+        assert_eq!(
+            text.lines().next(),
+            Some("FATAL: bazel crashed due to an internal error. Printing stack trace:"),
+            "{text}"
+        );
+    }
+
+    /// Not a Java test (root's crash row, 2026-12-13, the guard case): a crash once the command
+    /// environment exists is reported to the command's reporter (BlazeRuntime.java:1634), and
+    /// the command ends with its exit code (keepAlive), so the in-process `jvm.out` stays empty
+    /// and the client's abrupt-exit report is not made. Oracle
+    /// (~/.cache/blaze/work/server-5/crashcmp-cfg/oracle/cold.err, line 10, and warm.err): the
+    /// FATAL text in the command's output, no "Server terminated abruptly"; the event's message
+    /// is that line without the "FATAL: " the terminal printer adds.
+    #[test]
+    fn crash_with_a_command_reporter_stays_out_of_the_in_process_server_stdio() {
+        let _serial = SERIAL.lock();
+        install_panic_hook();
+        let saved_runtime = RUNTIME.lock().take();
+        let runtime = Arc::new(TestRuntime {
+            events: Arc::new(blaze_events::StoredEventHandler::new()),
+            cleaned_up: Mutex::new(Vec::new()),
+        });
+        BugReport::set_runtime(runtime.clone());
+        let dir = tempfile::tempdir().unwrap();
+        let jvm_out = dir.path().join("jvm.out");
+        set_in_process_server_stdio(Some(std::fs::File::create(&jvm_out).unwrap()));
+        let abrupt_exits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = abrupt_exits.clone();
+        set_in_process_abrupt_exit(Some(Arc::new(move || {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            37
+        })));
+        let crash = Crash::from_message("IllegalStateException: in the command".to_owned());
+        BugReport::handle_crash(&crash, CrashContext::keep_alive());
+        set_in_process_server_stdio(None);
+        set_in_process_abrupt_exit(None);
+        *RUNTIME.lock() = saved_runtime;
+        let fatal = fatal_events(&runtime.events);
+        assert_eq!(fatal.len(), 1);
+        assert_eq!(
+            fatal[0].lines().next(),
+            Some("bazel crashed due to an internal error. Printing stack trace:")
+        );
+        assert_eq!(std::fs::read_to_string(&jvm_out).unwrap(), "");
+        assert_eq!(abrupt_exits.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 
     fn fatal_events(events: &blaze_events::StoredEventHandler) -> Vec<String> {

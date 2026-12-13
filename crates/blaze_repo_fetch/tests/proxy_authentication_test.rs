@@ -54,10 +54,15 @@ fn data_dir(name: &str) -> PathBuf {
         .join(name)
 }
 
-/// `scenario.txt`: `<url>[,<url>...] <VAR>=<proxy url with PORT> <responses>`.
+/// `scenario.txt`: `<url>[,<url>...] <VAR>=<proxy url with PORT> [<VAR>=<proxy url>...]
+/// <responses>`; a `<url>` may be mirrors of one download, separated by `|`.
 struct Scenario {
+    /// Every URL in the order the downloads try them (mirrors flattened).
     urls: Vec<String>,
+    /// The first variable's proxy URL (the one whose credentials a Digest answer uses).
     proxy_url: String,
+    /// The proxy variables, in order.
+    proxies: Vec<(String, String)>,
     responses: Vec<String>,
     /// The oracle's request heads, in order (`NN-cC.req`).
     oracle_requests: Vec<Vec<u8>>,
@@ -82,10 +87,25 @@ fn scenario(name: &str) -> Scenario {
         })
         .collect();
     reqs.sort();
+    let proxies: Vec<(String, String)> = fields[1..fields.len() - 1]
+        .iter()
+        .map(|f| {
+            let (var, url) = f.split_once('=').unwrap();
+            (var.to_string(), url.to_string())
+        })
+        .collect();
     Scenario {
-        urls: fields[0].split(',').map(str::to_string).collect(),
-        proxy_url: fields[1].split_once('=').unwrap().1.to_string(),
-        responses: fields[2].split(',').map(str::to_string).collect(),
+        urls: fields[0]
+            .split(',')
+            .flat_map(|u| u.split('|'))
+            .map(str::to_string)
+            .collect(),
+        proxy_url: proxies[0].1.clone(),
+        proxies,
+        responses: fields[fields.len() - 1]
+            .split(',')
+            .map(str::to_string)
+            .collect(),
         oracle_requests: reqs
             .into_iter()
             .map(|(_, p)| std::fs::read(p).unwrap())
@@ -296,24 +316,50 @@ fn normalize_digest(requests: &[Vec<u8>], credentials: Option<&(String, String)>
         .collect()
 }
 
+/// The proxy URL `ProxyHelper.createProxyIfNeeded` takes for `url`: `https_proxy`, else
+/// `HTTPS_PROXY` for https; `http_proxy`, else `HTTP_PROXY` for http.
+fn proxy_for<'a>(proxies: &'a [(String, String)], url: &JavaUri) -> Option<&'a str> {
+    let names: [&str; 2] = match url.get_scheme() {
+        Some("https") => ["https_proxy", "HTTPS_PROXY"],
+        _ => ["http_proxy", "HTTP_PROXY"],
+    };
+    names
+        .iter()
+        .find_map(|n| proxies.iter().find(|(v, _)| v == n))
+        .map(|(_, u)| u.as_str())
+}
+
 /// Runs `opens` connection objects for each URL of the scenario (in a fresh JVM state, after a
 /// direct connection first when `direct_first`), and checks the requests against the oracle.
 fn run(name: &str, opens: usize, direct_first: bool, expected_requests: usize) -> Vec<Outcome> {
+    let urls = scenario(name).urls.len();
+    run_opens(name, &vec![opens; urls], direct_first, expected_requests)
+}
+
+/// [`run`] with `opens[i]` connection objects for the i-th URL (mirrors flattened: a download
+/// that falls back to its next mirror after HttpConnector's attempts at the first).
+fn run_opens(
+    name: &str,
+    opens: &[usize],
+    direct_first: bool,
+    expected_requests: usize,
+) -> Vec<Outcome> {
     let s = scenario(name);
+    assert_eq!(opens.len(), s.urls.len());
     let (port, requests) = fake_proxy(s.responses.clone());
     let state = JvmNetState::new();
     if direct_first {
         // A download without a proxy made the first HttpURLConnection.
         state.http_url_connection_class_init();
     }
-    let proxy_url = s.proxy_url.replace("PORT", &port.to_string());
     let mut outcomes = Vec::new();
-    for url in &s.urls {
+    for (url, &opens) in s.urls.iter().zip(opens) {
         let url = JavaUri::create(url).unwrap();
+        let proxy_url = proxy_for(&s.proxies, &url).map(|u| u.replace("PORT", &port.to_string()));
         for _ in 0..opens {
             // What HttpConnector does per attempt: ProxyHelper, then the request properties.
             let proxy: ProxyInfo =
-                create_proxy_info_in(&state, Some(&proxy_url), None, None).unwrap();
+                create_proxy_info_in(&state, proxy_url.as_deref(), None, None).unwrap();
             let mut headers = Vec::new();
             if proxy.has_credentials() && url.get_scheme() == Some("http") {
                 headers.push((
@@ -498,6 +544,43 @@ fn https_407digest_dup_rev() {
     let o = run("https-407digest-dup-rev", 2, false, 40);
     assert_tunnel_failed(&o[0]);
     assert_tunnel_failed(&o[1]);
+}
+
+/// An https download through `HTTPS_PROXY=http://user:pass@...` answers the proxy's 407 with
+/// Basic, which the JDK caches for the proxy; after its 8 attempts fail at TLS, the download
+/// falls back to its http mirror through `HTTP_PROXY=http://...` (the same proxy, no
+/// credentials, so no caller `Proxy-Authorization`): the cached answer goes first, appended right
+/// after the caller's headers.
+#[test]
+fn mirror_407basic_cached() {
+    let o = run_opens("mirror-407basic-cached", &[8, 1], false, 10);
+    for x in &o[..8] {
+        assert_tls_after_tunnel(x);
+    }
+    assert_response(&o[8], 200);
+}
+
+/// As [`mirror_407basic_cached`] with no 407 to the tunnels: the http mirror's request gets the
+/// 407, the `Authenticator` (installed for `HTTPS_PROXY`'s credentials) answers, and the header
+/// goes last, after `Proxy-Connection`.
+#[test]
+fn mirror_407basic_authenticator() {
+    let o = run_opens("mirror-407basic-authenticator", &[8, 1], false, 10);
+    for x in &o[..8] {
+        assert_tls_after_tunnel(x);
+    }
+    assert_response(&o[8], 200);
+}
+
+/// As [`mirror_407basic_cached`] with the cached answer refused once: it leaves the cache, the
+/// new answer keeps the place the cached one took.
+#[test]
+fn mirror_407basic_cached_refused() {
+    let o = run_opens("mirror-407basic-cached-refused", &[8, 1], false, 11);
+    for x in &o[..8] {
+        assert_tls_after_tunnel(x);
+    }
+    assert_response(&o[8], 200);
 }
 
 /// The CONNECT `Host` has the port when it is not 443.

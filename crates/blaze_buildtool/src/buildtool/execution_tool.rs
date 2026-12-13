@@ -1086,7 +1086,11 @@ pub fn create_execution(
         },
     })
     .with_show_subcommands(show_subcommands)
-    .with_lost_inputs_policy(config.remote.lost_inputs_policy.clone());
+    .with_lost_inputs_policy(config.remote.lost_inputs_policy.clone())
+    // SkyframeActionExecutor.prepareForExecution: buildRequestOptions.jobs, the permits of its
+    // ActionConcurrencyMeter.
+    // Java: com/google/devtools/build/lib/skyframe/SkyframeActionExecutor.java:373 SkyframeActionExecutor.prepareForExecution
+    .with_jobs(config.jobs as i32);
     if let Some(bug_reporter) = &config.bug_reporter {
         executor = executor.with_bug_reporter(bug_reporter.clone());
     }

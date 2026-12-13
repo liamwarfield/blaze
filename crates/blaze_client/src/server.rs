@@ -51,6 +51,25 @@ pub trait InProcessServer {
     /// `CommandManager.doCancel`: interrupts the command thread), which the client's cancel
     /// thread calls when the user presses Ctrl-C (`BlazeServer::SendCancelMessage`).
     fn canceller(&self) -> std::sync::Arc<dyn Fn() + Send + Sync>;
+
+    /// What the C++ client arranges for a server process it starts, given to the server in this
+    /// process for one command (`None`, `None` clears it):
+    /// - `stdio`: the server's `System.out` and `System.err`, `jvm.out` (daemonize.cc:62
+    ///   SetupStdio), where the report of a crash with no command's reporter goes;
+    /// - `abrupt_exit`: called when a crash halts the server, in place of the client's report of
+    ///   a stream that ended (blaze.cc:2155-2158); its result is the process's exit code.
+    ///
+    /// PORT: Blaze's own bridge, no C++ or Java counterpart: one process stands for client and
+    /// server. It stands for daemonize.cc:71 SetupStdio (the server's stdio is `jvm.out`) and
+    /// for blaze.cc:2156 with GetExitCodeForAbruptExit (blaze.cc:1421: the client's line and exit
+    /// code when the server's stream ends). The default does nothing (a test server).
+    fn set_crash_report(
+        &self,
+        stdio: Option<std::fs::File>,
+        abrupt_exit: Option<std::sync::Arc<dyn Fn() -> i32 + Send + Sync>>,
+    ) {
+        let _ = (stdio, abrupt_exit);
+    }
 }
 
 /// Which server the client talks to: the environment variable `BLAZE_SERVER_MODE` of the

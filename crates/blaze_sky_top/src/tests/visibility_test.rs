@@ -233,33 +233,306 @@ my_rule = rule(
 
 // Java: VisibilityTest.testImplicitDependency_samePackageAsDefinition_visible
 #[test]
-#[ignore = "needs aspects (attr.label(aspects = [...]); the aspects wave ports them)"]
-fn test_implicit_dependency_same_package_as_definition_visible() {}
+fn test_implicit_dependency_same_package_as_definition_visible() {
+    let mut t = new_test();
+    t.scratch.file(
+        "aspect_def/BUILD",
+        &[r#"load('//test_defs:foo_binary.bzl', 'foo_binary')
+foo_binary(
+    name = "aspect_tool",
+    srcs = ["a.sh"],
+    visibility = ["//visibility:private"],
+)
+"#],
+    );
+    t.scratch.file(
+        "aspect_def/lib.bzl",
+        &[r#"def _impl_my_aspect(ctx, target):
+    return []
+
+my_aspect = aspect(
+    _impl_my_aspect,
+    attrs = {"_aspect_tool": attr.label(default = "//aspect_def:aspect_tool")},
+)
+"#],
+    );
+    t.scratch.file(
+        "rule_def/BUILD",
+        &[r#"load('//test_defs:foo_binary.bzl', 'foo_binary')
+foo_binary(
+    name = "rule_tool",
+    srcs = ["a.sh"],
+    visibility = ["//visibility:private"],
+)
+"#],
+    );
+    t.scratch.file(
+        "rule_def/lib.bzl",
+        &[r#"load("//aspect_def:lib.bzl", "my_aspect")
+
+def _impl(ctx):
+    pass
+
+my_rule = rule(
+    _impl,
+    attrs = {
+        "dep": attr.label(aspects = [my_aspect]),
+        "_rule_tool": attr.label(default = "//rule_def:rule_tool"),
+    },
+)
+simple_starlark_rule = rule(
+    _impl,
+)
+"#],
+    );
+    t.scratch.file(
+        "foo/BUILD",
+        &[
+            r#"load("//rule_def:lib.bzl", "my_rule", "simple_starlark_rule")
+
+simple_starlark_rule(name = "simple_dep")
+
+my_rule(
+    name = "my_target",
+    dep = ":simple_dep",
+)
+"#,
+        ],
+    );
+
+    t.update(&["//foo:my_target"]).unwrap();
+
+    assert_no_errors(&mut t, "//foo:my_target");
+}
+
+/// The files the five `testAspectImplicitDependencyCheckedAtDefinition_*` tests write alike: an
+/// inner aspect, an outer aspect requiring its provider, a rule applying both, and its target.
+/// `tool_attr` names each definition's implicit tool attribute (`None`: Java's
+/// `_inner_aspect_tool`, `_outer_aspect_tool` and `_rule_tool`; `_visibleWithNameCollision`
+/// names all three `_tool`).
+fn aspect_implicit_dependency_scenario(t: &AnalysisTestCase, tool_attr: Option<&str>) {
+    let (inner, outer, rule) = match tool_attr {
+        Some(name) => (name, name, name),
+        None => ("_inner_aspect_tool", "_outer_aspect_tool", "_rule_tool"),
+    };
+    t.scratch.file("inner_aspect/BUILD", &[]);
+    t.scratch.file(
+        "inner_aspect/lib.bzl",
+        &[&format!(
+            r#"InnerAspectInfo = provider()
+
+def _impl_inner_aspect(ctx, target):
+    return [InnerAspectInfo()]
+
+inner_aspect = aspect(
+    _impl_inner_aspect,
+    attrs = {{"{inner}": attr.label(default = "//tool:inner_aspect_tool")}},
+    provides = [InnerAspectInfo],
+)
+"#
+        )],
+    );
+    t.scratch.file("outer_aspect/BUILD", &[]);
+    t.scratch.file(
+        "outer_aspect/lib.bzl",
+        &[&format!(
+            r#"load("//inner_aspect:lib.bzl", "InnerAspectInfo")
+
+def _impl_outer_aspect(ctx, target):
+    return []
+
+outer_aspect = aspect(
+    _impl_outer_aspect,
+    attrs = {{"{outer}": attr.label(default = "//tool:outer_aspect_tool")}},
+    required_aspect_providers = [InnerAspectInfo],
+)
+"#
+        )],
+    );
+    t.scratch.file("rule/BUILD", &[]);
+    t.scratch.file(
+        "rule/lib.bzl",
+        &[&format!(
+            r#"load("//inner_aspect:lib.bzl", "inner_aspect")
+load("//outer_aspect:lib.bzl", "outer_aspect")
+
+def _impl(ctx):
+    pass
+
+my_rule = rule(
+    _impl,
+    attrs = {{
+        "dep": attr.label(aspects = [inner_aspect, outer_aspect]),
+        "{rule}": attr.label(default = "//tool:rule_tool"),
+    }},
+)
+simple_starlark_rule = rule(
+    _impl,
+)
+"#
+        )],
+    );
+    t.scratch.file(
+        "foo/BUILD",
+        &[r#"load("//rule:lib.bzl", "my_rule", "simple_starlark_rule")
+
+simple_starlark_rule(name = "simple_dep")
+
+my_rule(
+    name = "target_with_aspects",
+    dep = ":simple_dep",
+)
+"#],
+    );
+}
+
+/// `tool/BUILD` of those tests: the three tools, each visible to the packages given.
+fn aspect_tools_build(t: &AnalysisTestCase, outer: &[&str], inner: &[&str], rule: &[&str]) {
+    let visibility = |packages: &[&str]| match packages {
+        [one] => format!("[\"{one}\"]"),
+        many => format!(
+            "[\n{}    ]",
+            many.iter()
+                .map(|p| format!("        \"{p}\",\n"))
+                .collect::<String>()
+        ),
+    };
+    t.scratch.file(
+        "tool/BUILD",
+        &[&format!(
+            r#"load('//test_defs:foo_binary.bzl', 'foo_binary')
+foo_binary(
+    name = "outer_aspect_tool",
+    srcs = ["a.sh"],
+    visibility = {},
+)
+
+foo_binary(
+    name = "inner_aspect_tool",
+    srcs = ["a.sh"],
+    visibility = {},
+)
+
+foo_binary(
+    name = "rule_tool",
+    srcs = ["a.sh"],
+    visibility = {},
+)
+"#,
+            visibility(outer),
+            visibility(inner),
+            visibility(rule)
+        )],
+    );
+}
 
 // Java: VisibilityTest.testAspectImplicitDependencyCheckedAtDefinition_visible
 #[test]
-#[ignore = "needs aspects (attr.label(aspects = [...]); the aspects wave ports them)"]
-fn test_aspect_implicit_dependency_checked_at_definition_visible() {}
+fn test_aspect_implicit_dependency_checked_at_definition_visible() {
+    let mut t = new_test();
+    aspect_implicit_dependency_scenario(&t, None);
+    aspect_tools_build(
+        &t,
+        &["//outer_aspect:__pkg__"],
+        &["//inner_aspect:__pkg__"],
+        &["//rule:__pkg__"],
+    );
+
+    t.update(&["//foo:target_with_aspects"]).unwrap();
+
+    assert_no_errors(&mut t, "//foo:target_with_aspects");
+}
 
 // Java: VisibilityTest.testAspectImplicitDependencyCheckedAtDefinition_visibleWithNameCollision
 #[test]
-#[ignore = "needs aspects (attr.label(aspects = [...]); the aspects wave ports them)"]
-fn test_aspect_implicit_dependency_checked_at_definition_visible_with_name_collision() {}
+fn test_aspect_implicit_dependency_checked_at_definition_visible_with_name_collision() {
+    let mut t = new_test();
+    aspect_implicit_dependency_scenario(&t, Some("_tool"));
+    aspect_tools_build(
+        &t,
+        &["//outer_aspect:__pkg__"],
+        &["//inner_aspect:__pkg__"],
+        &["//rule:__pkg__"],
+    );
+
+    t.update(&["//foo:target_with_aspects"]).unwrap();
+
+    assert_no_errors(&mut t, "//foo:target_with_aspects");
+}
 
 // Java: VisibilityTest.testAspectImplicitDependencyCheckedAtDefinition_outerAspectToolNotVisible
 #[test]
-#[ignore = "needs aspects (attr.label(aspects = [...]); the aspects wave ports them)"]
-fn test_aspect_implicit_dependency_checked_at_definition_outer_aspect_tool_not_visible() {}
+fn test_aspect_implicit_dependency_checked_at_definition_outer_aspect_tool_not_visible() {
+    let mut t = new_test();
+    aspect_implicit_dependency_scenario(&t, None);
+    aspect_tools_build(
+        &t,
+        &["//inner_aspect:__pkg__", "//rule:__pkg__"],
+        &["//inner_aspect:__pkg__"],
+        &["//rule:__pkg__"],
+    );
+    t.remove_fail_fast_handler();
+
+    assert!(matches!(
+        t.update(&["//foo:target_with_aspects"]),
+        Err(UpdateError::ViewCreationFailed { .. })
+    ));
+    t.assert_contains_event(
+        "in //inner_aspect:lib.bzl%inner_aspect,//outer_aspect:lib.bzl%outer_aspect aspect on \
+         simple_starlark_rule rule //foo:simple_dep: Visibility error:\n\
+         target '//tool:outer_aspect_tool' is not visible from\n\
+         target '//outer_aspect:lib.bzl'",
+    );
+}
 
 // Java: VisibilityTest.testAspectImplicitDependencyCheckedAtDefinition_innerAspectToolNotVisible
 #[test]
-#[ignore = "needs aspects (attr.label(aspects = [...]); the aspects wave ports them)"]
-fn test_aspect_implicit_dependency_checked_at_definition_inner_aspect_tool_not_visible() {}
+fn test_aspect_implicit_dependency_checked_at_definition_inner_aspect_tool_not_visible() {
+    let mut t = new_test();
+    aspect_implicit_dependency_scenario(&t, None);
+    aspect_tools_build(
+        &t,
+        &["//outer_aspect:__pkg__"],
+        &["//outer_aspect:__pkg__", "//rule:__pkg__"],
+        &["//rule:__pkg__"],
+    );
+    t.remove_fail_fast_handler();
+
+    assert!(matches!(
+        t.update(&["//foo:target_with_aspects"]),
+        Err(UpdateError::ViewCreationFailed { .. })
+    ));
+    t.assert_contains_event(
+        "in //inner_aspect:lib.bzl%inner_aspect aspect on simple_starlark_rule rule \
+         //foo:simple_dep: Visibility error:\n\
+         target '//tool:inner_aspect_tool' is not visible from\n\
+         target '//inner_aspect:lib.bzl'",
+    );
+}
 
 // Java: VisibilityTest.testAspectImplicitDependencyCheckedAtDefinition_ruleToolNotVisible
 #[test]
-#[ignore = "needs aspects (attr.label(aspects = [...]); the aspects wave ports them)"]
-fn test_aspect_implicit_dependency_checked_at_definition_rule_tool_not_visible() {}
+fn test_aspect_implicit_dependency_checked_at_definition_rule_tool_not_visible() {
+    let mut t = new_test();
+    aspect_implicit_dependency_scenario(&t, None);
+    aspect_tools_build(
+        &t,
+        &["//outer_aspect:__pkg__"],
+        &["//inner_aspect:__pkg__"],
+        &["//inner_aspect:__pkg__", "//outer_aspect:__pkg__"],
+    );
+    t.remove_fail_fast_handler();
+
+    assert!(matches!(
+        t.update(&["//foo:target_with_aspects"]),
+        Err(UpdateError::ViewCreationFailed { .. })
+    ));
+    t.assert_contains_event(
+        "in my_rule rule //foo:target_with_aspects: Visibility error:\n\
+         target '//tool:rule_tool' is not visible from\n\
+         target '//rule:lib.bzl'",
+    );
+}
 
 // Java: VisibilityTest.setupFilesScenario
 fn setup_files_scenario(t: &AnalysisTestCase, want_read: &str) {

@@ -1,32 +1,52 @@
 //! A remote worker for integration tests: Bazel's own remote worker (`//src/tools/remote:worker`,
 //! the Remote Execution API v2 server: cache and execution) started on a free local port.
 //!
-//! PORT: Java starts the worker binary from the test's runfiles as a child process. Here it is
-//! the worker built from the pinned source (`worker_deploy.jar`) run by the oracle's embedded JDK,
-//! as `scripts/remote/worker` and blaze_sky_exec's rewinding_test run it, in a transient systemd
-//! user unit in the agents' slice with a memory cap, so that it counts against the agents'
-//! limits; the unit is stopped by [`WorkerInstance::stop`] and on drop, and ends by itself after
-//! `RuntimeMaxSec` if the test process is killed before either.
+//! PORT: Java starts the worker binary from the test's runfiles as a child process; so does this
+//! port, but the binary is the worker built from the pinned source (`worker_deploy.jar`) run by
+//! the oracle's embedded JDK, as `scripts/remote/worker` runs it. As a child of the test it shares
+//! the test's network (a run under `BLAZE_NO_NETWORK=1` has only a loopback of its own, which a
+//! worker in a unit of its own could not reach) and the test's control group, so the memory cap
+//! of the `scripts/cargo-capped` run covers it. It is stopped by [`WorkerInstance::stop`] and on
+//! drop; if the test process dies first, the end of the run's unit takes the worker down with the
+//! rest of its control group (root, 2026-12-13).
 
 // Java: src/test/java/com/google/devtools/build/lib/remote/util/IntegrationTestUtils.java:42 IntegrationTestUtils
 
 use std::io;
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::Duration;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
 use blaze_protos::build::bazel::remote::execution::v2::Digest;
 use blaze_vfs::{DigestHashFunction, PathFragment};
 
-/// The longest a worker unit may run when nothing stops it (the default of
-/// `scripts/remote/worker`); `BLAZE_REMOTE_WORKER_MAX_SECS` overrides it.
-// PORT: no Java counterpart (Java's child process dies with the test JVM).
-const DEFAULT_WORKER_RUNTIME_MAX_SEC: u64 = 1800;
+/// How long [`WorkerInstance::stop`] waits for the worker to end after `SIGTERM` before it sends
+/// `SIGKILL`.
+// PORT: no Java counterpart: Java's `destroyAndWait` sends the signal and waits without a limit;
+// here a worker that ignores it is killed (root, 2026-12-13).
+const WORKER_TERM_GRACE: Duration = Duration::from_secs(10);
 
-/// The memory cap of one worker unit (as `scripts/remote/worker`).
-// PORT: no Java counterpart.
-const WORKER_MEMORY_MAX: &str = "6G";
+/// Upper bounds for the worker's JVM: heap, metaspace and direct memory.
+///
+/// PORT: no Java counterpart: Java starts the worker with the JVM's defaults (no flags). Here
+/// the worker runs inside the test's own memory cap (the `scripts/cargo-capped` unit), where the
+/// defaults would let it grow to a quarter of that cap for the heap alone, so each pool is
+/// bounded at about twice what the worker used in the measured run (root, 2026-12-13).
+/// Measured 2026-12-13 on the nine workers of one `disk_cache_integration_test` run (18 tests,
+/// HotSpot 25.0.2, under a 12 GiB `MemoryMax`), with `-Xlog:gc*` and
+/// `-XX:NativeMemoryTracking=summary`:
+/// - heap: at most 30 MiB before a collection, 11 MiB after one, 22338 KiB used at exit
+///   (committed: 192 MiB at start, the default initial size, 36 MiB at most at exit);
+/// - metaspace: at most 32728 KiB used, 32960 KiB committed (of which class space 5.6 MiB);
+/// - NMT "Other" (direct buffers among it): at most 28096800 bytes committed;
+/// - NMT total committed at most 189069144 bytes; VmHWM at most 148828 KiB (sampled each second
+///   across four runs).
+const WORKER_JVM_BOUNDS: &[&str] = &[
+    "-Xmx64m",
+    "-XX:MaxMetaspaceSize=64m",
+    "-XX:MaxDirectMemorySize=64m",
+];
 
 /// The worker's executable: the oracle's embedded JDK and the worker built from the pinned source
 /// (the same files `scripts/remote/worker` runs).
@@ -112,8 +132,8 @@ pub struct WorkerInstance {
     /// The directory made by `createWorker` (Java leaves it behind, empty, in `$TMPDIR`).
     dir: PathBuf,
     port: Option<u16>,
-    /// The worker's systemd unit while it runs (Java: the `Subprocess`).
-    process: Option<String>,
+    /// The worker process while it runs (Java: the `Subprocess`).
+    process: Option<Child>,
 }
 
 impl WorkerInstance {
@@ -158,17 +178,6 @@ impl WorkerInstance {
         let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
         self.port = Some(port);
 
-        let unit = format!(
-            "blaze-remote-worker-{}",
-            self.dir
-                .file_name()
-                .map(|n| n.to_string_lossy().replace('.', "-"))
-                .unwrap_or_default()
-        );
-        let runtime_max_sec = std::env::var("BLAZE_REMOTE_WORKER_MAX_SECS")
-            .ok()
-            .and_then(|s| s.parse::<u64>().ok())
-            .unwrap_or(DEFAULT_WORKER_RUNTIME_MAX_SEC);
         let (java, jar) = worker_command();
         let mut argv: Vec<String> = vec![
             format!("--work_path={}", self.work_path.display()),
@@ -183,43 +192,25 @@ impl WorkerInstance {
             ),
         ];
         argv.extend(self.extra_args.iter().cloned());
-        let status = Command::new("systemd-run")
-            .args([
-                "--user",
-                "--collect",
-                "--quiet",
-                &format!("--unit={unit}"),
-                "--slice=app-t3code-agents-jobs.slice",
-                "-p",
-                &format!("MemoryMax={WORKER_MEMORY_MAX}"),
-                "-p",
-                "MemorySwapMax=0",
-                "-p",
-                &format!("RuntimeMaxSec={runtime_max_sec}"),
-                &format!("--setenv=HOME={}", home().display()),
-                "--setenv=PATH=/usr/bin:/bin",
-                &format!("--setenv=RUNFILES_DIR={}", runfiles.display()),
-                "-p",
-                &format!("StandardOutput=append:{}", self.stdout_path.display()),
-                "-p",
-                &format!("StandardError=append:{}", self.stderr_path.display()),
-            ])
-            .arg(&java)
+        // new SubprocessBuilder(System.getenv()).setEnv(System.getenv() + runfiles.getEnvVars())
+        //     .setStdout(stdoutPath).setStderr(stderrPath).setArgv(...).start()
+        // PORT: the runfiles variable is the stand-in directory made above.
+        let child = Command::new(&java)
+            .args(WORKER_JVM_BOUNDS)
             .arg("-jar")
             .arg(&jar)
             .args(&argv)
-            .status()?;
-        if !status.success() {
-            return Err(io::Error::other(format!(
-                "systemd-run of {unit} failed: {status}"
-            )));
-        }
-        self.process = Some(unit);
+            .env("RUNFILES_DIR", &runfiles)
+            .stdin(Stdio::null())
+            .stdout(std::fs::File::create(&self.stdout_path)?)
+            .stderr(std::fs::File::create(&self.stderr_path)?)
+            .spawn()?;
+        self.process = Some(child);
         self.wait_for_port_open(port)
     }
 
     // Java: src/test/java/com/google/devtools/build/lib/remote/util/IntegrationTestUtils.java:183 WorkerInstance.waitForPortOpen
-    fn wait_for_port_open(&self, port: u16) -> io::Result<()> {
+    fn wait_for_port_open(&mut self, port: u16) -> io::Result<()> {
         let mut suppressed: Vec<io::Error> = Vec::new();
         for _ in 0..20 {
             if !self.is_alive() {
@@ -246,26 +237,18 @@ impl WorkerInstance {
         )))
     }
 
-    /// `process.isAlive()`: the worker's unit is active.
-    fn is_alive(&self) -> bool {
-        self.process.as_deref().is_some_and(unit_is_active)
+    /// `process.isAlive()`: the worker has not exited.
+    fn is_alive(&mut self) -> bool {
+        self.process
+            .as_mut()
+            .is_some_and(|c| matches!(c.try_wait(), Ok(None)))
     }
 
     /// Stops the worker and deletes its directories.
     // Java: src/test/java/com/google/devtools/build/lib/remote/util/IntegrationTestUtils.java:211 WorkerInstance.stop
     pub fn stop(&mut self) -> io::Result<()> {
-        let unit = self.process.take().expect("checkNotNull(process)");
-        // process.destroyAndWait(): `systemctl stop` returns when the unit has stopped. A worker
-        // that died by itself is no longer loaded (`--collect`) and `stop` fails for it; only a
-        // unit still active afterwards is an error.
-        let status = Command::new("systemctl")
-            .args(["--user", "stop", &unit])
-            .status()?;
-        if unit_is_active(&unit) {
-            return Err(io::Error::other(format!(
-                "systemctl stop {unit} failed: {status}"
-            )));
-        }
+        let mut process = self.process.take().expect("checkNotNull(process)");
+        destroy_and_wait(&mut process)?;
 
         delete_tree(&self.std_path)?;
         delete_tree(&self.work_path)?;
@@ -405,12 +388,37 @@ fn delete_tree(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Whether the systemd user unit `unit` is active.
-fn unit_is_active(unit: &str) -> bool {
-    Command::new("systemctl")
-        .args(["--user", "is-active", "--quiet", unit])
-        .status()
-        .is_ok_and(|s| s.success())
+/// `Subprocess.destroyAndWait()`: `SIGTERM`, then waits for the worker to end; after
+/// [`WORKER_TERM_GRACE`] `SIGKILL` and a wait without a limit. A worker that already ended is
+/// only reaped.
+// Java: com/google/devtools/build/lib/shell/Subprocess.java:106 Subprocess.destroyAndWait
+fn destroy_and_wait(process: &mut Child) -> io::Result<()> {
+    if process.try_wait()?.is_some() {
+        return Ok(());
+    }
+    // PORT: std has no SIGTERM for a child (Child::kill is SIGKILL) and this crate has no libc;
+    // kill(1) sends it.
+    Command::new("kill")
+        .args(["-TERM", &process.id().to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()?;
+    let deadline = Instant::now() + WORKER_TERM_GRACE;
+    while Instant::now() < deadline {
+        if process.try_wait()?.is_some() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    process.kill()?;
+    process.wait().map(|_| ())
+}
+
+/// Whether a process with the id `pid` exists (`/proc/<pid>`; a zombie counts).
+#[cfg(test)]
+fn pid_exists(pid: u32) -> bool {
+    Path::new(&format!("/proc/{pid}")).exists()
 }
 
 /// Lower-case hex (Guava's `HashCode.toString()`).
@@ -422,7 +430,8 @@ fn hex(bytes: &[u8]) -> String {
 mod tests {
     // PORT: no Java counterpart (IntegrationTestUtils has no test of its own); the checks root
     // asked for (2026-12-13): the worker starts and its port answers, a blob uploaded by Blaze's
-    // remote client appears at getCasBlobPath, reset empties the CAS, stop ends the unit.
+    // remote client appears at getCasBlobPath, reset empties the CAS, stop ends the worker, and a
+    // worker left running when its instance is dropped is gone afterwards (by pid).
 
     use super::*;
     use crate::BuildIntegrationTestCase;
@@ -431,8 +440,8 @@ mod tests {
     fn blaze_worker_instance_start_upload_reset_stop() {
         let mut worker = create_worker(&[]);
         worker.start().unwrap();
-        let unit = worker.process.clone().unwrap();
-        assert!(unit_is_active(&unit), "{unit} is not active");
+        let pid = worker.process.as_ref().unwrap().id();
+        assert!(worker.is_alive(), "worker {pid} is not running");
         TcpStream::connect(("localhost", worker.get_port())).unwrap();
 
         // A blob written through Blaze's remote client: the output of a locally executed genrule,
@@ -486,22 +495,24 @@ mod tests {
 
         let dir = worker.dir.clone();
         worker.stop().unwrap();
-        assert!(!unit_is_active(&unit), "{unit} still runs after stop");
+        assert!(!pid_exists(pid), "worker {pid} still exists after stop");
         assert!(!dir.exists(), "{} still exists after stop", dir.display());
     }
 
     #[test]
     fn blaze_dropping_a_started_worker_stops_it() {
-        let unit;
+        let pid;
         let dir;
         {
             let mut worker = create_worker(&[]);
             worker.start().unwrap();
-            unit = worker.process.clone().unwrap();
+            pid = worker.process.as_ref().unwrap().id();
             dir = worker.dir.clone();
-            assert!(unit_is_active(&unit));
+            assert!(worker.is_alive());
+            assert!(pid_exists(pid));
         }
-        assert!(!unit_is_active(&unit), "{unit} still runs after drop");
+        // Dropped while running: the process is ended and reaped, so its pid is gone.
+        assert!(!pid_exists(pid), "worker {pid} still exists after drop");
         assert!(!dir.exists(), "{} still exists after drop", dir.display());
     }
 }

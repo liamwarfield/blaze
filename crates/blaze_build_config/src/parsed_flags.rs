@@ -454,26 +454,20 @@ impl fmt::Debug for ParsedFlagsValue {
     /// `Object.toString()`: `com.google.devtools.common.options.OptionsParser@<identity hash>`
     /// (oracle: `...OptionsParser@2b33e274`).
     /// PORT: the digits are a stand-in: Java's identity hash differs between runs; Blaze derives
-    /// it from the parser's address ([`identity_hash_code`]), fixed for the value's life.
+    /// it from the parser's address ([`blaze_util::java_class::identity_hash_code`], PORT:
+    /// java-identity-hash), fixed for the value's life.
     // Java: com/google/devtools/build/lib/skyframe/config/ParsedFlagsValue.java:242 ParsedFlagsValue.toString
     // Java: com/google/devtools/build/lib/skyframe/config/NativeAndStarlarkFlags.java:90 NativeAndStarlarkFlags.parse
     // Java (JDK): java/lang/Object.java Object.toString
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "ParsedFlagsValue{{flags={:?}, parsingResult=com.google.devtools.common.options.OptionsParser@{:x}}}",
+            "ParsedFlagsValue{{flags={:?}, parsingResult={}}}",
             self.flags,
-            identity_hash_code(&self.parsing_result as *const OptionsParser as *const ())
+            blaze_util::java_class::object_to_string(
+                "com.google.devtools.common.options.OptionsParser",
+                blaze_util::java_class::identity_hash_code(&self.parsing_result),
+            )
         )
     }
-}
-
-/// `System.identityHashCode`: Java assigns it per object and per run; Blaze derives it from the
-/// object's address, as blaze_sky_loading's `debug_print` and blaze_sky_top's
-/// `IncludeScannerLifecycleListener` do, so it is fixed for the object's life and differs
-/// between objects.
-// Java (JDK): java/lang/Object.java Object.hashCode
-fn identity_hash_code(address: *const ()) -> u32 {
-    let address = address as usize as u64;
-    ((address >> 4) ^ (address >> 36)) as u32 & 0x7fff_ffff
 }

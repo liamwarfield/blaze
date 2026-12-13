@@ -845,11 +845,11 @@ impl PrepareDepsOfPatternFunction {
             // signal when it has a dependency on a missing Environment value.
             Err(TargetPatternEvalError::MissingDep) => Ok(None),
             Err(TargetPatternEvalError::Interrupted) => Err(blaze_skyframe::Interrupted.into()),
-            Err(TargetPatternEvalError::ProcessPackageDirectory(message)) => {
+            Err(TargetPatternEvalError::ProcessPackageDirectory(e)) => {
                 Err(SkyFunctionException::persistent(
                     PrepareDepsOfPatternException::of_process_package_directory(
                         parsed_pattern,
-                        &message,
+                        e.get_message(),
                     ),
                 )
                 .into())
@@ -862,6 +862,12 @@ impl PrepareDepsOfPatternFunction {
                     ),
                 )
                 .into())
+            }
+            // PrepareDepsOfPatternFunction evaluates with MarkerRuntimeException as `E`; its
+            // preparer's provider throws no QueryException.
+            // Java: com/google/devtools/build/lib/skyframe/PrepareDepsOfPatternFunction.java:119 PrepareDepsOfPatternFunction.compute
+            Err(TargetPatternEvalError::Query { message, .. }) => {
+                unreachable!("a QueryException in PrepareDepsOfPatternFunction: {message}")
             }
         }
     }

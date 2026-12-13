@@ -13,6 +13,7 @@ use parking_lot::Mutex;
 
 use super::include_parser::{IncludeParser, Inclusion, Kind};
 use super::inclusion_with_context::{IncludeScannerHelper, InclusionWithContext};
+use super::spawn_include_scanner::SpawnIncludeScanner;
 use crate::cpp::include_scanner::{
     IncludeScanner, IncludeScanningError, IncludeScanningHeaderData,
 };
@@ -140,6 +141,9 @@ pub struct LegacyIncludeScanner {
     /// with different search paths.
     file_parse_cache: Arc<Mutex<HashMap<Artifact, Arc<Vec<Inclusion>>>>>,
     parser: Arc<IncludeParser>,
+    /// `spawnIncludeScannerSupplier.get()`: the build's remote include scanner.
+    // Java: com/google/devtools/build/lib/includescanning/LegacyIncludeScanner.java:401 LegacyIncludeScanner.spawnIncludeScannerSupplier
+    spawn_include_scanner: Arc<SpawnIncludeScanner>,
     /// Search path for searching for all quoted "xyz.h" includes, composed of all the -iquote, -I
     /// and -isystem paths (in this order).
     quote_include_paths: Vec<PathFragment>,
@@ -161,8 +165,7 @@ pub struct LegacyIncludeScanner {
 impl LegacyIncludeScanner {
     /// Constructs a new IncludeScanner.
     ///
-    /// PORT: `includePool`, `shouldShuffle` and `spawnIncludeScannerSupplier` are not taken (see
-    /// the type's documentation and `IncludeParser::extract_inclusions_from_file`).
+    /// PORT: `includePool` and `shouldShuffle` are not taken (see the type's documentation).
     // Java: com/google/devtools/build/lib/includescanning/LegacyIncludeScanner.java:462 LegacyIncludeScanner.<init>
     pub fn new(
         parser: Arc<IncludeParser>,
@@ -174,12 +177,14 @@ impl LegacyIncludeScanner {
         output_path: &Path,
         exec_root: Path,
         artifact_factory: Arc<ArtifactFactory>,
+        spawn_include_scanner: Arc<SpawnIncludeScanner>,
     ) -> LegacyIncludeScanner {
         let mut all_quote_include_paths = quote_include_paths.to_vec();
         all_quote_include_paths.extend(include_paths.iter().cloned());
         let absolute_root = Root::absolute_root(exec_root.get_file_system());
         LegacyIncludeScanner {
             parser,
+            spawn_include_scanner,
             file_parse_cache: cache,
             path_cache,
             artifact_factory,
@@ -694,6 +699,7 @@ impl IncludeVisitor<'_> {
                     source,
                     self.action_execution_context,
                     self.grep_includes,
+                    Some(&self.scanner.spawn_include_scanner),
                     self.scanner.is_output_file(source.get_exec_path()),
                 )?);
                 self.scanner

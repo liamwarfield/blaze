@@ -81,3 +81,28 @@ fn patch_0011_percent_s_uses_str() {
         Ok(r#""Label(\"//a:b\")""#.into())
     );
 }
+
+// Java: src/test/java/com/google/devtools/build/lib/cmdline/LabelTest.java:462 LabelTest.starlarkStrAndRepr
+// (moved here from blaze_cmdline's label_test.rs: the Label's Starlark value lives in this crate).
+// Outside an evaluation `str` uses the default of
+// --incompatible_unambiguous_label_stringification (true), as StarlarkSemantics.DEFAULT.
+#[test]
+fn starlark_str_and_repr() {
+    use blaze_starlark::label::LabelValue;
+    use starlark::environment::Module;
+    Module::with_temp_heap(|module| {
+        let label = module.heap().alloc(LabelValue(
+            blaze_cmdline::Label::parse_canonical("//x").unwrap(),
+        ));
+        assert_eq!(label.to_str(), "@@//x:x");
+        assert_eq!(label.to_repr(), "Label(\"//x:x\")");
+
+        let label = module.heap().alloc(LabelValue(
+            blaze_cmdline::Label::parse_canonical("@hello//x").unwrap(),
+        ));
+        assert_eq!(label.to_str(), "@@hello//x:x");
+        assert_eq!(label.to_repr(), "Label(\"@@hello//x:x\")");
+        starlark::Result::Ok(())
+    })
+    .unwrap();
+}

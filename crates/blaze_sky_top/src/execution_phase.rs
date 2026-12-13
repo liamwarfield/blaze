@@ -50,6 +50,8 @@ pub struct ExecutionSetup {
     pub workspace: Path,
     /// `--experimental_sibling_repository_layout`.
     pub sibling_repository_layout: bool,
+    /// `--experimental_remote_include_extraction_size_threshold` (`IncludeScanningOptions`).
+    pub remote_include_extraction_size_threshold: i32,
 }
 
 /// The prepared execution of the command.
@@ -161,6 +163,7 @@ pub fn prepare_execution(
         workspace_status_command,
         workspace,
         sibling_repository_layout,
+        remote_include_extraction_size_threshold,
     } = setup;
     let exec_root = config.exec_root.clone();
     let registration_artifact_factory = artifact_factory.clone();
@@ -169,7 +172,13 @@ pub fn prepare_execution(
     // ...)`, added as an executor lifecycle listener (below, once the execution exists).
     // Java: com/google/devtools/build/lib/includescanning/IncludeScanningModule.java:112 IncludeScanningModule.executorInit
     let include_scanner_lifecycle_manager = Arc::new(
-        blaze_rules::includescanning::IncludeScannerLifecycleManager::new(artifact_factory.clone()),
+        blaze_rules::includescanning::IncludeScannerLifecycleManager::new(
+            artifact_factory.clone(),
+            remote_include_extraction_size_threshold,
+            // `env.getOutputService().isLocalOnly()`: `LocalOutputService` exactly when the remote
+            // module has no output checker (RemoteModuleContributions::output_checker).
+            config.remote.output_checker.is_none(),
+        ),
     );
     let registration_lifecycle_manager = include_scanner_lifecycle_manager.clone();
     // Runs when the ExecutionTool is constructed (ExecutionState::construct_execution_tool).
@@ -348,10 +357,9 @@ impl blaze_buildtool::buildtool::execution_tool::ExecutorLifecycleListener
     /// the object's address, as blaze_sky_loading's `debug_print` does).
     // Java (JDK): java/lang/Object.java Object.toString
     fn to_string_java(&self) -> String {
-        let address = Arc::as_ptr(&self.0) as usize as u64;
-        let identity_hash = ((address >> 4) ^ (address >> 36)) as u32 & 0x7fff_ffff;
-        format!(
-            "com.google.devtools.build.lib.includescanning.IncludeScanningModule$IncludeScannerLifecycleManager@{identity_hash:x}"
+        blaze_util::java_class::object_to_string(
+            "com.google.devtools.build.lib.includescanning.IncludeScanningModule$IncludeScannerLifecycleManager",
+            blaze_util::java_class::identity_hash_code_of_address(Arc::as_ptr(&self.0) as usize),
         )
     }
 

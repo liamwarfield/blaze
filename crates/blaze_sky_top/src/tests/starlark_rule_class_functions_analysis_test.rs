@@ -1306,11 +1306,13 @@ fn analysis_test_lambda_written_in_the_build_file_is_rejected() {
 }
 
 // Blaze's own (root's S1 of 2026-12-13, sibling (c)): a lambda computed default of a label
-// attribute made in a legacy macro is a value of the BUILD thread. Oracle (s1-oracle, //c2:c2):
-// the default resolves ("c2 dep=@@//c2:foo"), then the AnalysisTestResultInfo error.
+// attribute made in a legacy macro is a value of the BUILD thread, called while that thread runs
+// (AttributeProvider.java:425 at rule creation, Attribute.java:1474 invokeCallback). Oracle
+// (s1-oracle, //c2:c2; again in server-5's s1cd): the default resolves ("c2 dep=@@//c2:foo"),
+// then the AnalysisTestResultInfo error.
 // Java: com/google/devtools/build/lib/rules/test/StarlarkTestingModule.java:62 StarlarkTestingModule.analysisTest
+// Java: com/google/devtools/build/lib/packages/StarlarkCallbackHelper.java:64 StarlarkCallbackHelper.call
 #[test]
-#[ignore = "BLAZE GAP (S1, root 2026-12-13): Java calls the computed default while the BUILD thread runs (AttributeProvider.java:425 at rule creation, Attribute.java:1474 invokeCallback); Blaze holds the lambda as a cell filled when the BUILD module is frozen, so the live function must be called in the running thread (StarlarkCallbackHelper.call); owner server-5"]
 fn analysis_test_lambda_label_default_made_in_a_legacy_macro_resolves() {
     let mut t = BuildViewTestCase::new();
     t.scratch.file(
@@ -1342,38 +1344,189 @@ make_c2(name = "c2")
     );
 }
 
-// Blaze's own (root's S1 of 2026-12-13, ruling 2): until the computed default of a BUILD thread
-// is called in that thread (the ignored test above), the c2 input reaches the `unported!` in
-// `StarlarkComputedDefaultTemplate::invoke_callback` instead of a misleading panic. Remove this
-// test when the gap is ported.
+// Blaze's own (root's conditions of 2026-12-13 on the S1, 4): the computed default runs on a new
+// thread without the BUILD thread's package context (StarlarkThread.createTransient,
+// StarlarkCallbackHelper.java:70), so `native.package_name()` fails there. Oracle (server-5
+// s1cd, //c3:c3).
+// Java: com/google/devtools/build/lib/packages/Attribute.java:1448 Attribute.StarlarkComputedDefaultTemplate.computePossibleValues
 #[test]
-fn analysis_test_lambda_label_default_made_in_a_legacy_macro_is_unported() {
+fn analysis_test_lambda_default_calling_native_has_no_package_context() {
     let mut t = BuildViewTestCase::new();
     t.scratch.file(
-        "c2/defs.bzl",
+        "c3/defs.bzl",
         &[r#"def _impl(ctx):
-    print("c2 dep=" + str(ctx.attr._dep.label))
+    print("c3 dep=" + str(ctx.attr._dep.label))
     return []
 
-def make_c2(name):
+def make_c3(name):
     testing.analysis_test(
         name,
         _impl,
-        attrs = {"_dep": attr.label(default = lambda: Label("//c2:foo"))},
+        attrs = {"_dep": attr.label(default = lambda: Label("//c3:" + native.package_name()))},
     )
 "#],
     );
     t.scratch.file(
-        "c2/BUILD",
-        &[r#"load("//c2:defs.bzl", "make_c2")
-filegroup(name = "foo")
-make_c2(name = "c2")
+        "c3/BUILD",
+        &[r#"load("//c3:defs.bzl", "make_c3")
+filegroup(name = "c3x")
+make_c3(name = "c3")
 "#],
     );
     t.remove_fail_fast_handler();
-    t.get_configured_target("//c2:c2");
+    t.get_configured_target("//c3:c3");
     t.assert_contains_event(
-        "blaze: not ported yet: StarlarkCallbackHelper.call: a computed default made in a BUILD thread",
+        "Cannot compute default value of attribute '_dep' in rule '//c3:c3': package_name() can only be used while evaluating a BUILD file or a legacy or symbolic macro",
+    );
+    t.assert_contains_event(
+        "Error in analysis_test: c3_test Cannot compute default value of attribute '_dep' in rule '//c3:c3': package_name() can only be used while evaluating a BUILD file or a legacy or symbolic macro",
+    );
+}
+
+// Blaze's own (root's conditions of 2026-12-13 on the S1, 2): two analysis tests made by one
+// legacy macro, each computed default a lambda over the loop variable, called while the loop is
+// at its value. Oracle (server-5 s1cd, //c4:c4_a //c4:c4_b).
+#[test]
+fn analysis_test_lambda_defaults_of_two_analysis_tests_in_one_legacy_macro_resolve() {
+    let mut t = BuildViewTestCase::new();
+    t.scratch.file(
+        "c4/defs.bzl",
+        &[r#"def _impl(ctx):
+    print(ctx.label.name + " dep=" + str(ctx.attr._dep.label))
+    return []
+
+def make_c4(name):
+    for suffix in ["a", "b"]:
+        testing.analysis_test(
+            name + "_" + suffix,
+            _impl,
+            attrs = {"_dep": attr.label(default = lambda: Label("//c4:" + suffix))},
+        )
+"#],
+    );
+    t.scratch.file(
+        "c4/BUILD",
+        &[r#"load("//c4:defs.bzl", "make_c4")
+filegroup(name = "a")
+filegroup(name = "b")
+make_c4(name = "c4")
+"#],
+    );
+    t.remove_fail_fast_handler();
+    t.get_configured_target("//c4:c4_a");
+    t.get_configured_target("//c4:c4_b");
+    t.assert_contains_event("c4_a dep=@@//c4:a");
+    t.assert_contains_event("c4_b dep=@@//c4:b");
+}
+
+// Blaze's own (root's conditions of 2026-12-13 on the S1, 1): the computed default adds a value it
+// makes to a list of the macro that is still running; the macro reads it afterwards (the value is
+// on the BUILD module's heap, blaze_starlark::eval::call_live). Oracle (server-5 s1cd, //c5:c5).
+#[test]
+fn analysis_test_lambda_default_appends_to_a_list_of_the_running_macro() {
+    let mut t = BuildViewTestCase::new();
+    t.scratch.file(
+        "c5/defs.bzl",
+        &[r#"def _impl(ctx):
+    print("c5 dep=" + str(ctx.attr._dep.label))
+    return []
+
+def make_c5(name):
+    seen = []
+    testing.analysis_test(
+        name,
+        _impl,
+        attrs = {"_dep": attr.label(default = lambda: seen.append("x" * 100) or Label("//c5:foo"))},
+    )
+    print("c5 seen=" + str(len(seen)) + " " + str(len(seen[0]) if seen else 0))
+"#],
+    );
+    t.scratch.file(
+        "c5/BUILD",
+        &[r#"load("//c5:defs.bzl", "make_c5")
+filegroup(name = "foo")
+make_c5(name = "c5")
+"#],
+    );
+    t.remove_fail_fast_handler();
+    t.get_configured_target("//c5:c5");
+    t.assert_contains_event("c5 seen=1 100");
+    t.assert_contains_event("c5 dep=@@//c5:foo");
+}
+
+// Blaze's own: `print` in a function the computed default calls goes to the package's event
+// handler (thread.setPrintHandler(Event.makeDebugPrintHandler(eventHandler)),
+// StarlarkCallbackHelper.java:71). Oracle (server-5 s1cd, //c6:c6).
+#[test]
+fn analysis_test_lambda_default_prints_through_the_package_event_handler() {
+    let mut t = BuildViewTestCase::new();
+    t.scratch.file(
+        "c6/defs.bzl",
+        &[r#"def _impl(ctx):
+    return []
+
+def _default():
+    print("c6 default called")
+    return Label("//c6:foo")
+
+def make_c6(name):
+    testing.analysis_test(
+        name,
+        _impl,
+        attrs = {"_dep": attr.label(default = lambda: _default())},
+    )
+"#],
+    );
+    t.scratch.file(
+        "c6/BUILD",
+        &[r#"load("//c6:defs.bzl", "make_c6")
+filegroup(name = "foo")
+make_c6(name = "c6")
+"#],
+    );
+    t.remove_fail_fast_handler();
+    t.get_configured_target("//c6:c6");
+    t.assert_contains_event("c6 default called");
+    t.assert_contains_event(
+        "in c6_test rule //c6:c6: rules with analysis_test=true must return an instance of AnalysisTestResultInfo",
+    );
+}
+
+// Blaze's own (root's conditions of 2026-12-13 on the S1, the patch owner's 3): the computed
+// default appends to the list the running macro is iterating over, which refuses it as in Java.
+// Oracle (server-5 s1cd, //c7:c7).
+#[test]
+fn analysis_test_lambda_default_cannot_append_to_a_list_the_macro_iterates() {
+    let mut t = BuildViewTestCase::new();
+    t.scratch.file(
+        "c7/defs.bzl",
+        &[r#"def _impl(ctx):
+    return []
+
+def make_c7(name):
+    xs = ["a"]
+    for x in xs:
+        testing.analysis_test(
+            name,
+            _impl,
+            attrs = {"_dep": attr.label(default = lambda: xs.append("b") or Label("//c7:foo"))},
+        )
+"#],
+    );
+    t.scratch.file(
+        "c7/BUILD",
+        &[r#"load("//c7:defs.bzl", "make_c7")
+filegroup(name = "foo")
+make_c7(name = "c7")
+"#],
+    );
+    t.remove_fail_fast_handler();
+    t.get_configured_target("//c7:c7");
+    t.assert_contains_event(
+        "Cannot compute default value of attribute '_dep' in rule '//c7:c7': list value is temporarily immutable due to active for-loop iteration",
+    );
+    t.assert_contains_event(
+        "Error in analysis_test: c7_test Cannot compute default value of attribute '_dep' in rule '//c7:c7': list value is temporarily immutable due to active for-loop iteration",
     );
 }
 

@@ -853,6 +853,62 @@ my_lib = rule(
     assert_same_attributes(&module_info.rule_info[0].attribute, expected);
 }
 
+// Labels nested in the elements of `values` (a struct, a provider instance, a list of structs, a
+// depset) are rendered without the Label constructor, the provider instance as `struct(...)`.
+// PORT: no Java test. The expected strings come from the oracle (bazel 9.3.2, starlark_doc_extract
+// of the same rule with `@bazel_tools`, whose canonical name is the same):
+// ~/.cache/blaze/work/debugger-fix/probe-pa/p2.txt and probe-pa/ws/bazel-bin/p2/doc.textproto.
+// Java: com/google/devtools/build/lib/starlarkdocextract/LabelRenderer.java:78 LabelRenderer.reprWithoutLabelConstructor
+#[test]
+fn values_render_nested_labels_without_the_label_constructor() {
+    let module = exec(
+        r#"
+MyInfo = provider(fields = ["l"])
+
+def _impl(ctx):
+    return []
+
+r = rule(
+    implementation = _impl,
+    attrs = {
+        "a": attr.string(values = [
+            struct(l = Label("//p2:x"), n = 1),
+            MyInfo(l = Label("//p2:y")),
+            [struct(l = Label("@@bazel_tools//tools:z"))],
+            depset([Label("//p2:w")]),
+        ]),
+    },
+)
+"#,
+    );
+    use blaze_cmdline::repository_mapping::RepositoryMapping;
+    use blaze_cmdline::repository_name::{MAIN, RepositoryName};
+    let bazel_tools = RepositoryName::create("bazel_tools").unwrap();
+    let repository_mapping =
+        RepositoryMapping::create([("bazel_tools", bazel_tools)], MAIN.clone());
+    let module_info = extract_with(
+        &module,
+        &|_| true,
+        LabelRenderer::new(repository_mapping, None),
+        false,
+    )
+    .unwrap();
+    let a = module_info.rule_info[0]
+        .attribute
+        .iter()
+        .find(|a| a.name == "a")
+        .expect("attribute a");
+    assert_eq!(
+        a.values,
+        vec![
+            "struct(l = \"//p2:x\", n = 1)",
+            "struct(l = \"//p2:y\")",
+            "[struct(l = \"@bazel_tools//tools:z\")]",
+            "depset([\"//p2:w\"])",
+        ]
+    );
+}
+
 // Java: src/test/java/com/google/devtools/build/lib/starlarkdocextract/ModuleInfoExtractorTest.java:784 ModuleInfoExtractorTest.attributeOrder
 #[test]
 fn attribute_order() {

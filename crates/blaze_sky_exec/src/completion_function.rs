@@ -199,24 +199,32 @@ pub(crate) trait Completor {
     ) -> Result<blaze_events::Event, ComputeError>;
 
     /// The identifier of the completed value that prefixes (or locates) the source error message.
-    fn get_location_identifier(&self) -> LocationIdentifier;
+    fn get_location_identifier(
+        &self,
+        env: &mut Environment<'_>,
+    ) -> Result<LocationIdentifier, ComputeError>;
 
     /// Creates a failed completion value.
-    fn create_failed(&self, outcome: CompletionOutcome) -> Arc<dyn blaze_events::Postable>;
+    fn create_failed(
+        &self,
+        outcome: CompletionOutcome,
+        env: &mut Environment<'_>,
+    ) -> Result<Arc<dyn blaze_events::Postable>, ComputeError>;
 
     /// Creates a succeeded completion value.
     fn create_succeeded(
         &self,
         outcome: CompletionOutcome,
         env: &mut Environment<'_>,
-    ) -> Arc<dyn blaze_events::Postable>;
+    ) -> Result<Arc<dyn blaze_events::Postable>, ComputeError>;
 }
 
 /// Manages completing builds for configured targets.
 // Java: com/google/devtools/build/lib/skyframe/TargetCompletor.java:37 TargetCompletor
 struct TargetCompletor<'a> {
+    seam: &'a dyn AnalysisSeam,
     key: &'a TargetCompletionKey,
-    value: &'a dyn ConfiguredTargetView,
+    value: &'a Arc<dyn ConfiguredTargetView>,
 }
 
 impl Completor for TargetCompletor<'_> {
@@ -241,22 +249,35 @@ impl Completor for TargetCompletor<'_> {
     fn get_root_cause_error(
         &self,
         root_cause_message: &str,
-        _env: &mut Environment<'_>,
+        env: &mut Environment<'_>,
     ) -> Result<blaze_events::Event, ComputeError> {
+        // Event.error(getLocationIdentifier(key, value, env), ...)
         Ok(blaze_events::Event::error_at(
-            Some(self.value.get_location()),
+            Some(self.location(env)?),
             format!("{}: {}", self.key_label(), root_cause_message),
         ))
     }
 
     // Java: com/google/devtools/build/lib/skyframe/TargetCompletor.java:74 TargetCompletor.getLocationIdentifier
-    fn get_location_identifier(&self) -> LocationIdentifier {
-        LocationIdentifier::Location(self.value.get_location())
+    fn get_location_identifier(
+        &self,
+        env: &mut Environment<'_>,
+    ) -> Result<LocationIdentifier, ComputeError> {
+        Ok(LocationIdentifier::Location(self.location(env)?))
     }
 
     // Java: com/google/devtools/build/lib/skyframe/TargetCompletor.java:84 TargetCompletor.createFailed
-    fn create_failed(&self, outcome: CompletionOutcome) -> Arc<dyn blaze_events::Postable> {
-        Arc::new(TargetCompleteEvent {
+    fn create_failed(
+        &self,
+        outcome: CompletionOutcome,
+        env: &mut Environment<'_>,
+    ) -> Result<Arc<dyn blaze_events::Postable>, ComputeError> {
+        // TargetCompleteEvent.createFailed(ConfiguredTargetAndData
+        // .fromExistingConfiguredTargetInSkyframe(value, env), ...)
+        // PORT: the event reads the label and the checksum from the view; the request is made for
+        // its dependency edges.
+        self.location(env)?;
+        Ok(Arc::new(TargetCompleteEvent {
             label: self.value.get_label(),
             configuration_checksum: self.value.get_configuration_checksum(),
             root_causes: outcome.root_causes.iter().flatten().cloned().collect(),
@@ -267,7 +288,7 @@ impl Completor for TargetCompletor<'_> {
             important_input_map: outcome.important_input_map.files,
             important_tree_artifacts: outcome.important_input_map.trees,
             root_cause_details: outcome.root_cause_details,
-        })
+        }))
     }
 
     // Java: com/google/devtools/build/lib/skyframe/TargetCompletor.java:104 TargetCompletor.createSucceeded
@@ -275,12 +296,15 @@ impl Completor for TargetCompletor<'_> {
         &self,
         outcome: CompletionOutcome,
         env: &mut Environment<'_>,
-    ) -> Arc<dyn blaze_events::Postable> {
+    ) -> Result<Arc<dyn blaze_events::Postable>, ComputeError> {
+        // ConfiguredTargetAndData configuredTargetAndData =
+        //     ConfiguredTargetAndData.fromExistingConfiguredTargetInSkyframe(value, env);
+        let location = self.location(env)?;
         // PORT: `target instanceof InputFileConfiguredTarget` is the view's kind `source file`
         // (an input file's target kind).
         if !self.key.will_test && self.value.get_rule_class_or_kind() == "source file" {
             env.listener().handle(&blaze_events::Event::warn_at(
-                Some(self.value.get_location()),
+                Some(location),
                 format!(
                     "{} is a source file, nothing will be built for it. If you want to build a \
                      target that consumes this file, try --compile_one_dependency",
@@ -288,7 +312,7 @@ impl Completor for TargetCompletor<'_> {
                 ),
             ));
         }
-        Arc::new(TargetCompleteEvent {
+        Ok(Arc::new(TargetCompleteEvent {
             label: self.value.get_label(),
             configuration_checksum: self.value.get_configuration_checksum(),
             root_causes: Vec::new(),
@@ -299,7 +323,20 @@ impl Completor for TargetCompletor<'_> {
             important_input_map: outcome.important_input_map.files,
             important_tree_artifacts: outcome.important_input_map.trees,
             root_cause_details: Vec::new(),
-        })
+        }))
+    }
+}
+
+impl TargetCompletor<'_> {
+    /// `ConfiguredTargetAndData.fromExistingConfiguredTargetInSkyframe(value, env)
+    /// .getLocation()`.
+    // Java: com/google/devtools/build/lib/skyframe/ConfiguredTargetAndData.java:133 ConfiguredTargetAndData.fromExistingConfiguredTargetInSkyframe
+    fn location(
+        &self,
+        env: &mut Environment<'_>,
+    ) -> Result<blaze_events::location::Location, ComputeError> {
+        self.seam
+            .from_existing_configured_target_in_skyframe(self.value, env)
     }
 }
 
@@ -338,8 +375,11 @@ impl Completor for AspectCompletor<'_> {
             .unwrap_or_else(|| {
                 panic!("NullPointerException: Base configured target value should be ready!")
             });
+        let location = self
+            .seam
+            .from_existing_configured_target_in_skyframe(&base_target_value, env)?;
         Ok(blaze_events::Event::error_at(
-            Some(base_target_value.get_location()),
+            Some(location),
             format!(
                 "{}, aspect {}: {}",
                 self.value.get_label(),
@@ -350,19 +390,26 @@ impl Completor for AspectCompletor<'_> {
     }
 
     // Java: com/google/devtools/build/lib/skyframe/AspectCompletor.java:86 AspectCompletor.getLocationIdentifier
-    fn get_location_identifier(&self) -> LocationIdentifier {
-        LocationIdentifier::Prefix(format!(
+    fn get_location_identifier(
+        &self,
+        _env: &mut Environment<'_>,
+    ) -> Result<LocationIdentifier, ComputeError> {
+        Ok(LocationIdentifier::Prefix(format!(
             "{}, aspect {}",
             self.value.get_label(),
             self.value.get_aspect_class_name()
-        ))
+        )))
     }
 
     // Java: com/google/devtools/build/lib/skyframe/AspectCompletor.java:97 AspectCompletor.createFailed
-    fn create_failed(&self, outcome: CompletionOutcome) -> Arc<dyn blaze_events::Postable> {
+    fn create_failed(
+        &self,
+        outcome: CompletionOutcome,
+        _env: &mut Environment<'_>,
+    ) -> Result<Arc<dyn blaze_events::Postable>, ComputeError> {
         // Java: com/google/devtools/build/lib/analysis/AspectCompleteEvent.java:83 AspectCompleteEvent.createFailed
         blaze_util::check_argument!(!outcome.root_cause_details.is_empty());
-        Arc::new(self.event(outcome))
+        Ok(Arc::new(self.event(outcome)))
     }
 
     // Java: com/google/devtools/build/lib/skyframe/AspectCompletor.java:108 AspectCompletor.createSucceeded
@@ -370,9 +417,9 @@ impl Completor for AspectCompletor<'_> {
         &self,
         outcome: CompletionOutcome,
         _env: &mut Environment<'_>,
-    ) -> Arc<dyn blaze_events::Postable> {
+    ) -> Result<Arc<dyn blaze_events::Postable>, ComputeError> {
         // Java: com/google/devtools/build/lib/analysis/AspectCompleteEvent.java:73 AspectCompleteEvent.createSuccessful
-        Arc::new(self.event(outcome))
+        Ok(Arc::new(self.event(outcome)))
     }
 }
 
@@ -740,8 +787,9 @@ pub fn compute_target_completion(
     };
     let groups = value.get_output_groups();
     let completor = TargetCompletor {
+        seam,
         key,
-        value: &*value,
+        value: &value,
     };
     Ok(compute_completion(
         skyframe_action_executor,
@@ -1029,14 +1077,17 @@ fn compute_completion(
         for cause in &label_causes {
             push_unique(&mut root_cause_details, cause.clone());
         }
-        env.listener()
-            .post(completor.create_failed(CompletionOutcome {
+        let failed_event = completor.create_failed(
+            CompletionOutcome {
                 root_causes: root_causes.clone(),
                 root_cause_details: root_cause_details.clone(),
                 artifacts_to_build: artifacts_to_build.clone(),
                 artifacts_by_output_group: built_outputs,
                 important_input_map,
-            }));
+            },
+            env,
+        )?;
+        env.listener().post(failed_event);
         if let Some(rewind_plan_result) = rewind_plan_result {
             // Only return a reset after posting the failed event. If we're in --nokeep_going
             // mode, the attempt to rewind will be ignored, so this is our only opportunity to post
@@ -1062,7 +1113,7 @@ fn compute_completion(
         // Without an ActionExecutionException every root cause is a source file's LabelCause.
         let (detailed_exit_code, message) =
             create_source_error_code_and_message(&root_cause_details);
-        let message = match completor.get_location_identifier() {
+        let message = match completor.get_location_identifier(env)? {
             LocationIdentifier::Location(location) => {
                 env.listener().handle(&blaze_events::Event::error_at(
                     Some(location),
@@ -1152,7 +1203,7 @@ fn compute_completion(
             important_input_map,
         },
         env,
-    );
+    )?;
     env.listener().post(event);
     skyframe_action_executor
         .artifact_metrics()
@@ -1234,14 +1285,20 @@ fn fail_top_level_output(
     for cause in &label_causes {
         push_unique(&mut root_cause_details, cause.clone());
     }
-    env.listener()
-        .post(completor.create_failed(CompletionOutcome {
+    let failed_event = match completor.create_failed(
+        CompletionOutcome {
             root_causes,
             root_cause_details,
             artifacts_to_build,
             artifacts_by_output_group: built_outputs,
             important_input_map,
-        }));
+        },
+        env,
+    ) {
+        Ok(event) => event,
+        Err(e) => return e,
+    };
+    env.listener().post(failed_event);
     // CompletionFunctionException(TopLevelOutputException): transient, not catastrophic.
     completion_function_exception_for_top_level_output(exception).into()
 }

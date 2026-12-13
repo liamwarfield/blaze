@@ -924,24 +924,82 @@ impl AnalysisSeam for SkyframeAnalysisSeam {
             return Ok(None);
         };
         let configured_target = value.get_configured_target().clone();
-        // Java: BuildDriverFunction reads the target's BuildConfigurationValue
-        // (getConfiguration(env, configuredTarget)) for the TestAnalyzedEvent.
-        let mut configuration_mnemonic = None;
-        if let Some(config_key) = configured_target.get_configuration_key() {
-            let Some(configuration) = env.get_value(config_key)? else {
-                return Ok(None);
-            };
-            configuration_mnemonic = Some(configuration.get_mnemonic().to_owned());
-        }
+        // The callers request the target's configuration (and package) at their own points:
+        // [`AnalysisSeam::from_existing_configured_target_in_skyframe`] (the completors) and
+        // [`AnalysisSeam::get_build_configuration_mnemonic`] (BuildDriverFunction).
         let location = value
             .get_target()
             .map(|t| blaze_sky_loading::starlark_util::event_location(&t.get_location()));
         Ok(Some(Arc::new(SkyframeConfiguredTargetView {
             configured_target,
             transitive_packages: value.get_transitive_packages(),
-            configuration_mnemonic,
             location,
         }) as Arc<dyn ConfiguredTargetView>))
+    }
+
+    // Java: com/google/devtools/build/lib/skyframe/ConfiguredTargetAndData.java:133 ConfiguredTargetAndData.fromExistingConfiguredTargetInSkyframe
+    fn from_existing_configured_target_in_skyframe(
+        &self,
+        value: &Arc<dyn ConfiguredTargetView>,
+        env: &mut Environment<'_>,
+    ) -> Result<blaze_events::location::Location, ComputeError> {
+        let ct = configured_target_of(value);
+        let label = ct.get_label();
+        let package_key =
+            blaze_sky_loading::package_function::PackageKey(label.get_package_identifier().clone());
+        let configuration_key_maybe = ct.get_configuration_key();
+        // PORT: Blaze deserializes no ConfiguredTargetValue, so `ctv.getTargetData()` is always
+        // null and the package is always requested.
+        let mut keys: Vec<blaze_skyframe::SkyKey> =
+            vec![blaze_skyframe::SkyKey::new(package_key.clone())];
+        if let Some(configuration_key) = &configuration_key_maybe {
+            keys.push(blaze_skyframe::SkyKey::new(configuration_key.clone()));
+        }
+        let lookup_result = env.get_values_and_exceptions(&keys)?;
+        // Don't test env.valuesMissing(), because values may already be missing from the caller.
+        let package_value = lookup_result.get_typed(&package_key).unwrap_or_else(|| {
+            panic!(
+                "NullPointerException: Missing package for {} ({:?})",
+                blaze_analysis::configuredtargets::to_string(ct),
+                package_key
+            )
+        });
+        let target = match package_value.get_package().get_target(label.get_name()) {
+            Ok(target) => target.clone(),
+            Err(e) => panic!(
+                "IllegalStateException: Failed to retrieve target for {}: {}",
+                blaze_analysis::configuredtargets::to_string(ct),
+                e.get_message()
+            ),
+        };
+        if let Some(configuration_key) = &configuration_key_maybe
+            && lookup_result.get_typed(configuration_key).is_none()
+        {
+            panic!(
+                "NullPointerException: Missing configuration for {} ({:?})",
+                blaze_analysis::configuredtargets::to_string(ct),
+                configuration_key
+            );
+        }
+        Ok(blaze_sky_loading::starlark_util::event_location(
+            &target.get_location(),
+        ))
+    }
+
+    // Java: com/google/devtools/build/lib/skyframe/BuildDriverFunction.java:246 BuildDriverFunction.compute
+    fn get_build_configuration_mnemonic(
+        &self,
+        configured_target: &Arc<dyn ConfiguredTargetView>,
+        env: &mut Environment<'_>,
+    ) -> Result<Option<Option<String>>, ComputeError> {
+        let Some(configuration_key) =
+            configured_target_of(configured_target).get_configuration_key()
+        else {
+            return Ok(Some(None));
+        };
+        Ok(env
+            .get_value(configuration_key)?
+            .map(|configuration| Some(configuration.get_mnemonic().to_owned())))
     }
 
     /// `env.getValue(topLevelAspectsKey)` as `BuildDriverFunction` reads it for a
@@ -1007,7 +1065,6 @@ pub struct SkyframeConfiguredTargetView {
             blaze_actions::analysis::repo_mapping_manifest_action::RepoMappingPackageMetadata,
         >,
     >,
-    configuration_mnemonic: Option<String>,
     /// The target's location (`ConfiguredTargetAndData.getLocation()`).
     location: Option<blaze_events::location::Location>,
 }
@@ -1017,7 +1074,6 @@ impl SkyframeConfiguredTargetView {
         SkyframeConfiguredTargetView {
             configured_target,
             transitive_packages: None,
-            configuration_mnemonic: None,
             location: None,
         }
     }
@@ -1199,7 +1255,6 @@ impl ConfiguredTargetView for SkyframeConfiguredTargetView {
         Some(Arc::new(SkyframeConfiguredTargetView {
             configured_target: self.configured_target.get_actual(),
             transitive_packages: None,
-            configuration_mnemonic: self.configuration_mnemonic.clone(),
             location: None,
         }))
     }
@@ -1236,10 +1291,6 @@ impl ConfiguredTargetView for SkyframeConfiguredTargetView {
 
     fn get_output_groups(&self) -> IndexMap<String, NestedSet<Artifact>> {
         get_all_artifacts_to_build(&self.configured_target)
-    }
-
-    fn get_configuration_mnemonic(&self) -> Option<String> {
-        self.configuration_mnemonic.clone()
     }
 
     // Java: com/google/devtools/build/lib/skyframe/ConfiguredTargetAndData.java ConfiguredTargetAndData.getLocation

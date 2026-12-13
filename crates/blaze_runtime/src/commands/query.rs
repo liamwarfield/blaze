@@ -285,7 +285,14 @@ fn create_skyframe_executor_internal(
         incremental: Some(incremental),
         syscall_cache: None,
     };
-    let created = SkyframeExecutor::create(inputs);
+    // The ModuleFileFunction's built-in modules, from BazelRepositoryModule.workspaceInit.
+    let created = SkyframeExecutor::create_with_builtin_modules(
+        inputs,
+        None,
+        env.get_blaze_workspace()
+            .get_module_file_function_builtin_modules()
+            .cloned(),
+    );
     if let Ok(skyframe_executor) = &created {
         skyframe_executor.set_lockfile_module_installed(lockfile_module_installed(env));
         // The workspace's WorkspaceStatusAction.Factory (WorkspaceBuilder

@@ -1287,7 +1287,22 @@ where
         args: &Arguments<'v, '_>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> starlark::Result<Value<'v>> {
-        call_rule_function(&self.state, args, eval)
+        // Java's rule class holds the live functions of a rule function made in the running
+        // thread (`testing.analysis_test` in a BUILD thread), and the rule's computed defaults
+        // call them while the rule is created (StarlarkComputedDefaultTemplate.invokeCallback).
+        // Blaze's rule class holds cells filled when the module is frozen, so the values behind
+        // them are made reachable for that call (empty for a frozen rule function). The values
+        // are held by this rule function, the receiver of the call in progress, which the running
+        // evaluator roots until the call returns; the scope ends with the call (its guard closes
+        // it on return and unwind), so no value is read after that.
+        crate::starlark_defs::value_cell::with_live_values(
+            eval.module(),
+            self.handles
+                .iter()
+                .copied()
+                .zip(self.pending.iter().map(|v| v.to_value())),
+            || call_rule_function(&self.state, args, eval),
+        )
     }
 
     /// The name in tracebacks and "Error in <name>:" (Java `StarlarkCallable.getName`).

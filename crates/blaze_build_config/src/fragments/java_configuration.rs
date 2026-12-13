@@ -199,7 +199,7 @@ impl JavaConfiguration {
             blaze_optdefs::fragment::converters::LabelMapKey::String(s) => s,
             blaze_optdefs::fragment::converters::LabelMapKey::Erased(o) => panic!(
                 "ClassCastException: {}",
-                crate::starlark_transition::class_cast_exception_message(
+                blaze_util::java_class::class_cast_exception_message(
                     &o.java_class,
                     "java.lang.String"
                 )
@@ -211,7 +211,7 @@ impl JavaConfiguration {
             blaze_optdefs::fragment::converters::LabelMapValue::Label(l) => l,
             blaze_optdefs::fragment::converters::LabelMapValue::Erased(o) => panic!(
                 "ClassCastException: {}",
-                crate::starlark_transition::class_cast_exception_message(
+                blaze_util::java_class::class_cast_exception_message(
                     &o.java_class,
                     "com.google.devtools.build.lib.cmdline.Label"
                 )
@@ -604,7 +604,7 @@ mod tests {
     /// app loader, and a key cast to `java.lang.String`.
     #[test]
     fn class_cast_exception_messages_of_the_oracle() {
-        use crate::starlark_transition::class_cast_exception_message;
+        use blaze_util::java_class::class_cast_exception_message;
         assert_eq!(
             class_cast_exception_message(
                 "net.starlark.java.eval.StarlarkInt$Int32",

@@ -958,10 +958,11 @@ impl OptionScalar for Scrubber {
     // between two oracle runs too).
     // Java (JDK): java/lang/Object.java Object.toString
     fn java_to_string(&self) -> String {
-        let address = std::sync::Arc::as_ptr(&self.config) as usize as u64;
-        format!(
-            "com.google.devtools.build.lib.remote.Scrubber@{:x}",
-            ((address >> 4) ^ (address >> 36)) as u32 & 0x7fff_ffff
+        blaze_util::java_class::object_to_string(
+            "com.google.devtools.build.lib.remote.Scrubber",
+            blaze_util::java_class::identity_hash_code_of_address(std::sync::Arc::as_ptr(
+                &self.config,
+            ) as usize),
         )
     }
 }

@@ -2,8 +2,8 @@
 //! (`src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java`)
 //! and of the parts of its `BlazeRuntimeWrapper` the tests use.
 //!
-//! A [`BuildIntegrationTestCase`] is a workspace on disk (a `MODULE.bazel` with a dependency on
-//! `platforms`) and one in-process [`BlazeRuntime`]
+//! A [`BuildIntegrationTestCase`] is a workspace on disk (the mock client of Java's
+//! `AnalysisMock`) and one in-process [`BlazeRuntime`]
 //! (Bazel's modules, as the `blaze` binary builds it) with one [`BlazeCommandDispatcher`]: every
 //! command of a test runs through the dispatcher on that runtime, so the server state a command
 //! leaves (the Skyframe graph kept between commands, the action cache, the output base) is there
@@ -17,10 +17,13 @@
 //!   through `BlazeCommandDispatcher.exec`, with the fixture's options on the command line. The
 //!   options reach the command as Java's `runtimeWrapper.getOptions()` do (Java's
 //!   `ConfigCommandTest.analyzeTarget` passes them to the dispatcher the same way).
-//! - **Real tools.** Java writes mock tools into the workspace and overrides `@bazel_tools` with
-//!   them (`AnalysisMock.setupMockToolsRepository`, `--override_repository=bazel_tools=...`);
-//!   here the install base is the oracle's (its `embedded_tools` is the real `@bazel_tools`),
-//!   and external modules come through the shared repository cache, as in the binary.
+//! - **The install base.** Java's server directories use the output base as install base, and
+//!   its bin tools come from the test's runfiles (`IntegrationMock.getIntegrationBinTools`); here
+//!   the install base is the oracle's, for its embedded binaries (`process-wrapper`,
+//!   `linux-sandbox`). As in Java, `@bazel_tools` is the mock tools repository in the workspace
+//!   (`--override_repository=bazel_tools=embedded_tools`) and every other module the tests use
+//!   is one of the mock's built-in modules with a local path (`BazelAnalysisMock
+//!   .getBuiltinModules`), so no registry is consulted.
 //! - **Events.** Java's `EventCollector` is attached to the runtime's reporter; here a module
 //!   attaches a collector to each command's reporter (`beforeCommand`), and the command's
 //!   stdout and stderr are also recorded ([`BuildIntegrationTestCase::out_err`]).
@@ -53,7 +56,10 @@ use blaze_runtime::module::{AbruptExitException, BlazeModule};
 use blaze_runtime::runtime::BlazeRuntime;
 use blaze_runtime::workspace::BlazeWorkspace;
 use blaze_sky_top::build_result_listener::BuildResultListener;
+use blaze_sky_top::testing::analysis_mock::BazelAnalysisMock;
+use blaze_sky_top::testing::mock_tools_config::MockToolsConfig;
 use blaze_skyframe::Evaluator;
+use blaze_vfs::FileSystemExt;
 use parking_lot::{Mutex, MutexGuard};
 
 /// The md5 of the oracle's install base (`UPSTREAM.json`'s binary).
@@ -175,77 +181,108 @@ pub struct BuildIntegrationTestCase {
     /// The stdout and stderr of the last command.
     out_err: RecordingOutErr,
     last_result: Option<BlazeCommandResult>,
+    /// The test's modules after Bazel's (`getRuntimeBuilder()`), kept for
+    /// [`BuildIntegrationTestCase::create_runtime_wrapper`].
+    extra_modules: Vec<Arc<dyn BlazeModule>>,
+    /// `getStartupOptions()`: the test's startup options, kept for
+    /// [`BuildIntegrationTestCase::create_runtime_wrapper`].
+    startup_options: Vec<String>,
+    /// A test's `setupOptions()` override (see
+    /// [`BuildIntegrationTestCase::set_setup_options_override`]).
+    setup_options_override: Option<SetupOptionsOverride>,
     _dir: tempfile::TempDir,
     _serial: MutexGuard<'static, ()>,
 }
 
-/// `AnalysisMock.setupMockTestingRules`: the `//test_defs` package of every test workspace.
-///
-/// PORT: the same files as `blaze_sky_top::testing::analysis_mock` writes; that module is behind
-/// `blaze_sky_top`'s `testing` feature, which this crate does not enable (it would rebuild
-/// `blaze_sky_top` with the analysis harness for every dependent).
-// Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisMock.java:110 AnalysisMock.setupMockTestingRules
-fn setup_mock_testing_rules(workspace: &Path) {
-    const RULE_ATTRS_RUNFILES: &str = r#"def _impl(ctx):
-  symlink = ctx.actions.declare_file(ctx.label.name)
-  ctx.actions.symlink(output = symlink, target_file = ctx.files.srcs[0],
-    is_executable = True)
-  files = depset(ctx.files.srcs)
-  return [DefaultInfo(files = files, executable = symlink,
-     runfiles = ctx.runfiles(transitive_files = files, collect_default = True))]
-"#;
-    let files: [(&str, String); 4] = [
-        ("test_defs/BUILD", String::new()),
-        (
-            "test_defs/foo_library.bzl",
-            r#"def _impl(ctx):
-  pass
-foo_library = rule(
-  implementation = _impl,
-  attrs = {
-    "srcs": attr.label_list(allow_files=True),
-    "deps": attr.label_list(),
-  },
-)
-"#
-            .to_owned(),
+/// A test's `setupOptions()` override: what it does after `super.setupOptions()`.
+type SetupOptionsOverride = Arc<dyn Fn(&mut BuildIntegrationTestCase) + Send + Sync>;
+
+/// `getRuntimeBuilder()` and `new BlazeRuntimeWrapper(...)`: the runtime for the fixture's
+/// directories, with Bazel's modules, the test's and the fixture's own [`TestModule`] (whose
+/// collector, hooks and listeners outlive a server restart, as Java's `events` does), and its
+/// command dispatcher.
+// Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:602 BuildIntegrationTestCase.getRuntimeBuilder
+#[allow(clippy::too_many_arguments)]
+fn create_runtime(
+    install_base: &Path,
+    root: &Path,
+    workspace: &Path,
+    output_base: &Path,
+    extra_modules: &[Arc<dyn BlazeModule>],
+    startup_options: &[String],
+    collector: &Arc<EventCollector>,
+    hooks: &Arc<Mutex<Vec<BeforeCommandHook>>>,
+    build_result_listener: &Arc<Mutex<Option<Arc<BuildResultListener>>>>,
+    last_configuration: &Arc<Mutex<Option<LastConfiguration>>>,
+) -> (Arc<BlazeRuntime>, Arc<BlazeCommandDispatcher>) {
+    // The workspace as a VFS path (the built-in modules' directories are under it).
+    let workspace_path = blaze_vfs::UnixFileSystem::create(blaze_vfs::DigestHashFunction::Sha256)
+        .get_path(workspace.to_str().expect("a UTF-8 workspace path"));
+    let mut modules = blaze_runtime::bazel_modules::bazel_modules();
+    // Java's `BuildIntegrationTestCase.getRuntimeBuilder` adds the repository module
+    // (`AnalysisMock.getBazelRepositoryModule`) but not `BazelLockFileModule` (which only
+    // Bazel's own module list has, `Bazel.java`), so its commands never write a lockfile.
+    // Java: com/google/devtools/build/lib/bazel/Bazel.java:69 Bazel.BAZEL_MODULES
+    modules.retain(|m| m.name() != "BazelLockFileModule");
+    // builder.addBlazeModule(AnalysisMock.get().getBazelRepositoryModule(directories)): Bazel's
+    // repository module with the mock's built-in modules.
+    // PORT: it takes the place of the BazelRepositoryModule in Bazel's module list (Java's
+    // test runtime builder adds its modules in its own order).
+    // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:633 BuildIntegrationTestCase.getRuntimeBuilder
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/mock/BazelAnalysisMock.java:903 BazelAnalysisMock.getBazelRepositoryModule
+    let repository_module = modules
+        .iter()
+        .position(|m| m.name() == "BazelRepositoryModule")
+        .expect("Bazel's modules have BazelRepositoryModule");
+    modules[repository_module] = Arc::new(
+        blaze_runtime::bazel_modules::BazelRepositoryModule::with_builtin_modules(
+            BazelAnalysisMock.get_builtin_modules(&workspace_path),
         ),
-        (
-            "test_defs/foo_binary.bzl",
-            format!(
-                r#"{RULE_ATTRS_RUNFILES}foo_binary = rule(
-  implementation = _impl,
-  executable = True,
-  attrs = {{
-    "srcs": attr.label_list(allow_files=True),
-    "deps": attr.label_list(),
-    "data": attr.label_list(allow_files=True),
-  }},
-)
-"#
-            ),
-        ),
-        (
-            "test_defs/foo_test.bzl",
-            format!(
-                r#"{RULE_ATTRS_RUNFILES}foo_test = rule(
-  implementation = _impl,
-  test = True,
-  attrs = {{
-    "srcs": attr.label_list(allow_files=True),
-    "deps": attr.label_list(),
-    "data": attr.label_list(allow_files=True),
-  }},
-)
-"#
-            ),
+    );
+    // Java: getRuntimeBuilder().addBlazeModule(getBuildInfoModule()).
+    modules.push(Arc::new(build_info::BuildInfoModule));
+    // A test's `getRuntimeBuilder()` override adds its modules after the fixture's
+    // (RemoteModuleIntegrationTest.java:52 its own `RemoteModule`, DiskCacheIntegrationTest.java:125
+    // `CredentialModule`, `RemoteModule`, `BuildSummaryStatsModule`, `BlockWaitingModule`).
+    // PORT: Java's test runtime has none of those (BuildIntegrationTestCase.java:602-640), so
+    // each is there once, as the test made it; here Bazel's own module of the same name gives way
+    // to the test's, which comes after the fixture's modules as in Java.
+    modules.retain(|m| !extra_modules.iter().any(|e| e.name() == m.name()));
+    modules.extend(extra_modules.iter().cloned());
+    modules.push(Arc::new(TestModule {
+        collector: collector.clone(),
+        hooks: hooks.clone(),
+        build_result_listener: build_result_listener.clone(),
+        last_configuration: last_configuration.clone(),
+    }));
+    let mut args = vec![
+        format!("--install_base={}", install_base.display()),
+        format!("--install_md5={ORACLE_INSTALL_MD5}"),
+        format!("--output_base={}", output_base.display()),
+        format!("--output_user_root={}", root.display()),
+        format!("--workspace_directory={}", workspace.display()),
+        format!(
+            "--failure_detail_out={}",
+            output_base.join("failure_detail.rawproto").display()
         ),
     ];
-    for (relative_path, content) in files {
-        let path = workspace.join(relative_path);
-        std::fs::create_dir_all(path.parent().expect("a parent")).unwrap();
-        std::fs::write(path, content).unwrap();
-    }
+    // `startupOptionsParser.parse(getStartupOptions())`.
+    // PORT: Java parses them with the classes of `getStartupOptionClasses()`
+    // (BuildIntegrationTestCase.java:651, `BlazeServerStartupOptions` unless a test adds one, as
+    // RemoteModuleIntegrationTest.java:43 adds `RemoteStartupOptions`); here the runtime is made by
+    // `BlazeRuntime.newRuntime`, which parses them with the startup options classes of all its
+    // modules, Bazel's included, so a class a test would add is always there.
+    // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:603 BuildIntegrationTestCase.getRuntimeBuilder
+    args.extend(startup_options.iter().cloned());
+    let runtime = match BlazeRuntime::new_runtime(modules, &args, None) {
+        Ok(runtime) => runtime,
+        Err(_) => panic!("BlazeRuntime.newRuntime failed"),
+    };
+    let dispatcher = Arc::new(BlazeCommandDispatcher::new(
+        runtime.clone(),
+        std::process::id() as i32,
+    ));
+    (runtime, dispatcher)
 }
 
 /// A panic that escapes a pool worker's task aborts the test binary with its message instead of
@@ -286,6 +323,17 @@ impl BuildIntegrationTestCase {
     /// `getRuntimeBuilder()` override adding modules, e.g. a test spawn strategy).
     // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:602 BuildIntegrationTestCase.getRuntimeBuilder
     pub fn new_with_modules(extra_modules: Vec<Arc<dyn BlazeModule>>) -> BuildIntegrationTestCase {
+        Self::new_with_modules_and_startup_options(extra_modules, &[])
+    }
+
+    /// [`Self::new_with_modules`] with the test's startup options (Java: a `getStartupOptions()`
+    /// override), kept for every later [`Self::create_runtime_wrapper`].
+    // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:647 BuildIntegrationTestCase.getStartupOptions
+    pub fn new_with_modules_and_startup_options(
+        extra_modules: Vec<Arc<dyn BlazeModule>>,
+        startup_options: &[&str],
+    ) -> BuildIntegrationTestCase {
+        let startup_options: Vec<String> = startup_options.iter().map(|s| s.to_string()).collect();
         install_test_crash_handler();
         let serial = SERIAL.lock();
         let install_base = oracle_install_base();
@@ -321,60 +369,37 @@ impl BuildIntegrationTestCase {
         let output_base = root.join("output_base");
         std::fs::create_dir_all(&workspace).unwrap();
         std::fs::create_dir_all(&output_base).unwrap();
-        // PORT: Java's mock client writes a MODULE.bazel whose deps make `@platforms` visible
-        // from the main repository (TestConstants.PRODUCT_SPECIFIC_FLAGS name
-        // `@platforms//host`); here it is the real module, at the version `@bazel_tools` depends
-        // on (embedded_tools/MODULE.bazel), so it comes from the shared repository cache.
-        std::fs::write(
-            workspace.join("MODULE.bazel"),
-            "bazel_dep(name = \"platforms\", version = \"1.0.0\")\n",
-        )
-        .unwrap();
-        // Java: BuildIntegrationTestCase.createFilesAndMocks -> setupMockTools ->
-        // AnalysisMock.setupMockClient, whose setupMockTestingRules writes `//test_defs`
-        // (`foo_library`, `foo_binary`, `foo_test`). PORT: of the mock client only the testing
-        // rules; the mock tools are the install base's (see `setup_options`).
-        setup_mock_testing_rules(&workspace);
+        // mockToolsConfig = new MockToolsConfig(workspace, realFileSystem());
+        // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:271 BuildIntegrationTestCase.createFilesAndMocks
+        let workspace_path =
+            blaze_vfs::UnixFileSystem::create(blaze_vfs::DigestHashFunction::Sha256)
+                .get_path(workspace.to_str().expect("a UTF-8 workspace path"));
+        let mock_tools_config =
+            MockToolsConfig::new_with_real_file_system(workspace_path.clone(), true);
+        // setupMockTools(): AnalysisMock.setupMockClient (the workspace's MODULE.bazel, the
+        // directories of the built-in modules, `//test_defs`).
+        // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:545 BuildIntegrationTestCase.setupMockTools
+        BazelAnalysisMock.setup_mock_client(&mock_tools_config);
 
         let collector = Arc::new(EventCollector::default());
         let hooks: Arc<Mutex<Vec<BeforeCommandHook>>> = Arc::new(Mutex::new(Vec::new()));
         let build_result_listener: Arc<Mutex<Option<Arc<BuildResultListener>>>> =
             Arc::new(Mutex::new(None));
         let last_configuration: Arc<Mutex<Option<LastConfiguration>>> = Arc::new(Mutex::new(None));
-        let mut modules = blaze_runtime::bazel_modules::bazel_modules();
-        // Java's `BuildIntegrationTestCase.getRuntimeBuilder` adds the repository module
-        // (`AnalysisMock.getBazelRepositoryModule`) but not `BazelLockFileModule` (which only
-        // Bazel's own module list has, `Bazel.java`), so its commands never write a lockfile.
-        // Java: com/google/devtools/build/lib/bazel/Bazel.java:69 Bazel.BAZEL_MODULES
-        modules.retain(|m| m.name() != "BazelLockFileModule");
-        // Java: getRuntimeBuilder().addBlazeModule(getBuildInfoModule()).
-        modules.push(Arc::new(build_info::BuildInfoModule));
-        modules.extend(extra_modules);
-        modules.push(Arc::new(TestModule {
-            collector: collector.clone(),
-            hooks: hooks.clone(),
-            build_result_listener: build_result_listener.clone(),
-            last_configuration: last_configuration.clone(),
-        }));
-        let args = vec![
-            format!("--install_base={}", install_base.display()),
-            format!("--install_md5={ORACLE_INSTALL_MD5}"),
-            format!("--output_base={}", output_base.display()),
-            format!("--output_user_root={}", root.display()),
-            format!("--workspace_directory={}", workspace.display()),
-            format!(
-                "--failure_detail_out={}",
-                output_base.join("failure_detail.rawproto").display()
-            ),
-        ];
-        let runtime = match BlazeRuntime::new_runtime(modules, &args, None) {
-            Ok(runtime) => runtime,
-            Err(_) => panic!("BlazeRuntime.newRuntime failed"),
-        };
-        let dispatcher = Arc::new(BlazeCommandDispatcher::new(
-            runtime.clone(),
-            std::process::id() as i32,
-        ));
+        let (runtime, dispatcher) = create_runtime(
+            &install_base,
+            &root,
+            &workspace,
+            &output_base,
+            &extra_modules,
+            &startup_options,
+            &collector,
+            &hooks,
+            &build_result_listener,
+            &last_configuration,
+        );
+        // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:275 BuildIntegrationTestCase.createFilesAndMocks
+        BazelAnalysisMock.setup_mock_tools_repository(&mock_tools_config);
         let mut fixture = BuildIntegrationTestCase {
             runtime,
             dispatcher,
@@ -388,6 +413,9 @@ impl BuildIntegrationTestCase {
             last_configuration,
             out_err: RecordingOutErr::new(),
             last_result: None,
+            extra_modules,
+            startup_options,
+            setup_options_override: None,
             _dir: dir,
             _serial: serial,
         };
@@ -395,11 +423,56 @@ impl BuildIntegrationTestCase {
         fixture
     }
 
+    /// `createRuntimeWrapper()`: a new runtime (a server restart) on the same workspace, output
+    /// base and modules, then `setupOptions()` again (with the test's override): options added
+    /// since are gone. What the old server held in memory is gone with it; what is on disk under
+    /// the output base stays.
+    ///
+    /// PORT: Java first runs `cleanupInterningPools()` on the old server's evaluator; Blaze has no
+    /// pooled interners to clean (blaze_util concurrent.rs:123, replaced by
+    /// blaze_cmdline::interner). Blaze's remote helpers factory is a process global, reset here as
+    /// in `Drop`, since Java's new runtime gets a new `RemoteModule` with an empty one.
+    // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:338 BuildIntegrationTestCase.createRuntimeWrapper
+    pub fn create_runtime_wrapper(&mut self) {
+        blaze_repo_rules::repository::remote_helpers::reset_repository_remote_helpers_factory();
+        let root = self._dir.path().to_path_buf();
+        let (runtime, dispatcher) = create_runtime(
+            &oracle_install_base(),
+            &root,
+            &self.workspace,
+            &self.output_base,
+            &self.extra_modules,
+            &self.startup_options,
+            &self.collector,
+            &self.hooks,
+            &self.build_result_listener,
+            &self.last_configuration,
+        );
+        self.runtime = runtime;
+        self.dispatcher = dispatcher;
+        self.setup_options();
+    }
+
+    /// A test's `setupOptions()` override: `f` runs after the fixture's own options, now and in
+    /// every later `setupOptions()` (a [`Self::create_runtime_wrapper`]).
+    ///
+    /// PORT: Java subclasses override `setupOptions()` (calling `super.setupOptions()` first),
+    /// which already holds for the fixture's first options; here the override is set after
+    /// construction and the options are set up again at once, so a test sets it before its
+    /// first `add_options`.
+    // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:655 BuildIntegrationTestCase.setupOptions
+    pub fn set_setup_options_override(
+        &mut self,
+        f: impl Fn(&mut BuildIntegrationTestCase) + Send + Sync + 'static,
+    ) {
+        self.setup_options_override = Some(Arc::new(f));
+        self.setup_options();
+    }
+
     /// `setupOptions`: the options of every command.
     ///
-    /// PORT: Java's `--override_repository=bazel_tools=embedded_tools` points at the mock tools
-    /// it writes into the workspace; here `@bazel_tools` is the install base's. The shared
-    /// repository cache, `--color=no` and `--curses=no` are added (no terminal).
+    /// PORT: the shared repository cache, `--color=no` and `--curses=no` are added (no
+    /// terminal).
     // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:655 BuildIntegrationTestCase.setupOptions
     pub fn setup_options(&mut self) {
         self.reset_options();
@@ -422,12 +495,20 @@ impl BuildIntegrationTestCase {
         ]);
         // TestConstants.PRODUCT_SPECIFIC_BUILD_LANG_OPTIONS
         self.add_options(&["--incompatible_autoload_externally="]);
+        // isThisBazel(): @bazel_tools is the mock tools repository in the workspace, not the
+        // install base's.
+        // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:679 BuildIntegrationTestCase.setupOptions
+        self.add_options(&["--override_repository=bazel_tools=embedded_tools"]);
         let repository_cache = home().join(".cache/blaze/repo-cache");
         self.add_options(&[
             &format!("--repository_cache={}", repository_cache.display()),
             "--color=no",
             "--curses=no",
         ]);
+        // A subclass's override, after `super.setupOptions()`.
+        if let Some(f) = self.setup_options_override.clone() {
+            f(self);
+        }
     }
 
     /// `resetOptions`.
@@ -627,6 +708,27 @@ impl BuildIntegrationTestCase {
                 panic!(
                     "no event containing {expected_event:?} among {:?}",
                     events.iter().map(|e| e.get_message()).collect::<Vec<_>>()
+                )
+            })
+    }
+
+    /// `events.assertContainsInfo(expectedMessage)`: a collected INFO event whose text
+    /// (`Event.toString()`: kind, location, message) contains `expected_message`.
+    // Java: src/test/java/com/google/devtools/build/lib/events/util/EventCollectionApparatus.java:172 EventCollectionApparatus.assertContainsInfo
+    // Java: src/test/java/com/google/devtools/build/lib/testutil/MoreAsserts.java:286 MoreAsserts.assertContainsEvent
+    pub fn assert_contains_info(&self, expected_message: &str) -> Event {
+        let events = self.events();
+        events
+            .iter()
+            .find(|e| e.get_kind() == EventKind::Info && e.to_string().contains(expected_message))
+            .cloned()
+            .unwrap_or_else(|| {
+                panic!(
+                    "Event '{expected_message}' not found; found these though:{}",
+                    events
+                        .iter()
+                        .map(|e| format!("\n  {e}"))
+                        .collect::<String>()
                 )
             })
     }

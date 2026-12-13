@@ -353,6 +353,11 @@ fn is_restricted_header_follows_the_jdk() {
 }
 
 // Java: sun/net/www/protocol/http/HttpURLConnection.java HttpURLConnection.setRequestProperty / addRequestProperty
+// Expectations from the oracle's JDK (25.0.2+10-LTS), `scripts/jdk-probe/run` op `props`
+// (2026-12-13): `add|X-A|1;add|x-a|2;add|Host|other;set|X-B|1;set|x-b|2;set|X-A|3;get|x-a;get|Host`
+// gives get(x-a)=3, get(Host)=null and the head `X-A: 1`, `x-a: 3`, `X-B: 2` (then User-Agent,
+// Host, Accept, Connection); `add|X-C|v\n` throws "Illegal character(s) in message header value:
+// v\n".
 #[test]
 fn request_properties_set_and_add() {
     let mut properties = RequestProperties::default();
@@ -361,9 +366,9 @@ fn request_properties_set_and_add() {
     properties.add_request_property("Host", "other").unwrap();
     properties.set_request_property("X-B", "1").unwrap();
     properties.set_request_property("x-b", "2").unwrap();
-    // MessageHeader.set replaces the first property of that name.
+    // MessageHeader.set replaces the last property of that name.
     properties.set_request_property("X-A", "3").unwrap();
-    assert_eq!(properties.get_request_property("x-a"), Some("2"));
+    assert_eq!(properties.get_request_property("x-a"), Some("3"));
     assert_eq!(properties.get_request_property("Host"), None);
     assert_eq!(
         properties.add_request_property("X-C", "v\n"),
@@ -375,8 +380,8 @@ fn request_properties_set_and_add() {
     assert_eq!(
         lines,
         vec![
-            ("X-A".to_string(), "3".to_string()),
-            ("x-a".to_string(), "2".to_string()),
+            ("X-A".to_string(), "1".to_string()),
+            ("x-a".to_string(), "3".to_string()),
             ("X-B".to_string(), "2".to_string()),
         ]
     );

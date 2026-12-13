@@ -126,6 +126,22 @@ fn test_construction_bad_root_dir() {
 #[ignore = "measures JVM heap usage"]
 fn test_memory_usage() {}
 
+// PORT: no Java counterpart (System.identityHashCode of an Artifact, as
+// ActionConflictException.java:303 prints it: the same for one reference, different for an
+// equal artifact made separately).
+#[test]
+fn identity_hash_code_is_per_reference() {
+    let f = fixture();
+    let a_path = PathFragment::create("src/a");
+    let a = create_artifact_with_root_relative_path(&f.root_dir, &a_path);
+    let a_clone = a.clone();
+    let a_again = create_artifact_with_root_relative_path(&f.root_dir, &a_path);
+    assert_eq!(a.identity_hash_code(), a_clone.identity_hash_code());
+    assert_eq!(a, a_again);
+    assert_ne!(a.identity_hash_code(), a_again.identity_hash_code());
+    assert!(a.identity_hash_code() >= 0);
+}
+
 #[test]
 fn test_equivalence_relation() {
     let f = fixture();

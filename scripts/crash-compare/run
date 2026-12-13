@@ -1,0 +1,64 @@
+#!/bin/bash
+# usage: run WORKDIR BLAZE_BINARY ARGFILE
+#   Runs one command (the lines of ARGFILE, one argument per line) that is expected to crash
+#   the server, on three sides: the oracle (bazel 9.3.2), BLAZE_BINARY in its default
+#   (in-process) mode, and BLAZE_BINARY with BLAZE_SERVER_MODE=daemon. Each side gets its own
+#   workspace WORKDIR/<side>/ws (empty MODULE.bazel) and output root WORKDIR/<side>/ur, and
+#   --max_idle_secs=60. Two cases per side, in this order:
+#     warm  `version` first (starts a server), then the command
+#     cold  the command with no server running
+#   For each case it writes WORKDIR/<side>/<case>.{out,err,exit} and WORKDIR/<side>/<case>.procs:
+#   the processes whose command line names the side's output root, listed right after the
+#   command and again 5 s later (a crashed server must be gone), plus the server pid file and
+#   a copy of server/jvm.out when they exist. Each side ends with `shutdown`. Run it under
+#   systemd-run with absolute paths, e.g.
+#     systemd-run --user --collect --wait -P -p MemoryMax=12G -p MemorySwapMax=0 \
+#       $PWD/scripts/crash-compare/run WORKDIR BLAZE_BINARY ARGFILE
+set -u
+if [ "${1:-}" = help ] || [ $# -lt 3 ]; then sed -n 2,16p "$0" | sed 's/^# \{0,1\}//'; exit 0; fi
+work=$(realpath -m "$1"); blaze=$(realpath "$2"); argfile=$(realpath "$3")
+oracle=$HOME/.cache/blaze/oracle/bazel-9.3.2-linux-x86_64
+mapfile -t args < "$argfile"
+
+procs() { # $1 = output root
+  for p in /proc/[0-9]*; do
+    local cmd; cmd=$(tr "\0" " " 2>/dev/null < "$p/cmdline") || continue
+    if grep -qF -- "$1" <<< "$cmd"; then
+      echo "  pid ${p#/proc/}: ${cmd:0:200}"
+    fi
+  done
+}
+
+side() { # $1 = side name, $2 = binary, rest = env assignments
+  local name=$1 bin=$2; shift 2
+  local dir=$work/$name; mkdir -p "$dir/ws"; : > "$dir/ws/MODULE.bazel"
+  local ur=$dir/ur
+  cd "$dir/ws"
+  for case in warm cold; do
+    if [ $case = warm ]; then
+      env "$@" "$bin" --output_user_root="$ur" --max_idle_secs=60 version > "$dir/warm-version.out" 2> "$dir/warm-version.err"
+      echo $? > "$dir/warm-version.exit"
+    fi
+    env "$@" "$bin" --output_user_root="$ur" --max_idle_secs=60 "${args[@]}" \
+      > "$dir/$case.out" 2> "$dir/$case.err"
+    echo $? > "$dir/$case.exit"
+    {
+      echo "right after:"; procs "$ur"
+      sleep 5
+      echo "after 5 s:"; procs "$ur"
+      for f in "$ur"/*/server/server.pid.txt; do
+        [ -e "$f" ] && echo "pid file $f: $(cat "$f")"
+      done
+    } > "$dir/$case.procs"
+    for f in "$ur"/*/server/jvm.out; do
+      [ -e "$f" ] && cp "$f" "$dir/$case.jvm.out"
+    done
+    echo "$name $case: exit $(cat "$dir/$case.exit")"
+  done
+  env "$@" "$bin" --output_user_root="$ur" --max_idle_secs=60 shutdown > "$dir/shutdown.out" 2>&1
+  echo "$name shutdown: exit $?"
+}
+
+side oracle "$oracle"
+side blaze "$blaze" BLAZE_SERVER_MODE=inprocess
+side blaze-daemon "$blaze" BLAZE_SERVER_MODE=daemon

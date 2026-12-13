@@ -87,9 +87,9 @@ pub fn register_debug_prints() {
         // AutoloadSymbols does not override toString: Object.toString.
         // Java: com/google/devtools/build/lib/packages/AutoloadSymbols.java:70 AutoloadSymbols
         register_precomputed_to_string::<blaze_packages::builtins::AutoloadSymbols>(|a| {
-            format!(
-                "com.google.devtools.build.lib.packages.AutoloadSymbols@{:x}",
-                identity_hash_code(a as *const _ as *const ())
+            blaze_util::java_class::object_to_string(
+                "com.google.devtools.build.lib.packages.AutoloadSymbols",
+                blaze_util::java_class::identity_hash_code(a),
             )
         });
         // Java: com/google/devtools/build/lib/pkgcache/PathPackageLocator.java:132 PathPackageLocator.toString
@@ -106,9 +106,9 @@ pub fn register_debug_prints() {
                         .join(", ")
                 ),
                 // ALL is an anonymous class without toString: Object.toString.
-                L::All => format!(
-                    "com.google.devtools.build.lib.pkgcache.PackageOptions$LazyMacroExpansionPackages$1@{:x}",
-                    identity_hash_code(p as *const L as *const ())
+                L::All => blaze_util::java_class::object_to_string(
+                    "com.google.devtools.build.lib.pkgcache.PackageOptions$LazyMacroExpansionPackages$1",
+                    blaze_util::java_class::identity_hash_code(p),
                 ),
             }
         });
@@ -713,25 +713,18 @@ mod starlark_semantics_tests {
     }
 }
 
-/// `System.identityHashCode`: Java assigns it per object and per run (it differs between runs of
-/// the same build); Blaze derives it from the object's address, as `AliasConfiguredTarget`'s
-/// port does (blaze_analysis configuredtargets), so it is fixed for the object's life and
-/// differs between objects.
-// Java (JDK): java/lang/Object.java Object.hashCode
-fn identity_hash_code(address: *const ()) -> u32 {
-    let address = address as usize as u64;
-    ((address >> 4) ^ (address >> 36)) as u32 & 0x7fff_ffff
-}
-
 /// `Object.toString()` of a value whose hash code is (or depends on) an identity hash code: the
-/// class name and [`identity_hash_code`]. PackageLookupValue's and DirectoryListingValue's own
+/// class name and `System.identityHashCode`, whose stand-in is
+/// [`blaze_util::java_class::identity_hash_code`] (PORT: java-identity-hash: Java assigns it
+/// per object and per run; the address-derived value is fixed for the object's life and differs
+/// between objects). PackageLookupValue's and DirectoryListingValue's own
 /// `hashCode()` mix in enum hash codes (`BuildFileName`, `Dirent.Type`), which are identity hash
 /// codes too; the oracle prints different hashes for the same values in two runs.
 // Java (JDK): java/lang/Object.java Object.toString
 fn identity_to_string<T>(class: &str, value: &T) -> String {
-    format!(
-        "{class}@{:x}",
-        identity_hash_code(value as *const T as *const ())
+    blaze_util::java_class::object_to_string(
+        class,
+        blaze_util::java_class::identity_hash_code(value),
     )
 }
 
@@ -785,7 +778,7 @@ fn globs_value_to_string(v: &crate::globs::GlobsValue) -> String {
 /// `packageArgs.hashCode()`, `PackageArgs`' AutoValue hash. A default visibility
 /// (`RuleVisibility.hashCode` hashes `getClass()`) or a license with types (an `EnumSet`'s hash
 /// sums the enum constants') makes Java's hash an identity hash code; the value then prints
-/// [`identity_hash_code`].
+/// [`blaze_util::java_class::identity_hash_code`].
 // Java: com/google/devtools/build/lib/skyframe/RepoPackageArgsFunction.java:52 RepoPackageArgsValue.hashCode
 // Java: com/google/devtools/build/lib/packages/PackageArgs.java:36 PackageArgs
 fn repo_package_args_value_to_string(v: &crate::repo_file::RepoPackageArgsValue) -> String {

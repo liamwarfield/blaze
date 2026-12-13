@@ -7,9 +7,10 @@
 //!
 //! Not ported:
 //! - `SpawnIncludeScanner` (grep-includes run as a spawn, remote extraction of inclusions):
-//!   reached only with a `_grep_includes` tool in `CcToolchainInfo`, which rules_cc's
-//!   `cc_toolchain` never sets (`IncludeParser::extract_inclusions_from_file` is `unported!`
-//!   for it).
+//!   not applicable (docs/not-ported.md, 2026-12-13): reached only with a `grep_includes` tool in
+//!   `CcToolchainInfo`, which Bazel never sets; `shouldParseRemotely` is ported
+//!   ([`spawn_include_scanner`]) and `IncludeParser::extract_inclusions_from_file` fails the
+//!   action where Java would run the spawn.
 //! - `IncludeHintsFunction`, `Hints.getRules` and `IncludeScanningSkyFunctions`: Bazel's
 //!   `IncludeScanningModule.getIncludeHintsFilename()` returns null, so no hints file is read
 //!   and the function is never registered.
@@ -19,8 +20,8 @@
 //!   `--experimental_reuse_include_scanning_threads`): the scan runs in the action's thread;
 //!   see `LegacyIncludeScanner`.
 
-// PORT: skipped, reached only with a C++ toolchain whose CcToolchainInfo has a grep-includes tool (rules_cc's cc_toolchain has none; IncludeParser::extract_inclusions_from_file is unported! for it): SpawnIncludeScanner.SpawnIncludeScanner, SpawnIncludeScanner.setOutputService, SpawnIncludeScanner.setInMemoryOutput, SpawnIncludeScanner.getIncludesOutput, SpawnIncludeScanner.execPath, SpawnIncludeScanner.shouldParseRemotely, SpawnIncludeScanner.extractInclusions, SpawnIncludeScanner.spawnGrep, SpawnIncludeScanner.dump
-// PORT: skipped, reached only with a C++ toolchain whose CcToolchainInfo has a grep-includes tool: SpawnIncludeScanner.GrepIncludesAction, SpawnIncludeScanner.GrepIncludesSpawn, IncludeParser.processIncludes
+// PORT: not applicable, 2026-12-13 (docs/not-ported.md, `SpawnIncludeScanner`), Bazel never sets CcToolchainInfo's grep_includes (rules_cc cc_toolchain.bzl:78-80, builtins semantics.bzl:67): SpawnIncludeScanner.setInMemoryOutput, SpawnIncludeScanner.getIncludesOutput, SpawnIncludeScanner.execPath, SpawnIncludeScanner.extractInclusions, SpawnIncludeScanner.spawnGrep, SpawnIncludeScanner.dump
+// PORT: not applicable, 2026-12-13 (docs/not-ported.md, `SpawnIncludeScanner`): SpawnIncludeScanner.GrepIncludesAction, SpawnIncludeScanner.GrepIncludesSpawn, IncludeParser.processIncludes
 // PORT: skipped, Bazel's IncludeScanningModule.getIncludeHintsFilename() returns null, so the function is never registered: IncludeHintsFunction.IncludeHintsFunction, IncludeHintsFunction.compute, IncludeHintsFunction.createFailureDetail, IncludeHintsFunction.IncludeHintsFunctionException, IncludeScanningModule.getIncludeHintsFilename, IncludeScanningModule.workspaceInit, IncludeScanningModule.getSkyFunctions
 // PORT: skipped, no rule of Bazel's creates a swig action: SwigIncludeParser.SwigIncludeParser, SwigIncludeParser.skipParentheses, SwigIncludeParser.getFileType, SwigIncludeParser.expectIncludeKeyword, IncludeScanningModule.SwigIncludeScanningContextImpl, IncludeScanningModule.IncludeScannerLifecycleManager.getSwigActionContext
 // PORT: skipped, the include pool is not ported (the scan runs in the action's thread, see LegacyIncludeScanner): IncludeScanningModule.IncludeScannerLifecycleManager.executionPhaseEnding, IncludeScanningModule.useAsyncExecution, IncludeScanningModule.shouldShuffle, LegacyIncludeScanner.ExecRuntimeException, LegacyIncludeScanner.InterruptedRuntimeException
@@ -30,6 +31,7 @@ pub mod cpp_include_scanning_context_impl;
 pub mod include_parser;
 pub mod inclusion_with_context;
 pub mod legacy_include_scanner;
+pub mod spawn_include_scanner;
 
 use std::any::TypeId;
 use std::sync::Arc;
@@ -41,6 +43,7 @@ use blaze_vfs::Path;
 use crate::cpp::cpp_include_scanning_context::CppIncludeScanningContext;
 use cpp_include_scanning_context_impl::{CppIncludeScanningContextImpl, IncludeScannerSupplier};
 use include_parser::{Hints, HintsRules, IncludeParser};
+use spawn_include_scanner::SpawnIncludeScanner;
 
 /// `SwigIncludeScanningContextImpl implements SwigIncludeScanningContext`.
 ///
@@ -80,16 +83,30 @@ pub fn swig_include_scanning_context() -> (TypeId, ActionContextRef) {
 // Java: com/google/devtools/build/lib/includescanning/IncludeScanningModule.java:243 IncludeScanningModule.IncludeScannerLifecycleManager
 pub struct IncludeScannerLifecycleManager {
     artifact_factory: Arc<ArtifactFactory>,
+    /// `spawnIncludeScannerSupplier`'s scanner, created with the manager.
+    spawn_include_scanner: Arc<SpawnIncludeScanner>,
+    /// `env.getOutputService().isLocalOnly()`, given to the scanner when the execution phase
+    /// starts.
+    output_service_is_local_only: bool,
     /// `includeScannerSupplier`, set by `executorCreated`.
     include_scanner_supplier: std::sync::OnceLock<Arc<IncludeScannerSupplier>>,
 }
 
 impl IncludeScannerLifecycleManager {
     /// `env.getSkyframeBuildView().getArtifactFactory()` is the factory of the supplier and of
-    /// the hints.
-    pub fn new(artifact_factory: Arc<ArtifactFactory>) -> IncludeScannerLifecycleManager {
+    /// the hints. `remote_extraction_threshold` is
+    /// `--experimental_remote_include_extraction_size_threshold`;
+    /// `output_service_is_local_only` is `env.getOutputService().isLocalOnly()`.
+    // Java: com/google/devtools/build/lib/includescanning/IncludeScanningModule.java:252 IncludeScanningModule.IncludeScannerLifecycleManager.<init>
+    pub fn new(
+        artifact_factory: Arc<ArtifactFactory>,
+        remote_extraction_threshold: i32,
+        output_service_is_local_only: bool,
+    ) -> IncludeScannerLifecycleManager {
         IncludeScannerLifecycleManager {
             artifact_factory,
+            spawn_include_scanner: Arc::new(SpawnIncludeScanner::new(remote_extraction_threshold)),
+            output_service_is_local_only,
             include_scanner_supplier: std::sync::OnceLock::new(),
         }
     }
@@ -109,6 +126,10 @@ impl IncludeScannerLifecycleManager {
             HintsRules::empty(),
             Some(self.artifact_factory.clone()),
         ))));
+        // spawnScannerSupplier.get().setOutputService(env.getOutputService()).
+        // Java: com/google/devtools/build/lib/includescanning/IncludeScanningModule.java:362 IncludeScanningModule.IncludeScannerLifecycleManager.executionPhaseStarting
+        self.spawn_include_scanner
+            .set_output_service(self.output_service_is_local_only);
     }
 }
 
@@ -136,6 +157,7 @@ pub fn include_scanning_context(
         output_path,
         exec_root,
         lifecycle_manager.artifact_factory.clone(),
+        lifecycle_manager.spawn_include_scanner.clone(),
     ));
     if lifecycle_manager
         .include_scanner_supplier

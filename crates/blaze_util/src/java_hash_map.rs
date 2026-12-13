@@ -668,7 +668,7 @@ impl<K: JavaHashKey, V> JavaHashTable<K, V> {
     fn fresh_identity(&self) -> i32 {
         let address =
             self.nodes.as_ptr() as usize + self.nodes.len() * std::mem::size_of::<Node<K, V>>();
-        (((address >> 4) ^ (address >> 36)) as u32 & 0x7fff_ffff) as i32
+        crate::java_class::identity_hash_code_of_address(address)
     }
 
     /// The entries in Java's iteration order (`HashIterator`: bins in table order, each bin

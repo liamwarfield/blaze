@@ -595,27 +595,17 @@ fn n9_probe_workspace() -> BuildIntegrationTestCase {
     t
 }
 
-/// `<command> --color=no --curses=no [extra...] <target>` with the shared repository cache: its
-/// stdout, after asserting success.
+/// `<command> [extra...] <target>` with the fixture's options (as Java's BlazeRuntimeWrapper
+/// passes them to every command): its stdout, after asserting success.
 fn n9_dispatch(
     t: &mut BuildIntegrationTestCase,
     command: &str,
     extra: &[&str],
     target: &str,
 ) -> String {
-    let repository_cache = format!(
-        "--repository_cache={}/.cache/blaze/repo-cache",
-        std::env::var("HOME").expect("HOME")
-    );
-    let mut args = vec![
-        command,
-        repository_cache.as_str(),
-        "--color=no",
-        "--curses=no",
-    ];
-    args.extend_from_slice(extra);
+    let mut args = extra.to_vec();
     args.push(target);
-    let result = t.dispatch(&args).clone();
+    let result = t.run_command(command, &args).clone();
     assert!(result.is_success(), "{:?}", result.get_failure_detail());
     t.out_err().out_as_latin1()
 }

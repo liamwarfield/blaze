@@ -192,6 +192,21 @@ impl<'v, V: ValueLike<'v>> StarlarkValue<'v> for DescriptorGen<V>
 where
     Self: ProvidesStaticType<'v>,
 {
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkAttrModule.java:1236 StarlarkAttrModule.Descriptor.hashCode (Object.toString: no override).
+    // Oracle: ~/.cache/blaze/work/debugger-fix/probe-pa/p1a.txt (x_attr_descriptor).
+    // Its hashCode, Objects.hash(name, attributeFactory), takes in the factory's field hash
+    // (Attribute.java:301), whose Type and value objects hash by identity, so it changes between
+    // JVM runs; an address-derived value stands in (decisions 2026-12-03 17:32, (2)). The identity
+    // is the descriptor's shared data (one object live and frozen).
+    fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
+        demand.provide_value(blaze_starlark::java_object::JavaToString(
+            blaze_util::java_class::object_to_string(
+                "com.google.devtools.build.lib.analysis.starlark.StarlarkAttrModule$Descriptor",
+                blaze_util::java_class::identity_hash_code(&*self.data),
+            ),
+        ));
+    }
+
     // Value equality semantics - same as for native Attribute.
     // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkAttrModule.java:1224 StarlarkAttrModule.Descriptor.equals
     fn equals(&self, other: Value<'v>) -> starlark::Result<bool> {
@@ -380,7 +395,11 @@ pub fn function_parameters(v: Value) -> (Vec<String>, bool) {
 /// [`AttrValue::WideInt`], so equal ints are equal values.
 // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkAttrModule.java:455 StarlarkAttrModule.createAttribute
 // Java: com/google/devtools/build/lib/packages/Attribute.java:218 Attribute.AllowedValueSet.<init>
-fn allowed_value(v: Value) -> starlark::Result<AttrValue> {
+fn allowed_value<'v>(
+    v: Value<'v>,
+    eval: &Evaluator<'v, '_, '_>,
+    pending: &mut Vec<PendingValue<'v>>,
+) -> starlark::Result<AttrValue> {
     if let Some(s) = v.unpack_str() {
         return Ok(AttrValue::String(s.to_owned()));
     }
@@ -398,7 +417,7 @@ fn allowed_value(v: Value) -> starlark::Result<AttrValue> {
         crate::types::AllowedStarlarkValue {
             java_to_string: java_to_string_of_value(v),
             float: float_of(v),
-            data: starlark_data_of(v)?,
+            data: starlark_data_of(v, eval, pending)?,
         },
     )))
 }
@@ -425,7 +444,7 @@ fn allowed_values_equal<'v>(a: Value<'v>, b: Value<'v>) -> starlark::Result<bool
 
 /// Java `String.valueOf(x)` of a Starlark value that is not a string, an int or a bool; `None`
 /// where Java's class does not override `toString` (Object.toString: an identity hash).
-fn java_to_string_of_value(v: Value) -> Option<String> {
+pub fn java_to_string_of_value(v: Value) -> Option<String> {
     if v.is_none() {
         // Java: net/starlark/java/eval/NoneType.java:39 NoneType.toString
         return Some("None".to_owned());
@@ -586,8 +605,13 @@ fn function_java_to_string(v: Value) -> Option<String> {
     None
 }
 
-/// The value as [`crate::types::StarlarkData`].
-fn starlark_data_of(v: Value) -> starlark::Result<crate::types::StarlarkData> {
+/// The value as [`crate::types::StarlarkData`]; a value of another type is also held through a
+/// handle, recorded in `pending`.
+fn starlark_data_of<'v>(
+    v: Value<'v>,
+    eval: &Evaluator<'v, '_, '_>,
+    pending: &mut Vec<PendingValue<'v>>,
+) -> starlark::Result<crate::types::StarlarkData> {
     use crate::types::StarlarkData;
     if v.is_none() {
         return Ok(StarlarkData::None);
@@ -610,7 +634,7 @@ fn starlark_data_of(v: Value) -> starlark::Result<crate::types::StarlarkData> {
     if let Some(list) = starlark::values::list::ListRef::from_value(v) {
         return Ok(StarlarkData::List(
             list.iter()
-                .map(starlark_data_of)
+                .map(|x| starlark_data_of(x, eval, pending))
                 .collect::<starlark::Result<_>>()?,
         ));
     }
@@ -618,20 +642,29 @@ fn starlark_data_of(v: Value) -> starlark::Result<crate::types::StarlarkData> {
         return Ok(StarlarkData::Tuple(
             tuple
                 .iter()
-                .map(starlark_data_of)
+                .map(|x| starlark_data_of(x, eval, pending))
                 .collect::<starlark::Result<_>>()?,
         ));
     }
     if let Some(dict) = DictRef::from_value(v) {
         return Ok(StarlarkData::Dict(
             dict.iter()
-                .map(|(k, v)| Ok((starlark_data_of(k)?, starlark_data_of(v)?)))
+                .map(|(k, v)| {
+                    Ok((
+                        starlark_data_of(k, eval, pending)?,
+                        starlark_data_of(v, eval, pending)?,
+                    ))
+                })
                 .collect::<starlark::Result<_>>()?,
         ));
     }
+    let held = PendingValue::new(v, eval);
+    let value = held.handle;
+    pending.push(held);
     Ok(StarlarkData::Other {
         repr: v.to_repr(),
         type_name: v.get_type().to_owned(),
+        value,
     })
 }
 
@@ -844,7 +877,7 @@ fn create_attribute<'v>(
             }
             let values = distinct
                 .into_iter()
-                .map(allowed_value)
+                .map(|v| allowed_value(v, eval, &mut pending))
                 .collect::<starlark::Result<Vec<_>>>()?;
             builder.allowed_values(Arc::new(AllowedValueSet::new(values)));
         }
@@ -1147,6 +1180,17 @@ impl fmt::Display for StarlarkAttrModule {
 
 #[starlark_value(type = "attr")]
 impl<'v> StarlarkValue<'v> for StarlarkAttrModule {
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkAttrModule.java:91 StarlarkAttrModule (Object.toString: no override).
+    // Oracle: ~/.cache/blaze/work/debugger-fix/probe-pa/p1a.txt (x_attr_module).
+    fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
+        demand.provide_value(blaze_starlark::java_object::JavaToString(
+            blaze_util::java_class::object_to_string(
+                "com.google.devtools.build.lib.analysis.starlark.StarlarkAttrModule",
+                blaze_util::java_class::identity_hash_code(self),
+            ),
+        ));
+    }
+
     fn get_methods() -> Option<&'static Methods> {
         static RES: MethodsStatic = MethodsStatic::new("attr", attr_methods);
         Some(RES.methods())

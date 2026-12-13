@@ -126,10 +126,15 @@ pub enum StarlarkData {
     List(Vec<StarlarkData>),
     Tuple(Vec<StarlarkData>),
     Dict(Vec<(StarlarkData, StarlarkData)>),
-    /// Any other value (a struct, a function, a depset, a set, ...): its `Starlark.repr`.
+    /// Any other value (a struct, a function, a depset, a set, ...): its `Starlark.repr`, its
+    /// type, and the value itself (Java's `AllowedValueSet` holds the object), for the printers
+    /// that walk it (`LabelRenderer.reprWithoutLabelConstructor`).
     Other {
         repr: String,
         type_name: String,
+        /// The handle of the value (filled when the module that made the attribute is frozen;
+        /// see `starlark_defs::value_cell`). // PORT: keep-alive
+        value: crate::rule_class::StarlarkCallable,
     },
 }
 

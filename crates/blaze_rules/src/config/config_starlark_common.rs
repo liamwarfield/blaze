@@ -35,6 +35,17 @@ impl fmt::Display for ConfigStarlarkCommon {
 // Java: com/google/devtools/build/lib/starlarkbuildapi/config/ConfigStarlarkCommonApi.java:33 ConfigStarlarkCommonApi
 #[starlark_value(type = "config_common")]
 impl<'v> StarlarkValue<'v> for ConfigStarlarkCommon {
+    // Java: com/google/devtools/build/lib/rules/config/ConfigStarlarkCommon.java:30 ConfigStarlarkCommon (Object.toString: no override).
+    // Oracle: ~/.cache/blaze/work/debugger-fix/probe-pa/p1a.txt (x_config_common).
+    fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
+        demand.provide_value(blaze_starlark::java_object::JavaToString(
+            blaze_util::java_class::object_to_string(
+                "com.google.devtools.build.lib.rules.config.ConfigStarlarkCommon",
+                blaze_util::java_class::identity_hash_code(self),
+            ),
+        ));
+    }
+
     // PORT: `toolchain_type` and `config_feature_flag_transition` are the loading module's
     // methods (one port of each Java method; neither reads its receiver).
     fn get_methods() -> Option<&'static Methods> {

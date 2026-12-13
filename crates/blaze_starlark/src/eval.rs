@@ -1214,6 +1214,67 @@ pub fn call_frozen<R>(
     })
 }
 
+/// Calls `function`, a value of `module` that is not frozen yet, in a new evaluator over that
+/// module: Java's call of a live `StarlarkFunction` on a new thread
+/// (`StarlarkCallbackHelper.call`) while the thread that made the function still runs (a computed
+/// default of a rule class that `testing.analysis_test` made in a BUILD thread, called when the
+/// rule is created). `ctx` is the new thread's context, as for [`call_frozen`]; `args` builds the
+/// arguments and `extract` turns the result into Rust data.
+///
+/// The call allocates on `module`'s heap, which holds the function and every unfrozen value it
+/// reaches, so no value is left pointing into a heap that is dropped (a value the function adds
+/// to a list of the running thread stays valid).
+///
+/// Two rules keep the running thread's values valid, held by the callers:
+/// - `function` is a value the running thread's evaluator roots for the whole call: one held by
+///   the receiver or the arguments of the native call in progress, or reached through the module;
+///   never a value kept in Rust from an earlier statement (between top-level statements the
+///   running evaluator may collect and move it).
+/// - `extract` turns the result into data off the heap (or frozen data) before this returns:
+///   nothing the new evaluator allocated is held by Rust after the call.
+///
+/// Garbage collection: the running thread's evaluator is in the middle of a native call, and its
+/// stack and locals hold values of this heap that the new evaluator cannot trace. A collection
+/// started by either evaluator would move them. The vendored interpreter starts one only in
+/// `possible_gc` (third_party/starlark-rust/starlark/src/eval/compiler/stmt.rs:585), when the
+/// evaluator's `disable_gc` is false; `possible_gc` runs only for the `PossibleGc` instruction
+/// (eval/bc/instr_impl.rs:2284), which is written only for a statement compiled with `allow_gc`
+/// (eval/compiler/stmt.rs:756-763); only a module's top-level statements are compiled with it
+/// (`module_top_level_stmt`, stmt.rs:782-802), and a function body is compiled without it
+/// (eval/compiler/def.rs:548). The other entry, the public `Evaluator::garbage_collect`
+/// (eval/runtime/evaluator.rs:1017), is called by no Blaze crate. So nothing collects while the
+/// running thread is in a native call, and the new evaluator, which only calls a function, is
+/// also made unable to (`Evaluator::disable_gc`, evaluator.rs:419).
+///
+/// PORT: Blaze-only shape of Java's transient thread (decision D7: Blaze's model objects hold
+/// cells filled when the module is frozen, so a function of a running thread is called on that
+/// thread's heap).
+// Java: com/google/devtools/build/lib/packages/StarlarkCallbackHelper.java:64 StarlarkCallbackHelper.call
+pub fn call_live<'v, R>(
+    module: &Module<'v>,
+    function: Value<'v>,
+    ctx: &ThreadContext,
+    opts: &EvalOptions,
+    args: impl FnOnce(&Module<'v>) -> (Vec<Value<'v>>, Vec<(String, Value<'v>)>),
+    extract: impl FnOnce(Value<'v>, &Module<'v>, &mut Evaluator<'v, '_, '_>) -> Result<R, EvalError>,
+) -> Result<R, EvalError> {
+    let run = AssertUnwindSafe(|| {
+        let mut eval = new_evaluator(module, ctx, EvaluationKind::Calls, Some(opts));
+        eval.disable_gc();
+        let result = guard_unchecked(&mut eval, ctx, None, |eval| {
+            let (pos, named) = args(module);
+            let named: Vec<(&str, Value)> = named.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+            let res = eval
+                .eval_function(function, &pos, &named)
+                .map_err(|e| EvalError::from_starlark(&e))?;
+            extract(res, module, eval)
+        });
+        record_computation_steps(&eval, opts);
+        result
+    });
+    std::panic::catch_unwind(run).unwrap_or_else(|p| Err(panic_error(p)))
+}
+
 /// Like [`call_frozen`], but stores the result as `result` in the call's module and freezes it,
 /// so the value outlives the call (Bazel keeps providers returned by analysis).
 pub fn call_frozen_and_freeze(

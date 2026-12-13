@@ -1208,37 +1208,63 @@ fn dump_post_gc_stats_warns_and_focuses() {
     assert!(state(&t).enabled);
 }
 
-// Review 2026-12-04 rechecks-55, R3-1: the files of a generated repository (here the host
-// platform's `constraints.bzl` under `<output base>/external/`) are in the verification set, so
-// an edit of one after a focused build is refused, and the next build (which fetches the
-// repository again) succeeds. Oracle (`~/.cache/blaze/work/query-6/r3-1/probe.sh`, the reviewer's
-// case `e`): exit 2 naming the file, then exit 0.
+// Review 2026-12-04 rechecks-55, R3-1: the files of a generated repository (here a test-defined
+// repository rule's `data.bzl` under `<output base>/external/`, loaded by the focused package) are
+// in the verification set, so an edit of one after a focused build is refused, and the next build
+// (which fetches the repository again) succeeds. Oracle (`~/.cache/blaze/work/exec-6/sf-gen/probe.sh`,
+// 2026-12-13; `data.bzl` is in the verification set of `keys.txt`): exit 2 naming the file, then
+// exit 0, in 4 of 5 runs, the 2 on new output roots included; the first run gave exit 0 after the
+// edit and was not reproduced.
+// PORT: Blaze's own test (no Java counterpart); the reviewer's case used the real @platforms
+// host_platform repository, which the harness's mock @platforms does not have.
 // Java: com/google/devtools/build/lib/skyframe/SkyframeFocuser.java:254 SkyframeFocuser.SkyfocusNodeVisitor.maybeCollectVerificationSet
 #[test]
 fn editing_a_generated_repository_file_fails_the_build() {
     let mut t = set_up();
     t.add_options(&["--experimental_active_directories=hello,hello/BUILD,hello/x.txt"]);
+    // scratch.appendFile("MODULE.bazel", ...): the mock's MODULE.bazel lines stay.
+    {
+        use std::io::Write;
+        let mut module = std::fs::OpenOptions::new()
+            .append(true)
+            .open(t.get_workspace().join("MODULE.bazel"))
+            .unwrap();
+        module
+            .write_all(
+                b"gen_repo = use_repo_rule(\"//gen:repo.bzl\", \"gen_repo\")\n\
+                  gen_repo(name = \"gen\")\n",
+            )
+            .unwrap();
+    }
+    t.write("gen/BUILD", &[]);
+    t.write(
+        "gen/repo.bzl",
+        &[
+            "def _impl(rctx):",
+            "    rctx.file(\"BUILD\", \"exports_files([\\\"data.bzl\\\"])\\n\")",
+            "    rctx.file(\"data.bzl\", \"X = 1\\n\")",
+            "",
+            "gen_repo = repository_rule(implementation = _impl)",
+        ],
+    );
     t.write("hello/x.txt", &["x"]);
-    t.write("hello/BUILD", &[ONE_SRC]);
+    t.write(
+        "hello/BUILD",
+        &["load(\"@gen//:data.bzl\", \"X\")", "", ONE_SRC],
+    );
     build_target(&mut t, &["//hello/..."]);
-    let constraints = t
-        .get_output_base()
-        .join("external/platforms+host_platform+host_platform/constraints.bzl");
-    let original = std::fs::read(&constraints).expect("the host platform repository");
+    let data = t.get_output_base().join("external/+gen_repo+gen/data.bzl");
+    let original = std::fs::read(&data).expect("the generated repository");
     assert!(
         state(&t)
             .verification_set
             .iter()
-            .any(|k| format!("{k:?}").contains("platforms+host_platform+host_platform")),
+            .any(|k| format!("{k:?}").contains("+gen_repo+gen")),
         "the generated repository's files are in the verification set"
     );
     let mut edited = original.clone();
     edited.extend_from_slice(b"# edit E\n");
-    std::fs::write(&constraints, &edited).unwrap();
-    assert_refused_naming(
-        &mut t,
-        &["//hello/..."],
-        &[constraints.display().to_string()],
-    );
+    std::fs::write(&data, &edited).unwrap();
+    assert_refused_naming(&mut t, &["//hello/..."], &[data.display().to_string()]);
     build_target(&mut t, &["//hello/..."]);
 }

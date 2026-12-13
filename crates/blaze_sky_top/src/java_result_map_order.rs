@@ -229,9 +229,9 @@ pub fn native_aspect_class_identity_hash_code(name: &str) -> i32 {
 }
 
 /// The address-derived stand-in of [`native_aspect_class_identity_hash_code`] for a native
-/// aspect class outside the pin's registry: the address of one byte leaked per name, as 31 bits
-/// (HotSpot's identity hash width on 64-bit), with 0xBAD in place of 0 as HotSpot's generator
-/// does.
+/// aspect class outside the pin's registry: blaze_util's
+/// [`identity_hash_code_of_address`](blaze_util::java_class::identity_hash_code_of_address) of one
+/// byte leaked per name, with 0xBAD in place of 0 as HotSpot's generator does.
 fn test_native_aspect_class_identity_hash_code(name: &str) -> i32 {
     static ADDRESSES: std::sync::OnceLock<
         std::sync::Mutex<std::collections::HashMap<String, usize>>,
@@ -243,7 +243,7 @@ fn test_native_aspect_class_identity_hash_code(name: &str) -> i32 {
     let address = *addresses
         .entry(name.to_owned())
         .or_insert_with(|| Box::leak(Box::new(0u8)) as *const u8 as usize);
-    match ((address >> 3) & 0x7fff_ffff) as i32 {
+    match blaze_util::java_class::identity_hash_code_of_address(address) {
         0 => 0xBAD,
         hash => hash,
     }

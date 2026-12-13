@@ -450,7 +450,11 @@ fn idn_to_ascii_label(label: &str) -> Result<String, String> {
             return Err("The input starts with the ACE Prefix".into());
         }
         // step 6: encode the sequence with punycode, lower-case it and prepend the ACE prefix
-        dest = format!("xn--{}", punycode_encode(&dest).to_ascii_lowercase());
+        // new IllegalArgumentException(ParseException): the message is the ParseException's
+        // toString.
+        let encoded = punycode_encode(&dest)
+            .map_err(|message| format!("java.text.ParseException: {message}"))?;
+        dest = format!("xn--{}", encoded.to_ascii_lowercase());
     }
     // step 8: the length must be in the range 1 to 63 (UTF-16 units; ASCII here)
     if dest.encode_utf16().count() > 63 {
@@ -459,9 +463,28 @@ fn idn_to_ascii_label(label: &str) -> Result<String, String> {
     Ok(dest)
 }
 
-/// Punycode (RFC 3492) of `input`'s code points, without the ACE prefix.
+/// Punycode (RFC 3492) of `input`'s code points, without the ACE prefix. The error is the
+/// message of Java's `java.text.ParseException`.
 // Java (JDK 25.0.1): java.base/jdk/internal/icu/impl/Punycode.java:165 Punycode.encode (sun/net/idn/Punycode.java until JDK 11)
-fn punycode_encode(input: &str) -> String {
+fn punycode_encode(input: &str) -> Result<String, String> {
+    const ENCODE_MAX_CODE_UNITS: usize = 1000;
+    const MAX_CP_COUNT: usize = 256;
+    // An input longer than ENCODE_MAX_CODE_UNITS is a RuntimeException, which
+    // IDN.toASCIIInternal does not catch: it escapes the option converter and crashes the server.
+    // The oracle on `--credential_helper=<501 x U+00E9>=/bin/true` (internally 1002 chars, one
+    // per UTF-8 byte): "FATAL: bazel crashed due to an internal error. Printing stack
+    // trace:", then "java.lang.RuntimeException: input too long: 1002 UTF-16 code units", exit
+    // code 37.
+    // Java: jdk/internal/icu/impl/Punycode.java:171 Punycode.encode (JDK 25.0.1)
+    let src_length = input.encode_utf16().count();
+    if src_length > ENCODE_MAX_CODE_UNITS {
+        panic!("java.lang.RuntimeException: input too long: {src_length} UTF-16 code units");
+    }
+    // `ParseException("Too many input code points", -1)` when a 257th code point comes.
+    // Java: jdk/internal/icu/impl/Punycode.java:185 Punycode.encode (JDK 25.0.1)
+    if input.chars().count() > MAX_CP_COUNT {
+        return Err("Too many input code points".to_owned());
+    }
     const BASE: u32 = 36;
     const TMIN: u32 = 1;
     const TMAX: u32 = 26;
@@ -534,7 +557,7 @@ fn punycode_encode(input: &str) -> String {
         delta += 1;
         n += 1;
     }
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -670,6 +693,45 @@ mod tests {
         );
     }
 
+    /// A scope label of more than 256 code points: Java's `Punycode.encode` throws
+    /// `ParseException("Too many input code points")` (Punycode.java:185), which
+    /// `IDN.toASCIIInternal` wraps as its `IllegalArgumentException`'s cause; the option error is
+    /// the usual one. The input is the internal form of 129 x U+00E9 on the command line (258
+    /// chars). Expected message: the oracle on `--credential_helper=<129 x U+00E9>=/bin/true`
+    /// (exit code 2, "ERROR: While parsing option --credential_helper=...: Credential helper
+    /// scope '...' must be a valid domain name with an optional leading '*.' wildcard"), recorded
+    /// with `scripts/oracle-flag-probe/run` on 2026-12-13; the cause is not printed (Java
+    /// source).
+    #[test]
+    fn credential_helper_scope_with_too_many_code_points() {
+        let scope = "\u{c3}\u{a9}".repeat(129);
+        let e = convert(&format!("{scope}=/bin/true")).unwrap_err();
+        assert_eq!(
+            e.get_message(),
+            format!(
+                "Credential helper scope '{scope}' must be a valid domain name with an optional \
+                 leading '*.' wildcard"
+            )
+        );
+        assert_eq!(
+            e.get_cause_message(),
+            Some("java.text.ParseException: Too many input code points")
+        );
+    }
+
+    /// A scope label of more than 1000 UTF-16 units: Java's `Punycode.encode` throws a
+    /// `RuntimeException` (Punycode.java:171) that nothing catches, and the server crashes. The
+    /// oracle on `--credential_helper=<501 x U+00E9>=/bin/true` (internally 1002 chars) and on
+    /// 1001 x U+00E9 (2002 chars), recorded with `scripts/oracle-flag-probe/run` on 2026-12-13:
+    /// exit code 37, "FATAL: bazel crashed due to an internal error. Printing stack trace:" and
+    /// "java.lang.RuntimeException: input too long: 1002 UTF-16 code units" (2002 for the second)
+    /// in the server's log.
+    #[test]
+    #[should_panic(expected = "java.lang.RuntimeException: input too long: 1002 UTF-16 code units")]
+    fn credential_helper_scope_too_long_for_punycode_crashes() {
+        let _ = convert(&format!("{}=/bin/true", "\u{c3}\u{a9}".repeat(501)));
+    }
+
     // Java tests: src/test/java/com/google/devtools/build/lib/authandtls/CredentialHelperOptionConverterTest.java
 
     fn convert(s: &str) -> Result<CredentialHelperOption, OptionsParsingException> {
@@ -691,7 +753,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs IDN.toASCII for non-ASCII labels (nameprep and Punycode)"]
     fn punycode_scope() {
         let helper1 = convert("münchen.de=foo").unwrap();
         assert_eq!(helper1.scope.as_deref(), Some("xn--mnchen-3ya.de"));

@@ -116,17 +116,19 @@ pub fn artifact_hash_code(artifact: &Artifact) -> i32 {
     }
 }
 
-/// `System.identityHashCode`: the accepted stand-in (the same as blaze_sky_loading's and
-/// blaze_sky_exec's `debug_print`), derived from the object's address; fixed for the object's
-/// life and different between live objects (Java's differs between runs too).
+/// `System.identityHashCode`: the accepted stand-in, blaze_util's
+/// [`identity_hash_code`](blaze_util::java_class::identity_hash_code) (non-negative, so `u32`
+/// here).
 // Java (JDK): java/lang/Object.java Object.hashCode
 pub fn identity_hash_code<T: ?Sized>(object: &T) -> u32 {
-    let address = object as *const T as *const () as usize as u64;
-    ((address >> 4) ^ (address >> 36)) as u32 & 0x7fff_ffff
+    blaze_util::java_class::identity_hash_code(object) as u32
 }
 
 /// `Object.toString()`: the class's binary name, `@` and the identity hash in hex.
 // Java (JDK): java/lang/Object.java Object.toString
 pub fn object_to_string<T: ?Sized>(class_name: &str, object: &T) -> String {
-    format!("{class_name}@{:x}", identity_hash_code(object))
+    blaze_util::java_class::object_to_string(
+        class_name,
+        blaze_util::java_class::identity_hash_code(object),
+    )
 }

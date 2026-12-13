@@ -10,6 +10,11 @@ use blaze_vfs::Path;
 
 use crate::directories::BlazeDirectories;
 
+/// The modules `ModuleFileFunction` treats as built-in (implicit dependencies of every module,
+/// each with its non-registry override).
+pub type BuiltinModules =
+    indexmap::IndexMap<String, blaze_bzlmod_model::module::NonRegistryOverride>;
+
 /// Builder class to create a `BlazeWorkspace`: what the modules add in `workspaceInit`.
 ///
 /// PORT: of Java's builder only the diff awareness factories (`addDiffAwarenessFactory`); the
@@ -42,6 +47,9 @@ pub struct WorkspaceBuilder {
     >,
     // Java: com/google/devtools/build/lib/runtime/WorkspaceBuilder.java:50 WorkspaceBuilder.binTools
     bin_tools: std::sync::Arc<blaze_exec::exec::bin_tools::BinTools>,
+    /// The built-in modules of the `ModuleFileFunction` a module added (see
+    /// [`WorkspaceBuilder::set_module_file_function_builtin_modules`]); `None` if none did.
+    module_file_function_builtin_modules: Option<BuiltinModules>,
 }
 
 impl WorkspaceBuilder {
@@ -56,6 +64,7 @@ impl WorkspaceBuilder {
             syscall_cache: None,
             workspace_status_action_factory: None,
             bin_tools,
+            module_file_function_builtin_modules: None,
         }
     }
 }
@@ -90,6 +99,21 @@ impl WorkspaceBuilder {
     ) -> &mut Self {
         blaze_util::check_state!(self.syscall_cache.is_none(), "Set twice");
         self.syscall_cache = Some(syscall_cache);
+        self
+    }
+
+    /// `addSkyFunction(SkyFunctions.MODULE_FILE, new ModuleFileFunction(..., builtinModules))`
+    /// as far as a module chooses it: the built-in modules.
+    ///
+    /// PORT: the executor is built per command, so the workspace keeps the one argument a module
+    /// chooses and each command's executor makes its `ModuleFileFunction` with it (`None`, no
+    /// module added one: the executor's own, `ModuleFileFunction.getBuiltinModules()`).
+    // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:242 BazelRepositoryModule.workspaceInit
+    pub fn set_module_file_function_builtin_modules(
+        &mut self,
+        builtin_modules: BuiltinModules,
+    ) -> &mut Self {
+        self.module_file_function_builtin_modules = Some(builtin_modules);
         self
     }
 
@@ -133,6 +157,9 @@ pub struct BlazeWorkspace {
     >,
     // Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:76 BlazeWorkspace.binTools
     bin_tools: std::sync::Arc<blaze_exec::exec::bin_tools::BinTools>,
+    /// The built-in modules for each command's `ModuleFileFunction` (see
+    /// [`WorkspaceBuilder::set_module_file_function_builtin_modules`]).
+    module_file_function_builtin_modules: Option<BuiltinModules>,
 }
 
 impl BlazeWorkspace {
@@ -150,6 +177,7 @@ impl BlazeWorkspace {
             ),
             workspace_status_action_factory: builder.workspace_status_action_factory,
             bin_tools: builder.bin_tools,
+            module_file_function_builtin_modules: builder.module_file_function_builtin_modules,
             // PORT: Blaze-only (decision D6): `BLAZE_INCREMENTAL` of the server's environment.
             incremental_state: std::sync::Arc::new(
                 blaze_sky_top::incremental::SkyframeIncrementalState::new(
@@ -184,6 +212,13 @@ impl BlazeWorkspace {
         >,
     > {
         self.workspace_status_action_factory.as_ref()
+    }
+
+    /// The built-in modules a module chose for the `ModuleFileFunction` of each command's
+    /// executor (`None`: the executor's own).
+    // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:232 BazelRepositoryModule.workspaceInit
+    pub fn get_module_file_function_builtin_modules(&self) -> Option<&BuiltinModules> {
+        self.module_file_function_builtin_modules.as_ref()
     }
 
     // Java: com/google/devtools/build/lib/runtime/BlazeWorkspace.java:212 BlazeWorkspace.getBinTools

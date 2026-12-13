@@ -1,0 +1,4 @@
+MODULE.bazel.lock in this directory: made by the oracle (Bazel 9.3.2) for the workspace of bytecode_optimizer_class_cast_test.rs
+(an empty MODULE.bazel and tp/ as in the test), unchanged. It holds registry file URLs and their sha256 hashes only.
+made 2026-12-13T11:45:28-07:00 by: ~/.cache/blaze/oracle/bazel-9.3.2-linux-x86_64 build --lockfile_mode=update --repository_cache=~/.cache/blaze/repo-cache --nobuild //tp:leaf (c_range crashes before the lockfile is written)
+in ~/.cache/blaze/work/config-cluster/lockprobe/ws-oracle-lock (empty MODULE.bazel; tp/ as in bytecode_optimizer_class_cast_test.rs), network allowed (root, 2026-12-13)

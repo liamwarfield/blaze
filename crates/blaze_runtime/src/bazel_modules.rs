@@ -624,6 +624,22 @@ pub struct BazelRepositoryModule {
     /// `beforeCommand`; here only the cache that holds the lock is kept, and only while it does.
     repo_contents_cache:
         parking_lot::Mutex<Option<blaze_repo_fetch::cache::LocalRepoContentsCache>>,
+    /// Java `builtinModules`: the built-in modules given at construction; `None` until
+    /// `workspaceInit` takes `ModuleFileFunction.getBuiltinModules()`.
+    // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:172 BazelRepositoryModule.builtinModules
+    builtin_modules: Option<crate::workspace::BuiltinModules>,
+}
+
+impl BazelRepositoryModule {
+    /// `new BazelRepositoryModule(builtinModules)` (`@VisibleForTesting`): the modules
+    /// `ModuleFileFunction` treats as built-in, in place of Bazel's.
+    // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:177 BazelRepositoryModule.<init>
+    pub fn with_builtin_modules(builtin_modules: crate::workspace::BuiltinModules) -> Self {
+        BazelRepositoryModule {
+            builtin_modules: Some(builtin_modules),
+            ..BazelRepositoryModule::default()
+        }
+    }
 }
 
 impl BlazeModule for BazelRepositoryModule {
@@ -652,7 +668,8 @@ impl BlazeModule for BazelRepositoryModule {
     }
 
     /// The repository functions and the repo contents cache path are set up with the command's
-    /// executor (see the type's doc).
+    /// executor (see the type's doc); the built-in modules of its `ModuleFileFunction` are
+    /// chosen here.
     // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:214 BazelRepositoryModule.workspaceInit
     fn workspace_init(
         &self,
@@ -660,6 +677,16 @@ impl BlazeModule for BazelRepositoryModule {
         builder: &mut crate::workspace::WorkspaceBuilder,
     ) {
         builder.allow_external_repositories(true);
+        // if (builtinModules == null) builtinModules = ModuleFileFunction.getBuiltinModules();
+        // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:228 BazelRepositoryModule.workspaceInit
+        let builtin_modules = self
+            .builtin_modules
+            .clone()
+            .unwrap_or_else(blaze_bzlmod::skyframe::config::builtin_modules);
+        // moduleFileFunction = new ModuleFileFunction(..., builtinModules);
+        // builder.addSkyFunction(SkyFunctions.MODULE_FILE, moduleFileFunction).
+        // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:232 BazelRepositoryModule.workspaceInit
+        builder.set_module_file_function_builtin_modules(builtin_modules);
     }
 
     // Java: com/google/devtools/build/lib/bazel/BazelRepositoryModule.java:781 BazelRepositoryModule.getCommonCommandOptions

@@ -509,7 +509,7 @@ fn test_shorthand_display_form() {
 }
 
 #[test]
-#[ignore = "needs the Starlark layer (Starlark.repr of a Label); str() is covered by starlark_str_* tests"]
+#[ignore = "moved: runs as blaze_starlark/tests/label_test.rs starlark_str_and_repr (the Label's Starlark value, Starlark.str and Starlark.repr live in blaze_starlark, above this crate)"]
 fn starlark_str_and_repr() {}
 
 #[test]

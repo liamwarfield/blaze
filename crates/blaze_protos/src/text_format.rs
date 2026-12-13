@@ -2194,9 +2194,9 @@ fn parse_hex_string(s: &str, format: &BinaryFormat) -> f64 {
     if is_negative { -magnitude } else { magnitude }
 }
 
-/// For [`java_parse_float`], after [`crate::jdk::double_parse_double`] has accepted `s` (its own
-/// errors are JDK 21's texts and are not reached): whether `Double.parseDouble(s)` /
-/// `Float.parseFloat(s)` accept `s`
+/// For [`java_parse_float`], after [`crate::jdk::double_parse_double`] has accepted `s` (a
+/// rejection returns that function's JDK 25.0.1 text, so the errors below are not reached):
+/// whether `Double.parseDouble(s)` / `Float.parseFloat(s)` accept `s`
 /// (`jdk.internal.math.FloatingDecimal.readJavaFormatString`, JDK 25.0.1
 /// java.base/jdk/internal/math/FloatingDecimal.java:1838), and what it is.
 fn java_parse_floating(s: &str) -> Result<JavaFloatingLiteral, NumberFormatException> {

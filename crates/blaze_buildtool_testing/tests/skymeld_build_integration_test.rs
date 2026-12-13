@@ -195,21 +195,6 @@ impl Test {
         );
     }
 
-    /// PORT: Java's mock module setup makes `@rules_cc` visible; here the workspace's
-    /// `MODULE.bazel` adds the real module (from the shared repository cache) next to the
-    /// fixture's `platforms`, and the autoconfigured C++ toolchain gets a `PATH` (the fixture's
-    /// command has no client environment), as in the RewindingTest port.
-    fn use_rules_cc(&mut self) {
-        self.t.write(
-            "MODULE.bazel",
-            &[
-                "bazel_dep(name = \"platforms\", version = \"1.0.0\")",
-                "bazel_dep(name = \"rules_cc\", version = \"0.2.17\")",
-            ],
-        );
-        self.t.add_options(&["--repo_env=PATH=/usr/bin:/bin"]);
-    }
-
     fn write_foo_build(&self, lines: &[&str]) {
         self.t.write("foo/BUILD", lines);
     }
@@ -471,13 +456,6 @@ fn sequential_builds_verify_nodes_are_done(merged_analysis_execution: bool) {
     t.t.add_options(&[&format!(
         "--experimental_merged_skyframe_analysis_execution={merged_analysis_execution}"
     )]);
-    // PORT: Java's mock MODULE.bazel has no bazel_dep, so its lockfiles equal the empty one and
-    // are never written (BazelLockFileModule.afterCommand writes them only when they change).
-    // This fixture's MODULE.bazel depends on `platforms` from the registry, so the first build
-    // would create MODULE.bazel.lock (workspace and output base), and the next one would see both
-    // files changed and dirty everything that depends on them. Without a lockfile, as in Java's
-    // environment, the builds change only what Java's do (`build_id`).
-    t.t.add_options(&["--lockfile_mode=off"]);
     t.t.write("hello/x.txt", &["x"]);
     t.t.write(
         "hello/BUILD",
@@ -791,7 +769,6 @@ fn target_analysis_failure_consistent_with_non_skymeld_keep_going_false_merged_a
 #[test]
 fn test_keep_going_warning_contains_details() {
     let mut t = Test::new();
-    t.use_rules_cc();
     t.t.add_options(&["--keep_going"]);
     t.write_foo_build(&[
         "load(\"@rules_cc//cc:cc_library.bzl\", \"cc_library\")",
@@ -1177,7 +1154,6 @@ fn output_file_removed_regenerated_with_incremental_build() {
 #[test]
 fn execution_failure_discard_analysis_cache_does_not_crash() {
     let mut t = Test::new();
-    t.use_rules_cc();
     t.t.add_options(&[
         "--experimental_merged_skyframe_analysis_execution",
         "--discard_analysis_cache",
@@ -1311,7 +1287,6 @@ fn target_analysis_failure_null_build_correct_errors_propagated_keep_going_false
 #[test]
 fn execution_failure_keep_going_does_not_spam_warnings() {
     let mut t = Test::new();
-    t.use_rules_cc();
     t.t.add_options(&["--keep_going"]);
     t.write_execution_failure_aspect_bzl();
     t.write_foo_build(CC_FOO_BAR);

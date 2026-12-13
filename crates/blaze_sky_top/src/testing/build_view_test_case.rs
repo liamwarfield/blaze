@@ -900,6 +900,22 @@ impl BuildViewTestCase {
             .expect("the rule context of getRuleContext is never taken")
     }
 
+    /// `getPrerequisites(target, attributeName)`: the configured targets of the attribute's
+    /// prerequisites, from a rule context equivalent to the one that created `target` (each in
+    /// the configuration its dependency edge gave it).
+    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:844 BuildViewTestCase.getPrerequisites
+    pub fn get_prerequisites(
+        &mut self,
+        target: &ConfiguredTarget,
+        attribute_name: &str,
+    ) -> Vec<ConfiguredTarget> {
+        self.get_rule_context(target)
+            .get_prerequisite_configured_targets(attribute_name)
+            .iter()
+            .map(|prerequisite| prerequisite.get_configured_target().clone())
+            .collect()
+    }
+
     /// `createRuleContext(label)` + `BazelEvaluationTestCase` of `StarlarkRuleContextTest`: runs
     /// `f` with an evaluator in which `ruleContext` is the `ctx` of a fresh rule context of the
     /// configured target of `label` (Java `new StarlarkRuleContext(getRuleContextForStarlark(
@@ -916,6 +932,24 @@ impl BuildViewTestCase {
         R: Send,
     {
         self.rule_context_eval(label, false, f).0
+    }
+
+    /// [`with_rule_context_eval`](Self::with_rule_context_eval) for a configured target in any
+    /// configuration (Java `new StarlarkRuleContext(getRuleContextForStarlark(target), null)`):
+    /// the label form takes the target of the top-level configuration, this one the given
+    /// target, e.g. a prerequisite from [`get_prerequisites`](Self::get_prerequisites) that a
+    /// transition put in another configuration.
+    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:822 BuildViewTestCase.getRuleContextForStarlark
+    pub fn with_rule_context_eval_for_target<R>(
+        &mut self,
+        target: &ConfiguredTarget,
+        f: impl for<'v, 'a> FnOnce(&mut blaze_analysis::starlark::testing::RuleContextEval<'v, 'a>) -> R
+        + Send,
+    ) -> R
+    where
+        R: Send,
+    {
+        self.rule_context_eval_for_target(target, false, f).0
     }
 
     /// [`with_rule_context_eval_registering_actions`](Self::with_rule_context_eval_registering_actions),
@@ -966,11 +1000,29 @@ impl BuildViewTestCase {
     where
         R: Send,
     {
-        use crate::testing::rule_context_for_testing::RuleContextForTestingKey;
         let target = self
             .get_configured_target(label)
             .unwrap_or_else(|| panic!("no configured target for {label}"));
-        let configuration = self.get_configuration(&target);
+        self.rule_context_eval_for_target(&target, register_actions, f)
+    }
+
+    // Java: com/google/devtools/build/lib/analysis/util/BuildViewTestCase.java:822 BuildViewTestCase.getRuleContextForStarlark
+    fn rule_context_eval_for_target<R>(
+        &mut self,
+        target: &ConfiguredTarget,
+        register_actions: bool,
+        f: impl for<'v, 'a> FnOnce(&mut blaze_analysis::starlark::testing::RuleContextEval<'v, 'a>) -> R
+        + Send,
+    ) -> (
+        R,
+        Vec<blaze_actions::ActionRef>,
+        Option<starlark::environment::FrozenModule>,
+    )
+    where
+        R: Send,
+    {
+        use crate::testing::rule_context_for_testing::RuleContextForTestingKey;
+        let configuration = self.get_configuration(target);
         let rule_target = self
             .get_target(&target.get_label().to_string())
             .unwrap_or_else(|e| panic!("{e:?}"));
@@ -2715,3 +2767,62 @@ pub fn assert_contains_exactly_in_order(actual: &[String], expected: &[&str]) {
 /// Java `AnalysisTestCase`: the same harness, created with
 /// [`BuildViewTestCase::analysis_test_case`].
 pub type AnalysisTestCase = BuildViewTestCase;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The `ConfiguredTarget` forms of `getPrerequisites` and `getRuleContextForStarlark`: a
+    /// prerequisite in the exec configuration gets its rule context in that configuration, the
+    /// label form the top-level one.
+    #[test]
+    fn rule_context_for_starlark_of_a_prerequisite_uses_its_configuration() {
+        let mut t = BuildViewTestCase::new();
+        t.scratch.file(
+            "test/defs.bzl",
+            &[r#"def _impl(ctx):
+    pass
+
+simple = rule(implementation = _impl)
+
+with_exec_dep = rule(
+    implementation = _impl,
+    attrs = {"deps": attr.label_list(cfg = "exec")},
+)
+"#],
+        );
+        t.scratch.file(
+            "test/BUILD",
+            &[r#"load(":defs.bzl", "simple", "with_exec_dep")
+
+with_exec_dep(name = "top", deps = [":dep"])
+
+simple(name = "dep")
+"#],
+        );
+        let top = t.get_configured_target("//test:top").expect("//test:top");
+        let prerequisites = t.get_prerequisites(&top, "deps");
+        assert_eq!(prerequisites.len(), 1);
+        let dep = &prerequisites[0];
+        assert_eq!(
+            dep.get_label(),
+            Label::parse_canonical_unchecked("//test:dep")
+        );
+        assert!(
+            t.get_configuration(dep)
+                .expect("a configuration")
+                .is_exec_configuration()
+        );
+        let bin_dir = |ev: &mut blaze_analysis::starlark::testing::RuleContextEval<'_, '_>| {
+            ev.eval(&["ruleContext.bin_dir.path"])
+                .unwrap()
+                .unpack_str()
+                .unwrap()
+                .to_owned()
+        };
+        let exec_bin_dir = t.with_rule_context_eval_for_target(dep, bin_dir);
+        let target_bin_dir = t.with_rule_context_eval("//test:dep", bin_dir);
+        assert_ne!(exec_bin_dir, target_bin_dir);
+        assert!(exec_bin_dir.contains("-exec"), "{exec_bin_dir}");
+    }
+}

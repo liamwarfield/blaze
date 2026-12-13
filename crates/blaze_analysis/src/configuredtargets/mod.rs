@@ -827,9 +827,14 @@ impl AliasConfiguredTarget {
                 ),
             };
             // Object.toString(): getClass().getName() + "@" + Integer.toHexString(hashCode())
-            let address = Arc::as_ptr(&provider) as *const () as usize as u64;
-            let identity_hash = ((address >> 4) ^ (address >> 36)) as u32 & 0x7fff_ffff;
-            overrides.push(format!("{key}={value_class}@{identity_hash:x}"));
+            let identity_hash =
+                blaze_util::java_class::identity_hash_code_of_address(Arc::as_ptr(&provider)
+                    as *const ()
+                    as usize);
+            overrides.push(format!(
+                "{key}={}",
+                blaze_util::java_class::object_to_string(value_class, identity_hash)
+            ));
         }
         // ImmutableMap<Label, ConfigMatchingProvider>: ConfigMatchingProvider.toString() is its
         // label.
@@ -1417,16 +1422,72 @@ pub fn get_default_info_on_heap<'v>(
     )
 }
 
-/// Java `get(String legacyKey)` (the legacy struct fields of a target).
+/// Java `get(String providerKey)`: "files", "default_runfiles", "data_runfiles" and
+/// "files_to_run" are the fields of the default provider (`DefaultInfo.build(this)`),
+/// "output_groups" the target's `OutputGroupInfo`; any other key is the target's
+/// `rawGetStarlarkProvider(String)`. An alias forwards to its actual target. A merged target is an
+/// `AbstractConfiguredTarget` too, so the switch comes before its own
+/// `rawGetStarlarkProvider(String)`; `MergedConfiguredTarget.of`'s "provided twice" check of a
+/// legacy key (`base.get(legacyId)`) goes through this switch as well.
 // Java: com/google/devtools/build/lib/analysis/configuredtargets/AbstractConfiguredTarget.java:217 AbstractConfiguredTarget.get
+// Java: com/google/devtools/build/lib/rules/AliasConfiguredTarget.java:182 AliasConfiguredTarget.get
 pub fn get_legacy(ct: &ConfiguredTarget, key: &str) -> Option<OwnedFrozenValue> {
+    if let ConfiguredTarget::Alias(a) = ct {
+        return get_legacy(&a.actual, key);
+    }
+    match key {
+        // Java: AbstractConfiguredTarget.FILES_FIELD, DEFAULT_RUNFILES_FIELD, DATA_RUNFILES_FIELD
+        // and FilesToRunProvider.STARLARK_NAME.
+        "files" | "default_runfiles" | "data_runfiles" | "files_to_run" => {
+            return default_provider_field(ct, key);
+        }
+        // Java: OutputGroupInfo.STARLARK_NAME -> get(OutputGroupInfo.STARLARK_CONSTRUCTOR).
+        "output_groups" => return get_info(ct, &OUTPUT_GROUP_INFO.key()),
+        _ => {}
+    }
     match ct {
-        ConfiguredTarget::Alias(a) => get_legacy(&a.actual, key),
+        ConfiguredTarget::Alias(_) => unreachable!("an alias forwarded above"),
         ConfiguredTarget::Merged(m) => m.raw_get_starlark_provider_legacy(key),
         // Package and environment groups have no legacy keys.
         // Java: com/google/devtools/build/lib/analysis/configuredtargets/PackageGroupConfiguredTarget.java:82 PackageGroupConfiguredTarget.rawGetStarlarkProvider
         // Java: com/google/devtools/build/lib/analysis/configuredtargets/EnvironmentGroupConfiguredTarget.java:45 EnvironmentGroupConfiguredTarget.rawGetStarlarkProvider
         _ => ct.providers().get_legacy(key).cloned(),
+    }
+}
+
+/// The default-provider arms of [`get_legacy`]: `getDefaultProvider().getFiles()`,
+/// `.getDefaultRunfiles()`, `.getDataRunfiles()` and `.getFilesToRun()` of the target's
+/// `DelegatingDefaultInfo` ([`get_default_info`]), as frozen values. `getFilesToRun()` is null
+/// (`None`) for a target without a `FilesToRunProvider`.
+// Java: com/google/devtools/build/lib/analysis/configuredtargets/AbstractConfiguredTarget.java:219 AbstractConfiguredTarget.get
+// Java: com/google/devtools/build/lib/analysis/DefaultInfo.java:153 DefaultInfo.DelegatingDefaultInfo.getFiles
+fn default_provider_field(ct: &ConfiguredTarget, key: &str) -> Option<OwnedFrozenValue> {
+    let default_provider = get_default_info(ct);
+    let info = downcast_info::<default_info::FrozenDefaultInfo>(&default_provider)
+        .expect("DefaultInfo.build returns a DefaultInfo");
+    match key {
+        "files" => match info.data() {
+            default_info::DefaultInfoData::Delegating { files_to_build, .. } => {
+                Some(crate::rule::depsets::artifacts_to_depset(files_to_build))
+            }
+            default_info::DefaultInfoData::Default { .. } => {
+                unreachable!("DefaultInfo.build returns a DelegatingDefaultInfo")
+            }
+        },
+        "default_runfiles" => info.get_default_runfiles().map(|r| {
+            crate::info::freeze_native_info(
+                crate::providers::starlark_runfiles::StarlarkRunfiles::new(r),
+            )
+        }),
+        "data_runfiles" => info.get_data_runfiles().map(|r| {
+            crate::info::freeze_native_info(
+                crate::providers::starlark_runfiles::StarlarkRunfiles::new(r),
+            )
+        }),
+        "files_to_run" => info
+            .get_files_to_run()
+            .map(|p| crate::info::freeze_native_info(p.as_ref().clone())),
+        other => unreachable!("not a default provider field: {other}"),
     }
 }
 

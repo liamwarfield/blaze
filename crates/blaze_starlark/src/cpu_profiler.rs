@@ -250,8 +250,8 @@ impl StarlarkThreadProfiling {
 /// thread-local check.
 ///
 /// Each evaluation's state (Java's per-thread `cpuTicks`, `profiler` and `savedThread`) lives in
-/// a thread-local map keyed by the evaluator's module (an evaluator is not `Send` and has one
-/// module): created at the first push that sees a running profiler (Java polls `CpuProfiler.get()`
+/// a thread-local map keyed by the evaluator ([`evaluation_key`]; an evaluator is not `Send`):
+/// created at the first push that sees a running profiler (Java polls `CpuProfiler.get()`
 /// on every push, so a profile started while evaluations run picks them up at their next call),
 /// dropped at the evaluation's last pop.
 pub fn install_hook(eval: &mut starlark::eval::Evaluator<'_, '_, '_>) {
@@ -260,8 +260,19 @@ pub fn install_hook(eval: &mut starlark::eval::Evaluator<'_, '_, '_>) {
 
 const HOOK: starlark::eval::CallStackHook<'static> = &on_call_stack_event;
 
+/// The key of an evaluation in `EVALUATIONS`: its evaluator's address. An evaluator does not
+/// move while it evaluates (the hook gets the evaluator the evaluation borrows mutably). A second
+/// evaluator over the same live module (`crate::eval::call_live`, a computed default called while
+/// the BUILD file's evaluator is inside a rule call) is a separate evaluation with its own state,
+/// as Java runs it on a transient `StarlarkThread` of its own; keyed by the module, the inner
+/// evaluation's first push reset the outer's ticks and its last pop removed the outer's state.
+// PORT: no Java counterpart (Java keeps the state in the StarlarkThread object).
+fn evaluation_key(eval: &starlark::eval::Evaluator<'_, '_, '_>) -> usize {
+    eval as *const starlark::eval::Evaluator<'_, '_, '_> as *const () as usize
+}
+
 thread_local! {
-    /// The profiled evaluations running on this thread, by their module's address.
+    /// The profiled evaluations running on this thread, by [`evaluation_key`].
     static EVALUATIONS: std::cell::RefCell<HashMap<usize, Arc<StarlarkThreadProfiling>>> =
         std::cell::RefCell::new(HashMap::new());
 }
@@ -274,7 +285,9 @@ fn on_call_stack_event(
     if !active && EVALUATIONS.with(|e| e.borrow().is_empty()) {
         return;
     }
-    let key = eval.module() as *const starlark::environment::Module as usize;
+    let key = evaluation_key(eval);
+    // The top-level frame's identity (Java: the file's toplevel function) comes from the module.
+    let module = eval.module() as *const starlark::environment::Module as usize;
     let entries = eval.java_call_stack();
     // The bottom entry (`None`) is the file's top level (Java's `<toplevel>` frame) when the
     // evaluation executes a file, and no Java frame when Rust calls a function (Java's
@@ -293,7 +306,7 @@ fn on_call_stack_event(
         }
         None => return,
     };
-    let frames = || java_frames(&entries, skip, key);
+    let frames = || java_frames(&entries, skip, module);
     match event {
         starlark::eval::CallStackEvent::BeforePush => state.before_push(java_len == 0, frames),
         starlark::eval::CallStackEvent::BeforePop => {
@@ -314,12 +327,12 @@ fn on_call_stack_event(
     }
 }
 
-/// Java's `callstack` (bottom first) from starlark-rust's entries; `key` identifies the
-/// evaluation (its top-level function's identity).
+/// Java's `callstack` (bottom first) from starlark-rust's entries; `module` (the evaluator's
+/// module's address) gives the top-level function's identity.
 fn java_frames(
     entries: &[starlark::eval::JavaFrame],
     skip: usize,
-    key: usize,
+    module: usize,
 ) -> Vec<ProfileFrame> {
     let line_of = |span: &starlark::codemap::FileSpan| span.resolve_span().begin.line as i32 + 1;
     (skip..entries.len())
@@ -333,7 +346,7 @@ fn java_frames(
                     .as_ref()
                     .map(|l| l.filename().to_owned())
                     .unwrap_or_default();
-                (identity_hash_code_of_address(key), file.clone(), file, 1)
+                (identity_hash_code_of_address(module), file.clone(), file, 1)
             } else {
                 let (file, line) = match starlark::eval::DefModule::callable_location(*function) {
                     Some(span) => (span.filename().to_owned(), line_of(&span)),
@@ -365,10 +378,10 @@ fn java_frames(
 }
 
 /// `System.identityHashCode` stand-in: an address-derived 31-bit number (root's ruling of
-/// 2026-12-03: accepted where two oracle runs differ).
+/// 2026-12-03: accepted where two oracle runs differ), the formula of
+/// `blaze_util::java_class::identity_hash_code_of_address`.
 fn identity_hash_code_of_address(address: usize) -> i32 {
-    let address = address as u64;
-    (((address >> 4) ^ (address >> 36)) as u32 & 0x7fff_ffff) as i32
+    blaze_util::java_class::identity_hash_code_of_address(address)
 }
 
 /// `System.identityHashCode(fn)`: a 31-bit hash (SipHash with fixed keys) standing for the
@@ -814,6 +827,9 @@ fn write_varint(out: &mut dyn Write, value: i64) -> io::Result<()> {
 mod tests {
     use super::*;
 
+    /// One profile at a time in this process: the tests that start one hold this lock.
+    static PROFILE: Mutex<()> = Mutex::new(());
+
     /// A writer whose bytes the test reads back after `write_end`.
     #[derive(Clone, Default)]
     struct Shared(Arc<Mutex<Vec<u8>>>);
@@ -970,6 +986,8 @@ mod tests {
         use starlark::eval::Evaluator;
         use starlark::syntax::{AstModule, Dialect};
 
+        let _profile = PROFILE.lock().unwrap_or_else(|e| e.into_inner());
+
         let shared = Shared::default();
         assert_eq!(
             start(Box::new(shared.clone()), Duration::from_millis(10)),
@@ -1001,6 +1019,72 @@ mod tests {
             let (_, value) = sample.iter().find(|(f, _)| *f == SAMPLE_VALUE).unwrap();
             assert_eq!(value.as_ref().unwrap() % 10_000, 0);
         }
+    }
+
+    use starlark::environment::GlobalsBuilder;
+    use starlark::eval::Evaluator;
+    use starlark::starlark_module;
+    use starlark::values::Value;
+    use starlark::values::none::NoneType;
+
+    #[starlark_module]
+    fn nested_evaluation_globals(builder: &mut GlobalsBuilder) {
+        /// Runs `f` on a second evaluator over the calling evaluator's module (as
+        /// `crate::eval::call_live` does) and checks the caller's profile state around it.
+        fn run_inner<'v>(
+            f: Value<'v>,
+            eval: &mut Evaluator<'v, '_, '_>,
+        ) -> anyhow::Result<NoneType> {
+            let key = evaluation_key(eval);
+            let outer = EVALUATIONS
+                .with(|e| e.borrow().get(&key).cloned())
+                .expect("the outer evaluation has profile state");
+            outer.cpu_ticks.store(12345, Ordering::SeqCst);
+            {
+                let mut inner = Evaluator::new(eval.module());
+                install_hook(&mut inner);
+                inner
+                    .eval_function(f, &[], &[])
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+            }
+            let after = EVALUATIONS
+                .with(|e| e.borrow().get(&key).cloned())
+                .expect("the outer evaluation's state survives the inner one");
+            assert!(Arc::ptr_eq(&outer, &after), "the outer state was replaced");
+            // A SIGPROF between the inner evaluation's pushes may add to the outer's counter;
+            // the inner evaluation must not reset it.
+            assert!(outer.cpu_ticks.load(Ordering::SeqCst) >= 12345);
+            assert!(outer.profiler.lock().unwrap().is_some());
+            Ok(NoneType)
+        }
+    }
+
+    // PORT: no Java counterpart (Java's transient StarlarkThread of a computed default has its
+    // own profiler state; here a second evaluator over the same module must have its own too).
+    #[test]
+    fn inner_evaluation_on_the_same_module_keeps_the_outer_state() {
+        use starlark::environment::Module;
+        use starlark::syntax::{AstModule, Dialect};
+
+        let _profile = PROFILE.lock().unwrap_or_else(|e| e.into_inner());
+        let shared = Shared::default();
+        assert_eq!(
+            start(Box::new(shared.clone()), Duration::from_millis(10)),
+            Ok(true)
+        );
+        let source = "def g():\n    return len(sorted(range(1000)))\n\n\
+                      def main():\n    run_inner(g)\n    run_inner(g)\n\nmain()\n";
+        let ast = AstModule::parse("test/BUILD", source.to_owned(), &Dialect::Standard).unwrap();
+        let globals = GlobalsBuilder::standard()
+            .with(nested_evaluation_globals)
+            .build();
+        let result = Module::with_temp_heap(|module| {
+            let mut eval = Evaluator::new(&module);
+            install_hook(&mut eval);
+            eval.eval_module(ast, &globals).map(|_| ())
+        });
+        stop().unwrap();
+        result.unwrap();
     }
 
     #[test]

@@ -52,6 +52,8 @@ pub struct BuildConfigurationSupplier {
     /// [`crate::commands::query::AfterCommand`] guard.
     metrics: Option<Arc<crate::commands::bep::MetricsCommandSupport>>,
     graph_stats_posted: Arc<std::sync::atomic::AtomicBool>,
+    /// The ModuleFileFunction's built-in modules, from BazelRepositoryModule.workspaceInit.
+    builtin_modules: Option<crate::workspace::BuiltinModules>,
     configuration:
         Option<Arc<blaze_build_config::build_configuration_value::BuildConfigurationValue>>,
 }
@@ -76,6 +78,10 @@ impl BuildConfigurationSupplier {
             lockfile_module_installed: crate::commands::query::lockfile_module_installed(env),
             metrics: env.get_metrics().cloned(),
             graph_stats_posted: env.graph_stats_posted().clone(),
+            builtin_modules: env
+                .get_blaze_workspace()
+                .get_module_file_function_builtin_modules()
+                .cloned(),
             configuration: None,
         }
     }
@@ -111,26 +117,30 @@ impl BuildConfigurationSupplier {
         let Some(workspace) = self.workspace.clone() else {
             panic!("IllegalStateException: 'info' ran outside a workspace");
         };
-        let executor = SkyframeExecutor::create(SkyframeExecutorInputs {
-            incremental: Some(self.incremental.clone()),
-            workspace,
-            working_directory: self.working_directory.clone(),
-            output_base: self.output_base.clone(),
-            install_base: self.install_base.clone(),
-            exec_root_base: self.exec_root_base.clone(),
-            product_name: self.product_name.clone(),
-            workspace_name: self.workspace_name.clone(),
-            options: self.options.clone(),
-            reporter: reporter.clone(),
-            client_env: self.client_env.clone(),
-            repo_env: self.repo_env.clone(),
-            nonstrict_repo_env: self.nonstrict_repo_env.clone(),
-            repo_precomputed: Default::default(),
-            keep_going: true,
-            top_level_build_options: Some(build_options.clone()),
-            execution: None,
-            syscall_cache: None,
-        });
+        let executor = SkyframeExecutor::create_with_builtin_modules(
+            SkyframeExecutorInputs {
+                incremental: Some(self.incremental.clone()),
+                workspace,
+                working_directory: self.working_directory.clone(),
+                output_base: self.output_base.clone(),
+                install_base: self.install_base.clone(),
+                exec_root_base: self.exec_root_base.clone(),
+                product_name: self.product_name.clone(),
+                workspace_name: self.workspace_name.clone(),
+                options: self.options.clone(),
+                reporter: reporter.clone(),
+                client_env: self.client_env.clone(),
+                repo_env: self.repo_env.clone(),
+                nonstrict_repo_env: self.nonstrict_repo_env.clone(),
+                repo_precomputed: Default::default(),
+                keep_going: true,
+                top_level_build_options: Some(build_options.clone()),
+                execution: None,
+                syscall_cache: None,
+            },
+            None,
+            self.builtin_modules.clone(),
+        );
         let executor = match executor {
             Ok(e) => e,
             Err(e) => {

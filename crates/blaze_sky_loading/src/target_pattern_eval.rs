@@ -25,8 +25,19 @@ pub enum TargetPatternEvalError {
     Interrupted,
     /// An `InconsistentFilesystemException` (an [`IOException`] of that kind).
     InconsistentFilesystem(IOException),
-    /// A `ProcessPackageDirectoryException` with its message.
-    ProcessPackageDirectory(String),
+    /// A `ProcessPackageDirectoryException`.
+    ProcessPackageDirectory(crate::recursive_pkg::ProcessPackageDirectoryException),
+    /// A `QueryException` (message and code, no expression) thrown by the resolver's recursive
+    /// package provider: `TargetPattern.eval` rethrows the resolver's own exception type `E`
+    /// unchanged, and a post-analysis query's provider throws `QueryException` when the
+    /// directory is outside the universe (TARGET_NOT_IN_UNIVERSE_SCOPE).
+    // Java: com/google/devtools/build/lib/cmdline/TargetPattern.java:153 TargetPattern.eval
+    // Java: com/google/devtools/build/lib/pkgcache/RecursivePackageProvider.java:60 RecursivePackageProvider.streamPackagesUnderDirectory
+    // Java: com/google/devtools/build/lib/skyframe/RecursivePkgValueRootPackageExtractor.java:60 RecursivePkgValueRootPackageExtractor.streamPackagesFromRoots
+    Query {
+        message: String,
+        code: blaze_protos::failure_details::query::Code,
+    },
     /// Java `MissingDepException`: a Skyframe dependency is unavailable (in error).
     MissingDep,
 }

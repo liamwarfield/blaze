@@ -722,10 +722,7 @@ impl RecursivePackageProvider for EnvironmentBackedRecursivePackageProvider<'_, 
             lookups.push(lookup);
         }
         if let Some(e) = first_ppde {
-            return Err(TargetPatternEvalError::ProcessPackageDirectory(
-                e.get_message().to_owned(),
-            )
-            .into());
+            return Err(TargetPatternEvalError::ProcessPackageDirectory(e).into());
         }
         let values_missing = env.values_missing();
         drop(env);
@@ -1323,19 +1320,14 @@ fn target_pattern_function_internal(
             // PORT: Java posts a ParsingFailedEvent here (event bus not ported).
             return Err(target_pattern_function_exception(e, false));
         }
-        Err(TargetPatternEvalError::ProcessPackageDirectory(message)) => {
-            // new TargetParsingException(e.getMessage(), e, e.getDetailedExitCode()): the
-            // ProcessPackageDirectoryException's code, TRANSIENT_INCONSISTENT_FILESYSTEM_ERROR with
-            // its message (ProcessPackageDirectoryException.getDetailedExitCode, as
-            // recursive_pkg.rs builds it from the message the variant carries).
+        Err(TargetPatternEvalError::ProcessPackageDirectory(e)) => {
+            // new TargetParsingException(e.getMessage(), e, e.getDetailedExitCode()).
             // Java: com/google/devtools/build/lib/skyframe/TargetPatternFunction.java:168 TargetPatternFunction.TargetPatternFunctionException.<init>
-            // Java: com/google/devtools/build/lib/io/ProcessPackageDirectoryException.java:38 ProcessPackageDirectoryException.<init>
-            let detailed_exit_code = blaze_packages::exceptions::DetailedExitCode::package_loading(
-                message.clone(),
-                blaze_packages::exceptions::PackageLoadingCode::TransientInconsistentFilesystemError,
-            );
             return Err(target_pattern_function_exception(
-                target_parsing_exception_of(message, &detailed_exit_code),
+                target_parsing_exception_of(
+                    e.get_message().to_owned(),
+                    &e.get_detailed_exit_code(),
+                ),
                 true,
             ));
         }
@@ -1358,6 +1350,12 @@ fn target_pattern_function_internal(
             // chance.
             maybe_throw_encountered_exception(parsed_pattern, provider)?;
             return Ok(None);
+        }
+        // TargetPatternFunction evaluates with MarkerRuntimeException as `E`; its provider
+        // (EnvironmentBackedRecursivePackageProvider) throws no QueryException.
+        // Java: com/google/devtools/build/lib/skyframe/TargetPatternFunction.java:98 TargetPatternFunction.compute
+        Err(TargetPatternEvalError::Query { message, .. }) => {
+            unreachable!("a QueryException in TargetPatternFunction: {message}")
         }
         Err(TargetPatternEvalError::Interrupted) => {
             if provider.env.borrow().in_error_bubbling() {

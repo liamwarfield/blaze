@@ -764,6 +764,98 @@ fn empty_aspect_attributes_are_available_in_rule_context() {
     assert!(rule_info_data(&a).contains(&"empty".to_owned()));
 }
 
+/// Rule definitions to be used in extraActionsAreEmitted().
+// Java: src/test/java/com/google/devtools/build/lib/analysis/AspectTest.java:447 AspectTest.ExtraActionsAreEmitted
+mod extra_actions_are_emitted_defs {
+    use std::any::Any;
+    use std::sync::{Arc, LazyLock};
+
+    use blaze_analysis::configured_aspect::ConfiguredAspect;
+    use blaze_analysis::configured_aspect_factory::ConfiguredAspectFactory;
+    use blaze_analysis::configured_rule_class_provider::CreateConfiguredTargetError;
+    use blaze_analysis::configured_target::ConfiguredTarget;
+    use blaze_analysis::rule::RuleContext;
+    use blaze_cmdline::{Label, RepositoryName};
+    use blaze_packages::aspect::{
+        AspectClass, AspectDefinition, AspectParameters, NativeAspectClass,
+    };
+    use blaze_packages::native_rules::RuleDefinition;
+    use blaze_packages::native_rules::base_rule_classes::ACTION_LISTENER;
+    use blaze_packages::native_rules::exec_transition_factory;
+    use blaze_packages::types::Type;
+
+    use crate::testing::actions_test_util::NullAction;
+    use crate::testing::test_aspects::{BASE_RULE, DUMMY_RULE_FACTORY};
+    use crate::testing::test_rule_class_provider::{MockRule, attribute};
+
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/AspectTest.java:448 AspectTest.ExtraActionsAreEmitted.TEST_RULE
+    pub static TEST_RULE: LazyLock<MockRule> = LazyLock::new(|| {
+        MockRule::new(|| {
+            MockRule::ancestor(&[&RuleDefinition::definition_class(&*BASE_RULE)])
+                .factory(DUMMY_RULE_FACTORY)
+                .define(
+                    "testrule",
+                    vec![
+                        attribute("foo", Type::LabelList, |a| {
+                            a.legacy_allow_any_file_type()
+                                .native_aspect(AspectThatRegistersAction::instance());
+                        }),
+                        attribute(":action_listener", Type::LabelList, |a| {
+                            a.cfg(exec_transition_factory())
+                                .value_late_bound(ACTION_LISTENER.clone());
+                        }),
+                    ],
+                )
+        })
+    });
+
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/AspectTest.java:465 AspectTest.ExtraActionsAreEmitted.AspectThatRegistersAction
+    pub struct AspectThatRegistersAction;
+
+    // Java: src/test/java/com/google/devtools/build/lib/analysis/AspectTest.java:468 AspectTest.ExtraActionsAreEmitted.AspectThatRegistersAction.INSTANCE
+    static INSTANCE: LazyLock<Arc<AspectThatRegistersAction>> =
+        LazyLock::new(|| Arc::new(AspectThatRegistersAction));
+
+    impl AspectThatRegistersAction {
+        pub fn instance() -> Arc<AspectThatRegistersAction> {
+            INSTANCE.clone()
+        }
+    }
+
+    impl NativeAspectClass for AspectThatRegistersAction {
+        // Java: NativeAspectClass.getName (the simple class name)
+        fn get_name(&self) -> &str {
+            "AspectThatRegistersAction"
+        }
+
+        // Java: src/test/java/com/google/devtools/build/lib/analysis/AspectTest.java:473 AspectTest.ExtraActionsAreEmitted.AspectThatRegistersAction.getDefinition
+        fn get_definition(&self, _params: &AspectParameters) -> Arc<AspectDefinition> {
+            AspectDefinition::builder(AspectClass::Native(INSTANCE.clone())).build()
+        }
+
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+    }
+
+    impl ConfiguredAspectFactory for AspectThatRegistersAction {
+        // Java: src/test/java/com/google/devtools/build/lib/analysis/AspectTest.java:478 AspectTest.ExtraActionsAreEmitted.AspectThatRegistersAction.create
+        fn create(
+            &self,
+            _target_label: &Label,
+            _ct: &ConfiguredTarget,
+            rule_context: &mut RuleContext,
+            _parameters: &AspectParameters,
+            _tools_repository: &RepositoryName,
+        ) -> Result<Option<ConfiguredAspect>, CreateConfiguredTargetError> {
+            rule_context.register_action(Arc::new(NullAction::with_outputs(vec![
+                rule_context.create_output_artifact(),
+            ])));
+            Ok(ConfiguredAspect::builder(rule_context).build()?)
+        }
+    }
+}
+
 /// Test that actions registered in an Aspect are reported as extra-actions on the attached rule.
 /// AspectThatRegistersAction registers a NullAction, whose mnemonic is "Null". We have an
 /// action_listener that targets that mnemonic, which makes sure the Aspect machinery will expose
@@ -771,13 +863,13 @@ fn empty_aspect_attributes_are_available_in_rule_context() {
 /// get is the one on //a:b (which does have an aspect).
 // Java: AspectTest.extraActionsAreEmitted
 #[test]
-#[ignore = "needs ActionsTestUtil.NullAction (src/test/java/com/google/devtools/build/lib/actions/util/ActionsTestUtil.java:452) as an action a blaze_sky_top test can register (only private copies exist, in other crates' tests); harness owner; the nested classes TEST_RULE and AspectThatRegistersAction port in this file once it exists"]
 fn extra_actions_are_emitted() {
+    use extra_actions_are_emitted_defs::{AspectThatRegistersAction, TEST_RULE};
     let mut t = new_test();
-    // Java: setRulesAndAspectsAvailableInTests(
-    //     ImmutableList.of(TestAspects.SIMPLE_ASPECT,
-    //         ExtraActionsAreEmitted.AspectThatRegistersAction.INSTANCE),
-    //     ImmutableList.of(TestAspects.BASE_RULE, ExtraActionsAreEmitted.TEST_RULE));
+    t.set_rules_and_aspects_available_in_tests(
+        vec![SIMPLE_ASPECT.clone(), AspectThatRegistersAction::instance()],
+        rule_definitions(&[&*BASE_RULE, &*TEST_RULE]),
+    );
     t.use_configuration(&["--experimental_action_listener=//extra_actions:listener"]);
     t.scratch.file(
         "extra_actions/BUILD",
@@ -800,13 +892,18 @@ action_listener(
     );
     t.update(&[]).unwrap();
 
-    let _a = t.get_configured_target("//a:a");
-    // NestedSet<Artifact.DerivedArtifact> extraActionArtifacts =
-    //     a.getProvider(ExtraActionArtifactsProvider.class).getTransitiveExtraActionArtifacts();
-    // for (Artifact artifact : extraActionArtifacts.toList()) {
-    //   assertThat(artifact.getOwnerLabel()).isEqualTo(Label.create("@//a", "b"));
-    // }
-    unreachable!("needs ExtraActionArtifactsProvider");
+    let a = t.get_configured_target("//a:a").unwrap();
+    let extra_action_artifacts = blaze_analysis::configuredtargets::get_provider::<
+        blaze_analysis::configuredtargets::extra_action_artifacts_provider::ExtraActionArtifactsProvider,
+    >(&a)
+    .expect("NullPointerException: no ExtraActionArtifactsProvider")
+    .get_transitive_extra_action_artifacts();
+    for artifact in extra_action_artifacts.to_list().iter() {
+        assert_eq!(
+            artifact.get_owner_label(),
+            Some(blaze_cmdline::Label::parse_canonical_unchecked("@//a:b"))
+        );
+    }
 }
 
 // Java: AspectTest.aspectPropagatesToAllAttributes

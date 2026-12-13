@@ -180,23 +180,12 @@ fn aquery_keys(
 
 /// The output of `aquery --output=text [extra...] <expr>`.
 fn aquery_out(t: &mut BuildIntegrationTestCase, extra: &[&str], expr: &str) -> String {
-    // The fixture's options are build options; a command dispatched with its own arguments gets
-    // the shared repository cache and the terminal options only (as in
-    // action_conflict_across_commands_test).
-    let repository_cache = format!(
-        "--repository_cache={}/.cache/blaze/repo-cache",
-        std::env::var("HOME").expect("HOME")
-    );
-    let mut args = vec![
-        "aquery",
-        repository_cache.as_str(),
-        "--color=no",
-        "--curses=no",
-        "--output=text",
-    ];
+    // `aquery` takes the build options: the fixture's options, as Java's BlazeRuntimeWrapper
+    // passes them to every command.
+    let mut args = vec!["--output=text"];
     args.extend_from_slice(extra);
     args.push(expr);
-    let result = t.dispatch(&args).clone();
+    let result = t.run_command("aquery", &args).clone();
     assert!(result.is_success(), "{:?}", result.get_failure_detail());
     t.out_err().out_as_latin1()
 }
@@ -456,20 +445,11 @@ fn order_only_edit_keeps_the_old_order_until_a_collection() {
     write_build(&t, false);
     assert_eq!(aquery_keys(&mut t, &[]), v1, "series R step 1 (v1)");
     write_lines(&t, "defs.bzl", &rules(ENV_V2, "envs"));
-    let repository_cache = format!(
-        "--repository_cache={}/.cache/blaze/repo-cache",
-        std::env::var("HOME").expect("HOME")
-    );
     let reset = t
-        .dispatch(&[
+        .run_command(
             "build",
-            repository_cache.as_str(),
-            "--color=no",
-            "--curses=no",
-            "--notrack_incremental_state",
-            "--nobuild",
-            "//:all",
-        ])
+            &["--notrack_incremental_state", "--nobuild", "//:all"],
+        )
         .clone();
     assert!(reset.is_success(), "{:?}", reset.get_failure_detail());
     assert_eq!(

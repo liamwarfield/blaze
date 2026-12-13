@@ -398,6 +398,21 @@ impl BuildDriverFunction {
             );
         }
 
+        // BuildConfigurationValue buildConfigurationValue =
+        //     configuredTarget.getConfigurationKey() == null
+        //         ? null
+        //         : (BuildConfigurationValue) env.getValue(configuredTarget.getConfigurationKey());
+        // Java: com/google/devtools/build/lib/skyframe/BuildDriverFunction.java:246 BuildDriverFunction.compute
+        let Some(build_configuration_mnemonic) = self
+            .seam
+            .get_build_configuration_mnemonic(&configured_target, env)?
+        else {
+            return Ok(None);
+        };
+        if env.values_missing() {
+            return Ok(None);
+        }
+
         if merged {
             // Java: com/google/devtools/build/lib/skyframe/BuildDriverFunction.java:254 BuildDriverFunction.compute
             let mut checked_for_platform_compatibility = false;
@@ -423,6 +438,7 @@ impl BuildDriverFunction {
                         self.post_test_analyzed(
                             key,
                             &configured_target,
+                            build_configuration_mnemonic.as_deref(),
                             env,
                             /* is_skipped= */ true,
                         );
@@ -480,7 +496,13 @@ impl BuildDriverFunction {
         );
         if test_type != TestType::NOT_TEST {
             // Java: com/google/devtools/build/lib/skyframe/BuildDriverFunction.java:615 BuildDriverFunction.requestConfiguredTargetExecution
-            self.post_test_analyzed(key, &configured_target, env, /* is_skipped= */ false);
+            self.post_test_analyzed(
+                key,
+                &configured_target,
+                build_configuration_mnemonic.as_deref(),
+                env,
+                /* is_skipped= */ false,
+            );
         }
         // ConfiguredTargetKey.fromConfiguredTarget(configuredTarget): the target's own key
         // (`unwrapIfMerged().getLookupKey()`), which carries the configuration after an incoming
@@ -550,6 +572,7 @@ impl BuildDriverFunction {
         &self,
         key: &BuildDriverKey,
         configured_target: &Arc<dyn ConfiguredTargetView>,
+        build_configuration_mnemonic: Option<&str>,
         env: &Environment<'_>,
         is_skipped: bool,
     ) {
@@ -562,9 +585,9 @@ impl BuildDriverFunction {
                 configuration_checksum: configured_target
                     .get_configuration_checksum()
                     .expect("NullPointerException: buildConfigurationValue"),
-                configuration_mnemonic: configured_target
-                    .get_configuration_mnemonic()
-                    .expect("NullPointerException: buildConfigurationValue"),
+                configuration_mnemonic: build_configuration_mnemonic
+                    .expect("NullPointerException: buildConfigurationValue")
+                    .to_owned(),
                 is_skipped,
             }),
         );

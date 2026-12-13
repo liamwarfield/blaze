@@ -136,24 +136,31 @@ impl StarlarkCallable {
     /// (non-keyword-only, keyword-only, `*args`, `**kwargs`).
     // Java: net/starlark/java/eval/StarlarkFunction.java StarlarkFunction.getParameterNames
     pub fn get_parameter_names(&self) -> Vec<String> {
-        match self.value().to_value().documentation() {
-            DocItem::Member(DocMember::Function(f)) => {
-                let p = &f.params;
-                p.pos_only
-                    .iter()
-                    .chain(p.pos_or_named.iter())
-                    .chain(p.named_only.iter())
-                    .chain(p.args.iter())
-                    .chain(p.kwargs.iter())
-                    .map(|d| d.name.clone())
-                    .collect()
-            }
-            _ => unreachable!(
-                "StarlarkFunction.getParameterNames of a non-function: its callers hold a \
+        parameter_names_of(self.value().to_value())
+    }
+}
+
+/// [`StarlarkCallable::get_parameter_names`] of a function value, also one of a module not
+/// frozen yet (a computed default called while the BUILD thread that made it runs).
+// Java: net/starlark/java/eval/StarlarkFunction.java StarlarkFunction.getParameterNames
+pub fn parameter_names_of(value: starlark::values::Value<'_>) -> Vec<String> {
+    match value.documentation() {
+        DocItem::Member(DocMember::Function(f)) => {
+            let p = &f.params;
+            p.pos_only
+                .iter()
+                .chain(p.pos_or_named.iter())
+                .chain(p.named_only.iter())
+                .chain(p.args.iter())
+                .chain(p.kwargs.iter())
+                .map(|d| d.name.clone())
+                .collect()
+        }
+        _ => unreachable!(
+            "StarlarkFunction.getParameterNames of a non-function: its callers hold a \
                  StarlarkFunction (StarlarkCallbackHelper.java:58), made only after `instanceof \
                  StarlarkFunction` (StarlarkAttrModule.java:358, StarlarkRuleClassFunctions.java:1030)"
-            ),
-        }
+        ),
     }
 }
 

@@ -425,16 +425,21 @@ impl StarlarkComputedDefaultTemplate {
         // looked up in the struct of attribute values.
         // Java: the callback is the live StarlarkFunction, also while the BUILD thread that made
         // it runs (rule creation computes the defaults, AttributeProvider.java:425). Blaze holds a
-        // function of a BUILD thread as a cell filled when the BUILD module is frozen
-        // (blaze_starlark::eval::exec_build_module), so before that the function is out of reach.
-        if crate::starlark_defs::value_cell::resolve(self.callback).is_none() {
-            blaze_util::unported!(
-                "StarlarkCallbackHelper.call",
-                "a computed default made in a BUILD thread, called while that thread runs (before its module is frozen and the cell holding the function is filled)"
-            );
-        }
+        // function of a module not frozen yet as a cell filled when that module is frozen
+        // (blaze_starlark::eval::exec_build_module for a BUILD module); until then the function is
+        // reached through the rule function being called (value_cell::with_live_values,
+        // StarlarkRuleFunction.invoke) and called on its own module's heap
+        // (blaze_starlark::eval::call_live).
+        let live = crate::starlark_defs::value_cell::resolve(self.callback).is_none();
         // Java: com/google/devtools/build/lib/packages/StarlarkCallbackHelper.java:58 StarlarkCallbackHelper.getParameterNames
-        let names = self.callback.get_parameter_names();
+        let names = if live {
+            crate::starlark_defs::value_cell::with_live_value(self.callback, |_, function| {
+                crate::rule_class::starlark_callable::parameter_names_of(function)
+            })
+            .unwrap_or_else(|| unreachable!("{LIVE_CALLBACK_IN_SCOPE}"))
+        } else {
+            self.callback.get_parameter_names()
+        };
         let mut sorted_names: Vec<&str> = attr_values.iter().map(|(k, _)| k.as_str()).collect();
         sorted_names.sort();
         for name in &names {
@@ -454,23 +459,48 @@ impl StarlarkComputedDefaultTemplate {
         // function (the callback's .bzl file); blaze_starlark reads it from that module.
         let ctx = ThreadContext::new(Phase::Loading, semantics.clone(), events.clone());
         let type_ = self.type_;
-        let result = call_frozen(
-            &self.callback.to_owned_frozen_value(),
-            &ctx,
-            &EvalOptions::default(),
-            |module| {
-                let heap = module.heap();
-                let positional = names
-                    .iter()
-                    .map(|n| {
-                        let v = attr_values.iter().find(|(k, _)| k == n).map(|(_, v)| v);
-                        Attribute::value_to_starlark(v, heap)
-                    })
-                    .collect();
-                (positional, Vec::new())
-            },
-            |res, _module, _eval| Ok(cast_callback_result(type_, res)),
-        );
+        let result = if live {
+            // Java: StarlarkThread.createTransient(mu, semantics): a new thread without the BUILD
+            // thread's package context (StarlarkCallbackHelper.java:70).
+            crate::starlark_defs::value_cell::with_live_value(self.callback, |module, function| {
+                blaze_starlark::eval::call_live(
+                    module,
+                    function,
+                    &ctx,
+                    &EvalOptions::default(),
+                    |module| {
+                        (
+                            callback_arguments(&names, &attr_values, module.heap()),
+                            Vec::new(),
+                        )
+                    },
+                    |res, _module, _eval| {
+                        // Nothing of the heap outlives the call (call_live's second rule): the
+                        // result becomes Rust data (labels, strings, ints, their lists and dicts).
+                        let converted = cast_callback_result(type_, res);
+                        assert!(
+                            !matches!(converted, Ok(Some(AttrValue::StarlarkObject(_)))),
+                            "internal error: a computed default's result kept as a Starlark object"
+                        );
+                        Ok(converted)
+                    },
+                )
+            })
+            .unwrap_or_else(|| unreachable!("{LIVE_CALLBACK_IN_SCOPE}"))
+        } else {
+            call_frozen(
+                &self.callback.to_owned_frozen_value(),
+                &ctx,
+                &EvalOptions::default(),
+                |module| {
+                    (
+                        callback_arguments(&names, &attr_values, module.heap()),
+                        Vec::new(),
+                    )
+                },
+                |res, _module, _eval| Ok(cast_callback_result(type_, res)),
+            )
+        };
         // Java: thread.setPrintHandler(Event.makeDebugPrintHandler(eventHandler))
         for e in events.take() {
             let location = e.location.as_ref().map(|l| {
@@ -740,7 +770,8 @@ type DependencyAssignmentEntries = Vec<(Vec<Option<AttrValue>>, Option<AttrValue
 /// hashes as 0 in `List.hashCode()`).
 ///
 /// A value whose Java hash code is an identity hash (enums: `TriState`, the license types of
-/// a `License`) or belongs to a default-computing object cannot be replayed and fails loudly.
+/// a `License`) never gets here (see [`java_hash_map_order_of_assignments`]), and a
+/// default-computing object is never a tuple value.
 fn attr_value_java_hash_code(value: Option<&AttrValue>) -> i32 {
     use blaze_query_engine::JavaHashCode;
     // Java (JDK): java/util/AbstractList.java AbstractList.hashCode (the `List.hashCode()`
@@ -849,11 +880,9 @@ fn attr_value_java_hash_code(value: Option<&AttrValue>) -> i32 {
             "a dependency assignment tuple holds resolved values (the attribute mapper resolves \
              {value:?})"
         ),
-        AttrValue::License(_) | AttrValue::TriState(_) => blaze_util::unported!(
-            "Attribute.ComputationStrategy.computeValuesForAllCombinations",
-            "the iteration order of Java's HashMap of dependency assignments needs the Java \
-             hashCode() of {:?}, which is an identity hash",
-            value
+        AttrValue::License(_) | AttrValue::TriState(_) => unreachable!(
+            "an identity-hashed tuple value is ordered by insertion \
+             (java_hash_map_order_of_assignments): {value:?}"
         ),
     }
 }
@@ -879,6 +908,17 @@ fn java_hash_map_order_of_assignments(
     entries: DependencyAssignmentEntries,
 ) -> DependencyAssignmentEntries {
     if entries.len() < 2 {
+        return entries;
+    }
+    // PORT: java-identity-hash. A TriState or License value hashes by identity in Java (enum
+    // Object.hashCode; License.hashCode, License.java:196, over enum LicenseType), so Java's
+    // order of these entries changes from JVM run to JVM run. Every tuple holds a value of the
+    // same attributes, so once one does, every key holds an identity hash and any order is a
+    // possible Java order; Blaze keeps the insertion order.
+    if entries.iter().any(|(key, _)| {
+        key.iter()
+            .any(|v| matches!(v, Some(AttrValue::TriState(_) | AttrValue::License(_))))
+    }) {
         return entries;
     }
     blaze_query_engine::java_concurrent_hash_map::java_hash_map_order_by(
@@ -988,6 +1028,34 @@ fn tuple_to_string(t: &[Option<AttrValue>]) -> String {
 }
 
 /// Java `type.cast(result == NONE ? type.getDefaultValue() : result)` plus the element check of
+/// Why a computed default whose cell is not filled is always in an open scope of live values.
+/// Such a callback is called only at rule creation (AttributeProvider.java:425, the one caller of
+/// `compute_possible_values`), and a rule class holding a cell not filled exists only while the
+/// module that made it runs: `rule()` is exported, and its .bzl frozen, before any thread can
+/// instantiate it, so the one maker whose rule class is instantiated in the running thread is
+/// `testing.analysis_test` in a BUILD thread (StarlarkTestingModule.java:62), which calls its rule
+/// function at once; that call (StarlarkRuleFunction.invoke) opens the scope.
+const LIVE_CALLBACK_IN_SCOPE: &str = "a computed default whose cell is not filled is called only \
+     while the rule function holding it creates the rule (testing.analysis_test in a BUILD thread), \
+     inside the scope that call opens";
+
+/// `StarlarkCallbackHelper.buildArgumentList`: one positional argument per parameter, the value
+/// of the attribute of that name.
+// Java: com/google/devtools/build/lib/packages/StarlarkCallbackHelper.java:83 StarlarkCallbackHelper.buildArgumentList
+fn callback_arguments<'v>(
+    names: &[String],
+    attr_values: &[(String, AttrValue)],
+    heap: starlark::values::Heap<'v>,
+) -> Vec<Value<'v>> {
+    names
+        .iter()
+        .map(|n| {
+            let v = attr_values.iter().find(|(k, _)| k == n).map(|(_, v)| v);
+            Attribute::value_to_starlark(v, heap)
+        })
+        .collect()
+}
+
 /// `invokeCallback`: the callback's Starlark result as an attribute value of `type_`, or the
 /// error "expected '<type>', but got '<starlark type>'".
 // Java: com/google/devtools/build/lib/packages/Attribute.java:1471 Attribute.StarlarkComputedDefaultTemplate.invokeCallback
@@ -1408,18 +1476,31 @@ mod java_hash_order_tests {
         assert_eq!(lookup_table, expected);
     }
 
-    // Java: enum hash codes are identity hashes, so the order of a HashMap keyed by them is
-    // not reproducible.
+    // Java: enum hash codes are identity hashes, so the order of a HashMap keyed by them changes
+    // from JVM run to JVM run; Blaze keeps the insertion order (PORT: java-identity-hash), also
+    // when the tuples hold other values next to the TriState.
+    // PORT: no Java counterpart (Java's order is not reproducible).
     #[test]
-    #[should_panic(expected = "Attribute.ComputationStrategy.computeValuesForAllCombinations")]
-    fn tristate_keys_fail_loudly_when_the_order_depends_on_them() {
-        orders(
-            2,
+    fn tristate_keys_keep_their_insertion_order() {
+        use crate::types::TriState;
+        for keys in [
             vec![
-                vec![Some(AttrValue::TriState(crate::types::TriState::Yes))],
-                vec![Some(AttrValue::TriState(crate::types::TriState::No))],
+                vec![Some(AttrValue::TriState(TriState::Yes))],
+                vec![Some(AttrValue::TriState(TriState::No))],
+                vec![Some(AttrValue::TriState(TriState::Auto))],
             ],
-        );
+            vec![
+                vec![s("zeta"), Some(AttrValue::TriState(TriState::Auto))],
+                vec![s("eta"), Some(AttrValue::TriState(TriState::Auto))],
+                vec![s("theta"), Some(AttrValue::TriState(TriState::Auto))],
+            ],
+        ] {
+            let (value_map, lookup_table) = orders(3, keys);
+            for (i, entry) in value_map.iter().enumerate() {
+                assert!(entry.ends_with(&format!("=v{i}")), "{value_map:?}");
+            }
+            assert_eq!(lookup_table, value_map);
+        }
     }
 
     // A map of one entry has one order: no hash code is needed.

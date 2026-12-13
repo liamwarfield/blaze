@@ -14,9 +14,10 @@
 #   Hang rule: a module whose output gets no new line for --hang seconds (default 180) has its
 #   threads dumped (gdb) to DIR/<module>.threads.txt and its unit stopped; its result is "hang".
 #   BLAZE_NO_NETWORK=1: the build (scripts/cargo-capped) and every module's unit get a network
-#   of their own with only the loopback (PrivateNetwork=yes), so a test that fetches fails at once.
+#   of their own with only the loopback (PrivateNetwork=yes) and no resolver sockets (as
+#   scripts/cargo-capped), so a test that fetches or looks up a host name fails at once.
 set -euo pipefail
-if [[ $# -lt 1 || "$1" == "help" || "$1" == "--help" ]]; then sed -n '2,17p' "$0"; exit 0; fi
+if [[ $# -lt 1 || "$1" == "help" || "$1" == "--help" ]]; then sed -n '2,18p' "$0"; exit 0; fi
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 crate="$1"; shift
 mem=10G; threads=4; hang=180; out=""; bin=""; keep_bin=0
@@ -72,7 +73,7 @@ while IFS= read -r m; do
   hung=0
   set +e
   systemd-run --user --collect --wait -P --unit="$unit" --slice=app-t3code-agents-jobs.slice \
-    -p MemoryMax="$mem" -p MemorySwapMax=0 ${BLAZE_NO_NETWORK:+-p PrivateNetwork=yes} \
+    -p MemoryMax="$mem" -p MemorySwapMax=0 ${BLAZE_NO_NETWORK:+-p PrivateNetwork=yes -p InaccessiblePaths=-/run/systemd/resolve -p InaccessiblePaths=-/run/avahi-daemon -p InaccessiblePaths=-/run/nscd} \
     --working-directory="$crate_dir" -E CARGO_MANIFEST_DIR="$crate_dir" \
     -- "$copy" --test-threads="$threads" --exact "${names[@]}" >"$log" 2>"$log.unit" &
   runner=$!

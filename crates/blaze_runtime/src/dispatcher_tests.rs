@@ -1734,10 +1734,14 @@ mod command_interruption_test {
 /// server runs them: `version`, `info`, a genrule `build` twice, a `build` whose command thread
 /// is interrupted (the server's `Cancel`), then a `build` that must not start interrupted.
 ///
-/// Needs the oracle's install base (`embedded_tools`, `linux-sandbox`) and the shared repository
-/// cache (AGENTS.md "Fixed facts"); skipped when the install base is missing.
+/// Needs the oracle's install base (`linux-sandbox`, `process-wrapper`; AGENTS.md "Fixed facts");
+/// skipped when it is missing. `@bazel_tools` and the built-in modules are the mock's, as in
+/// Java's integration harness, so no registry is consulted.
 mod server_commands {
     use super::*;
+    use blaze_sky_top::testing::analysis_mock::BazelAnalysisMock;
+    use blaze_sky_top::testing::mock_tools_config::MockToolsConfig;
+    use blaze_vfs::FileSystemExt as _;
 
     const INSTALL_MD5: &str = "58cf1ecbff441bac762b0050d6da21e9";
 
@@ -1788,7 +1792,15 @@ mod server_commands {
         let root = dir.path().to_str().unwrap().to_string();
         let ws = format!("{root}/ws");
         std::fs::create_dir_all(&ws).unwrap();
-        std::fs::write(format!("{ws}/MODULE.bazel"), "").unwrap();
+        // The mock client and tools in the workspace (the workspace's MODULE.bazel, the built-in
+        // modules' directories, `embedded_tools`), as the integration harness writes them.
+        // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:271 BuildIntegrationTestCase.createFilesAndMocks
+        // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:545 BuildIntegrationTestCase.setupMockTools
+        let ws_path =
+            blaze_vfs::UnixFileSystem::create(blaze_vfs::DigestHashFunction::Sha256).get_path(&ws);
+        let mock_tools_config = MockToolsConfig::new_with_real_file_system(ws_path.clone(), true);
+        BazelAnalysisMock.setup_mock_client(&mock_tools_config);
+        BazelAnalysisMock.setup_mock_tools_repository(&mock_tools_config);
         std::fs::write(
             format!("{ws}/BUILD"),
             "genrule(\n    name = \"g\",\n    outs = [\"g.txt\"],\n    cmd = \"echo hello > $@\",\n)\n\n\
@@ -1805,11 +1817,23 @@ mod server_commands {
             format!("--workspace_directory={ws}"),
             format!("--failure_detail_out={ob}/failure_detail.rawproto"),
         ];
-        let runtime =
-            match BlazeRuntime::new_runtime(crate::bazel_modules::bazel_modules(), &args, None) {
-                Ok(runtime) => runtime,
-                Err(_) => panic!("newRuntime failed"),
-            };
+        // Bazel's modules, with the repository module given the mock's built-in modules
+        // (AnalysisMock.getBazelRepositoryModule).
+        // Java: src/test/java/com/google/devtools/build/lib/analysis/mock/BazelAnalysisMock.java:903 BazelAnalysisMock.getBazelRepositoryModule
+        let mut modules = crate::bazel_modules::bazel_modules();
+        let repository_module = modules
+            .iter()
+            .position(|m| m.name() == "BazelRepositoryModule")
+            .expect("Bazel's modules have BazelRepositoryModule");
+        modules[repository_module] = Arc::new(
+            crate::bazel_modules::BazelRepositoryModule::with_builtin_modules(
+                BazelAnalysisMock.get_builtin_modules(&ws_path),
+            ),
+        );
+        let runtime = match BlazeRuntime::new_runtime(modules, &args, None) {
+            Ok(runtime) => runtime,
+            Err(_) => panic!("newRuntime failed"),
+        };
         let _fixture = Fixture {
             runtime: runtime.clone(),
             _dir: dir,
@@ -1826,6 +1850,12 @@ mod server_commands {
                 "build",
                 target,
                 &format!("--repository_cache={}", repository_cache.display()),
+                // @bazel_tools is the mock tools repository, not the install base's.
+                // Java: src/test/java/com/google/devtools/build/lib/buildtool/util/BuildIntegrationTestCase.java:679 BuildIntegrationTestCase.setupOptions
+                &format!("--override_repository=bazel_tools={ws}/embedded_tools"),
+                // TestConstants.PRODUCT_SPECIFIC_BUILD_LANG_OPTIONS: not every autoloaded
+                // repository is in the mock.
+                "--incompatible_autoload_externally=",
                 "--color=no",
                 "--curses=no",
             ])

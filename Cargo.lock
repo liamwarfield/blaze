@@ -445,6 +445,7 @@ dependencies = [
  "blaze_events",
  "blaze_exec",
  "blaze_protos",
+ "blaze_remote",
  "blaze_repo_rules",
  "blaze_runtime",
  "blaze_server",
@@ -1289,6 +1290,7 @@ version = "0.1.0"
 dependencies = [
  "blaze_actions",
  "blaze_cmdline",
+ "blaze_collect",
  "blaze_packages",
  "blaze_protos",
  "blaze_sky_loading",

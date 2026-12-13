@@ -7,15 +7,22 @@
 #     dec <string>                      URLDecoder.decode(string, "UTF-8")
 #     path <string>                     new URI(string).getPath()
 #     blank <string>                    string.isBlank()
+#     props <op>[;<op>...]              HttpURLConnection request properties, op add|K|V, set|K|V or
+#                                       get|K; prints the head written to a loopback socket of the probe
+#     file <path>                       new File(path): getPath, isAbsolute, getParent, getName,
+#                                       getAbsolutePath, exists
+#     child <parent>|<child>            new File(new File(parent), child).getPath() ("null" = null)
+#     delete <path>                     new File(path).delete(), then exists()
 #   Escapes in <string>: \s space, \t tab, \n newline, \\ backslash, \uXXXX. '#' lines are comments.
-#   Runs under systemd-run --user --collect --wait -p MemoryMax=1G (one JVM, about a second).
+#   Runs under systemd-run --user --collect --wait -p MemoryMax=1G (one JVM, about a second), in
+#   the caller's working directory (relative paths of `file` and `delete` resolve there).
 set -eu
-if [ "${1:-}" = help ] || [ $# -lt 2 ]; then sed -n 2,11p "$0" | sed 's/^# \{0,1\}//'; exit 0; fi
+if [ "${1:-}" = help ] || [ $# -lt 2 ]; then sed -n 2,18p "$0" | sed 's/^# \{0,1\}//'; exit 0; fi
 D=$(cd "$(dirname "$0")" && pwd)
 IN=$(realpath "$1"); OUT=$(realpath -m "$2")
 JAVA=${3:-$HOME/.cache/blaze/oracle-out/ur/install/58cf1ecbff441bac762b0050d6da21e9/embedded_tools/jdk/bin/java}
 mkdir -p "$OUT.classes"
 /usr/lib/jvm/java-11-temurin-jdk/bin/javac --release 11 -d "$OUT.classes" "$D/UriProbe.java"
-systemd-run --user --collect --wait -q -P -p MemoryMax=1G \
+systemd-run --user --collect --wait -q -P --same-dir -p MemoryMax=1G \
   "$JAVA" -Xmx64m -cp "$OUT.classes" UriProbe < "$IN" > "$OUT"
 cat "$OUT"

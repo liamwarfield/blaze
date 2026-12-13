@@ -217,7 +217,6 @@ genrule(
 
 // Java: ConfigFeatureFlagTest.configFeatureFlagProvider_valueIsAccessibleFromStarlark
 #[test]
-#[ignore = "not ported (S3): needs the rule context of a prerequisite in its own configuration (Java getRuleContextForStarlark(Iterables.getOnlyElement(getPrerequisites(top, \"deps\")))); BuildViewTestCase::with_rule_context_eval takes a label and uses the top-level configuration"]
 fn config_feature_flag_provider_value_is_accessible_from_starlark() {
     let mut t = new_test_case();
     t.scratch.file(
@@ -261,10 +260,25 @@ config_feature_flag(
 )
 "#],
     );
-    let _top = t.get_configured_target("//test:top").expect("//test:top");
-    unimplemented!(
-        "getPrerequisites(top, \"deps\") and ev.eval(\"ruleContext.attr.flag[config_common.FeatureFlagInfo].value\") == \"configured\""
+    let top = t.get_configured_target("//test:top").expect("//test:top");
+    // Iterables.getOnlyElement(getPrerequisites(top, "deps")).
+    let prerequisites = t.get_prerequisites(&top, "deps");
+    assert_eq!(
+        prerequisites.len(),
+        1,
+        "IllegalArgumentException: expected one element"
     );
+    // new StarlarkRuleContext(getRuleContextForStarlark(wrapper), null) as `ruleContext`;
+    // ev.update("config_common", new ConfigStarlarkCommon()): `config_common` is among the
+    // fixture's predeclared .bzl symbols.
+    let value = t.with_rule_context_eval_for_target(&prerequisites[0], |ev| {
+        ev.eval(&["ruleContext.attr.flag[config_common.FeatureFlagInfo].value"])
+            .unwrap()
+            .unpack_str()
+            .expect("(String)")
+            .to_owned()
+    });
+    assert_eq!(value, "configured");
 }
 
 // Java: ConfigFeatureFlagTest.configFeatureFlagProvider_validatesValuesUsingAllowedValuesAttribute

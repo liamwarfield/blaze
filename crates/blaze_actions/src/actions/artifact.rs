@@ -402,6 +402,19 @@ impl Artifact {
         Arc::ptr_eq(&a.0, &b.0)
     }
 
+    /// `System.identityHashCode(artifact)`: the identity hash of this artifact's shared
+    /// allocation. Every clone gives the same value (in Java, the same reference); an equal
+    /// artifact made separately gives a different one (as [`Artifact::ptr_eq`] tells them apart).
+    ///
+    /// PORT: java-identity-hash. Java's value differs per object and per JVM run; the
+    /// address-derived stand-in is [`blaze_util::java_class::identity_hash_code_of_address`].
+    // Java: com/google/devtools/build/lib/actions/ActionConflictException.java:303 ActionConflictException.debugSuffix (System.identityHashCode, java/lang/System.java)
+    pub fn identity_hash_code(&self) -> i32 {
+        blaze_util::java_class::identity_hash_code_of_address(
+            Arc::as_ptr(&self.0) as *const () as usize
+        )
+    }
+
     // ---------------------------------------------------------------------------------------
     // DerivedArtifact
     // ---------------------------------------------------------------------------------------

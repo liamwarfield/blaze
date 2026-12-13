@@ -108,12 +108,6 @@ pub trait ConfiguredTargetView: Send + Sync + fmt::Debug {
     // Java: com/google/devtools/build/lib/skyframe/ConfiguredTargetAndData.java ConfiguredTargetAndData.getLocation
     fn get_location(&self) -> blaze_events::location::Location;
 
-    /// `getMnemonic()` of the target's `BuildConfigurationValue` when the view knows it (the
-    /// `TestAnalyzedEvent` the build driver posts carries it).
-    fn get_configuration_mnemonic(&self) -> Option<String> {
-        None
-    }
-
     /// `ConfiguredTarget` of a `test_suite`: the expanded tests are handled by
     /// `TestsForTargetPatternFunction`, so the suite itself builds nothing.
     fn is_test_suite(&self) -> bool {
@@ -198,6 +192,33 @@ pub trait AnalysisSeam: Send + Sync {
         key: &ActionLookupKeyRef,
         env: &mut Environment<'_>,
     ) -> Result<Option<Arc<dyn ConfiguredTargetView>>, ComputeError>;
+
+    /// `ConfiguredTargetAndData.fromExistingConfiguredTargetInSkyframe(value, env)
+    /// .getLocation()`: requests the target's package and its configuration in one group and
+    /// returns the location of the target. The default (seams without a Skyframe graph) reads the
+    /// location from the view and requests nothing.
+    // Java: com/google/devtools/build/lib/skyframe/ConfiguredTargetAndData.java:133 ConfiguredTargetAndData.fromExistingConfiguredTargetInSkyframe
+    fn from_existing_configured_target_in_skyframe(
+        &self,
+        value: &Arc<dyn ConfiguredTargetView>,
+        _env: &mut Environment<'_>,
+    ) -> Result<blaze_events::location::Location, ComputeError> {
+        Ok(value.get_location())
+    }
+
+    /// `configuredTarget.getConfigurationKey() == null ? null : (BuildConfigurationValue)
+    /// env.getValue(configuredTarget.getConfigurationKey())` as `BuildDriverFunction` reads it,
+    /// as the configuration's `getMnemonic()` (the `TestAnalyzedEvent` carries it). `Ok(None)`
+    /// when the value is missing, `Ok(Some(None))` for a target without a configuration. The
+    /// default (seams without a Skyframe graph) requests nothing and knows no configuration.
+    // Java: com/google/devtools/build/lib/skyframe/BuildDriverFunction.java:246 BuildDriverFunction.compute
+    fn get_build_configuration_mnemonic(
+        &self,
+        _configured_target: &Arc<dyn ConfiguredTargetView>,
+        _env: &mut Environment<'_>,
+    ) -> Result<Option<Option<String>>, ComputeError> {
+        Ok(Some(None))
+    }
 
     /// `env.getValue(topLevelAspectsKey)` as the views of
     /// `TopLevelAspectsValue.getTopLevelAspectsMap()`, in the map's order. `Ok(None)` when the

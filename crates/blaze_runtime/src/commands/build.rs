@@ -651,6 +651,10 @@ fn run_build_with_bep(
         workspace_status_command: status_options.workspace_status_command.0.clone(),
         workspace: workspace.clone(),
         sibling_repository_layout: build_language_options.experimental_sibling_repository_layout,
+        remote_include_extraction_size_threshold: options_or_default::<
+            blaze_optdefs::misc::include_scanning_options::IncludeScanningOptions,
+        >(options)
+        .experimental_remote_extraction_threshold,
     };
 
     // BuildTool.buildTargets: runtime.createBuildOptions(request).

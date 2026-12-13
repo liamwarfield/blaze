@@ -250,6 +250,10 @@ fn java_to_string(value: &AttrValue) -> String {
         ),
         // The mapper resolves a computed default to its possible values and a late-bound or
         // materializer default to null; a template never stays a rule's value.
+        // cquery's caller (blaze_cquery configured_target_query_environment.rs) takes its value
+        // from ConfiguredAttributeMapper.get, which resolves each kind first
+        // (ConfiguredTargetAccessor.java:224, AbstractAttributeMapper.java:62-67); a template is
+        // replaced by its possible values when the rule is made (AttributeProvider.java:425).
         // Java: com/google/devtools/build/lib/packages/AbstractAttributeMapper.java:61 AbstractAttributeMapper.get
         // Java: com/google/devtools/build/lib/packages/AggregatingAttributeMapper.java:434 AggregatingAttributeMapper.getPossibleValues
         AttrValue::ComputedDefault(_)

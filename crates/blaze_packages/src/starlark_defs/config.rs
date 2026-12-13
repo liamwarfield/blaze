@@ -64,6 +64,17 @@ impl fmt::Display for BuildSettingValue {
 
 #[starlark_value(type = "BuildSetting")]
 impl<'v> StarlarkValue<'v> for BuildSettingValue {
+    // Java: com/google/devtools/build/lib/packages/BuildSetting.java:26 BuildSetting (Object.toString: no override).
+    // Oracle: ~/.cache/blaze/work/debugger-fix/probe-pa/p1a.txt (x_build_setting).
+    fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
+        demand.provide_value(blaze_starlark::java_object::JavaToString(
+            blaze_util::java_class::object_to_string(
+                "com.google.devtools.build.lib.packages.BuildSetting",
+                blaze_util::java_class::identity_hash_code(self),
+            ),
+        ));
+    }
+
     fn equals(&self, other: Value<'v>) -> starlark::Result<bool> {
         Ok(other
             .downcast_ref::<BuildSettingValue>()
@@ -90,6 +101,17 @@ impl fmt::Display for StarlarkConfig {
 
 #[starlark_value(type = "config")]
 impl<'v> StarlarkValue<'v> for StarlarkConfig {
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkConfig.java:34 StarlarkConfig (Object.toString: no override).
+    // Oracle: ~/.cache/blaze/work/debugger-fix/probe-pa/p1a.txt (x_config_module).
+    fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
+        demand.provide_value(blaze_starlark::java_object::JavaToString(
+            blaze_util::java_class::object_to_string(
+                "com.google.devtools.build.lib.analysis.starlark.StarlarkConfig",
+                blaze_util::java_class::identity_hash_code(self),
+            ),
+        ));
+    }
+
     fn get_methods() -> Option<&'static Methods> {
         static RES: MethodsStatic = MethodsStatic::new("config", config_methods);
         Some(RES.methods())

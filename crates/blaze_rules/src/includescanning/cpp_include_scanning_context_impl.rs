@@ -16,6 +16,7 @@ use parking_lot::Mutex;
 
 use super::include_parser::{IncludeParser, Inclusion};
 use super::legacy_include_scanner::{LegacyIncludeScanner, PathExistenceCache};
+use super::spawn_include_scanner::SpawnIncludeScanner;
 use crate::cpp::cpp_compile_action::CppCompileAction;
 use crate::cpp::cpp_include_scanning_context::CppIncludeScanningContext;
 use crate::cpp::include_scanner::{
@@ -53,18 +54,20 @@ pub struct IncludeScannerSupplier {
     output_path: Path,
     exec_root: Path,
     artifact_factory: Arc<ArtifactFactory>,
+    /// `spawnIncludeScannerSupplier`, handed to every scanner.
+    spawn_include_scanner: Arc<SpawnIncludeScanner>,
 }
 
 impl IncludeScannerSupplier {
     /// `output_path` is `directories.getOutputPath(execRoot.getBaseName())`.
     ///
-    /// PORT: `includePool`, `shouldShuffle` and `spawnIncludeScannerSupplier` are not taken (see
-    /// [`LegacyIncludeScanner`]).
+    /// PORT: `includePool` and `shouldShuffle` are not taken (see [`LegacyIncludeScanner`]).
     // Java: com/google/devtools/build/lib/includescanning/IncludeScannerSupplier.java:86 IncludeScannerSupplier.<init>
     pub fn new(
         output_path: Path,
         exec_root: Path,
         artifact_factory: Arc<ArtifactFactory>,
+        spawn_include_scanner: Arc<SpawnIncludeScanner>,
     ) -> IncludeScannerSupplier {
         // Map of grepped include files from input (.cc or .h) to a header-grepped file.
         let path_cache = Arc::new(PathExistenceCache::new(
@@ -79,6 +82,7 @@ impl IncludeScannerSupplier {
             output_path,
             exec_root,
             artifact_factory,
+            spawn_include_scanner,
         }
     }
 
@@ -113,6 +117,7 @@ impl IncludeScannerSupplier {
                 &self.output_path,
                 self.exec_root.clone(),
                 self.artifact_factory.clone(),
+                self.spawn_include_scanner.clone(),
             ))
         });
         scanner.clone()

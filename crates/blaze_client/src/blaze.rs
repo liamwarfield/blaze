@@ -605,6 +605,10 @@ impl BlazeServer {
         let output_base_lock = self.output_base_.get_relative("lock");
         // `bool pipe_broken = false;` (blaze.cc:2077), for the writes of this command.
         IN_PROCESS_PIPE.store(IN_PROCESS_PIPE_OPEN, Ordering::SeqCst);
+        // The server's jvm.out and the report of its halt ([`InProcessCrashReport`]), for the
+        // command it runs; cleared when this guard is dropped.
+        let crash_report =
+            InProcessCrashReport::install(server, &self.process_info_, &self.output_base_);
         let final_response = crate::signal_handler::with_cancel_thread(server.canceller(), || {
             let _preemptible_marker = if preemptible {
                 crate::signal_handler::install_preemption_handler();
@@ -614,6 +618,7 @@ impl BlazeServer {
             };
             server.run_command(startup, request)
         });
+        drop(crash_report);
         let pipe_broken =
             IN_PROCESS_PIPE.swap(IN_PROCESS_PIPE_IDLE, Ordering::SeqCst) == IN_PROCESS_PIPE_BROKEN;
 
@@ -805,13 +810,7 @@ impl BlazeServer {
                 LogLevel::User,
                 BLAZE_CC,
                 2156,
-                format!(
-                    "\nServer terminated abruptly (error code: {}, error message: '{}', log file: \
-                     '{}')\n",
-                    status.code,
-                    status.message,
-                    self.process_info_.jvm_log_file_.as_printable_path()
-                ),
+                server_terminated_abruptly_message(&status, &self.process_info_.jvm_log_file_),
             );
             return get_exit_code_for_abrupt_exit(&self.output_base_);
         } else if !finished {
@@ -2796,6 +2795,103 @@ fn check_and_get_binary_path(cwd: &str, argv0: &str) -> String {
     }
 }
 
+/// The text blaze.cc:2156 prints when the server's stream ends with `status`.
+// Java: src/main/cpp/blaze.cc:2156 BlazeServer::Communicate
+fn server_terminated_abruptly_message(status: &GrpcStatus, jvm_log_file: &Path) -> String {
+    format!(
+        "\nServer terminated abruptly (error code: {}, error message: '{}', log file: '{}')\n",
+        status.code,
+        status.message,
+        jvm_log_file.as_printable_path()
+    )
+}
+
+/// The status of the C++ client's stream when the server process ends while it starts a
+/// command: UNAVAILABLE (14) with grpc-c++'s "Socket closed", as the oracle prints it
+/// (~/.cache/blaze/work/sweep-2/crashcmp2/oracle/cold.err, a crash in option parsing).
+fn in_process_halt_status() -> GrpcStatus {
+    GrpcStatus {
+        code: 14,
+        message: "Socket closed".to_string(),
+    }
+}
+
+/// For the command the in-process server runs, what the C++ client sets up for a server
+/// process:
+/// - the server's `System.out` and `System.err` are `jvm_log_file_` (`<output_base>/server/
+///   jvm.out` or `--server_jvm_out`), opened as daemonize opens it: created, truncated unless
+///   `--server_jvm_out` asks to append (daemonize.cc:71). The report of a crash with no
+///   command's reporter goes there (CrashContext.java:65, the server's `System.err`), as in the
+///   oracle (~/.cache/blaze/work/sweep-2/crashcmp2/oracle/cold.jvm.out);
+/// - a crash that halts the server ends the client's stream: the client prints blaze.cc:2156's
+///   text with [`in_process_halt_status`] and exits with GetExitCodeForAbruptExit (the exit code
+///   file the crash wrote).
+///
+/// A crash reported to the command's reporter is printed in the command's output and ends the
+/// command with its exit code, as in the oracle (~/.cache/blaze/work/server-5/crashcmp-cfg/
+/// oracle/{warm,cold}.err: the FATAL text, no "Server terminated abruptly"), so neither applies
+/// to it.
+///
+/// PORT: in-process server only (no C++ counterpart: one process is client and server).
+struct InProcessCrashReport<'a> {
+    server: &'a dyn InProcessServer,
+}
+
+impl<'a> InProcessCrashReport<'a> {
+    fn install(
+        server: &'a dyn InProcessServer,
+        process_info: &ServerProcessInfo,
+        output_base: &Path,
+    ) -> Self {
+        use std::os::unix::fs::OpenOptionsExt;
+        // Java: src/main/tools/daemonize.cc:71 SetupStdio
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).mode(0o666);
+        if process_info.jvm_log_file_append_ {
+            options.append(true);
+        } else {
+            options.truncate(true);
+        }
+        // PORT: daemonize exits with "Failed to create log file" and no server starts; here the
+        // command runs and a crash report stays on this process's stderr.
+        let stdio = options
+            .open(process_info.jvm_log_file_.as_native_path())
+            .ok();
+        server.set_crash_report(
+            stdio,
+            Some(in_process_abrupt_exit(
+                process_info.jvm_log_file_.clone(),
+                output_base.clone(),
+            )),
+        );
+        InProcessCrashReport { server }
+    }
+}
+
+impl Drop for InProcessCrashReport<'_> {
+    fn drop(&mut self) {
+        self.server.set_crash_report(None, None);
+    }
+}
+
+/// The client's report of the in-process server's halt: blaze.cc:2156's text, then the exit
+/// code GetExitCodeForAbruptExit reads.
+// Java: src/main/cpp/blaze.cc:2155 BlazeServer::Communicate
+fn in_process_abrupt_exit(
+    jvm_log_file: Path,
+    output_base: Path,
+) -> Arc<dyn Fn() -> i32 + Send + Sync> {
+    Arc::new(move || {
+        bazel_log(
+            LogLevel::User,
+            BLAZE_CC,
+            2156,
+            server_terminated_abruptly_message(&in_process_halt_status(), &jvm_log_file),
+        );
+        get_exit_code_for_abrupt_exit(&output_base)
+    })
+}
+
 // Java: src/main/cpp/blaze.cc:1421 GetExitCodeForAbruptExit
 fn get_exit_code_for_abrupt_exit(output_base: &Path) -> i32 {
     bazel_log(
@@ -3056,6 +3152,9 @@ fn run_launcher(
             &blaze_server,
         )
     } else if startup_options.batch {
+        // No InProcessCrashReport here: Bazel's batch server is the JVM the client execs in its
+        // own process (blaze.cc:811 ExecuteServerJvm), so a crash prints its FATAL report on the
+        // terminal and no client is left to report the end of a stream.
         run_batch_mode(
             &server_exe,
             &server_exe_args,
@@ -3300,6 +3399,33 @@ pub fn main(argv: Vec<String>, server: &dyn InProcessServer, archive: &EmbeddedA
 
 #[cfg(test)]
 mod in_process_mode_tests {
+    /// Not a C++ test (root's crash row, 2026-12-13): the client's report of the in-process
+    /// server's halt is the oracle's line for a server that died while starting a command
+    /// (~/.cache/blaze/work/sweep-2/crashcmp2/oracle/cold.err, line 3, between empty lines; its
+    /// log file path replaced by this test's), and the exit code is the one the crash wrote.
+    #[test]
+    fn in_process_halt_reports_a_server_terminated_abruptly() {
+        let dir = tempfile::tempdir().unwrap();
+        let output_base = Path::new(dir.path().to_str().unwrap());
+        let jvm_log_file = output_base.get_relative("server/jvm.out");
+        let oracle = format!(
+            "Server terminated abruptly (error code: 14, error message: 'Socket closed', log file: \
+             '{}')",
+            jvm_log_file.as_printable_path()
+        );
+        assert_eq!(
+            super::server_terminated_abruptly_message(
+                &super::in_process_halt_status(),
+                &jvm_log_file
+            ),
+            format!("\n{oracle}\n")
+        );
+        let exit_code_file = super::get_abrupt_exit_file_path(&output_base);
+        std::fs::write(exit_code_file.as_native_path(), "37").unwrap();
+        let abrupt_exit = super::in_process_abrupt_exit(jvm_log_file, output_base);
+        assert_eq!(abrupt_exit(), 37);
+    }
+
     use super::*;
 
     /// The in-process mode has no separate server: killing the "running server" drops the

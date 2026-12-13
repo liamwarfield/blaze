@@ -1780,87 +1780,106 @@ enum ExtractedResult {
     Other(String),
 }
 
-/// `getClass().getName()` of the Java object a transition function returned (`Starlark` values),
-/// for a `ClassCastException` where Java casts it: `None` for the classes not known here.
-/// Oracle (a split transition storing each into a `Map<String, Label>` option, ws-oracle/mt and
-/// mt2): `java.lang.String`, `java.lang.Boolean`, `net.starlark.java.eval.StarlarkInt$Int32`,
-/// `net.starlark.java.eval.NoneType`, `net.starlark.java.eval.MutableStarlarkList`; the other
-/// `StarlarkInt` classes and `StarlarkFloat` are the source's class names.
-// Java: net/starlark/java/eval/StarlarkInt.java:172 StarlarkInt.Int32
-// Java: net/starlark/java/eval/StarlarkInt.java:227 StarlarkInt.Int64
-// Java: net/starlark/java/eval/StarlarkInt.java:277 StarlarkInt.Big
-// Java: net/starlark/java/eval/NoneType.java:28 NoneType
-// Java: net/starlark/java/eval/StarlarkFloat.java:28 StarlarkFloat
-// Java: net/starlark/java/eval/MutableStarlarkList.java:24 MutableStarlarkList
-pub fn starlark_object_java_class(value: &JavaObject) -> Option<&'static str> {
-    Some(match value {
-        JavaObject::Str(_) => "java.lang.String",
-        JavaObject::Bool(_) => "java.lang.Boolean",
-        JavaObject::Int(i) if i32::try_from(*i).is_ok() => {
-            "net.starlark.java.eval.StarlarkInt$Int32"
+/// `getClass().getName()` of the Java object a Starlark value is (a value `Starlark.fromJava`
+/// leaves as it is, or an object a transition function returned), for a `ClassCastException`
+/// where Java casts it. Oracle (Bazel 9.3.2, a transition setting `bytecode_optimizers` to each
+/// value as a key or a value, read by `JavaConfiguration.<init>` as `Map<String, Label>`;
+/// ws-oracle/mt, mt2, mt4, mt5 and types-probe/step3): the classes of blaze_util::java_class's
+/// rows.
+fn starlark_java_class_name(value: &JavaObject) -> String {
+    use blaze_util::java_class::Variant;
+    let row = |starlark_type: &str, variant: Variant| -> String {
+        blaze_util::java_class::binary_name(starlark_type, variant)
+            .unwrap_or_else(|| {
+                panic!("no row of blaze_util::java_class for {starlark_type} {variant:?}")
+            })
+            .to_owned()
+    };
+    match value {
+        JavaObject::Null => row("NoneType", Variant::Any),
+        JavaObject::Bool(_) => row("bool", Variant::Any),
+        JavaObject::Int(i) if i32::try_from(*i).is_ok() => row("int", Variant::Int32),
+        JavaObject::Int(_) => row("int", Variant::Int64),
+        JavaObject::BigInt(_) => row("int", Variant::Big),
+        JavaObject::Float(_) => row("float", Variant::Any),
+        JavaObject::Str(_) => row("string", Variant::Any),
+        JavaObject::Label(_) => row("Label", Variant::Any),
+        // PORT: not applicable, 2026-12-13 (root; docs/not-ported.md, "Object.getClass() of a
+        // Starlark value"). Every list here is named `MutableStarlarkList`. A list a builtin made
+        // immutable (such as `"ab".elems()`) is one of Java's immutable list classes,
+        // `RegularImmutableStarlarkList` (types-probe/types.tsv string_elems),
+        // `ImmutableSingletonStarlarkList` or `LazyImmutableStarlarkList`; once the value is
+        // frozen, starlark-rust no longer records which kind it was.
+        JavaObject::StarlarkList(_) => row("list", Variant::Mutable),
+        JavaObject::Tuple(t) if t.len() == 1 => row("tuple", Variant::Len1),
+        JavaObject::Tuple(_) => row("tuple", Variant::LenOther),
+        JavaObject::Map(_) => row("dict", Variant::Any),
+        JavaObject::Set(_) => row("set", Variant::Any),
+        JavaObject::StarlarkObject {
+            type_name, object, ..
+        } => {
+            starlark_object_java_class_name(type_name, object.as_ref().map(OwnedFrozenValue::value))
         }
-        JavaObject::Int(_) => "net.starlark.java.eval.StarlarkInt$Int64",
-        JavaObject::BigInt(_) => "net.starlark.java.eval.StarlarkInt$Big",
-        JavaObject::Null => "net.starlark.java.eval.NoneType",
-        JavaObject::Float(_) => "net.starlark.java.eval.StarlarkFloat",
-        JavaObject::StarlarkList(_) => "net.starlark.java.eval.MutableStarlarkList",
-        _ => return None,
-    })
+        JavaObject::List(_) | JavaObject::StarlarkValue(_) | JavaObject::Other(_) => {
+            unreachable!("an option value object is named by java_class_name")
+        }
+    }
 }
 
-/// `getClass().getName()` of the Starlark objects a transition can put in a dict option's entries
-/// (`JavaOptions.bytecodeOptimizers`, read by `JavaConfiguration.<init>` as `Map<String, Label>`)
-/// that [`starlark_object_java_class`] does not cover. Oracle (Bazel 9.3.2, a transition setting
-/// `bytecode_optimizers` to each object as a key or a value): the `ClassCastException` names
-/// `Label`, `SingletonTuple` (one element), `RegularTuple` (zero or two), `Dict`, `StarlarkSet`,
-/// `StarlarkInfoNoSchema` (`struct(a = 1)`), `StarlarkFunction` (a `def`), `BuiltinFunction`
-/// (`len`), `RangeList` (`range(3)`) and `Depset`.
-// Java: com/google/devtools/build/lib/cmdline/Label.java:89 Label
-// Java: net/starlark/java/eval/Tuple.java:58 Tuple.wrap
-// Java: net/starlark/java/eval/Dict.java:109 Dict
-// Java: net/starlark/java/eval/StarlarkSet.java:152 StarlarkSet
-// Java: com/google/devtools/build/lib/packages/StarlarkInfo.java:36 StarlarkInfo.create
-// Java: net/starlark/java/eval/StarlarkFunction.java:36 StarlarkFunction
-// Java: net/starlark/java/eval/BuiltinFunction.java:41 BuiltinFunction
-// Java: net/starlark/java/eval/RangeList.java:54 RangeList
-// Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:114 Depset
-fn starlark_container_java_class(value: &JavaObject) -> Option<&'static str> {
-    Some(match value {
-        JavaObject::Label(_) => "com.google.devtools.build.lib.cmdline.Label",
-        JavaObject::Tuple(t) if t.len() == 1 => "net.starlark.java.eval.SingletonTuple",
-        JavaObject::Tuple(_) => "net.starlark.java.eval.RegularTuple",
-        JavaObject::Map(_) => "net.starlark.java.eval.Dict",
-        JavaObject::Set(_) => "net.starlark.java.eval.StarlarkSet",
-        JavaObject::StarlarkObject { type_name, .. } => match type_name.as_str() {
-            "struct" => "com.google.devtools.build.lib.packages.StarlarkInfoNoSchema",
-            "function" => "net.starlark.java.eval.StarlarkFunction",
-            "builtin_function_or_method" => "net.starlark.java.eval.BuiltinFunction",
-            "range" => "net.starlark.java.eval.RangeList",
-            "depset" => "com.google.devtools.build.lib.collect.nestedset.Depset",
-            _ => return None,
-        },
-        _ => return None,
-    })
-}
-
-/// The message of the JVM's `ClassCastException` for casting an object of class `from` to class
-/// `to`: the two classes' modules and loaders follow (`java.*` classes are in `java.base` of the
-/// bootstrap loader, Bazel's and Starlark's classes in the unnamed module of the app loader).
-pub fn class_cast_exception_message(from: &str, to: &str) -> String {
-    let place = |class: &str| {
-        if class.starts_with("java.") {
-            "module java.base of loader 'bootstrap'"
-        } else {
-            "unnamed module of loader 'app'"
+/// `getClass().getName()` of any other Starlark object a transition function returned: from
+/// the value where the value decides the class, from blaze_util::java_class's rows where the
+/// Starlark type alone decides it, the ruled marker otherwise. Oracle: types-probe/types.tsv
+/// (`function`, `struct`, `native`, `struct_provider`).
+fn starlark_object_java_class_name(type_name: &str, object: Option<Value>) -> String {
+    if let Some(v) = object {
+        // Java: net/starlark/java/eval/StarlarkFunction.java:36 StarlarkFunction
+        if starlark::values::function::is_def(v) {
+            return "net.starlark.java.eval.StarlarkFunction".to_owned();
         }
-    };
-    let (from_place, to_place) = (place(from), place(to));
-    let where_ = if from_place == to_place {
-        format!("{from} and {to} are in {from_place}")
-    } else {
-        format!("{from} is in {from_place}; {to} is in {to_place}")
-    };
-    format!("class {from} cannot be cast to class {to} ({where_})")
+        if let Some(info) = blaze_starlark::structs::StarlarkInfo::from_value(v) {
+            // The subclass exists exactly when the custom message is set.
+            // Java: com/google/devtools/build/lib/packages/StarlarkInfoWithMessage.java:83 StarlarkInfoWithMessage.createWithCustomMessage
+            if info.has_custom_unknown_field_error() {
+                return "com.google.devtools.build.lib.packages.StarlarkInfoWithMessage".to_owned();
+            }
+            // `struct(...)`: StarlarkInfo.create, a schemaless instance.
+            // Java: com/google/devtools/build/lib/packages/StructProvider.java:39 StructProvider.createStruct
+            // Java: com/google/devtools/build/lib/packages/StarlarkInfo.java:36 StarlarkInfo.create
+            if info
+                .provider()
+                .downcast_ref::<blaze_starlark::structs::StructProvider>()
+                .is_some()
+            {
+                return "com.google.devtools.build.lib.packages.StarlarkInfoNoSchema".to_owned();
+            }
+        }
+        // Java: com/google/devtools/build/lib/packages/StructProvider.java:27 StructProvider
+        if v.downcast_ref::<blaze_starlark::structs::StructProvider>()
+            .is_some()
+        {
+            return "com.google.devtools.build.lib.packages.StructProvider".to_owned();
+        }
+    }
+    if let Some(class) =
+        blaze_util::java_class::binary_name(type_name, blaze_util::java_class::Variant::Any)
+    {
+        return class.to_owned();
+    }
+    // PORT: not applicable, 2026-12-13 (root; docs/not-ported.md, "Object.getClass() of a
+    // Starlark value"). This Starlark value doesn't decide its Java class, so the marker stands
+    // in for the class name. Candidates (types-probe/types.tsv, 73 oracle rows):
+    // - a provider instance other than `struct()`: StarlarkInfoWithSchema or StarlarkInfoNoSchema,
+    //   depending on its provider's schema; DefaultInfo$DefaultDefaultInfo and
+    //   OutputGroupInfo$EmptyFiles, depending on contents;
+    // - a Provider other than `struct` (17 classes, such as StarlarkProvider and
+    //   DefaultInfo$DefaultInfoProvider);
+    // - a transition (5: StarlarkDefinedConfigTransition$RegularTransition and
+    //   $AnalysisTestTransition, NoTransition$Factory, NoConfigTransition$Factory,
+    //   ConfigFeatureFlagTransitionFactory);
+    // - a rule (2: StarlarkRuleClassFunctions$StarlarkRuleFunction,
+    //   RuleFactory$BuiltinRuleFunction);
+    // - a value whose object this side no longer has.
+    format!("<Starlark value of type '{type_name}'; Java class not applicable>")
 }
 
 /// `value.getClass()` for the unreadable-setting error.
@@ -1934,17 +1953,7 @@ pub(crate) fn java_class_name(value: &JavaObject) -> String {
             "com.google.common.collect.RegularImmutableList"
         }
         .to_owned(),
-        other => match starlark_object_java_class(other) {
-            Some(class) => class.to_owned(),
-            None => match starlark_container_java_class(other) {
-                Some(class) => class.to_owned(),
-                None => blaze_util::unported!(
-                    "Object.getClass",
-                    "Java class of a Starlark {} object",
-                    other.starlark_type()
-                ),
-            },
-        },
+        other => starlark_java_class_name(other),
     }
 }
 
@@ -2145,14 +2154,6 @@ mod tests {
                 "net.starlark.java.eval.StarlarkSet",
             ),
             (
-                object("struct"),
-                "com.google.devtools.build.lib.packages.StarlarkInfoNoSchema",
-            ),
-            (
-                object("function"),
-                "net.starlark.java.eval.StarlarkFunction",
-            ),
-            (
                 object("builtin_function_or_method"),
                 "net.starlark.java.eval.BuiltinFunction",
             ),
@@ -2165,6 +2166,135 @@ mod tests {
         for (value, class) in cases {
             assert_eq!(java_class_name(&value), class);
         }
+    }
+
+    /// The class of an object the value decides: a `def` (StarlarkFunction), `struct()`
+    /// (StarlarkInfoNoSchema), a struct with a custom unknown-field message
+    /// (StarlarkInfoWithMessage), the `struct` provider (StructProvider), and the one-class types
+    /// of blaze_util::java_class (`range`, a builtin). Oracle: types-probe/types.tsv rows
+    /// function, struct, native, struct_provider, range, builtin.
+    #[test]
+    fn frozen_starlark_objects_name_their_java_class() {
+        use blaze_starlark::structs::{StarlarkInfo, StructProvider};
+        let frozen = starlark::environment::Module::with_temp_heap(|module| {
+            let heap = module.heap();
+            let ast = starlark::syntax::AstModule::parse(
+                "t.bzl",
+                "def f():\n    pass\nr = range(3)\nb = len\n".to_owned(),
+                &starlark::syntax::Dialect::Extended,
+            )
+            .unwrap();
+            let globals = starlark::environment::Globals::standard();
+            let mut eval = starlark::eval::Evaluator::new(&module);
+            eval.eval_module(ast, &globals).unwrap();
+            drop(eval);
+            let provider = heap.alloc(StructProvider);
+            module.set(
+                "s",
+                heap.alloc(StarlarkInfo::new(
+                    provider,
+                    vec![("a".to_owned(), heap.alloc(1))],
+                )),
+            );
+            module.set(
+                "m",
+                heap.alloc(StarlarkInfo::with_message(
+                    provider,
+                    vec![("a".to_owned(), heap.alloc(1))],
+                    "no native function or rule '%s'",
+                )),
+            );
+            module.set("p", provider);
+            module.freeze()
+        })
+        .unwrap();
+        let cases = [
+            ("f", "net.starlark.java.eval.StarlarkFunction"),
+            (
+                "s",
+                "com.google.devtools.build.lib.packages.StarlarkInfoNoSchema",
+            ),
+            (
+                "m",
+                "com.google.devtools.build.lib.packages.StarlarkInfoWithMessage",
+            ),
+            ("p", "com.google.devtools.build.lib.packages.StructProvider"),
+            ("r", "net.starlark.java.eval.RangeList"),
+            ("b", "net.starlark.java.eval.BuiltinFunction"),
+        ];
+        for (name, class) in cases {
+            let owned = frozen.get(name).unwrap();
+            let java = to_java_object_owned(owned.value(), Some(&owned));
+            assert!(
+                matches!(
+                    java,
+                    JavaObject::StarlarkObject {
+                        object: Some(_),
+                        ..
+                    }
+                ),
+                "{name}"
+            );
+            assert_eq!(java_class_name(&java), class, "{name}");
+        }
+    }
+
+    /// An object whose class the value cannot decide here (a Provider other than `struct`), or
+    /// whose value this side no longer has, is named by the ruled marker (docs/not-ported.md,
+    /// "Object.getClass() of a Starlark value").
+    #[test]
+    fn undecidable_starlark_objects_name_the_marker() {
+        let object = |type_name: &str| JavaObject::StarlarkObject {
+            repr: String::new(),
+            type_name: type_name.to_owned(),
+            float: None,
+            object: None,
+        };
+        assert_eq!(
+            java_class_name(&object("Provider")),
+            "<Starlark value of type 'Provider'; Java class not applicable>"
+        );
+        assert_eq!(
+            java_class_name(&object("struct")),
+            "<Starlark value of type 'struct'; Java class not applicable>"
+        );
+        // The marker is not a `java.` class: the JVM message puts it in the app loader.
+        assert_eq!(
+            blaze_util::java_class::class_cast_exception_message(
+                &java_class_name(&object("Provider")),
+                "com.google.devtools.build.lib.cmdline.Label"
+            ),
+            "class <Starlark value of type 'Provider'; Java class not applicable> cannot be cast \
+             to class com.google.devtools.build.lib.cmdline.Label (<Starlark value of type \
+             'Provider'; Java class not applicable> and com.google.devtools.build.lib.cmdline.Label \
+             are in unnamed module of loader 'app')"
+        );
+    }
+
+    /// Every Starlark list is named `MutableStarlarkList` (PORT: not applicable for the
+    /// immutable lists, root 2026-12-13); ints by their StarlarkInt class.
+    #[test]
+    fn lists_and_ints_name_their_java_class() {
+        assert_eq!(
+            java_class_name(&JavaObject::StarlarkList(vec![])),
+            "net.starlark.java.eval.MutableStarlarkList"
+        );
+        assert_eq!(
+            java_class_name(&JavaObject::Int(1)),
+            "net.starlark.java.eval.StarlarkInt$Int32"
+        );
+        assert_eq!(
+            java_class_name(&JavaObject::Int(1 << 40)),
+            "net.starlark.java.eval.StarlarkInt$Int64"
+        );
+        assert_eq!(
+            java_class_name(&JavaObject::BigInt(num_bigint::BigInt::from(1u128 << 70))),
+            "net.starlark.java.eval.StarlarkInt$Big"
+        );
+        assert_eq!(
+            java_class_name(&JavaObject::Null),
+            "net.starlark.java.eval.NoneType"
+        );
     }
 
     /// An option value object of a class not listed is named by its field's declared type

@@ -58,6 +58,16 @@ impl InProcessServer for BazelServer {
         )
     }
 
+    // PORT: in-process server only (see InProcessServer::set_crash_report).
+    fn set_crash_report(
+        &self,
+        stdio: Option<std::fs::File>,
+        abrupt_exit: Option<Arc<dyn Fn() -> i32 + Send + Sync>>,
+    ) {
+        blaze_runtime::bugreport::set_in_process_server_stdio(stdio);
+        blaze_runtime::bugreport::set_in_process_abrupt_exit(abrupt_exit);
+    }
+
     // Java: com/google/devtools/build/lib/server/CommandManager.java:99 CommandManager.doCancel
     fn canceller(&self) -> Arc<dyn Fn() + Send + Sync> {
         // The client calls this on the thread that then runs the command (`run_command`).

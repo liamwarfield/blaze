@@ -230,8 +230,18 @@ where
     Self: ProvidesStaticType<'v>,
 {
     /// The description `starlark_doc_extract` reads (Java `ModuleInfoExtractor` takes
-    /// `starlarkRepoRule.getRepoRule()`).
+    /// `starlarkRepoRule.getRepoRule()`), and Java's `toString()`: StarlarkRepoRule does not
+    /// override Object.toString or hashCode, so it is the class and the identity hash (the
+    /// identity is the rule's shared data: one object live and frozen).
+    // Java: com/google/devtools/build/lib/bazel/repository/starlark/StarlarkRepositoryModule.java:122 StarlarkRepositoryModule.StarlarkRepoRule
+    // Oracle: ~/.cache/blaze/work/debugger-fix/probe-pa/p1a.txt and p1d.txt (x_repository_rule).
     fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
+        demand.provide_value(blaze_starlark::java_object::JavaToString(
+            blaze_util::java_class::object_to_string(
+                "com.google.devtools.build.lib.bazel.repository.starlark.StarlarkRepositoryModule$StarlarkRepoRule",
+                blaze_util::java_class::identity_hash_code(&*self.data),
+            ),
+        ));
         let d = &self.data;
         demand.provide_value(
             blaze_packages::starlark_defs::documentable::DocumentableRepoRule {
@@ -460,8 +470,12 @@ where
     Self: ProvidesStaticType<'v>,
 {
     /// The description `starlark_doc_extract` reads (Java `ModuleInfoExtractor` takes the
-    /// `ModuleExtension` itself).
+    /// `ModuleExtension` itself), and Java's `toString()` (the record's).
+    // Oracle: ~/.cache/blaze/work/debugger-fix/probe-pa/p1d.txt (x_module_extension, x_lambda_extension).
     fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
+        demand.provide_value(blaze_starlark::java_object::JavaToString(
+            module_extension_java_to_string(self.implementation.to_value(), &self.data),
+        ));
         let d = &self.data;
         demand.provide_value(
             blaze_packages::starlark_defs::documentable::DocumentableModuleExtension {
@@ -480,6 +494,74 @@ where
                     .collect(),
             },
         );
+    }
+}
+
+/// The record `toString` of a `ModuleExtension`: its components in declaration order.
+// Java: com/google/devtools/build/lib/bazel/bzlmod/ModuleExtension.java:37 ModuleExtension
+// Java (JDK): java/lang/Record.java Record.toString
+fn module_extension_java_to_string(implementation: Value, d: &ModuleExtensionData) -> String {
+    // StarlarkCallable.toString; for a def or lambda StarlarkFunction.toString, `name(param, ...)`.
+    let implementation_string =
+        blaze_packages::starlark_defs::attr_module::java_to_string_of_value(implementation)
+            .or_else(|| blaze_starlark::java_object::java_to_string(implementation))
+            .unwrap_or_else(|| {
+                blaze_util::unported!(
+                    "Object.toString",
+                    "the implementation of a module extension, of type '{}'",
+                    implementation.get_type()
+                )
+            });
+    let tag_classes = d
+        .tag_classes
+        .iter()
+        .map(|(name, tag_class)| format!("{name}={}", tag_class_java_to_string(tag_class)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "ModuleExtension[implementation={implementation_string}, tagClasses={{{tag_classes}}}, \
+         doc={}, definingBzlFileLabel={}, location={}, envVariables=[{}], osDependent={}, \
+         archDependent={}, factsVersion={}]",
+        java_optional_to_string(d.doc.as_deref()),
+        d.defining_bzl_file_label,
+        d.location,
+        d.env_variables.join(", "),
+        d.os_dependent,
+        d.arch_dependent,
+        d.facts_version
+    )
+}
+
+/// The record `toString` of a `TagClass` (`ImmutableList` as `[a, b]`, `ImmutableMap` as
+/// `{k=v, ...}`, each attribute as `Attribute(name, type)`).
+// Java: com/google/devtools/build/lib/bazel/bzlmod/TagClass.java:28 TagClass
+// Java (JDK): java/lang/Record.java Record.toString
+// Java: com/google/devtools/build/lib/packages/Attribute.java:2355 Attribute.toString
+fn tag_class_java_to_string(tag_class: &TagClass) -> String {
+    let attributes = tag_class
+        .attributes
+        .iter()
+        .map(|a| a.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let attribute_indices = tag_class
+        .attribute_indices
+        .iter()
+        .map(|(name, index)| format!("{name}={index}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "TagClass[attributes=[{attributes}], doc={}, attributeIndices={{{attribute_indices}}}]",
+        java_optional_to_string(tag_class.doc.as_deref())
+    )
+}
+
+/// `Optional.toString`: `Optional[value]` or `Optional.empty`.
+// Java (JDK): java/util/Optional.java Optional.toString
+fn java_optional_to_string(value: Option<&str>) -> String {
+    match value {
+        Some(v) => format!("Optional[{v}]"),
+        None => "Optional.empty".to_owned(),
     }
 }
 
@@ -526,7 +608,15 @@ impl fmt::Display for TagClassValue {
 }
 
 #[starlark_value(type = "tag_class")]
-impl<'v> StarlarkValue<'v> for TagClassValue {}
+impl<'v> StarlarkValue<'v> for TagClassValue {
+    // Java's `toString()` (the record's).
+    // Oracle: ~/.cache/blaze/work/debugger-fix/probe-pa/p1d.txt (x_tag_class); p1a.txt (an empty tag class).
+    fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
+        demand.provide_value(blaze_starlark::java_object::JavaToString(
+            tag_class_java_to_string(&self.0),
+        ));
+    }
+}
 
 /// The [`TagClass`] of a `tag_class` value.
 pub fn tag_class_of(value: Value) -> Option<Arc<TagClass>> {

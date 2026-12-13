@@ -1,5 +1,6 @@
 //! Ports of the Java tests of the classes in this crate.
 
+mod allowed_values_java_to_string_oracle_test;
 mod bzl_compile_function_test;
 mod bzl_load_function_test;
 mod computation_steps_oracle_test;

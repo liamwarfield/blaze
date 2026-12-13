@@ -113,6 +113,28 @@ impl<'v, V: ValueLike<'v>> StarlarkValue<'v> for StarlarkSubruleGen<V>
 where
     Self: ProvidesStaticType<'v>,
 {
+    // Java: Object.toString (no override) with StarlarkSubrule.hashCode: Objects.hash(
+    // extensionLabel, exportedName) once exported, the identity hash before (the identity is the
+    // subrule's shared data: one object live and frozen).
+    // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkSubrule.java:127 StarlarkSubrule.hashCode
+    // Oracle (unexported): ~/.cache/blaze/work/debugger-fix/probe-pa/p1a.txt (x_subrule).
+    fn provide(&'v self, demand: &mut starlark::values::Demand<'_, 'v>) {
+        use blaze_query_engine::JavaHashCode;
+        let hash_code = match self.data.exported.get() {
+            // Objects.hash(a, b) is Arrays.hashCode: 31 * (31 * 1 + a.hashCode()) + b.hashCode().
+            Some((label, name)) => 31i32
+                .wrapping_mul(31i32.wrapping_add(label.java_hash_code()))
+                .wrapping_add(name.java_hash_code()),
+            None => blaze_util::java_class::identity_hash_code(&*self.data),
+        };
+        demand.provide_value(blaze_starlark::java_object::JavaToString(
+            blaze_util::java_class::object_to_string(
+                "com.google.devtools.build.lib.analysis.starlark.StarlarkSubrule",
+                hash_code,
+            ),
+        ));
+    }
+
     // Java: com/google/devtools/build/lib/analysis/starlark/StarlarkSubrule.java:115 StarlarkSubrule.equals
     fn equals(&self, other: Value<'v>) -> starlark::Result<bool> {
         match subrule_data(other) {

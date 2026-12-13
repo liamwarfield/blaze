@@ -5,12 +5,16 @@
 //! Compiled for this crate's tests and, with the `testing` feature, for other crates' tests.
 //! See `build_view_test_case.rs` for the differences from the Java test environment.
 
+pub mod actions_test_util;
 pub mod analysis_mock;
 pub mod build_view_test_case;
 pub mod configuration_test_case;
+pub mod cpp;
 pub mod dummy_test_fragment;
 pub mod fake_registry;
 pub mod feature_flag_setter_rule;
+pub mod java;
+pub mod java_test_util;
 pub mod mock_cc_support;
 pub mod mock_java_python_support;
 pub mod mock_tools_config;

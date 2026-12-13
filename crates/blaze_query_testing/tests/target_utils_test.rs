@@ -13,8 +13,9 @@ use std::sync::Arc;
 use blaze_packages::target::Rule;
 use blaze_packages::target::Target;
 use blaze_packages::target::target_utils::{
-    get_execution_info, has_manual_tag, is_exclusive_if_local_test_rule, is_exclusive_test_rule,
-    is_local_test_rule, is_test_or_test_suite_rule, is_test_rule,
+    get_execution_info, get_filtered_execution_info, has_manual_tag,
+    is_exclusive_if_local_test_rule, is_exclusive_test_rule, is_local_test_rule,
+    is_test_or_test_suite_rule, is_test_rule,
 };
 use blaze_sky_top::testing::build_view_test_case::BuildViewTestCase;
 use starlark::environment::Module;
@@ -139,30 +140,6 @@ fn test_execution_info_with_local_tag() {
     );
 }
 
-const FILTERED_EXECUTION_INFO_GAP: &str = "needs TargetUtils.getFilteredExecutionInfo public: Blaze \
-     has it as pub(crate) blaze_analysis starlark/util.rs:303 (PORT: move to blaze_packages \
-     target_utils.rs); sent to root";
-
-/// `TargetUtils.getFilteredExecutionInfo(executionRequirementsUnchecked, rule,
-/// allowTagsPropagation)`. Not reachable from here yet (see [`FILTERED_EXECUTION_INFO_GAP`]); the
-/// tests that call it are ignored.
-// Java: com/google/devtools/build/lib/packages/TargetUtils.java:285 TargetUtils.getFilteredExecutionInfo
-fn get_filtered_execution_info(
-    execution_requirements_unchecked: Option<Value>,
-    rule: &Rule,
-    allow_tags_propagation: bool,
-) -> starlark::Result<BTreeMap<String, String>> {
-    let _ = (
-        execution_requirements_unchecked,
-        rule,
-        allow_tags_propagation,
-    );
-    blaze_util::unported!(
-        "TargetUtils.getFilteredExecutionInfo",
-        "{FILTERED_EXECUTION_INFO_GAP}"
-    )
-}
-
 /// A one-target `tests/BUILD` with `foo_binary(name = <name>, srcs = ['sh.sh'] <extra>)` and its
 /// rule.
 fn one_rule(name: &str, extra: &str) -> Arc<Rule> {
@@ -187,7 +164,6 @@ fn dict<'v>(heap: Heap<'v>, entries: &[(&str, &str)]) -> Value<'v> {
 
 // Java: src/test/java/com/google/devtools/build/lib/packages/TargetUtilsTest.java:240 TargetUtilsTest.testFilteredExecutionInfo_fromUncheckedExecRequirements
 #[test]
-#[ignore = "needs TargetUtils.getFilteredExecutionInfo public (pub(crate) in blaze_analysis starlark/util.rs:303; sent to root)"]
 fn test_filtered_execution_info_from_unchecked_exec_requirements() {
     let no_tag = one_rule("no-tag", "");
     Module::with_temp_heap(|module| {
@@ -212,7 +188,6 @@ fn test_filtered_execution_info_from_unchecked_exec_requirements() {
 
 // Java: src/test/java/com/google/devtools/build/lib/packages/TargetUtilsTest.java:267 TargetUtilsTest.testFilteredExecutionInfo_fromUncheckedExecRequirements_withWorkerKeyMnemonic
 #[test]
-#[ignore = "needs TargetUtils.getFilteredExecutionInfo public (pub(crate) in blaze_analysis starlark/util.rs:303; sent to root)"]
 fn test_filtered_execution_info_from_unchecked_exec_requirements_with_worker_key_mnemonic() {
     let no_tag = one_rule("no-tag", "");
     Module::with_temp_heap(|module| {
@@ -241,7 +216,6 @@ fn test_filtered_execution_info_from_unchecked_exec_requirements_with_worker_key
 
 // Java: src/test/java/com/google/devtools/build/lib/packages/TargetUtilsTest.java:289 TargetUtilsTest.testFilteredExecutionInfo
 #[test]
-#[ignore = "needs TargetUtils.getFilteredExecutionInfo public (pub(crate) in blaze_analysis starlark/util.rs:303; sent to root)"]
 fn test_filtered_execution_info() {
     let tag1 = one_rule("tag1", ", tags=['supports-workers', 'no-cache']");
     Module::with_temp_heap(|module| {
@@ -266,7 +240,6 @@ fn test_filtered_execution_info() {
 
 // Java: src/test/java/com/google/devtools/build/lib/packages/TargetUtilsTest.java:306 TargetUtilsTest.testFilteredExecutionInfo_withDuplicateTags
 #[test]
-#[ignore = "needs TargetUtils.getFilteredExecutionInfo public (pub(crate) in blaze_analysis starlark/util.rs:303; sent to root)"]
 fn test_filtered_execution_info_with_duplicate_tags() {
     let tag1 = one_rule("tag1", ", tags=['supports-workers', 'no-cache']");
     Module::with_temp_heap(|module| {
@@ -287,7 +260,6 @@ fn test_filtered_execution_info_with_duplicate_tags() {
 
 // Java: src/test/java/com/google/devtools/build/lib/packages/TargetUtilsTest.java:323 TargetUtilsTest.testFilteredExecutionInfo_withNullUncheckedExecRequirements
 #[test]
-#[ignore = "needs TargetUtils.getFilteredExecutionInfo public (pub(crate) in blaze_analysis starlark/util.rs:303; sent to root)"]
 fn test_filtered_execution_info_with_null_unchecked_exec_requirements() {
     let tag1 = one_rule("tag1", ", tags=['supports-workers', 'no-cache']");
     let exec_info =
@@ -311,7 +283,6 @@ fn test_filtered_execution_info_with_null_unchecked_exec_requirements() {
 
 // Java: src/test/java/com/google/devtools/build/lib/packages/TargetUtilsTest.java:340 TargetUtilsTest.testFilteredExecutionInfo_whenIncompatibleFlagDisabled
 #[test]
-#[ignore = "needs TargetUtils.getFilteredExecutionInfo public (pub(crate) in blaze_analysis starlark/util.rs:303; sent to root)"]
 fn test_filtered_execution_info_when_incompatible_flag_disabled() {
     // when --incompatible_allow_tags_propagation=false
     let tag1 = one_rule("tag1", ", tags=['supports-workers', 'no-cache']");

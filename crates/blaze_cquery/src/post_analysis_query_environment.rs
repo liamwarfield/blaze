@@ -1806,9 +1806,9 @@ impl<T: PostAnalysisNode> PostAnalysisQueryEnvironment<T> {
             // null (RecursivePkgValueRootPackageExtractor.java:54).
             // Java: com/google/devtools/build/lib/skyframe/GraphBackedRecursivePackageProvider.java:254 GraphBackedRecursivePackageProvider.isPackage
             // Java: com/google/devtools/build/lib/skyframe/RecursivePkgValueRootPackageExtractor.java:36 RecursivePkgValueRootPackageExtractor.streamPackagesFromRoots
-            Err(TargetPatternEvalError::ProcessPackageDirectory(message)) => Err(
-                QueryException::new(None, message, query::Code::TargetNotInUniverseScope).into(),
-            ),
+            Err(TargetPatternEvalError::Query { message, code }) => {
+                Err(QueryException::new(None, message, code).into())
+            }
             Err(other) => panic!(
                 "IllegalStateException: unexpected target pattern evaluation failure: {:?}",
                 other
@@ -2635,16 +2635,16 @@ impl RecursivePackageProvider for GraphBackedRecursivePackageProvider<'_> {
             let Some(lookup) = lookup else {
                 // A null lookup should only happen during post-analysis queries which have
                 // access to --universe_scope logic.
-                // PORT: Java throws a QueryException (TARGET_NOT_IN_UNIVERSE_SCOPE); the provider
-                // error carries its message (mapped back in get_targets_matching_pattern_impl).
-                return Err(ProviderError::Eval(
-                    TargetPatternEvalError::ProcessPackageDirectory(format!(
+                // Java throws a QueryException (TARGET_NOT_IN_UNIVERSE_SCOPE), passed up as itself.
+                return Err(ProviderError::Eval(TargetPatternEvalError::Query {
+                    message: format!(
                         "Unable to load package '{}' because package is not in scope. Check that \
                          all target patterns in query expression are within the --universe_scope \
                          of this query.",
                         rooted_path
-                    )),
-                ));
+                    ),
+                    code: query::Code::TargetNotInUniverseScope,
+                }));
             };
             let lookup = lookup
                 .downcast::<RecursivePkgValue>()

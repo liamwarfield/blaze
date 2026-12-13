@@ -101,8 +101,8 @@ fn string_repr(s: &str) -> String {
 /// elements of the containers Java's `Printer` prints itself.
 ///
 /// PORT: Java's override also reaches the elements of any value whose `repr(Printer)` prints
-/// them through the printer (a struct, a depset, ...); here only lists, tuples and dicts are
-/// traversed, other values print with their own `repr`.
+/// them through the printer; here lists, tuples, dicts, structs and provider instances
+/// (StarlarkInfo) and depsets are traversed, other values print with their own `repr`.
 // Java: net/starlark/java/eval/Printer.java Printer.repr
 fn repr_with(value: Value<'_>, out: &mut String, on_label: &dyn Fn(&Label, &mut String)) {
     if let Some(label) = value.downcast_ref::<LabelValue>() {
@@ -139,6 +139,37 @@ fn repr_with(value: Value<'_>, out: &mut String, on_label: &dyn Fn(&Label, &mut 
             repr_with(v, out, on_label);
         }
         out.push('}');
+    } else if let Some(info) = blaze_starlark::structs::StarlarkInfo::from_value(value) {
+        // Java: com/google/devtools/build/lib/packages/StructImpl.java:139 StructImpl.repr
+        // The fields are kept sorted by name (Ordering.natural()).
+        out.push_str("struct(");
+        for (i, (name, x)) in info.fields().enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            out.push_str(name);
+            out.push_str(" = ");
+            repr_with(x, out, on_label);
+        }
+        out.push(')');
+    } else if let Some(depset) = blaze_starlark::depset::Depset::from_value(value) {
+        // Java: com/google/devtools/build/lib/collect/nestedset/Depset.java:318 Depset.repr
+        out.push_str("depset([");
+        if let Ok(elements) = depset.to_list() {
+            for (i, x) in elements.into_iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                repr_with(x, out, on_label);
+            }
+        }
+        out.push(']');
+        let order = depset.order();
+        if order != blaze_collect::Order::STABLE_ORDER {
+            out.push_str(", order = ");
+            out.push_str(&string_repr(order.get_starlark_name()));
+        }
+        out.push(')');
     } else {
         out.push_str(&value.to_repr());
     }

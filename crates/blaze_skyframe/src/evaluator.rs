@@ -5295,8 +5295,12 @@ impl<'e> Run<'e> {
             }
         }
         let me = std::thread::current().id();
-        let first = pending[0];
-        let rest: Vec<usize> = pending[1..].to_vec();
+        // Every key of the batch goes to a task, the first one too: Java forks each dep's task
+        // onto the requesting worker's own queue, which that worker pops last-in-first-out
+        // (NamedForkJoinPool.java:35-39 `asyncMode= false`; JDK 25.0.1 src.zip:
+        // ForkJoinPool.java:2920-2925, "locally stack-based mode"), so at one thread the batch
+        // runs from its last key to its first (review F2 of 2026-12-13).
+        let rest: Vec<usize> = pending.clone();
         // The parent depends on every key of the batch from now on: record that before any task
         // starts, so a task that asks for a key on this thread's stack sees the cycle. Recording
         // the batch can itself close a cycle (a batch key already in progress that waits on this
@@ -5380,8 +5384,8 @@ impl<'e> Run<'e> {
                 }
             }
         }
-        results[first] = Some(eval_one(first));
-        // The keys no task has started, last to first (the tasks start first to last).
+        // The keys no task has started, last to first, as the worker's own queue pops (the tasks
+        // that other workers take start first to last).
         for slot in (0..rest.len()).rev() {
             if batch.take(slot) {
                 batch.run_slot(slot);

@@ -213,8 +213,10 @@ impl RequestProperties {
         Ok(!is_restricted_header(key, value))
     }
 
-    /// Sets the property, replacing the first one of that name (`MessageHeader.set`).
+    /// Sets the property, replacing the last one of that name (`MessageHeader.set` searches from
+    /// the end), or adding it at the end when there is none.
     // Java: sun/net/www/protocol/http/HttpURLConnection.java HttpURLConnection.setRequestProperty
+    // Java: sun/net/www/MessageHeader.java:457 MessageHeader.set (JDK 25.0.1)
     pub fn set_request_property(
         &mut self,
         key: &str,
@@ -224,6 +226,7 @@ impl RequestProperties {
             match self
                 .headers
                 .iter_mut()
+                .rev()
                 .find(|(k, _)| k.eq_ignore_ascii_case(key))
             {
                 Some((_, v)) => *v = value.to_string(),

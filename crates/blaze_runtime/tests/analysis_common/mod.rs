@@ -22,9 +22,12 @@ use blaze_events::{Event, EventKind};
 pub struct Fixture {
     pub t: BuildIntegrationTestCase,
     configuration: Vec<String>,
-    /// The `@bazel_tools` the test writes to (`TestConstants.TOOLS_REPOSITORY_SCRATCH`), once
-    /// it writes there.
-    tools_override: Option<std::path::PathBuf>,
+    /// `FoundationTestCase.eventCollector`: the events of every update since the last
+    /// `clear_events` (the harness's own events are cleared before each command).
+    // Java: src/test/java/com/google/devtools/build/lib/testutil/FoundationTestCase.java:103 FoundationTestCase.initializeLogging
+    // (one collector made at set-up, :103-105, handed to the reporter; AnalysisTestCase never
+    // clears it between updates)
+    events: std::cell::RefCell<Vec<Event>>,
 }
 
 impl Fixture {
@@ -32,36 +35,15 @@ impl Fixture {
         Fixture {
             t: BuildIntegrationTestCase::new(),
             configuration: Vec::new(),
-            tools_override: None,
+            events: std::cell::RefCell::new(Vec::new()),
         }
     }
 
     /// `scratch.overwriteFile(TestConstants.TOOLS_REPOSITORY_SCRATCH + path, lines...)`.
-    ///
-    /// PORT: Java's `@bazel_tools` is the mock tools repository it writes into the workspace;
-    /// here it is the install base's `embedded_tools`, mirrored (one symbolic link per file) into
-    /// a directory of the fixture the first time a test writes there, and used through
-    /// `--override_repository=bazel_tools=<that directory>`.
+    /// The harness's `@bazel_tools` is the mock tools repository in the workspace, as in Java.
     pub fn write_tools(&mut self, path: &str, lines: &[&str]) {
-        let dir = match &self.tools_override {
-            Some(dir) => dir.clone(),
-            None => {
-                let dir = self
-                    .t
-                    .get_output_base()
-                    .parent()
-                    .expect("the fixture's directory")
-                    .join("bazel_tools_override");
-                let source = blaze_buildtool_testing::oracle_install_base().join("embedded_tools");
-                mirror(&source, &dir);
-                self.t.add_options(&[&format!(
-                    "--override_repository=bazel_tools={}",
-                    dir.display()
-                )]);
-                self.tools_override = Some(dir.clone());
-                dir
-            }
-        };
+        // TestConstants.TOOLS_REPOSITORY_SCRATCH
+        let dir = self.t.get_workspace().join("embedded_tools");
         let file = dir.join(path);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         let _ = std::fs::remove_file(&file);
@@ -87,12 +69,15 @@ impl Fixture {
     /// `update(labels...)`: loads and analyzes the labels.
     // Java: src/test/java/com/google/devtools/build/lib/analysis/util/AnalysisTestCase.java:470 AnalysisTestCase.update
     pub fn update(&mut self, labels: &[&str]) -> Result<(), ()> {
-        // Java's update does not clear the event collector (tests call eventCollector.clear()).
+        // Java's update does not clear the event collector (tests call eventCollector.clear()):
+        // the harness clears its events before each command, so the fixture keeps them.
         let mut args: Vec<String> = vec!["--nobuild".to_owned()];
         args.extend(self.configuration.iter().cloned());
         args.extend(labels.iter().map(|l| l.to_string()));
         let args: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-        if self.t.run_command("build", &args).is_success() {
+        let success = self.t.run_command("build", &args).is_success();
+        self.events.borrow_mut().extend(self.t.events());
+        if success {
             return Ok(());
         }
         for e in self.t.events() {
@@ -105,9 +90,10 @@ impl Fixture {
 
     /// The events `FoundationTestCase`'s collector keeps (`EventKind.ERRORS_WARNINGS_AND_INFO`).
     fn collected(&self) -> Vec<Event> {
-        self.t
-            .events()
-            .into_iter()
+        self.events
+            .borrow()
+            .iter()
+            .cloned()
             .filter(|e| {
                 matches!(
                     e.get_kind(),
@@ -178,6 +164,7 @@ impl Fixture {
 
     /// `eventCollector.clear()`.
     pub fn clear_events(&self) {
+        self.events.borrow_mut().clear();
         self.t.clear_events();
     }
 
@@ -308,22 +295,6 @@ pub fn assert_contains_none_of(actual: &[String], unexpected: &[&str]) {
             !actual.iter().any(|a| a == u),
             "{u:?} present in {actual:?}"
         );
-    }
-}
-
-/// Mirrors the tree `source` into `target`: directories as directories, files as symbolic
-/// links.
-fn mirror(source: &std::path::Path, target: &std::path::Path) {
-    std::fs::create_dir_all(target).unwrap();
-    for entry in std::fs::read_dir(source).unwrap() {
-        let entry = entry.unwrap();
-        let path = entry.path();
-        let to = target.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            mirror(&path, &to);
-        } else {
-            std::os::unix::fs::symlink(&path, &to).unwrap();
-        }
     }
 }
 
